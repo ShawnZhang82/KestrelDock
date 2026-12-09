@@ -1,0 +1,38 @@
+# Runtime data & state
+runs/
+workspaces/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Local model weights & LoRA adapters (never commit large binary weights)
+models/
+adapters/
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.npz
+
+# Secrets & local overrides
+.env
+.env.*
+!.env.example
+dispatcher/config/profiles/*.local.yaml
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python / Node / Build caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
