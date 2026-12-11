@@ -1,0 +1,438 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  renderBenchmarkMarkdown,
+  runPhase0Benchmark,
+  type BenchmarkSuiteName,
+} from '../core/benchmark.js';
+import { KestrelDockDispatcher } from '../core/dispatcher.js';
+import { runMcpStdioServer } from '../core/mcp-server.js';
+import type { TaskStatus } from '../core/types.js';
+
+interface ParsedArgs {
+  command: string;
+  positionals: string[];
+  flags: Record<string, string | boolean>;
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
+  const command = argv[0] ?? 'help';
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+
+  for (let i = 1; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (token === '-f') {
+      flags['follow'] = true;
+    } else if (token.startsWith('--')) {
+      const eqIdx = token.indexOf('=');
+      if (eqIdx > 0) {
+        flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
+      } else {
+        const key = token.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('-')) {
+          flags[key] = next;
+          i += 1;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positionals.push(token);
+    }
+  }
+
+  return { command, positionals, flags };
+}
+
+function strFlag(flags: Record<string, string | boolean>, key: string): string | undefined {
+  const val = flags[key];
+  return typeof val === 'string' ? val : undefined;
+}
+
+function boolFlag(flags: Record<string, string | boolean>, key: string): boolean {
+  return flags[key] === true || flags[key] === 'true';
+}
+
+function printHelp(): void {
+  console.log(`KestrelDock CLI — Cloud-Steered, Local-Docked Multi-Agent Control Plane
+
+Usage:
+  kestreldock <command> [options]
+
+Commands:
+  mcp                         Start the stdio MCP server (for Antigravity / Gemini CLI / Kimi CLI)
+  status                      Show profile, backend health, memory pressure, and task counts
+  roles                       List registered roles, capabilities, tools, and config hashes
+  dispatch                    Submit a task directly from CLI (useful for testing and ops)
+    --role <name>             Role name (scout | reviewer | tool_runner)
+    --task <text>             Task description
+    --workspace <dir>         Target workspace directory (default: current project)
+    --tool <name>             Tool name for tool_runner (git_diff_bundle | rg_search | repo_snapshot)
+    --pattern <regex>         Search pattern for rg_search
+    --paths <a,b>             Comma-separated focus paths
+    --wait <seconds>          Wait up to N seconds (default: 25; CLI loops until terminal if --sync)
+    --sync                    Wait until task finishes completely
+  tasks                       List recent tasks from SQLite WAL
+    --status <status>         Filter by task status
+    --role <name>             Filter by role
+    --limit <n>               Max rows (default: 20)
+  logs <run_id> [-f] [--raw]  Inspect events.jsonl (or worker.log with --raw); -f follows live
+  cancel <run_id>             Cancel a queued/running task and kill its process group
+  benchmark                   Run Phase 0 calibration & baseline suite (smoke/concurrency/thinking/e2e)
+    --suite <list>            Comma-separated suites or "all" (default: smoke,concurrency,thinking)
+    --concurrency <1,2,4>     Concurrency levels to sweep (default: 1,2,4)
+    --samples <path>          Custom samples JSON path (default: tests/benchmarks/samples.json)
+    --workspace <dir>         Workspace path for E2E samples (default: repo root)
+    --e2e-limit <n>           Limit number of E2E samples executed
+    --out <dir>               Output directory for report.json and report.md
+  antigravity-config          Print ready-to-paste Antigravity MCP server JSON configuration
+
+Global options:
+  --profile <name>            Override hardware/backend profile (default from system.base.yaml)
+  --home <dir>                Override KestrelDock repository root
+  --json                      Output machine-readable JSON
+`);
+}
+
+async function cmdStatus(dispatcher: KestrelDockDispatcher, asJson: boolean): Promise<void> {
+  await dispatcher.init();
+  const status = await dispatcher.getStatus();
+  if (asJson) {
+    console.log(JSON.stringify(status, null, 2));
+    return;
+  }
+
+  console.log(`KestrelDock Status`);
+  console.log(`  Profile:   ${status.profile}`);
+  console.log(
+    `  Platform:  os=${status.platform.os} sandbox=${status.platform.sandbox_provider} workspace=${status.platform.workspace_provider}`,
+  );
+  console.log(
+    `  Pressure:  ${status.scheduler.pressureLevel} (${status.scheduler.lastResourceSnapshot?.detail ?? 'n/a'})`,
+  );
+  console.log(
+    `  Workers:   model=${status.scheduler.activeModel}/${status.scheduler.effectiveModelLimit} tool=${status.scheduler.activeTool}/${status.scheduler.activeToolLimit} queued=${status.scheduler.queuedTotal}/${status.scheduler.maxQueueSize}`,
+  );
+  console.log(`  Backends:`);
+  for (const b of status.backends) {
+    const state = b.ok ? `OK (${b.latencyMs}ms)` : `DOWN (${b.error ?? 'error'})`;
+    console.log(`    - ${b.backend} [${b.driver}] ${b.baseUrl} -> ${state}`);
+    if (b.models.length > 0) {
+      console.log(`      models: ${b.models.join(', ')}`);
+    }
+  }
+  console.log(`  Tasks:     ${JSON.stringify(status.taskCounts)}`);
+  console.log(`  Roles:`);
+  for (const r of status.roles) {
+    console.log(
+      `    - ${r.name.padEnd(12)} ${r.enabled ? 'enabled ' : 'disabled'} adapter=${r.adapter} capability=${r.capability ?? 'none'}`,
+    );
+  }
+}
+
+function cmdRoles(dispatcher: KestrelDockDispatcher, asJson: boolean): void {
+  const roles = dispatcher.registry.listAll().map((r) => {
+    const cap = r.capability ? dispatcher.config.capabilityBindings[r.capability] : undefined;
+    return {
+      name: r.name,
+      enabled: r.enabled,
+      adapter: r.adapter,
+      capability: r.capability,
+      resolved_model: cap?.model_id ?? null,
+      reasoning_mode: cap?.reasoning_mode ?? null,
+      data_policy: r.data_policy,
+      sandbox_profile: r.sandbox_profile,
+      write_access: r.write_access,
+      tools: r.tools,
+      timeout_seconds: r.timeout_seconds,
+      max_turns: r.max_turns,
+      config_hash: r.configHash.slice(0, 12),
+    };
+  });
+
+  if (asJson) {
+    console.log(JSON.stringify(roles, null, 2));
+    return;
+  }
+
+  for (const r of roles) {
+    console.log(
+      `${r.name.padEnd(12)} [${r.enabled ? 'ON ' : 'OFF'}] adapter=${r.adapter} cap=${r.capability ?? '-'} model=${r.resolved_model ?? '-'} tools=[${r.tools.join(',')}] hash=${r.config_hash}`,
+    );
+  }
+}
+
+async function cmdDispatch(
+  dispatcher: KestrelDockDispatcher,
+  flags: Record<string, string | boolean>,
+): Promise<void> {
+  await dispatcher.init();
+  const role = strFlag(flags, 'role');
+  const task = strFlag(flags, 'task');
+  if (!role || !task) {
+    throw new Error('dispatch requires --role <name> and --task <text>');
+  }
+
+  const workspace = strFlag(flags, 'workspace') ?? process.cwd();
+  const tool = strFlag(flags, 'tool');
+  const pattern = strFlag(flags, 'pattern');
+  const baseRevision = strFlag(flags, 'base-revision');
+  const pathsRaw = strFlag(flags, 'paths');
+  const paths = pathsRaw
+    ? pathsRaw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : undefined;
+
+  const waitSec = strFlag(flags, 'wait')
+    ? Number(strFlag(flags, 'wait'))
+    : dispatcher.config.dispatcher.maxWaitSeconds;
+  const sync = boolFlag(flags, 'sync');
+
+  const inputs: Record<string, unknown> = { workspace };
+  if (baseRevision) inputs['base_revision'] = baseRevision;
+  if (paths) inputs['paths'] = paths;
+  if (tool) inputs['tool'] = tool;
+  if (pattern) inputs['tool_args'] = { pattern };
+
+  let view = await dispatcher.dispatchTask({
+    role,
+    task,
+    inputs,
+    wait_seconds: Math.min(waitSec, dispatcher.config.dispatcher.maxWaitSeconds),
+  });
+
+  if (sync) {
+    while (
+      view.status === 'queued' ||
+      view.status === 'preparing' ||
+      view.status === 'running' ||
+      view.status === 'validating' ||
+      view.status === 'retry_wait'
+    ) {
+      const waited = await dispatcher.waitForTasks([view.run_id], 'all', 25);
+      if (waited.tasks[0]) view = waited.tasks[0];
+    }
+  }
+
+  console.log(JSON.stringify(view, null, 2));
+}
+
+function cmdTasks(
+  dispatcher: KestrelDockDispatcher,
+  flags: Record<string, string | boolean>,
+): void {
+  const tasks = dispatcher.listTasks({
+    role: strFlag(flags, 'role'),
+    status: strFlag(flags, 'status') as TaskStatus | undefined,
+    limit: strFlag(flags, 'limit') ? Number(strFlag(flags, 'limit')) : 20,
+  });
+
+  if (boolFlag(flags, 'json')) {
+    console.log(JSON.stringify(tasks, null, 2));
+    return;
+  }
+  if (tasks.length === 0) {
+    console.log('No tasks found.');
+    return;
+  }
+  for (const t of tasks) {
+    const dur = t.metrics?.totalMs ? `${t.metrics.totalMs}ms` : '-';
+    console.log(
+      `${t.run_id}  ${t.status.padEnd(10)}  ${t.role.padEnd(11)}  ${dur.padEnd(8)}  ${(t.summary ?? t.error?.message ?? '').slice(0, 72)}`,
+    );
+  }
+}
+
+async function cmdLogs(
+  dispatcher: KestrelDockDispatcher,
+  runId: string | undefined,
+  flags: Record<string, string | boolean>,
+): Promise<void> {
+  if (!runId) throw new Error('logs requires <run_id>');
+  const runDir = dispatcher.stateStore.getRunDir(runId);
+  const fileName = boolFlag(flags, 'raw') ? 'worker.log' : 'events.jsonl';
+  const filePath = path.join(runDir, fileName);
+
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Log file not found: ${filePath}`);
+  }
+
+  let offset = 0;
+  const printNew = () => {
+    const stat = fs.statSync(filePath);
+    if (stat.size <= offset) return;
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(stat.size - offset);
+      fs.readSync(fd, buf, 0, buf.length, offset);
+      offset = stat.size;
+      process.stdout.write(buf.toString('utf8'));
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+
+  printNew();
+
+  if (boolFlag(flags, 'follow')) {
+    await new Promise<void>((resolve) => {
+      const watcher = fs.watch(filePath, () => printNew());
+      const stop = () => {
+        watcher.close();
+        resolve();
+      };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    });
+  }
+}
+
+async function cmdBenchmark(
+  dispatcher: KestrelDockDispatcher,
+  flags: Record<string, string | boolean>,
+  asJson: boolean,
+): Promise<void> {
+  const validSuites = new Set<BenchmarkSuiteName>([
+    'smoke',
+    'concurrency',
+    'thinking',
+    'e2e',
+  ]);
+  const suiteRaw = strFlag(flags, 'suite') ?? 'smoke,concurrency,thinking';
+  let suites: BenchmarkSuiteName[];
+  if (suiteRaw.trim().toLowerCase() === 'all') {
+    suites = ['smoke', 'concurrency', 'thinking', 'e2e'];
+  } else {
+    suites = suiteRaw
+      .split(',')
+      .map((s) => s.trim().toLowerCase() as BenchmarkSuiteName)
+      .filter((s) => validSuites.has(s));
+    if (suites.length === 0) {
+      throw new Error(
+        `Invalid --suite "${suiteRaw}". Expected comma-separated subset of: smoke, concurrency, thinking, e2e, or all.`,
+      );
+    }
+  }
+
+  const concRaw = strFlag(flags, 'concurrency');
+  const concurrencyLevels = concRaw
+    ? concRaw
+        .split(',')
+        .map((n) => Number.parseInt(n.trim(), 10))
+        .filter((n) => Number.isFinite(n) && n >= 1)
+    : [1, 2, 4];
+
+  const e2eLimitRaw = strFlag(flags, 'e2e-limit');
+  const e2eLimit = e2eLimitRaw ? Number.parseInt(e2eLimitRaw, 10) : undefined;
+
+  const report = await runPhase0Benchmark(dispatcher, {
+    suites,
+    concurrencyLevels,
+    samplesPath: strFlag(flags, 'samples'),
+    workspacePath: strFlag(flags, 'workspace'),
+    outDir: strFlag(flags, 'out'),
+    e2eLimit: e2eLimit && Number.isFinite(e2eLimit) ? e2eLimit : undefined,
+  });
+
+  if (asJson) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+
+  console.log(renderBenchmarkMarkdown(report));
+  if (report.reportPaths) {
+    console.log(`Saved JSON report:     ${report.reportPaths.jsonPath}`);
+    console.log(`Saved Markdown report: ${report.reportPaths.markdownPath}`);
+  }
+}
+
+function cmdAntigravityConfig(dispatcher: KestrelDockDispatcher): void {
+  const entryJs = path.join(
+    dispatcher.config.projectRoot,
+    'dist',
+    'dispatcher',
+    'cli',
+    'index.js',
+  );
+  const snippet = {
+    mcpServers: {
+      kestreldock: {
+        command: process.execPath,
+        args: [entryJs, 'mcp', '--profile', dispatcher.config.profileName],
+        env: {
+          KESTRELDOCK_HOME: dispatcher.config.projectRoot,
+        },
+      },
+    },
+  };
+  console.log(JSON.stringify(snippet, null, 2));
+}
+
+async function main(): Promise<void> {
+  const parsed = parseArgs(process.argv.slice(2));
+  if (parsed.command === 'help' || parsed.command === '--help' || parsed.command === '-h') {
+    printHelp();
+    return;
+  }
+
+  const profileName = strFlag(parsed.flags, 'profile');
+  const projectRoot = strFlag(parsed.flags, 'home');
+  const asJson = boolFlag(parsed.flags, 'json');
+
+  const dispatcher = new KestrelDockDispatcher({ projectRoot, profileName });
+
+  if (parsed.command === 'mcp') {
+    await runMcpStdioServer(dispatcher);
+    return;
+  }
+
+  try {
+    switch (parsed.command) {
+      case 'status':
+        await cmdStatus(dispatcher, asJson);
+        break;
+      case 'roles':
+        cmdRoles(dispatcher, asJson);
+        break;
+      case 'dispatch':
+        await cmdDispatch(dispatcher, parsed.flags);
+        break;
+      case 'tasks':
+        cmdTasks(dispatcher, parsed.flags);
+        break;
+      case 'logs':
+        await cmdLogs(dispatcher, parsed.positionals[0], parsed.flags);
+        break;
+      case 'cancel': {
+        const runId = parsed.positionals[0];
+        if (!runId) throw new Error('cancel requires <run_id>');
+        const res = await dispatcher.cancelTask(runId);
+        if (!res) throw new Error(`Task not found: ${runId}`);
+        console.log(JSON.stringify(res, null, 2));
+        break;
+      }
+      case 'benchmark':
+        await cmdBenchmark(dispatcher, parsed.flags, asJson);
+        break;
+      case 'antigravity-config':
+        cmdAntigravityConfig(dispatcher);
+        break;
+      default:
+        console.error(`Unknown command: ${parsed.command}\n`);
+        printHelp();
+        process.exitCode = 1;
+    }
+  } finally {
+    dispatcher.shutdown();
+  }
+}
+
+main().catch((err) => {
+  process.stderr.write(`[kestreldock] Error: ${err instanceof Error ? err.message : String(err)}\n`);
+  process.exit(1);
+});

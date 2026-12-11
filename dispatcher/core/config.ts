@@ -1,0 +1,251 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { z } from 'zod';
+import type { BackendConfig, CapabilityBinding, StructuredOutputMode } from './types.js';
+
+const BackendCapabilitiesSchema = z.object({
+  continuous_batching: z.union([z.boolean(), z.literal('slot_based')]).default(true),
+  prefix_cache: z.enum(['paged_ssd', 'apc_vram', 'slot_ram', 'none']).default('none'),
+  dynamic_lora: z.boolean().default(false),
+  native_grammar: z.boolean().default(false),
+});
+
+const BackendConfigSchema = z.object({
+  driver: z.enum([
+    'omlx_openai',
+    'vllm_openai',
+    'sglang_openai',
+    'llamacpp_openai',
+    'openai_compat',
+  ]),
+  base_url: z.string().url(),
+  health_check: z.string().default('/v1/models'),
+  api_key: z.string().default('local'),
+  is_local: z.boolean().default(true),
+  capabilities: BackendCapabilitiesSchema.default({}),
+});
+
+const AdapterSpecSchema = z
+  .object({
+    id: z.string().min(1),
+    checkpoint: z.string().optional(),
+    path: z.string().optional(),
+    sha256: z.string().optional(),
+  })
+  .nullable();
+
+const CapabilityBindingSchema = z.object({
+  backend: z.string().min(1),
+  model_id: z.string().min(1),
+  quant: z.string().optional(),
+  adapter: AdapterSpecSchema.default(null),
+  reasoning_mode: z.enum(['off', 'low', 'medium', 'high']).default('off'),
+  thinking_budget: z.number().int().positive().optional(),
+  max_context_tokens: z.number().int().positive().default(32768),
+  max_output_tokens: z.number().int().positive().default(2048),
+});
+
+const ConcurrencySchema = z.object({
+  max_queue_size: z.number().int().min(1).max(256).default(32),
+  active_model_workers: z.number().int().min(1).max(64).default(2),
+  active_tool_workers: z.number().int().min(1).max(64).default(4),
+  degrade_on_warn_to: z.number().int().min(1).max(64).default(1),
+  degrade_on_critical_to: z.number().int().min(1).max(64).default(1),
+});
+
+const SystemBaseSchema = z.object({
+  version: z.literal(3),
+  paths: z.object({
+    runs_dir: z.string().default('./runs'),
+    workspaces_dir: z.string().default('./workspaces'),
+    roles_registry: z.string().default('./roles/registry.yaml'),
+    sqlite_db: z.string().default('./runs/state.sqlite'),
+  }),
+  dispatcher: z.object({
+    default_profile: z.string().default('mac-m5max-128g-omlx'),
+    default_queue_timeout_seconds: z.number().int().positive().default(600),
+    max_wait_seconds: z.number().int().min(1).max(60).default(25),
+    poll_hint_ms: z.number().int().min(200).max(10000).default(1500),
+    max_starvation_ms: z.number().int().min(1000).default(30000),
+    graceful_kill_timeout_ms: z.number().int().min(500).default(3000),
+    artifact_default_chunk_bytes: z.number().int().min(1024).default(32768),
+    artifact_max_chunk_bytes: z.number().int().min(4096).default(131072),
+    structured_output_mode: z
+      .enum(['extract_markdown', 'direct_json'])
+      .default('extract_markdown'),
+  }),
+  concurrency: ConcurrencySchema,
+});
+
+const ProfileSchema = z.object({
+  profile: z.string().min(1),
+  platform: z.object({
+    os: z.enum(['macos', 'linux', 'generic']).default('generic'),
+    sandbox_provider: z
+      .enum(['macos_seatbelt', 'linux_bwrap', 'docker', 'none'])
+      .default('none'),
+    workspace_provider: z
+      .enum(['git_worktree_apfs', 'git_worktree_reflink', 'git_worktree_generic'])
+      .default('git_worktree_generic'),
+    resource_monitor: z
+      .enum(['macos_unified_mem', 'nvidia_nvml', 'generic_os'])
+      .default('generic_os'),
+  }),
+  concurrency: ConcurrencySchema.partial().optional(),
+  backends: z.record(z.string(), BackendConfigSchema),
+  capability_bindings: z.record(z.string(), CapabilityBindingSchema),
+});
+
+export interface LoadedConfig {
+  projectRoot: string;
+  profileName: string;
+  profileConfigHash: string;
+  paths: {
+    runsDir: string;
+    workspacesDir: string;
+    rolesRegistry: string;
+    sqliteDb: string;
+  };
+  dispatcher: {
+    defaultProfile: string;
+    defaultQueueTimeoutSeconds: number;
+    maxWaitSeconds: number;
+    pollHintMs: number;
+    maxStarvationMs: number;
+    gracefulKillTimeoutMs: number;
+    artifactDefaultChunkBytes: number;
+    artifactMaxChunkBytes: number;
+    structuredOutputMode: StructuredOutputMode;
+  };
+  platform: z.infer<typeof ProfileSchema>['platform'];
+  concurrency: z.infer<typeof ConcurrencySchema>;
+  backends: Record<string, BackendConfig>;
+  capabilityBindings: Record<string, CapabilityBinding>;
+}
+
+export interface LoadConfigOptions {
+  projectRoot?: string;
+  profileName?: string;
+  profilePath?: string;
+}
+
+export function resolveProjectRoot(startDir?: string): string {
+  let current = path.resolve(startDir ?? process.env['KESTRELDOCK_HOME'] ?? process.cwd());
+  for (let i = 0; i < 6; i++) {
+    if (
+      fs.existsSync(path.join(current, 'dispatcher', 'config', 'system.base.yaml')) &&
+      fs.existsSync(path.join(current, 'roles', 'registry.yaml'))
+    ) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return path.resolve(startDir ?? process.cwd());
+}
+
+export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
+  const projectRoot = resolveProjectRoot(options.projectRoot);
+  const basePath = path.join(projectRoot, 'dispatcher', 'config', 'system.base.yaml');
+  if (!fs.existsSync(basePath)) {
+    throw new Error(`Missing system.base.yaml at ${basePath}`);
+  }
+
+  const baseRaw = fs.readFileSync(basePath, 'utf8');
+  const base = SystemBaseSchema.parse(parseYaml(baseRaw));
+
+  const requestedProfile =
+    options.profileName ??
+    process.env['KESTRELDOCK_PROFILE'] ??
+    base.dispatcher.default_profile;
+
+  let profileFilePath: string;
+  if (options.profilePath) {
+    profileFilePath = path.resolve(projectRoot, options.profilePath);
+  } else {
+    const localOverride = path.join(
+      projectRoot,
+      'dispatcher',
+      'config',
+      'profiles',
+      `${requestedProfile}.local.yaml`,
+    );
+    const standardPath = path.join(
+      projectRoot,
+      'dispatcher',
+      'config',
+      'profiles',
+      `${requestedProfile}.yaml`,
+    );
+    profileFilePath = fs.existsSync(localOverride) ? localOverride : standardPath;
+  }
+
+  if (!fs.existsSync(profileFilePath)) {
+    throw new Error(`Profile YAML not found: ${profileFilePath}`);
+  }
+
+  const profileRaw = fs.readFileSync(profileFilePath, 'utf8');
+  const profile = ProfileSchema.parse(parseYaml(profileRaw));
+
+  // Verify every capability binding references an existing backend
+  const capabilityBindings: Record<string, CapabilityBinding> = {};
+  for (const [capName, binding] of Object.entries(profile.capability_bindings)) {
+    if (!profile.backends[binding.backend]) {
+      throw new Error(
+        `Capability '${capName}' references unknown backend '${binding.backend}' in profile '${profile.profile}'`,
+      );
+    }
+    capabilityBindings[capName] = {
+      capability: capName,
+      backend: binding.backend,
+      model_id: binding.model_id,
+      quant: binding.quant,
+      adapter: binding.adapter,
+      reasoning_mode: binding.reasoning_mode,
+      thinking_budget: binding.thinking_budget,
+      max_context_tokens: binding.max_context_tokens,
+      max_output_tokens: binding.max_output_tokens,
+    };
+  }
+
+  const mergedConcurrency = {
+    ...base.concurrency,
+    ...(profile.concurrency ?? {}),
+  };
+
+  const profileConfigHash = createHash('sha256')
+    .update(baseRaw)
+    .update('\n---\n')
+    .update(profileRaw)
+    .digest('hex');
+
+  return {
+    projectRoot,
+    profileName: profile.profile,
+    profileConfigHash,
+    paths: {
+      runsDir: path.resolve(projectRoot, base.paths.runs_dir),
+      workspacesDir: path.resolve(projectRoot, base.paths.workspaces_dir),
+      rolesRegistry: path.resolve(projectRoot, base.paths.roles_registry),
+      sqliteDb: path.resolve(projectRoot, base.paths.sqlite_db),
+    },
+    dispatcher: {
+      defaultProfile: base.dispatcher.default_profile,
+      defaultQueueTimeoutSeconds: base.dispatcher.default_queue_timeout_seconds,
+      maxWaitSeconds: base.dispatcher.max_wait_seconds,
+      pollHintMs: base.dispatcher.poll_hint_ms,
+      maxStarvationMs: base.dispatcher.max_starvation_ms,
+      gracefulKillTimeoutMs: base.dispatcher.graceful_kill_timeout_ms,
+      artifactDefaultChunkBytes: base.dispatcher.artifact_default_chunk_bytes,
+      artifactMaxChunkBytes: base.dispatcher.artifact_max_chunk_bytes,
+      structuredOutputMode: base.dispatcher.structured_output_mode,
+    },
+    platform: profile.platform,
+    concurrency: mergedConcurrency,
+    backends: profile.backends,
+    capabilityBindings,
+  };
+}

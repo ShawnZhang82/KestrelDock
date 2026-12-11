@@ -1,0 +1,400 @@
+export type TaskStatus =
+  | 'queued'
+  | 'preparing'
+  | 'running'
+  | 'validating'
+  | 'retry_wait'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out';
+
+export const TERMINAL_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
+  'succeeded',
+  'failed',
+  'cancelled',
+  'timed_out',
+]);
+
+export type PressureLevel = 'normal' | 'warn' | 'critical';
+export type ReasoningMode = 'off' | 'low' | 'medium' | 'high';
+export type DataPolicy = 'local_only' | 'cloud_allowed';
+export type WriteAccess = 'none' | 'artifacts_only' | 'isolated_worktree';
+export type SandboxProfile =
+  | 'readonly_local_only'
+  | 'workspace_test_no_net'
+  | 'worktree_rw_no_net';
+
+export type WorkerAdapterName =
+  | 'pi_worker'
+  | 'generic_agent'
+  | 'tool_worker'
+  | 'hybrid_two_stage';
+
+export type StructuredOutputMode = 'extract_markdown' | 'direct_json';
+
+// ============================================================================
+// Layer 1: InferenceBackend
+// ============================================================================
+
+export interface BackendCapabilities {
+  continuous_batching: boolean | 'slot_based';
+  prefix_cache: 'paged_ssd' | 'apc_vram' | 'slot_ram' | 'none';
+  dynamic_lora: boolean;
+  native_grammar: boolean;
+}
+
+export interface BackendConfig {
+  driver: 'omlx_openai' | 'vllm_openai' | 'sglang_openai' | 'llamacpp_openai' | 'openai_compat';
+  base_url: string;
+  health_check: string;
+  api_key: string;
+  is_local: boolean;
+  capabilities: BackendCapabilities;
+}
+
+export interface BackendHealth {
+  ok: boolean;
+  backend: string;
+  driver: string;
+  baseUrl: string;
+  latencyMs: number;
+  models: string[];
+  error?: string;
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export interface ChatCompletionRequest {
+  model: string;
+  messages: ChatMessage[];
+  reasoningMode?: ReasoningMode;
+  thinkingBudget?: number;
+  maxTokens?: number;
+  temperature?: number;
+  jsonSchema?: Record<string, unknown>;
+  adapterId?: string | null;
+}
+
+export interface InferenceUsage {
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+  totalTokens: number;
+  ttftMs?: number;
+  tokPerSec?: number;
+}
+
+export interface ChatCompletionResponse {
+  content: string;
+  reasoningContent?: string;
+  finishReason: string | null;
+  model: string;
+  usage: InferenceUsage;
+}
+
+export interface InferenceBackend {
+  readonly name: string;
+  readonly driver: string;
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly isLocal: boolean;
+  readonly capabilities: BackendCapabilities;
+  healthCheck(signal?: AbortSignal): Promise<BackendHealth>;
+  chatCompletion(
+    request: ChatCompletionRequest,
+    signal?: AbortSignal,
+  ): Promise<ChatCompletionResponse>;
+}
+
+// ============================================================================
+// Layer 2: Logical Capability Bindings
+// ============================================================================
+
+export interface AdapterSpec {
+  id: string;
+  checkpoint?: string;
+  path?: string;
+  sha256?: string;
+}
+
+export interface CapabilityBinding {
+  capability: string;
+  backend: string;
+  model_id: string;
+  quant?: string;
+  adapter: AdapterSpec | null;
+  reasoning_mode: ReasoningMode;
+  thinking_budget?: number;
+  max_context_tokens: number;
+  max_output_tokens: number;
+}
+
+// ============================================================================
+// Layer 3: PlatformProvider (Sandbox, Workspace, ResourceMonitor)
+// ============================================================================
+
+export interface SandboxWrapOptions {
+  profile: SandboxProfile;
+  workdir: string;
+  runDir: string;
+  allowLoopbackPort?: number;
+  env?: Record<string, string>;
+}
+
+export interface SandboxWrappedCommand {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  sandboxed: boolean;
+  sandboxType: string;
+  cleanup?: () => Promise<void>;
+}
+
+export interface SandboxProvider {
+  readonly name: string;
+  isAvailable(): Promise<boolean>;
+  wrapCommand(
+    command: string,
+    args: string[],
+    options: SandboxWrapOptions,
+  ): Promise<SandboxWrappedCommand>;
+}
+
+export interface WorkspacePrepareOptions {
+  runId: string;
+  sourcePath: string;
+  writeAccess: WriteAccess;
+  baseRevision?: string;
+  workspacesDir: string;
+}
+
+export interface PreparedWorkspace {
+  workdir: string;
+  sourcePath: string;
+  baseRevision: string;
+  isDirty: boolean;
+  isIsolatedWorktree: boolean;
+  worktreePath?: string;
+  cleanup: () => Promise<void>;
+}
+
+export interface WorkspaceProvider {
+  readonly name: string;
+  prepare(options: WorkspacePrepareOptions): Promise<PreparedWorkspace>;
+  cleanupStaleWorktree(worktreePath: string, sourceRepoPath?: string): Promise<void>;
+}
+
+export interface ResourceSnapshot {
+  pressureLevel: PressureLevel;
+  timestamp: string;
+  memoryUsedRatio?: number;
+  freeBytes?: number;
+  totalBytes?: number;
+  detail?: string;
+}
+
+export interface ResourceMonitor {
+  readonly name: string;
+  sample(): Promise<ResourceSnapshot>;
+}
+
+export interface PlatformProvider {
+  readonly os: string;
+  readonly sandbox: SandboxProvider;
+  readonly workspace: WorkspaceProvider;
+  readonly resources: ResourceMonitor;
+}
+
+// ============================================================================
+// Roles & Requests
+// ============================================================================
+
+export interface PipelineStep {
+  tool: string;
+  args?: Record<string, unknown>;
+}
+
+export interface RoleDefinition {
+  name: string;
+  enabled: boolean;
+  adapter: WorkerAdapterName;
+  capability: string | null;
+  data_policy: DataPolicy;
+  pre_pipeline: PipelineStep[];
+  post_pipeline: PipelineStep[];
+  soul: string;
+  soulContent: string;
+  skill_mode: 'explicit_only';
+  skills: string[];
+  skillContents: Array<{ path: string; content: string }>;
+  tools: string[];
+  sandbox_profile: SandboxProfile;
+  write_access: WriteAccess;
+  allow_nested_subagents: boolean;
+  idempotent: boolean;
+  max_retries: number;
+  timeout_seconds: number;
+  max_turns: number;
+  result_schema: string;
+  configHash: string;
+}
+
+export interface DispatchRequest {
+  role: string;
+  task: string;
+  inputs?: {
+    workspace?: string;
+    base_revision?: string;
+    paths?: string[];
+    tool?: string;
+    tool_args?: Record<string, unknown>;
+    extra?: Record<string, unknown>;
+  };
+  constraints?: {
+    max_findings?: number;
+    focus?: string;
+    notes?: string;
+  };
+  timeout_seconds?: number;
+  wait_seconds?: number;
+  batch_id?: string;
+}
+
+// ============================================================================
+// Frozen Prefix (L1 / L2 / L3)
+// ============================================================================
+
+export interface FrozenPrefixPrompt {
+  systemPrompt: string; // L1 Role-frozen layer (zero run_id / timestamps)
+  userPrompt: string;   // L2 Snapshot layer + L3 Dynamic task layer
+  l1Hash: string;
+  l2Hash: string;
+}
+
+// ============================================================================
+// Layer 4: WorkerAdapter
+// ============================================================================
+
+export interface WorkerExecutionContext {
+  runId: string;
+  role: RoleDefinition;
+  request: DispatchRequest;
+  workspace: PreparedWorkspace;
+  runDir: string;
+  artifactsDir: string;
+  prePipelineArtifacts: ArtifactEntry[];
+  prePipelineSummaryText: string;
+  backend?: InferenceBackend;
+  capability?: CapabilityBinding;
+  extractorBackend?: InferenceBackend;
+  extractorCapability?: CapabilityBinding;
+  platform: PlatformProvider;
+  structuredOutputMode: StructuredOutputMode;
+  resultSchema: Record<string, unknown>;
+  timeoutMs: number;
+  signal: AbortSignal;
+  onPid: (pid: number, pgid: number) => void;
+  onEvent: (event: Record<string, unknown>) => void;
+}
+
+export interface TaskMetrics {
+  queueMs?: number;
+  prepareMs?: number;
+  runtimeMs?: number;
+  validateMs?: number;
+  totalMs?: number;
+  turns?: number;
+  toolCalls?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  cachedTokens?: number;
+  reasoningTokens?: number;
+  cacheHitRatio?: number;
+  ttftMs?: number;
+  tokPerSec?: number;
+  modelCalls?: number;
+}
+
+export interface ArtifactEntry {
+  name: string;
+  relativePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface WorkerExecutionOutput {
+  rawText: string;
+  structuredResult?: Record<string, unknown>;
+  artifacts: ArtifactEntry[];
+  metrics: TaskMetrics;
+  sandboxed: boolean;
+  sandboxType: string;
+}
+
+export interface WorkerAdapter {
+  readonly name: WorkerAdapterName;
+  readonly kind: 'model' | 'tool';
+  execute(ctx: WorkerExecutionContext): Promise<WorkerExecutionOutput>;
+}
+
+// ============================================================================
+// Task Persistence & Audit Records
+// ============================================================================
+
+export interface RunAuditRecord {
+  role: string;
+  roleConfigHash: string;
+  profileName: string;
+  profileConfigHash: string;
+  adapterName: WorkerAdapterName;
+  capability: string | null;
+  backendName: string | null;
+  baseModelId: string | null;
+  quant: string | null;
+  adapterId: string | null;
+  adapterCheckpoint: string | null;
+  adapterSha256: string | null;
+  reasoningMode: ReasoningMode | null;
+  dataPolicy: DataPolicy;
+  sandboxProfile: SandboxProfile;
+  sandboxed: boolean;
+  sandboxType: string;
+  baseRevision: string;
+  isDirty: boolean;
+  l1PrefixHash: string | null;
+}
+
+export interface TaskRecord {
+  runId: string;
+  batchId: string | null;
+  role: string;
+  status: TaskStatus;
+  task: string;
+  requestJson: string;
+  affinityKey: string;
+  priority: number;
+  attempts: number;
+  maxRetries: number;
+  timeoutSeconds: number;
+  pid: number | null;
+  pgid: number | null;
+  worktreePath: string | null;
+  sourceWorkspace: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  updatedAt: string;
+  summary: string | null;
+  resultJson: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  auditJson: string | null;
+  metricsJson: string | null;
+  artifactsJson: string | null;
+}

@@ -1,0 +1,53 @@
+profile: linux-nvidia-vllm
+
+platform:
+  os: linux
+  sandbox_provider: linux_bwrap
+  workspace_provider: git_worktree_reflink
+  resource_monitor: nvidia_nvml
+
+concurrency:
+  max_queue_size: 64
+  active_model_workers: 8
+  active_tool_workers: 8
+  degrade_on_warn_to: 4
+  degrade_on_critical_to: 1
+
+backends:
+  local_primary:
+    driver: vllm_openai
+    base_url: http://127.0.0.1:8000/v1
+    health_check: /v1/models
+    api_key: vllm-local
+    is_local: true
+    capabilities:
+      continuous_batching: true
+      prefix_cache: apc_vram
+      dynamic_lora: true
+      native_grammar: true
+
+capability_bindings:
+  coding_fast:
+    backend: local_primary
+    model_id: Qwen4-35B-A3B
+    adapter: null
+    reasoning_mode: "off"
+    max_context_tokens: 32768
+    max_output_tokens: 2048
+
+  coding_deep:
+    backend: local_primary
+    model_id: Qwen4-35B-A3B
+    adapter: null
+    reasoning_mode: "medium"
+    thinking_budget: 4096
+    max_context_tokens: 65536
+    max_output_tokens: 4096
+
+  general_research:
+    backend: local_primary
+    model_id: Qwen4-35B-A3B
+    adapter: null
+    reasoning_mode: "off"
+    max_context_tokens: 65536
+    max_output_tokens: 4096

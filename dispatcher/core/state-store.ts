@@ -1,0 +1,561 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  ArtifactEntry,
+  RunAuditRecord,
+  TaskMetrics,
+  TaskRecord,
+  TaskStatus,
+  WorkspaceProvider,
+} from './types.js';
+
+export interface CreateTaskInput {
+  runId: string;
+  batchId: string | null;
+  role: string;
+  task: string;
+  requestJson: string;
+  affinityKey: string;
+  priority: number;
+  maxRetries: number;
+  timeoutSeconds: number;
+  sourceWorkspace: string;
+}
+
+export interface ListTasksFilter {
+  batchId?: string;
+  role?: string;
+  status?: TaskStatus;
+  limit?: number;
+}
+
+export interface ArtifactChunk {
+  name: string;
+  mimeType: string;
+  totalBytes: number;
+  offset: number;
+  returnedBytes: number;
+  eof: boolean;
+  content: string;
+}
+
+interface RawTaskRow {
+  run_id: string;
+  batch_id: string | null;
+  role: string;
+  status: string;
+  task: string;
+  request_json: string;
+  affinity_key: string;
+  priority: number;
+  attempts: number;
+  max_retries: number;
+  timeout_seconds: number;
+  pid: number | null;
+  pgid: number | null;
+  worktree_path: string | null;
+  source_workspace: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+  summary: string | null;
+  result_json: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  audit_json: string | null;
+  metrics_json: string | null;
+  artifacts_json: string | null;
+}
+
+function mapRow(row: RawTaskRow): TaskRecord {
+  return {
+    runId: row.run_id,
+    batchId: row.batch_id,
+    role: row.role,
+    status: row.status as TaskStatus,
+    task: row.task,
+    requestJson: row.request_json,
+    affinityKey: row.affinity_key,
+    priority: row.priority,
+    attempts: row.attempts,
+    maxRetries: row.max_retries,
+    timeoutSeconds: row.timeout_seconds,
+    pid: row.pid,
+    pgid: row.pgid,
+    worktreePath: row.worktree_path,
+    sourceWorkspace: row.source_workspace,
+    createdAt: row.created_at,
+    startedAt: row.started_at,
+    finishedAt: row.finished_at,
+    updatedAt: row.updated_at,
+    summary: row.summary,
+    resultJson: row.result_json,
+    errorCode: row.error_code,
+    errorMessage: row.error_message,
+    auditJson: row.audit_json,
+    metricsJson: row.metrics_json,
+    artifactsJson: row.artifacts_json,
+  };
+}
+
+export class StateStore {
+  private readonly db: DatabaseSync;
+  public readonly runsDir: string;
+  public readonly dbPath: string;
+
+  constructor(dbPath: string, runsDir: string) {
+    this.dbPath = dbPath;
+    this.runsDir = runsDir;
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    fs.mkdirSync(runsDir, { recursive: true });
+
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        run_id TEXT PRIMARY KEY,
+        batch_id TEXT,
+        role TEXT NOT NULL,
+        status TEXT NOT NULL,
+        task TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        affinity_key TEXT NOT NULL,
+        priority INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_retries INTEGER NOT NULL DEFAULT 0,
+        timeout_seconds INTEGER NOT NULL,
+        pid INTEGER,
+        pgid INTEGER,
+        worktree_path TEXT,
+        source_workspace TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT,
+        updated_at TEXT NOT NULL,
+        summary TEXT,
+        result_json TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        audit_json TEXT,
+        metrics_json TEXT,
+        artifacts_json TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+      CREATE INDEX IF NOT EXISTS idx_tasks_batch ON tasks(batch_id);
+      CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS task_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        ts TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        FOREIGN KEY (run_id) REFERENCES tasks(run_id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_events_run_id ON task_events(run_id, id);
+    `);
+  }
+
+  public close(): void {
+    this.db.close();
+  }
+
+  public getRunDir(runId: string): string {
+    return path.join(this.runsDir, runId);
+  }
+
+  public getArtifactsDir(runId: string): string {
+    return path.join(this.runsDir, runId, 'artifacts');
+  }
+
+  public ensureRunDirs(runId: string): { runDir: string; artifactsDir: string } {
+    const runDir = this.getRunDir(runId);
+    const artifactsDir = this.getArtifactsDir(runId);
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    return { runDir, artifactsDir };
+  }
+
+  public createTask(input: CreateTaskInput): TaskRecord {
+    const now = new Date().toISOString();
+    const { runDir } = this.ensureRunDirs(input.runId);
+    fs.writeFileSync(path.join(runDir, 'request.json'), input.requestJson, 'utf8');
+
+    const stmt = this.db.prepare(`
+      INSERT INTO tasks (
+        run_id, batch_id, role, status, task, request_json, affinity_key,
+        priority, attempts, max_retries, timeout_seconds, source_workspace,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+    `);
+    stmt.run(
+      input.runId,
+      input.batchId,
+      input.role,
+      input.task,
+      input.requestJson,
+      input.affinityKey,
+      input.priority,
+      input.maxRetries,
+      input.timeoutSeconds,
+      input.sourceWorkspace,
+      now,
+      now,
+    );
+
+    this.appendEvent(input.runId, 'status_changed', {
+      from: null,
+      to: 'queued',
+      role: input.role,
+    });
+
+    const created = this.getTask(input.runId);
+    if (!created) throw new Error(`Failed to reload newly created task ${input.runId}`);
+    return created;
+  }
+
+  public getTask(runId: string): TaskRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM tasks WHERE run_id = ?')
+      .get(runId) as unknown as RawTaskRow | undefined;
+    return row ? mapRow(row) : null;
+  }
+
+  public listTasks(filter: ListTasksFilter = {}): TaskRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (filter.batchId) {
+      clauses.push('batch_id = ?');
+      params.push(filter.batchId);
+    }
+    if (filter.role) {
+      clauses.push('role = ?');
+      params.push(filter.role);
+    }
+    if (filter.status) {
+      clauses.push('status = ?');
+      params.push(filter.status);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
+    params.push(limit);
+
+    const rows = this.db
+      .prepare(`SELECT * FROM tasks ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params) as unknown as RawTaskRow[];
+    return rows.map(mapRow);
+  }
+
+  public countByStatus(): Record<string, number> {
+    const rows = this.db
+      .prepare('SELECT status, COUNT(*) as cnt FROM tasks GROUP BY status')
+      .all() as unknown as Array<{ status: string; cnt: number }>;
+    const counts: Record<string, number> = {};
+    for (const r of rows) {
+      counts[r.status] = Number(r.cnt);
+    }
+    return counts;
+  }
+
+  public transitionStatus(
+    runId: string,
+    nextStatus: TaskStatus,
+    patch: {
+      attempts?: number;
+      pid?: number | null;
+      pgid?: number | null;
+      worktreePath?: string | null;
+      summary?: string | null;
+      result?: Record<string, unknown> | null;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      audit?: RunAuditRecord | null;
+      metrics?: TaskMetrics | null;
+      artifacts?: ArtifactEntry[] | null;
+    } = {},
+  ): TaskRecord | null {
+    const existing = this.getTask(runId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const sets: string[] = ['status = ?', 'updated_at = ?'];
+    const params: Array<string | number | null> = [nextStatus, now];
+
+    if (nextStatus === 'preparing' && !existing.startedAt) {
+      sets.push('started_at = ?');
+      params.push(now);
+    }
+    if (
+      nextStatus === 'succeeded' ||
+      nextStatus === 'failed' ||
+      nextStatus === 'cancelled' ||
+      nextStatus === 'timed_out'
+    ) {
+      sets.push('finished_at = ?');
+      params.push(now);
+    }
+
+    if (patch.attempts !== undefined) {
+      sets.push('attempts = ?');
+      params.push(patch.attempts);
+    }
+    if (patch.pid !== undefined) {
+      sets.push('pid = ?');
+      params.push(patch.pid);
+    }
+    if (patch.pgid !== undefined) {
+      sets.push('pgid = ?');
+      params.push(patch.pgid);
+    }
+    if (patch.worktreePath !== undefined) {
+      sets.push('worktree_path = ?');
+      params.push(patch.worktreePath);
+    }
+    if (patch.summary !== undefined) {
+      sets.push('summary = ?');
+      params.push(patch.summary);
+    }
+    if (patch.result !== undefined) {
+      const jsonStr = patch.result ? JSON.stringify(patch.result, null, 2) : null;
+      sets.push('result_json = ?');
+      params.push(jsonStr);
+      if (jsonStr) {
+        const { runDir } = this.ensureRunDirs(runId);
+        fs.writeFileSync(path.join(runDir, 'result.json'), jsonStr, 'utf8');
+      }
+    }
+    if (patch.errorCode !== undefined) {
+      sets.push('error_code = ?');
+      params.push(patch.errorCode);
+    }
+    if (patch.errorMessage !== undefined) {
+      sets.push('error_message = ?');
+      params.push(patch.errorMessage);
+    }
+    if (patch.audit !== undefined) {
+      sets.push('audit_json = ?');
+      params.push(patch.audit ? JSON.stringify(patch.audit) : null);
+    }
+    if (patch.metrics !== undefined) {
+      sets.push('metrics_json = ?');
+      params.push(patch.metrics ? JSON.stringify(patch.metrics) : null);
+    }
+    if (patch.artifacts !== undefined) {
+      sets.push('artifacts_json = ?');
+      params.push(patch.artifacts ? JSON.stringify(patch.artifacts) : null);
+    }
+
+    params.push(runId);
+    this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE run_id = ?`).run(...params);
+
+    this.appendEvent(runId, 'status_changed', {
+      from: existing.status,
+      to: nextStatus,
+      ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
+    });
+
+    return this.getTask(runId);
+  }
+
+  public updateProcessInfo(runId: string, pid: number | null, pgid: number | null): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE tasks SET pid = ?, pgid = ?, updated_at = ? WHERE run_id = ?')
+      .run(pid, pgid, now, runId);
+  }
+
+  public updateWorktreePath(runId: string, worktreePath: string | null): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE tasks SET worktree_path = ?, updated_at = ? WHERE run_id = ?')
+      .run(worktreePath, now, runId);
+  }
+
+  public appendEvent(
+    runId: string,
+    eventType: string,
+    payload: Record<string, unknown>,
+  ): void {
+    const ts = new Date().toISOString();
+    const payloadJson = JSON.stringify(payload);
+    this.db
+      .prepare(
+        'INSERT INTO task_events (run_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?)',
+      )
+      .run(runId, ts, eventType, payloadJson);
+
+    try {
+      const { runDir } = this.ensureRunDirs(runId);
+      const line = JSON.stringify({ ts, event: eventType, ...payload }) + '\n';
+      fs.appendFileSync(path.join(runDir, 'events.jsonl'), line, 'utf8');
+    } catch {
+      // Non-fatal if run dir was externally cleaned
+    }
+  }
+
+  public getEvents(
+    runId: string,
+    limit = 100,
+  ): Array<{ id: number; ts: string; eventType: string; payload: Record<string, unknown> }> {
+    const rows = this.db
+      .prepare(
+        'SELECT id, ts, event_type, payload_json FROM task_events WHERE run_id = ? ORDER BY id ASC LIMIT ?',
+      )
+      .all(runId, limit) as unknown as Array<{
+      id: number;
+      ts: string;
+      event_type: string;
+      payload_json: string;
+    }>;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      ts: r.ts,
+      eventType: r.event_type,
+      payload: JSON.parse(r.payload_json) as Record<string, unknown>,
+    }));
+  }
+
+  public async writeArtifact(
+    runId: string,
+    name: string,
+    content: string | Buffer,
+    mimeType = 'text/plain; charset=utf-8',
+  ): Promise<ArtifactEntry> {
+    const safeName = path.basename(name);
+    if (!safeName || safeName === '.' || safeName === '..') {
+      throw new Error(`Invalid artifact name: ${name}`);
+    }
+    const { artifactsDir } = this.ensureRunDirs(runId);
+    const fullPath = path.join(artifactsDir, safeName);
+    const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+    await fsp.writeFile(fullPath, buf);
+    const sha256 = createHash('sha256').update(buf).digest('hex');
+
+    return {
+      name: safeName,
+      relativePath: path.join('artifacts', safeName),
+      mimeType,
+      sizeBytes: buf.byteLength,
+      sha256,
+    };
+  }
+
+  public async readArtifactChunk(
+    runId: string,
+    artifactName: string,
+    offset = 0,
+    maxBytes = 32768,
+  ): Promise<ArtifactChunk> {
+    const runDir = path.resolve(this.getRunDir(runId));
+    let targetPath: string;
+    let mimeType = 'text/plain; charset=utf-8';
+
+    // Support top-level well-known run files (`worker.log`, `events.jsonl`, `result.json`, `request.json`)
+    // as well as named files inside `artifacts/`.
+    const safeBase = path.basename(artifactName);
+    const topLevelFiles = new Set(['worker.log', 'events.jsonl', 'result.json', 'request.json']);
+    if (topLevelFiles.has(safeBase) && artifactName === safeBase) {
+      targetPath = path.resolve(runDir, safeBase);
+      if (safeBase.endsWith('.json')) mimeType = 'application/json';
+    } else {
+      targetPath = path.resolve(runDir, 'artifacts', safeBase);
+    }
+
+    if (!targetPath.startsWith(runDir + path.sep)) {
+      throw new Error(`Artifact path escapes run directory: ${artifactName}`);
+    }
+
+    const stat = await fsp.stat(targetPath);
+    const safeOffset = Math.max(0, Math.min(offset, stat.size));
+    const safeLength = Math.max(1, Math.min(maxBytes, stat.size - safeOffset));
+
+    if (stat.size === 0 || safeOffset >= stat.size) {
+      return {
+        name: safeBase,
+        mimeType,
+        totalBytes: stat.size,
+        offset: safeOffset,
+        returnedBytes: 0,
+        eof: true,
+        content: '',
+      };
+    }
+
+    const fh = await fsp.open(targetPath, 'r');
+    try {
+      const buf = Buffer.alloc(safeLength);
+      const { bytesRead } = await fh.read(buf, 0, safeLength, safeOffset);
+      return {
+        name: safeBase,
+        mimeType,
+        totalBytes: stat.size,
+        offset: safeOffset,
+        returnedBytes: bytesRead,
+        eof: safeOffset + bytesRead >= stat.size,
+        content: buf.subarray(0, bytesRead).toString('utf8'),
+      };
+    } finally {
+      await fh.close();
+    }
+  }
+
+  /**
+   * Crash self-healing on Dispatcher startup:
+   * Scans tasks left in `preparing`, `running`, `validating`, or `retry_wait` from a previous
+   * crashed process, kills orphan process groups by recorded PGID, cleans up leftover worktrees,
+   * and marks them `failed (dispatcher_restarted)`.
+   */
+  public async recoverOrphanedTasks(
+    workspaceProvider: WorkspaceProvider,
+  ): Promise<string[]> {
+    const staleRows = this.db
+      .prepare(
+        `SELECT * FROM tasks WHERE status IN ('preparing', 'running', 'validating', 'retry_wait')`,
+      )
+      .all() as unknown as RawTaskRow[];
+
+    const recovered: string[] = [];
+    for (const row of staleRows) {
+      const task = mapRow(row);
+      if (task.pgid && task.pgid > 1) {
+        try {
+          process.kill(-task.pgid, 'SIGTERM');
+        } catch {
+          // Process group already gone
+        }
+        try {
+          process.kill(-task.pgid, 'SIGKILL');
+        } catch {
+          // Already exited
+        }
+      }
+      if (task.worktreePath) {
+        await workspaceProvider.cleanupStaleWorktree(
+          task.worktreePath,
+          task.sourceWorkspace,
+        );
+      }
+      this.transitionStatus(task.runId, 'failed', {
+        pid: null,
+        pgid: null,
+        worktreePath: null,
+        errorCode: 'dispatcher_restarted',
+        errorMessage:
+          'Task was interrupted by an unexpected dispatcher restart and recovered on startup.',
+      });
+      recovered.push(task.runId);
+    }
+    return recovered;
+  }
+}

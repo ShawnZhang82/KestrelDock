@@ -1,0 +1,32 @@
+{
+  "name": "kestreldock",
+  "version": "0.1.0",
+  "description": "Cloud-Steered, Local-Docked Multi-Agent Control Plane (MCP Dispatcher)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "kestreldock": "./dist/dispatcher/cli/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "clean": "rm -rf dist",
+    "test": "npm run build && node --test 'dist/tests/**/*.test.js'",
+    "test:live": "npm run build && KESTRELDOCK_LIVE=1 node --test dist/tests/integration/live-omlx.test.js",
+    "benchmark": "npm run build && node dist/dispatcher/cli/index.js benchmark",
+    "mcp": "node dist/dispatcher/cli/index.js mcp"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "yaml": "^2.7.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

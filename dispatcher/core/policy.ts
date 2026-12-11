@@ -1,0 +1,296 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { DispatchRequest, InferenceBackend, RoleDefinition } from './types.js';
+
+export class PolicyViolationError extends Error {
+  public readonly code: string;
+  public readonly violations: string[];
+
+  constructor(code: string, message: string, violations: string[] = []) {
+    super(message);
+    this.name = 'PolicyViolationError';
+    this.code = code;
+    this.violations = violations;
+  }
+}
+
+const ALLOWED_TOP_LEVEL_FIELDS = new Set([
+  'role',
+  'task',
+  'inputs',
+  'constraints',
+  'timeout_seconds',
+  'wait_seconds',
+  'batch_id',
+]);
+
+const ALLOWED_INPUT_FIELDS = new Set([
+  'workspace',
+  'base_revision',
+  'paths',
+  'tool',
+  'tool_args',
+  'extra',
+]);
+
+const ALLOWED_CONSTRAINT_FIELDS = new Set(['max_findings', 'focus', 'notes']);
+
+const FORBIDDEN_OVERRIDE_KEYS = new Set([
+  'systemprompt',
+  'system_prompt',
+  'soul',
+  'skills',
+  'skill_mode',
+  'tools',
+  'model',
+  'model_id',
+  'adapter',
+  'capability',
+  'data_policy',
+  'workdir',
+  'sandbox',
+  'sandbox_profile',
+  'write_access',
+  'backend',
+  'base_url',
+  'allow_nested_subagents',
+  'pre_pipeline',
+  'post_pipeline',
+  'result_schema',
+]);
+
+function scanForbiddenKeys(obj: unknown, prefix: string, hits: string[]): void {
+  if (!obj || typeof obj !== 'object') return;
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i++) {
+      scanForbiddenKeys(obj[i], `${prefix}[${i}]`, hits);
+    }
+    return;
+  }
+  for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+    const normalized = key.toLowerCase();
+    const fullPath = prefix ? `${prefix}.${key}` : key;
+    if (FORBIDDEN_OVERRIDE_KEYS.has(normalized)) {
+      hits.push(fullPath);
+    }
+    if (value && typeof value === 'object') {
+      scanForbiddenKeys(value, fullPath, hits);
+    }
+  }
+}
+
+export interface ValidatedDispatch {
+  request: DispatchRequest;
+  workspacePath: string;
+  effectiveTimeoutSeconds: number;
+  effectiveWaitSeconds: number;
+}
+
+/**
+ * Strictly validates an untrusted dispatch request from a cloud primary agent.
+ * Hard-blocks any attempt to override role policy, soul, skills, tools, model, or sandbox.
+ */
+export function validateDispatchRequest(
+  raw: unknown,
+  role: RoleDefinition,
+  options: { defaultWorkspace: string; maxWaitSeconds: number },
+): ValidatedDispatch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PolicyViolationError(
+      'invalid_request',
+      'Dispatch request must be a JSON object',
+    );
+  }
+
+  const record = raw as Record<string, unknown>;
+  const forbiddenHits: string[] = [];
+  scanForbiddenKeys(record, '', forbiddenHits);
+  if (forbiddenHits.length > 0) {
+    throw new PolicyViolationError(
+      'forbidden_override',
+      `Refused attempt to override protected role policy fields: ${forbiddenHits.join(', ')}`,
+      forbiddenHits,
+    );
+  }
+
+  const unknownTop = Object.keys(record).filter((k) => !ALLOWED_TOP_LEVEL_FIELDS.has(k));
+  if (unknownTop.length > 0) {
+    throw new PolicyViolationError(
+      'unknown_field',
+      `Disallowed top-level request fields: ${unknownTop.join(', ')}`,
+      unknownTop,
+    );
+  }
+
+  if (typeof record['role'] !== 'string' || record['role'].trim().length === 0) {
+    throw new PolicyViolationError('invalid_request', 'Field "role" must be a non-empty string');
+  }
+  if (typeof record['task'] !== 'string' || record['task'].trim().length === 0) {
+    throw new PolicyViolationError('invalid_request', 'Field "task" must be a non-empty string');
+  }
+
+  let validatedInputs: DispatchRequest['inputs'];
+  if (record['inputs'] !== undefined) {
+    if (
+      !record['inputs'] ||
+      typeof record['inputs'] !== 'object' ||
+      Array.isArray(record['inputs'])
+    ) {
+      throw new PolicyViolationError('invalid_request', 'Field "inputs" must be an object');
+    }
+    const inp = record['inputs'] as Record<string, unknown>;
+    const unknownInputFields = Object.keys(inp).filter((k) => !ALLOWED_INPUT_FIELDS.has(k));
+    if (unknownInputFields.length > 0) {
+      throw new PolicyViolationError(
+        'unknown_field',
+        `Disallowed fields in "inputs": ${unknownInputFields.join(', ')}`,
+        unknownInputFields,
+      );
+    }
+    if (inp['workspace'] !== undefined && typeof inp['workspace'] !== 'string') {
+      throw new PolicyViolationError('invalid_request', '"inputs.workspace" must be a string');
+    }
+    if (inp['base_revision'] !== undefined && typeof inp['base_revision'] !== 'string') {
+      throw new PolicyViolationError('invalid_request', '"inputs.base_revision" must be a string');
+    }
+    if (
+      inp['paths'] !== undefined &&
+      (!Array.isArray(inp['paths']) || !inp['paths'].every((p) => typeof p === 'string'))
+    ) {
+      throw new PolicyViolationError('invalid_request', '"inputs.paths" must be a string array');
+    }
+    if (inp['tool'] !== undefined && typeof inp['tool'] !== 'string') {
+      throw new PolicyViolationError('invalid_request', '"inputs.tool" must be a string');
+    }
+    if (
+      inp['tool_args'] !== undefined &&
+      (!inp['tool_args'] || typeof inp['tool_args'] !== 'object' || Array.isArray(inp['tool_args']))
+    ) {
+      throw new PolicyViolationError('invalid_request', '"inputs.tool_args" must be an object');
+    }
+
+    // If role is tool_worker, verify requested tool is in role.tools allowlist
+    if (role.adapter === 'tool_worker' && typeof inp['tool'] === 'string') {
+      if (!role.tools.includes(inp['tool'])) {
+        throw new PolicyViolationError(
+          'tool_not_allowed',
+          `Tool '${inp['tool']}' is not in role '${role.name}' allowlist: [${role.tools.join(', ')}]`,
+        );
+      }
+    }
+
+    validatedInputs = {
+      workspace: inp['workspace'] as string | undefined,
+      base_revision: inp['base_revision'] as string | undefined,
+      paths: inp['paths'] as string[] | undefined,
+      tool: inp['tool'] as string | undefined,
+      tool_args: inp['tool_args'] as Record<string, unknown> | undefined,
+      extra: inp['extra'] as Record<string, unknown> | undefined,
+    };
+  }
+
+  let validatedConstraints: DispatchRequest['constraints'];
+  if (record['constraints'] !== undefined) {
+    if (
+      !record['constraints'] ||
+      typeof record['constraints'] !== 'object' ||
+      Array.isArray(record['constraints'])
+    ) {
+      throw new PolicyViolationError('invalid_request', 'Field "constraints" must be an object');
+    }
+    const c = record['constraints'] as Record<string, unknown>;
+    const unknownConstraintFields = Object.keys(c).filter(
+      (k) => !ALLOWED_CONSTRAINT_FIELDS.has(k),
+    );
+    if (unknownConstraintFields.length > 0) {
+      throw new PolicyViolationError(
+        'unknown_field',
+        `Disallowed fields in "constraints": ${unknownConstraintFields.join(', ')}`,
+        unknownConstraintFields,
+      );
+    }
+    validatedConstraints = {
+      max_findings: typeof c['max_findings'] === 'number' ? c['max_findings'] : undefined,
+      focus: typeof c['focus'] === 'string' ? c['focus'] : undefined,
+      notes: typeof c['notes'] === 'string' ? c['notes'] : undefined,
+    };
+  }
+
+  // Enforce timeout_seconds ceiling
+  let effectiveTimeoutSeconds = role.timeout_seconds;
+  if (record['timeout_seconds'] !== undefined) {
+    if (
+      typeof record['timeout_seconds'] !== 'number' ||
+      !Number.isFinite(record['timeout_seconds']) ||
+      record['timeout_seconds'] <= 0
+    ) {
+      throw new PolicyViolationError(
+        'invalid_request',
+        '"timeout_seconds" must be a positive number',
+      );
+    }
+    if (record['timeout_seconds'] > role.timeout_seconds) {
+      throw new PolicyViolationError(
+        'timeout_exceeds_policy',
+        `Requested timeout_seconds (${record['timeout_seconds']}) exceeds role '${role.name}' ceiling (${role.timeout_seconds})`,
+      );
+    }
+    effectiveTimeoutSeconds = Math.floor(record['timeout_seconds']);
+  }
+
+  // Clamp wait_seconds
+  let effectiveWaitSeconds = 0;
+  if (record['wait_seconds'] !== undefined) {
+    if (
+      typeof record['wait_seconds'] !== 'number' ||
+      !Number.isFinite(record['wait_seconds']) ||
+      record['wait_seconds'] < 0
+    ) {
+      throw new PolicyViolationError(
+        'invalid_request',
+        '"wait_seconds" must be a non-negative number',
+      );
+    }
+    effectiveWaitSeconds = Math.min(record['wait_seconds'], options.maxWaitSeconds);
+  }
+
+  const workspacePath = path.resolve(validatedInputs?.workspace ?? options.defaultWorkspace);
+  if (!fs.existsSync(workspacePath) || !fs.statSync(workspacePath).isDirectory()) {
+    throw new PolicyViolationError(
+      'invalid_workspace',
+      `Workspace path does not exist or is not a directory: ${workspacePath}`,
+    );
+  }
+
+  const request: DispatchRequest = {
+    role: record['role'].trim(),
+    task: record['task'].trim(),
+    inputs: validatedInputs,
+    constraints: validatedConstraints,
+    timeout_seconds: effectiveTimeoutSeconds,
+    wait_seconds: effectiveWaitSeconds,
+    batch_id: typeof record['batch_id'] === 'string' ? record['batch_id'] : undefined,
+  };
+
+  return {
+    request,
+    workspacePath,
+    effectiveTimeoutSeconds,
+    effectiveWaitSeconds,
+  };
+}
+
+/**
+ * Hard routing guard: `local_only` roles MUST NEVER be dispatched to a non-local backend.
+ */
+export function assertDataPolicyCompliance(
+  role: RoleDefinition,
+  backend: InferenceBackend,
+): void {
+  if (role.data_policy === 'local_only' && !backend.isLocal) {
+    throw new PolicyViolationError(
+      'data_policy_violation',
+      `Role '${role.name}' enforces data_policy='local_only' and cannot route to non-local backend '${backend.name}' (${backend.baseUrl})`,
+    );
+  }
+}

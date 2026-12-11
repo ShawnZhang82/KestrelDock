@@ -1,0 +1,52 @@
+profile: cross-platform-llamacpp
+
+platform:
+  os: generic
+  sandbox_provider: none
+  workspace_provider: git_worktree_generic
+  resource_monitor: generic_os
+
+concurrency:
+  max_queue_size: 16
+  active_model_workers: 2
+  active_tool_workers: 4
+  degrade_on_warn_to: 1
+  degrade_on_critical_to: 1
+
+backends:
+  local_primary:
+    driver: llamacpp_openai
+    base_url: http://127.0.0.1:8080/v1
+    health_check: /v1/models
+    api_key: llamacpp-local
+    is_local: true
+    capabilities:
+      continuous_batching: slot_based
+      prefix_cache: slot_ram
+      dynamic_lora: false
+      native_grammar: true
+
+capability_bindings:
+  coding_fast:
+    backend: local_primary
+    model_id: local-gguf
+    adapter: null
+    reasoning_mode: "off"
+    max_context_tokens: 32768
+    max_output_tokens: 2048
+
+  coding_deep:
+    backend: local_primary
+    model_id: local-gguf
+    adapter: null
+    reasoning_mode: "medium"
+    max_context_tokens: 32768
+    max_output_tokens: 4096
+
+  general_research:
+    backend: local_primary
+    model_id: local-gguf
+    adapter: null
+    reasoning_mode: "off"
+    max_context_tokens: 32768
+    max_output_tokens: 4096

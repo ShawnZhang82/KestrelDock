@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "description": "KestrelDock Phase 0 cross-platform baseline benchmark sample set",
+  "samples": [
+    {
+      "id": "b_tool_snapshot",
+      "group": "baseline_b_tool",
+      "role": "tool_runner",
+      "task": "Capture tracked repository file tree and recent commit history",
+      "inputs": {
+        "tool": "repo_snapshot"
+      }
+    },
+    {
+      "id": "b_tool_rg_policy",
+      "group": "baseline_b_tool",
+      "role": "tool_runner",
+      "task": "Search all references to PolicyViolationError across dispatcher/",
+      "inputs": {
+        "tool": "rg_search",
+        "paths": ["dispatcher"],
+        "tool_args": {
+          "pattern": "PolicyViolationError"
+        }
+      }
+    },
+    {
+      "id": "b_tool_git_diff",
+      "group": "baseline_b_tool",
+      "role": "tool_runner",
+      "task": "Bundle current git status and diff against HEAD",
+      "inputs": {
+        "tool": "git_diff_bundle"
+      }
+    },
+    {
+      "id": "c_scout_policy",
+      "group": "experiment_c_local_model",
+      "role": "scout",
+      "task": "Locate where KestrelDock validates forbidden request override fields and report the file path, symbol name, and how nested keys are scanned.",
+      "inputs": {
+        "paths": ["dispatcher/core"]
+      }
+    },
+    {
+      "id": "c_scout_scheduler",
+      "group": "experiment_c_local_model",
+      "role": "scout",
+      "task": "Trace how TaskScheduler enforces bounded concurrency, resource pressure degradation, and starvation prevention.",
+      "inputs": {
+        "paths": ["dispatcher/core"]
+      }
+    },
+    {
+      "id": "c_reviewer_sandbox",
+      "group": "experiment_c_local_model",
+      "role": "reviewer",
+      "task": "Audit dispatcher/platforms/macos.ts for Seatbelt rule ordering, path escaping, and environment sanitization edge cases.",
+      "inputs": {
+        "paths": ["dispatcher/platforms/macos.ts"]
+      }
+    }
+  ],
+  "thinking_prompts": [
+    {
+      "id": "think_state_machine",
+      "prompt": "A task dispatcher uses SQLite WAL and spawns detached child processes. List the 3 highest-risk failure modes during an unexpected SIGKILL of the dispatcher and the exact invariant needed to recover cleanly on restart. Be concise."
+    },
+    {
+      "id": "think_prefix_cache",
+      "prompt": "Why does inserting a per-run timestamp or run_id into the system prompt destroy KV prefix cache hit rates across concurrent workers, and how does a 3-tier L1/L2/L3 prompt layout avoid it? Answer in 4 bullet points."
+    },
+    {
+      "id": "think_seatbelt_order",
+      "prompt": "In macOS Seatbelt profiles where last-matching-rule wins, what goes wrong if (deny file-write* (subpath workdir)) appears after (allow file-write* (subpath runDir)) when runDir is inside workdir? Give the exact rule ordering fix in 3 sentences."
+    }
+  ]
+}

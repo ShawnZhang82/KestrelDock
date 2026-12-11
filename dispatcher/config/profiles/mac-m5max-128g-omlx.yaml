@@ -1,0 +1,61 @@
+profile: mac-m5max-128g-omlx
+
+platform:
+  os: macos
+  sandbox_provider: macos_seatbelt
+  workspace_provider: git_worktree_apfs
+  resource_monitor: macos_unified_mem
+
+concurrency:
+  max_queue_size: 32
+  active_model_workers: 4
+  active_tool_workers: 6
+  degrade_on_warn_to: 2
+  degrade_on_critical_to: 1
+
+backends:
+  local_primary:
+    driver: omlx_openai
+    base_url: http://127.0.0.1:8800/v1
+    health_check: /v1/models
+    api_key: omlx-local
+    is_local: true
+    capabilities:
+      continuous_batching: true
+      prefix_cache: paged_ssd
+      dynamic_lora: true
+      native_grammar: false
+
+capability_bindings:
+  coding_fast:
+    backend: local_primary
+    model_id: Qwen4-35B-A3B-Uncensored-MLX-AD-8bit
+    adapter: null
+    reasoning_mode: "off"
+    max_context_tokens: 32768
+    max_output_tokens: 2048
+
+  coding_deep:
+    backend: local_primary
+    model_id: Qwen4-35B-A3B-Uncensored-MLX-AD-8bit
+    adapter: null
+    reasoning_mode: "medium"
+    thinking_budget: 4096
+    max_context_tokens: 65536
+    max_output_tokens: 4096
+
+  general_research:
+    backend: local_primary
+    model_id: Qwen4-35B-A3B-Uncensored-MLX-AD-8bit
+    adapter: null
+    reasoning_mode: "off"
+    max_context_tokens: 65536
+    max_output_tokens: 4096
+
+  vision_inspect:
+    backend: local_primary
+    model_id: Qwen4-35B-A3B-Uncensored-MLX-AD-8bit
+    adapter: null
+    reasoning_mode: "off"
+    max_context_tokens: 32768
+    max_output_tokens: 2048

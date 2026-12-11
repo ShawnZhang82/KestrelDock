@@ -1,0 +1,25 @@
+version: 3
+
+paths:
+  runs_dir: ./runs
+  workspaces_dir: ./workspaces
+  roles_registry: ./roles/registry.yaml
+  sqlite_db: ./runs/state.sqlite
+
+dispatcher:
+  default_profile: mac-m5max-128g-omlx
+  default_queue_timeout_seconds: 600
+  max_wait_seconds: 25
+  poll_hint_ms: 1500
+  max_starvation_ms: 30000
+  graceful_kill_timeout_ms: 3000
+  artifact_default_chunk_bytes: 32768
+  artifact_max_chunk_bytes: 131072
+  structured_output_mode: extract_markdown # "extract_markdown" (Mode B) | "direct_json"
+
+concurrency:
+  max_queue_size: 32
+  active_model_workers: 2
+  active_tool_workers: 4
+  degrade_on_warn_to: 1
+  degrade_on_critical_to: 1

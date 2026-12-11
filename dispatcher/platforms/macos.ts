@@ -1,0 +1,220 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type {
+  PlatformProvider,
+  PressureLevel,
+  ResourceMonitor,
+  ResourceSnapshot,
+  SandboxProvider,
+  SandboxWrapOptions,
+  SandboxWrappedCommand,
+} from '../core/types.js';
+import { GitWorktreeWorkspaceProvider, sanitizeWorkerEnv } from './generic.js';
+
+const execFileAsync = promisify(execFile);
+
+function escapeSeatbeltPath(p: string): string {
+  return p.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function safeRealpath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/**
+ * macOS Seatbelt (sandbox-exec) SandboxProvider.
+ * Enforces OS-kernel read-only filesystem isolation and outbound network lockdown
+ * (loopback only for local inference engines).
+ */
+export class MacOSSandboxProvider implements SandboxProvider {
+  public readonly name = 'macos_seatbelt';
+  private readonly seatbeltBin = '/usr/bin/sandbox-exec';
+
+  public async isAvailable(): Promise<boolean> {
+    if (process.platform !== 'darwin') return false;
+    try {
+      await fsp.access(this.seatbeltBin, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async wrapCommand(
+    command: string,
+    args: string[],
+    options: SandboxWrapOptions,
+  ): Promise<SandboxWrappedCommand> {
+    const available = await this.isAvailable();
+    if (!available) {
+      throw new Error(
+        `macOS sandbox-exec is unavailable at ${this.seatbeltBin}; refusing to silently downgrade sandbox`,
+      );
+    }
+
+    const runDirReal = safeRealpath(options.runDir);
+    const workdirReal = safeRealpath(options.workdir);
+    const sandboxTmpDir = path.join(runDirReal, 'tmp');
+    await fsp.mkdir(sandboxTmpDir, { recursive: true });
+
+    const writablePaths: string[] = [runDirReal];
+
+    if (
+      options.profile === 'worktree_rw_no_net' ||
+      options.profile === 'workspace_test_no_net'
+    ) {
+      writablePaths.push(workdirReal);
+    }
+
+    const writableClauses = Array.from(new Set(writablePaths))
+      .map((p) => `  (subpath "${escapeSeatbeltPath(p)}")`)
+      .join('\n');
+
+    // Default-allow read/exec for system libs, node/pi runtime, and repo reads,
+    // while strictly denying all file writes outside allowed paths and denying
+    // all external network access (loopback + unix sockets only).
+    // Note: Seatbelt evaluates rules last-match-wins, so deny workdir BEFORE allowing runDir.
+    const profileLines = [
+      '(version 1)',
+      '(allow default)',
+      '(deny file-write*)',
+      ...(options.profile === 'readonly_local_only'
+        ? [`(deny file-write* (subpath "${escapeSeatbeltPath(workdirReal)}"))`]
+        : []),
+      '(allow file-write*',
+      writableClauses,
+      '  (literal "/dev/null")',
+      '  (literal "/dev/zero")',
+      '  (literal "/dev/tty")',
+      '  (literal "/dev/dtracehelper")',
+      ')',
+      '(deny network-outbound)',
+      '(allow network-outbound',
+      '  (remote ip "localhost:*")',
+      '  (remote unix-socket)',
+      ')',
+      '(deny network-inbound)',
+      '(allow network-inbound',
+      '  (local ip "localhost:*")',
+      ')',
+    ];
+
+    const profileText = `${profileLines.join('\n')}\n`;
+    const profileFile = path.join(runDirReal, 'seatbelt.sb');
+    await fsp.mkdir(runDirReal, { recursive: true });
+    await fsp.writeFile(profileFile, profileText, 'utf8');
+
+    return {
+      command: this.seatbeltBin,
+      args: ['-f', profileFile, command, ...args],
+      env: sanitizeWorkerEnv({
+        TMPDIR: sandboxTmpDir,
+        TMP: sandboxTmpDir,
+        TEMP: sandboxTmpDir,
+        ...options.env,
+      }),
+      sandboxed: true,
+      sandboxType: `macos_seatbelt:${options.profile}`,
+    };
+  }
+}
+
+export class MacOSWorkspaceProvider extends GitWorktreeWorkspaceProvider {
+  constructor() {
+    super('git_worktree_apfs');
+  }
+
+  /**
+   * APFS Copy-on-Write clone helper for Phase 3 dependency reuse (node_modules, .venv).
+   */
+  public async cloneDependencyCow(srcDir: string, destDir: string): Promise<boolean> {
+    try {
+      await fsp.access(srcDir);
+      await execFileAsync('cp', ['-cR', srcDir, destDir], { timeout: 15000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * macOS Unified Memory pressure monitor via `memory_pressure -Q`.
+ */
+export class MacOSResourceMonitor implements ResourceMonitor {
+  public readonly name = 'macos_unified_mem';
+
+  public async sample(): Promise<ResourceSnapshot> {
+    const totalBytes = os.totalmem();
+    const freeBytes = os.freemem();
+
+    try {
+      const { stdout } = await execFileAsync('memory_pressure', ['-Q'], {
+        timeout: 3000,
+      });
+      const match = stdout.match(/System-wide memory free percentage:\s*(\d+)%/i);
+      if (match?.[1]) {
+        const freePct = Number.parseInt(match[1], 10);
+        const usedRatio = Number(((100 - freePct) / 100).toFixed(4));
+        let pressureLevel: PressureLevel = 'normal';
+        if (freePct <= 10) {
+          pressureLevel = 'critical';
+        } else if (freePct <= 22) {
+          pressureLevel = 'warn';
+        }
+        return {
+          pressureLevel,
+          timestamp: new Date().toISOString(),
+          memoryUsedRatio: usedRatio,
+          freeBytes: Math.round((totalBytes * freePct) / 100),
+          totalBytes,
+          detail: `memory_pressure free=${freePct}%`,
+        };
+      }
+    } catch {
+      // Fallback to os.freemem below
+    }
+
+    const usedRatio = totalBytes > 0 ? (totalBytes - freeBytes) / totalBytes : 0;
+    const pressureLevel: PressureLevel =
+      usedRatio >= 0.92 ? 'critical' : usedRatio >= 0.82 ? 'warn' : 'normal';
+
+    return {
+      pressureLevel,
+      timestamp: new Date().toISOString(),
+      memoryUsedRatio: Number(usedRatio.toFixed(4)),
+      freeBytes,
+      totalBytes,
+      detail: 'fallback os.freemem',
+    };
+  }
+}
+
+export function createMacOSPlatformProvider(useSeatbelt: boolean): PlatformProvider {
+  return {
+    os: 'macos',
+    sandbox: useSeatbelt
+      ? new MacOSSandboxProvider()
+      : {
+          name: 'none',
+          isAvailable: async () => true,
+          wrapCommand: async (command, args, options) => ({
+            command,
+            args,
+            env: sanitizeWorkerEnv(options.env),
+            sandboxed: false,
+            sandboxType: 'none',
+          }),
+        },
+    workspace: new MacOSWorkspaceProvider(),
+    resources: new MacOSResourceMonitor(),
+  };
+}

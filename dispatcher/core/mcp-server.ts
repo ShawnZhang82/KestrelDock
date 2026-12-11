@@ -1,0 +1,379 @@
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type Tool,
+} from '@modelcontextprotocol/sdk/types.js';
+import type { KestrelDockDispatcher } from './dispatcher.js';
+import { PolicyViolationError } from './policy.js';
+import { QueueBackpressureError } from './scheduler.js';
+import type { TaskStatus } from './types.js';
+
+function jsonText(payload: unknown): { content: Array<{ type: 'text'; text: string }> } {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+  };
+}
+
+function errorResult(
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): { isError: true; content: Array<{ type: 'text'; text: string }> } {
+  return {
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify(
+          { error: { code, message, ...(details ? { details } : {}) } },
+          null,
+          2,
+        ),
+      },
+    ],
+  };
+}
+
+export function buildMcpToolDefinitions(dispatcher: KestrelDockDispatcher): Tool[] {
+  const enabledRoles = dispatcher.registry
+    .listAll()
+    .filter((r) => r.enabled)
+    .map((r) => `${r.name} (${r.adapter}${r.capability ? `:${r.capability}` : ''})`)
+    .join(', ');
+
+  return [
+    {
+      name: 'dispatch_task',
+      description:
+        `Submit a task to a registered KestrelDock local role (${enabledRoles}). ` +
+        'Supports optional wait_seconds (0-25s) long-polling so short tasks return directly without polling. ' +
+        'Role policy, soul, skills, tools, model, and sandbox are strictly locked by the local registry and cannot be overridden.',
+      inputSchema: {
+        type: 'object',
+        required: ['role', 'task'],
+        additionalProperties: false,
+        properties: {
+          role: {
+            type: 'string',
+            description: 'Registered enabled role name (e.g., scout, reviewer, tool_runner).',
+          },
+          task: {
+            type: 'string',
+            description: 'Clear task objective for the local sub-agent or deterministic tool.',
+          },
+          inputs: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              workspace: {
+                type: 'string',
+                description: 'Absolute path to target workspace directory (defaults to KestrelDock workspace).',
+              },
+              base_revision: {
+                type: 'string',
+                description: 'Optional git revision/commit for immutable read-only snapshot or diff base.',
+              },
+              paths: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Optional focus file/directory paths relative to workspace.',
+              },
+              tool: {
+                type: 'string',
+                description: 'For tool_runner role: deterministic tool name (git_diff_bundle, rg_search, repo_snapshot).',
+              },
+              tool_args: {
+                type: 'object',
+                description: 'Optional arguments for deterministic tool (e.g. { "pattern": "foo" } for rg_search).',
+              },
+              extra: {
+                type: 'object',
+                description: 'Optional additional task input metadata.',
+              },
+            },
+          },
+          constraints: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              max_findings: { type: 'integer', minimum: 1 },
+              focus: { type: 'string' },
+              notes: { type: 'string' },
+            },
+          },
+          timeout_seconds: {
+            type: 'integer',
+            minimum: 5,
+            description: 'Optional timeout cap (cannot exceed role registry ceiling).',
+          },
+          wait_seconds: {
+            type: 'number',
+            minimum: 0,
+            maximum: 25,
+            description: 'Optional long-poll wait duration (0-25s) before returning current task state.',
+          },
+          batch_id: {
+            type: 'string',
+            description: 'Optional batch identifier for grouping related tasks.',
+          },
+        },
+      },
+    },
+    {
+      name: 'dispatch_batch',
+      description:
+        'Submit multiple tasks in a single batch. Each task is individually policy-validated and scheduled under bounded concurrency. Returns batch_id and run_ids.',
+      inputSchema: {
+        type: 'object',
+        required: ['tasks'],
+        additionalProperties: false,
+        properties: {
+          batch_id: { type: 'string' },
+          tasks: {
+            type: 'array',
+            minItems: 1,
+            items: { type: 'object' },
+          },
+        },
+      },
+    },
+    {
+      name: 'wait_for_tasks',
+      description:
+        'Long-poll wait for one or more run_ids until mode ("any" | "all") reaches a terminal state or timeout_seconds (<= 25) elapses.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_ids'],
+        additionalProperties: false,
+        properties: {
+          run_ids: {
+            type: 'array',
+            minItems: 1,
+            items: { type: 'string' },
+          },
+          mode: {
+            type: 'string',
+            enum: ['any', 'all'],
+            default: 'all',
+          },
+          timeout_seconds: {
+            type: 'number',
+            minimum: 0,
+            maximum: 25,
+            default: 25,
+          },
+        },
+      },
+    },
+    {
+      name: 'get_task',
+      description:
+        'Fetch task status, queue position, suggested poll interval, structured result summary, audit metadata, metrics, and artifact index.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+        },
+      },
+    },
+    {
+      name: 'list_tasks',
+      description: 'List tasks filtered optionally by batch_id, role, or status.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          batch_id: { type: 'string' },
+          role: { type: 'string' },
+          status: {
+            type: 'string',
+            enum: [
+              'queued',
+              'preparing',
+              'running',
+              'validating',
+              'retry_wait',
+              'succeeded',
+              'failed',
+              'cancelled',
+              'timed_out',
+            ],
+          },
+          limit: { type: 'integer', minimum: 1, maximum: 200 },
+        },
+      },
+    },
+    {
+      name: 'cancel_task',
+      description:
+        'Cancel a queued task or terminate a running worker and its entire process group.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+        },
+      },
+    },
+    {
+      name: 'get_artifact',
+      description:
+        'Read a paginated byte chunk of a run artifact (e.g., report.md, git-diff-bundle.md, rg-matches.txt, worker.log, events.jsonl, result.json).',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id', 'name'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+          name: { type: 'string' },
+          offset: { type: 'integer', minimum: 0, default: 0 },
+          max_bytes: { type: 'integer', minimum: 512, maximum: 131072 },
+        },
+      },
+    },
+  ];
+}
+
+export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): Server {
+  const server = new Server(
+    {
+      name: 'kestreldock',
+      version: '0.1.0',
+    },
+    {
+      capabilities: {
+        tools: {},
+      },
+    },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    return {
+      tools: buildMcpToolDefinitions(dispatcher),
+    };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const toolName = request.params.name;
+    const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+
+    try {
+      switch (toolName) {
+        case 'dispatch_task': {
+          const view = await dispatcher.dispatchTask(args);
+          return jsonText(view);
+        }
+
+        case 'dispatch_batch': {
+          const tasks = args['tasks'];
+          const batchId =
+            typeof args['batch_id'] === 'string' ? args['batch_id'] : undefined;
+          const res = await dispatcher.dispatchBatch(tasks as unknown[], batchId);
+          return jsonText(res);
+        }
+
+        case 'wait_for_tasks': {
+          const runIds = Array.isArray(args['run_ids'])
+            ? args['run_ids'].filter((x): x is string => typeof x === 'string')
+            : [];
+          if (runIds.length === 0) {
+            return errorResult('invalid_request', 'run_ids must be a non-empty string array');
+          }
+          const mode = args['mode'] === 'any' ? 'any' : 'all';
+          const timeoutSeconds =
+            typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : 25;
+          const res = await dispatcher.waitForTasks(runIds, mode, timeoutSeconds);
+          return jsonText(res);
+        }
+
+        case 'get_task': {
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+          if (!runId) return errorResult('invalid_request', 'Missing run_id');
+          const task = dispatcher.getTask(runId);
+          if (!task) return errorResult('not_found', `Task not found: ${runId}`);
+          return jsonText(task);
+        }
+
+        case 'list_tasks': {
+          const tasks = dispatcher.listTasks({
+            batchId: typeof args['batch_id'] === 'string' ? args['batch_id'] : undefined,
+            role: typeof args['role'] === 'string' ? args['role'] : undefined,
+            status: typeof args['status'] === 'string' ? (args['status'] as TaskStatus) : undefined,
+            limit: typeof args['limit'] === 'number' ? args['limit'] : undefined,
+          });
+          return jsonText({ tasks });
+        }
+
+        case 'cancel_task': {
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+          if (!runId) return errorResult('invalid_request', 'Missing run_id');
+          const res = await dispatcher.cancelTask(runId);
+          if (!res) return errorResult('not_found', `Task not found: ${runId}`);
+          return jsonText(res);
+        }
+
+        case 'get_artifact': {
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+          const name = typeof args['name'] === 'string' ? args['name'] : '';
+          if (!runId || !name) {
+            return errorResult('invalid_request', 'Both run_id and name are required');
+          }
+          const offset = typeof args['offset'] === 'number' ? args['offset'] : 0;
+          const maxBytes = typeof args['max_bytes'] === 'number' ? args['max_bytes'] : undefined;
+          const chunk = await dispatcher.getArtifact(runId, name, offset, maxBytes);
+          return jsonText(chunk);
+        }
+
+        default:
+          return errorResult('unknown_tool', `Unknown MCP tool: ${toolName}`);
+      }
+    } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        return errorResult(err.code, err.message, { violations: err.violations });
+      }
+      if (err instanceof QueueBackpressureError) {
+        return errorResult(err.code, err.message);
+      }
+      return errorResult(
+        'internal_error',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  });
+
+  return server;
+}
+
+export async function runMcpStdioServer(dispatcher: KestrelDockDispatcher): Promise<void> {
+  const { recoveredRunIds } = await dispatcher.init();
+  if (recoveredRunIds.length > 0) {
+    process.stderr.write(
+      `[kestreldock] Recovered ${recoveredRunIds.length} orphaned task(s): ${recoveredRunIds.join(', ')}\n`,
+    );
+  }
+
+  const server = createKestrelDockMcpServer(dispatcher);
+  const transport = new StdioServerTransport();
+
+  const cleanup = () => {
+    dispatcher.shutdown();
+  };
+  process.once('SIGINT', () => {
+    cleanup();
+    process.exit(0);
+  });
+  process.once('SIGTERM', () => {
+    cleanup();
+    process.exit(0);
+  });
+
+  await server.connect(transport);
+  process.stderr.write(
+    `[kestreldock] MCP stdio server ready (profile=${dispatcher.config.profileName}, sandbox=${dispatcher.platform.sandbox.name})\n`,
+  );
+}

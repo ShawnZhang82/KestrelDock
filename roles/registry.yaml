@@ -1,0 +1,113 @@
+version: 3
+
+roles:
+  tool_runner:
+    enabled: true
+    adapter: tool_worker
+    capability: null
+    data_policy: local_only
+    soul: roles/tool_runner/SOUL.md
+    skill_mode: explicit_only
+    skills: []
+    tools: [git_diff_bundle, rg_search, repo_snapshot]
+    sandbox_profile: readonly_local_only
+    write_access: none
+    allow_nested_subagents: false
+    idempotent: true
+    max_retries: 1
+    timeout_seconds: 120
+    max_turns: 1
+    result_schema: schemas/tool-runner-result.json
+
+  scout:
+    enabled: true
+    adapter: pi_worker
+    capability: coding_fast
+    data_policy: local_only
+    soul: roles/scout/SOUL.md
+    skill_mode: explicit_only
+    skills: []
+    tools: [read, grep, find, ls]
+    sandbox_profile: readonly_local_only
+    write_access: none
+    allow_nested_subagents: false
+    idempotent: true
+    max_retries: 1
+    timeout_seconds: 180
+    max_turns: 8
+    result_schema: schemas/scout-result.json
+
+  reviewer:
+    enabled: true
+    adapter: pi_worker
+    capability: coding_deep
+    data_policy: local_only
+    pre_pipeline:
+      - tool: git_diff_bundle
+    soul: roles/reviewer/SOUL.md
+    skill_mode: explicit_only
+    skills:
+      - roles/reviewer/skills/code-review
+    tools: [read, grep, find, ls]
+    sandbox_profile: readonly_local_only
+    write_access: none
+    allow_nested_subagents: false
+    idempotent: true
+    max_retries: 1
+    timeout_seconds: 300
+    max_turns: 8
+    result_schema: schemas/reviewer-result.json
+
+  tester:
+    enabled: false
+    adapter: hybrid_two_stage
+    capability: coding_deep
+    data_policy: local_only
+    soul: roles/scout/SOUL.md
+    skill_mode: explicit_only
+    skills: []
+    tools: [read, grep, find]
+    sandbox_profile: workspace_test_no_net
+    write_access: artifacts_only
+    allow_nested_subagents: false
+    idempotent: true
+    max_retries: 1
+    timeout_seconds: 600
+    max_turns: 3
+    result_schema: schemas/scout-result.json
+
+  writer:
+    enabled: false
+    adapter: pi_worker
+    capability: coding_deep
+    data_policy: local_only
+    soul: roles/scout/SOUL.md
+    skill_mode: explicit_only
+    skills: []
+    tools: [read, grep, find, edit, write, bash]
+    sandbox_profile: worktree_rw_no_net
+    write_access: isolated_worktree
+    allow_nested_subagents: false
+    idempotent: false
+    max_retries: 0
+    timeout_seconds: 600
+    max_turns: 10
+    result_schema: schemas/scout-result.json
+
+  researcher:
+    enabled: false
+    adapter: generic_agent
+    capability: general_research
+    data_policy: local_only
+    soul: roles/scout/SOUL.md
+    skill_mode: explicit_only
+    skills: []
+    tools: [read]
+    sandbox_profile: readonly_local_only
+    write_access: artifacts_only
+    allow_nested_subagents: false
+    idempotent: true
+    max_retries: 1
+    timeout_seconds: 300
+    max_turns: 4
+    result_schema: schemas/scout-result.json
