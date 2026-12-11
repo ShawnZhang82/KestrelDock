@@ -5,9 +5,9 @@ workspaces/
 *.sqlite-wal
 *.sqlite-shm
 
-# Local model weights & LoRA adapters (never commit large binary weights)
-models/
-adapters/
+# Local model weights & LoRA adapters (root-level only; never ignore dispatcher/adapters/)
+/models/
+/adapters/
 *.safetensors
 *.gguf
 *.bin

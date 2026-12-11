@@ -1,0 +1,340 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PolicyViolationError } from '../core/policy.js';
+import type { StateStore } from '../core/state-store.js';
+import type {
+  WorkerAdapter,
+  WorkerExecutionContext,
+  WorkerExecutionOutput,
+} from '../core/types.js';
+
+function killProcessGroup(pgid: number, graceMs = 2000): void {
+  if (pgid <= 1) return;
+  try {
+    process.kill(-pgid, 'SIGTERM');
+  } catch {
+    return;
+  }
+  const timer = setTimeout(() => {
+    try {
+      process.kill(-pgid, 'SIGKILL');
+    } catch {
+      // already dead
+    }
+  }, graceMs);
+  timer.unref();
+}
+
+function validateSafeRelativePaths(workdir: string, paths?: string[]): string[] {
+  if (!paths || paths.length === 0) return [];
+  const base = path.resolve(workdir);
+  const safe: string[] = [];
+  for (const rel of paths) {
+    if (rel.startsWith('-') || rel.includes('\0')) {
+      throw new PolicyViolationError(
+        'invalid_test_path',
+        `Rejected unsafe test path argument: ${rel}`,
+      );
+    }
+    const resolved = path.resolve(base, rel);
+    if (resolved !== base && !resolved.startsWith(base + path.sep)) {
+      throw new PolicyViolationError(
+        'invalid_test_path',
+        `Test path escapes workspace boundary: ${rel}`,
+      );
+    }
+    safe.push(rel);
+  }
+  return safe;
+}
+
+export function resolveAllowlistedTestCommand(
+  ctx: WorkerExecutionContext,
+): { command: string; args: string[]; display: string } {
+  const profileKey = ctx.role.tool_command_profile ?? 'project_test';
+  const profile = ctx.toolCommandProfiles?.[profileKey];
+  if (!profile) {
+    throw new PolicyViolationError(
+      'command_profile_missing',
+      `Test command profile '${profileKey}' is not configured in system.base.yaml`,
+    );
+  }
+
+  const requestedKey =
+    typeof ctx.request.inputs?.tool_args?.['command_profile'] === 'string'
+      ? ctx.request.inputs.tool_args['command_profile']
+      : undefined;
+
+  let argv: string[] | undefined;
+  let chosenKey = requestedKey;
+
+  if (requestedKey) {
+    argv = profile.commands[requestedKey];
+    if (!argv || argv.length === 0) {
+      throw new PolicyViolationError(
+        'command_not_allowed',
+        `Test command_profile '${requestedKey}' is not in allowlist [${Object.keys(profile.commands).join(', ')}]`,
+      );
+    }
+  } else if (profile.allow_auto_detect) {
+    const workdir = ctx.workspace.workdir;
+    if (fs.existsSync(path.join(workdir, 'package.json'))) {
+      chosenKey = 'node_npm_test';
+      argv = profile.commands['node_npm_test'] ?? ['npm', 'test'];
+    } else if (
+      fs.existsSync(path.join(workdir, 'pyproject.toml')) ||
+      fs.existsSync(path.join(workdir, 'pytest.ini'))
+    ) {
+      chosenKey = 'python_pytest';
+      argv = profile.commands['python_pytest'] ?? ['pytest', '-q'];
+    } else if (fs.existsSync(path.join(workdir, 'go.mod'))) {
+      chosenKey = 'go_test';
+      argv = profile.commands['go_test'] ?? ['go', 'test', './...'];
+    } else if (fs.existsSync(path.join(workdir, 'Cargo.toml'))) {
+      chosenKey = 'rust_cargo_test';
+      argv = profile.commands['rust_cargo_test'] ?? ['cargo', 'test'];
+    }
+  }
+
+  if (!argv || argv.length === 0) {
+    throw new PolicyViolationError(
+      'command_not_detected',
+      `Could not auto-detect a test command for workspace ${ctx.workspace.workdir}; specify inputs.tool_args.command_profile from [${Object.keys(profile.commands).join(', ')}]`,
+    );
+  }
+
+  const safePaths = validateSafeRelativePaths(
+    ctx.workspace.workdir,
+    ctx.request.inputs?.paths,
+  );
+  const finalArgs = [...argv.slice(1)];
+  if (safePaths.length > 0) {
+    if (chosenKey === 'node_npm_test') {
+      finalArgs.push('--', ...safePaths);
+    } else {
+      finalArgs.push(...safePaths);
+    }
+  }
+
+  const command = argv[0]!;
+  return {
+    command,
+    args: finalArgs,
+    display: [command, ...finalArgs].join(' '),
+  };
+}
+
+/**
+ * Two-stage Tester adapter:
+ * - Stage 1 (Deterministic, Zero Model): runs allowlisted test command inside
+ *   `workspace_test_no_net` OS sandbox. If exit code === 0, succeeds immediately with 0 model calls.
+ * - Stage 2 (On Failure Only): feeds truncated failure log into read-only failure adapter
+ *   (`PiWorkerAdapter` without bash/write) to diagnose root causes and suggest fixes.
+ */
+export class HybridTwoStageAdapter implements WorkerAdapter {
+  public readonly name = 'hybrid_two_stage' as const;
+  public readonly kind = 'model' as const;
+  private readonly stateStore: StateStore;
+  private readonly failureAdapter: WorkerAdapter;
+  private readonly gracefulKillMs: number;
+
+  constructor(
+    stateStore: StateStore,
+    failureAdapter: WorkerAdapter,
+    options: { gracefulKillMs?: number } = {},
+  ) {
+    this.stateStore = stateStore;
+    this.failureAdapter = failureAdapter;
+    this.gracefulKillMs = options.gracefulKillMs ?? 3000;
+  }
+
+  public async execute(ctx: WorkerExecutionContext): Promise<WorkerExecutionOutput> {
+    const start = Date.now();
+    const resolved = resolveAllowlistedTestCommand(ctx);
+
+    ctx.onEvent({
+      type: 'tester_stage1_start',
+      command: resolved.display,
+      sandboxProfile: ctx.role.sandbox_profile,
+    });
+
+    const wrapped = await ctx.platform.sandbox.wrapCommand(
+      resolved.command,
+      resolved.args,
+      {
+        profile: ctx.role.sandbox_profile,
+        workdir: ctx.workspace.workdir,
+        runDir: ctx.runDir,
+      },
+    );
+
+    const workerLogPath = path.join(ctx.runDir, 'worker.log');
+    const logStream = fs.createWriteStream(workerLogPath, { flags: 'a' });
+    const outputChunks: string[] = [];
+
+    const stage1 = await new Promise<{ code: number; signal: NodeJS.Signals | null }>(
+      (resolve, reject) => {
+        const child = spawn(wrapped.command, wrapped.args, {
+          cwd: ctx.workspace.workdir,
+          env: wrapped.env,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+
+        const pid = child.pid ?? 0;
+        const pgid = pid;
+        if (pid > 0) ctx.onPid(pid, pgid);
+
+        const onAbort = () => killProcessGroup(pgid, this.gracefulKillMs);
+        if (ctx.signal.aborted) onAbort();
+        else ctx.signal.addEventListener('abort', onAbort, { once: true });
+
+        child.stdout.on('data', (chunk: Buffer) => {
+          const text = chunk.toString('utf8');
+          outputChunks.push(text);
+          logStream.write(text);
+        });
+
+        child.stderr.on('data', (chunk: Buffer) => {
+          const text = chunk.toString('utf8');
+          outputChunks.push(text);
+          logStream.write(text);
+        });
+
+        child.on('error', (err) => {
+          ctx.signal.removeEventListener('abort', onAbort);
+          logStream.end();
+          reject(err);
+        });
+
+        child.on('close', (code, signal) => {
+          ctx.signal.removeEventListener('abort', onAbort);
+          logStream.end();
+          resolve({ code: code ?? 1, signal });
+        });
+      },
+    );
+
+    if (ctx.signal.aborted) {
+      throw new Error('Tester Stage 1 execution aborted');
+    }
+
+    const fullLog = outputChunks.join('');
+    const testLogArtifact = await this.stateStore.writeArtifact(
+      ctx.runId,
+      'test-output.log',
+      fullLog || '(no test output)',
+      'text/plain; charset=utf-8',
+    );
+
+    const stage1Ms = Date.now() - start;
+    ctx.onEvent({
+      type: 'tester_stage1_end',
+      exitCode: stage1.code,
+      passed: stage1.code === 0,
+      durationMs: stage1Ms,
+    });
+
+    // FAST PATH: All tests green -> ZERO local model calls!
+    if (stage1.code === 0) {
+      const structuredResult: Record<string, unknown> = {
+        passed: true,
+        command: resolved.display,
+        exit_code: 0,
+        summary: `All tests passed (${resolved.display}) in ${stage1Ms}ms with zero model calls.`,
+        failed_tests: [],
+        root_causes: [],
+        suggested_fixes: [],
+      };
+      return {
+        rawText: fullLog,
+        structuredResult,
+        artifacts: [testLogArtifact],
+        metrics: {
+          runtimeMs: stage1Ms,
+          turns: 1,
+          toolCalls: 1,
+          modelCalls: 0,
+        },
+        sandboxed: wrapped.sandboxed,
+        sandboxType: wrapped.sandboxType,
+      };
+    }
+
+    // STAGE 2: Tests failed -> invoke read-only failure analysis adapter (no bash/write!)
+    ctx.onEvent({
+      type: 'tester_stage2_start',
+      failureAdapter: this.failureAdapter.name,
+      exitCode: stage1.code,
+    });
+
+    const tailLimit = 14000;
+    const clippedLog =
+      fullLog.length > tailLimit
+        ? `... [truncated ${fullLog.length - tailLimit} leading chars] ...\n${fullLog.slice(-tailLimit)}`
+        : fullLog;
+
+    const stage2Context = [
+      ctx.prePipelineSummaryText,
+      '## Stage 1 Deterministic Test Failure',
+      `- Command: \`${resolved.display}\``,
+      `- Exit Code: ${stage1.code}`,
+      '',
+      '### Test Output (Tail)',
+      '```',
+      clippedLog.trim() || '(empty output)',
+      '```',
+      '',
+      'Investigate the root cause using your read-only tools and report:',
+      `- passed: false`,
+      `- command: "${resolved.display}"`,
+      `- exit_code: ${stage1.code}`,
+      '- exact failed_tests, root_causes (file path + line), and suggested_fixes.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    // Enforce read-only sandbox for Stage 2 LLM triage
+    const stage2Role = {
+      ...ctx.role,
+      sandbox_profile: 'readonly_local_only' as const,
+      write_access: 'none' as const,
+    };
+
+    const stage2Output = await this.failureAdapter.execute({
+      ...ctx,
+      role: stage2Role,
+      prePipelineSummaryText: stage2Context,
+    });
+
+    ctx.onEvent({
+      type: 'tester_stage2_end',
+      turns: stage2Output.metrics.turns ?? 0,
+      modelCalls: stage2Output.metrics.modelCalls ?? 0,
+    });
+
+    // If Stage 2 already returned structuredResult, normalize command/exit_code/passed facts
+    const structured = stage2Output.structuredResult
+      ? {
+          ...stage2Output.structuredResult,
+          passed: false,
+          command: resolved.display,
+          exit_code: stage1.code,
+        }
+      : undefined;
+
+    return {
+      rawText: stage2Output.rawText,
+      structuredResult: structured,
+      artifacts: [testLogArtifact, ...stage2Output.artifacts],
+      metrics: {
+        ...stage2Output.metrics,
+        runtimeMs: Date.now() - start,
+        toolCalls: 1 + (stage2Output.metrics.toolCalls ?? 0),
+      },
+      sandboxed: wrapped.sandboxed || stage2Output.sandboxed,
+      sandboxType: `${wrapped.sandboxType} -> ${stage2Output.sandboxType}`,
+    };
+  }
+}
