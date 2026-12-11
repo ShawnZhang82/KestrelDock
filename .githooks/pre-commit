@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[kestreldock pre-commit] Running typecheck & build..."
+npm run typecheck
+npm run build
+echo "[kestreldock pre-commit] OK"

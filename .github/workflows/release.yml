@@ -1,0 +1,71 @@
+name: Release & Package
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Pack & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - name: Ensure ripgrep (rg) is available
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y ripgrep
+          fi
+
+      - name: Install, typecheck, build & test
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Pack tarball & generate SHA256SUMS
+        id: pack
+        run: |
+          TARBALL=$(npm pack --silent)
+          sha256sum "$TARBALL" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+
+          mkdir -p /tmp/kestreldock-release-smoke
+          npm install --prefix /tmp/kestreldock-release-smoke "./$TARBALL"
+          (cd /tmp && /tmp/kestreldock-release-smoke/node_modules/.bin/kestreldock roles)
+
+      - name: Create GitHub Release with package assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          TARBALL="${{ steps.pack.outputs.tarball }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$TARBALL" SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" "$TARBALL" SHA256SUMS.txt \
+              --title "KestrelDock $TAG" \
+              --generate-notes
+          fi
+
+      - name: Publish to npm registry (optional when NPM_TOKEN secret is set)
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.NPM_TOKEN != '' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public

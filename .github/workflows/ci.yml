@@ -1,0 +1,69 @@
+name: CI (Build, Test & Pack)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }} / Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: ['22']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Ensure ripgrep (rg) is available
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              sudo apt-get update && sudo apt-get install -y ripgrep
+            elif [ "$RUNNER_OS" = "macOS" ]; then
+              brew install ripgrep
+            fi
+          fi
+          rg --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build & run offline test suite
+        run: npm test
+
+      - name: Pack npm tarball and smoke-test standalone install
+        run: |
+          TARBALL=$(npm pack --silent)
+          echo "Packed tarball: $TARBALL"
+          mkdir -p /tmp/kestreldock-pack-smoke
+          npm install --prefix /tmp/kestreldock-pack-smoke "./$TARBALL"
+          /tmp/kestreldock-pack-smoke/node_modules/.bin/kestreldock --help >/dev/null
+          (cd /tmp && /tmp/kestreldock-pack-smoke/node_modules/.bin/kestreldock roles)
+
+      - name: Upload built package artifact
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kestreldock-npm-package
+          path: kestreldock-*.tgz
+          retention-days: 14

@@ -3,6 +3,7 @@
 > **Cloud-Steered, Local-Docked Multi-Agent Control Plane**  
 > 云端主控规划 · 本地受控执行 · 跨平台可插拔推理与多 Agent 调度框架
 
+[![CI](https://github.com/ShawnZhang82/KestrelDock/actions/workflows/ci.yml/badge.svg)](https://github.com/ShawnZhang82/KestrelDock/actions/workflows/ci.yml)
 [![Status](https://img.shields.io/badge/status-phase--0..4%20complete-brightgreen)](./docs/ARCHITECTURE.md)
 [![Protocol](https://img.shields.io/badge/protocol-MCP-purple)](./docs/ARCHITECTURE.md#7-mcp-协议与任务状态机)
 [![Architecture](https://img.shields.io/badge/docs-Architecture%20v3.0-green)](./docs/ARCHITECTURE.md)
@@ -119,6 +120,26 @@ kestreldock review-patch <run_id>   # 可选：派发 Reviewer 交叉复核
 kestreldock approve <run_id> --note "LGTM"
 # 或 kestreldock reject <run_id> --note "Discard"
 ```
+
+---
+
+## 自动化提交、CI 与打包发布
+
+仓库已配置本地钩子脚本与 GitHub Actions 流水线：
+
+```bash
+# 启用本地 pre-commit 钩子（每次 commit 自动运行 typecheck + build）
+npm run hooks:install
+
+# 一键校验并提交推送（自动依次执行 typecheck -> npm test -> npm pack --dry-run -> commit -> push）
+npm run ship -- "feat: your change summary"
+
+# 一键升版打 Tag 并触发 GitHub Release 自动编译打包（生成 .tgz 与 SHA256SUMS.txt）
+npm run release -- patch   # 可选 patch | minor | major | 0.2.0；支持 --dry-run 预演
+```
+
+- **CI 流水线（[ci.yml](./.github/workflows/ci.yml)）**：每次 push / PR 自动在 `ubuntu-latest` 与 `macos-latest` 上执行类型检查、编译、全量单测、`npm pack` 独立安装冒烟，并上传 `.tgz` 构建产物。
+- **自动发版（[release.yml](./.github/workflows/release.yml)）**：推送 `v*.*.*` Tag 后自动构建并发布 GitHub Release（附带可直装的 `kestreldock-<version>.tgz` 及 `SHA256SUMS.txt`；若仓库配置了 `NPM_TOKEN` Secret 还会自动发布到 npm）。
 
 ---
 

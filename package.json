@@ -26,6 +26,9 @@
     "benchmark": "npm run build && node dist/dispatcher/cli/index.js benchmark",
     "web": "npm run build && node dist/dispatcher/cli/index.js web",
     "install:antigravity": "npm run build && node dist/dispatcher/cli/index.js install antigravity",
+    "hooks:install": "git config core.hooksPath .githooks && chmod +x .githooks/pre-commit",
+    "ship": "node scripts/ship.mjs",
+    "release": "node scripts/release.mjs",
     "mcp": "node dist/dispatcher/cli/index.js mcp"
   },
   "dependencies": {

@@ -129,6 +129,17 @@ When the \`kestreldock\` MCP tools are available, prefer offloading bounded, rep
 - Always use \`wait_seconds\` on \`dispatch_task\` or \`dispatch_batch\` + \`wait_for_tasks\` instead of polling \`get_task\` in a tight loop.
 `;
 
+function readPackageVersion(projectRoot: string): string {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'),
+    ) as { version?: string };
+    return pkg.version ?? '0.1.0';
+  } catch {
+    return '0.1.0';
+  }
+}
+
 export async function installClientIntegration(
   options: InstallOptions,
 ): Promise<InstallResult> {
@@ -155,7 +166,7 @@ export async function installClientIntegration(
       displayName: 'KestrelDock',
       description:
         'Cloud-steered, local-docked multi-agent MCP control plane for sandboxed local scouting, code review, two-stage testing, isolated worktree edits, local RAG research, and privacy-preserving UI inspection.',
-      version: '0.1.0',
+      version: readPackageVersion(options.config.projectRoot),
       repository: 'https://github.com/ShawnZhang82/KestrelDock',
       suggestedPrompts: [
         'Use KestrelDock scout to map the architecture and key entry points of this repository',
