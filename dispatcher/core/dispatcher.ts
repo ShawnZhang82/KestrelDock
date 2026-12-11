@@ -1083,7 +1083,6 @@ export class KestrelDockDispatcher {
           this.scheduler.notifyTerminal(params.runId, 'failed');
         });
     }, backoffMs);
-    timer.unref();
     this.retryTimers.set(params.runId, timer);
     return true;
   }

@@ -157,7 +157,6 @@ export class TaskScheduler {
       };
       const onTerminal = () => finish(true);
       const timer = setTimeout(() => finish(isAlreadyTerminal()), timeoutMs);
-      timer.unref();
       this.events.once(`terminal:${runId}`, onTerminal);
       if (isAlreadyTerminal()) finish(true);
     });
@@ -196,7 +195,6 @@ export class TaskScheduler {
         }
       };
       const timer = setTimeout(() => finish(isSatisfied()), timeoutMs);
-      timer.unref();
       this.events.on('terminal:any', onAny);
       if (isSatisfied()) finish(true);
     });
