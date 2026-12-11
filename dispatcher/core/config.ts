@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import type { BackendConfig, CapabilityBinding, StructuredOutputMode } from './types.js';
@@ -149,19 +150,44 @@ export interface LoadConfigOptions {
   profilePath?: string;
 }
 
+function isKestrelDockRoot(dir: string): boolean {
+  return (
+    fs.existsSync(path.join(dir, 'dispatcher', 'config', 'system.base.yaml')) &&
+    fs.existsSync(path.join(dir, 'roles', 'registry.yaml'))
+  );
+}
+
+/**
+ * Resolves the KestrelDock installation root so global CLI (`kestreldock`) and
+ * MCP servers work cleanly regardless of the caller's current working directory.
+ */
 export function resolveProjectRoot(startDir?: string): string {
-  let current = path.resolve(startDir ?? process.env['KESTRELDOCK_HOME'] ?? process.cwd());
-  for (let i = 0; i < 6; i++) {
-    if (
-      fs.existsSync(path.join(current, 'dispatcher', 'config', 'system.base.yaml')) &&
-      fs.existsSync(path.join(current, 'roles', 'registry.yaml'))
-    ) {
-      return current;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
+  const candidates: string[] = [];
+  if (startDir) candidates.push(path.resolve(startDir));
+  if (process.env['KESTRELDOCK_HOME']) {
+    candidates.push(path.resolve(process.env['KESTRELDOCK_HOME']));
   }
+  candidates.push(path.resolve(process.cwd()));
+
+  // Package install root derived from this module's location (supports dist/ and src/)
+  const thisDir = path.dirname(fileURLToPath(import.meta.url));
+  candidates.push(
+    path.resolve(thisDir, '..', '..'),
+    path.resolve(thisDir, '..', '..', '..'),
+  );
+
+  for (const base of candidates) {
+    let current = base;
+    for (let i = 0; i < 6; i++) {
+      if (isKestrelDockRoot(current)) {
+        return current;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+
   return path.resolve(startDir ?? process.cwd());
 }
 

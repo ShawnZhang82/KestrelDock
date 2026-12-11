@@ -7,6 +7,12 @@ import {
   type BenchmarkSuiteName,
 } from '../core/benchmark.js';
 import { KestrelDockDispatcher } from '../core/dispatcher.js';
+import {
+  installClientIntegration,
+  SUPPORTED_INSTALL_TARGETS,
+  uninstallClientIntegration,
+  type InstallTarget,
+} from '../core/installer.js';
 import { runMcpStdioServer } from '../core/mcp-server.js';
 import type { TaskStatus } from '../core/types.js';
 import { KestrelDockWebServer } from '../web/server.js';
@@ -96,7 +102,10 @@ Commands:
   web                         Start lightweight local Web observability dashboard
     --port <n>                HTTP port (default: 8787)
     --host <addr>             Bind host (default: 127.0.0.1, loopback-only by default)
-  antigravity-config          Print ready-to-paste Antigravity MCP server JSON configuration
+  install <target>            One-command setup for MCP clients (antigravity|gemini|claude|cursor|kimi|mcp)
+    --dry-run                 Preview target files without writing to disk
+  uninstall <target>          Safely remove KestrelDock entry for a target client
+  antigravity-config          Print ready-to-paste MCP server JSON configuration
 
 Global options:
   --profile <name>            Override hardware/backend profile (default from system.base.yaml)
@@ -492,6 +501,43 @@ async function main(): Promise<void> {
       case 'benchmark':
         await cmdBenchmark(dispatcher, parsed.flags, asJson);
         break;
+      case 'install': {
+        const targetRaw = parsed.positionals[0] as InstallTarget | undefined;
+        if (!targetRaw || !SUPPORTED_INSTALL_TARGETS.includes(targetRaw)) {
+          throw new Error(
+            `install requires <target> in [${SUPPORTED_INSTALL_TARGETS.join(' | ')}]`,
+          );
+        }
+        const res = await installClientIntegration({
+          target: targetRaw,
+          config: dispatcher.config,
+          dryRun: boolFlag(parsed.flags, 'dry-run'),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(res.summary);
+          for (const f of res.filesWritten) {
+            console.log(`  - ${f}`);
+          }
+        }
+        break;
+      }
+      case 'uninstall': {
+        const targetRaw = parsed.positionals[0] as InstallTarget | undefined;
+        if (!targetRaw || !SUPPORTED_INSTALL_TARGETS.includes(targetRaw)) {
+          throw new Error(
+            `uninstall requires <target> in [${SUPPORTED_INSTALL_TARGETS.join(' | ')}]`,
+          );
+        }
+        const res = await uninstallClientIntegration({ target: targetRaw });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(res.summary);
+        }
+        break;
+      }
       case 'antigravity-config':
         cmdAntigravityConfig(dispatcher);
         break;

@@ -9,6 +9,14 @@
   "bin": {
     "kestreldock": "./dist/dispatcher/cli/index.js"
   },
+  "files": [
+    "dist",
+    "dispatcher/config",
+    "roles",
+    "schemas",
+    "docs/AGENT_SKILL.md",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -17,6 +25,7 @@
     "test:live": "npm run build && KESTRELDOCK_LIVE=1 node --test dist/tests/integration/live-omlx.test.js",
     "benchmark": "npm run build && node dist/dispatcher/cli/index.js benchmark",
     "web": "npm run build && node dist/dispatcher/cli/index.js web",
+    "install:antigravity": "npm run build && node dist/dispatcher/cli/index.js install antigravity",
     "mcp": "node dist/dispatcher/cli/index.js mcp"
   },
   "dependencies": {

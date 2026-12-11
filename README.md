@@ -65,51 +65,59 @@
 前置条件：Node.js `>=22.5`（使用内置 `node:sqlite`）、`git`、`rg`、`pi` CLI，以及本地推理引擎（如 `oMLX` / `vLLM` / `llama.cpp`）。
 
 ```bash
-# 1. 安装依赖并编译
+# 1. 安装依赖、编译并全局注册 kestreldock 命令
 npm install
 npm run build
+npm link
 
-# 2. 检查后端健康、内存压力与注册角色
-node dist/dispatcher/cli/index.js status
-node dist/dispatcher/cli/index.js roles
+# 2. 一行命令接入你使用的主 Agent 客户端（按需选一个或多个，安全合并原有配置）
+kestreldock install antigravity   # 生成原生 Antigravity 插件包（MCP + Skill + Rule，支持 UI 一键开关）
+# kestreldock install gemini      # 合并进 ~/.gemini/settings.json
+# kestreldock install claude      # 合并进 ~/.claude.json
+# kestreldock install cursor      # 合并进 ~/.cursor/mcp.json
+# kestreldock install kimi        # 合并进 ~/.kimi/mcp.json
+# kestreldock install mcp         # 合并进全局 ~/.gemini/config/mcp_config.json
 
-# 3. 运行离线单元测试（策略防覆盖 / SQLite WAL / 并发背压 / macOS Seatbelt / Benchmark）
+# 3. 检查后端健康、内存压力与注册角色（在任意目录均可用）
+kestreldock status
+kestreldock roles
+
+# 4. 运行离线单元测试（37 项覆盖策略 / SQLite WAL / 并发 / 沙箱 / Tester / Writer / 审批 / 安装器）
 npm test
 
-# 4. 运行 Phase 0 真机基准标定（输出 report.json 与 report.md）
-npm run benchmark -- --suite all --concurrency 1,2,4
+# 5. 运行 Phase 0 真机基准标定（输出 report.json 与 report.md）
+kestreldock benchmark --suite all --concurrency 1,2,4
 
-# 5. 启动本地轻量 Web 观测看板（默认仅监听 127.0.0.1:8787）
-npm run web
-
-# 6. 生成 Antigravity / MCP 客户端配置片段
-node dist/dispatcher/cli/index.js antigravity-config
+# 6. 启动本地轻量 Web 观测与审批看板（默认仅监听 127.0.0.1:8787）
+kestreldock web
 ```
+
+> 卸载某个客户端的接入配置同样只需一行：`kestreldock uninstall <antigravity|gemini|claude|cursor|kimi|mcp>`（仅移除 `kestreldock` 条目，不影响其他 MCP Server）。
 
 也可以通过 CLI 直接试跑各角色：
 
 ```bash
 # 零模型确定性工具
-node dist/dispatcher/cli/index.js dispatch --role tool_runner --task "Snapshot repo" --tool repo_snapshot --sync
+kestreldock dispatch --role tool_runner --task "Snapshot repo" --tool repo_snapshot --sync
 
 # 两段式 Tester（测试全绿 0 模型；失败时自动唤醒本地模型只读归因）
-node dist/dispatcher/cli/index.js dispatch --role tester --task "Run project unit tests" --sync
+kestreldock dispatch --role tester --task "Run project unit tests" --sync
 
 # 本地 Scout 角色（macOS Seatbelt 只读断网沙箱 + Pi + oMLX）
-node dist/dispatcher/cli/index.js dispatch --role scout --task "Locate policy validation entry points" --paths dispatcher/core --sync
+kestreldock dispatch --role scout --task "Locate policy validation entry points" --paths dispatcher/core --sync
 
 # 知识库研究（local_rag_retrieve 前置检索 + 纯净 Base 模型 GenericAgentAdapter）
-node dist/dispatcher/cli/index.js dispatch --role researcher --task "Summarize four-layer abstraction" --paths docs/ARCHITECTURE.md --sync
+kestreldock dispatch --role researcher --task "Summarize four-layer abstraction" --paths docs/ARCHITECTURE.md --sync
 
 # 本地多模态 UI 检查（local_only，敏感截图不出本机，直连本地 VLM）
-node dist/dispatcher/cli/index.js dispatch --role ui_inspector --task "Check screenshot for layout issues" --paths path/to/screenshot.png --sync
+kestreldock dispatch --role ui_inspector --task "Check screenshot for layout issues" --paths path/to/screenshot.png --sync
 
 # 受控 Writer 角色（独立 git worktree + APFS CoW + 自动范围/测试验签 + 人工审批合入）
-node dist/dispatcher/cli/index.js dispatch --role writer --task "Fix bug in src/foo.ts" --paths src/foo.ts --sync
-node dist/dispatcher/cli/index.js diff <run_id>
-node dist/dispatcher/cli/index.js review-patch <run_id>   # 可选：派发 Reviewer 交叉复核
-node dist/dispatcher/cli/index.js approve <run_id> --note "LGTM"
-# 或 node dist/dispatcher/cli/index.js reject <run_id> --note "Discard"
+kestreldock dispatch --role writer --task "Fix bug in src/foo.ts" --paths src/foo.ts --sync
+kestreldock diff <run_id>
+kestreldock review-patch <run_id>   # 可选：派发 Reviewer 交叉复核
+kestreldock approve <run_id> --note "LGTM"
+# 或 kestreldock reject <run_id> --note "Discard"
 ```
 
 ---
