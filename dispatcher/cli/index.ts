@@ -82,6 +82,10 @@ Commands:
     --limit <n>               Max rows (default: 20)
   logs <run_id> [-f] [--raw]  Inspect events.jsonl (or worker.log with --raw); -f follows live
   cancel <run_id>             Cancel a queued/running task and kill its process group
+  diff <run_id>               Preview Writer patch.diff, changed files, and approval status
+  review-patch <run_id>       Launch read-only Reviewer cross-check against a Writer worktree
+  approve <run_id> [--note]   Apply Writer patch.diff to main workspace and remove worktree
+  reject <run_id> [--note]    Reject Writer patch and discard isolated worktree
   benchmark                   Run Phase 0 calibration & baseline suite (smoke/concurrency/thinking/e2e)
     --suite <list>            Comma-separated suites or "all" (default: smoke,concurrency,thinking)
     --concurrency <1,2,4>     Concurrency levels to sweep (default: 1,2,4)
@@ -440,6 +444,48 @@ async function main(): Promise<void> {
         if (!runId) throw new Error('cancel requires <run_id>');
         const res = await dispatcher.cancelTask(runId);
         if (!res) throw new Error(`Task not found: ${runId}`);
+        console.log(JSON.stringify(res, null, 2));
+        break;
+      }
+      case 'diff': {
+        const runId = parsed.positionals[0];
+        if (!runId) throw new Error('diff requires <run_id>');
+        const preview = await dispatcher.getPatchPreview(runId);
+        if (asJson) {
+          console.log(JSON.stringify(preview, null, 2));
+        } else {
+          console.log(
+            `Run: ${preview.run_id} | Role: ${preview.role} | Status: ${preview.status} | Approval: ${preview.approval_status ?? 'n/a'}`,
+          );
+          console.log(`Changed files (${preview.changed_files.length}): ${preview.changed_files.join(', ') || '(none)'}`);
+          console.log('');
+          console.log(preview.patch_diff || '(empty diff)');
+        }
+        break;
+      }
+      case 'review-patch': {
+        const runId = parsed.positionals[0];
+        if (!runId) throw new Error('review-patch requires <run_id>');
+        await dispatcher.init();
+        const review = await dispatcher.requestReviewForWriter(runId);
+        console.log(JSON.stringify(review, null, 2));
+        break;
+      }
+      case 'approve': {
+        const runId = parsed.positionals[0];
+        if (!runId) throw new Error('approve requires <run_id>');
+        const res = await dispatcher.approveAndMerge(runId, {
+          note: strFlag(parsed.flags, 'note'),
+        });
+        console.log(JSON.stringify(res, null, 2));
+        break;
+      }
+      case 'reject': {
+        const runId = parsed.positionals[0];
+        if (!runId) throw new Error('reject requires <run_id>');
+        const res = await dispatcher.rejectPatch(runId, {
+          note: strFlag(parsed.flags, 'note'),
+        });
         console.log(JSON.stringify(res, null, 2));
         break;
       }

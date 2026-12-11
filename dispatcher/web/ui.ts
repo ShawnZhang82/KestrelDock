@@ -102,6 +102,35 @@ export function renderDashboardHtml(): string {
     button:hover { border-color: var(--accent); }
     button.danger { color: var(--err); border-color: rgba(248,81,73,0.45); }
     button.danger:hover { background: rgba(248,81,73,0.12); }
+    button.primary { color: var(--ok); border-color: rgba(63,185,80,0.5); }
+    button.primary:hover { background: rgba(63,185,80,0.14); }
+    .diff-view {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 0;
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow-x: auto;
+      margin-top: 10px;
+    }
+    .diff-line { padding: 1px 12px; white-space: pre; }
+    .diff-add { background: rgba(63,185,80,0.15); color: #aff5b4; }
+    .diff-del { background: rgba(248,81,73,0.16); color: #ffdcd7; }
+    .diff-hunk { background: rgba(88,166,255,0.12); color: #79c0ff; }
+    .diff-meta { color: var(--muted); font-weight: 600; }
+    .approval-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 12px;
+    }
     .task-list {
       flex: 1;
       overflow-y: auto;
@@ -258,6 +287,7 @@ export function renderDashboardHtml(): string {
       </div>
       <div class="tabs" id="tabBar" style="display:none;">
         <button class="tab active" data-tab="overview">Overview &amp; Result</button>
+        <button class="tab" data-tab="diff">Diff &amp; Approval</button>
         <button class="tab" data-tab="events">Events</button>
         <button class="tab" data-tab="logs">Worker Log</button>
         <button class="tab" data-tab="artifacts">Artifacts</button>
@@ -278,6 +308,7 @@ export function renderDashboardHtml(): string {
       activeArtifact: null,
       artifactText: '',
       workerLogText: '',
+      diffPreview: null,
       taskStream: null,
     };
 
@@ -362,6 +393,23 @@ export function renderDashboardHtml(): string {
         const left = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
         left.appendChild(el('span', { class: 'badge purple' }, t.role));
         left.appendChild(el('span', { class: 'badge ' + statusClass(t.status) }, t.status));
+        if (t.approval_status) {
+          left.appendChild(
+            el(
+              'span',
+              {
+                class:
+                  'badge ' +
+                  (t.approval_status === 'approved'
+                    ? 'ok'
+                    : t.approval_status === 'rejected'
+                      ? 'err'
+                      : 'warn'),
+              },
+              t.approval_status
+            )
+          );
+        }
         const dur = t.metrics && t.metrics.totalMs ? t.metrics.totalMs + 'ms' : '';
         head.appendChild(left);
         head.appendChild(el('span', { class: 'run-id' }, dur));
@@ -437,6 +485,78 @@ export function renderDashboardHtml(): string {
         body.appendChild(el('pre', {}, JSON.stringify(t.result, null, 2)));
         body.appendChild(el('strong', {}, 'Audit Metadata'));
         body.appendChild(el('pre', {}, JSON.stringify(t.audit, null, 2)));
+      } else if (state.activeTab === 'diff') {
+        const dp = state.diffPreview;
+        if (!dp) {
+          body.appendChild(el('div', { class: 'empty' }, 'Loading diff preview...'));
+          return;
+        }
+        const box = el('div', { class: 'approval-box' });
+        const info = el('div');
+        info.appendChild(
+          el(
+            'div',
+            {},
+            'Approval Status: ' + (dp.approval_status || 'n/a') +
+              ' · Changed Files: ' + (dp.changed_files.length)
+          )
+        );
+        if (dp.review_run_id) {
+          const revBtn = el(
+            'button',
+            { style: 'margin-top:6px;', onclick: () => selectTask(dp.review_run_id) },
+            'Open Reviewer Run: ' + dp.review_run_id
+          );
+          info.appendChild(revBtn);
+        }
+        box.appendChild(info);
+
+        if (dp.approval_status === 'pending_approval') {
+          const btnGroup = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' });
+          btnGroup.appendChild(
+            el('button', { onclick: () => triggerReview(t.run_id) }, 'Run Reviewer Cross-Check')
+          );
+          btnGroup.appendChild(
+            el(
+              'button',
+              { class: 'primary', onclick: () => approveTask(t.run_id) },
+              'Approve & Apply Patch'
+            )
+          );
+          btnGroup.appendChild(
+            el(
+              'button',
+              { class: 'danger', onclick: () => rejectTask(t.run_id) },
+              'Reject & Discard'
+            )
+          );
+          box.appendChild(btnGroup);
+        }
+        body.appendChild(box);
+
+        if (dp.changed_files.length > 0) {
+          body.appendChild(el('strong', {}, 'Changed Files: ' + dp.changed_files.join(', ')));
+        }
+
+        const diffBox = el('div', { class: 'diff-view' });
+        if (!dp.patch_diff) {
+          diffBox.appendChild(el('div', { class: 'empty' }, 'No patch.diff generated for this task.'));
+        } else {
+          for (const line of dp.patch_diff.split('\\n')) {
+            let cls = 'diff-line';
+            if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git')) {
+              cls += ' diff-meta';
+            } else if (line.startsWith('@@')) {
+              cls += ' diff-hunk';
+            } else if (line.startsWith('+')) {
+              cls += ' diff-add';
+            } else if (line.startsWith('-')) {
+              cls += ' diff-del';
+            }
+            diffBox.appendChild(el('div', { class: cls }, line));
+          }
+        }
+        body.appendChild(diffBox);
       } else if (state.activeTab === 'events') {
         const lines = (detail.events || []).map((e) =>
           e.ts + '  [' + e.eventType + ']  ' + JSON.stringify(e.payload)
@@ -549,10 +669,69 @@ export function renderDashboardHtml(): string {
       state.selectedRunId = runId;
       state.artifactText = '';
       state.workerLogText = '';
+      state.diffPreview = null;
       renderTaskList();
       await refreshSelected(runId);
       await loadWorkerLog(runId);
+      await loadDiffPreview(runId);
       openTaskStream(runId);
+    }
+
+    async function loadDiffPreview(runId) {
+      const res = await fetch('/api/tasks/' + encodeURIComponent(runId) + '/diff');
+      if (res.ok) {
+        state.diffPreview = await res.json();
+        if (state.activeTab === 'diff') renderDetail();
+      }
+    }
+
+    async function triggerReview(runId) {
+      const res = await fetch('/api/tasks/' + encodeURIComponent(runId) + '/review', {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert('Review failed: ' + (data.error ? data.error.message : res.status));
+        return;
+      }
+      await fetchAll();
+      await loadDiffPreview(runId);
+    }
+
+    async function approveTask(runId) {
+      if (!confirm('Apply patch.diff from ' + runId + ' to the main workspace and clean up the isolated worktree?')) {
+        return;
+      }
+      const res = await fetch('/api/tasks/' + encodeURIComponent(runId) + '/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: 'Approved via KestrelDock Web Dashboard' }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert('Approve failed: ' + (data.error ? data.error.message : res.status));
+        return;
+      }
+      await fetchAll();
+      await loadDiffPreview(runId);
+    }
+
+    async function rejectTask(runId) {
+      if (!confirm('Reject patch from ' + runId + ' and delete the isolated worktree?')) {
+        return;
+      }
+      const res = await fetch('/api/tasks/' + encodeURIComponent(runId) + '/reject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: 'Rejected via KestrelDock Web Dashboard' }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert('Reject failed: ' + (data.error ? data.error.message : res.status));
+        return;
+      }
+      await fetchAll();
+      await loadDiffPreview(runId);
     }
 
     async function cancelTask(runId) {
@@ -570,6 +749,8 @@ export function renderDashboardHtml(): string {
         state.activeTab = btn.getAttribute('data-tab') || 'overview';
         if (state.activeTab === 'logs' && state.selectedRunId) {
           loadWorkerLog(state.selectedRunId);
+        } else if (state.activeTab === 'diff' && state.selectedRunId) {
+          loadDiffPreview(state.selectedRunId);
         } else {
           renderDetail();
         }

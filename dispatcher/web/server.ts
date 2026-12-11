@@ -24,6 +24,25 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
   res.end(body);
 }
 
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > 65536) {
+      throw new Error('Request body too large');
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  const parsed = JSON.parse(raw);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : {};
+}
+
 export class KestrelDockWebServer {
   private readonly dispatcher: KestrelDockDispatcher;
   private readonly host: string;
@@ -137,6 +156,79 @@ export class KestrelDockWebServer {
           return;
         }
         sendJson(res, 200, { task: updated });
+        return;
+      }
+
+      // /api/tasks/:runId/diff
+      const diffMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/diff$/);
+      if (method === 'GET' && diffMatch?.[1]) {
+        const runId = decodeURIComponent(diffMatch[1]);
+        try {
+          const preview = await this.dispatcher.getPatchPreview(runId);
+          sendJson(res, 200, preview);
+        } catch (err) {
+          sendJson(res, 404, {
+            error: { code: 'not_found', message: err instanceof Error ? err.message : String(err) },
+          });
+        }
+        return;
+      }
+
+      // /api/tasks/:runId/review
+      const reviewMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/review$/);
+      if (method === 'POST' && reviewMatch?.[1]) {
+        const runId = decodeURIComponent(reviewMatch[1]);
+        try {
+          const reviewTask = await this.dispatcher.requestReviewForWriter(runId);
+          sendJson(res, 200, { review_task: reviewTask });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'review_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      // /api/tasks/:runId/approve
+      const approveMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/approve$/);
+      if (method === 'POST' && approveMatch?.[1]) {
+        const runId = decodeURIComponent(approveMatch[1]);
+        const body = await readJsonBody(req);
+        const note = typeof body['note'] === 'string' ? body['note'] : undefined;
+        try {
+          const resData = await this.dispatcher.approveAndMerge(runId, { note });
+          sendJson(res, 200, resData);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'approval_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      // /api/tasks/:runId/reject
+      const rejectMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/reject$/);
+      if (method === 'POST' && rejectMatch?.[1]) {
+        const runId = decodeURIComponent(rejectMatch[1]);
+        const body = await readJsonBody(req);
+        const note = typeof body['note'] === 'string' ? body['note'] : undefined;
+        try {
+          const task = await this.dispatcher.rejectPatch(runId, { note });
+          sendJson(res, 200, { task });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'rejection_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
         return;
       }
 

@@ -1,4 +1,8 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { createDefaultAdapters } from '../adapters/index.js';
 import { runDeterministicTool } from '../adapters/tool-worker.js';
 import { createBackendMap } from '../backends/index.js';
@@ -9,12 +13,14 @@ import {
   PolicyViolationError,
   validateDispatchRequest,
 } from './policy.js';
+import { runPostPipeline, type PostPipelineOutcome } from './post-pipeline.js';
 import { buildFrozenPrefixPrompt } from './prefix.js';
 import { RoleRegistry } from './registry.js';
 import { QueueBackpressureError, TaskScheduler } from './scheduler.js';
 import { ResultSchemaValidator } from './schema-validator.js';
 import { StateStore, type ArtifactChunk, type ListTasksFilter } from './state-store.js';
 import type {
+  ApprovalStatus,
   ArtifactEntry,
   BackendHealth,
   CapabilityBinding,
@@ -29,8 +35,11 @@ import type {
   TaskStatus,
   WorkerAdapter,
   WorkerAdapterName,
+  WorkerExecutionContext,
 } from './types.js';
 import { TERMINAL_TASK_STATUSES } from './types.js';
+
+const execFileAsync = promisify(execFile);
 
 export interface DispatcherOverrides {
   config?: LoadedConfig;
@@ -57,6 +66,25 @@ export interface TaskSummaryView {
   artifacts: ArtifactEntry[];
   metrics: TaskMetrics | null;
   audit: RunAuditRecord | null;
+  approval_status: ApprovalStatus | null;
+  approval_note: string | null;
+  approved_at: string | null;
+  review_run_id: string | null;
+  worktree_path: string | null;
+}
+
+export interface PatchPreview {
+  run_id: string;
+  role: string;
+  status: TaskStatus;
+  approval_status: ApprovalStatus | null;
+  approval_note: string | null;
+  approved_at: string | null;
+  review_run_id: string | null;
+  source_workspace: string;
+  worktree_path: string | null;
+  changed_files: string[];
+  patch_diff: string;
 }
 
 export class KestrelDockDispatcher {
@@ -148,6 +176,11 @@ export class KestrelDockDispatcher {
       audit: task.auditJson
         ? (JSON.parse(task.auditJson) as RunAuditRecord)
         : null,
+      approval_status: task.approvalStatus,
+      approval_note: task.approvalNote,
+      approved_at: task.approvedAt,
+      review_run_id: task.reviewRunId,
+      worktree_path: task.worktreePath,
     };
   }
 
@@ -404,6 +437,194 @@ export class KestrelDockDispatcher {
     return this.stateStore.readArtifactChunk(runId, artifactName, offset, effectiveMax);
   }
 
+  public async getPatchPreview(runId: string): Promise<PatchPreview> {
+    const task = this.stateStore.getTask(runId);
+    if (!task) {
+      throw new Error(`Unknown run_id: ${runId}`);
+    }
+    const artifactsDir = this.stateStore.getArtifactsDir(runId);
+    const patchPath = path.join(artifactsDir, 'patch.diff');
+    const changedPath = path.join(artifactsDir, 'changed-files.json');
+
+    const patchDiff = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : '';
+    let changedFiles: string[] = [];
+    if (fs.existsSync(changedPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(changedPath, 'utf8')) as {
+          changed_files?: string[];
+        };
+        if (Array.isArray(parsed.changed_files)) {
+          changedFiles = parsed.changed_files;
+        }
+      } catch {
+        // ignore malformed metadata
+      }
+    }
+
+    return {
+      run_id: task.runId,
+      role: task.role,
+      status: task.status,
+      approval_status: task.approvalStatus,
+      approval_note: task.approvalNote,
+      approved_at: task.approvedAt,
+      review_run_id: task.reviewRunId,
+      source_workspace: task.sourceWorkspace,
+      worktree_path: task.worktreePath,
+      changed_files: changedFiles,
+      patch_diff: patchDiff,
+    };
+  }
+
+  /**
+   * Dispatches a read-only Reviewer cross-check against a Writer task's isolated worktree
+   * before human approval.
+   */
+  public async requestReviewForWriter(runId: string): Promise<TaskSummaryView> {
+    const task = this.stateStore.getTask(runId);
+    if (!task) throw new Error(`Unknown run_id: ${runId}`);
+    if (!task.worktreePath || !fs.existsSync(task.worktreePath)) {
+      throw new Error(
+        `Isolated worktree for ${runId} is no longer available on disk for cross-review`,
+      );
+    }
+    const preview = await this.getPatchPreview(runId);
+    const reviewView = await this.dispatchTask({
+      role: 'reviewer',
+      task: `Cross-review Writer run ${runId} changes before human approval: ${task.task}`,
+      inputs: {
+        workspace: task.worktreePath,
+        paths: preview.changed_files.length > 0 ? preview.changed_files : undefined,
+      },
+      wait_seconds: 0,
+    });
+    this.stateStore.setReviewRunId(runId, reviewView.run_id);
+    this.stateStore.appendEvent(runId, 'cross_review_requested', {
+      reviewRunId: reviewView.run_id,
+    });
+    return reviewView;
+  }
+
+  /**
+   * Human-confirmed merge: dry-run validates `git apply --check`, applies `patch.diff` to
+   * sourceWorkspace, updates approval status to `approved`, and cleans up the isolated worktree.
+   */
+  public async approveAndMerge(
+    runId: string,
+    options: { note?: string } = {},
+  ): Promise<{ task: TaskSummaryView; applied: boolean; changed_files: string[] }> {
+    const task = this.stateStore.getTask(runId);
+    if (!task) throw new Error(`Unknown run_id: ${runId}`);
+    if (task.status !== 'succeeded') {
+      throw new Error(
+        `Cannot approve task ${runId} in status '${task.status}' (must be 'succeeded')`,
+      );
+    }
+    if (task.approvalStatus !== 'pending_approval') {
+      throw new Error(
+        `Task ${runId} is not pending approval (current approval_status=${task.approvalStatus ?? 'none'})`,
+      );
+    }
+
+    const preview = await this.getPatchPreview(runId);
+    const patchPath = path.join(this.stateStore.getArtifactsDir(runId), 'patch.diff');
+    let applied = false;
+
+    if (preview.patch_diff.trim().length > 0 && fs.existsSync(patchPath)) {
+      try {
+        await execFileAsync('git', ['apply', '--check', patchPath], {
+          cwd: task.sourceWorkspace,
+          timeout: 15000,
+        });
+      } catch (err) {
+        const e = err as { stderr?: string; message?: string };
+        throw new Error(
+          `merge_conflict: patch.diff cannot apply cleanly to ${task.sourceWorkspace}: ${(e.stderr ?? e.message ?? '').trim()}`,
+        );
+      }
+
+      await execFileAsync('git', ['apply', patchPath], {
+        cwd: task.sourceWorkspace,
+        timeout: 15000,
+      });
+      applied = true;
+    }
+
+    if (task.worktreePath) {
+      await this.platform.workspace.cleanupStaleWorktree(
+        task.worktreePath,
+        task.sourceWorkspace,
+      );
+      this.stateStore.updateWorktreePath(runId, null);
+    }
+
+    if (task.resultJson) {
+      try {
+        const parsed = JSON.parse(task.resultJson) as Record<string, unknown>;
+        parsed['approval_status'] = 'approved';
+        this.stateStore.transitionStatus(runId, 'succeeded', { result: parsed });
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const updated = this.stateStore.updateApproval(runId, 'approved', options.note ?? null);
+    this.stateStore.appendEvent(runId, 'patch_approved_merged', {
+      applied,
+      changedFiles: preview.changed_files,
+      note: options.note ?? null,
+    });
+
+    if (!updated) throw new Error(`Task ${runId} disappeared after approval`);
+    return {
+      task: this.formatTaskView(updated),
+      applied,
+      changed_files: preview.changed_files,
+    };
+  }
+
+  /**
+   * Human rejection: discards isolated worktree without touching sourceWorkspace.
+   */
+  public async rejectPatch(
+    runId: string,
+    options: { note?: string } = {},
+  ): Promise<TaskSummaryView> {
+    const task = this.stateStore.getTask(runId);
+    if (!task) throw new Error(`Unknown run_id: ${runId}`);
+    if (task.approvalStatus !== 'pending_approval') {
+      throw new Error(
+        `Task ${runId} is not pending approval (current approval_status=${task.approvalStatus ?? 'none'})`,
+      );
+    }
+
+    if (task.worktreePath) {
+      await this.platform.workspace.cleanupStaleWorktree(
+        task.worktreePath,
+        task.sourceWorkspace,
+      );
+      this.stateStore.updateWorktreePath(runId, null);
+    }
+
+    if (task.resultJson) {
+      try {
+        const parsed = JSON.parse(task.resultJson) as Record<string, unknown>;
+        parsed['approval_status'] = 'rejected';
+        this.stateStore.transitionStatus(runId, 'succeeded', { result: parsed });
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const updated = this.stateStore.updateApproval(runId, 'rejected', options.note ?? null);
+    this.stateStore.appendEvent(runId, 'patch_rejected', {
+      note: options.note ?? null,
+    });
+
+    if (!updated) throw new Error(`Task ${runId} disappeared after rejection`);
+    return this.formatTaskView(updated);
+  }
+
   public async getStatus(): Promise<{
     profile: string;
     platform: LoadedConfig['platform'];
@@ -453,6 +674,17 @@ export class KestrelDockDispatcher {
 
     let workspace: PreparedWorkspace | null = null;
     const allArtifacts: ArtifactEntry[] = [];
+    let keepWorktreeForApproval = false;
+    let finalTerminalStatus: TaskStatus | null = null;
+
+    const cleanupWorktreeIfNeeded = async () => {
+      if (workspace && workspace.isIsolatedWorktree && !keepWorktreeForApproval) {
+        const ws = workspace;
+        workspace = null;
+        await ws.cleanup();
+        this.stateStore.updateWorktreePath(runId, null);
+      }
+    };
 
     try {
       // 1. PREPARING
@@ -511,7 +743,7 @@ export class KestrelDockDispatcher {
       const resultSchema = this.registry.getSchema(role.name);
       const extractor = this.resolveExtractor(role);
 
-      const workerOutput = await adapter.execute({
+      const execCtx: WorkerExecutionContext = {
         runId,
         role,
         request,
@@ -537,34 +769,24 @@ export class KestrelDockDispatcher {
         onEvent: (ev) => {
           this.stateStore.appendEvent(runId, String(ev['type'] ?? 'worker_event'), ev);
         },
-      });
+      };
+
+      const workerOutput = await adapter.execute(execCtx);
 
       allArtifacts.push(...workerOutput.artifacts);
 
-      // 3. VALIDATING (Sandwich Stage 3: VERIFY)
+      // 3. VALIDATING (Sandwich Stage 3: VERIFY — deterministic post_pipeline + Schema check)
       const validateStart = Date.now();
       this.stateStore.transitionStatus(runId, 'validating', {
         pid: null,
         pgid: null,
       });
 
-      const validation = await this.validator.validateOrExtract({
-        roleName: role.name,
-        schema: resultSchema,
-        rawText: workerOutput.rawText,
-        preParsed: workerOutput.structuredResult,
-        extractorBackend:
-          this.config.dispatcher.structuredOutputMode === 'extract_markdown'
-            ? extractor.backend
-            : undefined,
-        extractorCapability:
-          this.config.dispatcher.structuredOutputMode === 'extract_markdown'
-            ? extractor.capability
-            : undefined,
-        signal,
-      });
-
-      const validateMs = Date.now() - validateStart;
+      let postOutcome: PostPipelineOutcome | null = null;
+      if (role.post_pipeline.length > 0) {
+        postOutcome = await runPostPipeline(execCtx, this.stateStore);
+        allArtifacts.push(...postOutcome.artifacts);
+      }
 
       const audit: RunAuditRecord = {
         role: role.name,
@@ -588,6 +810,76 @@ export class KestrelDockDispatcher {
         isDirty: workspace.isDirty,
         l1PrefixHash: prefixPreview.l1Hash,
       };
+
+      if (postOutcome && !postOutcome.ok) {
+        const validateMs = Date.now() - validateStart;
+        const metrics: TaskMetrics = {
+          ...workerOutput.metrics,
+          queueMs,
+          prepareMs,
+          validateMs,
+          totalMs: Date.now() - createdMs,
+        };
+        this.stateStore.transitionStatus(runId, 'failed', {
+          pid: null,
+          pgid: null,
+          audit,
+          metrics,
+          artifacts: allArtifacts,
+          errorCode: postOutcome.errorCode ?? 'post_pipeline_failed',
+          errorMessage: postOutcome.errorMessage ?? 'Post-pipeline verification failed',
+        });
+        finalTerminalStatus = 'failed';
+        return;
+      }
+
+      // For isolated_worktree roles (Writer), deterministic post_pipeline facts always win
+      let preParsed = workerOutput.structuredResult;
+      if (role.write_access === 'isolated_worktree' && postOutcome) {
+        const directJson = this.validator.tryExtractJsonFromText(workerOutput.rawText);
+        const parsedSummary =
+          directJson &&
+          typeof directJson === 'object' &&
+          !Array.isArray(directJson) &&
+          typeof (directJson as Record<string, unknown>)['summary'] === 'string'
+            ? ((directJson as Record<string, unknown>)['summary'] as string)
+            : workerOutput.rawText
+                .split('\n')
+                .map((l) => l.replace(/^#+\s*/, '').trim())
+                .find((l) => l.length > 0)
+                ?.slice(0, 300) ?? `Updated ${postOutcome.changedFiles.length} file(s)`;
+
+        preParsed = {
+          summary: parsedSummary,
+          changed_files: postOutcome.changedFiles,
+          verification: {
+            patch_scope_ok: postOutcome.patchScopeOk,
+            lint_and_test_ok: postOutcome.lintAndTestOk,
+            notes: postOutcome.notes.join(' | '),
+          },
+          patch_artifact: postOutcome.patchArtifactName,
+          approval_status: 'pending_approval',
+          notes: postOutcome.notes,
+        };
+      }
+
+      const validation = await this.validator.validateOrExtract({
+        roleName: role.name,
+        schema: resultSchema,
+        rawText: workerOutput.rawText,
+        preParsed,
+        extractorBackend:
+          this.config.dispatcher.structuredOutputMode === 'extract_markdown'
+            ? extractor.backend
+            : undefined,
+        extractorCapability:
+          this.config.dispatcher.structuredOutputMode === 'extract_markdown'
+            ? extractor.capability
+            : undefined,
+        signal,
+      });
+
+      const validateMs = Date.now() - validateStart;
 
       const metrics: TaskMetrics = {
         ...workerOutput.metrics,
@@ -628,7 +920,7 @@ export class KestrelDockDispatcher {
           errorCode: 'schema_validation_failed',
           errorMessage: errMsg,
         });
-        this.scheduler.notifyTerminal(runId, 'failed');
+        finalTerminalStatus = 'failed';
         return;
       }
 
@@ -636,6 +928,11 @@ export class KestrelDockDispatcher {
         typeof validation.data['summary'] === 'string'
           ? validation.data['summary']
           : `Completed ${role.name} task`;
+
+      if (role.write_access === 'isolated_worktree') {
+        keepWorktreeForApproval = true;
+        this.stateStore.updateApproval(runId, 'pending_approval');
+      }
 
       this.stateStore.transitionStatus(runId, 'succeeded', {
         pid: null,
@@ -646,7 +943,7 @@ export class KestrelDockDispatcher {
         metrics,
         artifacts: allArtifacts,
       });
-      this.scheduler.notifyTerminal(runId, 'succeeded');
+      finalTerminalStatus = 'succeeded';
     } catch (err) {
       const timedOut = this.scheduler.wasTimedOut(runId);
       const isCancelled = signal.aborted && !timedOut;
@@ -696,11 +993,11 @@ export class KestrelDockDispatcher {
         errorCode,
         errorMessage,
       });
-      this.scheduler.notifyTerminal(runId, terminalStatus);
+      finalTerminalStatus = terminalStatus;
     } finally {
-      if (workspace && workspace.isIsolatedWorktree && role.write_access !== 'isolated_worktree') {
-        await workspace.cleanup();
-        this.stateStore.updateWorktreePath(runId, null);
+      await cleanupWorktreeIfNeeded();
+      if (finalTerminalStatus) {
+        this.scheduler.notifyTerminal(runId, finalTerminalStatus);
       }
     }
   }

@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  ApprovalStatus,
   ArtifactEntry,
   RunAuditRecord,
   TaskMetrics,
@@ -69,6 +70,10 @@ interface RawTaskRow {
   audit_json: string | null;
   metrics_json: string | null;
   artifacts_json: string | null;
+  approval_status: string | null;
+  approval_note: string | null;
+  approved_at: string | null;
+  review_run_id: string | null;
 }
 
 function mapRow(row: RawTaskRow): TaskRecord {
@@ -99,6 +104,10 @@ function mapRow(row: RawTaskRow): TaskRecord {
     auditJson: row.audit_json,
     metricsJson: row.metrics_json,
     artifactsJson: row.artifacts_json,
+    approvalStatus: (row.approval_status as ApprovalStatus | null) ?? null,
+    approvalNote: row.approval_note ?? null,
+    approvedAt: row.approved_at ?? null,
+    reviewRunId: row.review_run_id ?? null,
   };
 }
 
@@ -146,7 +155,11 @@ export class StateStore {
         error_message TEXT,
         audit_json TEXT,
         metrics_json TEXT,
-        artifacts_json TEXT
+        artifacts_json TEXT,
+        approval_status TEXT,
+        approval_note TEXT,
+        approved_at TEXT,
+        review_run_id TEXT
       );
 
       CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
@@ -164,6 +177,22 @@ export class StateStore {
 
       CREATE INDEX IF NOT EXISTS idx_events_run_id ON task_events(run_id, id);
     `);
+
+    // Safe forward-compatible column migration for existing SQLite databases
+    const cols = this.db.prepare('PRAGMA table_info(tasks)').all() as unknown as Array<{
+      name: string;
+    }>;
+    const colSet = new Set(cols.map((c) => c.name));
+    for (const [col, type] of [
+      ['approval_status', 'TEXT'],
+      ['approval_note', 'TEXT'],
+      ['approved_at', 'TEXT'],
+      ['review_run_id', 'TEXT'],
+    ] as const) {
+      if (!colSet.has(col)) {
+        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
+      }
+    }
   }
 
   public close(): void {
@@ -380,6 +409,29 @@ export class StateStore {
     this.db
       .prepare('UPDATE tasks SET worktree_path = ?, updated_at = ? WHERE run_id = ?')
       .run(worktreePath, now, runId);
+  }
+
+  public updateApproval(
+    runId: string,
+    approvalStatus: ApprovalStatus,
+    note?: string | null,
+  ): TaskRecord | null {
+    const now = new Date().toISOString();
+    const approvedAt =
+      approvalStatus === 'approved' || approvalStatus === 'rejected' ? now : null;
+    this.db
+      .prepare(
+        'UPDATE tasks SET approval_status = ?, approval_note = ?, approved_at = ?, updated_at = ? WHERE run_id = ?',
+      )
+      .run(approvalStatus, note ?? null, approvedAt, now, runId);
+    return this.getTask(runId);
+  }
+
+  public setReviewRunId(runId: string, reviewRunId: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE tasks SET review_run_id = ?, updated_at = ? WHERE run_id = ?')
+      .run(reviewRunId, now, runId);
   }
 
   public appendEvent(

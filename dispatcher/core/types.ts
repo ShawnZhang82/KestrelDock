@@ -376,6 +376,8 @@ export interface RunAuditRecord {
   l1PrefixHash: string | null;
 }
 
+export type ApprovalStatus = 'pending_approval' | 'approved' | 'rejected';
+
 export interface TaskRecord {
   runId: string;
   batchId: string | null;
@@ -403,4 +405,8 @@ export interface TaskRecord {
   auditJson: string | null;
   metricsJson: string | null;
   artifactsJson: string | null;
+  approvalStatus: ApprovalStatus | null;
+  approvalNote: string | null;
+  approvedAt: string | null;
+  reviewRunId: string | null;
 }

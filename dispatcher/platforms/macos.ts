@@ -132,6 +132,23 @@ export class MacOSWorkspaceProvider extends GitWorktreeWorkspaceProvider {
     super('git_worktree_apfs');
   }
 
+  public override async prepare(
+    options: Parameters<GitWorktreeWorkspaceProvider['prepare']>[0],
+  ): ReturnType<GitWorktreeWorkspaceProvider['prepare']> {
+    const prepared = await super.prepare(options);
+    if (prepared.isIsolatedWorktree && options.writeAccess === 'isolated_worktree') {
+      // APFS Copy-on-Write instant dependency reuse (zero disk duplication)
+      for (const depDir of ['node_modules', '.venv', 'venv']) {
+        const src = path.join(prepared.sourcePath, depDir);
+        const dest = path.join(prepared.workdir, depDir);
+        if (fs.existsSync(src) && !fs.existsSync(dest)) {
+          await this.cloneDependencyCow(src, dest);
+        }
+      }
+    }
+    return prepared;
+  }
+
   /**
    * APFS Copy-on-Write clone helper for Phase 3 dependency reuse (node_modules, .venv).
    */

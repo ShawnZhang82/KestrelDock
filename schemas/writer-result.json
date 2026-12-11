@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WriterResult",
+  "type": "object",
+  "required": ["summary", "changed_files", "verification", "patch_artifact", "approval_status", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "summary": { "type": "string", "minLength": 1 },
+    "changed_files": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "verification": {
+      "type": "object",
+      "required": ["patch_scope_ok", "lint_and_test_ok", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "patch_scope_ok": { "type": "boolean" },
+        "lint_and_test_ok": { "type": "boolean" },
+        "notes": { "type": "string" }
+      }
+    },
+    "patch_artifact": { "type": ["string", "null"] },
+    "approval_status": {
+      "type": "string",
+      "enum": ["pending_approval", "approved", "rejected"]
+    },
+    "notes": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

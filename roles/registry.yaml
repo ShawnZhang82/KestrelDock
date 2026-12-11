@@ -79,14 +79,18 @@ roles:
     result_schema: schemas/tester-result.json
 
   writer:
-    enabled: false
+    enabled: true
     adapter: pi_worker
+    tool_command_profile: project_test
     capability: coding_deep
     data_policy: local_only
-    soul: roles/scout/SOUL.md
+    soul: roles/writer/SOUL.md
     skill_mode: explicit_only
     skills: []
     tools: [read, grep, find, edit, write, bash]
+    post_pipeline:
+      - tool: patch_scope_check
+      - tool: project_lint_and_test
     sandbox_profile: worktree_rw_no_net
     write_access: isolated_worktree
     allow_nested_subagents: false
@@ -94,7 +98,7 @@ roles:
     max_retries: 0
     timeout_seconds: 600
     max_turns: 10
-    result_schema: schemas/scout-result.json
+    result_schema: schemas/writer-result.json
 
   researcher:
     enabled: false
