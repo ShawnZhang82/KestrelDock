@@ -59,11 +59,13 @@ roles:
     result_schema: schemas/reviewer-result.json
 
   tester:
-    enabled: false
+    enabled: true
     adapter: hybrid_two_stage
+    tool_command_profile: project_test
+    on_failure_adapter: pi_worker
     capability: coding_deep
     data_policy: local_only
-    soul: roles/scout/SOUL.md
+    soul: roles/tester/SOUL.md
     skill_mode: explicit_only
     skills: []
     tools: [read, grep, find]
@@ -73,8 +75,8 @@ roles:
     idempotent: true
     max_retries: 1
     timeout_seconds: 600
-    max_turns: 3
-    result_schema: schemas/scout-result.json
+    max_turns: 6
+    result_schema: schemas/tester-result.json
 
   writer:
     enabled: false

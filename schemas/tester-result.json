@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TesterResult",
+  "type": "object",
+  "required": ["passed", "command", "exit_code", "summary", "failed_tests", "root_causes", "suggested_fixes"],
+  "additionalProperties": false,
+  "properties": {
+    "passed": { "type": "boolean" },
+    "command": { "type": "string", "minLength": 1 },
+    "exit_code": { "type": "integer" },
+    "summary": { "type": "string", "minLength": 1 },
+    "failed_tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "error"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "file": { "type": ["string", "null"] },
+          "error": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "root_causes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "explanation"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "line_start": { "type": ["integer", "null"], "minimum": 1 },
+          "line_end": { "type": ["integer", "null"], "minimum": 1 },
+          "explanation": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "suggested_fixes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

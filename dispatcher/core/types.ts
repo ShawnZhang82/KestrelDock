@@ -227,6 +227,8 @@ export interface RoleDefinition {
   data_policy: DataPolicy;
   pre_pipeline: PipelineStep[];
   post_pipeline: PipelineStep[];
+  tool_command_profile?: string;
+  on_failure_adapter?: WorkerAdapterName;
   soul: string;
   soulContent: string;
   skill_mode: 'explicit_only';
@@ -296,6 +298,10 @@ export interface WorkerExecutionContext {
   platform: PlatformProvider;
   structuredOutputMode: StructuredOutputMode;
   resultSchema: Record<string, unknown>;
+  toolCommandProfiles?: Record<
+    string,
+    { allow_auto_detect: boolean; commands: Record<string, string[]> }
+  >;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;

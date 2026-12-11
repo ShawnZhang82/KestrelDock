@@ -9,6 +9,7 @@ import {
 import { KestrelDockDispatcher } from '../core/dispatcher.js';
 import { runMcpStdioServer } from '../core/mcp-server.js';
 import type { TaskStatus } from '../core/types.js';
+import { KestrelDockWebServer } from '../web/server.js';
 
 interface ParsedArgs {
   command: string;
@@ -88,6 +89,9 @@ Commands:
     --workspace <dir>         Workspace path for E2E samples (default: repo root)
     --e2e-limit <n>           Limit number of E2E samples executed
     --out <dir>               Output directory for report.json and report.md
+  web                         Start lightweight local Web observability dashboard
+    --port <n>                HTTP port (default: 8787)
+    --host <addr>             Bind host (default: 127.0.0.1, loopback-only by default)
   antigravity-config          Print ready-to-paste Antigravity MCP server JSON configuration
 
 Global options:
@@ -388,6 +392,29 @@ async function main(): Promise<void> {
 
   if (parsed.command === 'mcp') {
     await runMcpStdioServer(dispatcher);
+    return;
+  }
+
+  if (parsed.command === 'web') {
+    const port = strFlag(parsed.flags, 'port')
+      ? Number.parseInt(strFlag(parsed.flags, 'port')!, 10)
+      : 8787;
+    const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
+    const allowRemote = boolFlag(parsed.flags, 'allow-remote');
+    const web = new KestrelDockWebServer(dispatcher, { host, port, allowRemote });
+    const info = await web.start();
+    console.log(
+      `KestrelDock Web dashboard listening at ${info.url} (profile=${dispatcher.config.profileName})`,
+    );
+    await new Promise<void>((resolve) => {
+      const stop = async () => {
+        await web.close();
+        dispatcher.shutdown();
+        resolve();
+      };
+      process.once('SIGINT', () => void stop());
+      process.once('SIGTERM', () => void stop());
+    });
     return;
   }
 

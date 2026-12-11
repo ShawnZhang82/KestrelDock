@@ -68,7 +68,9 @@ export class KestrelDockDispatcher {
   public readonly adapters: Map<WorkerAdapterName, WorkerAdapter>;
   public readonly scheduler: TaskScheduler;
   private readonly validator: ResultSchemaValidator;
+  private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private recoveredRunIds: string[] = [];
+  private closed = false;
 
   constructor(options: LoadConfigOptions = {}, overrides: DispatcherOverrides = {}) {
     this.config = overrides.config ?? loadConfig(options);
@@ -108,6 +110,11 @@ export class KestrelDockDispatcher {
   }
 
   public shutdown(): void {
+    this.closed = true;
+    for (const timer of this.retryTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.retryTimers.clear();
     this.scheduler.cancelAll();
     this.stateStore.close();
   }
@@ -325,6 +332,12 @@ export class KestrelDockDispatcher {
       return this.formatTaskView(existing);
     }
 
+    const pendingRetry = this.retryTimers.get(runId);
+    if (pendingRetry) {
+      clearTimeout(pendingRetry);
+      this.retryTimers.delete(runId);
+    }
+
     const action = this.scheduler.cancel(runId);
     if (existing.pgid && existing.pgid > 1) {
       try {
@@ -514,6 +527,7 @@ export class KestrelDockDispatcher {
         platform: this.platform,
         structuredOutputMode: this.config.dispatcher.structuredOutputMode,
         resultSchema,
+        toolCommandProfiles: this.config.toolCommandProfiles,
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {
@@ -586,6 +600,25 @@ export class KestrelDockDispatcher {
       };
 
       if (!validation.valid || !validation.data) {
+        const errMsg = (validation.errors ?? ['Invalid structured output']).join('; ');
+        const currentAttempt = this.stateStore.getTask(runId)?.attempts ?? 1;
+        if (
+          this.tryScheduleRetry({
+            runId,
+            role,
+            adapter,
+            request,
+            workspacePath,
+            capability,
+            backend,
+            timeoutMs,
+            attempt: currentAttempt,
+            errorCode: 'schema_validation_failed',
+            errorMessage: errMsg,
+          })
+        ) {
+          return;
+        }
         this.stateStore.transitionStatus(runId, 'failed', {
           pid: null,
           pgid: null,
@@ -593,7 +626,7 @@ export class KestrelDockDispatcher {
           metrics,
           artifacts: allArtifacts,
           errorCode: 'schema_validation_failed',
-          errorMessage: (validation.errors ?? ['Invalid structured output']).join('; '),
+          errorMessage: errMsg,
         });
         this.scheduler.notifyTerminal(runId, 'failed');
         return;
@@ -629,13 +662,39 @@ export class KestrelDockDispatcher {
           : err instanceof PolicyViolationError
             ? err.code
             : 'worker_error';
+      const errorMessage = err instanceof Error ? err.message : String(err);
+
+      const currentAttempt = this.stateStore.getTask(runId)?.attempts ?? 1;
+      const isRetryableError =
+        !isCancelled &&
+        !(err instanceof PolicyViolationError) &&
+        (errorCode === 'worker_error' || errorCode === 'execution_timeout');
+
+      if (
+        isRetryableError &&
+        this.tryScheduleRetry({
+          runId,
+          role,
+          adapter,
+          request,
+          workspacePath,
+          capability,
+          backend,
+          timeoutMs,
+          attempt: currentAttempt,
+          errorCode,
+          errorMessage,
+        })
+      ) {
+        return;
+      }
 
       this.stateStore.transitionStatus(runId, terminalStatus, {
         pid: null,
         pgid: null,
         artifacts: allArtifacts.length > 0 ? allArtifacts : undefined,
         errorCode,
-        errorMessage: err instanceof Error ? err.message : String(err),
+        errorMessage,
       });
       this.scheduler.notifyTerminal(runId, terminalStatus);
     } finally {
@@ -644,5 +703,90 @@ export class KestrelDockDispatcher {
         this.stateStore.updateWorktreePath(runId, null);
       }
     }
+  }
+
+  private tryScheduleRetry(params: {
+    runId: string;
+    role: RoleDefinition;
+    adapter: WorkerAdapter;
+    request: DispatchRequest;
+    workspacePath: string;
+    capability?: CapabilityBinding;
+    backend?: InferenceBackend;
+    timeoutMs: number;
+    attempt: number;
+    errorCode: string;
+    errorMessage: string;
+  }): boolean {
+    if (this.closed) return false;
+    if (!params.role.idempotent || params.role.max_retries <= 0) return false;
+    if (params.attempt > params.role.max_retries) return false;
+
+    const backoffMs =
+      this.config.dispatcher.retryBaseDelayMs * Math.pow(2, Math.max(0, params.attempt - 1));
+
+    this.stateStore.transitionStatus(params.runId, 'retry_wait', {
+      pid: null,
+      pgid: null,
+      errorCode: params.errorCode,
+      errorMessage: params.errorMessage,
+    });
+    this.stateStore.appendEvent(params.runId, 'retry_scheduled', {
+      attempt: params.attempt,
+      maxRetries: params.role.max_retries,
+      backoffMs,
+      reason: params.errorCode,
+    });
+
+    const adapterId = params.capability?.adapter?.id ?? 'base';
+    const revKey = params.request.inputs?.base_revision ?? 'live';
+    const affinityKey = `${adapterId}:${params.role.name}:${revKey}`;
+
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(params.runId);
+      if (this.closed) return;
+      const latest = this.stateStore.getTask(params.runId);
+      if (!latest || latest.status !== 'retry_wait') return;
+
+      this.stateStore.transitionStatus(params.runId, 'queued', {
+        errorCode: null,
+        errorMessage: null,
+      });
+
+      void this.scheduler
+        .enqueue({
+          runId: params.runId,
+          kind: params.adapter.kind,
+          affinityKey,
+          priority: 0,
+          enqueuedAt: Date.now(),
+          timeoutMs: params.timeoutMs,
+          execute: async (signal) => {
+            await this.executeTaskLifecycle({
+              runId: params.runId,
+              role: params.role,
+              adapter: params.adapter,
+              request: params.request,
+              workspacePath: params.workspacePath,
+              capability: params.capability,
+              backend: params.backend,
+              timeoutMs: params.timeoutMs,
+              signal,
+            });
+          },
+        })
+        .catch((err) => {
+          const code =
+            err instanceof QueueBackpressureError ? err.code : 'retry_enqueue_failed';
+          this.stateStore.transitionStatus(params.runId, 'failed', {
+            errorCode: code,
+            errorMessage: err instanceof Error ? err.message : String(err),
+          });
+          this.scheduler.notifyTerminal(params.runId, 'failed');
+        });
+    }, backoffMs);
+    timer.unref();
+    this.retryTimers.set(params.runId, timer);
+    return true;
   }
 }

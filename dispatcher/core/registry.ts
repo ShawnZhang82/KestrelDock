@@ -17,6 +17,10 @@ const RoleEntrySchema = z.object({
   data_policy: z.enum(['local_only', 'cloud_allowed']).default('local_only'),
   pre_pipeline: z.array(PipelineStepSchema).default([]),
   post_pipeline: z.array(PipelineStepSchema).default([]),
+  tool_command_profile: z.string().min(1).optional(),
+  on_failure_adapter: z
+    .enum(['pi_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'])
+    .optional(),
   soul: z.string().min(1),
   skill_mode: z.literal('explicit_only').default('explicit_only'),
   skills: z.array(z.string().min(1)).default([]),
@@ -119,6 +123,8 @@ export class RoleRegistry {
         data_policy: entry.data_policy,
         pre_pipeline: entry.pre_pipeline,
         post_pipeline: entry.post_pipeline,
+        tool_command_profile: entry.tool_command_profile,
+        on_failure_adapter: entry.on_failure_adapter,
         soul: entry.soul,
         soulContent,
         skill_mode: entry.skill_mode,

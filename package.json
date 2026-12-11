@@ -16,6 +16,7 @@
     "test": "npm run build && node --test 'dist/tests/**/*.test.js'",
     "test:live": "npm run build && KESTRELDOCK_LIVE=1 node --test dist/tests/integration/live-omlx.test.js",
     "benchmark": "npm run build && node dist/dispatcher/cli/index.js benchmark",
+    "web": "npm run build && node dist/dispatcher/cli/index.js web",
     "mcp": "node dist/dispatcher/cli/index.js mcp"
   },
   "dependencies": {

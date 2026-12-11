@@ -12,10 +12,21 @@ dispatcher:
   max_wait_seconds: 25
   poll_hint_ms: 1500
   max_starvation_ms: 30000
+  retry_base_delay_ms: 1500
   graceful_kill_timeout_ms: 3000
   artifact_default_chunk_bytes: 32768
   artifact_max_chunk_bytes: 131072
   structured_output_mode: extract_markdown # "extract_markdown" (Mode B) | "direct_json"
+
+tool_command_profiles:
+  project_test:
+    allow_auto_detect: true
+    commands:
+      node_npm_test: ["npm", "test"]
+      node_test_runner: ["node", "--test"]
+      python_pytest: ["pytest", "-q"]
+      go_test: ["go", "test", "./..."]
+      rust_cargo_test: ["cargo", "test"]
 
 concurrency:
   max_queue_size: 32

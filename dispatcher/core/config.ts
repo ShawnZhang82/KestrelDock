@@ -69,6 +69,7 @@ const SystemBaseSchema = z.object({
     max_wait_seconds: z.number().int().min(1).max(60).default(25),
     poll_hint_ms: z.number().int().min(200).max(10000).default(1500),
     max_starvation_ms: z.number().int().min(1000).default(30000),
+    retry_base_delay_ms: z.number().int().min(10).max(60000).default(1500),
     graceful_kill_timeout_ms: z.number().int().min(500).default(3000),
     artifact_default_chunk_bytes: z.number().int().min(1024).default(32768),
     artifact_max_chunk_bytes: z.number().int().min(4096).default(131072),
@@ -76,6 +77,15 @@ const SystemBaseSchema = z.object({
       .enum(['extract_markdown', 'direct_json'])
       .default('extract_markdown'),
   }),
+  tool_command_profiles: z
+    .record(
+      z.string().min(1),
+      z.object({
+        allow_auto_detect: z.boolean().default(true),
+        commands: z.record(z.string().min(1), z.array(z.string().min(1)).min(1)).default({}),
+      }),
+    )
+    .default({}),
   concurrency: ConcurrencySchema,
 });
 
@@ -114,11 +124,19 @@ export interface LoadedConfig {
     maxWaitSeconds: number;
     pollHintMs: number;
     maxStarvationMs: number;
+    retryBaseDelayMs: number;
     gracefulKillTimeoutMs: number;
     artifactDefaultChunkBytes: number;
     artifactMaxChunkBytes: number;
     structuredOutputMode: StructuredOutputMode;
   };
+  toolCommandProfiles: Record<
+    string,
+    {
+      allow_auto_detect: boolean;
+      commands: Record<string, string[]>;
+    }
+  >;
   platform: z.infer<typeof ProfileSchema>['platform'];
   concurrency: z.infer<typeof ConcurrencySchema>;
   backends: Record<string, BackendConfig>;
@@ -238,11 +256,13 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
       maxWaitSeconds: base.dispatcher.max_wait_seconds,
       pollHintMs: base.dispatcher.poll_hint_ms,
       maxStarvationMs: base.dispatcher.max_starvation_ms,
+      retryBaseDelayMs: base.dispatcher.retry_base_delay_ms,
       gracefulKillTimeoutMs: base.dispatcher.graceful_kill_timeout_ms,
       artifactDefaultChunkBytes: base.dispatcher.artifact_default_chunk_bytes,
       artifactMaxChunkBytes: base.dispatcher.artifact_max_chunk_bytes,
       structuredOutputMode: base.dispatcher.structured_output_mode,
     },
+    toolCommandProfiles: base.tool_command_profiles,
     platform: profile.platform,
     concurrency: mergedConcurrency,
     backends: profile.backends,
