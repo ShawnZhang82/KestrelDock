@@ -3,7 +3,7 @@
 > **Cloud-Steered, Local-Docked Multi-Agent Control Plane**  
 > 云端主控规划 · 本地受控执行 · 跨平台可插拔推理与多 Agent 调度框架
 
-[![Status](https://img.shields.io/badge/status-phase--3%20ready-brightgreen)](./docs/ARCHITECTURE.md)
+[![Status](https://img.shields.io/badge/status-phase--0..4%20complete-brightgreen)](./docs/ARCHITECTURE.md)
 [![Protocol](https://img.shields.io/badge/protocol-MCP-purple)](./docs/ARCHITECTURE.md#7-mcp-协议与任务状态机)
 [![Architecture](https://img.shields.io/badge/docs-Architecture%20v3.0-green)](./docs/ARCHITECTURE.md)
 
@@ -98,6 +98,12 @@ node dist/dispatcher/cli/index.js dispatch --role tester --task "Run project uni
 # 本地 Scout 角色（macOS Seatbelt 只读断网沙箱 + Pi + oMLX）
 node dist/dispatcher/cli/index.js dispatch --role scout --task "Locate policy validation entry points" --paths dispatcher/core --sync
 
+# 知识库研究（local_rag_retrieve 前置检索 + 纯净 Base 模型 GenericAgentAdapter）
+node dist/dispatcher/cli/index.js dispatch --role researcher --task "Summarize four-layer abstraction" --paths docs/ARCHITECTURE.md --sync
+
+# 本地多模态 UI 检查（local_only，敏感截图不出本机，直连本地 VLM）
+node dist/dispatcher/cli/index.js dispatch --role ui_inspector --task "Check screenshot for layout issues" --paths path/to/screenshot.png --sync
+
 # 受控 Writer 角色（独立 git worktree + APFS CoW + 自动范围/测试验签 + 人工审批合入）
 node dist/dispatcher/cli/index.js dispatch --role writer --task "Fix bug in src/foo.ts" --paths src/foo.ts --sync
 node dist/dispatcher/cli/index.js diff <run_id>
@@ -121,4 +127,4 @@ node dist/dispatcher/cli/index.js approve <run_id> --note "LGTM"
 - [x] **Phase 1：最小可用控制平面** — 落地四层抽象接口、完整 MCP 工具集（`dispatch_task` / `dispatch_batch` / `wait_for_tasks` / `get_task` / `list_tasks` / `cancel_task` / `get_artifact`）、SQLite WAL 状态机与崩溃自愈、macOS Seatbelt 只读断网沙箱、三段式冻结前缀、只读角色 `Tool Runner` / `Scout` / `Reviewer` 与 `kestreldock` CLI。
 - [x] **Phase 2：调度增强、两段式测试与观测看板** — 上线两段式 `Tester`（测试全绿 0 模型，失败自动唤醒只读归因，命令白名单硬校验）、幂等任务指数退避重试（`retry_wait`）、亲和批量出队验证，以及本地轻量 Web 监控看板（`http://127.0.0.1:8787`，SSE 实时队列/事件与日志流/产物预览/一键取消）。
 - [x] **Phase 3：受控写入与审批流** — 开放 `Writer`（独立 Git Worktree + macOS APFS CoW 依赖克隆、`worktree_rw_no_net` 沙箱、严格非幂等）、退出前确定性 `post_pipeline`（`patch_scope_check` 范围守卫 + `patch.diff` 生成 + `project_lint_and_test` 自动验签）、`Reviewer` 交叉复核，以及 Web 看板与 CLI 人工审批合入/拒绝流。
-- [ ] **Phase 4：跨平台扩展与角色生态** — 扩展 Linux（vLLM / SGLang + `bubblewrap` + NVML）与 `llama.cpp` Provider，新增 `Researcher` 与多模态 `UI Inspector`。
+- [x] **Phase 4：跨平台扩展与角色生态** — 新增 Linux Provider（`bubblewrap` 沙箱 + `cp --reflink=auto` worktree + `nvidia-smi` NVML 显存监控）、Docker 容器兜底 Provider、通用 `GenericAgentAdapter`、确定性 `local_rag_retrieve` 检索，并正式启用 `Researcher` 与多模态 `UI Inspector`（本地 VLM 视觉审查）。

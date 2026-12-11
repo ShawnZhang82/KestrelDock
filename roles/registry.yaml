@@ -9,7 +9,7 @@ roles:
     soul: roles/tool_runner/SOUL.md
     skill_mode: explicit_only
     skills: []
-    tools: [git_diff_bundle, rg_search, repo_snapshot]
+    tools: [git_diff_bundle, rg_search, repo_snapshot, local_rag_retrieve]
     sandbox_profile: readonly_local_only
     write_access: none
     allow_nested_subagents: false
@@ -101,11 +101,13 @@ roles:
     result_schema: schemas/writer-result.json
 
   researcher:
-    enabled: false
+    enabled: true
     adapter: generic_agent
     capability: general_research
     data_policy: local_only
-    soul: roles/scout/SOUL.md
+    pre_pipeline:
+      - tool: local_rag_retrieve
+    soul: roles/researcher/SOUL.md
     skill_mode: explicit_only
     skills: []
     tools: [read]
@@ -115,5 +117,23 @@ roles:
     idempotent: true
     max_retries: 1
     timeout_seconds: 300
-    max_turns: 4
-    result_schema: schemas/scout-result.json
+    max_turns: 2
+    result_schema: schemas/researcher-result.json
+
+  ui_inspector:
+    enabled: true
+    adapter: generic_agent
+    capability: vision_inspect
+    data_policy: local_only
+    soul: roles/ui_inspector/SOUL.md
+    skill_mode: explicit_only
+    skills: []
+    tools: [read]
+    sandbox_profile: readonly_local_only
+    write_access: none
+    allow_nested_subagents: false
+    idempotent: true
+    max_retries: 1
+    timeout_seconds: 180
+    max_turns: 2
+    result_schema: schemas/ui-inspector-result.json

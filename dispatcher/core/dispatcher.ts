@@ -714,6 +714,7 @@ export class KestrelDockDispatcher {
           workdir: workspace.workdir,
           runId,
           stateStore: this.stateStore,
+          task: request.task,
           baseRevision: request.inputs?.base_revision,
           paths: request.inputs?.paths,
           toolArgs: { ...(step.args ?? {}), ...(request.inputs?.tool_args ?? {}) },

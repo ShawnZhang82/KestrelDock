@@ -251,6 +251,7 @@ export async function runDeterministicTool(
     workdir: string;
     runId: string;
     stateStore: StateStore;
+    task?: string;
     baseRevision?: string;
     paths?: string[];
     toolArgs?: Record<string, unknown>;
@@ -320,9 +321,198 @@ export async function runDeterministicTool(
         options.signal,
       );
 
+    case 'local_rag_retrieve':
+      return runLocalRagRetrieve(
+        options.workdir,
+        options.runId,
+        options.stateStore,
+        {
+          query:
+            typeof options.toolArgs?.['query'] === 'string'
+              ? options.toolArgs['query']
+              : options.task ?? '',
+          paths: options.paths,
+          topK:
+            typeof options.toolArgs?.['top_k'] === 'number'
+              ? options.toolArgs['top_k']
+              : 6,
+        },
+      );
+
     default:
       throw new Error(`Unsupported deterministic tool: '${toolName}'`);
   }
+}
+
+const RAG_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'runs',
+  'workspaces',
+  '.venv',
+  'venv',
+]);
+
+const RAG_TEXT_EXTS = new Set([
+  '.md',
+  '.txt',
+  '.yaml',
+  '.yml',
+  '.json',
+  '.ts',
+  '.js',
+  '.mjs',
+  '.py',
+  '.go',
+  '.rs',
+]);
+
+function tokenizeForRag(text: string): string[] {
+  const lower = text.toLowerCase();
+  const tokens = lower.match(/[a-z0-9_]{2,}|[\u4e00-\u9fff]{1,2}/g) ?? [];
+  return Array.from(new Set(tokens));
+}
+
+async function collectRagFiles(
+  workdir: string,
+  focusPaths?: string[],
+  maxFiles = 200,
+): Promise<string[]> {
+  const base = path.resolve(workdir);
+  const collected: string[] = [];
+
+  const walk = async (dirOrFile: string) => {
+    if (collected.length >= maxFiles) return;
+    let stat;
+    try {
+      stat = await fsp.stat(dirOrFile);
+    } catch {
+      return;
+    }
+    if (stat.isFile()) {
+      const ext = path.extname(dirOrFile).toLowerCase();
+      if (RAG_TEXT_EXTS.has(ext) && stat.size <= 512 * 1024) {
+        collected.push(dirOrFile);
+      }
+      return;
+    }
+    if (!stat.isDirectory()) return;
+    const entries = await fsp.readdir(dirOrFile, { withFileTypes: true });
+    for (const e of entries) {
+      if (collected.length >= maxFiles) break;
+      if (RAG_SKIP_DIRS.has(e.name)) continue;
+      await walk(path.join(dirOrFile, e.name));
+    }
+  };
+
+  if (focusPaths && focusPaths.length > 0) {
+    for (const rel of focusPaths) {
+      const full = path.resolve(base, rel);
+      if (full === base || full.startsWith(base + path.sep)) {
+        await walk(full);
+      }
+    }
+  } else {
+    await walk(base);
+  }
+  return collected;
+}
+
+async function runLocalRagRetrieve(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  options: { query: string; paths?: string[]; topK?: number },
+): Promise<DeterministicToolRunResult> {
+  const topK = Math.min(Math.max(options.topK ?? 6, 1), 20);
+  const queryTerms = tokenizeForRag(options.query);
+  const files = await collectRagFiles(workdir, options.paths);
+
+  interface ScoredChunk {
+    relPath: string;
+    lineStart: number;
+    lineEnd: number;
+    score: number;
+    text: string;
+  }
+
+  const chunks: ScoredChunk[] = [];
+  const base = path.resolve(workdir);
+  const chunkSize = 40;
+  const step = 30;
+
+  for (const fullPath of files) {
+    let raw: string;
+    try {
+      raw = await fsp.readFile(fullPath, 'utf8');
+    } catch {
+      continue;
+    }
+    const relPath = path.relative(base, fullPath).replace(/\\/g, '/');
+    const lines = raw.split('\n');
+
+    for (let i = 0; i < lines.length; i += step) {
+      const slice = lines.slice(i, i + chunkSize);
+      const text = slice.join('\n').trim();
+      if (!text) continue;
+      const lower = text.toLowerCase();
+      let score = 0;
+      for (const term of queryTerms) {
+        if (lower.includes(term)) {
+          score += term.length >= 4 ? 3 : 1;
+        }
+        if (relPath.toLowerCase().includes(term)) {
+          score += 2;
+        }
+      }
+      if (score > 0 || queryTerms.length === 0) {
+        chunks.push({
+          relPath,
+          lineStart: i + 1,
+          lineEnd: Math.min(lines.length, i + chunkSize),
+          score,
+          text,
+        });
+      }
+    }
+  }
+
+  chunks.sort((a, b) => b.score - a.score || a.relPath.localeCompare(b.relPath));
+  const selected = chunks.slice(0, topK);
+
+  const md = [
+    '# Local RAG Retrieved Excerpts',
+    '',
+    `- Query: ${options.query || '(broad scan)'}`,
+    `- Files scanned: ${files.length} · Chunks selected: ${selected.length}`,
+    '',
+    ...selected.map(
+      (c, idx) =>
+        `## [${idx + 1}] ${c.relPath}:${c.lineStart}-${c.lineEnd} (score=${c.score})\n\`\`\`\n${c.text.slice(0, 2400)}\n\`\`\``,
+    ),
+  ].join('\n\n');
+
+  const artifact = await stateStore.writeArtifact(
+    runId,
+    'rag-context.md',
+    md,
+    'text/markdown; charset=utf-8',
+  );
+
+  return {
+    tool: 'local_rag_retrieve',
+    ok: true,
+    summary: `Retrieved ${selected.length} relevant excerpt(s) across ${files.length} local file(s).`,
+    contextMarkdown: md,
+    stats: {
+      files_scanned: files.length,
+      chunks_scored: chunks.length,
+      chunks_selected: selected.length,
+    },
+    artifacts: [artifact],
+  };
 }
 
 export class ToolWorkerAdapter implements WorkerAdapter {

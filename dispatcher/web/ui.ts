@@ -261,6 +261,8 @@ export function renderDashboardHtml(): string {
           <option value="reviewer">reviewer</option>
           <option value="tester">tester</option>
           <option value="writer">writer</option>
+          <option value="researcher">researcher</option>
+          <option value="ui_inspector">ui_inspector</option>
         </select>
         <select id="filterStatus">
           <option value="">All Status</option>
