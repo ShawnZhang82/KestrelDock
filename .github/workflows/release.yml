@@ -47,7 +47,8 @@ jobs:
 
           mkdir -p /tmp/kestreldock-release-smoke
           npm install --prefix /tmp/kestreldock-release-smoke "./$TARBALL"
-          (cd /tmp && /tmp/kestreldock-release-smoke/node_modules/.bin/kestreldock roles)
+          /tmp/kestreldock-release-smoke/node_modules/.bin/kdk --help >/dev/null
+          (cd /tmp && /tmp/kestreldock-release-smoke/node_modules/.bin/kdk roles)
 
       - name: Create GitHub Release with package assets
         if: startsWith(github.ref, 'refs/tags/v')

@@ -64,10 +64,10 @@ function boolFlag(flags: Record<string, string | boolean>, key: string): boolean
 }
 
 function printHelp(): void {
-  console.log(`KestrelDock CLI — Cloud-Steered, Local-Docked Multi-Agent Control Plane
+  console.log(`KestrelDock CLI (kdk / kestreldock) — Cloud-Steered, Local-Docked Multi-Agent Control Plane
 
 Usage:
-  kestreldock <command> [options]
+  kdk <command> [options]          (alias: kestreldock)
 
 Commands:
   mcp                         Start the stdio MCP server (for Antigravity / Gemini CLI / Kimi CLI)

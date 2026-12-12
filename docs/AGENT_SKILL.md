@@ -28,4 +28,4 @@ Use the `kestreldock` MCP tools to offload well-scoped, repeatable, or privacy-s
    - Only call `get_artifact` when you need full raw reports, diffs, or logs beyond the structured `result` summary.
 3. **Never try to override role policy**: Do not pass `systemPrompt`, `tools`, `model`, `sandbox`, or `data_policy` — KestrelDock hard-blocks overrides by design.
 4. **Human-in-the-loop for `writer` patches**:
-   - After a `writer` run finishes with `approval_status: "pending_approval"`, inspect its `patch.diff` (via `get_artifact(run_id, "patch.diff")`), optionally cross-check with `reviewer`, and ask the user to approve via `kestreldock approve <run_id>` or the local Web dashboard (`http://127.0.0.1:8787`).
+   - After a `writer` run finishes with `approval_status: "pending_approval"`, inspect its `patch.diff` (via `get_artifact(run_id, "patch.diff")`), optionally cross-check with `reviewer`, and ask the user to approve via `kdk approve <run_id>` (or `kestreldock approve <run_id>`) or the local Web dashboard (`http://127.0.0.1:8787`).

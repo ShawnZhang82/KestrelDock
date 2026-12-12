@@ -57,8 +57,9 @@ jobs:
           echo "Packed tarball: $TARBALL"
           mkdir -p /tmp/kestreldock-pack-smoke
           npm install --prefix /tmp/kestreldock-pack-smoke "./$TARBALL"
+          /tmp/kestreldock-pack-smoke/node_modules/.bin/kdk --help >/dev/null
           /tmp/kestreldock-pack-smoke/node_modules/.bin/kestreldock --help >/dev/null
-          (cd /tmp && /tmp/kestreldock-pack-smoke/node_modules/.bin/kestreldock roles)
+          (cd /tmp && /tmp/kestreldock-pack-smoke/node_modules/.bin/kdk roles)
 
       - name: Upload built package artifact
         if: matrix.os == 'ubuntu-latest'

@@ -125,7 +125,7 @@ When the \`kestreldock\` MCP tools are available, prefer offloading bounded, rep
 - Use \`scout\` and \`reviewer\` for read-only codebase exploration and diff auditing under OS sandbox isolation.
 - Use \`tester\` for two-stage test execution (zero model calls when green; read-only local root-cause triage on failure).
 - Use \`ui_inspector\` for sensitive local screenshot inspection (strictly \`local_only\`).
-- Use \`writer\` only for scoped edits in isolated git worktrees; never claim changes are merged until the user approves via \`kestreldock approve <run_id>\` or the local Web dashboard (\`http://127.0.0.1:8787\`).
+- Use \`writer\` only for scoped edits in isolated git worktrees; never claim changes are merged until the user approves via \`kdk approve <run_id>\` (or \`kestreldock approve <run_id>\`) or the local Web dashboard (\`http://127.0.0.1:8787\`).
 - Always use \`wait_seconds\` on \`dispatch_task\` or \`dispatch_batch\` + \`wait_for_tasks\` instead of polling \`get_task\` in a tight loop.
 `;
 

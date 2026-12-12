@@ -33,7 +33,7 @@
 
 ### 2. 标准 MCP 工具接口（7 个工具）
 
-KestrelDock 通过标准 MCP stdio 协议（`kestreldock mcp`）向任意支持 MCP 的客户端暴露以下工具：
+KestrelDock 通过标准 MCP stdio 协议（`kdk mcp` / `kestreldock mcp`）向任意支持 MCP 的客户端暴露以下工具：
 
 - **`dispatch_task`**：派发单个任务；支持 `wait_seconds`（0–25s 长轮询），短任务一次返回最终结果。
 - **`dispatch_batch`**：批量派发多个子任务，统一做策略校验与有界并发调度。
@@ -64,8 +64,8 @@ KestrelDock 通过标准 MCP stdio 协议（`kestreldock mcp`）向任意支持 
 
 ### 5. 本地轻量 Web 观测审批看板 & 性能标定工具
 
-- **Web 看板（`kestreldock web`，默认仅监听 `127.0.0.1:8787`）**：零外部前端依赖，提供 SSE 实时队列与硬件压力监控、任务列表与详情审计、事件与 Worker 日志流、产物预览，以及 `Writer` 补丁的 **Diff 语法高亮预览、发起 `Reviewer` 交叉复核、人工审批合入 / 拒绝丢弃**。
-- **跨平台基准标定（`kestreldock benchmark`）**：一键采集 Prefix Cache 冷/热命中率、`/v1/chat/completions` 与 `/v1/messages` 探测、多路并发吞吐曲线、Thinking Token 分位数及端到端对照，自动生成 Markdown 与 JSON 报告。
+- **Web 看板（`kdk web`，默认仅监听 `127.0.0.1:8787`）**：零外部前端依赖，提供 SSE 实时队列与硬件压力监控、任务列表与详情审计、事件与 Worker 日志流、产物预览，以及 `Writer` 补丁的 **Diff 语法高亮预览、发起 `Reviewer` 交叉复核、人工审批合入 / 拒绝丢弃**。
+- **跨平台基准标定（`kdk benchmark`）**：一键采集 Prefix Cache 冷/热命中率、`/v1/chat/completions` 与 `/v1/messages` 探测、多路并发吞吐曲线、Thinking Token 分位数及端到端对照，自动生成 Markdown 与 JSON 报告。
 
 ---
 
@@ -101,7 +101,7 @@ KestrelDock 通过标准 MCP stdio 协议（`kestreldock mcp`）向任意支持 
 
 ### 方式一：从 GitHub Release 直接安装（推荐）
 
-无需 clone 仓库，一行命令即可全局安装 `kestreldock`：
+无需 clone 仓库，一行命令即可全局安装短命令 **`kdk`**（同时保留完整命令 `kestreldock`）：
 
 ```bash
 npm i -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.1.0/kestreldock-0.1.0.tgz
@@ -120,8 +120,8 @@ npm link
 安装完成后，可在任意目录执行以下命令验证：
 
 ```bash
-kestreldock status
-kestreldock roles
+kdk status
+kdk roles
 ```
 
 ---
@@ -145,20 +145,20 @@ kestreldock roles
 
 ## 接入主 Agent 客户端（一行命令）
 
-安装好全局 `kestreldock` 后，按你使用的客户端执行对应的一行安装命令（均为**安全合并**，不会覆盖或破坏你原有的其他 MCP 配置）：
+安装好全局 `kdk` 后，按你使用的客户端执行对应的一行安装命令（均为**安全合并**，不会覆盖或破坏你原有的其他 MCP 配置）：
 
 | 目标客户端 | 一行接入命令 | 写入位置 / 方式 |
 | :--- | :--- | :--- |
-| **Antigravity** | `kestreldock install antigravity` | 生成原生插件 `~/.gemini/config/plugins/kestreldock/`（含 MCP + Skill + Rule，支持 UI 一键开关） |
-| **Gemini CLI** | `kestreldock install gemini` | 安全合并至 `~/.gemini/settings.json` |
-| **Claude Code** | `kestreldock install claude` | 安全合并至 `~/.claude.json` |
-| **Cursor** | `kestreldock install cursor` | 安全合并至 `~/.cursor/mcp.json` |
-| **Kimi CLI** | `kestreldock install kimi` | 安全合并至 `~/.kimi/mcp.json` |
-| **通用全局 MCP** | `kestreldock install mcp` | 安全合并至 `~/.gemini/config/mcp_config.json` |
+| **Antigravity** | `kdk install antigravity` | 生成原生插件 `~/.gemini/config/plugins/kestreldock/`（含 MCP + Skill + Rule，支持 UI 一键开关） |
+| **Gemini CLI** | `kdk install gemini` | 安全合并至 `~/.gemini/settings.json` |
+| **Claude Code** | `kdk install claude` | 安全合并至 `~/.claude.json` |
+| **Cursor** | `kdk install cursor` | 安全合并至 `~/.cursor/mcp.json` |
+| **Kimi CLI** | `kdk install kimi` | 安全合并至 `~/.kimi/mcp.json` |
+| **通用全局 MCP** | `kdk install mcp` | 安全合并至 `~/.gemini/config/mcp_config.json` |
 
-- 预演不落盘：`kestreldock install <target> --dry-run`
-- 安全卸载：`kestreldock uninstall <target>`（仅移除 `kestreldock`，保留其他服务）
-- 打印通用 JSON 配置片段：`kestreldock antigravity-config`
+- 预演不落盘：`kdk install <target> --dry-run`
+- 安全卸载：`kdk uninstall <target>`（仅移除 `kestreldock`，保留其他服务）
+- 打印通用 JSON 配置片段：`kdk antigravity-config`
 
 ---
 
@@ -174,43 +174,43 @@ kestreldock roles
 - *"用 KestrelDock 的 `writer` 在隔离 worktree 中修复 `src/foo.ts` 的 bug，完成后给我看 diff"*
 - *"用 KestrelDock 的 `ui_inspector` 本地检查 `screenshots/error.png` 的页面异常（不出本机）"*
 
-### 2. 通过 `kestreldock` CLI 直接调用与运维
+### 2. 通过 `kdk` CLI 直接调用与运维（亦支持完整名 `kestreldock`）
 
 ```bash
 # 查看后端健康、内存/显存压力、并发槽位与任务统计
-kestreldock status
+kdk status
 
 # 查看所有角色、解析后的实际模型与配置哈希
-kestreldock roles
+kdk roles
 
 # 零模型确定性工具（repo_snapshot / rg_search / git_diff_bundle / local_rag_retrieve）
-kestreldock dispatch --role tool_runner --task "Snapshot repo" --tool repo_snapshot --sync
-kestreldock dispatch --role tool_runner --task "Find PolicyViolationError" --tool rg_search --pattern PolicyViolationError --sync
+kdk dispatch --role tool_runner --task "Snapshot repo" --tool repo_snapshot --sync
+kdk dispatch --role tool_runner --task "Find PolicyViolationError" --tool rg_search --pattern PolicyViolationError --sync
 
 # 本地只读 Scout / Reviewer
-kestreldock dispatch --role scout --task "Locate policy validation entry points" --paths dispatcher/core --sync
-kestreldock dispatch --role reviewer --task "Audit recent changes" --sync
+kdk dispatch --role scout --task "Locate policy validation entry points" --paths dispatcher/core --sync
+kdk dispatch --role reviewer --task "Audit recent changes" --sync
 
 # 两段式 Tester（全绿 0 模型；失败自动唤醒本地模型只读归因）
-kestreldock dispatch --role tester --task "Run project unit tests" --sync
+kdk dispatch --role tester --task "Run project unit tests" --sync
 
 # 本地文档研究 Researcher（前置 local_rag_retrieve + 纯净 Base）
-kestreldock dispatch --role researcher --task "Summarize four-layer abstraction" --paths docs/ARCHITECTURE.md --sync
+kdk dispatch --role researcher --task "Summarize four-layer abstraction" --paths docs/ARCHITECTURE.md --sync
 
 # 本地多模态 UI Inspector（local_only，敏感截图不出本机）
-kestreldock dispatch --role ui_inspector --task "Check layout issues" --paths path/to/screenshot.png --sync
+kdk dispatch --role ui_inspector --task "Check layout issues" --paths path/to/screenshot.png --sync
 
 # 受控 Writer 与人工审批合入流
-kestreldock dispatch --role writer --task "Fix bug in src/foo.ts" --paths src/foo.ts --sync
-kestreldock diff <run_id>                   # 预览 patch.diff 与改动文件
-kestreldock review-patch <run_id>           # 可选：派发 Reviewer 对隔离 worktree 交叉复核
-kestreldock approve <run_id> --note "LGTM"  # 预演无冲突后合入主工作区并清理 worktree
-kestreldock reject <run_id> --note "Discard"# 拒绝并销毁隔离 worktree（主工作区零触碰）
+kdk dispatch --role writer --task "Fix bug in src/foo.ts" --paths src/foo.ts --sync
+kdk diff <run_id>                   # 预览 patch.diff 与改动文件
+kdk review-patch <run_id>           # 可选：派发 Reviewer 对隔离 worktree 交叉复核
+kdk approve <run_id> --note "LGTM"  # 预演无冲突后合入主工作区并清理 worktree
+kdk reject <run_id> --note "Discard"# 拒绝并销毁隔离 worktree（主工作区零触碰）
 
 # 任务追踪、实时日志与强制取消
-kestreldock tasks --limit 20
-kestreldock logs <run_id> -f                # 追踪 events.jsonl（加 --raw 查看 worker.log）
-kestreldock cancel <run_id>                 # 取消任务并回收整个 Worker 进程组
+kdk tasks --limit 20
+kdk logs <run_id> -f                # 追踪 events.jsonl（加 --raw 查看 worker.log）
+kdk cancel <run_id>                 # 取消任务并回收整个 Worker 进程组
 ```
 
 ### 3. 本地 Web 观测与审批看板
@@ -218,7 +218,7 @@ kestreldock cancel <run_id>                 # 取消任务并回收整个 Worker
 在任意终端启动轻量看板（默认仅绑定回环地址 `127.0.0.1:8787`）：
 
 ```bash
-kestreldock web --port 8787
+kdk web --port 8787
 ```
 
 打开 `http://127.0.0.1:8787` 即可查看实时后端健康、内存压力、任务队列、结构化结果、SSE 日志流、产物内容，以及在 **Diff & Approval** 标签页中一键发起 `Reviewer` 复核或审批合入 / 拒绝 `Writer` 补丁。
@@ -228,7 +228,7 @@ kestreldock web --port 8787
 更换硬件、推理引擎或挂载新模型/LoRA 后，可运行标定工具量化最优并发数与思考预算：
 
 ```bash
-kestreldock benchmark --suite all --concurrency 1,2,4
+kdk benchmark --suite all --concurrency 1,2,4
 ```
 
 标定结果会自动保存到 `runs/benchmarks/bench_<id>/report.md` 与 `report.json`。
