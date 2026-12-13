@@ -67,7 +67,7 @@ KestrelDock 通过标准 MCP stdio 协议（`kdk mcp` / `kestreldock mcp`）向�
 
 ### 5. 本地轻量 Web 观测审批看板 & 角色管理 & 性能标定
 
-- **Web 看板（`kdk web`，默认仅监听 `127.0.0.1:8787`）**：零外部前端依赖，包含两大视图：
+- **Web 看板（`kdk web`，默认仅监听 `127.0.0.1:8787`）**：零外部前端依赖，支持顶部一键切换 **中文 / EN 双语界面**（自动跟随浏览器语言并持久化），包含两大视图：
   - **Tasks Monitor**：SSE 实时队列与硬件压力监控、任务详情与审计哈希、事件与 Worker 日志流、产物预览，以及 `Writer` 补丁的 **Diff 语法高亮预览、发起 `Reviewer` 交叉复核、人工审批合入 / 拒绝丢弃**；
   - **Roles & Groups**：按分组可视化浏览、一键启停分组或角色、在线新建自定义分组/角色、编辑 `SOUL.md` 与能力/沙箱参数，并支持一键删除自定义角色或还原内置覆盖（落盘至 `~/.kestreldock/roles/` 并即时热重载）。
 - **跨平台基准标定（`kdk benchmark`）**：一键采集 Prefix Cache 冷/热命中率、`/v1/chat/completions` 与 `/v1/messages` 探测、多路并发吞吐曲线、Thinking Token 分位数及端到端对照，自动生成 Markdown 与 JSON 报告。

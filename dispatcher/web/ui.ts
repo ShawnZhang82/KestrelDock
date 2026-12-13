@@ -133,6 +133,26 @@ export function renderDashboardHtml(): string {
     }
     .nav-tabs { display: flex; gap: 6px; }
     .nav-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(88,166,255,0.12); }
+    .lang-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--panel-alt);
+    }
+    .lang-btn {
+      border: none;
+      border-radius: 0;
+      padding: 4px 9px;
+      font-size: 11px;
+      color: var(--muted);
+      background: transparent;
+    }
+    .lang-btn.active {
+      color: var(--text);
+      background: rgba(88,166,255,0.2);
+      font-weight: 600;
+    }
     .group-card {
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -308,15 +328,21 @@ export function renderDashboardHtml(): string {
         <button id="navRoles" class="nav-btn">Roles &amp; Groups</button>
       </div>
     </div>
-    <div id="backendBadges" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div id="backendBadges" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+      <div class="lang-switch" id="langSwitch" role="group" aria-label="Language">
+        <button id="langZh" class="lang-btn" data-lang="zh">中文</button>
+        <button id="langEn" class="lang-btn" data-lang="en">EN</button>
+      </div>
+    </div>
   </header>
 
   <div class="metrics-bar" id="metricsBar">
-    <span class="metric">Model Workers: <strong id="mModel">-</strong></span>
-    <span class="metric">Tool Workers: <strong id="mTool">-</strong></span>
-    <span class="metric">Queued: <strong id="mQueued">-</strong></span>
-    <span class="metric">Sandbox: <strong id="mSandbox">-</strong></span>
-    <span class="metric">SSE: <strong id="mSse">connecting</strong></span>
+    <span class="metric"><span id="lblModel">Model Workers</span>: <strong id="mModel">-</strong></span>
+    <span class="metric"><span id="lblTool">Tool Workers</span>: <strong id="mTool">-</strong></span>
+    <span class="metric"><span id="lblQueued">Queued</span>: <strong id="mQueued">-</strong></span>
+    <span class="metric"><span id="lblSandbox">Sandbox</span>: <strong id="mSandbox">-</strong></span>
+    <span class="metric"><span id="lblSse">SSE</span>: <strong id="mSse">connecting</strong></span>
   </div>
 
   <main id="tasksView">
@@ -349,11 +375,11 @@ export function renderDashboardHtml(): string {
         <div id="detailActions"></div>
       </div>
       <div class="tabs" id="tabBar" style="display:none;">
-        <button class="tab active" data-tab="overview">Overview &amp; Result</button>
-        <button class="tab" data-tab="diff">Diff &amp; Approval</button>
-        <button class="tab" data-tab="events">Events</button>
-        <button class="tab" data-tab="logs">Worker Log</button>
-        <button class="tab" data-tab="artifacts">Artifacts</button>
+        <button id="tabOverview" class="tab active" data-tab="overview">Overview &amp; Result</button>
+        <button id="tabDiff" class="tab" data-tab="diff">Diff &amp; Approval</button>
+        <button id="tabEvents" class="tab" data-tab="events">Events</button>
+        <button id="tabLogs" class="tab" data-tab="logs">Worker Log</button>
+        <button id="tabArtifacts" class="tab" data-tab="artifacts">Artifacts</button>
       </div>
       <div class="detail-body" id="detailBody">
         <div class="empty">No task selected.</div>
@@ -386,7 +412,292 @@ export function renderDashboardHtml(): string {
   </main>
 
   <script>
+    const I18N = {
+      en: {
+        pageTitle: 'KestrelDock — Local Control Plane Monitor',
+        navTasks: 'Tasks Monitor',
+        navRoles: 'Roles & Groups',
+        loading: 'loading...',
+        pressure: 'pressure',
+        lblModel: 'Model Workers',
+        lblTool: 'Tool Workers',
+        lblQueued: 'Queued',
+        lblSandbox: 'Sandbox',
+        lblSse: 'SSE',
+        sseConnecting: 'connecting',
+        sseConnected: 'connected',
+        sseReconnecting: 'reconnecting...',
+        allRoles: 'All Roles',
+        allStatus: 'All Status',
+        refresh: 'Refresh',
+        waitingTasks: 'Waiting for tasks...',
+        noMatchingTasks: 'No matching tasks.',
+        selectTaskTitle: 'Select a task',
+        selectTaskSub: 'Click any task on the left to inspect result, audit, events, logs, and artifacts.',
+        noTaskSelected: 'No task selected.',
+        inProgress: '(in progress)',
+        cancelTask: 'Cancel Task',
+        tabOverview: 'Overview & Result',
+        tabDiff: 'Diff & Approval',
+        tabEvents: 'Events',
+        tabLogs: 'Worker Log',
+        tabArtifacts: 'Artifacts',
+        kvStatus: 'Status',
+        kvRole: 'Role',
+        kvDuration: 'Duration',
+        kvModelCalls: 'Model Calls',
+        kvCacheHit: 'Cache Hit',
+        kvSandbox: 'Sandbox',
+        kvModel: 'Model',
+        kvL1Hash: 'L1 Prefix Hash',
+        noneDeterministic: 'none (deterministic)',
+        secError: 'Error',
+        secResult: 'Structured Result',
+        secAudit: 'Audit Metadata',
+        loadingDiff: 'Loading diff preview...',
+        approvalStatus: 'Approval Status',
+        changedFilesCount: 'Changed Files',
+        openReviewerRun: 'Open Reviewer Run',
+        runReviewerCheck: 'Run Reviewer Cross-Check',
+        approveAndApply: 'Approve & Apply Patch',
+        rejectAndDiscard: 'Reject & Discard',
+        changedFilesLabel: 'Changed Files',
+        noPatchDiff: 'No patch.diff generated for this task.',
+        noEvents: '(no events yet)',
+        noWorkerLog: '(no worker.log output)',
+        noArtifacts: 'No artifacts recorded.',
+        selectArtifactHint: 'Select an artifact above to preview.',
+        emptyContent: '(empty)',
+        noWorkerLogForTask: '(no worker.log for this task)',
+        newGroupBtn: '+ Group',
+        newRoleBtn: '+ Role',
+        loadingGroups: 'Loading role groups...',
+        noGroupsFound: 'No role groups found.',
+        rolesManagerTitle: 'Roles & Groups Manager',
+        rolesManagerSub: 'Select a role to edit its SOUL.md & policy, or create a custom group/role stored under ~/.kestreldock/roles/.',
+        rolesManagerDir: 'User custom roles directory',
+        rolesManagerEmpty: 'Select any role on the left to inspect/edit, or click "+ Group" / "+ Role".',
+        roleNotFound: 'Role not found.',
+        on: 'ON',
+        off: 'OFF',
+        del: 'Del',
+        createGroupTitle: 'Create Custom Role Group',
+        savedIn: 'Saved in',
+        lblGroupId: 'Group ID (slug, e.g. marketing)',
+        lblDisplayTitle: 'Display Title',
+        lblDescription: 'Description',
+        btnCreateGroup: 'Create Group',
+        createRoleTitle: 'Create Custom Role',
+        newRoleSub: 'Saved to {dir} (auto-uses generic-report schema)',
+        editRoleSub: 'Edits save as user overlay in {dir} without modifying repo files.',
+        lblGroup: 'Group',
+        lblRoleName: 'Role Name (slug)',
+        lblAdapter: 'Adapter',
+        lblCapability: 'Logical Capability',
+        capNone: '(none — deterministic)',
+        lblDataPolicy: 'Data Policy',
+        lblSandboxProfile: 'Sandbox Profile',
+        lblWriteAccess: 'Write Access',
+        lblTools: 'Allowed Tools (comma-separated)',
+        lblTimeout: 'Timeout (seconds)',
+        lblMaxTurns: 'Max Turns',
+        lblSoul: 'SOUL.md (Role Instructions & Output Expectations)',
+        btnCreateRole: 'Create Role',
+        btnSaveChanges: 'Save Changes',
+        btnEnable: 'Enable',
+        btnDisable: 'Disable',
+        btnRevertOverride: 'Revert Override',
+        btnDeleteRole: 'Delete Role',
+        msgCreatedGroup: 'Created group ',
+        msgSavedRole: 'Saved {id} and hot-reloaded registry!',
+        msgEnabled: 'Enabled ',
+        msgDisabled: 'Disabled ',
+        msgEnabledGroup: 'Enabled group ',
+        msgDisabledGroup: 'Disabled group ',
+        msgDeletedGroup: 'Deleted custom group ',
+        msgSaveFailed: 'Save failed',
+        msgFailed: 'Operation failed',
+        confirmApprove: 'Apply patch.diff from {id} to the main workspace and clean up the isolated worktree?',
+        confirmReject: 'Reject patch from {id} and delete the isolated worktree?',
+        confirmDeleteGroup: 'Delete custom user group {id} and all its roles?',
+        confirmRevertRole: 'Revert user override for {id}?',
+        confirmDeleteRole: 'Delete custom role {id}?',
+        statusLabels: {
+          queued: 'queued',
+          preparing: 'preparing',
+          running: 'running',
+          validating: 'validating',
+          retry_wait: 'retry_wait',
+          succeeded: 'succeeded',
+          failed: 'failed',
+          cancelled: 'cancelled',
+          timed_out: 'timed_out',
+        },
+        approvalLabels: {
+          pending_approval: 'pending_approval',
+          approved: 'approved',
+          rejected: 'rejected',
+        },
+        sourceLabels: {
+          builtin: 'builtin',
+          user: 'user',
+          user_override: 'user_override',
+        },
+        pressureLabels: {
+          normal: 'normal',
+          warn: 'warn',
+          critical: 'critical',
+        },
+      },
+      zh: {
+        pageTitle: 'KestrelDock — 本地多 Agent 观测与审批看板',
+        navTasks: '任务监控',
+        navRoles: '角色与分组',
+        loading: '加载中...',
+        pressure: '内存压力',
+        lblModel: '模型 Worker',
+        lblTool: '工具 Worker',
+        lblQueued: '排队中',
+        lblSandbox: '沙箱',
+        lblSse: '实时连接',
+        sseConnecting: '连接中',
+        sseConnected: '已连接',
+        sseReconnecting: '重连中...',
+        allRoles: '全部角色',
+        allStatus: '全部状态',
+        refresh: '刷新',
+        waitingTasks: '等待任务数据...',
+        noMatchingTasks: '暂无匹配任务。',
+        selectTaskTitle: '选择一个任务',
+        selectTaskSub: '点击左侧任意任务查看结构化结果、审计信息、事件流、日志与产物。',
+        noTaskSelected: '尚未选择任务。',
+        inProgress: '（执行中）',
+        cancelTask: '取消任务',
+        tabOverview: '概览与结果',
+        tabDiff: 'Diff 与审批',
+        tabEvents: '事件流',
+        tabLogs: 'Worker 日志',
+        tabArtifacts: '产物',
+        kvStatus: '状态',
+        kvRole: '角色',
+        kvDuration: '总耗时',
+        kvModelCalls: '模型调用次数',
+        kvCacheHit: '缓存命中率',
+        kvSandbox: '沙箱类型',
+        kvModel: '使用模型',
+        kvL1Hash: 'L1 冻结前缀哈希',
+        noneDeterministic: '无（确定性零模型）',
+        secError: '错误信息',
+        secResult: '结构化结果',
+        secAudit: '审计元数据',
+        loadingDiff: '正在加载 Diff 预览...',
+        approvalStatus: '审批状态',
+        changedFilesCount: '改动文件数',
+        openReviewerRun: '查看 Reviewer 复核任务',
+        runReviewerCheck: '发起 Reviewer 交叉复核',
+        approveAndApply: '审批并合入补丁',
+        rejectAndDiscard: '拒绝并丢弃',
+        changedFilesLabel: '改动文件',
+        noPatchDiff: '该任务未生成 patch.diff。',
+        noEvents: '（暂无事件）',
+        noWorkerLog: '（暂无 worker.log 输出）',
+        noArtifacts: '暂无记录的产物。',
+        selectArtifactHint: '点击上方产物按钮预览内容。',
+        emptyContent: '（空文件）',
+        noWorkerLogForTask: '（该任务无 worker.log）',
+        newGroupBtn: '+ 新建分组',
+        newRoleBtn: '+ 新建角色',
+        loadingGroups: '正在加载角色分组...',
+        noGroupsFound: '未发现角色分组。',
+        rolesManagerTitle: '角色与分组管理',
+        rolesManagerSub: '点击左侧角色编辑 SOUL.md 与策略，或新建保存在 ~/.kestreldock/roles/ 的自定义分组与角色。',
+        rolesManagerDir: '用户自定义角色目录',
+        rolesManagerEmpty: '点击左侧任意角色进行查看/编辑，或点击「+ 新建分组」/「+ 新建角色」。',
+        roleNotFound: '未找到该角色。',
+        on: '开启',
+        off: '关闭',
+        del: '删除',
+        createGroupTitle: '新建自定义角色分组',
+        savedIn: '保存位置',
+        lblGroupId: '分组 ID（小写英文标识，如 marketing）',
+        lblDisplayTitle: '分组显示名称',
+        lblDescription: '分组说明',
+        btnCreateGroup: '创建分组',
+        createRoleTitle: '新建自定义角色',
+        newRoleSub: '保存至 {dir}（未指定 Schema 时自动套用 generic-report.json）',
+        editRoleSub: '修改将以用户覆盖形式保存在 {dir}，不会改动仓库源码。',
+        lblGroup: '所属分组',
+        lblRoleName: '角色名称（小写英文标识）',
+        lblAdapter: '执行器 (Adapter)',
+        lblCapability: '逻辑能力档位',
+        capNone: '（无 — 纯确定性工具）',
+        lblDataPolicy: '数据隐私策略',
+        lblSandboxProfile: '沙箱策略',
+        lblWriteAccess: '写入权限',
+        lblTools: '允许工具白名单（逗号分隔）',
+        lblTimeout: '超时上限（秒）',
+        lblMaxTurns: '最大轮次',
+        lblSoul: 'SOUL.md（角色职责、约束与输出要求）',
+        btnCreateRole: '创建角色',
+        btnSaveChanges: '保存修改',
+        btnEnable: '启用',
+        btnDisable: '停用',
+        btnRevertOverride: '还原内置默认',
+        btnDeleteRole: '删除角色',
+        msgCreatedGroup: '已创建分组 ',
+        msgSavedRole: '已保存 {id} 并完成热重载！',
+        msgEnabled: '已启用 ',
+        msgDisabled: '已停用 ',
+        msgEnabledGroup: '已启用分组 ',
+        msgDisabledGroup: '已停用分组 ',
+        msgDeletedGroup: '已删除自定义分组 ',
+        msgSaveFailed: '保存失败',
+        msgFailed: '操作失败',
+        confirmApprove: '确认将 {id} 的 patch.diff 合入主工作区并清理隔离 worktree？',
+        confirmReject: '确认拒绝 {id} 的补丁并销毁隔离 worktree？',
+        confirmDeleteGroup: '确认删除自定义分组 {id} 及其下全部角色？',
+        confirmRevertRole: '确认清除用户覆盖并将 {id} 还原为内置默认？',
+        confirmDeleteRole: '确认删除自定义角色 {id}？',
+        statusLabels: {
+          queued: '排队中',
+          preparing: '准备中',
+          running: '运行中',
+          validating: '校验中',
+          retry_wait: '重试等待',
+          succeeded: '成功',
+          failed: '失败',
+          cancelled: '已取消',
+          timed_out: '已超时',
+        },
+        approvalLabels: {
+          pending_approval: '待审批',
+          approved: '已合入',
+          rejected: '已拒绝',
+        },
+        sourceLabels: {
+          builtin: '内置',
+          user: '自定义',
+          user_override: '用户覆盖',
+        },
+        pressureLabels: {
+          normal: '正常',
+          warn: '偏高',
+          critical: '危急',
+        },
+      },
+    };
+
+    function detectInitialLang() {
+      try {
+        const saved = localStorage.getItem('kestreldock_lang');
+        if (saved === 'zh' || saved === 'en') return saved;
+      } catch {}
+      return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    }
+
     const state = {
+      lang: detectInitialLang(),
+      sseStatus: 'connecting',
       status: null,
       tasks: [],
       selectedRunId: null,
@@ -403,6 +714,82 @@ export function renderDashboardHtml(): string {
       roleFormMode: 'none', // 'none' | 'edit_role' | 'new_role' | 'new_group'
       roleBanner: null,
     };
+
+    function t(key, vars = {}) {
+      const dict = I18N[state.lang] || I18N.en;
+      let str = dict[key] !== undefined ? dict[key] : (I18N.en[key] || key);
+      if (typeof str === 'string') {
+        for (const [k, v] of Object.entries(vars)) {
+          str = str.replaceAll('{' + k + '}', String(v));
+        }
+      }
+      return str;
+    }
+
+    function tMap(mapKey, val) {
+      const dict = I18N[state.lang] || I18N.en;
+      const m = dict[mapKey] || {};
+      return m[val] || val || '-';
+    }
+
+    function applyStaticI18n() {
+      document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
+      document.title = t('pageTitle');
+      document.getElementById('navTasks').textContent = t('navTasks');
+      document.getElementById('navRoles').textContent = t('navRoles');
+      document.getElementById('langZh').classList.toggle('active', state.lang === 'zh');
+      document.getElementById('langEn').classList.toggle('active', state.lang === 'en');
+      document.getElementById('lblModel').textContent = t('lblModel');
+      document.getElementById('lblTool').textContent = t('lblTool');
+      document.getElementById('lblQueued').textContent = t('lblQueued');
+      document.getElementById('lblSandbox').textContent = t('lblSandbox');
+      document.getElementById('lblSse').textContent = t('lblSse');
+      document.getElementById('mSse').textContent =
+        state.sseStatus === 'connected'
+          ? t('sseConnected')
+          : state.sseStatus === 'reconnecting'
+            ? t('sseReconnecting')
+            : t('sseConnecting');
+      document.getElementById('refreshBtn').textContent = t('refresh');
+      document.getElementById('newGroupBtn').textContent = t('newGroupBtn');
+      document.getElementById('newRoleBtn').textContent = t('newRoleBtn');
+      document.getElementById('refreshGroupsBtn').textContent = t('refresh');
+      document.getElementById('tabOverview').textContent = t('tabOverview');
+      document.getElementById('tabDiff').textContent = t('tabDiff');
+      document.getElementById('tabEvents').textContent = t('tabEvents');
+      document.getElementById('tabLogs').textContent = t('tabLogs');
+      document.getElementById('tabArtifacts').textContent = t('tabArtifacts');
+
+      // Update status filter option labels while keeping selection
+      const fs = document.getElementById('filterStatus');
+      const prevStatus = fs.value;
+      const statusOpts = ['', 'running', 'queued', 'retry_wait', 'succeeded', 'failed', 'cancelled', 'timed_out'];
+      fs.replaceChildren(
+        ...statusOpts.map((v) =>
+          el('option', { value: v }, v === '' ? t('allStatus') : tMap('statusLabels', v))
+        )
+      );
+      fs.value = prevStatus;
+
+      if (!state.selectedDetail) {
+        document.getElementById('detailTitle').textContent = t('selectTaskTitle');
+        document.getElementById('detailSub').textContent = t('selectTaskSub');
+      }
+    }
+
+    function setLanguage(lang) {
+      state.lang = lang === 'zh' ? 'zh' : 'en';
+      try {
+        localStorage.setItem('kestreldock_lang', state.lang);
+      } catch {}
+      applyStaticI18n();
+      populateRoleFilter();
+      renderStatus();
+      renderTaskList();
+      renderDetail();
+      renderGroupList();
+      renderRoleEditor();
+    }
 
     function statusClass(s) {
       if (s === 'succeeded') return 'ok';
@@ -435,7 +822,7 @@ export function renderDashboardHtml(): string {
       if (!st) return;
       document.getElementById('profileBadge').textContent = st.profile;
       const pBadge = document.getElementById('pressureBadge');
-      pBadge.textContent = 'pressure: ' + st.scheduler.pressureLevel;
+      pBadge.textContent = t('pressure') + ': ' + tMap('pressureLabels', st.scheduler.pressureLevel);
       pBadge.className = 'badge ' + pressureClass(st.scheduler.pressureLevel);
 
       document.getElementById('mModel').textContent =
@@ -472,46 +859,46 @@ export function renderDashboardHtml(): string {
 
       container.replaceChildren();
       if (filtered.length === 0) {
-        container.appendChild(el('div', { class: 'empty' }, 'No matching tasks.'));
+        container.appendChild(el('div', { class: 'empty' }, t('noMatchingTasks')));
         return;
       }
 
-      for (const t of filtered) {
+      for (const task of filtered) {
         const item = el('div', {
-          class: 'task-item' + (t.run_id === state.selectedRunId ? ' active' : ''),
-          onclick: () => selectTask(t.run_id),
+          class: 'task-item' + (task.run_id === state.selectedRunId ? ' active' : ''),
+          onclick: () => selectTask(task.run_id),
         });
         const head = el('div', { class: 'task-head' });
         const left = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
-        left.appendChild(el('span', { class: 'badge purple' }, t.role));
-        left.appendChild(el('span', { class: 'badge ' + statusClass(t.status) }, t.status));
-        if (t.approval_status) {
+        left.appendChild(el('span', { class: 'badge purple' }, task.role));
+        left.appendChild(el('span', { class: 'badge ' + statusClass(task.status) }, tMap('statusLabels', task.status)));
+        if (task.approval_status) {
           left.appendChild(
             el(
               'span',
               {
                 class:
                   'badge ' +
-                  (t.approval_status === 'approved'
+                  (task.approval_status === 'approved'
                     ? 'ok'
-                    : t.approval_status === 'rejected'
+                    : task.approval_status === 'rejected'
                       ? 'err'
                       : 'warn'),
               },
-              t.approval_status
+              tMap('approvalLabels', task.approval_status)
             )
           );
         }
-        const dur = t.metrics && t.metrics.totalMs ? t.metrics.totalMs + 'ms' : '';
+        const dur = task.metrics && task.metrics.totalMs ? task.metrics.totalMs + 'ms' : '';
         head.appendChild(left);
         head.appendChild(el('span', { class: 'run-id' }, dur));
         item.appendChild(head);
-        item.appendChild(el('div', { class: 'run-id' }, t.run_id));
+        item.appendChild(el('div', { class: 'run-id' }, task.run_id));
         item.appendChild(
           el(
             'div',
             { class: 'task-summary' },
-            t.summary || (t.error ? t.error.code + ': ' + t.error.message : '(in progress)')
+            task.summary || (task.error ? task.error.code + ': ' + task.error.message : t('inProgress'))
           )
         );
         container.appendChild(item);
@@ -527,24 +914,26 @@ export function renderDashboardHtml(): string {
       if (!detail || !detail.task) {
         tabBar.style.display = 'none';
         actions.replaceChildren();
-        body.replaceChildren(el('div', { class: 'empty' }, 'No task selected.'));
+        document.getElementById('detailTitle').textContent = t('selectTaskTitle');
+        document.getElementById('detailSub').textContent = t('selectTaskSub');
+        body.replaceChildren(el('div', { class: 'empty' }, t('noTaskSelected')));
         return;
       }
 
-      const t = detail.task;
+      const task = detail.task;
       tabBar.style.display = 'flex';
-      document.getElementById('detailTitle').textContent = t.role + ' — ' + t.run_id;
+      document.getElementById('detailTitle').textContent = task.role + ' — ' + task.run_id;
       document.getElementById('detailSub').textContent =
-        'status=' + t.status + ' · created=' + t.created_at;
+        t('kvStatus') + '=' + tMap('statusLabels', task.status) + ' · ' + task.created_at;
 
       actions.replaceChildren();
-      const nonTerminal = !['succeeded', 'failed', 'cancelled', 'timed_out'].includes(t.status);
+      const nonTerminal = !['succeeded', 'failed', 'cancelled', 'timed_out'].includes(task.status);
       if (nonTerminal) {
         actions.appendChild(
           el('button', {
             class: 'danger',
-            onclick: () => cancelTask(t.run_id),
-          }, 'Cancel Task')
+            onclick: () => cancelTask(task.run_id),
+          }, t('cancelTask'))
         );
       }
 
@@ -552,14 +941,14 @@ export function renderDashboardHtml(): string {
       if (state.activeTab === 'overview') {
         const grid = el('div', { class: 'kv-grid' });
         const kvs = [
-          ['Status', t.status],
-          ['Role', t.role],
-          ['Duration', t.metrics && t.metrics.totalMs ? t.metrics.totalMs + ' ms' : '-'],
-          ['Model Calls', t.metrics && t.metrics.modelCalls !== undefined ? String(t.metrics.modelCalls) : '-'],
-          ['Cache Hit', t.metrics && t.metrics.cacheHitRatio !== undefined ? (t.metrics.cacheHitRatio * 100).toFixed(1) + '%' : '-'],
-          ['Sandbox', t.audit ? t.audit.sandboxType : '-'],
-          ['Model', t.audit && t.audit.baseModelId ? t.audit.baseModelId : 'none (deterministic)'],
-          ['L1 Prefix Hash', t.audit && t.audit.l1PrefixHash ? t.audit.l1PrefixHash.slice(0, 16) : '-'],
+          [t('kvStatus'), tMap('statusLabels', task.status)],
+          [t('kvRole'), task.role],
+          [t('kvDuration'), task.metrics && task.metrics.totalMs ? task.metrics.totalMs + ' ms' : '-'],
+          [t('kvModelCalls'), task.metrics && task.metrics.modelCalls !== undefined ? String(task.metrics.modelCalls) : '-'],
+          [t('kvCacheHit'), task.metrics && task.metrics.cacheHitRatio !== undefined ? (task.metrics.cacheHitRatio * 100).toFixed(1) + '%' : '-'],
+          [t('kvSandbox'), task.audit ? task.audit.sandboxType : '-'],
+          [t('kvModel'), task.audit && task.audit.baseModelId ? task.audit.baseModelId : t('noneDeterministic')],
+          [t('kvL1Hash'), task.audit && task.audit.l1PrefixHash ? task.audit.l1PrefixHash.slice(0, 16) : '-'],
         ];
         for (const [k, v] of kvs) {
           const box = el('div', { class: 'kv' });
@@ -569,18 +958,18 @@ export function renderDashboardHtml(): string {
         }
         body.appendChild(grid);
 
-        if (t.error) {
-          body.appendChild(el('strong', {}, 'Error'));
-          body.appendChild(el('pre', {}, JSON.stringify(t.error, null, 2)));
+        if (task.error) {
+          body.appendChild(el('strong', {}, t('secError')));
+          body.appendChild(el('pre', {}, JSON.stringify(task.error, null, 2)));
         }
-        body.appendChild(el('strong', {}, 'Structured Result'));
-        body.appendChild(el('pre', {}, JSON.stringify(t.result, null, 2)));
-        body.appendChild(el('strong', {}, 'Audit Metadata'));
-        body.appendChild(el('pre', {}, JSON.stringify(t.audit, null, 2)));
+        body.appendChild(el('strong', {}, t('secResult')));
+        body.appendChild(el('pre', {}, JSON.stringify(task.result, null, 2)));
+        body.appendChild(el('strong', {}, t('secAudit')));
+        body.appendChild(el('pre', {}, JSON.stringify(task.audit, null, 2)));
       } else if (state.activeTab === 'diff') {
         const dp = state.diffPreview;
         if (!dp) {
-          body.appendChild(el('div', { class: 'empty' }, 'Loading diff preview...'));
+          body.appendChild(el('div', { class: 'empty' }, t('loadingDiff')));
           return;
         }
         const box = el('div', { class: 'approval-box' });
@@ -589,15 +978,15 @@ export function renderDashboardHtml(): string {
           el(
             'div',
             {},
-            'Approval Status: ' + (dp.approval_status || 'n/a') +
-              ' · Changed Files: ' + (dp.changed_files.length)
+            t('approvalStatus') + ': ' + (dp.approval_status ? tMap('approvalLabels', dp.approval_status) : 'n/a') +
+              ' · ' + t('changedFilesCount') + ': ' + dp.changed_files.length
           )
         );
         if (dp.review_run_id) {
           const revBtn = el(
             'button',
             { style: 'margin-top:6px;', onclick: () => selectTask(dp.review_run_id) },
-            'Open Reviewer Run: ' + dp.review_run_id
+            t('openReviewerRun') + ': ' + dp.review_run_id
           );
           info.appendChild(revBtn);
         }
@@ -606,20 +995,20 @@ export function renderDashboardHtml(): string {
         if (dp.approval_status === 'pending_approval') {
           const btnGroup = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' });
           btnGroup.appendChild(
-            el('button', { onclick: () => triggerReview(t.run_id) }, 'Run Reviewer Cross-Check')
+            el('button', { onclick: () => triggerReview(task.run_id) }, t('runReviewerCheck'))
           );
           btnGroup.appendChild(
             el(
               'button',
-              { class: 'primary', onclick: () => approveTask(t.run_id) },
-              'Approve & Apply Patch'
+              { class: 'primary', onclick: () => approveTask(task.run_id) },
+              t('approveAndApply')
             )
           );
           btnGroup.appendChild(
             el(
               'button',
-              { class: 'danger', onclick: () => rejectTask(t.run_id) },
-              'Reject & Discard'
+              { class: 'danger', onclick: () => rejectTask(task.run_id) },
+              t('rejectAndDiscard')
             )
           );
           box.appendChild(btnGroup);
@@ -627,12 +1016,12 @@ export function renderDashboardHtml(): string {
         body.appendChild(box);
 
         if (dp.changed_files.length > 0) {
-          body.appendChild(el('strong', {}, 'Changed Files: ' + dp.changed_files.join(', ')));
+          body.appendChild(el('strong', {}, t('changedFilesLabel') + ': ' + dp.changed_files.join(', ')));
         }
 
         const diffBox = el('div', { class: 'diff-view' });
         if (!dp.patch_diff) {
-          diffBox.appendChild(el('div', { class: 'empty' }, 'No patch.diff generated for this task.'));
+          diffBox.appendChild(el('div', { class: 'empty' }, t('noPatchDiff')));
         } else {
           for (const line of dp.patch_diff.split('\\n')) {
             let cls = 'diff-line';
@@ -653,26 +1042,26 @@ export function renderDashboardHtml(): string {
         const lines = (detail.events || []).map((e) =>
           e.ts + '  [' + e.eventType + ']  ' + JSON.stringify(e.payload)
         );
-        body.appendChild(el('pre', {}, lines.join('\\n') || '(no events yet)'));
+        body.appendChild(el('pre', {}, lines.join('\\n') || t('noEvents')));
       } else if (state.activeTab === 'logs') {
-        body.appendChild(el('pre', {}, state.workerLogText || '(no worker.log output)'));
+        body.appendChild(el('pre', {}, state.workerLogText || t('noWorkerLog')));
       } else if (state.activeTab === 'artifacts') {
         const bar = el('div', { class: 'artifact-bar' });
-        const arts = t.artifacts || [];
+        const arts = task.artifacts || [];
         if (arts.length === 0) {
-          body.appendChild(el('div', { class: 'empty' }, 'No artifacts recorded.'));
+          body.appendChild(el('div', { class: 'empty' }, t('noArtifacts')));
           return;
         }
         for (const a of arts) {
           bar.appendChild(
             el('button', {
-              onclick: () => loadArtifact(t.run_id, a.name),
+              onclick: () => loadArtifact(task.run_id, a.name),
             }, a.name + ' (' + a.sizeBytes + 'B)')
           );
         }
         body.appendChild(bar);
         body.appendChild(
-          el('pre', {}, state.artifactText || 'Select an artifact above to preview.')
+          el('pre', {}, state.artifactText || t('selectArtifactHint'))
         );
       }
     }
@@ -706,7 +1095,7 @@ export function renderDashboardHtml(): string {
     function populateRoleFilter() {
       const sel = document.getElementById('filterRole');
       const prev = sel.value;
-      sel.replaceChildren(el('option', { value: '' }, 'All Roles'));
+      sel.replaceChildren(el('option', { value: '' }, t('allRoles')));
       for (const g of state.groupsData.groups || []) {
         const og = el('optgroup', { label: g.id + ' — ' + g.title });
         for (const r of g.roles || []) {
@@ -752,7 +1141,7 @@ export function renderDashboardHtml(): string {
       list.replaceChildren();
       const groups = state.groupsData.groups || [];
       if (groups.length === 0) {
-        list.appendChild(el('div', { class: 'empty' }, 'No role groups found.'));
+        list.appendChild(el('div', { class: 'empty' }, t('noGroupsFound')));
         return;
       }
 
@@ -761,21 +1150,21 @@ export function renderDashboardHtml(): string {
         const head = el('div', { class: 'group-head' });
         const titleWrap = el('div');
         titleWrap.appendChild(el('strong', {}, g.title));
-        titleWrap.appendChild(el('div', { class: 'run-id' }, g.id + ' · ' + g.source));
+        titleWrap.appendChild(el('div', { class: 'run-id' }, g.id + ' · ' + tMap('sourceLabels', g.source)));
 
         const controls = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
         controls.appendChild(
           el('button', {
             class: g.enabled ? 'primary' : '',
             onclick: () => toggleGroup(g.id, !g.enabled),
-          }, g.enabled ? 'ON' : 'OFF')
+          }, g.enabled ? t('on') : t('off'))
         );
         if (g.source === 'user') {
           controls.appendChild(
             el('button', {
               class: 'danger',
               onclick: () => deleteGroup(g.id),
-            }, 'Del')
+            }, t('del'))
           );
         }
         head.appendChild(titleWrap);
@@ -798,10 +1187,10 @@ export function renderDashboardHtml(): string {
           left.appendChild(el('div', { class: 'run-id' }, r.adapter + (r.capability ? ' · ' + r.capability : '')));
           const right = el('div', { style: 'display:flex;gap:4px;' });
           if (r.source !== 'builtin') {
-            right.appendChild(el('span', { class: 'badge purple' }, r.source));
+            right.appendChild(el('span', { class: 'badge purple' }, tMap('sourceLabels', r.source)));
           }
           right.appendChild(
-            el('span', { class: 'badge ' + (r.effectiveEnabled ? 'ok' : 'err') }, r.effectiveEnabled ? 'ON' : 'OFF')
+            el('span', { class: 'badge ' + (r.effectiveEnabled ? 'ok' : 'err') }, r.effectiveEnabled ? t('on') : t('off'))
           );
           row.appendChild(left);
           row.appendChild(right);
@@ -826,22 +1215,22 @@ export function renderDashboardHtml(): string {
       }
 
       if (state.roleFormMode === 'new_group') {
-        titleEl.textContent = 'Create Custom Role Group';
-        subEl.textContent = 'Saved in ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles');
+        titleEl.textContent = t('createGroupTitle');
+        subEl.textContent = t('savedIn') + ': ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles');
         const grid = el('div', { class: 'form-grid' });
 
         const fId = el('div', { class: 'field' });
-        fId.appendChild(el('label', {}, 'Group ID (slug, e.g. marketing)'));
+        fId.appendChild(el('label', {}, t('lblGroupId')));
         const inpId = el('input', { type: 'text', id: 'ngId', placeholder: 'marketing' });
         fId.appendChild(inpId);
 
         const fTitle = el('div', { class: 'field' });
-        fTitle.appendChild(el('label', {}, 'Display Title'));
+        fTitle.appendChild(el('label', {}, t('lblDisplayTitle')));
         const inpTitle = el('input', { type: 'text', id: 'ngTitle', placeholder: '市场营销 (Marketing)' });
         fTitle.appendChild(inpTitle);
 
         const fDesc = el('div', { class: 'field' });
-        fDesc.appendChild(el('label', {}, 'Description'));
+        fDesc.appendChild(el('label', {}, t('lblDescription')));
         const inpDesc = el('input', { type: 'text', id: 'ngDesc', placeholder: 'Campaign ideas, positioning & messaging' });
         fDesc.appendChild(inpDesc);
 
@@ -865,15 +1254,15 @@ export function renderDashboardHtml(): string {
               });
               const data = await res.json();
               if (!res.ok) {
-                state.roleBanner = { ok: false, text: data.error ? data.error.message : 'Failed' };
+                state.roleBanner = { ok: false, text: data.error ? data.error.message : t('msgFailed') };
                 renderRoleEditor();
                 return;
               }
-              state.roleBanner = { ok: true, text: 'Created group ' + data.group.id };
+              state.roleBanner = { ok: true, text: t('msgCreatedGroup') + data.group.id };
               state.roleFormMode = 'none';
               await fetchGroups();
             },
-          }, 'Create Group')
+          }, t('btnCreateGroup'))
         );
         return;
       }
@@ -882,14 +1271,13 @@ export function renderDashboardHtml(): string {
         const isNew = state.roleFormMode === 'new_role';
         const role = isNew ? null : findRoleById(state.selectedRoleId);
         if (!isNew && !role) {
-          body.appendChild(el('div', { class: 'empty' }, 'Role not found.'));
+          body.appendChild(el('div', { class: 'empty' }, t('roleNotFound')));
           return;
         }
 
-        titleEl.textContent = isNew ? 'Create Custom Role' : role.id + ' (' + role.source + ')';
-        subEl.textContent = isNew
-          ? 'Saved to ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles') + ' (auto-uses generic-report schema)'
-          : 'Edits save as user overlay in ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles') + ' without modifying repo files.';
+        const dir = state.groupsData.user_roles_dir || '~/.kestreldock/roles';
+        titleEl.textContent = isNew ? t('createRoleTitle') : role.id + ' (' + tMap('sourceLabels', role.source) + ')';
+        subEl.textContent = isNew ? t('newRoleSub', { dir }) : t('editRoleSub', { dir });
 
         const grid = el('div', { class: 'form-grid' });
 
@@ -909,63 +1297,63 @@ export function renderDashboardHtml(): string {
           groupSel.value = role.group;
           groupSel.disabled = true;
         }
-        mkField('Group', groupSel);
+        mkField(t('lblGroup'), groupSel);
 
         const nameInp = el('input', { type: 'text', value: role ? role.name : '', placeholder: 'script_writer' });
         if (role) nameInp.disabled = true;
-        mkField('Role Name (slug)', nameInp);
+        mkField(t('lblRoleName'), nameInp);
 
         const descInp = el('input', { type: 'text', value: role ? role.description : '', placeholder: 'What this role does' });
-        mkField('Description', descInp);
+        mkField(t('lblDescription'), descInp);
 
         const adapterSel = el('select', {});
         for (const a of ['generic_agent', 'pi_worker', 'tool_worker', 'hybrid_two_stage']) {
           adapterSel.appendChild(el('option', { value: a }, a));
         }
         adapterSel.value = role ? role.adapter : 'generic_agent';
-        mkField('Adapter', adapterSel);
+        mkField(t('lblAdapter'), adapterSel);
 
         const capSel = el('select', {});
-        capSel.appendChild(el('option', { value: '' }, '(none — deterministic)'));
+        capSel.appendChild(el('option', { value: '' }, t('capNone')));
         for (const c of state.groupsData.capabilities || ['general_research', 'coding_fast', 'coding_deep', 'vision_inspect']) {
           capSel.appendChild(el('option', { value: c }, c));
         }
         capSel.value = role && role.capability ? role.capability : (isNew ? 'general_research' : '');
-        mkField('Logical Capability', capSel);
+        mkField(t('lblCapability'), capSel);
 
         const policySel = el('select', {});
         policySel.appendChild(el('option', { value: 'local_only' }, 'local_only'));
         policySel.appendChild(el('option', { value: 'cloud_allowed' }, 'cloud_allowed'));
         policySel.value = role ? role.data_policy : 'local_only';
-        mkField('Data Policy', policySel);
+        mkField(t('lblDataPolicy'), policySel);
 
         const sbSel = el('select', {});
         for (const s of ['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net']) {
           sbSel.appendChild(el('option', { value: s }, s));
         }
         sbSel.value = role ? role.sandbox_profile : 'readonly_local_only';
-        mkField('Sandbox Profile', sbSel);
+        mkField(t('lblSandboxProfile'), sbSel);
 
         const waSel = el('select', {});
         for (const w of ['none', 'artifacts_only', 'isolated_worktree']) {
           waSel.appendChild(el('option', { value: w }, w));
         }
         waSel.value = role ? role.write_access : 'artifacts_only';
-        mkField('Write Access', waSel);
+        mkField(t('lblWriteAccess'), waSel);
 
         const toolsInp = el('input', { type: 'text', value: role ? (role.tools || []).join(', ') : 'read' });
-        mkField('Allowed Tools (comma-separated)', toolsInp);
+        mkField(t('lblTools'), toolsInp);
 
         const timeoutInp = el('input', { type: 'number', value: String(role ? role.timeout_seconds : 240) });
-        mkField('Timeout (seconds)', timeoutInp);
+        mkField(t('lblTimeout'), timeoutInp);
 
         const turnsInp = el('input', { type: 'number', value: String(role ? role.max_turns : 4) });
-        mkField('Max Turns', turnsInp);
+        mkField(t('lblMaxTurns'), turnsInp);
 
         body.appendChild(grid);
 
         const soulWrap = el('div', { class: 'field' });
-        soulWrap.appendChild(el('label', {}, 'SOUL.md (Role Instructions & Output Expectations)'));
+        soulWrap.appendChild(el('label', {}, t('lblSoul')));
         const soulTa = el('textarea', { class: 'soul-editor' });
         soulTa.value = role
           ? role.soulContent
@@ -1002,16 +1390,16 @@ export function renderDashboardHtml(): string {
               });
               const data = await res.json();
               if (!res.ok) {
-                state.roleBanner = { ok: false, text: data.error ? data.error.message : 'Save failed' };
+                state.roleBanner = { ok: false, text: data.error ? data.error.message : t('msgSaveFailed') };
                 renderRoleEditor();
                 return;
               }
               state.selectedRoleId = data.role.id;
               state.roleFormMode = 'edit_role';
-              state.roleBanner = { ok: true, text: 'Saved ' + data.role.id + ' and hot-reloaded registry!' };
+              state.roleBanner = { ok: true, text: t('msgSavedRole', { id: data.role.id }) };
               await fetchGroups();
             },
-          }, isNew ? 'Create Role' : 'Save Changes')
+          }, isNew ? t('btnCreateRole') : t('btnSaveChanges'))
         );
 
         if (role) {
@@ -1027,11 +1415,11 @@ export function renderDashboardHtml(): string {
                   }
                 );
                 if (res.ok) {
-                  state.roleBanner = { ok: true, text: (role.enabled ? 'Disabled ' : 'Enabled ') + role.id };
+                  state.roleBanner = { ok: true, text: (role.enabled ? t('msgDisabled') : t('msgEnabled')) + role.id };
                   await fetchGroups();
                 }
               },
-            }, role.enabled ? 'Disable' : 'Enable')
+            }, role.enabled ? t('btnDisable') : t('btnEnable'))
           );
 
           if (role.source === 'user' || role.source === 'user_override') {
@@ -1039,15 +1427,17 @@ export function renderDashboardHtml(): string {
               el('button', {
                 class: 'danger',
                 onclick: async () => {
-                  const verb = role.source === 'user_override' ? 'Revert user override for' : 'Delete custom role';
-                  if (!confirm(verb + ' ' + role.id + '?')) return;
+                  const msg = role.source === 'user_override'
+                    ? t('confirmRevertRole', { id: role.id })
+                    : t('confirmDeleteRole', { id: role.id });
+                  if (!confirm(msg)) return;
                   const res = await fetch(
                     '/api/roles/' + encodeURIComponent(role.group) + '/' + encodeURIComponent(role.name),
                     { method: 'DELETE' }
                   );
                   const data = await res.json();
                   if (!res.ok) {
-                    state.roleBanner = { ok: false, text: data.error ? data.error.message : 'Failed' };
+                    state.roleBanner = { ok: false, text: data.error ? data.error.message : t('msgFailed') };
                     renderRoleEditor();
                     return;
                   }
@@ -1058,16 +1448,16 @@ export function renderDashboardHtml(): string {
                   state.roleBanner = { ok: true, text: data.action + ': ' + data.id };
                   await fetchGroups();
                 },
-              }, role.source === 'user_override' ? 'Revert Override' : 'Delete Role')
+              }, role.source === 'user_override' ? t('btnRevertOverride') : t('btnDeleteRole'))
             );
           }
         }
         return;
       }
 
-      titleEl.textContent = 'Roles & Groups Manager';
-      subEl.textContent = 'User custom roles directory: ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles');
-      body.appendChild(el('div', { class: 'empty' }, 'Select any role on the left to inspect/edit, or click "+ Group" / "+ Role".'));
+      titleEl.textContent = t('rolesManagerTitle');
+      subEl.textContent = t('rolesManagerDir') + ': ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles');
+      body.appendChild(el('div', { class: 'empty' }, t('rolesManagerEmpty')));
     }
 
     async function toggleGroup(groupId, enabled) {
@@ -1077,18 +1467,18 @@ export function renderDashboardHtml(): string {
         body: JSON.stringify({ enabled }),
       });
       if (res.ok) {
-        state.roleBanner = { ok: true, text: (enabled ? 'Enabled group ' : 'Disabled group ') + groupId };
+        state.roleBanner = { ok: true, text: (enabled ? t('msgEnabledGroup') : t('msgDisabledGroup')) + groupId };
         await fetchGroups();
       }
     }
 
     async function deleteGroup(groupId) {
-      if (!confirm('Delete custom user group ' + groupId + ' and all its roles?')) return;
+      if (!confirm(t('confirmDeleteGroup', { id: groupId }))) return;
       const res = await fetch('/api/groups/' + encodeURIComponent(groupId), { method: 'DELETE' });
       if (res.ok) {
         state.selectedRoleId = null;
         state.roleFormMode = 'none';
-        state.roleBanner = { ok: true, text: 'Deleted custom group ' + groupId };
+        state.roleBanner = { ok: true, text: t('msgDeletedGroup') + groupId };
         await fetchGroups();
       }
     }
@@ -1107,9 +1497,9 @@ export function renderDashboardHtml(): string {
       );
       if (res.ok) {
         const data = await res.json();
-        state.artifactText = data.content || '(empty)';
+        state.artifactText = data.content || t('emptyContent');
       } else {
-        state.artifactText = 'Failed to load artifact: HTTP ' + res.status;
+        state.artifactText = 'HTTP ' + res.status;
       }
       renderDetail();
     }
@@ -1122,7 +1512,7 @@ export function renderDashboardHtml(): string {
         const data = await res.json();
         state.workerLogText = data.content || '';
       } else {
-        state.workerLogText = '(no worker.log for this task)';
+        state.workerLogText = t('noWorkerLogForTask');
       }
       renderDetail();
     }
@@ -1190,7 +1580,7 @@ export function renderDashboardHtml(): string {
     }
 
     async function approveTask(runId) {
-      if (!confirm('Apply patch.diff from ' + runId + ' to the main workspace and clean up the isolated worktree?')) {
+      if (!confirm(t('confirmApprove', { id: runId }))) {
         return;
       }
       const res = await fetch('/api/tasks/' + encodeURIComponent(runId) + '/approve', {
@@ -1200,7 +1590,7 @@ export function renderDashboardHtml(): string {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert('Approve failed: ' + (data.error ? data.error.message : res.status));
+        alert((data.error ? data.error.message : res.status));
         return;
       }
       await fetchAll();
@@ -1208,7 +1598,7 @@ export function renderDashboardHtml(): string {
     }
 
     async function rejectTask(runId) {
-      if (!confirm('Reject patch from ' + runId + ' and delete the isolated worktree?')) {
+      if (!confirm(t('confirmReject', { id: runId }))) {
         return;
       }
       const res = await fetch('/api/tasks/' + encodeURIComponent(runId) + '/reject', {
@@ -1231,6 +1621,8 @@ export function renderDashboardHtml(): string {
     }
 
     document.getElementById('refreshBtn').addEventListener('click', fetchAll);
+    document.getElementById('langZh').addEventListener('click', () => setLanguage('zh'));
+    document.getElementById('langEn').addEventListener('click', () => setLanguage('en'));
     document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
     document.getElementById('navRoles').addEventListener('click', () => switchView('roles'));
     document.getElementById('refreshGroupsBtn').addEventListener('click', fetchGroups);
@@ -1264,10 +1656,12 @@ export function renderDashboardHtml(): string {
     function connectGlobalStream() {
       const es = new EventSource('/api/stream');
       es.onopen = () => {
-        document.getElementById('mSse').textContent = 'connected';
+        state.sseStatus = 'connected';
+        document.getElementById('mSse').textContent = t('sseConnected');
       };
       es.onerror = () => {
-        document.getElementById('mSse').textContent = 'reconnecting...';
+        state.sseStatus = 'reconnecting';
+        document.getElementById('mSse').textContent = t('sseReconnecting');
       };
       es.addEventListener('snapshot', (ev) => {
         try {
@@ -1277,7 +1671,7 @@ export function renderDashboardHtml(): string {
           renderStatus();
           renderTaskList();
           if (state.selectedRunId) {
-            const match = state.tasks.find((t) => t.run_id === state.selectedRunId);
+            const match = state.tasks.find((task) => task.run_id === state.selectedRunId);
             if (match && state.selectedDetail) {
               state.selectedDetail.task = match;
               if (state.activeTab === 'overview') renderDetail();
@@ -1287,6 +1681,7 @@ export function renderDashboardHtml(): string {
       });
     }
 
+    applyStaticI18n();
     fetchAll();
     connectGlobalStream();
   </script>

@@ -126,11 +126,16 @@ describe('Phase 2: Local Web observability dashboard', () => {
     });
     assert.equal(task.status, 'succeeded');
 
-    // 1. HTML dashboard
+    // 1. HTML dashboard (includes bilingual ZH/EN switcher)
     const htmlRes = await fetch(`${url}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('KestrelDock'));
+    assert.ok(html.includes('id="langSwitch"'));
+    assert.ok(html.includes('任务监控'));
+    assert.ok(html.includes('Tasks Monitor'));
+    assert.ok(html.includes('角色与分组'));
+    assert.ok(html.includes('Roles & Groups'));
 
     // 2. GET /api/status
     const stRes = await fetch(`${url}/api/status`);
