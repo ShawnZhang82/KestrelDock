@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { loadConfig } from '../../dispatcher/core/config.js';
@@ -13,7 +14,9 @@ import type { InferenceBackend } from '../../dispatcher/core/types.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 const config = loadConfig({ projectRoot: PROJECT_ROOT });
-const registry = RoleRegistry.load(PROJECT_ROOT, config.paths.rolesRegistry);
+const registry = RoleRegistry.load(PROJECT_ROOT, config.paths.rolesRegistry, {
+  userRolesDir: path.join(os.tmpdir(), 'kestreldock-policy-test-empty-roles'),
+});
 
 describe('Role policy & anti-override enforcement', () => {
   it('blocks every forbidden policy override field at top level', () => {

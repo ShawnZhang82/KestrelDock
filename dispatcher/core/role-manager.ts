@@ -205,7 +205,7 @@ export class RoleManager {
       post_pipeline: input.post_pipeline ?? existingRole?.post_pipeline ?? [],
       soul: 'SOUL.md',
       skill_mode: 'explicit_only',
-      skills: [],
+      skills: existingRole?.skills ? [...existingRole.skills] : [],
       tools: input.tools ?? existingRole?.tools ?? ['read'],
       mcp_tools:
         input.mcp_tools !== undefined ? input.mcp_tools : (existingRole?.mcp_tools ?? []),
