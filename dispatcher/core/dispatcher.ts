@@ -16,6 +16,7 @@ import {
 import { runPostPipeline, type PostPipelineOutcome } from './post-pipeline.js';
 import { buildFrozenPrefixPrompt } from './prefix.js';
 import { RoleRegistry } from './registry.js';
+import { RoleManager } from './role-manager.js';
 import { QueueBackpressureError, TaskScheduler } from './scheduler.js';
 import { ResultSchemaValidator } from './schema-validator.js';
 import { StateStore, type ArtifactChunk, type ListTasksFilter } from './state-store.js';
@@ -89,7 +90,8 @@ export interface PatchPreview {
 
 export class KestrelDockDispatcher {
   public readonly config: LoadedConfig;
-  public readonly registry: RoleRegistry;
+  public registry: RoleRegistry;
+  public readonly roleManager: RoleManager;
   public readonly stateStore: StateStore;
   public readonly platform: PlatformProvider;
   public readonly backends: Map<string, InferenceBackend>;
@@ -102,9 +104,12 @@ export class KestrelDockDispatcher {
 
   constructor(options: LoadConfigOptions = {}, overrides: DispatcherOverrides = {}) {
     this.config = overrides.config ?? loadConfig(options);
+    this.roleManager = new RoleManager(this.config);
     this.registry =
       overrides.registry ??
-      RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry);
+      RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
+        userRolesDir: this.config.paths.userRolesDir,
+      });
     this.stateStore =
       overrides.stateStore ??
       new StateStore(this.config.paths.sqliteDb, this.config.paths.runsDir);
@@ -135,6 +140,12 @@ export class KestrelDockDispatcher {
     );
     await this.scheduler.refreshResourcePressure(true);
     return { recoveredRunIds: this.recoveredRunIds };
+  }
+
+  public reloadRegistry(): RoleRegistry {
+    this.registry = this.roleManager.loadRegistry();
+    this.validator.clearCache();
+    return this.registry;
   }
 
   public shutdown(): void {
@@ -632,12 +643,31 @@ export class KestrelDockDispatcher {
     taskCounts: Record<string, number>;
     backends: BackendHealth[];
     recoveredOnStartup: string[];
-    roles: Array<{ name: string; enabled: boolean; adapter: string; capability: string | null }>;
+    groups: Array<{
+      id: string;
+      title: string;
+      description: string;
+      enabled: boolean;
+      source: string;
+      roleCount: number;
+    }>;
+    roles: Array<{
+      id: string;
+      group: string;
+      name: string;
+      description: string;
+      enabled: boolean;
+      groupEnabled: boolean;
+      source: string;
+      adapter: string;
+      capability: string | null;
+    }>;
   }> {
     await this.scheduler.refreshResourcePressure(true);
     const backends = await Promise.all(
       Array.from(this.backends.values()).map((b) => b.healthCheck()),
     );
+    const allRoles = this.registry.listAll();
     return {
       profile: this.config.profileName,
       platform: this.config.platform,
@@ -645,9 +675,22 @@ export class KestrelDockDispatcher {
       taskCounts: this.stateStore.countByStatus(),
       backends,
       recoveredOnStartup: this.recoveredRunIds,
-      roles: this.registry.listAll().map((r) => ({
+      groups: this.registry.listGroups().map((g) => ({
+        id: g.id,
+        title: g.title,
+        description: g.description,
+        enabled: g.enabled,
+        source: g.source,
+        roleCount: allRoles.filter((r) => r.group === g.id).length,
+      })),
+      roles: allRoles.map((r) => ({
+        id: r.id,
+        group: r.group,
         name: r.name,
-        enabled: r.enabled,
+        description: r.description,
+        enabled: r.enabled && r.groupEnabled,
+        groupEnabled: r.groupEnabled,
+        source: r.source,
         adapter: r.adapter,
         capability: r.capability,
       })),
@@ -741,7 +784,7 @@ export class KestrelDockDispatcher {
 
       // 2. RUNNING (Sandwich Stage 2: REASON or TOOL)
       this.stateStore.transitionStatus(runId, 'running');
-      const resultSchema = this.registry.getSchema(role.name);
+      const resultSchema = this.registry.getSchema(role.id);
       const extractor = this.resolveExtractor(role);
 
       const execCtx: WorkerExecutionContext = {

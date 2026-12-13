@@ -1,0 +1,7 @@
+id: general
+title: 通用与本地隐私 (General & Local Privacy)
+description: Deterministic local tools, local RAG document research, and privacy-preserving multimodal screenshot inspection.
+enabled: true
+default_adapter: generic_agent
+default_capability: general_research
+default_sandbox_profile: readonly_local_only

@@ -223,8 +223,26 @@ export interface PipelineStep {
   args?: Record<string, unknown>;
 }
 
+export type RoleSource = 'builtin' | 'user' | 'user_override';
+
+export interface RoleGroupDefinition {
+  id: string;
+  title: string;
+  description: string;
+  enabled: boolean;
+  source: RoleSource;
+  default_adapter?: WorkerAdapterName;
+  default_capability?: string | null;
+  default_sandbox_profile?: SandboxProfile;
+}
+
 export interface RoleDefinition {
+  id: string;       // Canonical ID: "<group>/<name>"
+  group: string;
   name: string;
+  description: string;
+  source: RoleSource;
+  groupEnabled: boolean;
   enabled: boolean;
   adapter: WorkerAdapterName;
   capability: string | null;

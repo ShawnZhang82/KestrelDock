@@ -131,6 +131,70 @@ export function renderDashboardHtml(): string {
       border-radius: 8px;
       margin-bottom: 12px;
     }
+    .nav-tabs { display: flex; gap: 6px; }
+    .nav-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(88,166,255,0.12); }
+    .group-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 10px;
+      background: var(--panel-alt);
+      overflow: hidden;
+    }
+    .group-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 10px;
+      background: #141920;
+      border-bottom: 1px solid var(--border);
+      gap: 8px;
+    }
+    .role-row {
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(48,54,61,0.5);
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .role-row:last-child { border-bottom: none; }
+    .role-row:hover { background: rgba(88,166,255,0.06); }
+    .role-row.active { background: #1c2635; }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 11px; color: var(--muted); }
+    input[type="text"], input[type="number"], textarea {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-family: var(--sans);
+    }
+    textarea.soul-editor {
+      width: 100%;
+      min-height: 260px;
+      font-family: var(--mono);
+      line-height: 1.5;
+      resize: vertical;
+    }
+    .banner {
+      padding: 8px 12px;
+      border-radius: 6px;
+      margin-bottom: 12px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .banner.ok { border-color: rgba(63,185,80,0.5); color: var(--ok); }
+    .banner.err { border-color: rgba(248,81,73,0.5); color: var(--err); }
     .task-list {
       flex: 1;
       overflow-y: auto;
@@ -239,6 +303,10 @@ export function renderDashboardHtml(): string {
       <span>KestrelDock</span>
       <span id="profileBadge" class="badge accent">loading...</span>
       <span id="pressureBadge" class="badge">pressure: -</span>
+      <div class="nav-tabs">
+        <button id="navTasks" class="nav-btn active">Tasks Monitor</button>
+        <button id="navRoles" class="nav-btn">Roles &amp; Groups</button>
+      </div>
     </div>
     <div id="backendBadges" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
   </header>
@@ -251,18 +319,11 @@ export function renderDashboardHtml(): string {
     <span class="metric">SSE: <strong id="mSse">connecting</strong></span>
   </div>
 
-  <main>
+  <main id="tasksView">
     <section class="sidebar">
       <div class="filters">
         <select id="filterRole">
           <option value="">All Roles</option>
-          <option value="tool_runner">tool_runner</option>
-          <option value="scout">scout</option>
-          <option value="reviewer">reviewer</option>
-          <option value="tester">tester</option>
-          <option value="writer">writer</option>
-          <option value="researcher">researcher</option>
-          <option value="ui_inspector">ui_inspector</option>
         </select>
         <select id="filterStatus">
           <option value="">All Status</option>
@@ -300,6 +361,30 @@ export function renderDashboardHtml(): string {
     </section>
   </main>
 
+  <main id="rolesView" style="display:none;">
+    <section class="sidebar">
+      <div class="filters">
+        <button id="newGroupBtn" class="primary">+ Group</button>
+        <button id="newRoleBtn" class="primary">+ Role</button>
+        <button id="refreshGroupsBtn">Refresh</button>
+      </div>
+      <div class="task-list" id="groupList"><div class="empty">Loading role groups...</div></div>
+    </section>
+
+    <section class="detail">
+      <div class="detail-header">
+        <div>
+          <strong id="roleEditorTitle">Roles &amp; Groups Manager</strong>
+          <div class="run-id" id="roleEditorSub">Select a role to edit its SOUL.md &amp; policy, or create a custom group/role stored under ~/.kestreldock/roles/.</div>
+        </div>
+        <div id="roleEditorActions" style="display:flex;gap:8px;"></div>
+      </div>
+      <div class="detail-body" id="roleEditorBody">
+        <div class="empty">Select any role on the left or click "+ Group" / "+ Role".</div>
+      </div>
+    </section>
+  </main>
+
   <script>
     const state = {
       status: null,
@@ -312,6 +397,11 @@ export function renderDashboardHtml(): string {
       workerLogText: '',
       diffPreview: null,
       taskStream: null,
+      viewMode: 'tasks',
+      groupsData: { user_roles_dir: '', capabilities: [], groups: [] },
+      selectedRoleId: null,
+      roleFormMode: 'none', // 'none' | 'edit_role' | 'new_role' | 'new_group'
+      roleBanner: null,
     };
 
     function statusClass(s) {
@@ -588,19 +678,418 @@ export function renderDashboardHtml(): string {
     }
 
     async function fetchAll() {
-      const [stRes, tasksRes] = await Promise.all([
+      const [stRes, tasksRes, grpRes] = await Promise.all([
         fetch('/api/status'),
         fetch('/api/tasks?limit=100'),
+        fetch('/api/groups'),
       ]);
       if (stRes.ok) state.status = await stRes.json();
       if (tasksRes.ok) {
         const data = await tasksRes.json();
         state.tasks = data.tasks || [];
       }
+      if (grpRes.ok) {
+        state.groupsData = await grpRes.json();
+        populateRoleFilter();
+        renderGroupList();
+        if (state.viewMode === 'roles' && state.roleFormMode === 'edit_role') {
+          renderRoleEditor();
+        }
+      }
       renderStatus();
       renderTaskList();
       if (state.selectedRunId) {
         await refreshSelected(state.selectedRunId);
+      }
+    }
+
+    function populateRoleFilter() {
+      const sel = document.getElementById('filterRole');
+      const prev = sel.value;
+      sel.replaceChildren(el('option', { value: '' }, 'All Roles'));
+      for (const g of state.groupsData.groups || []) {
+        const og = el('optgroup', { label: g.id + ' — ' + g.title });
+        for (const r of g.roles || []) {
+          og.appendChild(el('option', { value: r.name }, r.id));
+        }
+        sel.appendChild(og);
+      }
+      sel.value = prev;
+    }
+
+    function switchView(mode) {
+      state.viewMode = mode;
+      document.getElementById('tasksView').style.display = mode === 'tasks' ? 'grid' : 'none';
+      document.getElementById('rolesView').style.display = mode === 'roles' ? 'grid' : 'none';
+      document.getElementById('navTasks').classList.toggle('active', mode === 'tasks');
+      document.getElementById('navRoles').classList.toggle('active', mode === 'roles');
+      if (mode === 'roles') {
+        fetchGroups();
+      }
+    }
+
+    async function fetchGroups() {
+      const res = await fetch('/api/groups');
+      if (res.ok) {
+        state.groupsData = await res.json();
+        populateRoleFilter();
+        renderGroupList();
+        renderRoleEditor();
+      }
+    }
+
+    function findRoleById(roleId) {
+      for (const g of state.groupsData.groups || []) {
+        for (const r of g.roles || []) {
+          if (r.id === roleId) return r;
+        }
+      }
+      return null;
+    }
+
+    function renderGroupList() {
+      const list = document.getElementById('groupList');
+      list.replaceChildren();
+      const groups = state.groupsData.groups || [];
+      if (groups.length === 0) {
+        list.appendChild(el('div', { class: 'empty' }, 'No role groups found.'));
+        return;
+      }
+
+      for (const g of groups) {
+        const card = el('div', { class: 'group-card' });
+        const head = el('div', { class: 'group-head' });
+        const titleWrap = el('div');
+        titleWrap.appendChild(el('strong', {}, g.title));
+        titleWrap.appendChild(el('div', { class: 'run-id' }, g.id + ' · ' + g.source));
+
+        const controls = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
+        controls.appendChild(
+          el('button', {
+            class: g.enabled ? 'primary' : '',
+            onclick: () => toggleGroup(g.id, !g.enabled),
+          }, g.enabled ? 'ON' : 'OFF')
+        );
+        if (g.source === 'user') {
+          controls.appendChild(
+            el('button', {
+              class: 'danger',
+              onclick: () => deleteGroup(g.id),
+            }, 'Del')
+          );
+        }
+        head.appendChild(titleWrap);
+        head.appendChild(controls);
+        card.appendChild(head);
+
+        for (const r of g.roles || []) {
+          const row = el('div', {
+            class: 'role-row' + (r.id === state.selectedRoleId && state.roleFormMode === 'edit_role' ? ' active' : ''),
+            onclick: () => {
+              state.selectedRoleId = r.id;
+              state.roleFormMode = 'edit_role';
+              state.roleBanner = null;
+              renderGroupList();
+              renderRoleEditor();
+            },
+          });
+          const left = el('div');
+          left.appendChild(el('div', {}, r.name));
+          left.appendChild(el('div', { class: 'run-id' }, r.adapter + (r.capability ? ' · ' + r.capability : '')));
+          const right = el('div', { style: 'display:flex;gap:4px;' });
+          if (r.source !== 'builtin') {
+            right.appendChild(el('span', { class: 'badge purple' }, r.source));
+          }
+          right.appendChild(
+            el('span', { class: 'badge ' + (r.effectiveEnabled ? 'ok' : 'err') }, r.effectiveEnabled ? 'ON' : 'OFF')
+          );
+          row.appendChild(left);
+          row.appendChild(right);
+          card.appendChild(row);
+        }
+        list.appendChild(card);
+      }
+    }
+
+    function renderRoleEditor() {
+      const titleEl = document.getElementById('roleEditorTitle');
+      const subEl = document.getElementById('roleEditorSub');
+      const actionsEl = document.getElementById('roleEditorActions');
+      const body = document.getElementById('roleEditorBody');
+      actionsEl.replaceChildren();
+      body.replaceChildren();
+
+      if (state.roleBanner) {
+        body.appendChild(
+          el('div', { class: 'banner ' + (state.roleBanner.ok ? 'ok' : 'err') }, state.roleBanner.text)
+        );
+      }
+
+      if (state.roleFormMode === 'new_group') {
+        titleEl.textContent = 'Create Custom Role Group';
+        subEl.textContent = 'Saved in ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles');
+        const grid = el('div', { class: 'form-grid' });
+
+        const fId = el('div', { class: 'field' });
+        fId.appendChild(el('label', {}, 'Group ID (slug, e.g. marketing)'));
+        const inpId = el('input', { type: 'text', id: 'ngId', placeholder: 'marketing' });
+        fId.appendChild(inpId);
+
+        const fTitle = el('div', { class: 'field' });
+        fTitle.appendChild(el('label', {}, 'Display Title'));
+        const inpTitle = el('input', { type: 'text', id: 'ngTitle', placeholder: '市场营销 (Marketing)' });
+        fTitle.appendChild(inpTitle);
+
+        const fDesc = el('div', { class: 'field' });
+        fDesc.appendChild(el('label', {}, 'Description'));
+        const inpDesc = el('input', { type: 'text', id: 'ngDesc', placeholder: 'Campaign ideas, positioning & messaging' });
+        fDesc.appendChild(inpDesc);
+
+        grid.appendChild(fId);
+        grid.appendChild(fTitle);
+        grid.appendChild(fDesc);
+        body.appendChild(grid);
+
+        actionsEl.appendChild(
+          el('button', {
+            class: 'primary',
+            onclick: async () => {
+              const res = await fetch('/api/groups', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  id: inpId.value.trim(),
+                  title: inpTitle.value.trim(),
+                  description: inpDesc.value.trim(),
+                }),
+              });
+              const data = await res.json();
+              if (!res.ok) {
+                state.roleBanner = { ok: false, text: data.error ? data.error.message : 'Failed' };
+                renderRoleEditor();
+                return;
+              }
+              state.roleBanner = { ok: true, text: 'Created group ' + data.group.id };
+              state.roleFormMode = 'none';
+              await fetchGroups();
+            },
+          }, 'Create Group')
+        );
+        return;
+      }
+
+      if (state.roleFormMode === 'new_role' || state.roleFormMode === 'edit_role') {
+        const isNew = state.roleFormMode === 'new_role';
+        const role = isNew ? null : findRoleById(state.selectedRoleId);
+        if (!isNew && !role) {
+          body.appendChild(el('div', { class: 'empty' }, 'Role not found.'));
+          return;
+        }
+
+        titleEl.textContent = isNew ? 'Create Custom Role' : role.id + ' (' + role.source + ')';
+        subEl.textContent = isNew
+          ? 'Saved to ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles') + ' (auto-uses generic-report schema)'
+          : 'Edits save as user overlay in ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles') + ' without modifying repo files.';
+
+        const grid = el('div', { class: 'form-grid' });
+
+        const mkField = (label, inputNode) => {
+          const d = el('div', { class: 'field' });
+          d.appendChild(el('label', {}, label));
+          d.appendChild(inputNode);
+          grid.appendChild(d);
+          return inputNode;
+        };
+
+        const groupSel = el('select', {});
+        for (const g of state.groupsData.groups || []) {
+          groupSel.appendChild(el('option', { value: g.id }, g.id + ' (' + g.title + ')'));
+        }
+        if (role) {
+          groupSel.value = role.group;
+          groupSel.disabled = true;
+        }
+        mkField('Group', groupSel);
+
+        const nameInp = el('input', { type: 'text', value: role ? role.name : '', placeholder: 'script_writer' });
+        if (role) nameInp.disabled = true;
+        mkField('Role Name (slug)', nameInp);
+
+        const descInp = el('input', { type: 'text', value: role ? role.description : '', placeholder: 'What this role does' });
+        mkField('Description', descInp);
+
+        const adapterSel = el('select', {});
+        for (const a of ['generic_agent', 'pi_worker', 'tool_worker', 'hybrid_two_stage']) {
+          adapterSel.appendChild(el('option', { value: a }, a));
+        }
+        adapterSel.value = role ? role.adapter : 'generic_agent';
+        mkField('Adapter', adapterSel);
+
+        const capSel = el('select', {});
+        capSel.appendChild(el('option', { value: '' }, '(none — deterministic)'));
+        for (const c of state.groupsData.capabilities || ['general_research', 'coding_fast', 'coding_deep', 'vision_inspect']) {
+          capSel.appendChild(el('option', { value: c }, c));
+        }
+        capSel.value = role && role.capability ? role.capability : (isNew ? 'general_research' : '');
+        mkField('Logical Capability', capSel);
+
+        const policySel = el('select', {});
+        policySel.appendChild(el('option', { value: 'local_only' }, 'local_only'));
+        policySel.appendChild(el('option', { value: 'cloud_allowed' }, 'cloud_allowed'));
+        policySel.value = role ? role.data_policy : 'local_only';
+        mkField('Data Policy', policySel);
+
+        const sbSel = el('select', {});
+        for (const s of ['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net']) {
+          sbSel.appendChild(el('option', { value: s }, s));
+        }
+        sbSel.value = role ? role.sandbox_profile : 'readonly_local_only';
+        mkField('Sandbox Profile', sbSel);
+
+        const waSel = el('select', {});
+        for (const w of ['none', 'artifacts_only', 'isolated_worktree']) {
+          waSel.appendChild(el('option', { value: w }, w));
+        }
+        waSel.value = role ? role.write_access : 'artifacts_only';
+        mkField('Write Access', waSel);
+
+        const toolsInp = el('input', { type: 'text', value: role ? (role.tools || []).join(', ') : 'read' });
+        mkField('Allowed Tools (comma-separated)', toolsInp);
+
+        const timeoutInp = el('input', { type: 'number', value: String(role ? role.timeout_seconds : 240) });
+        mkField('Timeout (seconds)', timeoutInp);
+
+        const turnsInp = el('input', { type: 'number', value: String(role ? role.max_turns : 4) });
+        mkField('Max Turns', turnsInp);
+
+        body.appendChild(grid);
+
+        const soulWrap = el('div', { class: 'field' });
+        soulWrap.appendChild(el('label', {}, 'SOUL.md (Role Instructions & Output Expectations)'));
+        const soulTa = el('textarea', { class: 'soul-editor' });
+        soulTa.value = role
+          ? role.soulContent
+          : '# Role: Custom Worker\\n\\nYou are a focused local sub-agent inside KestrelDock.\\n\\n## Responsibilities\\n- Complete the requested task concisely and accurately.\\n\\n## Output Expectations\\nProvide a clear Markdown report with Summary, Sections, and Notes.';
+        soulWrap.appendChild(soulTa);
+        body.appendChild(soulWrap);
+
+        actionsEl.appendChild(
+          el('button', {
+            class: 'primary',
+            onclick: async () => {
+              const payload = {
+                group: groupSel.value,
+                name: nameInp.value.trim(),
+                description: descInp.value.trim(),
+                enabled: role ? role.enabled : true,
+                adapter: adapterSel.value,
+                capability: capSel.value || null,
+                data_policy: policySel.value,
+                sandbox_profile: sbSel.value,
+                write_access: waSel.value,
+                tools: toolsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
+                timeout_seconds: Number.parseInt(timeoutInp.value, 10) || 240,
+                max_turns: Number.parseInt(turnsInp.value, 10) || 4,
+                soulContent: soulTa.value,
+              };
+              const url = isNew
+                ? '/api/roles'
+                : '/api/roles/' + encodeURIComponent(role.group) + '/' + encodeURIComponent(role.name);
+              const res = await fetch(url, {
+                method: isNew ? 'POST' : 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              });
+              const data = await res.json();
+              if (!res.ok) {
+                state.roleBanner = { ok: false, text: data.error ? data.error.message : 'Save failed' };
+                renderRoleEditor();
+                return;
+              }
+              state.selectedRoleId = data.role.id;
+              state.roleFormMode = 'edit_role';
+              state.roleBanner = { ok: true, text: 'Saved ' + data.role.id + ' and hot-reloaded registry!' };
+              await fetchGroups();
+            },
+          }, isNew ? 'Create Role' : 'Save Changes')
+        );
+
+        if (role) {
+          actionsEl.appendChild(
+            el('button', {
+              onclick: async () => {
+                const res = await fetch(
+                  '/api/roles/' + encodeURIComponent(role.group) + '/' + encodeURIComponent(role.name),
+                  {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled: !role.enabled }),
+                  }
+                );
+                if (res.ok) {
+                  state.roleBanner = { ok: true, text: (role.enabled ? 'Disabled ' : 'Enabled ') + role.id };
+                  await fetchGroups();
+                }
+              },
+            }, role.enabled ? 'Disable' : 'Enable')
+          );
+
+          if (role.source === 'user' || role.source === 'user_override') {
+            actionsEl.appendChild(
+              el('button', {
+                class: 'danger',
+                onclick: async () => {
+                  const verb = role.source === 'user_override' ? 'Revert user override for' : 'Delete custom role';
+                  if (!confirm(verb + ' ' + role.id + '?')) return;
+                  const res = await fetch(
+                    '/api/roles/' + encodeURIComponent(role.group) + '/' + encodeURIComponent(role.name),
+                    { method: 'DELETE' }
+                  );
+                  const data = await res.json();
+                  if (!res.ok) {
+                    state.roleBanner = { ok: false, text: data.error ? data.error.message : 'Failed' };
+                    renderRoleEditor();
+                    return;
+                  }
+                  if (data.action === 'deleted') {
+                    state.selectedRoleId = null;
+                    state.roleFormMode = 'none';
+                  }
+                  state.roleBanner = { ok: true, text: data.action + ': ' + data.id };
+                  await fetchGroups();
+                },
+              }, role.source === 'user_override' ? 'Revert Override' : 'Delete Role')
+            );
+          }
+        }
+        return;
+      }
+
+      titleEl.textContent = 'Roles & Groups Manager';
+      subEl.textContent = 'User custom roles directory: ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles');
+      body.appendChild(el('div', { class: 'empty' }, 'Select any role on the left to inspect/edit, or click "+ Group" / "+ Role".'));
+    }
+
+    async function toggleGroup(groupId, enabled) {
+      const res = await fetch('/api/groups/' + encodeURIComponent(groupId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      if (res.ok) {
+        state.roleBanner = { ok: true, text: (enabled ? 'Enabled group ' : 'Disabled group ') + groupId };
+        await fetchGroups();
+      }
+    }
+
+    async function deleteGroup(groupId) {
+      if (!confirm('Delete custom user group ' + groupId + ' and all its roles?')) return;
+      const res = await fetch('/api/groups/' + encodeURIComponent(groupId), { method: 'DELETE' });
+      if (res.ok) {
+        state.selectedRoleId = null;
+        state.roleFormMode = 'none';
+        state.roleBanner = { ok: true, text: 'Deleted custom group ' + groupId };
+        await fetchGroups();
       }
     }
 
@@ -742,6 +1231,19 @@ export function renderDashboardHtml(): string {
     }
 
     document.getElementById('refreshBtn').addEventListener('click', fetchAll);
+    document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
+    document.getElementById('navRoles').addEventListener('click', () => switchView('roles'));
+    document.getElementById('refreshGroupsBtn').addEventListener('click', fetchGroups);
+    document.getElementById('newGroupBtn').addEventListener('click', () => {
+      state.roleFormMode = 'new_group';
+      state.roleBanner = null;
+      renderRoleEditor();
+    });
+    document.getElementById('newRoleBtn').addEventListener('click', () => {
+      state.roleFormMode = 'new_role';
+      state.roleBanner = null;
+      renderRoleEditor();
+    });
     document.getElementById('filterRole').addEventListener('change', renderTaskList);
     document.getElementById('filterStatus').addEventListener('change', renderTaskList);
     for (const btn of document.querySelectorAll('.tab')) {

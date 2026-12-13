@@ -1,0 +1,18 @@
+name: tool_runner
+description: Zero-model deterministic local worker for repo_snapshot, rg_search, git_diff_bundle, and local_rag_retrieve.
+enabled: true
+adapter: tool_worker
+capability: null
+data_policy: local_only
+soul: SOUL.md
+skill_mode: explicit_only
+skills: []
+tools: [git_diff_bundle, rg_search, repo_snapshot, local_rag_retrieve]
+sandbox_profile: readonly_local_only
+write_access: none
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 120
+max_turns: 1
+result_schema: schemas/tool-runner-result.json

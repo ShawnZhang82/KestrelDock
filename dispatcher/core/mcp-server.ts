@@ -37,19 +37,45 @@ function errorResult(
 }
 
 export function buildMcpToolDefinitions(dispatcher: KestrelDockDispatcher): Tool[] {
-  const enabledRoles = dispatcher.registry
-    .listAll()
-    .filter((r) => r.enabled)
-    .map((r) => `${r.name} (${r.adapter}${r.capability ? `:${r.capability}` : ''})`)
-    .join(', ');
+  const enabledGroups = dispatcher.registry
+    .listGroups()
+    .filter((g) => g.enabled)
+    .map((g) => {
+      const roles = dispatcher.registry
+        .listAll({ group: g.id, enabledOnly: true })
+        .map((r) => r.name);
+      return `${g.id}:[${roles.join(',')}]`;
+    })
+    .join('; ');
 
   return [
     {
+      name: 'list_roles',
+      description:
+        'List available KestrelDock local role groups and roles (with descriptions, adapters, and capabilities). ' +
+        'Use this to discover domain-specific roles across enabled groups (e.g. coding, general, copywriting, data-analysis, video, or user custom groups).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          group: {
+            type: 'string',
+            description: 'Optional group ID to filter roles (e.g. coding, copywriting, data-analysis, video).',
+          },
+          include_disabled: {
+            type: 'boolean',
+            default: false,
+            description: 'Include disabled groups or roles in output.',
+          },
+        },
+      },
+    },
+    {
       name: 'dispatch_task',
       description:
-        `Submit a task to a registered KestrelDock local role (${enabledRoles}). ` +
-        'Supports optional wait_seconds (0-25s) long-polling so short tasks return directly without polling. ' +
-        'Role policy, soul, skills, tools, model, and sandbox are strictly locked by the local registry and cannot be overridden.',
+        `Submit a task to an enabled KestrelDock local role (${enabledGroups}). ` +
+        'Accepts canonical "group/role" (e.g. "coding/scout", "video/storyboarder") or unambiguous short role name ("scout"). ' +
+        'Supports optional wait_seconds (0-25s) long-polling. Role policy, soul, skills, tools, model, and sandbox are strictly locked by local config and cannot be overridden.',
       inputSchema: {
         type: 'object',
         required: ['role', 'task'],
@@ -264,6 +290,38 @@ export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): S
 
     try {
       switch (toolName) {
+        case 'list_roles': {
+          const groupFilter =
+            typeof args['group'] === 'string' && args['group'].trim()
+              ? args['group'].trim()
+              : undefined;
+          const includeDisabled = args['include_disabled'] === true;
+          const groups = dispatcher.registry
+            .listGroups()
+            .filter((g) => (!groupFilter || g.id === groupFilter) && (includeDisabled || g.enabled))
+            .map((g) => ({
+              id: g.id,
+              title: g.title,
+              description: g.description,
+              enabled: g.enabled,
+              source: g.source,
+              roles: dispatcher.registry
+                .listAll({ group: g.id, enabledOnly: !includeDisabled })
+                .map((r) => ({
+                  id: r.id,
+                  name: r.name,
+                  description: r.description,
+                  enabled: r.enabled && r.groupEnabled,
+                  adapter: r.adapter,
+                  capability: r.capability,
+                  write_access: r.write_access,
+                  data_policy: r.data_policy,
+                  tools: r.tools,
+                })),
+            }));
+          return jsonText({ groups });
+        }
+
         case 'dispatch_task': {
           const view = await dispatcher.dispatchTask(args);
           return jsonText(view);

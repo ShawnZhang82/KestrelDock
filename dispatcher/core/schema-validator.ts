@@ -25,6 +25,10 @@ export class ResultSchemaValidator {
     addFormats.default(this.ajv);
   }
 
+  public clearCache(): void {
+    this.cache.clear();
+  }
+
   private getValidator(roleName: string, schema: Record<string, unknown>): ValidateFunction {
     const cached = this.cache.get(roleName);
     if (cached) return cached;

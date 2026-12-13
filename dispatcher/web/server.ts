@@ -117,6 +117,204 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/groups') {
+        const groups = this.dispatcher.registry.listGroups().map((g) => ({
+          ...g,
+          roles: this.dispatcher.registry.listAll({ group: g.id }).map((r) => ({
+            id: r.id,
+            group: r.group,
+            name: r.name,
+            description: r.description,
+            source: r.source,
+            enabled: r.enabled,
+            groupEnabled: r.groupEnabled,
+            effectiveEnabled: r.enabled && r.groupEnabled,
+            adapter: r.adapter,
+            capability: r.capability,
+            data_policy: r.data_policy,
+            sandbox_profile: r.sandbox_profile,
+            write_access: r.write_access,
+            tools: r.tools,
+            timeout_seconds: r.timeout_seconds,
+            max_turns: r.max_turns,
+            idempotent: r.idempotent,
+            max_retries: r.max_retries,
+            result_schema: r.result_schema,
+            configHash: r.configHash,
+            soulContent: r.soulContent,
+          })),
+        }));
+        sendJson(res, 200, {
+          user_roles_dir: this.dispatcher.roleManager.userRolesDir,
+          capabilities: Object.keys(this.dispatcher.config.capabilityBindings),
+          groups,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/groups') {
+        const body = await readJsonBody(req);
+        try {
+          const group = await this.dispatcher.roleManager.createGroup({
+            id: String(body['id'] ?? ''),
+            title: String(body['title'] ?? ''),
+            description: typeof body['description'] === 'string' ? body['description'] : '',
+            enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : true,
+          });
+          this.dispatcher.reloadRegistry();
+          sendJson(res, 201, { group });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: { code: 'invalid_group', message: err instanceof Error ? err.message : String(err) },
+          });
+        }
+        return;
+      }
+
+      const groupItemMatch = pathname.match(/^\/api\/groups\/([^/]+)$/);
+      if (groupItemMatch?.[1]) {
+        const groupId = decodeURIComponent(groupItemMatch[1]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          try {
+            if (typeof body['enabled'] !== 'boolean') {
+              throw new Error('PATCH /api/groups/:group requires boolean "enabled"');
+            }
+            const group = await this.dispatcher.roleManager.setGroupEnabled(groupId, body['enabled']);
+            this.dispatcher.reloadRegistry();
+            sendJson(res, 200, { group });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'invalid_group', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          try {
+            const out = await this.dispatcher.roleManager.deleteGroup(groupId);
+            this.dispatcher.reloadRegistry();
+            sendJson(res, 200, out);
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'delete_group_failed', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+      }
+
+      if (method === 'POST' && pathname === '/api/roles') {
+        const body = await readJsonBody(req);
+        try {
+          const role = await this.dispatcher.roleManager.saveRole({
+            group: String(body['group'] ?? ''),
+            name: String(body['name'] ?? ''),
+            description: typeof body['description'] === 'string' ? body['description'] : '',
+            enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : true,
+            adapter: (body['adapter'] as 'generic_agent' | 'pi_worker' | 'tool_worker' | 'hybrid_two_stage') ?? 'generic_agent',
+            capability:
+              body['capability'] === null || body['capability'] === ''
+                ? null
+                : String(body['capability'] ?? 'general_research'),
+            data_policy: (body['data_policy'] as 'local_only' | 'cloud_allowed') ?? 'local_only',
+            sandbox_profile:
+              (body['sandbox_profile'] as 'readonly_local_only' | 'workspace_test_no_net' | 'worktree_rw_no_net') ??
+              'readonly_local_only',
+            write_access:
+              (body['write_access'] as 'none' | 'artifacts_only' | 'isolated_worktree') ?? 'artifacts_only',
+            tools: Array.isArray(body['tools'])
+              ? body['tools'].map((t) => String(t).trim()).filter(Boolean)
+              : ['read'],
+            timeout_seconds:
+              typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : 240,
+            max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : 4,
+            soulContent: String(body['soulContent'] ?? ''),
+          });
+          this.dispatcher.reloadRegistry();
+          sendJson(res, 201, { role });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: { code: 'invalid_role', message: err instanceof Error ? err.message : String(err) },
+          });
+        }
+        return;
+      }
+
+      const roleItemMatch = pathname.match(/^\/api\/roles\/([^/]+)\/([^/]+)$/);
+      if (roleItemMatch?.[1] && roleItemMatch[2]) {
+        const groupId = decodeURIComponent(roleItemMatch[1]);
+        const roleName = decodeURIComponent(roleItemMatch[2]);
+        const canonicalId = `${groupId}/${roleName}`;
+
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          try {
+            const role = await this.dispatcher.roleManager.saveRole({
+              group: groupId,
+              name: roleName,
+              description: typeof body['description'] === 'string' ? body['description'] : undefined,
+              enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
+              adapter: (body['adapter'] as 'generic_agent' | 'pi_worker' | 'tool_worker' | 'hybrid_two_stage') ?? 'generic_agent',
+              capability:
+                body['capability'] === null || body['capability'] === ''
+                  ? null
+                  : String(body['capability'] ?? 'general_research'),
+              data_policy: (body['data_policy'] as 'local_only' | 'cloud_allowed') ?? 'local_only',
+              sandbox_profile:
+                (body['sandbox_profile'] as 'readonly_local_only' | 'workspace_test_no_net' | 'worktree_rw_no_net') ??
+                'readonly_local_only',
+              write_access:
+                (body['write_access'] as 'none' | 'artifacts_only' | 'isolated_worktree') ?? 'artifacts_only',
+              tools: Array.isArray(body['tools'])
+                ? body['tools'].map((t) => String(t).trim()).filter(Boolean)
+                : undefined,
+              timeout_seconds:
+                typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : undefined,
+              max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : undefined,
+              soulContent: String(body['soulContent'] ?? ''),
+            });
+            this.dispatcher.reloadRegistry();
+            sendJson(res, 200, { role });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'invalid_role', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          try {
+            if (typeof body['enabled'] !== 'boolean') {
+              throw new Error('PATCH /api/roles/:group/:name requires boolean "enabled"');
+            }
+            const role = await this.dispatcher.roleManager.setRoleEnabled(canonicalId, body['enabled']);
+            this.dispatcher.reloadRegistry();
+            sendJson(res, 200, { role });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'invalid_role', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+
+        if (method === 'DELETE') {
+          try {
+            const out = await this.dispatcher.roleManager.deleteOrRevertRole(groupId, roleName);
+            this.dispatcher.reloadRegistry();
+            sendJson(res, 200, out);
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'delete_role_failed', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+      }
+
       if (method === 'GET' && pathname === '/api/tasks') {
         const role = url.searchParams.get('role') ?? undefined;
         const status = (url.searchParams.get('status') as TaskStatus | null) ?? undefined;

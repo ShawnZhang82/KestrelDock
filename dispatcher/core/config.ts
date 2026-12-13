@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
@@ -117,6 +118,7 @@ export interface LoadedConfig {
     runsDir: string;
     workspacesDir: string;
     rolesRegistry: string;
+    userRolesDir: string;
     sqliteDb: string;
   };
   dispatcher: {
@@ -274,6 +276,10 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
       runsDir: path.resolve(projectRoot, base.paths.runs_dir),
       workspacesDir: path.resolve(projectRoot, base.paths.workspaces_dir),
       rolesRegistry: path.resolve(projectRoot, base.paths.roles_registry),
+      userRolesDir: path.resolve(
+        process.env['KESTRELDOCK_USER_ROLES_DIR'] ??
+          path.join(os.homedir(), '.kestreldock', 'roles'),
+      ),
       sqliteDb: path.resolve(projectRoot, base.paths.sqlite_db),
     },
     dispatcher: {

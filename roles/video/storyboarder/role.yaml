@@ -1,0 +1,19 @@
+name: storyboarder
+description: Plans video shot lists, hook/pacing beats, narration scripts, and visual cues from local topics or outlines.
+enabled: true
+adapter: generic_agent
+capability: general_research
+data_policy: local_only
+pre_pipeline:
+  - tool: local_rag_retrieve
+soul: SOUL.md
+skill_mode: explicit_only
+skills: []
+tools: [read]
+sandbox_profile: readonly_local_only
+write_access: artifacts_only
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 240
+max_turns: 2

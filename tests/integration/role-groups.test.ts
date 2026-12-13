@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { loadConfig } from '../../dispatcher/core/config.js';
+import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
+import { buildMcpToolDefinitions } from '../../dispatcher/core/mcp-server.js';
+import { StateStore } from '../../dispatcher/core/state-store.js';
+import type { InferenceBackend } from '../../dispatcher/core/types.js';
+import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
+import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
+
+const PROJECT_ROOT = path.resolve(process.cwd());
+
+function mockNormalPlatform() {
+  return {
+    ...createGenericPlatformProvider(),
+    resources: {
+      name: 'mock_normal',
+      sample: async () => ({
+        pressureLevel: 'normal' as const,
+        timestamp: new Date().toISOString(),
+      }),
+    },
+  };
+}
+
+function mockBackend(): InferenceBackend {
+  return {
+    name: 'local_primary',
+    driver: 'omlx_openai',
+    baseUrl: 'http://127.0.0.1:8800/v1',
+    apiKey: 'mock',
+    isLocal: true,
+    capabilities: {
+      continuous_batching: true,
+      prefix_cache: 'paged_ssd',
+      dynamic_lora: false,
+      native_grammar: false,
+    },
+    healthCheck: async () => ({
+      ok: true,
+      backend: 'local_primary',
+      driver: 'omlx_openai',
+      baseUrl: 'http://127.0.0.1:8800/v1',
+      latencyMs: 2,
+      models: ['mock'],
+    }),
+    chatCompletion: async (req) => ({
+      content: JSON.stringify({
+        summary: 'Generated custom group output',
+        sections: [{ title: 'Main', content: 'Detailed draft content' }],
+        notes: [],
+      }),
+      finishReason: 'stop',
+      model: req.model,
+      usage: {
+        promptTokens: 80,
+        completionTokens: 40,
+        cachedTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 120,
+      },
+    }),
+  };
+}
+
+describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web Manager', () => {
+  let tmpDir: string;
+  let userRolesDir: string;
+  let dispatcher: KestrelDockDispatcher | null = null;
+  let web: KestrelDockWebServer | null = null;
+
+  beforeEach(async () => {
+    tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kestreldock-groups-'));
+    userRolesDir = path.join(tmpDir, 'user-roles');
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            runsDir: path.join(tmpDir, 'runs'),
+            workspacesDir: path.join(tmpDir, 'workspaces'),
+            userRolesDir,
+            sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          },
+        },
+        stateStore: store,
+        platform: mockNormalPlatform(),
+        backends: new Map([['local_primary', mockBackend()]]),
+      },
+    );
+    await dispatcher.init();
+  });
+
+  afterEach(async () => {
+    await web?.close();
+    web = null;
+    dispatcher?.shutdown();
+    dispatcher = null;
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('discovers all 5 built-in groups and resolves both canonical group/role and short names', () => {
+    const groupIds = dispatcher!.registry.listGroups().map((g) => g.id);
+    for (const expected of ['coding', 'general', 'copywriting', 'data-analysis', 'video']) {
+      assert.ok(groupIds.includes(expected), `Expected built-in group '${expected}'`);
+    }
+
+    const byFull = dispatcher!.registry.requireEnabled('coding/scout');
+    const byShort = dispatcher!.registry.requireEnabled('scout');
+    assert.equal(byFull.id, 'coding/scout');
+    assert.equal(byShort.id, 'coding/scout');
+
+    const storyboarder = dispatcher!.registry.requireEnabled('video/storyboarder');
+    assert.equal(storyboarder.group, 'video');
+    assert.equal(storyboarder.adapter, 'generic_agent');
+    assert.equal(storyboarder.result_schema, 'schemas/generic-report.json');
+
+    // MCP exposes list_roles + 7 core tools = 8 tools
+    const mcpTools = buildMcpToolDefinitions(dispatcher!);
+    assert.equal(mcpTools.length, 8);
+    assert.ok(mcpTools.some((t) => t.name === 'list_roles'));
+  });
+
+  it('dispatches a built-in domain role (copywriting/drafter) with default generic-report schema', async () => {
+    const view = await dispatcher!.dispatchTask({
+      role: 'copywriting/drafter',
+      task: 'Draft a short launch announcement for KestrelDock',
+      inputs: { workspace: PROJECT_ROOT, paths: ['README.md'] },
+      wait_seconds: 10,
+    });
+
+    assert.equal(view.status, 'succeeded');
+    assert.equal(view.result?.['summary'], 'Generated custom group output');
+    assert.ok(Array.isArray(view.result?.['sections']));
+  });
+
+  it('supports user custom group/role creation, built-in override+revert, and group disable blocking via Web API', async () => {
+    web = new KestrelDockWebServer(dispatcher!, { host: '127.0.0.1', port: 0 });
+    const { url } = await web.start();
+
+    // 1. Create custom group "podcast"
+    const cgRes = await fetch(`${url}/api/groups`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'podcast',
+        title: '播客制作 (Podcast)',
+        description: 'Show notes and episode outlines',
+      }),
+    });
+    assert.equal(cgRes.status, 201);
+    assert.ok(fs.existsSync(path.join(userRolesDir, 'podcast', 'group.yaml')));
+
+    // 2. Create custom role "podcast/show_notes"
+    const crRes = await fetch(`${url}/api/roles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        group: 'podcast',
+        name: 'show_notes',
+        description: 'Extracts timestamps and show notes from episode transcripts',
+        adapter: 'generic_agent',
+        capability: 'general_research',
+        soulContent: '# Role: Show Notes Writer\nSummarize episode key moments concisely.',
+      }),
+    });
+    assert.equal(crRes.status, 201);
+    assert.equal(dispatcher!.registry.requireEnabled('podcast/show_notes').source, 'user');
+
+    // 3. Dispatch the newly hot-reloaded custom role immediately!
+    const customRun = await dispatcher!.dispatchTask({
+      role: 'podcast/show_notes',
+      task: 'Draft show notes',
+      inputs: { workspace: PROJECT_ROOT },
+      wait_seconds: 10,
+    });
+    assert.equal(customRun.status, 'succeeded');
+
+    // 4. Disable group "podcast" -> dispatching its role must be blocked!
+    const disRes = await fetch(`${url}/api/groups/podcast`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(disRes.status, 200);
+    await assert.rejects(
+      () =>
+        dispatcher!.dispatchTask({
+          role: 'podcast/show_notes',
+          task: 'Should be blocked while group disabled',
+          inputs: { workspace: PROJECT_ROOT },
+        }),
+      /group 'podcast', which is currently disabled/i,
+    );
+
+    // 5. Override built-in role "copywriting/drafter" SOUL.md without touching repo, then revert cleanly
+    const ovRes = await fetch(`${url}/api/roles/copywriting/drafter`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        adapter: 'generic_agent',
+        capability: 'general_research',
+        soulContent: '# Custom Drafter Override\nAlways write in crisp bullet points.',
+      }),
+    });
+    assert.equal(ovRes.status, 200);
+    const overridden = dispatcher!.registry.get('copywriting/drafter');
+    assert.equal(overridden?.source, 'user_override');
+    assert.ok(overridden?.soulContent.includes('Custom Drafter Override'));
+
+    const revRes = await fetch(`${url}/api/roles/copywriting/drafter`, { method: 'DELETE' });
+    assert.equal(revRes.status, 200);
+    const revJson = (await revRes.json()) as { action: string };
+    assert.equal(revJson.action, 'reverted');
+    assert.equal(dispatcher!.registry.get('copywriting/drafter')?.source, 'builtin');
+
+    // 6. Delete user role and custom group
+    const delRoleRes = await fetch(`${url}/api/roles/podcast/show_notes`, { method: 'DELETE' });
+    assert.equal(delRoleRes.status, 200);
+    const delGrpRes = await fetch(`${url}/api/groups/podcast`, { method: 'DELETE' });
+    assert.equal(delGrpRes.status, 200);
+    assert.equal(dispatcher!.registry.getGroup('podcast'), undefined);
+
+    // Built-in group deletion MUST be refused
+    const badDel = await fetch(`${url}/api/groups/coding`, { method: 'DELETE' });
+    assert.equal(badDel.status, 400);
+  });
+});

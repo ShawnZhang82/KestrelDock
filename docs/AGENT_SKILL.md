@@ -7,17 +7,18 @@ description: Orchestrate KestrelDock local sub-agents and deterministic tools ov
 
 Use the `kestreldock` MCP tools to offload well-scoped, repeatable, or privacy-sensitive subtasks to local workers managed by KestrelDock's bounded scheduler and OS sandbox.
 
-## Available Local Roles
+## Available Local Role Groups
 
-| Role | Kind | Best Used For |
+Call `list_roles` (optionally passing `group`) to discover all currently enabled built-in and user-defined roles. You can dispatch either canonical `group/role` (e.g. `coding/scout`, `video/storyboarder`) or unambiguous short names (`scout`, `storyboarder`).
+
+| Group | Built-in Roles | Best Used For |
 | :--- | :--- | :--- |
-| `tool_runner` | Deterministic (0 model) | Fast `repo_snapshot`, `rg_search`, `git_diff_bundle`, or `local_rag_retrieve` with zero LLM cost. |
-| `scout` | Local fast model (read-only sandbox) | Locating files, symbols, call sites, and impact scope in a repository. |
-| `reviewer` | Local deep model + `git_diff_bundle` | Auditing diffs or target files for bugs, security issues, and regressions. |
-| `tester` | Two-stage (0 model when green) | Running allowlisted project tests in a no-net sandbox; invokes local read-only root-cause triage ONLY when tests fail. |
-| `writer` | Local deep model (isolated worktree) | Small surgical code fixes/implementations. Runs `patch_scope_check` + tests automatically and parks changes as `pending_approval` (never mutates main branch directly). |
-| `researcher` | Pure base model + `local_rag_retrieve` | Summarizing local docs/specs with line-range citations. |
-| `ui_inspector` | Local VLM (`local_only`) | Inspecting local screenshots/error captures without sending sensitive visuals to any cloud API. |
+| **`coding`** | `scout`, `reviewer`, `tester`, `writer` | Read-only codebase scouting, diff auditing, two-stage testing (0 model when green), and isolated worktree fixes with human approval. |
+| **`general`** | `tool_runner`, `researcher`, `ui_inspector` | Deterministic zero-model tools (`repo_snapshot`/`rg_search`/`git_diff_bundle`/`local_rag_retrieve`), local RAG research, and `local_only` VLM screenshot auditing. |
+| **`copywriting`** | `drafter`, `copy_editor` | Article/post/copy drafting and editorial polishing on clean base models. |
+| **`data-analysis`** | `analyst` | Local CSV/JSON/log metric analysis, trend summarization, and anomaly diagnosis. |
+| **`video`** | `storyboarder`, `frame_reviewer` | Shot lists, narration scripts, and `local_only` VLM keyframe/thumbnail visual review. |
+| *(User custom)* | Managed locally in `~/.kestreldock/roles/` | Any custom domain groups/roles added by the user via `kdk role create` or the Web dashboard (`http://127.0.0.1:8787`). |
 
 ## Best Practices
 

@@ -17,23 +17,26 @@
 
 ## 核心功能
 
-### 1. 七个内置角色（版本化注册表）
+### 1. 分组角色包体系（内置 5 大领域 + 用户自定义叠加）
 
-所有角色的提示词（`SOUL.md`）、显式技能（`SKILL.md`）、工具白名单、沙箱策略与输出 JSON Schema 均固化在 [roles/registry.yaml](./roles/registry.yaml) 中，**云端主 Agent 不可越权覆盖**：
+所有角色的提示词（`SOUL.md`）、显式技能（`SKILL.md`）、工具白名单、沙箱策略与输出 JSON Schema 按领域分组管理于 `roles/<group>/<role>/`；同时支持在 **`~/.kestreldock/roles/`** 中自由新增自定义分组与角色、或覆盖内置角色（升级 KestrelDock 不冲突、不污染源码），**云端主 Agent 不可越权修改**：
 
-| 角色 | 执行器 (`WorkerAdapter`) | 模型路由 | 写入与沙箱边界 | 典型用途 |
-| :--- | :--- | :--- | :--- | :--- |
-| **`tool_runner`** | `tool_worker` | **0 模型**（纯确定性） | 只读 | `repo_snapshot`、`rg_search`、`git_diff_bundle`、`local_rag_retrieve` 精准打包上下文 |
-| **`scout`** | `pi_worker` | `coding_fast`（关思考） | 只读断网沙箱 | 快速代码定位、符号追踪、依赖与变更影响面分析 |
-| **`reviewer`** | `pi_worker` + `git_diff_bundle` | `coding_deep`（开思考） | 只读断网沙箱 | 结合 Diff 与审查清单审计缺陷、安全边界与回归风险 |
-| **`tester`** | `hybrid_two_stage` | **测试全绿 0 模型**；仅失败唤醒 `coding_deep` | 断网测试沙箱 → 失败归因降级只读无 `bash` | 运行白名单测试命令；失败时自动提取堆栈并定位根因与修复建议 |
-| **`writer`** | `pi_worker` + `post_pipeline` | `coding_deep`（非幂等、禁自动重试） | 独立 `git worktree` + 断网沙箱 | 局部修复与小范围实现；退出前自动范围守卫与单测验签，**人工审批后才合入主工作区** |
-| **`researcher`** | `generic_agent` + `local_rag_retrieve` | `general_research`（纯净 Base） | 只读、仅写产物 | 本地文档/设计规范检索、归纳并输出带行号引用的结构化报告 |
-| **`ui_inspector`** | `generic_agent`（多模态） | `vision_inspect`（本地 VLM） | `local_only` 硬限制，敏感画面不出本机 | 本地界面截图、报错图视觉审查与文本提取 |
+| 分组 (`group`) | 内置角色 | 执行器与模型路由 | 典型用途 |
+| :--- | :--- | :--- | :--- |
+| **`coding`**（编程开发） | `scout`、`reviewer`、`tester`、`writer` | `pi_worker` / `hybrid_two_stage` + `coding_fast/deep`（`tester` 全绿 0 模型；`writer` 独立 worktree + 人工审批） | 代码定位、Diff 安全审查、两段式单测归因、受控修复 |
+| **`general`**（通用与隐私） | `tool_runner`、`researcher`、`ui_inspector` | 0 模型确定性工具 / 纯净 Base / 本地 VLM (`local_only`) | 仓库快照、`rg` 搜索、本地 RAG 检索研究、敏感截图本地审查 |
+| **`copywriting`**（文案编写） | `drafter`、`copy_editor` | `generic_agent` + 纯净 Base (`general_research`) | 文章/产品文案/发布说明初稿撰写、润色校对与结构优化 |
+| **`data-analysis`**（数据分析） | `analyst` | `generic_agent` + `local_rag_retrieve` + 纯净 Base | 本地 CSV/JSON/日志数据探查、指标对比与异常洞察 |
+| **`video`**（视频制作） | `storyboarder`、`frame_reviewer` | 纯净 Base + 本地 VLM (`vision_inspect`, `local_only`) | 视频分镜与口播脚本策划、关键帧与封面视觉审片 |
 
-### 2. 标准 MCP 工具接口（7 个工具）
+- 派发时既支持完整 ID（如 `coding/scout`、`video/storyboarder`），也支持无重名短名（如 `scout`、`storyboarder`）；
+- 用户自定义角色省略 `result_schema` 时自动套用通用 [generic-report.json](./schemas/generic-report.json)，只需写极简 `role.yaml` 与 `SOUL.md` 即可使用。
+
+### 2. 标准 MCP 工具接口（8 个工具）
 
 KestrelDock 通过标准 MCP stdio 协议（`kdk mcp` / `kestreldock mcp`）向任意支持 MCP 的客户端暴露以下工具：
+
+- **`list_roles`**：按分组发现当前已启用的内置及用户自定义角色（避免工具说明膨胀）。
 
 - **`dispatch_task`**：派发单个任务；支持 `wait_seconds`（0–25s 长轮询），短任务一次返回最终结果。
 - **`dispatch_batch`**：批量派发多个子任务，统一做策略校验与有界并发调度。
@@ -62,9 +65,11 @@ KestrelDock 通过标准 MCP stdio 协议（`kdk mcp` / `kestreldock mcp`）向�
 - **`PlatformProvider`**：按宿主 OS 自动装配 macOS（Seatbelt + APFS CoW + `memory_pressure`）、Linux（`bubblewrap` + Reflink + `nvidia-smi` NVML）与 Docker 通用兜底。
 - **`WorkerAdapter`**：支持 `tool_worker`、`pi_worker`、`generic_agent`、`hybrid_two_stage`。
 
-### 5. 本地轻量 Web 观测审批看板 & 性能标定工具
+### 5. 本地轻量 Web 观测审批看板 & 角色管理 & 性能标定
 
-- **Web 看板（`kdk web`，默认仅监听 `127.0.0.1:8787`）**：零外部前端依赖，提供 SSE 实时队列与硬件压力监控、任务列表与详情审计、事件与 Worker 日志流、产物预览，以及 `Writer` 补丁的 **Diff 语法高亮预览、发起 `Reviewer` 交叉复核、人工审批合入 / 拒绝丢弃**。
+- **Web 看板（`kdk web`，默认仅监听 `127.0.0.1:8787`）**：零外部前端依赖，包含两大视图：
+  - **Tasks Monitor**：SSE 实时队列与硬件压力监控、任务详情与审计哈希、事件与 Worker 日志流、产物预览，以及 `Writer` 补丁的 **Diff 语法高亮预览、发起 `Reviewer` 交叉复核、人工审批合入 / 拒绝丢弃**；
+  - **Roles & Groups**：按分组可视化浏览、一键启停分组或角色、在线新建自定义分组/角色、编辑 `SOUL.md` 与能力/沙箱参数，并支持一键删除自定义角色或还原内置覆盖（落盘至 `~/.kestreldock/roles/` 并即时热重载）。
 - **跨平台基准标定（`kdk benchmark`）**：一键采集 Prefix Cache 冷/热命中率、`/v1/chat/completions` 与 `/v1/messages` 探测、多路并发吞吐曲线、Thinking Token 分位数及端到端对照，自动生成 Markdown 与 JSON 报告。
 
 ---
@@ -180,8 +185,18 @@ kdk roles
 # 查看后端健康、内存/显存压力、并发槽位与任务统计
 kdk status
 
-# 查看所有角色、解析后的实际模型与配置哈希
-kdk roles
+# 查看角色分组与所有角色、解析后的实际模型与配置哈希
+kdk group list
+kdk roles                      # 可加 --group coding / video / copywriting / data-analysis
+
+# 自定义维护角色与分组（所有修改保存在 ~/.kestreldock/roles/，不影响源码）
+kdk group create marketing --title "市场营销" --description "活动策划与推广"
+kdk group disable video        # 临时关闭整个分组（其下角色同步停用）
+kdk group enable video
+kdk role create marketing/campaign_planner --adapter generic_agent --capability general_research --description "规划推广活动"
+kdk role disable coding/writer
+kdk role delete marketing/campaign_planner   # 删除自定义角色（或还原内置角色的用户覆盖）
+kdk role validate              # 校验所有内置及用户角色配置合法性
 
 # 零模型确定性工具（repo_snapshot / rg_search / git_diff_bundle / local_rag_retrieve）
 kdk dispatch --role tool_runner --task "Snapshot repo" --tool repo_snapshot --sync

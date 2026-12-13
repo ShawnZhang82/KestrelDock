@@ -1,0 +1,21 @@
+name: reviewer
+description: Rigorous read-only code and security reviewer with git_diff_bundle pre-pipeline and code-review checklist.
+enabled: true
+adapter: pi_worker
+capability: coding_deep
+data_policy: local_only
+pre_pipeline:
+  - tool: git_diff_bundle
+soul: SOUL.md
+skill_mode: explicit_only
+skills:
+  - skills/code-review
+tools: [read, grep, find, ls]
+sandbox_profile: readonly_local_only
+write_access: none
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 300
+max_turns: 8
+result_schema: schemas/reviewer-result.json

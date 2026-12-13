@@ -1,0 +1,326 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import type { LoadedConfig } from './config.js';
+import { GroupManifestSchema, RoleEntrySchema, RoleRegistry } from './registry.js';
+import type {
+  DataPolicy,
+  RoleDefinition,
+  RoleGroupDefinition,
+  SandboxProfile,
+  WorkerAdapterName,
+  WriteAccess,
+} from './types.js';
+
+const SLUG_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+
+function assertValidSlug(label: string, value: string): void {
+  if (!SLUG_RE.test(value)) {
+    throw new Error(
+      `Invalid ${label} '${value}': must start with a lowercase letter and contain only [a-z0-9_-] (max 48 chars)`,
+    );
+  }
+}
+
+export interface CreateGroupInput {
+  id: string;
+  title: string;
+  description?: string;
+  enabled?: boolean;
+  default_adapter?: WorkerAdapterName;
+  default_capability?: string | null;
+  default_sandbox_profile?: SandboxProfile;
+}
+
+export interface SaveRoleInput {
+  group: string;
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  adapter: WorkerAdapterName;
+  capability: string | null;
+  data_policy?: DataPolicy;
+  pre_pipeline?: Array<{ tool: string; args?: Record<string, unknown> }>;
+  post_pipeline?: Array<{ tool: string; args?: Record<string, unknown> }>;
+  tool_command_profile?: string;
+  on_failure_adapter?: WorkerAdapterName;
+  tools?: string[];
+  sandbox_profile?: SandboxProfile;
+  write_access?: WriteAccess;
+  idempotent?: boolean;
+  max_retries?: number;
+  timeout_seconds?: number;
+  max_turns?: number;
+  result_schema?: string;
+  soulContent: string;
+}
+
+interface OverridesData {
+  groups: Record<string, boolean>;
+  roles: Record<string, boolean>;
+}
+
+/**
+ * Local-only role & group manager writing exclusively under `~/.kestreldock/roles/`
+ * (or `config.paths.userRolesDir`) so KestrelDock's built-in source files stay clean.
+ */
+export class RoleManager {
+  private readonly config: LoadedConfig;
+
+  constructor(config: LoadedConfig) {
+    this.config = config;
+  }
+
+  public get userRolesDir(): string {
+    return this.config.paths.userRolesDir;
+  }
+
+  public get builtinRolesDir(): string {
+    return path.dirname(this.config.paths.rolesRegistry);
+  }
+
+  private get overridesPath(): string {
+    return path.join(this.userRolesDir, 'overrides.yaml');
+  }
+
+  public loadRegistry(): RoleRegistry {
+    return RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
+      userRolesDir: this.userRolesDir,
+    });
+  }
+
+  private async readOverrides(): Promise<OverridesData> {
+    if (!fs.existsSync(this.overridesPath)) {
+      return { groups: {}, roles: {} };
+    }
+    const raw = (parseYaml(await fsp.readFile(this.overridesPath, 'utf8')) ?? {}) as Partial<OverridesData>;
+    return {
+      groups: { ...(raw.groups ?? {}) },
+      roles: { ...(raw.roles ?? {}) },
+    };
+  }
+
+  private async writeOverrides(data: OverridesData): Promise<void> {
+    await fsp.mkdir(this.userRolesDir, { recursive: true });
+    await fsp.writeFile(this.overridesPath, stringifyYaml(data), 'utf8');
+  }
+
+  public async createGroup(input: CreateGroupInput): Promise<RoleGroupDefinition> {
+    assertValidSlug('group id', input.id);
+    if (!input.title || !input.title.trim()) {
+      throw new Error('Group title must be non-empty');
+    }
+
+    const payload = GroupManifestSchema.parse({
+      id: input.id,
+      title: input.title.trim(),
+      description: (input.description ?? '').trim(),
+      enabled: input.enabled ?? true,
+      default_adapter: input.default_adapter ?? 'generic_agent',
+      default_capability:
+        input.default_capability !== undefined ? input.default_capability : 'general_research',
+      default_sandbox_profile: input.default_sandbox_profile ?? 'readonly_local_only',
+    });
+
+    const groupDir = path.join(this.userRolesDir, input.id);
+    await fsp.mkdir(groupDir, { recursive: true });
+    await fsp.writeFile(path.join(groupDir, 'group.yaml'), stringifyYaml(payload), 'utf8');
+
+    const reg = this.loadRegistry();
+    const created = reg.getGroup(input.id);
+    if (!created) throw new Error(`Failed to reload group '${input.id}'`);
+    return created;
+  }
+
+  public async setGroupEnabled(groupId: string, enabled: boolean): Promise<RoleGroupDefinition> {
+    assertValidSlug('group id', groupId);
+    const reg = this.loadRegistry();
+    if (!reg.getGroup(groupId)) {
+      throw new Error(`Unknown role group '${groupId}'`);
+    }
+    const ov = await this.readOverrides();
+    ov.groups[groupId] = enabled;
+    await this.writeOverrides(ov);
+
+    const refreshed = this.loadRegistry();
+    return refreshed.getGroup(groupId)!;
+  }
+
+  public async deleteGroup(groupId: string): Promise<{ removed: boolean }> {
+    assertValidSlug('group id', groupId);
+    const builtinDir = path.join(this.builtinRolesDir, groupId);
+    if (fs.existsSync(builtinDir)) {
+      throw new Error(
+        `Cannot delete built-in group '${groupId}'. Disable it instead via group disable.`,
+      );
+    }
+    const userDir = path.join(this.userRolesDir, groupId);
+    if (!fs.existsSync(userDir)) {
+      return { removed: false };
+    }
+    await fsp.rm(userDir, { recursive: true, force: true });
+    const ov = await this.readOverrides();
+    delete ov.groups[groupId];
+    for (const key of Object.keys(ov.roles)) {
+      if (key.startsWith(`${groupId}/`)) delete ov.roles[key];
+    }
+    await this.writeOverrides(ov);
+    return { removed: true };
+  }
+
+  public async saveRole(input: SaveRoleInput): Promise<RoleDefinition> {
+    assertValidSlug('group id', input.group);
+    assertValidSlug('role name', input.name);
+
+    const soulText = input.soulContent.trim();
+    if (!soulText) {
+      throw new Error('SOUL.md content cannot be empty');
+    }
+
+    const existingReg = this.loadRegistry();
+    const existingGroup = existingReg.getGroup(input.group);
+    if (!existingGroup) {
+      await this.createGroup({
+        id: input.group,
+        title: input.group,
+        description: `User custom role group '${input.group}'`,
+      });
+    }
+
+    // Preserve built-in skills / pipelines if overriding an existing built-in role without specifying them
+    const existingRole = existingReg.get(`${input.group}/${input.name}`);
+
+    const roleYamlObj: Record<string, unknown> = {
+      name: input.name,
+      description: (input.description ?? existingRole?.description ?? '').trim(),
+      enabled: input.enabled ?? existingRole?.enabled ?? true,
+      adapter: input.adapter,
+      capability: input.capability,
+      data_policy: input.data_policy ?? existingRole?.data_policy ?? 'local_only',
+      pre_pipeline: input.pre_pipeline ?? existingRole?.pre_pipeline ?? [],
+      post_pipeline: input.post_pipeline ?? existingRole?.post_pipeline ?? [],
+      soul: 'SOUL.md',
+      skill_mode: 'explicit_only',
+      skills: [],
+      tools: input.tools ?? existingRole?.tools ?? ['read'],
+      sandbox_profile:
+        input.sandbox_profile ?? existingRole?.sandbox_profile ?? 'readonly_local_only',
+      write_access: input.write_access ?? existingRole?.write_access ?? 'artifacts_only',
+      allow_nested_subagents: false,
+      idempotent: input.idempotent ?? existingRole?.idempotent ?? true,
+      max_retries: input.max_retries ?? existingRole?.max_retries ?? 1,
+      timeout_seconds: input.timeout_seconds ?? existingRole?.timeout_seconds ?? 240,
+      max_turns: input.max_turns ?? existingRole?.max_turns ?? 4,
+    };
+
+    if (input.tool_command_profile ?? existingRole?.tool_command_profile) {
+      roleYamlObj['tool_command_profile'] =
+        input.tool_command_profile ?? existingRole?.tool_command_profile;
+    }
+    if (input.on_failure_adapter ?? existingRole?.on_failure_adapter) {
+      roleYamlObj['on_failure_adapter'] =
+        input.on_failure_adapter ?? existingRole?.on_failure_adapter;
+    }
+    if (input.result_schema) {
+      roleYamlObj['result_schema'] = input.result_schema;
+    } else if (existingRole?.result_schema) {
+      roleYamlObj['result_schema'] = existingRole.result_schema;
+    }
+
+    // Validate before writing
+    RoleEntrySchema.parse(roleYamlObj);
+
+    const roleDir = path.join(this.userRolesDir, input.group, input.name);
+    await fsp.mkdir(roleDir, { recursive: true });
+    await fsp.writeFile(path.join(roleDir, 'role.yaml'), stringifyYaml(roleYamlObj), 'utf8');
+    await fsp.writeFile(path.join(roleDir, 'SOUL.md'), `${soulText}\n`, 'utf8');
+
+    // Sync explicit enabled override if present in overrides.yaml
+    const ov = await this.readOverrides();
+    const canonicalId = `${input.group}/${input.name}`;
+    if (canonicalId in ov.roles && input.enabled !== undefined) {
+      ov.roles[canonicalId] = input.enabled;
+      await this.writeOverrides(ov);
+    }
+
+    const refreshed = this.loadRegistry();
+    const saved = refreshed.get(canonicalId);
+    if (!saved) throw new Error(`Failed to reload saved role '${canonicalId}'`);
+    return saved;
+  }
+
+  public async setRoleEnabled(
+    idOrShortName: string,
+    enabled: boolean,
+  ): Promise<RoleDefinition> {
+    const reg = this.loadRegistry();
+    const role = reg.resolve(idOrShortName);
+    if (!role) {
+      throw new Error(`Unknown role '${idOrShortName}'`);
+    }
+    const ov = await this.readOverrides();
+    ov.roles[role.id] = enabled;
+    await this.writeOverrides(ov);
+
+    const refreshed = this.loadRegistry();
+    return refreshed.get(role.id)!;
+  }
+
+  public async deleteOrRevertRole(
+    groupId: string,
+    roleName: string,
+  ): Promise<{ action: 'deleted' | 'reverted'; id: string }> {
+    assertValidSlug('group id', groupId);
+    assertValidSlug('role name', roleName);
+    const canonicalId = `${groupId}/${roleName}`;
+    const userRoleDir = path.join(this.userRolesDir, groupId, roleName);
+    const builtinRoleDir = path.join(this.builtinRolesDir, groupId, roleName);
+    const hasBuiltin = fs.existsSync(path.join(builtinRoleDir, 'role.yaml'));
+    const hasUser = fs.existsSync(userRoleDir);
+
+    if (!hasUser) {
+      if (hasBuiltin) {
+        throw new Error(
+          `Role '${canonicalId}' is a built-in role with no user override. Disable it instead of deleting.`,
+        );
+      }
+      throw new Error(`Role '${canonicalId}' not found`);
+    }
+
+    await fsp.rm(userRoleDir, { recursive: true, force: true });
+    const ov = await this.readOverrides();
+    delete ov.roles[canonicalId];
+    await this.writeOverrides(ov);
+
+    return { action: hasBuiltin ? 'reverted' : 'deleted', id: canonicalId };
+  }
+
+  public validateAll(): {
+    ok: boolean;
+    groupsCount: number;
+    rolesCount: number;
+    errors: string[];
+  } {
+    const errors: string[] = [];
+    try {
+      const reg = this.loadRegistry();
+      for (const role of reg.listAll()) {
+        if (role.capability && !this.config.capabilityBindings[role.capability]) {
+          errors.push(
+            `Role '${role.id}' references capability '${role.capability}' missing from profile '${this.config.profileName}'`,
+          );
+        }
+      }
+      return {
+        ok: errors.length === 0,
+        groupsCount: reg.listGroups().length,
+        rolesCount: reg.listAll().length,
+        errors,
+      };
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+      return { ok: false, groupsCount: 0, rolesCount: 0, errors };
+    }
+  }
+}

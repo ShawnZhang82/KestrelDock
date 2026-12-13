@@ -1,0 +1,18 @@
+name: ui_inspector
+description: Local-only multimodal VLM auditor for inspecting screenshots and UI captures without leaving localhost.
+enabled: true
+adapter: generic_agent
+capability: vision_inspect
+data_policy: local_only
+soul: SOUL.md
+skill_mode: explicit_only
+skills: []
+tools: [read]
+sandbox_profile: readonly_local_only
+write_access: none
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 180
+max_turns: 2
+result_schema: schemas/ui-inspector-result.json

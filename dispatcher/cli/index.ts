@@ -72,7 +72,23 @@ Usage:
 Commands:
   mcp                         Start the stdio MCP server (for Antigravity / Gemini CLI / Kimi CLI)
   status                      Show profile, backend health, memory pressure, and task counts
-  roles                       List registered roles, capabilities, tools, and config hashes
+  roles [--group <id>]        List registered roles grouped by domain (alias for \`role list\`)
+  group <subcommand>          Manage role groups (list | enable | disable | create | delete)
+    group list                List all built-in and user-defined role groups
+    group enable <id>         Enable a role group (saved in ~/.kestreldock/roles/overrides.yaml)
+    group disable <id>        Disable a role group
+    group create <id>         Create a custom user group (--title "..." --description "...")
+    group delete <id>         Delete a user-defined custom group
+  role <subcommand>           Manage individual roles (list | create | enable | disable | delete | validate)
+    role list [--group <id>]  List roles with group, adapter, model, and source
+    role create <group/name>  Scaffold a custom role in ~/.kestreldock/roles/<group>/<name>/
+      --adapter <name>        generic_agent (default) | pi_worker | tool_worker
+      --capability <name>     general_research (default) | coding_fast | coding_deep | vision_inspect
+      --description <text>    Short role description
+    role enable <id>          Enable a role (accepts group/name or short name)
+    role disable <id>         Disable a role
+    role delete <group/name>  Delete a user role or revert a user override on a built-in role
+    role validate             Validate all built-in and user role groups, SOULs, and schemas
   dispatch                    Submit a task directly from CLI (useful for testing and ops)
     --role <name>             Role name (scout | reviewer | tool_runner)
     --task <text>             Task description
@@ -142,20 +158,37 @@ async function cmdStatus(dispatcher: KestrelDockDispatcher, asJson: boolean): Pr
     }
   }
   console.log(`  Tasks:     ${JSON.stringify(status.taskCounts)}`);
+  console.log(`  Groups:`);
+  for (const g of status.groups) {
+    console.log(
+      `    - ${g.id.padEnd(15)} [${g.enabled ? 'ON ' : 'OFF'}] (${g.roleCount} roles, ${g.source}) ${g.title}`,
+    );
+  }
   console.log(`  Roles:`);
   for (const r of status.roles) {
     console.log(
-      `    - ${r.name.padEnd(12)} ${r.enabled ? 'enabled ' : 'disabled'} adapter=${r.adapter} capability=${r.capability ?? 'none'}`,
+      `    - ${r.id.padEnd(26)} ${r.enabled ? 'enabled ' : 'disabled'} adapter=${r.adapter} capability=${r.capability ?? 'none'}`,
     );
   }
 }
 
-function cmdRoles(dispatcher: KestrelDockDispatcher, asJson: boolean): void {
-  const roles = dispatcher.registry.listAll().map((r) => {
+function cmdRoles(
+  dispatcher: KestrelDockDispatcher,
+  flags: Record<string, string | boolean>,
+  asJson: boolean,
+): void {
+  const groupFilter = strFlag(flags, 'group');
+  const roles = dispatcher.registry.listAll({ group: groupFilter }).map((r) => {
     const cap = r.capability ? dispatcher.config.capabilityBindings[r.capability] : undefined;
     return {
+      id: r.id,
+      group: r.group,
       name: r.name,
-      enabled: r.enabled,
+      description: r.description,
+      source: r.source,
+      enabled: r.enabled && r.groupEnabled,
+      role_enabled: r.enabled,
+      group_enabled: r.groupEnabled,
       adapter: r.adapter,
       capability: r.capability,
       resolved_model: cap?.model_id ?? null,
@@ -175,10 +208,161 @@ function cmdRoles(dispatcher: KestrelDockDispatcher, asJson: boolean): void {
     return;
   }
 
+  let lastGroup = '';
   for (const r of roles) {
+    if (r.group !== lastGroup) {
+      const grp = dispatcher.registry.getGroup(r.group);
+      console.log(
+        `\n[${r.group}] ${grp?.title ?? r.group} (${grp?.enabled ? 'ON' : 'OFF'}, ${grp?.source ?? 'builtin'})`,
+      );
+      lastGroup = r.group;
+    }
     console.log(
-      `${r.name.padEnd(12)} [${r.enabled ? 'ON ' : 'OFF'}] adapter=${r.adapter} cap=${r.capability ?? '-'} model=${r.resolved_model ?? '-'} tools=[${r.tools.join(',')}] hash=${r.config_hash}`,
+      `  ${r.id.padEnd(28)} [${r.enabled ? 'ON ' : 'OFF'}] (${r.source.padEnd(13)}) adapter=${r.adapter} cap=${r.capability ?? '-'} model=${r.resolved_model ?? '-'}`,
     );
+  }
+}
+
+async function cmdGroup(
+  dispatcher: KestrelDockDispatcher,
+  positionals: string[],
+  flags: Record<string, string | boolean>,
+  asJson: boolean,
+): Promise<void> {
+  const sub = positionals[0] ?? 'list';
+  switch (sub) {
+    case 'list': {
+      const groups = dispatcher.registry.listGroups().map((g) => ({
+        ...g,
+        roles: dispatcher.registry.listAll({ group: g.id }).map((r) => r.name),
+      }));
+      if (asJson) {
+        console.log(JSON.stringify(groups, null, 2));
+      } else {
+        for (const g of groups) {
+          console.log(
+            `${g.id.padEnd(16)} [${g.enabled ? 'ON ' : 'OFF'}] (${g.source.padEnd(13)}) ${g.title} — roles: [${g.roles.join(', ')}]`,
+          );
+        }
+      }
+      break;
+    }
+    case 'enable':
+    case 'disable': {
+      const groupId = positionals[1];
+      if (!groupId) throw new Error(`group ${sub} requires <group_id>`);
+      const updated = await dispatcher.roleManager.setGroupEnabled(groupId, sub === 'enable');
+      dispatcher.reloadRegistry();
+      console.log(JSON.stringify(updated, null, 2));
+      break;
+    }
+    case 'create': {
+      const groupId = positionals[1];
+      if (!groupId) throw new Error('group create requires <group_id>');
+      const created = await dispatcher.roleManager.createGroup({
+        id: groupId,
+        title: strFlag(flags, 'title') ?? groupId,
+        description: strFlag(flags, 'description') ?? `Custom role group '${groupId}'`,
+      });
+      dispatcher.reloadRegistry();
+      console.log(JSON.stringify(created, null, 2));
+      break;
+    }
+    case 'delete': {
+      const groupId = positionals[1];
+      if (!groupId) throw new Error('group delete requires <group_id>');
+      const res = await dispatcher.roleManager.deleteGroup(groupId);
+      dispatcher.reloadRegistry();
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+    default:
+      throw new Error(`Unknown group subcommand: ${sub}`);
+  }
+}
+
+async function cmdRole(
+  dispatcher: KestrelDockDispatcher,
+  positionals: string[],
+  flags: Record<string, string | boolean>,
+  asJson: boolean,
+): Promise<void> {
+  const sub = positionals[0] ?? 'list';
+  switch (sub) {
+    case 'list':
+      cmdRoles(dispatcher, flags, asJson);
+      break;
+    case 'validate': {
+      const res = dispatcher.roleManager.validateAll();
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      break;
+    }
+    case 'enable':
+    case 'disable': {
+      const target = positionals[1];
+      if (!target) throw new Error(`role ${sub} requires <group/name | name>`);
+      const updated = await dispatcher.roleManager.setRoleEnabled(target, sub === 'enable');
+      dispatcher.reloadRegistry();
+      console.log(JSON.stringify({ id: updated.id, enabled: updated.enabled, groupEnabled: updated.groupEnabled }, null, 2));
+      break;
+    }
+    case 'create': {
+      const target = positionals[1];
+      if (!target || !target.includes('/')) {
+        throw new Error('role create requires <group>/<name>, e.g. video/script_writer');
+      }
+      const [group, name] = target.split('/') as [string, string];
+      const adapter = (strFlag(flags, 'adapter') ?? 'generic_agent') as
+        | 'generic_agent'
+        | 'pi_worker'
+        | 'tool_worker'
+        | 'hybrid_two_stage';
+      const capability =
+        adapter === 'tool_worker'
+          ? null
+          : strFlag(flags, 'capability') ?? 'general_research';
+      const description =
+        strFlag(flags, 'description') ?? `Custom local sub-agent '${group}/${name}'`;
+      const soulContent = `# Role: ${name} (${group})\n\nYou are **${name}**, a focused local sub-agent in the \`${group}\` group.\n\n## Responsibilities\n- ${description}\n- Stay grounded in the provided task and workspace inputs.\n\n## Output Expectations\nProvide a clear Markdown report with Summary, Key Sections, and Notes.\n`;
+
+      const created = await dispatcher.roleManager.saveRole({
+        group,
+        name,
+        description,
+        adapter,
+        capability,
+        soulContent,
+      });
+      dispatcher.reloadRegistry();
+      console.log(
+        JSON.stringify(
+          {
+            id: created.id,
+            group: created.group,
+            name: created.name,
+            source: created.source,
+            user_dir: path.join(dispatcher.roleManager.userRolesDir, group, name),
+          },
+          null,
+          2,
+        ),
+      );
+      break;
+    }
+    case 'delete': {
+      const target = positionals[1];
+      if (!target || !target.includes('/')) {
+        throw new Error('role delete requires <group>/<name>');
+      }
+      const [group, name] = target.split('/') as [string, string];
+      const res = await dispatcher.roleManager.deleteOrRevertRole(group, name);
+      dispatcher.reloadRegistry();
+      console.log(JSON.stringify(res, null, 2));
+      break;
+    }
+    default:
+      throw new Error(`Unknown role subcommand: ${sub}`);
   }
 }
 
@@ -437,7 +621,13 @@ async function main(): Promise<void> {
         await cmdStatus(dispatcher, asJson);
         break;
       case 'roles':
-        cmdRoles(dispatcher, asJson);
+        cmdRoles(dispatcher, parsed.flags, asJson);
+        break;
+      case 'group':
+        await cmdGroup(dispatcher, parsed.positionals, parsed.flags, asJson);
+        break;
+      case 'role':
+        await cmdRole(dispatcher, parsed.positionals, parsed.flags, asJson);
         break;
       case 'dispatch':
         await cmdDispatch(dispatcher, parsed.flags);

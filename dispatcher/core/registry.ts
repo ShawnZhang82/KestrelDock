@@ -1,16 +1,33 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import type { RoleDefinition } from './types.js';
+import type { RoleDefinition, RoleGroupDefinition, RoleSource } from './types.js';
 
 const PipelineStepSchema = z.object({
   tool: z.string().min(1),
   args: z.record(z.unknown()).optional(),
 });
 
-const RoleEntrySchema = z.object({
+export const GroupManifestSchema = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
+  title: z.string().min(1),
+  description: z.string().default(''),
+  enabled: z.boolean().default(true),
+  default_adapter: z
+    .enum(['pi_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'])
+    .optional(),
+  default_capability: z.string().min(1).nullable().optional(),
+  default_sandbox_profile: z
+    .enum(['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net'])
+    .optional(),
+});
+
+export const RoleEntrySchema = z.object({
+  name: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
+  description: z.string().default(''),
   enabled: z.boolean().default(true),
   adapter: z.enum(['pi_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage']),
   capability: z.string().min(1).nullable().default(null),
@@ -21,7 +38,7 @@ const RoleEntrySchema = z.object({
   on_failure_adapter: z
     .enum(['pi_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'])
     .optional(),
-  soul: z.string().min(1),
+  soul: z.string().min(1).default('SOUL.md'),
   skill_mode: z.literal('explicit_only').default('explicit_only'),
   skills: z.array(z.string().min(1)).default([]),
   tools: z.array(z.string().min(1)).default([]),
@@ -34,15 +51,260 @@ const RoleEntrySchema = z.object({
   max_retries: z.number().int().min(0).max(5).default(1),
   timeout_seconds: z.number().int().min(5).max(3600).default(180),
   max_turns: z.number().int().min(1).max(30).default(4),
-  result_schema: z.string().min(1),
+  result_schema: z.string().min(1).optional(),
 });
 
-const RegistryFileSchema = z.object({
+const LegacyRegistryFileSchema = z.object({
   version: z.literal(3),
   roles: z.record(z.string().min(1), RoleEntrySchema),
 });
 
+const GroupedRegistryFileSchema = z.object({
+  version: z.literal(4),
+  mode: z.literal('grouped_directories'),
+  default_schema: z.string().min(1).default('schemas/generic-report.json'),
+});
+
+const OverridesFileSchema = z.object({
+  groups: z.record(z.string(), z.boolean()).default({}),
+  roles: z.record(z.string(), z.boolean()).default({}),
+});
+
+export interface RoleRegistryLoadOptions {
+  userRolesDir?: string;
+}
+
+function resolveFileInRoleOrProject(
+  roleDir: string,
+  projectRoot: string,
+  relPath: string,
+): string {
+  const inRole = path.resolve(roleDir, relPath);
+  if (fs.existsSync(inRole)) return inRole;
+  return path.resolve(projectRoot, relPath);
+}
+
+function buildRoleDefinition(params: {
+  groupId: string;
+  roleName: string;
+  roleDir: string;
+  projectRoot: string;
+  defaultSchemaPath: string;
+  entry: z.infer<typeof RoleEntrySchema>;
+  source: RoleSource;
+  groupEnabled: boolean;
+}): { role: RoleDefinition; schema: Record<string, unknown> } {
+  const {
+    groupId,
+    roleName,
+    roleDir,
+    projectRoot,
+    defaultSchemaPath,
+    entry,
+    source,
+    groupEnabled,
+  } = params;
+
+  const canonicalId = `${groupId}/${roleName}`;
+  const soulPath = resolveFileInRoleOrProject(roleDir, projectRoot, entry.soul);
+  if (!fs.existsSync(soulPath)) {
+    throw new Error(`Role '${canonicalId}' SOUL file not found: ${soulPath}`);
+  }
+  const soulContent = fs.readFileSync(soulPath, 'utf8').trim();
+
+  const skillContents: Array<{ path: string; content: string }> = [];
+  for (const relSkill of entry.skills) {
+    const resolved = resolveFileInRoleOrProject(roleDir, projectRoot, relSkill);
+    const skillFile =
+      fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()
+        ? path.join(resolved, 'SKILL.md')
+        : resolved;
+    if (!fs.existsSync(skillFile)) {
+      throw new Error(`Role '${canonicalId}' explicit skill not found: ${skillFile}`);
+    }
+    skillContents.push({
+      path: relSkill,
+      content: fs.readFileSync(skillFile, 'utf8').trim(),
+    });
+  }
+
+  let schemaPath: string;
+  let schemaRelLabel: string;
+  if (entry.result_schema) {
+    schemaPath = resolveFileInRoleOrProject(roleDir, projectRoot, entry.result_schema);
+    schemaRelLabel = entry.result_schema;
+  } else {
+    const localSchema = path.join(roleDir, 'schema.json');
+    if (fs.existsSync(localSchema)) {
+      schemaPath = localSchema;
+      schemaRelLabel = path.relative(projectRoot, localSchema);
+    } else {
+      schemaPath = defaultSchemaPath;
+      schemaRelLabel = path.relative(projectRoot, defaultSchemaPath);
+    }
+  }
+
+  if (!fs.existsSync(schemaPath)) {
+    throw new Error(`Role '${canonicalId}' result_schema not found: ${schemaPath}`);
+  }
+  const schemaRaw = fs.readFileSync(schemaPath, 'utf8');
+  const schemaJson = JSON.parse(schemaRaw) as Record<string, unknown>;
+
+  const roleHasher = createHash('sha256')
+    .update(canonicalId)
+    .update(JSON.stringify(entry))
+    .update('\n---SOUL---\n')
+    .update(soulContent)
+    .update('\n---SCHEMA---\n')
+    .update(schemaRaw);
+  for (const sk of skillContents) {
+    roleHasher.update('\n---SKILL---\n').update(sk.path).update(sk.content);
+  }
+  const configHash = roleHasher.digest('hex');
+
+  const role: RoleDefinition = {
+    id: canonicalId,
+    group: groupId,
+    name: roleName,
+    description: entry.description,
+    source,
+    groupEnabled,
+    enabled: entry.enabled,
+    adapter: entry.adapter,
+    capability: entry.capability,
+    data_policy: entry.data_policy,
+    pre_pipeline: entry.pre_pipeline,
+    post_pipeline: entry.post_pipeline,
+    tool_command_profile: entry.tool_command_profile,
+    on_failure_adapter: entry.on_failure_adapter,
+    soul: entry.soul,
+    soulContent,
+    skill_mode: entry.skill_mode,
+    skills: entry.skills,
+    skillContents,
+    tools: [...entry.tools],
+    sandbox_profile: entry.sandbox_profile,
+    write_access: entry.write_access,
+    allow_nested_subagents: entry.allow_nested_subagents,
+    idempotent: entry.idempotent,
+    max_retries: entry.max_retries,
+    timeout_seconds: entry.timeout_seconds,
+    max_turns: entry.max_turns,
+    result_schema: schemaRelLabel,
+    configHash,
+  };
+
+  return { role, schema: schemaJson };
+}
+
+function scanGroupedRolesDir(params: {
+  rootRolesDir: string;
+  projectRoot: string;
+  defaultSchemaPath: string;
+  isUserLayer: boolean;
+  groups: Map<string, RoleGroupDefinition>;
+  roles: Map<string, RoleDefinition>;
+  schemas: Map<string, Record<string, unknown>>;
+}): void {
+  const {
+    rootRolesDir,
+    projectRoot,
+    defaultSchemaPath,
+    isUserLayer,
+    groups,
+    roles,
+    schemas,
+  } = params;
+  if (!fs.existsSync(rootRolesDir)) return;
+
+  const groupEntries = fs
+    .readdirSync(rootRolesDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const gDir of groupEntries) {
+    const groupDirPath = path.join(rootRolesDir, gDir.name);
+    const groupYamlPath = path.join(groupDirPath, 'group.yaml');
+    const existingGroup = groups.get(gDir.name);
+
+    let groupDef: RoleGroupDefinition;
+    if (fs.existsSync(groupYamlPath)) {
+      const parsed = GroupManifestSchema.parse(
+        parseYaml(fs.readFileSync(groupYamlPath, 'utf8')),
+      );
+      const groupId = parsed.id ?? gDir.name;
+      const source: RoleSource = isUserLayer
+        ? existingGroup
+          ? 'user_override'
+          : 'user'
+        : 'builtin';
+      groupDef = {
+        id: groupId,
+        title: parsed.title,
+        description: parsed.description,
+        enabled: parsed.enabled,
+        source,
+        default_adapter: parsed.default_adapter,
+        default_capability: parsed.default_capability,
+        default_sandbox_profile: parsed.default_sandbox_profile,
+      };
+      groups.set(groupId, groupDef);
+    } else if (existingGroup) {
+      groupDef = existingGroup;
+    } else if (isUserLayer) {
+      groupDef = {
+        id: gDir.name,
+        title: gDir.name,
+        description: 'Custom user role group',
+        enabled: true,
+        source: 'user',
+      };
+      groups.set(gDir.name, groupDef);
+    } else {
+      continue;
+    }
+
+    const roleEntries = fs
+      .readdirSync(groupDirPath, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const rDir of roleEntries) {
+      const roleDirPath = path.join(groupDirPath, rDir.name);
+      const roleYamlPath = path.join(roleDirPath, 'role.yaml');
+      if (!fs.existsSync(roleYamlPath)) continue;
+
+      const parsedRole = RoleEntrySchema.parse(
+        parseYaml(fs.readFileSync(roleYamlPath, 'utf8')),
+      );
+      const roleName = parsedRole.name ?? rDir.name;
+      const canonicalId = `${groupDef.id}/${roleName}`;
+      const existingRole = roles.get(canonicalId);
+      const source: RoleSource = isUserLayer
+        ? existingRole
+          ? 'user_override'
+          : 'user'
+        : 'builtin';
+
+      const { role, schema } = buildRoleDefinition({
+        groupId: groupDef.id,
+        roleName,
+        roleDir: roleDirPath,
+        projectRoot,
+        defaultSchemaPath,
+        entry: parsedRole,
+        source,
+        groupEnabled: groupDef.enabled,
+      });
+
+      roles.set(canonicalId, role);
+      schemas.set(canonicalId, schema);
+    }
+  }
+}
+
 export class RoleRegistry {
+  private readonly groups = new Map<string, RoleGroupDefinition>();
   private readonly roles = new Map<string, RoleDefinition>();
   private readonly schemas = new Map<string, Record<string, unknown>>();
   public readonly registryHash: string;
@@ -51,129 +313,239 @@ export class RoleRegistry {
     roles: Map<string, RoleDefinition>,
     schemas: Map<string, Record<string, unknown>>,
     registryHash: string,
+    groups?: Map<string, RoleGroupDefinition>,
   ) {
-    this.roles = roles;
-    this.schemas = schemas;
+    this.roles = new Map();
+    this.schemas = new Map();
+
+    // Normalize both canonical ("group/name") and legacy bare-name maps passed in tests
+    for (const [key, role] of roles.entries()) {
+      const group = role.group || 'default';
+      const canonicalId = role.id || `${group}/${role.name}`;
+      const normalized: RoleDefinition = {
+        ...role,
+        id: canonicalId,
+        group,
+        groupEnabled: role.groupEnabled ?? true,
+        description: role.description ?? '',
+        source: role.source ?? 'builtin',
+      };
+      this.roles.set(canonicalId, normalized);
+      const schema = schemas.get(key) ?? schemas.get(canonicalId) ?? schemas.get(role.name);
+      if (schema) {
+        this.schemas.set(canonicalId, schema);
+      }
+      if (!groups && !this.groups.has(group)) {
+        this.groups.set(group, {
+          id: group,
+          title: group,
+          description: '',
+          enabled: true,
+          source: 'builtin',
+        });
+      }
+    }
+
+    if (groups) {
+      for (const [k, g] of groups.entries()) {
+        this.groups.set(k, g);
+      }
+    }
     this.registryHash = registryHash;
   }
 
-  public static load(projectRoot: string, registryPath: string): RoleRegistry {
+  public static load(
+    projectRoot: string,
+    registryPath: string,
+    options: RoleRegistryLoadOptions = {},
+  ): RoleRegistry {
     if (!fs.existsSync(registryPath)) {
       throw new Error(`Role registry not found at ${registryPath}`);
     }
     const raw = fs.readFileSync(registryPath, 'utf8');
-    const parsed = RegistryFileSchema.parse(parseYaml(raw));
+    const parsedRaw = parseYaml(raw) as { version?: number };
 
+    const groups = new Map<string, RoleGroupDefinition>();
     const roles = new Map<string, RoleDefinition>();
     const schemas = new Map<string, Record<string, unknown>>();
-    const overallHasher = createHash('sha256').update(raw);
 
-    for (const [roleName, entry] of Object.entries(parsed.roles)) {
-      const soulPath = path.resolve(projectRoot, entry.soul);
-      if (!fs.existsSync(soulPath)) {
-        throw new Error(`Role '${roleName}' SOUL file not found: ${soulPath}`);
+    if (parsedRaw?.version === 3) {
+      // Legacy v3 flat registry support
+      const parsed = LegacyRegistryFileSchema.parse(parsedRaw);
+      const defaultSchemaPath = path.resolve(projectRoot, 'schemas/generic-report.json');
+      groups.set('default', {
+        id: 'default',
+        title: 'Default',
+        description: 'Legacy v3 flat role registry',
+        enabled: true,
+        source: 'builtin',
+      });
+
+      for (const [roleName, entry] of Object.entries(parsed.roles)) {
+        const { role, schema } = buildRoleDefinition({
+          groupId: 'default',
+          roleName,
+          roleDir: projectRoot,
+          projectRoot,
+          defaultSchemaPath,
+          entry,
+          source: 'builtin',
+          groupEnabled: true,
+        });
+        roles.set(role.id, role);
+        schemas.set(role.id, schema);
       }
-      const soulContent = fs.readFileSync(soulPath, 'utf8').trim();
+    } else {
+      // Modern v4 grouped directories + user ~/.kestreldock/roles overlay
+      const manifest = GroupedRegistryFileSchema.parse(parsedRaw);
+      const defaultSchemaPath = path.resolve(projectRoot, manifest.default_schema);
+      const builtinRolesDir = path.dirname(registryPath);
+      const userRolesDir = path.resolve(
+        options.userRolesDir ??
+          process.env['KESTRELDOCK_USER_ROLES_DIR'] ??
+          path.join(os.homedir(), '.kestreldock', 'roles'),
+      );
 
-      const skillContents: Array<{ path: string; content: string }> = [];
-      for (const relSkill of entry.skills) {
-        const resolved = path.resolve(projectRoot, relSkill);
-        const skillFile =
-          fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()
-            ? path.join(resolved, 'SKILL.md')
-            : resolved;
-        if (!fs.existsSync(skillFile)) {
-          throw new Error(
-            `Role '${roleName}' explicit skill not found: ${skillFile}`,
-          );
-        }
-        skillContents.push({
-          path: relSkill,
-          content: fs.readFileSync(skillFile, 'utf8').trim(),
+      // Layer 1: Built-in groups & roles
+      scanGroupedRolesDir({
+        rootRolesDir: builtinRolesDir,
+        projectRoot,
+        defaultSchemaPath,
+        isUserLayer: false,
+        groups,
+        roles,
+        schemas,
+      });
+
+      // Layer 2: User custom groups & role overrides (~/.kestreldock/roles)
+      if (userRolesDir !== builtinRolesDir) {
+        scanGroupedRolesDir({
+          rootRolesDir: userRolesDir,
+          projectRoot,
+          defaultSchemaPath,
+          isUserLayer: true,
+          groups,
+          roles,
+          schemas,
         });
       }
 
-      const schemaPath = path.resolve(projectRoot, entry.result_schema);
-      if (!fs.existsSync(schemaPath)) {
-        throw new Error(
-          `Role '${roleName}' result_schema not found: ${schemaPath}`,
-        );
+      // Layer 3: User enable/disable overrides (~/.kestreldock/roles/overrides.yaml)
+      const overridesPath = path.join(userRolesDir, 'overrides.yaml');
+      if (fs.existsSync(overridesPath)) {
+        const ovRaw = parseYaml(fs.readFileSync(overridesPath, 'utf8'));
+        const ov = OverridesFileSchema.parse(ovRaw ?? {});
+        for (const [gid, en] of Object.entries(ov.groups)) {
+          const g = groups.get(gid);
+          if (g) {
+            groups.set(gid, { ...g, enabled: en });
+          }
+        }
+        for (const [rid, en] of Object.entries(ov.roles)) {
+          const r = roles.get(rid);
+          if (r) {
+            roles.set(rid, { ...r, enabled: en });
+          }
+        }
       }
-      const schemaRaw = fs.readFileSync(schemaPath, 'utf8');
-      const schemaJson = JSON.parse(schemaRaw) as Record<string, unknown>;
-      schemas.set(roleName, schemaJson);
 
-      const roleHasher = createHash('sha256')
-        .update(JSON.stringify(entry))
-        .update('\n---SOUL---\n')
-        .update(soulContent)
-        .update('\n---SCHEMA---\n')
-        .update(schemaRaw);
-      for (const sk of skillContents) {
-        roleHasher.update('\n---SKILL---\n').update(sk.path).update(sk.content);
+      // Propagate final group.enabled to every role
+      for (const [cid, r] of roles.entries()) {
+        const g = groups.get(r.group);
+        roles.set(cid, { ...r, groupEnabled: g ? g.enabled : true });
       }
-      const configHash = roleHasher.digest('hex');
-      overallHasher.update(roleName).update(configHash);
-
-      roles.set(roleName, {
-        name: roleName,
-        enabled: entry.enabled,
-        adapter: entry.adapter,
-        capability: entry.capability,
-        data_policy: entry.data_policy,
-        pre_pipeline: entry.pre_pipeline,
-        post_pipeline: entry.post_pipeline,
-        tool_command_profile: entry.tool_command_profile,
-        on_failure_adapter: entry.on_failure_adapter,
-        soul: entry.soul,
-        soulContent,
-        skill_mode: entry.skill_mode,
-        skills: entry.skills,
-        skillContents,
-        tools: [...entry.tools],
-        sandbox_profile: entry.sandbox_profile,
-        write_access: entry.write_access,
-        allow_nested_subagents: entry.allow_nested_subagents,
-        idempotent: entry.idempotent,
-        max_retries: entry.max_retries,
-        timeout_seconds: entry.timeout_seconds,
-        max_turns: entry.max_turns,
-        result_schema: entry.result_schema,
-        configHash,
-      });
     }
 
-    return new RoleRegistry(roles, schemas, overallHasher.digest('hex'));
+    const overallHasher = createHash('sha256').update(raw);
+    for (const [cid, r] of Array.from(roles.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0]),
+    )) {
+      overallHasher
+        .update(cid)
+        .update(r.configHash)
+        .update(String(r.enabled))
+        .update(String(r.groupEnabled));
+    }
+
+    return new RoleRegistry(roles, schemas, overallHasher.digest('hex'), groups);
+  }
+
+  /**
+   * Resolves a role by canonical ID ("coding/scout") or unambiguous short name ("scout").
+   */
+  public resolve(idOrShortName: string): RoleDefinition | undefined {
+    const direct = this.roles.get(idOrShortName);
+    if (direct) return direct;
+
+    const matches = Array.from(this.roles.values()).filter(
+      (r) => r.name === idOrShortName,
+    );
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      throw new Error(
+        `Ambiguous role name '${idOrShortName}'. Please specify full group/role ID: ${matches.map((m) => m.id).join(', ')}`,
+      );
+    }
+    return undefined;
   }
 
   public get(name: string): RoleDefinition | undefined {
-    return this.roles.get(name);
+    return this.resolve(name);
   }
 
   public requireEnabled(name: string): RoleDefinition {
-    const role = this.roles.get(name);
+    const role = this.resolve(name);
     if (!role) {
-      throw new Error(`Unknown role '${name}'. Registered roles: ${this.listNames().join(', ')}`);
+      throw new Error(
+        `Unknown role '${name}'. Registered roles: ${this.listIds().join(', ')}`,
+      );
+    }
+    if (!role.groupEnabled) {
+      throw new Error(
+        `Role '${role.id}' belongs to group '${role.group}', which is currently disabled`,
+      );
     }
     if (!role.enabled) {
-      throw new Error(`Role '${name}' is registered but currently disabled in registry.yaml`);
+      throw new Error(
+        `Role '${role.id}' is registered but currently disabled`,
+      );
     }
     return role;
   }
 
-  public getSchema(name: string): Record<string, unknown> {
-    const schema = this.schemas.get(name);
+  public getSchema(idOrShortName: string): Record<string, unknown> {
+    const role = this.resolve(idOrShortName);
+    const key = role ? role.id : idOrShortName;
+    const schema = this.schemas.get(key);
     if (!schema) {
-      throw new Error(`Missing JSON schema for role '${name}'`);
+      throw new Error(`Missing JSON schema for role '${idOrShortName}'`);
     }
     return schema;
   }
 
-  public listAll(): RoleDefinition[] {
-    return Array.from(this.roles.values());
+  public getGroup(groupId: string): RoleGroupDefinition | undefined {
+    return this.groups.get(groupId);
+  }
+
+  public listGroups(): RoleGroupDefinition[] {
+    return Array.from(this.groups.values()).sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  public listAll(filter?: { group?: string; enabledOnly?: boolean }): RoleDefinition[] {
+    return Array.from(this.roles.values())
+      .filter((r) => {
+        if (filter?.group && r.group !== filter.group) return false;
+        if (filter?.enabledOnly && (!r.enabled || !r.groupEnabled)) return false;
+        return true;
+      })
+      .sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  public listIds(): string[] {
+    return this.listAll().map((r) => r.id);
   }
 
   public listNames(): string[] {
-    return Array.from(this.roles.keys());
+    return this.listAll().map((r) => r.name);
   }
 }

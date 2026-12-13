@@ -32,7 +32,7 @@ const ALWAYS_FORBIDDEN_PATHS = [
   /\.key$/i,
 ];
 
-const GOVERNANCE_PROTECTED_PATHS = ['roles/registry.yaml', 'dispatcher/config'];
+const GOVERNANCE_PROTECTED_PATHS = ['roles', 'dispatcher/config'];
 
 function matchesScope(fileRel: string, allowedScopes: string[]): boolean {
   const normFile = normalizeRel(fileRel);

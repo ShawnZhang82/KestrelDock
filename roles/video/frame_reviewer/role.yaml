@@ -1,0 +1,18 @@
+name: frame_reviewer
+description: Local-only multimodal VLM reviewer for inspecting video keyframes, thumbnails, and subtitle legibility.
+enabled: true
+adapter: generic_agent
+capability: vision_inspect
+data_policy: local_only
+soul: SOUL.md
+skill_mode: explicit_only
+skills: []
+tools: [read]
+sandbox_profile: readonly_local_only
+write_access: none
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 180
+max_turns: 2
+result_schema: schemas/ui-inspector-result.json
