@@ -109,7 +109,7 @@ KestrelDock 通过标准 MCP stdio 协议（`kdk mcp` / `kestreldock mcp`）向�
 无需 clone 仓库，一行命令即可全局安装短命令 **`kdk`**（同时保留完整命令 `kestreldock`）：
 
 ```bash
-npm i -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.1.0/kestreldock-0.1.0.tgz
+npm i -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.2.0/kestreldock-0.2.0.tgz
 ```
 
 ### 方式二：从源码安装（适合二次开发或自定义角色）
