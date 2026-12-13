@@ -42,6 +42,8 @@ const FORBIDDEN_OVERRIDE_KEYS = new Set([
   'skills',
   'skill_mode',
   'tools',
+  'mcp_tools',
+  'mcp_servers',
   'model',
   'model_id',
   'adapter',

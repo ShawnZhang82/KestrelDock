@@ -119,6 +119,7 @@ export interface LoadedConfig {
     workspacesDir: string;
     rolesRegistry: string;
     userRolesDir: string;
+    mcpServersFile: string;
     sqliteDb: string;
   };
   dispatcher: {
@@ -279,6 +280,10 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
       userRolesDir: path.resolve(
         process.env['KESTRELDOCK_USER_ROLES_DIR'] ??
           path.join(os.homedir(), '.kestreldock', 'roles'),
+      ),
+      mcpServersFile: path.resolve(
+        process.env['KESTRELDOCK_MCP_SERVERS_FILE'] ??
+          path.join(os.homedir(), '.kestreldock', 'mcp_servers.yaml'),
       ),
       sqliteDb: path.resolve(projectRoot, base.paths.sqlite_db),
     },

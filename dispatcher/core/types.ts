@@ -67,14 +67,37 @@ export type ChatMessageContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } };
 
+export interface ChatToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description?: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface ChatToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string | ChatMessageContentPart[];
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | ChatMessageContentPart[] | null;
+  tool_calls?: ChatToolCall[];
+  tool_call_id?: string;
+  name?: string;
 }
 
 export interface ChatCompletionRequest {
   model: string;
   messages: ChatMessage[];
+  tools?: ChatToolDefinition[];
+  toolChoice?: 'auto' | 'none';
   reasoningMode?: ReasoningMode;
   thinkingBudget?: number;
   maxTokens?: number;
@@ -96,6 +119,7 @@ export interface InferenceUsage {
 export interface ChatCompletionResponse {
   content: string;
   reasoningContent?: string;
+  toolCalls?: ChatToolCall[];
   finishReason: string | null;
   model: string;
   usage: InferenceUsage;
@@ -223,6 +247,66 @@ export interface PipelineStep {
   args?: Record<string, unknown>;
 }
 
+export type McpTransportType = 'stdio' | 'streamable_http';
+export type McpNetworkPolicy = 'local_only' | 'allow_egress';
+
+export interface McpDiscoveredTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpServerConfig {
+  id: string;
+  enabled: boolean;
+  transport: McpTransportType;
+  description?: string;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  network_policy: McpNetworkPolicy;
+  max_concurrency: number;
+  tool_timeout_seconds: number;
+  idle_ttl_seconds: number;
+  cached_tools?: McpDiscoveredTool[];
+  last_tested_at?: string;
+}
+
+export interface RoleMcpToolBinding {
+  server: string;
+  allow: string[];
+}
+
+export interface ResolvedMcpTool {
+  qualifiedName: string;
+  serverId: string;
+  toolName: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpToolCallResult {
+  ok: boolean;
+  text: string;
+  isError?: boolean;
+  images?: Array<{ mimeType: string; dataBase64: string }>;
+  durationMs: number;
+}
+
+export interface McpToolExecutor {
+  assertRoleBindingsAllowed(role: RoleDefinition): void;
+  resolveToolsForRole(role: RoleDefinition, signal?: AbortSignal): Promise<ResolvedMcpTool[]>;
+  callTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<McpToolCallResult>;
+}
+
 export type RoleSource = 'builtin' | 'user' | 'user_override';
 
 export interface RoleGroupDefinition {
@@ -257,6 +341,7 @@ export interface RoleDefinition {
   skills: string[];
   skillContents: Array<{ path: string; content: string }>;
   tools: string[];
+  mcp_tools: RoleMcpToolBinding[];
   sandbox_profile: SandboxProfile;
   write_access: WriteAccess;
   allow_nested_subagents: boolean;
@@ -324,6 +409,7 @@ export interface WorkerExecutionContext {
     string,
     { allow_auto_detect: boolean; commands: Record<string, string[]> }
   >;
+  mcpPool?: McpToolExecutor;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;

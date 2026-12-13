@@ -8,6 +8,7 @@ import { runDeterministicTool } from '../adapters/tool-worker.js';
 import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
+import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
 import {
   assertDataPolicyCompliance,
   PolicyViolationError,
@@ -49,6 +50,7 @@ export interface DispatcherOverrides {
   platform?: PlatformProvider;
   backends?: Map<string, InferenceBackend>;
   adapters?: Map<WorkerAdapterName, WorkerAdapter>;
+  mcpPool?: McpClientPool;
 }
 
 export interface TaskSummaryView {
@@ -92,6 +94,7 @@ export class KestrelDockDispatcher {
   public readonly config: LoadedConfig;
   public registry: RoleRegistry;
   public readonly roleManager: RoleManager;
+  public readonly mcpPool: McpClientPool;
   public readonly stateStore: StateStore;
   public readonly platform: PlatformProvider;
   public readonly backends: Map<string, InferenceBackend>;
@@ -105,6 +108,7 @@ export class KestrelDockDispatcher {
   constructor(options: LoadConfigOptions = {}, overrides: DispatcherOverrides = {}) {
     this.config = overrides.config ?? loadConfig(options);
     this.roleManager = new RoleManager(this.config);
+    this.mcpPool = overrides.mcpPool ?? new McpClientPool(this.config.paths.mcpServersFile);
     this.registry =
       overrides.registry ??
       RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
@@ -155,6 +159,7 @@ export class KestrelDockDispatcher {
     }
     this.retryTimers.clear();
     this.scheduler.cancelAll();
+    void this.mcpPool.closeAll();
     this.stateStore.close();
   }
 
@@ -253,6 +258,8 @@ export class KestrelDockDispatcher {
     }
 
     const { capability, backend } = this.resolveCapability(role);
+    // Hard guard: verify MCP server existence, enabled state, and data_policy compliance before queueing
+    this.mcpPool.assertRoleBindingsAllowed(role);
     const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
     const adapterId = capability?.adapter?.id ?? 'base';
     const revKey = validated.request.inputs?.base_revision ?? 'live';
@@ -642,6 +649,7 @@ export class KestrelDockDispatcher {
     scheduler: ReturnType<TaskScheduler['getStats']>;
     taskCounts: Record<string, number>;
     backends: BackendHealth[];
+    mcpServers: McpServerStatusView[];
     recoveredOnStartup: string[];
     groups: Array<{
       id: string;
@@ -674,6 +682,7 @@ export class KestrelDockDispatcher {
       scheduler: this.scheduler.getStats(),
       taskCounts: this.stateStore.countByStatus(),
       backends,
+      mcpServers: this.mcpPool.listServers(),
       recoveredOnStartup: this.recoveredRunIds,
       groups: this.registry.listGroups().map((g) => ({
         id: g.id,
@@ -804,6 +813,7 @@ export class KestrelDockDispatcher {
         structuredOutputMode: this.config.dispatcher.structuredOutputMode,
         resultSchema,
         toolCommandProfiles: this.config.toolCommandProfiles,
+        mcpPool: this.mcpPool,
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {

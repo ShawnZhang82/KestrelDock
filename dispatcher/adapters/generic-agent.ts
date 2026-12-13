@@ -4,7 +4,11 @@ import { PolicyViolationError } from '../core/policy.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
+  ArtifactEntry,
+  ChatMessage,
   ChatMessageContentPart,
+  ChatToolDefinition,
+  ResolvedMcpTool,
   TaskMetrics,
   WorkerAdapter,
   WorkerExecutionContext,
@@ -17,6 +21,13 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+};
+
+const EXT_BY_IMAGE_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
 };
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
@@ -115,10 +126,38 @@ export class GenericAgentAdapter implements WorkerAdapter {
       );
     }
 
+    // Resolve authorized MCP tools (if role binds any external MCP servers)
+    let resolvedMcpTools: ResolvedMcpTool[] = [];
+    const mcpToolMap = new Map<string, ResolvedMcpTool>();
+    if (ctx.role.mcp_tools && ctx.role.mcp_tools.length > 0) {
+      if (!ctx.mcpPool) {
+        throw new Error(
+          `Role '${ctx.role.id}' requires MCP tools, but no McpClientPool is attached to execution context`,
+        );
+      }
+      resolvedMcpTools = await ctx.mcpPool.resolveToolsForRole(ctx.role, ctx.signal);
+      for (const t of resolvedMcpTools) {
+        mcpToolMap.set(t.qualifiedName, t);
+      }
+    }
+
+    const openAiTools: ChatToolDefinition[] | undefined =
+      resolvedMcpTools.length > 0
+        ? resolvedMcpTools.map((t) => ({
+            type: 'function' as const,
+            function: {
+              name: t.qualifiedName,
+              description: t.description,
+              parameters: t.inputSchema,
+            },
+          }))
+        : undefined;
+
     ctx.onEvent({
       type: 'generic_agent_start',
       model: ctx.capability.model_id,
       visionImages: images.loadedPaths.length,
+      mcpToolsCount: resolvedMcpTools.length,
     });
 
     const userContent: string | ChatMessageContentPart[] =
@@ -132,63 +171,246 @@ export class GenericAgentAdapter implements WorkerAdapter {
           ]
         : frozen.userPrompt;
 
-    const resp = await ctx.backend.chatCompletion(
-      {
-        model: ctx.capability.model_id,
-        messages: [
-          { role: 'system', content: frozen.systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-        reasoningMode: ctx.capability.reasoning_mode,
-        thinkingBudget: ctx.capability.thinking_budget,
-        maxTokens: ctx.capability.max_output_tokens,
-        temperature: 0.1,
-      },
-      ctx.signal,
-    );
+    const messages: ChatMessage[] = [
+      { role: 'system', content: frozen.systemPrompt },
+      { role: 'user', content: userContent },
+    ];
 
-    const logLine = `[generic_agent] model=${resp.model} prompt=${resp.usage.promptTokens} cached=${resp.usage.cachedTokens} completion=${resp.usage.completionTokens}\n`;
-    await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), logLine, 'utf8');
+    const extraArtifacts: ArtifactEntry[] = [];
+    const maxTurns = openAiTools ? Math.max(1, ctx.role.max_turns) : 1;
+    let totalPromptTokens = 0;
+    let totalCompletionTokens = 0;
+    let totalCachedTokens = 0;
+    let totalReasoningTokens = 0;
+    let totalModelCalls = 0;
+    let totalToolCalls = images.loadedPaths.length;
+    let firstTtftMs: number | undefined;
+    let lastTokPerSec: number | undefined;
+    let lastModel = ctx.capability.model_id;
+    let finalContent = '';
+    let turnsExecuted = 0;
+    let imageCounter = 0;
+
+    for (let turn = 1; turn <= maxTurns; turn++) {
+      turnsExecuted = turn;
+      const resp = await ctx.backend.chatCompletion(
+        {
+          model: ctx.capability.model_id,
+          messages,
+          tools: openAiTools,
+          toolChoice: openAiTools ? 'auto' : undefined,
+          reasoningMode: ctx.capability.reasoning_mode,
+          thinkingBudget: ctx.capability.thinking_budget,
+          maxTokens: ctx.capability.max_output_tokens,
+          temperature: 0.1,
+        },
+        ctx.signal,
+      );
+
+      totalModelCalls += 1;
+      lastModel = resp.model;
+      totalPromptTokens += resp.usage.promptTokens;
+      totalCompletionTokens += resp.usage.completionTokens;
+      totalCachedTokens += resp.usage.cachedTokens;
+      totalReasoningTokens += resp.usage.reasoningTokens;
+      if (firstTtftMs === undefined && resp.usage.ttftMs !== undefined) {
+        firstTtftMs = resp.usage.ttftMs;
+      }
+      if (resp.usage.tokPerSec !== undefined) {
+        lastTokPerSec = resp.usage.tokPerSec;
+      }
+
+      const logLine = `[generic_agent] turn=${turn}/${maxTurns} model=${resp.model} prompt=${resp.usage.promptTokens} cached=${resp.usage.cachedTokens} completion=${resp.usage.completionTokens} tool_calls=${resp.toolCalls?.length ?? 0}\n`;
+      await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), logLine, 'utf8');
+
+      if (!resp.toolCalls || resp.toolCalls.length === 0 || !openAiTools) {
+        finalContent = resp.content;
+        break;
+      }
+
+      // Record assistant turn requesting tool calls
+      messages.push({
+        role: 'assistant',
+        content: resp.content ? resp.content : null,
+        tool_calls: resp.toolCalls,
+      });
+
+      for (const tc of resp.toolCalls) {
+        totalToolCalls += 1;
+        const resolved = mcpToolMap.get(tc.function.name);
+        if (!resolved || !ctx.mcpPool) {
+          const errText = `Unauthorized or unknown tool '${tc.function.name}'. Only call declared tools.`;
+          ctx.onEvent({
+            type: 'mcp_tool_denied',
+            turn,
+            tool: tc.function.name,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: errText,
+          });
+          continue;
+        }
+
+        let parsedArgs: Record<string, unknown> = {};
+        let argParseError: string | null = null;
+        try {
+          const raw = tc.function.arguments?.trim() || '{}';
+          const parsed = JSON.parse(raw) as unknown;
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            argParseError = 'Tool arguments must be a JSON object.';
+          } else {
+            parsedArgs = parsed as Record<string, unknown>;
+          }
+        } catch (err) {
+          argParseError = `Invalid JSON tool arguments: ${err instanceof Error ? err.message : String(err)}`;
+        }
+
+        if (argParseError) {
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: argParseError,
+          });
+          continue;
+        }
+
+        ctx.onEvent({
+          type: 'mcp_tool_call_start',
+          turn,
+          server: resolved.serverId,
+          tool: resolved.toolName,
+        });
+
+        const remainingMs = Math.max(1000, ctx.timeoutMs - (Date.now() - start));
+        const callRes = await ctx.mcpPool.callTool(
+          resolved.serverId,
+          resolved.toolName,
+          parsedArgs,
+          {
+            timeoutMs: remainingMs,
+            signal: ctx.signal,
+          },
+        );
+
+        let toolOutputText = callRes.text;
+        // Persist returned images (e.g. Blender viewport screenshots) as run artifacts
+        if (callRes.images && callRes.images.length > 0) {
+          const savedNames: string[] = [];
+          for (const img of callRes.images) {
+            imageCounter += 1;
+            const ext = EXT_BY_IMAGE_MIME[img.mimeType.toLowerCase()] ?? '.png';
+            const artName = `mcp-${resolved.serverId}-${imageCounter}${ext}`;
+            const buf = Buffer.from(img.dataBase64, 'base64');
+            const saved = await this.stateStore.writeArtifact(
+              ctx.runId,
+              artName,
+              buf,
+              img.mimeType,
+            );
+            extraArtifacts.push(saved);
+            savedNames.push(saved.name);
+          }
+          toolOutputText += `\nSaved image artifact(s): ${savedNames.join(', ')}`;
+        }
+
+        await fsp.appendFile(
+          path.join(ctx.runDir, 'worker.log'),
+          `[mcp_tool] server=${resolved.serverId} tool=${resolved.toolName} ok=${callRes.ok} ms=${callRes.durationMs}\n`,
+          'utf8',
+        );
+        ctx.onEvent({
+          type: 'mcp_tool_call_end',
+          turn,
+          server: resolved.serverId,
+          tool: resolved.toolName,
+          ok: callRes.ok,
+          durationMs: callRes.durationMs,
+        });
+
+        messages.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          name: tc.function.name,
+          content: toolOutputText,
+        });
+      }
+
+      // If we hit maxTurns while still executing tool calls, ask for a final synthesis without tools
+      if (turn === maxTurns) {
+        messages.push({
+          role: 'user',
+          content:
+            'You have reached the maximum tool-call turns. Synthesize your final report now based on all gathered tool outputs.',
+        });
+        const synth = await ctx.backend.chatCompletion(
+          {
+            model: ctx.capability.model_id,
+            messages,
+            reasoningMode: ctx.capability.reasoning_mode,
+            thinkingBudget: ctx.capability.thinking_budget,
+            maxTokens: ctx.capability.max_output_tokens,
+            temperature: 0.1,
+          },
+          ctx.signal,
+        );
+        totalModelCalls += 1;
+        lastModel = synth.model;
+        totalPromptTokens += synth.usage.promptTokens;
+        totalCompletionTokens += synth.usage.completionTokens;
+        totalCachedTokens += synth.usage.cachedTokens;
+        totalReasoningTokens += synth.usage.reasoningTokens;
+        finalContent = synth.content;
+      }
+    }
 
     const reportArtifact = await this.stateStore.writeArtifact(
       ctx.runId,
       'report.md',
-      resp.content || '(empty assistant response)',
+      finalContent || '(empty assistant response)',
       'text/markdown; charset=utf-8',
     );
 
     const cacheHitRatio =
-      resp.usage.promptTokens > 0
-        ? Number((resp.usage.cachedTokens / resp.usage.promptTokens).toFixed(4))
+      totalPromptTokens > 0
+        ? Number((totalCachedTokens / totalPromptTokens).toFixed(4))
         : 0;
 
     const metrics: TaskMetrics = {
       runtimeMs: Date.now() - start,
-      turns: 1,
-      toolCalls: images.loadedPaths.length,
-      modelCalls: 1,
-      promptTokens: resp.usage.promptTokens,
-      completionTokens: resp.usage.completionTokens,
-      cachedTokens: resp.usage.cachedTokens,
-      reasoningTokens: resp.usage.reasoningTokens,
+      turns: turnsExecuted,
+      toolCalls: totalToolCalls,
+      modelCalls: totalModelCalls,
+      promptTokens: totalPromptTokens,
+      completionTokens: totalCompletionTokens,
+      cachedTokens: totalCachedTokens,
+      reasoningTokens: totalReasoningTokens,
       cacheHitRatio,
-      ttftMs: resp.usage.ttftMs,
-      tokPerSec: resp.usage.tokPerSec,
+      ttftMs: firstTtftMs,
+      tokPerSec: lastTokPerSec,
     };
 
     ctx.onEvent({
       type: 'generic_agent_end',
-      model: resp.model,
+      model: lastModel,
+      turns: turnsExecuted,
+      toolCalls: totalToolCalls,
       cacheHitRatio,
-      completionTokens: resp.usage.completionTokens,
+      completionTokens: totalCompletionTokens,
     });
 
     return {
-      rawText: resp.content,
-      artifacts: [reportArtifact],
+      rawText: finalContent,
+      artifacts: [reportArtifact, ...extraArtifacts],
       metrics,
       sandboxed: true,
-      sandboxType: 'in_process_no_shell_local_only',
+      sandboxType:
+        resolvedMcpTools.length > 0
+          ? 'in_process_mcp_allowlist_no_shell'
+          : 'in_process_no_shell_local_only',
     };
   }
 }

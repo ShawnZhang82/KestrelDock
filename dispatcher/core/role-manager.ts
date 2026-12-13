@@ -8,10 +8,12 @@ import type {
   DataPolicy,
   RoleDefinition,
   RoleGroupDefinition,
+  RoleMcpToolBinding,
   SandboxProfile,
   WorkerAdapterName,
   WriteAccess,
 } from './types.js';
+import type { McpClientPool } from './mcp-client-pool.js';
 
 const SLUG_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 
@@ -46,6 +48,7 @@ export interface SaveRoleInput {
   tool_command_profile?: string;
   on_failure_adapter?: WorkerAdapterName;
   tools?: string[];
+  mcp_tools?: RoleMcpToolBinding[];
   sandbox_profile?: SandboxProfile;
   write_access?: WriteAccess;
   idempotent?: boolean;
@@ -204,6 +207,8 @@ export class RoleManager {
       skill_mode: 'explicit_only',
       skills: [],
       tools: input.tools ?? existingRole?.tools ?? ['read'],
+      mcp_tools:
+        input.mcp_tools !== undefined ? input.mcp_tools : (existingRole?.mcp_tools ?? []),
       sandbox_profile:
         input.sandbox_profile ?? existingRole?.sandbox_profile ?? 'readonly_local_only',
       write_access: input.write_access ?? existingRole?.write_access ?? 'artifacts_only',
@@ -296,7 +301,7 @@ export class RoleManager {
     return { action: hasBuiltin ? 'reverted' : 'deleted', id: canonicalId };
   }
 
-  public validateAll(): {
+  public validateAll(mcpPool?: McpClientPool): {
     ok: boolean;
     groupsCount: number;
     rolesCount: number;
@@ -310,6 +315,13 @@ export class RoleManager {
           errors.push(
             `Role '${role.id}' references capability '${role.capability}' missing from profile '${this.config.profileName}'`,
           );
+        }
+        if (mcpPool && role.mcp_tools.length > 0) {
+          try {
+            mcpPool.assertRoleBindingsAllowed(role);
+          } catch (err) {
+            errors.push(err instanceof Error ? err.message : String(err));
+          }
         }
       }
       return {

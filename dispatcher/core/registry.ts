@@ -11,6 +11,11 @@ const PipelineStepSchema = z.object({
   args: z.record(z.unknown()).optional(),
 });
 
+export const McpToolBindingSchema = z.object({
+  server: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),
+  allow: z.array(z.string().min(1)).min(1),
+});
+
 export const GroupManifestSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
   title: z.string().min(1),
@@ -42,6 +47,7 @@ export const RoleEntrySchema = z.object({
   skill_mode: z.literal('explicit_only').default('explicit_only'),
   skills: z.array(z.string().min(1)).default([]),
   tools: z.array(z.string().min(1)).default([]),
+  mcp_tools: z.array(McpToolBindingSchema).default([]),
   sandbox_profile: z
     .enum(['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net'])
     .default('readonly_local_only'),
@@ -183,6 +189,7 @@ function buildRoleDefinition(params: {
     skills: entry.skills,
     skillContents,
     tools: [...entry.tools],
+    mcp_tools: entry.mcp_tools.map((b) => ({ server: b.server, allow: [...b.allow] })),
     sandbox_profile: entry.sandbox_profile,
     write_access: entry.write_access,
     allow_nested_subagents: entry.allow_nested_subagents,
@@ -329,6 +336,7 @@ export class RoleRegistry {
         groupEnabled: role.groupEnabled ?? true,
         description: role.description ?? '',
         source: role.source ?? 'builtin',
+        mcp_tools: role.mcp_tools ?? [],
       };
       this.roles.set(canonicalId, normalized);
       const schema = schemas.get(key) ?? schemas.get(canonicalId) ?? schemas.get(role.name);

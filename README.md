@@ -196,7 +196,17 @@ kdk group enable video
 kdk role create marketing/campaign_planner --adapter generic_agent --capability general_research --description "规划推广活动"
 kdk role disable coding/writer
 kdk role delete marketing/campaign_planner   # 删除自定义角色（或还原内置角色的用户覆盖）
-kdk role validate              # 校验所有内置及用户角色配置合法性
+kdk role validate              # 校验所有内置及用户角色配置合法性（含 MCP 策略校验）
+
+# 全局 MCP 服务池（一次配置，多角色按白名单复用；支持 Blender / Remotion / Google Flow 等）
+kdk mcp-server presets                                  # 查看内置模板（blender / remotion / google_flow / filesystem / fetch）
+kdk mcp-server add blender --preset blender             # 从模板一键添加到 ~/.kestreldock/mcp_servers.yaml
+kdk mcp-server add remotion --preset remotion
+kdk mcp-server add google_flow --preset google_flow --url https://your-flow-mcp/mcp
+kdk mcp-server test blender                             # 连接测试并自动探测、缓存工具列表
+kdk mcp-server list
+kdk role create video/blender_artist --mcp blender:get_scene_info,get_viewport_screenshot --description "Blender 3D 场景助手"
+kdk role create video/flow_director --data-policy cloud_allowed --mcp google_flow:generate_video --description "Google Flow 视频生成导演"
 
 # 零模型确定性工具（repo_snapshot / rg_search / git_diff_bundle / local_rag_retrieve）
 kdk dispatch --role tool_runner --task "Snapshot repo" --tool repo_snapshot --sync
@@ -236,7 +246,7 @@ kdk cancel <run_id>                 # 取消任务并回收整个 Worker 进程�
 kdk web --port 8787
 ```
 
-打开 `http://127.0.0.1:8787` 即可查看实时后端健康、内存压力、任务队列、结构化结果、SSE 日志流、产物内容，以及在 **Diff & Approval** 标签页中一键发起 `Reviewer` 复核或审批合入 / 拒绝 `Writer` 补丁。
+打开 `http://127.0.0.1:8787`（支持右上角 **中文 / EN** 双语切换）即可查看实时后端健康、内存压力、任务队列、结构化结果、SSE 日志流、产物内容；在 **Diff & Approval** 标签页中一键发起 `Reviewer` 复核或审批合入 / 拒绝 `Writer` 补丁；在 **MCP 服务** 标签页中一次配置外部 MCP（内置 Blender / Remotion / Google Flow 模板 + 一键探测工具），并在 **角色与分组** 编辑页中可视化维护 `SOUL.md` 与勾选每个角色的 MCP 工具白名单。
 
 ### 4. 运行硬件性能标定
 

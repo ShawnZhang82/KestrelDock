@@ -23,13 +23,15 @@ export function buildFrozenPrefixPrompt(options: {
 
   // L1: 100% deterministic across tasks for the same role
   const sortedTools = [...role.tools].sort();
+  const sortedMcpLines = [...(role.mcp_tools ?? [])]
+    .sort((a, b) => a.server.localeCompare(b.server))
+    .map((b) => `- mcp:${b.server} -> [${[...b.allow].sort().join(', ')}]`);
+  const allAuthorizedTools = [...sortedTools.map((t) => `- ${t}`), ...sortedMcpLines];
   const l1Sections: string[] = [
     role.soulContent,
     '',
     '## Authorized Tool Subset',
-    sortedTools.length > 0
-      ? sortedTools.map((t) => `- ${t}`).join('\n')
-      : '- (none)',
+    allAuthorizedTools.length > 0 ? allAuthorizedTools.join('\n') : '- (none)',
   ];
 
   if (role.skillContents.length > 0) {

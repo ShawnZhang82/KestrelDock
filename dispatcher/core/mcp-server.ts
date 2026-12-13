@@ -317,6 +317,7 @@ export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): S
                   write_access: r.write_access,
                   data_policy: r.data_policy,
                   tools: r.tools,
+                  mcp_tools: r.mcp_tools,
                 })),
             }));
           return jsonText({ groups });

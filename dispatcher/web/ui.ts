@@ -311,6 +311,19 @@ export function renderDashboardHtml(): string {
     .kv-val { font-family: var(--mono); font-size: 12px; margin-top: 2px; word-break: break-all; }
     .artifact-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
     .empty { color: var(--muted); text-align: center; padding: 40px 16px; }
+    .preset-bar { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--border); background: #12171e; }
+    .preset-chip { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: #1e2a3a; border: 1px solid #2e425c; color: var(--accent); cursor: pointer; }
+    .preset-chip:hover { border-color: var(--accent); background: #24364d; }
+    .mcp-bind-box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
+    .mcp-bind-card { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-top: 8px; background: #0f141b; }
+    .mcp-bind-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+    .tool-checks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+    .tool-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-family: var(--mono); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+    .tool-check input { width: auto; margin: 0; }
+    .mcp-tool-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin-top: 8px; }
+    .mcp-tool-item { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+    .mcp-tool-name { font-family: var(--mono); font-size: 12px; color: var(--accent); font-weight: 600; }
+    .mcp-tool-desc { font-size: 11px; color: var(--muted); margin-top: 3px; }
     @media (max-width: 860px) {
       main { grid-template-columns: 1fr; }
       .sidebar { max-height: 40vh; border-right: none; border-bottom: 1px solid var(--border); }
@@ -326,6 +339,7 @@ export function renderDashboardHtml(): string {
       <div class="nav-tabs">
         <button id="navTasks" class="nav-btn active">Tasks Monitor</button>
         <button id="navRoles" class="nav-btn">Roles &amp; Groups</button>
+        <button id="navMcp" class="nav-btn">MCP Servers</button>
       </div>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -411,12 +425,37 @@ export function renderDashboardHtml(): string {
     </section>
   </main>
 
+  <main id="mcpView" style="display:none;">
+    <section class="sidebar">
+      <div class="filters">
+        <button id="newMcpBtn" class="primary">+ MCP Server</button>
+        <button id="refreshMcpBtn">Refresh</button>
+      </div>
+      <div class="preset-bar" id="mcpPresetBar"></div>
+      <div class="task-list" id="mcpList"><div class="empty">Loading MCP servers...</div></div>
+    </section>
+
+    <section class="detail">
+      <div class="detail-header">
+        <div>
+          <strong id="mcpEditorTitle">Global MCP Servers Pool</strong>
+          <div class="run-id" id="mcpEditorSub">Configure external MCP servers once (Blender, Remotion, Google Flow, etc.) and bind tool allowlists per role.</div>
+        </div>
+        <div id="mcpEditorActions" style="display:flex;gap:8px;"></div>
+      </div>
+      <div class="detail-body" id="mcpEditorBody">
+        <div class="empty">Select an MCP server on the left, click a preset, or click "+ MCP Server".</div>
+      </div>
+    </section>
+  </main>
+
   <script>
     const I18N = {
       en: {
         pageTitle: 'KestrelDock — Local Control Plane Monitor',
         navTasks: 'Tasks Monitor',
         navRoles: 'Roles & Groups',
+        navMcp: 'MCP Servers',
         loading: 'loading...',
         pressure: 'pressure',
         lblModel: 'Model Workers',
@@ -522,6 +561,45 @@ export function renderDashboardHtml(): string {
         confirmDeleteGroup: 'Delete custom user group {id} and all its roles?',
         confirmRevertRole: 'Revert user override for {id}?',
         confirmDeleteRole: 'Delete custom role {id}?',
+        newMcpBtn: '+ MCP Server',
+        mcpManagerTitle: 'Global MCP Servers Pool',
+        mcpManagerSub: 'Configure external MCP servers once (Blender, Remotion, Google Flow, etc.) and bind tool allowlists per role.',
+        mcpConfigFile: 'Config file',
+        mcpEmptyList: 'No MCP servers configured yet. Click a preset above (Blender / Remotion / Google Flow) or "+ MCP Server".',
+        mcpEmptyEditor: 'Select an MCP server on the left, pick a quick preset, or click "+ MCP Server".',
+        mcpCreateTitle: 'Add Global MCP Server',
+        mcpEditTitle: 'MCP Server: {id}',
+        mcpPresetHint: 'Quick presets:',
+        lblMcpId: 'Server ID (slug, e.g. blender)',
+        lblMcpTransport: 'Transport',
+        lblMcpCommand: 'Command (stdio, e.g. uvx / npx)',
+        lblMcpArgs: 'Arguments (comma-separated)',
+        lblMcpCwd: 'Working Directory (optional)',
+        lblMcpEnv: 'Env Vars (KEY=VALUE per line, supports \${ENV_VAR})',
+        lblMcpUrl: 'Endpoint URL (streamable_http)',
+        lblMcpHeaders: 'HTTP Headers (Key: Value per line, supports \${ENV_VAR})',
+        lblMcpNetwork: 'Network Policy',
+        lblMcpConcurrency: 'Max Concurrency (e.g. 1 for Blender)',
+        lblMcpTimeout: 'Tool Timeout (seconds)',
+        lblMcpIdleTtl: 'Idle Recycle TTL (seconds)',
+        btnSaveMcp: 'Save MCP Server',
+        btnTestMcp: 'Test & Discover Tools',
+        btnDeleteMcp: 'Delete Server',
+        mcpTesting: 'Testing connection & discovering tools...',
+        mcpTestOk: 'Connected in {ms}ms — discovered {count} tool(s)!',
+        mcpTestFail: 'Connection test failed: {err}',
+        mcpSaved: 'Saved MCP server {id}!',
+        mcpDeleted: 'Removed MCP server {id}',
+        confirmDeleteMcp: 'Delete MCP server {id} from mcp_servers.yaml?',
+        mcpDiscoveredTools: 'Discovered Tools ({count})',
+        mcpNoDiscoveredTools: 'No cached tools yet. Click "Test & Discover Tools" to fetch and cache this server\\'s tool schemas.',
+        roleMcpSectionTitle: 'External MCP Tool Allowlist (from Global MCP Pool)',
+        roleMcpSectionHint: 'Configure MCP servers once in the "MCP Servers" tab, then check only the tools this role may call (keeps Prefix Cache optimal).',
+        roleMcpNoneConfigured: 'No MCP servers configured yet. Switch to "MCP Servers" tab to add Blender, Remotion, Google Flow, etc.',
+        roleMcpRequiresCloud: 'Requires data_policy = cloud_allowed',
+        roleMcpManualPlaceholder: 'Extra tool names (comma-separated, e.g. get_scene_info, or *)',
+        roleMcpNotTestedHint: 'Not tested yet — run "Test & Discover" in MCP Servers tab to see checkboxes, or type tool names below.',
+        mcpToolCount: '{count} tools',
         statusLabels: {
           queued: 'queued',
           preparing: 'preparing',
@@ -553,6 +631,7 @@ export function renderDashboardHtml(): string {
         pageTitle: 'KestrelDock — 本地多 Agent 观测与审批看板',
         navTasks: '任务监控',
         navRoles: '角色与分组',
+        navMcp: 'MCP 服务',
         loading: '加载中...',
         pressure: '内存压力',
         lblModel: '模型 Worker',
@@ -658,6 +737,45 @@ export function renderDashboardHtml(): string {
         confirmDeleteGroup: '确认删除自定义分组 {id} 及其下全部角色？',
         confirmRevertRole: '确认清除用户覆盖并将 {id} 还原为内置默认？',
         confirmDeleteRole: '确认删除自定义角色 {id}？',
+        newMcpBtn: '+ 新增 MCP',
+        mcpManagerTitle: '全局 MCP 服务池',
+        mcpManagerSub: '一次配置外部 MCP（如 Blender、Remotion、Google Flow），所有角色按需勾选工具白名单复用。',
+        mcpConfigFile: '配置文件',
+        mcpEmptyList: '尚未配置任何外部 MCP 服务。可点击上方快捷模板（Blender / Remotion / Google Flow）或「+ 新增 MCP」。',
+        mcpEmptyEditor: '点击左侧 MCP 服务查看/编辑，或点击快捷模板一键预填。',
+        mcpCreateTitle: '新增全局 MCP 服务',
+        mcpEditTitle: 'MCP 服务：{id}',
+        mcpPresetHint: '快捷模板：',
+        lblMcpId: '服务 ID（小写英文标识，如 blender）',
+        lblMcpTransport: '传输方式',
+        lblMcpCommand: '启动命令（stdio，如 uvx / npx）',
+        lblMcpArgs: '命令参数（逗号分隔）',
+        lblMcpCwd: '工作目录（可选）',
+        lblMcpEnv: '环境变量（每行 KEY=VALUE，支持 \${ENV_VAR} 引用）',
+        lblMcpUrl: '远程地址 URL（streamable_http）',
+        lblMcpHeaders: 'HTTP 请求头（每行 Key: Value，支持 \${ENV_VAR} 引用）',
+        lblMcpNetwork: '网络隐私策略',
+        lblMcpConcurrency: '最大并发数（Blender 单场景建议填 1）',
+        lblMcpTimeout: '单工具超时（秒）',
+        lblMcpIdleTtl: '空闲自动回收（秒）',
+        btnSaveMcp: '保存 MCP 配置',
+        btnTestMcp: '测试连接并发现工具',
+        btnDeleteMcp: '删除服务',
+        mcpTesting: '正在连接并拉取工具列表...',
+        mcpTestOk: '连接成功（{ms}ms）— 已发现并缓存 {count} 个工具！',
+        mcpTestFail: '连接测试失败：{err}',
+        mcpSaved: '已保存 MCP 服务 {id}！',
+        mcpDeleted: '已删除 MCP 服务 {id}',
+        confirmDeleteMcp: '确认从 mcp_servers.yaml 中删除 MCP 服务 {id}？',
+        mcpDiscoveredTools: '已发现的工具列表（{count}）',
+        mcpNoDiscoveredTools: '尚未缓存工具列表。点击上方「测试连接并发现工具」即可拉取并缓存，供角色界面直接勾选。',
+        roleMcpSectionTitle: '外部 MCP 工具白名单（来自全局 MCP 服务池）',
+        roleMcpSectionHint: '在「MCP 服务」页配置一次后，在此勾选该角色允许调用的 3–6 个工具即可（避免工具过多破坏前缀缓存）。',
+        roleMcpNoneConfigured: '尚未配置全局 MCP 服务。请先前往「MCP 服务」页添加 Blender / Remotion / Google Flow 等服务。',
+        roleMcpRequiresCloud: '需将角色隐私策略设为 cloud_allowed',
+        roleMcpManualPlaceholder: '手动补充工具名（逗号分隔，如 get_scene_info，或填 *）',
+        roleMcpNotTestedHint: '该服务尚未探测工具列表 — 可先在「MCP 服务」页点击测试，或在下方手动输入工具名。',
+        mcpToolCount: '{count} 个工具',
         statusLabels: {
           queued: '排队中',
           preparing: '准备中',
@@ -713,6 +831,12 @@ export function renderDashboardHtml(): string {
       selectedRoleId: null,
       roleFormMode: 'none', // 'none' | 'edit_role' | 'new_role' | 'new_group'
       roleBanner: null,
+      mcpData: { config_path: '', servers: [], presets: [] },
+      selectedMcpId: null,
+      mcpFormMode: 'none', // 'none' | 'edit' | 'new'
+      mcpDraftPreset: null,
+      mcpBanner: null,
+      mcpTestingId: null,
     };
 
     function t(key, vars = {}) {
@@ -737,6 +861,7 @@ export function renderDashboardHtml(): string {
       document.title = t('pageTitle');
       document.getElementById('navTasks').textContent = t('navTasks');
       document.getElementById('navRoles').textContent = t('navRoles');
+      document.getElementById('navMcp').textContent = t('navMcp');
       document.getElementById('langZh').classList.toggle('active', state.lang === 'zh');
       document.getElementById('langEn').classList.toggle('active', state.lang === 'en');
       document.getElementById('lblModel').textContent = t('lblModel');
@@ -754,6 +879,8 @@ export function renderDashboardHtml(): string {
       document.getElementById('newGroupBtn').textContent = t('newGroupBtn');
       document.getElementById('newRoleBtn').textContent = t('newRoleBtn');
       document.getElementById('refreshGroupsBtn').textContent = t('refresh');
+      document.getElementById('newMcpBtn').textContent = t('newMcpBtn');
+      document.getElementById('refreshMcpBtn').textContent = t('refresh');
       document.getElementById('tabOverview').textContent = t('tabOverview');
       document.getElementById('tabDiff').textContent = t('tabDiff');
       document.getElementById('tabEvents').textContent = t('tabEvents');
@@ -789,6 +916,9 @@ export function renderDashboardHtml(): string {
       renderDetail();
       renderGroupList();
       renderRoleEditor();
+      renderMcpPresets();
+      renderMcpList();
+      renderMcpEditor();
     }
 
     function statusClass(s) {
@@ -1110,20 +1240,366 @@ export function renderDashboardHtml(): string {
       state.viewMode = mode;
       document.getElementById('tasksView').style.display = mode === 'tasks' ? 'grid' : 'none';
       document.getElementById('rolesView').style.display = mode === 'roles' ? 'grid' : 'none';
+      document.getElementById('mcpView').style.display = mode === 'mcp' ? 'grid' : 'none';
       document.getElementById('navTasks').classList.toggle('active', mode === 'tasks');
       document.getElementById('navRoles').classList.toggle('active', mode === 'roles');
+      document.getElementById('navMcp').classList.toggle('active', mode === 'mcp');
       if (mode === 'roles') {
+        fetchMcpServers();
         fetchGroups();
+      } else if (mode === 'mcp') {
+        fetchMcpServers();
       }
     }
 
     async function fetchGroups() {
-      const res = await fetch('/api/groups');
+      const [res, mcpRes] = await Promise.all([fetch('/api/groups'), fetch('/api/mcp-servers')]);
+      if (mcpRes.ok) {
+        state.mcpData = await mcpRes.json();
+      }
       if (res.ok) {
         state.groupsData = await res.json();
         populateRoleFilter();
         renderGroupList();
         renderRoleEditor();
+      }
+    }
+
+    async function fetchMcpServers() {
+      const res = await fetch('/api/mcp-servers');
+      if (res.ok) {
+        state.mcpData = await res.json();
+        renderMcpPresets();
+        renderMcpList();
+        renderMcpEditor();
+      }
+    }
+
+    function parseKvLines(text, sep) {
+      const out = {};
+      for (const line of String(text || '').split('\\n')) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const idx = trimmed.indexOf(sep);
+        if (idx <= 0) continue;
+        const k = trimmed.slice(0, idx).trim();
+        const v = trimmed.slice(idx + 1).trim();
+        if (k) out[k] = v;
+      }
+      return out;
+    }
+
+    function formatKvLines(obj, sep) {
+      if (!obj) return '';
+      return Object.entries(obj).map(([k, v]) => k + sep + v).join('\\n');
+    }
+
+    function renderMcpPresets() {
+      const bar = document.getElementById('mcpPresetBar');
+      bar.replaceChildren();
+      bar.appendChild(el('span', { class: 'run-id', style: 'align-self:center;margin-right:4px;' }, t('mcpPresetHint')));
+      for (const p of state.mcpData.presets || []) {
+        bar.appendChild(
+          el('button', {
+            class: 'preset-chip',
+            title: p.description,
+            onclick: () => {
+              state.mcpFormMode = 'new';
+              state.selectedMcpId = null;
+              state.mcpDraftPreset = p;
+              state.mcpBanner = null;
+              renderMcpList();
+              renderMcpEditor();
+            },
+          }, '+ ' + p.title)
+        );
+      }
+    }
+
+    function renderMcpList() {
+      const list = document.getElementById('mcpList');
+      list.replaceChildren();
+      const servers = state.mcpData.servers || [];
+      if (servers.length === 0) {
+        list.appendChild(el('div', { class: 'empty' }, t('mcpEmptyList')));
+        return;
+      }
+      for (const s of servers) {
+        const card = el('div', {
+          class: 'task-item' + (s.id === state.selectedMcpId && state.mcpFormMode === 'edit' ? ' active' : ''),
+          onclick: () => {
+            state.selectedMcpId = s.id;
+            state.mcpFormMode = 'edit';
+            state.mcpDraftPreset = null;
+            state.mcpBanner = null;
+            renderMcpList();
+            renderMcpEditor();
+          },
+        });
+        const head = el('div', { class: 'task-head' });
+        head.appendChild(el('strong', {}, s.id));
+        const badges = el('div', { style: 'display:flex;gap:4px;align-items:center;' });
+        badges.appendChild(
+          el('span', { class: 'badge ' + (s.network_policy === 'local_only' ? 'accent' : 'warn') }, s.network_policy)
+        );
+        badges.appendChild(
+          el('span', { class: 'badge ' + (s.enabled ? 'ok' : 'err') }, s.enabled ? t('on') : t('off'))
+        );
+        head.appendChild(badges);
+        card.appendChild(head);
+        const endpoint = s.transport === 'stdio'
+          ? (s.command || '') + ' ' + (s.args || []).join(' ')
+          : (s.url || '');
+        card.appendChild(
+          el('div', { class: 'run-id' }, s.transport + ' · conc=' + s.max_concurrency + ' · ' + t('mcpToolCount', { count: s.discovered_tool_count || 0 }))
+        );
+        card.appendChild(el('div', { class: 'task-summary' }, endpoint.trim() || s.description || '-'));
+        list.appendChild(card);
+      }
+    }
+
+    function renderMcpEditor() {
+      const titleEl = document.getElementById('mcpEditorTitle');
+      const subEl = document.getElementById('mcpEditorSub');
+      const actionsEl = document.getElementById('mcpEditorActions');
+      const body = document.getElementById('mcpEditorBody');
+      actionsEl.replaceChildren();
+      body.replaceChildren();
+
+      if (state.mcpBanner) {
+        body.appendChild(
+          el('div', { class: 'banner ' + (state.mcpBanner.ok ? 'ok' : 'err') }, state.mcpBanner.text)
+        );
+      }
+
+      if (state.mcpFormMode === 'none') {
+        titleEl.textContent = t('mcpManagerTitle');
+        subEl.textContent = t('mcpConfigFile') + ': ' + (state.mcpData.config_path || '~/.kestreldock/mcp_servers.yaml');
+        body.appendChild(el('div', { class: 'empty' }, t('mcpEmptyEditor')));
+        return;
+      }
+
+      const isNew = state.mcpFormMode === 'new';
+      const existing = isNew ? null : (state.mcpData.servers || []).find((x) => x.id === state.selectedMcpId);
+      if (!isNew && !existing) {
+        body.appendChild(el('div', { class: 'empty' }, t('mcpEmptyEditor')));
+        return;
+      }
+
+      const preset = isNew ? state.mcpDraftPreset : null;
+      const initial = existing || (preset ? { id: preset.id, ...preset.config } : {
+        id: '',
+        enabled: true,
+        transport: 'stdio',
+        description: '',
+        command: 'npx',
+        args: [],
+        network_policy: 'local_only',
+        max_concurrency: 2,
+        tool_timeout_seconds: 180,
+        idle_ttl_seconds: 600,
+      });
+
+      titleEl.textContent = isNew ? t('mcpCreateTitle') : t('mcpEditTitle', { id: existing.id });
+      subEl.textContent = t('mcpConfigFile') + ': ' + (state.mcpData.config_path || '~/.kestreldock/mcp_servers.yaml');
+
+      const grid = el('div', { class: 'form-grid' });
+      const mkField = (label, node) => {
+        const d = el('div', { class: 'field' });
+        d.appendChild(el('label', {}, label));
+        d.appendChild(node);
+        grid.appendChild(d);
+        return node;
+      };
+
+      const idInp = el('input', { type: 'text', value: initial.id || '', placeholder: 'blender' });
+      if (!isNew) idInp.disabled = true;
+      mkField(t('lblMcpId'), idInp);
+
+      const transportSel = el('select', {});
+      transportSel.appendChild(el('option', { value: 'stdio' }, 'stdio (local command)'));
+      transportSel.appendChild(el('option', { value: 'streamable_http' }, 'streamable_http (remote URL)'));
+      transportSel.value = initial.transport || 'stdio';
+      mkField(t('lblMcpTransport'), transportSel);
+
+      const descInp = el('input', { type: 'text', value: initial.description || '' });
+      mkField(t('lblDescription'), descInp);
+
+      const netSel = el('select', {});
+      netSel.appendChild(el('option', { value: 'local_only' }, 'local_only'));
+      netSel.appendChild(el('option', { value: 'allow_egress' }, 'allow_egress'));
+      netSel.value = initial.network_policy || 'local_only';
+      mkField(t('lblMcpNetwork'), netSel);
+
+      const concInp = el('input', { type: 'number', min: '1', max: '32', value: String(initial.max_concurrency || 2) });
+      mkField(t('lblMcpConcurrency'), concInp);
+
+      const timeoutInp = el('input', { type: 'number', min: '5', max: '3600', value: String(initial.tool_timeout_seconds || 180) });
+      mkField(t('lblMcpTimeout'), timeoutInp);
+
+      const ttlInp = el('input', { type: 'number', min: '10', max: '86400', value: String(initial.idle_ttl_seconds || 600) });
+      mkField(t('lblMcpIdleTtl'), ttlInp);
+
+      body.appendChild(grid);
+
+      const stdioSection = el('div', { class: 'form-grid' });
+      const mkStdio = (label, node) => {
+        const d = el('div', { class: 'field' });
+        d.appendChild(el('label', {}, label));
+        d.appendChild(node);
+        stdioSection.appendChild(d);
+        return node;
+      };
+      const cmdInp = mkStdio(t('lblMcpCommand'), el('input', { type: 'text', value: initial.command || '', placeholder: 'uvx' }));
+      const argsInp = mkStdio(t('lblMcpArgs'), el('input', { type: 'text', value: (initial.args || []).join(', '), placeholder: 'blender-mcp' }));
+      const cwdInp = mkStdio(t('lblMcpCwd'), el('input', { type: 'text', value: initial.cwd || '' }));
+      const envTa = el('textarea', { style: 'min-height:76px;font-family:var(--mono);font-size:12px;' });
+      envTa.value = formatKvLines(initial.env, '=');
+      const envWrap = el('div', { class: 'field', style: 'grid-column:1 / -1;' });
+      envWrap.appendChild(el('label', {}, t('lblMcpEnv')));
+      envWrap.appendChild(envTa);
+      stdioSection.appendChild(envWrap);
+      body.appendChild(stdioSection);
+
+      const httpSection = el('div', { class: 'form-grid' });
+      const urlWrap = el('div', { class: 'field', style: 'grid-column:1 / -1;' });
+      urlWrap.appendChild(el('label', {}, t('lblMcpUrl')));
+      const urlInp = el('input', { type: 'text', value: initial.url || '', placeholder: 'https://your-mcp-endpoint/mcp' });
+      urlWrap.appendChild(urlInp);
+      httpSection.appendChild(urlWrap);
+      const hdrWrap = el('div', { class: 'field', style: 'grid-column:1 / -1;' });
+      hdrWrap.appendChild(el('label', {}, t('lblMcpHeaders')));
+      const hdrTa = el('textarea', { style: 'min-height:76px;font-family:var(--mono);font-size:12px;' });
+      hdrTa.value = formatKvLines(initial.headers, ': ');
+      hdrWrap.appendChild(hdrTa);
+      httpSection.appendChild(hdrWrap);
+      body.appendChild(httpSection);
+
+      const syncTransportVis = () => {
+        const isStdio = transportSel.value === 'stdio';
+        stdioSection.style.display = isStdio ? 'grid' : 'none';
+        httpSection.style.display = isStdio ? 'none' : 'grid';
+      };
+      transportSel.addEventListener('change', syncTransportVis);
+      syncTransportVis();
+
+      actionsEl.appendChild(
+        el('button', {
+          class: 'primary',
+          onclick: async () => {
+            const targetId = idInp.value.trim();
+            const isStdio = transportSel.value === 'stdio';
+            const payload = {
+              enabled: existing ? existing.enabled : true,
+              transport: transportSel.value,
+              description: descInp.value.trim(),
+              network_policy: netSel.value,
+              max_concurrency: Number.parseInt(concInp.value, 10) || 2,
+              tool_timeout_seconds: Number.parseInt(timeoutInp.value, 10) || 180,
+              idle_ttl_seconds: Number.parseInt(ttlInp.value, 10) || 600,
+              ...(isStdio
+                ? {
+                    command: cmdInp.value.trim(),
+                    args: argsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
+                    cwd: cwdInp.value.trim() || undefined,
+                    env: parseKvLines(envTa.value, '='),
+                  }
+                : {
+                    url: urlInp.value.trim(),
+                    headers: parseKvLines(hdrTa.value, ':'),
+                  }),
+            };
+            const res = await fetch('/api/mcp-servers/' + encodeURIComponent(targetId), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              state.mcpBanner = { ok: false, text: data.error ? data.error.message : t('msgSaveFailed') };
+              renderMcpEditor();
+              return;
+            }
+            state.selectedMcpId = data.server.id;
+            state.mcpFormMode = 'edit';
+            state.mcpDraftPreset = null;
+            state.mcpBanner = { ok: true, text: t('mcpSaved', { id: data.server.id }) };
+            await fetchMcpServers();
+          },
+        }, t('btnSaveMcp'))
+      );
+
+      if (existing) {
+        const testBtn = el('button', {
+          onclick: async () => {
+            state.mcpTestingId = existing.id;
+            state.mcpBanner = { ok: true, text: t('mcpTesting') };
+            renderMcpEditor();
+            const res = await fetch('/api/mcp-servers/' + encodeURIComponent(existing.id) + '/test', { method: 'POST' });
+            const data = await res.json();
+            state.mcpTestingId = null;
+            if (res.ok && data.ok) {
+              state.mcpBanner = { ok: true, text: t('mcpTestOk', { ms: data.latencyMs, count: (data.tools || []).length }) };
+            } else {
+              state.mcpBanner = { ok: false, text: t('mcpTestFail', { err: data.error || ('HTTP ' + res.status) }) };
+            }
+            await fetchMcpServers();
+          },
+        }, state.mcpTestingId === existing.id ? t('mcpTesting') : t('btnTestMcp'));
+        if (state.mcpTestingId === existing.id) testBtn.disabled = true;
+        actionsEl.appendChild(testBtn);
+
+        actionsEl.appendChild(
+          el('button', {
+            onclick: async () => {
+              const res = await fetch('/api/mcp-servers/' + encodeURIComponent(existing.id), {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: !existing.enabled }),
+              });
+              if (res.ok) {
+                state.mcpBanner = { ok: true, text: (existing.enabled ? t('msgDisabled') : t('msgEnabled')) + existing.id };
+                await fetchMcpServers();
+              }
+            },
+          }, existing.enabled ? t('btnDisable') : t('btnEnable'))
+        );
+
+        actionsEl.appendChild(
+          el('button', {
+            class: 'danger',
+            onclick: async () => {
+              if (!confirm(t('confirmDeleteMcp', { id: existing.id }))) return;
+              const res = await fetch('/api/mcp-servers/' + encodeURIComponent(existing.id), { method: 'DELETE' });
+              if (res.ok) {
+                state.selectedMcpId = null;
+                state.mcpFormMode = 'none';
+                state.mcpBanner = { ok: true, text: t('mcpDeleted', { id: existing.id }) };
+                await fetchMcpServers();
+              }
+            },
+          }, t('btnDeleteMcp'))
+        );
+
+        // Discovered tools preview
+        const tools = existing.cached_tools || [];
+        const toolsSec = el('div', { class: 'mcp-bind-box' });
+        toolsSec.appendChild(el('strong', {}, t('mcpDiscoveredTools', { count: tools.length })));
+        if (tools.length === 0) {
+          toolsSec.appendChild(el('div', { class: 'run-id', style: 'margin-top:6px;' }, t('mcpNoDiscoveredTools')));
+        } else {
+          const tGrid = el('div', { class: 'mcp-tool-list' });
+          for (const tool of tools) {
+            const card = el('div', { class: 'mcp-tool-item' });
+            card.appendChild(el('div', { class: 'mcp-tool-name' }, tool.name));
+            if (tool.description) {
+              card.appendChild(el('div', { class: 'mcp-tool-desc' }, tool.description));
+            }
+            tGrid.appendChild(card);
+          }
+          toolsSec.appendChild(tGrid);
+        }
+        body.appendChild(toolsSec);
       }
     }
 
@@ -1352,6 +1828,81 @@ export function renderDashboardHtml(): string {
 
         body.appendChild(grid);
 
+        // External MCP Tool Allowlist Picker
+        const mcpBox = el('div', { class: 'mcp-bind-box' });
+        mcpBox.appendChild(el('strong', {}, t('roleMcpSectionTitle')));
+        mcpBox.appendChild(el('div', { class: 'run-id', style: 'margin-top:3px;' }, t('roleMcpSectionHint')));
+
+        const configuredServers = state.mcpData.servers || [];
+        const existingBindingsMap = new Map();
+        for (const b of (role && role.mcp_tools) || []) {
+          existingBindingsMap.set(b.server, new Set(b.allow || []));
+        }
+        const mcpBindingControls = [];
+
+        if (configuredServers.length === 0) {
+          mcpBox.appendChild(el('div', { class: 'run-id', style: 'margin-top:8px;' }, t('roleMcpNoneConfigured')));
+        } else {
+          for (const srv of configuredServers) {
+            const card = el('div', { class: 'mcp-bind-card' });
+            const head = el('div', { class: 'mcp-bind-head' });
+            const leftHead = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
+            leftHead.appendChild(el('strong', {}, srv.id));
+            leftHead.appendChild(
+              el('span', { class: 'badge ' + (srv.network_policy === 'local_only' ? 'accent' : 'warn') }, srv.network_policy)
+            );
+            if (!srv.enabled) {
+              leftHead.appendChild(el('span', { class: 'badge err' }, t('off')));
+            }
+            head.appendChild(leftHead);
+            const policyWarnBadge = el('span', { class: 'badge err', style: 'display:none;' }, t('roleMcpRequiresCloud'));
+            head.appendChild(policyWarnBadge);
+            card.appendChild(head);
+
+            const boundSet = existingBindingsMap.get(srv.id) || new Set();
+            const discovered = srv.cached_tools || [];
+            const discoveredNames = new Set(discovered.map((d) => d.name));
+            const checkboxes = [];
+
+            if (discovered.length > 0) {
+              const checksWrap = el('div', { class: 'tool-checks' });
+              for (const dt of discovered) {
+                const lbl = el('label', { class: 'tool-check', title: dt.description || dt.name });
+                const cb = el('input', { type: 'checkbox' });
+                cb.checked = boundSet.has(dt.name) || boundSet.has('*');
+                lbl.appendChild(cb);
+                lbl.appendChild(document.createTextNode(dt.name));
+                checksWrap.appendChild(lbl);
+                checkboxes.push({ name: dt.name, cb });
+              }
+              card.appendChild(checksWrap);
+            } else {
+              card.appendChild(el('div', { class: 'run-id', style: 'margin-bottom:6px;' }, t('roleMcpNotTestedHint')));
+            }
+
+            const extraNames = Array.from(boundSet).filter((n) => !discoveredNames.has(n));
+            const manualInp = el('input', {
+              type: 'text',
+              value: extraNames.join(', '),
+              placeholder: t('roleMcpManualPlaceholder'),
+            });
+            card.appendChild(manualInp);
+            mcpBox.appendChild(card);
+            mcpBindingControls.push({ srv, checkboxes, manualInp, policyWarnBadge });
+          }
+        }
+
+        const syncMcpPolicyWarnings = () => {
+          const isLocalOnly = policySel.value === 'local_only';
+          for (const item of mcpBindingControls) {
+            const blocked = isLocalOnly && item.srv.network_policy !== 'local_only';
+            item.policyWarnBadge.style.display = blocked ? 'inline-block' : 'none';
+          }
+        };
+        policySel.addEventListener('change', syncMcpPolicyWarnings);
+        syncMcpPolicyWarnings();
+        body.appendChild(mcpBox);
+
         const soulWrap = el('div', { class: 'field' });
         soulWrap.appendChild(el('label', {}, t('lblSoul')));
         const soulTa = el('textarea', { class: 'soul-editor' });
@@ -1365,6 +1916,19 @@ export function renderDashboardHtml(): string {
           el('button', {
             class: 'primary',
             onclick: async () => {
+              const mcpToolsPayload = [];
+              for (const item of mcpBindingControls) {
+                const selected = new Set();
+                for (const c of item.checkboxes) {
+                  if (c.cb.checked) selected.add(c.name);
+                }
+                for (const m of item.manualInp.value.split(',').map((s) => s.trim()).filter(Boolean)) {
+                  selected.add(m);
+                }
+                if (selected.size > 0) {
+                  mcpToolsPayload.push({ server: item.srv.id, allow: Array.from(selected) });
+                }
+              }
               const payload = {
                 group: groupSel.value,
                 name: nameInp.value.trim(),
@@ -1376,6 +1940,7 @@ export function renderDashboardHtml(): string {
                 sandbox_profile: sbSel.value,
                 write_access: waSel.value,
                 tools: toolsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
+                mcp_tools: mcpToolsPayload,
                 timeout_seconds: Number.parseInt(timeoutInp.value, 10) || 240,
                 max_turns: Number.parseInt(turnsInp.value, 10) || 4,
                 soulContent: soulTa.value,
@@ -1625,7 +2190,17 @@ export function renderDashboardHtml(): string {
     document.getElementById('langEn').addEventListener('click', () => setLanguage('en'));
     document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
     document.getElementById('navRoles').addEventListener('click', () => switchView('roles'));
+    document.getElementById('navMcp').addEventListener('click', () => switchView('mcp'));
     document.getElementById('refreshGroupsBtn').addEventListener('click', fetchGroups);
+    document.getElementById('refreshMcpBtn').addEventListener('click', fetchMcpServers);
+    document.getElementById('newMcpBtn').addEventListener('click', () => {
+      state.mcpFormMode = 'new';
+      state.selectedMcpId = null;
+      state.mcpDraftPreset = null;
+      state.mcpBanner = null;
+      renderMcpList();
+      renderMcpEditor();
+    });
     document.getElementById('newGroupBtn').addEventListener('click', () => {
       state.roleFormMode = 'new_group';
       state.roleBanner = null;

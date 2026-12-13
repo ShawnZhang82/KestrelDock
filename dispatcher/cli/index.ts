@@ -14,7 +14,13 @@ import {
   type InstallTarget,
 } from '../core/installer.js';
 import { runMcpStdioServer } from '../core/mcp-server.js';
-import type { TaskStatus } from '../core/types.js';
+import type {
+  DataPolicy,
+  McpNetworkPolicy,
+  McpTransportType,
+  RoleMcpToolBinding,
+  TaskStatus,
+} from '../core/types.js';
 import { KestrelDockWebServer } from '../web/server.js';
 
 interface ParsedArgs {
@@ -84,11 +90,30 @@ Commands:
     role create <group/name>  Scaffold a custom role in ~/.kestreldock/roles/<group>/<name>/
       --adapter <name>        generic_agent (default) | pi_worker | tool_worker
       --capability <name>     general_research (default) | coding_fast | coding_deep | vision_inspect
+      --data-policy <policy>  local_only (default) | cloud_allowed
+      --mcp <srv:t1,t2;...>   Bind global MCP server tool allowlists to this role
       --description <text>    Short role description
     role enable <id>          Enable a role (accepts group/name or short name)
     role disable <id>         Disable a role
     role delete <group/name>  Delete a user role or revert a user override on a built-in role
-    role validate             Validate all built-in and user role groups, SOULs, and schemas
+    role validate             Validate all built-in and user role groups, SOULs, MCP bindings, and schemas
+  mcp-server <subcommand>     Manage global MCP server pool (~/.kestreldock/mcp_servers.yaml)
+    mcp-server list           List configured MCP servers, transport, policy, and discovered tools
+    mcp-server presets        Show built-in MCP server presets (blender, remotion, google_flow, etc.)
+    mcp-server add <id>       Configure an MCP server once (supports --preset <name> or custom flags)
+      --preset <name>         Start from a built-in preset (context7 | blender | remotion | google_flow | filesystem | fetch)
+      --transport <type>      stdio (default) | streamable_http
+      --command <bin>         Command for stdio transport (e.g. uvx, npx)
+      --args <a,b>            Comma-separated args for stdio transport
+      --url <https://...>     Endpoint URL for streamable_http transport
+      --network <policy>      local_only (default) | allow_egress
+      --concurrency <n>       Max concurrent tool calls to this server (e.g. 1 for Blender)
+      --timeout <seconds>     Per-tool call timeout in seconds (default: 180)
+      --idle-ttl <seconds>    Idle connection recycle TTL in seconds (default: 600)
+    mcp-server test <id>      Connect, discover tools, and cache tool schemas for role allowlists
+    mcp-server enable <id>    Enable a configured MCP server
+    mcp-server disable <id>   Disable a configured MCP server
+    mcp-server remove <id>    Remove an MCP server from ~/.kestreldock/mcp_servers.yaml
   dispatch                    Submit a task directly from CLI (useful for testing and ops)
     --role <name>             Role name (scout | reviewer | tool_runner)
     --task <text>             Task description
@@ -158,6 +183,12 @@ async function cmdStatus(dispatcher: KestrelDockDispatcher, asJson: boolean): Pr
     }
   }
   console.log(`  Tasks:     ${JSON.stringify(status.taskCounts)}`);
+  console.log(`  MCP Pool:  ${status.mcpServers.length} configured server(s)`);
+  for (const s of status.mcpServers) {
+    console.log(
+      `    - ${s.id.padEnd(15)} [${s.enabled ? 'ON ' : 'OFF'}] ${s.transport.padEnd(15)} ${s.network_policy.padEnd(12)} conc=${s.max_concurrency} tools=${s.discovered_tool_count}`,
+    );
+  }
   console.log(`  Groups:`);
   for (const g of status.groups) {
     console.log(
@@ -197,6 +228,7 @@ function cmdRoles(
       sandbox_profile: r.sandbox_profile,
       write_access: r.write_access,
       tools: r.tools,
+      mcp_tools: r.mcp_tools,
       timeout_seconds: r.timeout_seconds,
       max_turns: r.max_turns,
       config_hash: r.configHash.slice(0, 12),
@@ -293,7 +325,7 @@ async function cmdRole(
       cmdRoles(dispatcher, flags, asJson);
       break;
     case 'validate': {
-      const res = dispatcher.roleManager.validateAll();
+      const res = dispatcher.roleManager.validateAll(dispatcher.mcpPool);
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exitCode = 1;
       break;
@@ -324,6 +356,27 @@ async function cmdRole(
           : strFlag(flags, 'capability') ?? 'general_research';
       const description =
         strFlag(flags, 'description') ?? `Custom local sub-agent '${group}/${name}'`;
+      const dataPolicy = (strFlag(flags, 'data-policy') ?? 'local_only') as DataPolicy;
+      const mcpRaw = strFlag(flags, 'mcp');
+      const mcpTools: RoleMcpToolBinding[] = [];
+      if (mcpRaw) {
+        for (const segment of mcpRaw.split(';').map((s) => s.trim()).filter(Boolean)) {
+          const [serverId, allowPart] = segment.split(':');
+          if (!serverId || !allowPart) {
+            throw new Error(
+              `Invalid --mcp segment '${segment}'. Expected format: server:tool1,tool2`,
+            );
+          }
+          const allow = allowPart
+            .split(',')
+            .map((t) => t.trim())
+            .filter(Boolean);
+          if (allow.length === 0) {
+            throw new Error(`Invalid --mcp segment '${segment}': allowlist cannot be empty`);
+          }
+          mcpTools.push({ server: serverId.trim(), allow });
+        }
+      }
       const soulContent = `# Role: ${name} (${group})\n\nYou are **${name}**, a focused local sub-agent in the \`${group}\` group.\n\n## Responsibilities\n- ${description}\n- Stay grounded in the provided task and workspace inputs.\n\n## Output Expectations\nProvide a clear Markdown report with Summary, Key Sections, and Notes.\n`;
 
       const created = await dispatcher.roleManager.saveRole({
@@ -332,6 +385,8 @@ async function cmdRole(
         description,
         adapter,
         capability,
+        data_policy: dataPolicy,
+        mcp_tools: mcpTools,
         soulContent,
       });
       dispatcher.reloadRegistry();
@@ -363,6 +418,150 @@ async function cmdRole(
     }
     default:
       throw new Error(`Unknown role subcommand: ${sub}`);
+  }
+}
+
+async function cmdMcpServer(
+  dispatcher: KestrelDockDispatcher,
+  positionals: string[],
+  flags: Record<string, string | boolean>,
+  asJson: boolean,
+): Promise<void> {
+  const sub = positionals[0] ?? 'list';
+  switch (sub) {
+    case 'list': {
+      const servers = dispatcher.mcpPool.listServers();
+      if (asJson) {
+        console.log(JSON.stringify(servers, null, 2));
+        return;
+      }
+      if (servers.length === 0) {
+        console.log(
+          `No MCP servers configured yet (${dispatcher.mcpPool.configPath}).\nRun \`kdk mcp-server presets\` or \`kdk mcp-server add blender --preset blender\` to add one.`,
+        );
+        return;
+      }
+      for (const s of servers) {
+        const endpoint =
+          s.transport === 'stdio'
+            ? `${s.command} ${(s.args ?? []).join(' ')}`.trim()
+            : (s.url ?? '');
+        console.log(
+          `${s.id.padEnd(16)} [${s.enabled ? 'ON ' : 'OFF'}] ${s.transport.padEnd(15)} ${s.network_policy.padEnd(12)} conc=${s.max_concurrency} timeout=${s.tool_timeout_seconds}s tools=${s.discovered_tool_count}  ${endpoint}`,
+        );
+      }
+      break;
+    }
+    case 'presets': {
+      const presets = dispatcher.mcpPool.listPresets();
+      if (asJson) {
+        console.log(JSON.stringify(presets, null, 2));
+        return;
+      }
+      for (const p of presets) {
+        console.log(
+          `${p.id.padEnd(14)} [${p.category.padEnd(7)}] ${p.config.transport.padEnd(15)} ${p.config.network_policy.padEnd(12)} — ${p.description}`,
+        );
+      }
+      break;
+    }
+    case 'add': {
+      const id = positionals[1] ?? strFlag(flags, 'preset');
+      if (!id) {
+        throw new Error(
+          'mcp-server add requires <id> (or --preset <blender|remotion|google_flow|filesystem|fetch>)',
+        );
+      }
+      const presetName = strFlag(flags, 'preset');
+      const preset = presetName
+        ? dispatcher.mcpPool.listPresets().find((p) => p.id === presetName)
+        : undefined;
+      if (presetName && !preset) {
+        throw new Error(
+          `Unknown preset '${presetName}'. Available presets: ${dispatcher.mcpPool.listPresets().map((p) => p.id).join(', ')}`,
+        );
+      }
+
+      const transport = (strFlag(flags, 'transport') ??
+        preset?.config.transport ??
+        'stdio') as McpTransportType;
+      const command = strFlag(flags, 'command') ?? preset?.config.command;
+      const argsRaw = strFlag(flags, 'args');
+      const args = argsRaw
+        ? argsRaw
+            .split(',')
+            .map((a) => a.trim())
+            .filter(Boolean)
+        : (preset?.config.args ?? []);
+      const url = strFlag(flags, 'url') ?? preset?.config.url;
+      const networkPolicy = (strFlag(flags, 'network') ??
+        preset?.config.network_policy ??
+        'local_only') as McpNetworkPolicy;
+      const maxConcurrency = strFlag(flags, 'concurrency')
+        ? Number.parseInt(strFlag(flags, 'concurrency')!, 10)
+        : (preset?.config.max_concurrency ?? 2);
+      const toolTimeoutSeconds = strFlag(flags, 'timeout')
+        ? Number.parseInt(strFlag(flags, 'timeout')!, 10)
+        : (preset?.config.tool_timeout_seconds ?? 180);
+      const idleTtlSeconds = strFlag(flags, 'idle-ttl')
+        ? Number.parseInt(strFlag(flags, 'idle-ttl')!, 10)
+        : (preset?.config.idle_ttl_seconds ?? 600);
+
+      const saved = await dispatcher.mcpPool.saveServer({
+        id,
+        transport,
+        description: strFlag(flags, 'description') ?? preset?.config.description ?? '',
+        command,
+        args,
+        cwd: strFlag(flags, 'cwd') ?? preset?.config.cwd,
+        env: preset?.config.env,
+        url,
+        headers: preset?.config.headers,
+        network_policy: networkPolicy,
+        max_concurrency: maxConcurrency,
+        tool_timeout_seconds: toolTimeoutSeconds,
+        idle_ttl_seconds: idleTtlSeconds,
+      });
+      console.log(JSON.stringify(saved, null, 2));
+      break;
+    }
+    case 'test': {
+      const id = positionals[1];
+      if (!id) throw new Error('mcp-server test requires <id>');
+      const res = await dispatcher.mcpPool.testAndDiscover(id);
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.ok) {
+        console.log(
+          `MCP server '${res.serverId}' OK (${res.latencyMs}ms) — discovered ${res.tools.length} tool(s):`,
+        );
+        for (const t of res.tools) {
+          console.log(`  - ${t.name}${t.description ? `: ${t.description.slice(0, 90)}` : ''}`);
+        }
+      } else {
+        console.error(`MCP server '${res.serverId}' FAILED (${res.latencyMs}ms): ${res.error}`);
+      }
+      if (!res.ok) process.exitCode = 1;
+      break;
+    }
+    case 'enable':
+    case 'disable': {
+      const id = positionals[1];
+      if (!id) throw new Error(`mcp-server ${sub} requires <id>`);
+      const updated = await dispatcher.mcpPool.setServerEnabled(id, sub === 'enable');
+      console.log(JSON.stringify({ id: updated.id, enabled: updated.enabled }, null, 2));
+      break;
+    }
+    case 'remove':
+    case 'delete': {
+      const id = positionals[1];
+      if (!id) throw new Error(`mcp-server ${sub} requires <id>`);
+      const out = await dispatcher.mcpPool.deleteServer(id);
+      console.log(JSON.stringify(out, null, 2));
+      break;
+    }
+    default:
+      throw new Error(`Unknown mcp-server subcommand: ${sub}`);
   }
 }
 
@@ -628,6 +827,10 @@ async function main(): Promise<void> {
         break;
       case 'role':
         await cmdRole(dispatcher, parsed.positionals, parsed.flags, asJson);
+        break;
+      case 'mcp-server':
+      case 'mcps':
+        await cmdMcpServer(dispatcher, parsed.positionals, parsed.flags, asJson);
         break;
       case 'dispatch':
         await cmdDispatch(dispatcher, parsed.flags);

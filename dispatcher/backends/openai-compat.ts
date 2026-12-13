@@ -4,6 +4,7 @@ import type {
   BackendHealth,
   ChatCompletionRequest,
   ChatCompletionResponse,
+  ChatToolCall,
   InferenceBackend,
   ReasoningMode,
 } from '../core/types.js';
@@ -29,6 +30,14 @@ interface OpenAIChatWireResponse {
     message?: {
       content?: string | null;
       reasoning_content?: string | null;
+      tool_calls?: Array<{
+        id?: string;
+        type?: string;
+        function?: {
+          name?: string;
+          arguments?: string;
+        };
+      }>;
     };
   }>;
   usage?: OpenAIUsageWire;
@@ -156,6 +165,11 @@ export class OpenAICompatBackend implements InferenceBackend {
       ...this.translateReasoningParams(request.reasoningMode, request.thinkingBudget),
     };
 
+    if (request.tools && request.tools.length > 0) {
+      body['tools'] = request.tools;
+      body['tool_choice'] = request.toolChoice ?? 'auto';
+    }
+
     if (request.jsonSchema) {
       if (this.capabilities.native_grammar) {
         body['response_format'] = {
@@ -190,11 +204,29 @@ export class OpenAICompatBackend implements InferenceBackend {
     const choice = data.choices?.[0];
     const content = choice?.message?.content ?? '';
     const reasoningContent = choice?.message?.reasoning_content ?? undefined;
+    const rawToolCalls = choice?.message?.tool_calls;
+    const toolCalls: ChatToolCall[] | undefined =
+      Array.isArray(rawToolCalls) && rawToolCalls.length > 0
+        ? rawToolCalls
+            .filter((tc) => tc?.function?.name)
+            .map((tc, idx) => ({
+              id: tc.id || `call_${idx + 1}`,
+              type: 'function' as const,
+              function: {
+                name: tc.function!.name!,
+                arguments:
+                  typeof tc.function?.arguments === 'string'
+                    ? tc.function.arguments
+                    : JSON.stringify(tc.function?.arguments ?? {}),
+              },
+            }))
+        : undefined;
     const usage = data.usage ?? {};
 
     return {
       content,
       reasoningContent,
+      toolCalls: toolCalls && toolCalls.length > 0 ? toolCalls : undefined,
       finishReason: choice?.finish_reason ?? null,
       model: data.model ?? request.model,
       usage: {

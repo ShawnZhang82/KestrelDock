@@ -3,8 +3,31 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
-import type { TaskStatus } from '../core/types.js';
+import type {
+  McpNetworkPolicy,
+  McpTransportType,
+  RoleMcpToolBinding,
+  TaskStatus,
+} from '../core/types.js';
 import { renderDashboardHtml } from './ui.js';
+
+function parseMcpToolsField(raw: unknown): RoleMcpToolBinding[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) return [];
+  const out: RoleMcpToolBinding[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const server = typeof obj['server'] === 'string' ? obj['server'].trim() : '';
+    const allow = Array.isArray(obj['allow'])
+      ? obj['allow'].map((t) => String(t).trim()).filter(Boolean)
+      : [];
+    if (server && allow.length > 0) {
+      out.push({ server, allow });
+    }
+  }
+  return out;
+}
 
 export interface WebServerOptions {
   host?: string;
@@ -135,6 +158,7 @@ export class KestrelDockWebServer {
             sandbox_profile: r.sandbox_profile,
             write_access: r.write_access,
             tools: r.tools,
+            mcp_tools: r.mcp_tools,
             timeout_seconds: r.timeout_seconds,
             max_turns: r.max_turns,
             idempotent: r.idempotent,
@@ -207,6 +231,15 @@ export class KestrelDockWebServer {
       if (method === 'POST' && pathname === '/api/roles') {
         const body = await readJsonBody(req);
         try {
+          const parsedMcpTools = parseMcpToolsField(body['mcp_tools']) ?? [];
+          const dataPolicy = (body['data_policy'] as 'local_only' | 'cloud_allowed') ?? 'local_only';
+          if (parsedMcpTools.length > 0) {
+            this.dispatcher.mcpPool.assertRoleBindingsAllowed({
+              id: `${String(body['group'] ?? '')}/${String(body['name'] ?? '')}`,
+              data_policy: dataPolicy,
+              mcp_tools: parsedMcpTools,
+            } as unknown as import('../core/types.js').RoleDefinition);
+          }
           const role = await this.dispatcher.roleManager.saveRole({
             group: String(body['group'] ?? ''),
             name: String(body['name'] ?? ''),
@@ -217,7 +250,7 @@ export class KestrelDockWebServer {
               body['capability'] === null || body['capability'] === ''
                 ? null
                 : String(body['capability'] ?? 'general_research'),
-            data_policy: (body['data_policy'] as 'local_only' | 'cloud_allowed') ?? 'local_only',
+            data_policy: dataPolicy,
             sandbox_profile:
               (body['sandbox_profile'] as 'readonly_local_only' | 'workspace_test_no_net' | 'worktree_rw_no_net') ??
               'readonly_local_only',
@@ -226,6 +259,7 @@ export class KestrelDockWebServer {
             tools: Array.isArray(body['tools'])
               ? body['tools'].map((t) => String(t).trim()).filter(Boolean)
               : ['read'],
+            mcp_tools: parsedMcpTools,
             timeout_seconds:
               typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : 240,
             max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : 4,
@@ -250,6 +284,17 @@ export class KestrelDockWebServer {
         if (method === 'PUT') {
           const body = await readJsonBody(req);
           try {
+            const parsedMcpTools = parseMcpToolsField(body['mcp_tools']);
+            const dataPolicy = (body['data_policy'] as 'local_only' | 'cloud_allowed') ?? 'local_only';
+            const effectiveMcpTools =
+              parsedMcpTools ?? this.dispatcher.registry.get(canonicalId)?.mcp_tools ?? [];
+            if (effectiveMcpTools.length > 0) {
+              this.dispatcher.mcpPool.assertRoleBindingsAllowed({
+                id: canonicalId,
+                data_policy: dataPolicy,
+                mcp_tools: effectiveMcpTools,
+              } as unknown as import('../core/types.js').RoleDefinition);
+            }
             const role = await this.dispatcher.roleManager.saveRole({
               group: groupId,
               name: roleName,
@@ -260,7 +305,7 @@ export class KestrelDockWebServer {
                 body['capability'] === null || body['capability'] === ''
                   ? null
                   : String(body['capability'] ?? 'general_research'),
-              data_policy: (body['data_policy'] as 'local_only' | 'cloud_allowed') ?? 'local_only',
+              data_policy: dataPolicy,
               sandbox_profile:
                 (body['sandbox_profile'] as 'readonly_local_only' | 'workspace_test_no_net' | 'worktree_rw_no_net') ??
                 'readonly_local_only',
@@ -269,6 +314,7 @@ export class KestrelDockWebServer {
               tools: Array.isArray(body['tools'])
                 ? body['tools'].map((t) => String(t).trim()).filter(Boolean)
                 : undefined,
+              mcp_tools: parsedMcpTools,
               timeout_seconds:
                 typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : undefined,
               max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : undefined,
@@ -309,6 +355,120 @@ export class KestrelDockWebServer {
           } catch (err) {
             sendJson(res, 400, {
               error: { code: 'delete_role_failed', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/mcp-servers') {
+        sendJson(res, 200, {
+          config_path: this.dispatcher.mcpPool.configPath,
+          servers: this.dispatcher.mcpPool.listServers(),
+          presets: this.dispatcher.mcpPool.listPresets(),
+        });
+        return;
+      }
+
+      const mcpTestMatch = pathname.match(/^\/api\/mcp-servers\/([^/]+)\/test$/);
+      if (method === 'POST' && mcpTestMatch?.[1]) {
+        const serverId = decodeURIComponent(mcpTestMatch[1]);
+        try {
+          const result = await this.dispatcher.mcpPool.testAndDiscover(serverId);
+          sendJson(res, result.ok ? 200 : 400, result);
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            serverId,
+            latencyMs: 0,
+            tools: [],
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      const mcpItemMatch = pathname.match(/^\/api\/mcp-servers\/([^/]+)$/);
+      if (mcpItemMatch?.[1]) {
+        const serverId = decodeURIComponent(mcpItemMatch[1]);
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          try {
+            const parseStringRecord = (v: unknown): Record<string, string> | undefined => {
+              if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+              const rec: Record<string, string> = {};
+              for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+                if (k.trim() && val !== undefined && val !== null) {
+                  rec[k.trim()] = String(val);
+                }
+              }
+              return Object.keys(rec).length > 0 ? rec : undefined;
+            };
+            const server = await this.dispatcher.mcpPool.saveServer({
+              id: serverId,
+              enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : true,
+              transport: (body['transport'] as McpTransportType) ?? 'stdio',
+              description: typeof body['description'] === 'string' ? body['description'] : '',
+              command: typeof body['command'] === 'string' ? body['command'] : undefined,
+              args: Array.isArray(body['args'])
+                ? body['args'].map((a) => String(a))
+                : undefined,
+              cwd: typeof body['cwd'] === 'string' ? body['cwd'] : undefined,
+              env: parseStringRecord(body['env']),
+              url: typeof body['url'] === 'string' ? body['url'] : undefined,
+              headers: parseStringRecord(body['headers']),
+              network_policy: (body['network_policy'] as McpNetworkPolicy) ?? 'local_only',
+              max_concurrency:
+                typeof body['max_concurrency'] === 'number' ? body['max_concurrency'] : undefined,
+              tool_timeout_seconds:
+                typeof body['tool_timeout_seconds'] === 'number'
+                  ? body['tool_timeout_seconds']
+                  : undefined,
+              idle_ttl_seconds:
+                typeof body['idle_ttl_seconds'] === 'number' ? body['idle_ttl_seconds'] : undefined,
+            });
+            sendJson(res, 200, { server });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'invalid_mcp_server',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          try {
+            if (typeof body['enabled'] !== 'boolean') {
+              throw new Error('PATCH /api/mcp-servers/:id requires boolean "enabled"');
+            }
+            const server = await this.dispatcher.mcpPool.setServerEnabled(
+              serverId,
+              body['enabled'],
+            );
+            sendJson(res, 200, { server });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'invalid_mcp_server',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          try {
+            const out = await this.dispatcher.mcpPool.deleteServer(serverId);
+            sendJson(res, 200, out);
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'delete_mcp_server_failed',
+                message: err instanceof Error ? err.message : String(err),
+              },
             });
           }
           return;
