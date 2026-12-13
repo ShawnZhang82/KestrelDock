@@ -1,6 +1,6 @@
 {
   "name": "kestreldock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Cloud-Steered, Local-Docked Multi-Agent Control Plane (MCP Dispatcher)",
   "type": "module",
   "engines": {
