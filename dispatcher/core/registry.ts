@@ -22,7 +22,7 @@ export const GroupManifestSchema = z.object({
   description: z.string().default(''),
   enabled: z.boolean().default(true),
   default_adapter: z
-    .enum(['pi_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'])
+    .enum(['pi_worker', 'cli_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'])
     .optional(),
   default_capability: z.string().min(1).nullable().optional(),
   default_sandbox_profile: z
@@ -34,14 +34,15 @@ export const RoleEntrySchema = z.object({
   name: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
   description: z.string().default(''),
   enabled: z.boolean().default(true),
-  adapter: z.enum(['pi_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage']),
+  adapter: z.enum(['pi_worker', 'cli_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage']),
+  worker_id: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
   capability: z.string().min(1).nullable().default(null),
   data_policy: z.enum(['local_only', 'cloud_allowed']).default('local_only'),
   pre_pipeline: z.array(PipelineStepSchema).default([]),
   post_pipeline: z.array(PipelineStepSchema).default([]),
   tool_command_profile: z.string().min(1).optional(),
   on_failure_adapter: z
-    .enum(['pi_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'])
+    .enum(['pi_worker', 'cli_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'])
     .optional(),
   soul: z.string().min(1).default('SOUL.md'),
   skill_mode: z.literal('explicit_only').default('explicit_only'),
@@ -177,6 +178,7 @@ function buildRoleDefinition(params: {
     groupEnabled,
     enabled: entry.enabled,
     adapter: entry.adapter,
+    worker_id: entry.worker_id,
     capability: entry.capability,
     data_policy: entry.data_policy,
     pre_pipeline: entry.pre_pipeline,

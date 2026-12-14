@@ -313,6 +313,7 @@ export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): S
                   description: r.description,
                   enabled: r.enabled && r.groupEnabled,
                   adapter: r.adapter,
+                  worker_id: r.worker_id ?? null,
                   capability: r.capability,
                   write_access: r.write_access,
                   data_policy: r.data_policy,

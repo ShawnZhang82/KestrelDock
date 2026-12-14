@@ -208,6 +208,15 @@ kdk mcp-server list
 kdk role create video/blender_artist --mcp blender:get_scene_info,get_viewport_screenshot --description "Blender 3D 场景助手"
 kdk role create video/flow_director --data-policy cloud_allowed --mcp google_flow:generate_video --description "Google Flow 视频生成导演"
 
+# 可插拔外部智能体 Worker（除内置 pi 外，支持自行添加 Claude Code / Codex / Kimi Code / Hermes 等；未安装时自动降级为内置 generic_agent）
+kdk worker presets                                      # 查看内置预设（claude_code / codex / kimi_code / hermes / gemini_cli）
+kdk worker add claude_code --preset claude_code         # 一键注册 Claude Code CLI
+kdk worker add codex --preset codex                     # 一键注册 OpenAI Codex CLI
+kdk worker add kimi_code --preset kimi_code             # 一键注册 Kimi Code CLI
+kdk worker add hermes --preset hermes                   # 一键注册 Hermes Agent
+kdk worker test claude_code                             # 探测命令路径、版本与环境变量
+kdk role create coding/claude_architect --worker claude_code --data-policy cloud_allowed --description "Claude Code 架构专家"
+
 # 零模型确定性工具（repo_snapshot / rg_search / git_diff_bundle / local_rag_retrieve）
 kdk dispatch --role tool_runner --task "Snapshot repo" --tool repo_snapshot --sync
 kdk dispatch --role tool_runner --task "Find PolicyViolationError" --tool rg_search --pattern PolicyViolationError --sync

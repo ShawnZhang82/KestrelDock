@@ -20,6 +20,9 @@ import type {
   McpTransportType,
   RoleMcpToolBinding,
   TaskStatus,
+  WorkerAdapterName,
+  WorkerOutputMode,
+  WorkerPromptMode,
 } from '../core/types.js';
 import { KestrelDockWebServer } from '../web/server.js';
 
@@ -88,7 +91,8 @@ Commands:
   role <subcommand>           Manage individual roles (list | create | enable | disable | delete | validate)
     role list [--group <id>]  List roles with group, adapter, model, and source
     role create <group/name>  Scaffold a custom role in ~/.kestreldock/roles/<group>/<name>/
-      --adapter <name>        generic_agent (default) | pi_worker | tool_worker
+      --adapter <name>        pi_worker | cli_worker | generic_agent | tool_worker
+      --worker <id>           External CLI worker ID from \`kdk worker list\` (auto-sets adapter=cli_worker)
       --capability <name>     general_research (default) | coding_fast | coding_deep | vision_inspect
       --data-policy <policy>  local_only (default) | cloud_allowed
       --mcp <srv:t1,t2;...>   Bind global MCP server tool allowlists to this role
@@ -96,7 +100,23 @@ Commands:
     role enable <id>          Enable a role (accepts group/name or short name)
     role disable <id>         Disable a role
     role delete <group/name>  Delete a user role or revert a user override on a built-in role
-    role validate             Validate all built-in and user role groups, SOULs, MCP bindings, and schemas
+    role validate             Validate all built-in and user role groups, SOULs, MCP bindings, workers, and schemas
+  worker <subcommand>         Manage external CLI agent workers (~/.kestreldock/workers.yaml)
+    worker list               List built-in pi + user-registered CLI workers (Claude Code, Codex, Kimi, Hermes, etc.)
+    worker presets            Show built-in CLI worker presets (claude_code, codex, kimi_code, hermes, gemini_cli)
+    worker add <id>           Register a CLI agent worker (supports --preset <name> or custom flags)
+      --preset <name>         Start from a preset (claude_code | codex | kimi_code | hermes | gemini_cli)
+      --command <bin>         Executable name or path (e.g. claude, codex, kimi, hermes)
+      --args <a,b>            Comma-separated CLI args (supports {prompt}, {system_prompt}, {workdir}, {output_file})
+      --prompt-mode <mode>    arg (default) | stdin
+      --output-mode <mode>    text (default) | claude_json | codex_jsonl
+      --network <policy>      allow_egress (default) | local_only
+      --fallback-on-error     Opt-in: auto-fallback to built-in generic_agent on runtime error (idempotent roles only)
+      --timeout <seconds>     Timeout ceiling in seconds (default: 300)
+    worker test <id>          Probe PATH availability, version, and env vars for a configured worker
+    worker enable <id>        Enable an external CLI worker
+    worker disable <id>       Disable an external CLI worker
+    worker remove <id>        Remove an external CLI worker from ~/.kestreldock/workers.yaml
   mcp-server <subcommand>     Manage global MCP server pool (~/.kestreldock/mcp_servers.yaml)
     mcp-server list           List configured MCP servers, transport, policy, and discovered tools
     mcp-server presets        Show built-in MCP server presets (blender, remotion, google_flow, etc.)
@@ -174,6 +194,19 @@ async function cmdStatus(dispatcher: KestrelDockDispatcher, asJson: boolean): Pr
   console.log(
     `  Workers:   model=${status.scheduler.activeModel}/${status.scheduler.effectiveModelLimit} tool=${status.scheduler.activeTool}/${status.scheduler.activeToolLimit} queued=${status.scheduler.queuedTotal}/${status.scheduler.maxQueueSize}`,
   );
+  const piRt = status.workerRuntimes.pi;
+  console.log(
+    `  WorkerCLI: ${piRt.binary} -> ${piRt.available ? `OK (${piRt.resolvedPath})` : `NOT FOUND (auto-fallback to built-in generic_agent ${piRt.fallbackEnabled ? 'ON' : 'OFF'})`}`,
+  );
+  if (status.workerRuntimes.external.length > 0) {
+    console.log(`  ExtWorkers: ${status.workerRuntimes.external.length} configured`);
+    for (const w of status.workerRuntimes.external) {
+      const avail = w.available ? `OK (${w.resolved_path})` : 'NOT FOUND (fallback)';
+      console.log(
+        `    - ${w.id.padEnd(15)} [${w.enabled ? 'ON ' : 'OFF'}] ${w.command.padEnd(10)} ${w.network_policy.padEnd(12)} -> ${avail}`,
+      );
+    }
+  }
   console.log(`  Backends:`);
   for (const b of status.backends) {
     const state = b.ok ? `OK (${b.latencyMs}ms)` : `DOWN (${b.error ?? 'error'})`;
@@ -325,7 +358,10 @@ async function cmdRole(
       cmdRoles(dispatcher, flags, asJson);
       break;
     case 'validate': {
-      const res = dispatcher.roleManager.validateAll(dispatcher.mcpPool);
+      const res = dispatcher.roleManager.validateAll(
+        dispatcher.mcpPool,
+        dispatcher.workerRegistry,
+      );
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exitCode = 1;
       break;
@@ -345,19 +381,22 @@ async function cmdRole(
         throw new Error('role create requires <group>/<name>, e.g. video/script_writer');
       }
       const [group, name] = target.split('/') as [string, string];
-      const adapter = (strFlag(flags, 'adapter') ?? 'generic_agent') as
-        | 'generic_agent'
-        | 'pi_worker'
-        | 'tool_worker'
-        | 'hybrid_two_stage';
+      const existingGroup = dispatcher.registry.getGroup(group);
+      const mcpRaw = strFlag(flags, 'mcp');
+      const workerId = strFlag(flags, 'worker');
+      const defaultAdapter: WorkerAdapterName = workerId
+        ? 'cli_worker'
+        : mcpRaw
+          ? 'generic_agent'
+          : (existingGroup?.default_adapter ?? 'pi_worker');
+      const adapter = (strFlag(flags, 'adapter') ?? defaultAdapter) as WorkerAdapterName;
       const capability =
         adapter === 'tool_worker'
           ? null
-          : strFlag(flags, 'capability') ?? 'general_research';
+          : strFlag(flags, 'capability') ?? existingGroup?.default_capability ?? 'general_research';
       const description =
         strFlag(flags, 'description') ?? `Custom local sub-agent '${group}/${name}'`;
       const dataPolicy = (strFlag(flags, 'data-policy') ?? 'local_only') as DataPolicy;
-      const mcpRaw = strFlag(flags, 'mcp');
       const mcpTools: RoleMcpToolBinding[] = [];
       if (mcpRaw) {
         for (const segment of mcpRaw.split(';').map((s) => s.trim()).filter(Boolean)) {
@@ -384,6 +423,7 @@ async function cmdRole(
         name,
         description,
         adapter,
+        worker_id: workerId,
         capability,
         data_policy: dataPolicy,
         mcp_tools: mcpTools,
@@ -562,6 +602,137 @@ async function cmdMcpServer(
     }
     default:
       throw new Error(`Unknown mcp-server subcommand: ${sub}`);
+  }
+}
+
+async function cmdWorker(
+  dispatcher: KestrelDockDispatcher,
+  positionals: string[],
+  flags: Record<string, string | boolean>,
+  asJson: boolean,
+): Promise<void> {
+  const sub = positionals[0] ?? 'list';
+  switch (sub) {
+    case 'list': {
+      const workers = dispatcher.workerRegistry.listWorkers();
+      if (asJson) {
+        console.log(JSON.stringify(workers, null, 2));
+        return;
+      }
+      if (workers.length === 0) {
+        console.log(
+          `No custom CLI workers configured yet (${dispatcher.workerRegistry.configPath}).\nBuilt-in 'pi' worker is always available (with auto-fallback).\nRun \`kdk worker presets\` or \`kdk worker add claude_code --preset claude_code\` to add Claude Code, Codex, Kimi Code, Hermes, etc.`,
+        );
+        return;
+      }
+      for (const w of workers) {
+        const avail = w.available ? `OK (${w.resolved_path})` : 'NOT FOUND (auto-fallback)';
+        console.log(
+          `${w.id.padEnd(15)} [${w.enabled ? 'ON ' : 'OFF'}] ${w.command.padEnd(10)} ${w.network_policy.padEnd(12)} ${w.prompt_mode.padEnd(5)} ${w.output_mode.padEnd(11)} -> ${avail}`,
+        );
+      }
+      break;
+    }
+    case 'presets': {
+      const presets = dispatcher.workerRegistry.listPresets();
+      if (asJson) {
+        console.log(JSON.stringify(presets, null, 2));
+        return;
+      }
+      for (const p of presets) {
+        console.log(
+          `${p.id.padEnd(14)} ${p.config.command.padEnd(10)} ${p.config.network_policy.padEnd(12)} — ${p.description}`,
+        );
+      }
+      break;
+    }
+    case 'add': {
+      const id = positionals[1] ?? strFlag(flags, 'preset');
+      if (!id) {
+        throw new Error(
+          'worker add requires <id> (or --preset <claude_code|codex|kimi_code|hermes|gemini_cli>)',
+        );
+      }
+      const presetName = strFlag(flags, 'preset');
+      const preset = presetName
+        ? dispatcher.workerRegistry.listPresets().find((p) => p.id === presetName)
+        : undefined;
+      if (presetName && !preset) {
+        throw new Error(
+          `Unknown worker preset '${presetName}'. Available: ${dispatcher.workerRegistry.listPresets().map((p) => p.id).join(', ')}`,
+        );
+      }
+      const command = strFlag(flags, 'command') ?? preset?.config.command;
+      if (!command) {
+        throw new Error('worker add requires --command <bin> or --preset <name>');
+      }
+      const argsRaw = strFlag(flags, 'args');
+      const args = argsRaw
+        ? argsRaw.split(',').map((s) => s.trim()).filter(Boolean)
+        : (preset?.config.args ?? ['{prompt}']);
+      const saved = await dispatcher.workerRegistry.saveWorker({
+        id,
+        title: strFlag(flags, 'title') ?? preset?.config.title ?? id,
+        description: strFlag(flags, 'description') ?? preset?.config.description ?? '',
+        command,
+        args,
+        prompt_mode: (strFlag(flags, 'prompt-mode') ??
+          preset?.config.prompt_mode ??
+          'arg') as WorkerPromptMode,
+        output_mode: (strFlag(flags, 'output-mode') ??
+          preset?.config.output_mode ??
+          'text') as WorkerOutputMode,
+        env: preset?.config.env,
+        network_policy: (strFlag(flags, 'network') ??
+          preset?.config.network_policy ??
+          'allow_egress') as McpNetworkPolicy,
+        use_os_sandbox: preset?.config.use_os_sandbox ?? false,
+        fallback_to_builtin: preset?.config.fallback_to_builtin ?? true,
+        fallback_on_error:
+          flags['fallback-on-error'] !== undefined
+            ? boolFlag(flags, 'fallback-on-error')
+            : (preset?.config.fallback_on_error ?? false),
+        timeout_seconds: strFlag(flags, 'timeout')
+          ? Number.parseInt(strFlag(flags, 'timeout')!, 10)
+          : (preset?.config.timeout_seconds ?? 300),
+      });
+      console.log(JSON.stringify(saved, null, 2));
+      break;
+    }
+    case 'test': {
+      const id = positionals[1];
+      if (!id) throw new Error('worker test requires <id>');
+      const res = await dispatcher.workerRegistry.testWorker(id);
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.ok) {
+        console.log(
+          `Worker '${res.workerId}' OK -> ${res.resolvedPath} (${res.versionOutput ?? ''})`,
+        );
+      } else {
+        console.error(`Worker '${res.workerId}' NOT READY: ${res.error}`);
+      }
+      if (!res.ok) process.exitCode = 1;
+      break;
+    }
+    case 'enable':
+    case 'disable': {
+      const id = positionals[1];
+      if (!id) throw new Error(`worker ${sub} requires <id>`);
+      const updated = await dispatcher.workerRegistry.setWorkerEnabled(id, sub === 'enable');
+      console.log(JSON.stringify({ id: updated.id, enabled: updated.enabled }, null, 2));
+      break;
+    }
+    case 'remove':
+    case 'delete': {
+      const id = positionals[1];
+      if (!id) throw new Error(`worker ${sub} requires <id>`);
+      const out = await dispatcher.workerRegistry.deleteWorker(id);
+      console.log(JSON.stringify(out, null, 2));
+      break;
+    }
+    default:
+      throw new Error(`Unknown worker subcommand: ${sub}`);
   }
 }
 
@@ -831,6 +1002,10 @@ async function main(): Promise<void> {
       case 'mcp-server':
       case 'mcps':
         await cmdMcpServer(dispatcher, parsed.positionals, parsed.flags, asJson);
+        break;
+      case 'worker':
+      case 'workers':
+        await cmdWorker(dispatcher, parsed.positionals, parsed.flags, asJson);
         break;
       case 'dispatch':
         await cmdDispatch(dispatcher, parsed.flags);

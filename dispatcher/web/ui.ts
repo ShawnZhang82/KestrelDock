@@ -340,6 +340,7 @@ export function renderDashboardHtml(): string {
         <button id="navTasks" class="nav-btn active">Tasks Monitor</button>
         <button id="navRoles" class="nav-btn">Roles &amp; Groups</button>
         <button id="navMcp" class="nav-btn">MCP Servers</button>
+        <button id="navWorkers" class="nav-btn">Workers</button>
       </div>
     </div>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -356,6 +357,7 @@ export function renderDashboardHtml(): string {
     <span class="metric"><span id="lblTool">Tool Workers</span>: <strong id="mTool">-</strong></span>
     <span class="metric"><span id="lblQueued">Queued</span>: <strong id="mQueued">-</strong></span>
     <span class="metric"><span id="lblSandbox">Sandbox</span>: <strong id="mSandbox">-</strong></span>
+    <span class="metric"><span id="lblWorkerCli">Worker CLI</span>: <strong id="mWorkerCli">-</strong></span>
     <span class="metric"><span id="lblSse">SSE</span>: <strong id="mSse">connecting</strong></span>
   </div>
 
@@ -449,6 +451,30 @@ export function renderDashboardHtml(): string {
     </section>
   </main>
 
+  <main id="workersView" style="display:none;">
+    <section class="sidebar">
+      <div class="filters">
+        <button id="newWorkerBtn" class="primary">+ Worker</button>
+        <button id="refreshWorkersBtn">Refresh</button>
+      </div>
+      <div class="preset-bar" id="workerPresetBar"></div>
+      <div class="task-list" id="workerList"><div class="empty">Loading workers...</div></div>
+    </section>
+
+    <section class="detail">
+      <div class="detail-header">
+        <div>
+          <strong id="workerEditorTitle">External CLI Agent Workers</strong>
+          <div class="run-id" id="workerEditorSub">Register CLI agent workers (Claude Code, Codex, Kimi Code, Hermes Agent, etc.) with automatic fallback to built-in generic_agent.</div>
+        </div>
+        <div id="workerEditorActions" style="display:flex;gap:8px;"></div>
+      </div>
+      <div class="detail-body" id="workerEditorBody">
+        <div class="empty">Select a worker on the left, click a quick preset, or click "+ Worker".</div>
+      </div>
+    </section>
+  </main>
+
   <script>
     const I18N = {
       en: {
@@ -456,12 +482,15 @@ export function renderDashboardHtml(): string {
         navTasks: 'Tasks Monitor',
         navRoles: 'Roles & Groups',
         navMcp: 'MCP Servers',
+        navWorkers: 'Workers',
         loading: 'loading...',
         pressure: 'pressure',
         lblModel: 'Model Workers',
         lblTool: 'Tool Workers',
         lblQueued: 'Queued',
         lblSandbox: 'Sandbox',
+        lblWorkerCli: 'Worker CLI',
+        workerCliFallback: 'auto-fallback (built-in)',
         lblSse: 'SSE',
         sseConnecting: 'connecting',
         sseConnected: 'connected',
@@ -600,6 +629,35 @@ export function renderDashboardHtml(): string {
         roleMcpManualPlaceholder: 'Extra tool names (comma-separated, e.g. get_scene_info, or *)',
         roleMcpNotTestedHint: 'Not tested yet — run "Test & Discover" in MCP Servers tab to see checkboxes, or type tool names below.',
         mcpToolCount: '{count} tools',
+        newWorkerBtn: '+ Worker',
+        workersManagerTitle: 'External CLI Agent Workers',
+        workersEmptyList: 'No custom CLI workers added yet. Built-in "pi" is active by default; click a preset above (Claude Code / Codex / Kimi Code / Hermes) or "+ Worker".',
+        workersEmptyEditor: 'Select a worker on the left, pick a quick preset, or click "+ Worker".',
+        workerCreateTitle: 'Add CLI Agent Worker',
+        workerEditTitle: 'CLI Worker: {id}',
+        lblWorkerId: 'Worker ID (slug, e.g. claude_code)',
+        lblWorkerTitle: 'Display Name',
+        lblWorkerCmd: 'Executable Command (e.g. claude, codex, kimi, hermes)',
+        lblWorkerArgs: 'Args (comma-separated; supports {prompt}, {system_prompt}, {output_file})',
+        lblWorkerPromptMode: 'Prompt Passing Mode',
+        lblWorkerOutputMode: 'Output Parser Mode',
+        lblWorkerSandbox: 'Wrap in OS Sandbox (for local_only CLIs)',
+        lblWorkerFallback: 'Auto-fallback to built-in generic_agent if CLI missing',
+        lblWorkerFallbackOnError: 'Fallback on runtime error (opt-in, idempotent read-only roles)',
+        lblRoleWorkerId: 'External CLI Worker (when adapter = cli_worker)',
+        workerNoneConfigured: '(none — add workers in Workers tab)',
+        btnSaveWorker: 'Save Worker',
+        btnTestWorker: 'Test Binary',
+        btnDeleteWorker: 'Delete Worker',
+        workerTesting: 'Probing executable & version...',
+        workerTestOk: 'Ready: {path} ({ver})',
+        workerTestFail: 'Not ready: {err}',
+        workerSaved: 'Saved CLI worker {id}!',
+        workerDeleted: 'Removed CLI worker {id}',
+        confirmDeleteWorker: 'Delete external CLI worker {id} from workers.yaml?',
+        workerBuiltinPiTitle: 'Built-in Default: pi (pi_worker)',
+        workerStatusReady: 'Installed',
+        workerStatusFallback: 'Not Found (Auto-Fallback)',
         statusLabels: {
           queued: 'queued',
           preparing: 'preparing',
@@ -632,12 +690,15 @@ export function renderDashboardHtml(): string {
         navTasks: '任务监控',
         navRoles: '角色与分组',
         navMcp: 'MCP 服务',
+        navWorkers: 'Worker 引擎',
         loading: '加载中...',
         pressure: '内存压力',
         lblModel: '模型 Worker',
         lblTool: '工具 Worker',
         lblQueued: '排队中',
         lblSandbox: '沙箱',
+        lblWorkerCli: 'Worker CLI',
+        workerCliFallback: '自动降级（内置）',
         lblSse: '实时连接',
         sseConnecting: '连接中',
         sseConnected: '已连接',
@@ -776,6 +837,35 @@ export function renderDashboardHtml(): string {
         roleMcpManualPlaceholder: '手动补充工具名（逗号分隔，如 get_scene_info，或填 *）',
         roleMcpNotTestedHint: '该服务尚未探测工具列表 — 可先在「MCP 服务」页点击测试，或在下方手动输入工具名。',
         mcpToolCount: '{count} 个工具',
+        newWorkerBtn: '+ 新增 Worker',
+        workersManagerTitle: '外部智能体 Worker 引擎管理',
+        workersEmptyList: '尚未添加自定义 CLI Worker。系统默认内置 pi（缺失时自动降级）；点击上方快捷模板（Claude Code / Codex / Kimi Code / Hermes）一键添加。',
+        workersEmptyEditor: '点击左侧 Worker 查看/编辑，或点击上方快捷模板一键预填。',
+        workerCreateTitle: '新增外部 CLI Worker',
+        workerEditTitle: 'CLI Worker：{id}',
+        lblWorkerId: 'Worker ID（小写英文标识，如 claude_code）',
+        lblWorkerTitle: '显示名称',
+        lblWorkerCmd: '可执行命令（如 claude / codex / kimi / hermes）',
+        lblWorkerArgs: '启动参数（逗号分隔，支持 {prompt} / {system_prompt} / {output_file}）',
+        lblWorkerPromptMode: '提示词传入方式',
+        lblWorkerOutputMode: '输出解析模式',
+        lblWorkerSandbox: '启用 OS 沙箱包裹（适合纯本地 CLI）',
+        lblWorkerFallback: '系统未安装该命令时自动降级为内置 generic_agent',
+        lblWorkerFallbackOnError: '运行报错时自动降级兜底（可选，仅对只读幂等角色生效）',
+        lblRoleWorkerId: '绑定的外部 Worker（当执行器为 cli_worker 时生效）',
+        workerNoneConfigured: '（暂无 — 请先在「Worker 引擎」页添加）',
+        btnSaveWorker: '保存 Worker 配置',
+        btnTestWorker: '探测可用性',
+        btnDeleteWorker: '删除 Worker',
+        workerTesting: '正在检测命令路径与版本...',
+        workerTestOk: '已就绪：{path}（{ver}）',
+        workerTestFail: '未就绪：{err}',
+        workerSaved: '已保存 CLI Worker {id}！',
+        workerDeleted: '已删除 CLI Worker {id}',
+        confirmDeleteWorker: '确认从 workers.yaml 中删除外部 Worker {id}？',
+        workerBuiltinPiTitle: '系统默认内置：pi (pi_worker)',
+        workerStatusReady: '已安装',
+        workerStatusFallback: '未安装（自动降级）',
         statusLabels: {
           queued: '排队中',
           preparing: '准备中',
@@ -837,6 +927,11 @@ export function renderDashboardHtml(): string {
       mcpDraftPreset: null,
       mcpBanner: null,
       mcpTestingId: null,
+      workersData: { config_path: '', pi: null, workers: [], presets: [] },
+      selectedWorkerId: null,
+      workerFormMode: 'none', // 'none' | 'edit' | 'new'
+      workerDraftPreset: null,
+      workerBanner: null,
     };
 
     function t(key, vars = {}) {
@@ -862,12 +957,14 @@ export function renderDashboardHtml(): string {
       document.getElementById('navTasks').textContent = t('navTasks');
       document.getElementById('navRoles').textContent = t('navRoles');
       document.getElementById('navMcp').textContent = t('navMcp');
+      document.getElementById('navWorkers').textContent = t('navWorkers');
       document.getElementById('langZh').classList.toggle('active', state.lang === 'zh');
       document.getElementById('langEn').classList.toggle('active', state.lang === 'en');
       document.getElementById('lblModel').textContent = t('lblModel');
       document.getElementById('lblTool').textContent = t('lblTool');
       document.getElementById('lblQueued').textContent = t('lblQueued');
       document.getElementById('lblSandbox').textContent = t('lblSandbox');
+      document.getElementById('lblWorkerCli').textContent = t('lblWorkerCli');
       document.getElementById('lblSse').textContent = t('lblSse');
       document.getElementById('mSse').textContent =
         state.sseStatus === 'connected'
@@ -881,6 +978,8 @@ export function renderDashboardHtml(): string {
       document.getElementById('refreshGroupsBtn').textContent = t('refresh');
       document.getElementById('newMcpBtn').textContent = t('newMcpBtn');
       document.getElementById('refreshMcpBtn').textContent = t('refresh');
+      document.getElementById('newWorkerBtn').textContent = t('newWorkerBtn');
+      document.getElementById('refreshWorkersBtn').textContent = t('refresh');
       document.getElementById('tabOverview').textContent = t('tabOverview');
       document.getElementById('tabDiff').textContent = t('tabDiff');
       document.getElementById('tabEvents').textContent = t('tabEvents');
@@ -919,6 +1018,9 @@ export function renderDashboardHtml(): string {
       renderMcpPresets();
       renderMcpList();
       renderMcpEditor();
+      renderWorkerPresets();
+      renderWorkerList();
+      renderWorkerEditor();
     }
 
     function statusClass(s) {
@@ -962,6 +1064,10 @@ export function renderDashboardHtml(): string {
       document.getElementById('mQueued').textContent =
         st.scheduler.queuedTotal + '/' + st.scheduler.maxQueueSize;
       document.getElementById('mSandbox').textContent = st.platform.sandbox_provider;
+      const piRt = st.workerRuntimes && st.workerRuntimes.pi;
+      document.getElementById('mWorkerCli').textContent = piRt
+        ? (piRt.available ? piRt.binary + ' (OK)' : piRt.binary + ' -> ' + t('workerCliFallback'))
+        : '-';
 
       const bb = document.getElementById('backendBadges');
       bb.replaceChildren();
@@ -1241,27 +1347,323 @@ export function renderDashboardHtml(): string {
       document.getElementById('tasksView').style.display = mode === 'tasks' ? 'grid' : 'none';
       document.getElementById('rolesView').style.display = mode === 'roles' ? 'grid' : 'none';
       document.getElementById('mcpView').style.display = mode === 'mcp' ? 'grid' : 'none';
+      document.getElementById('workersView').style.display = mode === 'workers' ? 'grid' : 'none';
       document.getElementById('navTasks').classList.toggle('active', mode === 'tasks');
       document.getElementById('navRoles').classList.toggle('active', mode === 'roles');
       document.getElementById('navMcp').classList.toggle('active', mode === 'mcp');
+      document.getElementById('navWorkers').classList.toggle('active', mode === 'workers');
       if (mode === 'roles') {
         fetchMcpServers();
+        fetchWorkers();
         fetchGroups();
       } else if (mode === 'mcp') {
         fetchMcpServers();
+      } else if (mode === 'workers') {
+        fetchWorkers();
       }
     }
 
     async function fetchGroups() {
-      const [res, mcpRes] = await Promise.all([fetch('/api/groups'), fetch('/api/mcp-servers')]);
-      if (mcpRes.ok) {
-        state.mcpData = await mcpRes.json();
-      }
+      const [res, mcpRes, wrkRes] = await Promise.all([
+        fetch('/api/groups'),
+        fetch('/api/mcp-servers'),
+        fetch('/api/workers'),
+      ]);
+      if (mcpRes.ok) state.mcpData = await mcpRes.json();
+      if (wrkRes.ok) state.workersData = await wrkRes.json();
       if (res.ok) {
         state.groupsData = await res.json();
         populateRoleFilter();
         renderGroupList();
         renderRoleEditor();
+      }
+    }
+
+    async function fetchWorkers() {
+      const res = await fetch('/api/workers');
+      if (res.ok) {
+        state.workersData = await res.json();
+        renderWorkerPresets();
+        renderWorkerList();
+        renderWorkerEditor();
+      }
+    }
+
+    function renderWorkerPresets() {
+      const bar = document.getElementById('workerPresetBar');
+      bar.replaceChildren();
+      bar.appendChild(el('span', { class: 'run-id', style: 'align-self:center;margin-right:4px;' }, t('mcpPresetHint')));
+      for (const p of state.workersData.presets || []) {
+        bar.appendChild(
+          el('button', {
+            class: 'preset-chip',
+            title: p.description,
+            onclick: () => {
+              state.workerFormMode = 'new';
+              state.selectedWorkerId = null;
+              state.workerDraftPreset = p;
+              state.workerBanner = null;
+              renderWorkerList();
+              renderWorkerEditor();
+            },
+          }, '+ ' + p.title)
+        );
+      }
+    }
+
+    function renderWorkerList() {
+      const list = document.getElementById('workerList');
+      list.replaceChildren();
+      const pi = state.workersData.pi;
+      if (pi) {
+        const piCard = el('div', { class: 'group-card' });
+        const piHead = el('div', { class: 'task-head' });
+        piHead.appendChild(el('strong', {}, t('workerBuiltinPiTitle')));
+        piHead.appendChild(
+          el('span', { class: 'badge ' + (pi.available ? 'ok' : 'warn') }, pi.available ? t('workerStatusReady') : t('workerStatusFallback'))
+        );
+        piCard.appendChild(piHead);
+        piCard.appendChild(el('div', { class: 'run-id' }, pi.available ? pi.resolvedPath : (pi.binary + ' -> generic_agent')));
+        list.appendChild(piCard);
+      }
+
+      const workers = state.workersData.workers || [];
+      if (workers.length === 0) {
+        list.appendChild(el('div', { class: 'empty' }, t('workersEmptyList')));
+        return;
+      }
+      for (const w of workers) {
+        const card = el('div', {
+          class: 'task-item' + (w.id === state.selectedWorkerId && state.workerFormMode === 'edit' ? ' active' : ''),
+          onclick: () => {
+            state.selectedWorkerId = w.id;
+            state.workerFormMode = 'edit';
+            state.workerDraftPreset = null;
+            state.workerBanner = null;
+            renderWorkerList();
+            renderWorkerEditor();
+          },
+        });
+        const head = el('div', { class: 'task-head' });
+        head.appendChild(el('strong', {}, w.title || w.id));
+        const badges = el('div', { style: 'display:flex;gap:4px;align-items:center;' });
+        badges.appendChild(
+          el('span', { class: 'badge ' + (w.available ? 'ok' : 'warn') }, w.available ? t('workerStatusReady') : t('workerStatusFallback'))
+        );
+        badges.appendChild(
+          el('span', { class: 'badge ' + (w.enabled ? 'accent' : 'err') }, w.enabled ? t('on') : t('off'))
+        );
+        head.appendChild(badges);
+        card.appendChild(head);
+        card.appendChild(el('div', { class: 'run-id' }, w.id + ' · ' + w.command + ' · ' + w.network_policy));
+        list.appendChild(card);
+      }
+    }
+
+    function renderWorkerEditor() {
+      const titleEl = document.getElementById('workerEditorTitle');
+      const subEl = document.getElementById('workerEditorSub');
+      const actionsEl = document.getElementById('workerEditorActions');
+      const body = document.getElementById('workerEditorBody');
+      actionsEl.replaceChildren();
+      body.replaceChildren();
+
+      if (state.workerBanner) {
+        body.appendChild(
+          el('div', { class: 'banner ' + (state.workerBanner.ok ? 'ok' : 'err') }, state.workerBanner.text)
+        );
+      }
+
+      if (state.workerFormMode === 'none') {
+        titleEl.textContent = t('workersManagerTitle');
+        subEl.textContent = t('mcpConfigFile') + ': ' + (state.workersData.config_path || '~/.kestreldock/workers.yaml');
+        body.appendChild(el('div', { class: 'empty' }, t('workersEmptyEditor')));
+        return;
+      }
+
+      const isNew = state.workerFormMode === 'new';
+      const existing = isNew ? null : (state.workersData.workers || []).find((x) => x.id === state.selectedWorkerId);
+      if (!isNew && !existing) {
+        body.appendChild(el('div', { class: 'empty' }, t('workersEmptyEditor')));
+        return;
+      }
+
+      const preset = isNew ? state.workerDraftPreset : null;
+      const initial = existing || (preset ? { id: preset.id, ...preset.config } : {
+        id: '',
+        title: '',
+        enabled: true,
+        description: '',
+        command: '',
+        args: ['{prompt}'],
+        prompt_mode: 'arg',
+        output_mode: 'text',
+        network_policy: 'allow_egress',
+        use_os_sandbox: false,
+        fallback_to_builtin: true,
+        fallback_on_error: false,
+        timeout_seconds: 300,
+      });
+
+      titleEl.textContent = isNew ? t('workerCreateTitle') : t('workerEditTitle', { id: existing.id });
+      subEl.textContent = t('mcpConfigFile') + ': ' + (state.workersData.config_path || '~/.kestreldock/workers.yaml');
+
+      const grid = el('div', { class: 'form-grid' });
+      const mkField = (label, node) => {
+        const d = el('div', { class: 'field' });
+        d.appendChild(el('label', {}, label));
+        d.appendChild(node);
+        grid.appendChild(d);
+        return node;
+      };
+
+      const idInp = el('input', { type: 'text', value: initial.id || '', placeholder: 'claude_code' });
+      if (!isNew) idInp.disabled = true;
+      mkField(t('lblWorkerId'), idInp);
+
+      const titleInp = mkField(t('lblWorkerTitle'), el('input', { type: 'text', value: initial.title || '', placeholder: 'Claude Code' }));
+      const cmdInp = mkField(t('lblWorkerCmd'), el('input', { type: 'text', value: initial.command || '', placeholder: 'claude' }));
+      const argsInp = mkField(t('lblWorkerArgs'), el('input', { type: 'text', value: (initial.args || []).join(', '), placeholder: '-p, --output-format, json, {prompt}' }));
+
+      const promptModeSel = el('select', {});
+      promptModeSel.appendChild(el('option', { value: 'arg' }, 'arg ({prompt})'));
+      promptModeSel.appendChild(el('option', { value: 'stdin' }, 'stdin'));
+      promptModeSel.value = initial.prompt_mode || 'arg';
+      mkField(t('lblWorkerPromptMode'), promptModeSel);
+
+      const outputModeSel = el('select', {});
+      outputModeSel.appendChild(el('option', { value: 'text' }, 'text'));
+      outputModeSel.appendChild(el('option', { value: 'claude_json' }, 'claude_json'));
+      outputModeSel.appendChild(el('option', { value: 'codex_jsonl' }, 'codex_jsonl'));
+      outputModeSel.value = initial.output_mode || 'text';
+      mkField(t('lblWorkerOutputMode'), outputModeSel);
+
+      const netSel = el('select', {});
+      netSel.appendChild(el('option', { value: 'allow_egress' }, 'allow_egress'));
+      netSel.appendChild(el('option', { value: 'local_only' }, 'local_only'));
+      netSel.value = initial.network_policy || 'allow_egress';
+      mkField(t('lblMcpNetwork'), netSel);
+
+      const timeoutInp = mkField(t('lblTimeout'), el('input', { type: 'number', min: '10', max: '3600', value: String(initial.timeout_seconds || 300) }));
+
+      const sbSel = el('select', {});
+      sbSel.appendChild(el('option', { value: 'false' }, 'false'));
+      sbSel.appendChild(el('option', { value: 'true' }, 'true'));
+      sbSel.value = String(Boolean(initial.use_os_sandbox));
+      mkField(t('lblWorkerSandbox'), sbSel);
+
+      const fbSel = el('select', {});
+      fbSel.appendChild(el('option', { value: 'true' }, 'true'));
+      fbSel.appendChild(el('option', { value: 'false' }, 'false'));
+      fbSel.value = String(initial.fallback_to_builtin !== false);
+      mkField(t('lblWorkerFallback'), fbSel);
+
+      const fbErrSel = el('select', {});
+      fbErrSel.appendChild(el('option', { value: 'false' }, 'false'));
+      fbErrSel.appendChild(el('option', { value: 'true' }, 'true'));
+      fbErrSel.value = String(Boolean(initial.fallback_on_error));
+      mkField(t('lblWorkerFallbackOnError'), fbErrSel);
+
+      const descInp = mkField(t('lblDescription'), el('input', { type: 'text', value: initial.description || '' }));
+
+      const envTa = el('textarea', { style: 'min-height:76px;font-family:var(--mono);font-size:12px;' });
+      envTa.value = formatKvLines(initial.env, '=');
+      const envWrap = el('div', { class: 'field', style: 'grid-column:1 / -1;' });
+      envWrap.appendChild(el('label', {}, t('lblMcpEnv')));
+      envWrap.appendChild(envTa);
+      grid.appendChild(envWrap);
+
+      body.appendChild(grid);
+
+      actionsEl.appendChild(
+        el('button', {
+          class: 'primary',
+          onclick: async () => {
+            const targetId = idInp.value.trim();
+            const payload = {
+              title: titleInp.value.trim() || targetId,
+              enabled: existing ? existing.enabled : true,
+              description: descInp.value.trim(),
+              command: cmdInp.value.trim(),
+              args: argsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
+              prompt_mode: promptModeSel.value,
+              output_mode: outputModeSel.value,
+              network_policy: netSel.value,
+              use_os_sandbox: sbSel.value === 'true',
+              fallback_to_builtin: fbSel.value === 'true',
+              fallback_on_error: fbErrSel.value === 'true',
+              timeout_seconds: Number.parseInt(timeoutInp.value, 10) || 300,
+              env: parseKvLines(envTa.value, '='),
+            };
+            const res = await fetch('/api/workers/' + encodeURIComponent(targetId), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              state.workerBanner = { ok: false, text: data.error ? data.error.message : t('msgSaveFailed') };
+              renderWorkerEditor();
+              return;
+            }
+            state.selectedWorkerId = data.worker.id;
+            state.workerFormMode = 'edit';
+            state.workerDraftPreset = null;
+            state.workerBanner = { ok: true, text: t('workerSaved', { id: data.worker.id }) };
+            await fetchWorkers();
+          },
+        }, t('btnSaveWorker'))
+      );
+
+      if (existing) {
+        actionsEl.appendChild(
+          el('button', {
+            onclick: async () => {
+              state.workerBanner = { ok: true, text: t('workerTesting') };
+              renderWorkerEditor();
+              const res = await fetch('/api/workers/' + encodeURIComponent(existing.id) + '/test', { method: 'POST' });
+              const data = await res.json();
+              if (res.ok && data.ok) {
+                state.workerBanner = { ok: true, text: t('workerTestOk', { path: data.resolvedPath, ver: data.versionOutput || 'OK' }) };
+              } else {
+                state.workerBanner = { ok: false, text: t('workerTestFail', { err: data.error || ('HTTP ' + res.status) }) };
+              }
+              await fetchWorkers();
+            },
+          }, t('btnTestWorker'))
+        );
+
+        actionsEl.appendChild(
+          el('button', {
+            onclick: async () => {
+              const res = await fetch('/api/workers/' + encodeURIComponent(existing.id), {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: !existing.enabled }),
+              });
+              if (res.ok) {
+                state.workerBanner = { ok: true, text: (existing.enabled ? t('msgDisabled') : t('msgEnabled')) + existing.id };
+                await fetchWorkers();
+              }
+            },
+          }, existing.enabled ? t('btnDisable') : t('btnEnable'))
+        );
+
+        actionsEl.appendChild(
+          el('button', {
+            class: 'danger',
+            onclick: async () => {
+              if (!confirm(t('confirmDeleteWorker', { id: existing.id }))) return;
+              const res = await fetch('/api/workers/' + encodeURIComponent(existing.id), { method: 'DELETE' });
+              if (res.ok) {
+                state.selectedWorkerId = null;
+                state.workerFormMode = 'none';
+                state.workerBanner = { ok: true, text: t('workerDeleted', { id: existing.id }) };
+                await fetchWorkers();
+              }
+            },
+          }, t('btnDeleteWorker'))
+        );
       }
     }
 
@@ -1783,11 +2185,33 @@ export function renderDashboardHtml(): string {
         mkField(t('lblDescription'), descInp);
 
         const adapterSel = el('select', {});
-        for (const a of ['generic_agent', 'pi_worker', 'tool_worker', 'hybrid_two_stage']) {
+        for (const a of ['pi_worker', 'cli_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage']) {
           adapterSel.appendChild(el('option', { value: a }, a));
         }
-        adapterSel.value = role ? role.adapter : 'generic_agent';
+        adapterSel.value = role ? role.adapter : 'pi_worker';
         mkField(t('lblAdapter'), adapterSel);
+
+        const workerIdSel = el('select', {});
+        const extWorkers = state.workersData.workers || [];
+        if (extWorkers.length === 0) {
+          workerIdSel.appendChild(el('option', { value: '' }, t('workerNoneConfigured')));
+        } else {
+          for (const w of extWorkers) {
+            workerIdSel.appendChild(
+              el('option', { value: w.id }, w.id + ' (' + w.command + ' · ' + w.network_policy + ')')
+            );
+          }
+        }
+        if (role && role.worker_id) workerIdSel.value = role.worker_id;
+        const workerIdField = el('div', { class: 'field' });
+        workerIdField.appendChild(el('label', {}, t('lblRoleWorkerId')));
+        workerIdField.appendChild(workerIdSel);
+        grid.appendChild(workerIdField);
+        const syncWorkerFieldVis = () => {
+          workerIdField.style.display = adapterSel.value === 'cli_worker' ? 'flex' : 'none';
+        };
+        adapterSel.addEventListener('change', syncWorkerFieldVis);
+        syncWorkerFieldVis();
 
         const capSel = el('select', {});
         capSel.appendChild(el('option', { value: '' }, t('capNone')));
@@ -1935,6 +2359,7 @@ export function renderDashboardHtml(): string {
                 description: descInp.value.trim(),
                 enabled: role ? role.enabled : true,
                 adapter: adapterSel.value,
+                worker_id: adapterSel.value === 'cli_worker' ? (workerIdSel.value || undefined) : undefined,
                 capability: capSel.value || null,
                 data_policy: policySel.value,
                 sandbox_profile: sbSel.value,
@@ -2191,8 +2616,18 @@ export function renderDashboardHtml(): string {
     document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
     document.getElementById('navRoles').addEventListener('click', () => switchView('roles'));
     document.getElementById('navMcp').addEventListener('click', () => switchView('mcp'));
+    document.getElementById('navWorkers').addEventListener('click', () => switchView('workers'));
     document.getElementById('refreshGroupsBtn').addEventListener('click', fetchGroups);
     document.getElementById('refreshMcpBtn').addEventListener('click', fetchMcpServers);
+    document.getElementById('refreshWorkersBtn').addEventListener('click', fetchWorkers);
+    document.getElementById('newWorkerBtn').addEventListener('click', () => {
+      state.workerFormMode = 'new';
+      state.selectedWorkerId = null;
+      state.workerDraftPreset = null;
+      state.workerBanner = null;
+      renderWorkerList();
+      renderWorkerEditor();
+    });
     document.getElementById('newMcpBtn').addEventListener('click', () => {
       state.mcpFormMode = 'new';
       state.selectedMcpId = null;

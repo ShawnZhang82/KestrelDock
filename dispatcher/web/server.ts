@@ -8,6 +8,9 @@ import type {
   McpTransportType,
   RoleMcpToolBinding,
   TaskStatus,
+  WorkerAdapterName,
+  WorkerOutputMode,
+  WorkerPromptMode,
 } from '../core/types.js';
 import { renderDashboardHtml } from './ui.js';
 
@@ -153,6 +156,7 @@ export class KestrelDockWebServer {
             groupEnabled: r.groupEnabled,
             effectiveEnabled: r.enabled && r.groupEnabled,
             adapter: r.adapter,
+            worker_id: r.worker_id ?? null,
             capability: r.capability,
             data_policy: r.data_policy,
             sandbox_profile: r.sandbox_profile,
@@ -233,19 +237,31 @@ export class KestrelDockWebServer {
         try {
           const parsedMcpTools = parseMcpToolsField(body['mcp_tools']) ?? [];
           const dataPolicy = (body['data_policy'] as 'local_only' | 'cloud_allowed') ?? 'local_only';
+          const adapter = (body['adapter'] as WorkerAdapterName) ?? 'generic_agent';
+          const workerId =
+            typeof body['worker_id'] === 'string' && body['worker_id'].trim()
+              ? body['worker_id'].trim()
+              : undefined;
+          const previewRole = {
+            id: `${String(body['group'] ?? '')}/${String(body['name'] ?? '')}`,
+            adapter,
+            worker_id: workerId,
+            data_policy: dataPolicy,
+            mcp_tools: parsedMcpTools,
+          } as unknown as import('../core/types.js').RoleDefinition;
           if (parsedMcpTools.length > 0) {
-            this.dispatcher.mcpPool.assertRoleBindingsAllowed({
-              id: `${String(body['group'] ?? '')}/${String(body['name'] ?? '')}`,
-              data_policy: dataPolicy,
-              mcp_tools: parsedMcpTools,
-            } as unknown as import('../core/types.js').RoleDefinition);
+            this.dispatcher.mcpPool.assertRoleBindingsAllowed(previewRole);
+          }
+          if (adapter === 'cli_worker') {
+            this.dispatcher.workerRegistry.assertRoleWorkerAllowed(previewRole);
           }
           const role = await this.dispatcher.roleManager.saveRole({
             group: String(body['group'] ?? ''),
             name: String(body['name'] ?? ''),
             description: typeof body['description'] === 'string' ? body['description'] : '',
             enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : true,
-            adapter: (body['adapter'] as 'generic_agent' | 'pi_worker' | 'tool_worker' | 'hybrid_two_stage') ?? 'generic_agent',
+            adapter,
+            worker_id: workerId,
             capability:
               body['capability'] === null || body['capability'] === ''
                 ? null
@@ -286,21 +302,33 @@ export class KestrelDockWebServer {
           try {
             const parsedMcpTools = parseMcpToolsField(body['mcp_tools']);
             const dataPolicy = (body['data_policy'] as 'local_only' | 'cloud_allowed') ?? 'local_only';
+            const adapter = (body['adapter'] as WorkerAdapterName) ?? 'generic_agent';
+            const workerId =
+              typeof body['worker_id'] === 'string' && body['worker_id'].trim()
+                ? body['worker_id'].trim()
+                : undefined;
             const effectiveMcpTools =
               parsedMcpTools ?? this.dispatcher.registry.get(canonicalId)?.mcp_tools ?? [];
+            const previewRole = {
+              id: canonicalId,
+              adapter,
+              worker_id: workerId,
+              data_policy: dataPolicy,
+              mcp_tools: effectiveMcpTools,
+            } as unknown as import('../core/types.js').RoleDefinition;
             if (effectiveMcpTools.length > 0) {
-              this.dispatcher.mcpPool.assertRoleBindingsAllowed({
-                id: canonicalId,
-                data_policy: dataPolicy,
-                mcp_tools: effectiveMcpTools,
-              } as unknown as import('../core/types.js').RoleDefinition);
+              this.dispatcher.mcpPool.assertRoleBindingsAllowed(previewRole);
+            }
+            if (adapter === 'cli_worker') {
+              this.dispatcher.workerRegistry.assertRoleWorkerAllowed(previewRole);
             }
             const role = await this.dispatcher.roleManager.saveRole({
               group: groupId,
               name: roleName,
               description: typeof body['description'] === 'string' ? body['description'] : undefined,
               enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
-              adapter: (body['adapter'] as 'generic_agent' | 'pi_worker' | 'tool_worker' | 'hybrid_two_stage') ?? 'generic_agent',
+              adapter,
+              worker_id: workerId,
               capability:
                 body['capability'] === null || body['capability'] === ''
                   ? null
@@ -355,6 +383,117 @@ export class KestrelDockWebServer {
           } catch (err) {
             sendJson(res, 400, {
               error: { code: 'delete_role_failed', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/workers') {
+        const st = await this.dispatcher.getStatus();
+        sendJson(res, 200, {
+          config_path: this.dispatcher.workerRegistry.configPath,
+          pi: st.workerRuntimes.pi,
+          workers: this.dispatcher.workerRegistry.listWorkers(),
+          presets: this.dispatcher.workerRegistry.listPresets(),
+        });
+        return;
+      }
+
+      const workerTestMatch = pathname.match(/^\/api\/workers\/([^/]+)\/test$/);
+      if (method === 'POST' && workerTestMatch?.[1]) {
+        const workerId = decodeURIComponent(workerTestMatch[1]);
+        try {
+          const result = await this.dispatcher.workerRegistry.testWorker(workerId);
+          sendJson(res, result.ok ? 200 : 400, result);
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            workerId,
+            command: '',
+            resolvedPath: null,
+            envOk: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      const workerItemMatch = pathname.match(/^\/api\/workers\/([^/]+)$/);
+      if (workerItemMatch?.[1]) {
+        const workerId = decodeURIComponent(workerItemMatch[1]);
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          try {
+            const parseEnv = (v: unknown): Record<string, string> | undefined => {
+              if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+              const rec: Record<string, string> = {};
+              for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+                if (k.trim() && val !== undefined && val !== null) rec[k.trim()] = String(val);
+              }
+              return rec;
+            };
+            const worker = await this.dispatcher.workerRegistry.saveWorker({
+              id: workerId,
+              title: typeof body['title'] === 'string' ? body['title'] : undefined,
+              enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : true,
+              description: typeof body['description'] === 'string' ? body['description'] : '',
+              command: String(body['command'] ?? ''),
+              args: Array.isArray(body['args']) ? body['args'].map((a) => String(a)) : [],
+              prompt_mode: (body['prompt_mode'] as WorkerPromptMode) ?? 'arg',
+              output_mode: (body['output_mode'] as WorkerOutputMode) ?? 'text',
+              env: parseEnv(body['env']),
+              network_policy: (body['network_policy'] as McpNetworkPolicy) ?? 'allow_egress',
+              use_os_sandbox: typeof body['use_os_sandbox'] === 'boolean' ? body['use_os_sandbox'] : false,
+              fallback_to_builtin:
+                typeof body['fallback_to_builtin'] === 'boolean' ? body['fallback_to_builtin'] : true,
+              fallback_on_error:
+                typeof body['fallback_on_error'] === 'boolean' ? body['fallback_on_error'] : false,
+              timeout_seconds:
+                typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : 300,
+            });
+            sendJson(res, 200, { worker });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'invalid_worker',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          try {
+            if (typeof body['enabled'] !== 'boolean') {
+              throw new Error('PATCH /api/workers/:id requires boolean "enabled"');
+            }
+            const worker = await this.dispatcher.workerRegistry.setWorkerEnabled(
+              workerId,
+              body['enabled'],
+            );
+            sendJson(res, 200, { worker });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'invalid_worker',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          try {
+            const out = await this.dispatcher.workerRegistry.deleteWorker(workerId);
+            sendJson(res, 200, out);
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'delete_worker_failed',
+                message: err instanceof Error ? err.message : String(err),
+              },
             });
           }
           return;

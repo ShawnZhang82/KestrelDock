@@ -27,6 +27,7 @@ export type SandboxProfile =
 
 export type WorkerAdapterName =
   | 'pi_worker'
+  | 'cli_worker'
   | 'generic_agent'
   | 'tool_worker'
   | 'hybrid_two_stage';
@@ -249,6 +250,25 @@ export interface PipelineStep {
 
 export type McpTransportType = 'stdio' | 'streamable_http';
 export type McpNetworkPolicy = 'local_only' | 'allow_egress';
+export type WorkerPromptMode = 'arg' | 'stdin';
+export type WorkerOutputMode = 'text' | 'claude_json' | 'codex_jsonl';
+
+export interface ExternalWorkerConfig {
+  id: string;
+  title: string;
+  enabled: boolean;
+  description?: string;
+  command: string;
+  args: string[];
+  prompt_mode: WorkerPromptMode;
+  output_mode: WorkerOutputMode;
+  env?: Record<string, string>;
+  network_policy: McpNetworkPolicy;
+  use_os_sandbox: boolean;
+  fallback_to_builtin: boolean;
+  fallback_on_error: boolean;
+  timeout_seconds: number;
+}
 
 export interface McpDiscoveredTool {
   name: string;
@@ -329,6 +349,7 @@ export interface RoleDefinition {
   groupEnabled: boolean;
   enabled: boolean;
   adapter: WorkerAdapterName;
+  worker_id?: string;
   capability: string | null;
   data_policy: DataPolicy;
   pre_pipeline: PipelineStep[];

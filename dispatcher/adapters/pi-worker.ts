@@ -5,6 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import type { StateStore } from '../core/state-store.js';
+import type { GenericAgentAdapter } from './generic-agent.js';
 import type {
   ReasoningMode,
   TaskMetrics,
@@ -12,6 +13,48 @@ import type {
   WorkerExecutionContext,
   WorkerExecutionOutput,
 } from '../core/types.js';
+
+/**
+ * Resolves whether an external CLI executable (such as `pi`) exists and is runnable.
+ */
+export function resolveExecutable(binName: string): string | null {
+  const trimmed = binName.trim();
+  if (!trimmed) return null;
+
+  const isExecutableFile = (filePath: string): boolean => {
+    try {
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) return false;
+      if (process.platform === 'win32') return true;
+      fs.accessSync(filePath, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (trimmed.includes('/') || trimmed.includes('\\')) {
+    const abs = path.resolve(trimmed);
+    return isExecutableFile(abs) ? abs : null;
+  }
+
+  const pathEnv = process.env['PATH'] ?? '';
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts =
+    process.platform === 'win32'
+      ? (process.env['PATHEXT'] ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+      : [''];
+
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, trimmed + ext);
+      if (isExecutableFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
 
 function mapThinkingFlag(mode: ReasoningMode): string {
   switch (mode) {
@@ -81,14 +124,35 @@ export class PiWorkerAdapter implements WorkerAdapter {
   private readonly stateStore: StateStore;
   private readonly piBinary: string;
   private readonly gracefulKillMs: number;
+  private readonly fallbackAdapter?: GenericAgentAdapter;
 
   constructor(
     stateStore: StateStore,
-    options: { piBinary?: string; gracefulKillMs?: number } = {},
+    options: {
+      piBinary?: string;
+      gracefulKillMs?: number;
+      fallbackAdapter?: GenericAgentAdapter;
+    } = {},
   ) {
     this.stateStore = stateStore;
     this.piBinary = options.piBinary ?? process.env['KESTRELDOCK_PI_BIN'] ?? 'pi';
     this.gracefulKillMs = options.gracefulKillMs ?? 3000;
+    this.fallbackAdapter = options.fallbackAdapter;
+  }
+
+  public getRuntimeStatus(): {
+    binary: string;
+    available: boolean;
+    resolvedPath: string | null;
+    fallbackEnabled: boolean;
+  } {
+    const resolvedPath = resolveExecutable(this.piBinary);
+    return {
+      binary: this.piBinary,
+      available: resolvedPath !== null,
+      resolvedPath,
+      fallbackEnabled: Boolean(this.fallbackAdapter),
+    };
   }
 
   public async execute(ctx: WorkerExecutionContext): Promise<WorkerExecutionOutput> {
@@ -96,6 +160,46 @@ export class PiWorkerAdapter implements WorkerAdapter {
       throw new Error(
         `PiWorkerAdapter requires a resolved InferenceBackend and CapabilityBinding for role '${ctx.role.name}'`,
       );
+    }
+
+    // Primary path: prefer `pi` CLI inside OS sandbox; if missing, auto-fallback to built-in generic_agent
+    const resolvedPi = resolveExecutable(this.piBinary);
+    if (!resolvedPi) {
+      if (this.fallbackAdapter) {
+        const msg = `[pi_worker] External worker binary '${this.piBinary}' not found on PATH; automatically falling back to built-in generic_agent with workspace-scoped tools.\n`;
+        await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
+        ctx.onEvent({
+          type: 'worker_fallback',
+          from: 'pi_worker',
+          to: 'generic_agent',
+          reason: 'pi_binary_not_found',
+          binary: this.piBinary,
+        });
+        return this.fallbackAdapter.execute(ctx, {
+          enableWorkspaceTools: true,
+          fallbackFrom: 'pi_worker',
+        });
+      }
+      throw new Error(
+        `External worker binary '${this.piBinary}' not found on PATH and no fallback adapter is configured`,
+      );
+    }
+
+    // If a pi_worker role also explicitly binds external MCP tools, delegate to generic_agent
+    // since pi runs with --no-mcp for sandbox isolation.
+    if (ctx.role.mcp_tools && ctx.role.mcp_tools.length > 0 && this.fallbackAdapter) {
+      const msg = `[pi_worker] Role '${ctx.role.id}' binds external MCP tools; delegating to generic_agent (with workspace tools + MCP pool) because pi runs with --no-mcp.\n`;
+      await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
+      ctx.onEvent({
+        type: 'worker_fallback',
+        from: 'pi_worker',
+        to: 'generic_agent',
+        reason: 'role_uses_mcp_tools',
+      });
+      return this.fallbackAdapter.execute(ctx, {
+        enableWorkspaceTools: true,
+        fallbackFrom: 'pi_worker_mcp',
+      });
     }
 
     const start = Date.now();

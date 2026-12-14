@@ -3,6 +3,11 @@ import path from 'node:path';
 import { PolicyViolationError } from '../core/policy.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import type { StateStore } from '../core/state-store.js';
+import {
+  buildWorkspaceToolDefinitions,
+  executeWorkspaceTool,
+  hasExtendedWorkspaceTools,
+} from './workspace-tools.js';
 import type {
   ArtifactEntry,
   ChatMessage,
@@ -98,7 +103,10 @@ export class GenericAgentAdapter implements WorkerAdapter {
     return { parts, loadedPaths };
   }
 
-  public async execute(ctx: WorkerExecutionContext): Promise<WorkerExecutionOutput> {
+  public async execute(
+    ctx: WorkerExecutionContext,
+    options: { enableWorkspaceTools?: boolean; fallbackFrom?: string } = {},
+  ): Promise<WorkerExecutionOutput> {
     if (!ctx.backend || !ctx.capability) {
       throw new Error(
         `GenericAgentAdapter requires a resolved InferenceBackend and CapabilityBinding for role '${ctx.role.name}'`,
@@ -141,23 +149,37 @@ export class GenericAgentAdapter implements WorkerAdapter {
       }
     }
 
+    // Resolve authorized built-in workspace tools (for pi_worker fallback or coding generic_agent roles)
+    const shouldExposeWorkspaceTools =
+      !isVisionRole &&
+      (options.enableWorkspaceTools === true || hasExtendedWorkspaceTools(ctx.role));
+    const workspaceToolDefs = shouldExposeWorkspaceTools
+      ? buildWorkspaceToolDefinitions(ctx.role, ctx.workspace)
+      : [];
+    const workspaceToolSet = new Set(workspaceToolDefs.map((d) => d.function.name));
+
+    const mcpToolDefs: ChatToolDefinition[] = resolvedMcpTools.map((t) => ({
+      type: 'function' as const,
+      function: {
+        name: t.qualifiedName,
+        description: t.description,
+        parameters: t.inputSchema,
+      },
+    }));
+
+    const combinedToolDefs = [...workspaceToolDefs, ...mcpToolDefs].sort((a, b) =>
+      a.function.name.localeCompare(b.function.name),
+    );
     const openAiTools: ChatToolDefinition[] | undefined =
-      resolvedMcpTools.length > 0
-        ? resolvedMcpTools.map((t) => ({
-            type: 'function' as const,
-            function: {
-              name: t.qualifiedName,
-              description: t.description,
-              parameters: t.inputSchema,
-            },
-          }))
-        : undefined;
+      combinedToolDefs.length > 0 ? combinedToolDefs : undefined;
 
     ctx.onEvent({
       type: 'generic_agent_start',
       model: ctx.capability.model_id,
       visionImages: images.loadedPaths.length,
+      workspaceToolsCount: workspaceToolDefs.length,
       mcpToolsCount: resolvedMcpTools.length,
+      ...(options.fallbackFrom ? { fallbackFrom: options.fallbackFrom } : {}),
     });
 
     const userContent: string | ChatMessageContentPart[] =
@@ -237,8 +259,9 @@ export class GenericAgentAdapter implements WorkerAdapter {
 
       for (const tc of resp.toolCalls) {
         totalToolCalls += 1;
+        const isWorkspaceTool = workspaceToolSet.has(tc.function.name);
         const resolved = mcpToolMap.get(tc.function.name);
-        if (!resolved || !ctx.mcpPool) {
+        if (!isWorkspaceTool && (!resolved || !ctx.mcpPool)) {
           const errText = `Unauthorized or unknown tool '${tc.function.name}'. Only call declared tools.`;
           ctx.onEvent({
             type: 'mcp_tool_denied',
@@ -278,17 +301,50 @@ export class GenericAgentAdapter implements WorkerAdapter {
           continue;
         }
 
+        if (isWorkspaceTool) {
+          ctx.onEvent({
+            type: 'workspace_tool_call_start',
+            turn,
+            tool: tc.function.name,
+          });
+          const wsRes = await executeWorkspaceTool(tc.function.name, parsedArgs, {
+            role: ctx.role,
+            workspace: ctx.workspace,
+            signal: ctx.signal,
+          });
+          await fsp.appendFile(
+            path.join(ctx.runDir, 'worker.log'),
+            `[workspace_tool] tool=${tc.function.name} ok=${wsRes.ok} ms=${wsRes.durationMs}\n`,
+            'utf8',
+          );
+          ctx.onEvent({
+            type: 'workspace_tool_call_end',
+            turn,
+            tool: tc.function.name,
+            ok: wsRes.ok,
+            durationMs: wsRes.durationMs,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: wsRes.text,
+          });
+          continue;
+        }
+
+        const mcpTarget = resolved!;
         ctx.onEvent({
           type: 'mcp_tool_call_start',
           turn,
-          server: resolved.serverId,
-          tool: resolved.toolName,
+          server: mcpTarget.serverId,
+          tool: mcpTarget.toolName,
         });
 
         const remainingMs = Math.max(1000, ctx.timeoutMs - (Date.now() - start));
-        const callRes = await ctx.mcpPool.callTool(
-          resolved.serverId,
-          resolved.toolName,
+        const callRes = await ctx.mcpPool!.callTool(
+          mcpTarget.serverId,
+          mcpTarget.toolName,
           parsedArgs,
           {
             timeoutMs: remainingMs,
@@ -303,7 +359,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           for (const img of callRes.images) {
             imageCounter += 1;
             const ext = EXT_BY_IMAGE_MIME[img.mimeType.toLowerCase()] ?? '.png';
-            const artName = `mcp-${resolved.serverId}-${imageCounter}${ext}`;
+            const artName = `mcp-${mcpTarget.serverId}-${imageCounter}${ext}`;
             const buf = Buffer.from(img.dataBase64, 'base64');
             const saved = await this.stateStore.writeArtifact(
               ctx.runId,
@@ -319,14 +375,14 @@ export class GenericAgentAdapter implements WorkerAdapter {
 
         await fsp.appendFile(
           path.join(ctx.runDir, 'worker.log'),
-          `[mcp_tool] server=${resolved.serverId} tool=${resolved.toolName} ok=${callRes.ok} ms=${callRes.durationMs}\n`,
+          `[mcp_tool] server=${mcpTarget.serverId} tool=${mcpTarget.toolName} ok=${callRes.ok} ms=${callRes.durationMs}\n`,
           'utf8',
         );
         ctx.onEvent({
           type: 'mcp_tool_call_end',
           turn,
-          server: resolved.serverId,
-          tool: resolved.toolName,
+          server: mcpTarget.serverId,
+          tool: mcpTarget.toolName,
           ok: callRes.ok,
           durationMs: callRes.durationMs,
         });
@@ -407,10 +463,13 @@ export class GenericAgentAdapter implements WorkerAdapter {
       artifacts: [reportArtifact, ...extraArtifacts],
       metrics,
       sandboxed: true,
-      sandboxType:
-        resolvedMcpTools.length > 0
-          ? 'in_process_mcp_allowlist_no_shell'
-          : 'in_process_no_shell_local_only',
+      sandboxType: options.fallbackFrom
+        ? 'fallback_generic_agent_workspace_scoped'
+        : workspaceToolDefs.length > 0
+          ? 'in_process_workspace_scoped_no_shell'
+          : resolvedMcpTools.length > 0
+            ? 'in_process_mcp_allowlist_no_shell'
+            : 'in_process_no_shell_local_only',
     };
   }
 }

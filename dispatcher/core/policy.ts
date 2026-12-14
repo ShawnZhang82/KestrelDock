@@ -47,6 +47,7 @@ const FORBIDDEN_OVERRIDE_KEYS = new Set([
   'model',
   'model_id',
   'adapter',
+  'worker_id',
   'capability',
   'data_policy',
   'workdir',

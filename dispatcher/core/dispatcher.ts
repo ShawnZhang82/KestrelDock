@@ -4,11 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createDefaultAdapters } from '../adapters/index.js';
+import { GenericAgentAdapter } from '../adapters/generic-agent.js';
+import { PiWorkerAdapter } from '../adapters/pi-worker.js';
 import { runDeterministicTool } from '../adapters/tool-worker.js';
 import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
 import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
+import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
 import {
   assertDataPolicyCompliance,
   PolicyViolationError,
@@ -51,6 +54,7 @@ export interface DispatcherOverrides {
   backends?: Map<string, InferenceBackend>;
   adapters?: Map<WorkerAdapterName, WorkerAdapter>;
   mcpPool?: McpClientPool;
+  workerRegistry?: WorkerRegistry;
 }
 
 export interface TaskSummaryView {
@@ -95,6 +99,7 @@ export class KestrelDockDispatcher {
   public registry: RoleRegistry;
   public readonly roleManager: RoleManager;
   public readonly mcpPool: McpClientPool;
+  public readonly workerRegistry: WorkerRegistry;
   public readonly stateStore: StateStore;
   public readonly platform: PlatformProvider;
   public readonly backends: Map<string, InferenceBackend>;
@@ -109,6 +114,8 @@ export class KestrelDockDispatcher {
     this.config = overrides.config ?? loadConfig(options);
     this.roleManager = new RoleManager(this.config);
     this.mcpPool = overrides.mcpPool ?? new McpClientPool(this.config.paths.mcpServersFile);
+    this.workerRegistry =
+      overrides.workerRegistry ?? new WorkerRegistry(this.config.paths.workersFile);
     this.registry =
       overrides.registry ??
       RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
@@ -123,6 +130,7 @@ export class KestrelDockDispatcher {
       overrides.adapters ??
       createDefaultAdapters(this.stateStore, {
         gracefulKillMs: this.config.dispatcher.gracefulKillTimeoutMs,
+        workerRegistry: this.workerRegistry,
       });
     this.validator = new ResultSchemaValidator();
     this.scheduler = new TaskScheduler(
@@ -258,8 +266,9 @@ export class KestrelDockDispatcher {
     }
 
     const { capability, backend } = this.resolveCapability(role);
-    // Hard guard: verify MCP server existence, enabled state, and data_policy compliance before queueing
+    // Hard guards: verify MCP bindings and external CLI worker policy before queueing
     this.mcpPool.assertRoleBindingsAllowed(role);
+    this.workerRegistry.assertRoleWorkerAllowed(role);
     const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
     const adapterId = capability?.adapter?.id ?? 'base';
     const revKey = validated.request.inputs?.base_revision ?? 'live';
@@ -650,6 +659,15 @@ export class KestrelDockDispatcher {
     taskCounts: Record<string, number>;
     backends: BackendHealth[];
     mcpServers: McpServerStatusView[];
+    workerRuntimes: {
+      pi: {
+        binary: string;
+        available: boolean;
+        resolvedPath: string | null;
+        fallbackEnabled: boolean;
+      };
+      external: ExternalWorkerStatusView[];
+    };
     recoveredOnStartup: string[];
     groups: Array<{
       id: string;
@@ -676,6 +694,16 @@ export class KestrelDockDispatcher {
       Array.from(this.backends.values()).map((b) => b.healthCheck()),
     );
     const allRoles = this.registry.listAll();
+    const piAdapter = this.adapters.get('pi_worker');
+    const piStatus =
+      piAdapter instanceof PiWorkerAdapter
+        ? piAdapter.getRuntimeStatus()
+        : {
+            binary: process.env['KESTRELDOCK_PI_BIN'] ?? 'pi',
+            available: false,
+            resolvedPath: null,
+            fallbackEnabled: true,
+          };
     return {
       profile: this.config.profileName,
       platform: this.config.platform,
@@ -683,6 +711,10 @@ export class KestrelDockDispatcher {
       taskCounts: this.stateStore.countByStatus(),
       backends,
       mcpServers: this.mcpPool.listServers(),
+      workerRuntimes: {
+        pi: piStatus,
+        external: this.workerRegistry.listWorkers(),
+      },
       recoveredOnStartup: this.recoveredRunIds,
       groups: this.registry.listGroups().map((g) => ({
         id: g.id,
@@ -825,7 +857,73 @@ export class KestrelDockDispatcher {
         },
       };
 
-      const workerOutput = await adapter.execute(execCtx);
+      let workerOutput;
+      try {
+        workerOutput = await adapter.execute(execCtx);
+      } catch (execErr) {
+        // Optional opt-in runtime fallback (`fallback_on_error: true` on external cli_worker):
+        // Triggered ONLY for idempotent non-worktree roles after primary worker retries are exhausted,
+        // never for user cancellation, timeout-aborted signals, or PolicyViolationError.
+        const extWorker =
+          role.adapter === 'cli_worker' && role.worker_id
+            ? this.workerRegistry.getWorker(role.worker_id)
+            : undefined;
+        const currentAttempt = this.stateStore.getTask(runId)?.attempts ?? 1;
+        const hasRetriesLeft =
+          role.idempotent && role.max_retries > 0 && currentAttempt <= role.max_retries;
+        const canTryRuntimeFallback =
+          Boolean(extWorker?.fallback_on_error) &&
+          !signal.aborted &&
+          !(execErr instanceof PolicyViolationError) &&
+          !hasRetriesLeft;
+
+        if (!canTryRuntimeFallback || !extWorker) {
+          throw execErr;
+        }
+
+        if (!role.idempotent || role.write_access === 'isolated_worktree') {
+          this.stateStore.appendEvent(runId, 'worker_fallback_skipped', {
+            from: `cli_worker:${extWorker.id}`,
+            reason: 'non_idempotent_role',
+            originalError: execErr instanceof Error ? execErr.message : String(execErr),
+          });
+          throw execErr;
+        }
+
+        const genericAdapter = this.adapters.get('generic_agent');
+        const fbBackend = backend ?? extractor.backend;
+        const fbCapability = capability ?? extractor.capability;
+        if (!(genericAdapter instanceof GenericAgentAdapter) || !fbBackend || !fbCapability) {
+          throw execErr;
+        }
+
+        assertDataPolicyCompliance(role, fbBackend);
+        const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
+        fs.appendFileSync(
+          path.join(runDir, 'worker.log'),
+          `[dispatcher] External worker '${extWorker.id}' failed (${origMsg}); fallback_on_error=true -> falling back to built-in generic_agent.\n`,
+          'utf8',
+        );
+        this.stateStore.appendEvent(runId, 'worker_fallback', {
+          from: `cli_worker:${extWorker.id}`,
+          to: 'generic_agent',
+          reason: 'worker_runtime_error',
+          originalError: origMsg,
+        });
+
+        workerOutput = await genericAdapter.execute(
+          {
+            ...execCtx,
+            backend: fbBackend,
+            capability: fbCapability,
+          },
+          {
+            enableWorkspaceTools: true,
+            fallbackFrom: `cli_worker_error:${extWorker.id}`,
+          },
+        );
+        workerOutput.sandboxType = `fallback_on_error_generic_agent:${extWorker.id}`;
+      }
 
       allArtifacts.push(...workerOutput.artifacts);
 

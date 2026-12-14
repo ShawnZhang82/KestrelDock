@@ -14,6 +14,7 @@ import type {
   WriteAccess,
 } from './types.js';
 import type { McpClientPool } from './mcp-client-pool.js';
+import type { WorkerRegistry } from './worker-registry.js';
 
 const SLUG_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 
@@ -41,6 +42,7 @@ export interface SaveRoleInput {
   description?: string;
   enabled?: boolean;
   adapter: WorkerAdapterName;
+  worker_id?: string;
   capability: string | null;
   data_policy?: DataPolicy;
   pre_pipeline?: Array<{ tool: string; args?: Record<string, unknown> }>;
@@ -199,6 +201,9 @@ export class RoleManager {
       description: (input.description ?? existingRole?.description ?? '').trim(),
       enabled: input.enabled ?? existingRole?.enabled ?? true,
       adapter: input.adapter,
+      ...(input.adapter === 'cli_worker' && (input.worker_id ?? existingRole?.worker_id)
+        ? { worker_id: input.worker_id ?? existingRole?.worker_id }
+        : {}),
       capability: input.capability,
       data_policy: input.data_policy ?? existingRole?.data_policy ?? 'local_only',
       pre_pipeline: input.pre_pipeline ?? existingRole?.pre_pipeline ?? [],
@@ -301,7 +306,7 @@ export class RoleManager {
     return { action: hasBuiltin ? 'reverted' : 'deleted', id: canonicalId };
   }
 
-  public validateAll(mcpPool?: McpClientPool): {
+  public validateAll(mcpPool?: McpClientPool, workerRegistry?: WorkerRegistry): {
     ok: boolean;
     groupsCount: number;
     rolesCount: number;
@@ -319,6 +324,13 @@ export class RoleManager {
         if (mcpPool && role.mcp_tools.length > 0) {
           try {
             mcpPool.assertRoleBindingsAllowed(role);
+          } catch (err) {
+            errors.push(err instanceof Error ? err.message : String(err));
+          }
+        }
+        if (workerRegistry && role.adapter === 'cli_worker') {
+          try {
+            workerRegistry.assertRoleWorkerAllowed(role);
           } catch (err) {
             errors.push(err instanceof Error ? err.message : String(err));
           }
