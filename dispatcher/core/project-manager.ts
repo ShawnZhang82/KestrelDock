@@ -159,13 +159,18 @@ export class ProjectManager {
       .sort((a, b) => b.last_active_at.localeCompare(a.last_active_at));
   }
 
-  public getProject(id: string): (ProjectRecord & { exists_locally: boolean; context_markdown?: string }) | null {
+  public getProject(id: string): (ProjectRecord & {
+    exists_locally: boolean;
+    context_markdown?: string;
+    output_files?: Array<{ name: string; path: string; size: number; mtime: string }>;
+  }) | null {
     const cleanId = assertValidProjectId(id);
     const rec = this.loadFileSync().get(cleanId);
     if (!rec) return null;
     const isLocal = this.isLocalProject(rec);
     const existsLocally = isLocal && fs.existsSync(rec.root_path);
     let contextMarkdown: string | undefined;
+    const outputFiles: Array<{ name: string; path: string; size: number; mtime: string }> = [];
     if (existsLocally) {
       const ctxPath = path.join(rec.root_path, '.kdk', 'PROJECT.md');
       if (fs.existsSync(ctxPath)) {
@@ -175,11 +180,31 @@ export class ProjectManager {
           // ignore
         }
       }
+      const outputsDir = path.join(rec.root_path, 'outputs');
+      if (fs.existsSync(outputsDir)) {
+        try {
+          for (const entry of fs.readdirSync(outputsDir, { withFileTypes: true })) {
+            if (!entry.isFile()) continue;
+            const full = path.join(outputsDir, entry.name);
+            const stat = fs.statSync(full);
+            outputFiles.push({
+              name: entry.name,
+              path: full,
+              size: stat.size,
+              mtime: stat.mtime.toISOString(),
+            });
+          }
+          outputFiles.sort((a, b) => b.mtime.localeCompare(a.mtime));
+        } catch {
+          // ignore
+        }
+      }
     }
     return {
       ...rec,
       exists_locally: existsLocally,
       ...(contextMarkdown ? { context_markdown: contextMarkdown } : {}),
+      output_files: outputFiles.slice(0, 50),
     };
   }
 
@@ -365,6 +390,34 @@ export class ProjectManager {
       throw new PolicyViolationError('project_not_found', `Project '${cleanId}' not found`);
     }
     rec.archived = archived;
+    rec.last_active_at = new Date().toISOString();
+    await this.saveFile(map);
+    return rec;
+  }
+
+  public async updateProject(
+    id: string,
+    patch: { title?: string; description?: string; archived?: boolean },
+  ): Promise<ProjectRecord> {
+    const cleanId = assertValidProjectId(id);
+    const map = this.loadFileSync();
+    const rec = map.get(cleanId);
+    if (!rec) {
+      throw new PolicyViolationError('project_not_found', `Project '${cleanId}' not found`);
+    }
+    if (typeof patch.title === 'string') {
+      const trimmed = patch.title.trim();
+      if (!trimmed) {
+        throw new PolicyViolationError('invalid_request', 'Project "title" cannot be empty');
+      }
+      rec.title = trimmed;
+    }
+    if (typeof patch.description === 'string') {
+      rec.description = patch.description.trim();
+    }
+    if (typeof patch.archived === 'boolean') {
+      rec.archived = patch.archived;
+    }
     rec.last_active_at = new Date().toISOString();
     await this.saveFile(map);
     return rec;

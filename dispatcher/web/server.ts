@@ -223,6 +223,8 @@ export class KestrelDockWebServer {
           sendJson(res, 200, {
             config_path: this.dispatcher.projectManager.configPath,
             projects_dir: this.dispatcher.projectManager.projectsDir,
+            local_node_id: this.dispatcher.nodeFederation.localNodeId,
+            allowed_workspaces: this.dispatcher.config.security.allowedWorkspaces,
             projects: this.dispatcher.projectManager.listProjects({ includeArchived }),
           });
           return;
@@ -232,24 +234,40 @@ export class KestrelDockWebServer {
           try {
             const action = typeof body['action'] === 'string' ? body['action'] : 'create';
             const allowed = this.dispatcher.config.security.allowedWorkspaces;
-            if (action === 'attach') {
+            const rawPath = typeof body['path'] === 'string' ? body['path'].trim() : '';
+            const nodeId = typeof body['node_id'] === 'string' && body['node_id'].trim() ? body['node_id'].trim() : undefined;
+            const expandedLocalPath =
+              rawPath
+                ? rawPath.startsWith('~/')
+                  ? path.join(process.env['HOME'] ?? '', rawPath.slice(2))
+                  : path.resolve(rawPath)
+                : '';
+            const shouldAttach =
+              action === 'attach' ||
+              (action === 'add' &&
+                (!nodeId || nodeId === 'local' || nodeId === this.dispatcher.nodeFederation.localNodeId) &&
+                Boolean(expandedLocalPath) &&
+                fs.existsSync(expandedLocalPath) &&
+                fs.statSync(expandedLocalPath).isDirectory());
+
+            if (shouldAttach) {
               const attached = await this.dispatcher.projectManager.attachProject({
-                id: typeof body['id'] === 'string' ? body['id'] : undefined,
-                title: typeof body['title'] === 'string' ? body['title'] : undefined,
-                path: typeof body['path'] === 'string' ? body['path'] : '',
+                id: typeof body['id'] === 'string' && body['id'].trim() ? body['id'].trim() : undefined,
+                title: typeof body['title'] === 'string' && body['title'].trim() ? body['title'].trim() : undefined,
+                path: rawPath,
                 description: typeof body['description'] === 'string' ? body['description'] : undefined,
-                nodeId: typeof body['node_id'] === 'string' ? body['node_id'] : undefined,
+                nodeId,
                 allowedWorkspaces: allowed,
               });
               sendJson(res, 201, { project: attached });
               return;
             }
             const created = await this.dispatcher.projectManager.createProject({
-              id: typeof body['id'] === 'string' ? body['id'] : undefined,
+              id: typeof body['id'] === 'string' && body['id'].trim() ? body['id'].trim() : undefined,
               title: typeof body['title'] === 'string' ? body['title'] : '',
               description: typeof body['description'] === 'string' ? body['description'] : undefined,
-              path: typeof body['path'] === 'string' ? body['path'] : undefined,
-              nodeId: typeof body['node_id'] === 'string' ? body['node_id'] : undefined,
+              path: rawPath || undefined,
+              nodeId,
               gitInit: Boolean(body['git_init']),
               allowedWorkspaces: allowed,
             });
@@ -267,13 +285,46 @@ export class KestrelDockWebServer {
         }
       }
 
-      const projectDelMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
-      if (method === 'DELETE' && projectDelMatch?.[1]) {
-        const id = decodeURIComponent(projectDelMatch[1]);
-        const deleteFiles = url.searchParams.get('delete_files') === '1';
-        const out = await this.dispatcher.projectManager.deleteProject(id, { deleteFiles });
-        sendJson(res, out.deleted ? 200 : 404, out);
-        return;
+      const projectItemMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
+      if (projectItemMatch?.[1]) {
+        const id = decodeURIComponent(projectItemMatch[1]);
+        if (method === 'GET') {
+          try {
+            const project = this.dispatcher.projectManager.getProject(id);
+            if (!project) {
+              sendJson(res, 404, { error: { code: 'project_not_found', message: `Project not found: ${id}` } });
+              return;
+            }
+            sendJson(res, 200, { project });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'invalid_project', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          try {
+            const updated = await this.dispatcher.projectManager.updateProject(id, {
+              title: typeof body['title'] === 'string' ? body['title'] : undefined,
+              description: typeof body['description'] === 'string' ? body['description'] : undefined,
+              archived: typeof body['archived'] === 'boolean' ? body['archived'] : undefined,
+            });
+            sendJson(res, 200, { project: updated });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'project_update_failed', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          const deleteFiles = url.searchParams.get('delete_files') === '1';
+          const out = await this.dispatcher.projectManager.deleteProject(id, { deleteFiles });
+          sendJson(res, out.deleted ? 200 : 404, out);
+          return;
+        }
       }
 
       if (method === 'GET' && pathname === '/api/nodes') {

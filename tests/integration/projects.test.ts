@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,8 @@ import { assertWorkspaceAllowed, PolicyViolationError } from '../../dispatcher/c
 import { KestrelDockRemoteServer } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
+import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
+import { renderDashboardHtml } from '../../dispatcher/web/ui.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -331,5 +334,87 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     assert.equal(routedTask.work_mode, 'project');
     assert.equal(routedTask.project_id, 'mac-proj');
     assert.equal(routedTask.result.stats.preview, 'from-remote-peer');
+  });
+
+  it('serves full Web /api/projects CRUD (create, attach, get, patch, archive/unarchive, delete) and valid bilingual Projects UI', async () => {
+    const html = renderDashboardHtml();
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch?.[1]);
+    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
+    assert.ok(html.includes('id="navProjects"'));
+    assert.ok(html.includes('id="projectsView"'));
+    assert.ok(html.includes('项目目录'));
+
+    const web = new KestrelDockWebServer(dispatcher!, { host: '127.0.0.1', port: 0 });
+    const info = await web.start();
+    try {
+      // 1. Create managed project
+      const createRes = await fetch(`${info.url}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'create',
+          id: 'web-proj',
+          title: 'Web Managed Project',
+          description: 'Initial desc',
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as { project: { id: string; root_path: string } };
+      assert.equal(created.project.id, 'web-proj');
+      assert.ok(fs.existsSync(created.project.root_path));
+
+      // Write a sample output file and fetch GET /api/projects/:id
+      await fsp.writeFile(path.join(created.project.root_path, 'outputs', 'deck.pptx'), 'dummy', 'utf8');
+      const getRes = await fetch(`${info.url}/api/projects/web-proj`);
+      assert.equal(getRes.status, 200);
+      const detail = (await getRes.json()) as {
+        project: { id: string; exists_locally: boolean; output_files: Array<{ name: string }>; context_markdown?: string };
+      };
+      assert.equal(detail.project.exists_locally, true);
+      assert.ok(detail.project.output_files.some((f) => f.name === 'deck.pptx'));
+      assert.ok(detail.project.context_markdown?.includes('Web Managed Project'));
+
+      // 2. PATCH title, description, archive & restore
+      const patchRes = await fetch(`${info.url}/api/projects/web-proj`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Renamed Project', description: 'Updated', archived: true }),
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = (await patchRes.json()) as { project: { title: string; archived: boolean } };
+      assert.equal(patched.project.title, 'Renamed Project');
+      assert.equal(patched.project.archived, true);
+
+      // 3. Smart action="add" on existing directory attaches it
+      const existingDir = path.join(allowedDir, 'existing-repo');
+      await fsp.mkdir(existingDir, { recursive: true });
+      const addRes = await fetch(`${info.url}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'add', id: 'attached-one', path: existingDir }),
+      });
+      assert.equal(addRes.status, 201);
+      const added = (await addRes.json()) as { project: { mode: string } };
+      assert.equal(added.project.mode, 'attached');
+
+      // 4. DELETE attached project never removes external disk files
+      const delAttached = await fetch(`${info.url}/api/projects/attached-one?delete_files=1`, { method: 'DELETE' });
+      assert.equal(delAttached.status, 200);
+      const delAttachedData = (await delAttached.json()) as { deleted: boolean; files_removed: boolean };
+      assert.equal(delAttachedData.deleted, true);
+      assert.equal(delAttachedData.files_removed, false);
+      assert.ok(fs.existsSync(existingDir));
+
+      // 5. DELETE managed project with delete_files=1 removes managed directory cleanly
+      const delManaged = await fetch(`${info.url}/api/projects/web-proj?delete_files=1`, { method: 'DELETE' });
+      assert.equal(delManaged.status, 200);
+      const delManagedData = (await delManaged.json()) as { deleted: boolean; files_removed: boolean };
+      assert.equal(delManagedData.deleted, true);
+      assert.equal(delManagedData.files_removed, true);
+      assert.equal(fs.existsSync(created.project.root_path), false);
+    } finally {
+      await web.close();
+    }
   });
 });

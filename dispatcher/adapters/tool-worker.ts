@@ -926,6 +926,7 @@ async function runFsList(
     1000,
   );
   const targetDir = resolveConfinedPath(workdir, relPath);
+  const workdirReal = fs.existsSync(workdir) ? fs.realpathSync(workdir) : path.resolve(workdir);
   const rows: Array<{ path: string; type: 'dir' | 'file' | 'other'; size: number }> = [];
 
   const walk = async (dir: string) => {
@@ -936,7 +937,7 @@ async function runFsList(
       if (rows.length >= maxEntries) break;
       if (ent.name === '.git' || ent.name === 'node_modules') continue;
       const full = path.join(dir, ent.name);
-      const rel = path.relative(workdir, full) || '.';
+      const rel = path.relative(workdirReal, full) || '.';
       if (ent.isDirectory()) {
         rows.push({ path: `${rel}/`, type: 'dir', size: 0 });
         if (recursive) await walk(full);
@@ -1029,6 +1030,7 @@ async function runFsFind(
     1000,
   );
   const rootDir = resolveConfinedPath(workdir, relPath);
+  const workdirReal = fs.existsSync(workdir) ? fs.realpathSync(workdir) : path.resolve(workdir);
   const matches: string[] = [];
 
   const walk = async (dir: string) => {
@@ -1041,7 +1043,7 @@ async function runFsFind(
       if (ent.isDirectory()) {
         await walk(full);
       } else if (ent.isFile()) {
-        const rel = path.relative(workdir, full);
+        const rel = path.relative(workdirReal, full);
         const lower = rel.toLowerCase();
         const extMatch = !ext || lower.endsWith(ext.startsWith('.') ? ext : `.${ext}`);
         const patMatch = !pattern || lower.includes(pattern);

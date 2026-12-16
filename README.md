@@ -287,7 +287,7 @@ KestrelDock 将工作流明确分为 **日常会话（Daily Session）** 与 **�
   - **绑定已有目录**：将任意在白名单内的已有项目目录（本地或远端算力节点如 `mac-m5`）登记到 `~/.kestreldock/projects.yaml`；
   - **项目内沉淀**：交付物自动落入 `<project_dir>/outputs/`，项目会话记录存入 `<project_dir>/.kdk/conversations/`，并自动维护共享上下文 `<project_dir>/.kdk/PROJECT.md`（跨 Gemini / ChatGPT / Claude 无缝续接同一项目），还支持将日常会话一键升级为项目（`promote`）；
 - **全局审计与配置**：`~/.kestreldock/runs/`、`tools/`、`roles/`、`gateway.yaml`、`nodes.yaml`、`projects.yaml`；
-- 常用命令：`kdk outputs` · `kdk project list | create | attach | show | promote | archive | remove`。
+- 常用命令：`kdk outputs` · `kdk project list | add | create | attach | show | edit | promote | archive | unarchive | delete`（也可在 `kdk web` 的 **「项目目录 / Projects」** 页面可视化新增、挂载、编辑与删除）。
 
 ### 编程开发与受控审批流（`coding` & `general` 角色组）
 

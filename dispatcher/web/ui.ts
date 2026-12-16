@@ -680,6 +680,11 @@ export function renderDashboardHtml(): string {
           <span class="nav-label" id="navTasksLabel">Tasks Monitor</span>
           <span class="nav-count" id="cntTasks">0</span>
         </button>
+        <button id="navProjects" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span class="nav-label" id="navProjectsLabel">Projects</span>
+          <span class="nav-count" id="cntProjects">0</span>
+        </button>
         <button id="navNodes" class="nav-btn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M10.5 7.5L6.5 16.5M13.5 7.5l4 9"/></svg>
           <span class="nav-label" id="navNodesLabel">Nodes &amp; Remote</span>
@@ -780,6 +785,31 @@ export function renderDashboardHtml(): string {
           </div>
           <div class="detail-body" id="detailBody">
             <div class="empty">No task selected.</div>
+          </div>
+        </section>
+      </main>
+
+      <main id="projectsView" style="display:none;">
+        <section class="sidebar">
+          <div class="filters">
+            <button id="newProjectBtn" class="primary">+ Project</button>
+            <button id="attachProjectBtn">+ Attach Dir</button>
+            <button id="toggleArchivedProjectsBtn">Archived</button>
+            <button id="refreshProjectsBtn">Refresh</button>
+          </div>
+          <div class="task-list" id="projectsList"><div class="empty">Loading projects...</div></div>
+        </section>
+
+        <section class="detail">
+          <div class="detail-header">
+            <div>
+              <strong id="projectEditorTitle">Project Directories</strong>
+              <div class="run-id" id="projectEditorSub">Create managed projects in ~/.kestreldock/projects/ or attach existing directories, browse outputs, and delete/archive projects.</div>
+            </div>
+            <div id="projectEditorActions" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+          </div>
+          <div class="detail-body" id="projectEditorBody">
+            <div class="empty">Select a project on the left, or click "+ Project" / "+ Attach Dir".</div>
           </div>
         </section>
       </main>
@@ -907,6 +937,12 @@ export function renderDashboardHtml(): string {
       </div>
       <div class="form-grid" style="margin-bottom:0;">
         <div class="field">
+          <label for="dispProject" id="lblDispProject">Project (optional)</label>
+          <select id="dispProject">
+            <option value="">(Daily Session — no project)</option>
+          </select>
+        </div>
+        <div class="field">
           <label for="dispWorkspace" id="lblDispWorkspace">Workspace Path (optional)</label>
           <input id="dispWorkspace" type="text" placeholder="Defaults to active repo / node default" />
         </div>
@@ -929,6 +965,7 @@ export function renderDashboardHtml(): string {
       en: {
         pageTitle: 'KestrelDock — Multi-Agent Control Plane',
         navTasks: 'Tasks Monitor',
+        navProjects: 'Projects',
         navNodes: 'Nodes & Remote',
         navRoles: 'Roles & Groups',
         navMcp: 'MCP Servers',
@@ -1167,6 +1204,58 @@ export function renderDashboardHtml(): string {
         workerBuiltinPiTitle: 'Built-in Default: pi (pi_worker)',
         workerStatusReady: 'Installed',
         workerStatusFallback: 'Not Found (Auto-Fallback)',
+        newProjectBtn: '+ New Project',
+        attachProjectBtn: '+ Attach Dir',
+        showArchivedBtn: 'Show Archived',
+        hideArchivedBtn: 'Hide Archived',
+        projectsManagerTitle: 'Project Directories',
+        projectsManagerSub: 'Manage projects under {dir} or attach existing workspace directories.',
+        projectsEmptyList: 'No projects registered yet. Click "+ New Project" or "+ Attach Dir" above.',
+        projectsEmptyEditor: 'Select a project on the left to inspect/edit/delete, or click "+ New Project" / "+ Attach Dir".',
+        projectCreateTitle: 'Create New Project Directory',
+        projectAttachTitle: 'Attach Existing Directory as Project',
+        lblProjId: 'Project ID (optional slug, e.g. spring-campaign)',
+        lblProjTitle: 'Project Title',
+        lblProjPath: 'Directory Path (leave blank for managed ~/.kestreldock/projects/<id>)',
+        lblProjAttachPath: 'Existing Local or Remote Directory Path',
+        lblProjNode: 'Target Compute Node',
+        lblProjGitInit: 'Initialize Git Repository (git init)',
+        lblDispProject: 'Project (optional)',
+        dispProjectNone: '(Daily Session — no project)',
+        btnCreateProject: 'Create Project',
+        btnAttachProject: 'Attach Directory',
+        btnSaveProject: 'Save Changes',
+        btnArchiveProject: 'Archive',
+        btnUnarchiveProject: 'Restore',
+        btnRemoveProject: 'Unregister',
+        btnDetachProject: 'Detach',
+        btnDeleteProjectFiles: 'Delete + Files',
+        btnDispatchInProject: 'Dispatch Task Here',
+        projModeManaged: 'managed',
+        projModeAttached: 'attached',
+        projArchived: 'archived',
+        projDirMissing: 'Directory Missing',
+        projDirOk: 'Local Directory OK',
+        projDirRemote: 'Remote Node',
+        projKvMode: 'Mode',
+        projKvNode: 'Node',
+        projKvDir: 'Directory Path',
+        projKvStatus: 'Directory Status',
+        projKvCreated: 'Created At',
+        projKvActive: 'Last Active',
+        projOutputsTitle: 'Project Outputs ({count})',
+        projNoOutputs: 'No files in outputs/ yet.',
+        projContextTitle: 'Project Context (.kdk/PROJECT.md)',
+        projNoContext: '(No .kdk/PROJECT.md found yet)',
+        projCreatedMsg: 'Created project {id}!',
+        projAttachedMsg: 'Attached directory as project {id}!',
+        projUpdatedMsg: 'Saved changes to project {id}!',
+        projArchivedMsg: 'Archived project {id}',
+        projRestoredMsg: 'Restored project {id}',
+        projRemovedMsg: 'Removed project {id}',
+        projRemovedFilesMsg: 'Deleted project {id} and its managed directory files',
+        confirmUnregisterProj: 'Unregister project "{id}" from KestrelDock? (Local disk files will NOT be deleted.)',
+        confirmDeleteProjFiles: 'PERMANENTLY delete project "{id}" AND remove its managed directory ({path}) from disk?',
         statusLabels: {
           queued: 'queued',
           preparing: 'preparing',
@@ -1197,6 +1286,7 @@ export function renderDashboardHtml(): string {
       zh: {
         pageTitle: 'KestrelDock — 多 Agent 控制平面与算力联邦看板',
         navTasks: '任务监控',
+        navProjects: '项目目录',
         navNodes: '跨网与节点',
         navRoles: '角色与分组',
         navMcp: 'MCP 服务',
@@ -1461,6 +1551,58 @@ export function renderDashboardHtml(): string {
           warn: '偏高',
           critical: '危急',
         },
+        newProjectBtn: '+ 新建项目',
+        attachProjectBtn: '+ 挂载目录',
+        showArchivedBtn: '显示归档',
+        hideArchivedBtn: '隐藏归档',
+        projectsManagerTitle: '项目目录管理',
+        projectsManagerSub: '创建托管项目（{dir}）或挂载已有工作区目录，统一管理产物、上下文与删除操作。',
+        projectsEmptyList: '尚未登记任何项目目录。点击上方「+ 新建项目」或「+ 挂载目录」添加。',
+        projectsEmptyEditor: '点击左侧项目查看详情、产物或删除，或点击上方「+ 新建项目」/「+ 挂载目录」。',
+        projectCreateTitle: '新建项目目录',
+        projectAttachTitle: '挂载已有目录为项目',
+        lblProjId: '项目 ID（可选英文标识，留空自动生成）',
+        lblProjTitle: '项目名称',
+        lblProjPath: '自定义目录路径（留空则自动创建在 ~/.kestreldock/projects/<id>）',
+        lblProjAttachPath: '已有目录绝对路径（支持 ~ 路径或远端节点路径）',
+        lblProjNode: '所属算力节点',
+        lblProjGitInit: '初始化 Git 仓库 (git init)',
+        lblDispProject: '关联项目（可选）',
+        dispProjectNone: '（日常会话 — 不绑定项目）',
+        btnCreateProject: '创建项目',
+        btnAttachProject: '挂载目录',
+        btnSaveProject: '保存修改',
+        btnArchiveProject: '归档',
+        btnUnarchiveProject: '恢复',
+        btnRemoveProject: '仅移除记录',
+        btnDetachProject: '解除挂载',
+        btnDeleteProjectFiles: '删除并清空目录',
+        btnDispatchInProject: '在此项目派发任务',
+        projModeManaged: '托管目录',
+        projModeAttached: '挂载目录',
+        projArchived: '已归档',
+        projDirMissing: '目录不存在',
+        projDirOk: '本机目录正常',
+        projDirRemote: '远端节点目录',
+        projKvMode: '管理模式',
+        projKvNode: '所属节点',
+        projKvDir: '项目目录路径',
+        projKvStatus: '目录状态',
+        projKvCreated: '创建时间',
+        projKvActive: '最近活跃',
+        projOutputsTitle: '项目产物目录 outputs/（{count}）',
+        projNoOutputs: 'outputs/ 目录暂无产物文件。',
+        projContextTitle: '项目上下文（.kdk/PROJECT.md）',
+        projNoContext: '（尚未生成 .kdk/PROJECT.md）',
+        projCreatedMsg: '已创建项目 {id}！',
+        projAttachedMsg: '已挂载目录为项目 {id}！',
+        projUpdatedMsg: '已保存项目 {id} 的修改！',
+        projArchivedMsg: '已归档项目 {id}',
+        projRestoredMsg: '已恢复项目 {id}',
+        projRemovedMsg: '已移除项目 {id}（保留磁盘文件）',
+        projRemovedFilesMsg: '已删除项目 {id} 并清空托管目录文件',
+        confirmUnregisterProj: '确认从 KestrelDock 移除项目「{id}」？（不会删除你磁盘上的原始文件）',
+        confirmDeleteProjFiles: '确认永久删除托管项目「{id}」并清空其磁盘目录（{path}）？此操作不可撤销！',
       },
     };
 
@@ -1517,6 +1659,12 @@ export function renderDashboardHtml(): string {
       workerFormMode: 'none', // 'none' | 'edit' | 'new'
       workerDraftPreset: null,
       workerBanner: null,
+      projectsData: { config_path: '', projects_dir: '', local_node_id: 'local', allowed_workspaces: [], projects: [] },
+      showArchivedProjects: false,
+      selectedProjectId: null,
+      selectedProjectDetail: null,
+      projectFormMode: 'none', // 'none' | 'view' | 'new' | 'attach'
+      projectBanner: null,
     };
 
     function t(key, vars = {}) {
@@ -1598,6 +1746,7 @@ export function renderDashboardHtml(): string {
         if (n) n.textContent = String(val);
       };
       setTxt('cntTasks', (state.tasks || []).length);
+      setTxt('cntProjects', (state.projectsData.projects || []).filter((p) => !p.archived).length);
       setTxt('cntNodes', 1 + (state.nodesData.nodes || []).length);
       const roleTotal = (state.groupsData.groups || []).reduce(
         (acc, g) => acc + (g.roles ? g.roles.length : 0),
@@ -1612,6 +1761,7 @@ export function renderDashboardHtml(): string {
       document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
       document.title = t('pageTitle');
       document.getElementById('navTasksLabel').textContent = t('navTasks');
+      document.getElementById('navProjectsLabel').textContent = t('navProjects');
       document.getElementById('navNodesLabel').textContent = t('navNodes');
       document.getElementById('navRolesLabel').textContent = t('navRoles');
       document.getElementById('navMcpLabel').textContent = t('navMcp');
@@ -1626,6 +1776,7 @@ export function renderDashboardHtml(): string {
       document.getElementById('lblDispRole').textContent = t('lblDispRole');
       document.getElementById('lblDispNode').textContent = t('lblDispNode');
       document.getElementById('lblDispTask').textContent = t('lblDispTask');
+      document.getElementById('lblDispProject').textContent = t('lblDispProject');
       document.getElementById('lblDispWorkspace').textContent = t('lblDispWorkspace');
       document.getElementById('lblDispPaths').textContent = t('lblDispPaths');
       document.getElementById('cancelDispatchBtn').textContent = t('btnCancel');
@@ -1661,6 +1812,10 @@ export function renderDashboardHtml(): string {
       document.getElementById('refreshMcpBtn').textContent = t('refresh');
       document.getElementById('newWorkerBtn').textContent = t('newWorkerBtn');
       document.getElementById('refreshWorkersBtn').textContent = t('refresh');
+      document.getElementById('newProjectBtn').textContent = t('newProjectBtn');
+      document.getElementById('attachProjectBtn').textContent = t('attachProjectBtn');
+      document.getElementById('toggleArchivedProjectsBtn').textContent = state.showArchivedProjects ? t('hideArchivedBtn') : t('showArchivedBtn');
+      document.getElementById('refreshProjectsBtn').textContent = t('refresh');
       document.getElementById('tabOverview').textContent = t('tabOverview');
       document.getElementById('tabDiff').textContent = t('tabDiff');
       document.getElementById('tabEvents').textContent = t('tabEvents');
@@ -1704,6 +1859,8 @@ export function renderDashboardHtml(): string {
       renderWorkerEditor();
       renderNodesList();
       renderNodesDetail();
+      renderProjectsList();
+      renderProjectEditor();
     }
 
     function statusClass(s) {
@@ -2006,11 +2163,12 @@ export function renderDashboardHtml(): string {
     }
 
     async function fetchAll() {
-      const [stRes, tasksRes, grpRes, nodesRes] = await Promise.all([
+      const [stRes, tasksRes, grpRes, nodesRes, projRes] = await Promise.all([
         fetch('/api/status'),
         fetch('/api/tasks?limit=100'),
         fetch('/api/groups'),
         fetch('/api/nodes'),
+        fetch('/api/projects?all=1'),
       ]);
       if (stRes.ok) state.status = await stRes.json();
       if (tasksRes.ok) {
@@ -2027,6 +2185,12 @@ export function renderDashboardHtml(): string {
       }
       if (nodesRes.ok) {
         state.nodesData = await nodesRes.json();
+      }
+      if (projRes.ok) {
+        state.projectsData = await projRes.json();
+        if (state.viewMode === 'projects') {
+          renderProjectsList();
+        }
       }
       renderStatus();
       renderTaskList();
@@ -2063,6 +2227,7 @@ export function renderDashboardHtml(): string {
       state.viewMode = mode;
       const views = [
         ['tasks', 'tasksView', 'navTasks'],
+        ['projects', 'projectsView', 'navProjects'],
         ['nodes', 'nodesView', 'navNodes'],
         ['roles', 'rolesView', 'navRoles'],
         ['mcp', 'mcpView', 'navMcp'],
@@ -2075,7 +2240,9 @@ export function renderDashboardHtml(): string {
         if (mode === m) btn.setAttribute('aria-current', 'page');
         else btn.removeAttribute('aria-current');
       }
-      if (mode === 'nodes') {
+      if (mode === 'projects') {
+        fetchProjects();
+      } else if (mode === 'nodes') {
         fetchNodesAndGateway(false);
       } else if (mode === 'roles') {
         fetchMcpServers();
@@ -2086,6 +2253,362 @@ export function renderDashboardHtml(): string {
       } else if (mode === 'workers') {
         fetchWorkers();
       }
+    }
+
+    async function fetchProjects() {
+      const res = await fetch('/api/projects?all=1');
+      if (res.ok) {
+        state.projectsData = await res.json();
+        updateNavCounts();
+        renderProjectsList();
+        if (state.selectedProjectId && state.projectFormMode === 'view') {
+          await loadProjectDetail(state.selectedProjectId);
+        } else {
+          renderProjectEditor();
+        }
+      }
+    }
+
+    async function loadProjectDetail(projectId) {
+      const res = await fetch('/api/projects/' + encodeURIComponent(projectId));
+      if (res.ok) {
+        const data = await res.json();
+        state.selectedProjectDetail = data.project;
+      } else {
+        state.selectedProjectDetail = null;
+      }
+      renderProjectEditor();
+    }
+
+    function renderProjectsList() {
+      const list = document.getElementById('projectsList');
+      if (!list) return;
+      list.replaceChildren();
+      const allProjects = state.projectsData.projects || [];
+      const visible = state.showArchivedProjects
+        ? allProjects
+        : allProjects.filter((p) => !p.archived);
+      const toggleBtn = document.getElementById('toggleArchivedProjectsBtn');
+      if (toggleBtn) {
+        toggleBtn.textContent = state.showArchivedProjects ? t('hideArchivedBtn') : t('showArchivedBtn');
+        toggleBtn.classList.toggle('active', state.showArchivedProjects);
+      }
+
+      if (visible.length === 0) {
+        list.appendChild(el('div', { class: 'empty' }, t('projectsEmptyList')));
+        return;
+      }
+
+      for (const p of visible) {
+        const card = el('div', {
+          class: 'task-item' + (p.id === state.selectedProjectId && state.projectFormMode === 'view' ? ' active' : ''),
+          onclick: async () => {
+            state.selectedProjectId = p.id;
+            state.projectFormMode = 'view';
+            state.projectBanner = null;
+            renderProjectsList();
+            await loadProjectDetail(p.id);
+          },
+        });
+        const head = el('div', { class: 'task-head' });
+        head.appendChild(el('strong', {}, p.title || p.id));
+        const badges = el('div', { style: 'display:flex;gap:4px;align-items:center;flex-wrap:wrap;' });
+        badges.appendChild(
+          el('span', { class: 'badge ' + (p.mode === 'managed' ? 'accent' : 'purple') }, p.mode === 'managed' ? t('projModeManaged') : t('projModeAttached'))
+        );
+        if (p.archived) {
+          badges.appendChild(el('span', { class: 'badge warn' }, t('projArchived')));
+        }
+        head.appendChild(badges);
+        card.appendChild(head);
+        card.appendChild(el('div', { class: 'run-id' }, p.id + ' · node=' + p.node_id));
+        card.appendChild(el('div', { class: 'task-summary' }, p.root_path));
+        list.appendChild(card);
+      }
+    }
+
+    function buildProjectNodeOptions(sel, selectedVal) {
+      const localId = state.projectsData.local_node_id || 'local';
+      sel.appendChild(el('option', { value: localId }, localId + ' (local)'));
+      for (const n of state.nodesData.nodes || []) {
+        if (n.enabled && n.id !== localId) {
+          sel.appendChild(el('option', { value: n.id }, n.id + ' (' + (n.online ? 'online' : 'offline') + ')'));
+        }
+      }
+      if (selectedVal) sel.value = selectedVal;
+    }
+
+    function renderProjectEditor() {
+      const titleEl = document.getElementById('projectEditorTitle');
+      const subEl = document.getElementById('projectEditorSub');
+      const actionsEl = document.getElementById('projectEditorActions');
+      const body = document.getElementById('projectEditorBody');
+      if (!body) return;
+      actionsEl.replaceChildren();
+      body.replaceChildren();
+
+      if (state.projectBanner) {
+        body.appendChild(
+          el('div', { class: 'banner ' + (state.projectBanner.ok ? 'ok' : 'err') }, state.projectBanner.text)
+        );
+      }
+
+      const defaultDir = state.projectsData.projects_dir || '~/.kestreldock/projects';
+      if (state.projectFormMode === 'none') {
+        titleEl.textContent = t('projectsManagerTitle');
+        subEl.textContent = t('projectsManagerSub', { dir: defaultDir });
+        body.appendChild(el('div', { class: 'empty' }, t('projectsEmptyEditor')));
+        return;
+      }
+
+      if (state.projectFormMode === 'new' || state.projectFormMode === 'attach') {
+        const isAttach = state.projectFormMode === 'attach';
+        titleEl.textContent = isAttach ? t('projectAttachTitle') : t('projectCreateTitle');
+        subEl.textContent = t('projectsManagerSub', { dir: defaultDir });
+
+        const grid = el('div', { class: 'form-grid' });
+        const mkField = (label, node, fullWidth = false) => {
+          const d = el('div', { class: 'field', ...(fullWidth ? { style: 'grid-column:1 / -1;' } : {}) });
+          d.appendChild(el('label', {}, label));
+          d.appendChild(node);
+          grid.appendChild(d);
+          return node;
+        };
+
+        const pathInp = mkField(
+          isAttach ? t('lblProjAttachPath') : t('lblProjPath'),
+          el('input', {
+            type: 'text',
+            placeholder: isAttach ? '/Volumes/Data/Workspace/my-project' : '',
+          }),
+          true
+        );
+        const titleInp = mkField(
+          t('lblProjTitle'),
+          el('input', { type: 'text', placeholder: isAttach ? '(optional, defaults to folder name)' : 'Spring Product Launch' })
+        );
+        const idInp = mkField(
+          t('lblProjId'),
+          el('input', { type: 'text', placeholder: 'spring-launch' })
+        );
+        const nodeSel = el('select', {});
+        buildProjectNodeOptions(nodeSel);
+        mkField(t('lblProjNode'), nodeSel);
+
+        const descInp = mkField(
+          t('lblDescription'),
+          el('input', { type: 'text', placeholder: 'Notes, goals, or scope for this project' }),
+          true
+        );
+
+        let gitSel = null;
+        if (!isAttach) {
+          gitSel = el('select', {});
+          gitSel.appendChild(el('option', { value: 'false' }, 'false'));
+          gitSel.appendChild(el('option', { value: 'true' }, 'true'));
+          mkField(t('lblProjGitInit'), gitSel);
+        }
+
+        body.appendChild(grid);
+
+        actionsEl.appendChild(
+          el('button', {
+            class: 'primary',
+            onclick: async () => {
+              const payload = {
+                action: isAttach ? 'attach' : 'create',
+                id: idInp.value.trim() || undefined,
+                title: titleInp.value.trim() || undefined,
+                path: pathInp.value.trim() || undefined,
+                description: descInp.value.trim(),
+                node_id: nodeSel.value || undefined,
+                ...(gitSel ? { git_init: gitSel.value === 'true' } : {}),
+              };
+              const res = await fetch('/api/projects', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              });
+              const data = await res.json();
+              if (!res.ok) {
+                state.projectBanner = { ok: false, text: (data.error && data.error.message) || t('msgSaveFailed') };
+                renderProjectEditor();
+                return;
+              }
+              state.selectedProjectId = data.project.id;
+              state.projectFormMode = 'view';
+              state.projectBanner = {
+                ok: true,
+                text: isAttach
+                  ? t('projAttachedMsg', { id: data.project.id })
+                  : t('projCreatedMsg', { id: data.project.id }),
+              };
+              showToast(state.projectBanner.text, 'ok');
+              await fetchProjects();
+            },
+          }, isAttach ? t('btnAttachProject') : t('btnCreateProject'))
+        );
+        return;
+      }
+
+      const proj = state.selectedProjectDetail;
+      if (!proj) {
+        body.appendChild(el('div', { class: 'empty' }, t('projectsEmptyEditor')));
+        return;
+      }
+
+      titleEl.textContent = proj.title + ' (' + proj.id + ')';
+      subEl.textContent = proj.root_path;
+
+      const isLocal = !proj.node_id || proj.node_id === 'local' || proj.node_id === state.projectsData.local_node_id;
+      const kv = el('div', { class: 'kv-grid' });
+      const metaPairs = [
+        [t('projKvMode'), proj.mode === 'managed' ? t('projModeManaged') : t('projModeAttached')],
+        [t('projKvNode'), proj.node_id],
+        [t('projKvStatus'), isLocal ? (proj.exists_locally ? t('projDirOk') : t('projDirMissing')) : t('projDirRemote')],
+        [t('projKvCreated'), proj.created_at],
+        [t('projKvActive'), proj.last_active_at],
+      ];
+      for (const [k, v] of metaPairs) {
+        const box = el('div', { class: 'kv' });
+        box.appendChild(el('div', { class: 'kv-label' }, k));
+        box.appendChild(el('div', { class: 'kv-val' }, String(v || '-')));
+        kv.appendChild(box);
+      }
+      body.appendChild(kv);
+
+      const editGrid = el('div', { class: 'form-grid' });
+      const titleField = el('div', { class: 'field' });
+      titleField.appendChild(el('label', {}, t('lblProjTitle')));
+      const editTitleInp = el('input', { type: 'text', value: proj.title || '' });
+      titleField.appendChild(editTitleInp);
+      editGrid.appendChild(titleField);
+
+      const descField = el('div', { class: 'field' });
+      descField.appendChild(el('label', {}, t('lblDescription')));
+      const editDescInp = el('input', { type: 'text', value: proj.description || '' });
+      descField.appendChild(editDescInp);
+      editGrid.appendChild(descField);
+      body.appendChild(editGrid);
+
+      actionsEl.appendChild(
+        el('button', {
+          class: 'primary',
+          onclick: async () => {
+            const res = await fetch('/api/projects/' + encodeURIComponent(proj.id), {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                title: editTitleInp.value.trim(),
+                description: editDescInp.value.trim(),
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              state.projectBanner = { ok: false, text: (data.error && data.error.message) || t('msgSaveFailed') };
+              renderProjectEditor();
+              return;
+            }
+            state.projectBanner = { ok: true, text: t('projUpdatedMsg', { id: proj.id }) };
+            showToast(state.projectBanner.text, 'ok');
+            await fetchProjects();
+          },
+        }, t('btnSaveProject'))
+      );
+
+      if (!proj.archived) {
+        actionsEl.appendChild(
+          el('button', {
+            class: 'ok-btn',
+            onclick: () => openDispatchDialog(proj.id),
+          }, t('btnDispatchInProject'))
+        );
+      }
+
+      actionsEl.appendChild(
+        el('button', {
+          onclick: async () => {
+            const nextArchived = !proj.archived;
+            const res = await fetch('/api/projects/' + encodeURIComponent(proj.id), {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ archived: nextArchived }),
+            });
+            if (res.ok) {
+              const msg = nextArchived
+                ? t('projArchivedMsg', { id: proj.id })
+                : t('projRestoredMsg', { id: proj.id });
+              state.projectBanner = { ok: true, text: msg };
+              showToast(msg, 'ok');
+              await fetchProjects();
+            }
+          },
+        }, proj.archived ? t('btnUnarchiveProject') : t('btnArchiveProject'))
+      );
+
+      actionsEl.appendChild(
+        el('button', {
+          class: 'danger',
+          onclick: async () => {
+            if (!confirm(t('confirmUnregisterProj', { id: proj.id }))) return;
+            const res = await fetch('/api/projects/' + encodeURIComponent(proj.id), { method: 'DELETE' });
+            if (res.ok) {
+              const msg = t('projRemovedMsg', { id: proj.id });
+              state.selectedProjectId = null;
+              state.selectedProjectDetail = null;
+              state.projectFormMode = 'none';
+              state.projectBanner = { ok: true, text: msg };
+              showToast(msg, 'ok');
+              await fetchProjects();
+            }
+          },
+        }, proj.mode === 'managed' ? t('btnRemoveProject') : t('btnDetachProject'))
+      );
+
+      if (proj.mode === 'managed' && isLocal) {
+        actionsEl.appendChild(
+          el('button', {
+            class: 'danger',
+            onclick: async () => {
+              if (!confirm(t('confirmDeleteProjFiles', { id: proj.id, path: proj.root_path }))) return;
+              const res = await fetch('/api/projects/' + encodeURIComponent(proj.id) + '?delete_files=1', {
+                method: 'DELETE',
+              });
+              if (res.ok) {
+                const msg = t('projRemovedFilesMsg', { id: proj.id });
+                state.selectedProjectId = null;
+                state.selectedProjectDetail = null;
+                state.projectFormMode = 'none';
+                state.projectBanner = { ok: true, text: msg };
+                showToast(msg, 'ok');
+                await fetchProjects();
+              }
+            },
+          }, t('btnDeleteProjectFiles'))
+        );
+      }
+
+      // Outputs section
+      const outputs = proj.output_files || [];
+      const outBox = el('div', { class: 'mcp-bind-box' });
+      outBox.appendChild(el('strong', {}, t('projOutputsTitle', { count: outputs.length })));
+      if (outputs.length === 0) {
+        outBox.appendChild(el('div', { class: 'run-id', style: 'margin-top:6px;' }, t('projNoOutputs')));
+      } else {
+        const grid = el('div', { class: 'mcp-tool-list' });
+        for (const f of outputs) {
+          const item = el('div', { class: 'mcp-tool-item' });
+          item.appendChild(el('div', { class: 'mcp-tool-name' }, f.name));
+          item.appendChild(el('div', { class: 'mcp-tool-desc' }, f.size + ' B · ' + f.mtime));
+          grid.appendChild(item);
+        }
+        outBox.appendChild(grid);
+      }
+      body.appendChild(outBox);
+
+      // PROJECT.md context section
+      body.appendChild(el('strong', {}, t('projContextTitle')));
+      body.appendChild(el('pre', {}, proj.context_markdown || t('projNoContext')));
     }
 
     async function fetchNodesAndGateway(forceRefresh = false) {
@@ -2559,7 +3082,7 @@ export function renderDashboardHtml(): string {
       }
     }
 
-    function openDispatchDialog() {
+    function openDispatchDialog(preselectProjectId = '') {
       const dlg = document.getElementById('dispatchDialog');
       const nodeSel = document.getElementById('dispNode');
       nodeSel.replaceChildren(
@@ -2573,6 +3096,16 @@ export function renderDashboardHtml(): string {
           );
         }
       }
+      const projSel = document.getElementById('dispProject');
+      if (projSel) {
+        projSel.replaceChildren(el('option', { value: '' }, t('dispProjectNone')));
+        for (const p of (state.projectsData.projects || []).filter((x) => !x.archived)) {
+          projSel.appendChild(el('option', { value: p.id }, p.id + ' — ' + p.title));
+        }
+        if (typeof preselectProjectId === 'string' && preselectProjectId) {
+          projSel.value = preselectProjectId;
+        }
+      }
       if (typeof dlg.showModal === 'function') dlg.showModal();
       else dlg.setAttribute('open', '');
     }
@@ -2580,6 +3113,7 @@ export function renderDashboardHtml(): string {
     async function submitQuickDispatch() {
       const role = document.getElementById('dispRole').value;
       const targetNode = document.getElementById('dispNode').value;
+      const projectId = document.getElementById('dispProject') ? document.getElementById('dispProject').value : '';
       const task = document.getElementById('dispTask').value.trim();
       const workspace = document.getElementById('dispWorkspace').value.trim();
       const pathsRaw = document.getElementById('dispPaths').value.trim();
@@ -2598,6 +3132,7 @@ export function renderDashboardHtml(): string {
           role,
           task,
           target_node: targetNode,
+          ...(projectId ? { project: projectId } : {}),
           wait_seconds: 2,
           ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
         };
@@ -3881,7 +4416,29 @@ export function renderDashboardHtml(): string {
     document.getElementById('themeLight').addEventListener('click', () => applyTheme('light'));
     document.getElementById('themeDark').addEventListener('click', () => applyTheme('dark'));
     document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
+    document.getElementById('navProjects').addEventListener('click', () => switchView('projects'));
     document.getElementById('navNodes').addEventListener('click', () => switchView('nodes'));
+    document.getElementById('newProjectBtn').addEventListener('click', () => {
+      state.projectFormMode = 'new';
+      state.selectedProjectId = null;
+      state.selectedProjectDetail = null;
+      state.projectBanner = null;
+      renderProjectsList();
+      renderProjectEditor();
+    });
+    document.getElementById('attachProjectBtn').addEventListener('click', () => {
+      state.projectFormMode = 'attach';
+      state.selectedProjectId = null;
+      state.selectedProjectDetail = null;
+      state.projectBanner = null;
+      renderProjectsList();
+      renderProjectEditor();
+    });
+    document.getElementById('toggleArchivedProjectsBtn').addEventListener('click', () => {
+      state.showArchivedProjects = !state.showArchivedProjects;
+      renderProjectsList();
+    });
+    document.getElementById('refreshProjectsBtn').addEventListener('click', fetchProjects);
     document.getElementById('navRoles').addEventListener('click', () => switchView('roles'));
     document.getElementById('navMcp').addEventListener('click', () => switchView('mcp'));
     document.getElementById('navWorkers').addEventListener('click', () => switchView('workers'));
@@ -3900,7 +4457,7 @@ export function renderDashboardHtml(): string {
       renderNodesDetail();
     });
     document.getElementById('refreshNodesBtn').addEventListener('click', () => fetchNodesAndGateway(true));
-    document.getElementById('openDispatchBtn').addEventListener('click', openDispatchDialog);
+    document.getElementById('openDispatchBtn').addEventListener('click', () => openDispatchDialog(''));
     document.getElementById('closeDispatchBtn').addEventListener('click', () => document.getElementById('dispatchDialog').close());
     document.getElementById('cancelDispatchBtn').addEventListener('click', () => document.getElementById('dispatchDialog').close());
     document.getElementById('submitDispatchBtn').addEventListener('click', submitQuickDispatch);

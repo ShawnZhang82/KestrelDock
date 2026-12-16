@@ -125,6 +125,22 @@ function isPathWithinRoot(targetReal: string, rootReal: string): boolean {
   return targetReal.startsWith(prefix);
 }
 
+function resolveRealPathOrAncestor(targetPath: string): string {
+  const abs = path.resolve(targetPath);
+  if (fs.existsSync(abs)) {
+    return fs.realpathSync(abs);
+  }
+  const tailSegments: string[] = [];
+  let cursor = abs;
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return abs;
+    tailSegments.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  return path.join(fs.realpathSync(cursor), ...tailSegments);
+}
+
 /**
  * Verifies a workspace path against an explicit allowed-workspaces whitelist (required when
  * serving KestrelDock across a network) and always blocks sensitive OS/credential directories
@@ -138,9 +154,7 @@ export function assertWorkspaceAllowed(
     return;
   }
 
-  const targetReal = fs.existsSync(workspacePath)
-    ? fs.realpathSync(workspacePath)
-    : path.resolve(workspacePath);
+  const targetReal = resolveRealPathOrAncestor(workspacePath);
 
   for (const sysDir of SENSITIVE_SYSTEM_DIRS) {
     if (isPathWithinRoot(targetReal, sysDir)) {
@@ -174,8 +188,7 @@ export function assertWorkspaceAllowed(
   }
 
   const permitted = allowedWorkspaces.some((root) => {
-    const resolved = path.resolve(root);
-    const rootReal = fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+    const rootReal = resolveRealPathOrAncestor(root);
     return isPathWithinRoot(targetReal, rootReal);
   });
 

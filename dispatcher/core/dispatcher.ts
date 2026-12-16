@@ -1286,7 +1286,25 @@ export class KestrelDockDispatcher {
 
       let workerOutput;
       try {
-        workerOutput = await adapter.execute(execCtx);
+        // Fast pre-flight for subprocess pi_worker on thin hubs: avoid spawning `pi` to hang
+        // against a dead local inference server when zero-model fallback can respond immediately.
+        if (
+          role.adapter === 'pi_worker' &&
+          role.write_access !== 'isolated_worktree' &&
+          backend
+        ) {
+          const preHealth = await backend.healthCheck(signal);
+          if (!preHealth.ok) {
+            workerOutput = await runZeroModelFallback(
+              execCtx,
+              this.stateStore,
+              preHealth.error ?? 'fetch failed (backend offline)',
+            );
+          }
+        }
+        if (!workerOutput) {
+          workerOutput = await adapter.execute(execCtx);
+        }
       } catch (execErr) {
         // 1. Thin-hub / zero-model native fallback:
         // When a node has no running local LLM inference server (e.g. ECONNREFUSED / fetch failed)

@@ -104,12 +104,14 @@ Commands:
   outputs [--limit <n>]       List recent task outputs and conversation logs saved in ~/.kestreldock/
   project <subcommand>        Manage Projects vs. Daily Sessions (~/.kestreldock/projects/)
     project list              List registered projects (pass --all to include archived)
+    project add <id>          Smart add: attach existing --path <dir>, or create new project dir
     project create <id>       Create a new project (--title "..." [--path <dir>] [--node <id>] [--git])
     project attach <id>       Register an existing directory as a project (--path <dir> [--title "..."] [--node <id>])
-    project show <id>         Show project metadata and .kdk/PROJECT.md context
+    project show <id>         Show project metadata, outputs/, and .kdk/PROJECT.md context
+    project edit <id>         Update project title or description (--title "..." --description "...")
     project promote <run_id>  Promote a daily-session run into a project (--project <id> [--title "..."])
-    project archive <id>      Archive a project
-    project remove <id>       Unregister a project (--delete-files removes managed project dir)
+    project archive <id>      Archive a project (use \`project unarchive <id>\` to restore)
+    project delete <id>       Unregister a project (alias: remove/rm; --delete-files deletes managed dir)
   node <subcommand>           Manage federated remote KestrelDock compute nodes (~/.kestreldock/nodes.yaml)
     node list                 List local node + all remote compute nodes with live pressure, slots, and latency
     node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)
@@ -1407,7 +1409,54 @@ async function main(): Promise<void> {
       case 'project':
       case 'projects': {
         const action = parsed.positionals[0] ?? 'list';
-        if (action === 'create' || action === 'new') {
+        if (action === 'add') {
+          const id = parsed.positionals[1];
+          const dirPath = strFlag(parsed.flags, 'path') ?? parsed.positionals[2];
+          const nodeId = strFlag(parsed.flags, 'node');
+          const expanded =
+            dirPath && dirPath.trim()
+              ? dirPath.trim().startsWith('~/')
+                ? path.join(process.env['HOME'] ?? '', dirPath.trim().slice(2))
+                : path.resolve(dirPath.trim())
+              : '';
+          const isLocalExistingDir =
+            (!nodeId || nodeId === 'local') &&
+            Boolean(expanded) &&
+            fs.existsSync(expanded) &&
+            fs.statSync(expanded).isDirectory();
+          if (isLocalExistingDir) {
+            const attached = await dispatcher.projectManager.attachProject({
+              id,
+              title: strFlag(parsed.flags, 'title'),
+              path: dirPath!,
+              description: strFlag(parsed.flags, 'description'),
+              nodeId,
+              allowedWorkspaces: dispatcher.config.security.allowedWorkspaces,
+            });
+            console.log(
+              asJson
+                ? JSON.stringify(attached, null, 2)
+                : `Attached existing directory as project '${attached.id}' on node '${attached.node_id}':\n  ${attached.root_path}`,
+            );
+          } else {
+            const title = strFlag(parsed.flags, 'title') ?? id ?? (dirPath ? path.basename(dirPath) : '');
+            if (!title) throw new Error('project add requires <id>, --title "...", or --path <dir>');
+            const created = await dispatcher.projectManager.createProject({
+              id,
+              title,
+              description: strFlag(parsed.flags, 'description'),
+              path: dirPath,
+              nodeId,
+              gitInit: boolFlag(parsed.flags, 'git'),
+              allowedWorkspaces: dispatcher.config.security.allowedWorkspaces,
+            });
+            console.log(
+              asJson
+                ? JSON.stringify(created, null, 2)
+                : `Created project '${created.id}' (${created.mode}) on node '${created.node_id}':\n  ${created.root_path}`,
+            );
+          }
+        } else if (action === 'create' || action === 'new') {
           const id = parsed.positionals[1];
           const title = strFlag(parsed.flags, 'title') ?? id ?? '';
           if (!title) throw new Error('project create requires <id> or --title "..."');
@@ -1474,11 +1523,28 @@ async function main(): Promise<void> {
               ? JSON.stringify(res, null, 2)
               : `Promoted ${runId} into project '${res.project.id}' (${res.project.root_path}) · ${res.output_files.length} file(s) copied.`,
           );
+        } else if (action === 'edit' || action === 'update') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('project edit requires <id>');
+          const updated = await dispatcher.projectManager.updateProject(id, {
+            title: strFlag(parsed.flags, 'title'),
+            description: strFlag(parsed.flags, 'description'),
+          });
+          console.log(
+            asJson
+              ? JSON.stringify(updated, null, 2)
+              : `Updated project '${updated.id}' (${updated.title}).`,
+          );
         } else if (action === 'archive') {
           const id = parsed.positionals[1];
           if (!id) throw new Error('project archive requires <id>');
           const res = await dispatcher.projectManager.archiveProject(id, true);
           console.log(asJson ? JSON.stringify(res, null, 2) : `Archived project '${res.id}'.`);
+        } else if (action === 'unarchive' || action === 'restore') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('project unarchive requires <id>');
+          const res = await dispatcher.projectManager.archiveProject(id, false);
+          console.log(asJson ? JSON.stringify(res, null, 2) : `Restored project '${res.id}'.`);
         } else if (action === 'remove' || action === 'delete' || action === 'rm') {
           const id = parsed.positionals[1];
           if (!id) throw new Error('project remove requires <id>');
