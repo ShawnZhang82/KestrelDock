@@ -190,17 +190,34 @@ kdk roles
 
 ## 跨网络网关与多算力节点联邦指南
 
-### 1. 启动算力节点远程网关
+> **推荐生产架构**：**Cloudflare Tunnel（唯一公网 HTTPS Hub 入口）+ Tailscale（私有 WireGuard 算力 Mesh 内网）**。完整网络架构图、DNS/Tunnel/Tailscale 步进部署、`systemd` 常驻配置与排障手册请参阅 **[docs/CLOUDFLARE_TAILSCALE_HUB.md](./docs/CLOUDFLARE_TAILSCALE_HUB.md)**。
+
+```text
+Gemini Web ──HTTPS──▶ Cloudflare Tunnel (kdkhub.example.com) ──▶ 云 VPS kdk-hub (唯一入口 · 零公网端口)
+                                                                       │
+                                                            Tailscale WireGuard 内网 (100.64.0.0/10)
+                                                              ┌────────┴────────┐
+                                                              ▼                 ▼
+                                                     mac-m5 (Apple M5 Max)  gpu-vllm (Linux NVIDIA)
+```
+
+### 1. 启动 Hub 与算力节点远程网关
 
 ```bash
-# 绑定回环 8790，严格限定可访问工作区目录，并配合 Tailscale Serve 仅在私有 tailnet 暴露（推荐）
+# 方式 A：唯一公网 Hub 节点（绑定 127.0.0.1:8790，由 Cloudflare Tunnel 暴露公网 HTTPS）
 kdk serve \
+  --host 127.0.0.1 \
+  --port 8790 \
+  --node-id kdk-hub \
+  --allow-workspace /path/to/codeworks \
+  --public-url https://kdkhub.example.com
+
+# 方式 B：Tailscale 内网算力节点（仅绑定自身 Tailscale IP，零公网暴露，自动识别设备硬件与 Profile）
+kdk serve \
+  --host 100.97.160.99 \
   --port 8790 \
   --node-id mac-m5 \
-  --allow-workspace /path/to/codeworks,/path/to/docs \
-  --public-url https://mac-m5.tailxxxx.ts.net
-
-tailscale serve --bg --https=443 http://127.0.0.1:8790
+  --allow-workspace /Users/yourname/workspace
 
 # 凭据、OAuth Client 与配对管理
 kdk client create --name gemini-web   # 生成持久化 OAuth Client ID + Client Secret（支持 --read-only）
@@ -215,16 +232,16 @@ kdk token rotate                      # 原子轮换主 Token 并立即吊销全
 ### 2. 注册多台算力节点并联合调度
 
 ```bash
-# 在主控机注册多台异构算力节点（Token 支持 ${ENV_VAR} 占位符，不落盘明文）
-kdk node add mac-m5   --url https://mac-m5.tailxxxx.ts.net   --token '${MAC_M5_TOKEN}' --priority 10 --tags macos,omlx,vision
-kdk node add gpu-vllm --url https://gpu-box.tailxxxx.ts.net  --token '${GPU_TOKEN}'    --priority 20 --tags linux,nvidia,vllm
-kdk node add nas-ro   --url https://nas.tailxxxx.ts.net      --token '${NAS_TOKEN}'    --readonly --workspace /volume1/docs
+# 在 kdk-hub 上通过 Tailscale 内网注册异构算力节点（Token 支持 ${ENV_VAR} 占位符，不落盘明文）
+kdk node add mac-m5   --url http://100.97.160.99:8790  --token '${MAC_M5_TOKEN}' --trust-zone private_lan --priority 10 --tags macos,omlx,vision
+kdk node add gpu-vllm --url http://100.97.160.88:8790  --token '${GPU_TOKEN}'    --trust-zone private_lan --priority 20 --tags linux,nvidia,vllm
+kdk node add nas-ro   --url http://100.97.160.77:8790  --token '${NAS_TOKEN}'    --trust-zone private_lan --readonly --workspace /volume1/docs
 
 # 实时探测全部节点的在线状态、内存/显存压力、活跃槽位与延迟
 kdk node list
-kdk node test gpu-vllm
+kdk node test mac-m5
 
-# 自动负载均衡与过载溢出（本机高压/满槽时自动路由至空闲远端节点）
+# 自动负载均衡与 Thin-Hub 自动卸载（Hub 无本地模型或高压满槽时自动透明路由至空闲算力节点）
 kdk dispatch --role coding/scout --node auto --task "梳理核心模块依赖" --sync
 
 # 显式指定算力节点（返回的 run_id 为 node:<id>::<run_id>，支持透明查询/拉取产物/取消）
@@ -345,6 +362,7 @@ npm run release -- patch   # 可选 patch | minor | major | 0.3.0；支持 --dry
 
 ## 相关文档
 
+- **[docs/CLOUDFLARE_TAILSCALE_HUB.md](./docs/CLOUDFLARE_TAILSCALE_HUB.md)** — Cloudflare Tunnel（唯一公网 Hub 入口）+ Tailscale（私有算力 Mesh）网络架构与完整部署指南
 - **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)** — KestrelDock 完整架构设计方案 v3.0
 - **[docs/PHASE0_BASELINE.md](./docs/PHASE0_BASELINE.md)** — Mac M5 Max 128GB + oMLX (`Qwen4-35B-A3B`) 实机基准标定数据
 - **[docs/AGENT_SKILL.md](./docs/AGENT_SKILL.md)** — 主 Agent 协同调度 Skill（多客户端单一事实源）
