@@ -139,12 +139,19 @@ export function buildMcpToolDefinitions(
               tool: {
                 type: 'string',
                 description:
-                  'For tool_runner role: deterministic zero-model tool name (git_diff_bundle, rg_search, repo_snapshot, local_rag_retrieve, office_extract, office_create_docx, office_create_xlsx, office_create_pptx).',
+                  'For tool_runner role: universal zero-model local tool name — ' +
+                  'Read/Explore: repo_snapshot, rg_search, git_diff_bundle, local_rag_retrieve, fs_list, fs_read, fs_find, sys_info, office_extract, custom_tool_list; ' +
+                  'Office OOXML: office_create_docx, office_create_xlsx, office_create_pptx; ' +
+                  'Write/Terminal (full access only): fs_write, fs_edit, fs_mkdir, shell_exec; ' +
+                  'Cloud-Guided Local Tool Development: custom_tool_create (author & syntax-check reusable Node/Python/Bash tool), custom_tool_run (execute tool & auto-collect files written to $KDK_ARTIFACTS_DIR), custom_tool_delete.',
               },
               tool_args: {
                 type: 'object',
                 description:
-                  'Optional arguments for deterministic tool (e.g. { "pattern": "foo" } for rg_search, or { "filename": "deck.pptx", "title": "...", "slides": [{ "title": "...", "bullets": [...] }] } for office_create_pptx).',
+                  'Tool arguments: e.g. shell_exec { command, subdir?, timeout_seconds?, stdin?, env? }; ' +
+                  'fs_read { path, start_line?, end_line? }; fs_write { path, content, append? }; fs_edit { path, target, replacement, replace_all? }; fs_list { path?, recursive? }; fs_find { pattern?, ext? }; ' +
+                  'office_create_pptx { filename, title, slides }; office_create_docx { filename, title, sections }; office_create_xlsx { filename, sheets }; ' +
+                  'custom_tool_create { name, description, runtime: "node"|"python"|"bash", code, input_schema?, timeout_seconds? }; custom_tool_run { name, args? }; custom_tool_delete { name }.',
               },
               extra: {
                 type: 'object',

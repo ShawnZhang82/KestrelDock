@@ -6,6 +6,7 @@ import {
   runPhase0Benchmark,
   type BenchmarkSuiteName,
 } from '../core/benchmark.js';
+import { CustomToolRegistry } from '../core/custom-tools.js';
 import { KestrelDockDispatcher } from '../core/dispatcher.js';
 import {
   installClientIntegration,
@@ -96,6 +97,10 @@ Commands:
     client create [--name n]  Create a new OAuth Client ID & Secret (--read-only for read-only grant)
     client list               List configured OAuth clients
     client revoke <client_id> Revoke an OAuth client and invalidate its issued sessions
+  tool <subcommand>           Manage cloud-guided custom local tools (~/.kestreldock/tools/)
+    tool list                 List all registered custom local tools
+    tool show <name>          Show custom tool metadata and source code
+    tool remove <name>        Delete a registered custom local tool
   node <subcommand>           Manage federated remote KestrelDock compute nodes (~/.kestreldock/nodes.yaml)
     node list                 List local node + all remote compute nodes with live pressure, slots, and latency
     node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)
@@ -1286,6 +1291,48 @@ async function main(): Promise<void> {
               console.log(
                 `  ${c.client_id.padEnd(28)} [${c.read_only ? 'READ-ONLY' : 'FULL     '}] name=${c.name} created=${c.created_at}`,
               );
+            }
+          }
+        }
+        break;
+      }
+      case 'tool':
+      case 'tools': {
+        const reg = new CustomToolRegistry(dispatcher.config.paths.customToolsDir);
+        const action = parsed.positionals[0] ?? 'list';
+        if (action === 'show' || action === 'get') {
+          const name = parsed.positionals[1];
+          if (!name) throw new Error('tool show requires <name>');
+          const found = reg.getTool(name);
+          if (!found) throw new Error(`Custom tool not found: ${name}`);
+          if (asJson) {
+            console.log(JSON.stringify(found, null, 2));
+          } else {
+            console.log(`Tool: ${found.name} [${found.runtime}, timeout=${found.timeout_seconds}s]`);
+            console.log(`Description: ${found.description}`);
+            console.log(`Script: ${found.script_path}\n`);
+            console.log(found.code);
+          }
+        } else if (action === 'remove' || action === 'delete' || action === 'rm') {
+          const name = parsed.positionals[1];
+          if (!name) throw new Error('tool remove requires <name>');
+          const ok = await reg.deleteTool(name);
+          console.log(
+            asJson
+              ? JSON.stringify({ deleted: ok, name }, null, 2)
+              : ok
+                ? `Deleted custom tool: ${name}`
+                : `Custom tool not found: ${name}`,
+          );
+        } else {
+          const list = reg.listTools();
+          if (asJson) {
+            console.log(JSON.stringify(list, null, 2));
+          } else if (list.length === 0) {
+            console.log(`No custom local tools registered in ${reg.toolsDir}.`);
+          } else {
+            for (const t of list) {
+              console.log(`  ${t.name.padEnd(24)} [${t.runtime.padEnd(6)}] timeout=${t.timeout_seconds}s  ${t.description}`);
             }
           }
         }

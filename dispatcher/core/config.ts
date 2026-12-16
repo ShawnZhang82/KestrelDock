@@ -129,6 +129,7 @@ export interface LoadedConfig {
     workersFile: string;
     nodesFile: string;
     gatewayFile: string;
+    customToolsDir: string;
     sqliteDb: string;
   };
   security: {
@@ -312,6 +313,10 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
       gatewayFile: path.resolve(
         process.env['KESTRELDOCK_GATEWAY_FILE'] ??
           path.join(os.homedir(), '.kestreldock', 'gateway.yaml'),
+      ),
+      customToolsDir: path.resolve(
+        process.env['KESTRELDOCK_TOOLS_DIR'] ??
+          path.join(os.homedir(), '.kestreldock', 'tools'),
       ),
       sqliteDb: path.resolve(projectRoot, base.paths.sqlite_db),
     },

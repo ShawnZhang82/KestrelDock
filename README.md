@@ -249,6 +249,15 @@ kdk dispatch --role office/slide_reviewer       --task "本地检查导出幻灯
 kdk dispatch --role office/gworkspace_assistant --task "整理为 Google Docs / Slides 协作稿并导出可导入文件" --paths brief.md --sync
 ```
 
+### 通用零模型工具箱 & 云端指导本地开发自定义工具（`tool_runner`）
+
+即使节点未安装任何本地大模型（Thin-Hub 模式），云端主模型（如 Gemini Web）仍可通过 `tool_runner` 安全完成通用本地操作，甚至**现场编写、语法检查并注册新的可复用本地工具**（持久化在 `~/.kestreldock/tools/`）：
+
+- **只读探索 & 环境感知**（`/mcp` 与 `/mcp/ro` 均可用）：`sys_info`（探测本机 OS/CPU/内存/磁盘及可用运行时）、`fs_list`、`fs_read`、`fs_find`、`repo_snapshot`、`rg_search`、`git_diff_bundle`、`local_rag_retrieve`、`office_extract`、`custom_tool_list`
+- **零模型 OOXML 直出**：`office_create_pptx`、`office_create_docx`、`office_create_xlsx`
+- **受控写入 & 终端执行**（仅全权限 `/mcp`，自动受 `allowed_workspaces` 与高危命令拦截保护，`/mcp/ro` 硬禁止）：`fs_write`、`fs_edit`、`fs_mkdir`、`shell_exec`
+- **云端指导本地自扩展工具**：`custom_tool_create`（支持 `node`/`python`/`bash`，自动执行语法校验）、`custom_tool_run`（通过 `$KDK_TOOL_ARGS` / `stdin` 传参，脚本写入 `$KDK_ARTIFACTS_DIR` 的任意文件自动登记为可下载产物）、`custom_tool_delete`（CLI 可用 `kdk tool list|show|remove` 管理）
+
 ### 编程开发与受控审批流（`coding` & `general` 角色组）
 
 ```bash

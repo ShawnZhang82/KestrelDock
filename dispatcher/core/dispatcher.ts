@@ -155,6 +155,7 @@ export class KestrelDockDispatcher {
       createDefaultAdapters(this.stateStore, {
         gracefulKillMs: this.config.dispatcher.gracefulKillTimeoutMs,
         workerRegistry: this.workerRegistry,
+        customToolsDir: this.config.paths.customToolsDir,
       });
     this.validator = new ResultSchemaValidator();
     this.scheduler = new TaskScheduler(

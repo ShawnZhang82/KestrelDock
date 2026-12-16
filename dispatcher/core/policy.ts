@@ -3,6 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DispatchRequest, InferenceBackend, RoleDefinition } from './types.js';
 
+export const MUTATING_DETERMINISTIC_TOOLS = new Set([
+  'fs_write',
+  'fs_edit',
+  'fs_mkdir',
+  'shell_exec',
+  'custom_tool_create',
+  'custom_tool_run',
+  'custom_tool_delete',
+]);
+
 export class PolicyViolationError extends Error {
   public readonly code: string;
   public readonly violations: string[];
@@ -270,11 +280,18 @@ export function validateDispatchRequest(
     }
 
     // If role is tool_worker, verify requested tool is in role.tools allowlist
+    // and enforce hard read-only isolation for mutating/shell tools on /mcp/ro
     if (role.adapter === 'tool_worker' && typeof inp['tool'] === 'string') {
       if (!role.tools.includes(inp['tool'])) {
         throw new PolicyViolationError(
           'tool_not_allowed',
           `Tool '${inp['tool']}' is not in role '${role.name}' allowlist: [${role.tools.join(', ')}]`,
+        );
+      }
+      if (options.readOnlyMode && MUTATING_DETERMINISTIC_TOOLS.has(inp['tool'])) {
+        throw new PolicyViolationError(
+          'readonly_endpoint_violation',
+          `Tool '${inp['tool']}' mutates local state or runs shell commands and is blocked on read-only endpoints`,
         );
       }
     }

@@ -13,6 +13,7 @@ export function createDefaultAdapters(
     piBinary?: string;
     gracefulKillMs?: number;
     workerRegistry?: WorkerRegistry;
+    customToolsDir?: string;
   } = {},
 ): Map<WorkerAdapterName, WorkerAdapter> {
   const genericAdapter = new GenericAgentAdapter(stateStore);
@@ -21,7 +22,7 @@ export function createDefaultAdapters(
     fallbackAdapter: genericAdapter,
   });
   const map = new Map<WorkerAdapterName, WorkerAdapter>();
-  map.set('tool_worker', new ToolWorkerAdapter(stateStore));
+  map.set('tool_worker', new ToolWorkerAdapter(stateStore, { customToolsDir: options.customToolsDir }));
   map.set('pi_worker', piAdapter);
   map.set('generic_agent', genericAdapter);
   map.set('hybrid_two_stage', new HybridTwoStageAdapter(stateStore, piAdapter, options));

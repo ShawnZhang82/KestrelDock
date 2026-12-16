@@ -1,7 +1,18 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import {
+  assertSafeShellCommand,
+  CustomToolRegistry,
+  runBoundedSubprocess,
+  sanitizeUserEnv,
+  type CustomToolRuntime,
+} from '../core/custom-tools.js';
+import { detectDeviceInfo } from '../core/device-identity.js';
+import { PolicyViolationError } from '../core/policy.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
   ArtifactEntry,
@@ -265,6 +276,7 @@ export async function runDeterministicTool(
     baseRevision?: string;
     paths?: string[];
     toolArgs?: Record<string, unknown>;
+    customToolsDir?: string;
     signal?: AbortSignal;
   },
 ): Promise<DeterministicToolRunResult> {
@@ -458,6 +470,70 @@ export async function runDeterministicTool(
         artifacts: [artifact],
       };
     }
+
+    case 'fs_list':
+      return runFsList(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {});
+
+    case 'fs_read':
+      return runFsRead(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {});
+
+    case 'fs_find':
+      return runFsFind(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {});
+
+    case 'fs_write':
+      return runFsWrite(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {});
+
+    case 'fs_edit':
+      return runFsEdit(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {});
+
+    case 'fs_mkdir':
+      return runFsMkdir(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {});
+
+    case 'shell_exec':
+      return runShellExec(
+        options.workdir,
+        options.runId,
+        options.stateStore,
+        options.toolArgs ?? {},
+        options.signal,
+      );
+
+    case 'sys_info':
+      return runSysInfo(
+        options.workdir,
+        options.runId,
+        options.stateStore,
+        options.customToolsDir,
+      );
+
+    case 'custom_tool_list':
+      return runCustomToolList(options.runId, options.stateStore, options.customToolsDir);
+
+    case 'custom_tool_create':
+      return runCustomToolCreate(
+        options.runId,
+        options.stateStore,
+        options.toolArgs ?? {},
+        options.customToolsDir,
+      );
+
+    case 'custom_tool_run':
+      return runCustomToolRun(
+        options.workdir,
+        options.runId,
+        options.stateStore,
+        options.toolArgs ?? {},
+        options.customToolsDir,
+        options.signal,
+      );
+
+    case 'custom_tool_delete':
+      return runCustomToolDelete(
+        options.runId,
+        options.stateStore,
+        options.toolArgs ?? {},
+        options.customToolsDir,
+      );
 
     default:
       throw new Error(`Unsupported deterministic tool: '${toolName}'`);
@@ -772,13 +848,642 @@ async function runOfficeExtract(
   };
 }
 
+// ============================================================================
+// Universal Zero-Model Local Tools: Filesystem, Terminal Shell, System Info,
+// and Cloud-Guided Reusable Custom Local Tools
+// ============================================================================
+
+function resolveConfinedPath(workdir: string, relOrAbs: string, allowNonExistent = false): string {
+  const rootReal = fs.existsSync(workdir) ? fs.realpathSync(workdir) : path.resolve(workdir);
+  const candidate = path.isAbsolute(relOrAbs)
+    ? path.resolve(relOrAbs)
+    : path.resolve(rootReal, relOrAbs || '.');
+
+  const checkWithin = (resolved: string) => {
+    const prefix = rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`;
+    if (resolved !== rootReal && !resolved.startsWith(prefix)) {
+      throw new PolicyViolationError(
+        'path_traversal_blocked',
+        `Path '${relOrAbs}' escapes allowed workspace '${rootReal}'`,
+      );
+    }
+  };
+
+  if (fs.existsSync(candidate)) {
+    const real = fs.realpathSync(candidate);
+    checkWithin(real);
+    return real;
+  }
+  if (!allowNonExistent) {
+    checkWithin(candidate);
+    return candidate;
+  }
+  // Walk up to nearest existing ancestor to prevent symlink escape on new file creation
+  let ancestor = path.dirname(candidate);
+  while (ancestor !== path.dirname(ancestor) && !fs.existsSync(ancestor)) {
+    ancestor = path.dirname(ancestor);
+  }
+  if (fs.existsSync(ancestor)) {
+    const realAncestor = fs.realpathSync(ancestor);
+    checkWithin(realAncestor);
+  }
+  checkWithin(candidate);
+  return candidate;
+}
+
+function guessMimeFromExt(filename: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  const map: Record<string, string> = {
+    '.md': 'text/markdown; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
+    '.log': 'text/plain; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.csv': 'text/csv; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.pdf': 'application/pdf',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  };
+  return map[ext] ?? 'application/octet-stream';
+}
+
+async function runFsList(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+): Promise<DeterministicToolRunResult> {
+  const relPath = typeof args['path'] === 'string' ? args['path'] : '.';
+  const recursive = Boolean(args['recursive']);
+  const maxEntries = Math.min(
+    Math.max(typeof args['max_entries'] === 'number' ? Math.round(args['max_entries']) : 200, 1),
+    1000,
+  );
+  const targetDir = resolveConfinedPath(workdir, relPath);
+  const rows: Array<{ path: string; type: 'dir' | 'file' | 'other'; size: number }> = [];
+
+  const walk = async (dir: string) => {
+    if (rows.length >= maxEntries) return;
+    const entries = await fsp.readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (rows.length >= maxEntries) break;
+      if (ent.name === '.git' || ent.name === 'node_modules') continue;
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(workdir, full) || '.';
+      if (ent.isDirectory()) {
+        rows.push({ path: `${rel}/`, type: 'dir', size: 0 });
+        if (recursive) await walk(full);
+      } else if (ent.isFile()) {
+        const st = await fsp.stat(full).catch(() => null);
+        rows.push({ path: rel, type: 'file', size: st?.size ?? 0 });
+      } else {
+        rows.push({ path: rel, type: 'other', size: 0 });
+      }
+    }
+  };
+  await walk(targetDir);
+
+  const md = [
+    `# Directory Listing (${relPath})`,
+    '',
+    ...rows.map((r) => `- \`${r.path}\` (${r.type}${r.type === 'file' ? `, ${r.size} bytes` : ''})`),
+  ].join('\n');
+  const artifact = await stateStore.writeArtifact(runId, 'fs-list.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'fs_list',
+    ok: true,
+    summary: `Listed ${rows.length} entries in '${relPath}'.`,
+    contextMarkdown: md,
+    stats: { path: relPath, count: rows.length, entries: rows.slice(0, 60) },
+    artifacts: [artifact],
+  };
+}
+
+async function runFsRead(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+): Promise<DeterministicToolRunResult> {
+  const relPath = typeof args['path'] === 'string' ? args['path'].trim() : '';
+  if (!relPath) throw new Error('fs_read requires tool_args.path');
+  const fullPath = resolveConfinedPath(workdir, relPath);
+  const raw = await fsp.readFile(fullPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const startLine = Math.max(
+    typeof args['start_line'] === 'number' ? Math.round(args['start_line']) : 1,
+    1,
+  );
+  const endLine = Math.min(
+    typeof args['end_line'] === 'number' ? Math.round(args['end_line']) : lines.length,
+    lines.length,
+  );
+  const maxChars = Math.min(
+    Math.max(typeof args['max_chars'] === 'number' ? Math.round(args['max_chars']) : 32000, 256),
+    128000,
+  );
+  const sliced = lines.slice(startLine - 1, endLine).join('\n');
+  const truncated = sliced.length > maxChars;
+  const content = truncated ? `${sliced.slice(0, maxChars)}\n... [truncated]` : sliced;
+  const artifact = await stateStore.writeArtifact(
+    runId,
+    'fs-read.txt',
+    content,
+    'text/plain; charset=utf-8',
+  );
+  return {
+    tool: 'fs_read',
+    ok: true,
+    summary: `Read '${relPath}' (lines ${startLine}-${endLine} of ${lines.length}, ${content.length} chars).`,
+    contextMarkdown: content,
+    stats: {
+      path: relPath,
+      total_lines: lines.length,
+      start_line: startLine,
+      end_line: endLine,
+      truncated,
+      preview: content.slice(0, 4000),
+    },
+    artifacts: [artifact],
+  };
+}
+
+async function runFsFind(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+): Promise<DeterministicToolRunResult> {
+  const relPath = typeof args['path'] === 'string' ? args['path'] : '.';
+  const pattern = typeof args['pattern'] === 'string' ? args['pattern'].trim().toLowerCase() : '';
+  const ext = typeof args['ext'] === 'string' ? args['ext'].trim().toLowerCase() : '';
+  const maxResults = Math.min(
+    Math.max(typeof args['max_results'] === 'number' ? Math.round(args['max_results']) : 200, 1),
+    1000,
+  );
+  const rootDir = resolveConfinedPath(workdir, relPath);
+  const matches: string[] = [];
+
+  const walk = async (dir: string) => {
+    if (matches.length >= maxResults) return;
+    const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const ent of entries) {
+      if (matches.length >= maxResults) break;
+      if (RAG_SKIP_DIRS.has(ent.name)) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        await walk(full);
+      } else if (ent.isFile()) {
+        const rel = path.relative(workdir, full);
+        const lower = rel.toLowerCase();
+        const extMatch = !ext || lower.endsWith(ext.startsWith('.') ? ext : `.${ext}`);
+        const patMatch = !pattern || lower.includes(pattern);
+        if (extMatch && patMatch) matches.push(rel);
+      }
+    }
+  };
+  await walk(rootDir);
+  matches.sort();
+
+  const md = [`# File Search Results (${matches.length})`, '', ...matches.map((m) => `- \`${m}\``)].join('\n');
+  const artifact = await stateStore.writeArtifact(runId, 'fs-find.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'fs_find',
+    ok: true,
+    summary: `Found ${matches.length} matching file(s).`,
+    contextMarkdown: md,
+    stats: { count: matches.length, matches: matches.slice(0, 100) },
+    artifacts: [artifact],
+  };
+}
+
+async function runFsWrite(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+): Promise<DeterministicToolRunResult> {
+  const relPath = typeof args['path'] === 'string' ? args['path'].trim() : '';
+  if (!relPath) throw new Error('fs_write requires tool_args.path');
+  if (typeof args['content'] !== 'string') throw new Error('fs_write requires string tool_args.content');
+  const append = Boolean(args['append']);
+  const fullPath = resolveConfinedPath(workdir, relPath, true);
+  await fsp.mkdir(path.dirname(fullPath), { recursive: true });
+  if (append) {
+    await fsp.appendFile(fullPath, args['content'], 'utf8');
+  } else {
+    await fsp.writeFile(fullPath, args['content'], 'utf8');
+  }
+  const bytes = Buffer.byteLength(args['content'], 'utf8');
+  const sha = createHash('sha256').update(args['content'], 'utf8').digest('hex').slice(0, 12);
+  const md = `# File Written\n\n- Path: \`${relPath}\`\n- Mode: ${append ? 'append' : 'write'}\n- Bytes: ${bytes}\n- SHA-256: ${sha}`;
+  const artifact = await stateStore.writeArtifact(runId, 'fs-write.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'fs_write',
+    ok: true,
+    summary: `${append ? 'Appended to' : 'Wrote'} '${relPath}' (${bytes} bytes).`,
+    contextMarkdown: md,
+    stats: { path: relPath, bytes, append, sha256: sha },
+    artifacts: [artifact],
+  };
+}
+
+async function runFsEdit(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+): Promise<DeterministicToolRunResult> {
+  const relPath = typeof args['path'] === 'string' ? args['path'].trim() : '';
+  const target = typeof args['target'] === 'string' ? args['target'] : '';
+  const replacement = typeof args['replacement'] === 'string' ? args['replacement'] : '';
+  const replaceAll = Boolean(args['replace_all']);
+  if (!relPath || !target) throw new Error('fs_edit requires tool_args.path and non-empty tool_args.target');
+
+  const fullPath = resolveConfinedPath(workdir, relPath);
+  const original = await fsp.readFile(fullPath, 'utf8');
+  if (!original.includes(target)) {
+    throw new Error(`Target text not found in '${relPath}'`);
+  }
+  const occurrences = original.split(target).length - 1;
+  const updated = replaceAll ? original.split(target).join(replacement) : original.replace(target, replacement);
+  await fsp.writeFile(fullPath, updated, 'utf8');
+  const count = replaceAll ? occurrences : 1;
+  const md = `# File Edited\n\n- Path: \`${relPath}\`\n- Replacements: ${count}`;
+  const artifact = await stateStore.writeArtifact(runId, 'fs-edit.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'fs_edit',
+    ok: true,
+    summary: `Edited '${relPath}' (${count} replacement(s)).`,
+    contextMarkdown: md,
+    stats: { path: relPath, replacements: count },
+    artifacts: [artifact],
+  };
+}
+
+async function runFsMkdir(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+): Promise<DeterministicToolRunResult> {
+  const relPath = typeof args['path'] === 'string' ? args['path'].trim() : '';
+  if (!relPath) throw new Error('fs_mkdir requires tool_args.path');
+  const fullPath = resolveConfinedPath(workdir, relPath, true);
+  await fsp.mkdir(fullPath, { recursive: true });
+  const md = `# Directory Created\n\n- Path: \`${relPath}\``;
+  const artifact = await stateStore.writeArtifact(runId, 'fs-mkdir.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'fs_mkdir',
+    ok: true,
+    summary: `Created directory '${relPath}'.`,
+    contextMarkdown: md,
+    stats: { path: relPath },
+    artifacts: [artifact],
+  };
+}
+
+async function runShellExec(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<DeterministicToolRunResult> {
+  const command = typeof args['command'] === 'string' ? args['command'].trim() : '';
+  assertSafeShellCommand(command);
+
+  const subdir = typeof args['subdir'] === 'string' && args['subdir'].trim() ? args['subdir'].trim() : '.';
+  const cwd = resolveConfinedPath(workdir, subdir);
+  const timeoutSec = Math.min(
+    Math.max(typeof args['timeout_seconds'] === 'number' ? Math.round(args['timeout_seconds']) : 30, 1),
+    120,
+  );
+  const stdin = typeof args['stdin'] === 'string' ? args['stdin'] : undefined;
+  const extraEnv = sanitizeUserEnv(args['env'] as Record<string, unknown> | undefined);
+
+  const shellBin = process.platform === 'win32' ? 'cmd.exe' : 'bash';
+  const shellArgs = process.platform === 'win32' ? ['/c', command] : ['-lc', command];
+
+  const res = await runBoundedSubprocess({
+    command: shellBin,
+    args: shellArgs,
+    cwd,
+    env: {
+      KDK_WORKSPACE: workdir,
+      KDK_ARTIFACTS_DIR: stateStore.getArtifactsDir(runId),
+      ...extraEnv,
+    },
+    stdin,
+    timeoutMs: timeoutSec * 1000,
+    signal,
+  });
+
+  const combinedLog = [
+    `$ ${command}`,
+    `# cwd: ${cwd}`,
+    `# exit_code: ${res.exitCode} | timed_out: ${res.timedOut} | duration_ms: ${res.durationMs}`,
+    '',
+    '--- STDOUT ---',
+    res.stdout || '(empty)',
+    ...(res.stderr ? ['', '--- STDERR ---', res.stderr] : []),
+  ].join('\n');
+
+  const artifact = await stateStore.writeArtifact(
+    runId,
+    'shell-output.log',
+    combinedLog,
+    'text/plain; charset=utf-8',
+  );
+
+  return {
+    tool: 'shell_exec',
+    ok: res.ok,
+    summary: res.timedOut
+      ? `Command timed out after ${timeoutSec}s: ${command.slice(0, 80)}`
+      : `Command exited with code ${res.exitCode} in ${res.durationMs}ms.`,
+    contextMarkdown: combinedLog,
+    stats: {
+      command,
+      cwd,
+      exit_code: res.exitCode,
+      timed_out: res.timedOut,
+      duration_ms: res.durationMs,
+      truncated: res.truncated,
+      stdout_preview: res.stdout.slice(0, 4000),
+      stderr_preview: res.stderr.slice(0, 2000),
+    },
+    artifacts: [artifact],
+  };
+}
+
+async function runSysInfo(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  customToolsDir?: string,
+): Promise<DeterministicToolRunResult> {
+  const device = detectDeviceInfo();
+  const candidates = [
+    'node',
+    'npm',
+    'python3',
+    'pip3',
+    'git',
+    'bash',
+    'curl',
+    'rg',
+    'jq',
+    'docker',
+    'ffmpeg',
+    'libreoffice',
+    'pandoc',
+    'tailscale',
+    'cloudflared',
+  ];
+  const runtimes: Record<string, string | null> = {};
+  await Promise.all(
+    candidates.map(async (bin) => {
+      const check = await execSafe(process.platform === 'win32' ? 'where' : 'which', [bin], workdir, undefined, 3000);
+      runtimes[bin] = check.ok ? check.stdout.split(/\r?\n/)[0]?.trim() || bin : null;
+    }),
+  );
+  const availableBins = Object.entries(runtimes)
+    .filter(([, p]) => Boolean(p))
+    .map(([b]) => b)
+    .sort();
+  const dfRes = process.platform !== 'win32'
+    ? await execSafe('df', ['-h', workdir], workdir, undefined, 3000)
+    : { ok: false, stdout: '' };
+  const customTools = new CustomToolRegistry(customToolsDir).listTools();
+
+  const md = [
+    '# Local Node System Info',
+    '',
+    `- Hostname: \`${device.hostname}\` (fingerprint=\`${device.device_fingerprint}\`)`,
+    `- OS / Arch: \`${device.platform}/${device.arch}\` (${device.os_release})`,
+    `- CPU / RAM: ${device.cpu_model} · ${device.cpu_cores} cores · ${device.memory_total_gb} GB RAM`,
+    `- GPU / Profile: ${device.gpu_hint} · \`${device.detected_profile}\``,
+    `- Workspace: \`${workdir}\``,
+    `- Available Runtimes (${availableBins.length}): ${availableBins.join(', ') || '(none)'}`,
+    `- Registered Custom Local Tools (${customTools.length}): ${customTools.map((t) => `${t.name}(${t.runtime})`).join(', ') || '(none)'}`,
+    ...(dfRes.ok ? ['', '## Disk Space', '```', dfRes.stdout.trim(), '```'] : []),
+  ].join('\n');
+
+  const artifact = await stateStore.writeArtifact(runId, 'sys-info.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'sys_info',
+    ok: true,
+    summary: `${device.hostname} (${device.platform}/${device.arch}, ${device.cpu_cores}c/${device.memory_total_gb}GB): ${availableBins.length} runtimes available, ${customTools.length} custom local tool(s).`,
+    contextMarkdown: md,
+    stats: {
+      device,
+      available_runtimes: availableBins,
+      runtimes,
+      custom_tools: customTools.map((t) => ({ name: t.name, runtime: t.runtime, description: t.description })),
+    },
+    artifacts: [artifact],
+  };
+}
+
+async function runCustomToolList(
+  runId: string,
+  stateStore: StateStore,
+  customToolsDir?: string,
+): Promise<DeterministicToolRunResult> {
+  const reg = new CustomToolRegistry(customToolsDir);
+  const tools = reg.listTools();
+  const md = [
+    `# Custom Local Tools (${tools.length})`,
+    '',
+    `Directory: \`${reg.toolsDir}\``,
+    '',
+    ...(tools.length === 0
+      ? ['No custom local tools registered yet. Use `custom_tool_create` to author and register a reusable Node.js, Python, or Bash tool.']
+      : tools.map(
+          (t) =>
+            `- **\`${t.name}\`** [${t.runtime}, timeout=${t.timeout_seconds}s]: ${t.description}`,
+        )),
+  ].join('\n');
+  const artifact = await stateStore.writeArtifact(runId, 'custom-tools.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'custom_tool_list',
+    ok: true,
+    summary: `Found ${tools.length} registered custom local tool(s).`,
+    contextMarkdown: md,
+    stats: { tools_dir: reg.toolsDir, count: tools.length, tools },
+    artifacts: [artifact],
+  };
+}
+
+async function runCustomToolCreate(
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+  customToolsDir?: string,
+): Promise<DeterministicToolRunResult> {
+  const name = typeof args['name'] === 'string' ? args['name'] : '';
+  const description = typeof args['description'] === 'string' ? args['description'] : '';
+  const runtime = (typeof args['runtime'] === 'string' ? args['runtime'].trim().toLowerCase() : 'node') as CustomToolRuntime;
+  const code = typeof args['code'] === 'string' ? args['code'] : '';
+  const inputSchema =
+    args['input_schema'] && typeof args['input_schema'] === 'object' && !Array.isArray(args['input_schema'])
+      ? (args['input_schema'] as Record<string, unknown>)
+      : undefined;
+  const timeoutSeconds = typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : 60;
+  const overwrite = args['overwrite'] !== false;
+
+  const reg = new CustomToolRegistry(customToolsDir);
+  const created = await reg.createTool({
+    name,
+    description,
+    runtime,
+    code,
+    input_schema: inputSchema,
+    timeout_seconds: timeoutSeconds,
+    overwrite,
+  });
+
+  const md = [
+    `# Custom Local Tool Registered: \`${created.name}\``,
+    '',
+    `- Runtime: \`${created.runtime}\``,
+    `- Script: \`${created.script_path}\``,
+    `- Description: ${created.description}`,
+    `- Timeout: ${created.timeout_seconds}s`,
+    '',
+    `Run anytime via \`dispatch_task(role="tool_runner", inputs={ tool: "custom_tool_run", tool_args: { name: "${created.name}", args: { ... } } })\`.`,
+  ].join('\n');
+  const artifact = await stateStore.writeArtifact(runId, 'custom-tool-created.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'custom_tool_create',
+    ok: true,
+    summary: `Registered and syntax-verified custom ${created.runtime} tool '${created.name}'.`,
+    contextMarkdown: md,
+    stats: { tool: created },
+    artifacts: [artifact],
+  };
+}
+
+async function runCustomToolRun(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+  customToolsDir?: string,
+  signal?: AbortSignal,
+): Promise<DeterministicToolRunResult> {
+  const name = typeof args['name'] === 'string' ? args['name'].trim() : '';
+  if (!name) throw new Error('custom_tool_run requires tool_args.name');
+  const toolInput =
+    args['args'] && typeof args['args'] === 'object' && !Array.isArray(args['args'])
+      ? (args['args'] as Record<string, unknown>)
+      : {};
+  const timeoutSeconds = typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : undefined;
+
+  const reg = new CustomToolRegistry(customToolsDir);
+  const artifactsDir = stateStore.getArtifactsDir(runId);
+  const { tool, exec, createdArtifactFiles } = await reg.runTool(name, {
+    workdir,
+    artifactsDir,
+    args: toolInput,
+    timeoutSeconds,
+    signal,
+  });
+
+  const artifacts: ArtifactEntry[] = [];
+  for (const fileName of createdArtifactFiles) {
+    const full = path.join(artifactsDir, fileName);
+    const buf = await fsp.readFile(full).catch(() => null);
+    if (!buf) continue;
+    artifacts.push({
+      name: fileName,
+      relativePath: path.posix.join('artifacts', fileName),
+      mimeType: guessMimeFromExt(fileName),
+      sizeBytes: buf.byteLength,
+      sha256: createHash('sha256').update(buf).digest('hex'),
+    });
+  }
+
+  const logText = [
+    `# Custom Tool Execution: ${tool.name} (${tool.runtime})`,
+    `# exit_code: ${exec.exitCode} | timed_out: ${exec.timedOut} | duration_ms: ${exec.durationMs}`,
+    ...(createdArtifactFiles.length > 0 ? [`# artifacts_created: ${createdArtifactFiles.join(', ')}`] : []),
+    '',
+    '--- STDOUT ---',
+    exec.stdout || '(empty)',
+    ...(exec.stderr ? ['', '--- STDERR ---', exec.stderr] : []),
+  ].join('\n');
+
+  const logArt = await stateStore.writeArtifact(
+    runId,
+    `custom-tool-${tool.name}.log`,
+    logText,
+    'text/plain; charset=utf-8',
+  );
+  artifacts.push(logArt);
+
+  return {
+    tool: 'custom_tool_run',
+    ok: exec.ok,
+    summary: exec.ok
+      ? `Custom tool '${tool.name}' succeeded in ${exec.durationMs}ms${createdArtifactFiles.length > 0 ? ` (produced ${createdArtifactFiles.join(', ')})` : ''}.`
+      : `Custom tool '${tool.name}' exited with code ${exec.exitCode}${exec.timedOut ? ' (timed out)' : ''}.`,
+    contextMarkdown: logText,
+    stats: {
+      name: tool.name,
+      runtime: tool.runtime,
+      exit_code: exec.exitCode,
+      timed_out: exec.timedOut,
+      duration_ms: exec.durationMs,
+      created_artifacts: createdArtifactFiles,
+      stdout_preview: exec.stdout.slice(0, 4000),
+      stderr_preview: exec.stderr.slice(0, 2000),
+    },
+    artifacts,
+  };
+}
+
+async function runCustomToolDelete(
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+  customToolsDir?: string,
+): Promise<DeterministicToolRunResult> {
+  const name = typeof args['name'] === 'string' ? args['name'].trim() : '';
+  if (!name) throw new Error('custom_tool_delete requires tool_args.name');
+  const reg = new CustomToolRegistry(customToolsDir);
+  const deleted = await reg.deleteTool(name);
+  const md = deleted
+    ? `# Custom Tool Deleted\n\n- Deleted \`${name}\`.`
+    : `# Custom Tool Not Found\n\n- Tool \`${name}\` does not exist.`;
+  const artifact = await stateStore.writeArtifact(runId, 'custom-tool-deleted.md', md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'custom_tool_delete',
+    ok: deleted,
+    summary: deleted ? `Deleted custom local tool '${name}'.` : `Custom local tool '${name}' not found.`,
+    contextMarkdown: md,
+    stats: { name, deleted },
+    artifacts: [artifact],
+  };
+}
+
 export class ToolWorkerAdapter implements WorkerAdapter {
   public readonly name = 'tool_worker' as const;
   public readonly kind = 'tool' as const;
   private readonly stateStore: StateStore;
+  private readonly customToolsDir?: string;
 
-  constructor(stateStore: StateStore) {
+  constructor(stateStore: StateStore, options: { customToolsDir?: string } = {}) {
     this.stateStore = stateStore;
+    this.customToolsDir = options.customToolsDir;
   }
 
   public async execute(ctx: WorkerExecutionContext): Promise<WorkerExecutionOutput> {
@@ -803,6 +1508,7 @@ export class ToolWorkerAdapter implements WorkerAdapter {
       paths: ctx.request.inputs?.paths,
       toolArgs: ctx.request.inputs?.tool_args,
       task: ctx.request.task,
+      customToolsDir: this.customToolsDir,
       signal: ctx.signal,
     });
 
