@@ -1,13 +1,13 @@
 version: 3
 
 paths:
-  user_data_dir: ~/.KestrelDock
-  runs_dir: ~/.KestrelDock/runs
-  outputs_dir: ~/.KestrelDock/outputs
-  conversations_dir: ~/.KestrelDock/conversations
-  workspaces_dir: ~/.KestrelDock/workspaces
+  user_data_dir: ~/.kestreldock
+  runs_dir: ~/.kestreldock/runs
+  outputs_dir: ~/.kestreldock/outputs
+  conversations_dir: ~/.kestreldock/conversations
+  workspaces_dir: ~/.kestreldock/workspaces
   roles_registry: ./roles/registry.yaml
-  sqlite_db: ~/.KestrelDock/runs/state.sqlite
+  sqlite_db: ~/.kestreldock/runs/state.sqlite
 
 dispatcher:
   default_profile: auto

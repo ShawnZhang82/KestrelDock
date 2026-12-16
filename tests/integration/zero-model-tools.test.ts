@@ -284,13 +284,13 @@ console.log(JSON.stringify({ ok: true, label, value, file: 'badge.svg' }));
     const svgChunk = await dispatcher!.getArtifact(ran.run_id, 'badge.svg');
     assert.ok(svgChunk.content.includes('Winter: 2026'));
 
-    // Verify ~/.KestrelDock default path resolution & mirrored output/conversation export
+    // Verify ~/.kestreldock default path resolution & mirrored output/conversation export
     const defaultCfg = loadConfig({ projectRoot: PROJECT_ROOT });
-    assert.equal(defaultCfg.paths.userDataDir, path.join(os.homedir(), '.KestrelDock'));
-    assert.equal(defaultCfg.paths.outputsDir, path.join(os.homedir(), '.KestrelDock', 'outputs'));
+    assert.equal(defaultCfg.paths.userDataDir, path.join(os.homedir(), '.kestreldock'));
+    assert.equal(defaultCfg.paths.outputsDir, path.join(os.homedir(), '.kestreldock', 'outputs'));
     assert.equal(
       defaultCfg.paths.conversationsDir,
-      path.join(os.homedir(), '.KestrelDock', 'conversations'),
+      path.join(os.homedir(), '.kestreldock', 'conversations'),
     );
     assert.ok(ran.output_files?.some((p) => p.endsWith(`${ran.run_id}_badge.svg`)));
     assert.ok(ran.conversation_log && ran.conversation_log.endsWith(`${ran.run_id}.md`));

@@ -101,7 +101,7 @@ Commands:
     tool list                 List all registered custom local tools
     tool show <name>          Show custom tool metadata and source code
     tool remove <name>        Delete a registered custom local tool
-  outputs [--limit <n>]       List recent task outputs and conversation logs saved in ~/.KestrelDock/
+  outputs [--limit <n>]       List recent task outputs and conversation logs saved in ~/.kestreldock/
   node <subcommand>           Manage federated remote KestrelDock compute nodes (~/.kestreldock/nodes.yaml)
     node list                 List local node + all remote compute nodes with live pressure, slots, and latency
     node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)

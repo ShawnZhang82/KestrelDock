@@ -61,13 +61,13 @@ const ConcurrencySchema = z.object({
 const SystemBaseSchema = z.object({
   version: z.literal(3),
   paths: z.object({
-    user_data_dir: z.string().default('~/.KestrelDock'),
-    runs_dir: z.string().default('~/.KestrelDock/runs'),
-    outputs_dir: z.string().default('~/.KestrelDock/outputs'),
-    conversations_dir: z.string().default('~/.KestrelDock/conversations'),
-    workspaces_dir: z.string().default('~/.KestrelDock/workspaces'),
+    user_data_dir: z.string().default('~/.kestreldock'),
+    runs_dir: z.string().default('~/.kestreldock/runs'),
+    outputs_dir: z.string().default('~/.kestreldock/outputs'),
+    conversations_dir: z.string().default('~/.kestreldock/conversations'),
+    workspaces_dir: z.string().default('~/.kestreldock/workspaces'),
     roles_registry: z.string().default('./roles/registry.yaml'),
-    sqlite_db: z.string().default('~/.KestrelDock/runs/state.sqlite'),
+    sqlite_db: z.string().default('~/.kestreldock/runs/state.sqlite'),
   }),
   dispatcher: z.object({
     default_profile: z.string().default('auto'),

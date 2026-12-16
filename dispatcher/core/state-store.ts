@@ -290,7 +290,7 @@ export class StateStore {
         '',
         task.summary ?? (task.errorMessage ? `Error (${task.errorCode ?? 'error'}): ${task.errorMessage}` : '(no summary)'),
         '',
-        `## Output Files (Quick Access in ~/.KestrelDock/outputs)`,
+        `## Output Files (Quick Access in ~/.kestreldock/outputs)`,
         '',
         ...(exportedPaths.length > 0
           ? exportedPaths.map(
