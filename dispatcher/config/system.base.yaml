@@ -5,6 +5,7 @@ paths:
   runs_dir: ~/.kestreldock/runs
   outputs_dir: ~/.kestreldock/outputs
   conversations_dir: ~/.kestreldock/conversations
+  projects_dir: ~/.kestreldock/projects
   workspaces_dir: ~/.kestreldock/workspaces
   roles_registry: ./roles/registry.yaml
   sqlite_db: ~/.kestreldock/runs/state.sqlite

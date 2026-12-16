@@ -275,15 +275,19 @@ kdk dispatch --role office/gworkspace_assistant --task "整理为 Google Docs / 
 - **受控写入 & 终端执行**（仅全权限 `/mcp`，自动受 `allowed_workspaces` 与高危命令拦截保护，`/mcp/ro` 硬禁止）：`fs_write`、`fs_edit`、`fs_mkdir`、`shell_exec`
 - **云端指导本地自扩展工具**：`custom_tool_create`（支持 `node`/`python`/`bash`，自动执行语法校验）、`custom_tool_run`（通过 `$KDK_TOOL_ARGS` / `stdin` 传参，脚本写入 `$KDK_ARTIFACTS_DIR` 的任意文件自动登记为可下载产物）、`custom_tool_delete`（CLI 可用 `kdk tool list|show|remove` 管理）
 
-### 统一数据、对话记录与产出物目录（`~/.kestreldock/`）
+### 统一数据、日常会话与项目双模式目录（`~/.kestreldock/`）
 
-所有配置、自定义工具、对话任务记录与产出文件统一保存在用户主目录 **`~/.kestreldock/`**（数据子目录可通过 `KESTRELDOCK_DATA_DIR` 覆盖），在 Linux / macOS / Windows 保持完全一致的目录结构：
+KestrelDock 将工作流明确分为 **日常会话（Daily Session）** 与 **项目（Project）** 两类，所有配置与默认数据统一保存在 **`~/.kestreldock/`**：
 
-- `~/.kestreldock/outputs/YYYY-MM-DD/<run_id>_<文件名>`：任务产出物（`.pptx` / `.docx` / `.xlsx` / `.svg` / `.md` / `.log` 等）按日期归档的快捷目录；
-- `~/.kestreldock/conversations/YYYY-MM-DD/<run_id>.md`：每次对话/任务的提示词、摘要、结果与产出物绝对路径记录；
-- `~/.kestreldock/runs/<run_id>/`：完整运行审计日志（`request.json`、`events.jsonl`、`worker.log`、`result.json`、`artifacts/`）与任务数据库 `state.sqlite`；
-- `~/.kestreldock/tools/`、`roles/`、`gateway.yaml`、`nodes.yaml`：自定义工具、自定义角色与网关/节点配置（密钥文件默认 `0600` 权限）；
-- 本机随时可执行 `kdk outputs` 列出最近生成的产物与对话记录路径。
+- **日常会话模式**（默认，`dispatch_task` 不传 `project`）：
+  - `~/.kestreldock/outputs/YYYY-MM-DD/<run_id>_<文件名>`：临时任务产出物（`.pptx` / `.docx` / `.xlsx` / `.svg` / `.md` / `.log` 等）按日期归档；
+  - `~/.kestreldock/conversations/YYYY-MM-DD/<run_id>.md`：单次对话/任务摘要与产出物路径记录；
+- **项目模式**（通过 MCP `manage_project` 或 CLI `kdk project` 创建/绑定，并在 `dispatch_task` 中传 `project: "<id>"`）：
+  - **自动新建项目**：默认创建在 **`~/.kestreldock/projects/<project_id>/`**（也可指定自定义目录路径）；
+  - **绑定已有目录**：将任意在白名单内的已有项目目录（本地或远端算力节点如 `mac-m5`）登记到 `~/.kestreldock/projects.yaml`；
+  - **项目内沉淀**：交付物自动落入 `<project_dir>/outputs/`，项目会话记录存入 `<project_dir>/.kdk/conversations/`，并自动维护共享上下文 `<project_dir>/.kdk/PROJECT.md`（跨 Gemini / ChatGPT / Claude 无缝续接同一项目），还支持将日常会话一键升级为项目（`promote`）；
+- **全局审计与配置**：`~/.kestreldock/runs/`、`tools/`、`roles/`、`gateway.yaml`、`nodes.yaml`、`projects.yaml`；
+- 常用命令：`kdk outputs` · `kdk project list | create | attach | show | promote | archive | remove`。
 
 ### 编程开发与受控审批流（`coding` & `general` 角色组）
 

@@ -216,6 +216,66 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (pathname === '/api/projects') {
+        if (method === 'GET') {
+          const includeArchived =
+            url.searchParams.get('all') === '1' || url.searchParams.get('all') === 'true';
+          sendJson(res, 200, {
+            config_path: this.dispatcher.projectManager.configPath,
+            projects_dir: this.dispatcher.projectManager.projectsDir,
+            projects: this.dispatcher.projectManager.listProjects({ includeArchived }),
+          });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          try {
+            const action = typeof body['action'] === 'string' ? body['action'] : 'create';
+            const allowed = this.dispatcher.config.security.allowedWorkspaces;
+            if (action === 'attach') {
+              const attached = await this.dispatcher.projectManager.attachProject({
+                id: typeof body['id'] === 'string' ? body['id'] : undefined,
+                title: typeof body['title'] === 'string' ? body['title'] : undefined,
+                path: typeof body['path'] === 'string' ? body['path'] : '',
+                description: typeof body['description'] === 'string' ? body['description'] : undefined,
+                nodeId: typeof body['node_id'] === 'string' ? body['node_id'] : undefined,
+                allowedWorkspaces: allowed,
+              });
+              sendJson(res, 201, { project: attached });
+              return;
+            }
+            const created = await this.dispatcher.projectManager.createProject({
+              id: typeof body['id'] === 'string' ? body['id'] : undefined,
+              title: typeof body['title'] === 'string' ? body['title'] : '',
+              description: typeof body['description'] === 'string' ? body['description'] : undefined,
+              path: typeof body['path'] === 'string' ? body['path'] : undefined,
+              nodeId: typeof body['node_id'] === 'string' ? body['node_id'] : undefined,
+              gitInit: Boolean(body['git_init']),
+              allowedWorkspaces: allowed,
+            });
+            sendJson(res, 201, { project: created });
+            return;
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'project_save_failed',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+            return;
+          }
+        }
+      }
+
+      const projectDelMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
+      if (method === 'DELETE' && projectDelMatch?.[1]) {
+        const id = decodeURIComponent(projectDelMatch[1]);
+        const deleteFiles = url.searchParams.get('delete_files') === '1';
+        const out = await this.dispatcher.projectManager.deleteProject(id, { deleteFiles });
+        sendJson(res, out.deleted ? 200 : 404, out);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/nodes') {
         const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
         const data = await this.dispatcher.listNodes({ forceRefresh });

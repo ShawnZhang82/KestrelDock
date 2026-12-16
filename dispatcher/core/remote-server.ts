@@ -622,9 +622,13 @@ export class KestrelDockRemoteServer {
         ...(initialized.allowed_workspaces ?? []).map((p) => path.resolve(p)),
       ]),
     );
-    // Remote server NEVER defaults to unrestricted host filesystem access
-    this.allowedWorkspaces =
+    // Remote server NEVER defaults to unrestricted host filesystem access;
+    // always permits managed projects under `~/.kestreldock/projects` alongside explicit allowedWorkspaces.
+    const baseWorkspaces =
       mergedWorkspaces.length > 0 ? mergedWorkspaces : [path.resolve(dispatcher.config.projectRoot)];
+    this.allowedWorkspaces = Array.from(
+      new Set([...baseWorkspaces, path.resolve(dispatcher.config.paths.projectsDir)]),
+    );
 
     this.server = http.createServer((req, res) => {
       void this.handleRequest(req, res);

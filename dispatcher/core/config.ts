@@ -65,6 +65,7 @@ const SystemBaseSchema = z.object({
     runs_dir: z.string().default('~/.kestreldock/runs'),
     outputs_dir: z.string().default('~/.kestreldock/outputs'),
     conversations_dir: z.string().default('~/.kestreldock/conversations'),
+    projects_dir: z.string().default('~/.kestreldock/projects'),
     workspaces_dir: z.string().default('~/.kestreldock/workspaces'),
     roles_registry: z.string().default('./roles/registry.yaml'),
     sqlite_db: z.string().default('~/.kestreldock/runs/state.sqlite'),
@@ -128,6 +129,8 @@ export interface LoadedConfig {
     runsDir: string;
     outputsDir: string;
     conversationsDir: string;
+    projectsDir: string;
+    projectsFile: string;
     workspacesDir: string;
     rolesRegistry: string;
     userRolesDir: string;
@@ -321,6 +324,17 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
       conversationsDir: envDataDir
         ? path.join(userDataDir, 'conversations')
         : resolveConfiguredPath(projectRoot, base.paths.conversations_dir),
+      projectsDir: process.env['KESTRELDOCK_PROJECTS_DIR']
+        ? resolveConfiguredPath(projectRoot, process.env['KESTRELDOCK_PROJECTS_DIR'])
+        : envDataDir
+          ? path.join(userDataDir, 'projects')
+          : resolveConfiguredPath(projectRoot, base.paths.projects_dir),
+      projectsFile: path.resolve(
+        process.env['KESTRELDOCK_PROJECTS_FILE'] ??
+          (envDataDir
+            ? path.join(userDataDir, 'projects.yaml')
+            : path.join(os.homedir(), '.kestreldock', 'projects.yaml')),
+      ),
       workspacesDir: envDataDir
         ? path.join(userDataDir, 'workspaces')
         : resolveConfiguredPath(projectRoot, base.paths.workspaces_dir),

@@ -123,11 +123,12 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     assert.equal(storyboarder.adapter, 'generic_agent');
     assert.equal(storyboarder.result_schema, 'schemas/generic-report.json');
 
-    // MCP exposes list_roles + list_nodes + 7 core tools = 9 tools
+    // MCP exposes list_roles + list_nodes + manage_project + 7 core tools = 10 tools
     const mcpTools = buildMcpToolDefinitions(dispatcher!);
-    assert.equal(mcpTools.length, 9);
+    assert.equal(mcpTools.length, 10);
     assert.ok(mcpTools.some((t) => t.name === 'list_roles'));
     assert.ok(mcpTools.some((t) => t.name === 'list_nodes'));
+    assert.ok(mcpTools.some((t) => t.name === 'manage_project'));
   });
 
   it('dispatches a built-in domain role (copywriting/drafter) with default generic-report schema', async () => {

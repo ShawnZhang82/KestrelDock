@@ -28,6 +28,7 @@ export class PolicyViolationError extends Error {
 const ALLOWED_TOP_LEVEL_FIELDS = new Set([
   'role',
   'task',
+  'project',
   'target_node',
   'inputs',
   'constraints',
@@ -151,10 +152,20 @@ export function assertWorkspaceAllowed(
   }
 
   const home = os.homedir();
+  const managedProjectsDir = path.resolve(home, '.kestreldock', 'projects');
+  const managedProjectsReal = fs.existsSync(managedProjectsDir)
+    ? fs.realpathSync(managedProjectsDir)
+    : managedProjectsDir;
+
   for (const sub of SENSITIVE_HOME_SUBDIRS) {
     const sens = path.resolve(home, sub);
     const sensReal = fs.existsSync(sens) ? fs.realpathSync(sens) : sens;
     if (isPathWithinRoot(targetReal, sensReal)) {
+      // Allow managed user projects under ~/.kestreldock/projects/<...> while keeping
+      // ~/.kestreldock itself and all credential/config files (gateway.yaml, nodes.yaml, etc.) blocked.
+      if (sub === '.kestreldock' && isPathWithinRoot(targetReal, managedProjectsReal)) {
+        continue;
+      }
       throw new PolicyViolationError(
         'workspace_not_allowed',
         `Access to sensitive credential/config directory is forbidden: ${workspacePath}`,
@@ -387,6 +398,9 @@ export function validateDispatchRequest(
   const request: DispatchRequest = {
     role: record['role'].trim(),
     task: record['task'].trim(),
+    ...(typeof record['project'] === 'string' && record['project'].trim()
+      ? { project: record['project'].trim() }
+      : {}),
     target_node:
       typeof record['target_node'] === 'string' && record['target_node'].trim()
         ? record['target_node'].trim()

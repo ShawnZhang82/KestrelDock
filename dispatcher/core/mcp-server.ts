@@ -96,10 +96,74 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'manage_project',
+      description:
+        'Manage KestrelDock Projects vs. Daily Sessions. ' +
+        'Daily sessions (default when dispatch_task omits "project") archive files under ~/.kestreldock/{outputs,conversations}. ' +
+        'Projects bind a dedicated workspace directory (default auto-created under ~/.kestreldock/projects/<id>, or user-specified custom/existing directory) and optionally a target compute node, archiving deliverables to <project_dir>/outputs/ and shared project context to <project_dir>/.kdk/PROJECT.md.',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'get', 'create', 'attach', 'promote', 'archive', 'delete'],
+            description:
+              'list: list active projects; get: inspect project metadata & .kdk/PROJECT.md; ' +
+              'create: create a new project directory (under ~/.kestreldock/projects/<id> by default, or custom path); ' +
+              'attach: register an existing user directory as a project; ' +
+              'promote: promote a daily-session run_id into a project; archive/delete: archive or unregister a project.',
+          },
+          id: {
+            type: 'string',
+            description: 'Project ID slug (lowercase letters, digits, hyphens/underscores, e.g. "winter-deck").',
+          },
+          title: {
+            type: 'string',
+            description: 'Human-readable project title (required for create).',
+          },
+          description: {
+            type: 'string',
+            description: 'Optional project description or goals.',
+          },
+          path: {
+            type: 'string',
+            description:
+              'Optional absolute directory path. For attach: existing directory; for create: custom path (omit to create under ~/.kestreldock/projects/<id>).',
+          },
+          node_id: {
+            type: 'string',
+            description: 'Optional compute node that hosts this project directory (defaults to local node; e.g. "mac-m5").',
+          },
+          git_init: {
+            type: 'boolean',
+            default: false,
+            description: 'For create: initialize a git repository in the new project directory.',
+          },
+          run_id: {
+            type: 'string',
+            description: 'For promote: existing daily-session run_id to move/mirror into a project.',
+          },
+          include_archived: {
+            type: 'boolean',
+            default: false,
+            description: 'For list: include archived projects.',
+          },
+          delete_files: {
+            type: 'boolean',
+            default: false,
+            description: 'For delete: also remove directory on disk (only allowed for managed projects under ~/.kestreldock/projects/).',
+          },
+        },
+      },
+    },
+    {
       name: 'dispatch_task',
       description:
         `Submit a task to an enabled KestrelDock local role (${enabledGroups}). ` +
-        'Accepts canonical "group/role" (e.g. "coding/scout", "video/storyboarder") or unambiguous short role name ("scout"). ' +
+        'Supports two work modes: omit "project" for Daily Session mode (~/.kestreldock/{outputs,conversations}), or pass "project": "<id>" for Project mode (auto-binds project directory, node, <project_dir>/outputs/, and .kdk/PROJECT.md). ' +
+        'Accepts canonical "group/role" (e.g. "coding/scout", "office/slide_designer") or unambiguous short role name ("scout"). ' +
         'Supports optional wait_seconds (0-25s) long-polling. Role policy, soul, skills, tools, model, and sandbox are strictly locked by local config and cannot be overridden.',
       inputSchema: {
         type: 'object',
@@ -113,6 +177,11 @@ export function buildMcpToolDefinitions(
           task: {
             type: 'string',
             description: 'Clear task objective for the local sub-agent or deterministic tool.',
+          },
+          project: {
+            type: 'string',
+            description:
+              'Optional registered project ID (from manage_project). Omit for Daily Session mode; pass project ID to bind workspace, node, and archive outputs inside the project directory.',
           },
           target_node: {
             type: 'string',
@@ -371,6 +440,92 @@ export function createKestrelDockMcpServer(
           const forceRefresh = args['refresh'] === true;
           const res = await dispatcher.listNodes({ forceRefresh });
           return jsonText(res);
+        }
+
+        case 'manage_project': {
+          const action = typeof args['action'] === 'string' ? args['action'].trim() : 'list';
+          const mutatingActions = new Set(['create', 'attach', 'promote', 'archive', 'delete']);
+          if (options.readOnly && mutatingActions.has(action)) {
+            return errorResult(
+              'readonly_endpoint_violation',
+              `Project action '${action}' is blocked on read-only endpoints`,
+            );
+          }
+          const allowed = options.allowedWorkspaces ?? dispatcher.config.security.allowedWorkspaces;
+          switch (action) {
+            case 'list': {
+              const projects = dispatcher.projectManager.listProjects({
+                includeArchived: args['include_archived'] === true,
+                nodeId: typeof args['node_id'] === 'string' ? args['node_id'] : undefined,
+              });
+              return jsonText({
+                projects_dir: dispatcher.projectManager.projectsDir,
+                count: projects.length,
+                projects,
+              });
+            }
+            case 'get': {
+              const id = typeof args['id'] === 'string' ? args['id'] : '';
+              if (!id) return errorResult('invalid_request', 'manage_project get requires "id"');
+              const proj = dispatcher.projectManager.getProject(id);
+              if (!proj) return errorResult('project_not_found', `Project not found: ${id}`);
+              return jsonText(proj);
+            }
+            case 'create': {
+              const title = typeof args['title'] === 'string' ? args['title'] : '';
+              const proj = await dispatcher.projectManager.createProject({
+                id: typeof args['id'] === 'string' ? args['id'] : undefined,
+                title,
+                description: typeof args['description'] === 'string' ? args['description'] : undefined,
+                path: typeof args['path'] === 'string' ? args['path'] : undefined,
+                nodeId: typeof args['node_id'] === 'string' ? args['node_id'] : undefined,
+                gitInit: args['git_init'] === true,
+                allowedWorkspaces: allowed,
+              });
+              return jsonText({ created: true, project: proj });
+            }
+            case 'attach': {
+              const dirPath = typeof args['path'] === 'string' ? args['path'] : '';
+              const proj = await dispatcher.projectManager.attachProject({
+                id: typeof args['id'] === 'string' ? args['id'] : undefined,
+                title: typeof args['title'] === 'string' ? args['title'] : undefined,
+                path: dirPath,
+                description: typeof args['description'] === 'string' ? args['description'] : undefined,
+                nodeId: typeof args['node_id'] === 'string' ? args['node_id'] : undefined,
+                allowedWorkspaces: allowed,
+              });
+              return jsonText({ attached: true, project: proj });
+            }
+            case 'promote': {
+              const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+              if (!runId) return errorResult('invalid_request', 'manage_project promote requires "run_id"');
+              const res = await dispatcher.projectManager.promoteRunToProject({
+                runId,
+                projectId: typeof args['id'] === 'string' ? args['id'] : undefined,
+                title: typeof args['title'] === 'string' ? args['title'] : undefined,
+                path: typeof args['path'] === 'string' ? args['path'] : undefined,
+                stateStore: dispatcher.stateStore,
+                allowedWorkspaces: allowed,
+              });
+              return jsonText(res);
+            }
+            case 'archive': {
+              const id = typeof args['id'] === 'string' ? args['id'] : '';
+              if (!id) return errorResult('invalid_request', 'manage_project archive requires "id"');
+              const proj = await dispatcher.projectManager.archiveProject(id, true);
+              return jsonText({ archived: true, project: proj });
+            }
+            case 'delete': {
+              const id = typeof args['id'] === 'string' ? args['id'] : '';
+              if (!id) return errorResult('invalid_request', 'manage_project delete requires "id"');
+              const res = await dispatcher.projectManager.deleteProject(id, {
+                deleteFiles: args['delete_files'] === true,
+              });
+              return jsonText(res);
+            }
+            default:
+              return errorResult('invalid_request', `Unknown manage_project action: '${action}'`);
+          }
         }
 
         case 'dispatch_task': {

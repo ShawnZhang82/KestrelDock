@@ -374,9 +374,25 @@ export interface RoleDefinition {
   configHash: string;
 }
 
+export type WorkMode = 'session' | 'project';
+export type ProjectMode = 'managed' | 'attached';
+
+export interface ProjectRecord {
+  id: string;
+  title: string;
+  description: string;
+  mode: ProjectMode;
+  root_path: string;
+  node_id: string;
+  archived: boolean;
+  created_at: string;
+  last_active_at: string;
+}
+
 export interface DispatchRequest {
   role: string;
   task: string;
+  project?: string;
   target_node?: string;
   inputs?: {
     workspace?: string;

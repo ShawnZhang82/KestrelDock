@@ -102,6 +102,14 @@ Commands:
     tool show <name>          Show custom tool metadata and source code
     tool remove <name>        Delete a registered custom local tool
   outputs [--limit <n>]       List recent task outputs and conversation logs saved in ~/.kestreldock/
+  project <subcommand>        Manage Projects vs. Daily Sessions (~/.kestreldock/projects/)
+    project list              List registered projects (pass --all to include archived)
+    project create <id>       Create a new project (--title "..." [--path <dir>] [--node <id>] [--git])
+    project attach <id>       Register an existing directory as a project (--path <dir> [--title "..."] [--node <id>])
+    project show <id>         Show project metadata and .kdk/PROJECT.md context
+    project promote <run_id>  Promote a daily-session run into a project (--project <id> [--title "..."])
+    project archive <id>      Archive a project
+    project remove <id>       Unregister a project (--delete-files removes managed project dir)
   node <subcommand>           Manage federated remote KestrelDock compute nodes (~/.kestreldock/nodes.yaml)
     node list                 List local node + all remote compute nodes with live pressure, slots, and latency
     node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)
@@ -902,10 +910,11 @@ async function cmdDispatch(
   }
 
   const targetNode = strFlag(flags, 'node');
+  const project = strFlag(flags, 'project');
   const explicitWorkspace = strFlag(flags, 'workspace');
   const workspace =
     explicitWorkspace ??
-    (!targetNode || targetNode === 'local' ? process.cwd() : undefined);
+    (!project && (!targetNode || targetNode === 'local') ? process.cwd() : undefined);
   const tool = strFlag(flags, 'tool');
   const pattern = strFlag(flags, 'pattern');
   const baseRevision = strFlag(flags, 'base-revision');
@@ -932,6 +941,7 @@ async function cmdDispatch(
   let view = await dispatcher.dispatchTask({
     role,
     task,
+    ...(project ? { project } : {}),
     ...(targetNode ? { target_node: targetNode } : {}),
     ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
     wait_seconds: Math.min(waitSec, dispatcher.config.dispatcher.maxWaitSeconds),
@@ -1390,6 +1400,121 @@ async function main(): Promise<void> {
           if (conversations.length === 0) console.log('  (none yet)');
           for (const f of conversations) {
             console.log(`  - ${f.path} (${f.size} bytes)`);
+          }
+        }
+        break;
+      }
+      case 'project':
+      case 'projects': {
+        const action = parsed.positionals[0] ?? 'list';
+        if (action === 'create' || action === 'new') {
+          const id = parsed.positionals[1];
+          const title = strFlag(parsed.flags, 'title') ?? id ?? '';
+          if (!title) throw new Error('project create requires <id> or --title "..."');
+          const created = await dispatcher.projectManager.createProject({
+            id,
+            title,
+            description: strFlag(parsed.flags, 'description'),
+            path: strFlag(parsed.flags, 'path'),
+            nodeId: strFlag(parsed.flags, 'node'),
+            gitInit: boolFlag(parsed.flags, 'git'),
+            allowedWorkspaces: dispatcher.config.security.allowedWorkspaces,
+          });
+          console.log(
+            asJson
+              ? JSON.stringify(created, null, 2)
+              : `Created project '${created.id}' (${created.mode}) on node '${created.node_id}':\n  ${created.root_path}`,
+          );
+        } else if (action === 'attach') {
+          const id = parsed.positionals[1];
+          const dirPath = strFlag(parsed.flags, 'path') ?? parsed.positionals[2] ?? '';
+          if (!dirPath) throw new Error('project attach requires --path <dir>');
+          const attached = await dispatcher.projectManager.attachProject({
+            id,
+            title: strFlag(parsed.flags, 'title'),
+            path: dirPath,
+            description: strFlag(parsed.flags, 'description'),
+            nodeId: strFlag(parsed.flags, 'node'),
+            allowedWorkspaces: dispatcher.config.security.allowedWorkspaces,
+          });
+          console.log(
+            asJson
+              ? JSON.stringify(attached, null, 2)
+              : `Attached project '${attached.id}' on node '${attached.node_id}':\n  ${attached.root_path}`,
+          );
+        } else if (action === 'show' || action === 'get') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('project show requires <id>');
+          const found = dispatcher.projectManager.getProject(id);
+          if (!found) throw new Error(`Project not found: ${id}`);
+          if (asJson) {
+            console.log(JSON.stringify(found, null, 2));
+          } else {
+            console.log(`Project: ${found.title} (${found.id}) [${found.mode}${found.archived ? ', archived' : ''}]`);
+            console.log(`  Node:      ${found.node_id}`);
+            console.log(`  Directory: ${found.root_path} (${found.exists_locally ? 'local OK' : 'remote/missing'})`);
+            console.log(`  Active:    ${found.last_active_at}`);
+            if (found.context_markdown) {
+              console.log('\n' + found.context_markdown);
+            }
+          }
+        } else if (action === 'promote') {
+          const runId = parsed.positionals[1];
+          if (!runId) throw new Error('project promote requires <run_id>');
+          const res = await dispatcher.projectManager.promoteRunToProject({
+            runId,
+            projectId: strFlag(parsed.flags, 'project') ?? strFlag(parsed.flags, 'id'),
+            title: strFlag(parsed.flags, 'title'),
+            path: strFlag(parsed.flags, 'path'),
+            stateStore: dispatcher.stateStore,
+            allowedWorkspaces: dispatcher.config.security.allowedWorkspaces,
+          });
+          console.log(
+            asJson
+              ? JSON.stringify(res, null, 2)
+              : `Promoted ${runId} into project '${res.project.id}' (${res.project.root_path}) · ${res.output_files.length} file(s) copied.`,
+          );
+        } else if (action === 'archive') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('project archive requires <id>');
+          const res = await dispatcher.projectManager.archiveProject(id, true);
+          console.log(asJson ? JSON.stringify(res, null, 2) : `Archived project '${res.id}'.`);
+        } else if (action === 'remove' || action === 'delete' || action === 'rm') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('project remove requires <id>');
+          const res = await dispatcher.projectManager.deleteProject(id, {
+            deleteFiles: boolFlag(parsed.flags, 'delete-files'),
+          });
+          console.log(
+            asJson
+              ? JSON.stringify(res, null, 2)
+              : res.deleted
+                ? `Removed project '${id}'${res.files_removed ? ' (and deleted managed files)' : ''}.`
+                : `Project not found: ${id}`,
+          );
+        } else {
+          const list = dispatcher.projectManager.listProjects({
+            includeArchived: boolFlag(parsed.flags, 'all'),
+            nodeId: strFlag(parsed.flags, 'node'),
+          });
+          if (asJson) {
+            console.log(
+              JSON.stringify(
+                { projects_dir: dispatcher.projectManager.projectsDir, projects: list },
+                null,
+                2,
+              ),
+            );
+          } else if (list.length === 0) {
+            console.log(
+              `No projects registered yet (default managed dir: ${dispatcher.projectManager.projectsDir}).\nRun \`kdk project create <id> --title "My Project"\` or \`kdk project attach <id> --path /path/to/dir\`.`,
+            );
+          } else {
+            for (const p of list) {
+              console.log(
+                `  ${p.id.padEnd(22)} [${p.mode.padEnd(8)}] node=${p.node_id.padEnd(12)} ${p.root_path}  (${p.title})`,
+              );
+            }
           }
         }
         break;

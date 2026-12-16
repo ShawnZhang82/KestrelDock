@@ -28,6 +28,7 @@ import {
 } from './policy.js';
 import { runPostPipeline, type PostPipelineOutcome } from './post-pipeline.js';
 import { buildFrozenPrefixPrompt } from './prefix.js';
+import { ProjectManager } from './project-manager.js';
 import { RoleRegistry } from './registry.js';
 import { RoleManager } from './role-manager.js';
 import { QueueBackpressureError, TaskScheduler } from './scheduler.js';
@@ -44,6 +45,7 @@ import type {
   NodeDeviceInfo,
   PlatformProvider,
   PreparedWorkspace,
+  ProjectRecord,
   RoleDefinition,
   RunAuditRecord,
   TaskMetrics,
@@ -52,6 +54,7 @@ import type {
   WorkerAdapter,
   WorkerAdapterName,
   WorkerExecutionContext,
+  WorkMode,
 } from './types.js';
 import { TERMINAL_TASK_STATUSES } from './types.js';
 
@@ -67,6 +70,7 @@ export interface DispatcherOverrides {
   mcpPool?: McpClientPool;
   workerRegistry?: WorkerRegistry;
   nodeFederation?: NodeFederationManager;
+  projectManager?: ProjectManager;
 }
 
 export interface DispatchRuntimeOptions {
@@ -77,6 +81,9 @@ export interface DispatchRuntimeOptions {
 export interface TaskSummaryView {
   run_id: string;
   node_id?: string;
+  work_mode?: WorkMode;
+  project_id?: string | null;
+  project_dir?: string | null;
   batch_id: string | null;
   role: string;
   status: TaskStatus;
@@ -121,6 +128,7 @@ export class KestrelDockDispatcher {
   public readonly mcpPool: McpClientPool;
   public readonly workerRegistry: WorkerRegistry;
   public readonly nodeFederation: NodeFederationManager;
+  public readonly projectManager: ProjectManager;
   public readonly stateStore: StateStore;
   public readonly platform: PlatformProvider;
   public readonly backends: Map<string, InferenceBackend>;
@@ -141,6 +149,11 @@ export class KestrelDockDispatcher {
       overrides.nodeFederation ??
       new NodeFederationManager(this.config.paths.nodesFile, {
         localNodeId: new GatewayAuthStore(this.config.paths.gatewayFile).peekNodeId(),
+      });
+    this.projectManager =
+      overrides.projectManager ??
+      new ProjectManager(this.config.paths.projectsFile, this.config.paths.projectsDir, {
+        localNodeId: this.nodeFederation.localNodeId,
       });
     this.registry =
       overrides.registry ??
@@ -203,9 +216,55 @@ export class KestrelDockDispatcher {
 
   public formatTaskView(task: TaskRecord): TaskSummaryView {
     const isTerminal = TERMINAL_TASK_STATUSES.has(task.status);
+    let projectId: string | null = null;
+    try {
+      const reqObj = JSON.parse(task.requestJson) as { project?: unknown };
+      if (typeof reqObj?.project === 'string' && reqObj.project.trim()) {
+        projectId = reqObj.project.trim();
+      }
+    } catch {
+      // ignore
+    }
+    const project = projectId ? this.projectManager.getProject(projectId) : null;
+    const workMode: WorkMode = projectId ? 'project' : 'session';
+    const artifacts: ArtifactEntry[] = task.artifactsJson
+      ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
+      : [];
+
+    let exportedFiles: string[] = [];
+    let convLog: string | null = null;
+    if (isTerminal) {
+      if (project && this.projectManager.isLocalProject(project)) {
+        const projOutputsDir = path.join(project.root_path, 'outputs');
+        for (const art of artifacts) {
+          const cand = path.join(projOutputsDir, `${task.runId}_${path.basename(art.name)}`);
+          if (fs.existsSync(cand)) exportedFiles.push(cand);
+        }
+        const day = task.createdAt.slice(0, 10);
+        const projConv = path.join(
+          project.root_path,
+          '.kdk',
+          'conversations',
+          day,
+          `${task.runId}.md`,
+        );
+        if (fs.existsSync(projConv)) convLog = projConv;
+      }
+      if (exportedFiles.length === 0) {
+        exportedFiles = this.stateStore.getExportedOutputFiles(task);
+      }
+      if (!convLog) {
+        const fallbackConv = this.stateStore.getConversationLogPath(task.runId, task.createdAt);
+        if (fs.existsSync(fallbackConv)) convLog = fallbackConv;
+      }
+    }
+
     return {
       run_id: task.runId,
       node_id: 'local',
+      work_mode: workMode,
+      project_id: projectId,
+      project_dir: project?.root_path ?? null,
       batch_id: task.batchId,
       role: task.role,
       status: task.status,
@@ -222,18 +281,12 @@ export class KestrelDockDispatcher {
       error: task.errorCode
         ? { code: task.errorCode, message: task.errorMessage ?? '' }
         : null,
-      artifacts: task.artifactsJson
-        ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
-        : [],
+      artifacts,
       ...(isTerminal
-        ? (() => {
-            const exported = this.stateStore.getExportedOutputFiles(task);
-            const convPath = this.stateStore.getConversationLogPath(task.runId, task.createdAt);
-            return {
-              ...(exported.length > 0 ? { output_files: exported } : {}),
-              ...(fs.existsSync(convPath) ? { conversation_log: convPath } : {}),
-            };
-          })()
+        ? {
+            ...(exportedFiles.length > 0 ? { output_files: exportedFiles } : {}),
+            ...(convLog ? { conversation_log: convLog } : {}),
+          }
         : {}),
       metrics: task.metricsJson
         ? (JSON.parse(task.metricsJson) as TaskMetrics)
@@ -311,6 +364,7 @@ export class KestrelDockDispatcher {
 
     const remotePayload: Record<string, unknown> = { ...rawRecord };
     delete remotePayload['target_node'];
+    delete remotePayload['project'];
 
     if (node.default_workspace) {
       const inp =
@@ -342,21 +396,51 @@ export class KestrelDockDispatcher {
     dispatchOpts: DispatchRuntimeOptions = {},
   ): Promise<TaskSummaryView> {
     assertNoForbiddenOverrides(rawRequest);
-    const rawRecord = rawRequest as Record<string, unknown>;
+    const rawRecord: Record<string, unknown> = { ...(rawRequest as Record<string, unknown>) };
     const roleName = rawRecord['role'];
     if (typeof roleName !== 'string' || !roleName.trim()) {
       throw new PolicyViolationError('invalid_request', 'Missing required "role" field');
     }
 
-    const requestedNode =
+    // Resolve optional Project Mode binding (when `project` is specified).
+    // When omitted, task executes in Daily Session mode (~/.kestreldock/{outputs,conversations}).
+    let activeProject: ProjectRecord | null = null;
+    if (typeof rawRecord['project'] === 'string' && rawRecord['project'].trim()) {
+      activeProject = this.projectManager.requireProject(rawRecord['project'].trim());
+      rawRecord['project'] = activeProject.id;
+      const existingInputs =
+        rawRecord['inputs'] &&
+        typeof rawRecord['inputs'] === 'object' &&
+        !Array.isArray(rawRecord['inputs'])
+          ? { ...(rawRecord['inputs'] as Record<string, unknown>) }
+          : {};
+      if (!existingInputs['workspace']) {
+        existingInputs['workspace'] = activeProject.root_path;
+      }
+      rawRecord['inputs'] = existingInputs;
+    }
+
+    let requestedNode =
       typeof rawRecord['target_node'] === 'string' && rawRecord['target_node'].trim()
         ? rawRecord['target_node'].trim()
         : undefined;
 
-    // Explicit remote node routing
+    if (!requestedNode && activeProject && !this.projectManager.isLocalProject(activeProject)) {
+      requestedNode = activeProject.node_id;
+    }
+
+    // Explicit remote node routing (or automatic routing for remote-bound project)
     if (requestedNode && requestedNode !== 'local' && requestedNode !== 'auto') {
       const maybeRole = this.registry.get(roleName.trim());
-      return this.dispatchToRemoteNode(requestedNode, rawRecord, maybeRole, dispatchOpts);
+      const remoteView = await this.dispatchToRemoteNode(requestedNode, rawRecord, maybeRole, dispatchOpts);
+      return activeProject
+        ? {
+            ...remoteView,
+            work_mode: 'project',
+            project_id: activeProject.id,
+            project_dir: activeProject.root_path,
+          }
+        : remoteView;
     }
 
     const role = this.registry.requireEnabled(roleName.trim());
@@ -387,16 +471,27 @@ export class KestrelDockDispatcher {
             },
           });
           if (decision.target !== 'local') {
-            return this.dispatchToRemoteNode(decision.target, rawRecord, role, dispatchOpts);
+            const remoteView = await this.dispatchToRemoteNode(decision.target, rawRecord, role, dispatchOpts);
+            return activeProject
+              ? {
+                  ...remoteView,
+                  work_mode: 'project',
+                  project_id: activeProject.id,
+                  project_dir: activeProject.root_path,
+                }
+              : remoteView;
           }
         }
       }
     }
 
+    const baseAllowed = dispatchOpts.allowedWorkspaces ?? this.config.security.allowedWorkspaces;
     const effectiveAllowedWorkspaces =
-      dispatchOpts.allowedWorkspaces ?? this.config.security.allowedWorkspaces;
-    const validated = validateDispatchRequest(rawRequest, role, {
-      defaultWorkspace: this.config.projectRoot,
+      baseAllowed.length > 0
+        ? Array.from(new Set([...baseAllowed, this.config.paths.projectsDir]))
+        : baseAllowed;
+    const validated = validateDispatchRequest(rawRecord, role, {
+      defaultWorkspace: activeProject?.root_path ?? this.config.projectRoot,
       maxWaitSeconds: this.config.dispatcher.maxWaitSeconds,
       allowedWorkspaces: effectiveAllowedWorkspaces,
       readOnlyMode: dispatchOpts.readOnlyMode,
@@ -1504,6 +1599,13 @@ export class KestrelDockDispatcher {
     } finally {
       await cleanupWorktreeIfNeeded();
       if (finalTerminalStatus) {
+        if (request.project) {
+          const proj = this.projectManager.getProject(request.project);
+          const doneTask = this.stateStore.getTask(runId);
+          if (proj && doneTask) {
+            this.projectManager.mirrorCompletedTaskToProject(proj, doneTask, this.stateStore);
+          }
+        }
         this.scheduler.notifyTerminal(runId, finalTerminalStatus);
       }
     }
