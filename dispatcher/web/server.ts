@@ -5,6 +5,7 @@ import path from 'node:path';
 import { detectDeviceInfo } from '../core/device-identity.js';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import { GatewayAuthStore } from '../core/remote-server.js';
+import { KESTRELDOCK_VERSION } from '../core/version.js';
 import type {
   McpNetworkPolicy,
   McpTransportType,
@@ -142,7 +143,7 @@ export class KestrelDockWebServer {
 
       if (method === 'GET' && pathname === '/api/status') {
         const status = await this.dispatcher.getStatus();
-        sendJson(res, 200, status);
+        sendJson(res, 200, { version: KESTRELDOCK_VERSION, ...status });
         return;
       }
 

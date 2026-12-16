@@ -1,3 +1,5 @@
+import { KESTRELDOCK_VERSION } from '../core/version.js';
+
 export function renderDashboardHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -665,7 +667,7 @@ export function renderDashboardHtml(): string {
         <div class="brand-meta">
           <div class="brand-head-line">
             <span class="brand-name">KestrelDock</span>
-            <span class="brand-ver">v0.2</span>
+            <span class="brand-ver">v${KESTRELDOCK_VERSION}</span>
           </div>
           <div class="brand-status">
             <span id="sseDot" class="status-dot"></span>
