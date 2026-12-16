@@ -14,10 +14,12 @@ import {
   type InstallTarget,
 } from '../core/installer.js';
 import { runMcpStdioServer } from '../core/mcp-server.js';
+import { GatewayAuthStore, KestrelDockRemoteServer } from '../core/remote-server.js';
 import type {
   DataPolicy,
   McpNetworkPolicy,
   McpTransportType,
+  NodeTrustZone,
   RoleMcpToolBinding,
   TaskStatus,
   WorkerAdapterName,
@@ -80,6 +82,23 @@ Usage:
 
 Commands:
   mcp                         Start the stdio MCP server (for Antigravity / Gemini CLI / Kimi CLI)
+  serve                       Start native cross-network Streamable HTTP MCP gateway (/mcp & /mcp/ro + OAuth 2.1 + federation)
+    --port <num>              Port to listen on (default: 8790)
+    --host <addr>             Bind host (default: 127.0.0.1; behind Tailscale Serve/Funnel, Caddy, Nginx, or LAN)
+    --node-id <id>            Stable compute node ID for multi-node federation (default: hostname)
+    --public-url <origin>     Public HTTPS origin for OAuth 2.1 discovery (e.g. https://mac-m5.tailxxxx.ts.net)
+    --allow-workspace <dirs>  Comma-separated allowed workspace root directories (defaults strictly to project root)
+    --read-only               Force read-only mode across all endpoints (blocks isolated_worktree write roles)
+    --token <secret>          Explicit Bearer token override (otherwise persisted in ~/.kestreldock/gateway.yaml)
+  pair [--read-only]          Generate a 2-minute one-time pairing code (XXXX-XXXX) for OAuth 2.1 / remote node login
+  token [show | rotate]       Show or atomically rotate the remote gateway master Bearer token
+  node <subcommand>           Manage federated remote KestrelDock compute nodes (~/.kestreldock/nodes.yaml)
+    node list                 List local node + all remote compute nodes with live pressure, slots, and latency
+    node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)
+    node test <id>            Probe remote node health, auth, latency, capabilities, and enabled roles
+    node enable <id>          Enable a federated compute node
+    node disable <id>         Disable a federated compute node
+    node remove <id>          Remove a federated compute node
   status                      Show profile, backend health, memory pressure, and task counts
   roles [--group <id>]        List registered roles grouped by domain (alias for \`role list\`)
   group <subcommand>          Manage role groups (list | enable | disable | create | delete)
@@ -135,9 +154,10 @@ Commands:
     mcp-server disable <id>   Disable a configured MCP server
     mcp-server remove <id>    Remove an MCP server from ~/.kestreldock/mcp_servers.yaml
   dispatch                    Submit a task directly from CLI (useful for testing and ops)
-    --role <name>             Role name (scout | reviewer | tool_runner)
+    --role <name>             Role name (scout | reviewer | tool_runner | office/doc_assistant | ...)
     --task <text>             Task description
-    --workspace <dir>         Target workspace directory (default: current project)
+    --node <id|auto|local>    Target compute node ("local", "auto" load-aware federation, or a node ID)
+    --workspace <dir>         Target workspace directory (default: current project for local runs)
     --tool <name>             Tool name for tool_runner (git_diff_bundle | rg_search | repo_snapshot)
     --pattern <regex>         Search pattern for rg_search
     --paths <a,b>             Comma-separated focus paths
@@ -736,6 +756,124 @@ async function cmdWorker(
   }
 }
 
+async function cmdNode(
+  dispatcher: KestrelDockDispatcher,
+  positionals: string[],
+  flags: Record<string, string | boolean>,
+  asJson: boolean,
+): Promise<void> {
+  const sub = positionals[0] ?? 'list';
+  switch (sub) {
+    case 'list': {
+      await dispatcher.init();
+      const res = await dispatcher.listNodes({ forceRefresh: true });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(
+        `[local] ${res.local.node_id}  profile=${res.local.profile}  pressure=${res.local.pressure_level}  slots=${res.local.active_model_workers}/${res.local.effective_model_limit}  queued=${res.local.queued_jobs}`,
+      );
+      if (res.nodes.length === 0) {
+        console.log(
+          `\nNo remote compute nodes configured yet (${dispatcher.nodeFederation.configPath}).\nRun \`kdk node add <id> --url https://<peer>.ts.net --token '\${PEER_TOKEN}'\` to federate nodes.`,
+        );
+        return;
+      }
+      console.log('');
+      for (const n of res.nodes) {
+        const statusStr = n.online
+          ? `ONLINE (${n.latency_ms}ms, pressure=${n.info?.pressure_level ?? '?'}, slots=${n.info?.active_model_workers ?? 0}/${n.info?.effective_model_limit ?? 0})`
+          : `OFFLINE (${n.error ?? 'unreachable'})`;
+        console.log(
+          `${n.id.padEnd(16)} [${n.enabled ? 'ON ' : 'OFF'}] ${n.trust_zone.padEnd(12)} prio=${String(n.priority).padStart(3)} ${n.readonly_only ? '[RO] ' : '     '}${n.url}  -> ${statusStr}`,
+        );
+      }
+      break;
+    }
+    case 'add': {
+      const id = positionals[1];
+      const url = strFlag(flags, 'url');
+      if (!id || !url) {
+        throw new Error(
+          'node add requires <id> and --url <https://...> (optional: --token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)',
+        );
+      }
+      const tagsRaw = strFlag(flags, 'tags');
+      const tags = tagsRaw
+        ? tagsRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+      const saved = await dispatcher.nodeFederation.saveNode({
+        id,
+        title: strFlag(flags, 'title') ?? id,
+        url,
+        token: strFlag(flags, 'token'),
+        readonly_only: boolFlag(flags, 'readonly') || boolFlag(flags, 'read-only'),
+        trust_zone: (strFlag(flags, 'trust-zone') ?? 'private_lan') as NodeTrustZone,
+        allow_private_http: boolFlag(flags, 'allow-private-http'),
+        priority: strFlag(flags, 'priority') ? Number(strFlag(flags, 'priority')) : 0,
+        tags,
+        default_workspace: strFlag(flags, 'workspace'),
+        timeout_seconds: strFlag(flags, 'timeout') ? Number(strFlag(flags, 'timeout')) : 300,
+        description: strFlag(flags, 'description'),
+      });
+      console.log(
+        asJson
+          ? JSON.stringify(saved, null, 2)
+          : `Saved compute node '${saved.id}' (${saved.url}, trust_zone=${saved.trust_zone}, readonly=${saved.readonly_only}) -> ${dispatcher.nodeFederation.configPath}`,
+      );
+      break;
+    }
+    case 'test': {
+      const id = positionals[1];
+      if (!id) throw new Error('node test requires <id>');
+      const probe = await dispatcher.nodeFederation.probeNode(id, { forceRefresh: true });
+      if (asJson) {
+        console.log(JSON.stringify(probe, null, 2));
+      } else if (probe.online && probe.info) {
+        console.log(
+          `[OK] node '${id}' (${probe.info.node_id}) reachable in ${probe.latencyMs}ms · profile=${probe.info.profile} · pressure=${probe.info.pressure_level} · slots=${probe.info.active_model_workers}/${probe.info.effective_model_limit} · roles=${probe.info.enabled_roles.length}`,
+        );
+      } else {
+        console.log(`[FAIL] node '${id}': ${probe.error ?? 'unreachable'}`);
+        process.exitCode = 1;
+      }
+      break;
+    }
+    case 'enable':
+    case 'disable': {
+      const id = positionals[1];
+      if (!id) throw new Error(`node ${sub} requires <id>`);
+      const updated = await dispatcher.nodeFederation.setNodeEnabled(id, sub === 'enable');
+      console.log(
+        asJson
+          ? JSON.stringify(updated, null, 2)
+          : `Compute node '${updated.id}' is now ${updated.enabled ? 'ENABLED' : 'DISABLED'}.`,
+      );
+      break;
+    }
+    case 'remove':
+    case 'delete': {
+      const id = positionals[1];
+      if (!id) throw new Error(`node ${sub} requires <id>`);
+      const res = await dispatcher.nodeFederation.deleteNode(id);
+      console.log(
+        asJson
+          ? JSON.stringify(res, null, 2)
+          : res.removed
+            ? `Removed compute node '${id}'.`
+            : `Compute node '${id}' not found.`,
+      );
+      break;
+    }
+    default:
+      throw new Error(`Unknown node subcommand: ${sub}`);
+  }
+}
+
 async function cmdDispatch(
   dispatcher: KestrelDockDispatcher,
   flags: Record<string, string | boolean>,
@@ -747,7 +885,11 @@ async function cmdDispatch(
     throw new Error('dispatch requires --role <name> and --task <text>');
   }
 
-  const workspace = strFlag(flags, 'workspace') ?? process.cwd();
+  const targetNode = strFlag(flags, 'node');
+  const explicitWorkspace = strFlag(flags, 'workspace');
+  const workspace =
+    explicitWorkspace ??
+    (!targetNode || targetNode === 'local' ? process.cwd() : undefined);
   const tool = strFlag(flags, 'tool');
   const pattern = strFlag(flags, 'pattern');
   const baseRevision = strFlag(flags, 'base-revision');
@@ -764,7 +906,8 @@ async function cmdDispatch(
     : dispatcher.config.dispatcher.maxWaitSeconds;
   const sync = boolFlag(flags, 'sync');
 
-  const inputs: Record<string, unknown> = { workspace };
+  const inputs: Record<string, unknown> = {};
+  if (workspace) inputs['workspace'] = workspace;
   if (baseRevision) inputs['base_revision'] = baseRevision;
   if (paths) inputs['paths'] = paths;
   if (tool) inputs['tool'] = tool;
@@ -773,7 +916,8 @@ async function cmdDispatch(
   let view = await dispatcher.dispatchTask({
     role,
     task,
-    inputs,
+    ...(targetNode ? { target_node: targetNode } : {}),
+    ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
     wait_seconds: Math.min(waitSec, dispatcher.config.dispatcher.maxWaitSeconds),
   });
 
@@ -958,7 +1102,60 @@ async function main(): Promise<void> {
   const dispatcher = new KestrelDockDispatcher({ projectRoot, profileName });
 
   if (parsed.command === 'mcp') {
-    await runMcpStdioServer(dispatcher);
+    if (strFlag(parsed.flags, 'transport') === 'http') {
+      // Alias `kdk mcp --transport http` -> `kdk serve`
+      parsed.command = 'serve';
+    } else {
+      await runMcpStdioServer(dispatcher);
+      return;
+    }
+  }
+
+  if (parsed.command === 'serve') {
+    const port = strFlag(parsed.flags, 'port')
+      ? Number.parseInt(strFlag(parsed.flags, 'port')!, 10)
+      : 8790;
+    const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
+    const nodeId = strFlag(parsed.flags, 'node-id');
+    const publicUrl = strFlag(parsed.flags, 'public-url');
+    const allowWsRaw = strFlag(parsed.flags, 'allow-workspace');
+    const allowedWorkspaces = allowWsRaw
+      ? allowWsRaw
+          .split(/[;,]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : undefined;
+    const readOnlyOnly = boolFlag(parsed.flags, 'read-only') || boolFlag(parsed.flags, 'readonly');
+    const token = strFlag(parsed.flags, 'token');
+
+    const remote = new KestrelDockRemoteServer(dispatcher, {
+      host,
+      port,
+      nodeId,
+      publicUrl,
+      allowedWorkspaces,
+      readOnlyOnly,
+      token,
+    });
+    const info = await remote.start();
+    console.log(`KestrelDock Remote MCP Gateway listening at ${info.url}`);
+    console.log(`  Node ID:            ${info.nodeId}`);
+    console.log(`  MCP Endpoint:       ${info.mcpUrl}`);
+    console.log(`  Read-Only MCP:      ${info.mcpReadOnlyUrl}`);
+    console.log(`  Federation Info:    ${info.url}/federation/info`);
+    console.log(`  Allowed Workspaces: ${info.allowedWorkspaces.join(', ')}`);
+    console.log(`  Gateway Auth File:  ${remote.authStore.configPath}`);
+    console.log(`  Tip: run \`kdk pair\` for a 2-min OAuth/pairing code or \`kdk token\` to view Bearer token.`);
+
+    await new Promise<void>((resolve) => {
+      const stop = async () => {
+        await remote.close();
+        dispatcher.shutdown();
+        resolve();
+      };
+      process.once('SIGINT', () => void stop());
+      process.once('SIGTERM', () => void stop());
+    });
     return;
   }
 
@@ -1007,6 +1204,43 @@ async function main(): Promise<void> {
       case 'workers':
         await cmdWorker(dispatcher, parsed.positionals, parsed.flags, asJson);
         break;
+      case 'node':
+      case 'nodes':
+        await cmdNode(dispatcher, parsed.positionals, parsed.flags, asJson);
+        break;
+      case 'pair': {
+        const authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
+        const readOnly = boolFlag(parsed.flags, 'read-only') || boolFlag(parsed.flags, 'readonly');
+        const ttl = strFlag(parsed.flags, 'ttl') ? Number(strFlag(parsed.flags, 'ttl')) : 120;
+        const issued = authStore.createPairingCode({ readOnly, ttlSeconds: ttl });
+        if (asJson) {
+          console.log(JSON.stringify(issued, null, 2));
+        } else {
+          console.log(`Pairing Code (${issued.read_only ? 'READ-ONLY' : 'FULL'}): ${issued.code}`);
+          console.log(`Expires at: ${issued.expires_at} (${issued.ttl_seconds}s)`);
+        }
+        break;
+      }
+      case 'token': {
+        const authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
+        const action = parsed.positionals[0] ?? 'show';
+        if (action === 'rotate') {
+          const rotated = authStore.rotateMasterToken();
+          console.log(
+            asJson
+              ? JSON.stringify(rotated, null, 2)
+              : `Rotated gateway master token for node '${rotated.node_id}':\n${rotated.master_token}`,
+          );
+        } else {
+          const tok = authStore.getEffectiveMasterToken();
+          console.log(
+            asJson
+              ? JSON.stringify({ node_id: authStore.getNodeId(), master_token: tok }, null, 2)
+              : tok,
+          );
+        }
+        break;
+      }
       case 'dispatch':
         await cmdDispatch(dispatcher, parsed.flags);
         break;

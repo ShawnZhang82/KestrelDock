@@ -11,9 +11,16 @@ import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
 import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
+import {
+  encodeFederatedRunId,
+  NodeFederationManager,
+  parseFederatedRunId,
+  type NodeProbeResult,
+} from './node-federation.js';
 import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
 import {
   assertDataPolicyCompliance,
+  assertNoForbiddenOverrides,
   PolicyViolationError,
   validateDispatchRequest,
 } from './policy.js';
@@ -55,10 +62,17 @@ export interface DispatcherOverrides {
   adapters?: Map<WorkerAdapterName, WorkerAdapter>;
   mcpPool?: McpClientPool;
   workerRegistry?: WorkerRegistry;
+  nodeFederation?: NodeFederationManager;
+}
+
+export interface DispatchRuntimeOptions {
+  readOnlyMode?: boolean;
+  allowedWorkspaces?: string[];
 }
 
 export interface TaskSummaryView {
   run_id: string;
+  node_id?: string;
   batch_id: string | null;
   role: string;
   status: TaskStatus;
@@ -100,6 +114,7 @@ export class KestrelDockDispatcher {
   public readonly roleManager: RoleManager;
   public readonly mcpPool: McpClientPool;
   public readonly workerRegistry: WorkerRegistry;
+  public readonly nodeFederation: NodeFederationManager;
   public readonly stateStore: StateStore;
   public readonly platform: PlatformProvider;
   public readonly backends: Map<string, InferenceBackend>;
@@ -116,6 +131,8 @@ export class KestrelDockDispatcher {
     this.mcpPool = overrides.mcpPool ?? new McpClientPool(this.config.paths.mcpServersFile);
     this.workerRegistry =
       overrides.workerRegistry ?? new WorkerRegistry(this.config.paths.workersFile);
+    this.nodeFederation =
+      overrides.nodeFederation ?? new NodeFederationManager(this.config.paths.nodesFile);
     this.registry =
       overrides.registry ??
       RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
@@ -175,6 +192,7 @@ export class KestrelDockDispatcher {
     const isTerminal = TERMINAL_TASK_STATUSES.has(task.status);
     return {
       run_id: task.runId,
+      node_id: 'local',
       batch_id: task.batchId,
       role: task.role,
       status: task.status,
@@ -243,19 +261,117 @@ export class KestrelDockDispatcher {
     return { capability: cap, backend };
   }
 
-  public async dispatchTask(rawRequest: unknown): Promise<TaskSummaryView> {
-    if (!rawRequest || typeof rawRequest !== 'object' || Array.isArray(rawRequest)) {
-      throw new PolicyViolationError('invalid_request', 'Request must be an object');
+  private async dispatchToRemoteNode(
+    nodeId: string,
+    rawRecord: Record<string, unknown>,
+    role: RoleDefinition | undefined,
+    dispatchOpts?: DispatchRuntimeOptions,
+  ): Promise<TaskSummaryView> {
+    const node = this.nodeFederation.getNode(nodeId);
+    if (!node) {
+      throw new PolicyViolationError(
+        'unknown_node',
+        `Unknown compute node '${nodeId}'. Use list_nodes or \`kdk node list\` to see registered nodes.`,
+      );
     }
-    const roleName = (rawRequest as Record<string, unknown>)['role'];
+    if (dispatchOpts?.readOnlyMode && role?.write_access === 'isolated_worktree') {
+      throw new PolicyViolationError(
+        'readonly_endpoint_violation',
+        `Role '${role.id}' requires write_access='${role.write_access}' and is blocked on read-only endpoints`,
+      );
+    }
+    if (role) {
+      this.nodeFederation.assertRoleAllowedOnNode(role, node);
+    } else if (!node.enabled) {
+      throw new PolicyViolationError('node_disabled', `Compute node '${nodeId}' is disabled.`);
+    }
+
+    const remotePayload: Record<string, unknown> = { ...rawRecord };
+    delete remotePayload['target_node'];
+
+    if (node.default_workspace) {
+      const inp =
+        remotePayload['inputs'] &&
+        typeof remotePayload['inputs'] === 'object' &&
+        !Array.isArray(remotePayload['inputs'])
+          ? { ...(remotePayload['inputs'] as Record<string, unknown>) }
+          : {};
+      if (!inp['workspace']) {
+        inp['workspace'] = node.default_workspace;
+      }
+      remotePayload['inputs'] = inp;
+    }
+
+    const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
+      nodeId,
+      'dispatch_task',
+      remotePayload,
+    );
+    return {
+      ...remoteView,
+      run_id: encodeFederatedRunId(nodeId, remoteView.run_id),
+      node_id: nodeId,
+    };
+  }
+
+  public async dispatchTask(
+    rawRequest: unknown,
+    dispatchOpts: DispatchRuntimeOptions = {},
+  ): Promise<TaskSummaryView> {
+    assertNoForbiddenOverrides(rawRequest);
+    const rawRecord = rawRequest as Record<string, unknown>;
+    const roleName = rawRecord['role'];
     if (typeof roleName !== 'string' || !roleName.trim()) {
       throw new PolicyViolationError('invalid_request', 'Missing required "role" field');
     }
 
+    const requestedNode =
+      typeof rawRecord['target_node'] === 'string' && rawRecord['target_node'].trim()
+        ? rawRecord['target_node'].trim()
+        : undefined;
+
+    // Explicit remote node routing
+    if (requestedNode && requestedNode !== 'local' && requestedNode !== 'auto') {
+      const maybeRole = this.registry.get(roleName.trim());
+      return this.dispatchToRemoteNode(requestedNode, rawRecord, maybeRole, dispatchOpts);
+    }
+
     const role = this.registry.requireEnabled(roleName.trim());
+
+    // Automatic load-aware multi-node routing when target_node === 'auto'
+    if (requestedNode === 'auto') {
+      const enabledNodes = this.nodeFederation.listNodes().filter((n) => n.enabled);
+      if (enabledNodes.length > 0) {
+        const stats = this.scheduler.getStats();
+        const backendChecks = await Promise.all(
+          Array.from(this.backends.values()).map((b) => b.healthCheck()),
+        );
+        const backendsOk = backendChecks.length === 0 || backendChecks.some((b) => b.ok);
+        const decision = await this.nodeFederation.selectBestNodeForRole({
+          role,
+          localStats: {
+            pressureLevel: stats.pressureLevel,
+            activeModelWorkers: stats.activeModel,
+            effectiveModelLimit: stats.effectiveModelLimit,
+            activeToolWorkers: stats.activeTool,
+            maxToolWorkers: stats.activeToolLimit,
+            queuedJobs: stats.queuedTotal,
+            backendsOk,
+          },
+        });
+        if (decision.target !== 'local') {
+          return this.dispatchToRemoteNode(decision.target, rawRecord, role, dispatchOpts);
+        }
+      }
+    }
+
+    const effectiveAllowedWorkspaces =
+      dispatchOpts.allowedWorkspaces ?? this.config.security.allowedWorkspaces;
     const validated = validateDispatchRequest(rawRequest, role, {
       defaultWorkspace: this.config.projectRoot,
       maxWaitSeconds: this.config.dispatcher.maxWaitSeconds,
+      allowedWorkspaces: effectiveAllowedWorkspaces,
+      readOnlyMode: dispatchOpts.readOnlyMode,
     });
 
     const adapter = this.adapters.get(role.adapter);
@@ -339,6 +455,7 @@ export class KestrelDockDispatcher {
   public async dispatchBatch(
     tasks: unknown[],
     batchId?: string,
+    dispatchOpts: DispatchRuntimeOptions = {},
   ): Promise<{ batch_id: string; tasks: TaskSummaryView[] }> {
     if (!Array.isArray(tasks) || tasks.length === 0) {
       throw new PolicyViolationError('invalid_request', 'tasks must be a non-empty array');
@@ -351,7 +468,7 @@ export class KestrelDockDispatcher {
         raw && typeof raw === 'object' && !Array.isArray(raw)
           ? { ...(raw as Record<string, unknown>), batch_id: effectiveBatchId, wait_seconds: 0 }
           : raw;
-      results.push(await this.dispatchTask(item));
+      results.push(await this.dispatchTask(item, dispatchOpts));
     }
     return { batch_id: effectiveBatchId, tasks: results };
   }
@@ -361,19 +478,90 @@ export class KestrelDockDispatcher {
     mode: 'any' | 'all' = 'all',
     timeoutSeconds = 25,
   ): Promise<{ completed: boolean; tasks: TaskSummaryView[] }> {
-    const clampedMs =
-      Math.min(Math.max(timeoutSeconds, 0), this.config.dispatcher.maxWaitSeconds) * 1000;
-    const completed = await this.scheduler.waitForMultiple(
-      runIds,
-      mode,
-      (id) => this.stateStore.getTask(id)?.status ?? null,
-      clampedMs,
-    );
-    const tasks = runIds
-      .map((id) => this.stateStore.getTask(id))
-      .filter((t): t is TaskRecord => t !== null)
-      .map((t) => this.formatTaskView(t));
-    return { completed, tasks };
+    const localIds: string[] = [];
+    const remoteGroups = new Map<string, string[]>();
+
+    for (const id of runIds) {
+      const fed = parseFederatedRunId(id);
+      if (fed) {
+        const list = remoteGroups.get(fed.nodeId) ?? [];
+        list.push(fed.remoteRunId);
+        remoteGroups.set(fed.nodeId, list);
+      } else {
+        localIds.push(id);
+      }
+    }
+
+    const clampedSec = Math.min(Math.max(timeoutSeconds, 0), this.config.dispatcher.maxWaitSeconds);
+    const clampedMs = clampedSec * 1000;
+
+    // Fast path: purely local run_ids
+    if (remoteGroups.size === 0) {
+      const completed = await this.scheduler.waitForMultiple(
+        localIds,
+        mode,
+        (id) => this.stateStore.getTask(id)?.status ?? null,
+        clampedMs,
+      );
+      const tasks = localIds
+        .map((id) => this.stateStore.getTask(id))
+        .filter((t): t is TaskRecord => t !== null)
+        .map((t) => this.formatTaskView(t));
+      return { completed, tasks };
+    }
+
+    // Federated wait across local + remote compute nodes
+    const waits: Array<Promise<{ completed: boolean; tasks: TaskSummaryView[] }>> = [];
+    if (localIds.length > 0) {
+      waits.push(
+        this.scheduler
+          .waitForMultiple(
+            localIds,
+            mode,
+            (id) => this.stateStore.getTask(id)?.status ?? null,
+            clampedMs,
+          )
+          .then((completed) => ({
+            completed,
+            tasks: localIds
+              .map((id) => this.stateStore.getTask(id))
+              .filter((t): t is TaskRecord => t !== null)
+              .map((t) => this.formatTaskView(t)),
+          })),
+      );
+    }
+
+    for (const [nodeId, remoteRunIds] of remoteGroups.entries()) {
+      waits.push(
+        this.nodeFederation
+          .callRemoteMcpTool<{ completed: boolean; tasks: TaskSummaryView[] }>(
+            nodeId,
+            'wait_for_tasks',
+            {
+              run_ids: remoteRunIds,
+              mode,
+              timeout_seconds: clampedSec,
+            },
+            { timeoutMs: Math.max(clampedMs + 10000, 15000) },
+          )
+          .then((res) => ({
+            completed: Boolean(res.completed),
+            tasks: (res.tasks ?? []).map((t) => ({
+              ...t,
+              run_id: encodeFederatedRunId(nodeId, t.run_id),
+              node_id: nodeId,
+            })),
+          })),
+      );
+    }
+
+    const settled = await Promise.all(waits);
+    const allTasks = settled.flatMap((s) => s.tasks);
+    const completed =
+      mode === 'any'
+        ? settled.some((s) => s.completed)
+        : settled.every((s) => s.completed);
+    return { completed, tasks: allTasks };
   }
 
   public getTask(runId: string): TaskSummaryView | null {
@@ -381,11 +569,109 @@ export class KestrelDockDispatcher {
     return task ? this.formatTaskView(task) : null;
   }
 
+  public async getTaskAsync(runId: string): Promise<TaskSummaryView | null> {
+    const fed = parseFederatedRunId(runId);
+    if (!fed) {
+      return this.getTask(runId);
+    }
+    try {
+      const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
+        fed.nodeId,
+        'get_task',
+        { run_id: fed.remoteRunId },
+      );
+      return {
+        ...remoteView,
+        run_id: encodeFederatedRunId(fed.nodeId, remoteView.run_id),
+        node_id: fed.nodeId,
+      };
+    } catch (err) {
+      if (err instanceof PolicyViolationError && err.code === 'not_found') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   public listTasks(filter: ListTasksFilter = {}): TaskSummaryView[] {
     return this.stateStore.listTasks(filter).map((t) => this.formatTaskView(t));
   }
 
+  public async listNodes(
+    options: { forceRefresh?: boolean } = {},
+  ): Promise<{
+    local: {
+      node_id: string;
+      profile: string;
+      pressure_level: string;
+      active_model_workers: number;
+      effective_model_limit: number;
+      queued_jobs: number;
+      capabilities: string[];
+      enabled_roles_count: number;
+    };
+    nodes: Array<{
+      id: string;
+      title: string;
+      url: string;
+      enabled: boolean;
+      readonly_only: boolean;
+      trust_zone: string;
+      priority: number;
+      tags: string[];
+      online: boolean;
+      latency_ms: number;
+      error?: string;
+      info?: NodeProbeResult['info'];
+    }>;
+  }> {
+    const stats = this.scheduler.getStats();
+    const probes = await this.nodeFederation.probeAllNodes({
+      forceRefresh: options.forceRefresh,
+    });
+    return {
+      local: {
+        node_id: this.nodeFederation.localNodeId,
+        profile: this.config.profileName,
+        pressure_level: stats.pressureLevel,
+        active_model_workers: stats.activeModel,
+        effective_model_limit: stats.effectiveModelLimit,
+        queued_jobs: stats.queuedTotal,
+        capabilities: Object.keys(this.config.capabilityBindings),
+        enabled_roles_count: this.registry.listAll({ enabledOnly: true }).length,
+      },
+      nodes: probes.map((p) => ({
+        id: p.node.id,
+        title: p.node.title,
+        url: p.node.url,
+        enabled: p.node.enabled,
+        readonly_only: p.node.readonly_only,
+        trust_zone: p.node.trust_zone,
+        priority: p.node.priority,
+        tags: p.node.tags,
+        online: p.online,
+        latency_ms: p.latencyMs,
+        ...(p.error ? { error: p.error } : {}),
+        ...(p.info ? { info: p.info } : {}),
+      })),
+    };
+  }
+
   public async cancelTask(runId: string): Promise<TaskSummaryView | null> {
+    const fed = parseFederatedRunId(runId);
+    if (fed) {
+      const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
+        fed.nodeId,
+        'cancel_task',
+        { run_id: fed.remoteRunId },
+      );
+      return {
+        ...remoteView,
+        run_id: encodeFederatedRunId(fed.nodeId, remoteView.run_id),
+        node_id: fed.nodeId,
+      };
+    }
+
     const existing = this.stateStore.getTask(runId);
     if (!existing) return null;
     if (TERMINAL_TASK_STATUSES.has(existing.status)) {
@@ -453,6 +739,20 @@ export class KestrelDockDispatcher {
     offset = 0,
     maxBytes?: number,
   ): Promise<ArtifactChunk> {
+    const fed = parseFederatedRunId(runId);
+    if (fed) {
+      return this.nodeFederation.callRemoteMcpTool<ArtifactChunk>(
+        fed.nodeId,
+        'get_artifact',
+        {
+          run_id: fed.remoteRunId,
+          name: artifactName,
+          offset,
+          ...(maxBytes !== undefined ? { max_bytes: maxBytes } : {}),
+        },
+      );
+    }
+
     const task = this.stateStore.getTask(runId);
     if (!task) {
       throw new Error(`Unknown run_id: ${runId}`);

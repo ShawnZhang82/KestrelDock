@@ -36,13 +36,22 @@ function errorResult(
   };
 }
 
-export function buildMcpToolDefinitions(dispatcher: KestrelDockDispatcher): Tool[] {
+export interface McpServerOptions {
+  readOnly?: boolean;
+  allowedWorkspaces?: string[];
+}
+
+export function buildMcpToolDefinitions(
+  dispatcher: KestrelDockDispatcher,
+  options: McpServerOptions = {},
+): Tool[] {
   const enabledGroups = dispatcher.registry
     .listGroups()
     .filter((g) => g.enabled)
     .map((g) => {
       const roles = dispatcher.registry
         .listAll({ group: g.id, enabledOnly: true })
+        .filter((r) => !options.readOnly || r.write_access !== 'isolated_worktree')
         .map((r) => r.name);
       return `${g.id}:[${roles.join(',')}]`;
     })
@@ -71,6 +80,22 @@ export function buildMcpToolDefinitions(dispatcher: KestrelDockDispatcher): Tool
       },
     },
     {
+      name: 'list_nodes',
+      description:
+        'List local compute node status and all federated remote KestrelDock compute nodes (online health, pressure_level, active slots, capabilities, and enabled roles).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          refresh: {
+            type: 'boolean',
+            default: false,
+            description: 'Bypass 5s telemetry cache and force a fresh live probe of all peer nodes.',
+          },
+        },
+      },
+    },
+    {
       name: 'dispatch_task',
       description:
         `Submit a task to an enabled KestrelDock local role (${enabledGroups}). ` +
@@ -88,6 +113,11 @@ export function buildMcpToolDefinitions(dispatcher: KestrelDockDispatcher): Tool
           task: {
             type: 'string',
             description: 'Clear task objective for the local sub-agent or deterministic tool.',
+          },
+          target_node: {
+            type: 'string',
+            description:
+              'Optional compute node target: "local" (default), "auto" (load-aware routing across healthy local/federated nodes), or an explicit registered node ID.',
           },
           inputs: {
             type: 'object',
@@ -265,11 +295,14 @@ export function buildMcpToolDefinitions(dispatcher: KestrelDockDispatcher): Tool
   ];
 }
 
-export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): Server {
+export function createKestrelDockMcpServer(
+  dispatcher: KestrelDockDispatcher,
+  options: McpServerOptions = {},
+): Server {
   const server = new Server(
     {
       name: 'kestreldock',
-      version: '0.1.0',
+      version: '0.2.0',
     },
     {
       capabilities: {
@@ -280,7 +313,7 @@ export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): S
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     return {
-      tools: buildMcpToolDefinitions(dispatcher),
+      tools: buildMcpToolDefinitions(dispatcher, options),
     };
   });
 
@@ -307,6 +340,7 @@ export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): S
               source: g.source,
               roles: dispatcher.registry
                 .listAll({ group: g.id, enabledOnly: !includeDisabled })
+                .filter((r) => !options.readOnly || r.write_access !== 'isolated_worktree')
                 .map((r) => ({
                   id: r.id,
                   name: r.name,
@@ -321,11 +355,20 @@ export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): S
                   mcp_tools: r.mcp_tools,
                 })),
             }));
-          return jsonText({ groups });
+          return jsonText({ groups, read_only: Boolean(options.readOnly) });
+        }
+
+        case 'list_nodes': {
+          const forceRefresh = args['refresh'] === true;
+          const res = await dispatcher.listNodes({ forceRefresh });
+          return jsonText(res);
         }
 
         case 'dispatch_task': {
-          const view = await dispatcher.dispatchTask(args);
+          const view = await dispatcher.dispatchTask(args, {
+            readOnlyMode: options.readOnly,
+            allowedWorkspaces: options.allowedWorkspaces,
+          });
           return jsonText(view);
         }
 
@@ -333,7 +376,10 @@ export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): S
           const tasks = args['tasks'];
           const batchId =
             typeof args['batch_id'] === 'string' ? args['batch_id'] : undefined;
-          const res = await dispatcher.dispatchBatch(tasks as unknown[], batchId);
+          const res = await dispatcher.dispatchBatch(tasks as unknown[], batchId, {
+            readOnlyMode: options.readOnly,
+            allowedWorkspaces: options.allowedWorkspaces,
+          });
           return jsonText(res);
         }
 
@@ -354,7 +400,7 @@ export function createKestrelDockMcpServer(dispatcher: KestrelDockDispatcher): S
         case 'get_task': {
           const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
           if (!runId) return errorResult('invalid_request', 'Missing run_id');
-          const task = dispatcher.getTask(runId);
+          const task = await dispatcher.getTaskAsync(runId);
           if (!task) return errorResult('not_found', `Task not found: ${runId}`);
           return jsonText(task);
         }

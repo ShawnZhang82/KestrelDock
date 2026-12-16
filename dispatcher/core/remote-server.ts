@@ -1,0 +1,979 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import type { KestrelDockDispatcher } from './dispatcher.js';
+import { createKestrelDockMcpServer } from './mcp-server.js';
+import type { NodeFederationInfo } from './types.js';
+
+const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB
+const DEFAULT_PAIRING_TTL_SEC = 120;
+const ACCESS_TOKEN_TTL_SEC = 3600 * 24; // 24 hours (rotatable via refresh token)
+const AUTH_CODE_TTL_SEC = 120;
+
+export interface StoredPairingCode {
+  code_hash: string;
+  read_only: boolean;
+  created_at: string;
+  expires_at: string;
+  used: boolean;
+}
+
+export interface StoredAccessToken {
+  token_hash: string;
+  refresh_hash?: string;
+  client_id: string;
+  read_only: boolean;
+  created_at: string;
+  expires_at: string;
+}
+
+interface GatewayYamlFile {
+  version: 1;
+  node_id: string;
+  master_token: string;
+  public_url?: string;
+  allowed_workspaces?: string[];
+  pairing_codes?: StoredPairingCode[];
+  issued_tokens?: StoredAccessToken[];
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function sha256Base64Url(value: string): string {
+  return createHash('sha256')
+    .update(value, 'utf8')
+    .digest('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+}
+
+function sanitizeNodeId(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return cleaned || 'kdk-node';
+}
+
+function generateMasterToken(): string {
+  return `kdk_${randomBytes(32).toString('hex')}`;
+}
+
+function generatePairingCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += alphabet[bytes[i]! % alphabet.length];
+    if (i === 3) out += '-';
+  }
+  return out;
+}
+
+function normalizePairingCode(raw: string): string {
+  const clean = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.length === 8) {
+    return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+  }
+  return raw.trim().toUpperCase();
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Manages persisted remote gateway identity, master Bearer token, 2-minute one-time pairing codes,
+ * and OAuth 2.1 access/refresh tokens in `~/.kestreldock/gateway.yaml` (owner-only 0600 permissions).
+ */
+export class GatewayAuthStore {
+  public readonly configPath: string;
+
+  constructor(configPath: string) {
+    this.configPath = path.resolve(configPath);
+  }
+
+  private defaultNodeId(): string {
+    return sanitizeNodeId(process.env['KESTRELDOCK_NODE_ID'] ?? os.hostname());
+  }
+
+  public ensureInitialized(overrides?: { nodeId?: string; publicUrl?: string }): GatewayYamlFile {
+    let data: GatewayYamlFile | null = null;
+    if (fs.existsSync(this.configPath)) {
+      const parsed = parseYaml(fs.readFileSync(this.configPath, 'utf8')) as Partial<GatewayYamlFile> | null;
+      if (parsed && typeof parsed === 'object') {
+        data = {
+          version: 1,
+          node_id: sanitizeNodeId(parsed.node_id || this.defaultNodeId()),
+          master_token:
+            typeof parsed.master_token === 'string' && parsed.master_token.length >= 16
+              ? parsed.master_token
+              : generateMasterToken(),
+          public_url: typeof parsed.public_url === 'string' ? parsed.public_url : undefined,
+          allowed_workspaces: Array.isArray(parsed.allowed_workspaces)
+            ? parsed.allowed_workspaces.filter((x): x is string => typeof x === 'string')
+            : undefined,
+          pairing_codes: Array.isArray(parsed.pairing_codes) ? parsed.pairing_codes : [],
+          issued_tokens: Array.isArray(parsed.issued_tokens) ? parsed.issued_tokens : [],
+        };
+      }
+    }
+
+    let dirty = false;
+    if (!data) {
+      data = {
+        version: 1,
+        node_id: sanitizeNodeId(overrides?.nodeId ?? this.defaultNodeId()),
+        master_token: generateMasterToken(),
+        public_url: overrides?.publicUrl,
+        pairing_codes: [],
+        issued_tokens: [],
+      };
+      dirty = true;
+    } else {
+      if (overrides?.nodeId && sanitizeNodeId(overrides.nodeId) !== data.node_id) {
+        data.node_id = sanitizeNodeId(overrides.nodeId);
+        dirty = true;
+      }
+      if (overrides?.publicUrl && overrides.publicUrl !== data.public_url) {
+        data.public_url = overrides.publicUrl;
+        dirty = true;
+      }
+    }
+
+    if (dirty || !fs.existsSync(this.configPath)) {
+      this.writeSync(data);
+    }
+    return data;
+  }
+
+  private writeSync(data: GatewayYamlFile): void {
+    fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
+    const now = Date.now();
+    // Prune expired pairing codes & tokens on write
+    const cleaned: GatewayYamlFile = {
+      version: 1,
+      node_id: data.node_id,
+      master_token: data.master_token,
+      ...(data.public_url ? { public_url: data.public_url } : {}),
+      ...(data.allowed_workspaces && data.allowed_workspaces.length > 0
+        ? { allowed_workspaces: data.allowed_workspaces }
+        : {}),
+      pairing_codes: (data.pairing_codes ?? []).filter(
+        (p) => !p.used && Date.parse(p.expires_at) > now,
+      ),
+      issued_tokens: (data.issued_tokens ?? []).filter(
+        (t) => Date.parse(t.expires_at) > now,
+      ),
+    };
+    fs.writeFileSync(this.configPath, stringifyYaml(cleaned), { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.chmodSync(this.configPath, 0o600);
+    } catch {
+      // Best-effort on Windows
+    }
+  }
+
+  public getEffectiveMasterToken(): string {
+    const envTok = process.env['KESTRELDOCK_GATEWAY_TOKEN']?.trim();
+    if (envTok) return envTok;
+    return this.ensureInitialized().master_token;
+  }
+
+  public getNodeId(): string {
+    return this.ensureInitialized().node_id;
+  }
+
+  public rotateMasterToken(): { master_token: string; node_id: string } {
+    const data = this.ensureInitialized();
+    data.master_token = generateMasterToken();
+    data.issued_tokens = [];
+    data.pairing_codes = [];
+    this.writeSync(data);
+    return { master_token: data.master_token, node_id: data.node_id };
+  }
+
+  public createPairingCode(options: {
+    readOnly?: boolean;
+    ttlSeconds?: number;
+  } = {}): { code: string; read_only: boolean; expires_at: string; ttl_seconds: number } {
+    const data = this.ensureInitialized();
+    const ttl = Math.min(Math.max(options.ttlSeconds ?? DEFAULT_PAIRING_TTL_SEC, 30), 600);
+    const code = generatePairingCode();
+    const now = Date.now();
+    const expiresAt = new Date(now + ttl * 1000).toISOString();
+    data.pairing_codes = [
+      ...(data.pairing_codes ?? []),
+      {
+        code_hash: sha256Hex(code),
+        read_only: Boolean(options.readOnly),
+        created_at: new Date(now).toISOString(),
+        expires_at: expiresAt,
+        used: false,
+      },
+    ];
+    this.writeSync(data);
+    return { code, read_only: Boolean(options.readOnly), expires_at: expiresAt, ttl_seconds: ttl };
+  }
+
+  public consumePairingCodeOrMaster(secret: string): {
+    ok: boolean;
+    readOnly: boolean;
+    method: 'master' | 'pairing_code' | 'none';
+  } {
+    const trimmed = secret.trim();
+    if (!trimmed) return { ok: false, readOnly: false, method: 'none' };
+
+    const master = this.getEffectiveMasterToken();
+    if (safeEqual(trimmed, master)) {
+      return { ok: true, readOnly: false, method: 'master' };
+    }
+
+    const normalized = normalizePairingCode(trimmed);
+    const hash = sha256Hex(normalized);
+    const data = this.ensureInitialized();
+    const now = Date.now();
+    const idx = (data.pairing_codes ?? []).findIndex(
+      (p) => !p.used && Date.parse(p.expires_at) > now && safeEqual(p.code_hash, hash),
+    );
+    if (idx < 0) {
+      return { ok: false, readOnly: false, method: 'none' };
+    }
+    const entry = data.pairing_codes![idx]!;
+    entry.used = true;
+    this.writeSync(data);
+    return { ok: true, readOnly: entry.read_only, method: 'pairing_code' };
+  }
+
+  public issueAccessToken(params: {
+    clientId: string;
+    readOnly: boolean;
+  }): { access_token: string; refresh_token: string; expires_in: number; read_only: boolean } {
+    const data = this.ensureInitialized();
+    const accessToken = `kdk_at_${randomBytes(24).toString('hex')}`;
+    const refreshToken = `kdk_rt_${randomBytes(24).toString('hex')}`;
+    const now = Date.now();
+    const expiresAt = new Date(now + ACCESS_TOKEN_TTL_SEC * 1000).toISOString();
+    data.issued_tokens = [
+      ...(data.issued_tokens ?? []),
+      {
+        token_hash: sha256Hex(accessToken),
+        refresh_hash: sha256Hex(refreshToken),
+        client_id: params.clientId,
+        read_only: params.readOnly,
+        created_at: new Date(now).toISOString(),
+        expires_at: expiresAt,
+      },
+    ];
+    this.writeSync(data);
+    return {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      expires_in: ACCESS_TOKEN_TTL_SEC,
+      read_only: params.readOnly,
+    };
+  }
+
+  public refreshAccessToken(refreshToken: string): {
+    access_token: string;
+    refresh_token: string;
+    expires_in: number;
+    read_only: boolean;
+  } | null {
+    const hash = sha256Hex(refreshToken.trim());
+    const data = this.ensureInitialized();
+    const now = Date.now();
+    const idx = (data.issued_tokens ?? []).findIndex(
+      (t) => t.refresh_hash && Date.parse(t.expires_at) > now && safeEqual(t.refresh_hash, hash),
+    );
+    if (idx < 0) return null;
+    const old = data.issued_tokens![idx]!;
+    data.issued_tokens!.splice(idx, 1);
+    this.writeSync(data);
+    return this.issueAccessToken({ clientId: old.client_id, readOnly: old.read_only });
+  }
+
+  public verifyBearerToken(token: string): { valid: boolean; readOnly: boolean; clientId: string } {
+    const trimmed = token.trim();
+    if (!trimmed) return { valid: false, readOnly: false, clientId: '' };
+
+    const master = this.getEffectiveMasterToken();
+    if (safeEqual(trimmed, master)) {
+      return { valid: true, readOnly: false, clientId: 'master' };
+    }
+
+    const hash = sha256Hex(trimmed);
+    const data = this.ensureInitialized();
+    const now = Date.now();
+    const match = (data.issued_tokens ?? []).find(
+      (t) => Date.parse(t.expires_at) > now && safeEqual(t.token_hash, hash),
+    );
+    if (!match) return { valid: false, readOnly: false, clientId: '' };
+    return { valid: true, readOnly: match.read_only, clientId: match.client_id };
+  }
+}
+
+interface PendingAuthCode {
+  code: string;
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  readOnly: boolean;
+  expiresAt: number;
+}
+
+export interface RemoteServerOptions {
+  host?: string;
+  port?: number;
+  nodeId?: string;
+  publicUrl?: string;
+  allowedWorkspaces?: string[];
+  readOnlyOnly?: boolean;
+  token?: string;
+}
+
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  payload: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
+  const body = JSON.stringify(payload, null, 2);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+async function readRawBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      throw new Error(`Request body exceeds ${MAX_BODY_BYTES} byte limit`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function extractBearer(req: IncomingMessage): string {
+  const auth = req.headers['authorization'];
+  if (typeof auth !== 'string') return '';
+  const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
+  return m?.[1]?.trim() ?? '';
+}
+
+/**
+ * Native cross-network Streamable HTTP MCP gateway & compute-node federation server.
+ *
+ * Security invariants:
+ * - Exposes ONLY `/health`, `/.well-known/*`, `/oauth/*`, `/auth/pair`, `/mcp`, `/mcp/ro`,
+ *   and `/federation/info` — NEVER exposes the local admin Web Dashboard (`/ui` or `/api/*`).
+ * - Always enforces `allowedWorkspaces` confinement (defaults strictly to `[projectRoot]`).
+ * - Enforces Bearer / OAuth 2.1 PKCE (S256) + 2-minute one-time pairing codes.
+ * - Enforces hard read-only isolation on `/mcp/ro` and on `--read-only` issued grants.
+ * - Detects multi-node routing loops via `X-KestrelDock-Via` / `X-KestrelDock-Hop` (HTTP 508).
+ */
+export class KestrelDockRemoteServer {
+  private readonly dispatcher: KestrelDockDispatcher;
+  public readonly authStore: GatewayAuthStore;
+  private readonly host: string;
+  private readonly port: number;
+  public readonly nodeId: string;
+  private readonly configuredPublicUrl?: string;
+  private readonly allowedWorkspaces: string[];
+  private readonly readOnlyOnly: boolean;
+  private readonly explicitToken?: string;
+  private readonly server: http.Server;
+  private readonly registeredClients = new Map<string, { redirectUris: string[]; name: string }>();
+  private readonly pendingAuthCodes = new Map<string, PendingAuthCode>();
+  private boundPort: number;
+
+  constructor(dispatcher: KestrelDockDispatcher, options: RemoteServerOptions = {}) {
+    this.dispatcher = dispatcher;
+    this.authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
+    const initialized = this.authStore.ensureInitialized({
+      nodeId: options.nodeId,
+      publicUrl: options.publicUrl,
+    });
+    this.host = options.host ?? '127.0.0.1';
+    this.port = options.port ?? 8790;
+    this.boundPort = this.port;
+    this.nodeId = initialized.node_id;
+    this.configuredPublicUrl = options.publicUrl?.replace(/\/+$/, '') ?? initialized.public_url?.replace(/\/+$/, '');
+    this.readOnlyOnly = Boolean(options.readOnlyOnly);
+    this.explicitToken = options.token?.trim() || undefined;
+
+    const mergedWorkspaces = Array.from(
+      new Set([
+        ...(options.allowedWorkspaces ?? []).map((p) => path.resolve(p)),
+        ...dispatcher.config.security.allowedWorkspaces,
+        ...(initialized.allowed_workspaces ?? []).map((p) => path.resolve(p)),
+      ]),
+    );
+    // Remote server NEVER defaults to unrestricted host filesystem access
+    this.allowedWorkspaces =
+      mergedWorkspaces.length > 0 ? mergedWorkspaces : [path.resolve(dispatcher.config.projectRoot)];
+
+    this.server = http.createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+  }
+
+  public getAllowedWorkspaces(): string[] {
+    return [...this.allowedWorkspaces];
+  }
+
+  public async start(): Promise<{
+    host: string;
+    port: number;
+    url: string;
+    mcpUrl: string;
+    mcpReadOnlyUrl: string;
+    nodeId: string;
+    allowedWorkspaces: string[];
+  }> {
+    await this.dispatcher.init();
+    await new Promise<void>((resolve, reject) => {
+      this.server.once('error', reject);
+      this.server.listen(this.port, this.host, () => {
+        this.server.off('error', reject);
+        resolve();
+      });
+    });
+    const addr = this.server.address() as AddressInfo;
+    this.boundPort = addr?.port ?? this.port;
+    const base = this.configuredPublicUrl || `http://${this.host}:${this.boundPort}`;
+    return {
+      host: this.host,
+      port: this.boundPort,
+      url: base,
+      mcpUrl: `${base}/mcp`,
+      mcpReadOnlyUrl: `${base}/mcp/ro`,
+      nodeId: this.nodeId,
+      allowedWorkspaces: this.getAllowedWorkspaces(),
+    };
+  }
+
+  public async close(): Promise<void> {
+    await new Promise<void>((resolve) => {
+      this.server.close(() => resolve());
+    });
+  }
+
+  private resolvePublicOrigin(req: IncomingMessage): string {
+    if (this.configuredPublicUrl) return this.configuredPublicUrl;
+    const proto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0]!.trim()
+        : 'http';
+    const host =
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0]!.trim()
+        : (req.headers['host'] ?? `${this.host}:${this.boundPort}`);
+    return `${proto}://${host}`;
+  }
+
+  private authenticate(req: IncomingMessage): {
+    ok: boolean;
+    readOnly: boolean;
+    clientId: string;
+  } {
+    const token = extractBearer(req);
+    if (!token) return { ok: false, readOnly: false, clientId: '' };
+    if (this.explicitToken && safeEqual(token, this.explicitToken)) {
+      return { ok: true, readOnly: this.readOnlyOnly, clientId: 'explicit' };
+    }
+    const check = this.authStore.verifyBearerToken(token);
+    if (!check.valid) return { ok: false, readOnly: false, clientId: '' };
+    return {
+      ok: true,
+      readOnly: this.readOnlyOnly || check.readOnly,
+      clientId: check.clientId,
+    };
+  }
+
+  private sendAuthChallenge(req: IncomingMessage, res: ServerResponse): void {
+    const origin = this.resolvePublicOrigin(req);
+    sendJson(
+      res,
+      401,
+      {
+        error: 'unauthorized',
+        message: 'Valid Bearer token or OAuth 2.1 access token required.',
+      },
+      {
+        'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+      },
+    );
+  }
+
+  private checkFederationLoop(req: IncomingMessage, res: ServerResponse): boolean {
+    const viaHeader = req.headers['x-kestreldock-via'];
+    const hopHeader = req.headers['x-kestreldock-hop'];
+    const viaNodes =
+      typeof viaHeader === 'string'
+        ? viaHeader
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const hop = typeof hopHeader === 'string' ? Number.parseInt(hopHeader, 10) : 0;
+
+    if (viaNodes.includes(this.nodeId) || (Number.isFinite(hop) && hop >= 2)) {
+      sendJson(res, 508, {
+        error: 'loop_detected',
+        message: `Federation loop or hop limit exceeded at node '${this.nodeId}' (via=[${viaNodes.join(',')}], hop=${hop})`,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  private async buildFederationInfo(): Promise<NodeFederationInfo> {
+    const status = await this.dispatcher.getStatus();
+    const enabledRoles = this.dispatcher.registry.listAll({ enabledOnly: true });
+    return {
+      node_id: this.nodeId,
+      profile: status.profile,
+      version: '0.2.0',
+      pressure_level: status.scheduler.pressureLevel,
+      active_model_workers: status.scheduler.activeModel,
+      effective_model_limit: status.scheduler.effectiveModelLimit,
+      active_tool_workers: status.scheduler.activeTool,
+      max_tool_workers: status.scheduler.activeToolLimit,
+      queued_jobs: status.scheduler.queuedTotal,
+      max_queue_size: status.scheduler.maxQueueSize,
+      backends_ok:
+        status.backends.length === 0 || status.backends.some((b) => b.ok),
+      capabilities: Object.keys(this.dispatcher.config.capabilityBindings),
+      enabled_roles: enabledRoles.map((r) => r.id),
+      readonly_roles: enabledRoles
+        .filter((r) => r.write_access !== 'isolated_worktree')
+        .map((r) => r.id),
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  private renderAuthorizePage(params: {
+    clientId: string;
+    redirectUri: string;
+    state: string;
+    codeChallenge: string;
+    codeChallengeMethod: string;
+    error?: string;
+  }): string {
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>KestrelDock Remote Authorization</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #e2e8f0; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 28px; width: 100%; max-width: 420px; box-shadow: 0 20px 50px rgba(0,0,0,0.4); }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  p { color: #94a3b8; font-size: 13px; line-height: 1.5; margin: 0 0 16px; }
+  label { display: block; font-size: 12px; color: #cbd5e1; margin-bottom: 6px; }
+  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 15px; }
+  button { margin-top: 16px; width: 100%; padding: 11px; border: 0; border-radius: 8px; background: #38bdf8; color: #0f172a; font-weight: 600; font-size: 14px; cursor: pointer; }
+  .err { background: #450a0a; border: 1px solid #ef4444; color: #fecaca; padding: 10px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; }
+  .meta { font-size: 12px; color: #94a3b8; background: #0f172a; padding: 10px; border-radius: 8px; margin-bottom: 14px; word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>KestrelDock · Authorize MCP Client</h1>
+  <p>Node <strong>${escapeHtml(this.nodeId)}</strong> — Enter a 2-minute pairing code (<code>kdk pair</code>) or your gateway master token to grant access.</p>
+  <div class="meta">Client: ${escapeHtml(params.clientId)}<br/>Redirect: ${escapeHtml(params.redirectUri)}</div>
+  ${params.error ? `<div class="err">${escapeHtml(params.error)}</div>` : ''}
+  <form method="POST" action="/oauth/authorize">
+    <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}"/>
+    <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}"/>
+    <input type="hidden" name="state" value="${escapeHtml(params.state)}"/>
+    <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}"/>
+    <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}"/>
+    <label for="secret">Pairing Code (XXXX-XXXX) or Master Token</label>
+    <input id="secret" name="secret" type="password" autocomplete="off" required placeholder="XXXX-XXXX"/>
+    <button type="submit">Approve &amp; Connect</button>
+  </form>
+</div>
+</body>
+</html>`;
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      const method = req.method ?? 'GET';
+      const origin = this.resolvePublicOrigin(req);
+      const url = new URL(req.url ?? '/', origin);
+      const pathname = url.pathname;
+
+      // CORS preflight for browser-based MCP clients
+      if (method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+          'Access-Control-Allow-Headers':
+            'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, X-KestrelDock-Via, X-KestrelDock-Hop',
+          'Access-Control-Max-Age': '600',
+        });
+        res.end();
+        return;
+      }
+
+      // 1. Public liveness check (no secrets)
+      if (method === 'GET' && pathname === '/health') {
+        sendJson(res, 200, {
+          ok: true,
+          node_id: this.nodeId,
+          profile: this.dispatcher.config.profileName,
+          version: '0.2.0',
+        });
+        return;
+      }
+
+      // 2. OAuth 2.1 Discovery Metadata (RFC 9728 & RFC 8414)
+      if (method === 'GET' && pathname === '/.well-known/oauth-protected-resource') {
+        sendJson(res, 200, {
+          resource: `${origin}/mcp`,
+          authorization_servers: [origin],
+          bearer_methods_supported: ['header'],
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/.well-known/oauth-authorization-server') {
+        sendJson(res, 200, {
+          issuer: origin,
+          authorization_endpoint: `${origin}/oauth/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+          registration_endpoint: `${origin}/oauth/register`,
+          response_types_supported: ['code'],
+          grant_types_supported: ['authorization_code', 'refresh_token'],
+          code_challenge_methods_supported: ['S256'],
+          token_endpoint_auth_methods_supported: ['none'],
+        });
+        return;
+      }
+
+      // 3. OAuth 2.1 Dynamic Client Registration (RFC 7591)
+      if (method === 'POST' && pathname === '/oauth/register') {
+        const raw = await readRawBody(req);
+        const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
+        const redirectUris = Array.isArray(body['redirect_uris'])
+          ? body['redirect_uris'].filter((u): u is string => typeof u === 'string' && u.length > 0)
+          : [];
+        if (redirectUris.length === 0) {
+          sendJson(res, 400, { error: 'invalid_client_metadata', error_description: 'redirect_uris required' });
+          return;
+        }
+        const clientId = `kdk_client_${randomBytes(8).toString('hex')}`;
+        const clientName =
+          typeof body['client_name'] === 'string' && body['client_name'].trim()
+            ? body['client_name'].trim()
+            : clientId;
+        this.registeredClients.set(clientId, { redirectUris, name: clientName });
+        sendJson(res, 201, {
+          client_id: clientId,
+          client_name: clientName,
+          redirect_uris: redirectUris,
+          grant_types: ['authorization_code', 'refresh_token'],
+          response_types: ['code'],
+          token_endpoint_auth_method: 'none',
+        });
+        return;
+      }
+
+      // 4. OAuth 2.1 Authorize (GET form + POST approval)
+      if (pathname === '/oauth/authorize' && method === 'GET') {
+        const clientId = url.searchParams.get('client_id') ?? '';
+        const redirectUri = url.searchParams.get('redirect_uri') ?? '';
+        const state = url.searchParams.get('state') ?? '';
+        const codeChallenge = url.searchParams.get('code_challenge') ?? '';
+        const codeChallengeMethod = url.searchParams.get('code_challenge_method') ?? 'S256';
+        if (!clientId || !redirectUri || !codeChallenge || codeChallengeMethod !== 'S256') {
+          sendJson(res, 400, {
+            error: 'invalid_request',
+            error_description: 'client_id, redirect_uri, and S256 code_challenge are required',
+          });
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(
+          this.renderAuthorizePage({
+            clientId,
+            redirectUri,
+            state,
+            codeChallenge,
+            codeChallengeMethod,
+          }),
+        );
+        return;
+      }
+
+      if (pathname === '/oauth/authorize' && method === 'POST') {
+        const raw = await readRawBody(req);
+        const contentType = String(req.headers['content-type'] ?? '');
+        let fields: Record<string, string> = {};
+        if (contentType.includes('application/json')) {
+          const j = JSON.parse(raw || '{}') as Record<string, unknown>;
+          for (const [k, v] of Object.entries(j)) fields[k] = String(v ?? '');
+        } else {
+          const sp = new URLSearchParams(raw);
+          for (const [k, v] of sp.entries()) fields[k] = v;
+        }
+
+        const clientId = fields['client_id'] ?? '';
+        const redirectUri = fields['redirect_uri'] ?? '';
+        const state = fields['state'] ?? '';
+        const codeChallenge = fields['code_challenge'] ?? '';
+        const codeChallengeMethod = fields['code_challenge_method'] ?? 'S256';
+        const secret = fields['secret'] ?? '';
+
+        if (!clientId || !redirectUri || !codeChallenge || codeChallengeMethod !== 'S256') {
+          sendJson(res, 400, { error: 'invalid_request' });
+          return;
+        }
+        const reg = this.registeredClients.get(clientId);
+        if (reg && !reg.redirectUris.includes(redirectUri)) {
+          sendJson(res, 400, { error: 'invalid_redirect_uri' });
+          return;
+        }
+
+        const authCheck = this.authStore.consumePairingCodeOrMaster(secret);
+        if (!authCheck.ok) {
+          res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(
+            this.renderAuthorizePage({
+              clientId,
+              redirectUri,
+              state,
+              codeChallenge,
+              codeChallengeMethod,
+              error: 'Invalid or expired pairing code / token.',
+            }),
+          );
+          return;
+        }
+
+        const code = randomBytes(24).toString('hex');
+        this.pendingAuthCodes.set(code, {
+          code,
+          clientId,
+          redirectUri,
+          codeChallenge,
+          readOnly: this.readOnlyOnly || authCheck.readOnly,
+          expiresAt: Date.now() + AUTH_CODE_TTL_SEC * 1000,
+        });
+
+        const redir = new URL(redirectUri);
+        redir.searchParams.set('code', code);
+        if (state) redir.searchParams.set('state', state);
+        res.writeHead(302, { Location: redir.toString(), 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+
+      // 5. OAuth 2.1 Token Endpoint (PKCE S256 + Refresh Token Rotation)
+      if (pathname === '/oauth/token' && method === 'POST') {
+        const raw = await readRawBody(req);
+        const contentType = String(req.headers['content-type'] ?? '');
+        const fields: Record<string, string> = {};
+        if (contentType.includes('application/json')) {
+          const j = JSON.parse(raw || '{}') as Record<string, unknown>;
+          for (const [k, v] of Object.entries(j)) fields[k] = String(v ?? '');
+        } else {
+          const sp = new URLSearchParams(raw);
+          for (const [k, v] of sp.entries()) fields[k] = v;
+        }
+
+        const grantType = fields['grant_type'] ?? '';
+        if (grantType === 'authorization_code') {
+          const code = fields['code'] ?? '';
+          const verifier = fields['code_verifier'] ?? '';
+          const redirectUri = fields['redirect_uri'] ?? '';
+          const clientId = fields['client_id'] ?? '';
+          const pending = this.pendingAuthCodes.get(code);
+          this.pendingAuthCodes.delete(code);
+
+          if (
+            !pending ||
+            Date.now() > pending.expiresAt ||
+            (clientId && pending.clientId !== clientId) ||
+            (redirectUri && pending.redirectUri !== redirectUri)
+          ) {
+            sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired code' });
+            return;
+          }
+
+          const computed = sha256Base64Url(verifier);
+          if (!verifier || !safeEqual(computed, pending.codeChallenge)) {
+            sendJson(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
+            return;
+          }
+
+          const issued = this.authStore.issueAccessToken({
+            clientId: pending.clientId,
+            readOnly: pending.readOnly,
+          });
+          sendJson(res, 200, {
+            access_token: issued.access_token,
+            refresh_token: issued.refresh_token,
+            token_type: 'Bearer',
+            expires_in: issued.expires_in,
+            scope: issued.read_only ? 'mcp:readonly' : 'mcp:full',
+          });
+          return;
+        }
+
+        if (grantType === 'refresh_token') {
+          const rt = fields['refresh_token'] ?? '';
+          const rotated = this.authStore.refreshAccessToken(rt);
+          if (!rotated) {
+            sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid refresh_token' });
+            return;
+          }
+          sendJson(res, 200, {
+            access_token: rotated.access_token,
+            refresh_token: rotated.refresh_token,
+            token_type: 'Bearer',
+            expires_in: rotated.expires_in,
+            scope: rotated.read_only ? 'mcp:readonly' : 'mcp:full',
+          });
+          return;
+        }
+
+        sendJson(res, 400, { error: 'unsupported_grant_type' });
+        return;
+      }
+
+      // 6. Quick non-browser Pairing Code Exchange (for CLI / federated node pairing)
+      if (pathname === '/auth/pair' && method === 'POST') {
+        const raw = await readRawBody(req);
+        const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
+        const code = typeof body['code'] === 'string' ? body['code'] : '';
+        const clientName =
+          typeof body['client_name'] === 'string' && body['client_name'].trim()
+            ? body['client_name'].trim()
+            : 'paired-cli';
+        const resCheck = this.authStore.consumePairingCodeOrMaster(code);
+        if (!resCheck.ok || resCheck.method !== 'pairing_code') {
+          sendJson(res, 401, { error: 'invalid_pairing_code' });
+          return;
+        }
+        const issued = this.authStore.issueAccessToken({
+          clientId: clientName,
+          readOnly: this.readOnlyOnly || resCheck.readOnly,
+        });
+        sendJson(res, 200, {
+          node_id: this.nodeId,
+          access_token: issued.access_token,
+          refresh_token: issued.refresh_token,
+          token_type: 'Bearer',
+          expires_in: issued.expires_in,
+          read_only: issued.read_only,
+        });
+        return;
+      }
+
+      // 7. Authenticated Node Federation Telemetry
+      if (pathname === '/federation/info' && method === 'GET') {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+        const info = await this.buildFederationInfo();
+        sendJson(res, 200, info);
+        return;
+      }
+
+      // 8. Authenticated Streamable HTTP MCP Endpoints (`/mcp` and hard read-only `/mcp/ro`)
+      if (pathname === '/mcp' || pathname === '/mcp/ro') {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+
+        const isReadOnly = pathname === '/mcp/ro' || auth.readOnly;
+        const parsedBody =
+          method === 'POST'
+            ? (() => {
+                return readRawBody(req).then((raw) => (raw.trim() ? JSON.parse(raw) : undefined));
+              })()
+            : Promise.resolve(undefined);
+
+        const bodyObj = await parsedBody;
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true,
+        });
+        const mcpServer = createKestrelDockMcpServer(this.dispatcher, {
+          readOnly: isReadOnly,
+          allowedWorkspaces: this.allowedWorkspaces,
+        });
+
+        res.on('close', () => {
+          void transport.close();
+          void mcpServer.close();
+        });
+
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res, bodyObj);
+        return;
+      }
+
+      // Hard-block everything else (zero admin UI / `/api/*` exposure)
+      sendJson(res, 404, { error: 'not_found' });
+    } catch (err) {
+      if (!res.headersSent) {
+        sendJson(res, 500, {
+          error: 'internal_error',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+}
+
+export async function writeGatewayAllowedWorkspaces(
+  gatewayFile: string,
+  workspaces: string[],
+): Promise<void> {
+  const store = new GatewayAuthStore(gatewayFile);
+  const data = store.ensureInitialized();
+  data.allowed_workspaces = workspaces.map((w) => path.resolve(w));
+  await fsp.mkdir(path.dirname(gatewayFile), { recursive: true });
+  await fsp.writeFile(gatewayFile, stringifyYaml(data), { encoding: 'utf8', mode: 0o600 });
+}

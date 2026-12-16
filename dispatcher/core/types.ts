@@ -377,6 +377,7 @@ export interface RoleDefinition {
 export interface DispatchRequest {
   role: string;
   task: string;
+  target_node?: string;
   inputs?: {
     workspace?: string;
     base_revision?: string;
@@ -393,6 +394,46 @@ export interface DispatchRequest {
   timeout_seconds?: number;
   wait_seconds?: number;
   batch_id?: string;
+}
+
+// ============================================================================
+// Multi-Node Compute Federation & Remote Gateway
+// ============================================================================
+
+export type NodeTrustZone = 'private_lan' | 'public_cloud';
+
+export interface ComputeNodeConfig {
+  id: string;
+  title: string;
+  enabled: boolean;
+  url: string;
+  token?: string;
+  readonly_only: boolean;
+  trust_zone: NodeTrustZone;
+  allow_private_http: boolean;
+  priority: number;
+  tags: string[];
+  default_workspace?: string;
+  timeout_seconds: number;
+  description?: string;
+}
+
+export interface NodeFederationInfo {
+  node_id: string;
+  profile: string;
+  version: string;
+  pressure_level: PressureLevel;
+  active_model_workers: number;
+  effective_model_limit: number;
+  active_tool_workers: number;
+  max_tool_workers: number;
+  queued_jobs: number;
+  max_queue_size: number;
+  backends_ok: boolean;
+  capabilities: string[];
+  enabled_roles: string[];
+  readonly_roles: string[];
+  timestamp: string;
 }
 
 // ============================================================================

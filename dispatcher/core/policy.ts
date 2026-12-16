@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { DispatchRequest, InferenceBackend, RoleDefinition } from './types.js';
 
@@ -17,6 +18,7 @@ export class PolicyViolationError extends Error {
 const ALLOWED_TOP_LEVEL_FIELDS = new Set([
   'role',
   'task',
+  'target_node',
   'inputs',
   'constraints',
   'timeout_seconds',
@@ -89,6 +91,103 @@ export interface ValidatedDispatch {
   effectiveWaitSeconds: number;
 }
 
+const SENSITIVE_SYSTEM_DIRS = new Set([
+  '/etc',
+  '/proc',
+  '/sys',
+  '/dev',
+  '/private/etc',
+  '/System',
+]);
+
+const SENSITIVE_HOME_SUBDIRS = [
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.kube',
+  '.kestreldock',
+];
+
+function isPathWithinRoot(targetReal: string, rootReal: string): boolean {
+  if (targetReal === rootReal) return true;
+  const prefix = rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`;
+  return targetReal.startsWith(prefix);
+}
+
+/**
+ * Verifies a workspace path against an explicit allowed-workspaces whitelist (required when
+ * serving KestrelDock across a network) and always blocks sensitive OS/credential directories
+ * when workspace confinement is active.
+ */
+export function assertWorkspaceAllowed(
+  workspacePath: string,
+  allowedWorkspaces?: string[],
+): void {
+  if (!allowedWorkspaces || allowedWorkspaces.length === 0) {
+    return;
+  }
+
+  const targetReal = fs.existsSync(workspacePath)
+    ? fs.realpathSync(workspacePath)
+    : path.resolve(workspacePath);
+
+  for (const sysDir of SENSITIVE_SYSTEM_DIRS) {
+    if (isPathWithinRoot(targetReal, sysDir)) {
+      throw new PolicyViolationError(
+        'workspace_not_allowed',
+        `Access to protected system directory is forbidden: ${workspacePath}`,
+      );
+    }
+  }
+
+  const home = os.homedir();
+  for (const sub of SENSITIVE_HOME_SUBDIRS) {
+    const sens = path.resolve(home, sub);
+    const sensReal = fs.existsSync(sens) ? fs.realpathSync(sens) : sens;
+    if (isPathWithinRoot(targetReal, sensReal)) {
+      throw new PolicyViolationError(
+        'workspace_not_allowed',
+        `Access to sensitive credential/config directory is forbidden: ${workspacePath}`,
+      );
+    }
+  }
+
+  const permitted = allowedWorkspaces.some((root) => {
+    const resolved = path.resolve(root);
+    const rootReal = fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+    return isPathWithinRoot(targetReal, rootReal);
+  });
+
+  if (!permitted) {
+    throw new PolicyViolationError(
+      'workspace_not_allowed',
+      `Workspace '${workspacePath}' is outside configured allowed_workspaces whitelist`,
+    );
+  }
+}
+
+/**
+ * Checks raw dispatch requests for forbidden policy overrides without requiring local
+ * workspace existence (useful before forwarding a federated task to a remote compute node).
+ */
+export function assertNoForbiddenOverrides(raw: unknown): void {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PolicyViolationError(
+      'invalid_request',
+      'Dispatch request must be a JSON object',
+    );
+  }
+  const forbiddenHits: string[] = [];
+  scanForbiddenKeys(raw, '', forbiddenHits);
+  if (forbiddenHits.length > 0) {
+    throw new PolicyViolationError(
+      'forbidden_override',
+      `Refused attempt to override protected role policy fields: ${forbiddenHits.join(', ')}`,
+      forbiddenHits,
+    );
+  }
+}
+
 /**
  * Strictly validates an untrusted dispatch request from a cloud primary agent.
  * Hard-blocks any attempt to override role policy, soul, skills, tools, model, or sandbox.
@@ -96,23 +195,21 @@ export interface ValidatedDispatch {
 export function validateDispatchRequest(
   raw: unknown,
   role: RoleDefinition,
-  options: { defaultWorkspace: string; maxWaitSeconds: number },
+  options: {
+    defaultWorkspace: string;
+    maxWaitSeconds: number;
+    allowedWorkspaces?: string[];
+    readOnlyMode?: boolean;
+  },
 ): ValidatedDispatch {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new PolicyViolationError(
-      'invalid_request',
-      'Dispatch request must be a JSON object',
-    );
-  }
+  assertNoForbiddenOverrides(raw);
 
   const record = raw as Record<string, unknown>;
-  const forbiddenHits: string[] = [];
-  scanForbiddenKeys(record, '', forbiddenHits);
-  if (forbiddenHits.length > 0) {
+
+  if (options.readOnlyMode && role.write_access === 'isolated_worktree') {
     throw new PolicyViolationError(
-      'forbidden_override',
-      `Refused attempt to override protected role policy fields: ${forbiddenHits.join(', ')}`,
-      forbiddenHits,
+      'readonly_endpoint_violation',
+      `Role '${role.id}' requires write_access='${role.write_access}' and is blocked on read-only endpoints`,
     );
   }
 
@@ -257,7 +354,12 @@ export function validateDispatchRequest(
     effectiveWaitSeconds = Math.min(record['wait_seconds'], options.maxWaitSeconds);
   }
 
+  if (record['target_node'] !== undefined && typeof record['target_node'] !== 'string') {
+    throw new PolicyViolationError('invalid_request', '"target_node" must be a string');
+  }
+
   const workspacePath = path.resolve(validatedInputs?.workspace ?? options.defaultWorkspace);
+  assertWorkspaceAllowed(workspacePath, options.allowedWorkspaces);
   if (!fs.existsSync(workspacePath) || !fs.statSync(workspacePath).isDirectory()) {
     throw new PolicyViolationError(
       'invalid_workspace',
@@ -268,6 +370,10 @@ export function validateDispatchRequest(
   const request: DispatchRequest = {
     role: record['role'].trim(),
     task: record['task'].trim(),
+    target_node:
+      typeof record['target_node'] === 'string' && record['target_node'].trim()
+        ? record['target_node'].trim()
+        : undefined,
     inputs: validatedInputs,
     constraints: validatedConstraints,
     timeout_seconds: effectiveTimeoutSeconds,

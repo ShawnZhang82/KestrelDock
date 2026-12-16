@@ -28,6 +28,9 @@ Call `list_roles` (optionally passing `group`) to discover all currently enabled
    - For single short tasks, pass `wait_seconds: 25` directly to `dispatch_task`.
    - For multiple parallel subtasks, submit via `dispatch_batch` and wait cleanly with `wait_for_tasks(run_ids, mode="all", timeout_seconds=25)`.
    - Only call `get_artifact` when you need full raw reports, diffs, or logs beyond the structured `result` summary.
-3. **Never try to override role policy**: Do not pass `systemPrompt`, `tools`, `model`, `sandbox`, or `data_policy` — KestrelDock hard-blocks overrides by design.
-4. **Human-in-the-loop for `writer` patches**:
+3. **Multi-Node Compute Federation (`list_nodes` & `target_node`)**:
+   - Call `list_nodes` to inspect local and federated remote KestrelDock compute nodes (live pressure, available worker slots, capabilities).
+   - Pass `target_node: "auto"` on `dispatch_task` for automatic pressure/load-aware routing across healthy nodes, or pass an explicit node ID (e.g. `target_node: "gpu-vllm"`). Federated `run_id`s (`node:<id>::<run_id>`) work transparently with `get_task`, `wait_for_tasks`, `get_artifact`, and `cancel_task`.
+4. **Never try to override role policy**: Do not pass `systemPrompt`, `tools`, `model`, `sandbox`, or `data_policy` — KestrelDock hard-blocks overrides by design.
+5. **Human-in-the-loop for `writer` patches**:
    - After a `writer` run finishes with `approval_status: "pending_approval"`, inspect its `patch.diff` (via `get_artifact(run_id, "patch.diff")`), optionally cross-check with `reviewer`, and ask the user to approve via `kdk approve <run_id>` (or `kestreldock approve <run_id>`) or the local Web dashboard (`http://127.0.0.1:8787`).

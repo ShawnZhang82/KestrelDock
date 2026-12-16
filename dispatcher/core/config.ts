@@ -88,6 +88,11 @@ const SystemBaseSchema = z.object({
       }),
     )
     .default({}),
+  security: z
+    .object({
+      allowed_workspaces: z.array(z.string().min(1)).default([]),
+    })
+    .default({}),
   concurrency: ConcurrencySchema,
 });
 
@@ -121,7 +126,12 @@ export interface LoadedConfig {
     userRolesDir: string;
     mcpServersFile: string;
     workersFile: string;
+    nodesFile: string;
+    gatewayFile: string;
     sqliteDb: string;
+  };
+  security: {
+    allowedWorkspaces: string[];
   };
   dispatcher: {
     defaultProfile: string;
@@ -290,7 +300,29 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
         process.env['KESTRELDOCK_WORKERS_FILE'] ??
           path.join(os.homedir(), '.kestreldock', 'workers.yaml'),
       ),
+      nodesFile: path.resolve(
+        process.env['KESTRELDOCK_NODES_FILE'] ??
+          path.join(os.homedir(), '.kestreldock', 'nodes.yaml'),
+      ),
+      gatewayFile: path.resolve(
+        process.env['KESTRELDOCK_GATEWAY_FILE'] ??
+          path.join(os.homedir(), '.kestreldock', 'gateway.yaml'),
+      ),
       sqliteDb: path.resolve(projectRoot, base.paths.sqlite_db),
+    },
+    security: {
+      allowedWorkspaces: (() => {
+        const envRaw = process.env['KESTRELDOCK_ALLOWED_WORKSPACES'] ?? '';
+        const fromEnv = envRaw
+          .split(/[;,]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((p) => path.resolve(p));
+        const fromBase = base.security.allowed_workspaces.map((p) =>
+          path.resolve(projectRoot, p),
+        );
+        return Array.from(new Set([...fromBase, ...fromEnv]));
+      })(),
     },
     dispatcher: {
       defaultProfile: base.dispatcher.default_profile,
