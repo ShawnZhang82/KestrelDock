@@ -89,6 +89,8 @@ export interface TaskSummaryView {
   result: Record<string, unknown> | null;
   error: { code: string; message: string } | null;
   artifacts: ArtifactEntry[];
+  output_files?: string[];
+  conversation_log?: string | null;
   metrics: TaskMetrics | null;
   audit: RunAuditRecord | null;
   approval_status: ApprovalStatus | null;
@@ -147,7 +149,10 @@ export class KestrelDockDispatcher {
       });
     this.stateStore =
       overrides.stateStore ??
-      new StateStore(this.config.paths.sqliteDb, this.config.paths.runsDir);
+      new StateStore(this.config.paths.sqliteDb, this.config.paths.runsDir, {
+        outputsDir: this.config.paths.outputsDir,
+        conversationsDir: this.config.paths.conversationsDir,
+      });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
     this.backends = overrides.backends ?? createBackendMap(this.config.backends);
     this.adapters =
@@ -220,6 +225,16 @@ export class KestrelDockDispatcher {
       artifacts: task.artifactsJson
         ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
         : [],
+      ...(isTerminal
+        ? (() => {
+            const exported = this.stateStore.getExportedOutputFiles(task);
+            const convPath = this.stateStore.getConversationLogPath(task.runId, task.createdAt);
+            return {
+              ...(exported.length > 0 ? { output_files: exported } : {}),
+              ...(fs.existsSync(convPath) ? { conversation_log: convPath } : {}),
+            };
+          })()
+        : {}),
       metrics: task.metricsJson
         ? (JSON.parse(task.metricsJson) as TaskMetrics)
         : null,

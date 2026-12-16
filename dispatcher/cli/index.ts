@@ -101,6 +101,7 @@ Commands:
     tool list                 List all registered custom local tools
     tool show <name>          Show custom tool metadata and source code
     tool remove <name>        Delete a registered custom local tool
+  outputs [--limit <n>]       List recent task outputs and conversation logs saved in ~/.KestrelDock/
   node <subcommand>           Manage federated remote KestrelDock compute nodes (~/.kestreldock/nodes.yaml)
     node list                 List local node + all remote compute nodes with live pressure, slots, and latency
     node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)
@@ -216,6 +217,9 @@ async function cmdStatus(dispatcher: KestrelDockDispatcher, asJson: boolean): Pr
   console.log(`  Profile:   ${status.profile} (detected=${status.device.detected_profile})`);
   console.log(
     `  Device:    ${status.device.hostname} (${status.device.platform}/${status.device.arch}, ${status.device.cpu_cores}c/${status.device.memory_total_gb}GB, ${status.device.gpu_hint}, fp=${status.device.device_fingerprint})`,
+  );
+  console.log(
+    `  Data Dir:  ${dispatcher.config.paths.userDataDir} (outputs/ · conversations/ · runs/)`,
   );
   console.log(
     `  Platform:  os=${status.platform.os} sandbox=${status.platform.sandbox_provider} workspace=${status.platform.workspace_provider}`,
@@ -1157,6 +1161,7 @@ async function main(): Promise<void> {
     console.log(`  Read-Only MCP:      ${info.mcpReadOnlyUrl}`);
     console.log(`  Federation Info:    ${info.url}/federation/info`);
     console.log(`  Allowed Workspaces: ${info.allowedWorkspaces.join(', ')}`);
+    console.log(`  User Data Dir:      ${dispatcher.config.paths.userDataDir} (outputs/ & conversations/)`);
     console.log(`  Gateway Auth File:  ${remote.authStore.configPath}`);
     console.log(`  Tip: run \`kdk client create\` (OAuth Client ID/Secret), \`kdk pair\` (2-min code), or \`kdk token\`.`);
 
@@ -1334,6 +1339,57 @@ async function main(): Promise<void> {
             for (const t of list) {
               console.log(`  ${t.name.padEnd(24)} [${t.runtime.padEnd(6)}] timeout=${t.timeout_seconds}s  ${t.description}`);
             }
+          }
+        }
+        break;
+      }
+      case 'outputs': {
+        const limit = strFlag(parsed.flags, 'limit')
+          ? Math.max(1, Number.parseInt(strFlag(parsed.flags, 'limit')!, 10))
+          : 20;
+        const collectRecent = (rootDir: string) => {
+          if (!fs.existsSync(rootDir)) return [] as Array<{ path: string; mtimeMs: number; size: number }>;
+          const found: Array<{ path: string; mtimeMs: number; size: number }> = [];
+          const walk = (d: string) => {
+            for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+              const full = path.join(d, ent.name);
+              if (ent.isDirectory()) walk(full);
+              else if (ent.isFile()) {
+                const st = fs.statSync(full);
+                found.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
+              }
+            }
+          };
+          walk(rootDir);
+          return found.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
+        };
+        const outputs = collectRecent(dispatcher.config.paths.outputsDir);
+        const conversations = collectRecent(dispatcher.config.paths.conversationsDir);
+        if (asJson) {
+          console.log(
+            JSON.stringify(
+              {
+                user_data_dir: dispatcher.config.paths.userDataDir,
+                outputs_dir: dispatcher.config.paths.outputsDir,
+                conversations_dir: dispatcher.config.paths.conversationsDir,
+                outputs,
+                conversations,
+              },
+              null,
+              2,
+            ),
+          );
+        } else {
+          console.log(`User Data Directory: ${dispatcher.config.paths.userDataDir}`);
+          console.log(`\nOutputs (${dispatcher.config.paths.outputsDir}):`);
+          if (outputs.length === 0) console.log('  (none yet)');
+          for (const f of outputs) {
+            console.log(`  - ${f.path} (${f.size} bytes)`);
+          }
+          console.log(`\nConversations (${dispatcher.config.paths.conversationsDir}):`);
+          if (conversations.length === 0) console.log('  (none yet)');
+          for (const f of conversations) {
+            console.log(`  - ${f.path} (${f.size} bytes)`);
           }
         }
         break;

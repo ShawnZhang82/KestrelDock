@@ -264,7 +264,8 @@ console.log(JSON.stringify({ ok: true, label, value, file: 'badge.svg' }));
     assert.equal(listStats.count, 1);
     assert.equal(listStats.tools?.[0]?.name, 'svg_badge');
 
-    // 4. Execute custom tool -> auto-collects badge.svg as a first-class downloadable artifact!
+    // 4. Execute custom tool -> auto-collects badge.svg as a first-class downloadable artifact
+    //    AND mirrors outputs + conversation summary under outputs/ & conversations/!
     const ran = await dispatcher!.dispatchTask({
       role: 'tool_runner',
       task: 'Run svg_badge tool',
@@ -282,6 +283,20 @@ console.log(JSON.stringify({ ok: true, label, value, file: 'badge.svg' }));
     assert.ok(ran.artifacts.some((a) => a.name === 'badge.svg'));
     const svgChunk = await dispatcher!.getArtifact(ran.run_id, 'badge.svg');
     assert.ok(svgChunk.content.includes('Winter: 2026'));
+
+    // Verify ~/.KestrelDock default path resolution & mirrored output/conversation export
+    const defaultCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    assert.equal(defaultCfg.paths.userDataDir, path.join(os.homedir(), '.KestrelDock'));
+    assert.equal(defaultCfg.paths.outputsDir, path.join(os.homedir(), '.KestrelDock', 'outputs'));
+    assert.equal(
+      defaultCfg.paths.conversationsDir,
+      path.join(os.homedir(), '.KestrelDock', 'conversations'),
+    );
+    assert.ok(ran.output_files?.some((p) => p.endsWith(`${ran.run_id}_badge.svg`)));
+    assert.ok(ran.conversation_log && ran.conversation_log.endsWith(`${ran.run_id}.md`));
+    const convText = await fsp.readFile(ran.conversation_log!, 'utf8');
+    assert.ok(convText.includes('Run svg_badge tool'));
+    assert.ok(convText.includes('badge.svg'));
 
     // 5. Delete custom tool
     const del = await dispatcher!.dispatchTask({

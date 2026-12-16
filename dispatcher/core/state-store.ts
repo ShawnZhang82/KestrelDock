@@ -114,13 +114,24 @@ function mapRow(row: RawTaskRow): TaskRecord {
 export class StateStore {
   private readonly db: DatabaseSync;
   public readonly runsDir: string;
+  public readonly outputsDir: string;
+  public readonly conversationsDir: string;
   public readonly dbPath: string;
 
-  constructor(dbPath: string, runsDir: string) {
+  constructor(
+    dbPath: string,
+    runsDir: string,
+    options: { outputsDir?: string; conversationsDir?: string } = {},
+  ) {
     this.dbPath = dbPath;
     this.runsDir = runsDir;
+    this.outputsDir = options.outputsDir ?? path.join(path.dirname(runsDir), 'outputs');
+    this.conversationsDir =
+      options.conversationsDir ?? path.join(path.dirname(runsDir), 'conversations');
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     fs.mkdirSync(runsDir, { recursive: true });
+    fs.mkdirSync(this.outputsDir, { recursive: true });
+    fs.mkdirSync(this.conversationsDir, { recursive: true });
 
     this.db = new DatabaseSync(dbPath);
     this.db.exec(`
@@ -205,6 +216,105 @@ export class StateStore {
 
   public getArtifactsDir(runId: string): string {
     return path.join(this.runsDir, runId, 'artifacts');
+  }
+
+  private getDateBucket(isoTimestamp?: string | null): string {
+    const raw = (isoTimestamp ?? new Date().toISOString()).slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : new Date().toISOString().slice(0, 10);
+  }
+
+  public getConversationLogPath(runId: string, createdAt?: string | null): string {
+    return path.join(this.conversationsDir, this.getDateBucket(createdAt), `${runId}.md`);
+  }
+
+  public getOutputMirrorPath(runId: string, artifactName: string, createdAt?: string | null): string {
+    const safeName = path.basename(artifactName);
+    return path.join(this.outputsDir, this.getDateBucket(createdAt), `${runId}_${safeName}`);
+  }
+
+  public getExportedOutputFiles(task: TaskRecord): string[] {
+    const artifacts: ArtifactEntry[] = task.artifactsJson
+      ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
+      : [];
+    const out: string[] = [];
+    for (const art of artifacts) {
+      const mirrored = this.getOutputMirrorPath(task.runId, art.name, task.createdAt);
+      if (fs.existsSync(mirrored)) {
+        out.push(mirrored);
+      }
+    }
+    return out;
+  }
+
+  private exportTaskOutputsAndConversation(task: TaskRecord): void {
+    try {
+      const dateBucket = this.getDateBucket(task.createdAt);
+      const dayOutputsDir = path.join(this.outputsDir, dateBucket);
+      const dayConvDir = path.join(this.conversationsDir, dateBucket);
+      fs.mkdirSync(dayOutputsDir, { recursive: true });
+      fs.mkdirSync(dayConvDir, { recursive: true });
+
+      const artifacts: ArtifactEntry[] = task.artifactsJson
+        ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
+        : [];
+      const exportedPaths: Array<{ name: string; path: string; sizeBytes: number }> = [];
+
+      for (const art of artifacts) {
+        const src = path.join(this.getRunDir(task.runId), art.relativePath);
+        if (!fs.existsSync(src)) continue;
+        const dst = this.getOutputMirrorPath(task.runId, art.name, task.createdAt);
+        fs.copyFileSync(src, dst);
+        exportedPaths.push({ name: art.name, path: dst, sizeBytes: art.sizeBytes });
+      }
+
+      const convPath = this.getConversationLogPath(task.runId, task.createdAt);
+      const resultObj = task.resultJson
+        ? (JSON.parse(task.resultJson) as Record<string, unknown>)
+        : null;
+      const mdLines = [
+        `# KestrelDock Task & Conversation Record`,
+        '',
+        `- **Run ID**: \`${task.runId}\``,
+        `- **Role**: \`${task.role}\``,
+        `- **Status**: \`${task.status}\``,
+        `- **Created**: ${task.createdAt}`,
+        ...(task.finishedAt ? [`- **Finished**: ${task.finishedAt}`] : []),
+        `- **Workspace**: \`${task.sourceWorkspace}\``,
+        `- **Run Folder**: \`${this.getRunDir(task.runId)}\``,
+        '',
+        `## User Prompt / Task`,
+        '',
+        task.task,
+        '',
+        `## Summary`,
+        '',
+        task.summary ?? (task.errorMessage ? `Error (${task.errorCode ?? 'error'}): ${task.errorMessage}` : '(no summary)'),
+        '',
+        `## Output Files (Quick Access in ~/.KestrelDock/outputs)`,
+        '',
+        ...(exportedPaths.length > 0
+          ? exportedPaths.map(
+              (f) => `- **${f.name}** (${f.sizeBytes} bytes): \`${f.path}\``,
+            )
+          : ['- (no output artifacts produced)']),
+      ];
+
+      if (resultObj) {
+        const preview = JSON.stringify(resultObj, null, 2);
+        mdLines.push(
+          '',
+          `## Result Payload`,
+          '',
+          '```json',
+          preview.length > 16000 ? `${preview.slice(0, 16000)}\n... [truncated]` : preview,
+          '```',
+        );
+      }
+
+      fs.writeFileSync(convPath, `${mdLines.join('\n')}\n`, 'utf8');
+    } catch {
+      // Best-effort mirror so task completion is never broken by filesystem edge cases
+    }
   }
 
   public ensureRunDirs(runId: string): { runDir: string; artifactsDir: string } {
@@ -394,7 +504,17 @@ export class StateStore {
       ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
     });
 
-    return this.getTask(runId);
+    const updated = this.getTask(runId);
+    if (
+      updated &&
+      (nextStatus === 'succeeded' ||
+        nextStatus === 'failed' ||
+        nextStatus === 'cancelled' ||
+        nextStatus === 'timed_out')
+    ) {
+      this.exportTaskOutputsAndConversation(updated);
+    }
+    return updated;
   }
 
   public updateProcessInfo(runId: string, pid: number | null, pgid: number | null): void {

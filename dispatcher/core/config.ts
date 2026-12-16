@@ -61,10 +61,13 @@ const ConcurrencySchema = z.object({
 const SystemBaseSchema = z.object({
   version: z.literal(3),
   paths: z.object({
-    runs_dir: z.string().default('./runs'),
-    workspaces_dir: z.string().default('./workspaces'),
+    user_data_dir: z.string().default('~/.KestrelDock'),
+    runs_dir: z.string().default('~/.KestrelDock/runs'),
+    outputs_dir: z.string().default('~/.KestrelDock/outputs'),
+    conversations_dir: z.string().default('~/.KestrelDock/conversations'),
+    workspaces_dir: z.string().default('~/.KestrelDock/workspaces'),
     roles_registry: z.string().default('./roles/registry.yaml'),
-    sqlite_db: z.string().default('./runs/state.sqlite'),
+    sqlite_db: z.string().default('~/.KestrelDock/runs/state.sqlite'),
   }),
   dispatcher: z.object({
     default_profile: z.string().default('auto'),
@@ -121,7 +124,10 @@ export interface LoadedConfig {
   profileName: string;
   profileConfigHash: string;
   paths: {
+    userDataDir: string;
     runsDir: string;
+    outputsDir: string;
+    conversationsDir: string;
     workspacesDir: string;
     rolesRegistry: string;
     userRolesDir: string;
@@ -207,6 +213,15 @@ export function resolveProjectRoot(startDir?: string): string {
   return path.resolve(startDir ?? process.cwd());
 }
 
+function resolveConfiguredPath(projectRoot: string, rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.resolve(os.homedir(), trimmed.slice(2));
+  }
+  return path.resolve(projectRoot, trimmed);
+}
+
 export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
   const projectRoot = resolveProjectRoot(options.projectRoot);
   const basePath = path.join(projectRoot, 'dispatcher', 'config', 'system.base.yaml');
@@ -286,14 +301,30 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
     .update(profileRaw)
     .digest('hex');
 
+  const envDataDir = process.env['KESTRELDOCK_DATA_DIR']?.trim();
+  const userDataDir = envDataDir
+    ? resolveConfiguredPath(projectRoot, envDataDir)
+    : resolveConfiguredPath(projectRoot, base.paths.user_data_dir);
+
   return {
     projectRoot,
     profileName: profile.profile,
     profileConfigHash,
     paths: {
-      runsDir: path.resolve(projectRoot, base.paths.runs_dir),
-      workspacesDir: path.resolve(projectRoot, base.paths.workspaces_dir),
-      rolesRegistry: path.resolve(projectRoot, base.paths.roles_registry),
+      userDataDir,
+      runsDir: envDataDir
+        ? path.join(userDataDir, 'runs')
+        : resolveConfiguredPath(projectRoot, base.paths.runs_dir),
+      outputsDir: envDataDir
+        ? path.join(userDataDir, 'outputs')
+        : resolveConfiguredPath(projectRoot, base.paths.outputs_dir),
+      conversationsDir: envDataDir
+        ? path.join(userDataDir, 'conversations')
+        : resolveConfiguredPath(projectRoot, base.paths.conversations_dir),
+      workspacesDir: envDataDir
+        ? path.join(userDataDir, 'workspaces')
+        : resolveConfiguredPath(projectRoot, base.paths.workspaces_dir),
+      rolesRegistry: resolveConfiguredPath(projectRoot, base.paths.roles_registry),
       userRolesDir: path.resolve(
         process.env['KESTRELDOCK_USER_ROLES_DIR'] ??
           path.join(os.homedir(), '.kestreldock', 'roles'),
@@ -318,7 +349,9 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
         process.env['KESTRELDOCK_TOOLS_DIR'] ??
           path.join(os.homedir(), '.kestreldock', 'tools'),
       ),
-      sqliteDb: path.resolve(projectRoot, base.paths.sqlite_db),
+      sqliteDb: envDataDir
+        ? path.join(userDataDir, 'runs', 'state.sqlite')
+        : resolveConfiguredPath(projectRoot, base.paths.sqlite_db),
     },
     security: {
       allowedWorkspaces: (() => {
