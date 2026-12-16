@@ -731,7 +731,7 @@ export class McpClientPool implements McpToolExecutor {
 
     const connectPromise = (async (): Promise<PoolEntry> => {
       const client = new Client(
-        { name: 'kestreldock-pool', version: '0.2.0' },
+        { name: 'kestreldock-pool', version: '0.3.0' },
         { capabilities: {} },
       );
 

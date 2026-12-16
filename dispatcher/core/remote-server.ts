@@ -747,7 +747,7 @@ export class KestrelDockRemoteServer {
     return {
       node_id: this.nodeId,
       profile: status.profile,
-      version: '0.2.0',
+      version: '0.3.0',
       device: detectDeviceInfo(),
       pressure_level: status.scheduler.pressureLevel,
       active_model_workers: status.scheduler.activeModel,
@@ -840,7 +840,7 @@ export class KestrelDockRemoteServer {
           ok: true,
           node_id: this.nodeId,
           profile: this.dispatcher.config.profileName,
-          version: '0.2.0',
+          version: '0.3.0',
           device: detectDeviceInfo(),
         });
         return;

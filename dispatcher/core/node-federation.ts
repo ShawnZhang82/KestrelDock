@@ -484,7 +484,7 @@ export class NodeFederationManager {
       requestInit: { headers },
     });
     const client = new Client(
-      { name: `kestreldock-federation:${this.localNodeId}`, version: '0.2.0' },
+      { name: `kestreldock-federation:${this.localNodeId}`, version: '0.3.0' },
       { capabilities: {} },
     );
 

@@ -16,6 +16,7 @@
     "roles",
     "schemas",
     "docs/AGENT_SKILL.md",
+    "docs/CLOUDFLARE_TAILSCALE_HUB.md",
     "README.md"
   ],
   "scripts": {
