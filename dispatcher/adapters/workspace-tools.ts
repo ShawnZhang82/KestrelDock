@@ -3,7 +3,22 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { ChatToolDefinition, PreparedWorkspace, RoleDefinition } from '../core/types.js';
+import type { StateStore } from '../core/state-store.js';
+import type {
+  ArtifactEntry,
+  ChatToolDefinition,
+  PreparedWorkspace,
+  RoleDefinition,
+} from '../core/types.js';
+import {
+  buildDocxBuffer,
+  buildPptxBuffer,
+  buildXlsxBuffer,
+  extractOfficeFile,
+  type DocxSectionSpec,
+  type PptxSlideSpec,
+  type XlsxSheetSpec,
+} from './office-ooxml.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -12,8 +27,29 @@ const MAX_READ_LINES = 400;
 const MAX_FIND_RESULTS = 200;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.next', '.nuxt', 'dist', 'build', 'coverage']);
 
-export const WORKSPACE_TOOL_NAMES = new Set(['read', 'ls', 'find', 'grep', 'write', 'edit']);
-const EXTENDED_WORKSPACE_TOOLS = new Set(['ls', 'find', 'grep', 'write', 'edit']);
+export const WORKSPACE_TOOL_NAMES = new Set([
+  'read',
+  'ls',
+  'find',
+  'grep',
+  'write',
+  'edit',
+  'office_read',
+  'office_create_docx',
+  'office_create_xlsx',
+  'office_create_pptx',
+]);
+const EXTENDED_WORKSPACE_TOOLS = new Set([
+  'ls',
+  'find',
+  'grep',
+  'write',
+  'edit',
+  'office_read',
+  'office_create_docx',
+  'office_create_xlsx',
+  'office_create_pptx',
+]);
 
 export function hasExtendedWorkspaceTools(role: RoleDefinition): boolean {
   return role.tools.some((t) => EXTENDED_WORKSPACE_TOOLS.has(t));
@@ -91,6 +127,8 @@ export function buildWorkspaceToolDefinitions(
   const allowed = new Set(role.tools);
   const canWrite =
     role.write_access === 'isolated_worktree' && workspace.isIsolatedWorktree;
+  const canWriteArtifacts =
+    role.write_access === 'artifacts_only' || role.write_access === 'isolated_worktree';
   const defs: ChatToolDefinition[] = [];
 
   if (allowed.has('read')) {
@@ -208,6 +246,166 @@ export function buildWorkspaceToolDefinitions(
             path: { type: 'string', description: 'Relative file path to modify.' },
             old_text: { type: 'string', description: 'Exact existing text to replace.' },
             new_text: { type: 'string', description: 'Replacement text.' },
+          },
+        },
+      },
+    });
+  }
+
+  if (allowed.has('office_read')) {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'office_read',
+        description:
+          'Extract structured Markdown content and metadata from a local office document (.docx, .xlsx, .pptx, .csv, .tsv, .md, .txt) inside the workspace.',
+        parameters: {
+          type: 'object',
+          required: ['path'],
+          properties: {
+            path: {
+              type: 'string',
+              description: 'Relative path to the office document inside workspace.',
+            },
+            max_rows_per_sheet: {
+              type: 'integer',
+              minimum: 10,
+              maximum: 2000,
+              description: 'Optional row cap per sheet for .xlsx/.csv/.tsv files (default 200).',
+            },
+          },
+        },
+      },
+    });
+  }
+
+  if (canWriteArtifacts && allowed.has('office_create_docx')) {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'office_create_docx',
+        description:
+          'Generate a standards-compliant Word (.docx) file and save it as a run artifact (importable by Microsoft Word, LibreOffice, Pages, and Google Docs).',
+        parameters: {
+          type: 'object',
+          required: ['filename', 'title', 'sections'],
+          properties: {
+            filename: {
+              type: 'string',
+              description: 'Output artifact filename (e.g. "weekly-report.docx").',
+            },
+            title: { type: 'string', description: 'Document title.' },
+            subtitle: { type: 'string', description: 'Optional subtitle or metadata line.' },
+            author: { type: 'string', description: 'Optional document author.' },
+            sections: {
+              type: 'array',
+              description: 'Ordered document sections with headings, paragraphs, bullets, and optional tables.',
+              items: {
+                type: 'object',
+                properties: {
+                  heading: { type: 'string' },
+                  level: { type: 'integer', enum: [1, 2, 3] },
+                  paragraphs: { type: 'array', items: { type: 'string' } },
+                  bullets: { type: 'array', items: { type: 'string' } },
+                  table: {
+                    type: 'object',
+                    required: ['headers', 'rows'],
+                    properties: {
+                      headers: { type: 'array', items: { type: 'string' } },
+                      rows: {
+                        type: 'array',
+                        items: { type: 'array', items: { type: 'string' } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  if (canWriteArtifacts && allowed.has('office_create_xlsx')) {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'office_create_xlsx',
+        description:
+          'Generate a standards-compliant multi-sheet Excel (.xlsx) workbook with real formulas (e.g. "=SUM(B2:B10)") and save it as a run artifact (importable by Excel, Numbers, and Google Sheets).',
+        parameters: {
+          type: 'object',
+          required: ['filename', 'sheets'],
+          properties: {
+            filename: {
+              type: 'string',
+              description: 'Output artifact filename (e.g. "q4-budget.xlsx").',
+            },
+            sheets: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                required: ['name', 'rows'],
+                properties: {
+                  name: { type: 'string', description: 'Worksheet tab name (max 31 chars).' },
+                  headers: { type: 'array', items: { type: 'string' } },
+                  rows: {
+                    type: 'array',
+                    description: '2D array of cell values (string, number, boolean, null, or formula starting with "=").',
+                    items: { type: 'array' },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  if (canWriteArtifacts && allowed.has('office_create_pptx')) {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'office_create_pptx',
+        description:
+          'Generate a standards-compliant 16:9 widescreen PowerPoint (.pptx) presentation with slides, bullets, tables, and speaker notes, saved as a run artifact (importable by PowerPoint, Keynote, and Google Slides).',
+        parameters: {
+          type: 'object',
+          required: ['filename', 'title', 'slides'],
+          properties: {
+            filename: {
+              type: 'string',
+              description: 'Output artifact filename (e.g. "product-pitch.pptx").',
+            },
+            title: { type: 'string', description: 'Presentation title.' },
+            slides: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                required: ['title'],
+                properties: {
+                  title: { type: 'string' },
+                  subtitle: { type: 'string' },
+                  bullets: { type: 'array', items: { type: 'string' } },
+                  table: {
+                    type: 'object',
+                    required: ['headers', 'rows'],
+                    properties: {
+                      headers: { type: 'array', items: { type: 'string' } },
+                      rows: {
+                        type: 'array',
+                        items: { type: 'array', items: { type: 'string' } },
+                      },
+                    },
+                  },
+                  notes: { type: 'string', description: 'Optional presenter speaker notes.' },
+                },
+              },
+            },
           },
         },
       },
@@ -421,24 +619,57 @@ async function runEditTool(
   return `Updated ${relativePath} successfully`;
 }
 
+function ensureArtifactExtension(filename: string, expectedExt: string): string {
+  const base = path.basename(filename.trim()).replace(/[^a-zA-Z0-9._\u4e00-\u9fff-]/g, '_');
+  if (!base || base === '.' || base === '..') {
+    return `office-output${expectedExt}`;
+  }
+  return base.toLowerCase().endsWith(expectedExt) ? base : `${base}${expectedExt}`;
+}
+
+async function runOfficeReadTool(
+  workdir: string,
+  args: Record<string, unknown>,
+): Promise<string> {
+  const rel = typeof args['path'] === 'string' ? args['path'] : '';
+  if (!rel) throw new Error('office_read requires "path"');
+  const { fullPath, relativePath } = resolveConfinedPath(workdir, rel);
+  const stat = await fsp.stat(fullPath);
+  if (!stat.isFile()) {
+    throw new Error(`Path is not a file: ${relativePath}`);
+  }
+  const maxRowsPerSheet =
+    typeof args['max_rows_per_sheet'] === 'number' ? args['max_rows_per_sheet'] : 200;
+  const res = await extractOfficeFile(fullPath, { maxRowsPerSheet });
+  const statsSummary = Object.entries(res.stats)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(', ');
+  return capOutput(`Office File: ${relativePath} (${res.format}; ${statsSummary})\n\n${res.markdown}`);
+}
+
 export async function executeWorkspaceTool(
   toolName: string,
   args: Record<string, unknown>,
   ctx: {
     role: RoleDefinition;
     workspace: PreparedWorkspace;
+    stateStore?: StateStore;
+    runId?: string;
     signal?: AbortSignal;
   },
-): Promise<{ ok: boolean; text: string; durationMs: number }> {
+): Promise<{ ok: boolean; text: string; durationMs: number; artifact?: ArtifactEntry }> {
   const start = Date.now();
   const canWrite =
     ctx.role.write_access === 'isolated_worktree' && ctx.workspace.isIsolatedWorktree;
+  const canWriteArtifacts =
+    ctx.role.write_access === 'artifacts_only' || ctx.role.write_access === 'isolated_worktree';
 
   try {
     if (!ctx.role.tools.includes(toolName)) {
       throw new Error(`Tool '${toolName}' is not in role '${ctx.role.id}' allowlist`);
     }
     let text: string;
+    let artifact: ArtifactEntry | undefined;
     switch (toolName) {
       case 'read':
         text = await runReadTool(ctx.workspace.workdir, args);
@@ -464,10 +695,92 @@ export async function executeWorkspaceTool(
         }
         text = await runEditTool(ctx.workspace.workdir, args);
         break;
+      case 'office_read':
+        text = await runOfficeReadTool(ctx.workspace.workdir, args);
+        break;
+      case 'office_create_docx': {
+        if (!canWriteArtifacts || !ctx.stateStore || !ctx.runId) {
+          throw new Error(
+            `Tool 'office_create_docx' requires write_access='artifacts_only' or 'isolated_worktree'`,
+          );
+        }
+        const filename = ensureArtifactExtension(
+          typeof args['filename'] === 'string' ? args['filename'] : 'document.docx',
+          '.docx',
+        );
+        const title = typeof args['title'] === 'string' ? args['title'].trim() : '';
+        const sections = Array.isArray(args['sections'])
+          ? (args['sections'] as DocxSectionSpec[])
+          : [];
+        if (!title) throw new Error('office_create_docx requires a non-empty "title"');
+        const buf = buildDocxBuffer({
+          title,
+          subtitle: typeof args['subtitle'] === 'string' ? args['subtitle'] : undefined,
+          author: typeof args['author'] === 'string' ? args['author'] : undefined,
+          sections,
+        });
+        artifact = await ctx.stateStore.writeArtifact(
+          ctx.runId,
+          filename,
+          buf,
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        );
+        text = `Created Word artifact '${artifact.name}' (${artifact.sizeBytes} bytes, sha256=${artifact.sha256.slice(0, 12)}).`;
+        break;
+      }
+      case 'office_create_xlsx': {
+        if (!canWriteArtifacts || !ctx.stateStore || !ctx.runId) {
+          throw new Error(
+            `Tool 'office_create_xlsx' requires write_access='artifacts_only' or 'isolated_worktree'`,
+          );
+        }
+        const filename = ensureArtifactExtension(
+          typeof args['filename'] === 'string' ? args['filename'] : 'workbook.xlsx',
+          '.xlsx',
+        );
+        const sheets = Array.isArray(args['sheets']) ? (args['sheets'] as XlsxSheetSpec[]) : [];
+        if (sheets.length === 0) {
+          throw new Error('office_create_xlsx requires at least one sheet in "sheets"');
+        }
+        const buf = buildXlsxBuffer({ sheets });
+        artifact = await ctx.stateStore.writeArtifact(
+          ctx.runId,
+          filename,
+          buf,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+        text = `Created Excel artifact '${artifact.name}' (${sheets.length} sheet(s), ${artifact.sizeBytes} bytes, sha256=${artifact.sha256.slice(0, 12)}).`;
+        break;
+      }
+      case 'office_create_pptx': {
+        if (!canWriteArtifacts || !ctx.stateStore || !ctx.runId) {
+          throw new Error(
+            `Tool 'office_create_pptx' requires write_access='artifacts_only' or 'isolated_worktree'`,
+          );
+        }
+        const filename = ensureArtifactExtension(
+          typeof args['filename'] === 'string' ? args['filename'] : 'presentation.pptx',
+          '.pptx',
+        );
+        const title = typeof args['title'] === 'string' ? args['title'].trim() : 'Presentation';
+        const slides = Array.isArray(args['slides']) ? (args['slides'] as PptxSlideSpec[]) : [];
+        if (slides.length === 0) {
+          throw new Error('office_create_pptx requires at least one slide in "slides"');
+        }
+        const buf = buildPptxBuffer({ title, slides });
+        artifact = await ctx.stateStore.writeArtifact(
+          ctx.runId,
+          filename,
+          buf,
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        );
+        text = `Created PowerPoint artifact '${artifact.name}' (${slides.length} slide(s), ${artifact.sizeBytes} bytes, sha256=${artifact.sha256.slice(0, 12)}).`;
+        break;
+      }
       default:
         throw new Error(`Unsupported workspace tool '${toolName}'`);
     }
-    return { ok: true, text, durationMs: Date.now() - start };
+    return { ok: true, text, durationMs: Date.now() - start, artifact };
   } catch (err) {
     return {
       ok: false,

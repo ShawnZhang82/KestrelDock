@@ -14,7 +14,8 @@ Call `list_roles` (optionally passing `group`) to discover all currently enabled
 | Group | Built-in Roles | Best Used For |
 | :--- | :--- | :--- |
 | **`coding`** | `scout`, `reviewer`, `tester`, `writer` | Read-only codebase scouting, diff auditing, two-stage testing (0 model when green), and isolated worktree fixes with human approval. |
-| **`general`** | `tool_runner`, `researcher`, `ui_inspector` | Deterministic zero-model tools (`repo_snapshot`/`rg_search`/`git_diff_bundle`/`local_rag_retrieve`), local RAG research, and `local_only` VLM screenshot auditing. |
+| **`general`** | `tool_runner`, `researcher`, `ui_inspector` | Deterministic zero-model tools (`repo_snapshot`/`rg_search`/`git_diff_bundle`/`local_rag_retrieve`/`office_extract`), local RAG research, and `local_only` VLM screenshot auditing. |
+| **`office`** | `doc_assistant`, `sheet_analyst`, `slide_designer`, `slide_reviewer`, `gworkspace_assistant` | Daily office workflows: read/create Word (`.docx`), formula-driven Excel (`.xlsx`/`.csv`), PowerPoint (`.pptx`), local VLM slide screenshot auditing, and Google Workspace (Docs/Slides/Sheets/Drive via MCP or upload-ready exports). |
 | **`copywriting`** | `drafter`, `copy_editor` | Article/post/copy drafting and editorial polishing on clean base models. |
 | **`data-analysis`** | `analyst` | Local CSV/JSON/log metric analysis, trend summarization, and anomaly diagnosis. |
 | **`video`** | `storyboarder`, `frame_reviewer` | Shot lists, narration scripts, and `local_only` VLM keyframe/thumbnail visual review. |

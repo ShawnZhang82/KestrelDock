@@ -53,14 +53,14 @@ export function buildMcpToolDefinitions(dispatcher: KestrelDockDispatcher): Tool
       name: 'list_roles',
       description:
         'List available KestrelDock local role groups and roles (with descriptions, adapters, and capabilities). ' +
-        'Use this to discover domain-specific roles across enabled groups (e.g. coding, general, copywriting, data-analysis, video, or user custom groups).',
+        'Use this to discover domain-specific roles across enabled groups (e.g. coding, general, office, copywriting, data-analysis, video, or user custom groups).',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         properties: {
           group: {
             type: 'string',
-            description: 'Optional group ID to filter roles (e.g. coding, copywriting, data-analysis, video).',
+            description: 'Optional group ID to filter roles (e.g. coding, office, copywriting, data-analysis, video).',
           },
           include_disabled: {
             type: 'boolean',
@@ -108,7 +108,7 @@ export function buildMcpToolDefinitions(dispatcher: KestrelDockDispatcher): Tool
               },
               tool: {
                 type: 'string',
-                description: 'For tool_runner role: deterministic tool name (git_diff_bundle, rg_search, repo_snapshot).',
+                description: 'For tool_runner role: deterministic tool name (git_diff_bundle, rg_search, repo_snapshot, local_rag_retrieve, office_extract).',
               },
               tool_args: {
                 type: 'object',

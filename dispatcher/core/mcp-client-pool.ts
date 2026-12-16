@@ -72,7 +72,7 @@ const McpServersFileSchema = z.object({
 export interface McpServerPreset {
   id: string;
   title: string;
-  category: '3d' | 'video' | 'coding' | 'general';
+  category: '3d' | 'video' | 'coding' | 'office' | 'general';
   description: string;
   config: Omit<McpServerConfig, 'id' | 'cached_tools' | 'last_tested_at'>;
   envHints?: string[];
@@ -153,6 +153,105 @@ export const MCP_SERVER_PRESETS: McpServerPreset[] = [
       idle_ttl_seconds: 600,
     },
     envHints: ['GOOGLE_FLOW_API_KEY'],
+  },
+  {
+    id: 'google_workspace',
+    title: 'Google Workspace MCP',
+    category: 'office',
+    description:
+      'Live Google Docs, Google Slides, Google Sheets, Google Drive, Gmail & Calendar MCP server (requires cloud_allowed role such as office/gworkspace_assistant).',
+    config: {
+      enabled: true,
+      transport: 'stdio',
+      description: 'Google Workspace MCP for live Google Docs, Slides, Sheets & Drive operations',
+      command: 'uvx',
+      args: ['workspace-mcp'],
+      env: {
+        GOOGLE_OAUTH_CLIENT_ID: '${GOOGLE_OAUTH_CLIENT_ID}',
+        GOOGLE_OAUTH_CLIENT_SECRET: '${GOOGLE_OAUTH_CLIENT_SECRET}',
+      },
+      network_policy: 'allow_egress',
+      max_concurrency: 2,
+      tool_timeout_seconds: 120,
+      idle_ttl_seconds: 600,
+    },
+    envHints: ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'],
+  },
+  {
+    id: 'google_drive',
+    title: 'Google Drive & Docs MCP',
+    category: 'office',
+    description:
+      'Search, read, create, and update Google Drive files, Google Docs, Google Sheets, and Google Slides (requires cloud_allowed role).',
+    config: {
+      enabled: true,
+      transport: 'stdio',
+      description: 'Google Drive / Docs / Sheets / Slides MCP server via OAuth credentials',
+      command: 'npx',
+      args: ['-y', '@piotr-agier/google-drive-mcp'],
+      env: {
+        GOOGLE_DRIVE_OAUTH_CREDENTIALS: '${GOOGLE_DRIVE_OAUTH_CREDENTIALS}',
+      },
+      network_policy: 'allow_egress',
+      max_concurrency: 2,
+      tool_timeout_seconds: 120,
+      idle_ttl_seconds: 600,
+    },
+    envHints: ['GOOGLE_DRIVE_OAUTH_CREDENTIALS (path to OAuth credentials JSON)'],
+  },
+  {
+    id: 'office_word',
+    title: 'Word (.docx) MCP',
+    category: 'office',
+    description:
+      'Advanced local Microsoft Word (.docx) editing, styling, comments, and formatting MCP server (local_only).',
+    config: {
+      enabled: true,
+      transport: 'stdio',
+      description: 'Local Office Word (.docx) MCP server for rich document manipulation',
+      command: 'uvx',
+      args: ['--from', 'office-word-mcp-server', 'word_mcp_server'],
+      network_policy: 'local_only',
+      max_concurrency: 2,
+      tool_timeout_seconds: 120,
+      idle_ttl_seconds: 600,
+    },
+  },
+  {
+    id: 'office_excel',
+    title: 'Excel (.xlsx) MCP',
+    category: 'office',
+    description:
+      'Advanced local Excel (.xlsx) spreadsheet manipulation, charts, pivots, and formatting MCP server (local_only).',
+    config: {
+      enabled: true,
+      transport: 'stdio',
+      description: 'Local Excel (.xlsx) MCP server for workbook manipulation',
+      command: 'uvx',
+      args: ['excel-mcp-server', 'stdio'],
+      network_policy: 'local_only',
+      max_concurrency: 2,
+      tool_timeout_seconds: 120,
+      idle_ttl_seconds: 600,
+    },
+  },
+  {
+    id: 'office_ppt',
+    title: 'PowerPoint (.pptx) MCP',
+    category: 'office',
+    description:
+      'Advanced local PowerPoint (.pptx) deck building, slide templates, shapes, and charts MCP server (local_only).',
+    config: {
+      enabled: true,
+      transport: 'stdio',
+      description: 'Local Office PowerPoint (.pptx) MCP server for presentation editing',
+      command: 'uvx',
+      args: ['--from', 'office-powerpoint-mcp-server', 'ppt_mcp_server'],
+      network_policy: 'local_only',
+      max_concurrency: 2,
+      tool_timeout_seconds: 120,
+      idle_ttl_seconds: 600,
+    },
   },
   {
     id: 'filesystem',

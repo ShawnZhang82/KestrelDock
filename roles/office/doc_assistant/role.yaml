@@ -1,0 +1,20 @@
+name: doc_assistant
+description: Reads, reviews, compares, summarizes, and generates Word (.docx) and Google Docs-ready structured business documents.
+enabled: true
+adapter: generic_agent
+capability: general_research
+data_policy: local_only
+pre_pipeline:
+  - tool: office_extract
+soul: SOUL.md
+skill_mode: explicit_only
+skills:
+  - roles/office/doc_assistant/skills/word-docs
+tools: [read, ls, find, office_read, office_create_docx]
+sandbox_profile: readonly_local_only
+write_access: artifacts_only
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 300
+max_turns: 4

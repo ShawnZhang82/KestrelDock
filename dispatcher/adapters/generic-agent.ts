@@ -310,8 +310,13 @@ export class GenericAgentAdapter implements WorkerAdapter {
           const wsRes = await executeWorkspaceTool(tc.function.name, parsedArgs, {
             role: ctx.role,
             workspace: ctx.workspace,
+            stateStore: this.stateStore,
+            runId: ctx.runId,
             signal: ctx.signal,
           });
+          if (wsRes.artifact) {
+            extraArtifacts.push(wsRes.artifact);
+          }
           await fsp.appendFile(
             path.join(ctx.runDir, 'worker.log'),
             `[workspace_tool] tool=${tc.function.name} ok=${wsRes.ok} ms=${wsRes.durationMs}\n`,

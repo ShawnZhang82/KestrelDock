@@ -1,0 +1,20 @@
+name: slide_designer
+description: Parses existing PowerPoint (.pptx) decks and designs executive/pitch slide decks with speaker notes as ready-to-present .pptx artifacts.
+enabled: true
+adapter: generic_agent
+capability: general_research
+data_policy: local_only
+pre_pipeline:
+  - tool: office_extract
+soul: SOUL.md
+skill_mode: explicit_only
+skills:
+  - roles/office/slide_designer/skills/presentation-design
+tools: [read, ls, find, office_read, office_create_pptx]
+sandbox_profile: readonly_local_only
+write_access: artifacts_only
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 300
+max_turns: 4

@@ -119,9 +119,9 @@ Commands:
     worker remove <id>        Remove an external CLI worker from ~/.kestreldock/workers.yaml
   mcp-server <subcommand>     Manage global MCP server pool (~/.kestreldock/mcp_servers.yaml)
     mcp-server list           List configured MCP servers, transport, policy, and discovered tools
-    mcp-server presets        Show built-in MCP server presets (blender, remotion, google_flow, etc.)
+    mcp-server presets        Show built-in MCP server presets (google_workspace, office_word/excel/ppt, blender, etc.)
     mcp-server add <id>       Configure an MCP server once (supports --preset <name> or custom flags)
-      --preset <name>         Start from a built-in preset (context7 | blender | remotion | google_flow | filesystem | fetch)
+      --preset <name>         Start from a built-in preset (context7 | blender | remotion | google_flow | google_workspace | google_drive | office_word | office_excel | office_ppt | filesystem | fetch)
       --transport <type>      stdio (default) | streamable_http
       --command <bin>         Command for stdio transport (e.g. uvx, npx)
       --args <a,b>            Comma-separated args for stdio transport
@@ -500,7 +500,7 @@ async function cmdMcpServer(
       }
       for (const p of presets) {
         console.log(
-          `${p.id.padEnd(14)} [${p.category.padEnd(7)}] ${p.config.transport.padEnd(15)} ${p.config.network_policy.padEnd(12)} — ${p.description}`,
+          `${p.id.padEnd(18)} [${p.category.padEnd(7)}] ${p.config.transport.padEnd(15)} ${p.config.network_policy.padEnd(12)} — ${p.description}`,
         );
       }
       break;
@@ -509,7 +509,7 @@ async function cmdMcpServer(
       const id = positionals[1] ?? strFlag(flags, 'preset');
       if (!id) {
         throw new Error(
-          'mcp-server add requires <id> (or --preset <blender|remotion|google_flow|filesystem|fetch>)',
+          'mcp-server add requires <id> (or --preset <google_workspace|google_drive|office_word|office_excel|office_ppt|context7|blender|remotion|google_flow|filesystem|fetch>)',
         );
       }
       const presetName = strFlag(flags, 'preset');

@@ -1,0 +1,7 @@
+id: office
+title: 日常办公 (Office & Productivity)
+description: Daily office document workflows for Word (.docx), Excel (.xlsx/.csv), PowerPoint (.pptx), and Google Workspace (Docs, Sheets, Slides).
+enabled: true
+default_adapter: generic_agent
+default_capability: general_research
+default_sandbox_profile: readonly_local_only

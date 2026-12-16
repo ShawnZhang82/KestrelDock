@@ -1,0 +1,20 @@
+name: gworkspace_assistant
+description: Google Workspace specialist for Google Docs, Google Slides, Google Sheets, and Google Drive collaboration (supports live Google MCP binding and offline-compatible .docx/.xlsx/.pptx exports).
+enabled: true
+adapter: generic_agent
+capability: general_research
+data_policy: cloud_allowed
+pre_pipeline:
+  - tool: office_extract
+soul: SOUL.md
+skill_mode: explicit_only
+skills:
+  - roles/office/gworkspace_assistant/skills/google-workspace
+tools: [read, ls, find, office_read, office_create_docx, office_create_xlsx, office_create_pptx]
+sandbox_profile: readonly_local_only
+write_access: artifacts_only
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 300
+max_turns: 6

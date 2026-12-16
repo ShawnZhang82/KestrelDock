@@ -1,0 +1,20 @@
+name: sheet_analyst
+description: Inspects Excel (.xlsx) and CSV/TSV workbooks, audits formulas and KPIs, and generates formula-driven multi-sheet .xlsx artifacts.
+enabled: true
+adapter: generic_agent
+capability: general_research
+data_policy: local_only
+pre_pipeline:
+  - tool: office_extract
+soul: SOUL.md
+skill_mode: explicit_only
+skills:
+  - roles/office/sheet_analyst/skills/spreadsheet-modeling
+tools: [read, ls, find, office_read, office_create_xlsx]
+sandbox_profile: readonly_local_only
+write_access: artifacts_only
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 300
+max_turns: 4

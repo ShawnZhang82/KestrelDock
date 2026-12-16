@@ -9,6 +9,7 @@ import type {
   WorkerExecutionContext,
   WorkerExecutionOutput,
 } from '../core/types.js';
+import { extractOfficeFile, isOfficeFilePath } from './office-ooxml.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -339,6 +340,28 @@ export async function runDeterministicTool(
         },
       );
 
+    case 'office_extract':
+      return runOfficeExtract(
+        options.workdir,
+        options.runId,
+        options.stateStore,
+        {
+          paths: options.paths,
+          maxFiles:
+            typeof options.toolArgs?.['max_files'] === 'number'
+              ? options.toolArgs['max_files']
+              : 12,
+          maxRowsPerSheet:
+            typeof options.toolArgs?.['max_rows_per_sheet'] === 'number'
+              ? options.toolArgs['max_rows_per_sheet']
+              : 200,
+          maxCharsPerFile:
+            typeof options.toolArgs?.['max_chars_per_file'] === 'number'
+              ? options.toolArgs['max_chars_per_file']
+              : 16000,
+        },
+      );
+
     default:
       throw new Error(`Unsupported deterministic tool: '${toolName}'`);
   }
@@ -358,6 +381,8 @@ const RAG_SKIP_DIRS = new Set([
 const RAG_TEXT_EXTS = new Set([
   '.md',
   '.txt',
+  '.csv',
+  '.tsv',
   '.yaml',
   '.yml',
   '.json',
@@ -510,6 +535,141 @@ async function runLocalRagRetrieve(
       files_scanned: files.length,
       chunks_scored: chunks.length,
       chunks_selected: selected.length,
+    },
+    artifacts: [artifact],
+  };
+}
+
+const OFFICE_BINARY_EXTS = new Set(['.docx', '.xlsx', '.pptx', '.csv', '.tsv']);
+
+async function collectOfficeFiles(
+  workdir: string,
+  focusPaths?: string[],
+  maxFiles = 12,
+): Promise<string[]> {
+  const base = path.resolve(workdir);
+  const collected: string[] = [];
+  const seen = new Set<string>();
+  const explicitMode = Boolean(focusPaths && focusPaths.length > 0);
+
+  const walk = async (dirOrFile: string): Promise<void> => {
+    if (collected.length >= maxFiles) return;
+    let stat;
+    try {
+      stat = await fsp.stat(dirOrFile);
+    } catch {
+      return;
+    }
+    if (stat.isFile()) {
+      const ext = path.extname(dirOrFile).toLowerCase();
+      const allowed = explicitMode ? isOfficeFilePath(dirOrFile) : OFFICE_BINARY_EXTS.has(ext);
+      if (allowed && stat.size <= 25 * 1024 * 1024 && !seen.has(dirOrFile)) {
+        seen.add(dirOrFile);
+        collected.push(dirOrFile);
+      }
+      return;
+    }
+    if (!stat.isDirectory()) return;
+    const entries = await fsp.readdir(dirOrFile, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (collected.length >= maxFiles) break;
+      if (RAG_SKIP_DIRS.has(e.name)) continue;
+      await walk(path.join(dirOrFile, e.name));
+    }
+  };
+
+  if (focusPaths && focusPaths.length > 0) {
+    for (const rel of focusPaths) {
+      const full = path.resolve(base, rel);
+      if (full === base || full.startsWith(base + path.sep)) {
+        await walk(full);
+      }
+    }
+  } else {
+    await walk(base);
+  }
+  return collected;
+}
+
+async function runOfficeExtract(
+  workdir: string,
+  runId: string,
+  stateStore: StateStore,
+  options: {
+    paths?: string[];
+    maxFiles?: number;
+    maxRowsPerSheet?: number;
+    maxCharsPerFile?: number;
+  },
+): Promise<DeterministicToolRunResult> {
+  const maxFiles = Math.min(Math.max(options.maxFiles ?? 12, 1), 50);
+  const maxCharsPerFile = Math.min(Math.max(options.maxCharsPerFile ?? 16000, 1000), 64000);
+  const base = path.resolve(workdir);
+  const files = await collectOfficeFiles(workdir, options.paths, maxFiles);
+
+  const sections: string[] = [];
+  const byType: Record<string, number> = {};
+  const failedFiles: string[] = [];
+
+  for (const fullPath of files) {
+    const relPath = path.relative(base, fullPath).replace(/\\/g, '/');
+    try {
+      const extracted = await extractOfficeFile(fullPath, {
+        maxRowsPerSheet: options.maxRowsPerSheet,
+      });
+      byType[extracted.format] = (byType[extracted.format] ?? 0) + 1;
+      const body =
+        extracted.markdown.length > maxCharsPerFile
+          ? `${extracted.markdown.slice(0, maxCharsPerFile)}\n\n...[truncated at ${maxCharsPerFile} chars]`
+          : extracted.markdown;
+      const statsStr = Object.entries(extracted.stats)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ');
+      sections.push(`# File: ${relPath} (${extracted.format}; ${statsStr})\n\n${body}`);
+    } catch (err) {
+      failedFiles.push(`${relPath}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const md =
+    sections.length > 0
+      ? [
+          '# Office Document Extract',
+          '',
+          `- Extracted files: ${sections.length} (types: ${JSON.stringify(byType)})`,
+          ...(failedFiles.length > 0 ? [`- Failed files: ${failedFiles.join('; ')}`] : []),
+          '',
+          ...sections,
+        ].join('\n\n')
+      : [
+          '# Office Document Extract',
+          '',
+          'No local office files (.docx, .xlsx, .pptx, .csv, .tsv) matched the provided paths.',
+          ...(failedFiles.length > 0 ? [`Errors: ${failedFiles.join('; ')}`] : []),
+        ].join('\n');
+
+  const artifact = await stateStore.writeArtifact(
+    runId,
+    'office-extract.md',
+    md,
+    'text/markdown; charset=utf-8',
+  );
+
+  return {
+    tool: 'office_extract',
+    ok: failedFiles.length === 0 || sections.length > 0,
+    summary:
+      sections.length > 0
+        ? `Extracted ${sections.length} office document(s) (${Object.entries(byType)
+            .map(([k, v]) => `${v} ${k}`)
+            .join(', ')}).`
+        : 'No local office files found to extract.',
+    contextMarkdown: md,
+    stats: {
+      files_extracted: sections.length,
+      failed_files: failedFiles.length,
+      by_type: byType,
     },
     artifacts: [artifact],
   };

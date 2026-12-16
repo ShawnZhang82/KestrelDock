@@ -17,14 +17,15 @@
 
 ## 核心功能
 
-### 1. 分组角色包体系（内置 5 大领域 + 用户自定义叠加）
+### 1. 分组角色包体系（内置 6 大领域 + 用户自定义叠加）
 
 所有角色的提示词（`SOUL.md`）、显式技能（`SKILL.md`）、工具白名单、沙箱策略与输出 JSON Schema 按领域分组管理于 `roles/<group>/<role>/`；同时支持在 **`~/.kestreldock/roles/`** 中自由新增自定义分组与角色、或覆盖内置角色（升级 KestrelDock 不冲突、不污染源码），**云端主 Agent 不可越权修改**：
 
 | 分组 (`group`) | 内置角色 | 执行器与模型路由 | 典型用途 |
 | :--- | :--- | :--- | :--- |
 | **`coding`**（编程开发） | `scout`、`reviewer`、`tester`、`writer` | `pi_worker` / `hybrid_two_stage` + `coding_fast/deep`（`tester` 全绿 0 模型；`writer` 独立 worktree + 人工审批） | 代码定位、Diff 安全审查、两段式单测归因、受控修复 |
-| **`general`**（通用与隐私） | `tool_runner`、`researcher`、`ui_inspector` | 0 模型确定性工具 / 纯净 Base / 本地 VLM (`local_only`) | 仓库快照、`rg` 搜索、本地 RAG 检索研究、敏感截图本地审查 |
+| **`general`**（通用与隐私） | `tool_runner`、`researcher`、`ui_inspector` | 0 模型确定性工具（含 `office_extract`）/ 纯净 Base / 本地 VLM (`local_only`) | 仓库快照、`rg` 搜索、Office 文档提取、本地 RAG 检索研究、敏感截图本地审查 |
+| **`office`**（日常办公） | `doc_assistant`、`sheet_analyst`、`slide_designer`、`slide_reviewer`、`gworkspace_assistant` | `generic_agent` + 纯 Node 零依赖 OOXML 读写工具 (`office_extract`/`office_read`/`office_create_*`) + 本地 VLM + Google Workspace MCP | Word (`.docx`)、Excel (`.xlsx`/`.csv` 含公式)、PPT (`.pptx` 含演讲备注) 读写生成、幻灯片本地视觉审片、Google Docs / Slides / Sheets 协同 |
 | **`copywriting`**（文案编写） | `drafter`、`copy_editor` | `generic_agent` + 纯净 Base (`general_research`) | 文章/产品文案/发布说明初稿撰写、润色校对与结构优化 |
 | **`data-analysis`**（数据分析） | `analyst` | `generic_agent` + `local_rag_retrieve` + 纯净 Base | 本地 CSV/JSON/日志数据探查、指标对比与异常洞察 |
 | **`video`**（视频制作） | `storyboarder`、`frame_reviewer` | 纯净 Base + 本地 VLM (`vision_inspect`, `local_only`) | 视频分镜与口播脚本策划、关键帧与封面视觉审片 |
@@ -198,8 +199,9 @@ kdk role disable coding/writer
 kdk role delete marketing/campaign_planner   # 删除自定义角色（或还原内置角色的用户覆盖）
 kdk role validate              # 校验所有内置及用户角色配置合法性（含 MCP 策略校验）
 
-# 全局 MCP 服务池（一次配置，多角色按白名单复用；支持 Blender / Remotion / Google Flow 等）
-kdk mcp-server presets                                  # 查看内置模板（blender / remotion / google_flow / filesystem / fetch）
+# 全局 MCP 服务池（一次配置，多角色按白名单复用；支持 Google Workspace / Word / Excel / PPT / Blender / Remotion / Google Flow 等）
+kdk mcp-server presets                                  # 查看内置模板（google_workspace / google_drive / office_word / office_excel / office_ppt / context7 / blender / remotion / google_flow 等）
+kdk mcp-server add google_workspace --preset google_workspace  # 接入 Google Docs / Slides / Sheets / Drive MCP
 kdk mcp-server add blender --preset blender             # 从模板一键添加到 ~/.kestreldock/mcp_servers.yaml
 kdk mcp-server add remotion --preset remotion
 kdk mcp-server add google_flow --preset google_flow --url https://your-flow-mcp/mcp
@@ -207,6 +209,14 @@ kdk mcp-server test blender                             # 连接测试并自动�
 kdk mcp-server list
 kdk role create video/blender_artist --mcp blender:get_scene_info,get_viewport_screenshot --description "Blender 3D 场景助手"
 kdk role create video/flow_director --data-policy cloud_allowed --mcp google_flow:generate_video --description "Google Flow 视频生成导演"
+
+# 日常办公角色（开箱即用，零外部依赖原生读写 .docx / .xlsx / .pptx，产物兼容 Word / Excel / PowerPoint / Google Docs & Slides）
+kdk dispatch --role tool_runner --task "Extract office files" --tool office_extract --paths report.docx,budget.xlsx --sync
+kdk dispatch --role office/doc_assistant --task "整理会议纪要并生成正式 Word 报告" --paths notes.md --sync
+kdk dispatch --role office/sheet_analyst --task "分析季度销售表并输出带 SUM 公式的汇总 Excel" --paths sales.xlsx --sync
+kdk dispatch --role office/slide_designer --task "基于产品方案制作 8 页汇报 PPT 并附演讲备注" --paths spec.docx --sync
+kdk dispatch --role office/slide_reviewer --task "本地检查导出幻灯片截图的排版与可读性" --paths slide1.png --sync
+kdk dispatch --role office/gworkspace_assistant --task "整理为 Google Docs / Google Slides 协作稿并导出可导入文件" --paths brief.md --sync
 
 # 可插拔外部智能体 Worker（除内置 pi 外，支持自行添加 Claude Code / Codex / Kimi Code / Hermes 等；未安装时自动降级为内置 generic_agent）
 kdk worker presets                                      # 查看内置预设（claude_code / codex / kimi_code / hermes / gemini_cli）

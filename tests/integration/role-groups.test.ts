@@ -107,9 +107,9 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     await fsp.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('discovers all 5 built-in groups and resolves both canonical group/role and short names', () => {
+  it('discovers all 6 built-in groups and resolves both canonical group/role and short names', () => {
     const groupIds = dispatcher!.registry.listGroups().map((g) => g.id);
-    for (const expected of ['coding', 'general', 'copywriting', 'data-analysis', 'video']) {
+    for (const expected of ['coding', 'general', 'office', 'copywriting', 'data-analysis', 'video']) {
       assert.ok(groupIds.includes(expected), `Expected built-in group '${expected}'`);
     }
 
