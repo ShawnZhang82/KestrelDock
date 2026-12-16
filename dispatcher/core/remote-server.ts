@@ -10,6 +10,7 @@ import { buildDefaultNodeId, detectDeviceInfo, sanitizeNodeId } from './device-i
 import type { KestrelDockDispatcher } from './dispatcher.js';
 import { createKestrelDockMcpServer } from './mcp-server.js';
 import type { NodeFederationInfo } from './types.js';
+import { KESTRELDOCK_VERSION } from './version.js';
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB
 const DEFAULT_PAIRING_TTL_SEC = 120;
@@ -751,7 +752,7 @@ export class KestrelDockRemoteServer {
     return {
       node_id: this.nodeId,
       profile: status.profile,
-      version: '0.3.0',
+      version: KESTRELDOCK_VERSION,
       device: detectDeviceInfo(),
       pressure_level: status.scheduler.pressureLevel,
       active_model_workers: status.scheduler.activeModel,
@@ -844,7 +845,7 @@ export class KestrelDockRemoteServer {
           ok: true,
           node_id: this.nodeId,
           profile: this.dispatcher.config.profileName,
-          version: '0.3.0',
+          version: KESTRELDOCK_VERSION,
           device: detectDeviceInfo(),
         });
         return;

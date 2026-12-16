@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { buildDefaultNodeId, sanitizeNodeId } from './device-identity.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
+import { KESTRELDOCK_VERSION } from './version.js';
 import type {
   ComputeNodeConfig,
   NodeFederationInfo,
@@ -484,7 +485,7 @@ export class NodeFederationManager {
       requestInit: { headers },
     });
     const client = new Client(
-      { name: `kestreldock-federation:${this.localNodeId}`, version: '0.3.0' },
+      { name: `kestreldock-federation:${this.localNodeId}`, version: KESTRELDOCK_VERSION },
       { capabilities: {} },
     );
 

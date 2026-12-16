@@ -9,6 +9,7 @@ import type { KestrelDockDispatcher } from './dispatcher.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskStatus } from './types.js';
+import { KESTRELDOCK_VERSION } from './version.js';
 
 function jsonText(payload: unknown): { content: Array<{ type: 'text'; text: string }> } {
   return {
@@ -380,7 +381,7 @@ export function createKestrelDockMcpServer(
   const server = new Server(
     {
       name: 'kestreldock',
-      version: '0.3.0',
+      version: KESTRELDOCK_VERSION,
     },
     {
       capabilities: {

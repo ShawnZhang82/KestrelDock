@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { PolicyViolationError } from './policy.js';
+import { KESTRELDOCK_VERSION } from './version.js';
 import type {
   McpDiscoveredTool,
   McpNetworkPolicy,
@@ -731,7 +732,7 @@ export class McpClientPool implements McpToolExecutor {
 
     const connectPromise = (async (): Promise<PoolEntry> => {
       const client = new Client(
-        { name: 'kestreldock-pool', version: '0.3.0' },
+        { name: 'kestreldock-pool', version: KESTRELDOCK_VERSION },
         { capabilities: {} },
       );
 
