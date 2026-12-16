@@ -2192,11 +2192,18 @@ export function renderDashboardHtml(): string {
         const gw = state.gatewayData;
         if (gw) {
           const kvGrid = el('div', { class: 'kv-grid' });
+          const dev = gw.device;
           const items = [
             [t('gwNodeId'), gw.node_id],
             [t('gwSessions'), String(gw.active_sessions || 0)],
             [t('gwWorkspaces'), (gw.allowed_workspaces || []).join(', ')],
             ['Public URL', gw.public_url || '(local / behind Tailscale Serve or reverse proxy)'],
+            ...(dev
+              ? [
+                  ['Device', dev.hostname + ' · ' + dev.platform + '/' + dev.arch + ' · ' + dev.cpu_cores + 'c/' + dev.memory_total_gb + 'GB'],
+                  ['Hardware & Profile', dev.gpu_hint + ' · ' + dev.detected_profile + ' (fp=' + dev.device_fingerprint + ')'],
+                ]
+              : []),
           ];
           for (const [k, v] of items) {
             const box = el('div', { class: 'kv' });
@@ -2283,6 +2290,93 @@ export function renderDashboardHtml(): string {
             pairCard.appendChild(tb);
           }
           body.appendChild(pairCard);
+
+          const oauthCard = el('div', { class: 'card' });
+          const oHead = el('div', { class: 'card-head' });
+          oHead.appendChild(el('span', { class: 'card-title' }, 'OAuth Clients (Client ID & Secret · Gemini Web)'));
+          const oBtns = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' });
+          oBtns.appendChild(
+            el('button', {
+              class: 'primary',
+              onclick: async () => {
+                const name = prompt('OAuth Client Name (e.g. gemini-web):', 'gemini-web');
+                if (name === null) return;
+                const res = await fetch('/api/gateway/clients', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ name: name.trim() || 'gemini-web', read_only: false }),
+                });
+                if (res.ok) {
+                  state.newOAuthClient = await res.json();
+                  await fetchNodesAndGateway(false);
+                  showToast('OAuth Client created: ' + state.newOAuthClient.client_id, 'ok');
+                }
+              },
+            }, '+ Create Client (Full)')
+          );
+          oBtns.appendChild(
+            el('button', {
+              class: 'ok-btn',
+              onclick: async () => {
+                const res = await fetch('/api/gateway/clients', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ name: 'gemini-ro', read_only: true }),
+                });
+                if (res.ok) {
+                  state.newOAuthClient = await res.json();
+                  await fetchNodesAndGateway(false);
+                  showToast('Read-Only OAuth Client created', 'ok');
+                }
+              },
+            }, '+ Create Client (RO)')
+          );
+          oHead.appendChild(oBtns);
+          oauthCard.appendChild(oHead);
+
+          if (state.newOAuthClient) {
+            const nc = state.newOAuthClient;
+            const box = el('div', { class: 'pairing-box', style: 'flex-direction:column;align-items:stretch;gap:6px;margin-bottom:10px;' });
+            box.appendChild(el('div', { class: 'run-id' }, 'Save Client Secret now — only its SHA-256 hash is stored on disk:'));
+            const r1 = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;' });
+            r1.appendChild(el('div', { class: 'kv-val' }, 'Client ID: ' + nc.client_id));
+            r1.appendChild(el('button', { onclick: () => copyText(nc.client_id) }, 'Copy ID'));
+            const r2 = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;' });
+            r2.appendChild(el('div', { class: 'kv-val' }, 'Client Secret: ' + nc.client_secret));
+            r2.appendChild(el('button', { onclick: () => copyText(nc.client_secret) }, 'Copy Secret'));
+            box.appendChild(r1);
+            box.appendChild(r2);
+            oauthCard.appendChild(box);
+          }
+
+          const clients = gw.oauth_clients || [];
+          if (clients.length === 0) {
+            oauthCard.appendChild(el('div', { class: 'run-id' }, 'No OAuth clients yet. Create one above or run "kdk client create --name gemini-web".'));
+          } else {
+            for (const c of clients) {
+              const row = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border);' });
+              const info = el('div', { style: 'min-width:0;' });
+              info.appendChild(el('div', { class: 'kv-val' }, c.client_id + (c.read_only ? ' [RO]' : ' [FULL]')));
+              info.appendChild(el('div', { class: 'run-id' }, c.name + ' · ' + c.created_at));
+              row.appendChild(info);
+              row.appendChild(
+                el('button', {
+                  class: 'danger',
+                  onclick: async () => {
+                    if (!confirm('Revoke OAuth client ' + c.client_id + '?')) return;
+                    const res = await fetch('/api/gateway/clients/' + encodeURIComponent(c.client_id), { method: 'DELETE' });
+                    if (res.ok) {
+                      if (state.newOAuthClient && state.newOAuthClient.client_id === c.client_id) state.newOAuthClient = null;
+                      await fetchNodesAndGateway(false);
+                      showToast('Revoked ' + c.client_id, 'ok');
+                    }
+                  },
+                }, 'Revoke')
+              );
+              oauthCard.appendChild(row);
+            }
+          }
+          body.appendChild(oauthCard);
 
           const cmdCard = el('div', { class: 'card' });
           const cHead = el('div', { class: 'card-head' });

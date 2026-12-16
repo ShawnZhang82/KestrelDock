@@ -7,7 +7,7 @@ paths:
   sqlite_db: ./runs/state.sqlite
 
 dispatcher:
-  default_profile: mac-m5max-128g-omlx
+  default_profile: auto
   default_queue_timeout_seconds: 600
   max_wait_seconds: 25
   poll_hint_ms: 1500

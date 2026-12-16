@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { detectDeviceProfile } from './device-identity.js';
 import type { BackendConfig, CapabilityBinding, StructuredOutputMode } from './types.js';
 
 const BackendCapabilitiesSchema = z.object({
@@ -66,7 +67,7 @@ const SystemBaseSchema = z.object({
     sqlite_db: z.string().default('./runs/state.sqlite'),
   }),
   dispatcher: z.object({
-    default_profile: z.string().default('mac-m5max-128g-omlx'),
+    default_profile: z.string().default('auto'),
     default_queue_timeout_seconds: z.number().int().positive().default(600),
     max_wait_seconds: z.number().int().min(1).max(60).default(25),
     poll_hint_ms: z.number().int().min(200).max(10000).default(1500),
@@ -215,10 +216,14 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
   const baseRaw = fs.readFileSync(basePath, 'utf8');
   const base = SystemBaseSchema.parse(parseYaml(baseRaw));
 
-  const requestedProfile =
+  const rawRequestedProfile =
     options.profileName ??
     process.env['KESTRELDOCK_PROFILE'] ??
     base.dispatcher.default_profile;
+  const requestedProfile =
+    rawRequestedProfile === 'auto' || !rawRequestedProfile
+      ? detectDeviceProfile()
+      : rawRequestedProfile;
 
   let profileFilePath: string;
   if (options.profilePath) {

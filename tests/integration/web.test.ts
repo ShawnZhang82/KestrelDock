@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { loadConfig } from '../../dispatcher/core/config.js';
+import { detectDeviceProfile } from '../../dispatcher/core/device-identity.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import type { InferenceBackend } from '../../dispatcher/core/types.js';
@@ -151,8 +152,14 @@ describe('Phase 2: Local Web observability dashboard', () => {
     // 2. GET /api/status
     const stRes = await fetch(`${url}/api/status`);
     assert.equal(stRes.status, 200);
-    const statusJson = (await stRes.json()) as { profile: string; backends: Array<{ ok: boolean }> };
-    assert.equal(statusJson.profile, 'mac-m5max-128g-omlx');
+    const statusJson = (await stRes.json()) as {
+      profile: string;
+      device: { hostname: string; device_fingerprint: string };
+      backends: Array<{ ok: boolean }>;
+    };
+    assert.equal(statusJson.profile, detectDeviceProfile());
+    assert.ok(statusJson.device.hostname.length > 0);
+    assert.equal(statusJson.device.device_fingerprint.length, 8);
     assert.equal(statusJson.backends[0]?.ok, true);
 
     // 3. GET /api/tasks & /api/tasks/:runId
@@ -184,9 +191,33 @@ describe('Phase 2: Local Web observability dashboard', () => {
     // 4b. Remote Gateway pairing, Nodes CRUD, and Quick Dispatch APIs
     const gwRes = await fetch(`${url}/api/gateway`);
     assert.equal(gwRes.status, 200);
-    const gwJson = (await gwRes.json()) as { node_id: string; has_master_token: boolean };
+    const gwJson = (await gwRes.json()) as {
+      node_id: string;
+      has_master_token: boolean;
+      device: { device_fingerprint: string };
+      oauth_clients: unknown[];
+    };
     assert.ok(gwJson.node_id.length > 0);
     assert.equal(gwJson.has_master_token, true);
+    assert.equal(gwJson.device.device_fingerprint.length, 8);
+    assert.ok(Array.isArray(gwJson.oauth_clients));
+
+    // OAuth Client ID & Secret Web API CRUD
+    const createClientRes = await fetch(`${url}/api/gateway/clients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'web-gemini', read_only: false }),
+    });
+    assert.equal(createClientRes.status, 201);
+    const createdClient = (await createClientRes.json()) as { client_id: string; client_secret: string };
+    assert.ok(createdClient.client_id.startsWith('kdk_web-gemini_'));
+    assert.ok(createdClient.client_secret.startsWith('kdk_sec_'));
+
+    const delClientRes = await fetch(
+      `${url}/api/gateway/clients/${encodeURIComponent(createdClient.client_id)}`,
+      { method: 'DELETE' },
+    );
+    assert.equal(delClientRes.status, 200);
 
     const pairRes = await fetch(`${url}/api/gateway/pair`, {
       method: 'POST',

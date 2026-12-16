@@ -5,13 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { loadConfig } from '../../dispatcher/core/config.js';
+import {
+  buildDefaultNodeId,
+  detectDeviceInfo,
+  detectDeviceProfile,
+} from '../../dispatcher/core/device-identity.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import {
   assertSafeNodeUrl,
   parseFederatedRunId,
 } from '../../dispatcher/core/node-federation.js';
 import { assertWorkspaceAllowed, PolicyViolationError } from '../../dispatcher/core/policy.js';
-import { KestrelDockRemoteServer } from '../../dispatcher/core/remote-server.js';
+import { GatewayAuthStore, KestrelDockRemoteServer } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import type { InferenceBackend, PressureLevel } from '../../dispatcher/core/types.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
@@ -489,5 +494,189 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     assert.equal(waited.completed, true);
     assert.equal(waited.tasks.length, 2);
     assert.ok(waited.tasks.every((t) => t.status === 'succeeded'));
+  });
+
+  it('derives distinct device-specific node_id and hardware profile across devices and regenerates on copied gateway.yaml', async () => {
+    // 1. Hardware profile auto-detection across platforms
+    assert.equal(
+      detectDeviceProfile({ platform: 'darwin', arch: 'arm64', hasNvidiaGpu: false }),
+      'mac-m5max-128g-omlx',
+    );
+    assert.equal(
+      detectDeviceProfile({ platform: 'linux', arch: 'x64', hasNvidiaGpu: true }),
+      'linux-nvidia-vllm',
+    );
+    assert.equal(
+      detectDeviceProfile({ platform: 'linux', arch: 'x64', hasNvidiaGpu: false }),
+      'cross-platform-llamacpp',
+    );
+    assert.equal(
+      detectDeviceProfile({ platform: 'win32', arch: 'x64', hasNvidiaGpu: false }),
+      'cross-platform-llamacpp',
+    );
+
+    // 2. Identical generic hostnames on two distinct machines MUST generate distinct node IDs
+    const nodeA = buildDefaultNodeId({
+      hostname: 'ubuntu',
+      platform: 'linux',
+      arch: 'x64',
+      machineId: 'machine-uuid-alpha',
+    });
+    const nodeB = buildDefaultNodeId({
+      hostname: 'ubuntu',
+      platform: 'linux',
+      arch: 'x64',
+      machineId: 'machine-uuid-beta',
+    });
+    assert.notEqual(nodeA, nodeB);
+    assert.match(nodeA, /^ubuntu-[a-f0-9]{6}$/);
+    assert.match(nodeB, /^ubuntu-[a-f0-9]{6}$/);
+
+    // 3. Copied gateway.yaml with a foreign device_fingerprint MUST auto-regenerate node_id
+    const gwFile = path.join(tmpDir, 'copied-gateway.yaml');
+    const store = new GatewayAuthStore(gwFile);
+    const foreign = store.ensureInitialized({
+      nodeId: 'mac-studio-origin',
+      deviceFingerprint: 'deadbeef',
+    });
+    assert.equal(foreign.node_id, 'mac-studio-origin');
+    assert.equal(foreign.device_fingerprint, 'deadbeef');
+
+    // Now boot on current machine without explicit --node-id -> fingerprint mismatch triggers fresh local ID
+    const currentFp = detectDeviceInfo().device_fingerprint;
+    const localBoot = store.ensureInitialized({ deviceFingerprint: currentFp });
+    assert.notEqual(localBoot.node_id, 'mac-studio-origin');
+    assert.equal(localBoot.device_fingerprint, currentFp);
+    assert.equal(store.peekNodeId(currentFp), localBoot.node_id);
+  });
+
+  it('supports OAuth Client ID + Client Secret (client_credentials Basic/Post, confidential authorize, and revoke)', async () => {
+    const wsDir = path.join(tmpDir, 'ws-oauth');
+    await fsp.mkdir(wsDir, { recursive: true });
+    await fsp.writeFile(path.join(wsDir, 'hello.txt'), 'hi', 'utf8');
+
+    const disp = await createIsolatedDispatcher({
+      dir: path.join(tmpDir, 'oauth-client-test'),
+      tag: 'oauth-client-test',
+      pressure: 'normal',
+      allowedWorkspaces: [wsDir],
+    });
+    dispatchers.push(disp);
+    const srv = new KestrelDockRemoteServer(disp, {
+      host: '127.0.0.1',
+      port: 0,
+      nodeId: 'oauth-node',
+      allowedWorkspaces: [wsDir],
+    });
+    servers.push(srv);
+    const { url } = await srv.start();
+
+    // 1. /health & /federation/info expose real local device metadata
+    const healthJson = (await (await fetch(`${url}/health`)).json()) as {
+      node_id: string;
+      device?: { hostname: string; device_fingerprint: string; detected_profile: string };
+    };
+    assert.equal(healthJson.node_id, 'oauth-node');
+    assert.ok(healthJson.device?.hostname);
+    assert.equal(healthJson.device?.device_fingerprint.length, 8);
+
+    // 2. Create confidential OAuth client (FULL + RO)
+    const fullClient = srv.authStore.createOAuthClient({ name: 'gemini-web', readOnly: false });
+    const roClient = srv.authStore.createOAuthClient({ name: 'gemini-ro', readOnly: true });
+    assert.ok(fullClient.client_id.startsWith('kdk_gemini-web_'));
+    assert.ok(fullClient.client_secret.startsWith('kdk_sec_'));
+    assert.equal(srv.authStore.listOAuthClients().length, 2);
+
+    // 3. client_credentials via client_secret_post
+    const postTokRes = await fetch(`${url}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: fullClient.client_id,
+        client_secret: fullClient.client_secret,
+      }),
+    });
+    assert.equal(postTokRes.status, 200);
+    const postTok = (await postTokRes.json()) as { access_token: string; scope: string };
+    assert.ok(postTok.access_token.startsWith('kdk_at_'));
+    assert.equal(postTok.scope, 'mcp:full');
+
+    // 4. client_credentials via HTTP Basic (RO client)
+    const basicAuth = Buffer.from(`${roClient.client_id}:${roClient.client_secret}`).toString('base64');
+    const basicTokRes = await fetch(`${url}/oauth/token`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({ grant_type: 'client_credentials' }),
+    });
+    assert.equal(basicTokRes.status, 200);
+    const basicTok = (await basicTokRes.json()) as { access_token: string; scope: string };
+    assert.equal(basicTok.scope, 'mcp:readonly');
+
+    // 5. Wrong secret returns 401 invalid_client
+    const badTokRes = await fetch(`${url}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: fullClient.client_id,
+        client_secret: 'wrong-secret',
+      }),
+    });
+    assert.equal(badTokRes.status, 401);
+
+    // 6. Confidential client authorization_code flow WITHOUT PKCE (approved using its own client_secret)
+    const authGet = await fetch(
+      `${url}/oauth/authorize?client_id=${encodeURIComponent(fullClient.client_id)}&redirect_uri=${encodeURIComponent('https://gemini.google.com/callback')}&response_type=code&state=s99`,
+    );
+    assert.equal(authGet.status, 200);
+
+    const authPost = await fetch(`${url}/oauth/authorize`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: fullClient.client_id,
+        redirect_uri: 'https://gemini.google.com/callback',
+        state: 's99',
+        secret: fullClient.client_secret,
+      }),
+    });
+    assert.equal(authPost.status, 302);
+    const cbUrl = new URL(authPost.headers.get('location')!);
+    const authCode = cbUrl.searchParams.get('code')!;
+    assert.ok(authCode);
+
+    const codeTokRes = await fetch(`${url}/oauth/token`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${fullClient.client_id}:${fullClient.client_secret}`).toString('base64')}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: authCode,
+        redirect_uri: 'https://gemini.google.com/callback',
+      }),
+    });
+    assert.equal(codeTokRes.status, 200);
+    const codeTok = (await codeTokRes.json()) as { access_token: string };
+    assert.ok(codeTok.access_token.startsWith('kdk_at_'));
+
+    // 7. Issued Bearer token can call /federation/info
+    const infoRes = await fetch(`${url}/federation/info`, {
+      headers: { Authorization: `Bearer ${codeTok.access_token}` },
+    });
+    assert.equal(infoRes.status, 200);
+
+    // 8. Revoking OAuth client invalidates both client_credentials and previously issued tokens
+    assert.equal(srv.authStore.revokeOAuthClient(fullClient.client_id), true);
+    const afterRevoke = await fetch(`${url}/federation/info`, {
+      headers: { Authorization: `Bearer ${codeTok.access_token}` },
+    });
+    assert.equal(afterRevoke.status, 401);
   });
 });

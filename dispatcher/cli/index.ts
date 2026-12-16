@@ -85,13 +85,17 @@ Commands:
   serve                       Start native cross-network Streamable HTTP MCP gateway (/mcp & /mcp/ro + OAuth 2.1 + federation)
     --port <num>              Port to listen on (default: 8790)
     --host <addr>             Bind host (default: 127.0.0.1; behind Tailscale Serve/Funnel, Caddy, Nginx, or LAN)
-    --node-id <id>            Stable compute node ID for multi-node federation (default: hostname)
+    --node-id <id>            Stable compute node ID for multi-node federation (default: <hostname>-<device_fp>)
     --public-url <origin>     Public HTTPS origin for OAuth 2.1 discovery (e.g. https://mac-m5.tailxxxx.ts.net)
     --allow-workspace <dirs>  Comma-separated allowed workspace root directories (defaults strictly to project root)
     --read-only               Force read-only mode across all endpoints (blocks isolated_worktree write roles)
     --token <secret>          Explicit Bearer token override (otherwise persisted in ~/.kestreldock/gateway.yaml)
   pair [--read-only]          Generate a 2-minute one-time pairing code (XXXX-XXXX) for OAuth 2.1 / remote node login
   token [show | rotate]       Show or atomically rotate the remote gateway master Bearer token
+  client <subcommand>         Manage persistent OAuth Client ID & Secret credentials (e.g. for Gemini Web)
+    client create [--name n]  Create a new OAuth Client ID & Secret (--read-only for read-only grant)
+    client list               List configured OAuth clients
+    client revoke <client_id> Revoke an OAuth client and invalidate its issued sessions
   node <subcommand>           Manage federated remote KestrelDock compute nodes (~/.kestreldock/nodes.yaml)
     node list                 List local node + all remote compute nodes with live pressure, slots, and latency
     node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)
@@ -204,7 +208,10 @@ async function cmdStatus(dispatcher: KestrelDockDispatcher, asJson: boolean): Pr
   }
 
   console.log(`KestrelDock Status`);
-  console.log(`  Profile:   ${status.profile}`);
+  console.log(`  Profile:   ${status.profile} (detected=${status.device.detected_profile})`);
+  console.log(
+    `  Device:    ${status.device.hostname} (${status.device.platform}/${status.device.arch}, ${status.device.cpu_cores}c/${status.device.memory_total_gb}GB, ${status.device.gpu_hint}, fp=${status.device.device_fingerprint})`,
+  );
   console.log(
     `  Platform:  os=${status.platform.os} sandbox=${status.platform.sandbox_provider} workspace=${status.platform.workspace_provider}`,
   );
@@ -772,7 +779,7 @@ async function cmdNode(
         return;
       }
       console.log(
-        `[local] ${res.local.node_id}  profile=${res.local.profile}  pressure=${res.local.pressure_level}  slots=${res.local.active_model_workers}/${res.local.effective_model_limit}  queued=${res.local.queued_jobs}`,
+        `[local] ${res.local.node_id}  profile=${res.local.profile}  device=${res.local.device.platform}/${res.local.device.arch}(${res.local.device.cpu_cores}c/${res.local.device.memory_total_gb}GB)  pressure=${res.local.pressure_level}  slots=${res.local.active_model_workers}/${res.local.effective_model_limit}  queued=${res.local.queued_jobs}`,
       );
       if (res.nodes.length === 0) {
         console.log(
@@ -1140,12 +1147,13 @@ async function main(): Promise<void> {
     const info = await remote.start();
     console.log(`KestrelDock Remote MCP Gateway listening at ${info.url}`);
     console.log(`  Node ID:            ${info.nodeId}`);
+    console.log(`  Profile:            ${dispatcher.config.profileName}`);
     console.log(`  MCP Endpoint:       ${info.mcpUrl}`);
     console.log(`  Read-Only MCP:      ${info.mcpReadOnlyUrl}`);
     console.log(`  Federation Info:    ${info.url}/federation/info`);
     console.log(`  Allowed Workspaces: ${info.allowedWorkspaces.join(', ')}`);
     console.log(`  Gateway Auth File:  ${remote.authStore.configPath}`);
-    console.log(`  Tip: run \`kdk pair\` for a 2-min OAuth/pairing code or \`kdk token\` to view Bearer token.`);
+    console.log(`  Tip: run \`kdk client create\` (OAuth Client ID/Secret), \`kdk pair\` (2-min code), or \`kdk token\`.`);
 
     await new Promise<void>((resolve) => {
       const stop = async () => {
@@ -1238,6 +1246,48 @@ async function main(): Promise<void> {
               ? JSON.stringify({ node_id: authStore.getNodeId(), master_token: tok }, null, 2)
               : tok,
           );
+        }
+        break;
+      }
+      case 'client':
+      case 'oauth-client': {
+        const authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
+        const action = parsed.positionals[0] ?? 'list';
+        if (action === 'create' || action === 'add') {
+          const name = strFlag(parsed.flags, 'name') ?? parsed.positionals[1] ?? 'gemini-web';
+          const readOnly = boolFlag(parsed.flags, 'read-only') || boolFlag(parsed.flags, 'readonly');
+          const created = authStore.createOAuthClient({ name, readOnly });
+          if (asJson) {
+            console.log(JSON.stringify(created, null, 2));
+          } else {
+            console.log(`OAuth Client Created (${created.read_only ? 'READ-ONLY' : 'FULL'}):`);
+            console.log(`  Name:          ${created.name}`);
+            console.log(`  Client ID:     ${created.client_id}`);
+            console.log(`  Client Secret: ${created.client_secret}`);
+            console.log(`  (Save Client Secret now — only its SHA-256 hash is persisted.)`);
+          }
+        } else if (action === 'revoke' || action === 'remove' || action === 'rm') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('client revoke requires <client_id>');
+          const ok = authStore.revokeOAuthClient(id);
+          if (asJson) {
+            console.log(JSON.stringify({ revoked: ok, client_id: id }, null, 2));
+          } else {
+            console.log(ok ? `Revoked OAuth client: ${id}` : `OAuth client not found: ${id}`);
+          }
+        } else {
+          const list = authStore.listOAuthClients();
+          if (asJson) {
+            console.log(JSON.stringify(list, null, 2));
+          } else if (list.length === 0) {
+            console.log('No OAuth clients configured. Run `kdk client create --name gemini-web`.');
+          } else {
+            for (const c of list) {
+              console.log(
+                `  ${c.client_id.padEnd(28)} [${c.read_only ? 'READ-ONLY' : 'FULL     '}] name=${c.name} created=${c.created_at}`,
+              );
+            }
+          }
         }
         break;
       }

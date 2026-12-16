@@ -418,10 +418,24 @@ export interface ComputeNodeConfig {
   description?: string;
 }
 
+export interface NodeDeviceInfo {
+  hostname: string;
+  platform: string;
+  arch: string;
+  os_release: string;
+  cpu_model: string;
+  cpu_cores: number;
+  memory_total_gb: number;
+  gpu_hint: string;
+  device_fingerprint: string;
+  detected_profile: string;
+}
+
 export interface NodeFederationInfo {
   node_id: string;
   profile: string;
   version: string;
+  device?: NodeDeviceInfo;
   pressure_level: PressureLevel;
   active_model_workers: number;
   effective_model_limit: number;

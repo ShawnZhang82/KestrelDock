@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { buildDefaultNodeId, detectDeviceInfo, sanitizeNodeId } from './device-identity.js';
 import type { KestrelDockDispatcher } from './dispatcher.js';
 import { createKestrelDockMcpServer } from './mcp-server.js';
 import type { NodeFederationInfo } from './types.js';
@@ -33,14 +33,24 @@ export interface StoredAccessToken {
   expires_at: string;
 }
 
+export interface StoredOAuthClient {
+  client_id: string;
+  client_secret_hash: string;
+  name: string;
+  read_only: boolean;
+  created_at: string;
+}
+
 interface GatewayYamlFile {
   version: 1;
   node_id: string;
+  device_fingerprint?: string;
   master_token: string;
   public_url?: string;
   allowed_workspaces?: string[];
   pairing_codes?: StoredPairingCode[];
   issued_tokens?: StoredAccessToken[];
+  oauth_clients?: StoredOAuthClient[];
 }
 
 function sha256Hex(value: string): string {
@@ -61,15 +71,6 @@ function safeEqual(a: string, b: string): boolean {
   const bb = Buffer.from(b, 'utf8');
   if (ba.length !== bb.length) return false;
   return timingSafeEqual(ba, bb);
-}
-
-function sanitizeNodeId(raw: string): string {
-  const cleaned = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
-  return cleaned || 'kdk-node';
 }
 
 function generateMasterToken(): string {
@@ -116,10 +117,39 @@ export class GatewayAuthStore {
   }
 
   private defaultNodeId(): string {
-    return sanitizeNodeId(process.env['KESTRELDOCK_NODE_ID'] ?? os.hostname());
+    return buildDefaultNodeId();
   }
 
-  public ensureInitialized(overrides?: { nodeId?: string; publicUrl?: string }): GatewayYamlFile {
+  /**
+   * Read-only lookup of the effective local node_id without mutating disk state.
+   * Falls back to a device-unique default ID if gateway.yaml does not exist or
+   * belongs to a different machine fingerprint.
+   */
+  public peekNodeId(currentFingerprint?: string): string {
+    const envNodeId = process.env['KESTRELDOCK_NODE_ID']?.trim();
+    if (envNodeId) return sanitizeNodeId(envNodeId);
+    const expectedFp = currentFingerprint ?? detectDeviceInfo().device_fingerprint;
+    if (fs.existsSync(this.configPath)) {
+      try {
+        const parsed = parseYaml(fs.readFileSync(this.configPath, 'utf8')) as Partial<GatewayYamlFile> | null;
+        if (parsed && typeof parsed === 'object' && typeof parsed.node_id === 'string' && parsed.node_id.trim()) {
+          if (!parsed.device_fingerprint || parsed.device_fingerprint === expectedFp) {
+            return sanitizeNodeId(parsed.node_id);
+          }
+        }
+      } catch {
+        // Ignore malformed file and fall back to device-specific ID
+      }
+    }
+    return this.defaultNodeId();
+  }
+
+  public ensureInitialized(overrides?: {
+    nodeId?: string;
+    publicUrl?: string;
+    deviceFingerprint?: string;
+  }): GatewayYamlFile {
+    const currentFingerprint = overrides?.deviceFingerprint ?? detectDeviceInfo().device_fingerprint;
     let data: GatewayYamlFile | null = null;
     if (fs.existsSync(this.configPath)) {
       const parsed = parseYaml(fs.readFileSync(this.configPath, 'utf8')) as Partial<GatewayYamlFile> | null;
@@ -127,6 +157,10 @@ export class GatewayAuthStore {
         data = {
           version: 1,
           node_id: sanitizeNodeId(parsed.node_id || this.defaultNodeId()),
+          device_fingerprint:
+            typeof parsed.device_fingerprint === 'string' && parsed.device_fingerprint.trim()
+              ? parsed.device_fingerprint.trim()
+              : undefined,
           master_token:
             typeof parsed.master_token === 'string' && parsed.master_token.length >= 16
               ? parsed.master_token
@@ -137,6 +171,7 @@ export class GatewayAuthStore {
             : undefined,
           pairing_codes: Array.isArray(parsed.pairing_codes) ? parsed.pairing_codes : [],
           issued_tokens: Array.isArray(parsed.issued_tokens) ? parsed.issued_tokens : [],
+          oauth_clients: Array.isArray(parsed.oauth_clients) ? parsed.oauth_clients : [],
         };
       }
     }
@@ -146,15 +181,32 @@ export class GatewayAuthStore {
       data = {
         version: 1,
         node_id: sanitizeNodeId(overrides?.nodeId ?? this.defaultNodeId()),
+        device_fingerprint: currentFingerprint,
         master_token: generateMasterToken(),
         public_url: overrides?.publicUrl,
         pairing_codes: [],
         issued_tokens: [],
+        oauth_clients: [],
       };
       dirty = true;
     } else {
-      if (overrides?.nodeId && sanitizeNodeId(overrides.nodeId) !== data.node_id) {
-        data.node_id = sanitizeNodeId(overrides.nodeId);
+      if (overrides?.nodeId) {
+        const nextId = sanitizeNodeId(overrides.nodeId);
+        if (nextId !== data.node_id) {
+          data.node_id = nextId;
+          dirty = true;
+        }
+        if (data.device_fingerprint !== currentFingerprint) {
+          data.device_fingerprint = currentFingerprint;
+          dirty = true;
+        }
+      } else if (data.device_fingerprint && data.device_fingerprint !== currentFingerprint) {
+        // gateway.yaml was copied/cloned from a different machine: generate a fresh device-specific node_id
+        data.node_id = this.defaultNodeId();
+        data.device_fingerprint = currentFingerprint;
+        dirty = true;
+      } else if (!data.device_fingerprint) {
+        data.device_fingerprint = currentFingerprint;
         dirty = true;
       }
       if (overrides?.publicUrl && overrides.publicUrl !== data.public_url) {
@@ -176,6 +228,7 @@ export class GatewayAuthStore {
     const cleaned: GatewayYamlFile = {
       version: 1,
       node_id: data.node_id,
+      ...(data.device_fingerprint ? { device_fingerprint: data.device_fingerprint } : {}),
       master_token: data.master_token,
       ...(data.public_url ? { public_url: data.public_url } : {}),
       ...(data.allowed_workspaces && data.allowed_workspaces.length > 0
@@ -187,6 +240,7 @@ export class GatewayAuthStore {
       issued_tokens: (data.issued_tokens ?? []).filter(
         (t) => Date.parse(t.expires_at) > now,
       ),
+      oauth_clients: data.oauth_clients ?? [],
     };
     fs.writeFileSync(this.configPath, stringifyYaml(cleaned), { encoding: 'utf8', mode: 0o600 });
     try {
@@ -333,6 +387,95 @@ export class GatewayAuthStore {
     if (!match) return { valid: false, readOnly: false, clientId: '' };
     return { valid: true, readOnly: match.read_only, clientId: match.client_id };
   }
+
+  public createOAuthClient(options: {
+    name?: string;
+    readOnly?: boolean;
+  } = {}): {
+    client_id: string;
+    client_secret: string;
+    name: string;
+    read_only: boolean;
+    created_at: string;
+  } {
+    const data = this.ensureInitialized();
+    const rawName = (options.name ?? 'gemini-web').trim() || 'gemini-web';
+    const slug = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 20) || 'client';
+    const clientId = `kdk_${slug}_${randomBytes(6).toString('hex')}`;
+    const clientSecret = `kdk_sec_${randomBytes(24).toString('hex')}`;
+    const createdAt = new Date().toISOString();
+    const readOnly = Boolean(options.readOnly);
+    data.oauth_clients = [
+      ...(data.oauth_clients ?? []),
+      {
+        client_id: clientId,
+        client_secret_hash: sha256Hex(clientSecret),
+        name: rawName,
+        read_only: readOnly,
+        created_at: createdAt,
+      },
+    ];
+    this.writeSync(data);
+    return {
+      client_id: clientId,
+      client_secret: clientSecret,
+      name: rawName,
+      read_only: readOnly,
+      created_at: createdAt,
+    };
+  }
+
+  public listOAuthClients(): Array<{
+    client_id: string;
+    name: string;
+    read_only: boolean;
+    created_at: string;
+  }> {
+    const data = this.ensureInitialized();
+    return (data.oauth_clients ?? []).map((c) => ({
+      client_id: c.client_id,
+      name: c.name,
+      read_only: c.read_only,
+      created_at: c.created_at,
+    }));
+  }
+
+  public getOAuthClient(clientId: string): StoredOAuthClient | undefined {
+    const trimmed = clientId.trim();
+    if (!trimmed) return undefined;
+    const data = this.ensureInitialized();
+    return (data.oauth_clients ?? []).find((c) => c.client_id === trimmed);
+  }
+
+  public verifyOAuthClient(
+    clientId: string,
+    clientSecret: string,
+  ): { valid: boolean; readOnly: boolean; clientId: string; name: string } {
+    const id = clientId.trim();
+    const sec = clientSecret.trim();
+    if (!id || !sec) return { valid: false, readOnly: false, clientId: '', name: '' };
+    const entry = this.getOAuthClient(id);
+    if (!entry) return { valid: false, readOnly: false, clientId: '', name: '' };
+    if (!safeEqual(sha256Hex(sec), entry.client_secret_hash)) {
+      return { valid: false, readOnly: false, clientId: '', name: '' };
+    }
+    return { valid: true, readOnly: entry.read_only, clientId: entry.client_id, name: entry.name };
+  }
+
+  public revokeOAuthClient(clientId: string): boolean {
+    const id = clientId.trim();
+    const data = this.ensureInitialized();
+    const before = (data.oauth_clients ?? []).length;
+    data.oauth_clients = (data.oauth_clients ?? []).filter((c) => c.client_id !== id);
+    data.issued_tokens = (data.issued_tokens ?? []).filter((t) => t.client_id !== id);
+    if (data.oauth_clients.length === before) return false;
+    this.writeSync(data);
+    return true;
+  }
 }
 
 interface PendingAuthCode {
@@ -388,6 +531,47 @@ function extractBearer(req: IncomingMessage): string {
   if (typeof auth !== 'string') return '';
   const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
   return m?.[1]?.trim() ?? '';
+}
+
+function safeDecodeFormComponent(value: string): string {
+  try {
+    return decodeURIComponent(value.replace(/\+/g, ' '));
+  } catch {
+    return value;
+  }
+}
+
+function extractClientCredentials(
+  req: IncomingMessage,
+  fields: Record<string, string>,
+): { clientId: string; clientSecret: string; method: 'basic' | 'post' | 'none' } {
+  const auth = req.headers['authorization'];
+  if (typeof auth === 'string') {
+    const m = /^Basic\s+(.+)$/i.exec(auth.trim());
+    if (m?.[1]) {
+      try {
+        const decoded = Buffer.from(m[1].trim(), 'base64').toString('utf8');
+        const idx = decoded.indexOf(':');
+        if (idx >= 0) {
+          const rawId = decoded.slice(0, idx);
+          const rawSec = decoded.slice(idx + 1);
+          return {
+            clientId: safeDecodeFormComponent(rawId),
+            clientSecret: safeDecodeFormComponent(rawSec),
+            method: 'basic',
+          };
+        }
+      } catch {
+        // Fall through to form/JSON fields
+      }
+    }
+  }
+  const clientId = fields['client_id'] ?? '';
+  const clientSecret = fields['client_secret'] ?? '';
+  if (clientId || clientSecret) {
+    return { clientId, clientSecret, method: 'post' };
+  }
+  return { clientId: '', clientSecret: '', method: 'none' };
 }
 
 /**
@@ -564,6 +748,7 @@ export class KestrelDockRemoteServer {
       node_id: this.nodeId,
       profile: status.profile,
       version: '0.2.0',
+      device: detectDeviceInfo(),
       pressure_level: status.scheduler.pressureLevel,
       active_model_workers: status.scheduler.activeModel,
       effective_model_limit: status.scheduler.effectiveModelLimit,
@@ -656,6 +841,7 @@ export class KestrelDockRemoteServer {
           node_id: this.nodeId,
           profile: this.dispatcher.config.profileName,
           version: '0.2.0',
+          device: detectDeviceInfo(),
         });
         return;
       }
@@ -677,9 +863,9 @@ export class KestrelDockRemoteServer {
           token_endpoint: `${origin}/oauth/token`,
           registration_endpoint: `${origin}/oauth/register`,
           response_types_supported: ['code'],
-          grant_types_supported: ['authorization_code', 'refresh_token'],
+          grant_types_supported: ['authorization_code', 'refresh_token', 'client_credentials'],
           code_challenge_methods_supported: ['S256'],
-          token_endpoint_auth_methods_supported: ['none'],
+          token_endpoint_auth_methods_supported: ['none', 'client_secret_basic', 'client_secret_post'],
         });
         return;
       }
@@ -718,11 +904,13 @@ export class KestrelDockRemoteServer {
         const redirectUri = url.searchParams.get('redirect_uri') ?? '';
         const state = url.searchParams.get('state') ?? '';
         const codeChallenge = url.searchParams.get('code_challenge') ?? '';
-        const codeChallengeMethod = url.searchParams.get('code_challenge_method') ?? 'S256';
-        if (!clientId || !redirectUri || !codeChallenge || codeChallengeMethod !== 'S256') {
+        const codeChallengeMethod = url.searchParams.get('code_challenge_method') ?? (codeChallenge ? 'S256' : '');
+        const isConfidentialClient = Boolean(this.authStore.getOAuthClient(clientId));
+        const hasValidPkce = Boolean(codeChallenge) && codeChallengeMethod === 'S256';
+        if (!clientId || !redirectUri || (!hasValidPkce && !isConfidentialClient) || (codeChallenge && codeChallengeMethod !== 'S256')) {
           sendJson(res, 400, {
             error: 'invalid_request',
-            error_description: 'client_id, redirect_uri, and S256 code_challenge are required',
+            error_description: 'client_id, redirect_uri, and S256 code_challenge (or registered confidential client_id) are required',
           });
           return;
         }
@@ -755,10 +943,12 @@ export class KestrelDockRemoteServer {
         const redirectUri = fields['redirect_uri'] ?? '';
         const state = fields['state'] ?? '';
         const codeChallenge = fields['code_challenge'] ?? '';
-        const codeChallengeMethod = fields['code_challenge_method'] ?? 'S256';
+        const codeChallengeMethod = fields['code_challenge_method'] ?? (codeChallenge ? 'S256' : '');
         const secret = fields['secret'] ?? '';
+        const registeredOAuthClient = this.authStore.getOAuthClient(clientId);
+        const hasValidPkce = Boolean(codeChallenge) && codeChallengeMethod === 'S256';
 
-        if (!clientId || !redirectUri || !codeChallenge || codeChallengeMethod !== 'S256') {
+        if (!clientId || !redirectUri || (!hasValidPkce && !registeredOAuthClient) || (codeChallenge && codeChallengeMethod !== 'S256')) {
           sendJson(res, 400, { error: 'invalid_request' });
           return;
         }
@@ -769,7 +959,12 @@ export class KestrelDockRemoteServer {
         }
 
         const authCheck = this.authStore.consumePairingCodeOrMaster(secret);
-        if (!authCheck.ok) {
+        const clientSecretCheck =
+          !authCheck.ok && registeredOAuthClient
+            ? this.authStore.verifyOAuthClient(clientId, secret)
+            : { valid: false, readOnly: false, clientId: '', name: '' };
+
+        if (!authCheck.ok && !clientSecretCheck.valid) {
           res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
           res.end(
             this.renderAuthorizePage({
@@ -778,7 +973,7 @@ export class KestrelDockRemoteServer {
               state,
               codeChallenge,
               codeChallengeMethod,
-              error: 'Invalid or expired pairing code / token.',
+              error: 'Invalid or expired pairing code / secret.',
             }),
           );
           return;
@@ -790,7 +985,11 @@ export class KestrelDockRemoteServer {
           clientId,
           redirectUri,
           codeChallenge,
-          readOnly: this.readOnlyOnly || authCheck.readOnly,
+          readOnly:
+            this.readOnlyOnly ||
+            authCheck.readOnly ||
+            clientSecretCheck.readOnly ||
+            Boolean(registeredOAuthClient?.read_only),
           expiresAt: Date.now() + AUTH_CODE_TTL_SEC * 1000,
         });
 
@@ -802,7 +1001,7 @@ export class KestrelDockRemoteServer {
         return;
       }
 
-      // 5. OAuth 2.1 Token Endpoint (PKCE S256 + Refresh Token Rotation)
+      // 5. OAuth 2.1 Token Endpoint (PKCE S256 + Confidential Client + Client Credentials + Refresh Token Rotation)
       if (pathname === '/oauth/token' && method === 'POST') {
         const raw = await readRawBody(req);
         const contentType = String(req.headers['content-type'] ?? '');
@@ -815,12 +1014,13 @@ export class KestrelDockRemoteServer {
           for (const [k, v] of sp.entries()) fields[k] = v;
         }
 
+        const creds = extractClientCredentials(req, fields);
         const grantType = fields['grant_type'] ?? '';
         if (grantType === 'authorization_code') {
           const code = fields['code'] ?? '';
           const verifier = fields['code_verifier'] ?? '';
           const redirectUri = fields['redirect_uri'] ?? '';
-          const clientId = fields['client_id'] ?? '';
+          const clientId = creds.clientId;
           const pending = this.pendingAuthCodes.get(code);
           this.pendingAuthCodes.delete(code);
 
@@ -834,10 +1034,34 @@ export class KestrelDockRemoteServer {
             return;
           }
 
-          const computed = sha256Base64Url(verifier);
-          if (!verifier || !safeEqual(computed, pending.codeChallenge)) {
-            sendJson(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
-            return;
+          const registeredOAuthClient = this.authStore.getOAuthClient(pending.clientId);
+          if (registeredOAuthClient) {
+            if (!creds.clientSecret) {
+              if (!pending.codeChallenge) {
+                sendJson(res, 401, {
+                  error: 'invalid_client',
+                  error_description: 'client_secret is required for confidential client',
+                });
+                return;
+              }
+            } else {
+              const check = this.authStore.verifyOAuthClient(pending.clientId, creds.clientSecret);
+              if (!check.valid) {
+                sendJson(res, 401, {
+                  error: 'invalid_client',
+                  error_description: 'Invalid client_id or client_secret',
+                });
+                return;
+              }
+            }
+          }
+
+          if (pending.codeChallenge) {
+            const computed = sha256Base64Url(verifier);
+            if (!verifier || !safeEqual(computed, pending.codeChallenge)) {
+              sendJson(res, 400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
+              return;
+            }
           }
 
           const issued = this.authStore.issueAccessToken({
@@ -854,7 +1078,40 @@ export class KestrelDockRemoteServer {
           return;
         }
 
+        if (grantType === 'client_credentials') {
+          const check = this.authStore.verifyOAuthClient(creds.clientId, creds.clientSecret);
+          if (!check.valid) {
+            sendJson(res, 401, {
+              error: 'invalid_client',
+              error_description: 'Invalid client_id or client_secret',
+            });
+            return;
+          }
+          const issued = this.authStore.issueAccessToken({
+            clientId: check.clientId,
+            readOnly: this.readOnlyOnly || check.readOnly,
+          });
+          sendJson(res, 200, {
+            access_token: issued.access_token,
+            refresh_token: issued.refresh_token,
+            token_type: 'Bearer',
+            expires_in: issued.expires_in,
+            scope: issued.read_only ? 'mcp:readonly' : 'mcp:full',
+          });
+          return;
+        }
+
         if (grantType === 'refresh_token') {
+          if (creds.clientId && creds.clientSecret && this.authStore.getOAuthClient(creds.clientId)) {
+            const check = this.authStore.verifyOAuthClient(creds.clientId, creds.clientSecret);
+            if (!check.valid) {
+              sendJson(res, 401, {
+                error: 'invalid_client',
+                error_description: 'Invalid client_id or client_secret',
+              });
+              return;
+            }
+          }
           const rt = fields['refresh_token'] ?? '';
           const rotated = this.authStore.refreshAccessToken(rt);
           if (!rotated) {

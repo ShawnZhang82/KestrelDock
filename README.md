@@ -152,7 +152,8 @@ kdk roles
 
 | Profile 名称 | 适用平台与引擎 | 说明 |
 | :--- | :--- | :--- |
-| `mac-m5max-128g-omlx` *(默认)* | macOS Apple Silicon + oMLX (`127.0.0.1:8800`) | Seatbelt 沙箱 + APFS CoW + `memory_pressure` |
+| `auto` *(默认)* | 自动识别当前设备硬件与操作系统 | Apple Silicon → `mac-m5max-128g-omlx`；Linux NVIDIA → `linux-nvidia-vllm`；其余 → `cross-platform-llamacpp` |
+| `mac-m5max-128g-omlx` | macOS Apple Silicon + oMLX (`127.0.0.1:8800`) | Seatbelt 沙箱 + APFS CoW + `memory_pressure` |
 | `linux-nvidia-vllm` | Linux + NVIDIA GPU + vLLM (`127.0.0.1:8000`) | `bubblewrap` 沙箱 + Reflink + `nvidia-smi` NVML |
 | `cross-platform-llamacpp` | 通用跨平台 + llama.cpp (`127.0.0.1:8080`) | 通用工作区与资源监控 |
 
@@ -178,9 +179,12 @@ kdk roles
 
 ### 跨网络接入（Streamable HTTP + OAuth 2.1 / Bearer）
 
-在算力机启动 `kdk serve` 并配合 Tailscale Serve / Funnel 或 Caddy / Nginx 暴露 HTTPS 后：
-- **OAuth 2.1 客户端（Gemini Web / Claude Web / VS Code）**：填入 `https://<your-host>/mcp`（或只读 `https://<your-host>/mcp/ro`），在算力机执行 `kdk pair` 获取 2 分钟一次性配对码 `XXXX-XXXX` 完成浏览器授权；
+在算力机启动 `kdk serve` 并配合 Cloudflare Tunnel / Tailscale Serve / Funnel 或 Caddy / Nginx 暴露 HTTPS 后：
+- **OAuth 2.1 动态注册 / 2 分钟配对码（Gemini Web / Claude Web / VS Code）**：填入 `https://<your-host>/mcp`（或只读 `https://<your-host>/mcp/ro`），在算力机执行 `kdk pair` 获取 2 分钟一次性配对码 `XXXX-XXXX` 完成浏览器授权；
+- **OAuth Client ID + Client Secret（Gemini Web 静态客户端模式）**：执行 `kdk client create --name gemini-web` 生成持久化 `Client ID` 与 `Client Secret`（同时兼容 `authorization_code` 有/无 PKCE、`client_credentials`、`client_secret_basic`、`client_secret_post`）；
 - **Bearer 客户端（Claude Code / Cursor / Gemini CLI / 另一台 `kdk`）**：添加请求头 `Authorization: Bearer <kdk token>` 即可直连。
+
+> **多设备自动节点身份**：每台设备首次启动时自动根据本机硬件/OS 指纹生成唯一 `node_id`（`<hostname>-<6位指纹>`）并自动匹配硬件 Profile，即使将 `~/.kestreldock` 复制到另一台机器也会因设备指纹变化自动重生成，避免节点冲突。
 
 ---
 
@@ -198,11 +202,14 @@ kdk serve \
 
 tailscale serve --bg --https=443 http://127.0.0.1:8790
 
-# 凭据与配对管理
-kdk pair                # 生成 2 分钟一次性全权限配对码
-kdk pair --read-only    # 生成 2 分钟一次性只读配对码（硬禁止写角色）
-kdk token               # 查看主 Bearer Token
-kdk token rotate        # 原子轮换主 Token 并立即吊销全部已签发会话
+# 凭据、OAuth Client 与配对管理
+kdk client create --name gemini-web   # 生成持久化 OAuth Client ID + Client Secret（支持 --read-only）
+kdk client list                       # 查看已创建的 OAuth 客户端
+kdk client revoke <client_id>         # 吊销 OAuth 客户端及其全部会话
+kdk pair                              # 生成 2 分钟一次性全权限配对码
+kdk pair --read-only                  # 生成 2 分钟一次性只读配对码（硬禁止写角色）
+kdk token                             # 查看主 Bearer Token
+kdk token rotate                      # 原子轮换主 Token 并立即吊销全部已签发会话
 ```
 
 ### 2. 注册多台算力节点并联合调度

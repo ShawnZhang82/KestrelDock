@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
+import { buildDefaultNodeId, sanitizeNodeId } from './device-identity.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
 import type {
@@ -198,14 +198,9 @@ export class NodeFederationManager {
     options: { localNodeId?: string; probeTtlMs?: number } = {},
   ) {
     this.configPath = path.resolve(configPath);
-    this.localNodeId =
-      options.localNodeId ??
-      (process.env['KESTRELDOCK_NODE_ID'] ?? os.hostname())
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40) ??
-      'kdk-local';
+    this.localNodeId = options.localNodeId
+      ? sanitizeNodeId(options.localNodeId)
+      : buildDefaultNodeId();
     this.probeTtlMs = options.probeTtlMs ?? 5000;
   }
 

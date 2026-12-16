@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { detectDeviceInfo } from '../core/device-identity.js';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import { GatewayAuthStore } from '../core/remote-server.js';
 import type {
@@ -152,6 +153,7 @@ export class KestrelDockWebServer {
         const cfg = authStore.ensureInitialized();
         sendJson(res, 200, {
           node_id: cfg.node_id,
+          device: detectDeviceInfo(),
           config_path: authStore.configPath,
           public_url: cfg.public_url ?? null,
           allowed_workspaces:
@@ -164,8 +166,35 @@ export class KestrelDockWebServer {
           active_sessions: (cfg.issued_tokens ?? []).filter(
             (t) => Date.parse(t.expires_at) > Date.now(),
           ).length,
+          oauth_clients: authStore.listOAuthClients(),
           has_master_token: Boolean(cfg.master_token),
         });
+        return;
+      }
+
+      if (pathname === '/api/gateway/clients') {
+        const authStore = new GatewayAuthStore(this.dispatcher.config.paths.gatewayFile);
+        if (method === 'GET') {
+          sendJson(res, 200, { clients: authStore.listOAuthClients() });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const created = authStore.createOAuthClient({
+            name: typeof body['name'] === 'string' ? body['name'] : 'gemini-web',
+            readOnly: Boolean(body['read_only']),
+          });
+          sendJson(res, 201, created);
+          return;
+        }
+      }
+
+      const clientDelMatch = pathname.match(/^\/api\/gateway\/clients\/([^/]+)$/);
+      if (method === 'DELETE' && clientDelMatch?.[1]) {
+        const clientId = decodeURIComponent(clientDelMatch[1]);
+        const authStore = new GatewayAuthStore(this.dispatcher.config.paths.gatewayFile);
+        const revoked = authStore.revokeOAuthClient(clientId);
+        sendJson(res, revoked ? 200 : 404, { revoked, client_id: clientId });
         return;
       }
 

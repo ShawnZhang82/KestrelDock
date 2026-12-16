@@ -10,6 +10,7 @@ import { runDeterministicTool } from '../adapters/tool-worker.js';
 import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
+import { detectDeviceInfo } from './device-identity.js';
 import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
 import {
   encodeFederatedRunId,
@@ -17,6 +18,7 @@ import {
   parseFederatedRunId,
   type NodeProbeResult,
 } from './node-federation.js';
+import { GatewayAuthStore } from './remote-server.js';
 import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
 import {
   assertDataPolicyCompliance,
@@ -38,6 +40,7 @@ import type {
   CapabilityBinding,
   DispatchRequest,
   InferenceBackend,
+  NodeDeviceInfo,
   PlatformProvider,
   PreparedWorkspace,
   RoleDefinition,
@@ -132,7 +135,10 @@ export class KestrelDockDispatcher {
     this.workerRegistry =
       overrides.workerRegistry ?? new WorkerRegistry(this.config.paths.workersFile);
     this.nodeFederation =
-      overrides.nodeFederation ?? new NodeFederationManager(this.config.paths.nodesFile);
+      overrides.nodeFederation ??
+      new NodeFederationManager(this.config.paths.nodesFile, {
+        localNodeId: new GatewayAuthStore(this.config.paths.gatewayFile).peekNodeId(),
+      });
     this.registry =
       overrides.registry ??
       RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
@@ -603,6 +609,7 @@ export class KestrelDockDispatcher {
     local: {
       node_id: string;
       profile: string;
+      device: NodeDeviceInfo;
       pressure_level: string;
       active_model_workers: number;
       effective_model_limit: number;
@@ -633,6 +640,7 @@ export class KestrelDockDispatcher {
       local: {
         node_id: this.nodeFederation.localNodeId,
         profile: this.config.profileName,
+        device: detectDeviceInfo(),
         pressure_level: stats.pressureLevel,
         active_model_workers: stats.activeModel,
         effective_model_limit: stats.effectiveModelLimit,
@@ -955,6 +963,7 @@ export class KestrelDockDispatcher {
   public async getStatus(): Promise<{
     profile: string;
     platform: LoadedConfig['platform'];
+    device: NodeDeviceInfo;
     scheduler: ReturnType<TaskScheduler['getStats']>;
     taskCounts: Record<string, number>;
     backends: BackendHealth[];
@@ -1007,6 +1016,7 @@ export class KestrelDockDispatcher {
     return {
       profile: this.config.profileName,
       platform: this.config.platform,
+      device: detectDeviceInfo(),
       scheduler: this.scheduler.getStats(),
       taskCounts: this.stateStore.countByStatus(),
       backends,
