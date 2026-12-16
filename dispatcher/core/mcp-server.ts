@@ -138,11 +138,13 @@ export function buildMcpToolDefinitions(
               },
               tool: {
                 type: 'string',
-                description: 'For tool_runner role: deterministic tool name (git_diff_bundle, rg_search, repo_snapshot, local_rag_retrieve, office_extract).',
+                description:
+                  'For tool_runner role: deterministic zero-model tool name (git_diff_bundle, rg_search, repo_snapshot, local_rag_retrieve, office_extract, office_create_docx, office_create_xlsx, office_create_pptx).',
               },
               tool_args: {
                 type: 'object',
-                description: 'Optional arguments for deterministic tool (e.g. { "pattern": "foo" } for rg_search).',
+                description:
+                  'Optional arguments for deterministic tool (e.g. { "pattern": "foo" } for rg_search, or { "filename": "deck.pptx", "title": "...", "slides": [{ "title": "...", "bullets": [...] }] } for office_create_pptx).',
               },
               extra: {
                 type: 'object',

@@ -9,7 +9,16 @@ import type {
   WorkerExecutionContext,
   WorkerExecutionOutput,
 } from '../core/types.js';
-import { extractOfficeFile, isOfficeFilePath } from './office-ooxml.js';
+import {
+  buildDocxBuffer,
+  buildPptxBuffer,
+  buildXlsxBuffer,
+  extractOfficeFile,
+  isOfficeFilePath,
+  type DocxSectionSpec,
+  type PptxSlideSpec,
+  type XlsxSheetSpec,
+} from './office-ooxml.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -362,6 +371,94 @@ export async function runDeterministicTool(
         },
       );
 
+    case 'office_create_docx': {
+      const args = options.toolArgs ?? {};
+      const rawName = typeof args['filename'] === 'string' ? args['filename'].trim() : 'document.docx';
+      const cleanName = path.basename(rawName).replace(/[^a-zA-Z0-9._\u4e00-\u9fff-]+/g, '-');
+      const filename = cleanName.toLowerCase().endsWith('.docx') ? cleanName : `${cleanName || 'document'}.docx`;
+      const title =
+        typeof args['title'] === 'string' && args['title'].trim()
+          ? args['title'].trim()
+          : (options.task?.trim().slice(0, 80) || 'Document');
+      const sections = Array.isArray(args['sections']) ? (args['sections'] as DocxSectionSpec[]) : [];
+      const buf = buildDocxBuffer({
+        title,
+        subtitle: typeof args['subtitle'] === 'string' ? args['subtitle'] : undefined,
+        author: typeof args['author'] === 'string' ? args['author'] : 'KestrelDock',
+        sections,
+      });
+      const artifact = await options.stateStore.writeArtifact(
+        options.runId,
+        filename,
+        buf,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      );
+      return {
+        tool: 'office_create_docx',
+        ok: true,
+        summary: `Created Word artifact '${artifact.name}' (${sections.length} section(s), ${artifact.sizeBytes} bytes).`,
+        contextMarkdown: `# Word Artifact Created\n\n- File: ${artifact.name}\n- Title: ${title}\n- Sections: ${sections.length}\n- Size: ${artifact.sizeBytes} bytes`,
+        stats: { filename: artifact.name, sections: sections.length, size_bytes: artifact.sizeBytes },
+        artifacts: [artifact],
+      };
+    }
+
+    case 'office_create_xlsx': {
+      const args = options.toolArgs ?? {};
+      const rawName = typeof args['filename'] === 'string' ? args['filename'].trim() : 'workbook.xlsx';
+      const cleanName = path.basename(rawName).replace(/[^a-zA-Z0-9._\u4e00-\u9fff-]+/g, '-');
+      const filename = cleanName.toLowerCase().endsWith('.xlsx') ? cleanName : `${cleanName || 'workbook'}.xlsx`;
+      const sheets = Array.isArray(args['sheets']) ? (args['sheets'] as XlsxSheetSpec[]) : [];
+      if (sheets.length === 0) {
+        throw new Error('office_create_xlsx requires at least one sheet in tool_args.sheets');
+      }
+      const buf = buildXlsxBuffer({ sheets });
+      const artifact = await options.stateStore.writeArtifact(
+        options.runId,
+        filename,
+        buf,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      return {
+        tool: 'office_create_xlsx',
+        ok: true,
+        summary: `Created Excel artifact '${artifact.name}' (${sheets.length} sheet(s), ${artifact.sizeBytes} bytes).`,
+        contextMarkdown: `# Excel Artifact Created\n\n- File: ${artifact.name}\n- Sheets: ${sheets.map((s) => s.name).join(', ')}\n- Size: ${artifact.sizeBytes} bytes`,
+        stats: { filename: artifact.name, sheets: sheets.length, size_bytes: artifact.sizeBytes },
+        artifacts: [artifact],
+      };
+    }
+
+    case 'office_create_pptx': {
+      const args = options.toolArgs ?? {};
+      const rawName = typeof args['filename'] === 'string' ? args['filename'].trim() : 'presentation.pptx';
+      const cleanName = path.basename(rawName).replace(/[^a-zA-Z0-9._\u4e00-\u9fff-]+/g, '-');
+      const filename = cleanName.toLowerCase().endsWith('.pptx') ? cleanName : `${cleanName || 'presentation'}.pptx`;
+      const title =
+        typeof args['title'] === 'string' && args['title'].trim()
+          ? args['title'].trim()
+          : (options.task?.trim().slice(0, 80) || 'Presentation');
+      const slides = Array.isArray(args['slides']) ? (args['slides'] as PptxSlideSpec[]) : [];
+      if (slides.length === 0) {
+        throw new Error('office_create_pptx requires at least one slide in tool_args.slides');
+      }
+      const buf = buildPptxBuffer({ title, slides });
+      const artifact = await options.stateStore.writeArtifact(
+        options.runId,
+        filename,
+        buf,
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      );
+      return {
+        tool: 'office_create_pptx',
+        ok: true,
+        summary: `Created PowerPoint artifact '${artifact.name}' (${slides.length} slide(s), ${artifact.sizeBytes} bytes).`,
+        contextMarkdown: `# PowerPoint Artifact Created\n\n- File: ${artifact.name}\n- Title: ${title}\n- Slides: ${slides.length}\n- Size: ${artifact.sizeBytes} bytes`,
+        stats: { filename: artifact.name, slides: slides.length, size_bytes: artifact.sizeBytes },
+        artifacts: [artifact],
+      };
+    }
+
     default:
       throw new Error(`Unsupported deterministic tool: '${toolName}'`);
   }
@@ -705,6 +802,7 @@ export class ToolWorkerAdapter implements WorkerAdapter {
       baseRevision: ctx.request.inputs?.base_revision,
       paths: ctx.request.inputs?.paths,
       toolArgs: ctx.request.inputs?.tool_args,
+      task: ctx.request.task,
       signal: ctx.signal,
     });
 

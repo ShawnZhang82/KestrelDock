@@ -33,6 +33,7 @@ import { RoleManager } from './role-manager.js';
 import { QueueBackpressureError, TaskScheduler } from './scheduler.js';
 import { ResultSchemaValidator } from './schema-validator.js';
 import { StateStore, type ArtifactChunk, type ListTasksFilter } from './state-store.js';
+import { isBackendUnavailableError, runZeroModelFallback } from './zero-model-fallback.js';
 import type {
   ApprovalStatus,
   ArtifactEntry,
@@ -344,8 +345,11 @@ export class KestrelDockDispatcher {
 
     const role = this.registry.requireEnabled(roleName.trim());
 
-    // Automatic load-aware multi-node routing when target_node === 'auto'
-    if (requestedNode === 'auto') {
+    // Automatic load-aware multi-node routing:
+    // - Explicit `target_node: "auto"` always evaluates federated peers.
+    // - Omitted `target_node` on a thin hub (no healthy local LLM backend) automatically offloads
+    //   model-backed roles to a healthy policy-compliant federated peer node when available.
+    if (requestedNode === 'auto' || (requestedNode === undefined && role.adapter !== 'tool_worker')) {
       const enabledNodes = this.nodeFederation.listNodes().filter((n) => n.enabled);
       if (enabledNodes.length > 0) {
         const stats = this.scheduler.getStats();
@@ -353,20 +357,22 @@ export class KestrelDockDispatcher {
           Array.from(this.backends.values()).map((b) => b.healthCheck()),
         );
         const backendsOk = backendChecks.length === 0 || backendChecks.some((b) => b.ok);
-        const decision = await this.nodeFederation.selectBestNodeForRole({
-          role,
-          localStats: {
-            pressureLevel: stats.pressureLevel,
-            activeModelWorkers: stats.activeModel,
-            effectiveModelLimit: stats.effectiveModelLimit,
-            activeToolWorkers: stats.activeTool,
-            maxToolWorkers: stats.activeToolLimit,
-            queuedJobs: stats.queuedTotal,
-            backendsOk,
-          },
-        });
-        if (decision.target !== 'local') {
-          return this.dispatchToRemoteNode(decision.target, rawRecord, role, dispatchOpts);
+        if (requestedNode === 'auto' || !backendsOk) {
+          const decision = await this.nodeFederation.selectBestNodeForRole({
+            role,
+            localStats: {
+              pressureLevel: stats.pressureLevel,
+              activeModelWorkers: stats.activeModel,
+              effectiveModelLimit: stats.effectiveModelLimit,
+              activeToolWorkers: stats.activeTool,
+              maxToolWorkers: stats.activeToolLimit,
+              queuedJobs: stats.queuedTotal,
+              backendsOk,
+            },
+          });
+          if (decision.target !== 'local') {
+            return this.dispatchToRemoteNode(decision.target, rawRecord, role, dispatchOpts);
+          }
         }
       }
     }
@@ -1171,68 +1177,91 @@ export class KestrelDockDispatcher {
       try {
         workerOutput = await adapter.execute(execCtx);
       } catch (execErr) {
-        // Optional opt-in runtime fallback (`fallback_on_error: true` on external cli_worker):
-        // Triggered ONLY for idempotent non-worktree roles after primary worker retries are exhausted,
-        // never for user cancellation, timeout-aborted signals, or PolicyViolationError.
-        const extWorker =
-          role.adapter === 'cli_worker' && role.worker_id
-            ? this.workerRegistry.getWorker(role.worker_id)
-            : undefined;
-        const currentAttempt = this.stateStore.getTask(runId)?.attempts ?? 1;
-        const hasRetriesLeft =
-          role.idempotent && role.max_retries > 0 && currentAttempt <= role.max_retries;
-        const canTryRuntimeFallback =
-          Boolean(extWorker?.fallback_on_error) &&
+        // 1. Thin-hub / zero-model native fallback:
+        // When a node has no running local LLM inference server (e.g. ECONNREFUSED / fetch failed)
+        // and no federated compute peer took the task, gracefully execute via KestrelDock's
+        // zero-model OOXML synthesizer (for office roles) or deterministic local context handoff
+        // (for read-only analysis roles) instead of dead-ending on `worker_error: fetch failed`.
+        const canTryZeroModelFallback =
+          role.adapter !== 'tool_worker' &&
+          role.write_access !== 'isolated_worktree' &&
           !signal.aborted &&
           !(execErr instanceof PolicyViolationError) &&
-          !hasRetriesLeft;
+          isBackendUnavailableError(execErr);
 
-        if (!canTryRuntimeFallback || !extWorker) {
-          throw execErr;
+        if (canTryZeroModelFallback) {
+          const checkBackend = backend ?? extractor.backend;
+          const health = checkBackend ? await checkBackend.healthCheck() : { ok: false };
+          if (!health.ok) {
+            const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
+            workerOutput = await runZeroModelFallback(execCtx, this.stateStore, origMsg);
+          }
         }
 
-        if (!role.idempotent || role.write_access === 'isolated_worktree') {
-          this.stateStore.appendEvent(runId, 'worker_fallback_skipped', {
+        if (!workerOutput) {
+          // 2. Optional opt-in runtime fallback (`fallback_on_error: true` on external cli_worker):
+          // Triggered ONLY for idempotent non-worktree roles after primary worker retries are exhausted,
+          // never for user cancellation, timeout-aborted signals, or PolicyViolationError.
+          const extWorker =
+            role.adapter === 'cli_worker' && role.worker_id
+              ? this.workerRegistry.getWorker(role.worker_id)
+              : undefined;
+          const currentAttempt = this.stateStore.getTask(runId)?.attempts ?? 1;
+          const hasRetriesLeft =
+            role.idempotent && role.max_retries > 0 && currentAttempt <= role.max_retries;
+          const canTryRuntimeFallback =
+            Boolean(extWorker?.fallback_on_error) &&
+            !signal.aborted &&
+            !(execErr instanceof PolicyViolationError) &&
+            !hasRetriesLeft;
+
+          if (!canTryRuntimeFallback || !extWorker) {
+            throw execErr;
+          }
+
+          if (!role.idempotent || role.write_access === 'isolated_worktree') {
+            this.stateStore.appendEvent(runId, 'worker_fallback_skipped', {
+              from: `cli_worker:${extWorker.id}`,
+              reason: 'non_idempotent_role',
+              originalError: execErr instanceof Error ? execErr.message : String(execErr),
+            });
+            throw execErr;
+          }
+
+          const genericAdapter = this.adapters.get('generic_agent');
+          const fbBackend = backend ?? extractor.backend;
+          const fbCapability = capability ?? extractor.capability;
+          if (!(genericAdapter instanceof GenericAgentAdapter) || !fbBackend || !fbCapability) {
+            throw execErr;
+          }
+
+          assertDataPolicyCompliance(role, fbBackend);
+          const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
+          fs.appendFileSync(
+            path.join(runDir, 'worker.log'),
+            `[dispatcher] External worker '${extWorker.id}' failed (${origMsg}); fallback_on_error=true -> falling back to built-in generic_agent.\n`,
+            'utf8',
+          );
+          this.stateStore.appendEvent(runId, 'worker_fallback', {
             from: `cli_worker:${extWorker.id}`,
-            reason: 'non_idempotent_role',
-            originalError: execErr instanceof Error ? execErr.message : String(execErr),
+            to: 'generic_agent',
+            reason: 'worker_runtime_error',
+            originalError: origMsg,
           });
-          throw execErr;
+
+          workerOutput = await genericAdapter.execute(
+            {
+              ...execCtx,
+              backend: fbBackend,
+              capability: fbCapability,
+            },
+            {
+              enableWorkspaceTools: true,
+              fallbackFrom: `cli_worker_error:${extWorker.id}`,
+            },
+          );
+          workerOutput.sandboxType = `fallback_on_error_generic_agent:${extWorker.id}`;
         }
-
-        const genericAdapter = this.adapters.get('generic_agent');
-        const fbBackend = backend ?? extractor.backend;
-        const fbCapability = capability ?? extractor.capability;
-        if (!(genericAdapter instanceof GenericAgentAdapter) || !fbBackend || !fbCapability) {
-          throw execErr;
-        }
-
-        assertDataPolicyCompliance(role, fbBackend);
-        const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
-        fs.appendFileSync(
-          path.join(runDir, 'worker.log'),
-          `[dispatcher] External worker '${extWorker.id}' failed (${origMsg}); fallback_on_error=true -> falling back to built-in generic_agent.\n`,
-          'utf8',
-        );
-        this.stateStore.appendEvent(runId, 'worker_fallback', {
-          from: `cli_worker:${extWorker.id}`,
-          to: 'generic_agent',
-          reason: 'worker_runtime_error',
-          originalError: origMsg,
-        });
-
-        workerOutput = await genericAdapter.execute(
-          {
-            ...execCtx,
-            backend: fbBackend,
-            capability: fbCapability,
-          },
-          {
-            enableWorkspaceTools: true,
-            fallbackFrom: `cli_worker_error:${extWorker.id}`,
-          },
-        );
-        workerOutput.sandboxType = `fallback_on_error_generic_agent:${extWorker.id}`;
       }
 
       allArtifacts.push(...workerOutput.artifacts);

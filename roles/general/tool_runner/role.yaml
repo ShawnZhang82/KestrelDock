@@ -1,5 +1,5 @@
 name: tool_runner
-description: Zero-model deterministic local worker for repo_snapshot, rg_search, git_diff_bundle, local_rag_retrieve, and office_extract (.docx/.xlsx/.pptx/.csv).
+description: Zero-model deterministic local worker for repo_snapshot, rg_search, git_diff_bundle, local_rag_retrieve, office_extract, and direct OOXML generation (office_create_docx, office_create_xlsx, office_create_pptx).
 enabled: true
 adapter: tool_worker
 capability: null
@@ -7,7 +7,7 @@ data_policy: local_only
 soul: SOUL.md
 skill_mode: explicit_only
 skills: []
-tools: [git_diff_bundle, rg_search, repo_snapshot, local_rag_retrieve, office_extract]
+tools: [git_diff_bundle, rg_search, repo_snapshot, local_rag_retrieve, office_extract, office_create_docx, office_create_xlsx, office_create_pptx]
 sandbox_profile: readonly_local_only
 write_access: none
 allow_nested_subagents: false

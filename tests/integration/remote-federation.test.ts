@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { extractPptxBuffer } from '../../dispatcher/adapters/office-ooxml.js';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import {
   buildDefaultNodeId,
@@ -678,5 +679,153 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
       headers: { Authorization: `Bearer ${codeTok.access_token}` },
     });
     assert.equal(afterRevoke.status, 401);
+  });
+
+  it('auto-offloads from a thin hub with offline backend, and runs zero-model OOXML & tool_runner fallback when no backend or peer exists', async () => {
+    const wsDir = path.join(tmpDir, 'ws-thin-hub');
+    await fsp.mkdir(wsDir, { recursive: true });
+    await fsp.writeFile(path.join(wsDir, 'README.md'), '# Winter Notes\nSnow and ice season.', 'utf8');
+
+    const offlineBackend: InferenceBackend = {
+      name: 'local_primary',
+      driver: 'llamacpp_openai',
+      baseUrl: 'http://127.0.0.1:19999/v1',
+      apiKey: 'none',
+      isLocal: true,
+      capabilities: {
+        continuous_batching: false,
+        prefix_cache: 'slot_ram',
+        dynamic_lora: false,
+        native_grammar: false,
+      },
+      healthCheck: async () => ({
+        ok: false,
+        backend: 'local_primary',
+        driver: 'llamacpp_openai',
+        baseUrl: 'http://127.0.0.1:19999/v1',
+        latencyMs: 2,
+        models: [],
+        error: 'fetch failed (ECONNREFUSED)',
+      }),
+      chatCompletion: async () => {
+        throw new TypeError('fetch failed');
+      },
+    };
+
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const hubDir = path.join(tmpDir, 'thin-hub');
+    const store = new StateStore(path.join(hubDir, 'state.sqlite'), path.join(hubDir, 'runs'));
+    const thinHub = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            runsDir: path.join(hubDir, 'runs'),
+            workspacesDir: path.join(hubDir, 'workspaces'),
+            userRolesDir: path.join(hubDir, 'user-roles'),
+            mcpServersFile: path.join(hubDir, 'mcp_servers.yaml'),
+            workersFile: path.join(hubDir, 'workers.yaml'),
+            nodesFile: path.join(hubDir, 'nodes.yaml'),
+            gatewayFile: path.join(hubDir, 'gateway.yaml'),
+            sqliteDb: path.join(hubDir, 'state.sqlite'),
+          },
+          security: { allowedWorkspaces: [wsDir] },
+        },
+        stateStore: store,
+        platform: mockPlatform('normal'),
+        backends: new Map([['local_primary', offlineBackend]]),
+      },
+    );
+    await thinHub.init();
+    dispatchers.push(thinHub);
+
+    // 1. No local LLM + no peers -> office/slide_designer succeeds via zero-model OOXML engine
+    const pptTask = await thinHub.dispatchTask({
+      role: 'office/slide_designer',
+      task: '使用kdk帮我制作一个关于冬天的介绍ppt',
+      inputs: { workspace: wsDir },
+      wait_seconds: 10,
+    });
+    assert.equal(pptTask.status, 'succeeded');
+    assert.equal(pptTask.audit?.sandboxType, 'zero_model_fallback');
+    const pptArtifact = pptTask.artifacts.find((a) => a.name.endsWith('.pptx'));
+    assert.ok(pptArtifact, 'Expected a .pptx artifact from zero-model fallback');
+    const pptBytes = await fsp.readFile(path.join(hubDir, 'runs', pptTask.run_id, pptArtifact!.relativePath));
+    const parsedPpt = extractPptxBuffer(pptBytes);
+    assert.ok(parsedPpt.markdown.includes('冬天'), 'Generated PPTX should contain topic content');
+
+    // 2. Direct deterministic tool_runner office_create_pptx with custom cloud-authored slides (0 model calls)
+    const directPpt = await thinHub.dispatchTask({
+      role: 'tool_runner',
+      task: 'Build custom winter deck',
+      inputs: {
+        workspace: wsDir,
+        tool: 'office_create_pptx',
+        tool_args: {
+          filename: 'winter-custom.pptx',
+          title: '冬日漫游',
+          slides: [
+            { title: '冬日漫游', subtitle: '雪景与节气', notes: '开场白' },
+            { title: '冰雪活动', bullets: ['滑雪', '温泉', '围炉煮茶'] },
+          ],
+        },
+      },
+      wait_seconds: 10,
+    });
+    assert.equal(directPpt.status, 'succeeded');
+    assert.equal(directPpt.metrics?.modelCalls, 0);
+    assert.ok(directPpt.artifacts.some((a) => a.name === 'winter-custom.pptx'));
+
+    // 3. Read-only analysis role (coding/scout) degrades gracefully to zero-model context handoff
+    const scoutTask = await thinHub.dispatchTask({
+      role: 'coding/scout',
+      task: 'Inspect workspace in thin-hub mode',
+      inputs: { workspace: wsDir },
+      wait_seconds: 10,
+    });
+    assert.equal(scoutTask.status, 'succeeded');
+    assert.equal(scoutTask.audit?.sandboxType, 'zero_model_fallback');
+    assert.ok(scoutTask.artifacts.some((a) => a.name === 'zero-model-context.md'));
+
+    // 4. Attach a healthy federated compute peer -> omitted target_node automatically offloads!
+    const peerWs = path.join(tmpDir, 'ws-peer-auto');
+    await fsp.mkdir(peerWs, { recursive: true });
+    const peerDisp = await createIsolatedDispatcher({
+      dir: path.join(tmpDir, 'peer-auto'),
+      tag: 'peer-auto',
+      pressure: 'normal',
+      allowedWorkspaces: [peerWs],
+    });
+    dispatchers.push(peerDisp);
+    const peerSrv = new KestrelDockRemoteServer(peerDisp, {
+      host: '127.0.0.1',
+      port: 0,
+      nodeId: 'peer-auto',
+      allowedWorkspaces: [peerWs],
+    });
+    servers.push(peerSrv);
+    const peerInfo = await peerSrv.start();
+
+    await thinHub.nodeFederation.saveNode({
+      id: 'peer-auto',
+      title: 'Healthy Peer Auto-Offload',
+      url: peerInfo.url,
+      token: peerSrv.authStore.getEffectiveMasterToken(),
+      trust_zone: 'private_lan',
+      priority: 10,
+      default_workspace: peerWs,
+    });
+
+    // Omit target_node completely -> thin hub detects local backend down & auto-offloads to peer-auto!
+    const offloaded = await thinHub.dispatchTask({
+      role: 'copywriting/drafter',
+      task: 'Draft intro without specifying target_node',
+      wait_seconds: 10,
+    });
+    assert.equal(offloaded.status, 'succeeded');
+    assert.equal(offloaded.node_id, 'peer-auto');
+    assert.equal(offloaded.result?.['summary'], 'Executed on peer-auto');
   });
 });
