@@ -4,110 +4,443 @@ export function renderDashboardHtml(): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>KestrelDock — Local Control Plane Monitor</title>
+  <meta name="color-scheme" content="light dark" />
+  <script data-theme-init>
+    try {
+      const s = localStorage.getItem('kestreldock_theme');
+      if (s === 'light' || s === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = s;
+      }
+    } catch {}
+  </script>
+  <title>KestrelDock — Multi-Agent Control Plane</title>
   <style>
     :root {
-      --bg: #0d1117;
-      --panel: #161b22;
-      --panel-alt: #1c2128;
-      --border: #30363d;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #58a6ff;
-      --ok: #3fb950;
-      --warn: #d29922;
-      --err: #f85149;
-      --purple: #a371f7;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color-scheme: light dark;
+      --rail-bg: light-dark(#f3f4f6, #0c0e12);
+      --bg: light-dark(#fafafa, #111318);
+      --panel: light-dark(#ffffff, #161920);
+      --panel-alt: light-dark(#f4f5f7, #1c2029);
+      --hover-bg: light-dark(#eceef2, #232834);
+      --active-bg: light-dark(rgba(37, 99, 235, 0.09), rgba(96, 165, 250, 0.14));
+      --border: light-dark(rgba(15, 23, 42, 0.10), rgba(255, 255, 255, 0.09));
+      --border-strong: light-dark(rgba(15, 23, 42, 0.18), rgba(255, 255, 255, 0.17));
+      --text: light-dark(#0f172a, #f1f5f9);
+      --text-2: light-dark(#334155, #cbd5e1);
+      --muted: light-dark(#64748b, #8b95a5);
+      --accent: light-dark(#2563eb, #60a5fa);
+      --accent-fg: light-dark(#ffffff, #0b1120);
+      --ok: light-dark(#15803d, #4ade80);
+      --ok-bg: light-dark(#f0fdf4, rgba(34, 197, 94, 0.12));
+      --ok-border: light-dark(#bbf7d0, rgba(74, 222, 128, 0.30));
+      --warn: light-dark(#a16207, #fbbf24);
+      --warn-bg: light-dark(#fefce8, rgba(245, 158, 11, 0.12));
+      --warn-border: light-dark(#fde68a, rgba(251, 191, 36, 0.30));
+      --err: light-dark(#be123c, #fb7185);
+      --err-bg: light-dark(#fff1f2, rgba(244, 63, 94, 0.12));
+      --err-border: light-dark(#fecdd3, rgba(251, 113, 133, 0.32));
+      --purple: light-dark(#7c3aed, #c084fc);
+      --purple-bg: light-dark(#f5f3ff, rgba(168, 85, 247, 0.13));
+      --purple-border: light-dark(#ddd6fe, rgba(192, 132, 252, 0.32));
+      --code-bg: light-dark(#f4f5f7, #0e1016);
+      --shadow-xs: light-dark(0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(0, 0, 0, 0.35));
+      --shadow-md: light-dark(0 16px 40px rgba(15, 23, 42, 0.14), 0 18px 44px rgba(0, 0, 0, 0.6));
+      --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", Roboto, system-ui, sans-serif;
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+      --rail-w: 232px;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
     }
-    * { box-sizing: border-box; }
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+    @media (forced-colors: active) {
+      :root {
+        --rail-bg: Canvas; --bg: Canvas; --panel: Canvas; --panel-alt: Canvas;
+        --border: CanvasText; --border-strong: CanvasText;
+        --text: CanvasText; --muted: GrayText; --accent: Highlight; --accent-fg: HighlightText;
+      }
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
       background: var(--bg);
       color: var(--text);
       font-family: var(--sans);
       font-size: 13px;
-      line-height: 1.45;
-      height: 100vh;
+      line-height: 1.48;
+      block-size: 100vh;
+      block-size: 100dvh;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+
+    /* App Shell: Left Rail + Main Workspace */
+    .app-shell {
+      display: grid;
+      grid-template-columns: var(--rail-w) minmax(0, 1fr);
+      block-size: 100%;
+    }
+
+    /* Left Navigation Rail */
+    .rail {
+      background: var(--rail-bg);
+      border-inline-end: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      overflow: hidden;
+      padding: 14px 10px 12px;
+      gap: 12px;
+      min-block-size: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      user-select: none;
     }
-    header {
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 6px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-mark {
+      inline-size: 28px;
+      block-size: 28px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      box-shadow: var(--shadow-xs);
+    }
+    .brand-meta { min-inline-size: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    .brand-head-line { display: flex; align-items: baseline; gap: 6px; }
+    .brand-name { font-size: 14px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
+    .brand-ver { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+    .brand-status {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 11px; color: var(--muted); font-family: var(--mono);
+    }
+    .status-dot {
+      inline-size: 7px; block-size: 7px; border-radius: 999px;
+      background: var(--muted); flex-shrink: 0;
+    }
+    .status-dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
+    .status-dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-bg); }
+    .status-dot.err { background: var(--err); box-shadow: 0 0 0 3px var(--err-bg); }
+
+    .nav-tabs {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      flex: 1;
+    }
+    .nav-btn {
+      inline-size: 100%;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 10px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-md);
+      background: transparent;
+      color: var(--text-2);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: start;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+    }
+    .nav-btn svg { inline-size: 15px; block-size: 15px; flex-shrink: 0; opacity: 0.72; }
+    .nav-btn:hover { background: var(--hover-bg); color: var(--text); border-color: transparent; }
+    .nav-btn.active {
+      background: var(--active-bg);
+      color: var(--accent);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    .nav-btn.active svg { opacity: 1; }
+    .nav-label { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav-count {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      color: var(--muted);
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+    }
+    .nav-btn.active .nav-count { color: var(--accent); border-color: transparent; }
+
+    .rail-foot {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .seg-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 6px;
+    }
+    .seg-label { font-size: 11px; color: var(--muted); }
+    .lang-switch, .theme-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      background: var(--panel);
+    }
+    .lang-btn, .theme-btn {
+      border: none;
+      border-radius: 0;
+      padding: 4px 8px;
+      font-size: 11px;
+      color: var(--muted);
+      background: transparent;
+      cursor: pointer;
+    }
+    .lang-btn:hover, .theme-btn:hover { color: var(--text); background: var(--hover-bg); border: none; }
+    .lang-btn.active, .theme-btn.active {
+      color: var(--accent);
+      background: var(--active-bg);
+      font-weight: 600;
+    }
+
+    /* Right Main Column */
+    .workspace-col {
+      display: flex;
+      flex-direction: column;
+      min-inline-size: 0;
+      min-block-size: 0;
+      overflow: hidden;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
       padding: 10px 16px;
       background: var(--panel);
       border-bottom: 1px solid var(--border);
-      gap: 16px;
       flex-wrap: wrap;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .metrics-bar {
+      display: flex;
+      gap: 14px;
+      padding: 7px 16px;
+      background: var(--panel-alt);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .metric { display: inline-flex; align-items: center; gap: 5px; }
+    .metric strong { color: var(--text); font-family: var(--mono); font-variant-numeric: tabular-nums; font-weight: 600; }
+
     .badge {
       display: inline-flex;
       align-items: center;
+      gap: 5px;
       padding: 2px 8px;
       border-radius: 999px;
       font-size: 11px;
       font-weight: 600;
       border: 1px solid var(--border);
       background: var(--panel-alt);
+      color: var(--text-2);
+      white-space: nowrap;
     }
-    .badge.ok { color: var(--ok); border-color: rgba(63,185,80,0.4); }
-    .badge.warn { color: var(--warn); border-color: rgba(210,153,34,0.4); }
-    .badge.err { color: var(--err); border-color: rgba(248,81,73,0.4); }
-    .badge.accent { color: var(--accent); border-color: rgba(88,166,255,0.4); }
-    .badge.purple { color: var(--purple); border-color: rgba(163,113,247,0.4); }
-    .metrics-bar {
-      display: flex;
-      gap: 12px;
-      padding: 8px 16px;
-      background: #11161d;
-      border-bottom: 1px solid var(--border);
-      flex-wrap: wrap;
-      font-size: 12px;
-      color: var(--muted);
-    }
-    .metric strong { color: var(--text); font-family: var(--mono); }
+    .badge.ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-border); }
+    .badge.warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-border); }
+    .badge.err { color: var(--err); background: var(--err-bg); border-color: var(--err-border); }
+    .badge.accent { color: var(--accent); background: var(--active-bg); border-color: transparent; }
+    .badge.purple { color: var(--purple); background: var(--purple-bg); border-color: var(--purple-border); }
+
     main {
       flex: 1;
       display: grid;
-      grid-template-columns: 390px 1fr;
-      min-height: 0;
+      grid-template-columns: 370px minmax(0, 1fr);
+      min-block-size: 0;
+      overflow: hidden;
     }
     .sidebar {
-      border-right: 1px solid var(--border);
+      border-inline-end: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      min-height: 0;
+      min-block-size: 0;
       background: var(--panel);
     }
     .filters {
       display: flex;
-      gap: 8px;
+      gap: 6px;
       padding: 10px 12px;
       border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      align-items: center;
     }
     select, button {
       background: var(--panel-alt);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      padding: 5px 10px;
       font-size: 12px;
+      font-family: inherit;
       cursor: pointer;
+      transition: border-color 120ms var(--ease), background-color 120ms var(--ease);
     }
-    button:hover { border-color: var(--accent); }
-    button.danger { color: var(--err); border-color: rgba(248,81,73,0.45); }
-    button.danger:hover { background: rgba(248,81,73,0.12); }
-    button.primary { color: var(--ok); border-color: rgba(63,185,80,0.5); }
-    button.primary:hover { background: rgba(63,185,80,0.14); }
-    .diff-view {
+    button:hover { border-color: var(--border-strong); background: var(--hover-bg); }
+    button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+    button.danger { color: var(--err); background: var(--err-bg); border-color: var(--err-border); }
+    button.danger:hover { filter: brightness(0.96); }
+    button.primary { color: var(--accent-fg); background: var(--accent); border-color: transparent; font-weight: 600; }
+    button.primary:hover { filter: brightness(1.07); }
+    button.ok-btn { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-border); font-weight: 600; }
+    button.ok-btn:hover { filter: brightness(0.96); }
+
+    .task-list {
+      flex: 1;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+      padding: 8px;
+    }
+    .task-item {
+      padding: 10px 11px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      margin-bottom: 7px;
+      background: var(--panel);
+      cursor: pointer;
+      transition: border-color 120ms var(--ease), background-color 120ms var(--ease), box-shadow 120ms var(--ease);
+      box-shadow: var(--shadow-xs);
+    }
+    .task-item:hover { border-color: var(--border-strong); background: var(--panel-alt); }
+    .task-item.active { border-color: var(--accent); background: var(--active-bg); }
+    .task-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px;
+    }
+    .run-id { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11px; color: var(--muted); }
+    .task-summary {
+      font-size: 12px; color: var(--text-2);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;
+    }
+
+    .detail {
+      display: flex;
+      flex-direction: column;
+      min-inline-size: 0;
+      min-block-size: 0;
+      overflow: hidden;
+      background: var(--bg);
+    }
+    .detail-header {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      padding: 8px 18px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      overflow-x: auto;
+    }
+    .tab {
+      border-radius: 6px 6px 0 0;
+      border-bottom: none;
+      padding: 6px 12px;
+      color: var(--muted);
+      background: transparent;
+      border-color: transparent;
+    }
+    .tab:hover { color: var(--text); background: var(--hover-bg); }
+    .tab.active {
+      color: var(--text);
+      background: var(--bg);
+      border-color: var(--border);
+      font-weight: 600;
+    }
+    .detail-body {
+      flex: 1;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+      padding: 16px 18px;
+    }
+
+    .card {
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow-xs);
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .card-title { font-size: 14px; font-weight: 650; color: var(--text); }
+
+    .pairing-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      background: var(--active-bg);
+      border: 1px dashed var(--accent);
+      margin-top: 10px;
+    }
+    .pairing-code {
+      font-family: var(--mono);
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--accent);
+    }
+
+    .diff-view {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
       padding: 10px 0;
       font-family: var(--mono);
       font-size: 12px;
@@ -115,72 +448,39 @@ export function renderDashboardHtml(): string {
       margin-top: 10px;
     }
     .diff-line { padding: 1px 12px; white-space: pre; }
-    .diff-add { background: rgba(63,185,80,0.15); color: #aff5b4; }
-    .diff-del { background: rgba(248,81,73,0.16); color: #ffdcd7; }
-    .diff-hunk { background: rgba(88,166,255,0.12); color: #79c0ff; }
+    .diff-add { background: var(--ok-bg); color: var(--ok); }
+    .diff-del { background: var(--err-bg); color: var(--err); }
+    .diff-hunk { background: var(--active-bg); color: var(--accent); }
     .diff-meta { color: var(--muted); font-weight: 600; }
     .approval-box {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      flex-wrap: wrap;
-      padding: 10px 12px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      margin-bottom: 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 12px 14px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius-md); margin-bottom: 12px;
     }
-    .nav-tabs { display: flex; gap: 6px; }
-    .nav-btn.active { border-color: var(--accent); color: var(--accent); background: rgba(88,166,255,0.12); }
-    .lang-switch {
-      display: inline-flex;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      overflow: hidden;
-      background: var(--panel-alt);
-    }
-    .lang-btn {
-      border: none;
-      border-radius: 0;
-      padding: 4px 9px;
-      font-size: 11px;
-      color: var(--muted);
-      background: transparent;
-    }
-    .lang-btn.active {
-      color: var(--text);
-      background: rgba(88,166,255,0.2);
-      font-weight: 600;
-    }
+
     .group-card {
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       margin-bottom: 10px;
-      background: var(--panel-alt);
+      background: var(--panel);
       overflow: hidden;
+      box-shadow: var(--shadow-xs);
     }
     .group-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 8px 10px;
-      background: #141920;
-      border-bottom: 1px solid var(--border);
-      gap: 8px;
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 10px; background: var(--panel-alt);
+      border-bottom: 1px solid var(--border); gap: 8px;
     }
     .role-row {
       padding: 8px 10px;
-      border-bottom: 1px solid rgba(48,54,61,0.5);
+      border-bottom: 1px solid var(--border);
       cursor: pointer;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
     }
     .role-row:last-child { border-bottom: none; }
-    .role-row:hover { background: rgba(88,166,255,0.06); }
-    .role-row.active { background: #1c2635; }
+    .role-row:hover { background: var(--hover-bg); }
+    .role-row.active { background: var(--active-bg); }
+
     .form-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
@@ -188,105 +488,38 @@ export function renderDashboardHtml(): string {
       margin-bottom: 12px;
     }
     .field { display: flex; flex-direction: column; gap: 4px; }
-    .field label { font-size: 11px; color: var(--muted); }
-    input[type="text"], input[type="number"], textarea {
+    .field label { font-size: 11px; color: var(--muted); font-weight: 500; }
+    input[type="text"], input[type="number"], input[type="password"], textarea {
       background: var(--panel);
       color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 7px 9px;
       font-size: 12px;
       font-family: var(--sans);
     }
     textarea.soul-editor {
-      width: 100%;
-      min-height: 260px;
+      inline-size: 100%;
+      min-block-size: 240px;
       font-family: var(--mono);
       line-height: 1.5;
       resize: vertical;
     }
     .banner {
-      padding: 8px 12px;
-      border-radius: 6px;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
       margin-bottom: 12px;
       font-size: 12px;
       border: 1px solid var(--border);
       background: var(--panel);
     }
-    .banner.ok { border-color: rgba(63,185,80,0.5); color: var(--ok); }
-    .banner.err { border-color: rgba(248,81,73,0.5); color: var(--err); }
-    .task-list {
-      flex: 1;
-      overflow-y: auto;
-      padding: 6px;
-    }
-    .task-item {
-      padding: 10px;
-      border: 1px solid transparent;
-      border-radius: 8px;
-      margin-bottom: 6px;
-      background: var(--panel-alt);
-      cursor: pointer;
-    }
-    .task-item:hover { border-color: var(--border); }
-    .task-item.active { border-color: var(--accent); background: #1c2635; }
-    .task-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 4px;
-    }
-    .run-id { font-family: var(--mono); font-size: 11px; color: var(--muted); }
-    .task-summary {
-      font-size: 12px;
-      color: var(--text);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .detail {
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      overflow: hidden;
-    }
-    .detail-header {
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-    }
-    .tabs {
-      display: flex;
-      gap: 4px;
-      padding: 8px 16px 0;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel);
-    }
-    .tab {
-      border-radius: 6px 6px 0 0;
-      border-bottom: none;
-      padding: 6px 12px;
-      color: var(--muted);
-    }
-    .tab.active {
-      color: var(--text);
-      background: var(--bg);
-      border-color: var(--border);
-    }
-    .detail-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 16px;
-    }
+    .banner.ok { border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok); }
+    .banner.err { border-color: var(--err-border); background: var(--err-bg); color: var(--err); }
+
     pre {
-      background: var(--panel);
+      background: var(--code-bg);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       padding: 12px;
       font-family: var(--mono);
       font-size: 12px;
@@ -294,195 +527,471 @@ export function renderDashboardHtml(): string {
       white-space: pre-wrap;
       word-break: break-word;
       margin: 8px 0 16px;
+      color: var(--text);
     }
     .kv-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
       gap: 8px;
       margin-bottom: 16px;
     }
     .kv {
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      padding: 9px 11px;
     }
     .kv-label { font-size: 11px; color: var(--muted); }
-    .kv-val { font-family: var(--mono); font-size: 12px; margin-top: 2px; word-break: break-all; }
-    .artifact-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-    .empty { color: var(--muted); text-align: center; padding: 40px 16px; }
-    .preset-bar { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--border); background: #12171e; }
-    .preset-chip { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: #1e2a3a; border: 1px solid #2e425c; color: var(--accent); cursor: pointer; }
-    .preset-chip:hover { border-color: var(--accent); background: #24364d; }
-    .mcp-bind-box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 12px 0; }
-    .mcp-bind-card { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-top: 8px; background: #0f141b; }
+    .kv-val { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; margin-top: 3px; word-break: break-all; font-weight: 500; }
+
+    .artifact-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .artifact-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius-sm); padding: 4px 8px;
+    }
+    .artifact-pill a {
+      color: var(--accent); text-decoration: none; font-size: 11px; font-weight: 600;
+      padding: 2px 6px; border-radius: 4px; background: var(--active-bg);
+    }
+    .artifact-img {
+      max-inline-size: 100%; max-block-size: 460px; border-radius: var(--radius-md);
+      border: 1px solid var(--border); display: block; margin: 10px 0;
+    }
+
+    .empty { color: var(--muted); text-align: center; padding: 36px 16px; }
+    .preset-bar {
+      display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 10px;
+      border-bottom: 1px solid var(--border); background: var(--panel-alt);
+    }
+    .preset-chip {
+      font-size: 11px; padding: 3px 9px; border-radius: 999px;
+      background: var(--panel); border: 1px solid var(--border-strong); color: var(--accent); cursor: pointer;
+    }
+    .preset-chip:hover { border-color: var(--accent); background: var(--active-bg); }
+    .mcp-bind-box { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; margin: 12px 0; }
+    .mcp-bind-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin-top: 8px; background: var(--panel-alt); }
     .mcp-bind-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
     .tool-checks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
     .tool-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-family: var(--mono); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
     .tool-check input { width: auto; margin: 0; }
-    .mcp-tool-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin-top: 8px; }
-    .mcp-tool-item { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+    .mcp-tool-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin-top: 8px; }
+    .mcp-tool-item { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; }
     .mcp-tool-name { font-family: var(--mono); font-size: 12px; color: var(--accent); font-weight: 600; }
     .mcp-tool-desc { font-size: 11px; color: var(--muted); margin-top: 3px; }
-    @media (max-width: 860px) {
+
+    /* Native Modal Dialog for Quick Dispatch */
+    dialog.kdk-dialog {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 0;
+      inline-size: min(560px, 92vw);
+      box-shadow: var(--shadow-md);
+    }
+    dialog.kdk-dialog::backdrop {
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(3px);
+    }
+    .dialog-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 18px; border-bottom: 1px solid var(--border);
+    }
+    .dialog-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+    .dialog-foot {
+      display: flex; justify-content: flex-end; gap: 8px;
+      padding: 12px 18px; border-top: 1px solid var(--border); background: var(--panel-alt);
+    }
+
+    /* Accessible Toast Region */
+    .toast-region {
+      position: fixed;
+      inset-block-end: 16px;
+      inset-inline-end: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-inline-size: min(360px, 90vw);
+      z-index: 9999;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      background: var(--panel);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-md);
+      font-size: 12px;
+      color: var(--text);
+    }
+    .toast.ok { border-color: var(--ok-border); color: var(--ok); }
+    .toast.err { border-color: var(--err-border); color: var(--err); }
+    .toast-close { padding: 2px 6px; font-size: 11px; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+
+    @media (max-width: 920px) {
+      .app-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+      .rail {
+        flex-direction: row; align-items: center; border-inline-end: none;
+        border-bottom: 1px solid var(--border); padding: 8px 12px; overflow-x: auto;
+      }
+      .brand { border-bottom: none; padding: 0; }
+      .nav-tabs { flex-direction: row; flex: 1; }
+      .nav-btn { inline-size: auto; padding: 6px 10px; }
+      .rail-foot { border-top: none; padding-top: 0; flex-direction: row; }
       main { grid-template-columns: 1fr; }
-      .sidebar { max-height: 40vh; border-right: none; border-bottom: 1px solid var(--border); }
+      .sidebar { max-block-size: 38vh; border-inline-end: none; border-bottom: 1px solid var(--border); }
     }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span>KestrelDock</span>
-      <span id="profileBadge" class="badge accent">loading...</span>
-      <span id="pressureBadge" class="badge">pressure: -</span>
-      <div class="nav-tabs">
-        <button id="navTasks" class="nav-btn active">Tasks Monitor</button>
-        <button id="navRoles" class="nav-btn">Roles &amp; Groups</button>
-        <button id="navMcp" class="nav-btn">MCP Servers</button>
-        <button id="navWorkers" class="nav-btn">Workers</button>
+  <div class="app-shell">
+    <aside class="rail" aria-label="Primary Navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L3 7l9 5 9-5-9-5z"/><path d="M3 17l9 5 9-5"/><path d="M3 12l9 5 9-5"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-head-line">
+            <span class="brand-name">KestrelDock</span>
+            <span class="brand-ver">v0.2</span>
+          </div>
+          <div class="brand-status">
+            <span id="sseDot" class="status-dot"></span>
+            <span id="mSse">connecting</span>
+          </div>
+        </div>
       </div>
-    </div>
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-      <div id="backendBadges" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
-      <div class="lang-switch" id="langSwitch" role="group" aria-label="Language">
-        <button id="langZh" class="lang-btn" data-lang="zh">中文</button>
-        <button id="langEn" class="lang-btn" data-lang="en">EN</button>
-      </div>
-    </div>
-  </header>
 
-  <div class="metrics-bar" id="metricsBar">
-    <span class="metric"><span id="lblModel">Model Workers</span>: <strong id="mModel">-</strong></span>
-    <span class="metric"><span id="lblTool">Tool Workers</span>: <strong id="mTool">-</strong></span>
-    <span class="metric"><span id="lblQueued">Queued</span>: <strong id="mQueued">-</strong></span>
-    <span class="metric"><span id="lblSandbox">Sandbox</span>: <strong id="mSandbox">-</strong></span>
-    <span class="metric"><span id="lblWorkerCli">Worker CLI</span>: <strong id="mWorkerCli">-</strong></span>
-    <span class="metric"><span id="lblSse">SSE</span>: <strong id="mSse">connecting</strong></span>
+      <nav class="nav-tabs">
+        <button id="navTasks" class="nav-btn active" aria-current="page">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <span class="nav-label" id="navTasksLabel">Tasks Monitor</span>
+          <span class="nav-count" id="cntTasks">0</span>
+        </button>
+        <button id="navNodes" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M10.5 7.5L6.5 16.5M13.5 7.5l4 9"/></svg>
+          <span class="nav-label" id="navNodesLabel">Nodes &amp; Remote</span>
+          <span class="nav-count" id="cntNodes">1</span>
+        </button>
+        <button id="navRoles" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span class="nav-label" id="navRolesLabel">Roles &amp; Groups</span>
+          <span class="nav-count" id="cntRoles">0</span>
+        </button>
+        <button id="navMcp" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v6m0 8v6M4.93 4.93l4.24 4.24m5.66 5.66l4.24 4.24M2 12h6m8 0h6M4.93 19.07l4.24-4.24m5.66-5.66l4.24-4.24"/></svg>
+          <span class="nav-label" id="navMcpLabel">MCP Servers</span>
+          <span class="nav-count" id="cntMcp">0</span>
+        </button>
+        <button id="navWorkers" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg>
+          <span class="nav-label" id="navWorkersLabel">Workers</span>
+          <span class="nav-count" id="cntWorkers">1</span>
+        </button>
+      </nav>
+
+      <div class="rail-foot">
+        <div class="seg-row">
+          <span class="seg-label" id="lblTheme">Theme</span>
+          <div class="theme-switch" id="themeSwitch" role="group" aria-label="Color Theme">
+            <button id="themeAuto" class="theme-btn" data-theme="system">Auto</button>
+            <button id="themeLight" class="theme-btn" data-theme="light">Light</button>
+            <button id="themeDark" class="theme-btn" data-theme="dark">Dark</button>
+          </div>
+        </div>
+        <div class="seg-row">
+          <span class="seg-label" id="lblLang">Lang</span>
+          <div class="lang-switch" id="langSwitch" role="group" aria-label="Language">
+            <button id="langZh" class="lang-btn" data-lang="zh">中文</button>
+            <button id="langEn" class="lang-btn" data-lang="en">EN</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="workspace-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span id="profileBadge" class="badge accent">loading...</span>
+          <span id="pressureBadge" class="badge">pressure: -</span>
+          <div id="backendBadges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+        </div>
+        <div class="topbar-right">
+          <button id="openDispatchBtn" class="primary">+ Dispatch Task</button>
+        </div>
+      </header>
+
+      <div class="metrics-bar" id="metricsBar">
+        <span class="metric"><span id="lblModel">Model Workers</span>: <strong id="mModel">-</strong></span>
+        <span class="metric"><span id="lblTool">Tool Workers</span>: <strong id="mTool">-</strong></span>
+        <span class="metric"><span id="lblQueued">Queued</span>: <strong id="mQueued">-</strong></span>
+        <span class="metric"><span id="lblSandbox">Sandbox</span>: <strong id="mSandbox">-</strong></span>
+        <span class="metric"><span id="lblWorkerCli">Worker CLI</span>: <strong id="mWorkerCli">-</strong></span>
+        <span class="metric"><span id="lblSse">SSE</span>: <strong id="mSseBar">connecting</strong></span>
+      </div>
+
+      <main id="tasksView">
+        <section class="sidebar">
+          <div class="filters">
+            <select id="filterRole">
+              <option value="">All Roles</option>
+            </select>
+            <select id="filterStatus">
+              <option value="">All Status</option>
+              <option value="running">running</option>
+              <option value="queued">queued</option>
+              <option value="retry_wait">retry_wait</option>
+              <option value="succeeded">succeeded</option>
+              <option value="failed">failed</option>
+              <option value="cancelled">cancelled</option>
+              <option value="timed_out">timed_out</option>
+            </select>
+            <button id="refreshBtn" title="Refresh now">Refresh</button>
+          </div>
+          <div class="task-list" id="taskList"><div class="empty">Waiting for tasks...</div></div>
+        </section>
+
+        <section class="detail">
+          <div class="detail-header" id="detailHeader">
+            <div>
+              <strong id="detailTitle">Select a task</strong>
+              <div class="run-id" id="detailSub">Click any task on the left to inspect result, audit, events, logs, and artifacts.</div>
+            </div>
+            <div id="detailActions"></div>
+          </div>
+          <div class="tabs" id="tabBar" style="display:none;">
+            <button id="tabOverview" class="tab active" data-tab="overview">Overview &amp; Result</button>
+            <button id="tabDiff" class="tab" data-tab="diff">Diff &amp; Approval</button>
+            <button id="tabEvents" class="tab" data-tab="events">Events</button>
+            <button id="tabLogs" class="tab" data-tab="logs">Worker Log</button>
+            <button id="tabArtifacts" class="tab" data-tab="artifacts">Artifacts</button>
+          </div>
+          <div class="detail-body" id="detailBody">
+            <div class="empty">No task selected.</div>
+          </div>
+        </section>
+      </main>
+
+      <main id="nodesView" style="display:none;">
+        <section class="sidebar">
+          <div class="filters">
+            <button id="openGatewayBtn" class="ok-btn">Gateway &amp; Pair</button>
+            <button id="newNodeBtn" class="primary">+ Node</button>
+            <button id="refreshNodesBtn">Refresh</button>
+          </div>
+          <div class="task-list" id="nodesList"><div class="empty">Loading compute nodes...</div></div>
+        </section>
+
+        <section class="detail">
+          <div class="detail-header">
+            <div>
+              <strong id="nodesDetailTitle">Remote MCP Gateway &amp; Compute Federation</strong>
+              <div class="run-id" id="nodesDetailSub">Manage OAuth 2.1 pairing codes, Bearer tokens, and multi-node compute peers.</div>
+            </div>
+            <div id="nodesDetailActions" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+          </div>
+          <div class="detail-body" id="nodesDetailBody">
+            <div class="empty">Select Gateway or any compute node on the left.</div>
+          </div>
+        </section>
+      </main>
+
+      <main id="rolesView" style="display:none;">
+        <section class="sidebar">
+          <div class="filters">
+            <button id="newGroupBtn" class="primary">+ Group</button>
+            <button id="newRoleBtn" class="primary">+ Role</button>
+            <button id="refreshGroupsBtn">Refresh</button>
+          </div>
+          <div class="task-list" id="groupList"><div class="empty">Loading role groups...</div></div>
+        </section>
+
+        <section class="detail">
+          <div class="detail-header">
+            <div>
+              <strong id="roleEditorTitle">Roles &amp; Groups Manager</strong>
+              <div class="run-id" id="roleEditorSub">Select a role to edit its SOUL.md &amp; policy, or create a custom group/role stored under ~/.kestreldock/roles/.</div>
+            </div>
+            <div id="roleEditorActions" style="display:flex;gap:8px;"></div>
+          </div>
+          <div class="detail-body" id="roleEditorBody">
+            <div class="empty">Select any role on the left or click "+ Group" / "+ Role".</div>
+          </div>
+        </section>
+      </main>
+
+      <main id="mcpView" style="display:none;">
+        <section class="sidebar">
+          <div class="filters">
+            <button id="newMcpBtn" class="primary">+ MCP Server</button>
+            <button id="refreshMcpBtn">Refresh</button>
+          </div>
+          <div class="preset-bar" id="mcpPresetBar"></div>
+          <div class="task-list" id="mcpList"><div class="empty">Loading MCP servers...</div></div>
+        </section>
+
+        <section class="detail">
+          <div class="detail-header">
+            <div>
+              <strong id="mcpEditorTitle">Global MCP Servers Pool</strong>
+              <div class="run-id" id="mcpEditorSub">Configure external MCP servers once (Google Workspace, Office, Blender, Remotion, etc.) and bind tool allowlists per role.</div>
+            </div>
+            <div id="mcpEditorActions" style="display:flex;gap:8px;"></div>
+          </div>
+          <div class="detail-body" id="mcpEditorBody">
+            <div class="empty">Select an MCP server on the left, click a preset, or click "+ MCP Server".</div>
+          </div>
+        </section>
+      </main>
+
+      <main id="workersView" style="display:none;">
+        <section class="sidebar">
+          <div class="filters">
+            <button id="newWorkerBtn" class="primary">+ Worker</button>
+            <button id="refreshWorkersBtn">Refresh</button>
+          </div>
+          <div class="preset-bar" id="workerPresetBar"></div>
+          <div class="task-list" id="workerList"><div class="empty">Loading workers...</div></div>
+        </section>
+
+        <section class="detail">
+          <div class="detail-header">
+            <div>
+              <strong id="workerEditorTitle">External CLI Agent Workers</strong>
+              <div class="run-id" id="workerEditorSub">Register CLI agent workers (Claude Code, Codex, Kimi Code, Hermes Agent, etc.) with automatic fallback to built-in generic_agent.</div>
+            </div>
+            <div id="workerEditorActions" style="display:flex;gap:8px;"></div>
+          </div>
+          <div class="detail-body" id="workerEditorBody">
+            <div class="empty">Select a worker on the left, click a quick preset, or click "+ Worker".</div>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
 
-  <main id="tasksView">
-    <section class="sidebar">
-      <div class="filters">
-        <select id="filterRole">
-          <option value="">All Roles</option>
-        </select>
-        <select id="filterStatus">
-          <option value="">All Status</option>
-          <option value="running">running</option>
-          <option value="queued">queued</option>
-          <option value="retry_wait">retry_wait</option>
-          <option value="succeeded">succeeded</option>
-          <option value="failed">failed</option>
-          <option value="cancelled">cancelled</option>
-          <option value="timed_out">timed_out</option>
-        </select>
-        <button id="refreshBtn" title="Refresh now">Refresh</button>
-      </div>
-      <div class="task-list" id="taskList"><div class="empty">Waiting for tasks...</div></div>
-    </section>
-
-    <section class="detail">
-      <div class="detail-header" id="detailHeader">
-        <div>
-          <strong id="detailTitle">Select a task</strong>
-          <div class="run-id" id="detailSub">Click any task on the left to inspect result, audit, events, logs, and artifacts.</div>
+  <dialog id="dispatchDialog" class="kdk-dialog" aria-labelledby="dispatchDialogTitle">
+    <div class="dialog-head">
+      <strong id="dispatchDialogTitle">Dispatch New Task</strong>
+      <button id="closeDispatchBtn" type="button">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="form-grid" style="margin-bottom:0;">
+        <div class="field">
+          <label for="dispRole" id="lblDispRole">Role</label>
+          <select id="dispRole"></select>
         </div>
-        <div id="detailActions"></div>
-      </div>
-      <div class="tabs" id="tabBar" style="display:none;">
-        <button id="tabOverview" class="tab active" data-tab="overview">Overview &amp; Result</button>
-        <button id="tabDiff" class="tab" data-tab="diff">Diff &amp; Approval</button>
-        <button id="tabEvents" class="tab" data-tab="events">Events</button>
-        <button id="tabLogs" class="tab" data-tab="logs">Worker Log</button>
-        <button id="tabArtifacts" class="tab" data-tab="artifacts">Artifacts</button>
-      </div>
-      <div class="detail-body" id="detailBody">
-        <div class="empty">No task selected.</div>
-      </div>
-    </section>
-  </main>
-
-  <main id="rolesView" style="display:none;">
-    <section class="sidebar">
-      <div class="filters">
-        <button id="newGroupBtn" class="primary">+ Group</button>
-        <button id="newRoleBtn" class="primary">+ Role</button>
-        <button id="refreshGroupsBtn">Refresh</button>
-      </div>
-      <div class="task-list" id="groupList"><div class="empty">Loading role groups...</div></div>
-    </section>
-
-    <section class="detail">
-      <div class="detail-header">
-        <div>
-          <strong id="roleEditorTitle">Roles &amp; Groups Manager</strong>
-          <div class="run-id" id="roleEditorSub">Select a role to edit its SOUL.md &amp; policy, or create a custom group/role stored under ~/.kestreldock/roles/.</div>
+        <div class="field">
+          <label for="dispNode" id="lblDispNode">Target Compute Node</label>
+          <select id="dispNode">
+            <option value="local">local</option>
+            <option value="auto">auto (load-aware)</option>
+          </select>
         </div>
-        <div id="roleEditorActions" style="display:flex;gap:8px;"></div>
       </div>
-      <div class="detail-body" id="roleEditorBody">
-        <div class="empty">Select any role on the left or click "+ Group" / "+ Role".</div>
+      <div class="field">
+        <label for="dispTask" id="lblDispTask">Task Objective</label>
+        <textarea id="dispTask" rows="4" placeholder="Describe the task for the local or federated sub-agent..."></textarea>
       </div>
-    </section>
-  </main>
-
-  <main id="mcpView" style="display:none;">
-    <section class="sidebar">
-      <div class="filters">
-        <button id="newMcpBtn" class="primary">+ MCP Server</button>
-        <button id="refreshMcpBtn">Refresh</button>
-      </div>
-      <div class="preset-bar" id="mcpPresetBar"></div>
-      <div class="task-list" id="mcpList"><div class="empty">Loading MCP servers...</div></div>
-    </section>
-
-    <section class="detail">
-      <div class="detail-header">
-        <div>
-          <strong id="mcpEditorTitle">Global MCP Servers Pool</strong>
-          <div class="run-id" id="mcpEditorSub">Configure external MCP servers once (Blender, Remotion, Google Flow, etc.) and bind tool allowlists per role.</div>
+      <div class="form-grid" style="margin-bottom:0;">
+        <div class="field">
+          <label for="dispWorkspace" id="lblDispWorkspace">Workspace Path (optional)</label>
+          <input id="dispWorkspace" type="text" placeholder="Defaults to active repo / node default" />
         </div>
-        <div id="mcpEditorActions" style="display:flex;gap:8px;"></div>
-      </div>
-      <div class="detail-body" id="mcpEditorBody">
-        <div class="empty">Select an MCP server on the left, click a preset, or click "+ MCP Server".</div>
-      </div>
-    </section>
-  </main>
-
-  <main id="workersView" style="display:none;">
-    <section class="sidebar">
-      <div class="filters">
-        <button id="newWorkerBtn" class="primary">+ Worker</button>
-        <button id="refreshWorkersBtn">Refresh</button>
-      </div>
-      <div class="preset-bar" id="workerPresetBar"></div>
-      <div class="task-list" id="workerList"><div class="empty">Loading workers...</div></div>
-    </section>
-
-    <section class="detail">
-      <div class="detail-header">
-        <div>
-          <strong id="workerEditorTitle">External CLI Agent Workers</strong>
-          <div class="run-id" id="workerEditorSub">Register CLI agent workers (Claude Code, Codex, Kimi Code, Hermes Agent, etc.) with automatic fallback to built-in generic_agent.</div>
+        <div class="field">
+          <label for="dispPaths" id="lblDispPaths">Focus Paths (comma-separated, optional)</label>
+          <input id="dispPaths" type="text" placeholder="e.g. docs/brief.docx, sales.xlsx" />
         </div>
-        <div id="workerEditorActions" style="display:flex;gap:8px;"></div>
       </div>
-      <div class="detail-body" id="workerEditorBody">
-        <div class="empty">Select a worker on the left, click a quick preset, or click "+ Worker".</div>
-      </div>
-    </section>
-  </main>
+    </div>
+    <div class="dialog-foot">
+      <button id="cancelDispatchBtn" type="button">Cancel</button>
+      <button id="submitDispatchBtn" type="button" class="primary">Run Task</button>
+    </div>
+  </dialog>
+
+  <div id="toastRegion" class="toast-region" role="region" aria-label="Notifications" aria-live="polite"></div>
 
   <script>
     const I18N = {
       en: {
-        pageTitle: 'KestrelDock — Local Control Plane Monitor',
+        pageTitle: 'KestrelDock — Multi-Agent Control Plane',
         navTasks: 'Tasks Monitor',
+        navNodes: 'Nodes & Remote',
         navRoles: 'Roles & Groups',
         navMcp: 'MCP Servers',
         navWorkers: 'Workers',
+        lblTheme: 'Theme',
+        lblLang: 'Lang',
+        themeAuto: 'Auto',
+        themeLight: 'Light',
+        themeDark: 'Dark',
+        openDispatchBtn: '+ Dispatch Task',
+        dispatchDialogTitle: 'Dispatch New Task',
+        lblDispRole: 'Role',
+        lblDispNode: 'Target Compute Node',
+        lblDispTask: 'Task Objective',
+        lblDispWorkspace: 'Workspace Path (optional)',
+        lblDispPaths: 'Focus Paths (comma-separated, optional)',
+        btnCancel: 'Cancel',
+        btnRunTask: 'Run Task',
+        dispRunning: 'Dispatching...',
+        dispSuccess: 'Dispatched {role} ({id})',
+        downloadArtifact: 'Download',
+        openGatewayBtn: 'Gateway & Pair',
+        newNodeBtn: '+ Node',
+        nodesManagerTitle: 'Remote MCP Gateway & Compute Federation',
+        nodesManagerSub: 'Manage OAuth 2.1 pairing codes, Bearer tokens, and multi-node compute peers.',
+        gwCardTitle: 'Remote Streamable HTTP MCP Gateway',
+        gwStartCmd: 'Start Remote Gateway Command',
+        gwCopyCmd: 'Copy Command',
+        gwPairFull: 'Generate 2-Min Pairing Code',
+        gwPairRo: 'Generate Read-Only Pairing Code',
+        gwRotateToken: 'Rotate Master Token',
+        gwConfirmRotate: 'Rotate gateway master Bearer token? All existing OAuth/paired sessions will be revoked.',
+        gwCopied: 'Copied to clipboard!',
+        gwPairingHint: 'One-time 2-minute code for OAuth 2.1 / remote node login (expires {at})',
+        gwNewTokenHint: 'New master Bearer token (shown once — store safely):',
+        gwNodeId: 'Node ID',
+        gwWorkspaces: 'Allowed Workspaces',
+        gwSessions: 'Active Sessions',
+        gwConfigFile: 'Gateway Auth File',
+        localNodeCard: 'Local Compute Node',
+        remoteNodesEmpty: 'No remote compute nodes registered yet. Click "+ Node" to federate Mac / Linux GPU peers.',
+        nodeCreateTitle: 'Register Remote Compute Node',
+        nodeEditTitle: 'Compute Node: {id}',
+        lblNodeId: 'Node ID (slug, e.g. gpu-vllm)',
+        lblNodeTitle: 'Display Name',
+        lblNodeUrl: 'Remote Gateway URL (https://... or Tailscale)',
+        lblNodeToken: 'Bearer Token (supports \${ENV_VAR}, blank keeps existing)',
+        lblNodeTrustZone: 'Trust Zone (data_policy guard)',
+        lblNodePriority: 'Scheduling Priority (-100 to 100)',
+        lblNodeWorkspace: 'Remote Default Workspace (optional)',
+        lblNodeTags: 'Tags (comma-separated, e.g. nvidia,vllm)',
+        lblNodeReadOnly: 'Read-only peer (routes to /mcp/ro and blocks writers)',
+        lblNodePrivateHttp: 'Allow plaintext LAN HTTP (only for trusted home/office LAN)',
+        btnSaveNode: 'Save Node',
+        btnTestNode: 'Probe Health',
+        btnDeleteNode: 'Delete Node',
+        nodeSaved: 'Saved compute node {id}!',
+        nodeDeleted: 'Removed compute node {id}',
+        nodeTestOk: 'Online ({ms}ms) · profile={profile} · pressure={pressure} · slots={slots}',
+        nodeTestFail: 'Offline: {err}',
+        confirmDeleteNode: 'Remove remote compute node {id} from nodes.yaml?',
+        nodeOnline: 'ONLINE',
+        nodeOffline: 'OFFLINE',
         loading: 'loading...',
         pressure: 'pressure',
         lblModel: 'Model Workers',
@@ -686,11 +1195,71 @@ export function renderDashboardHtml(): string {
         },
       },
       zh: {
-        pageTitle: 'KestrelDock — 本地多 Agent 观测与审批看板',
+        pageTitle: 'KestrelDock — 多 Agent 控制平面与算力联邦看板',
         navTasks: '任务监控',
+        navNodes: '跨网与节点',
         navRoles: '角色与分组',
         navMcp: 'MCP 服务',
         navWorkers: 'Worker 引擎',
+        lblTheme: '主题',
+        lblLang: '语言',
+        themeAuto: '自动',
+        themeLight: '浅色',
+        themeDark: '深色',
+        openDispatchBtn: '+ 派发任务',
+        dispatchDialogTitle: '快速派发任务',
+        lblDispRole: '选择角色',
+        lblDispNode: '目标算力节点',
+        lblDispTask: '任务目标说明',
+        lblDispWorkspace: '工作区目录（可选）',
+        lblDispPaths: '聚焦文件/目录（逗号分隔，可选）',
+        btnCancel: '取消',
+        btnRunTask: '立即派发',
+        dispRunning: '正在派发...',
+        dispSuccess: '已派发 {role}（{id}）',
+        downloadArtifact: '下载',
+        openGatewayBtn: '网关与配对',
+        newNodeBtn: '+ 新增节点',
+        nodesManagerTitle: '跨网络远程 MCP 网关与多算力节点联邦',
+        nodesManagerSub: '管理 OAuth 2.1 2 分钟一次性配对码、Bearer Token 轮换与多机算力联合调度。',
+        gwCardTitle: '远程 Streamable HTTP MCP 网关',
+        gwStartCmd: '远程网关启动命令',
+        gwCopyCmd: '复制命令',
+        gwPairFull: '生成 2 分钟配对码',
+        gwPairRo: '生成只读配对码',
+        gwRotateToken: '轮换主 Token',
+        gwConfirmRotate: '确认原子轮换网关主 Bearer Token？所有已签发的 OAuth / 配对会话将立即失效。',
+        gwCopied: '已复制到剪贴板！',
+        gwPairingHint: '2 分钟一次性授权码，适用于 OAuth 2.1 / 远程接入（过期时间 {at}）',
+        gwNewTokenHint: '新主 Bearer Token（仅显示一次，请妥善保存）：',
+        gwNodeId: '本机节点 ID',
+        gwWorkspaces: '目录白名单',
+        gwSessions: '活跃会话数',
+        gwConfigFile: '网关凭据文件',
+        localNodeCard: '本机算力节点',
+        remoteNodesEmpty: '尚未注册远端算力节点。点击「+ 新增节点」联合 Mac / Linux GPU 等多台主机。',
+        nodeCreateTitle: '注册远端算力节点',
+        nodeEditTitle: '算力节点：{id}',
+        lblNodeId: '节点 ID（小写英文标识，如 gpu-vllm）',
+        lblNodeTitle: '显示名称',
+        lblNodeUrl: '远端网关地址（https://... 或 Tailscale）',
+        lblNodeToken: 'Bearer Token（支持 \${ENV_VAR}，留空保留原值）',
+        lblNodeTrustZone: '隐私信任域（data_policy 守卫）',
+        lblNodePriority: '调度优先级（-100 至 100）',
+        lblNodeWorkspace: '远端默认工作区（可选）',
+        lblNodeTags: '标签（逗号分隔，如 nvidia,vllm）',
+        lblNodeReadOnly: '只读节点（强制路由至 /mcp/ro 并禁止写角色）',
+        lblNodePrivateHttp: '允许局域网明文 HTTP（仅限可信内网）',
+        btnSaveNode: '保存节点配置',
+        btnTestNode: '探测节点健康',
+        btnDeleteNode: '删除节点',
+        nodeSaved: '已保存算力节点 {id}！',
+        nodeDeleted: '已删除算力节点 {id}',
+        nodeTestOk: '在线（{ms}ms）· Profile={profile} · 压力={pressure} · 槽位={slots}',
+        nodeTestFail: '离线：{err}',
+        confirmDeleteNode: '确认从 nodes.yaml 中删除远端节点 {id}？',
+        nodeOnline: '在线',
+        nodeOffline: '离线',
         loading: '加载中...',
         pressure: '内存压力',
         lblModel: '模型 Worker',
@@ -903,8 +1472,17 @@ export function renderDashboardHtml(): string {
       return (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
     }
 
+    function detectInitialTheme() {
+      try {
+        const saved = localStorage.getItem('kestreldock_theme');
+        if (saved === 'light' || saved === 'dark') return saved;
+      } catch {}
+      return 'system';
+    }
+
     const state = {
       lang: detectInitialLang(),
+      theme: detectInitialTheme(),
       sseStatus: 'connecting',
       status: null,
       tasks: [],
@@ -917,6 +1495,13 @@ export function renderDashboardHtml(): string {
       diffPreview: null,
       taskStream: null,
       viewMode: 'tasks',
+      nodesData: { config_path: '', local: null, nodes: [] },
+      gatewayData: null,
+      nodesPanelMode: 'gateway', // 'gateway' | 'edit' | 'new'
+      selectedNodeId: null,
+      nodesBanner: null,
+      activePairing: null,
+      rotatedToken: null,
       groupsData: { user_roles_dir: '', capabilities: [], groups: [] },
       selectedRoleId: null,
       roleFormMode: 'none', // 'none' | 'edit_role' | 'new_role' | 'new_group'
@@ -951,13 +1536,103 @@ export function renderDashboardHtml(): string {
       return m[val] || val || '-';
     }
 
+    function showToast(message, kind = 'ok') {
+      const region = document.getElementById('toastRegion');
+      if (!region) return;
+      const item = el('div', { class: 'toast ' + kind });
+      item.appendChild(el('span', {}, message));
+      const closeBtn = el('button', {
+        class: 'toast-close',
+        type: 'button',
+        'aria-label': 'Close',
+        onclick: () => item.remove(),
+      }, '✕');
+      item.appendChild(closeBtn);
+      region.appendChild(item);
+      setTimeout(() => {
+        if (item.parentNode && !item.contains(document.activeElement)) {
+          item.remove();
+        }
+      }, 4200);
+    }
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(t('gwCopied'), 'ok');
+      } catch {
+        const ta = el('textarea', { style: 'position:fixed;opacity:0;' });
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast(t('gwCopied'), 'ok');
+      }
+    }
+
+    function applyTheme(theme) {
+      state.theme = theme;
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) {
+        meta.content = theme === 'light' ? 'light' : theme === 'dark' ? 'dark' : 'light dark';
+      }
+      try {
+        if (theme === 'system') localStorage.removeItem('kestreldock_theme');
+        else localStorage.setItem('kestreldock_theme', theme);
+      } catch {}
+      document.getElementById('themeAuto').classList.toggle('active', theme === 'system');
+      document.getElementById('themeLight').classList.toggle('active', theme === 'light');
+      document.getElementById('themeDark').classList.toggle('active', theme === 'dark');
+    }
+
+    window.addEventListener('storage', (ev) => {
+      if (ev.key === 'kestreldock_theme') {
+        applyTheme(ev.newValue === 'light' || ev.newValue === 'dark' ? ev.newValue : 'system');
+      }
+    });
+
+    function updateNavCounts() {
+      const setTxt = (id, val) => {
+        const n = document.getElementById(id);
+        if (n) n.textContent = String(val);
+      };
+      setTxt('cntTasks', (state.tasks || []).length);
+      setTxt('cntNodes', 1 + (state.nodesData.nodes || []).length);
+      const roleTotal = (state.groupsData.groups || []).reduce(
+        (acc, g) => acc + (g.roles ? g.roles.length : 0),
+        0
+      );
+      setTxt('cntRoles', roleTotal);
+      setTxt('cntMcp', (state.mcpData.servers || []).length);
+      setTxt('cntWorkers', 1 + (state.workersData.workers || []).length);
+    }
+
     function applyStaticI18n() {
       document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
       document.title = t('pageTitle');
-      document.getElementById('navTasks').textContent = t('navTasks');
-      document.getElementById('navRoles').textContent = t('navRoles');
-      document.getElementById('navMcp').textContent = t('navMcp');
-      document.getElementById('navWorkers').textContent = t('navWorkers');
+      document.getElementById('navTasksLabel').textContent = t('navTasks');
+      document.getElementById('navNodesLabel').textContent = t('navNodes');
+      document.getElementById('navRolesLabel').textContent = t('navRoles');
+      document.getElementById('navMcpLabel').textContent = t('navMcp');
+      document.getElementById('navWorkersLabel').textContent = t('navWorkers');
+      document.getElementById('lblTheme').textContent = t('lblTheme');
+      document.getElementById('lblLang').textContent = t('lblLang');
+      document.getElementById('themeAuto').textContent = t('themeAuto');
+      document.getElementById('themeLight').textContent = t('themeLight');
+      document.getElementById('themeDark').textContent = t('themeDark');
+      document.getElementById('openDispatchBtn').textContent = t('openDispatchBtn');
+      document.getElementById('dispatchDialogTitle').textContent = t('dispatchDialogTitle');
+      document.getElementById('lblDispRole').textContent = t('lblDispRole');
+      document.getElementById('lblDispNode').textContent = t('lblDispNode');
+      document.getElementById('lblDispTask').textContent = t('lblDispTask');
+      document.getElementById('lblDispWorkspace').textContent = t('lblDispWorkspace');
+      document.getElementById('lblDispPaths').textContent = t('lblDispPaths');
+      document.getElementById('cancelDispatchBtn').textContent = t('btnCancel');
+      document.getElementById('submitDispatchBtn').textContent = t('btnRunTask');
+      document.getElementById('openGatewayBtn').textContent = t('openGatewayBtn');
+      document.getElementById('newNodeBtn').textContent = t('newNodeBtn');
+      document.getElementById('refreshNodesBtn').textContent = t('refresh');
       document.getElementById('langZh').classList.toggle('active', state.lang === 'zh');
       document.getElementById('langEn').classList.toggle('active', state.lang === 'en');
       document.getElementById('lblModel').textContent = t('lblModel');
@@ -966,12 +1641,18 @@ export function renderDashboardHtml(): string {
       document.getElementById('lblSandbox').textContent = t('lblSandbox');
       document.getElementById('lblWorkerCli').textContent = t('lblWorkerCli');
       document.getElementById('lblSse').textContent = t('lblSse');
-      document.getElementById('mSse').textContent =
+      const sseText =
         state.sseStatus === 'connected'
           ? t('sseConnected')
           : state.sseStatus === 'reconnecting'
             ? t('sseReconnecting')
             : t('sseConnecting');
+      document.getElementById('mSse').textContent = sseText;
+      document.getElementById('mSseBar').textContent = sseText;
+      const dot = document.getElementById('sseDot');
+      if (dot) {
+        dot.className = 'status-dot ' + (state.sseStatus === 'connected' ? 'ok' : state.sseStatus === 'reconnecting' ? 'warn' : '');
+      }
       document.getElementById('refreshBtn').textContent = t('refresh');
       document.getElementById('newGroupBtn').textContent = t('newGroupBtn');
       document.getElementById('newRoleBtn').textContent = t('newRoleBtn');
@@ -1021,6 +1702,8 @@ export function renderDashboardHtml(): string {
       renderWorkerPresets();
       renderWorkerList();
       renderWorkerEditor();
+      renderNodesList();
+      renderNodesDetail();
     }
 
     function statusClass(s) {
@@ -1288,25 +1971,46 @@ export function renderDashboardHtml(): string {
           body.appendChild(el('div', { class: 'empty' }, t('noArtifacts')));
           return;
         }
+        const isImg = (n) => /\.(png|jpe?g|webp|gif)$/i.test(n);
         for (const a of arts) {
-          bar.appendChild(
+          const pill = el('div', { class: 'artifact-pill' });
+          pill.appendChild(
             el('button', {
-              onclick: () => loadArtifact(task.run_id, a.name),
+              onclick: () => {
+                if (isImg(a.name)) {
+                  state.activeArtifact = a.name;
+                  state.artifactText = '';
+                  renderDetail();
+                } else {
+                  loadArtifact(task.run_id, a.name);
+                }
+              },
             }, a.name + ' (' + a.sizeBytes + 'B)')
           );
+          const dlUrl =
+            '/api/tasks/' + encodeURIComponent(task.run_id) + '/artifacts/' + encodeURIComponent(a.name) + '/download';
+          pill.appendChild(el('a', { href: dlUrl, download: a.name }, t('downloadArtifact')));
+          bar.appendChild(pill);
         }
         body.appendChild(bar);
-        body.appendChild(
-          el('pre', {}, state.artifactText || t('selectArtifactHint'))
-        );
+        if (state.activeArtifact && isImg(state.activeArtifact)) {
+          const imgUrl =
+            '/api/tasks/' + encodeURIComponent(task.run_id) + '/artifacts/' + encodeURIComponent(state.activeArtifact) + '/download?inline=1';
+          body.appendChild(el('img', { class: 'artifact-img', src: imgUrl, alt: state.activeArtifact }));
+        } else {
+          body.appendChild(
+            el('pre', {}, state.artifactText || t('selectArtifactHint'))
+          );
+        }
       }
     }
 
     async function fetchAll() {
-      const [stRes, tasksRes, grpRes] = await Promise.all([
+      const [stRes, tasksRes, grpRes, nodesRes] = await Promise.all([
         fetch('/api/status'),
         fetch('/api/tasks?limit=100'),
         fetch('/api/groups'),
+        fetch('/api/nodes'),
       ]);
       if (stRes.ok) state.status = await stRes.json();
       if (tasksRes.ok) {
@@ -1321,8 +2025,12 @@ export function renderDashboardHtml(): string {
           renderRoleEditor();
         }
       }
+      if (nodesRes.ok) {
+        state.nodesData = await nodesRes.json();
+      }
       renderStatus();
       renderTaskList();
+      updateNavCounts();
       if (state.selectedRunId) {
         await refreshSelected(state.selectedRunId);
       }
@@ -1332,27 +2040,44 @@ export function renderDashboardHtml(): string {
       const sel = document.getElementById('filterRole');
       const prev = sel.value;
       sel.replaceChildren(el('option', { value: '' }, t('allRoles')));
+      const dispRole = document.getElementById('dispRole');
+      const prevDisp = dispRole ? dispRole.value : '';
+      if (dispRole) dispRole.replaceChildren();
       for (const g of state.groupsData.groups || []) {
         const og = el('optgroup', { label: g.id + ' — ' + g.title });
+        const og2 = dispRole ? el('optgroup', { label: g.id + ' — ' + g.title }) : null;
         for (const r of g.roles || []) {
           og.appendChild(el('option', { value: r.name }, r.id));
+          if (og2 && r.effectiveEnabled) {
+            og2.appendChild(el('option', { value: r.id }, r.id + ' (' + r.adapter + ')'));
+          }
         }
         sel.appendChild(og);
+        if (dispRole && og2 && og2.children.length > 0) dispRole.appendChild(og2);
       }
       sel.value = prev;
+      if (dispRole && prevDisp) dispRole.value = prevDisp;
     }
 
     function switchView(mode) {
       state.viewMode = mode;
-      document.getElementById('tasksView').style.display = mode === 'tasks' ? 'grid' : 'none';
-      document.getElementById('rolesView').style.display = mode === 'roles' ? 'grid' : 'none';
-      document.getElementById('mcpView').style.display = mode === 'mcp' ? 'grid' : 'none';
-      document.getElementById('workersView').style.display = mode === 'workers' ? 'grid' : 'none';
-      document.getElementById('navTasks').classList.toggle('active', mode === 'tasks');
-      document.getElementById('navRoles').classList.toggle('active', mode === 'roles');
-      document.getElementById('navMcp').classList.toggle('active', mode === 'mcp');
-      document.getElementById('navWorkers').classList.toggle('active', mode === 'workers');
-      if (mode === 'roles') {
+      const views = [
+        ['tasks', 'tasksView', 'navTasks'],
+        ['nodes', 'nodesView', 'navNodes'],
+        ['roles', 'rolesView', 'navRoles'],
+        ['mcp', 'mcpView', 'navMcp'],
+        ['workers', 'workersView', 'navWorkers'],
+      ];
+      for (const [m, vid, nid] of views) {
+        document.getElementById(vid).style.display = mode === m ? 'grid' : 'none';
+        const btn = document.getElementById(nid);
+        btn.classList.toggle('active', mode === m);
+        if (mode === m) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
+      }
+      if (mode === 'nodes') {
+        fetchNodesAndGateway(false);
+      } else if (mode === 'roles') {
         fetchMcpServers();
         fetchWorkers();
         fetchGroups();
@@ -1360,6 +2085,451 @@ export function renderDashboardHtml(): string {
         fetchMcpServers();
       } else if (mode === 'workers') {
         fetchWorkers();
+      }
+    }
+
+    async function fetchNodesAndGateway(forceRefresh = false) {
+      const [nRes, gRes] = await Promise.all([
+        fetch('/api/nodes' + (forceRefresh ? '?refresh=1' : '')),
+        fetch('/api/gateway'),
+      ]);
+      if (nRes.ok) state.nodesData = await nRes.json();
+      if (gRes.ok) state.gatewayData = await gRes.json();
+      renderNodesList();
+      renderNodesDetail();
+      updateNavCounts();
+    }
+
+    function renderNodesList() {
+      const list = document.getElementById('nodesList');
+      if (!list) return;
+      list.replaceChildren();
+
+      const gwCard = el('div', {
+        class: 'task-item' + (state.nodesPanelMode === 'gateway' ? ' active' : ''),
+        onclick: () => {
+          state.nodesPanelMode = 'gateway';
+          state.selectedNodeId = null;
+          state.nodesBanner = null;
+          renderNodesList();
+          renderNodesDetail();
+        },
+      });
+      const gwHead = el('div', { class: 'task-head' });
+      gwHead.appendChild(el('strong', {}, t('openGatewayBtn')));
+      gwHead.appendChild(el('span', { class: 'badge accent' }, 'OAuth 2.1'));
+      gwCard.appendChild(gwHead);
+      gwCard.appendChild(
+        el('div', { class: 'run-id' }, state.gatewayData ? 'node=' + state.gatewayData.node_id : 'kdk serve')
+      );
+      list.appendChild(gwCard);
+
+      const loc = state.nodesData.local;
+      if (loc) {
+        const locCard = el('div', { class: 'task-item', style: 'cursor:default;opacity:0.92;' });
+        const lh = el('div', { class: 'task-head' });
+        lh.appendChild(el('strong', {}, t('localNodeCard')));
+        lh.appendChild(el('span', { class: 'badge ' + pressureClass(loc.pressure_level) }, tMap('pressureLabels', loc.pressure_level)));
+        locCard.appendChild(lh);
+        locCard.appendChild(
+          el('div', { class: 'run-id' }, loc.node_id + ' · ' + loc.profile + ' · slots ' + loc.active_model_workers + '/' + loc.effective_model_limit)
+        );
+        list.appendChild(locCard);
+      }
+
+      const nodes = state.nodesData.nodes || [];
+      if (nodes.length === 0) {
+        list.appendChild(el('div', { class: 'empty' }, t('remoteNodesEmpty')));
+        return;
+      }
+      for (const n of nodes) {
+        const card = el('div', {
+          class: 'task-item' + (state.nodesPanelMode === 'edit' && state.selectedNodeId === n.id ? ' active' : ''),
+          onclick: () => {
+            state.nodesPanelMode = 'edit';
+            state.selectedNodeId = n.id;
+            state.nodesBanner = null;
+            renderNodesList();
+            renderNodesDetail();
+          },
+        });
+        const head = el('div', { class: 'task-head' });
+        const left = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
+        left.appendChild(el('span', { class: 'status-dot ' + (n.online ? 'ok' : 'err') }));
+        left.appendChild(el('strong', {}, n.id));
+        if (n.readonly_only) left.appendChild(el('span', { class: 'badge warn' }, 'RO'));
+        head.appendChild(left);
+        head.appendChild(
+          el('span', { class: 'badge ' + (n.online ? 'ok' : 'err') }, n.online ? t('nodeOnline') + ' ' + n.latency_ms + 'ms' : t('nodeOffline'))
+        );
+        card.appendChild(head);
+        card.appendChild(el('div', { class: 'run-id' }, n.url));
+        const sub = n.online && n.info
+          ? n.trust_zone + ' · prio=' + n.priority + ' · slots=' + n.info.active_model_workers + '/' + n.info.effective_model_limit + ' · ' + n.info.pressure_level
+          : n.trust_zone + ' · prio=' + n.priority + (n.error ? ' · ' + n.error : '');
+        card.appendChild(el('div', { class: 'task-summary' }, sub));
+        list.appendChild(card);
+      }
+    }
+
+    function renderNodesDetail() {
+      const title = document.getElementById('nodesDetailTitle');
+      const sub = document.getElementById('nodesDetailSub');
+      const actions = document.getElementById('nodesDetailActions');
+      const body = document.getElementById('nodesDetailBody');
+      if (!body) return;
+      actions.replaceChildren();
+      body.replaceChildren();
+
+      if (state.nodesBanner) {
+        body.appendChild(el('div', { class: 'banner ' + state.nodesBanner.type }, state.nodesBanner.text));
+      }
+
+      if (state.nodesPanelMode === 'gateway') {
+        title.textContent = t('gwCardTitle');
+        sub.textContent = state.gatewayData ? t('gwConfigFile') + ': ' + state.gatewayData.config_path : t('nodesManagerSub');
+
+        const gw = state.gatewayData;
+        if (gw) {
+          const kvGrid = el('div', { class: 'kv-grid' });
+          const items = [
+            [t('gwNodeId'), gw.node_id],
+            [t('gwSessions'), String(gw.active_sessions || 0)],
+            [t('gwWorkspaces'), (gw.allowed_workspaces || []).join(', ')],
+            ['Public URL', gw.public_url || '(local / behind Tailscale Serve or reverse proxy)'],
+          ];
+          for (const [k, v] of items) {
+            const box = el('div', { class: 'kv' });
+            box.appendChild(el('div', { class: 'kv-label' }, k));
+            box.appendChild(el('div', { class: 'kv-val' }, v));
+            kvGrid.appendChild(box);
+          }
+          body.appendChild(kvGrid);
+
+          const pairCard = el('div', { class: 'card' });
+          const pHead = el('div', { class: 'card-head' });
+          pHead.appendChild(el('span', { class: 'card-title' }, 'OAuth 2.1 & Bearer Auth'));
+          const btnRow = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' });
+          btnRow.appendChild(
+            el('button', {
+              class: 'primary',
+              onclick: async () => {
+                const res = await fetch('/api/gateway/pair', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ read_only: false }),
+                });
+                if (res.ok) {
+                  state.activePairing = await res.json();
+                  renderNodesDetail();
+                  showToast(t('gwPairFull') + ': ' + state.activePairing.code, 'ok');
+                }
+              },
+            }, t('gwPairFull'))
+          );
+          btnRow.appendChild(
+            el('button', {
+              class: 'ok-btn',
+              onclick: async () => {
+                const res = await fetch('/api/gateway/pair', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ read_only: true }),
+                });
+                if (res.ok) {
+                  state.activePairing = await res.json();
+                  renderNodesDetail();
+                  showToast(t('gwPairRo') + ': ' + state.activePairing.code, 'ok');
+                }
+              },
+            }, t('gwPairRo'))
+          );
+          btnRow.appendChild(
+            el('button', {
+              class: 'danger',
+              onclick: async () => {
+                if (!confirm(t('gwConfirmRotate'))) return;
+                const res = await fetch('/api/gateway/rotate-token', { method: 'POST' });
+                if (res.ok) {
+                  state.rotatedToken = await res.json();
+                  renderNodesDetail();
+                  showToast('Master token rotated!', 'ok');
+                }
+              },
+            }, t('gwRotateToken'))
+          );
+          pHead.appendChild(btnRow);
+          pairCard.appendChild(pHead);
+
+          if (state.activePairing) {
+            const pb = el('div', { class: 'pairing-box' });
+            const left = el('div');
+            left.appendChild(el('div', { class: 'pairing-code' }, state.activePairing.code));
+            left.appendChild(
+              el('div', { class: 'run-id' }, (state.activePairing.read_only ? '[READ-ONLY] ' : '[FULL] ') + t('gwPairingHint', { at: state.activePairing.expires_at }))
+            );
+            pb.appendChild(left);
+            pb.appendChild(el('button', { onclick: () => copyText(state.activePairing.code) }, 'Copy'));
+            pairCard.appendChild(pb);
+          }
+
+          if (state.rotatedToken) {
+            const tb = el('div', { class: 'pairing-box', style: 'margin-top:10px;' });
+            const left = el('div', { style: 'min-width:0;flex:1;' });
+            left.appendChild(el('div', { class: 'run-id' }, t('gwNewTokenHint')));
+            left.appendChild(el('div', { class: 'kv-val', style: 'margin-top:4px;' }, state.rotatedToken.master_token));
+            tb.appendChild(left);
+            tb.appendChild(el('button', { onclick: () => copyText(state.rotatedToken.master_token) }, 'Copy'));
+            pairCard.appendChild(tb);
+          }
+          body.appendChild(pairCard);
+
+          const cmdCard = el('div', { class: 'card' });
+          const cHead = el('div', { class: 'card-head' });
+          cHead.appendChild(el('span', { class: 'card-title' }, t('gwStartCmd')));
+          const serveCmd =
+            'kdk serve --port 8790 --node-id ' + gw.node_id +
+            ' --allow-workspace "' + (gw.allowed_workspaces || []).join(',') + '"' +
+            (gw.public_url ? ' --public-url ' + gw.public_url : '');
+          cHead.appendChild(el('button', { onclick: () => copyText(serveCmd) }, t('gwCopyCmd')));
+          cmdCard.appendChild(cHead);
+          cmdCard.appendChild(el('pre', { style: 'margin:0;' }, serveCmd));
+          body.appendChild(cmdCard);
+        }
+        return;
+      }
+
+      const isNew = state.nodesPanelMode === 'new';
+      const existing = !isNew
+        ? (state.nodesData.nodes || []).find((n) => n.id === state.selectedNodeId)
+        : null;
+      if (!isNew && !existing) {
+        body.appendChild(el('div', { class: 'empty' }, t('nodesManagerSub')));
+        return;
+      }
+
+      title.textContent = isNew ? t('nodeCreateTitle') : t('nodeEditTitle', { id: existing.id });
+      sub.textContent = t('mcpConfigFile') + ': ' + (state.nodesData.config_path || '~/.kestreldock/nodes.yaml');
+
+      if (!isNew && existing) {
+        actions.appendChild(
+          el('button', {
+            class: 'ok-btn',
+            onclick: async () => {
+              const res = await fetch('/api/nodes/' + encodeURIComponent(existing.id) + '/test', { method: 'POST' });
+              const data = await res.json();
+              if (res.ok && data.online && data.info) {
+                state.nodesBanner = {
+                  type: 'ok',
+                  text: t('nodeTestOk', {
+                    ms: data.latencyMs,
+                    profile: data.info.profile,
+                    pressure: data.info.pressure_level,
+                    slots: data.info.active_model_workers + '/' + data.info.effective_model_limit,
+                  }),
+                };
+              } else {
+                state.nodesBanner = { type: 'err', text: t('nodeTestFail', { err: data.error || (data.error && data.error.message) || 'unreachable' }) };
+              }
+              await fetchNodesAndGateway(false);
+            },
+          }, t('btnTestNode'))
+        );
+        actions.appendChild(
+          el('button', {
+            onclick: async () => {
+              await fetch('/api/nodes/' + encodeURIComponent(existing.id), {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: !existing.enabled }),
+              });
+              await fetchNodesAndGateway(false);
+            },
+          }, existing.enabled ? t('btnDisable') : t('btnEnable'))
+        );
+        actions.appendChild(
+          el('button', {
+            class: 'danger',
+            onclick: async () => {
+              if (!confirm(t('confirmDeleteNode', { id: existing.id }))) return;
+              await fetch('/api/nodes/' + encodeURIComponent(existing.id), { method: 'DELETE' });
+              state.nodesPanelMode = 'gateway';
+              state.selectedNodeId = null;
+              showToast(t('nodeDeleted', { id: existing.id }), 'ok');
+              await fetchNodesAndGateway(false);
+            },
+          }, t('btnDeleteNode'))
+        );
+      }
+
+      const grid = el('div', { class: 'form-grid' });
+      const mkF = (labelText, inputEl) => {
+        const f = el('div', { class: 'field' });
+        f.appendChild(el('label', {}, labelText));
+        f.appendChild(inputEl);
+        grid.appendChild(f);
+        return inputEl;
+      };
+      const idInp = mkF(t('lblNodeId'), el('input', { type: 'text', value: existing ? existing.id : '', placeholder: 'gpu-vllm' }));
+      if (!isNew) idInp.disabled = true;
+      const titleInp = mkF(t('lblNodeTitle'), el('input', { type: 'text', value: existing ? existing.title : '', placeholder: 'Linux NVIDIA GPU Box' }));
+      const urlInp = mkF(t('lblNodeUrl'), el('input', { type: 'text', value: existing ? existing.url : '', placeholder: 'https://gpu-box.tailxxxx.ts.net' }));
+      const tokenInp = mkF(t('lblNodeToken'), el('input', { type: 'text', value: '', placeholder: '\${GPU_NODE_TOKEN}' }));
+      const tzSel = el('select');
+      tzSel.appendChild(el('option', { value: 'private_lan' }, 'private_lan (local_only allowed)'));
+      tzSel.appendChild(el('option', { value: 'public_cloud' }, 'public_cloud (cloud_allowed only)'));
+      tzSel.value = existing ? existing.trust_zone : 'private_lan';
+      mkF(t('lblNodeTrustZone'), tzSel);
+      const prioInp = mkF(t('lblNodePriority'), el('input', { type: 'number', value: String(existing ? existing.priority : 10) }));
+      const wsInp = mkF(t('lblNodeWorkspace'), el('input', { type: 'text', value: existing && existing.default_workspace ? existing.default_workspace : '', placeholder: '/home/ubuntu/repos' }));
+      const tagsInp = mkF(t('lblNodeTags'), el('input', { type: 'text', value: existing && existing.tags ? existing.tags.join(', ') : '', placeholder: 'nvidia, vllm, linux' }));
+      body.appendChild(grid);
+
+      const chkRow = el('div', { style: 'display:flex;gap:18px;flex-wrap:wrap;margin:10px 0 14px;' });
+      const roChk = el('input', { type: 'checkbox' });
+      roChk.checked = Boolean(existing && existing.readonly_only);
+      const roLbl = el('label', { class: 'tool-check' });
+      roLbl.appendChild(roChk);
+      roLbl.appendChild(el('span', {}, t('lblNodeReadOnly')));
+      chkRow.appendChild(roLbl);
+
+      const lanChk = el('input', { type: 'checkbox' });
+      lanChk.checked = Boolean(existing && existing.allow_private_http);
+      const lanLbl = el('label', { class: 'tool-check' });
+      lanLbl.appendChild(lanChk);
+      lanLbl.appendChild(el('span', {}, t('lblNodePrivateHttp')));
+      chkRow.appendChild(lanLbl);
+      body.appendChild(chkRow);
+
+      body.appendChild(
+        el('button', {
+          class: 'primary',
+          onclick: async () => {
+            const nid = idInp.value.trim();
+            if (!nid || !urlInp.value.trim()) {
+              state.nodesBanner = { type: 'err', text: 'Node ID and URL are required.' };
+              renderNodesDetail();
+              return;
+            }
+            const payload = {
+              title: titleInp.value.trim() || nid,
+              url: urlInp.value.trim(),
+              trust_zone: tzSel.value,
+              priority: Number(prioInp.value) || 0,
+              readonly_only: roChk.checked,
+              allow_private_http: lanChk.checked,
+              default_workspace: wsInp.value.trim() || undefined,
+              tags: tagsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
+            };
+            if (tokenInp.value.trim()) payload.token = tokenInp.value.trim();
+            const res = await fetch('/api/nodes/' + encodeURIComponent(nid), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              state.nodesBanner = { type: 'err', text: (data.error && data.error.message) || t('msgSaveFailed') };
+              renderNodesDetail();
+              return;
+            }
+            state.nodesPanelMode = 'edit';
+            state.selectedNodeId = nid;
+            state.nodesBanner = { type: 'ok', text: t('nodeSaved', { id: nid }) };
+            showToast(t('nodeSaved', { id: nid }), 'ok');
+            await fetchNodesAndGateway(true);
+          },
+        }, t('btnSaveNode'))
+      );
+
+      if (existing && existing.info) {
+        const infoCard = el('div', { class: 'card', style: 'margin-top:16px;' });
+        infoCard.appendChild(el('div', { class: 'card-title', style: 'margin-bottom:8px;' }, 'Live Telemetry'));
+        const kv = el('div', { class: 'kv-grid', style: 'margin-bottom:0;' });
+        const pairs = [
+          ['Profile', existing.info.profile],
+          ['Pressure', existing.info.pressure_level],
+          ['Model Slots', existing.info.active_model_workers + ' / ' + existing.info.effective_model_limit],
+          ['Queued', existing.info.queued_jobs + ' / ' + existing.info.max_queue_size],
+          ['Capabilities', (existing.info.capabilities || []).join(', ') || '-'],
+          ['Enabled Roles', String((existing.info.enabled_roles || []).length)],
+        ];
+        for (const [k, v] of pairs) {
+          const b = el('div', { class: 'kv' });
+          b.appendChild(el('div', { class: 'kv-label' }, k));
+          b.appendChild(el('div', { class: 'kv-val' }, v));
+          kv.appendChild(b);
+        }
+        infoCard.appendChild(kv);
+        body.appendChild(infoCard);
+      }
+    }
+
+    function openDispatchDialog() {
+      const dlg = document.getElementById('dispatchDialog');
+      const nodeSel = document.getElementById('dispNode');
+      nodeSel.replaceChildren(
+        el('option', { value: 'local' }, 'local'),
+        el('option', { value: 'auto' }, 'auto (load-aware federation)')
+      );
+      for (const n of state.nodesData.nodes || []) {
+        if (n.enabled) {
+          nodeSel.appendChild(
+            el('option', { value: n.id }, n.id + ' (' + (n.online ? 'online' : 'offline') + ')')
+          );
+        }
+      }
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', '');
+    }
+
+    async function submitQuickDispatch() {
+      const role = document.getElementById('dispRole').value;
+      const targetNode = document.getElementById('dispNode').value;
+      const task = document.getElementById('dispTask').value.trim();
+      const workspace = document.getElementById('dispWorkspace').value.trim();
+      const pathsRaw = document.getElementById('dispPaths').value.trim();
+      if (!role || !task) {
+        showToast('Role and task description are required.', 'err');
+        return;
+      }
+      const btn = document.getElementById('submitDispatchBtn');
+      btn.disabled = true;
+      btn.textContent = t('dispRunning');
+      try {
+        const inputs = {};
+        if (workspace) inputs.workspace = workspace;
+        if (pathsRaw) inputs.paths = pathsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+        const payload = {
+          role,
+          task,
+          target_node: targetNode,
+          wait_seconds: 2,
+          ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+        };
+        const res = await fetch('/api/dispatch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast((data.error && data.error.message) || t('msgFailed'), 'err');
+          return;
+        }
+        const dlg = document.getElementById('dispatchDialog');
+        if (typeof dlg.close === 'function') dlg.close();
+        else dlg.removeAttribute('open');
+        document.getElementById('dispTask').value = '';
+        showToast(t('dispSuccess', { role, id: data.task.run_id }), 'ok');
+        switchView('tasks');
+        await fetchAll();
+        if (data.task && data.task.run_id && !data.task.run_id.startsWith('node:')) {
+          selectTask(data.task.run_id);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = t('btnRunTask');
       }
     }
 
@@ -1713,7 +2883,7 @@ export function renderDashboardHtml(): string {
               renderMcpList();
               renderMcpEditor();
             },
-          }, '+ ' + p.title)
+          }, '+ [' + p.category + '] ' + p.title)
         );
       }
     }
@@ -2613,10 +3783,33 @@ export function renderDashboardHtml(): string {
     document.getElementById('refreshBtn').addEventListener('click', fetchAll);
     document.getElementById('langZh').addEventListener('click', () => setLanguage('zh'));
     document.getElementById('langEn').addEventListener('click', () => setLanguage('en'));
+    document.getElementById('themeAuto').addEventListener('click', () => applyTheme('system'));
+    document.getElementById('themeLight').addEventListener('click', () => applyTheme('light'));
+    document.getElementById('themeDark').addEventListener('click', () => applyTheme('dark'));
     document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
+    document.getElementById('navNodes').addEventListener('click', () => switchView('nodes'));
     document.getElementById('navRoles').addEventListener('click', () => switchView('roles'));
     document.getElementById('navMcp').addEventListener('click', () => switchView('mcp'));
     document.getElementById('navWorkers').addEventListener('click', () => switchView('workers'));
+    document.getElementById('openGatewayBtn').addEventListener('click', () => {
+      state.nodesPanelMode = 'gateway';
+      state.selectedNodeId = null;
+      state.nodesBanner = null;
+      renderNodesList();
+      renderNodesDetail();
+    });
+    document.getElementById('newNodeBtn').addEventListener('click', () => {
+      state.nodesPanelMode = 'new';
+      state.selectedNodeId = null;
+      state.nodesBanner = null;
+      renderNodesList();
+      renderNodesDetail();
+    });
+    document.getElementById('refreshNodesBtn').addEventListener('click', () => fetchNodesAndGateway(true));
+    document.getElementById('openDispatchBtn').addEventListener('click', openDispatchDialog);
+    document.getElementById('closeDispatchBtn').addEventListener('click', () => document.getElementById('dispatchDialog').close());
+    document.getElementById('cancelDispatchBtn').addEventListener('click', () => document.getElementById('dispatchDialog').close());
+    document.getElementById('submitDispatchBtn').addEventListener('click', submitQuickDispatch);
     document.getElementById('refreshGroupsBtn').addEventListener('click', fetchGroups);
     document.getElementById('refreshMcpBtn').addEventListener('click', fetchMcpServers);
     document.getElementById('refreshWorkersBtn').addEventListener('click', fetchWorkers);
@@ -2668,10 +3861,16 @@ export function renderDashboardHtml(): string {
       es.onopen = () => {
         state.sseStatus = 'connected';
         document.getElementById('mSse').textContent = t('sseConnected');
+        document.getElementById('mSseBar').textContent = t('sseConnected');
+        const dot = document.getElementById('sseDot');
+        if (dot) dot.className = 'status-dot ok';
       };
       es.onerror = () => {
         state.sseStatus = 'reconnecting';
         document.getElementById('mSse').textContent = t('sseReconnecting');
+        document.getElementById('mSseBar').textContent = t('sseReconnecting');
+        const dot = document.getElementById('sseDot');
+        if (dot) dot.className = 'status-dot warn';
       };
       es.addEventListener('snapshot', (ev) => {
         try {
@@ -2680,6 +3879,7 @@ export function renderDashboardHtml(): string {
           state.tasks = data.tasks;
           renderStatus();
           renderTaskList();
+          updateNavCounts();
           if (state.selectedRunId) {
             const match = state.tasks.find((task) => task.run_id === state.selectedRunId);
             if (match && state.selectedDetail) {
@@ -2691,6 +3891,7 @@ export function renderDashboardHtml(): string {
       });
     }
 
+    applyTheme(state.theme);
     applyStaticI18n();
     fetchAll();
     connectGlobalStream();

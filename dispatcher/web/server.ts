@@ -3,9 +3,11 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
+import { GatewayAuthStore } from '../core/remote-server.js';
 import type {
   McpNetworkPolicy,
   McpTransportType,
+  NodeTrustZone,
   RoleMcpToolBinding,
   TaskStatus,
   WorkerAdapterName,
@@ -140,6 +142,183 @@ export class KestrelDockWebServer {
       if (method === 'GET' && pathname === '/api/status') {
         const status = await this.dispatcher.getStatus();
         sendJson(res, 200, status);
+        return;
+      }
+
+      // ---- Remote Gateway & Multi-Node Federation APIs ----
+
+      if (method === 'GET' && pathname === '/api/gateway') {
+        const authStore = new GatewayAuthStore(this.dispatcher.config.paths.gatewayFile);
+        const cfg = authStore.ensureInitialized();
+        sendJson(res, 200, {
+          node_id: cfg.node_id,
+          config_path: authStore.configPath,
+          public_url: cfg.public_url ?? null,
+          allowed_workspaces:
+            this.dispatcher.config.security.allowedWorkspaces.length > 0
+              ? this.dispatcher.config.security.allowedWorkspaces
+              : (cfg.allowed_workspaces ?? [this.dispatcher.config.projectRoot]),
+          active_pairing_codes: (cfg.pairing_codes ?? []).filter(
+            (p) => !p.used && Date.parse(p.expires_at) > Date.now(),
+          ).length,
+          active_sessions: (cfg.issued_tokens ?? []).filter(
+            (t) => Date.parse(t.expires_at) > Date.now(),
+          ).length,
+          has_master_token: Boolean(cfg.master_token),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/gateway/pair') {
+        const body = await readJsonBody(req);
+        const authStore = new GatewayAuthStore(this.dispatcher.config.paths.gatewayFile);
+        const issued = authStore.createPairingCode({
+          readOnly: Boolean(body['read_only']),
+          ttlSeconds: typeof body['ttl_seconds'] === 'number' ? body['ttl_seconds'] : 120,
+        });
+        sendJson(res, 200, issued);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/gateway/rotate-token') {
+        const authStore = new GatewayAuthStore(this.dispatcher.config.paths.gatewayFile);
+        const rotated = authStore.rotateMasterToken();
+        sendJson(res, 200, rotated);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/nodes') {
+        const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+        const data = await this.dispatcher.listNodes({ forceRefresh });
+        sendJson(res, 200, {
+          config_path: this.dispatcher.nodeFederation.configPath,
+          ...data,
+        });
+        return;
+      }
+
+      const nodeTestMatch = pathname.match(/^\/api\/nodes\/([^/]+)\/test$/);
+      if (method === 'POST' && nodeTestMatch?.[1]) {
+        const nodeId = decodeURIComponent(nodeTestMatch[1]);
+        try {
+          const probe = await this.dispatcher.nodeFederation.probeNode(nodeId, {
+            forceRefresh: true,
+          });
+          sendJson(res, 200, probe);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'node_test_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const nodeMatch = pathname.match(/^\/api\/nodes\/([^/]+)$/);
+      if (nodeMatch?.[1]) {
+        const nodeId = decodeURIComponent(nodeMatch[1]);
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          try {
+            const tags = Array.isArray(body['tags'])
+              ? body['tags'].map((x) => String(x).trim()).filter(Boolean)
+              : typeof body['tags'] === 'string'
+                ? body['tags']
+                    .split(',')
+                    .map((x) => x.trim())
+                    .filter(Boolean)
+                : undefined;
+            const saved = await this.dispatcher.nodeFederation.saveNode({
+              id: nodeId,
+              title: typeof body['title'] === 'string' ? body['title'] : undefined,
+              enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
+              url: String(body['url'] ?? ''),
+              token: typeof body['token'] === 'string' ? body['token'] : undefined,
+              readonly_only:
+                typeof body['readonly_only'] === 'boolean' ? body['readonly_only'] : undefined,
+              trust_zone:
+                typeof body['trust_zone'] === 'string'
+                  ? (body['trust_zone'] as NodeTrustZone)
+                  : undefined,
+              allow_private_http:
+                typeof body['allow_private_http'] === 'boolean'
+                  ? body['allow_private_http']
+                  : undefined,
+              priority: typeof body['priority'] === 'number' ? body['priority'] : undefined,
+              tags,
+              default_workspace:
+                typeof body['default_workspace'] === 'string'
+                  ? body['default_workspace']
+                  : undefined,
+              timeout_seconds:
+                typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : undefined,
+              description:
+                typeof body['description'] === 'string' ? body['description'] : undefined,
+            });
+            sendJson(res, 200, { node: saved });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'node_save_failed',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          if (typeof body['enabled'] !== 'boolean') {
+            sendJson(res, 400, { error: { code: 'invalid_request', message: 'enabled boolean required' } });
+            return;
+          }
+          try {
+            const updated = await this.dispatcher.nodeFederation.setNodeEnabled(
+              nodeId,
+              body['enabled'],
+            );
+            sendJson(res, 200, { node: updated });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'node_toggle_failed',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          try {
+            const removed = await this.dispatcher.nodeFederation.deleteNode(nodeId);
+            sendJson(res, 200, removed);
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'node_delete_failed',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+      }
+
+      if (method === 'POST' && pathname === '/api/dispatch') {
+        const body = await readJsonBody(req);
+        try {
+          const view = await this.dispatcher.dispatchTask(body);
+          sendJson(res, 201, { task: view });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'dispatch_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
         return;
       }
 
@@ -726,6 +905,45 @@ export class KestrelDockWebServer {
             },
           });
         }
+        return;
+      }
+
+      // /api/tasks/:runId/artifacts/:name/download (raw binary download for .docx/.xlsx/.pptx/.png)
+      const artDlMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)\/download$/);
+      if (method === 'GET' && artDlMatch?.[1] && artDlMatch[2]) {
+        const runId = decodeURIComponent(artDlMatch[1]);
+        const name = path.basename(decodeURIComponent(artDlMatch[2]));
+        const runDir = path.resolve(this.dispatcher.stateStore.getRunDir(runId));
+        const target = path.resolve(runDir, 'artifacts', name);
+        if (!target.startsWith(runDir + path.sep) || !fs.existsSync(target)) {
+          sendJson(res, 404, { error: { code: 'artifact_not_found', message: `Artifact not found: ${name}` } });
+          return;
+        }
+        const ext = path.extname(name).toLowerCase();
+        const mimeByExt: Record<string, string> = {
+          '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          '.png': 'image/png',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+          '.md': 'text/markdown; charset=utf-8',
+          '.json': 'application/json; charset=utf-8',
+          '.diff': 'text/plain; charset=utf-8',
+        };
+        const mime = mimeByExt[ext] ?? 'application/octet-stream';
+        const isInline = url.searchParams.get('inline') === '1' && mime.startsWith('image/');
+        const data = fs.readFileSync(target);
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Length': String(data.byteLength),
+          'Cache-Control': 'no-store',
+          ...(isInline
+            ? {}
+            : { 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"` }),
+        });
+        res.end(data);
         return;
       }
 

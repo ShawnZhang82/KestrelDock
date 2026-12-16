@@ -41,6 +41,8 @@ describe('Phase 2: Local Web observability dashboard', () => {
             ...baseCfg.paths,
             runsDir: path.join(tmpDir, 'runs'),
             workspacesDir: path.join(tmpDir, 'workspaces'),
+            nodesFile: path.join(tmpDir, 'nodes.yaml'),
+            gatewayFile: path.join(tmpDir, 'gateway.yaml'),
             sqliteDb: path.join(tmpDir, 'state.sqlite'),
           },
         },
@@ -92,6 +94,8 @@ describe('Phase 2: Local Web observability dashboard', () => {
             ...baseCfg.paths,
             runsDir: path.join(tmpDir, 'runs'),
             workspacesDir: path.join(tmpDir, 'workspaces'),
+            nodesFile: path.join(tmpDir, 'nodes.yaml'),
+            gatewayFile: path.join(tmpDir, 'gateway.yaml'),
             sqliteDb: path.join(tmpDir, 'state.sqlite'),
           },
         },
@@ -126,16 +130,23 @@ describe('Phase 2: Local Web observability dashboard', () => {
     });
     assert.equal(task.status, 'succeeded');
 
-    // 1. HTML dashboard (includes bilingual ZH/EN switcher)
+    // 1. HTML dashboard (includes left rail, theme switch, bilingual ZH/EN, Nodes & Remote, Quick Dispatch, and valid JS)
     const htmlRes = await fetch(`${url}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('KestrelDock'));
     assert.ok(html.includes('id="langSwitch"'));
+    assert.ok(html.includes('id="themeSwitch"'));
+    assert.ok(html.includes('id="navNodes"'));
+    assert.ok(html.includes('id="dispatchDialog"'));
     assert.ok(html.includes('任务监控'));
     assert.ok(html.includes('Tasks Monitor'));
     assert.ok(html.includes('角色与分组'));
     assert.ok(html.includes('Roles & Groups'));
+    assert.ok(html.includes('跨网与节点'));
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch?.[1], 'Main dashboard <script> block should exist');
+    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
 
     // 2. GET /api/status
     const stRes = await fetch(`${url}/api/status`);
@@ -159,11 +170,67 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(detailJson.task.run_id, task.run_id);
     assert.ok(detailJson.events.length >= 2);
 
-    // 4. GET /api/tasks/:runId/artifacts/repo-snapshot.md
+    // 4. GET /api/tasks/:runId/artifacts/repo-snapshot.md + binary download endpoint
     const artRes = await fetch(`${url}/api/tasks/${task.run_id}/artifacts/repo-snapshot.md`);
     assert.equal(artRes.status, 200);
     const artJson = (await artRes.json()) as { content: string };
     assert.ok(artJson.content.includes('README.md'));
+
+    const dlRes = await fetch(`${url}/api/tasks/${task.run_id}/artifacts/repo-snapshot.md/download`);
+    assert.equal(dlRes.status, 200);
+    assert.ok((dlRes.headers.get('content-disposition') ?? '').includes('attachment'));
+    assert.ok((await dlRes.text()).includes('README.md'));
+
+    // 4b. Remote Gateway pairing, Nodes CRUD, and Quick Dispatch APIs
+    const gwRes = await fetch(`${url}/api/gateway`);
+    assert.equal(gwRes.status, 200);
+    const gwJson = (await gwRes.json()) as { node_id: string; has_master_token: boolean };
+    assert.ok(gwJson.node_id.length > 0);
+    assert.equal(gwJson.has_master_token, true);
+
+    const pairRes = await fetch(`${url}/api/gateway/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ read_only: true }),
+    });
+    assert.equal(pairRes.status, 200);
+    const pairJson = (await pairRes.json()) as { code: string; read_only: boolean };
+    assert.match(pairJson.code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    assert.equal(pairJson.read_only, true);
+
+    const putNodeRes = await fetch(`${url}/api/nodes/test-peer`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Test Peer',
+        url: 'https://test-peer.tailxxxx.ts.net',
+        trust_zone: 'private_lan',
+        priority: 5,
+      }),
+    });
+    assert.equal(putNodeRes.status, 200);
+
+    const nodesListRes = await fetch(`${url}/api/nodes`);
+    assert.equal(nodesListRes.status, 200);
+    const nodesListJson = (await nodesListRes.json()) as { nodes: Array<{ id: string }> };
+    assert.ok(nodesListJson.nodes.some((n) => n.id === 'test-peer'));
+
+    const delNodeRes = await fetch(`${url}/api/nodes/test-peer`, { method: 'DELETE' });
+    assert.equal(delNodeRes.status, 200);
+
+    const dispRes = await fetch(`${url}/api/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role: 'tool_runner',
+        task: 'Quick dispatch test',
+        inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+        wait_seconds: 5,
+      }),
+    });
+    assert.equal(dispRes.status, 201);
+    const dispJson = (await dispRes.json()) as { task: { status: string } };
+    assert.equal(dispJson.task.status, 'succeeded');
 
     // 5. POST /api/tasks/:runId/cancel on a queued task
     store.createTask({
