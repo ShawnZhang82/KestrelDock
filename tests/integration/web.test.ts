@@ -153,6 +153,15 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(html.includes('id="navStorage"'));
     assert.ok(html.includes('id="storageView"'));
     assert.ok(html.includes('Run read-only duplicate audit'));
+    assert.ok(html.includes('storage-growth-section'));
+    assert.ok(html.includes('Storage growth trends'));
+    assert.ok(html.includes('近 7 天净增长'));
+    assert.ok(html.includes('近 30 天净增长'));
+    assert.ok(html.includes('Capture today’s snapshot'));
+    assert.ok(html.includes('采集今日快照'));
+    assert.ok(html.includes('/api/storage/growth?days=7'));
+    assert.ok(html.includes('/api/storage/growth?days=30'));
+    assert.ok(html.includes('尚无每日快照'));
     assert.ok(html.includes('fetchStorageDuplicateAudit'));
     assert.ok(html.includes('id="dispatchDialog"'));
     assert.ok(html.includes('任务监控'));

@@ -108,6 +108,17 @@ P7 validation on the macOS mac-m5 node (2026-12-17, three rounds, median wall-cl
 
 All seven clone sizes had distinct inodes and passed the source-hash write-isolation check. The filesystem-reported blocks values were the same for source, normal copy, and clone in this run; these values are not a direct measurement of APFS container-level physical space saved. The measured crossover is between 2 MiB and 4 MiB on this node. The production macOS writer therefore bypasses the cp -c subprocess for files smaller than 4 MiB and uses CoW for files at or above 4 MiB. This cutoff is a conservative local benchmark result, not a universal APFS constant.
 
+## P8.1 daily storage snapshots and growth trends
+
+The Storage & Retention Dashboard now supports local daily storage snapshots and read-only growth reporting.
+
+- Snapshot records are appended to `user_data_dir/storage-snapshots.jsonl` (one versioned JSON record per line). The file records the local node ID, host-local calendar date, capture timestamp, managed root file/byte totals (`runs`, `outputs`, and `conversations`), and filesystem capacity metrics from `LifecycleManager.status()`.
+- Snapshot creation is explicit: use the Dashboard's **Capture today's snapshot** action, which calls `POST /api/storage/snapshot`. There is no automatic snapshot on page load. Repeated or concurrent captures for the same local date and node reuse the existing record; they do not overwrite it.
+- `GET /api/storage/growth?days=7` and `?days=30` are read-only. The `days` parameter accepts integers from 1 through 365 and defaults to 30. An empty history returns `status: empty`; the API does not synthesize historical points.
+- Managed-storage growth is calculated from the sum of the three managed roots between adjacent real snapshots. `deltaBytes` is the net byte change and `growthPercent` is relative to the previous snapshot's managed total. Missing calendar dates are not interpolated. Fewer than two snapshots are shown as insufficient data in the Dashboard.
+- Filesystem total/used/free/available bytes and used percentage are captured independently. If the filesystem probe fails, those fields remain `null`; managed-root growth can still be reported.
+- Snapshot history is append-only in P8.1. There is no retention pruning, automatic cleanup, file movement, or disk-pressure action for this JSONL history. Operators can inspect it locally; lifecycle cleanup behavior remains unchanged.
+
 ## Defaults
 
 - Worker log max size: 5 MiB.

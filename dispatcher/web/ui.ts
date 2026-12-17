@@ -203,6 +203,10 @@ export function renderDashboardHtml(): string {
     .storage-warning { color: var(--warning, #c58b28); font-size: 12px; }
     .storage-candidate { display:flex; justify-content:space-between; gap:12px; padding:8px 10px; border-bottom:1px solid var(--border); font-size:12px; }
     .storage-candidate:last-child { border-bottom:0; }
+    .storage-growth-section { display:flex; flex-direction:column; gap:10px; }
+    .storage-growth-history { display:flex; flex-direction:column; gap:2px; }
+    .storage-growth-date-row { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px 16px; padding:7px 0; border-bottom:1px solid var(--border); color:var(--muted); font-size:12px; }
+    .storage-growth-date-row:last-child { border-bottom:0; }
     @media (max-width: 760px) {
       .storage-node-row { grid-template-columns: minmax(100px, 1fr) 1fr; }
       .storage-node-row.header { display:none; }
@@ -1742,6 +1746,12 @@ export function renderDashboardHtml(): string {
       storageDuplicateError: null,
       storageDuplicateLoading: false,
       storageError: null,
+      storageGrowth7: null,
+      storageGrowth30: null,
+      storageGrowthError: null,
+      storageSnapshotLoading: false,
+      storageSnapshotNotice: null,
+      storageSnapshotError: null,
       gatewayData: null,
       nodesPanelMode: 'gateway', // 'gateway' | 'edit' | 'new'
       selectedNodeId: null,
@@ -2839,6 +2849,91 @@ export function renderDashboardHtml(): string {
       }
       body.appendChild(filesystemSection);
 
+      const growthSection = el('section', { class: 'storage-section storage-growth-section' });
+      growthSection.appendChild(el('div', { class: 'storage-section-title' },
+        state.lang === 'zh' ? '存储增长趋势' : 'Storage growth trends'));
+      if (state.storageGrowthError) {
+        growthSection.appendChild(el('div', { class: 'empty storage-warning' }, state.storageGrowthError));
+      }
+      const growth7 = state.storageGrowth7;
+      const growth30 = state.storageGrowth30;
+      const points7 = Array.isArray(growth7?.points) ? growth7.points : [];
+      const points30 = Array.isArray(growth30?.points) ? growth30.points : [];
+      const summarize = (points) => {
+        if (!Array.isArray(points) || points.length < 2) return null;
+        const first = points[0];
+        const last = points[points.length - 1];
+        const deltaBytes = Number(last.totalBytes) - Number(first.totalBytes);
+        const growthPercent = Number(first.totalBytes) > 0
+          ? (deltaBytes / Number(first.totalBytes)) * 100 : null;
+        return { deltaBytes, growthPercent, firstDate: first.localDate, lastDate: last.localDate };
+      };
+      const growth7Summary = summarize(points7);
+      const growth30Summary = summarize(points30);
+      const latest = points30[points30.length - 1] || points7[points7.length - 1] || null;
+      const signedBytes = (value) => (value > 0 ? '+' : value < 0 ? '−' : '') + formatStorageBytes(Math.abs(value));
+      const growthStats = el('div', { class: 'storage-stat-grid' });
+      growthStats.appendChild(storageStatCard(
+        state.lang === 'zh' ? '近 7 天净增长' : 'Net growth · 7 days',
+        growth7Summary ? signedBytes(growth7Summary.deltaBytes) : '—',
+        growth7Summary && growth7Summary.growthPercent !== null
+          ? growth7Summary.growthPercent.toFixed(1) + '%' : (state.lang === 'zh' ? '数据不足' : 'Insufficient data'),
+      ));
+      growthStats.appendChild(storageStatCard(
+        state.lang === 'zh' ? '近 30 天净增长' : 'Net growth · 30 days',
+        growth30Summary ? signedBytes(growth30Summary.deltaBytes) : '—',
+        growth30Summary && growth30Summary.growthPercent !== null
+          ? growth30Summary.growthPercent.toFixed(1) + '%' : (state.lang === 'zh' ? '数据不足' : 'Insufficient data'),
+      ));
+      growthStats.appendChild(storageStatCard(
+        state.lang === 'zh' ? '最近快照时间' : 'Latest snapshot',
+        latest?.capturedAt ? new Date(latest.capturedAt).toLocaleString() : '—',
+        latest?.localDate || (state.lang === 'zh' ? '尚无快照' : 'No snapshots yet'),
+      ));
+      const latestDisk = latest?.filesystemCapacityUsedBytes;
+      growthStats.appendChild(storageStatCard(
+        state.lang === 'zh' ? '快照时磁盘已用' : 'Disk used at snapshot',
+        latestDisk == null ? '—' : formatStorageBytes(latestDisk),
+        latest?.filesystemTotalBytes == null
+          ? (state.lang === 'zh' ? '磁盘探测不可用' : 'Filesystem probe unavailable')
+          : formatStorageBytes(latest.filesystemTotalBytes) + ' · ' +
+            (latest.filesystemUsedPercent == null ? '—' : Number(latest.filesystemUsedPercent).toFixed(1) + '%'),
+      ));
+      growthSection.appendChild(growthStats);
+      if (!state.storageGrowthError && points30.length === 0) {
+        growthSection.appendChild(el('div', { class: 'empty' },
+          state.lang === 'zh' ? '尚无每日快照。点击下方按钮采集今日快照，后续即可形成趋势。' : 'No daily snapshots yet. Capture today’s snapshot below to start a trend.'));
+      } else if (!growth7Summary && !growth30Summary) {
+        growthSection.appendChild(el('div', { class: 'storage-muted' },
+          state.lang === 'zh' ? '目前只有一条真实快照；趋势至少需要两个不同日期的快照。' : 'Only one real snapshot is available; at least two dates are needed to calculate a trend.'));
+      }
+      if (points30.length > 0) {
+        const history = el('div', { class: 'storage-growth-history' });
+        for (const point of points30.slice(-5).reverse()) {
+          const row = el('div', { class: 'storage-growth-date-row' });
+          row.appendChild(el('span', {}, point.localDate + ' · ' + formatStorageBytes(point.totalBytes)));
+          row.appendChild(el('span', {}, point.filesystemUsedPercent == null
+            ? (state.lang === 'zh' ? '磁盘容量不可用' : 'Disk capacity unavailable')
+            : Number(point.filesystemUsedPercent).toFixed(1) + '%'));
+          history.appendChild(row);
+        }
+        growthSection.appendChild(history);
+      }
+      if (state.storageSnapshotNotice) {
+        growthSection.appendChild(el('div', { class: 'storage-muted' }, state.storageSnapshotNotice));
+      }
+      if (state.storageSnapshotError) {
+        growthSection.appendChild(el('div', { class: 'empty storage-warning' }, state.storageSnapshotError));
+      }
+      growthSection.appendChild(el('button', {
+        type: 'button',
+        disabled: state.storageSnapshotLoading,
+        onclick: captureStorageSnapshot,
+      }, state.storageSnapshotLoading
+        ? (state.lang === 'zh' ? '正在采集快照…' : 'Capturing snapshot…')
+        : (state.lang === 'zh' ? '采集今日快照' : 'Capture today’s snapshot')));
+      body.appendChild(growthSection);
+
       const assetSummary = state.storageAssets;
       if (assetSummary) {
         const assetSection = el('section', { class: 'storage-section' });
@@ -3050,6 +3145,54 @@ export function renderDashboardHtml(): string {
         state.storageError = error instanceof Error ? error.message : String(error);
       } finally {
         if (button) button.disabled = false;
+      }
+      await fetchStorageGrowth();
+      renderStorage();
+    }
+
+    async function fetchStorageGrowth() {
+      state.storageGrowthError = null;
+      try {
+        const [g7Res, g30Res] = await Promise.all([
+          fetch('/api/storage/growth?days=7'),
+          fetch('/api/storage/growth?days=30'),
+        ]);
+        if (g7Res.ok) state.storageGrowth7 = await g7Res.json();
+        else state.storageGrowth7 = null;
+        if (g30Res.ok) state.storageGrowth30 = await g30Res.json();
+        else state.storageGrowth30 = null;
+        if (!g7Res.ok || !g30Res.ok) {
+          state.storageGrowthError = state.lang === 'zh'
+            ? '增长趋势接口暂不可用' : 'Growth trend API is temporarily unavailable';
+        }
+      } catch {
+        state.storageGrowth7 = null;
+        state.storageGrowth30 = null;
+        state.storageGrowthError = state.lang === 'zh'
+          ? '无法读取存储增长趋势' : 'Unable to load storage growth trends';
+      }
+    }
+
+    async function captureStorageSnapshot() {
+      if (state.storageSnapshotLoading) return;
+      state.storageSnapshotLoading = true;
+      state.storageSnapshotNotice = null;
+      state.storageSnapshotError = null;
+      renderStorage();
+      try {
+        const response = await fetch('/api/storage/snapshot', { method: 'POST' });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(result?.error?.message || 'Snapshot capture failed (HTTP ' + response.status + ')');
+        }
+        state.storageSnapshotNotice = result.written
+          ? (state.lang === 'zh' ? '已新建今日快照' : 'A new snapshot was created for today')
+          : (state.lang === 'zh' ? '今日快照已存在，已复用原记录' : 'Today’s snapshot already exists; the saved record was reused');
+        await fetchStorageGrowth();
+      } catch (error) {
+        state.storageSnapshotError = error instanceof Error ? error.message : String(error);
+      } finally {
+        state.storageSnapshotLoading = false;
         renderStorage();
       }
     }
