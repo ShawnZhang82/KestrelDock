@@ -1,5 +1,22 @@
 import { KESTRELDOCK_VERSION } from '../core/version.js';
 
+export const KESTRELDOCK_FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="kdk-bg" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="55%" stop-color="#1D4ED8" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#kdk-bg)" />
+  <path
+    fill="#FFFFFF"
+    d="M32 22 L35.5 24 L37.5 29.5 L43 25 L56 15 L53.5 23 L45 29 L53 25.5 L49.5 34 L37 41 L42 47.5 L38.5 50.5 L35.5 45.5 L36.5 52 L32 55.5 L27.5 52 L28.5 45.5 L25.5 50.5 L22 47.5 L27 41 L14.5 34 L11 25.5 L19 29 L10.5 23 L8 15 L21 25 L26.5 29.5 L28.5 24 Z"
+  />
+  <circle cx="32" cy="35" r="4.2" fill="#38BDF8" />
+</svg>
+`;
+
 export function renderDashboardHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -7,6 +24,7 @@ export function renderDashboardHtml(): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="light dark" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <script data-theme-init>
     try {
       const s = localStorage.getItem('kestreldock_theme');
@@ -116,8 +134,8 @@ export function renderDashboardHtml(): string {
       inline-size: 28px;
       block-size: 28px;
       border-radius: 8px;
-      background: var(--accent);
-      color: var(--accent-fg);
+      background: linear-gradient(45deg, #0f172a 0%, #1d4ed8 55%, #2563eb 100%);
+      color: #ffffff;
       display: grid;
       place-items: center;
       flex-shrink: 0;
@@ -660,8 +678,9 @@ export function renderDashboardHtml(): string {
     <aside class="rail" aria-label="Primary Navigation">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2L3 7l9 5 9-5-9-5z"/><path d="M3 17l9 5 9-5"/><path d="M3 12l9 5 9-5"/>
+          <svg viewBox="0 0 64 64" width="22" height="22" fill="none">
+            <path fill="currentColor" d="M32 22 L35.5 24 L37.5 29.5 L43 25 L56 15 L53.5 23 L45 29 L53 25.5 L49.5 34 L37 41 L42 47.5 L38.5 50.5 L35.5 45.5 L36.5 52 L32 55.5 L27.5 52 L28.5 45.5 L25.5 50.5 L22 47.5 L27 41 L14.5 34 L11 25.5 L19 29 L10.5 23 L8 15 L21 25 L26.5 29.5 L28.5 24 Z" />
+            <circle cx="32" cy="35" r="4.2" fill="#38BDF8" />
           </svg>
         </div>
         <div class="brand-meta">

@@ -16,7 +16,7 @@ import type {
   WorkerOutputMode,
   WorkerPromptMode,
 } from '../core/types.js';
-import { renderDashboardHtml } from './ui.js';
+import { KESTRELDOCK_FAVICON_SVG, renderDashboardHtml } from './ui.js';
 
 function parseMcpToolsField(raw: unknown): RoleMcpToolBinding[] | undefined {
   if (raw === undefined) return undefined;
@@ -138,6 +138,15 @@ export class KestrelDockWebServer {
           'Cache-Control': 'no-store',
         });
         res.end(renderDashboardHtml());
+        return;
+      }
+
+      if (method === 'GET' && (pathname === '/favicon.svg' || pathname === '/favicon.ico')) {
+        res.writeHead(200, {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=86400',
+        });
+        res.end(KESTRELDOCK_FAVICON_SVG);
         return;
       }
 

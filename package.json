@@ -12,6 +12,7 @@
   },
   "files": [
     "dist",
+    "assets",
     "dispatcher/config",
     "roles",
     "schemas",
