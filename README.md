@@ -1,132 +1,144 @@
 # KestrelDock
 
+<p align="center">
+  <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
 > **Cloud-Steered, Local-Docked & Federated Multi-Agent Control Plane**  
-> 云端主控规划 · 本地受控执行 · 跨网络远程网关 · 多算力节点联邦调度框架
+> Cloud planning · Sandboxed local execution · Native Streamable HTTP remote gateway · Multi-node compute federation
 
 [![CI](https://github.com/ShawnZhang82/KestrelDock/actions/workflows/ci.yml/badge.svg)](https://github.com/ShawnZhang82/KestrelDock/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ShawnZhang82/KestrelDock?color=blue)](https://github.com/ShawnZhang82/KestrelDock/releases)
 [![Protocol](https://img.shields.io/badge/protocol-MCP%20stdio%20%2B%20Streamable%20HTTP-purple)](./docs/ARCHITECTURE.md#7-mcp-协议与任务状态机)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.5-brightgreen)](./package.json)
 
-**KestrelDock (`kdk`)** 是一个面向工程落地的跨平台多 Agent 控制平面与 MCP 调度器，仅依赖 4 个轻量运行时包、零原生 C++ 编译依赖：
+**KestrelDock (`kdk`)** is a production-oriented, cross-platform multi-agent control plane and MCP task dispatcher built with only 4 lightweight runtime dependencies and zero native C++ compilation requirements:
 
-- **Kestrel（红隼）**：受云端主 Agent（Antigravity / Claude Code / Gemini CLI / Cursor / Kimi CLI / Claude Web / Gemini Web 等）指派、在明确权限与沙箱边界内执行具体子任务的本地或远端轻量 Worker。
-- **Dock（坞站）**：统一控制平面与信任边界，同时提供本地 `stdio` MCP 与原生跨网络 **Streamable HTTP MCP 网关（`/mcp`、`/mcp/ro` + OAuth 2.1 + 多算力节点联邦）**，内置有界并发、Prefix Cache 亲和调度、OS 内核级沙箱隔离、Git Worktree 写隔离审批、SQLite WAL 持久化状态机、版本化分组角色体系、零依赖 Office OOXML 读写引擎及双语 Web 观测看板。
+- **Kestrel**: Lightweight local or remote workers dispatched by a cloud primary agent (Antigravity, Claude Code, Gemini CLI, Cursor, Kimi CLI, Claude Web, Gemini Web, etc.) to execute well-scoped subtasks strictly inside explicit permission and sandbox boundaries.
+- **Dock**: A unified control plane and trust boundary offering both local `stdio` MCP and a native cross-network **Streamable HTTP MCP Gateway (`/mcp`, `/mcp/ro` + OAuth 2.1 + Multi-Node Federation)**. It includes bounded concurrency, prefix-cache affinity scheduling, OS kernel-level sandboxing, Git Worktree write isolation with human approval, SQLite WAL crash-recoverable state machine, versioned role groups, a zero-dependency Office OOXML engine, dual-mode Daily Session vs. Project management, and a bilingual Web observability dashboard.
 
 ---
 
-## 核心功能
+## Core Capabilities
 
-### 1. 分组角色包体系（内置 6 大领域、17 个角色 + 用户自定义叠加）
+### 1. Grouped Role Packs (6 Built-In Domains, 17 Roles + User Overlay)
 
-所有角色的提示词（`SOUL.md`）、显式技能（`SKILL.md`）、工具白名单、沙箱策略与输出 JSON Schema 按领域分组管理于 `roles/<group>/<role>/`；用户可在 **`~/.kestreldock/roles/`** 中自由新增自定义分组与角色、或覆盖内置角色（升级不冲突、不污染源码），**云端主 Agent 不可越权修改**：
+Every role's system prompt (`SOUL.md`), explicit skills (`SKILL.md`), tool allowlist, sandbox policy, and output JSON Schema are organized by domain under `roles/<group>/<role>/`. Users can freely add custom groups/roles or override built-in roles in **`~/.kestreldock/roles/`** (upgrade-safe, without touching source code). **Cloud primary agents cannot override or escalate role policies.**
 
-| 分组 (`group`) | 内置角色 | 执行器与能力路由 | 典型用途 |
+| Group (`group`) | Built-In Roles | Executor & Capability Routing | Typical Use Cases |
 | :--- | :--- | :--- | :--- |
-| **`coding`**（编程开发） | `scout`、`reviewer`、`tester`、`writer` | `pi_worker`（未装 `pi` 自动降级 `generic_agent`）/ `hybrid_two_stage` + `coding_fast/deep` | 代码定位、Diff 安全审查、两段式单测归因（全绿 0 模型）、独立 Worktree 修复与人工审批合入 |
-| **`office`**（日常办公） | `doc_assistant`、`sheet_analyst`、`slide_designer`、`slide_reviewer`、`gworkspace_assistant` | `generic_agent` + 纯 Node 零依赖 OOXML 引擎 + 本地 VLM + Google Workspace MCP | Word (`.docx`)、Excel (`.xlsx`/`.csv` 含真实公式)、PPT (`.pptx` 含演讲备注) 读写生成、幻灯片本地视觉审片、Google Docs / Slides / Sheets 协同 |
-| **`general`**（通用与隐私） | `tool_runner`、`researcher`、`ui_inspector` | 0 模型确定性工具 / 纯净 Base / 本地 VLM (`local_only`) | 仓库快照、`rg` 搜索、`office_extract` 文档提取、本地 RAG 研究、敏感截图本地审查 |
-| **`copywriting`**（文案编写） | `drafter`、`copy_editor` | `generic_agent` + 纯净 Base (`general_research`) | 文章、产品文案、发布说明初稿撰写、润色校对与结构优化 |
-| **`data-analysis`**（数据分析） | `analyst` | `generic_agent` + `local_rag_retrieve` + 纯净 Base | 本地 CSV/TSV/JSON/日志数据探查、指标对比与异常洞察 |
-| **`video`**（视频制作） | `storyboarder`、`frame_reviewer` | 纯净 Base + 本地 VLM (`vision_inspect`, `local_only`) | 视频分镜与口播脚本策划、关键帧与封面视觉审片 |
+| **`coding`** | `scout`, `reviewer`, `tester`, `writer` | `pi_worker` (auto-falls back to `generic_agent` if `pi` is not installed) / `hybrid_two_stage` + `coding_fast/deep` | Code navigation, diff security audits, two-stage unit test attribution (0-model on all-green), isolated worktree fixes with human approval |
+| **`office`** | `doc_assistant`, `sheet_analyst`, `slide_designer`, `slide_reviewer`, `gworkspace_assistant` | `generic_agent` + pure-Node zero-dependency OOXML engine + local VLM + Google Workspace MCP | Reading/generating Word (`.docx`), Excel (`.xlsx`/`.csv` with real formulas), PPT (`.pptx` with speaker notes), local VLM slide visual review, Google Docs/Slides/Sheets collaboration |
+| **`general`** | `tool_runner`, `researcher`, `ui_inspector` | Zero-model deterministic tools / clean base model / local VLM (`local_only`) | Repo snapshots, `rg` search, `office_extract`, filesystem & shell tools, local RAG research, private screenshot UI inspection |
+| **`copywriting`** | `drafter`, `copy_editor` | `generic_agent` + clean base (`general_research`) | Articles, product copy, release notes drafting, proofreading, and structural polishing |
+| **`data-analysis`** | `analyst` | `generic_agent` + `local_rag_retrieve` + clean base | Local CSV/TSV/JSON/log data exploration, metric comparisons, and anomaly insights |
+| **`video`** | `storyboarder`, `frame_reviewer` | Clean base + local VLM (`vision_inspect`, `local_only`) | Video storyboarding & voiceover scripts, keyframe and thumbnail visual review |
 
-- 派发时既支持完整 ID（如 `coding/scout`、`office/slide_designer`），也支持无重名短名（如 `scout`、`slide_designer`）；
-- 用户自定义角色省略 `result_schema` 时自动套用通用 [generic-report.json](./schemas/generic-report.json)，极简编写 `role.yaml` 与 `SOUL.md` 即可热加载生效。
+- Supports both canonical IDs (e.g., `coding/scout`, `office/slide_designer`) and unambiguous short names (e.g., `scout`, `slide_designer`).
+- Custom roles that omit `result_schema` automatically inherit [generic-report.json](./schemas/generic-report.json)—just author a minimal `role.yaml` and `SOUL.md` for hot-reloaded execution.
 
-### 2. 原生零依赖日常办公引擎（Word / Excel / PPT / Google Workspace）
+### 2. Zero-Dependency Native Office Engine (Word / Excel / PPT / Google Workspace)
 
-无需额外安装 Python 或 Office 套件，基于 Node 内置 `node:zlib` 实现防 Zip-Bomb 限流的纯 TypeScript OOXML 引擎（[office-ooxml.ts](./dispatcher/adapters/office-ooxml.ts)）：
+No Python or Office suite required. Built directly on Node's `node:zlib` as a pure TypeScript OOXML engine with zip-bomb rate limiting ([office-ooxml.ts](./dispatcher/adapters/office-ooxml.ts)):
 
-- **确定性提取（`office_extract` & `office_read`）**：自动解析 `.docx`（标题/段落/表格/批注）、`.xlsx`（多工作表/共享字符串/真实公式 `<f>`）、`.pptx`（按顺序解析标题/正文/表格/演讲者备注）及 `.csv`/`.tsv`，既可作为 `tool_runner` 零模型工具直接调用，也可作为 `office/*` 角色前置流水线；
-- **标准 OOXML 二进制生成（`office_create_docx` / `office_create_xlsx` / `office_create_pptx`）**：严格受 `write_access` 策略管控，仅将产物写入 `runs/<run_id>/artifacts/` 并登记 SHA-256，产出文件兼容 Microsoft Office、WPS、LibreOffice、Apple iWork 以及 **Google Docs / Google Sheets / Google Slides** 直接导入；
-- **云端协同与深度扩展**：内置 `google_workspace`、`google_drive`、`office_word`、`office_excel`、`office_ppt` 五大办公 MCP 预设，接入 OAuth 后即可直接在线读写 Google Docs / Slides / Sheets。
+- **Deterministic Extraction (`office_extract` & `office_read`)**: Parses `.docx` (headings/paragraphs/tables/comments), `.xlsx` (multi-sheet/shared strings/real `<f>` formulas), `.pptx` (ordered titles/body/tables/speaker notes), and `.csv`/`.tsv`. Usable directly as a zero-model `tool_runner` tool or as a pre-stage pipeline for `office/*` roles.
+- **Standard OOXML Binary Generation (`office_create_docx` / `office_create_xlsx` / `office_create_pptx`)**: Strictly governed by `write_access` policies; artifacts are written to `runs/<run_id>/artifacts/` with SHA-256 digests and are compatible with Microsoft Office, WPS, LibreOffice, Apple iWork, and direct import into **Google Docs / Google Sheets / Google Slides**.
+- **Cloud Collaboration Presets**: Built-in MCP presets for `google_workspace`, `google_drive`, `office_word`, `office_excel`, and `office_ppt`.
 
-### 3. 原生跨网络远程 MCP 网关与多算力节点联邦
+### 3. Native Cross-Network Remote MCP Gateway & Multi-Node Federation
 
-零第三方代理依赖，内置原生 **Streamable HTTP MCP 网关（`kdk serve`）** 与 **多算力节点联邦调度器**，让异地 IDE、网页端 AI（Gemini Web / Claude Web）与多台异构主机（Mac Apple Silicon + Linux NVIDIA GPU + 办公本）安全协同：
+Zero third-party proxy dependencies. Built-in **Streamable HTTP MCP Gateway (`kdk serve`)** and **Multi-Node Federation Scheduler** securely connect remote IDEs, web AI clients (Gemini Web / Claude Web), and heterogeneous machines (Mac Apple Silicon + Linux NVIDIA GPU + laptops):
 
-- **双端点 + 零管理后台泄漏**：暴露 `/mcp`（完整受控）、`/mcp/ro`（硬只读，隐藏并拦截 `isolated_worktree` 写角色）、`/health` 与 `/federation/info`；管理看板与 `/api/*` 严格返回 `404`，可直接置于 Tailscale Serve / Funnel、cloudflared、Caddy、Nginx 之后；
-- **完整远程鉴权体系**（落盘 `~/.kestreldock/gateway.yaml`，`0600` 权限）：
-  - 主 Bearer Token（`kdk token` 查看、`kdk token rotate` 原子轮换并吊销全部旧会话）；
-  - **2 分钟一次性配对码 `XXXX-XXXX`**（`kdk pair [--read-only]`）；
-  - **OAuth 2.1 PKCE (S256) + 动态客户端注册 + Refresh Token 轮换**（RFC 9728 / 8414 / 7591）；
-- **跨网络纵深安全防护**：
-  - **强制目录白名单（`allowed_workspaces`）**：基于 `realpath` 防软链逃逸，硬拦截 `/etc`、`/proc`、`/sys`、`~/.ssh`、`~/.aws`、`~/.kestreldock` 等敏感路径；
-  - **SSRF 与隐私域守卫**：硬阻断云元数据（`169.254.169.254` 等）、link-local 与公网明文 HTTP；`local_only` 角色仅允许路由至 `trust_zone: private_lan` 节点，严禁发往 `public_cloud` 节点；
-  - **防环与跳数限制**：通过 `X-KestrelDock-Via` / `X-KestrelDock-Hop` 自动识别回环或超过 2 跳请求并返回 `HTTP 508 Loop Detected`；
-- **透明多节点联邦调度**：
-  - 注册多个远端 `kdk` 算力节点后，可通过 `target_node: "auto"` 按各节点实时 `pressure_level`（`normal/warn/critical`）、剩余并发槽位、队列长度与优先级自动负载均衡或过载溢出，也可显式指定 `target_node: "<node_id>"`；
-  - 远端任务自动封装为联邦 `run_id`（`node:<nodeId>::<remoteRunId>`），`get_task`、`wait_for_tasks`（支持混合同时等待本地+远端任务）、`get_artifact`、`cancel_task` 全部透明代理。
+- **Dual Endpoints & Zero Admin Exposure**: Exposes `/mcp` (full controlled access), `/mcp/ro` (hard read-only, hiding and blocking `isolated_worktree` write roles), `/health`, and `/federation/info`. Admin dashboard and `/api/*` strictly return `404` on the gateway port, making it safe behind Cloudflare Tunnel, Tailscale Serve/Funnel, Caddy, or Nginx.
+- **Complete Remote Auth Stack** (persisted in `~/.kestreldock/gateway.yaml` with `0600` permissions):
+  - Master Bearer Token (`kdk token`, atomic rotation + session revocation via `kdk token rotate`);
+  - **2-minute one-time pairing codes `XXXX-XXXX`** (`kdk pair [--read-only]`);
+  - **OAuth 2.1 PKCE (S256) + Dynamic Client Registration + Refresh Token Rotation** (RFC 9728 / 8414 / 7591), plus static Client ID/Secret support (`kdk client create`).
+- **Defense-in-Depth Network Security**:
+  - **Mandatory Workspace Allowlist (`allowed_workspaces`)**: `realpath`-verified against symlink escapes, hard-blocking sensitive paths (`/etc`, `/proc`, `/sys`, `~/.ssh`, `~/.aws`, `~/.kestreldock`, etc.).
+  - **SSRF & Privacy Zone Guard**: Blocks cloud metadata IPs (`169.254.169.254`), link-local addresses, and public plaintext HTTP. `local_only` roles only route to `trust_zone: private_lan` nodes and are never sent to `public_cloud` nodes.
+  - **Loop & Hop Protection**: Detects routing loops or >2 hops via `X-KestrelDock-Via` / `X-KestrelDock-Hop` and returns `HTTP 508 Loop Detected`.
+- **Transparent Multi-Node Federation**:
+  - Register remote `kdk` compute nodes and use `target_node: "auto"` for load-aware routing and thin-hub auto-offloading based on live `pressure_level` (`normal/warn/critical`), free slots, queue depth, and priority—or pin explicitly via `target_node: "<node_id>"`.
+  - Remote runs are transparently wrapped as federated run IDs (`node:<nodeId>::<remoteRunId>`) across `get_task`, `wait_for_tasks` (mixed local + remote), `get_artifact`, and `cancel_task`.
 
-### 4. 标准 MCP 工具接口（9 个工具）
+### 4. Standard MCP Tool Interface (10 Tools)
 
-本地 `stdio`（`kdk mcp`）与跨网络 Streamable HTTP（`kdk serve` -> `/mcp`、`/mcp/ro`）提供完全一致的 9 个标准工具：
+Both local `stdio` (`kdk mcp`) and cross-network Streamable HTTP (`kdk serve` -> `/mcp`, `/mcp/ro`) expose the exact same 10 standard MCP tools:
 
-| MCP 工具 | 用途与关键特性 |
+| MCP Tool | Purpose & Key Capabilities |
 | :--- | :--- |
-| **`list_roles`** | 按分组发现已启用的内置与用户自定义角色（只读端点自动过滤写角色） |
-| **`list_nodes`** | 查看本机与全部联邦算力节点的实时健康、压力等级、并发槽位、能力与延迟 |
-| **`dispatch_task`** | 派发单任务；支持 `target_node`（`"local" \| "auto" \| "<node_id>"`）与 `wait_seconds`（0–25s 长轮询） |
-| **`dispatch_batch`** | 批量派发多个子任务，统一做策略校验、有界并发或跨节点扇出调度 |
-| **`wait_for_tasks`** | 事件驱动批量长轮询（`mode: "any" \| "all"`，`timeout_seconds <= 25`），原生支持本地 + 远端混合 `run_id` |
-| **`get_task`** | 查询任务状态、队列位置、结构化 `result`、审计哈希、运行指标与产物清单（支持联邦 `run_id`） |
-| **`list_tasks`** | 按 `batch_id`、`role` 或 `status` 筛选历史与运行中任务 |
-| **`cancel_task`** | 取消排队任务或终止运行中的整个 Worker 进程组（PGID，支持联邦 `run_id`） |
-| **`get_artifact`** | 按字节偏移分页读取产物（`report.md`、`patch.diff`、`office-extract.md`、`.docx/.xlsx/.pptx` 元信息、`worker.log` 等，支持联邦 `run_id`） |
+| **`list_roles`** | Discover enabled built-in and custom roles by group (read-only endpoints auto-filter write roles) |
+| **`list_nodes`** | Inspect local and federated compute nodes' health, pressure level, active slots, capabilities, and latency |
+| **`manage_project`** | Create, attach, list, inspect, promote (from daily session), archive, or unregister managed projects (`~/.kestreldock/projects.yaml`) |
+| **`dispatch_task`** | Dispatch a single task; supports `project` (Project mode vs. Daily Session), `target_node` (`"local" \| "auto" \| "<node_id>"`), and `wait_seconds` (0–25s long-poll) |
+| **`dispatch_batch`** | Dispatch multiple subtasks in one batch with per-task policy validation, bounded concurrency, or multi-node fan-out |
+| **`wait_for_tasks`** | Event-driven batch long-polling (`mode: "any" \| "all"`, `timeout_seconds <= 25`), supporting mixed local + remote `run_id`s |
+| **`get_task`** | Fetch task status, queue position, structured `result`, audit hashes, metrics, and artifact index (supports federated `run_id`) |
+| **`list_tasks`** | Filter historical and active tasks by `batch_id`, `role`, or `status` |
+| **`cancel_task`** | Cancel a queued task or terminate a running worker's entire process group (`PGID`, supports federated `run_id`) |
+| **`get_artifact`** | Paginated byte-range reads of run artifacts (`report.md`, `patch.diff`, `office-extract.md`, `.docx/.xlsx/.pptx` metadata, `worker.log`, etc., supports federated `run_id`) |
 
-### 5. 全局 MCP 服务池 & 可插拔外部 CLI Worker
+### 5. Global MCP Server Pool & Pluggable External CLI Workers
 
-- **全局 MCP 服务池（`~/.kestreldock/mcp_servers.yaml`）**：一次配置、多角色按最小权限白名单复用，支持 `stdio` 与 `streamable_http`、`${ENV_VAR}` 运行时密钥注入（不落盘明文）、每服务并发信号量与空闲连接回收。内置 **11 个开箱预设**：`google_workspace`、`google_drive`、`office_word`、`office_excel`、`office_ppt`、`context7`、`blender`、`remotion`、`google_flow`、`filesystem`、`fetch`。
-- **可插拔外部 CLI Worker（`~/.kestreldock/workers.yaml`）**：除内置 `pi` 外，内置 **5 大外部智能体预设**（`claude_code`、`codex`、`kimi_code`、`hermes`、`gemini_cli`）并支持自定义 CLI；缺失 `pi` 或外部二进制时自动优雅降级至内置 `generic_agent`（带 workspace 安全工具集），并支持按需开启幂等角色的 `fallback_on_error`。
+- **Global MCP Server Pool (`~/.kestreldock/mcp_servers.yaml`)**: Configure once and share across roles with least-privilege tool allowlists. Supports `stdio` and `streamable_http`, `${ENV_VAR}` runtime secret injection (no plaintext secrets on disk), per-server concurrency semaphores, and idle connection reclamation. Ships with **11 built-in presets**: `google_workspace`, `google_drive`, `office_word`, `office_excel`, `office_ppt`, `context7`, `blender`, `remotion`, `google_flow`, `filesystem`, and `fetch`.
+- **Pluggable External CLI Workers (`~/.kestreldock/workers.yaml`)**: Beyond built-in `pi`, includes **5 external agent presets** (`claude_code`, `codex`, `kimi_code`, `hermes`, `gemini_cli`) plus custom CLI definitions. Gracefully degrades to built-in `generic_agent` when `pi` or external binaries are absent.
 
-### 6. 调度、可靠性、四层抽象与双语 Web 看板
+### 6. Reliability, Verification Hardening, Four-Layer Abstraction & Bilingual Web Dashboard
 
-- **三明治流水线（Gather → Reason → Verify）**：确定性前置收集 → 本地模型聚焦短轮次推理 → 确定性范围检查/单测/Schema 校验（支持自由 Markdown → 严格 JSON 提取）。
-- **缓存亲和与动态背压**：三段式冻结前缀（L1 角色冻结 / L2 仓库快照 / L3 动态任务）+ `(adapter, role, revision)` 亲和出队 + 老化防饥饿 + 内存/显存压力实时降档。
-- **SQLite WAL 崩溃自愈 & OS 沙箱**：启动自动按 `PGID` 清理孤儿进程组并回收残留 worktree；macOS Seatbelt / Linux `bubblewrap` / Docker 隔离；`Writer` 独立 `git worktree`（APFS CoW / Reflink 秒级复用依赖）+ 人工审批合入。
-- **四层跨平台抽象**：`InferenceBackend`（oMLX / vLLM / SGLang / llama.cpp / Ollama）、`Logical Capability`（`coding_fast` / `coding_deep` / `general_research` / `vision_inspect`）、`PlatformProvider`（macOS / Linux / Docker / Generic）、`WorkerAdapter`（`tool_worker` / `pi_worker` / `cli_worker` / `generic_agent` / `hybrid_two_stage`）。
-- **本地双语 Web 观测审批看板（`kdk web`，默认 `127.0.0.1:8787`）**：零外部前端依赖，内置 **中文 / EN** 切换与 4 大视图：**Tasks Monitor**（SSE 实时流 + Diff 审批与 Reviewer 复核）、**Roles & Groups**（可视化角色与 `SOUL.md` 管理）、**MCP Servers**（全局 MCP 池与一键探测）、**Workers**（外部 CLI 智能体管理）。
+- **Sandwich Pipeline (`Gather → Reason → Verify`) & Output Hardening**: Deterministic pre-collection → focused short-turn local reasoning → deterministic scope check / unit tests / JSON Schema validation. Hardened against empty reports, reasoning-token exhaustion, and hallucinated file paths (grounding reported paths and `tester` root causes against real workspace files and git diffs).
+- **Prefix-Cache Affinity & Dynamic Backpressure**: Three-tier frozen prompt prefix (L1 role / L2 repo snapshot / L3 dynamic task) + `(adapter, role, revision)` affinity scheduling + aging anti-starvation + real-time memory/VRAM pressure throttling.
+- **SQLite WAL Crash Recovery & OS Sandboxing**: Startup orphan `PGID` cleanup and stale worktree reclamation; macOS Seatbelt / Linux `bubblewrap` / Docker isolation; `Writer` isolated `git worktree` (APFS CoW / Reflink instant dependency reuse) + human approval merge flow.
+- **Four-Layer Cross-Platform Abstraction**: `InferenceBackend` (oMLX / vLLM / SGLang / llama.cpp / Ollama), `Logical Capability` (`coding_fast` / `coding_deep` / `general_research` / `vision_inspect`), `PlatformProvider` (macOS / Linux / Docker / Generic), and `WorkerAdapter` (`tool_worker` / `pi_worker` / `cli_worker` / `generic_agent` / `hybrid_two_stage`).
+- **Dynamic Runtime Versioning**: Dynamically reads `package.json` version across `/health`, `/federation/info`, MCP handshake, and `/api/status`.
+- **Bilingual Local Web Dashboard (`kdk web`, default `127.0.0.1:8787`)**: Zero external frontend dependencies, redesigned left navigation rail, **Auto / Light / Dark** themes, **中文 / EN** language toggle, and **6 views**:
+  - **Tasks Monitor**: Live SSE stream, Quick Dispatch, Diff approval, Reviewer cross-check, and direct artifact download;
+  - **Projects**: Visual management for creating, attaching, editing, and archiving/deleting project directories;
+  - **Nodes & Remote**: Live compute node health, pressure telemetry, and federation management;
+  - **Roles & Groups**: Visual role policy and `SOUL.md` management;
+  - **MCP Servers**: Global MCP pool configuration and one-click probing;
+  - **Workers**: External CLI agent preset and connectivity management.
 
 ---
 
-## 总体架构
+## Architecture Overview
 
 ```text
-主交互入口：Antigravity / Claude Code / Gemini CLI / Cursor / Kimi CLI / Gemini Web / Claude Web
+Primary Agents: Antigravity / Claude Code / Gemini CLI / Cursor / Kimi CLI / Gemini Web / Claude Web
                      │                                           │
-                     │ 本地 MCP (stdio: kdk mcp)                 │ 跨网络 HTTPS (Streamable HTTP: kdk serve)
-                     │                                           │ OAuth 2.1 (2分钟配对码) / Bearer + /mcp & /mcp/ro
+                     │ Local MCP (stdio: kdk mcp)                │ Cross-Network HTTPS (Streamable HTTP: kdk serve)
+                     │                                           │ OAuth 2.1 (2-min pairing code) / Bearer + /mcp & /mcp/ro
                      ▼                                           ▼
         ┌─────────────────────────────────────────────────────────────────────────┐
-        │   KestrelDock 控制平面（SQLite WAL · 亲和调度 · 目录白名单 · 联邦路由）    │
+        │  KestrelDock Control Plane (SQLite WAL · Affinity · Allowlist · Routing) │
         └──────────┬──────────────────┬──────────────────┬────────────────────────┘
-                   │                  │                  │  跨节点联邦 (target_node=auto|<id>)
-                   ▼                  ▼                  ▼  HTTPS / Tailscale + 508 防环
+                   │                  │                  │  Multi-Node Federation (target_node=auto|<id>)
+                   ▼                  ▼                  ▼  HTTPS / Tailscale + HTTP 508 Loop Guard
          Tool & Office Pool   Worker & VLM Pool   MCP Client Pool     ┌──────────────────────────┐
-         (零模型确定性/OOXML)  (Pi/CLI/Generic)    (Google/Office/3D)  │ 远端 KestrelDock 算力节点 │
+         (0-Model / OOXML)    (Pi/CLI/Generic)    (Google/Office/3D)  │ Remote KestrelDock Nodes │
                    └──────────┬───────┘                               │ • Mac M5 Max (oMLX)      │
                               ▼                                       │ • Linux GPU (vLLM)       │
-             可插拔本地推理引擎（oMLX / vLLM / SGLang / llama.cpp）     └──────────────────────────┘
+             Pluggable Local Inference (oMLX / vLLM / SGLang / llama.cpp) └──────────────────────┘
 ```
 
 ---
 
-## 安装指南
+## Installation
 
-### 前置依赖
+### Prerequisites
 
-- **Node.js `>= 22.5`**（使用内置 `node:sqlite` 与 `node:zlib`，零原生编译依赖）
-- **`git`** 与 **`rg`（ripgrep，可选）**
-- **本地推理引擎**：Apple Silicon 上的 `oMLX`（默认 `http://127.0.0.1:8800/v1`）、Linux GPU 上的 `vLLM / SGLang`，或通用 `llama.cpp / Ollama`
-- **`pi` CLI（可选）**：安装后编码角色优先运行于隔离 `pi` 进程；未安装时自动无缝降级为内置 `generic_agent`（带 workspace 安全工具集），开箱即用
+- **Node.js `>= 22.5`** (uses built-in `node:sqlite` and `node:zlib`, zero native compilation)
+- **`git`** and **`rg` (ripgrep, optional)**
+- **Local Inference Engine**: `oMLX` on Apple Silicon (default `http://127.0.0.1:8800/v1`), `vLLM / SGLang` on Linux GPU, or `llama.cpp / Ollama`
+- **`pi` CLI (optional)**: When installed, coding roles run in isolated `pi` processes; otherwise seamlessly falls back to built-in `generic_agent`
 
-### 方式一：从 GitHub Release 直接安装
+### Option 1: Install Directly from GitHub Release
 
 ```bash
-npm i -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.2.0/kestreldock-0.2.0.tgz
+npm i -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.3.3/kestreldock-0.3.3.tgz
 ```
 
-### 方式二：从源码安装（推荐，获取最新日常办公与跨网联邦特性）
+### Option 2: Install from Source (Recommended)
 
 ```bash
 git clone https://github.com/ShawnZhang82/KestrelDock.git
@@ -136,7 +148,7 @@ npm run build
 npm link
 ```
 
-验证安装：
+Verify installation:
 
 ```bash
 kdk status
@@ -146,65 +158,66 @@ kdk roles
 
 ---
 
-## 配置推理引擎与硬件 Profile
+## Inference Engine & Hardware Profiles
 
-内置三套开箱即用的跨平台 Profile，位于 [dispatcher/config/profiles/](./dispatcher/config/profiles/)：
+Three cross-platform profiles are built in under [dispatcher/config/profiles/](./dispatcher/config/profiles/):
 
-| Profile 名称 | 适用平台与引擎 | 说明 |
+| Profile Name | Platform & Engine | Description |
 | :--- | :--- | :--- |
-| `auto` *(默认)* | 自动识别当前设备硬件与操作系统 | Apple Silicon → `mac-m5max-128g-omlx`；Linux NVIDIA → `linux-nvidia-vllm`；其余 → `cross-platform-llamacpp` |
-| `mac-m5max-128g-omlx` | macOS Apple Silicon + oMLX (`127.0.0.1:8800`) | Seatbelt 沙箱 + APFS CoW + `memory_pressure` |
-| `linux-nvidia-vllm` | Linux + NVIDIA GPU + vLLM (`127.0.0.1:8000`) | `bubblewrap` 沙箱 + Reflink + `nvidia-smi` NVML |
-| `cross-platform-llamacpp` | 通用跨平台 + llama.cpp (`127.0.0.1:8080`) | 通用工作区与资源监控 |
+| `auto` *(default)* | Auto-detects host hardware & OS | Apple Silicon → `mac-m5max-128g-omlx`; Linux NVIDIA → `linux-nvidia-vllm`; others → `cross-platform-llamacpp` |
+| `mac-m5max-128g-omlx` | macOS Apple Silicon + oMLX (`127.0.0.1:8800`) | Seatbelt sandbox + APFS CoW + `memory_pressure` |
+| `linux-nvidia-vllm` | Linux + NVIDIA GPU + vLLM (`127.0.0.1:8000`) | `bubblewrap` sandbox + Reflink + `nvidia-smi` NVML |
+| `cross-platform-llamacpp` | Cross-platform + llama.cpp (`127.0.0.1:8080`) | Generic workspace & resource telemetry |
 
-- **本机自定义覆盖**：在 `dispatcher/config/profiles/` 下创建 `<profile>.local.yaml`（已被 `.gitignore` 忽略）修改 `base_url`、`model_id`、`adapter` 或并发数；
-- **环境变量/参数切换**：`KESTRELDOCK_PROFILE=<profile>` 或命令行 `--profile <profile>`。
+- **Local Override**: Create `<profile>.local.yaml` under `dispatcher/config/profiles/` (gitignored) to customize `base_url`, `model_id`, `adapter`, or concurrency.
+- **Switch via Env / CLI**: `KESTRELDOCK_PROFILE=<profile>` or `--profile <profile>`.
 
 ---
 
-## 接入主 Agent 客户端
+## Connecting Primary Agent Clients
 
-### 本地一键接入（stdio，安全合并配置）
+### One-Line Local Setup (`stdio`, Safe Config Merge)
 
-| 目标客户端 | 一行接入命令 | 写入位置 / 方式 |
+| Target Client | One-Line Command | Config Target |
 | :--- | :--- | :--- |
-| **Antigravity** | `kdk install antigravity` | 生成原生插件 `~/.gemini/config/plugins/kestreldock/`（含 MCP + Skill + Rule） |
-| **Gemini CLI** | `kdk install gemini` | 安全合并至 `~/.gemini/settings.json` |
-| **Claude Code** | `kdk install claude` | 安全合并至 `~/.claude.json` |
-| **Cursor** | `kdk install cursor` | 安全合并至 `~/.cursor/mcp.json` |
-| **Kimi CLI** | `kdk install kimi` | 安全合并至 `~/.kimi/mcp.json` |
-| **通用全局 MCP** | `kdk install mcp` | 安全合并至 `~/.gemini/config/mcp_config.json` |
+| **Antigravity** | `kdk install antigravity` | Generates native plugin `~/.gemini/config/plugins/kestreldock/` (MCP + Skill + Rule) |
+| **Gemini CLI** | `kdk install gemini` | Safely merges into `~/.gemini/settings.json` |
+| **Claude Code** | `kdk install claude` | Safely merges into `~/.claude.json` |
+| **Cursor** | `kdk install cursor` | Safely merges into `~/.cursor/mcp.json` |
+| **Kimi CLI** | `kdk install kimi` | Safely merges into `~/.kimi/mcp.json` |
+| **Generic Global MCP** | `kdk install mcp` | Safely merges into `~/.gemini/config/mcp_config.json` |
 
-- 预演不落盘：`kdk install <target> --dry-run` · 安全卸载：`kdk uninstall <target>`
+- Dry run without writing: `kdk install <target> --dry-run` · Clean uninstall: `kdk uninstall <target>`
 
-### 跨网络接入（Streamable HTTP + OAuth 2.1 / Bearer）
+### Cross-Network Setup (Streamable HTTP + OAuth 2.1 / Bearer)
 
-在算力机启动 `kdk serve` 并配合 Cloudflare Tunnel / Tailscale Serve / Funnel 或 Caddy / Nginx 暴露 HTTPS 后：
-- **OAuth 2.1 动态注册 / 2 分钟配对码（Gemini Web / Claude Web / VS Code）**：填入 `https://<your-host>/mcp`（或只读 `https://<your-host>/mcp/ro`），在算力机执行 `kdk pair` 获取 2 分钟一次性配对码 `XXXX-XXXX` 完成浏览器授权；
-- **OAuth Client ID + Client Secret（Gemini Web 静态客户端模式）**：执行 `kdk client create --name gemini-web` 生成持久化 `Client ID` 与 `Client Secret`（同时兼容 `authorization_code` 有/无 PKCE、`client_credentials`、`client_secret_basic`、`client_secret_post`）；
-- **Bearer 客户端（Claude Code / Cursor / Gemini CLI / 另一台 `kdk`）**：添加请求头 `Authorization: Bearer <kdk token>` 即可直连。
+Start `kdk serve` on your host and expose HTTPS via Cloudflare Tunnel, Tailscale Serve/Funnel, Caddy, or Nginx:
 
-> **多设备自动节点身份**：每台设备首次启动时自动根据本机硬件/OS 指纹生成唯一 `node_id`（`<hostname>-<6位指纹>`）并自动匹配硬件 Profile，即使将 `~/.kestreldock` 复制到另一台机器也会因设备指纹变化自动重生成，避免节点冲突。
+- **OAuth 2.1 Dynamic Registration / 2-Min Pairing Code (Gemini Web / Claude Web / VS Code)**: Point to `https://<your-host>/mcp` (or read-only `https://<your-host>/mcp/ro`), run `kdk pair` on the host, and enter the one-time `XXXX-XXXX` pairing code in the browser.
+- **OAuth Client ID + Client Secret (Gemini Web Static Client Mode)**: Run `kdk client create --name gemini-web` to generate persistent credentials (supports `authorization_code` with/without PKCE, `client_credentials`, `client_secret_basic`, and `client_secret_post`).
+- **Bearer Clients (Claude Code / Cursor / Gemini CLI / Peer `kdk`)**: Pass header `Authorization: Bearer <kdk token>`.
+
+> **Automatic Per-Device Node Identity**: On first launch, each machine derives a unique `node_id` (`<hostname>-<6-char-hash>`) from its hardware/OS fingerprint and auto-selects its matching profile, preventing ID collisions even if `~/.kestreldock` is copied across machines.
 
 ---
 
-## 跨网络网关与多算力节点联邦指南
+## Remote Gateway & Multi-Node Federation Guide
 
-> **推荐生产架构**：**Cloudflare Tunnel（唯一公网 HTTPS Hub 入口）+ Tailscale（私有 WireGuard 算力 Mesh 内网）**。完整网络架构图、DNS/Tunnel/Tailscale 步进部署、`systemd` 常驻配置与排障手册请参阅 **[docs/CLOUDFLARE_TAILSCALE_HUB.md](./docs/CLOUDFLARE_TAILSCALE_HUB.md)**。
+> **Recommended Production Architecture**: **Cloudflare Tunnel (single public HTTPS Hub entry) + Tailscale (private WireGuard compute mesh)**. See **[docs/CLOUDFLARE_TAILSCALE_HUB.md](./docs/CLOUDFLARE_TAILSCALE_HUB.md)** for full architecture diagrams, DNS/Tunnel/Tailscale setup, `systemd` services, and troubleshooting.
 
 ```text
-Gemini Web ──HTTPS──▶ Cloudflare Tunnel (kdkhub.example.com) ──▶ 云 VPS kdk-hub (唯一入口 · 零公网端口)
+Gemini Web ──HTTPS──▶ Cloudflare Tunnel (kdkhub.example.com) ──▶ Cloud VPS kdk-hub (Single Entry · Zero Open Ports)
                                                                        │
-                                                            Tailscale WireGuard 内网 (100.64.0.0/10)
+                                                            Tailscale WireGuard Mesh (100.64.0.0/10)
                                                               ┌────────┴────────┐
                                                               ▼                 ▼
                                                      mac-m5 (Apple M5 Max)  gpu-vllm (Linux NVIDIA)
 ```
 
-### 1. 启动 Hub 与算力节点远程网关
+### 1. Start Hub & Compute Node Gateways
 
 ```bash
-# 方式 A：唯一公网 Hub 节点（绑定 127.0.0.1:8790，由 Cloudflare Tunnel 暴露公网 HTTPS）
+# Option A: Single Public Hub Node (bind 127.0.0.1:8790, exposed via Cloudflare Tunnel)
 kdk serve \
   --host 127.0.0.1 \
   --port 8790 \
@@ -212,87 +225,87 @@ kdk serve \
   --allow-workspace /path/to/codeworks \
   --public-url https://kdkhub.example.com
 
-# 方式 B：Tailscale 内网算力节点（仅绑定自身 Tailscale IP，零公网暴露，自动识别设备硬件与 Profile）
+# Option B: Private Tailscale Compute Node (bind Tailscale IP only, zero public exposure)
 kdk serve \
   --host 100.97.160.99 \
   --port 8790 \
   --node-id mac-m5 \
   --allow-workspace /Users/yourname/workspace
 
-# 凭据、OAuth Client 与配对管理
-kdk client create --name gemini-web   # 生成持久化 OAuth Client ID + Client Secret（支持 --read-only）
-kdk client list                       # 查看已创建的 OAuth 客户端
-kdk client revoke <client_id>         # 吊销 OAuth 客户端及其全部会话
-kdk pair                              # 生成 2 分钟一次性全权限配对码
-kdk pair --read-only                  # 生成 2 分钟一次性只读配对码（硬禁止写角色）
-kdk token                             # 查看主 Bearer Token
-kdk token rotate                      # 原子轮换主 Token 并立即吊销全部已签发会话
+# Credentials, OAuth Clients & Pairing
+kdk client create --name gemini-web   # Create persistent OAuth Client ID + Secret (supports --read-only)
+kdk client list                       # List OAuth clients
+kdk client revoke <client_id>         # Revoke an OAuth client and all active sessions
+kdk pair                              # Generate a 2-minute full-access pairing code
+kdk pair --read-only                  # Generate a 2-minute read-only pairing code
+kdk token                             # View master Bearer Token
+kdk token rotate                      # Atomically rotate master Token and revoke all prior sessions
 ```
 
-### 2. 注册多台算力节点并联合调度
+### 2. Register Remote Compute Nodes & Federate Tasks
 
 ```bash
-# 在 kdk-hub 上通过 Tailscale 内网注册异构算力节点（Token 支持 ${ENV_VAR} 占位符，不落盘明文）
+# Register heterogeneous compute nodes on kdk-hub via Tailscale (${ENV_VAR} keeps tokens out of plaintext files)
 kdk node add mac-m5   --url http://100.97.160.99:8790  --token '${MAC_M5_TOKEN}' --trust-zone private_lan --priority 10 --tags macos,omlx,vision
 kdk node add gpu-vllm --url http://100.97.160.88:8790  --token '${GPU_TOKEN}'    --trust-zone private_lan --priority 20 --tags linux,nvidia,vllm
 kdk node add nas-ro   --url http://100.97.160.77:8790  --token '${NAS_TOKEN}'    --trust-zone private_lan --readonly --workspace /volume1/docs
 
-# 实时探测全部节点的在线状态、内存/显存压力、活跃槽位与延迟
+# Probe online health, memory/VRAM pressure, active slots, and latency
 kdk node list
 kdk node test mac-m5
 
-# 自动负载均衡与 Thin-Hub 自动卸载（Hub 无本地模型或高压满槽时自动透明路由至空闲算力节点）
-kdk dispatch --role coding/scout --node auto --task "梳理核心模块依赖" --sync
+# Load-aware routing & Thin-Hub auto-offload (automatically routes to idle compute nodes when hub has no local LLM or is saturated)
+kdk dispatch --role coding/scout --node auto --task "Map core module dependencies" --sync
 
-# 显式指定算力节点（返回的 run_id 为 node:<id>::<run_id>，支持透明查询/拉取产物/取消）
-kdk dispatch --role office/slide_designer --node mac-m5 --task "基于产品文档制作汇报 PPT" --sync
+# Explicit node targeting (returns federated run_id: node:<id>::<run_id>)
+kdk dispatch --role office/slide_designer --node mac-m5 --task "Build executive deck from product spec" --sync
 ```
 
 ---
 
-## CLI 常用命令速查
+## CLI Quick Reference
 
-### 日常办公工作流（`office` 角色组）
+### Daily Office Workflows (`office` Group)
 
 ```bash
-# 零模型提取本地 Word / Excel / PPT / CSV 内容
-kdk dispatch --role tool_runner --tool office_extract --paths report.docx,budget.xlsx,deck.pptx --task "提取办公文档" --sync
+# Zero-model extraction of local Word / Excel / PPT / CSV files
+kdk dispatch --role tool_runner --tool office_extract --paths report.docx,budget.xlsx,deck.pptx --task "Extract office documents" --sync
 
-# Word / Excel / PPT 读写与产物生成（产物自动保存到 runs/<run_id>/artifacts/）
-kdk dispatch --role office/doc_assistant        --task "整理会议纪要并生成正式 Word 报告" --paths notes.md --sync
-kdk dispatch --role office/sheet_analyst        --task "分析季度销售表并输出带 SUM 公式的汇总 Excel" --paths sales.xlsx --sync
-kdk dispatch --role office/slide_designer       --task "基于方案制作 8 页汇报 PPT 并附演讲备注" --paths spec.docx --sync
-kdk dispatch --role office/slide_reviewer       --task "本地检查导出幻灯片截图的排版与可读性" --paths slide1.png --sync
-kdk dispatch --role office/gworkspace_assistant --task "整理为 Google Docs / Slides 协作稿并导出可导入文件" --paths brief.md --sync
+# Office authoring & generation (artifacts saved to runs/<run_id>/artifacts/)
+kdk dispatch --role office/doc_assistant        --task "Summarize meeting notes into a formal Word report" --paths notes.md --sync
+kdk dispatch --role office/sheet_analyst        --task "Analyze quarterly sales and output summary Excel with SUM formulas" --paths sales.xlsx --sync
+kdk dispatch --role office/slide_designer       --task "Create an 8-slide briefing PPT with speaker notes" --paths spec.docx --sync
+kdk dispatch --role office/slide_reviewer       --task "Inspect exported slide screenshots for layout and readability" --paths slide1.png --sync
+kdk dispatch --role office/gworkspace_assistant --task "Prepare Google Docs / Slides draft and export importable files" --paths brief.md --sync
 ```
 
-### 通用零模型工具箱 & 云端指导本地开发自定义工具（`tool_runner`）
+### Universal Zero-Model Toolbox & Cloud-Guided Local Tool Development (`tool_runner`)
 
-即使节点未安装任何本地大模型（Thin-Hub 模式），云端主模型（如 Gemini Web）仍可通过 `tool_runner` 安全完成通用本地操作，甚至**现场编写、语法检查并注册新的可复用本地工具**（持久化在 `~/.kestreldock/tools/`）：
+Even on a Thin-Hub with no local LLM, cloud primary agents can safely perform local operations via `tool_runner`, including **authoring, syntax-checking, and registering reusable local tools** (persisted in `~/.kestreldock/tools/`):
 
-- **只读探索 & 环境感知**（`/mcp` 与 `/mcp/ro` 均可用）：`sys_info`（探测本机 OS/CPU/内存/磁盘及可用运行时）、`fs_list`、`fs_read`、`fs_find`、`repo_snapshot`、`rg_search`、`git_diff_bundle`、`local_rag_retrieve`、`office_extract`、`custom_tool_list`
-- **零模型 OOXML 直出**：`office_create_pptx`、`office_create_docx`、`office_create_xlsx`
-- **受控写入 & 终端执行**（仅全权限 `/mcp`，自动受 `allowed_workspaces` 与高危命令拦截保护，`/mcp/ro` 硬禁止）：`fs_write`、`fs_edit`、`fs_mkdir`、`shell_exec`
-- **云端指导本地自扩展工具**：`custom_tool_create`（支持 `node`/`python`/`bash`，自动执行语法校验）、`custom_tool_run`（通过 `$KDK_TOOL_ARGS` / `stdin` 传参，脚本写入 `$KDK_ARTIFACTS_DIR` 的任意文件自动登记为可下载产物）、`custom_tool_delete`（CLI 可用 `kdk tool list|show|remove` 管理）
+- **Read-Only Exploration & System Inspection** (`/mcp` & `/mcp/ro`): `sys_info`, `fs_list`, `fs_read`, `fs_find`, `repo_snapshot`, `rg_search`, `git_diff_bundle`, `local_rag_retrieve`, `office_extract`, `custom_tool_list`
+- **Zero-Model OOXML Generation**: `office_create_pptx`, `office_create_docx`, `office_create_xlsx`
+- **Controlled Write & Shell Execution** (full `/mcp` only, protected by `allowed_workspaces` and destructive-command guards; hard-blocked on `/mcp/ro`): `fs_write`, `fs_edit`, `fs_mkdir`, `shell_exec`
+- **Cloud-Guided Custom Local Tools**: `custom_tool_create` (`node`/`python`/`bash` with automatic syntax check), `custom_tool_run` (passes args via `$KDK_TOOL_ARGS` / `stdin`, auto-collects artifacts written to `$KDK_ARTIFACTS_DIR`), `custom_tool_delete` (CLI: `kdk tool list|show|remove`)
 
-### 统一数据、日常会话与项目双模式目录（`~/.kestreldock/`）
+### Unified Data Layout: Daily Session vs. Project Dual-Mode (`~/.kestreldock/`)
 
-KestrelDock 将工作流明确分为 **日常会话（Daily Session）** 与 **项目（Project）** 两类，所有配置与默认数据统一保存在 **`~/.kestreldock/`**：
+KestrelDock separates workflows into **Daily Sessions** and **Projects**, consolidating all configuration and default data under **`~/.kestreldock/`**:
 
-- **日常会话模式**（默认，`dispatch_task` 不传 `project`）：
-  - `~/.kestreldock/outputs/YYYY-MM-DD/<run_id>_<文件名>`：临时任务产出物（`.pptx` / `.docx` / `.xlsx` / `.svg` / `.md` / `.log` 等）按日期归档；
-  - `~/.kestreldock/conversations/YYYY-MM-DD/<run_id>.md`：单次对话/任务摘要与产出物路径记录；
-- **项目模式**（通过 MCP `manage_project` 或 CLI `kdk project` 创建/绑定，并在 `dispatch_task` 中传 `project: "<id>"`）：
-  - **自动新建项目**：默认创建在 **`~/.kestreldock/projects/<project_id>/`**（也可指定自定义目录路径）；
-  - **绑定已有目录**：将任意在白名单内的已有项目目录（本地或远端算力节点如 `mac-m5`）登记到 `~/.kestreldock/projects.yaml`；
-  - **项目内沉淀**：交付物自动落入 `<project_dir>/outputs/`，项目会话记录存入 `<project_dir>/.kdk/conversations/`，并自动维护共享上下文 `<project_dir>/.kdk/PROJECT.md`（跨 Gemini / ChatGPT / Claude 无缝续接同一项目），还支持将日常会话一键升级为项目（`promote`）；
-- **全局审计与配置**：`~/.kestreldock/runs/`、`tools/`、`roles/`、`gateway.yaml`、`nodes.yaml`、`projects.yaml`；
-- 常用命令：`kdk outputs` · `kdk project list | add | create | attach | show | edit | promote | archive | unarchive | delete`（也可在 `kdk web` 的 **「项目目录 / Projects」** 页面可视化新增、挂载、编辑与删除）。
+- **Daily Session Mode** (default when `dispatch_task` omits `project`):
+  - `~/.kestreldock/outputs/YYYY-MM-DD/<run_id>_<filename>`: Ad-hoc deliverables archived by date;
+  - `~/.kestreldock/conversations/YYYY-MM-DD/<run_id>.md`: Per-run summary and output paths.
+- **Project Mode** (managed via MCP `manage_project` or CLI `kdk project`, bound via `project: "<id>"` in `dispatch_task`):
+  - **Managed Projects**: Auto-created under **`~/.kestreldock/projects/<project_id>/`** (or custom path);
+  - **Attached Directories**: Register existing allowlisted directories (local or on remote nodes like `mac-m5`) in `~/.kestreldock/projects.yaml`;
+  - **Project Persistence**: Deliverables archive to `<project_dir>/outputs/`, project logs to `<project_dir>/.kdk/conversations/`, and shared context to `<project_dir>/.kdk/PROJECT.md` (seamless continuity across Gemini / ChatGPT / Claude). Supports promoting a daily session into a project (`promote`).
+- **Global Audit & Config**: `~/.kestreldock/runs/`, `tools/`, `roles/`, `gateway.yaml`, `nodes.yaml`, `projects.yaml`.
+- **Common Commands**: `kdk outputs` · `kdk project list | add | create | attach | show | edit | promote | archive | unarchive | delete` (also manageable visually in the `kdk web` **Projects** view).
 
-### 编程开发与受控审批流（`coding` & `general` 角色组）
+### Coding & Controlled Approval Workflow (`coding` & `general` Groups)
 
 ```bash
-# 确定性工具 & 只读探索/审查 & 两段式测试 & 本地多模态检查
+# Deterministic tools, read-only exploration/review, two-stage testing & local VLM inspection
 kdk dispatch --role tool_runner  --tool repo_snapshot --task "Snapshot repo" --sync
 kdk dispatch --role tool_runner  --tool rg_search --pattern PolicyViolationError --task "Search error class" --sync
 kdk dispatch --role scout        --task "Locate policy validation entry points" --paths dispatcher/core --sync
@@ -301,39 +314,39 @@ kdk dispatch --role tester       --task "Run project unit tests" --sync
 kdk dispatch --role researcher   --task "Summarize four-layer abstraction" --paths docs/ARCHITECTURE.md --sync
 kdk dispatch --role ui_inspector --task "Check layout issues" --paths screenshots/error.png --sync
 
-# 受控 Writer 隔离修改与人工审批合入
+# Controlled Writer isolated edits & human approval merge
 kdk dispatch --role writer --task "Fix bug in src/foo.ts" --paths src/foo.ts --sync
-kdk diff <run_id>                   # 预览 patch.diff 与改动文件
-kdk review-patch <run_id>           # 派发 Reviewer 对隔离 worktree 交叉复核
-kdk approve <run_id> --note "LGTM"  # 预演无冲突后合入主工作区并清理 worktree
-kdk reject <run_id> --note "Discard"# 拒绝并销毁隔离 worktree（主工作区零触碰）
+kdk diff <run_id>                    # Preview patch.diff and changed files
+kdk review-patch <run_id>            # Dispatch Reviewer to cross-check the isolated worktree
+kdk approve <run_id> --note "LGTM"   # Dry-run conflict check, merge into main workspace, clean worktree
+kdk reject <run_id> --note "Discard" # Reject and destroy isolated worktree (main workspace untouched)
 ```
 
-### 角色组、MCP 服务池、外部 Worker 与运维
+### Role Groups, MCP Pool, External Workers & Operations
 
 ```bash
-# 角色与分组维护（保存于 ~/.kestreldock/roles/，不影响源码）
+# Role & group management (stored in ~/.kestreldock/roles/, upgrade-safe)
 kdk group list
 kdk roles --group office
-kdk group create marketing --title "市场营销" --description "活动策划与推广"
-kdk role create marketing/campaign_planner --adapter generic_agent --capability general_research --description "规划推广活动"
+kdk group create marketing --title "Marketing" --description "Campaign planning & copy"
+kdk role create marketing/campaign_planner --adapter generic_agent --capability general_research --description "Plan marketing campaigns"
 kdk role validate
 
-# 全局 MCP 服务池（一次配置，多角色按白名单复用）
+# Global MCP server pool (configure once, allowlist per role)
 kdk mcp-server presets
 kdk mcp-server add google_workspace --preset google_workspace
 kdk mcp-server add office_excel --preset office_excel
 kdk mcp-server add blender --preset blender
 kdk mcp-server test google_workspace
-kdk role create video/blender_artist --mcp blender:get_scene_info,get_viewport_screenshot --description "Blender 3D 助手"
+kdk role create video/blender_artist --mcp blender:get_scene_info,get_viewport_screenshot --description "Blender 3D assistant"
 
-# 外部 CLI Worker 管理（Claude Code / Codex / Kimi Code / Hermes / Gemini CLI）
+# External CLI Workers (Claude Code / Codex / Kimi Code / Hermes / Gemini CLI)
 kdk worker presets
 kdk worker add claude_code --preset claude_code
 kdk worker test claude_code
-kdk role create coding/claude_architect --worker claude_code --data-policy cloud_allowed --description "Claude Code 架构专家"
+kdk role create coding/claude_architect --worker claude_code --data-policy cloud_allowed --description "Claude Code architecture specialist"
 
-# 任务追踪、Web 看板与硬件性能标定
+# Task tracking, Web dashboard & hardware benchmarking
 kdk tasks --limit 20
 kdk logs <run_id> -f
 kdk cancel <run_id>
@@ -343,30 +356,30 @@ kdk benchmark --suite all --concurrency 1,2,4
 
 ---
 
-## 开发、测试与自动发布
+## Development, Testing & Release Automation
 
 ```bash
-# 离线全量单元测试（覆盖策略防覆盖、SQLite WAL、崩溃自愈、并发背压、沙箱、Tester、Writer 审批、Office OOXML、远程 OAuth 2.1 与多节点联邦）
+# Full offline unit & integration tests (policy immutability, SQLite WAL, crash recovery, backpressure, sandbox, Tester, Writer approval, Office OOXML, OAuth 2.1, multi-node federation, reviewer hardening)
 npm test
 
-# 真机端到端冒烟测试（需本地 oMLX 在线）
+# Live end-to-end smoke tests (requires local oMLX online)
 npm run test:live
 
-# 启用本地 pre-commit 钩子（每次 commit 自动执行 typecheck + build）
+# Install local pre-commit hook (runs typecheck + build on every commit)
 npm run hooks:install
 
-# 一键校验并提交推送（typecheck -> npm test -> npm pack --dry-run -> commit -> push）
+# One-command verify, commit & push (typecheck -> npm test -> npm pack --dry-run -> commit -> push)
 npm run ship -- "feat: your change summary"
 
-# 一键升版打 Tag 并触发 GitHub Release 自动编译打包发布（生成 .tgz 与 SHA256SUMS.txt）
-npm run release -- patch   # 可选 patch | minor | major | 0.3.0；支持 --dry-run 预演
+# Bump version, tag & trigger GitHub Release workflow (.tgz + SHA256SUMS.txt)
+npm run release -- patch   # patch | minor | major | 0.3.4; supports --dry-run
 ```
 
 ---
 
-## 相关文档
+## Related Documentation
 
-- **[docs/CLOUDFLARE_TAILSCALE_HUB.md](./docs/CLOUDFLARE_TAILSCALE_HUB.md)** — Cloudflare Tunnel（唯一公网 Hub 入口）+ Tailscale（私有算力 Mesh）网络架构与完整部署指南
-- **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)** — KestrelDock 完整架构设计方案 v3.0
-- **[docs/PHASE0_BASELINE.md](./docs/PHASE0_BASELINE.md)** — Mac M5 Max 128GB + oMLX (`Qwen4-35B-A3B`) 实机基准标定数据
-- **[docs/AGENT_SKILL.md](./docs/AGENT_SKILL.md)** — 主 Agent 协同调度 Skill（多客户端单一事实源）
+- **[docs/CLOUDFLARE_TAILSCALE_HUB.md](./docs/CLOUDFLARE_TAILSCALE_HUB.md)** — Cloudflare Tunnel (single public Hub entry) + Tailscale (private compute mesh) architecture and deployment guide
+- **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)** — Full KestrelDock Architecture Design v3.0
+- **[docs/PHASE0_BASELINE.md](./docs/PHASE0_BASELINE.md)** — Mac M5 Max 128GB + oMLX (`Qwen4-35B-A3B`) hardware baseline benchmarks
+- **[docs/AGENT_SKILL.md](./docs/AGENT_SKILL.md)** — Primary Agent orchestration Skill (single source of truth across clients)
