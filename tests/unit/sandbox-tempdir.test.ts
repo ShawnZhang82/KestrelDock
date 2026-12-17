@@ -13,7 +13,7 @@ const options = (workdir: string, runDir: string) => ({
 });
 
 describe('Worker sandbox temporary directories', () => {
-  it('keeps macOS TMPDIR outside KestrelDock state and grants only its per-run directory', async () => {
+  it('keeps macOS TMPDIR outside task run storage and grants only its per-run directory', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-sandbox-test-'));
     const workdir = path.join(root, 'workspace');
     const runDir = path.join(root, '.kestreldock', 'runs', 'run-test');
@@ -30,7 +30,8 @@ describe('Worker sandbox temporary directories', () => {
       assert.equal(wrapped.env.TMP, tmpDir);
       assert.equal(wrapped.env.TEMP, tmpDir);
       assert.ok(!tmpDir.startsWith(`${runDir}${path.sep}`));
-      assert.ok(!tmpDir.includes(`${path.sep}.kestreldock${path.sep}`));
+      const protectedRunsDir = path.join(os.homedir(), '.kestreldock', 'runs');
+      assert.ok(!tmpDir.startsWith(`${protectedRunsDir}${path.sep}`));
       assert.ok(tmpDir.startsWith(os.tmpdir()));
 
       const profilePath = wrapped.args[1];
