@@ -14,6 +14,7 @@ import type {
   SandboxWrappedCommand,
 } from '../core/types.js';
 import { GitWorktreeWorkspaceProvider, sanitizeWorkerEnv } from './generic.js';
+import { canonicalizeSandboxPaths } from './sandbox-paths.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -22,8 +23,7 @@ export function buildBwrapArgs(
   args: string[],
   options: SandboxWrapOptions,
 ): string[] {
-  const workdir = path.resolve(options.workdir);
-  const runDir = path.resolve(options.runDir);
+  const { workdir, runDir } = canonicalizeSandboxPaths(options.workdir, options.runDir);
   const writableWorkdir =
     options.profile === 'worktree_rw_no_net' ||
     options.profile === 'workspace_test_no_net';
@@ -41,6 +41,9 @@ export function buildBwrapArgs(
     '--proc',
     '/proc',
     '--tmpfs',
+    '/tmp',
+    '--chmod',
+    '1777',
     '/tmp',
     '--bind',
     runDir,
@@ -105,7 +108,9 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
         TEMP: sandboxTmp,
       }),
       sandboxed: true,
-      sandboxType: `linux_bwrap:${options.profile}`,
+      // Bubblewrap isolates filesystem/process namespaces but intentionally retains host networking
+      // so local model backends remain reachable over loopback. This is not a no-network sandbox.
+      sandboxType: `linux_bwrap_host_network:${options.profile}`,
     };
   }
 }

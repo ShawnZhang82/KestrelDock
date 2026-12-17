@@ -214,24 +214,25 @@ export class CliWorkerAdapter implements WorkerAdapter {
       sandboxCleanup = wrapped.cleanup;
     }
 
-    ctx.onEvent({
-      type: 'cli_worker_start',
-      workerId: worker.id,
-      command: worker.command,
-      sandboxed,
-      sandboxType,
-    });
-
-    const workerLogPath = path.join(ctx.runDir, 'worker.log');
-    const logStream = createRotatingLogStream(workerLogPath);
-    logStream.write(
-      `[cli_worker:${worker.id}] exec=${resolvedBin} prompt_mode=${worker.prompt_mode} output_mode=${worker.output_mode}\n`,
-    );
-
+    let logStream: ReturnType<typeof createRotatingLogStream> | undefined;
     let stdoutBuf = '';
     let stderrBuf = '';
 
     try {
+      ctx.onEvent({
+        type: 'cli_worker_start',
+        workerId: worker.id,
+        command: worker.command,
+        sandboxed,
+        sandboxType,
+      });
+
+      const workerLogPath = path.join(ctx.runDir, 'worker.log');
+      const activeLogStream = createRotatingLogStream(workerLogPath);
+      logStream = activeLogStream;
+      activeLogStream.write(
+        `[cli_worker:${worker.id}] exec=${resolvedBin} prompt_mode=${worker.prompt_mode} output_mode=${worker.output_mode}\n`,
+      );
       const exitCode = await new Promise<number>((resolve, reject) => {
         const child = spawn(spawnCmd, spawnArgs, {
           cwd: ctx.workspace.workdir,
@@ -263,13 +264,13 @@ export class CliWorkerAdapter implements WorkerAdapter {
         child.stdout.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
           stdoutBuf += text;
-          logStream.write(text);
+          activeLogStream.write(text);
         });
 
         child.stderr.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
           stderrBuf += text;
-          logStream.write(`[stderr] ${text}`);
+          activeLogStream.write(`[stderr] ${text}`);
         });
 
         child.on('error', (err) => {
@@ -342,7 +343,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
         sandboxType,
       };
     } finally {
-      logStream.end();
+      logStream?.end();
       if (sandboxCleanup) {
         await sandboxCleanup();
       }

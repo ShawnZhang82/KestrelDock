@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,24 +46,36 @@ describe('Phase 4: Cross-platform Providers, Researcher, and Multimodal UI Inspe
     await fsp.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('constructs strict Linux bubblewrap args for readonly vs writable profiles', () => {
+  it('constructs strict Linux bubblewrap args for readonly vs writable profiles', async () => {
+    const roWorkdir = path.join(tmpDir, 'repo');
+    const roRunDir = path.join(tmpDir, 'runs', 'run_1');
+    const rwWorkdir = path.join(tmpDir, 'worktree');
+    const rwRunDir = path.join(tmpDir, 'runs', 'run_2');
+    await Promise.all([
+      fsp.mkdir(roWorkdir, { recursive: true }),
+      fsp.mkdir(roRunDir, { recursive: true }),
+      fsp.mkdir(rwWorkdir, { recursive: true }),
+      fsp.mkdir(rwRunDir, { recursive: true }),
+    ]);
     const roArgs = buildBwrapArgs('pi', ['--mode', 'json'], {
       profile: 'readonly_local_only',
-      workdir: '/srv/repo',
-      runDir: '/srv/runs/run_1',
+      workdir: roWorkdir,
+      runDir: roRunDir,
     });
     const rwArgs = buildBwrapArgs('npm', ['test'], {
       profile: 'worktree_rw_no_net',
-      workdir: '/srv/wt_1',
-      runDir: '/srv/runs/run_2',
+      workdir: rwWorkdir,
+      runDir: rwRunDir,
     });
 
     assert.ok(roArgs.includes('--unshare-pid'));
     assert.ok(roArgs.includes('--ro-bind'));
-    const roRepoIdx = roArgs.indexOf('/srv/repo');
+    const roRepoIdx = roArgs.indexOf(fs.realpathSync(roWorkdir));
     assert.equal(roArgs[roRepoIdx - 1], '--ro-bind');
+    assert.ok(roArgs.includes('--tmpfs'));
+    assert.ok(!roArgs.includes('--unshare-net'));
 
-    const rwRepoIdx = rwArgs.indexOf('/srv/wt_1');
+    const rwRepoIdx = rwArgs.indexOf(fs.realpathSync(rwWorkdir));
     assert.equal(rwArgs[rwRepoIdx - 1], '--bind');
   });
 
@@ -76,14 +89,20 @@ describe('Phase 4: Cross-platform Providers, Researcher, and Multimodal UI Inspe
     assert.equal(parseNvidiaSmiCsv(''), null);
   });
 
-  it('constructs hardened Docker sandbox args (no-net, cap-drop=ALL, readonly mount)', () => {
+  it('constructs hardened Docker sandbox args (no-net, cap-drop=ALL, readonly mount)', async () => {
+    const workdir = path.join(tmpDir, 'docker-repo');
+    const runDir = path.join(tmpDir, 'docker-runs', 'r1');
+    await Promise.all([
+      fsp.mkdir(workdir, { recursive: true }),
+      fsp.mkdir(runDir, { recursive: true }),
+    ]);
     const args = buildDockerArgs(
       'node',
       ['--test'],
       {
         profile: 'readonly_local_only',
-        workdir: '/repo',
-        runDir: '/runs/r1',
+        workdir,
+        runDir,
       },
       'node:22-slim',
     );
@@ -91,6 +110,10 @@ describe('Phase 4: Cross-platform Providers, Researcher, and Multimodal UI Inspe
     assert.ok(args.includes('--network'));
     assert.ok(args.includes('none'));
     assert.ok(args.some((a) => a.includes('target=/workspace,readonly')));
+    assert.ok(args.includes('/tmp:rw,nosuid,nodev,size=256m'));
+    assert.ok(args.includes('TMPDIR=/tmp'));
+    assert.ok(args.includes('TMP=/tmp'));
+    assert.ok(args.includes('TEMP=/tmp'));
   });
 
   it('runs Researcher with pre_pipeline local_rag_retrieve and pure-base GenericAgentAdapter', async () => {

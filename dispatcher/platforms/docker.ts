@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import path from 'node:path';
 import { promisify } from 'node:util';
 import type {
   SandboxProvider,
@@ -7,6 +6,7 @@ import type {
   SandboxWrappedCommand,
 } from '../core/types.js';
 import { sanitizeWorkerEnv } from './generic.js';
+import { canonicalizeSandboxPaths } from './sandbox-paths.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -21,8 +21,7 @@ export function buildDockerArgs(
   options: SandboxWrapOptions,
   image: string,
 ): string[] {
-  const workdir = path.resolve(options.workdir);
-  const runDir = path.resolve(options.runDir);
+  const { workdir, runDir } = canonicalizeSandboxPaths(options.workdir, options.runDir);
   const readOnly = options.profile === 'readonly_local_only';
 
   const dockerArgs: string[] = [
@@ -33,6 +32,8 @@ export function buildDockerArgs(
     '--security-opt=no-new-privileges:true',
     '--network',
     'none',
+    '--tmpfs',
+    '/tmp:rw,nosuid,nodev,size=256m',
     '--mount',
     `type=bind,source=${workdir},target=/workspace${readOnly ? ',readonly' : ''}`,
     '--mount',
@@ -43,6 +44,12 @@ export function buildDockerArgs(
     'NO_COLOR=1',
     '-e',
     'CI=1',
+    '-e',
+    'TMPDIR=/tmp',
+    '-e',
+    'TMP=/tmp',
+    '-e',
+    'TEMP=/tmp',
     image,
     command,
     ...args,
@@ -91,7 +98,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       args: buildDockerArgs(command, args, options, this.image),
       env: sanitizeWorkerEnv(options.env),
       sandboxed: true,
-      sandboxType: `docker:${options.profile}`,
+      sandboxType: `docker_network_none:${options.profile}`,
     };
   }
 }

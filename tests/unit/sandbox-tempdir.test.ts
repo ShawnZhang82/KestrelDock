@@ -33,6 +33,9 @@ describe('Worker sandbox temporary directories', () => {
       const protectedRunsDir = path.join(os.homedir(), '.kestreldock', 'runs');
       assert.ok(!tmpDir.startsWith(`${protectedRunsDir}${path.sep}`));
       assert.ok(tmpDir.startsWith(os.tmpdir()));
+      const tmpStat = await fs.stat(tmpDir);
+      assert.equal(tmpStat.mode & 0o777, 0o700);
+      assert.ok(wrapped.sandboxType.includes('loopback_only'));
 
       const profilePath = wrapped.args[1];
       assert.ok(profilePath);
@@ -41,6 +44,7 @@ describe('Worker sandbox temporary directories', () => {
       assert.equal(typeof wrapped.cleanup, 'function');
       await wrapped.cleanup?.();
       await assert.rejects(fs.access(tmpDir));
+      await assert.rejects(fs.access(profilePath));
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -60,6 +64,7 @@ describe('Worker sandbox temporary directories', () => {
       assert.equal(wrapped.env.TMPDIR, '/tmp');
       assert.equal(wrapped.env.TMP, '/tmp');
       assert.equal(wrapped.env.TEMP, '/tmp');
+      assert.ok(wrapped.sandboxType.includes('host_network'));
       assert.ok(wrapped.args.some((arg, index) => arg === '--tmpfs' && wrapped.args[index + 1] === '/tmp'));
     } finally {
       await fs.rm(root, { recursive: true, force: true });

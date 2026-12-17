@@ -14,6 +14,7 @@ import type {
   SandboxWrappedCommand,
 } from '../core/types.js';
 import { GitWorktreeWorkspaceProvider, sanitizeWorkerEnv } from './generic.js';
+import { canonicalizeSandboxPaths } from './sandbox-paths.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -21,13 +22,6 @@ function escapeSeatbeltPath(p: string): string {
   return p.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function safeRealpath(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
-}
 
 /**
  * macOS Seatbelt (sandbox-exec) SandboxProvider.
@@ -60,14 +54,15 @@ export class MacOSSandboxProvider implements SandboxProvider {
       );
     }
 
-    const runDirReal = safeRealpath(options.runDir);
-    const workdirReal = safeRealpath(options.workdir);
+    const { runDir: runDirReal, workdir: workdirReal } =
+      canonicalizeSandboxPaths(options.workdir, options.runDir);
     // Keep OS temp files outside ~/.kestreldock: workspace policy intentionally
     // protects that configuration tree, while the worker still needs a writable
     // per-run temp area for os.tmpdir()-based tests and tooling.
     const sandboxTmpDir = await fsp.mkdtemp(
       path.join(os.tmpdir(), `kestreldock-sandbox-${path.basename(runDirReal)}-`),
     );
+    await fsp.chmod(sandboxTmpDir, 0o700);
 
     const writablePaths: string[] = [runDirReal, sandboxTmpDir];
 
@@ -113,8 +108,15 @@ export class MacOSSandboxProvider implements SandboxProvider {
 
     const profileText = `${profileLines.join('\n')}\n`;
     const profileFile = path.join(runDirReal, 'seatbelt.sb');
-    await fsp.mkdir(runDirReal, { recursive: true });
-    await fsp.writeFile(profileFile, profileText, 'utf8');
+    try {
+      await fsp.writeFile(profileFile, profileText, 'utf8');
+    } catch (error) {
+      await Promise.all([
+        fsp.rm(sandboxTmpDir, { recursive: true, force: true }),
+        fsp.rm(profileFile, { force: true }),
+      ]);
+      throw error;
+    }
 
     return {
       command: this.seatbeltBin,
@@ -126,9 +128,12 @@ export class MacOSSandboxProvider implements SandboxProvider {
         TEMP: sandboxTmpDir,
       }),
       sandboxed: true,
-      sandboxType: `macos_seatbelt:${options.profile}`,
+      sandboxType: `macos_seatbelt_loopback_only:${options.profile}`,
       cleanup: async () => {
-        await fsp.rm(sandboxTmpDir, { recursive: true, force: true });
+        await Promise.all([
+          fsp.rm(sandboxTmpDir, { recursive: true, force: true }),
+          fsp.rm(profileFile, { force: true }),
+        ]);
       },
     };
   }

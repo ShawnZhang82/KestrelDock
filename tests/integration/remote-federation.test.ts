@@ -141,6 +141,15 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     await fsp.mkdir(nestedDir, { recursive: true });
     await fsp.mkdir(forbiddenDir, { recursive: true });
 
+    if (process.platform !== 'win32') {
+      const escapedLink = path.join(allowedDir, 'symlink-escape');
+      await fsp.symlink(forbiddenDir, escapedLink, 'dir');
+      assert.throws(
+        () => assertWorkspaceAllowed(escapedLink, [allowedDir]),
+        (err: unknown) => err instanceof PolicyViolationError && err.code === 'workspace_not_allowed',
+      );
+    }
+
     assert.doesNotThrow(() => assertWorkspaceAllowed(allowedDir, [allowedDir]));
     assert.doesNotThrow(() => assertWorkspaceAllowed(nestedDir, [allowedDir]));
     assert.throws(

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveAllowlistedTestCommand } from '../adapters/hybrid-two-stage.js';
 import { PolicyViolationError } from './policy.js';
+import { withSandboxCleanup } from '../platforms/sandbox-cleanup.js';
 import type { StateStore } from './state-store.js';
 import type { ArtifactEntry, WorkerExecutionContext } from './types.js';
 
@@ -319,7 +320,8 @@ async function runProjectLintAndTest(
   );
 
   const chunks: string[] = [];
-  const exitCode = await new Promise<number>((resolve, reject) => {
+  const exitCode = await withSandboxCleanup(wrapped, () =>
+    new Promise<number>((resolve, reject) => {
     const child = spawn(wrapped.command, wrapped.args, {
       cwd: ctx.workspace.workdir,
       env: wrapped.env,
@@ -350,7 +352,7 @@ async function runProjectLintAndTest(
       ctx.signal.removeEventListener('abort', onAbort);
       resolve(code ?? 1);
     });
-  });
+    }));
 
   const outputText = chunks.join('');
   const art = await stateStore.writeArtifact(

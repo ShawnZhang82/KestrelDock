@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRotatingLogStream } from '../core/log-manager.js';
+import { withSandboxCleanup } from '../platforms/sandbox-cleanup.js';
 import { PolicyViolationError } from '../core/policy.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
@@ -247,7 +248,8 @@ export class HybridTwoStageAdapter implements WorkerAdapter {
     const logStream = createRotatingLogStream(workerLogPath);
     const outputChunks: string[] = [];
 
-    const stage1 = await new Promise<{ code: number; signal: NodeJS.Signals | null }>(
+    const stage1 = await withSandboxCleanup(wrapped, () =>
+      new Promise<{ code: number; signal: NodeJS.Signals | null }>(
       (resolve, reject) => {
         const child = spawn(wrapped.command, wrapped.args, {
           cwd: ctx.workspace.workdir,
@@ -288,7 +290,7 @@ export class HybridTwoStageAdapter implements WorkerAdapter {
           resolve({ code: code ?? 1, signal });
         });
       },
-    );
+    ));
 
     if (ctx.signal.aborted) {
       throw new Error('Tester Stage 1 execution aborted');

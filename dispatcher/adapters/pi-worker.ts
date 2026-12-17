@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { appendRotatingLog, createRotatingLogStream } from '../core/log-manager.js';
+import { withSandboxCleanup } from '../platforms/sandbox-cleanup.js';
 import readline from 'node:readline';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import type { StateStore } from '../core/state-store.js';
@@ -294,7 +295,8 @@ export class PiWorkerAdapter implements WorkerAdapter {
     const collectedSnippets: string[] = [];
     const stderrChunks: string[] = [];
 
-    const exitResult = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    const exitResult = await withSandboxCleanup(wrapped, () =>
+      new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve, reject) => {
         const child = spawn(wrapped.command, wrapped.args, {
           cwd: ctx.workspace.workdir,
@@ -393,7 +395,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
           resolve({ code, signal });
         });
       },
-    );
+    ));
 
     if (ctx.signal.aborted) {
       throw new Error('Worker execution aborted');
