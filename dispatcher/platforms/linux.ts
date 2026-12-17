@@ -24,11 +24,13 @@ export function buildBwrapArgs(
   options: SandboxWrapOptions,
 ): string[] {
   const { workdir, runDir } = canonicalizeSandboxPaths(options.workdir, options.runDir);
-  const writableWorkdir =
+  const noNetwork =
     options.profile === 'worktree_rw_no_net' ||
     options.profile === 'workspace_test_no_net';
+  const writableWorkdir = noNetwork;
 
   const bwrapArgs: string[] = [
+    ...(noNetwork ? ['--unshare-net'] : []),
     '--unshare-pid',
     '--unshare-ipc',
     '--unshare-uts',
@@ -82,6 +84,7 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
       await execFileAsync(
         this.bwrapBin,
         [
+          '--unshare-net',
           '--unshare-pid',
           '--unshare-ipc',
           '--unshare-uts',
@@ -134,9 +137,14 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
         TEMP: sandboxTmp,
       }),
       sandboxed: true,
-      // Bubblewrap isolates filesystem/process namespaces but intentionally retains host networking
-      // so local model backends remain reachable over loopback. This is not a no-network sandbox.
-      sandboxType: `linux_bwrap_host_network:${options.profile}`,
+      // Only profiles explicitly named *_no_net receive a private network namespace.
+      // readonly_local_only still retains host networking until a restricted local-inference
+      // broker is available; it must not be described as outbound-isolated.
+      sandboxType: `${
+        options.profile === 'worktree_rw_no_net' || options.profile === 'workspace_test_no_net'
+          ? 'linux_bwrap_network_none'
+          : 'linux_bwrap_host_network'
+      }:${options.profile}`,
     };
   }
 }

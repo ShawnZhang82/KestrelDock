@@ -67,6 +67,11 @@ describe('Phase 4: Cross-platform Providers, Researcher, and Multimodal UI Inspe
       workdir: rwWorkdir,
       runDir: rwRunDir,
     });
+    const testArgs = buildBwrapArgs('npm', ['test'], {
+      profile: 'workspace_test_no_net',
+      workdir: rwWorkdir,
+      runDir: rwRunDir,
+    });
 
     assert.ok(roArgs.includes('--unshare-pid'));
     assert.ok(roArgs.includes('--ro-bind'));
@@ -74,6 +79,8 @@ describe('Phase 4: Cross-platform Providers, Researcher, and Multimodal UI Inspe
     assert.equal(roArgs[roRepoIdx - 1], '--ro-bind');
     assert.ok(roArgs.includes('--tmpfs'));
     assert.ok(!roArgs.includes('--unshare-net'));
+    assert.ok(rwArgs.includes('--unshare-net'));
+    assert.ok(testArgs.includes('--unshare-net'));
 
     const rwRepoIdx = rwArgs.indexOf(fs.realpathSync(rwWorkdir));
     assert.equal(rwArgs[rwRepoIdx - 1], '--bind');

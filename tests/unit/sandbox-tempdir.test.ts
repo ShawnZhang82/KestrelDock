@@ -64,9 +64,16 @@ describe('Worker sandbox temporary directories', () => {
       const provider = new LinuxBwrapSandboxProvider(fakeBwrap);
       assert.equal(await provider.isAvailable(), false);
 
-      await fs.writeFile(fakeBwrap, '#!/bin/sh\nexit 0\n', 'utf8');
+      const probeArgsPath = path.join(root, 'probe-args.txt');
+      await fs.writeFile(
+        fakeBwrap,
+        `#!/bin/sh\nprintf '%s\\n' "$@" > '${probeArgsPath}'\nexit 0\n`,
+        'utf8',
+      );
       await fs.chmod(fakeBwrap, 0o755);
       assert.equal(await provider.isAvailable(), true);
+      const probeArgs = await fs.readFile(probeArgsPath, 'utf8');
+      assert.ok(probeArgs.includes('--unshare-net'));
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -86,7 +93,7 @@ describe('Worker sandbox temporary directories', () => {
       assert.equal(wrapped.env.TMPDIR, '/tmp');
       assert.equal(wrapped.env.TMP, '/tmp');
       assert.equal(wrapped.env.TEMP, '/tmp');
-      assert.ok(wrapped.sandboxType.includes('host_network'));
+      assert.ok(wrapped.sandboxType.includes('network_none'));
       assert.ok(wrapped.args.some((arg, index) => arg === '--tmpfs' && wrapped.args[index + 1] === '/tmp'));
     } finally {
       await fs.rm(root, { recursive: true, force: true });
