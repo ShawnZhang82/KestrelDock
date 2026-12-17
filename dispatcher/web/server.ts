@@ -8,6 +8,12 @@ import { GatewayAuthStore } from '../core/remote-server.js';
 import { LifecycleManager } from '../core/lifecycle-manager.js';
 import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
 import { RunAssetRegistry, type RunAssetKind } from '../core/run-asset-registry.js';
+import {
+  DEFAULT_GROWTH_DAYS,
+  MAX_GROWTH_DAYS,
+  MIN_GROWTH_DAYS,
+  StorageSnapshotStore,
+} from '../core/storage-snapshot.js';
 import { KESTRELDOCK_VERSION } from '../core/version.js';
 import type {
   McpNetworkPolicy,
@@ -176,6 +182,52 @@ export class KestrelDockWebServer {
           projectManager: this.dispatcher.projectManager,
         });
         sendJson(res, 200, await manager.plan());
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/storage/growth') {
+        const daysRaw = url.searchParams.get('days');
+        const days = daysRaw === null ? DEFAULT_GROWTH_DAYS : Number(daysRaw);
+        if (!Number.isInteger(days) || days < MIN_GROWTH_DAYS || days > MAX_GROWTH_DAYS) {
+          sendJson(res, 400, {
+            error: 'Growth days must be an integer between '
+              + MIN_GROWTH_DAYS + ' and ' + MAX_GROWTH_DAYS,
+          });
+          return;
+        }
+        const store = new StorageSnapshotStore({
+          userDataDir: this.dispatcher.config.paths.userDataDir,
+          nodeId: this.dispatcher.nodeFederation.localNodeId,
+        });
+        try {
+          sendJson(res, 200, await store.readGrowth(days));
+        } catch {
+          sendJson(res, 500, {
+            error: { code: 'storage_growth_read_failed', message: 'Storage growth report failed' },
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/storage/snapshot') {
+        const store = new StorageSnapshotStore({
+          userDataDir: this.dispatcher.config.paths.userDataDir,
+          nodeId: this.dispatcher.nodeFederation.localNodeId,
+        });
+        try {
+          const manager = new LifecycleManager({
+            config: this.dispatcher.config,
+            stateStore: this.dispatcher.stateStore,
+            projectManager: this.dispatcher.projectManager,
+          });
+          const status = await manager.status();
+          const result = await store.appendWithResult(status);
+          sendJson(res, result.written ? 201 : 200, result);
+        } catch {
+          sendJson(res, 500, {
+            error: { code: 'storage_snapshot_failed', message: 'Storage snapshot capture failed' },
+          });
+        }
         return;
       }
 

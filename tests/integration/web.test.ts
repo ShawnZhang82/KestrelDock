@@ -425,4 +425,101 @@ describe('Phase 2: Local Web observability dashboard', () => {
     sseController.abort();
     assert.ok(received.includes('event: snapshot'));
   });
+
+  it('serves storage growth and snapshot APIs backed by StorageSnapshotStore', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            userDataDir: tmpDir,
+            runsDir: path.join(tmpDir, 'runs'),
+            outputsDir: path.join(tmpDir, 'outputs'),
+            conversationsDir: path.join(tmpDir, 'conversations'),
+            workspacesDir: path.join(tmpDir, 'workspaces'),
+            nodesFile: path.join(tmpDir, 'nodes.yaml'),
+            gatewayFile: path.join(tmpDir, 'gateway.yaml'),
+            sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          },
+        },
+        stateStore: store,
+        platform: createGenericPlatformProvider(),
+      },
+    );
+    await Promise.all([
+      fsp.mkdir(path.join(tmpDir, 'runs'), { recursive: true }),
+      fsp.mkdir(path.join(tmpDir, 'outputs'), { recursive: true }),
+      fsp.mkdir(path.join(tmpDir, 'conversations'), { recursive: true }),
+    ]);
+    web = new KestrelDockWebServer(dispatcher, { host: '127.0.0.1', port: 0 });
+    const { url } = await web.start();
+
+    // 1. GET /api/storage/growth with no history: explicit empty status, no writes.
+    const emptyRes = await fetch(url + '/api/storage/growth');
+    assert.equal(emptyRes.status, 200);
+    const emptyJson = await emptyRes.json() as {
+      status: string;
+      days: number;
+      points: unknown[];
+    };
+    assert.equal(emptyJson.status, 'empty');
+    assert.equal(emptyJson.days, 30);
+    assert.deepEqual(emptyJson.points, []);
+    // The GET must not write a snapshot file.
+    await assert.rejects(() => fsp.access(path.join(tmpDir, 'storage-snapshots.jsonl')));
+
+    // 2. Invalid days values are rejected with 400 JSON.
+    for (const bad of ['0', '366', 'abc', '1.5', '-5']) {
+      const badRes = await fetch(url + '/api/storage/growth?days=' + encodeURIComponent(bad));
+      assert.equal(badRes.status, 400, 'days=' + bad + ' should be rejected');
+      const badJson = await badRes.json() as { error: unknown };
+      assert.ok(badJson.error);
+    }
+
+    // 3. POST /api/storage/snapshot captures today's snapshot.
+    const postRes = await fetch(url + '/api/storage/snapshot', { method: 'POST' });
+    assert.equal(postRes.status, 201);
+    const postJson = await postRes.json() as {
+      written: boolean;
+      snapshot: {
+        localDate: string;
+        nodeId: string;
+        capturedAt: string;
+        totals: { files: number; bytes: number };
+      };
+    };
+    assert.equal(postJson.written, true);
+    assert.equal(postJson.snapshot.localDate, new Date().toLocaleDateString('sv-SE'));
+    assert.equal(postJson.snapshot.nodeId, dispatcher.nodeFederation.localNodeId);
+    assert.ok(postJson.snapshot.totals.bytes >= 0);
+
+    // 4. Repeated POST on the same day is idempotent: no new record, written=false.
+    const dupRes = await fetch(url + '/api/storage/snapshot', { method: 'POST' });
+    assert.equal(dupRes.status, 200);
+    const dupJson = await dupRes.json() as { written: boolean; snapshot: { capturedAt: string } };
+    assert.equal(dupJson.written, false);
+    assert.equal(dupJson.snapshot.capturedAt, postJson.snapshot.capturedAt);
+    const lines = (await fsp.readFile(path.join(tmpDir, 'storage-snapshots.jsonl'), 'utf8'))
+      .split('\n').filter((l) => l.trim() !== '');
+    assert.equal(lines.length, 1);
+
+    // 5. GET /api/storage/growth now returns the real snapshot.
+    const growthRes = await fetch(url + '/api/storage/growth?days=7');
+    assert.equal(growthRes.status, 200);
+    const growthJson = await growthRes.json() as {
+      status: string;
+      days: number;
+      points: Array<{ localDate: string; totalBytes: number; deltaBytes: number | null }>;
+    };
+    assert.equal(growthJson.status, 'ok');
+    assert.equal(growthJson.days, 7);
+    assert.equal(growthJson.points.length, 1);
+    assert.equal(growthJson.points[0]?.localDate, postJson.snapshot.localDate);
+    assert.equal(growthJson.points[0]?.totalBytes, postJson.snapshot.totals.bytes);
+    assert.equal(growthJson.points[0]?.deltaBytes, null);
+  });
 });

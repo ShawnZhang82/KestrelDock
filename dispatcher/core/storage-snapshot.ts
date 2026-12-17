@@ -64,6 +64,11 @@ export interface StorageSnapshotStoreOptions {
   now?: () => number;
 }
 
+export interface StorageSnapshotAppendResult {
+  written: boolean;
+  snapshot: StorageSnapshotRecord;
+}
+
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
@@ -216,14 +221,14 @@ export class StorageSnapshotStore {
    * call on the same local calendar day returns the existing snapshot without
    * appending a new line. History is never overwritten or deleted.
    */
-  async append(status: LifecycleStatus): Promise<StorageSnapshotRecord> {
+  async appendWithResult(status: LifecycleStatus): Promise<StorageSnapshotAppendResult> {
     const lockKey = `${this.filePath}\0${this.nodeId}`;
     return withAppendLock(lockKey, async () => {
       const capturedAtMs = this.now();
       const localDate = localDateOf(capturedAtMs);
       const existing = (await this.readRecords())
         .find((record) => record.localDate === localDate);
-      if (existing) return existing;
+      if (existing) return { written: false, snapshot: existing };
 
       const roots = {} as Record<(typeof ROOT_KINDS)[number], StorageSnapshotRootStats>;
     let totalFiles = 0;
@@ -279,8 +284,12 @@ export class StorageSnapshotStore {
         mode: 0o600,
         flag: 'a',
       });
-      return record;
+      return { written: true, snapshot: record };
     });
+  }
+
+  async append(status: LifecycleStatus): Promise<StorageSnapshotRecord> {
+    return (await this.appendWithResult(status)).snapshot;
   }
 
   /**
