@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { appendRotatingLog, createRotatingLogStream } from '../core/log-manager.js';
 import { interpolateEnvString } from '../core/mcp-client-pool.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
@@ -130,7 +131,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
         const fallbackCapability = ctx.capability ?? ctx.extractorCapability;
         if (fallbackBackend && fallbackCapability) {
           const msg = `[cli_worker:${worker.id}] Binary '${worker.command}' not found on PATH; automatically falling back to built-in generic_agent.\n`;
-          await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
+          await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
           ctx.onEvent({
             type: 'worker_fallback',
             from: `cli_worker:${worker.id}`,
@@ -222,7 +223,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
     });
 
     const workerLogPath = path.join(ctx.runDir, 'worker.log');
-    const logStream = fs.createWriteStream(workerLogPath, { flags: 'a' });
+    const logStream = createRotatingLogStream(workerLogPath);
     logStream.write(
       `[cli_worker:${worker.id}] exec=${resolvedBin} prompt_mode=${worker.prompt_mode} output_mode=${worker.output_mode}\n`,
     );

@@ -1,5 +1,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { appendRotatingLog } from '../core/log-manager.js';
 import { PolicyViolationError } from '../core/policy.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
@@ -244,7 +245,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
         lastTokPerSec = synth.usage.tokPerSec;
       }
       const synthLog = `[generic_agent] synth reason=${reason} model=${synth.model} prompt=${synth.usage.promptTokens} cached=${synth.usage.cachedTokens} completion=${synth.usage.completionTokens} reasoning=${synth.usage.reasoningTokens} finish=${synth.finishReason ?? 'unknown'} content_chars=${synth.content.trim().length}\n`;
-      await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), synthLog, 'utf8');
+      await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), synthLog, 'utf8');
       return synth.content;
     };
 
@@ -281,7 +282,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
       }
 
       const logLine = `[generic_agent] turn=${turn}/${maxTurns} model=${resp.model} prompt=${resp.usage.promptTokens} cached=${resp.usage.cachedTokens} completion=${resp.usage.completionTokens} reasoning=${resp.usage.reasoningTokens} finish=${resp.finishReason ?? 'unknown'} tool_calls=${resp.toolCalls?.length ?? 0}${isForcedFinalTurn ? ' forced_synthesis=true' : ''}\n`;
-      await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), logLine, 'utf8');
+      await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), logLine, 'utf8');
 
       if (!resp.toolCalls || resp.toolCalls.length === 0 || !turnTools) {
         finalContent = resp.content;
@@ -369,7 +370,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           if (wsRes.artifact) {
             extraArtifacts.push(wsRes.artifact);
           }
-          await fsp.appendFile(
+          await appendRotatingLog(
             path.join(ctx.runDir, 'worker.log'),
             `[workspace_tool] tool=${tc.function.name} ok=${wsRes.ok} ms=${wsRes.durationMs}\n`,
             'utf8',
@@ -430,7 +431,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           toolOutputText += `\nSaved image artifact(s): ${savedNames.join(', ')}`;
         }
 
-        await fsp.appendFile(
+        await appendRotatingLog(
           path.join(ctx.runDir, 'worker.log'),
           `[mcp_tool] server=${mcpTarget.serverId} tool=${mcpTarget.toolName} ok=${callRes.ok} ms=${callRes.durationMs}\n`,
           'utf8',
@@ -468,7 +469,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           turn,
           maxTurns,
         });
-        await fsp.appendFile(
+        await appendRotatingLog(
           path.join(ctx.runDir, 'worker.log'),
           `[generic_agent] pacing_nudge turn=${turn}/${maxTurns} reason=no_edits_yet\n`,
           'utf8',

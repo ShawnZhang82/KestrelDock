@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -12,6 +13,47 @@ import type {
   TaskStatus,
   WorkspaceProvider,
 } from './types.js';
+
+const COPY_ON_WRITE_MIN_SIZE_BYTES = 4 * 1024 * 1024;
+
+function copyFileWithCopyOnWriteFallback(sourcePath: string, destinationPath: string): void {
+  // macOS's cp -c uses clonefile(2); Node's FICLONE flag currently returns
+  // ENOSYS on supported APFS volumes, so use the native utility there.
+  if (process.platform === 'darwin') {
+    const sourceSize = fs.statSync(sourcePath).size;
+    if (sourceSize < COPY_ON_WRITE_MIN_SIZE_BYTES) {
+      // For small files, cp process startup costs more than the byte copy.
+      fs.copyFileSync(sourcePath, destinationPath);
+      return;
+    }
+
+    let destinationExists = false;
+    try {
+      fs.lstatSync(destinationPath);
+      destinationExists = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+
+    // The first export is the common case. For an existing target, retain the
+    // established overwrite path rather than unlinking/replacing it via cp.
+    if (!destinationExists) {
+      try {
+        execFileSync('/bin/cp', ['-c', sourcePath, destinationPath], {
+          stdio: 'ignore',
+        });
+        return;
+      } catch {
+        // Unsupported filesystem, permissions, sandbox policy, or cp error:
+        // fall through to Node's normal-compatible copy operation.
+      }
+    }
+  }
+
+  // Reflink where the runtime/filesystem supports it; Node falls back to a
+  // byte copy otherwise, keeping destination path and edit isolation intact.
+  fs.copyFileSync(sourcePath, destinationPath, fs.constants.COPYFILE_FICLONE ?? 0);
+}
 
 export interface CreateTaskInput {
   runId: string;
@@ -263,7 +305,7 @@ export class StateStore {
         const src = path.join(this.getRunDir(task.runId), art.relativePath);
         if (!fs.existsSync(src)) continue;
         const dst = this.getOutputMirrorPath(task.runId, art.name, task.createdAt);
-        fs.copyFileSync(src, dst);
+        copyFileWithCopyOnWriteFallback(src, dst);
         exportedPaths.push({ name: art.name, path: dst, sizeBytes: art.sizeBytes });
       }
 
@@ -394,6 +436,20 @@ export class StateStore {
       .prepare(`SELECT * FROM tasks ${where} ORDER BY created_at DESC LIMIT ?`)
       .all(...params) as unknown as RawTaskRow[];
     return rows.map(mapRow);
+  }
+
+  public listAllTasks(): TaskRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM tasks ORDER BY created_at DESC, run_id DESC')
+      .all() as unknown as RawTaskRow[];
+    return rows.map(mapRow);
+  }
+
+  public getEventCount(runId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS count FROM task_events WHERE run_id = ?')
+      .get(runId) as unknown as { count: number } | undefined;
+    return Number(row?.count ?? 0);
   }
 
   public countByStatus(): Record<string, number> {

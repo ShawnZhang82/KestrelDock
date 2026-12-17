@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRotatingLogStream } from '../core/log-manager.js';
 import { PolicyViolationError } from '../core/policy.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
@@ -243,7 +244,7 @@ export class HybridTwoStageAdapter implements WorkerAdapter {
     );
 
     const workerLogPath = path.join(ctx.runDir, 'worker.log');
-    const logStream = fs.createWriteStream(workerLogPath, { flags: 'a' });
+    const logStream = createRotatingLogStream(workerLogPath);
     const outputChunks: string[] = [];
 
     const stage1 = await new Promise<{ code: number; signal: NodeJS.Signals | null }>(

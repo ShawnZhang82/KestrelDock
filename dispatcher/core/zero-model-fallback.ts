@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { appendRotatingLog } from './log-manager.js';
 import {
   buildDocxBuffer,
   buildPptxBuffer,
@@ -446,7 +447,7 @@ export async function runZeroModelFallback(
   const payload = getStructuredPayload(ctx);
   const artifacts: ArtifactEntry[] = [];
 
-  fs.appendFileSync(
+  await appendRotatingLog(
     path.join(ctx.runDir, 'worker.log'),
     `[dispatcher] Local inference backend unreachable (${originalError}); engaging zero-model native fallback for role '${ctx.role.id}'.\n`,
     'utf8',

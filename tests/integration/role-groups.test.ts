@@ -123,11 +123,19 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     assert.equal(storyboarder.adapter, 'generic_agent');
     assert.equal(storyboarder.result_schema, 'schemas/generic-report.json');
 
-    // MCP exposes list_roles + list_nodes + manage_project + 7 core tools = 10 tools
+    // Includes lifecycle controls and the read-only unified asset index tools.
     const mcpTools = buildMcpToolDefinitions(dispatcher!);
-    assert.equal(mcpTools.length, 10);
+    assert.equal(mcpTools.length, 18);
     assert.ok(mcpTools.some((t) => t.name === 'list_roles'));
     assert.ok(mcpTools.some((t) => t.name === 'list_nodes'));
+    assert.ok(mcpTools.some((t) => t.name === 'assets_list'));
+    assert.ok(mcpTools.some((t) => t.name === 'assets_duplicates'));
+    assert.ok(mcpTools.some((t) => t.name === 'assets_verify'));
+    assert.ok(mcpTools.some((t) => t.name === 'retention_status'));
+    assert.ok(mcpTools.some((t) => t.name === 'retention_plan'));
+    assert.ok(mcpTools.some((t) => t.name === 'retention_get_policy'));
+    assert.ok(mcpTools.some((t) => t.name === 'retention_set_policy'));
+    assert.ok(mcpTools.some((t) => t.name === 'retention_clear_policy'));
     assert.ok(mcpTools.some((t) => t.name === 'manage_project'));
   });
 

@@ -7,6 +7,9 @@ import {
   type BenchmarkSuiteName,
 } from '../core/benchmark.js';
 import { CustomToolRegistry } from '../core/custom-tools.js';
+import { LifecycleManager } from '../core/lifecycle-manager.js';
+import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
+import { RunAssetRegistry, type RunAssetKind } from '../core/run-asset-registry.js';
 import { KestrelDockDispatcher } from '../core/dispatcher.js';
 import {
   installClientIntegration,
@@ -102,6 +105,27 @@ Commands:
     tool show <name>          Show custom tool metadata and source code
     tool remove <name>        Delete a registered custom local tool
   outputs [--limit <n>]       List recent task outputs and conversation logs saved in ~/.kestreldock/
+  assets <subcommand>         Unified read-only Run data asset index
+    assets list [--run-id id] [--kind kind] [--limit n] [--offset n]
+    assets show <asset-id>    Show one indexed asset reference
+    assets verify [--run-id id] [--kind kind] [--limit n] [--offset n]  Hash registered files
+    assets duplicates [--run-id id] [--limit n]  Read-only SHA-256 duplicate audit
+  retention <subcommand>      Inspect local logs, task outputs, and retention
+    retention status           Show storage and quarantine status
+    retention plan              Preview expired logs and mirrored outputs
+    retention run --dry-run     Preview only (default)
+    retention run --apply       Move eligible files into recovery quarantine
+    retention purge             Preview expired quarantine payloads
+    retention purge --apply      Permanently delete expired payloads after SHA-256 checks
+    retention restore <job_id> Restore quarantined files without overwriting
+    retention pin <run_id>      Protect a task and its local records
+    retention unpin <run_id>    Remove the task protection pin
+  storage status               Show local KestrelDock storage usage
+    retention fleet status      Aggregate retention/storage status for local and registered remote nodes
+    retention fleet plan        Aggregate read-only cleanup previews across registered remote nodes
+    retention fleet policy get <node-id>
+    retention fleet policy set <node-id> [--worker-log-days n] [--events-days n] [--conversation-days n] [--output-days n] [--quarantine-days n]
+    retention fleet policy clear <node-id>
   project <subcommand>        Manage Projects vs. Daily Sessions (~/.kestreldock/projects/)
     project list              List registered projects (pass --all to include archived)
     project add <id>          Smart add: attach existing --path <dir>, or create new project dir
@@ -1352,6 +1376,293 @@ async function main(): Promise<void> {
               console.log(`  ${t.name.padEnd(24)} [${t.runtime.padEnd(6)}] timeout=${t.timeout_seconds}s  ${t.description}`);
             }
           }
+        }
+        break;
+      }
+      case 'assets': {
+        const registry = new RunAssetRegistry(dispatcher.stateStore);
+        const action = parsed.positionals[0] ?? 'list';
+        let result: unknown;
+
+        if (action === 'list') {
+          const rawKind = strFlag(parsed.flags, 'kind');
+          const allowedKinds = new Set<RunAssetKind>([
+            'task_record', 'request', 'result', 'audit', 'metrics', 'event_records',
+            'request_file', 'result_file', 'event_log', 'worker_log', 'artifact',
+            'output_mirror', 'conversation',
+          ]);
+          if (rawKind && !allowedKinds.has(rawKind as RunAssetKind)) {
+            throw new Error('Unknown asset kind: ' + rawKind);
+          }
+          const limitRaw = strFlag(parsed.flags, 'limit');
+          const offsetRaw = strFlag(parsed.flags, 'offset');
+          const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 250;
+          const offset = offsetRaw ? Number.parseInt(offsetRaw, 10) : 0;
+          if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('--limit must be a positive integer');
+          if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('--offset must be a non-negative integer');
+          result = registry.list({
+            runId: strFlag(parsed.flags, 'run-id') ?? parsed.positionals[1],
+            kind: rawKind as RunAssetKind | undefined,
+            limit,
+            offset,
+          });
+        } else if (action === 'duplicates') {
+          const limitRaw = strFlag(parsed.flags, 'limit');
+          const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 100;
+          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
+            throw new Error('--limit must be an integer from 1 to 500');
+          }
+          result = registry.auditDuplicates({
+            runId: strFlag(parsed.flags, 'run-id') ?? parsed.positionals[1],
+            limit,
+          });
+        } else if (action === 'show') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('assets show requires <asset-id>');
+          result = registry.show(id);
+          if (!result) throw new Error('Asset not found: ' + id);
+        } else if (action === 'verify') {
+          const rawKind = strFlag(parsed.flags, 'kind');
+          const allowedKinds = new Set<RunAssetKind>([
+            'request_file', 'result_file', 'event_log', 'worker_log', 'artifact',
+            'output_mirror', 'conversation',
+          ]);
+          if (rawKind && !allowedKinds.has(rawKind as RunAssetKind)) {
+            throw new Error('Unknown asset kind: ' + rawKind);
+          }
+          const limitRaw = strFlag(parsed.flags, 'limit');
+          const offsetRaw = strFlag(parsed.flags, 'offset');
+          const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 250;
+          const offset = offsetRaw ? Number.parseInt(offsetRaw, 10) : 0;
+          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error('--limit must be an integer from 1 to 1000');
+          if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('--offset must be a non-negative integer');
+          result = registry.verify({
+            runId: strFlag(parsed.flags, 'run-id') ?? parsed.positionals[1],
+            kind: rawKind as RunAssetKind | undefined,
+            limit,
+            offset,
+          });
+        } else {
+          throw new Error('Unknown assets action: ' + action);
+        }
+
+        if (asJson) {
+          console.log(JSON.stringify(result, null, 2));
+        } else if (action === 'list') {
+          const report = result as ReturnType<RunAssetRegistry['list']>;
+          console.log('Run asset index');
+          console.log('  Runs: ' + report.summary.runCount + ' · Assets: ' + report.summary.assetCount);
+          console.log('  Files: ' + report.summary.fileCount + ' · SQLite records: ' + report.summary.virtualRecordCount);
+          console.log('  Bytes: ' + report.summary.totalBytes + ' · Output mirrors: ' + report.summary.mirroredBytes);
+          console.log('  Page: ' + report.items.length + ' / ' + report.total + (report.hasMore ? ' (use --offset)' : ''));
+          for (const item of report.items) {
+            console.log('  ' + item.kind.padEnd(15) + item.runId + '  ' + item.name + '  [' + item.state + ']  ' + (item.sizeBytes ?? '-') + ' B');
+          }
+        } else if (action === 'duplicates') {
+          const report = result as ReturnType<RunAssetRegistry['auditDuplicates']>;
+          console.log('Duplicate audit · scope: Artifact + Outputs mirror');
+          console.log('  Runs: ' + report.runCount + ' · candidates: ' + report.candidateFiles
+            + ' · hashed: ' + report.hashedFiles + ' · skipped by unique size: ' + report.skippedByUniqueSize);
+          console.log('  Duplicate groups: ' + report.duplicateGroupsTotal + ' · duplicate files: ' + report.duplicateFileCount);
+          console.log('  Gross theoretical dedup: ' + report.grossDuplicateBytes + ' B');
+          console.log('  Declared mirror bytes: ' + report.declaredMirrorBytesInDuplicateGroups + ' B');
+          console.log('  Independent duplicate bytes: ' + report.independentDuplicateBytes + ' B');
+          console.log('  Missing: ' + report.missingFiles + ' · blocked: ' + report.blockedFiles
+            + ' · hash errors: ' + report.hashErrors + ' · metadata mismatches: ' + report.metadataMismatchFiles);
+          for (const group of report.groups) {
+            console.log('  SHA-256 ' + group.sha256 + ' · ' + group.fileCount + ' files · '
+              + group.independentDuplicateBytes + ' B independent savings');
+            for (const file of group.files) {
+              console.log('    ' + file.kind + ' · ' + file.runId + ' · ' + file.name + ' · ' + file.path);
+            }
+          }
+        } else if (action === 'verify') {
+          const report = result as ReturnType<RunAssetRegistry['verify']>;
+          console.log('Checked: ' + report.checked + ' / ' + report.totalFiles + (report.hasMore ? ' (use --offset for next page)' : '') + ' · matched: ' + report.matched
+            + ' · mismatched: ' + report.mismatched + ' · missing: ' + report.missing + ' · blocked: ' + report.blocked);
+        } else {
+          console.log(JSON.stringify(result, null, 2));
+        }
+        break;
+      }
+
+      case 'storage':
+      case 'retention': {
+        const manager = new LifecycleManager({
+          config: dispatcher.config,
+          stateStore: dispatcher.stateStore,
+          projectManager: dispatcher.projectManager,
+        });
+        const action = parsed.command === 'storage'
+          ? 'status'
+          : (parsed.positionals[0] ?? 'status');
+        let result: unknown;
+
+        if (action === 'fleet') {
+          const fleet = new LifecycleFleetManager({
+            config: dispatcher.config,
+            stateStore: dispatcher.stateStore,
+            projectManager: dispatcher.projectManager,
+            nodeFederation: dispatcher.nodeFederation,
+          });
+          const fleetAction = parsed.positionals[1] ?? 'status';
+          if (fleetAction === 'status') {
+            result = await fleet.status();
+          } else if (fleetAction === 'plan') {
+            result = await fleet.plan();
+          } else if (fleetAction === 'policy') {
+            const policyAction = parsed.positionals[2] ?? 'get';
+            const nodeId = parsed.positionals[3] ?? dispatcher.nodeFederation.localNodeId;
+            if (policyAction === 'get') {
+              result = await fleet.getPolicy(nodeId);
+            } else if (policyAction === 'clear') {
+              result = await fleet.clearPolicy(nodeId);
+            } else if (policyAction === 'set') {
+              const policy: Record<string, unknown> = {};
+              const readPositiveInt = (flag: string): number | undefined => {
+                const raw = strFlag(parsed.flags, flag);
+                if (!raw) return undefined;
+                const value = Number.parseInt(raw, 10);
+                if (!Number.isSafeInteger(value) || value < 1) {
+                  throw new Error('--' + flag + ' must be a positive integer');
+                }
+                return value;
+              };
+              const quarantineDays = readPositiveInt('quarantine-days');
+              const workerLogDays = readPositiveInt('worker-log-days');
+              const eventsDays = readPositiveInt('events-days');
+              const conversationDays = readPositiveInt('conversation-days');
+              const outputDays = readPositiveInt('output-days');
+              if (quarantineDays !== undefined) policy['quarantine_days'] = quarantineDays;
+              if (workerLogDays !== undefined) policy['worker_logs'] = { retention_days: workerLogDays };
+              if (eventsDays !== undefined) policy['events'] = { retention_days: eventsDays };
+              if (conversationDays !== undefined) policy['conversations'] = { retention_days: conversationDays };
+              if (outputDays !== undefined) policy['outputs'] = { retention_days: outputDays };
+              if (Object.keys(policy).length === 0) {
+                throw new Error('retention fleet policy set requires at least one --*-days option');
+              }
+              result = await fleet.setPolicy(nodeId, policy);
+            } else {
+              throw new Error('Unknown fleet policy action: ' + policyAction);
+            }
+          } else {
+            throw new Error('Unknown retention fleet action: ' + fleetAction);
+          }
+
+          if (asJson) {
+            console.log(JSON.stringify(result, null, 2));
+          } else if (fleetAction === 'status') {
+            const report = result as Awaited<ReturnType<LifecycleFleetManager['status']>>;
+            console.log('Local node: ' + report.localNodeId);
+            console.log('Local runs: ' + report.local.roots.runs.files + ' files / ' + report.local.roots.runs.bytes + ' bytes');
+            console.log('Local outputs: ' + report.local.roots.outputs.files + ' files / ' + report.local.roots.outputs.bytes + ' bytes');
+            for (const node of report.nodes) {
+              if (!node.online) {
+                console.log(node.nodeId + ' [' + (node.enabled ? 'OFFLINE' : 'DISABLED') + ']: ' + (node.error ?? 'unavailable'));
+              } else if (node.status && typeof node.status === 'object' && 'roots' in node.status) {
+                const status = node.status as { roots: Record<string, { files?: number; bytes?: number } | undefined> };
+                const runs = status.roots['runs'];
+                const outputs = status.roots['outputs'];
+                console.log(node.nodeId + ' [ONLINE]: runs=' + (runs?.files ?? 0) + '/' + (runs?.bytes ?? 0) +
+                  'B outputs=' + (outputs?.files ?? 0) + '/' + (outputs?.bytes ?? 0) + 'B');
+              } else {
+                console.log(node.nodeId + ' [ONLINE]: lifecycle status unavailable');
+              }
+              if (node.error) console.log('  WARNING: ' + node.error);
+            }
+          } else if (fleetAction === 'plan') {
+            const report = result as Awaited<ReturnType<LifecycleFleetManager['plan']>>;
+            console.log('Local node ' + report.localNodeId + ': ' + report.local.candidateCount +
+              ' cleanup candidates / ' + report.local.candidateBytes + ' bytes');
+            for (const node of report.nodes) {
+              if (!node.online || !node.plan || typeof node.plan !== 'object') {
+                console.log(node.nodeId + ': unavailable (' + (node.error ?? 'offline') + ')');
+                continue;
+              }
+              const plan = node.plan as { candidateCount?: number; candidateBytes?: number };
+              console.log(node.nodeId + ': ' + (plan.candidateCount ?? '?') + ' cleanup candidates / ' +
+                (plan.candidateBytes ?? '?') + ' bytes');
+            }
+          } else {
+            console.log(JSON.stringify(result, null, 2));
+          }
+          break;
+        } else if (action === 'status') {
+          result = await manager.status();
+        } else if (action === 'plan') {
+          result = await manager.plan();
+        } else if (action === 'run') {
+          const apply = boolFlag(parsed.flags, 'apply');
+          if (apply && boolFlag(parsed.flags, 'dry-run')) {
+            throw new Error('Choose either --apply or --dry-run, not both');
+          }
+          result = await manager.run({ apply });
+        } else if (action === 'purge') {
+          const apply = boolFlag(parsed.flags, 'apply');
+          result = await manager.purge({ apply });
+        } else if (action === 'restore') {
+          const jobId = parsed.positionals[1];
+          if (!jobId) throw new Error('retention restore requires <cleanup_job_id>');
+          result = await manager.restore(jobId);
+        } else if (action === 'pin' || action === 'unpin') {
+          const runId = parsed.positionals[1];
+          if (!runId) throw new Error('retention ' + action + ' requires <run_id>');
+          result = action === 'pin' ? await manager.pin(runId) : await manager.unpin(runId);
+        } else {
+          throw new Error('Unknown retention action: ' + action);
+        }
+
+        if (asJson) {
+          console.log(JSON.stringify(result, null, 2));
+        } else if (action === 'status') {
+          const status = result as Awaited<ReturnType<LifecycleManager['status']>>;
+          console.log('Lifecycle enabled: ' + status.enabled);
+          console.log('Dry-run by default: ' + status.dryRunByDefault);
+          for (const [kind, entry] of Object.entries(status.roots)) {
+            console.log(kind + ': ' + entry.files + ' files, ' + entry.bytes + ' bytes (' + entry.path + ')');
+          }
+          console.log('Quarantine jobs: ' + status.quarantineJobs);
+          console.log('Recovery window: ' + status.quarantineDays + ' days');
+          for (const warning of status.warnings) console.log('WARNING: ' + warning);
+        } else if (action === 'purge' && result && typeof result === 'object' && 'candidateCount' in result) {
+          const purgePlan = result as Awaited<ReturnType<LifecycleManager['purgePlan']>>;
+          console.log('Expired quarantine files: ' + purgePlan.candidateCount);
+          console.log('Potential bytes to reclaim: ' + purgePlan.candidateBytes);
+          console.log('Quarantine jobs still in recovery window: ' + purgePlan.waitingJobCount);
+          console.log('Skipped or unverifiable entries: ' + purgePlan.skippedCount);
+          for (const candidate of purgePlan.candidates.slice(0, 30)) {
+            console.log(
+              '  ' + candidate.jobId + ' ' + candidate.kind + ' ' +
+              candidate.relativePath + ' (' + candidate.sizeBytes + ' bytes)' +
+              (candidate.pendingCompletion ? ' [interrupted purge completion]' : ''),
+            );
+          }
+          for (const warning of purgePlan.warnings) console.log('WARNING: ' + warning);
+        } else if (result && typeof result === 'object' && 'candidateCount' in result) {
+          const plan = result as Awaited<ReturnType<LifecycleManager['plan']>>;
+          console.log('Cleanup candidates: ' + plan.candidateCount);
+          console.log('Potential bytes: ' + plan.candidateBytes);
+          console.log('Protected files: ' + plan.protectedCount);
+          console.log('Skipped files: ' + plan.skippedCount);
+          for (const candidate of plan.candidates.slice(0, 30)) {
+            console.log('  ' + candidate.kind + ' ' + candidate.relativePath + ' (' + candidate.sizeBytes + ' bytes)');
+          }
+          for (const warning of plan.warnings) console.log('WARNING: ' + warning);
+        } else if (action === 'purge' && result && typeof result === 'object' && 'purgedCount' in result) {
+          const purgeResult = result as {
+            purgedCount: number;
+            purgedBytes: number;
+            completedJobs: number;
+            failures: Array<{ jobId: string; path: string; error: string }>;
+          };
+          console.log('Permanently purged files: ' + purgeResult.purgedCount);
+          console.log('Bytes reclaimed: ' + purgeResult.purgedBytes);
+          console.log('Completed quarantine jobs: ' + purgeResult.completedJobs);
+          for (const failure of purgeResult.failures) {
+            console.log('FAILED ' + failure.jobId + ' ' + failure.path + ': ' + failure.error);
+          }
+        } else {
+          console.log(JSON.stringify(result, null, 2));
         }
         break;
       }

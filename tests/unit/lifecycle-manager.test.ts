@@ -1,0 +1,512 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import type { LoadedConfig, LifecycleConfig } from '../../dispatcher/core/config.js';
+import { classifyDiskPressure, LifecycleManager } from '../../dispatcher/core/lifecycle-manager.js';
+import type { ProjectRecord, TaskRecord } from '../../dispatcher/core/types.js';
+
+const temporaryDirectories: string[] = [];
+
+describe('disk pressure classification', () => {
+  it('applies warning, cleanup, and emergency thresholds inclusively', () => {
+    assert.equal(classifyDiskPressure(69.9, lifecycleConfig.disk), 'normal');
+    assert.equal(classifyDiskPressure(70, lifecycleConfig.disk), 'warning');
+    assert.equal(classifyDiskPressure(84.9, lifecycleConfig.disk), 'warning');
+    assert.equal(classifyDiskPressure(85, lifecycleConfig.disk), 'cleanup');
+    assert.equal(classifyDiskPressure(91.9, lifecycleConfig.disk), 'cleanup');
+    assert.equal(classifyDiskPressure(92, lifecycleConfig.disk), 'emergency');
+  });
+});
+
+const lifecycleConfig: LifecycleConfig = {
+  enabled: true,
+  dry_run: true,
+  scan_interval_hours: 24,
+  quarantine_days: 7,
+  worker_logs: { max_file_mb: 5, rotate_count: 3, retention_days: 7 },
+  events: { retention_days: 30, compress: true },
+  conversations: { retention_days: 90 },
+  task_records: { retention_days: 180 },
+  task_artifacts: { retention_days: 30 },
+  outputs: { retention_days: 30 },
+  protection: {
+    running: true,
+    pending_approval: true,
+    pinned_artifacts: true,
+    active_projects: true,
+    failed_tasks_days: 14,
+  },
+  disk: { warning_percent: 70, cleanup_percent: 85, emergency_percent: 92 },
+};
+
+function makeTask(runId: string, overrides: Partial<TaskRecord> = {}): TaskRecord {
+  const now = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+  return {
+    runId,
+    batchId: null,
+    role: 'general/researcher',
+    status: 'succeeded',
+    task: 'test task',
+    requestJson: '{}',
+    affinityKey: 'test',
+    priority: 0,
+    attempts: 1,
+    maxRetries: 0,
+    timeoutSeconds: 30,
+    pid: null,
+    pgid: null,
+    worktreePath: null,
+    sourceWorkspace: '/tmp/non-project-workspace',
+    createdAt: now,
+    startedAt: now,
+    finishedAt: now,
+    updatedAt: now,
+    summary: null,
+    resultJson: null,
+    errorCode: null,
+    errorMessage: null,
+    auditJson: null,
+    metricsJson: null,
+    artifactsJson: null,
+    approvalStatus: null,
+    approvalNote: null,
+    approvedAt: null,
+    reviewRunId: null,
+    ...overrides,
+  };
+}
+
+async function makeFixture(initialNow = Date.now()) {
+  let currentNow = initialNow;
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-lifecycle-test-'));
+  temporaryDirectories.push(userDataDir);
+  const paths = {
+    userDataDir,
+    runsDir: path.join(userDataDir, 'runs'),
+    outputsDir: path.join(userDataDir, 'outputs'),
+    conversationsDir: path.join(userDataDir, 'conversations'),
+    projectsDir: path.join(userDataDir, 'projects'),
+    projectsFile: path.join(userDataDir, 'projects.yaml'),
+    workspacesDir: path.join(userDataDir, 'workspaces'),
+    rolesRegistry: path.join(userDataDir, 'roles.yaml'),
+    userRolesDir: path.join(userDataDir, 'roles'),
+    mcpServersFile: path.join(userDataDir, 'mcp_servers.yaml'),
+    workersFile: path.join(userDataDir, 'workers.yaml'),
+    nodesFile: path.join(userDataDir, 'nodes.yaml'),
+    gatewayFile: path.join(userDataDir, 'gateway.yaml'),
+    customToolsDir: path.join(userDataDir, 'tools'),
+    sqliteDb: path.join(userDataDir, 'runs', 'state.sqlite'),
+  };
+
+  await Promise.all([
+    fs.mkdir(paths.runsDir, { recursive: true }),
+    fs.mkdir(paths.outputsDir, { recursive: true }),
+    fs.mkdir(paths.conversationsDir, { recursive: true }),
+  ]);
+
+  const records = new Map<string, TaskRecord>();
+  const projects: ProjectRecord[] = [];
+  const manager = new LifecycleManager({
+    config: { paths, lifecycle: lifecycleConfig } as Pick<LoadedConfig, 'paths' | 'lifecycle'>,
+    stateStore: { getTask: (runId: string) => records.get(runId) ?? null } as never,
+    projectManager: {
+      listProjects: () => projects,
+      isLocalProject: (project: ProjectRecord) => project.node_id === 'local',
+    } as never,
+    now: () => currentNow,
+  });
+
+  return {
+    userDataDir,
+    paths,
+    records,
+    projects,
+    manager,
+    advanceNow: (milliseconds: number) => { currentNow += milliseconds; },
+  };
+}
+
+async function createOldWorkerLog(
+  fixture: Awaited<ReturnType<typeof makeFixture>>,
+  runId: string,
+  content = 'old worker log',
+): Promise<string> {
+  const runDir = path.join(fixture.paths.runsDir, runId);
+  await fs.mkdir(runDir, { recursive: true });
+  const file = path.join(runDir, 'worker.log');
+  await fs.writeFile(file, content, 'utf8');
+  const old = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+  await fs.utimes(file, old, old);
+  fixture.records.set(runId, makeTask(runId));
+  return file;
+}
+
+afterEach(async () => {
+  await Promise.all(
+    temporaryDirectories.splice(0).map((directory) =>
+      fs.rm(directory, { recursive: true, force: true }),
+    ),
+  );
+});
+
+describe('Lifecycle manager', () => {
+  it('defaults to dry-run and reports expired files without moving them', async () => {
+    const fixture = await makeFixture();
+    const file = await createOldWorkerLog(fixture, 'run_old_dry_run');
+
+    const plan = await fixture.manager.plan();
+    assert.equal(plan.candidateCount, 1);
+    assert.equal(plan.candidates[0]?.kind, 'worker_log');
+
+    const result = await fixture.manager.run();
+    assert.ok('candidateCount' in result);
+    await fs.access(file);
+    assert.equal((await fixture.manager.status()).dryRunByDefault, true);
+  });
+
+  it('protects running and pending-approval tasks', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_running', 'running');
+    await createOldWorkerLog(fixture, 'run_approval', 'approval');
+    fixture.records.set('run_running', makeTask('run_running', { status: 'running' }));
+    fixture.records.set(
+      'run_approval',
+      makeTask('run_approval', { approvalStatus: 'pending_approval' }),
+    );
+
+    const plan = await fixture.manager.plan();
+    assert.equal(plan.candidateCount, 0);
+    assert.equal(plan.protectedCount, 2);
+  });
+
+  it('protects recently failed tasks for the configured recovery window', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_recent_failure');
+    fixture.records.set(
+      'run_recent_failure',
+      makeTask('run_recent_failure', {
+        status: 'failed',
+        finishedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+      }),
+    );
+
+    const plan = await fixture.manager.plan();
+    assert.equal(plan.candidateCount, 0);
+    assert.equal(plan.protectedCount, 1);
+  });
+
+  it('protects tasks attached to active local projects', async () => {
+    const fixture = await makeFixture();
+    const projectRoot = path.join(fixture.userDataDir, 'active-project');
+    await fs.mkdir(projectRoot, { recursive: true });
+    await createOldWorkerLog(fixture, 'run_active_project');
+    fixture.records.set(
+      'run_active_project',
+      makeTask('run_active_project', { sourceWorkspace: path.join(projectRoot, 'subdir') }),
+    );
+    fixture.projects.push({
+      id: 'active-project',
+      title: 'Active Project',
+      description: '',
+      mode: 'attached',
+      root_path: projectRoot,
+      node_id: 'local',
+      archived: false,
+      created_at: new Date().toISOString(),
+      last_active_at: new Date().toISOString(),
+    });
+
+    const plan = await fixture.manager.plan();
+    assert.equal(plan.candidateCount, 0);
+    assert.equal(plan.protectedCount, 1);
+  });
+
+  it('protects pinned tasks', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_pinned');
+    await fixture.manager.pin('run_pinned');
+
+    const plan = await fixture.manager.plan();
+    assert.equal(plan.candidateCount, 0);
+    assert.equal(plan.protectedCount, 1);
+  });
+
+  it('plans output mirrors and conversations but never the original artifact payload', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_mirrors');
+    const runDir = path.join(fixture.paths.runsDir, 'run_mirrors');
+    const originalArtifact = path.join(runDir, 'artifacts', 'report.bin');
+    await fs.mkdir(path.dirname(originalArtifact), { recursive: true });
+    await fs.writeFile(originalArtifact, 'original artifact');
+
+    const outputDir = path.join(fixture.paths.outputsDir, '2026-01-01');
+    const conversationDir = path.join(fixture.paths.conversationsDir, '2026-01-01');
+    await fs.mkdir(outputDir, { recursive: true });
+    await fs.mkdir(conversationDir, { recursive: true });
+    const outputMirror = path.join(outputDir, 'run_mirrors_report.bin');
+    const conversation = path.join(conversationDir, 'run_mirrors.md');
+    await fs.writeFile(outputMirror, 'mirrored artifact');
+    await fs.writeFile(conversation, 'conversation record');
+    const old = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+    await Promise.all([
+      fs.utimes(outputMirror, old, old),
+      fs.utimes(conversation, old, old),
+    ]);
+
+    const plan = await fixture.manager.plan();
+    assert.ok(plan.candidates.some((item) => item.kind === 'output_mirror'));
+    assert.ok(plan.candidates.some((item) => item.kind === 'conversation'));
+    assert.ok(!plan.candidates.some((item) => item.path === originalArtifact));
+    await fs.access(originalArtifact);
+  });
+
+  it('quarantines an eligible file and restores it from the manifest', async () => {
+    const fixture = await makeFixture();
+    const file = await createOldWorkerLog(fixture, 'run_restore');
+    const result = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in result);
+    assert.equal(result.movedCount, 1);
+    await assert.rejects(fs.access(file));
+
+    const restored = await fixture.manager.restore(result.jobId);
+    assert.equal(restored.restoredCount, 1);
+    assert.equal(restored.failures.length, 0);
+    assert.equal(await fs.readFile(file, 'utf8'), 'old worker log');
+  });
+
+  it('refuses to overwrite a file created after quarantine', async () => {
+    const fixture = await makeFixture();
+    const file = await createOldWorkerLog(fixture, 'run_collision');
+    const result = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in result);
+    await fs.writeFile(file, 'newer file', 'utf8');
+
+    const restored = await fixture.manager.restore(result.jobId);
+    assert.equal(restored.restoredCount, 0);
+    assert.equal(restored.failures.length, 1);
+    assert.equal(await fs.readFile(file, 'utf8'), 'newer file');
+  });
+
+
+  it('waits for the recovery period, then purges with an audit trail', async () => {
+    const fixture = await makeFixture();
+    const source = await createOldWorkerLog(fixture, 'run_expired_purge');
+    const quarantined = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in quarantined);
+    assert.equal(quarantined.movedCount, 1);
+    await assert.rejects(fs.access(source));
+
+    const waiting = await fixture.manager.purgePlan();
+    assert.equal(waiting.candidateCount, 0);
+    assert.equal(waiting.waitingJobCount, 1);
+
+    fixture.advanceNow(8 * 24 * 60 * 60 * 1000);
+    const plan = await fixture.manager.purgePlan();
+    assert.equal(plan.candidateCount, 1);
+    assert.equal(plan.candidateBytes, Buffer.byteLength('old worker log'));
+    assert.equal(plan.eligibleJobCount, 1);
+
+    const preview = await fixture.manager.purge();
+    assert.ok('candidateCount' in preview);
+    const auditPath = path.join(fixture.userDataDir, 'lifecycle-audit.jsonl');
+    const auditBeforePurge = (await fs.readFile(auditPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { action: string });
+    assert.deepEqual(auditBeforePurge.map((entry) => entry.action), ['quarantined']);
+
+    const result = await fixture.manager.purge({ apply: true });
+    assert.ok('purgedCount' in result);
+    assert.equal(result.purgedCount, 1);
+    assert.equal(result.purgedBytes, Buffer.byteLength('old worker log'));
+    assert.equal(result.completedJobs, 1);
+    assert.equal(result.failures.length, 0);
+
+    const jobDir = path.join(fixture.userDataDir, 'quarantine', quarantined.jobId);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(jobDir, 'manifest.json'), 'utf8'),
+    ) as { status: string; entries: Array<{ status: string; sha256?: string }> };
+    assert.equal(manifest.status, 'purged');
+    assert.equal(manifest.entries[0]?.status, 'purged');
+    assert.match(manifest.entries[0]?.sha256 ?? '', /^[a-f0-9]{64}$/);
+    assert.deepEqual(await fs.readdir(path.join(jobDir, 'payload')), []);
+
+    const audit = (await fs.readFile(auditPath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { action: string });
+    assert.deepEqual(audit.map((entry) => entry.action), [
+      'quarantined',
+      'purge_pending',
+      'purged',
+    ]);
+
+    const restored = await fixture.manager.restore(quarantined.jobId);
+    assert.equal(restored.restoredCount, 0);
+  });
+
+  it('refuses to purge a payload whose contents or identity changed', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_tampered_purge');
+    const quarantined = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in quarantined);
+
+    const jobDir = path.join(fixture.userDataDir, 'quarantine', quarantined.jobId);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(jobDir, 'manifest.json'), 'utf8'),
+    ) as { entries: Array<{ quarantineRelativePath: string }> };
+    const payload = path.join(jobDir, manifest.entries[0]!.quarantineRelativePath);
+    await fs.writeFile(payload, 'tampered payload');
+
+    fixture.advanceNow(8 * 24 * 60 * 60 * 1000);
+    const plan = await fixture.manager.purgePlan();
+    assert.equal(plan.candidateCount, 0);
+    assert.equal(plan.skippedCount, 1);
+    assert.ok(plan.warnings.some((warning) => warning.includes('metadata changed')));
+
+    const result = await fixture.manager.purge({ apply: true });
+    assert.ok('purgedCount' in result);
+    assert.equal(result.purgedCount, 0);
+    assert.equal(await fs.readFile(payload, 'utf8'), 'tampered payload');
+  });
+
+  it('does not purge legacy quarantine entries without a recorded SHA-256', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_legacy_manifest');
+    const quarantined = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in quarantined);
+
+    const jobDir = path.join(fixture.userDataDir, 'quarantine', quarantined.jobId);
+    const manifestPath = path.join(jobDir, 'manifest.json');
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as {
+      entries: Array<{ sha256?: string; quarantineRelativePath: string }>;
+    };
+    delete manifest.entries[0]!.sha256;
+    await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2));
+
+    fixture.advanceNow(8 * 24 * 60 * 60 * 1000);
+    const plan = await fixture.manager.purgePlan();
+    assert.equal(plan.candidateCount, 0);
+    assert.ok(plan.warnings.some((warning) => warning.includes('without SHA-256')));
+
+    const result = await fixture.manager.purge({ apply: true });
+    assert.ok('purgedCount' in result);
+    assert.equal(result.purgedCount, 0);
+    assert.equal(await fs.readFile(
+      path.join(jobDir, manifest.entries[0]!.quarantineRelativePath ?? 'payload/000000_worker.log'),
+      'utf8',
+    ), 'old worker log');
+  });
+
+
+  it('refuses to purge a symlinked quarantine payload or a traversal manifest path', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_purge_symlink');
+    const quarantined = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in quarantined);
+
+    const jobDir = path.join(fixture.userDataDir, 'quarantine', quarantined.jobId);
+    const manifestPath = path.join(jobDir, 'manifest.json');
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as {
+      entries: Array<{ quarantineRelativePath: string }>;
+    };
+    const payload = path.join(jobDir, manifest.entries[0]!.quarantineRelativePath);
+    const external = path.join(fixture.userDataDir, 'external-purge-target.txt');
+    await fs.writeFile(external, 'outside quarantine');
+    await fs.unlink(payload);
+    await fs.symlink(external, payload);
+
+    fixture.advanceNow(8 * 24 * 60 * 60 * 1000);
+    const symlinkPlan = await fixture.manager.purgePlan();
+    assert.equal(symlinkPlan.candidateCount, 0);
+    assert.ok(symlinkPlan.warnings.some((warning) => warning.includes('regular file')));
+    const symlinkResult = await fixture.manager.purge({ apply: true });
+    assert.ok('purgedCount' in symlinkResult);
+    assert.equal(symlinkResult.purgedCount, 0);
+    assert.equal(await fs.readFile(external, 'utf8'), 'outside quarantine');
+
+    await fs.unlink(payload);
+    await fs.writeFile(payload, 'old worker log');
+    const tampered = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as {
+      entries: Array<{ quarantineRelativePath: string }>;
+    };
+    tampered.entries[0]!.quarantineRelativePath = 'payload/../../external-purge-target.txt';
+    await fs.writeFile(manifestPath, JSON.stringify(tampered, null, 2));
+
+    const traversalPlan = await fixture.manager.purgePlan();
+    assert.equal(traversalPlan.candidateCount, 0);
+    assert.ok(traversalPlan.warnings.some((warning) => warning.includes('Unsafe path')));
+    assert.equal(await fs.readFile(external, 'utf8'), 'outside quarantine');
+  });
+
+  it('recovers an interrupted purge after unlink but before manifest completion', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_interrupted_purge');
+    const quarantined = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in quarantined);
+
+    const jobDir = path.join(fixture.userDataDir, 'quarantine', quarantined.jobId);
+    const manifestPath = path.join(jobDir, 'manifest.json');
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as {
+      quarantineUntil: string;
+      entries: Array<{ status: string; quarantineRelativePath: string }>;
+    };
+    manifest.quarantineUntil = new Date(Date.now() - 60_000).toISOString();
+    manifest.entries[0]!.status = 'purge_pending';
+    const payload = path.join(jobDir, manifest.entries[0]!.quarantineRelativePath);
+    await fs.unlink(payload);
+    await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2));
+
+    const plan = await fixture.manager.purgePlan();
+    assert.equal(plan.candidateCount, 1);
+    assert.equal(plan.candidates[0]?.pendingCompletion, true);
+    assert.equal(plan.candidateBytes, 0);
+
+    const result = await fixture.manager.purge({ apply: true });
+    assert.ok('purgedCount' in result);
+    assert.equal(result.purgedCount, 1);
+    assert.equal(result.purgedBytes, 0);
+    const completed = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as {
+      entries: Array<{ status: string }>;
+    };
+    assert.equal(completed.entries[0]?.status, 'purged');
+  });
+
+  it('skips symlinked log files and rejects a tampered traversal path in the manifest', async () => {
+    const fixture = await makeFixture();
+    const runDir = path.join(fixture.paths.runsDir, 'run_symlink');
+    await fs.mkdir(runDir, { recursive: true });
+    const external = path.join(fixture.userDataDir, 'external.txt');
+    await fs.writeFile(external, 'do not move');
+    const link = path.join(runDir, 'worker.log');
+    await fs.symlink(external, link);
+    fixture.records.set('run_symlink', makeTask('run_symlink'));
+
+    assert.equal((await fixture.manager.plan()).candidateCount, 0);
+
+    const normalFile = await createOldWorkerLog(fixture, 'run_manifest_tamper');
+    const result = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in result);
+    const manifestPath = path.join(
+      fixture.userDataDir,
+      'quarantine',
+      result.jobId,
+      'manifest.json',
+    );
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as {
+      entries: Array<{ sourceRelativePath: string }>;
+    };
+    const entry = manifest.entries.find((item) => item.sourceRelativePath.includes('run_manifest_tamper'));
+    assert.ok(entry);
+    entry.sourceRelativePath = '../../external.txt';
+    await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2));
+
+    const restored = await fixture.manager.restore(result.jobId);
+    assert.equal(restored.restoredCount, 0);
+    assert.equal(restored.failures.length, 1);
+    assert.equal(await fs.readFile(external, 'utf8'), 'do not move');
+    await assert.rejects(fs.access(normalFile));
+  });
+});

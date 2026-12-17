@@ -58,6 +58,48 @@ const ConcurrencySchema = z.object({
   degrade_on_critical_to: z.number().int().min(1).max(64).default(1),
 });
 
+const LifecycleSchema = z.object({
+  enabled: z.boolean().default(true),
+  dry_run: z.boolean().default(true),
+  scan_interval_hours: z.number().int().min(1).max(720).default(24),
+  quarantine_days: z.number().int().min(1).max(90).default(7),
+  worker_logs: z.object({
+    max_file_mb: z.number().positive().max(1024).default(5),
+    rotate_count: z.number().int().min(0).max(32).default(3),
+    retention_days: z.number().int().min(1).max(3650).default(7),
+  }).default({}),
+  events: z.object({
+    retention_days: z.number().int().min(1).max(3650).default(30),
+    compress: z.boolean().default(true),
+  }).default({}),
+  conversations: z.object({
+    retention_days: z.number().int().min(1).max(3650).default(90),
+  }).default({}),
+  task_records: z.object({
+    retention_days: z.number().int().min(1).max(3650).default(180),
+  }).default({}),
+  task_artifacts: z.object({
+    retention_days: z.number().int().min(1).max(3650).default(30),
+  }).default({}),
+  outputs: z.object({
+    retention_days: z.number().int().min(1).max(3650).default(30),
+  }).default({}),
+  protection: z.object({
+    running: z.boolean().default(true),
+    pending_approval: z.boolean().default(true),
+    pinned_artifacts: z.boolean().default(true),
+    active_projects: z.boolean().default(true),
+    failed_tasks_days: z.number().int().min(0).max(3650).default(14),
+  }).default({}),
+  disk: z.object({
+    warning_percent: z.number().min(1).max(100).default(70),
+    cleanup_percent: z.number().min(1).max(100).default(85),
+    emergency_percent: z.number().min(1).max(100).default(92),
+  }).default({}),
+}).default({});
+
+export type LifecycleConfig = z.infer<typeof LifecycleSchema>;
+
 const SystemBaseSchema = z.object({
   version: z.literal(3),
   paths: z.object({
@@ -70,6 +112,7 @@ const SystemBaseSchema = z.object({
     roles_registry: z.string().default('./roles/registry.yaml'),
     sqlite_db: z.string().default('~/.kestreldock/runs/state.sqlite'),
   }),
+  lifecycle: LifecycleSchema,
   dispatcher: z.object({
     default_profile: z.string().default('auto'),
     default_queue_timeout_seconds: z.number().int().positive().default(600),
@@ -141,6 +184,7 @@ export interface LoadedConfig {
     customToolsDir: string;
     sqliteDb: string;
   };
+  lifecycle: LifecycleConfig;
   security: {
     allowedWorkspaces: string[];
   };
@@ -367,6 +411,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
         ? path.join(userDataDir, 'runs', 'state.sqlite')
         : resolveConfiguredPath(projectRoot, base.paths.sqlite_db),
     },
+    lifecycle: base.lifecycle,
     security: {
       allowedWorkspaces: (() => {
         const envRaw = process.env['KESTRELDOCK_ALLOWED_WORKSPACES'] ?? '';

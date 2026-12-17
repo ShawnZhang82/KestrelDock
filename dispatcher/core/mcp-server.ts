@@ -6,6 +6,9 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { KestrelDockDispatcher } from './dispatcher.js';
+import { LifecycleManager } from './lifecycle-manager.js';
+import { RunAssetRegistry, type RunAssetKind } from './run-asset-registry.js';
+import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from './lifecycle-policy.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskStatus } from './types.js';
@@ -94,6 +97,124 @@ export function buildMcpToolDefinitions(
             description: 'Bypass 5s telemetry cache and force a fresh live probe of all peer nodes.',
           },
         },
+      },
+    },
+    {
+      name: 'retention_status',
+      description: 'Read this node local retention and storage status. This tool never changes files.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {},
+      },
+    },
+    {
+      name: 'retention_plan',
+      description: 'Preview this node local expired retention candidates. This tool never quarantines or deletes files.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {},
+      },
+    },
+    {
+      name: 'assets_list',
+      description: 'List the unified read-only Run data asset index, including SQLite records, run files, artifacts, output mirrors, logs, and conversations.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string', description: 'Optional Run ID filter.' },
+          kind: {
+            type: 'string',
+            enum: ['task_record', 'request', 'result', 'audit', 'metrics', 'event_records',
+              'request_file', 'result_file', 'event_log', 'worker_log', 'artifact', 'output_mirror', 'conversation'],
+          },
+          limit: { type: 'integer', minimum: 1, maximum: 1000, default: 250 },
+          offset: { type: 'integer', minimum: 0, default: 0 },
+        },
+      },
+    },
+    {
+      name: 'assets_verify',
+      description: 'Read-only SHA-256 verification of registered filesystem assets. This tool never changes files.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string', description: 'Optional Run ID filter.' },
+          kind: { type: 'string', enum: ['request_file', 'result_file', 'event_log', 'worker_log', 'artifact', 'output_mirror', 'conversation'] },
+          limit: { type: 'integer', minimum: 1, maximum: 1000, default: 250 },
+          offset: { type: 'integer', minimum: 0, default: 0 },
+        },
+      },
+    },
+    {
+      name: 'assets_duplicates',
+      description: 'Read-only SHA-256 duplicate audit of registered Artifacts and Outputs mirrors. Distinguishes declared output mirrors from independent cross-Run duplicate content; never changes files.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string', description: 'Optional Run ID filter.' },
+          limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+        },
+      },
+    },
+    {
+      name: 'retention_get_policy',
+      description: 'Read the persistent lifecycle retention policy override configured on this node.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {},
+      },
+    },
+    {
+      name: 'retention_set_policy',
+      description: 'Set a whitelisted retention policy override on this node. This does not execute cleanup or purge.',
+      inputSchema: {
+        type: 'object',
+        required: ['policy'],
+        additionalProperties: false,
+        properties: {
+          policy: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              quarantine_days: { type: 'integer', minimum: 1, maximum: 90 },
+              worker_logs: {
+                type: 'object',
+                additionalProperties: false,
+                properties: { retention_days: { type: 'integer', minimum: 1, maximum: 3650 } },
+              },
+              events: {
+                type: 'object',
+                additionalProperties: false,
+                properties: { retention_days: { type: 'integer', minimum: 1, maximum: 3650 } },
+              },
+              conversations: {
+                type: 'object',
+                additionalProperties: false,
+                properties: { retention_days: { type: 'integer', minimum: 1, maximum: 3650 } },
+              },
+              outputs: {
+                type: 'object',
+                additionalProperties: false,
+                properties: { retention_days: { type: 'integer', minimum: 1, maximum: 3650 } },
+              },
+            },
+          },
+        },
+      },
+    },
+    {
+      name: 'retention_clear_policy',
+      description: 'Clear this node lifecycle policy override and return to its system.base.yaml defaults. Does not execute cleanup.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {},
       },
     },
     {
@@ -443,6 +564,98 @@ export function createKestrelDockMcpServer(
           const res = await dispatcher.listNodes({ forceRefresh });
           return jsonText(res);
         }
+
+        case 'retention_status': {
+          const manager = new LifecycleManager({
+            config: dispatcher.config,
+            stateStore: dispatcher.stateStore,
+            projectManager: dispatcher.projectManager,
+          });
+          return jsonText(await manager.status());
+        }
+
+        case 'retention_plan': {
+          const manager = new LifecycleManager({
+            config: dispatcher.config,
+            stateStore: dispatcher.stateStore,
+            projectManager: dispatcher.projectManager,
+          });
+          return jsonText(await manager.plan());
+        }
+
+        case 'assets_duplicates': {
+          const limit = typeof args['limit'] === 'number' ? args['limit'] : 100;
+          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
+            return errorResult('invalid_request', 'assets_duplicates limit must be from 1 to 500');
+          }
+          const registry = new RunAssetRegistry(dispatcher.stateStore);
+          return jsonText(registry.auditDuplicates({
+            runId: typeof args['run_id'] === 'string' ? args['run_id'] : undefined,
+            limit,
+          }));
+        }
+
+        case 'assets_list': {
+          const kind = typeof args['kind'] === 'string' ? args['kind'] as RunAssetKind : undefined;
+          const limitValue = typeof args['limit'] === 'number' ? args['limit'] : 250;
+          const offsetValue = typeof args['offset'] === 'number' ? args['offset'] : 0;
+          if (!Number.isSafeInteger(limitValue) || limitValue < 1 || limitValue > 1000
+            || !Number.isSafeInteger(offsetValue) || offsetValue < 0) {
+            return errorResult('invalid_request', 'assets_list limit/offset is outside the supported range');
+          }
+          const registry = new RunAssetRegistry(dispatcher.stateStore);
+          return jsonText(registry.list({
+            runId: typeof args['run_id'] === 'string' ? args['run_id'] : undefined,
+            kind,
+            limit: limitValue,
+            offset: offsetValue,
+          }));
+        }
+
+        case 'assets_verify': {
+          const limit = typeof args['limit'] === 'number' ? args['limit'] : 250;
+          const offset = typeof args['offset'] === 'number' ? args['offset'] : 0;
+          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000
+            || !Number.isSafeInteger(offset) || offset < 0) {
+            return errorResult('invalid_request', 'assets_verify limit/offset is outside the supported range');
+          }
+          const kind = typeof args['kind'] === 'string' ? args['kind'] as RunAssetKind : undefined;
+          const allowedKinds = new Set<RunAssetKind>([
+            'request_file', 'result_file', 'event_log', 'worker_log', 'artifact', 'output_mirror', 'conversation',
+          ]);
+          if (kind && !allowedKinds.has(kind)) {
+            return errorResult('invalid_request', 'assets_verify kind is not a filesystem asset type');
+          }
+          const registry = new RunAssetRegistry(dispatcher.stateStore);
+          return jsonText(registry.verify({
+            runId: typeof args['run_id'] === 'string' ? args['run_id'] : undefined,
+            kind,
+            limit,
+            offset,
+          }));
+        }
+
+        case 'retention_get_policy':
+          return jsonText(await readLifecyclePolicy(dispatcher.config.paths.userDataDir));
+
+        case 'retention_set_policy':
+          if (options.readOnly) {
+            return errorResult('readonly_endpoint_violation', 'Retention policy changes are blocked on read-only endpoints');
+          }
+          if (!args['policy'] || typeof args['policy'] !== 'object' || Array.isArray(args['policy'])) {
+            return errorResult('invalid_request', 'retention_set_policy requires a policy object');
+          }
+          return jsonText(await setLifecyclePolicy(
+            dispatcher.config.paths.userDataDir,
+            args['policy'],
+            dispatcher.nodeFederation.localNodeId,
+          ));
+
+        case 'retention_clear_policy':
+          if (options.readOnly) {
+            return errorResult('readonly_endpoint_violation', 'Retention policy changes are blocked on read-only endpoints');
+          }
+          return jsonText(await clearLifecyclePolicy(dispatcher.config.paths.userDataDir));
 
         case 'manage_project': {
           const action = typeof args['action'] === 'string' ? args['action'].trim() : 'list';

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { appendRotatingLog, createRotatingLogStream } from '../core/log-manager.js';
 import readline from 'node:readline';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import type { StateStore } from '../core/state-store.js';
@@ -167,7 +168,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
     if (!resolvedPi) {
       if (this.fallbackAdapter) {
         const msg = `[pi_worker] External worker binary '${this.piBinary}' not found on PATH; automatically falling back to built-in generic_agent with workspace-scoped tools.\n`;
-        await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
+        await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
         ctx.onEvent({
           type: 'worker_fallback',
           from: 'pi_worker',
@@ -189,7 +190,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
     // since pi runs with --no-mcp for sandbox isolation.
     if (ctx.role.mcp_tools && ctx.role.mcp_tools.length > 0 && this.fallbackAdapter) {
       const msg = `[pi_worker] Role '${ctx.role.id}' binds external MCP tools; delegating to generic_agent (with workspace tools + MCP pool) because pi runs with --no-mcp.\n`;
-      await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
+      await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
       ctx.onEvent({
         type: 'worker_fallback',
         from: 'pi_worker',
@@ -278,7 +279,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
     });
 
     const workerLogPath = path.join(ctx.runDir, 'worker.log');
-    const logStream = fs.createWriteStream(workerLogPath, { flags: 'a' });
+    const logStream = createRotatingLogStream(workerLogPath);
 
     let turns = 0;
     let toolCalls = 0;

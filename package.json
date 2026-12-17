@@ -32,7 +32,8 @@
     "hooks:install": "git config core.hooksPath .githooks && chmod +x .githooks/pre-commit",
     "ship": "node scripts/ship.mjs",
     "release": "node scripts/release.mjs",
-    "mcp": "node dist/dispatcher/cli/index.js mcp"
+    "mcp": "node dist/dispatcher/cli/index.js mcp",
+    "benchmark:cow": "node scripts/benchmark-cow.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

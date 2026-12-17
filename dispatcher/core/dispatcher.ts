@@ -10,6 +10,7 @@ import { runDeterministicTool } from '../adapters/tool-worker.js';
 import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
+import { configureDefaultLogRotation } from './log-manager.js';
 import { detectDeviceInfo } from './device-identity.js';
 import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
 import {
@@ -145,6 +146,12 @@ export class KestrelDockDispatcher {
 
   constructor(options: LoadConfigOptions = {}, overrides: DispatcherOverrides = {}) {
     this.config = overrides.config ?? loadConfig(options);
+    if (this.config.lifecycle?.worker_logs) {
+      configureDefaultLogRotation({
+        maxFileBytes: Math.round(this.config.lifecycle.worker_logs.max_file_mb * 1024 * 1024),
+        rotateCount: this.config.lifecycle.worker_logs.rotate_count,
+      });
+    }
     this.roleManager = new RoleManager(this.config);
     this.mcpPool = overrides.mcpPool ?? new McpClientPool(this.config.paths.mcpServersFile);
     this.workerRegistry =

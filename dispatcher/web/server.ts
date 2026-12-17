@@ -5,6 +5,9 @@ import path from 'node:path';
 import { detectDeviceInfo } from '../core/device-identity.js';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import { GatewayAuthStore } from '../core/remote-server.js';
+import { LifecycleManager } from '../core/lifecycle-manager.js';
+import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
+import { RunAssetRegistry, type RunAssetKind } from '../core/run-asset-registry.js';
 import { KESTRELDOCK_VERSION } from '../core/version.js';
 import type {
   McpNetworkPolicy,
@@ -155,6 +158,113 @@ export class KestrelDockWebServer {
         sendJson(res, 200, { version: KESTRELDOCK_VERSION, ...status });
         return;
       }
+
+      if (method === 'GET' && pathname === '/api/storage/status') {
+        const manager = new LifecycleManager({
+          config: this.dispatcher.config,
+          stateStore: this.dispatcher.stateStore,
+          projectManager: this.dispatcher.projectManager,
+        });
+        sendJson(res, 200, await manager.status());
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/storage/plan') {
+        const manager = new LifecycleManager({
+          config: this.dispatcher.config,
+          stateStore: this.dispatcher.stateStore,
+          projectManager: this.dispatcher.projectManager,
+        });
+        sendJson(res, 200, await manager.plan());
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/assets') {
+        const kind = url.searchParams.get('kind') as RunAssetKind | null;
+        const limitRaw = url.searchParams.get('limit');
+        const offsetRaw = url.searchParams.get('offset');
+        const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 250;
+        const offset = offsetRaw ? Number.parseInt(offsetRaw, 10) : 0;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000
+          || !Number.isSafeInteger(offset) || offset < 0) {
+          sendJson(res, 400, { error: 'Invalid assets pagination parameters' });
+          return;
+        }
+        const registry = new RunAssetRegistry(this.dispatcher.stateStore);
+        sendJson(res, 200, registry.list({
+          runId: url.searchParams.get('runId') ?? undefined,
+          kind: kind ?? undefined,
+          limit,
+          offset,
+        }));
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/assets/duplicates') {
+        const limitRaw = url.searchParams.get('limit');
+        const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 100;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
+          sendJson(res, 400, { error: 'Asset duplicate audit limit must be from 1 to 500' });
+          return;
+        }
+        const registry = new RunAssetRegistry(this.dispatcher.stateStore);
+        sendJson(res, 200, registry.auditDuplicates({
+          runId: url.searchParams.get('runId') ?? undefined,
+          limit,
+        }));
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/assets/verify') {
+        const limitRaw = url.searchParams.get('limit');
+        const offsetRaw = url.searchParams.get('offset');
+        const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 250;
+        const offset = offsetRaw ? Number.parseInt(offsetRaw, 10) : 0;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000
+          || !Number.isSafeInteger(offset) || offset < 0) {
+          sendJson(res, 400, { error: 'Invalid asset verification pagination parameters' });
+          return;
+        }
+        const kindRaw = url.searchParams.get('kind');
+        const allowedKinds = new Set<RunAssetKind>([
+          'request_file', 'result_file', 'event_log', 'worker_log', 'artifact', 'output_mirror', 'conversation',
+        ]);
+        if (kindRaw && !allowedKinds.has(kindRaw as RunAssetKind)) {
+          sendJson(res, 400, { error: 'Invalid asset verification kind' });
+          return;
+        }
+        const registry = new RunAssetRegistry(this.dispatcher.stateStore);
+        sendJson(res, 200, registry.verify({
+          runId: url.searchParams.get('runId') ?? undefined,
+          kind: kindRaw as RunAssetKind | null ?? undefined,
+          limit,
+          offset,
+        }));
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/storage/fleet/status') {
+        const manager = new LifecycleFleetManager({
+          config: this.dispatcher.config,
+          stateStore: this.dispatcher.stateStore,
+          projectManager: this.dispatcher.projectManager,
+          nodeFederation: this.dispatcher.nodeFederation,
+        });
+        sendJson(res, 200, await manager.status());
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/storage/fleet/plan') {
+        const manager = new LifecycleFleetManager({
+          config: this.dispatcher.config,
+          stateStore: this.dispatcher.stateStore,
+          projectManager: this.dispatcher.projectManager,
+          nodeFederation: this.dispatcher.nodeFederation,
+        });
+        sendJson(res, 200, await manager.plan());
+        return;
+      }
+
 
       // ---- Remote Gateway & Multi-Node Federation APIs ----
 

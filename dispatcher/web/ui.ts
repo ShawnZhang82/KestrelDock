@@ -163,6 +163,52 @@ export function renderDashboardHtml(): string {
       gap: 3px;
       flex: 1;
     }
+    .storage-view {
+      grid-template-columns: minmax(0, 1fr) !important;
+      gap: 14px;
+      padding: 14px;
+      overflow: auto;
+    }
+    .storage-dashboard-panel { min-width: 0; width: 100%; }
+    .storage-dashboard-panel .detail-body { display: flex; flex-direction: column; gap: 16px; }
+    .storage-stat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 10px;
+    }
+    .storage-stat-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: var(--panel-bg);
+      min-width: 0;
+    }
+    .storage-stat-label { color: var(--muted); font-size: 12px; }
+    .storage-stat-value { font-size: 20px; font-weight: 700; margin-top: 6px; overflow-wrap: anywhere; }
+    .storage-section { display: flex; flex-direction: column; gap: 10px; }
+    .storage-section-title { font-size: 13px; font-weight: 700; color: var(--text); }
+    .storage-node-row {
+      display: grid;
+      grid-template-columns: minmax(130px, 1.3fr) minmax(100px, .8fr) minmax(100px, .8fr) minmax(110px, .7fr);
+      gap: 10px;
+      align-items: center;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 12px;
+    }
+    .storage-node-row.header { color: var(--muted); background: var(--panel-bg); font-weight: 700; }
+    .storage-node-name { font-weight: 700; overflow-wrap: anywhere; }
+    .storage-muted { color: var(--muted); }
+    .storage-warning { color: var(--warning, #c58b28); font-size: 12px; }
+    .storage-candidate { display:flex; justify-content:space-between; gap:12px; padding:8px 10px; border-bottom:1px solid var(--border); font-size:12px; }
+    .storage-candidate:last-child { border-bottom:0; }
+    @media (max-width: 760px) {
+      .storage-node-row { grid-template-columns: minmax(100px, 1fr) 1fr; }
+      .storage-node-row.header { display:none; }
+      .storage-node-row > :nth-child(3), .storage-node-row > :nth-child(4) { color:var(--muted); }
+    }
+
     .nav-btn {
       inline-size: 100%;
       display: flex;
@@ -726,6 +772,11 @@ export function renderDashboardHtml(): string {
           <span class="nav-label" id="navWorkersLabel">Workers</span>
           <span class="nav-count" id="cntWorkers">1</span>
         </button>
+        <button id="navStorage" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
+          <span class="nav-label" id="navStorageLabel">Storage</span>
+          <span class="nav-count" id="cntStorage">RO</span>
+        </button>
       </nav>
 
       <div class="rail-foot">
@@ -930,6 +981,23 @@ export function renderDashboardHtml(): string {
           </div>
         </section>
       </main>
+      <main id="storageView" class="storage-view" style="display:none;">
+        <section class="detail storage-dashboard-panel">
+          <div class="detail-header">
+            <div>
+              <strong id="storageTitle">Storage &amp; Retention</strong>
+              <div class="run-id" id="storageSubtitle">Local storage, federated node usage, and read-only retention previews.</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="badge" id="storageRecoveryBadge">Recovery window: 7 days</span>
+              <button id="refreshStorageBtn" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="detail-body" id="storageBody">
+            <div class="empty">Loading storage status...</div>
+          </div>
+        </section>
+      </main>
     </div>
   </div>
 
@@ -991,6 +1059,10 @@ export function renderDashboardHtml(): string {
         navRoles: 'Roles & Groups',
         navMcp: 'MCP Servers',
         navWorkers: 'Workers',
+        navStorage: 'Storage & Retention',
+        storageTitleText: 'Storage & Retention',
+        storageSubtitleText: 'Local storage, federated node usage, and read-only retention previews.',
+        storageRecoveryText: 'Recovery window',
         lblTheme: 'Theme',
         lblLang: 'Lang',
         themeAuto: 'Auto',
@@ -1312,6 +1384,10 @@ export function renderDashboardHtml(): string {
         navRoles: '角色与分组',
         navMcp: 'MCP 服务',
         navWorkers: 'Worker 引擎',
+        navStorage: '存储与保留策略',
+        storageTitleText: '存储与保留策略',
+        storageSubtitleText: '查看本机和集群节点的存储使用情况及只读清理预览。',
+        storageRecoveryText: '恢复期',
         lblTheme: '主题',
         lblLang: '语言',
         themeAuto: '自动',
@@ -1659,6 +1735,13 @@ export function renderDashboardHtml(): string {
       taskStream: null,
       viewMode: 'tasks',
       nodesData: { config_path: '', local: null, nodes: [] },
+      storageStatus: null,
+      storagePlan: null,
+      storageAssets: null,
+      storageDuplicateAudit: null,
+      storageDuplicateError: null,
+      storageDuplicateLoading: false,
+      storageError: null,
       gatewayData: null,
       nodesPanelMode: 'gateway', // 'gateway' | 'edit' | 'new'
       selectedNodeId: null,
@@ -1787,6 +1870,9 @@ export function renderDashboardHtml(): string {
       document.getElementById('navRolesLabel').textContent = t('navRoles');
       document.getElementById('navMcpLabel').textContent = t('navMcp');
       document.getElementById('navWorkersLabel').textContent = t('navWorkers');
+      document.getElementById('navStorageLabel').textContent = t('navStorage');
+      document.getElementById('storageTitle').textContent = t('storageTitleText');
+      document.getElementById('storageSubtitle').textContent = t('storageSubtitleText');
       document.getElementById('lblTheme').textContent = t('lblTheme');
       document.getElementById('lblLang').textContent = t('lblLang');
       document.getElementById('themeAuto').textContent = t('themeAuto');
@@ -2253,6 +2339,7 @@ export function renderDashboardHtml(): string {
         ['roles', 'rolesView', 'navRoles'],
         ['mcp', 'mcpView', 'navMcp'],
         ['workers', 'workersView', 'navWorkers'],
+        ['storage', 'storageView', 'navStorage'],
       ];
       for (const [m, vid, nid] of views) {
         document.getElementById(vid).style.display = mode === m ? 'grid' : 'none';
@@ -2273,6 +2360,8 @@ export function renderDashboardHtml(): string {
         fetchMcpServers();
       } else if (mode === 'workers') {
         fetchWorkers();
+      } else if (mode === 'storage') {
+        fetchStorage();
       }
     }
 
@@ -2630,6 +2719,339 @@ export function renderDashboardHtml(): string {
       // PROJECT.md context section
       body.appendChild(el('strong', {}, t('projContextTitle')));
       body.appendChild(el('pre', {}, proj.context_markdown || t('projNoContext')));
+    }
+
+    function formatStorageBytes(value) {
+      const bytes = Number(value) || 0;
+      if (bytes < 1024) return bytes + ' B';
+      const units = ['KB', 'MB', 'GB', 'TB'];
+      let size = bytes / 1024;
+      let index = 0;
+      while (size >= 1024 && index < units.length - 1) {
+        size /= 1024;
+        index += 1;
+      }
+      return size.toFixed(size >= 10 ? 1 : 2) + ' ' + units[index];
+    }
+
+    function storageStatCard(label, value, detail = '') {
+      const card = el('div', { class: 'storage-stat-card' });
+      card.appendChild(el('div', { class: 'storage-stat-label' }, label));
+      card.appendChild(el('div', { class: 'storage-stat-value' }, value));
+      if (detail) {
+        card.appendChild(el('div', { class: 'storage-muted', style: 'font-size:11px;margin-top:5px;' }, detail));
+      }
+      return card;
+    }
+
+    function renderStorage() {
+      const body = document.getElementById('storageBody');
+      if (!body) return;
+      body.replaceChildren();
+
+      if (state.storageError) {
+        body.appendChild(el('div', { class: 'empty storage-warning' }, state.storageError));
+        body.appendChild(el('button', { type: 'button', onclick: fetchStorage }, t('refresh')));
+        return;
+      }
+
+      const status = state.storageStatus;
+      const plan = state.storagePlan;
+      if (!status || !plan) {
+        body.appendChild(el('div', { class: 'empty' }, state.lang === 'zh' ? '正在加载存储状态…' : 'Loading storage status…'));
+        return;
+      }
+
+      const local = status.local || {};
+      const recoveryBadge = document.getElementById('storageRecoveryBadge');
+      if (recoveryBadge) {
+        recoveryBadge.textContent = t('storageRecoveryText') + ': ' + (local.quarantineDays ?? 7) +
+          (state.lang === 'zh' ? ' 天' : ' days');
+      }
+      const roots = local.roots || {};
+      const localPlan = plan.local || {};
+      const rootFiles = Object.values(roots).reduce((sum, root) => sum + (Number(root && root.files) || 0), 0);
+      const rootBytes = Object.values(roots).reduce((sum, root) => sum + (Number(root && root.bytes) || 0), 0);
+      const top = el('div', { class: 'storage-stat-grid' });
+      top.appendChild(storageStatCard(
+        state.lang === 'zh' ? '本机管理文件' : 'Local managed files',
+        String(rootFiles),
+        formatStorageBytes(rootBytes),
+      ));
+      top.appendChild(storageStatCard(
+        state.lang === 'zh' ? '隔离区任务' : 'Quarantine jobs',
+        String(local.quarantineJobs ?? 0),
+        (local.quarantineDays ?? 7) + (state.lang === 'zh' ? ' 天恢复期' : ' day recovery window'),
+      ));
+      top.appendChild(storageStatCard(
+        state.lang === 'zh' ? '本机清理候选' : 'Local cleanup candidates',
+        String(localPlan.candidateCount ?? 0),
+        formatStorageBytes(localPlan.candidateBytes ?? 0),
+      ));
+      top.appendChild(storageStatCard(
+        state.lang === 'zh' ? '受保护文件' : 'Protected files',
+        String(localPlan.protectedCount ?? 0),
+        (localPlan.skippedCount ?? 0) + (state.lang === 'zh' ? ' 项跳过或未关联' : ' skipped or unassociated'),
+      ));
+      body.appendChild(top);
+
+      const filesystem = local.filesystem;
+      const filesystemSection = el('section', { class: 'storage-section' });
+      filesystemSection.appendChild(el('div', { class: 'storage-section-title' },
+        state.lang === 'zh' ? '数据所在文件系统空间' : 'Filesystem capacity for KestrelDock data'));
+      if (filesystem) {
+        const filesystemStats = el('div', { class: 'storage-stat-grid' });
+        filesystemStats.appendChild(storageStatCard(
+          state.lang === 'zh' ? '容量压力' : 'Capacity pressure',
+          Number(filesystem.usedPercent).toFixed(1) + '%',
+          formatStorageBytes(filesystem.capacityUsedBytes) + ' / ' + formatStorageBytes(filesystem.totalBytes),
+        ));
+        filesystemStats.appendChild(storageStatCard(
+          state.lang === 'zh' ? '可用空间' : 'Available to KestrelDock',
+          formatStorageBytes(filesystem.availableBytes),
+          (state.lang === 'zh' ? '文件系统空闲：' : 'Filesystem free: ') + formatStorageBytes(filesystem.freeBytes),
+        ));
+        const pressureLabels = state.lang === 'zh'
+          ? { normal: '正常', warning: '预警', cleanup: '达到清理阈值', emergency: '紧急' }
+          : { normal: 'Normal', warning: 'Warning', cleanup: 'Cleanup threshold', emergency: 'Emergency' };
+        filesystemStats.appendChild(storageStatCard(
+          state.lang === 'zh' ? '磁盘压力级别' : 'Disk pressure level',
+          pressureLabels[filesystem.level] || String(filesystem.level),
+          (state.lang === 'zh' ? '预警 / 清理 / 紧急：' : 'Warning / cleanup / emergency: ')
+            + filesystem.thresholds.warningPercent + '% / '
+            + filesystem.thresholds.cleanupPercent + '% / '
+            + filesystem.thresholds.emergencyPercent + '%',
+        ));
+        filesystemSection.appendChild(filesystemStats);
+        const pressureNotes = {
+          normal: state.lang === 'zh' ? '当前低于预警阈值。' : 'Below the warning threshold.',
+          warning: state.lang === 'zh' ? '已达到磁盘预警阈值，建议关注容量趋势。' : 'Warning threshold reached; monitor disk growth.',
+          cleanup: state.lang === 'zh' ? '已达到清理阈值；请审查生命周期计划，系统不会自动清理。' : 'Cleanup threshold reached; review the lifecycle plan. No automatic cleanup runs.',
+          emergency: state.lang === 'zh' ? '已达到紧急阈值；请优先检查空间增长来源。系统不会自动删除数据。' : 'Emergency threshold reached; investigate disk growth. Data is never deleted automatically.',
+        };
+        filesystemSection.appendChild(el('div', { class: 'storage-muted' },
+          pressureNotes[filesystem.level] || ''));
+      } else {
+        filesystemSection.appendChild(el('div', { class: 'storage-muted' },
+          state.lang === 'zh'
+            ? '无法读取数据目录所在文件系统的容量信息；磁盘阈值暂不可用。'
+            : 'Filesystem capacity could not be read; disk thresholds are unavailable.'));
+      }
+      body.appendChild(filesystemSection);
+
+      const assetSummary = state.storageAssets;
+      if (assetSummary) {
+        const assetSection = el('section', { class: 'storage-section' });
+        assetSection.appendChild(el('div', { class: 'storage-section-title' },
+          state.lang === 'zh' ? '统一 Run 数据资产索引' : 'Unified Run data asset index'));
+        const assetStats = el('div', { class: 'storage-stat-grid' });
+        assetStats.appendChild(storageStatCard(
+          state.lang === 'zh' ? '登记资产' : 'Indexed assets',
+          String(assetSummary.assetCount ?? 0),
+          (assetSummary.runCount ?? 0) + (state.lang === 'zh' ? ' 个 Run' : ' Runs'),
+        ));
+        assetStats.appendChild(storageStatCard(
+          state.lang === 'zh' ? '文件占用' : 'Indexed file bytes',
+          formatStorageBytes(assetSummary.totalBytes ?? 0),
+          (assetSummary.fileCount ?? 0) + (state.lang === 'zh' ? ' 个文件' : ' files'),
+        ));
+        assetStats.appendChild(storageStatCard(
+          state.lang === 'zh' ? 'Outputs 镜像' : 'Output mirrors',
+          formatStorageBytes(assetSummary.mirroredBytes ?? 0),
+          state.lang === 'zh' ? '与原始 Artifact 关联' : 'Linked to source artifacts',
+        ));
+        assetStats.appendChild(storageStatCard(
+          state.lang === 'zh' ? '缺失 / 阻断' : 'Missing / blocked',
+          String((assetSummary.missingCount ?? 0) + (assetSummary.blockedCount ?? 0)),
+          state.lang === 'zh' ? '路径安全与一致性待检查' : 'Path or integrity checks needed',
+        ));
+        assetSection.appendChild(assetStats);
+        assetSection.appendChild(el('button', {
+          type: 'button',
+          id: 'runStorageDuplicateAuditBtn',
+          disabled: state.storageDuplicateLoading,
+          onclick: fetchStorageDuplicateAudit,
+        }, state.storageDuplicateLoading
+          ? (state.lang === 'zh' ? '正在审计重复内容…' : 'Auditing duplicate content…')
+          : (state.lang === 'zh' ? '执行只读重复资产审计' : 'Run read-only duplicate audit')));
+
+        if (state.storageDuplicateError) {
+          assetSection.appendChild(el('div', { class: 'empty storage-warning' }, state.storageDuplicateError));
+        }
+        const duplicateAudit = state.storageDuplicateAudit;
+        if (duplicateAudit) {
+          const auditStats = el('div', { class: 'storage-stat-grid' });
+          auditStats.appendChild(storageStatCard(
+            state.lang === 'zh' ? '重复内容组' : 'Duplicate groups',
+            String(duplicateAudit.duplicateGroupsTotal ?? 0),
+            (duplicateAudit.duplicateFileCount ?? 0) + (state.lang === 'zh' ? ' 个文件' : ' files'),
+          ));
+          auditStats.appendChild(storageStatCard(
+            state.lang === 'zh' ? '独立重复占用' : 'Independent duplicate bytes',
+            formatStorageBytes(duplicateAudit.independentDuplicateBytes ?? 0),
+            state.lang === 'zh' ? '不含声明的 Outputs 镜像关系' : 'Excludes declared Outputs mirrors',
+          ));
+          auditStats.appendChild(storageStatCard(
+            state.lang === 'zh' ? '预期镜像占用' : 'Declared mirror bytes',
+            formatStorageBytes(duplicateAudit.declaredMirrorBytesInDuplicateGroups ?? 0),
+            state.lang === 'zh' ? '兼容性副本，不作为清理建议' : 'Compatibility copies; not cleanup advice',
+          ));
+          auditStats.appendChild(storageStatCard(
+            state.lang === 'zh' ? '跨 Run 重复' : 'Cross-Run duplicates',
+            formatStorageBytes(duplicateAudit.crossRunDuplicateBytes ?? 0),
+            (duplicateAudit.crossRunDuplicateGroupsTotal ?? 0) + (state.lang === 'zh' ? ' 组' : ' groups'),
+          ));
+          auditStats.appendChild(storageStatCard(
+            state.lang === 'zh' ? '同 Run 重复' : 'Within-Run duplicates',
+            formatStorageBytes(duplicateAudit.sameRunDuplicateBytes ?? 0),
+            (duplicateAudit.sameRunDuplicateGroupsTotal ?? 0) + (state.lang === 'zh' ? ' 组' : ' groups'),
+          ));
+          assetSection.appendChild(auditStats);
+          assetSection.appendChild(el('div', { class: 'storage-muted' },
+            (state.lang === 'zh' ? '扫描文件：' : 'Hashed files: ') + (duplicateAudit.hashedFiles ?? 0)
+            + ' / ' + (duplicateAudit.candidateFiles ?? 0)
+            + (state.lang === 'zh' ? '；按唯一文件大小跳过：' : '; skipped by unique size: ')
+            + (duplicateAudit.skippedByUniqueSize ?? 0)
+            + (state.lang === 'zh' ? '；元数据哈希不一致：' : '; metadata mismatches: ')
+            + (duplicateAudit.metadataMismatchFiles ?? 0)));
+        }
+        body.appendChild(assetSection);
+      }
+
+      const rootSection = el('section', { class: 'storage-section' });
+      rootSection.appendChild(el('div', { class: 'storage-section-title' }, state.lang === 'zh' ? '本地存储目录' : 'Local storage roots'));
+      for (const kind of ['runs', 'outputs', 'conversations']) {
+        const root = roots[kind] || {};
+        const row = el('div', { class: 'storage-node-row' });
+        row.appendChild(el('div', { class: 'storage-node-name' }, kind));
+        row.appendChild(el('div', {}, (root.files ?? 0) + ' files'));
+        row.appendChild(el('div', {}, formatStorageBytes(root.bytes ?? 0)));
+        row.appendChild(el('div', { class: 'storage-muted', style: 'overflow-wrap:anywhere;' }, root.path || '-'));
+        rootSection.appendChild(row);
+      }
+      body.appendChild(rootSection);
+
+      const nodeSection = el('section', { class: 'storage-section' });
+      nodeSection.appendChild(el('div', { class: 'storage-section-title' }, state.lang === 'zh' ? '集群节点存储' : 'Fleet node storage'));
+      const nodeHeader = el('div', { class: 'storage-node-row header' });
+      for (const label of (state.lang === 'zh' ? ['节点', 'Runs', 'Outputs', '状态'] : ['Node', 'Runs', 'Outputs', 'Status'])) {
+        nodeHeader.appendChild(el('div', {}, label));
+      }
+      nodeSection.appendChild(nodeHeader);
+      for (const node of (status.nodes || [])) {
+        const row = el('div', { class: 'storage-node-row' });
+        row.appendChild(el('div', { class: 'storage-node-name' }, node.title || node.nodeId));
+        const nodeStatus = node.status || {};
+        const nodeRoots = nodeStatus.roots || {};
+        row.appendChild(el('div', {}, node.online ? (nodeRoots.runs?.files ?? '-') + ' / ' + formatStorageBytes(nodeRoots.runs?.bytes ?? 0) : '-'));
+        row.appendChild(el('div', {}, node.online ? (nodeRoots.outputs?.files ?? '-') + ' / ' + formatStorageBytes(nodeRoots.outputs?.bytes ?? 0) : '-'));
+        const nodeStatusCell = el('div', {});
+        nodeStatusCell.appendChild(el(
+          'div',
+          { class: node.online ? 'badge ok' : 'badge warn' },
+          node.online
+            ? (state.lang === 'zh' ? '在线' : 'Online')
+            : (node.enabled ? (state.lang === 'zh' ? '离线' : 'Offline') : (state.lang === 'zh' ? '已禁用' : 'Disabled')),
+        ));
+        const nodeFilesystem = nodeStatus.filesystem;
+        if (node.online && nodeFilesystem && Number.isFinite(Number(nodeFilesystem.usedPercent))) {
+          const nodePressureLabels = state.lang === 'zh'
+            ? { normal: '正常', warning: '预警', cleanup: '清理阈值', emergency: '紧急' }
+            : { normal: 'Normal', warning: 'Warning', cleanup: 'Cleanup', emergency: 'Emergency' };
+          const pressureLevel = nodeFilesystem.level || 'normal';
+          nodeStatusCell.appendChild(el(
+            'div',
+            { class: pressureLevel === 'normal' ? 'storage-muted' : 'storage-warning', style: 'margin-top:4px;' },
+            Number(nodeFilesystem.usedPercent).toFixed(1) + '% · '
+              + (nodePressureLabels[pressureLevel] || String(pressureLevel)),
+          ));
+        }
+        row.appendChild(nodeStatusCell);
+        nodeSection.appendChild(row);
+        if (node.error) nodeSection.appendChild(el('div', { class: 'storage-warning' }, node.error));
+      }
+      if (!(status.nodes || []).length) {
+        nodeSection.appendChild(el('div', { class: 'empty' }, state.lang === 'zh' ? '尚未注册远程计算节点。' : 'No remote compute nodes registered.'));
+      }
+      body.appendChild(nodeSection);
+
+      const planSection = el('section', { class: 'storage-section' });
+      planSection.appendChild(el('div', { class: 'storage-section-title' }, state.lang === 'zh' ? '清理预览（只读）' : 'Retention plan (read-only)'));
+      const plans = [{
+        nodeId: plan.localNodeId || 'local',
+        title: state.lang === 'zh' ? '本机' : 'Local',
+        plan: localPlan,
+      }].concat((plan.nodes || []).filter((node) => node.plan).map((node) => ({
+        nodeId: node.nodeId,
+        title: node.title || node.nodeId,
+        plan: node.plan,
+      })));
+      for (const item of plans) {
+        const nodePlan = item.plan || {};
+        const line = el('div', { class: 'storage-candidate' });
+        line.appendChild(el('span', { class: 'storage-node-name' }, item.title));
+        line.appendChild(el('span', {}, (nodePlan.candidateCount ?? 0) + ' candidates · ' + formatStorageBytes(nodePlan.candidateBytes ?? 0)));
+        planSection.appendChild(line);
+        for (const candidate of (nodePlan.candidates || []).slice(0, 5)) {
+          const candidateRow = el('div', { class: 'storage-candidate storage-muted' });
+          candidateRow.appendChild(el('span', {}, candidate.kind + ': ' + candidate.relativePath));
+          candidateRow.appendChild(el('span', {}, formatStorageBytes(candidate.sizeBytes ?? 0)));
+          planSection.appendChild(candidateRow);
+        }
+      }
+      for (const node of (plan.nodes || []).filter((item) => item.error)) {
+        planSection.appendChild(el('div', { class: 'storage-warning' }, node.nodeId + ': ' + node.error));
+      }
+      body.appendChild(planSection);
+
+      const note = el('div', {
+        class: 'storage-muted',
+        style: 'font-size:12px;line-height:1.6;padding:10px 12px;border:1px solid var(--border);border-radius:8px;',
+      });
+      note.textContent = state.lang === 'zh'
+        ? '此面板仅显示状态和清理预览，不会移动或永久删除文件。需要隔离时使用对应节点的 kdk retention run --apply；隔离期到期后，永久回收必须在该节点本地使用 kdk retention purge --apply。'
+        : 'This dashboard is read-only. It does not move or permanently delete files. To quarantine, run kdk retention run --apply on the target node. After the recovery window, permanent purge must be explicitly run locally with kdk retention purge --apply.';
+      body.appendChild(note);
+    }
+
+    async function fetchStorageDuplicateAudit() {
+      state.storageDuplicateLoading = true;
+      state.storageDuplicateError = null;
+      renderStorage();
+      try {
+        const response = await fetch('/api/assets/duplicates?limit=20');
+        if (!response.ok) throw new Error('Duplicate audit API returned HTTP ' + response.status);
+        state.storageDuplicateAudit = await response.json();
+      } catch (error) {
+        state.storageDuplicateError = error instanceof Error ? error.message : String(error);
+      } finally {
+        state.storageDuplicateLoading = false;
+        renderStorage();
+      }
+    }
+
+    async function fetchStorage() {
+      const button = document.getElementById('refreshStorageBtn');
+      if (button) button.disabled = true;
+      state.storageError = null;
+      try {
+        const results = await Promise.all([
+          fetch('/api/storage/fleet/status'),
+          fetch('/api/storage/fleet/plan'),
+          fetch('/api/assets?limit=1'),
+        ]);
+        const failed = results.find((response) => !response.ok);
+        if (failed) throw new Error('Storage API returned HTTP ' + failed.status);
+        state.storageStatus = await results[0].json();
+        state.storagePlan = await results[1].json();
+        const assets = await results[2].json();
+        state.storageAssets = assets.summary ?? null;
+      } catch (error) {
+        state.storageError = error instanceof Error ? error.message : String(error);
+      } finally {
+        if (button) button.disabled = false;
+        renderStorage();
+      }
     }
 
     async function fetchNodesAndGateway(forceRefresh = false) {
@@ -4463,6 +4885,8 @@ export function renderDashboardHtml(): string {
     document.getElementById('navRoles').addEventListener('click', () => switchView('roles'));
     document.getElementById('navMcp').addEventListener('click', () => switchView('mcp'));
     document.getElementById('navWorkers').addEventListener('click', () => switchView('workers'));
+    document.getElementById('navStorage').addEventListener('click', () => switchView('storage'));
+    document.getElementById('refreshStorageBtn').addEventListener('click', fetchStorage);
     document.getElementById('openGatewayBtn').addEventListener('click', () => {
       state.nodesPanelMode = 'gateway';
       state.selectedNodeId = null;

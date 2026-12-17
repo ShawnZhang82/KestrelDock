@@ -40,7 +40,10 @@ describe('Phase 2: Local Web observability dashboard', () => {
           ...baseCfg,
           paths: {
             ...baseCfg.paths,
+            userDataDir: tmpDir,
             runsDir: path.join(tmpDir, 'runs'),
+            outputsDir: path.join(tmpDir, 'outputs'),
+            conversationsDir: path.join(tmpDir, 'conversations'),
             workspacesDir: path.join(tmpDir, 'workspaces'),
             nodesFile: path.join(tmpDir, 'nodes.yaml'),
             gatewayFile: path.join(tmpDir, 'gateway.yaml'),
@@ -93,7 +96,10 @@ describe('Phase 2: Local Web observability dashboard', () => {
           ...baseCfg,
           paths: {
             ...baseCfg.paths,
+            userDataDir: tmpDir,
             runsDir: path.join(tmpDir, 'runs'),
+            outputsDir: path.join(tmpDir, 'outputs'),
+            conversationsDir: path.join(tmpDir, 'conversations'),
             workspacesDir: path.join(tmpDir, 'workspaces'),
             nodesFile: path.join(tmpDir, 'nodes.yaml'),
             gatewayFile: path.join(tmpDir, 'gateway.yaml'),
@@ -115,6 +121,11 @@ describe('Phase 2: Local Web observability dashboard', () => {
       },
     );
 
+    await Promise.all([
+      fsp.mkdir(path.join(tmpDir, 'runs'), { recursive: true }),
+      fsp.mkdir(path.join(tmpDir, 'outputs'), { recursive: true }),
+      fsp.mkdir(path.join(tmpDir, 'conversations'), { recursive: true }),
+    ]);
     web = new KestrelDockWebServer(dispatcher, {
       host: '127.0.0.1',
       port: 0,
@@ -139,6 +150,10 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(html.includes('id="langSwitch"'));
     assert.ok(html.includes('id="themeSwitch"'));
     assert.ok(html.includes('id="navNodes"'));
+    assert.ok(html.includes('id="navStorage"'));
+    assert.ok(html.includes('id="storageView"'));
+    assert.ok(html.includes('Run read-only duplicate audit'));
+    assert.ok(html.includes('fetchStorageDuplicateAudit'));
     assert.ok(html.includes('id="dispatchDialog"'));
     assert.ok(html.includes('任务监控'));
     assert.ok(html.includes('Tasks Monitor'));
@@ -161,6 +176,118 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(statusJson.device.hostname.length > 0);
     assert.equal(statusJson.device.device_fingerprint.length, 8);
     assert.equal(statusJson.backends[0]?.ok, true);
+
+    // Storage endpoints are read-only and stay inside this test's isolated data root.
+    const storageStatusRes = await fetch(url + '/api/storage/status');
+    assert.equal(storageStatusRes.status, 200);
+    const storageStatusJson = await storageStatusRes.json() as {
+      roots: Record<string, { path?: string; files?: number; bytes?: number } | undefined>;
+      dryRunByDefault: boolean;
+      filesystem: {
+        totalBytes: number;
+        capacityUsedBytes: number;
+        freeBytes: number;
+        availableBytes: number;
+        usedPercent: number;
+        level: 'normal' | 'warning' | 'cleanup' | 'emergency';
+        thresholds: { warningPercent: number; cleanupPercent: number; emergencyPercent: number };
+      } | null;
+    };
+    assert.equal(storageStatusJson.dryRunByDefault, true);
+    assert.ok(storageStatusJson.roots.runs?.path?.startsWith(tmpDir));
+    assert.ok(storageStatusJson.filesystem);
+    assert.ok(storageStatusJson.filesystem.totalBytes > 0);
+    assert.ok(storageStatusJson.filesystem.availableBytes >= 0);
+    assert.ok(storageStatusJson.filesystem.usedPercent >= 0 && storageStatusJson.filesystem.usedPercent <= 100);
+    assert.deepEqual(storageStatusJson.filesystem.thresholds, {
+      warningPercent: 70, cleanupPercent: 85, emergencyPercent: 92,
+    });
+    assert.ok(storageStatusJson.roots.outputs?.path?.startsWith(tmpDir));
+
+    const storagePlanRes = await fetch(url + '/api/storage/plan');
+    assert.equal(storagePlanRes.status, 200);
+    const storagePlanJson = await storagePlanRes.json() as {
+      candidateCount: number;
+      candidateBytes: number;
+    };
+    assert.equal(storagePlanJson.candidateCount, 0);
+    assert.equal(storagePlanJson.candidateBytes, 0);
+
+    const fleetStatusRes = await fetch(url + '/api/storage/fleet/status');
+    assert.equal(fleetStatusRes.status, 200);
+    const fleetStatusJson = await fleetStatusRes.json() as {
+      localNodeId: string;
+      local: { roots: Record<string, { path?: string } | undefined> };
+      nodes: unknown[];
+    };
+    assert.ok(fleetStatusJson.localNodeId.length > 0);
+    assert.ok(fleetStatusJson.local.roots.runs?.path?.startsWith(tmpDir));
+    assert.equal(fleetStatusJson.nodes.length, 0);
+
+    const assetsRes = await fetch(url + '/api/assets?limit=2');
+    assert.equal(assetsRes.status, 200);
+    const assetsJson = await assetsRes.json() as {
+      items: Array<{ runId: string; kind: string }>;
+      total: number;
+      summary: { runCount: number; assetCount: number };
+      hasMore: boolean;
+    };
+    assert.ok(assetsJson.items.every((item) => typeof item.runId === 'string' && typeof item.kind === 'string'));
+    assert.ok(assetsJson.summary.runCount >= 1);
+    assert.ok(assetsJson.summary.assetCount >= assetsJson.items.length);
+
+    const duplicateAuditRes = await fetch(url + '/api/assets/duplicates?limit=10');
+    assert.equal(duplicateAuditRes.status, 200);
+    const duplicateAuditJson = await duplicateAuditRes.json() as {
+      scope: string;
+      runCount: number;
+      candidateFiles: number;
+      duplicateGroupsTotal: number;
+      independentDuplicateBytes: number;
+    };
+    assert.equal(duplicateAuditJson.scope, 'registered_artifacts_and_output_mirrors');
+    assert.ok(duplicateAuditJson.runCount >= 1);
+    assert.ok(duplicateAuditJson.candidateFiles >= 0);
+    assert.ok(duplicateAuditJson.duplicateGroupsTotal >= 0);
+    assert.ok(duplicateAuditJson.independentDuplicateBytes >= 0);
+    const invalidDuplicateLimitRes = await fetch(url + '/api/assets/duplicates?limit=0');
+    assert.equal(invalidDuplicateLimitRes.status, 400);
+
+    const assetsVerifyRes = await fetch(url + '/api/assets/verify?runId=' + encodeURIComponent(task.run_id) + '&limit=1');
+    assert.equal(assetsVerifyRes.status, 200);
+    const assetsVerifyJson = await assetsVerifyRes.json() as {
+      checked: number;
+      totalFiles: number;
+      limit: number;
+      hasMore: boolean;
+    };
+    assert.equal(assetsVerifyJson.limit, 1);
+    assert.ok(assetsVerifyJson.checked <= 1);
+    assert.ok(assetsVerifyJson.totalFiles >= assetsVerifyJson.checked);
+
+    const artifactVerifyRes = await fetch(
+      url + '/api/assets/verify?runId=' + encodeURIComponent(task.run_id) + '&kind=artifact&limit=10',
+    );
+    assert.equal(artifactVerifyRes.status, 200);
+    const artifactVerifyJson = await artifactVerifyRes.json() as {
+      items: Array<{ kind: string }>;
+    };
+    assert.ok(artifactVerifyJson.items.every((item) => item.kind === 'artifact'));
+
+    const badKindVerifyRes = await fetch(url + '/api/assets/verify?kind=invalid');
+    assert.equal(badKindVerifyRes.status, 400);
+
+    const badAssetsVerifyRes = await fetch(url + '/api/assets/verify?limit=0');
+    assert.equal(badAssetsVerifyRes.status, 400);
+
+    const fleetPlanRes = await fetch(url + '/api/storage/fleet/plan');
+    assert.equal(fleetPlanRes.status, 200);
+    const fleetPlanJson = await fleetPlanRes.json() as {
+      local: { candidateCount: number };
+      nodes: unknown[];
+    };
+    assert.equal(fleetPlanJson.local.candidateCount, 0);
+    assert.equal(fleetPlanJson.nodes.length, 0);
 
     // 3. GET /api/tasks & /api/tasks/:runId
     const listRes = await fetch(`${url}/api/tasks`);
