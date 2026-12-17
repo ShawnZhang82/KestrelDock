@@ -91,17 +91,18 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
       );
     }
 
-    const sandboxTmp = path.join(path.resolve(options.runDir), 'tmp');
-    await fsp.mkdir(sandboxTmp, { recursive: true });
+    // buildBwrapArgs mounts a fresh tmpfs at /tmp for each worker. Use that
+    // namespace-local directory instead of the host ~/.kestreldock/runs tree.
+    const sandboxTmp = '/tmp';
 
     return {
       command: this.bwrapBin,
       args: buildBwrapArgs(command, args, options),
       env: sanitizeWorkerEnv({
+        ...options.env,
         TMPDIR: sandboxTmp,
         TMP: sandboxTmp,
         TEMP: sandboxTmp,
-        ...options.env,
       }),
       sandboxed: true,
       sandboxType: `linux_bwrap:${options.profile}`,

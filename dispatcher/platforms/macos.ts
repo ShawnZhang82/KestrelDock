@@ -62,10 +62,14 @@ export class MacOSSandboxProvider implements SandboxProvider {
 
     const runDirReal = safeRealpath(options.runDir);
     const workdirReal = safeRealpath(options.workdir);
-    const sandboxTmpDir = path.join(runDirReal, 'tmp');
-    await fsp.mkdir(sandboxTmpDir, { recursive: true });
+    // Keep OS temp files outside ~/.kestreldock: workspace policy intentionally
+    // protects that configuration tree, while the worker still needs a writable
+    // per-run temp area for os.tmpdir()-based tests and tooling.
+    const sandboxTmpDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), `kestreldock-sandbox-${path.basename(runDirReal)}-`),
+    );
 
-    const writablePaths: string[] = [runDirReal];
+    const writablePaths: string[] = [runDirReal, sandboxTmpDir];
 
     if (
       options.profile === 'worktree_rw_no_net' ||
@@ -116,13 +120,16 @@ export class MacOSSandboxProvider implements SandboxProvider {
       command: this.seatbeltBin,
       args: ['-f', profileFile, command, ...args],
       env: sanitizeWorkerEnv({
+        ...options.env,
         TMPDIR: sandboxTmpDir,
         TMP: sandboxTmpDir,
         TEMP: sandboxTmpDir,
-        ...options.env,
       }),
       sandboxed: true,
       sandboxType: `macos_seatbelt:${options.profile}`,
+      cleanup: async () => {
+        await fsp.rm(sandboxTmpDir, { recursive: true, force: true });
+      },
     };
   }
 }

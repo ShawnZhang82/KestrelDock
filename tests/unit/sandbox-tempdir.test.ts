@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { LinuxBwrapSandboxProvider } from '../../dispatcher/platforms/linux.js';
+import { MacOSSandboxProvider } from '../../dispatcher/platforms/macos.js';
+
+const options = (workdir: string, runDir: string) => ({
+  profile: 'worktree_rw_no_net' as const,
+  workdir,
+  runDir,
+});
+
+describe('Worker sandbox temporary directories', () => {
+  it('keeps macOS TMPDIR outside KestrelDock state and grants only its per-run directory', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-sandbox-test-'));
+    const workdir = path.join(root, 'workspace');
+    const runDir = path.join(root, '.kestreldock', 'runs', 'run-test');
+    await fs.mkdir(workdir, { recursive: true });
+    await fs.mkdir(runDir, { recursive: true });
+
+    try {
+      const provider = new MacOSSandboxProvider();
+      provider.isAvailable = async () => true;
+      const wrapped = await provider.wrapCommand('node', ['--version'], options(workdir, runDir));
+      const tmpDir = wrapped.env.TMPDIR;
+
+      assert.ok(tmpDir);
+      assert.equal(wrapped.env.TMP, tmpDir);
+      assert.equal(wrapped.env.TEMP, tmpDir);
+      assert.ok(!tmpDir.startsWith(`${runDir}${path.sep}`));
+      assert.ok(!tmpDir.includes(`${path.sep}.kestreldock${path.sep}`));
+      assert.ok(tmpDir.startsWith(os.tmpdir()));
+
+      const profilePath = wrapped.args[1];
+      assert.ok(profilePath);
+      const profile = await fs.readFile(profilePath, 'utf8');
+      assert.ok(profile.includes(`(subpath "${tmpDir}")`));
+      assert.equal(typeof wrapped.cleanup, 'function');
+      await wrapped.cleanup?.();
+      await assert.rejects(fs.access(tmpDir));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('uses bubblewrap private tmpfs /tmp for Linux worker temp files', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-bwrap-test-'));
+    const workdir = path.join(root, 'workspace');
+    const runDir = path.join(root, '.kestreldock', 'runs', 'run-test');
+    await fs.mkdir(workdir, { recursive: true });
+    await fs.mkdir(runDir, { recursive: true });
+
+    try {
+      const provider = new LinuxBwrapSandboxProvider();
+      provider.isAvailable = async () => true;
+      const wrapped = await provider.wrapCommand('node', ['--version'], options(workdir, runDir));
+      assert.equal(wrapped.env.TMPDIR, '/tmp');
+      assert.equal(wrapped.env.TMP, '/tmp');
+      assert.equal(wrapped.env.TEMP, '/tmp');
+      assert.ok(wrapped.args.some((arg, index) => arg === '--tmpfs' && wrapped.args[index + 1] === '/tmp'));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
