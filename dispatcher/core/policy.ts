@@ -170,14 +170,24 @@ export function assertWorkspaceAllowed(
   const managedProjectsReal = fs.existsSync(managedProjectsDir)
     ? fs.realpathSync(managedProjectsDir)
     : managedProjectsDir;
+  // Isolated Git worktrees are app-managed writable sandboxes, not credential stores.
+  // Permit this exact subtree only; the caller must still whitelist it below.
+  const managedWorkspacesDir = path.resolve(home, '.kestreldock', 'workspaces');
+  const managedWorkspacesReal = fs.existsSync(managedWorkspacesDir)
+    ? fs.realpathSync(managedWorkspacesDir)
+    : managedWorkspacesDir;
 
   for (const sub of SENSITIVE_HOME_SUBDIRS) {
     const sens = path.resolve(home, sub);
     const sensReal = fs.existsSync(sens) ? fs.realpathSync(sens) : sens;
     if (isPathWithinRoot(targetReal, sensReal)) {
-      // Allow managed user projects under ~/.kestreldock/projects/<...> while keeping
-      // ~/.kestreldock itself and all credential/config files (gateway.yaml, nodes.yaml, etc.) blocked.
-      if (sub === '.kestreldock' && isPathWithinRoot(targetReal, managedProjectsReal)) {
+      // Allow managed projects and isolated worktrees under their exact app-managed
+      // subdirectories. Keep ~/.kestreldock itself and all other config/runtime paths blocked.
+      if (
+        sub === '.kestreldock' &&
+        (isPathWithinRoot(targetReal, managedProjectsReal) ||
+          isPathWithinRoot(targetReal, managedWorkspacesReal))
+      ) {
         continue;
       }
       throw new PolicyViolationError(

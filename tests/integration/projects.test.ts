@@ -83,11 +83,23 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     const defaultCfg = loadConfig({ projectRoot: PROJECT_ROOT });
     const homeKdk = path.join(os.homedir(), '.kestreldock');
     const homeProjects = path.join(homeKdk, 'projects');
+    const homeWorkspaces = path.join(homeKdk, 'workspaces');
+    const homeRuns = path.join(homeKdk, 'runs');
     assert.equal(defaultCfg.paths.projectsDir, homeProjects);
 
     // Managed project path inside ~/.kestreldock/projects/<id> IS permitted when projectsDir is whitelisted
     assert.doesNotThrow(() =>
       assertWorkspaceAllowed(path.join(homeProjects, 'my-demo'), [homeProjects]),
+    );
+
+    // Isolated writer/test worktrees are allowed only when explicitly whitelisted.
+    assert.doesNotThrow(() =>
+      assertWorkspaceAllowed(path.join(homeWorkspaces, 'wt-run-123', 'test-temp'), [homeWorkspaces]),
+    );
+    // Runtime task directories remain protected even if ~/.kestreldock is broadly whitelisted.
+    assert.throws(
+      () => assertWorkspaceAllowed(path.join(homeRuns, 'run-123', 'tmp'), [homeKdk]),
+      (err: unknown) => err instanceof PolicyViolationError && err.code === 'workspace_not_allowed',
     );
 
     // ~/.kestreldock root and secret config files remain HARD-BLOCKED
