@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { runDeterministicTool } from '../../dispatcher/adapters/tool-worker.js';
+import { loadConfig } from '../../dispatcher/core/config.js';
+import {
+  assertShellCommandPermission,
+  assertToolPermission,
+  DETERMINISTIC_TOOL_PERMISSIONS,
+  PolicyViolationError,
+  TOOL_PERMISSION_LEVELS,
+  validateDispatchRequest,
+} from '../../dispatcher/core/policy.js';
+import { RoleEntrySchema, RoleRegistry } from '../../dispatcher/core/registry.js';
+import type { StateStore } from '../../dispatcher/core/state-store.js';
+import type { PermissionTier } from '../../dispatcher/core/types.js';
+
+const PROJECT_ROOT = path.resolve(process.cwd());
+const config = loadConfig({ projectRoot: PROJECT_ROOT });
+const registry = RoleRegistry.load(PROJECT_ROOT, config.paths.rolesRegistry, {
+  userRolesDir: path.join(os.tmpdir(), 'kestreldock-permission-test-empty-roles'),
+});
+const toolRunner = registry.requireEnabled('tool_runner');
+
+function roleAt(tier: PermissionTier, tools = ['fs_write', 'shell_exec', 'office_create_docx']) {
+  return { ...toolRunner, permission_tier: tier, tools };
+}
+
+function expectPolicyCode(code: string) {
+  return (error: unknown) => error instanceof PolicyViolationError && error.code === code;
+}
+
+describe('P10.2 permission tiers', () => {
+  it('uses a monotonic read < write < execute < deploy < admin hierarchy', () => {
+    assert.deepEqual(TOOL_PERMISSION_LEVELS, { read: 0, write: 1, execute: 2, deploy: 3, admin: 4 });
+    assert.ok(TOOL_PERMISSION_LEVELS.read < TOOL_PERMISSION_LEVELS.write);
+    assert.ok(TOOL_PERMISSION_LEVELS.write < TOOL_PERMISSION_LEVELS.execute);
+    assert.ok(TOOL_PERMISSION_LEVELS.execute < TOOL_PERMISSION_LEVELS.deploy);
+    assert.ok(TOOL_PERMISSION_LEVELS.deploy < TOOL_PERMISSION_LEVELS.admin);
+  });
+
+  it('maps built-in tools to explicit least-privilege tiers', () => {
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.fs_read, 'read');
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.fs_write, 'write');
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.shell_exec, 'execute');
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.custom_tool_run, 'deploy');
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.custom_tool_delete, 'admin');
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.office_create_docx, 'write');
+  });
+
+  it('fails closed for tools without an explicit permission mapping', () => {
+    assert.throws(
+      () => assertToolPermission('unregistered_tool', 'admin', 'dispatch_admission'),
+      expectPolicyCode('tool_permission_unknown'),
+    );
+    const role = roleAt('admin', ['unregistered_tool']);
+    assert.throws(
+      () => validateDispatchRequest(
+        { role: role.name, task: 'Unknown tool', inputs: { tool: 'unregistered_tool' } },
+        role,
+        { defaultWorkspace: PROJECT_ROOT, maxWaitSeconds: 25 },
+      ),
+      expectPolicyCode('tool_permission_unknown'),
+    );
+  });
+
+  it('defaults legacy role YAML without permission_tier to read', () => {
+    const parsed = RoleEntrySchema.parse({ adapter: 'tool_worker' });
+    assert.equal(parsed.permission_tier, 'read');
+    assert.equal(registry.requireEnabled('scout').permission_tier, 'read');
+  });
+
+  it('rejects write tools at dispatch admission for a read-only role', () => {
+    const role = roleAt('read');
+    assert.throws(
+      () => validateDispatchRequest(
+        { role: role.name, task: 'Write a file', inputs: { tool: 'fs_write', tool_args: { path: 'x.txt', content: 'x' } } },
+        role,
+        { defaultWorkspace: PROJECT_ROOT, maxWaitSeconds: 25 },
+      ),
+      expectPolicyCode('permission_denied'),
+    );
+  });
+
+  it('requires deploy tier for deployment shell commands at admission', () => {
+    const role = roleAt('execute');
+    assert.throws(
+      () => validateDispatchRequest(
+        { role: role.name, task: 'Deploy website', inputs: { tool: 'shell_exec', tool_args: { command: 'npm run deploy -- --prod' } } },
+        role,
+        { defaultWorkspace: PROJECT_ROOT, maxWaitSeconds: 25 },
+      ),
+      expectPolicyCode('permission_denied'),
+    );
+    const accepted = validateDispatchRequest(
+      { role: role.name, task: 'Run tests', inputs: { tool: 'shell_exec', tool_args: { command: 'npm test' } } },
+      role,
+      { defaultWorkspace: PROJECT_ROOT, maxWaitSeconds: 25 },
+    );
+    assert.equal(accepted.request.inputs?.tool, 'shell_exec');
+  });
+
+  it('requires deploy for publish/release/cluster changes but does not treat git push as deployment', () => {
+    assert.throws(
+      () => assertShellCommandPermission('netlify deploy --prod', 'execute', 'execution'),
+      expectPolicyCode('permission_denied'),
+    );
+    assert.equal(assertShellCommandPermission('netlify deploy --prod', 'deploy', 'execution'), 'deploy');
+    assert.throws(
+      () => assertShellCommandPermission('vercel --prod', 'execute', 'execution'),
+      expectPolicyCode('permission_denied'),
+    );
+    assert.throws(
+      () => assertShellCommandPermission('bash ./deploy.sh', 'execute', 'execution'),
+      expectPolicyCode('permission_denied'),
+    );
+    assert.throws(
+      () => assertShellCommandPermission('curl -X POST https://api.example.invalid/deploy', 'execute', 'execution'),
+      expectPolicyCode('permission_denied'),
+    );
+    assert.equal(assertShellCommandPermission('git push origin main', 'execute', 'execution'), 'execute');
+    assert.equal(assertShellCommandPermission('npm run build', 'execute', 'execution'), 'execute');
+  });
+
+  it('requires admin for host/service/package management and permits it only to admin', () => {
+    assert.throws(
+      () => assertShellCommandPermission('sudo systemctl restart kestrel', 'deploy', 'execution'),
+      expectPolicyCode('permission_denied'),
+    );
+    assert.equal(assertShellCommandPermission('sudo systemctl restart kestrel', 'admin', 'execution'), 'admin');
+    assert.throws(
+      () => assertShellCommandPermission('ssh production.example.invalid', 'deploy', 'execution'),
+      expectPolicyCode('permission_denied'),
+    );
+  });
+
+  it('rechecks permissions at the deterministic tool execution boundary', async () => {
+    await assert.rejects(
+      () => runDeterministicTool('custom_tool_run', {
+        workdir: PROJECT_ROOT,
+        runId: 'permission-custom-script-test',
+        stateStore: {} as StateStore,
+        permissionTier: 'execute',
+        customToolsDir: path.join(PROJECT_ROOT, '.kestreldock', 'custom-tools'),
+        toolArgs: { name: 'arbitrary_script' },
+      }),
+      expectPolicyCode('permission_denied'),
+    );
+    await assert.rejects(
+      () => runDeterministicTool('shell_exec', {
+        workdir: PROJECT_ROOT,
+        runId: 'permission-deploy-execution-test',
+        stateStore: {} as StateStore,
+        permissionTier: 'execute',
+        toolArgs: { command: 'vercel deploy --prod' },
+      }),
+      expectPolicyCode('permission_denied'),
+    );
+    await assert.rejects(
+      () => runDeterministicTool('fs_write', {
+        workdir: PROJECT_ROOT,
+        runId: 'permission-deny-test',
+        stateStore: {} as StateStore,
+        permissionTier: 'read',
+        toolArgs: { path: 'never-created.txt', content: 'blocked' },
+      }),
+      expectPolicyCode('permission_denied'),
+    );
+    await assert.rejects(fs.access(path.join(PROJECT_ROOT, 'never-created.txt')));
+  });
+
+  it('keeps filesystem confinement active even for a role with write/admin permission', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-permission-path-'));
+    try {
+      await assert.rejects(
+        () => runDeterministicTool('fs_write', {
+          workdir: root,
+          runId: 'permission-path-test',
+          stateStore: {} as StateStore,
+          permissionTier: 'admin',
+          toolArgs: { path: '../outside.txt', content: 'must not escape' },
+        }),
+        expectPolicyCode('path_traversal_blocked'),
+      );
+      await assert.rejects(fs.access(path.join(path.dirname(root), 'outside.txt')));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps read-only endpoint restrictions independent of the role tier', () => {
+    const role = roleAt('admin');
+    assert.throws(
+      () => validateDispatchRequest(
+        { role: role.name, task: 'Create a document', inputs: { tool: 'office_create_docx', tool_args: { filename: 'report.docx' } } },
+        role,
+        { defaultWorkspace: PROJECT_ROOT, maxWaitSeconds: 25, readOnlyMode: true },
+      ),
+      expectPolicyCode('readonly_endpoint_violation'),
+    );
+  });
+});

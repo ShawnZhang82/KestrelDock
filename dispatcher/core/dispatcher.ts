@@ -1509,6 +1509,7 @@ export class KestrelDockDispatcher {
           baseRevision: request.inputs?.base_revision,
           paths: request.inputs?.paths,
           toolArgs: { ...(step.args ?? {}), ...(request.inputs?.tool_args ?? {}) },
+          permissionTier: role.permission_tier ?? 'read',
           signal,
         });
         allArtifacts.push(...toolRes.artifacts);

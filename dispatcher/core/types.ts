@@ -20,6 +20,7 @@ export type PressureLevel = 'normal' | 'warn' | 'critical';
 export type ReasoningMode = 'off' | 'low' | 'medium' | 'high';
 export type DataPolicy = 'local_only' | 'cloud_allowed';
 export type WriteAccess = 'none' | 'artifacts_only' | 'isolated_worktree';
+export type PermissionTier = 'read' | 'write' | 'execute' | 'deploy' | 'admin';
 export type SandboxProfile =
   | 'readonly_local_only'
   | 'workspace_test_no_net'
@@ -365,6 +366,8 @@ export interface RoleDefinition {
   mcp_tools: RoleMcpToolBinding[];
   sandbox_profile: SandboxProfile;
   write_access: WriteAccess;
+  /** Maximum trusted permission tier granted to this role; omitted legacy roles resolve to read. */
+  permission_tier?: PermissionTier;
   allow_nested_subagents: boolean;
   idempotent: boolean;
   max_retries: number;

@@ -1,9 +1,122 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { DispatchRequest, InferenceBackend, RoleDefinition } from './types.js';
+import type { DispatchRequest, InferenceBackend, PermissionTier, RoleDefinition } from './types.js';
+
+export const TOOL_PERMISSION_LEVELS: Readonly<Record<PermissionTier, number>> = {
+  read: 0,
+  write: 1,
+  execute: 2,
+  deploy: 3,
+  admin: 4,
+};
+
+/** Required minimum permission for each built-in deterministic tool. Unknown tools are denied. */
+export const DETERMINISTIC_TOOL_PERMISSIONS: Readonly<Record<string, PermissionTier>> = {
+  repo_snapshot: 'read',
+  rg_search: 'read',
+  git_diff_bundle: 'read',
+  local_rag_retrieve: 'read',
+  office_extract: 'read',
+  fs_list: 'read',
+  fs_read: 'read',
+  fs_find: 'read',
+  sys_info: 'read',
+  custom_tool_list: 'read',
+  office_create_docx: 'write',
+  office_create_xlsx: 'write',
+  office_create_pptx: 'write',
+  fs_write: 'write',
+  fs_edit: 'write',
+  fs_mkdir: 'write',
+  custom_tool_create: 'write',
+  shell_exec: 'execute',
+  // Custom scripts are opaque executable code; require deploy-level trust because their
+  // side effects cannot be inferred from the tool name or safely inspected here.
+  custom_tool_run: 'deploy',
+  custom_tool_delete: 'admin',
+};
+
+export function assertToolPermission(
+  toolName: string,
+  grantedTier: PermissionTier | undefined,
+  stage: 'dispatch_admission' | 'execution',
+): PermissionTier {
+  const requiredTier = DETERMINISTIC_TOOL_PERMISSIONS[toolName];
+  if (!requiredTier) {
+    throw new PolicyViolationError(
+      'tool_permission_unknown',
+      `Tool '${toolName}' has no registered permission tier; refusing ${stage}`,
+      [toolName],
+    );
+  }
+  const effectiveGrant = grantedTier ?? 'read';
+  const grantedLevel = TOOL_PERMISSION_LEVELS[effectiveGrant];
+  if (grantedLevel === undefined || grantedLevel < TOOL_PERMISSION_LEVELS[requiredTier]) {
+    throw new PolicyViolationError(
+      'permission_denied',
+      `Role permission tier '${effectiveGrant}' cannot use '${toolName}' (requires '${requiredTier}' at ${stage})`,
+      [toolName, requiredTier, effectiveGrant, stage],
+    );
+  }
+  return requiredTier;
+}
+
+const ADMIN_SHELL_PATTERNS: RegExp[] = [
+  /\b(?:sudo|su)(?:\s|$)/i,
+  /\b(?:apt|apt-get)\s+(?:install|remove|purge|upgrade|full-upgrade)\b/i,
+  /\bsystemctl\s+(?:start|stop|restart|reload|enable|disable|mask|unmask)\b/i,
+  /\b(?:useradd|usermod|userdel|passwd)\b/i,
+  /\b(?:mount|umount)\b/i,
+  /\b(?:ufw|iptables|ip6tables|nft)\b/i,
+  /\b(?:ssh|scp|sftp)\b/i,
+];
+
+const DEPLOY_SHELL_PATTERNS: RegExp[] = [
+  /\b(?:npm|pnpm|yarn)\b[^;&|]*\b(?:deploy|release|publish|ship)\b/i,
+  /\bvercel(?:\s|$)/i,
+  /\b(?:netlify|wrangler|fly|railway)\b[^;&|]*\b(?:deploy|publish|release|up)\b/i,
+  /\b(?:bash|sh|zsh|node|python(?:3)?|ruby|perl)\b[^;&|]*\b(?:deploy|release|publish|production)\b/i,
+  /\b(?:make|just|task)\s+(?:deploy|release|publish)\b/i,
+  /\bkubectl\b[^;&|]*\b(?:create|apply|replace|delete|rollout)\b/i,
+  /\bhelm\b[^;&|]*\b(?:upgrade|install|uninstall)\b/i,
+  /\bterraform\b[^;&|]*\b(?:apply|destroy)\b/i,
+  /\bpulumi\b[^;&|]*\b(?:up|destroy)\b/i,
+  /\bdocker\b[^;&|]*\b(?:push|compose\s+up)\b/i,
+  /\bgh\s+release\s+(?:create|upload)\b/i,
+  /\bansible-playbook\b/i,
+  /\bgcloud\s+run\s+deploy\b/i,
+  /\baws\s+(?:cloudformation\s+deploy|ecs\s+update-service|lambda\s+update-function-code)\b/i,
+  /\bcurl\b[^;&|]*\s-X\s*(?:POST|PUT|PATCH|DELETE)\b/i,
+];
+
+/** Applies command-level escalation in addition to the shell_exec execute grant. */
+export function assertShellCommandPermission(
+  command: string,
+  grantedTier: PermissionTier | undefined,
+  stage: 'dispatch_admission' | 'execution',
+): PermissionTier {
+  const effectiveGrant = grantedTier ?? 'read';
+  const grantedLevel = TOOL_PERMISSION_LEVELS[effectiveGrant];
+  const requiredTier = ADMIN_SHELL_PATTERNS.some((pattern) => pattern.test(command))
+    ? 'admin'
+    : DEPLOY_SHELL_PATTERNS.some((pattern) => pattern.test(command))
+      ? 'deploy'
+      : 'execute';
+  if (grantedLevel === undefined || grantedLevel < TOOL_PERMISSION_LEVELS[requiredTier]) {
+    throw new PolicyViolationError(
+      'permission_denied',
+      `Shell command requires '${requiredTier}' permission but role has '${effectiveGrant}' at ${stage}`,
+      ['shell_exec', requiredTier, effectiveGrant, stage],
+    );
+  }
+  return requiredTier;
+}
 
 export const MUTATING_DETERMINISTIC_TOOLS = new Set([
+  'office_create_docx',
+  'office_create_xlsx',
+  'office_create_pptx',
   'fs_write',
   'fs_edit',
   'fs_mkdir',
@@ -320,6 +433,17 @@ export function validateDispatchRequest(
         throw new PolicyViolationError(
           'tool_not_allowed',
           `Tool '${inp['tool']}' is not in role '${role.name}' allowlist: [${role.tools.join(', ')}]`,
+        );
+      }
+      assertToolPermission(inp['tool'], role.permission_tier ?? 'read', 'dispatch_admission');
+      if (
+        inp['tool'] === 'shell_exec' &&
+        typeof (inp['tool_args'] as Record<string, unknown> | undefined)?.['command'] === 'string'
+      ) {
+        assertShellCommandPermission(
+          (inp['tool_args'] as Record<string, unknown>)['command'] as string,
+          role.permission_tier ?? 'read',
+          'dispatch_admission',
         );
       }
       if (options.readOnlyMode && MUTATING_DETERMINISTIC_TOOLS.has(inp['tool'])) {

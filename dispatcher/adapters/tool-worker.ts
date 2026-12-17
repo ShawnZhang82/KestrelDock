@@ -12,10 +12,11 @@ import {
   type CustomToolRuntime,
 } from '../core/custom-tools.js';
 import { detectDeviceInfo } from '../core/device-identity.js';
-import { PolicyViolationError } from '../core/policy.js';
+import { assertShellCommandPermission, assertToolPermission, PolicyViolationError } from '../core/policy.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
   ArtifactEntry,
+  PermissionTier,
   WorkerAdapter,
   WorkerExecutionContext,
   WorkerExecutionOutput,
@@ -273,6 +274,7 @@ export async function runDeterministicTool(
     runId: string;
     stateStore: StateStore;
     task?: string;
+    permissionTier: PermissionTier;
     baseRevision?: string;
     paths?: string[];
     toolArgs?: Record<string, unknown>;
@@ -280,6 +282,14 @@ export async function runDeterministicTool(
     signal?: AbortSignal;
   },
 ): Promise<DeterministicToolRunResult> {
+  assertToolPermission(toolName, options.permissionTier, 'execution');
+  if (toolName === 'shell_exec' && typeof options.toolArgs?.['command'] === 'string') {
+    assertShellCommandPermission(
+      options.toolArgs['command'] as string,
+      options.permissionTier,
+      'execution',
+    );
+  }
   switch (toolName) {
     case 'git_diff_bundle':
       return runGitDiffBundle(
@@ -1510,6 +1520,7 @@ export class ToolWorkerAdapter implements WorkerAdapter {
       paths: ctx.request.inputs?.paths,
       toolArgs: ctx.request.inputs?.tool_args,
       task: ctx.request.task,
+      permissionTier: ctx.role.permission_tier ?? 'read',
       customToolsDir: this.customToolsDir,
       signal: ctx.signal,
     });

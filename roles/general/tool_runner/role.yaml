@@ -30,6 +30,7 @@ tools:
   - custom_tool_delete
 sandbox_profile: readonly_local_only
 write_access: none
+permission_tier: admin
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1

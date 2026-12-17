@@ -53,6 +53,7 @@ export const RoleEntrySchema = z.object({
     .enum(['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net'])
     .default('readonly_local_only'),
   write_access: z.enum(['none', 'artifacts_only', 'isolated_worktree']).default('none'),
+  permission_tier: z.enum(['read', 'write', 'execute', 'deploy', 'admin']).default('read'),
   allow_nested_subagents: z.boolean().default(false),
   idempotent: z.boolean().default(true),
   max_retries: z.number().int().min(0).max(5).default(1),
@@ -198,6 +199,7 @@ function buildRoleDefinition(params: {
     mcp_tools: entry.mcp_tools.map((b) => ({ server: b.server, allow: [...b.allow] })),
     sandbox_profile: entry.sandbox_profile,
     write_access: entry.write_access,
+    permission_tier: entry.permission_tier,
     allow_nested_subagents: entry.allow_nested_subagents,
     idempotent: entry.idempotent,
     max_retries: entry.max_retries,
@@ -345,6 +347,7 @@ export class RoleRegistry {
         description: role.description ?? '',
         source: role.source ?? 'builtin',
         mcp_tools: role.mcp_tools ?? [],
+        permission_tier: role.permission_tier ?? 'read',
       };
       this.roles.set(canonicalId, normalized);
       const schema = schemas.get(key) ?? schemas.get(canonicalId) ?? schemas.get(role.name);

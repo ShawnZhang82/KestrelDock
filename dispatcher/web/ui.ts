@@ -1265,6 +1265,7 @@ export function renderDashboardHtml(): string {
         lblDataPolicy: 'Data Policy',
         lblSandboxProfile: 'Sandbox Profile',
         lblWriteAccess: 'Write Access',
+        lblPermissionTier: 'Tool Permission Tier (read/write/execute/deploy/admin)',
         lblTools: 'Allowed Tools (comma-separated)',
         lblTimeout: 'Timeout (seconds)',
         lblMaxTurns: 'Max Turns',
@@ -1592,6 +1593,7 @@ export function renderDashboardHtml(): string {
         lblDataPolicy: '数据隐私策略',
         lblSandboxProfile: '沙箱策略',
         lblWriteAccess: '写入权限',
+        lblPermissionTier: '工具权限等级（read/write/execute/deploy/admin）',
         lblTools: '允许工具白名单（逗号分隔）',
         lblTimeout: '超时上限（秒）',
         lblMaxTurns: '最大轮次',
@@ -5122,6 +5124,13 @@ export function renderDashboardHtml(): string {
         waSel.value = role ? role.write_access : 'artifacts_only';
         mkField(t('lblWriteAccess'), waSel);
 
+        const permissionSel = el('select', {});
+        for (const p of ['read', 'write', 'execute', 'deploy', 'admin']) {
+          permissionSel.appendChild(el('option', { value: p }, p));
+        }
+        permissionSel.value = role ? (role.permission_tier || 'read') : 'read';
+        mkField(t('lblPermissionTier'), permissionSel);
+
         const toolsInp = el('input', { type: 'text', value: role ? (role.tools || []).join(', ') : 'read' });
         mkField(t('lblTools'), toolsInp);
 
@@ -5258,6 +5267,7 @@ export function renderDashboardHtml(): string {
                 data_policy: policySel.value,
                 sandbox_profile: sbSel.value,
                 write_access: waSel.value,
+                permission_tier: permissionSel.value,
                 tools: toolsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
                 mcp_tools: mcpToolsPayload,
                 timeout_seconds: Number.parseInt(timeoutInp.value, 10) || 240,

@@ -12,6 +12,7 @@ import type {
   SandboxProfile,
   WorkerAdapterName,
   WriteAccess,
+  PermissionTier,
 } from './types.js';
 import type { McpClientPool } from './mcp-client-pool.js';
 import type { WorkerRegistry } from './worker-registry.js';
@@ -53,6 +54,7 @@ export interface SaveRoleInput {
   mcp_tools?: RoleMcpToolBinding[];
   sandbox_profile?: SandboxProfile;
   write_access?: WriteAccess;
+  permission_tier?: PermissionTier;
   idempotent?: boolean;
   max_retries?: number;
   queue_priority?: number;
@@ -219,6 +221,7 @@ export class RoleManager {
       sandbox_profile:
         input.sandbox_profile ?? existingRole?.sandbox_profile ?? 'readonly_local_only',
       write_access: input.write_access ?? existingRole?.write_access ?? 'artifacts_only',
+      permission_tier: input.permission_tier ?? existingRole?.permission_tier ?? 'read',
       allow_nested_subagents: false,
       idempotent: input.idempotent ?? existingRole?.idempotent ?? true,
       max_retries: input.max_retries ?? existingRole?.max_retries ?? 1,

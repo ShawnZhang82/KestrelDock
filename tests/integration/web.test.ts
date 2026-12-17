@@ -231,9 +231,10 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(scalingJson.recommendations.every((recommendation) => recommendation.manual_only));
     const groupsRes = await fetch(url + '/api/groups');
     assert.equal(groupsRes.status, 200);
-    const groupsJson = await groupsRes.json() as { groups: Array<{ roles: Array<{ queue_priority: number; max_concurrent_tasks: number | null }> }> };
+    const groupsJson = await groupsRes.json() as { groups: Array<{ roles: Array<{ queue_priority: number; max_concurrent_tasks: number | null; permission_tier: string }> }> };
     const listedRoles = groupsJson.groups.flatMap((group) => group.roles);
     assert.ok(listedRoles.length > 0);
+    assert.ok(listedRoles.every((role) => ['read', 'write', 'execute', 'deploy', 'admin'].includes(role.permission_tier)));
     assert.ok(listedRoles.every((role) => Number.isInteger(role.queue_priority)));
     assert.ok(listedRoles.every((role) => role.max_concurrent_tasks === null
       || (Number.isInteger(role.max_concurrent_tasks) && role.max_concurrent_tasks >= 1 && role.max_concurrent_tasks <= 64)));
@@ -251,32 +252,45 @@ describe('Phase 2: Local Web observability dashboard', () => {
         enabled: true, adapter: 'tool_worker', capability: null, data_policy: 'local_only',
         sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', tools: ['read', 'repo_snapshot'],
         mcp_tools: [], timeout_seconds: 120, max_turns: 1, queue_priority: 7,
-        max_concurrent_tasks: 1, soulContent: '# Priority worker',
+        max_concurrent_tasks: 1, permission_tier: 'write', soulContent: '# Priority worker',
       }),
     });
     assert.equal(roleCreateRes.status, 201);
-    const roleCreateJson = await roleCreateRes.json() as { role: { queue_priority: number; max_concurrent_tasks: number | null } };
+    const roleCreateJson = await roleCreateRes.json() as { role: { queue_priority: number; max_concurrent_tasks: number | null; permission_tier: string } };
     assert.equal(roleCreateJson.role.queue_priority, 7);
     assert.equal(roleCreateJson.role.max_concurrent_tasks, 1);
+    assert.equal(roleCreateJson.role.permission_tier, 'write');
 
     const roleUpdateRes = await fetch(`${url}/api/roles/fair_queue_test/priority_worker`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ queue_priority: -4, max_concurrent_tasks: 2, soulContent: '# Updated priority worker' }),
+      body: JSON.stringify({ queue_priority: -4, max_concurrent_tasks: 2, permission_tier: 'execute', soulContent: '# Updated priority worker' }),
     });
     assert.equal(roleUpdateRes.status, 200);
-    const roleUpdateJson = await roleUpdateRes.json() as { role: { queue_priority: number; max_concurrent_tasks: number | null } };
+    const roleUpdateJson = await roleUpdateRes.json() as { role: { queue_priority: number; max_concurrent_tasks: number | null; permission_tier: string } };
     assert.equal(roleUpdateJson.role.queue_priority, -4);
     assert.equal(roleUpdateJson.role.max_concurrent_tasks, 2);
+    assert.equal(roleUpdateJson.role.permission_tier, 'execute');
+
+    // Older API clients that omit permission_tier must preserve the existing operator grant.
+    const legacyRoleUpdateRes = await fetch(`${url}/api/roles/fair_queue_test/priority_worker`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ queue_priority: -3, soulContent: '# Legacy client update' }),
+    });
+    assert.equal(legacyRoleUpdateRes.status, 200);
+    const legacyRoleUpdateJson = await legacyRoleUpdateRes.json() as { role: { permission_tier: string } };
+    assert.equal(legacyRoleUpdateJson.role.permission_tier, 'execute');
 
     const groupsAfterRoleSave = await fetch(`${url}/api/groups`);
     assert.equal(groupsAfterRoleSave.status, 200);
-    const groupsAfterRoleJson = await groupsAfterRoleSave.json() as { groups: Array<{ id: string; roles: Array<{ id: string; queue_priority: number; max_concurrent_tasks: number | null }> }> };
+    const groupsAfterRoleJson = await groupsAfterRoleSave.json() as { groups: Array<{ id: string; roles: Array<{ id: string; queue_priority: number; max_concurrent_tasks: number | null; permission_tier: string }> }> };
     const persistedPolicyRole = groupsAfterRoleJson.groups.find((group) => group.id === 'fair_queue_test')?.roles
       .find((role) => role.id === 'fair_queue_test/priority_worker');
     assert.ok(persistedPolicyRole);
-    assert.equal(persistedPolicyRole.queue_priority, -4);
+    assert.equal(persistedPolicyRole.queue_priority, -3);
     assert.equal(persistedPolicyRole.max_concurrent_tasks, 2);
+    assert.equal(persistedPolicyRole.permission_tier, 'execute');
 
     // Storage endpoints are read-only and stay inside this test's isolated data root.
     const storageStatusRes = await fetch(url + '/api/storage/status');

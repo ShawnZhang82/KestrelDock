@@ -768,6 +768,7 @@ export class KestrelDockWebServer {
             data_policy: r.data_policy,
             sandbox_profile: r.sandbox_profile,
             write_access: r.write_access,
+            permission_tier: r.permission_tier ?? 'read',
             tools: r.tools,
             mcp_tools: r.mcp_tools,
             timeout_seconds: r.timeout_seconds,
@@ -881,6 +882,8 @@ export class KestrelDockWebServer {
               'readonly_local_only',
             write_access:
               (body['write_access'] as 'none' | 'artifacts_only' | 'isolated_worktree') ?? 'artifacts_only',
+            permission_tier:
+              (body['permission_tier'] as 'read' | 'write' | 'execute' | 'deploy' | 'admin') ?? 'read',
             tools: Array.isArray(body['tools'])
               ? body['tools'].map((t) => String(t).trim()).filter(Boolean)
               : ['read'],
@@ -952,6 +955,9 @@ export class KestrelDockWebServer {
                 'readonly_local_only',
               write_access:
                 (body['write_access'] as 'none' | 'artifacts_only' | 'isolated_worktree') ?? 'artifacts_only',
+              permission_tier: typeof body['permission_tier'] === 'string'
+                ? body['permission_tier'] as 'read' | 'write' | 'execute' | 'deploy' | 'admin'
+                : undefined,
               tools: Array.isArray(body['tools'])
                 ? body['tools'].map((t) => String(t).trim()).filter(Boolean)
                 : undefined,
