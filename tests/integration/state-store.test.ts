@@ -77,6 +77,8 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
       sourceWorkspace: tmpDir,
     });
     assert.deepEqual(created.auditContext, auditContext);
+    assert.equal(store.getTaskByAuditContext(auditContext)?.runId, 'run_audit_context');
+    assert.equal(store.getTaskByAuditContext({ ...auditContext, initiatorId: 'different-authenticated-client' }), null);
     store.appendEvent('run_audit_context', 'dispatch_admitted', { decision: 'allowed', role: 'tool_runner' });
     store.transitionStatus('run_audit_context', 'preparing');
     store.transitionStatus('run_audit_context', 'running');
@@ -97,6 +99,31 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.ok(events.every((event) => typeof event.ts === 'string'));
   });
 
+  it('backfills scoped dedupe keys when upgrading from the P10.4 audit context schema', () => {
+    const dbPath = path.join(tmpDir, 'state.sqlite');
+    const auditContext = {
+      correlationId: 'legacy-dedupe-trace-12345678',
+      initiator: 'remote_mcp' as const,
+      initiatorId: 'authenticated-hub-client',
+      originNodeId: 'kdk-hub',
+      parentRunId: null,
+    };
+    store.createTask({
+      runId: 'run_legacy_audit_dedupe', batchId: null, role: 'scout', task: 'Legacy audit task',
+      requestJson: '{}', affinityKey: 'base:scout:live', priority: 0, auditContext, maxRetries: 0,
+      timeoutSeconds: 30, sourceWorkspace: tmpDir,
+    });
+    store.close();
+
+    const legacyDb = new DatabaseSync(dbPath);
+    legacyDb.exec('DROP INDEX IF EXISTS idx_tasks_audit_dedupe_key');
+    legacyDb.exec('ALTER TABLE tasks DROP COLUMN audit_dedupe_key');
+    legacyDb.close();
+
+    store = new StateStore(dbPath, path.join(tmpDir, 'runs'));
+    assert.equal(store.getTaskByAuditContext(auditContext)?.runId, 'run_legacy_audit_dedupe');
+  });
+
   it('adds audit context metadata when opening a pre-P10.4 SQLite schema', () => {
     const dbPath = path.join(tmpDir, 'state.sqlite');
     store.createTask({
@@ -114,7 +141,9 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     store.close();
 
     const legacyDb = new DatabaseSync(dbPath);
+    legacyDb.exec('DROP INDEX IF EXISTS idx_tasks_audit_dedupe_key');
     legacyDb.exec('ALTER TABLE tasks DROP COLUMN audit_context_json');
+    legacyDb.exec('ALTER TABLE tasks DROP COLUMN audit_dedupe_key');
     legacyDb.close();
 
     store = new StateStore(dbPath, path.join(tmpDir, 'runs'));
@@ -189,6 +218,10 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     });
     create('run_recover_queued', 0);
     create('run_recover_retry_wait', 2);
+    // Simulate a crash after the recovery decision was committed but before the status transition.
+    store.appendEvent('run_recover_queued', 'task_recovery_decision', {
+      decision: 'fail_closed_no_replay', previousStatus: 'queued', replayed: false,
+    });
     store.transitionStatus('run_recover_retry_wait', 'retry_wait', { attempts: 1 });
 
     const mockWs: WorkspaceProvider = {
@@ -262,6 +295,84 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.ok(!saved.content.includes('artifact-api-key-value-123456'));
     assert.ok(!saved.content.includes('artifact-password-123456'));
     assert.ok(saved.content.includes('[REDACTED]'));
+  });
+
+  it('rolls back task creation when initial audit event persistence fails', () => {
+    const runId = 'run_initial_event_rollback';
+    const faultDb = new DatabaseSync(path.join(tmpDir, 'state.sqlite'));
+    faultDb.exec(`CREATE TRIGGER inject_initial_status_event_failure BEFORE INSERT ON task_events
+      WHEN NEW.run_id = '${runId}' AND NEW.event_type = 'status_changed'
+      BEGIN SELECT RAISE(ABORT, 'injected_initial_event_failure'); END;`);
+    faultDb.close();
+
+    assert.throws(() => store.createTask({
+      runId, batchId: null, role: 'scout', task: 'Atomic create test',
+      requestJson: '{}', affinityKey: 'base:scout:live', priority: 0, maxRetries: 0,
+      timeoutSeconds: 30, sourceWorkspace: tmpDir,
+    }), /injected_initial_event_failure/);
+    assert.equal(store.getTask(runId), null);
+    assert.deepEqual(store.getEvents(runId), []);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'runs', runId, 'events.jsonl')), false);
+
+    const cleanupDb = new DatabaseSync(path.join(tmpDir, 'state.sqlite'));
+    cleanupDb.exec('DROP TRIGGER IF EXISTS inject_initial_status_event_failure');
+    cleanupDb.close();
+  });
+
+  it('repairs truncated JSONL event mirrors from the canonical SQLite journal', () => {
+    store.createTask({
+      runId: 'run_mirror_repair', batchId: null, role: 'scout', task: 'Repair event mirror',
+      requestJson: '{}', affinityKey: 'base:scout:live', priority: 0, maxRetries: 0,
+      timeoutSeconds: 30, sourceWorkspace: tmpDir,
+    });
+    store.transitionStatus('run_mirror_repair', 'preparing');
+    store.transitionStatus('run_mirror_repair', 'running');
+    store.transitionStatus('run_mirror_repair', 'succeeded');
+    const canonical = store.getEvents('run_mirror_repair');
+    const mirrorPath = path.join(tmpDir, 'runs', 'run_mirror_repair', 'events.jsonl');
+    fs.writeFileSync(mirrorPath, '{truncated-json', 'utf8');
+
+    const repaired = store.reconcileEventMirrors();
+    assert.deepEqual(repaired, { checked: 1, repaired: 1, failed: 0 });
+    const mirrored = fs.readFileSync(mirrorPath, 'utf8').trim().split(String.fromCharCode(10)).map((line) => JSON.parse(line));
+    assert.equal(mirrored.length, canonical.length);
+    assert.deepEqual(mirrored.map((entry) => entry.event), canonical.map((event) => event.eventType));
+    assert.deepEqual(store.reconcileEventMirrors(), { checked: 1, repaired: 0, failed: 0 });
+  });
+
+  it('rolls back task status and SQLite events together when a terminal event insert fails', () => {
+    const dbPath = path.join(tmpDir, 'state.sqlite');
+    const runId = 'run_atomic_terminal';
+    store.createTask({
+      runId, batchId: null, role: 'scout', task: 'Atomic terminal transition',
+      requestJson: '{}', affinityKey: 'base:scout:live', priority: 0, maxRetries: 0,
+      timeoutSeconds: 30, sourceWorkspace: tmpDir,
+    });
+    store.transitionStatus(runId, 'preparing');
+    store.transitionStatus(runId, 'running');
+    const beforeEvents = store.getEvents(runId);
+
+    const faultDb = new DatabaseSync(dbPath);
+    faultDb.exec(`CREATE TRIGGER inject_task_outcome_failure BEFORE INSERT ON task_events
+      WHEN NEW.event_type = 'task_outcome' BEGIN SELECT RAISE(ABORT, 'injected_failure'); END;`);
+    faultDb.close();
+
+    assert.throws(() => store.transitionStatus(runId, 'succeeded'), /injected_failure/);
+    assert.equal(store.getTask(runId)?.status, 'running');
+    const afterEvents = store.getEvents(runId);
+    assert.equal(afterEvents.length, beforeEvents.length);
+    assert.ok(!afterEvents.some((event) => event.eventType === 'task_outcome'));
+    assert.ok(!afterEvents.some((event) => event.eventType === 'status_changed' && event.payload['to'] === 'succeeded'));
+
+    const repaired = store.reconcileEventMirrors();
+    assert.equal(repaired.failed, 0);
+    const mirror = fs.readFileSync(path.join(tmpDir, 'runs', runId, 'events.jsonl'), 'utf8');
+    assert.ok(!mirror.includes('"to":"succeeded"'));
+    assert.ok(!mirror.includes('"event":"task_outcome"'));
+
+    const cleanupDb = new DatabaseSync(dbPath);
+    cleanupDb.exec('DROP TRIGGER IF EXISTS inject_task_outcome_failure');
+    cleanupDb.close();
   });
 
   it('redacts legacy text artifacts before returning paginated reads', async () => {

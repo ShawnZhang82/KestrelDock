@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from './secret-hygiene.js';
@@ -18,6 +18,13 @@ import type {
 
 const COPY_ON_WRITE_MIN_SIZE_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_ARTIFACT_REDACTION_READ_BYTES = 64 * 1024 * 1024;
+const MAX_EVENT_MIRROR_REBUILD_BYTES = 64 * 1024 * 1024;
+
+export interface EventMirrorRepairReport {
+  checked: number;
+  repaired: number;
+  failed: number;
+}
 const TEXT_ARTIFACT_EXTENSIONS = new Set([
   '.txt', '.md', '.log', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.csv', '.tsv',
   '.env', '.pem', '.key', '.conf', '.ini', '.properties', '.toml', '.cfg', '.sh',
@@ -128,12 +135,21 @@ interface RawTaskRow {
   error_message: string | null;
   audit_json: string | null;
   audit_context_json: string | null;
+  audit_dedupe_key: string | null;
   metrics_json: string | null;
   artifacts_json: string | null;
   approval_status: string | null;
   approval_note: string | null;
   approved_at: string | null;
   review_run_id: string | null;
+}
+
+function getAuditDedupeKey(context: TaskAuditContext): string {
+  return JSON.stringify([
+    context.initiator,
+    context.initiatorId ?? '',
+    context.correlationId,
+  ]);
 }
 
 function mapRow(row: RawTaskRow): TaskRecord {
@@ -229,6 +245,7 @@ export class StateStore {
         error_message TEXT,
         audit_json TEXT,
         audit_context_json TEXT,
+        audit_dedupe_key TEXT,
         metrics_json TEXT,
         artifacts_json TEXT,
         approval_status TEXT,
@@ -264,11 +281,36 @@ export class StateStore {
       ['approved_at', 'TEXT'],
       ['review_run_id', 'TEXT'],
       ['audit_context_json', 'TEXT'],
+      ['audit_dedupe_key', 'TEXT'],
     ] as const) {
       if (!colSet.has(col)) {
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
       }
     }
+    // Backfill contexts from the previous schema only when their scope is unique.
+    // Older batch dispatches could share one correlation across siblings; keep those
+    // legacy rows unkeyed rather than retroactively merging distinct tasks.
+    this.db.exec(`
+      UPDATE tasks AS target
+      SET audit_dedupe_key = json_array(
+        json_extract(target.audit_context_json, '$.initiator'),
+        COALESCE(json_extract(target.audit_context_json, '$.initiatorId'), ''),
+        json_extract(target.audit_context_json, '$.correlationId')
+      )
+      WHERE target.audit_context_json IS NOT NULL
+        AND target.audit_dedupe_key IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM tasks AS other
+          WHERE other.run_id <> target.run_id
+            AND other.audit_context_json IS NOT NULL
+            AND json_extract(other.audit_context_json, '$.initiator') = json_extract(target.audit_context_json, '$.initiator')
+            AND COALESCE(json_extract(other.audit_context_json, '$.initiatorId'), '') = COALESCE(json_extract(target.audit_context_json, '$.initiatorId'), '')
+            AND json_extract(other.audit_context_json, '$.correlationId') = json_extract(target.audit_context_json, '$.correlationId')
+        )
+    `);
+    this.db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_audit_dedupe_key ON tasks(audit_dedupe_key) WHERE audit_dedupe_key IS NOT NULL',
+    );
   }
 
   public close(): void {
@@ -398,42 +440,51 @@ export class StateStore {
 
     const stmt = this.db.prepare(`
       INSERT INTO tasks (
-        run_id, batch_id, role, status, task, request_json, audit_context_json, affinity_key,
+        run_id, batch_id, role, status, task, request_json, audit_context_json, audit_dedupe_key, affinity_key,
         priority, attempts, max_retries, timeout_seconds, source_workspace,
         created_at, updated_at
-      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
     `);
-    stmt.run(
-      input.runId,
-      input.batchId,
-      input.role,
-      safeTask,
-      safeRequestJson,
-      input.auditContext ? JSON.stringify(input.auditContext) : null,
-      input.affinityKey,
-      input.priority,
-      input.maxRetries,
-      input.timeoutSeconds,
-      input.sourceWorkspace,
-      now,
-      now,
-    );
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      stmt.run(
+        input.runId,
+        input.batchId,
+        input.role,
+        safeTask,
+        safeRequestJson,
+        input.auditContext ? JSON.stringify(input.auditContext) : null,
+        input.auditContext ? getAuditDedupeKey(input.auditContext) : null,
+        input.affinityKey,
+        input.priority,
+        input.maxRetries,
+        input.timeoutSeconds,
+        input.sourceWorkspace,
+        now,
+        now,
+      );
 
-    if (input.auditContext) {
-      this.appendEvent(input.runId, 'audit_context_established', {
-        correlationId: input.auditContext.correlationId,
-        initiator: input.auditContext.initiator,
-        initiatorId: input.auditContext.initiatorId,
-        originNodeId: input.auditContext.originNodeId,
-        parentRunId: input.auditContext.parentRunId,
-      });
+      if (input.auditContext) {
+        this.appendEvent(input.runId, 'audit_context_established', {
+          correlationId: input.auditContext.correlationId,
+          initiator: input.auditContext.initiator,
+          initiatorId: input.auditContext.initiatorId,
+          originNodeId: input.auditContext.originNodeId,
+          parentRunId: input.auditContext.parentRunId,
+        }, { mirror: false });
+      }
+      this.appendEvent(input.runId, 'status_changed', {
+        from: null,
+        to: 'queued',
+        role: input.role,
+      }, { mirror: false });
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
+      throw error;
     }
-    this.appendEvent(input.runId, 'status_changed', {
-      from: null,
-      to: 'queued',
-      role: input.role,
-    });
 
+    try { this.reconcileEventMirrorForRun(input.runId); } catch { /* SQLite is canonical; startup reconciliation retries the mirror. */ }
     const created = this.getTask(input.runId);
     if (!created) throw new Error(`Failed to reload newly created task ${input.runId}`);
     return created;
@@ -443,6 +494,15 @@ export class StateStore {
     const row = this.db
       .prepare('SELECT * FROM tasks WHERE run_id = ?')
       .get(runId) as unknown as RawTaskRow | undefined;
+    return row ? mapRow(row) : null;
+  }
+
+  /** Return the task for the same trusted initiator + correlation tuple, if any. */
+  public getTaskByAuditContext(context: TaskAuditContext): TaskRecord | null {
+    const dedupeKey = getAuditDedupeKey(context);
+    const row = this.db
+      .prepare('SELECT * FROM tasks WHERE audit_dedupe_key = ?')
+      .get(dedupeKey) as unknown as RawTaskRow | undefined;
     return row ? mapRow(row) : null;
   }
 
@@ -587,27 +647,37 @@ export class StateStore {
     }
 
     params.push(runId);
-    this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE run_id = ?`).run(...params);
+    // The task row and its canonical SQLite events form one recovery unit.
+    // A failed event insert must never leave a terminal task without its outcome record.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE run_id = ?`).run(...params);
 
-    this.appendEvent(runId, 'status_changed', {
-      from: existing.status,
-      to: nextStatus,
-      ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
-    });
-
-    const isTerminal =
-      nextStatus === 'succeeded' || nextStatus === 'failed' ||
-      nextStatus === 'cancelled' || nextStatus === 'timed_out';
-    if (isTerminal) {
-      const startedAtMs = Date.parse(existing.startedAt ?? existing.createdAt);
-      this.appendEvent(runId, 'task_outcome', {
-        outcome: nextStatus,
+      this.appendEvent(runId, 'status_changed', {
+        from: existing.status,
+        to: nextStatus,
         ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
-        durationMs: Number.isFinite(startedAtMs) ? Math.max(0, Date.now() - startedAtMs) : null,
-        attempts: patch.attempts ?? existing.attempts,
-      });
+      }, { mirror: false });
+
+      const isTerminal =
+        nextStatus === 'succeeded' || nextStatus === 'failed' ||
+        nextStatus === 'cancelled' || nextStatus === 'timed_out';
+      if (isTerminal) {
+        const startedAtMs = Date.parse(existing.startedAt ?? existing.createdAt);
+        this.appendEvent(runId, 'task_outcome', {
+          outcome: nextStatus,
+          ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
+          durationMs: Number.isFinite(startedAtMs) ? Math.max(0, Date.now() - startedAtMs) : null,
+          attempts: patch.attempts ?? existing.attempts,
+        }, { mirror: false });
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
+      throw error;
     }
 
+    try { this.reconcileEventMirrorForRun(runId); } catch { /* SQLite is canonical; startup reconciliation retries the mirror. */ }
     const updated = this.getTask(runId);
     if (
       updated &&
@@ -662,6 +732,7 @@ export class StateStore {
     runId: string,
     eventType: string,
     payload: Record<string, unknown>,
+    options: { mirror?: boolean } = {},
   ): void {
     const ts = new Date().toISOString();
     // Every event carries the immutable task audit context so a standalone event
@@ -678,6 +749,7 @@ export class StateStore {
       )
       .run(runId, ts, eventType, payloadJson);
 
+    if (options.mirror === false) return;
     try {
       const { runDir } = this.ensureRunDirs(runId);
       const line = JSON.stringify({ ts, event: eventType, ...safePayload }) + '\n';
@@ -685,6 +757,12 @@ export class StateStore {
     } catch {
       // Non-fatal if run dir was externally cleaned
     }
+  }
+
+  public hasEvent(runId: string, eventType: string): boolean {
+    return Boolean(this.db.prepare(
+      'SELECT 1 FROM task_events WHERE run_id = ? AND event_type = ? LIMIT 1',
+    ).get(runId, eventType));
   }
 
   public getEvents(
@@ -710,6 +788,83 @@ export class StateStore {
       eventType: r.event_type,
       payload: redactSensitiveValue(JSON.parse(r.payload_json)) as Record<string, unknown>,
     }));
+  }
+
+  private reconcileEventMirrorForRun(runId: string): boolean {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(runId)) {
+      throw new Error('Unsafe run ID in event journal');
+    }
+    const runsRoot = path.resolve(this.runsDir);
+    const runDir = this.getRunDir(runId);
+    const relative = path.relative(runsRoot, path.resolve(runDir));
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      throw new Error('Event mirror path escapes the runs directory');
+    }
+    if (fs.existsSync(runDir)) {
+      const stat = fs.lstatSync(runDir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new Error('Event mirror directory is not a real directory');
+      }
+    } else {
+      fs.mkdirSync(runDir, { recursive: true });
+    }
+    const realRoot = fs.realpathSync(this.runsDir);
+    const realRunDir = fs.realpathSync(runDir);
+    const realRelative = path.relative(realRoot, realRunDir);
+    if (!realRelative || realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
+      throw new Error('Event mirror real path escapes the runs directory');
+    }
+    const rows = this.db.prepare(
+      'SELECT ts, event_type, payload_json FROM task_events WHERE run_id = ? ORDER BY id ASC',
+    ).all(runId) as unknown as Array<{ ts: string; event_type: string; payload_json: string }>;
+    const content = rows.map((event) => {
+      const payload = JSON.parse(event.payload_json) as Record<string, unknown>;
+      return JSON.stringify({ ts: event.ts, event: event.event_type, ...payload });
+    }).join('\n') + '\n';
+    if (Buffer.byteLength(content, 'utf8') > MAX_EVENT_MIRROR_REBUILD_BYTES) {
+      throw new Error('Event mirror exceeds the safe rebuild size limit');
+    }
+    const mirrorPath = path.join(runDir, 'events.jsonl');
+    let current: string | null = null;
+    try {
+      const mirrorStat = fs.lstatSync(mirrorPath);
+      if (!mirrorStat.isSymbolicLink() && mirrorStat.isFile()) current = fs.readFileSync(mirrorPath, 'utf8');
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    }
+    if (current === content) return false;
+    const temporaryPath = path.join(runDir, `.events.jsonl.${randomUUID()}.tmp`);
+    const fd = fs.openSync(temporaryPath, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, content, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.renameSync(temporaryPath, mirrorPath);
+    } catch (error) {
+      try { fs.unlinkSync(temporaryPath); } catch { /* best-effort cleanup */ }
+      throw error;
+    }
+    return true;
+  }
+
+  /** Rebuild best-effort JSONL mirrors from the canonical SQLite event journal. */
+  public reconcileEventMirrors(): EventMirrorRepairReport {
+    const report: EventMirrorRepairReport = { checked: 0, repaired: 0, failed: 0 };
+    const runs = this.db.prepare(
+      'SELECT DISTINCT run_id FROM task_events ORDER BY run_id ASC',
+    ).all() as unknown as Array<{ run_id: string }>;
+    for (const row of runs) {
+      report.checked += 1;
+      try {
+        if (this.reconcileEventMirrorForRun(row.run_id)) report.repaired += 1;
+      } catch {
+        report.failed += 1;
+      }
+    }
+    return report;
   }
 
   public async writeArtifact(
@@ -878,15 +1033,17 @@ export class StateStore {
         : task.status === 'retry_wait'
           ? 'dispatcher_restarted_during_retry_wait'
           : 'dispatcher_restarted';
-      this.appendEvent(task.runId, 'task_recovery_decision', {
-        decision: 'fail_closed_no_replay',
-        previousStatus: task.status,
-        reasonCode: recoveryCode,
-        attempt: task.attempts,
-        maxRetries: task.maxRetries,
-        idempotentRetryConfigured: task.maxRetries > 0,
-        replayed: false,
-      });
+      if (!this.hasEvent(task.runId, 'task_recovery_decision')) {
+        this.appendEvent(task.runId, 'task_recovery_decision', {
+          decision: 'fail_closed_no_replay',
+          previousStatus: task.status,
+          reasonCode: recoveryCode,
+          attempt: task.attempts,
+          maxRetries: task.maxRetries,
+          idempotentRetryConfigured: task.maxRetries > 0,
+          replayed: false,
+        });
+      }
       if (task.pgid && task.pgid > 1) {
         try {
           process.kill(-task.pgid, 'SIGTERM');

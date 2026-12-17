@@ -11,6 +11,7 @@ import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
 import { configureDefaultLogRotation } from './log-manager.js';
+import { redactSensitiveJson } from './secret-hygiene.js';
 import { LifecycleManager } from './lifecycle-manager.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
@@ -365,12 +366,18 @@ export class KestrelDockDispatcher {
     );
   }
 
-  public async init(): Promise<{ recoveredRunIds: string[] }> {
+  public async init(): Promise<{
+    recoveredRunIds: string[];
+    eventMirrors: ReturnType<StateStore['reconcileEventMirrors']>;
+  }> {
+    // SQLite is the authoritative event journal. Repair JSONL mirrors before
+    // task recovery appends more records, so old crash/IO gaps cannot persist.
+    const eventMirrors = this.stateStore.reconcileEventMirrors();
     this.recoveredRunIds = await this.stateStore.recoverOrphanedTasks(
       this.platform.workspace,
     );
     await this.scheduler.refreshResourcePressure(true);
-    return { recoveredRunIds: this.recoveredRunIds };
+    return { recoveredRunIds: this.recoveredRunIds, eventMirrors };
   }
 
   public reloadRegistry(): RoleRegistry {
@@ -763,24 +770,55 @@ export class KestrelDockDispatcher {
     // Hard guards: verify MCP bindings and external CLI worker policy before queueing
     this.mcpPool.assertRoleBindingsAllowed(role);
     this.workerRegistry.assertRoleWorkerAllowed(role);
+    const canonicalRequestJson = JSON.stringify(validated.request, null, 2);
+    if (auditContext.initiator === 'remote_mcp' || auditContext.initiator === 'web_api') {
+      const existing = this.stateStore.getTaskByAuditContext(auditContext);
+      if (existing) {
+        if (
+          existing.role !== role.name ||
+          existing.requestJson !== redactSensitiveJson(canonicalRequestJson)
+        ) {
+          throw new PolicyViolationError(
+            'remote_correlation_conflict',
+            'This correlation ID is already bound to a different task request for the authenticated initiator',
+          );
+        }
+        // A retry after an HTTP timeout returns the existing execution instead of enqueueing twice.
+        return this.formatTaskView(existing);
+      }
+    }
     const runId = `run_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
     const adapterId = capability?.adapter?.id ?? 'base';
     const revKey = validated.request.inputs?.base_revision ?? 'live';
     const affinityKey = `${adapterId}:${role.name}:${revKey}`;
 
-    this.stateStore.createTask({
-      runId,
-      batchId: validated.request.batch_id ?? null,
-      role: role.name,
-      task: validated.request.task,
-      requestJson: JSON.stringify(validated.request, null, 2),
-      affinityKey,
-      priority: role.queue_priority ?? 0,
-      auditContext,
-      maxRetries: role.idempotent ? role.max_retries : 0,
-      timeoutSeconds: validated.effectiveTimeoutSeconds,
-      sourceWorkspace: validated.workspacePath,
-    });
+    try {
+      this.stateStore.createTask({
+        runId,
+        batchId: validated.request.batch_id ?? null,
+        role: role.name,
+        task: validated.request.task,
+        requestJson: canonicalRequestJson,
+        affinityKey,
+        priority: role.queue_priority ?? 0,
+        auditContext,
+        maxRetries: role.idempotent ? role.max_retries : 0,
+        timeoutSeconds: validated.effectiveTimeoutSeconds,
+        sourceWorkspace: validated.workspacePath,
+      });
+    } catch (error) {
+      // A concurrent request may win the unique correlation insert between lookup and create.
+      if (auditContext.initiator === 'remote_mcp' || auditContext.initiator === 'web_api') {
+        const concurrent = this.stateStore.getTaskByAuditContext(auditContext);
+        if (
+          concurrent && concurrent.role === role.name &&
+          concurrent.requestJson === redactSensitiveJson(canonicalRequestJson)
+        ) {
+          return this.formatTaskView(concurrent);
+        }
+      }
+      throw error;
+    }
     this.stateStore.appendEvent(runId, 'dispatch_admitted', {
       decision: 'allowed',
       role: role.name,
@@ -861,7 +899,17 @@ export class KestrelDockDispatcher {
         raw && typeof raw === 'object' && !Array.isArray(raw)
           ? { ...(raw as Record<string, unknown>), batch_id: effectiveBatchId, wait_seconds: 0 }
           : raw;
-      results.push(await this.dispatchTask(item, dispatchOpts));
+      const childAuditContext = dispatchOpts.auditContext
+        ? {
+            ...dispatchOpts.auditContext,
+            correlationId: randomUUID(),
+            parentRunId: dispatchOpts.auditContext.parentRunId ?? null,
+          }
+        : undefined;
+      results.push(await this.dispatchTask(item, {
+        ...dispatchOpts,
+        ...(childAuditContext ? { auditContext: childAuditContext } : {}),
+      }));
     }
     return { batch_id: effectiveBatchId, tasks: results };
   }

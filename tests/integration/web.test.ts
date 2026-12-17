@@ -532,7 +532,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
 
     const dispRes = await fetch(`${url}/api/dispatch`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'web-idempotency-key-2026-12' },
       body: JSON.stringify({
         role: 'tool_runner',
         task: 'Quick dispatch test',
@@ -547,7 +547,20 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(dispJson.task.status, 'succeeded');
     assert.equal(dispJson.task.audit_context?.initiator, 'web_api');
     assert.equal(dispJson.task.audit_context?.initiatorId, 'local-dashboard');
-    assert.ok(dispJson.task.audit_context?.correlationId);
+    assert.equal(dispJson.task.audit_context?.correlationId, 'web-idempotency-key-2026-12');
+    const retryRes = await fetch(`${url}/api/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'web-idempotency-key-2026-12' },
+      body: JSON.stringify({
+        role: 'tool_runner',
+        task: 'Quick dispatch test',
+        inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+        wait_seconds: 5,
+      }),
+    });
+    assert.equal(retryRes.status, 201);
+    const retryJson = (await retryRes.json()) as { task: { run_id: string } };
+    assert.equal(retryJson.task.run_id, dispJson.task.run_id, 'same Idempotency-Key must return the original task');
 
     const auditResponse = await fetch(`${url}/api/tasks/${encodeURIComponent(dispJson.task.run_id)}/events?limit=2&after_id=0`);
     assert.equal(auditResponse.status, 200);

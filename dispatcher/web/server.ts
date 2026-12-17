@@ -737,8 +737,13 @@ export class KestrelDockWebServer {
       if (method === 'POST' && pathname === '/api/dispatch') {
         const body = await readJsonBody(req);
         try {
+          const idempotencyHeader = req.headers['idempotency-key'] ?? req.headers['x-kestreldock-correlation-id'];
           const view = await this.dispatcher.dispatchTask(body, {
-            auditContext: { initiator: 'web_api', initiatorId: 'local-dashboard' },
+            auditContext: {
+              initiator: 'web_api',
+              initiatorId: 'local-dashboard',
+              ...(typeof idempotencyHeader === 'string' ? { correlationId: idempotencyHeader } : {}),
+            },
           });
           sendJson(res, 201, { task: view });
         } catch (err) {

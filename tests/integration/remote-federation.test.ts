@@ -434,19 +434,27 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
 
     // 2. Explicit remote dispatch preserves a single trusted correlation context across Hub -> Worker.
     const auditCorrelationId = 'coord-trace-2026-12-18';
-    const remoteView = await coord.dispatchTask({
+    const remoteRequest = {
       role: 'copywriting/drafter',
       target_node: 'gpu-a',
       task: 'Draft release note on remote GPU node',
       wait_seconds: 10,
-    }, {
+    };
+    const remoteAuditOptions = {
       auditContext: {
         correlationId: auditCorrelationId,
-        initiator: 'web_api',
+        initiator: 'web_api' as const,
         initiatorId: 'coord-dashboard-test',
         originNodeId: coord.nodeFederation.localNodeId,
       },
-    });
+    };
+    const remoteView = await coord.dispatchTask(remoteRequest, remoteAuditOptions);
+    const remoteRetry = await coord.dispatchTask(remoteRequest, remoteAuditOptions);
+    assert.equal(remoteRetry.run_id, remoteView.run_id, 'retry must return the original execution, not enqueue another task');
+    await assert.rejects(
+      coord.dispatchTask({ ...remoteRequest, task: 'different task under reused correlation' }, remoteAuditOptions),
+      /correlation ID is already bound to a different task request/,
+    );
     assert.equal(remoteView.status, 'succeeded');
     assert.equal(remoteView.node_id, 'gpu-a');
     assert.ok(parseFederatedRunId(remoteView.run_id)?.nodeId === 'gpu-a');
