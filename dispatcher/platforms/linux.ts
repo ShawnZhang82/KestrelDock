@@ -76,7 +76,33 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
   public async isAvailable(): Promise<boolean> {
     if (process.platform !== 'linux') return false;
     try {
-      await execFileAsync(this.bwrapBin, ['--version'], { timeout: 3000 });
+      // A version check is insufficient: unprivileged containers may have the
+      // binary installed while user namespaces or required mounts are blocked.
+      // Probe the same namespace and mount primitives used by buildBwrapArgs.
+      await execFileAsync(
+        this.bwrapBin,
+        [
+          '--unshare-pid',
+          '--unshare-ipc',
+          '--unshare-uts',
+          '--die-with-parent',
+          '--ro-bind',
+          '/',
+          '/',
+          '--dev',
+          '/dev',
+          '--proc',
+          '/proc',
+          '--tmpfs',
+          '/tmp',
+          '--chmod',
+          '1777',
+          '/tmp',
+          '--',
+          '/usr/bin/true',
+        ],
+        { timeout: 4000 },
+      );
       return true;
     } catch {
       return false;

@@ -50,6 +50,28 @@ describe('Worker sandbox temporary directories', () => {
     }
   });
 
+  it('requires a working namespace probe instead of trusting the bwrap version', { skip: process.platform !== 'linux' }, async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-bwrap-probe-test-'));
+    const fakeBwrap = path.join(root, 'bwrap');
+
+    try {
+      await fs.writeFile(
+        fakeBwrap,
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then exit 0; fi\nexit 1\n',
+        'utf8',
+      );
+      await fs.chmod(fakeBwrap, 0o755);
+      const provider = new LinuxBwrapSandboxProvider(fakeBwrap);
+      assert.equal(await provider.isAvailable(), false);
+
+      await fs.writeFile(fakeBwrap, '#!/bin/sh\nexit 0\n', 'utf8');
+      await fs.chmod(fakeBwrap, 0o755);
+      assert.equal(await provider.isAvailable(), true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('uses bubblewrap private tmpfs /tmp for Linux worker temp files', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-bwrap-test-'));
     const workdir = path.join(root, 'workspace');
