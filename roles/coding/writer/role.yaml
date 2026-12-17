@@ -18,5 +18,5 @@ allow_nested_subagents: false
 idempotent: false
 max_retries: 0
 timeout_seconds: 600
-max_turns: 16
+max_turns: 18
 result_schema: schemas/writer-result.json

@@ -163,8 +163,9 @@ export function buildMcpToolDefinitions(
       name: 'dispatch_task',
       description:
         `Submit a task to an enabled KestrelDock local role (${enabledGroups}). ` +
+        'Delegation strategy: use "tool_runner" for fast single-step commands, 1-2 file reads/edits, sys_info, or direct office_create_*; ' +
+        'prefer specialized local Workers whenever a node with backends_ok=true is online (check list_nodes) for multi-file code audits ("coding/reviewer"), broad codebase scouting ("coding/scout"), isolated-worktree multi-file changes with human approval ("coding/writer"), test failure diagnosis ("coding/tester"), rich Office workflows ("office/*"), and local screenshot inspection ("general/ui_inspector") — avoiding dozens of sequential tool_runner calls that bloat cloud context. ' +
         'Supports two work modes: omit "project" for Daily Session mode (~/.kestreldock/{outputs,conversations}), or pass "project": "<id>" for Project mode (auto-binds project directory, node, <project_dir>/outputs/, and .kdk/PROJECT.md). ' +
-        'Accepts canonical "group/role" (e.g. "coding/scout", "office/slide_designer") or unambiguous short role name ("scout"). ' +
         'Supports optional wait_seconds (0-25s) long-polling. Role policy, soul, skills, tools, model, and sandbox are strictly locked by local config and cannot be overridden.',
       inputSchema: {
         type: 'object',

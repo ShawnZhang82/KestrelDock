@@ -49,6 +49,72 @@ function validateSafeRelativePaths(workdir: string, paths?: string[]): string[] 
   return safe;
 }
 
+function isExecutableOnPath(bin: string): boolean {
+  if (path.isAbsolute(bin)) {
+    try {
+      fs.accessSync(bin, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const pathEnv = process.env['PATH'] ?? '';
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const exts = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const cand = path.join(dir, `${bin}${ext}`);
+      try {
+        fs.accessSync(cand, fs.constants.X_OK);
+        return true;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return false;
+}
+
+function findProjectVenvPytest(workdir: string, sourceWorkspace?: string): string | null {
+  const roots = Array.from(new Set([workdir, ...(sourceWorkspace ? [sourceWorkspace] : [])]));
+  const relCandidates =
+    process.platform === 'win32'
+      ? [
+          path.join('.venv', 'Scripts', 'pytest.exe'),
+          path.join('venv', 'Scripts', 'pytest.exe'),
+        ]
+      : [
+          path.join('.venv', 'bin', 'pytest'),
+          path.join('venv', 'bin', 'pytest'),
+        ];
+  for (const root of roots) {
+    for (const rel of relCandidates) {
+      const full = path.join(root, rel);
+      try {
+        fs.accessSync(full, fs.constants.X_OK);
+        return full;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
+function hasUsableNpmTestScript(workdir: string): boolean {
+  const pkgPath = path.join(workdir, 'package.json');
+  if (!fs.existsSync(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, unknown> };
+    const testScript = typeof pkg.scripts?.['test'] === 'string' ? pkg.scripts['test'].trim() : '';
+    if (!testScript) return false;
+    if (/no test specified/i.test(testScript)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveAllowlistedTestCommand(
   ctx: WorkerExecutionContext,
 ): { command: string; args: string[]; display: string } {
@@ -79,19 +145,26 @@ export function resolveAllowlistedTestCommand(
     }
   } else if (profile.allow_auto_detect) {
     const workdir = ctx.workspace.workdir;
-    if (fs.existsSync(path.join(workdir, 'package.json'))) {
+    if (hasUsableNpmTestScript(workdir)) {
       chosenKey = 'node_npm_test';
       argv = profile.commands['node_npm_test'] ?? ['npm', 'test'];
     } else if (
       fs.existsSync(path.join(workdir, 'pyproject.toml')) ||
       fs.existsSync(path.join(workdir, 'pytest.ini'))
     ) {
-      chosenKey = 'python_pytest';
-      argv = profile.commands['python_pytest'] ?? ['pytest', '-q'];
-    } else if (fs.existsSync(path.join(workdir, 'go.mod'))) {
+      const basePytest = profile.commands['python_pytest'] ?? ['pytest', '-q'];
+      const venvPytest = findProjectVenvPytest(workdir, ctx.workspace.sourcePath);
+      if (venvPytest) {
+        chosenKey = 'python_pytest';
+        argv = [venvPytest, ...basePytest.slice(1)];
+      } else if (isExecutableOnPath(basePytest[0] ?? 'pytest')) {
+        chosenKey = 'python_pytest';
+        argv = basePytest;
+      }
+    } else if (fs.existsSync(path.join(workdir, 'go.mod')) && isExecutableOnPath('go')) {
       chosenKey = 'go_test';
       argv = profile.commands['go_test'] ?? ['go', 'test', './...'];
-    } else if (fs.existsSync(path.join(workdir, 'Cargo.toml'))) {
+    } else if (fs.existsSync(path.join(workdir, 'Cargo.toml')) && isExecutableOnPath('cargo')) {
       chosenKey = 'rust_cargo_test';
       argv = profile.commands['rust_cargo_test'] ?? ['cargo', 'test'];
     }

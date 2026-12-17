@@ -5,12 +5,18 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { resolveAllowlistedTestCommand } from '../../dispatcher/adapters/hybrid-two-stage.js';
 import { createDefaultAdapters } from '../../dispatcher/adapters/index.js';
 import { resolveExecutable } from '../../dispatcher/adapters/pi-worker.js';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
+import { PolicyViolationError } from '../../dispatcher/core/policy.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
-import type { ChatCompletionRequest, InferenceBackend } from '../../dispatcher/core/types.js';
+import type {
+  ChatCompletionRequest,
+  InferenceBackend,
+  WorkerExecutionContext,
+} from '../../dispatcher/core/types.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
@@ -302,5 +308,170 @@ describe('Automatic pi_worker -> built-in generic_agent fallback', () => {
     // Human approval merges the patch cleanly
     await dispatcher.approveAndMerge(view.run_id, { note: 'Verified fallback patch' });
     assert.ok(fs.readFileSync(path.join(repoDir, 'src', 'hello.ts'), 'utf8').includes('Hello, ${name}!'));
+  });
+
+  it('injects writer mid-run pacing nudge when read-only turns exceed 40% without edits, and resolves project .venv pytest cleanly', async () => {
+    // 1. Test resolveAllowlistedTestCommand prefers sourceWorkspace .venv/bin/pytest
+    const srcRepo = path.join(tmpDir, 'py-src');
+    const wtRepo = path.join(tmpDir, 'py-worktree');
+    await fsp.mkdir(path.join(srcRepo, '.venv', 'bin'), { recursive: true });
+    await fsp.mkdir(wtRepo, { recursive: true });
+    await fsp.writeFile(path.join(wtRepo, 'pyproject.toml'), '[project]\nname = "demo"\n', 'utf8');
+    const venvPytest = path.join(srcRepo, '.venv', 'bin', 'pytest');
+    await fsp.writeFile(venvPytest, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const fakeCtx = {
+      role: { tool_command_profile: 'project_test' },
+      request: { role: 'writer', task: 't', inputs: {} },
+      workspace: { workdir: wtRepo, sourcePath: srcRepo },
+      toolCommandProfiles: baseCfg.toolCommandProfiles,
+    } as unknown as WorkerExecutionContext;
+
+    const resolvedPytest = resolveAllowlistedTestCommand(fakeCtx);
+    assert.equal(resolvedPytest.command, venvPytest);
+
+    // 2. Placeholder npm test script ("no test specified") is ignored instead of failing
+    const noTestNodeDir = path.join(tmpDir, 'node-notest');
+    await fsp.mkdir(noTestNodeDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(noTestNodeDir, 'package.json'),
+      JSON.stringify({ name: 'demo', scripts: { test: 'echo "Error: no test specified" && exit 1' } }),
+      'utf8',
+    );
+    assert.throws(
+      () =>
+        resolveAllowlistedTestCommand({
+          ...fakeCtx,
+          workspace: { workdir: noTestNodeDir, sourcePath: noTestNodeDir },
+        } as unknown as WorkerExecutionContext),
+      (err: unknown) => err instanceof PolicyViolationError && err.code === 'command_not_detected',
+    );
+
+    // 3. Writer pacing nudge triggers after 40% read-only turns and nudges model to edit
+    let callNum = 0;
+    let sawPacingNudge = false;
+    const mockPacingBackend: InferenceBackend = {
+      name: 'local_primary',
+      driver: 'omlx_openai',
+      baseUrl: 'http://127.0.0.1:8800/v1',
+      apiKey: 'mock',
+      isLocal: true,
+      capabilities: {
+        continuous_batching: true,
+        prefix_cache: 'paged_ssd',
+        dynamic_lora: false,
+        native_grammar: false,
+      },
+      healthCheck: async () => ({
+        ok: true,
+        backend: 'local_primary',
+        driver: 'omlx_openai',
+        baseUrl: 'http://127.0.0.1:8800/v1',
+        latencyMs: 2,
+        models: ['mock-qwen4'],
+      }),
+      chatCompletion: async (req) => {
+        callNum += 1;
+        if (
+          req.messages.some(
+            (m) => typeof m.content === 'string' && m.content.includes('[Pacing Reminder]'),
+          )
+        ) {
+          sawPacingNudge = true;
+        }
+        // Keep reading until pacing nudge arrives, then immediately edit!
+        if (!sawPacingNudge && callNum <= 10) {
+          return {
+            content: '',
+            toolCalls: [
+              {
+                id: `call_read_${callNum}`,
+                type: 'function',
+                function: {
+                  name: 'read',
+                  arguments: JSON.stringify({ path: 'src/hello.ts' }),
+                },
+              },
+            ],
+            finishReason: 'tool_calls',
+            model: req.model,
+            usage: { promptTokens: 100, completionTokens: 20, cachedTokens: 50, reasoningTokens: 0, totalTokens: 120 },
+          };
+        }
+        if (sawPacingNudge && callNum <= 11) {
+          return {
+            content: '',
+            toolCalls: [
+              {
+                id: `call_edit_${callNum}`,
+                type: 'function',
+                function: {
+                  name: 'edit',
+                  arguments: JSON.stringify({
+                    path: 'src/hello.ts',
+                    old_text: 'return `Hi ${name}`;',
+                    new_text: 'return `Hey ${name}`;',
+                  }),
+                },
+              },
+            ],
+            finishReason: 'tool_calls',
+            model: req.model,
+            usage: { promptTokens: 150, completionTokens: 30, cachedTokens: 80, reasoningTokens: 0, totalTokens: 180 },
+          };
+        }
+        return {
+          content: JSON.stringify({
+            summary: 'Applied edit after pacing reminder.',
+            changed_files: ['src/hello.ts'],
+            verification: { patch_scope_ok: true, lint_and_test_ok: true, notes: 'ok' },
+            patch_artifact: 'patch.diff',
+            approval_status: 'pending_approval',
+            notes: [],
+          }),
+          finishReason: 'stop',
+          model: req.model,
+          usage: { promptTokens: 180, completionTokens: 40, cachedTokens: 90, reasoningTokens: 0, totalTokens: 220 },
+        };
+      },
+    };
+
+    const store = new StateStore(path.join(tmpDir, 'state-pacing.sqlite'), path.join(tmpDir, 'runs-pacing'));
+    const adapters = createDefaultAdapters(store, {
+      piBinary: 'definitely-not-installed-kdk-pi-xyz-999',
+    });
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            runsDir: path.join(tmpDir, 'runs-pacing'),
+            workspacesDir: path.join(tmpDir, 'workspaces-pacing'),
+            userRolesDir: path.join(tmpDir, 'user-roles-pacing'),
+            mcpServersFile: path.join(tmpDir, 'mcp_servers.yaml'),
+            sqliteDb: path.join(tmpDir, 'state-pacing.sqlite'),
+          },
+        },
+        stateStore: store,
+        platform: mockNormalPlatform(),
+        backends: new Map([['local_primary', mockPacingBackend]]),
+        adapters,
+      },
+    );
+    await dispatcher.init();
+
+    const view = await dispatcher.dispatchTask({
+      role: 'coding/writer',
+      task: 'Change Hi to Hey in src/hello.ts',
+      inputs: { workspace: repoDir, paths: ['src/hello.ts'] },
+      wait_seconds: 15,
+    });
+    assert.equal(view.status, 'succeeded');
+    assert.equal(sawPacingNudge, true, 'Expected writer pacing nudge to be injected');
+    const events = store.getEvents(view.run_id);
+    assert.ok(events.some((e) => e.eventType === 'writer_pacing_nudge'));
   });
 });

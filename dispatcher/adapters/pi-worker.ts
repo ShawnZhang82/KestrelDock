@@ -289,6 +289,8 @@ export class PiWorkerAdapter implements WorkerAdapter {
     let reasoningTokens = 0;
     let finalAssistantText = '';
     let maxTurnsExceeded = false;
+    const observedTools: string[] = [];
+    const collectedSnippets: string[] = [];
     const stderrChunks: string[] = [];
 
     const exitResult = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
@@ -335,7 +337,11 @@ export class PiWorkerAdapter implements WorkerAdapter {
               }
             } else if (ev.type === 'tool_execution_start') {
               toolCalls += 1;
-              ctx.onEvent({ type: 'pi_tool_call', tool: ev.toolName ?? 'unknown' });
+              const toolName = ev.toolName ?? 'unknown';
+              if (observedTools.length < 40) {
+                observedTools.push(`turn ${turns}: ${toolName}`);
+              }
+              ctx.onEvent({ type: 'pi_tool_call', tool: toolName });
             } else if (
               ev.type === 'message_end' &&
               ev.message?.role === 'assistant'
@@ -355,6 +361,9 @@ export class PiWorkerAdapter implements WorkerAdapter {
                   .map((c) => c.text as string);
                 if (textParts.length > 0) {
                   finalAssistantText = textParts.join('\n').trim();
+                  if (finalAssistantText && collectedSnippets.length < 8) {
+                    collectedSnippets.push(finalAssistantText.slice(0, 1200));
+                  }
                 }
               }
             }
@@ -389,6 +398,70 @@ export class PiWorkerAdapter implements WorkerAdapter {
       throw new Error('Worker execution aborted');
     }
 
+    // When pi hits max_turns before emitting its final response, gracefully synthesize
+    // a final report from the observations already collected instead of discarding the run.
+    let synthesizedAfterMaxTurns = false;
+    if (maxTurnsExceeded) {
+      try {
+        const traceSummary = [
+          `Original Task: ${ctx.request.task}`,
+          `Workspace: ${ctx.workspace.workdir}`,
+          observedTools.length > 0 ? `Tool calls executed (${toolCalls} total):\n- ${observedTools.join('\n- ')}` : '',
+          collectedSnippets.length > 0
+            ? `Intermediate assistant notes:\n${collectedSnippets.join('\n---\n')}`
+            : '',
+          ctx.prePipelineSummaryText ? `Pre-pipeline context:\n${ctx.prePipelineSummaryText.slice(0, 4000)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const synthResp = await ctx.backend.chatCompletion(
+          {
+            model: ctx.capability.model_id,
+            messages: [
+              { role: 'system', content: frozen.systemPrompt },
+              {
+                role: 'user',
+                content:
+                  `Your tool-call budget (${ctx.role.max_turns} turns) was reached before a final summary was written. ` +
+                  `Synthesize the best possible concise final report now based strictly on the evidence observed so far (do not invent unread paths or facts; note any remaining gaps under Open Questions).\n\n${traceSummary}`,
+              },
+            ],
+            reasoningMode: 'off',
+            maxTokens: ctx.capability.max_output_tokens,
+            temperature: 0.1,
+          },
+          ctx.signal,
+        );
+        modelCalls += 1;
+        promptTokens += synthResp.usage.promptTokens;
+        completionTokens += synthResp.usage.completionTokens;
+        cachedTokens += synthResp.usage.cachedTokens;
+        reasoningTokens += synthResp.usage.reasoningTokens;
+        if (synthResp.content.trim()) {
+          finalAssistantText = synthResp.content.trim();
+          synthesizedAfterMaxTurns = true;
+          ctx.onEvent({
+            type: 'pi_max_turns_synthesized',
+            turns,
+            maxTurns: ctx.role.max_turns,
+            toolCalls,
+          });
+          await fsp.appendFile(
+            workerLogPath,
+            `[pi_worker] max_turns (${ctx.role.max_turns}) reached -> gracefully synthesized final report (${finalAssistantText.length} chars)\n`,
+            'utf8',
+          );
+        }
+      } catch (synthErr) {
+        await fsp.appendFile(
+          workerLogPath,
+          `[pi_worker] max_turns synthesis fallback failed: ${synthErr instanceof Error ? synthErr.message : String(synthErr)}\n`,
+          'utf8',
+        );
+      }
+    }
+
     const reportArtifact = await this.stateStore.writeArtifact(
       ctx.runId,
       'report.md',
@@ -396,7 +469,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
       'text/markdown; charset=utf-8',
     );
 
-    if (maxTurnsExceeded) {
+    if (maxTurnsExceeded && !synthesizedAfterMaxTurns) {
       throw new Error(
         `pi worker exceeded max_turns (${ctx.role.max_turns}) before completing final response [max_turns_exceeded]`,
       );

@@ -213,6 +213,8 @@ export class GenericAgentAdapter implements WorkerAdapter {
     let finalContent = '';
     let turnsExecuted = 0;
     let imageCounter = 0;
+    let hasMutatedWorkspace = false;
+    let writerPacingNudgeSent = false;
 
     const runSynthesisCall = async (
       reason: string,
@@ -361,6 +363,9 @@ export class GenericAgentAdapter implements WorkerAdapter {
             runId: ctx.runId,
             signal: ctx.signal,
           });
+          if (wsRes.ok && (tc.function.name === 'edit' || tc.function.name === 'write')) {
+            hasMutatedWorkspace = true;
+          }
           if (wsRes.artifact) {
             extraArtifacts.push(wsRes.artifact);
           }
@@ -444,6 +449,33 @@ export class GenericAgentAdapter implements WorkerAdapter {
           tool_call_id: tc.id,
           name: tc.function.name,
           content: toolOutputText,
+        });
+      }
+
+      // Mid-run pacing nudge for isolated_worktree writer roles:
+      // Prevent spending almost the entire turn budget on read-only exploration with zero edits.
+      if (
+        ctx.role.write_access === 'isolated_worktree' &&
+        !hasMutatedWorkspace &&
+        !writerPacingNudgeSent &&
+        maxTurns >= 6 &&
+        turn >= Math.max(3, Math.floor(maxTurns * 0.4)) &&
+        turn < maxTurns - 1
+      ) {
+        writerPacingNudgeSent = true;
+        ctx.onEvent({
+          type: 'writer_pacing_nudge',
+          turn,
+          maxTurns,
+        });
+        await fsp.appendFile(
+          path.join(ctx.runDir, 'worker.log'),
+          `[generic_agent] pacing_nudge turn=${turn}/${maxTurns} reason=no_edits_yet\n`,
+          'utf8',
+        );
+        messages.push({
+          role: 'user',
+          content: `[Pacing Reminder] You have already used ${turn}/${maxTurns} turns on read-only inspection without modifying any files yet. Stop broad reading now and apply your surgical code changes with the edit/write tool on your next turn.`,
         });
       }
 

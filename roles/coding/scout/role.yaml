@@ -14,5 +14,5 @@ allow_nested_subagents: false
 idempotent: true
 max_retries: 1
 timeout_seconds: 180
-max_turns: 12
+max_turns: 14
 result_schema: schemas/scout-result.json
