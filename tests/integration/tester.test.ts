@@ -53,7 +53,9 @@ describe('Phase 2: Two-Stage Tester role (HybridTwoStageAdapter)', () => {
   afterEach(async () => {
     dispatcher?.shutdown();
     dispatcher = null;
-    await fsp.rm(tmpDir, { recursive: true, force: true });
+    // Retry transient ENOTEMPTY races when background writers (e.g. run
+    // artifact flushes) land files while the tree is being removed.
+    await fsp.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   it('completes green test suite with ZERO model calls (Stage 2 never invoked)', async () => {
