@@ -56,6 +56,10 @@ export const RoleEntrySchema = z.object({
   allow_nested_subagents: z.boolean().default(false),
   idempotent: z.boolean().default(true),
   max_retries: z.number().int().min(0).max(5).default(1),
+  /** Trusted operator-set priority; callers cannot override this per task. */
+  queue_priority: z.number().int().min(-10).max(10).default(0),
+  /** Per-node concurrency cap for this role; null preserves the global worker limit only. */
+  max_concurrent_tasks: z.number().int().min(1).max(64).nullable().default(null),
   timeout_seconds: z.number().int().min(5).max(3600).default(180),
   max_turns: z.number().int().min(1).max(30).default(4),
   result_schema: z.string().min(1).optional(),
@@ -197,6 +201,8 @@ function buildRoleDefinition(params: {
     allow_nested_subagents: entry.allow_nested_subagents,
     idempotent: entry.idempotent,
     max_retries: entry.max_retries,
+    queue_priority: entry.queue_priority,
+    max_concurrent_tasks: entry.max_concurrent_tasks,
     timeout_seconds: entry.timeout_seconds,
     max_turns: entry.max_turns,
     result_schema: schemaRelLabel,

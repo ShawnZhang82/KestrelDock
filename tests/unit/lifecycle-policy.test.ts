@@ -32,6 +32,7 @@ const baseConfig: LifecycleConfig = {
     failed_tasks_days: 14,
   },
   disk: { warning_percent: 70, cleanup_percent: 85, emergency_percent: 92 },
+  alerts: { enabled: true, hysteresis_percent: 5, sustained_samples: 2, sample_cooldown_seconds: 300, growth_anomaly_multiplier: 3, minimum_growth_bytes_per_day: 1073741824, dedupe_window_minutes: 60 },
 };
 
 async function makeDataRoot(): Promise<string> {

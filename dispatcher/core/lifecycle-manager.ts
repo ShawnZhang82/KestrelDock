@@ -13,6 +13,16 @@ type CandidateKind = 'worker_log' | 'event_log' | 'output_mirror' | 'conversatio
 
 export type DiskPressureLevel = 'normal' | 'warning' | 'cleanup' | 'emergency';
 
+export interface FilesystemCapacitySample {
+  totalBytes: number;
+  capacityUsedBytes: number;
+  freeBytes: number;
+  availableBytes: number;
+  usedPercent: number;
+  level: DiskPressureLevel;
+  sampledAt: string;
+}
+
 export function classifyDiskPressure(
   usedPercent: number,
   thresholds: LifecycleConfig['disk'],
@@ -153,6 +163,46 @@ export class LifecycleManager {
       throw new Error('User data directory must be a real directory: ' + this.userDataDir);
     }
     return fs.realpath(this.userDataDir);
+  }
+
+  /**
+   * Lightweight filesystem-only probe for scheduling and federation metadata.
+   * Unlike status(), this does not walk managed roots or enumerate task assets.
+   */
+  public async readFilesystemCapacity(): Promise<FilesystemCapacitySample | null> {
+    try {
+      const safeDataDir = await this.assertUserDataDir();
+      const stats = await fs.statfs(safeDataDir);
+      const totalBlocks = Number(stats.blocks);
+      const freeBlocks = Number(stats.bfree);
+      const availableBlocks = Number(stats.bavail);
+      const blockSize = Number(stats.bsize);
+      if (!Number.isFinite(totalBlocks) || !Number.isFinite(freeBlocks)
+        || !Number.isFinite(availableBlocks) || !Number.isFinite(blockSize)
+        || totalBlocks <= 0 || blockSize <= 0
+        || freeBlocks < 0 || freeBlocks > totalBlocks
+        || availableBlocks < 0 || availableBlocks > totalBlocks) {
+        return null;
+      }
+
+      const totalBytes = Math.round(totalBlocks * blockSize);
+      const freeBytes = Math.round(freeBlocks * blockSize);
+      const availableBytes = Math.round(availableBlocks * blockSize);
+      if (![totalBytes, freeBytes, availableBytes].every(Number.isFinite)) return null;
+      const capacityUsedBytes = Math.max(0, totalBytes - availableBytes);
+      const usedPercent = Math.round((capacityUsedBytes / totalBytes) * 1000) / 10;
+      return {
+        totalBytes,
+        capacityUsedBytes,
+        freeBytes,
+        availableBytes,
+        usedPercent,
+        level: classifyDiskPressure(usedPercent, this.config.disk),
+        sampledAt: new Date(this.now()).toISOString(),
+      };
+    } catch {
+      return null;
+    }
   }
 
   private async hashFile(filePath: string): Promise<string> {
@@ -1115,6 +1165,7 @@ export class LifecycleManager {
       availableBytes: number;
       usedPercent: number;
       level: DiskPressureLevel;
+      sampledAt: string;
       thresholds: {
         warningPercent: number;
         cleanupPercent: number;
@@ -1181,6 +1232,7 @@ export class LifecycleManager {
         availableBytes,
         usedPercent,
         level: classifyDiskPressure(usedPercent, this.config.disk),
+        sampledAt: new Date(this.now()).toISOString(),
         thresholds: {
           warningPercent: this.config.disk.warning_percent,
           cleanupPercent: this.config.disk.cleanup_percent,

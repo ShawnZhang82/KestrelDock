@@ -672,6 +672,103 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
       headers: { Authorization: `Bearer ${codeTok.access_token}` },
     });
     assert.equal(infoRes.status, 200);
+    const federationInfo = await infoRes.json() as {
+      storage_capacity?: {
+        state: 'ok' | 'unavailable';
+        total_bytes: number | null;
+        available_bytes: number | null;
+        used_percent: number | null;
+        pressure_level: string | null;
+        sampled_at: string | null;
+      };
+      worker_health?: {
+        schema_version: number;
+        sampled_at: string;
+        state: 'ready' | 'degraded' | 'unavailable';
+        reason_code: string;
+        process: { state: 'running'; pid: number; uptime_seconds: number };
+        backend_summary: { state: string; configured: number; ready: number; unavailable: number };
+        backends: Array<{ name: string; state: string; latency_ms: number | null }>;
+        worker_slots: {
+          model: { active: number; limit: number; available: number; state: string };
+          tool: { active: number; limit: number; available: number; state: string };
+          queue: { queued: number; limit: number; available: number; state: string };
+        };
+        role_readiness: Array<{ role_id: string; capability: string | null; backend: string | null; state: string; reason_code: string }>;
+      };
+      resource_profile?: {
+        schema_version: number;
+        state: string;
+        sampled_at: string;
+        freshness_ttl_ms: number;
+        platform: { os: string; architecture: string };
+        cpu: { model: string | null; logical_cores: number | null; load_average_1m: number | null };
+        memory: { total_bytes: number | null; free_bytes: number | null; used_bytes: number | null; used_percent: number | null };
+        disk: { total_bytes: number | null; available_bytes: number | null } | null;
+        gpu: { backend_ready: boolean; runtime_metrics_state: string; vram_total_bytes: null; utilization_percent: null };
+        workers: { active_model: number; active_tool: number; queued_total: number; model_limit: number; tool_limit: number };
+        confidence: { platform: string; cpu: string; memory: string; disk: string; gpu: string; workers: string };
+      };
+    };
+    assert.ok(federationInfo.storage_capacity);
+    assert.ok(['ok', 'unavailable'].includes(federationInfo.storage_capacity!.state));
+    if (federationInfo.storage_capacity!.state === 'ok') {
+      assert.ok((federationInfo.storage_capacity!.total_bytes ?? 0) > 0);
+      assert.ok((federationInfo.storage_capacity!.available_bytes ?? -1) >= 0);
+      assert.ok(Number.isFinite(Date.parse(federationInfo.storage_capacity!.sampled_at ?? '')));
+    } else {
+      assert.equal(federationInfo.storage_capacity!.total_bytes, null);
+      assert.equal(federationInfo.storage_capacity!.available_bytes, null);
+    }
+
+    const workerHealth = federationInfo.worker_health;
+    assert.ok(workerHealth);
+    assert.equal(workerHealth.schema_version, 1);
+    assert.ok(Number.isFinite(Date.parse(workerHealth.sampled_at)));
+    assert.ok(['ready', 'degraded', 'unavailable'].includes(workerHealth.state));
+    assert.ok(workerHealth.process.pid > 0);
+    assert.ok(workerHealth.backend_summary.configured >= workerHealth.backend_summary.ready);
+    assert.equal(workerHealth.backend_summary.configured - workerHealth.backend_summary.ready, workerHealth.backend_summary.unavailable);
+    assert.ok(Array.isArray(workerHealth.backends));
+    assert.ok(Array.isArray(workerHealth.role_readiness));
+    assert.ok(workerHealth.worker_slots.model.active >= 0);
+    assert.ok(workerHealth.worker_slots.tool.limit >= 0);
+    const workerHealthJson = JSON.stringify(workerHealth);
+    assert.equal(workerHealthJson.includes('baseUrl'), false);
+    assert.equal(workerHealthJson.includes('api_key'), false);
+    assert.equal(workerHealthJson.includes('models'), false);
+
+    const resourceProfile = federationInfo.resource_profile;
+    assert.ok(resourceProfile);
+    assert.equal(resourceProfile.schema_version, 1);
+    assert.ok(['ok', 'partial'].includes(resourceProfile.state));
+    assert.ok(Number.isFinite(Date.parse(resourceProfile.sampled_at)));
+    assert.equal(resourceProfile.freshness_ttl_ms, 30_000);
+    assert.ok(resourceProfile.platform.os.length > 0);
+    assert.ok(resourceProfile.platform.architecture.length > 0);
+    assert.ok(resourceProfile.cpu.logical_cores === null || resourceProfile.cpu.logical_cores > 0);
+    assert.ok(resourceProfile.cpu.load_average_1m === null || resourceProfile.cpu.load_average_1m >= 0);
+    if (resourceProfile.memory.total_bytes !== null) {
+      assert.ok(resourceProfile.memory.total_bytes > 0);
+      assert.ok((resourceProfile.memory.free_bytes ?? -1) >= 0);
+      assert.ok((resourceProfile.memory.used_bytes ?? -1) >= 0);
+      assert.ok((resourceProfile.memory.used_percent ?? -1) >= 0);
+    }
+    assert.equal(resourceProfile.disk?.available_bytes ?? null, federationInfo.storage_capacity?.available_bytes ?? null);
+    assert.equal(resourceProfile.gpu.runtime_metrics_state, 'unavailable');
+    assert.equal(resourceProfile.gpu.vram_total_bytes, null);
+    assert.equal(resourceProfile.gpu.utilization_percent, null);
+    assert.ok(resourceProfile.workers.active_model >= 0);
+    assert.ok(resourceProfile.workers.active_tool >= 0);
+    assert.ok(resourceProfile.workers.queued_total >= 0);
+    assert.ok(resourceProfile.workers.model_limit >= 0);
+    assert.ok(resourceProfile.workers.tool_limit >= 0);
+    assert.ok(['measured', 'derived', 'partial', 'unavailable'].includes(resourceProfile.confidence.platform));
+    assert.ok(['measured', 'derived', 'partial', 'unavailable'].includes(resourceProfile.confidence.cpu));
+    assert.ok(['measured', 'derived', 'partial', 'unavailable'].includes(resourceProfile.confidence.memory));
+    assert.ok(['measured', 'derived', 'partial', 'unavailable'].includes(resourceProfile.confidence.disk));
+    assert.ok(['measured', 'derived', 'partial', 'unavailable'].includes(resourceProfile.confidence.gpu));
+    assert.ok(['measured', 'derived', 'partial', 'unavailable'].includes(resourceProfile.confidence.workers));
 
     // 8. Revoking OAuth client invalidates both client_credentials and previously issued tokens
     assert.equal(srv.authStore.revokeOAuthClient(fullClient.client_id), true);
@@ -827,5 +924,34 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     assert.equal(offloaded.status, 'succeeded');
     assert.equal(offloaded.node_id, 'peer-auto');
     assert.equal(offloaded.result?.['summary'], 'Executed on peer-auto');
+  });
+
+  it('keeps OAuth refresh tokens valid for 30 days even after the 24h access token expires', async () => {
+    const gwFile = path.join(tmpDir, 'refresh-30d-gateway.yaml');
+    const store = new GatewayAuthStore(gwFile);
+    const issued = store.issueAccessToken({ clientId: 'chatgpt-test', readOnly: false });
+    assert.equal(issued.expires_in, 24 * 3600);
+    assert.equal(issued.refresh_expires_in, 30 * 24 * 3600);
+
+    // Simulate access token expiring after 24h while refresh_expires_at is still ~29 days away
+    const raw = await fsp.readFile(gwFile, 'utf8');
+    const pastIso = new Date(Date.now() - 3600 * 1000).toISOString();
+    const expiredAccessYaml = raw.replace(/expires_at: .*/, `expires_at: ${pastIso}`);
+    await fsp.writeFile(gwFile, expiredAccessYaml, 'utf8');
+
+    // Expired access token MUST be rejected on Bearer check
+    assert.equal(store.verifyBearerToken(issued.access_token).valid, false);
+
+    // Unrelated write (e.g. creating a pairing code) MUST NOT prune a still-refreshable session
+    store.createPairingCode();
+
+    // Refresh token MUST still succeed and rotate cleanly into a fresh 24h access + 30d refresh pair
+    const rotated = store.refreshAccessToken(issued.refresh_token);
+    assert.ok(rotated, 'Expected 30-day refresh token to remain valid after 24h access expiry');
+    assert.notEqual(rotated!.access_token, issued.access_token);
+    assert.notEqual(rotated!.refresh_token, issued.refresh_token);
+    assert.equal(store.verifyBearerToken(rotated!.access_token).valid, true);
+    // Old refresh token is single-use (rotated)
+    assert.equal(store.refreshAccessToken(issued.refresh_token), null);
   });
 });

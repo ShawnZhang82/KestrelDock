@@ -11,6 +11,10 @@ import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
 import { configureDefaultLogRotation } from './log-manager.js';
+import { LifecycleManager } from './lifecycle-manager.js';
+import { collectNodeResourceProfile } from './resource-profile.js';
+import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
+import { buildNodeWorkerHealthProfile } from './worker-health.js';
 import { detectDeviceInfo } from './device-identity.js';
 import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
 import {
@@ -48,6 +52,8 @@ import type {
   DispatchRequest,
   InferenceBackend,
   NodeDeviceInfo,
+  NodeStorageCapacity,
+  NodeWorkerHealthProfile,
   PlatformProvider,
   PreparedWorkspace,
   ProjectRecord,
@@ -64,6 +70,68 @@ import type {
 import { TERMINAL_TASK_STATUSES } from './types.js';
 
 const execFileAsync = promisify(execFile);
+
+function readStorageRequirementBytes(inputs: unknown): number | null {
+  if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return null;
+  const raw = (inputs as Record<string, unknown>)['storage_requirements'];
+  if (raw === undefined) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PolicyViolationError('invalid_request', 'inputs.storage_requirements must be an object');
+  }
+
+  const requirements = raw as Record<string, unknown>;
+  const allowed = new Set(['scratch_bytes', 'output_bytes', 'minimum_free_bytes']);
+  for (const key of Object.keys(requirements)) {
+    if (!allowed.has(key)) {
+      throw new PolicyViolationError('invalid_request', `Unsupported storage requirement '${key}'`);
+    }
+  }
+
+  let workloadBytes = 0;
+  let minimumFreeBytes = 0;
+  for (const key of allowed) {
+    const value = requirements[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+      throw new PolicyViolationError(
+        'invalid_request',
+        `inputs.storage_requirements.${key} must be a non-negative safe integer`,
+      );
+    }
+    if (key === 'minimum_free_bytes') {
+      minimumFreeBytes = value;
+    } else {
+      workloadBytes += value;
+      if (!Number.isSafeInteger(workloadBytes)) {
+        throw new PolicyViolationError('invalid_request', 'Combined storage requirement is too large');
+      }
+    }
+  }
+  const required = Math.max(workloadBytes, minimumFreeBytes);
+  return required > 0 ? required : null;
+}
+
+function toNodeStorageCapacity(
+  sample: Awaited<ReturnType<LifecycleManager['readFilesystemCapacity']>>,
+): NodeStorageCapacity {
+  return sample
+    ? {
+        state: 'ok',
+        total_bytes: sample.totalBytes,
+        available_bytes: sample.availableBytes,
+        used_percent: sample.usedPercent,
+        pressure_level: sample.level,
+        sampled_at: sample.sampledAt,
+      }
+    : {
+        state: 'unavailable',
+        total_bytes: null,
+        available_bytes: null,
+        used_percent: null,
+        pressure_level: null,
+        sampled_at: null,
+      };
+}
 
 export interface DispatcherOverrides {
   config?: LoadedConfig;
@@ -124,6 +192,69 @@ export interface PatchPreview {
   worktree_path: string | null;
   changed_files: string[];
   patch_diff: string;
+}
+
+function readResourceRequirements(inputs: unknown): {
+  minimum_free_memory_bytes?: number;
+  minimum_cpu_cores?: number;
+  maximum_load_per_core?: number;
+  maximum_memory_used_percent?: number;
+  requires_gpu?: boolean;
+} | null {
+  if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return null;
+  const raw = (inputs as Record<string, unknown>)['resource_requirements'];
+  if (raw === undefined) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PolicyViolationError('invalid_request', 'inputs.resource_requirements must be an object');
+  }
+  const requirements = raw as Record<string, unknown>;
+  const allowed = new Set([
+    'minimum_free_memory_bytes', 'minimum_cpu_cores', 'maximum_load_per_core',
+    'maximum_memory_used_percent', 'requires_gpu',
+  ]);
+  for (const key of Object.keys(requirements)) {
+    if (!allowed.has(key)) {
+      throw new PolicyViolationError('invalid_request', `Unsupported resource requirement '${key}'`);
+    }
+  }
+  const result: {
+    minimum_free_memory_bytes?: number;
+    minimum_cpu_cores?: number;
+    maximum_load_per_core?: number;
+    maximum_memory_used_percent?: number;
+    requires_gpu?: boolean;
+  } = {};
+  const memory = requirements['minimum_free_memory_bytes'];
+  if (memory !== undefined) {
+    if (typeof memory !== 'number' || !Number.isSafeInteger(memory) || memory < 0) {
+      throw new PolicyViolationError('invalid_request', 'minimum_free_memory_bytes must be a non-negative safe integer');
+    }
+    result.minimum_free_memory_bytes = memory;
+  }
+  const cores = requirements['minimum_cpu_cores'];
+  if (cores !== undefined) {
+    if (typeof cores !== 'number' || !Number.isSafeInteger(cores) || cores < 1 || cores > 1024) {
+      throw new PolicyViolationError('invalid_request', 'minimum_cpu_cores must be an integer from 1 to 1024');
+    }
+    result.minimum_cpu_cores = cores;
+  }
+  for (const key of ['maximum_load_per_core', 'maximum_memory_used_percent'] as const) {
+    const value = requirements[key];
+    if (value !== undefined) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) {
+        throw new PolicyViolationError('invalid_request', `${key} must be a finite number from 0 to 100`);
+      }
+      result[key] = value;
+    }
+  }
+  const gpu = requirements['requires_gpu'];
+  if (gpu !== undefined) {
+    if (typeof gpu !== 'boolean') {
+      throw new PolicyViolationError('invalid_request', 'requires_gpu must be a boolean');
+    }
+    result.requires_gpu = gpu;
+  }
+  return Object.keys(result).length > 0 ? result : null;
 }
 
 export class KestrelDockDispatcher {
@@ -460,38 +591,99 @@ export class KestrelDockDispatcher {
     // - Explicit `target_node: "auto"` always evaluates federated peers.
     // - Omitted `target_node` on a thin hub (no healthy local LLM backend) automatically offloads
     //   model-backed roles to a healthy policy-compliant federated peer node when available.
-    if (requestedNode === 'auto' || (requestedNode === undefined && role.adapter !== 'tool_worker')) {
-      const enabledNodes = this.nodeFederation.listNodes().filter((n) => n.enabled);
-      if (enabledNodes.length > 0) {
-        const stats = this.scheduler.getStats();
-        const backendChecks = await Promise.all(
-          Array.from(this.backends.values()).map((b) => b.healthCheck()),
-        );
-        const backendsOk = backendChecks.length === 0 || backendChecks.some((b) => b.ok);
-        if (requestedNode === 'auto' || !backendsOk) {
-          const decision = await this.nodeFederation.selectBestNodeForRole({
-            role,
-            localStats: {
-              pressureLevel: stats.pressureLevel,
-              activeModelWorkers: stats.activeModel,
-              effectiveModelLimit: stats.effectiveModelLimit,
-              activeToolWorkers: stats.activeTool,
-              maxToolWorkers: stats.activeToolLimit,
-              queuedJobs: stats.queuedTotal,
-              backendsOk,
-            },
-          });
-          if (decision.target !== 'local') {
-            const remoteView = await this.dispatchToRemoteNode(decision.target, rawRecord, role, dispatchOpts);
-            return activeProject
-              ? {
-                  ...remoteView,
-                  work_mode: 'project',
-                  project_id: activeProject.id,
-                  project_dir: activeProject.root_path,
-                }
-              : remoteView;
+    const requiredAvailableBytes = readStorageRequirementBytes(rawRecord['inputs']);
+    const resourceRequirements = readResourceRequirements(rawRecord['inputs']);
+    const hasStorageRequirement = requiredAvailableBytes !== null;
+    const hasResourceRequirements = resourceRequirements !== null;
+    if (requestedNode === 'auto'
+      || (requestedNode === undefined
+        && (role.adapter !== 'tool_worker' || hasStorageRequirement || hasResourceRequirements))) {
+      const stats = this.scheduler.getStats();
+      const backendChecks = await Promise.all(
+        Array.from(this.backends.values()).map((b) => b.healthCheck()),
+      );
+      const backendsOk = backendChecks.length === 0 || backendChecks.some((b) => b.ok);
+      if (requestedNode === 'auto' || !backendsOk || hasStorageRequirement || hasResourceRequirements) {
+        const localCapacitySample = await new LifecycleManager({
+          config: this.config,
+          stateStore: this.stateStore,
+          projectManager: this.projectManager,
+        }).readFilesystemCapacity();
+        const localStorageCapacity = toNodeStorageCapacity(localCapacitySample);
+        const localResourceProfile = collectNodeResourceProfile({
+          device: detectDeviceInfo(),
+          scheduler: {
+            activeModel: stats.activeModel,
+            activeTool: stats.activeTool,
+            queuedTotal: stats.queuedTotal,
+            queuedModel: stats.queuedModel,
+            queuedTool: stats.queuedTool,
+            effectiveModelLimit: stats.effectiveModelLimit,
+            activeToolLimit: stats.activeToolLimit,
+            maxQueueSize: stats.maxQueueSize,
+          },
+          storageCapacity: localStorageCapacity,
+          backendReady: backendsOk,
+        });
+        const localWorkerHealth = buildNodeWorkerHealthProfile({
+          backends: backendChecks,
+          roles: this.registry.listAll().map((role) => ({
+            id: role.id,
+            enabled: role.enabled && role.groupEnabled,
+            adapter: role.adapter,
+            capability: role.capability,
+          })),
+          capabilityBindings: Object.fromEntries(
+            Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
+              capability,
+              { backend: binding.backend },
+            ]),
+          ),
+          scheduler: {
+            activeModel: stats.activeModel,
+            effectiveModelLimit: stats.effectiveModelLimit,
+            activeTool: stats.activeTool,
+            activeToolLimit: stats.activeToolLimit,
+            queuedTotal: stats.queuedTotal,
+            maxQueueSize: stats.maxQueueSize,
+          },
+          sampledAt: new Date().toISOString(),
+        });
+        const decision = await this.nodeFederation.selectBestNodeForRole({
+          role,
+          requiredAvailableBytes,
+          resourceRequirements,
+          localStats: {
+            pressureLevel: stats.pressureLevel,
+            activeModelWorkers: stats.activeModel,
+            effectiveModelLimit: stats.effectiveModelLimit,
+            activeToolWorkers: stats.activeTool,
+            maxToolWorkers: stats.activeToolLimit,
+            queuedJobs: stats.queuedTotal,
+            backendsOk,
+            storageCapacity: localStorageCapacity,
+            resourceProfile: localResourceProfile,
+            workerHealth: localWorkerHealth,
+          },
+        });
+        if (decision.target === null) {
+          // Keep the legacy local fallback when automatic offload is opportunistic.
+          // Explicit auto routing and declared capacity constraints remain fail-closed.
+          if (requestedNode === 'auto' || hasStorageRequirement || hasResourceRequirements) {
+            const errorCode = decision.reasonCode.includes('storage')
+              ? 'insufficient_storage_capacity' : 'insufficient_worker_resources';
+            throw new PolicyViolationError(errorCode, decision.reason);
           }
+        } else if (decision.target !== 'local') {
+          const remoteView = await this.dispatchToRemoteNode(decision.target, rawRecord, role, dispatchOpts);
+          return activeProject
+            ? {
+                ...remoteView,
+                work_mode: 'project',
+                project_id: activeProject.id,
+                project_dir: activeProject.root_path,
+              }
+            : remoteView;
         }
       }
     }
@@ -501,7 +693,16 @@ export class KestrelDockDispatcher {
       baseAllowed.length > 0
         ? Array.from(new Set([...baseAllowed, this.config.paths.projectsDir]))
         : baseAllowed;
-    const validated = validateDispatchRequest(rawRecord, role, {
+    const localRequest: Record<string, unknown> = { ...rawRecord };
+    const localInputs = rawRecord['inputs'];
+    if (localInputs && typeof localInputs === 'object' && !Array.isArray(localInputs)
+      && ('storage_requirements' in localInputs || 'resource_requirements' in localInputs)) {
+      const sanitizedInputs = { ...(localInputs as Record<string, unknown>) };
+      delete sanitizedInputs['storage_requirements'];
+      delete sanitizedInputs['resource_requirements'];
+      localRequest['inputs'] = sanitizedInputs;
+    }
+    const validated = validateDispatchRequest(localRequest, role, {
       defaultWorkspace: activeProject?.root_path ?? this.config.projectRoot,
       maxWaitSeconds: this.config.dispatcher.maxWaitSeconds,
       allowedWorkspaces: effectiveAllowedWorkspaces,
@@ -531,7 +732,7 @@ export class KestrelDockDispatcher {
       task: validated.request.task,
       requestJson: JSON.stringify(validated.request, null, 2),
       affinityKey,
-      priority: 0,
+      priority: role.queue_priority ?? 0,
       maxRetries: role.idempotent ? role.max_retries : 0,
       timeoutSeconds: validated.effectiveTimeoutSeconds,
       sourceWorkspace: validated.workspacePath,
@@ -542,7 +743,9 @@ export class KestrelDockDispatcher {
         runId,
         kind: adapter.kind,
         affinityKey,
-        priority: 0,
+        priority: role.queue_priority ?? 0,
+        roleKey: role.id,
+        roleConcurrencyLimit: role.max_concurrent_tasks ?? null,
         enqueuedAt: Date.now(),
         timeoutMs: validated.effectiveTimeoutSeconds * 1000,
         execute: async (signal) => {
@@ -1092,6 +1295,8 @@ export class KestrelDockDispatcher {
     profile: string;
     platform: LoadedConfig['platform'];
     device: NodeDeviceInfo;
+    resource_profile: import('./types.js').NodeResourceProfile;
+    worker_health: NodeWorkerHealthProfile;
     scheduler: ReturnType<TaskScheduler['getStats']>;
     taskCounts: Record<string, number>;
     backends: BackendHealth[];
@@ -1141,11 +1346,67 @@ export class KestrelDockDispatcher {
             resolvedPath: null,
             fallbackEnabled: true,
           };
+    const device = detectDeviceInfo();
+    const schedulerStats = this.scheduler.getStats();
+    const filesystemSample = await new LifecycleManager({
+      config: this.config,
+      stateStore: this.stateStore,
+      projectManager: this.projectManager,
+    }).readFilesystemCapacity();
+    const storageCapacity = filesystemSample ? {
+      state: 'ok' as const,
+      total_bytes: filesystemSample.totalBytes,
+      available_bytes: filesystemSample.availableBytes,
+      used_percent: filesystemSample.usedPercent,
+      pressure_level: filesystemSample.level,
+      sampled_at: filesystemSample.sampledAt,
+    } : null;
+    const resourceProfile = collectNodeResourceProfile({
+      device,
+      scheduler: {
+        activeModel: schedulerStats.activeModel,
+        activeTool: schedulerStats.activeTool,
+        queuedTotal: schedulerStats.queuedTotal,
+        queuedModel: schedulerStats.queuedModel,
+        queuedTool: schedulerStats.queuedTool,
+        effectiveModelLimit: schedulerStats.effectiveModelLimit,
+        activeToolLimit: schedulerStats.activeToolLimit,
+        maxQueueSize: schedulerStats.maxQueueSize,
+      },
+      storageCapacity,
+      backendReady: backends.length === 0 || backends.some((backend) => backend.ok),
+    });
+    const workerHealth = buildNodeWorkerHealthProfile({
+      backends,
+      roles: allRoles.map((role) => ({
+        id: role.id,
+        enabled: role.enabled && role.groupEnabled,
+        adapter: role.adapter,
+        capability: role.capability,
+      })),
+      capabilityBindings: Object.fromEntries(
+        Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
+          capability,
+          { backend: binding.backend },
+        ]),
+      ),
+      scheduler: {
+        activeModel: schedulerStats.activeModel,
+        effectiveModelLimit: schedulerStats.effectiveModelLimit,
+        activeTool: schedulerStats.activeTool,
+        activeToolLimit: schedulerStats.activeToolLimit,
+        queuedTotal: schedulerStats.queuedTotal,
+        maxQueueSize: schedulerStats.maxQueueSize,
+      },
+      sampledAt: new Date().toISOString(),
+    });
     return {
       profile: this.config.profileName,
       platform: this.config.platform,
-      device: detectDeviceInfo(),
-      scheduler: this.scheduler.getStats(),
+      device,
+      resource_profile: resourceProfile,
+      worker_health: workerHealth,
+      scheduler: schedulerStats,
       taskCounts: this.stateStore.countByStatus(),
       backends,
       mcpServers: this.mcpPool.listServers(),
@@ -1211,9 +1472,17 @@ export class KestrelDockDispatcher {
     try {
       // 1. PREPARING
       const prepareStart = Date.now();
+      const attemptNumber = (existingTask?.attempts ?? 0) + 1;
       this.stateStore.transitionStatus(runId, 'preparing', {
-        attempts: (existingTask?.attempts ?? 0) + 1,
+        attempts: attemptNumber,
       });
+      if (attemptNumber > 1) {
+        this.stateStore.appendEvent(runId, 'retry_attempt_started', {
+          attempt: attemptNumber,
+          maxRetries: existingTask?.maxRetries ?? role.max_retries,
+          idempotent: role.idempotent,
+        });
+      }
 
       const { runDir, artifactsDir } = this.stateStore.ensureRunDirs(runId);
       workspace = await this.platform.workspace.prepare({
@@ -1603,11 +1872,6 @@ export class KestrelDockDispatcher {
     } catch (err) {
       const timedOut = this.scheduler.wasTimedOut(runId);
       const isCancelled = signal.aborted && !timedOut;
-      const terminalStatus: TaskStatus = timedOut
-        ? 'timed_out'
-        : isCancelled
-          ? 'cancelled'
-          : 'failed';
       const errorCode = timedOut
         ? 'execution_timeout'
         : isCancelled
@@ -1617,15 +1881,30 @@ export class KestrelDockDispatcher {
             : 'worker_error';
       const errorMessage = err instanceof Error ? err.message : String(err);
 
-      const currentAttempt = this.stateStore.getTask(runId)?.attempts ?? 1;
-      const isRetryableError =
-        !isCancelled &&
-        !(err instanceof PolicyViolationError) &&
-        (errorCode === 'worker_error' || errorCode === 'execution_timeout');
+      const currentTask = this.stateStore.getTask(runId);
+      const currentAttempt = currentTask?.attempts ?? 1;
+      const maxRetries = currentTask?.maxRetries ?? role.max_retries;
+      const classification = classifyTaskFailure({
+        errorCode,
+        cancelled: isCancelled,
+        timedOut,
+        policyViolation: err instanceof PolicyViolationError,
+        idempotent: role.idempotent,
+        attempt: currentAttempt,
+        maxRetries,
+        dispatcherClosed: this.closed,
+      });
+      this.stateStore.appendEvent(runId, 'failure_classified', {
+        attempt: currentAttempt,
+        maxRetries,
+        idempotent: role.idempotent,
+        errorCode,
+        decision: classification.decision,
+        reasonCode: classification.reasonCode,
+      });
 
-      if (
-        isRetryableError &&
-        this.tryScheduleRetry({
+      if (classification.decision === 'retry') {
+        if (this.tryScheduleRetry({
           runId,
           role,
           adapter,
@@ -1637,19 +1916,30 @@ export class KestrelDockDispatcher {
           attempt: currentAttempt,
           errorCode,
           errorMessage,
-        })
-      ) {
-        return;
+        })) {
+          return;
+        }
+        this.stateStore.appendEvent(runId, 'retry_declined', {
+          attempt: currentAttempt,
+          reasonCode: 'retry_scheduler_unavailable',
+          errorCode,
+        });
+      } else if (classification.reasonCode === 'retry_budget_exhausted') {
+        this.stateStore.appendEvent(runId, 'retry_exhausted', {
+          attempt: currentAttempt,
+          maxRetries,
+          errorCode,
+        });
       }
 
-      this.stateStore.transitionStatus(runId, terminalStatus, {
+      this.stateStore.transitionStatus(runId, classification.terminalStatus, {
         pid: null,
         pgid: null,
         artifacts: allArtifacts.length > 0 ? allArtifacts : undefined,
         errorCode,
         errorMessage,
       });
-      finalTerminalStatus = terminalStatus;
+      finalTerminalStatus = classification.terminalStatus;
     } finally {
       await cleanupWorktreeIfNeeded();
       if (finalTerminalStatus) {
@@ -1679,11 +1969,17 @@ export class KestrelDockDispatcher {
     errorMessage: string;
   }): boolean {
     if (this.closed) return false;
-    if (!params.role.idempotent || params.role.max_retries <= 0) return false;
-    if (params.attempt > params.role.max_retries) return false;
+    const currentTask = this.stateStore.getTask(params.runId);
+    if (!currentTask) return false;
+    if (this.retryTimers.has(params.runId)) return currentTask.status === 'retry_wait';
+    if (!['preparing', 'running', 'validating'].includes(currentTask.status)) return false;
+    const maxRetries = currentTask.maxRetries;
+    if (!params.role.idempotent || maxRetries <= 0) return false;
+    if (params.attempt > maxRetries) return false;
 
-    const backoffMs =
-      this.config.dispatcher.retryBaseDelayMs * Math.pow(2, Math.max(0, params.attempt - 1));
+    const backoffMs = computeRetryBackoffMs(this.config.dispatcher.retryBaseDelayMs, params.attempt);
+    const scheduledAtMs = Date.now();
+    const retryAt = new Date(scheduledAtMs + backoffMs).toISOString();
 
     this.stateStore.transitionStatus(params.runId, 'retry_wait', {
       pid: null,
@@ -1693,8 +1989,11 @@ export class KestrelDockDispatcher {
     });
     this.stateStore.appendEvent(params.runId, 'retry_scheduled', {
       attempt: params.attempt,
-      maxRetries: params.role.max_retries,
+      maxRetries,
+      idempotent: true,
       backoffMs,
+      scheduledAt: new Date(scheduledAtMs).toISOString(),
+      retryAt,
       reason: params.errorCode,
     });
 
@@ -1718,9 +2017,12 @@ export class KestrelDockDispatcher {
           runId: params.runId,
           kind: params.adapter.kind,
           affinityKey,
-          priority: 0,
+          priority: currentTask.priority,
+          roleKey: params.role.id,
+          roleConcurrencyLimit: params.role.max_concurrent_tasks ?? null,
           enqueuedAt: Date.now(),
           timeoutMs: params.timeoutMs,
+          shouldEnqueue: () => this.stateStore.getTask(params.runId)?.status === 'queued',
           execute: async (signal) => {
             await this.executeTaskLifecycle({
               runId: params.runId,
@@ -1736,9 +2038,22 @@ export class KestrelDockDispatcher {
           },
         })
         .catch((err) => {
+          const latestAfterEnqueueError = this.stateStore.getTask(params.runId);
+          if (!latestAfterEnqueueError) return;
+          if (latestAfterEnqueueError.status !== 'queued') {
+            this.stateStore.appendEvent(params.runId, 'retry_enqueue_superseded', {
+              currentStatus: latestAfterEnqueueError.status,
+            });
+            return;
+          }
           const code =
             err instanceof QueueBackpressureError ? err.code : 'retry_enqueue_failed';
+          this.stateStore.appendEvent(params.runId, 'retry_enqueue_failed', {
+            errorCode: code,
+          });
           this.stateStore.transitionStatus(params.runId, 'failed', {
+            pid: null,
+            pgid: null,
             errorCode: code,
             errorMessage: err instanceof Error ? err.message : String(err),
           });

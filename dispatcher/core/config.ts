@@ -96,6 +96,15 @@ const LifecycleSchema = z.object({
     cleanup_percent: z.number().min(1).max(100).default(85),
     emergency_percent: z.number().min(1).max(100).default(92),
   }).default({}),
+  alerts: z.object({
+    enabled: z.boolean().default(true),
+    hysteresis_percent: z.number().min(0).max(25).default(5),
+    sustained_samples: z.number().int().min(1).max(10).default(2),
+    sample_cooldown_seconds: z.number().int().min(1).max(86400).default(300),
+    growth_anomaly_multiplier: z.number().min(1).max(20).default(3),
+    minimum_growth_bytes_per_day: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(1073741824),
+    dedupe_window_minutes: z.number().int().min(1).max(1440).default(60),
+  }).default({}),
 }).default({});
 
 export type LifecycleConfig = z.infer<typeof LifecycleSchema>;

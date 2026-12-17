@@ -49,6 +49,7 @@ function makeStatus(overrides: {
       availableBytes: 550_000,
       usedPercent: 45,
       level: 'normal',
+      sampledAt: '2026-12-17T10:00:00.000Z',
       thresholds: { warningPercent: 70, cleanupPercent: 85, emergencyPercent: 92 },
     },
     quarantineJobs: overrides.quarantineJobs ?? 0,

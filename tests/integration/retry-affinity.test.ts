@@ -146,7 +146,63 @@ describe('Phase 2: Idempotent retry (retry_wait) & affinity scheduling', () => {
     assert.equal(view.status, 'succeeded');
     assert.equal(calls, 2);
     const events = store.getEvents(view.run_id);
-    assert.ok(events.some((e) => e.eventType === 'retry_scheduled'));
+    const retryScheduled = events.find((e) => e.eventType === 'retry_scheduled');
+    assert.ok(retryScheduled);
+    assert.equal(retryScheduled.payload['idempotent'], true);
+    assert.ok(Number.isFinite(Date.parse(String(retryScheduled.payload['retryAt']))));
+    assert.ok(events.some((e) => e.eventType === 'failure_classified'
+      && e.payload['decision'] === 'retry'));
+    assert.ok(events.some((e) => e.eventType === 'retry_attempt_started'
+      && e.payload['attempt'] === 2));
+  });
+
+  it('records retry exhaustion and stops after the declared retry budget', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    let calls = 0;
+    const alwaysFail: WorkerAdapter = {
+      name: 'pi_worker',
+      kind: 'model',
+      execute: async () => {
+        calls += 1;
+        throw new Error('Transient inference connection reset');
+      },
+    };
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          dispatcher: { ...baseCfg.dispatcher, retryBaseDelayMs: 10 },
+          paths: {
+            ...baseCfg.paths,
+            runsDir: path.join(tmpDir, 'runs'),
+            workspacesDir: path.join(tmpDir, 'workspaces'),
+            sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          },
+        },
+        stateStore: store,
+        platform: mockNormalPlatform(),
+        backends: new Map([['local_primary', mockBackend()]]),
+        adapters: new Map<WorkerAdapterName, WorkerAdapter>([['pi_worker', alwaysFail]]),
+      },
+    );
+    await dispatcher.init();
+    const view = await dispatcher.dispatchTask({
+      role: 'scout',
+      task: 'Fail after retry budget is exhausted',
+      inputs: { workspace: PROJECT_ROOT },
+      wait_seconds: 5,
+    });
+    assert.equal(view.status, 'failed');
+    assert.equal(calls, 2);
+    const task = store.getTask(view.run_id);
+    assert.equal(task?.attempts, 2);
+    const events = store.getEvents(view.run_id);
+    assert.ok(events.some((event) => event.eventType === 'retry_exhausted'
+      && event.payload['attempt'] === 2));
+    assert.ok(events.some((event) => event.eventType === 'failure_classified'
+      && event.payload['reasonCode'] === 'retry_budget_exhausted'));
   });
 
   it('never retries non-idempotent roles (e.g. writer)', async () => {

@@ -39,6 +39,7 @@ const lifecycleConfig: LifecycleConfig = {
     failed_tasks_days: 14,
   },
   disk: { warning_percent: 70, cleanup_percent: 85, emergency_percent: 92 },
+  alerts: { enabled: true, hysteresis_percent: 5, sustained_samples: 2, sample_cooldown_seconds: 300, growth_anomaly_multiplier: 3, minimum_growth_bytes_per_day: 1073741824, dedupe_window_minutes: 60 },
 };
 
 function makeTask(runId: string, overrides: Partial<TaskRecord> = {}): TaskRecord {
@@ -152,6 +153,19 @@ afterEach(async () => {
 });
 
 describe('Lifecycle manager', () => {
+  it('reads filesystem capacity without enumerating managed roots', async () => {
+    const fixture = await makeFixture();
+    const sample = await fixture.manager.readFilesystemCapacity();
+    assert.ok(sample);
+    assert.ok(sample.totalBytes > 0);
+    assert.ok(sample.availableBytes >= 0);
+    assert.ok(sample.availableBytes <= sample.totalBytes);
+    assert.ok(sample.usedPercent >= 0 && sample.usedPercent <= 100);
+    assert.ok(['normal', 'warning', 'cleanup', 'emergency'].includes(sample.level));
+    assert.ok(Number.isFinite(Date.parse(sample.sampledAt)));
+    assert.equal('probePath' in sample, false);
+  });
+
   it('defaults to dry-run and reports expired files without moving them', async () => {
     const fixture = await makeFixture();
     const file = await createOldWorkerLog(fixture, 'run_old_dry_run');

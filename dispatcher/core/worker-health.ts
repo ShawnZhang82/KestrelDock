@@ -1,0 +1,218 @@
+import type { BackendHealth, NodeWorkerHealthProfile } from './types.js';
+
+export type ObservedNodeHealthState = 'ready' | 'degraded' | 'unavailable' | 'unknown' | 'stale' | 'offline' | 'disabled';
+export type NodeHeartbeatState = 'fresh' | 'stale' | 'missed' | 'unknown';
+
+export interface NodeHealthTransition {
+  from: ObservedNodeHealthState;
+  to: ObservedNodeHealthState;
+  changed_at: string;
+  reason_code: string;
+}
+
+export interface NodeHealthObservation {
+  state: ObservedNodeHealthState;
+  reason_code: string;
+  sampled_at: string | null;
+  checked_at: string;
+  last_seen_at: string | null;
+  heartbeat_state: NodeHeartbeatState;
+  transition?: NodeHealthTransition;
+}
+
+export interface WorkerHealthRoleInput {
+  id: string;
+  enabled: boolean;
+  adapter: string;
+  capability: string | null;
+}
+
+export interface WorkerHealthSchedulerInput {
+  activeModel: number;
+  effectiveModelLimit: number;
+  activeTool: number;
+  activeToolLimit: number;
+  queuedTotal: number;
+  maxQueueSize: number;
+}
+
+export interface BuildNodeWorkerHealthOptions {
+  backends: BackendHealth[];
+  roles: WorkerHealthRoleInput[];
+  capabilityBindings: Record<string, { backend: string }>;
+  scheduler: WorkerHealthSchedulerInput;
+  sampledAt?: string;
+  pid?: number;
+  uptimeSeconds?: number;
+}
+
+const nonNegativeInt = (value: number): number =>
+  Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+
+export function buildNodeWorkerHealthProfile(
+  options: BuildNodeWorkerHealthOptions,
+): NodeWorkerHealthProfile {
+  const sampledAt = options.sampledAt ?? new Date().toISOString();
+  const backends = options.backends.map((backend) => ({
+    name: backend.backend,
+    state: backend.ok ? 'ready' as const : 'unavailable' as const,
+    latency_ms: Number.isFinite(backend.latencyMs) ? Math.max(0, backend.latencyMs) : null,
+  })).sort((a, b) => a.name.localeCompare(b.name));
+  const configured = backends.length;
+  const ready = backends.filter((backend) => backend.state === 'ready').length;
+  const unavailable = configured - ready;
+  const backendState = configured === 0 ? 'not_required' as const
+    : unavailable === 0 ? 'ready' as const
+    : ready > 0 ? 'degraded' as const : 'unavailable' as const;
+
+  const activeModel = nonNegativeInt(options.scheduler.activeModel);
+  const modelLimit = nonNegativeInt(options.scheduler.effectiveModelLimit);
+  const activeTool = nonNegativeInt(options.scheduler.activeTool);
+  const toolLimit = nonNegativeInt(options.scheduler.activeToolLimit);
+  const queued = nonNegativeInt(options.scheduler.queuedTotal);
+  const queueLimit = nonNegativeInt(options.scheduler.maxQueueSize);
+  const queueAvailable = Math.max(0, queueLimit - queued);
+  const modelAvailable = Math.max(0, modelLimit - activeModel);
+  const toolAvailable = Math.max(0, toolLimit - activeTool);
+  const modelState = configured > 0 && ready === 0 ? 'unavailable' as const
+    : modelLimit === 0 ? 'unavailable' as const
+    : modelAvailable === 0 ? 'saturated' as const : 'ready' as const;
+  const toolState = toolLimit === 0 ? 'unavailable' as const
+    : toolAvailable === 0 ? 'saturated' as const : 'ready' as const;
+  const queueState = queueLimit === 0 || queueAvailable === 0 ? 'saturated' as const : 'ready' as const;
+
+  const backendByName = new Map(options.backends.map((backend) => [backend.backend, backend]));
+  const roleReadiness = options.roles.map((role) => {
+    const base = {
+      role_id: role.id,
+      capability: role.capability,
+      backend: null as string | null,
+    };
+    if (!role.enabled) return { ...base, state: 'disabled' as const, reason_code: 'role_disabled' };
+
+    let backend: string | null = null;
+    if (role.capability) {
+      const binding = options.capabilityBindings[role.capability];
+      if (!binding) return { ...base, state: 'unknown' as const, reason_code: 'capability_binding_missing' };
+      backend = binding.backend;
+      const health = backendByName.get(backend);
+      if (!health) return { ...base, backend, state: 'unknown' as const, reason_code: 'backend_health_missing' };
+      if (!health.ok) return { ...base, backend, state: 'unavailable' as const, reason_code: 'bound_backend_unavailable' };
+    } else if (role.adapter !== 'tool_worker') {
+      return { ...base, state: 'unknown' as const, reason_code: 'backend_requirement_undeclared' };
+    }
+
+    const slotSaturated = role.adapter === 'tool_worker' ? toolAvailable === 0 : modelAvailable === 0;
+    if (slotSaturated && queueState === 'saturated') {
+      return { ...base, backend, state: 'busy' as const, reason_code: 'worker_and_queue_saturated' };
+    }
+    return { ...base, backend, state: 'ready' as const, reason_code: backend ? 'bound_backend_ready' : 'no_model_backend_required' };
+  }).sort((a, b) => a.role_id.localeCompare(b.role_id));
+
+  const allSlotsSaturated = modelState !== 'ready' && toolState !== 'ready' && queueState === 'saturated';
+  const state: NodeWorkerHealthProfile['state'] = backendState === 'unavailable'
+    ? 'unavailable'
+    : backendState === 'degraded' || allSlotsSaturated
+      ? 'degraded' : 'ready';
+  const reasonCode = backendState === 'unavailable' ? 'all_backends_unavailable'
+    : backendState === 'degraded' ? 'partial_backend_outage'
+    : allSlotsSaturated ? 'worker_and_queue_saturated'
+    : configured === 0 ? 'no_backend_required' : 'healthy';
+
+  return {
+    schema_version: 1,
+    sampled_at: sampledAt,
+    state,
+    reason_code: reasonCode,
+    process: {
+      state: 'running',
+      pid: Number.isSafeInteger(options.pid) && (options.pid ?? 0) > 0 ? options.pid! : process.pid,
+      uptime_seconds: Number.isFinite(options.uptimeSeconds) ? Math.max(0, options.uptimeSeconds!) : process.uptime(),
+    },
+    backend_summary: { state: backendState, configured, ready, unavailable },
+    backends,
+    worker_slots: {
+      model: { active: activeModel, limit: modelLimit, available: modelAvailable, state: modelState },
+      tool: { active: activeTool, limit: toolLimit, available: toolAvailable, state: toolState },
+      queue: { queued, limit: queueLimit, available: queueAvailable, state: queueState },
+    },
+    role_readiness: roleReadiness,
+  };
+}
+
+export interface EvaluateNodeHealthObservationOptions {
+  online: boolean;
+  enabled?: boolean;
+  telemetryInvalid?: boolean;
+  sampledAt?: string | null;
+  healthState?: NodeWorkerHealthProfile['state'];
+  checkedAt: string;
+  previousState?: ObservedNodeHealthState;
+  previousLastSeenAt?: string | null;
+  nowMs?: number;
+}
+
+export function evaluateNodeHealthObservation(
+  options: EvaluateNodeHealthObservationOptions,
+): NodeHealthObservation {
+  const nowMs = options.nowMs ?? Date.now();
+  const checkedMs = Date.parse(options.checkedAt);
+  const checkedAt = Number.isFinite(checkedMs) ? options.checkedAt : new Date(nowMs).toISOString();
+  let state: ObservedNodeHealthState;
+  let reasonCode: string;
+  let heartbeat: NodeHeartbeatState;
+  let lastSeenAt = options.previousLastSeenAt ?? null;
+
+  if (options.enabled === false) {
+    state = 'disabled';
+    reasonCode = 'node_disabled';
+    heartbeat = 'unknown';
+  } else if (!options.online) {
+    state = 'offline';
+    reasonCode = 'node_unreachable';
+    heartbeat = 'missed';
+  } else {
+    const sampledAt = options.sampledAt ?? null;
+    if (options.telemetryInvalid) {
+      state = 'unknown';
+      reasonCode = 'health_telemetry_invalid';
+      heartbeat = 'unknown';
+    } else if (!sampledAt || !Number.isFinite(Date.parse(sampledAt)) || !options.healthState) {
+      state = 'unknown';
+      reasonCode = 'health_telemetry_unavailable';
+      heartbeat = 'unknown';
+    } else {
+      const sampleMs = Date.parse(sampledAt);
+      const ageMs = nowMs - sampleMs;
+      lastSeenAt = sampledAt;
+      if (ageMs > 30_000 || ageMs < -5 * 60_000) {
+        state = 'stale';
+        reasonCode = ageMs > 30_000 ? 'health_telemetry_stale' : 'health_clock_skew';
+        heartbeat = 'stale';
+      } else {
+        state = options.healthState;
+        reasonCode = options.healthState === 'ready' ? 'health_ready'
+          : options.healthState === 'degraded' ? 'health_degraded' : 'backends_unavailable';
+        heartbeat = 'fresh';
+      }
+    }
+  }
+
+  const transition = options.previousState && options.previousState !== state
+    ? {
+        from: options.previousState,
+        to: state,
+        changed_at: new Date(nowMs).toISOString(),
+        reason_code: reasonCode,
+      }
+    : undefined;
+  return {
+    state,
+    reason_code: reasonCode,
+    sampled_at: options.sampledAt ?? null,
+    checked_at: checkedAt,
+    last_seen_at: lastSeenAt,
+    heartbeat_state: heartbeat,
+    ...(transition ? { transition } : {}),
+  };
+}

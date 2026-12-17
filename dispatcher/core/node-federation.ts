@@ -10,13 +10,292 @@ import { buildDefaultNodeId, sanitizeNodeId } from './device-identity.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
 import { KESTRELDOCK_VERSION } from './version.js';
+import { evaluateNodeHealthObservation, type NodeHealthObservation } from './worker-health.js';
 import type {
   ComputeNodeConfig,
   NodeFederationInfo,
+  NodeResourceProfile,
+  NodeStorageCapacity,
   NodeTrustZone,
+  NodeWorkerHealthProfile,
   PressureLevel,
   RoleDefinition,
 } from './types.js';
+
+export const STORAGE_CAPACITY_MAX_AGE_MS = 60_000;
+export const STORAGE_CAPACITY_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isSafeReasonCode(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9_]{1,100}$/.test(value);
+}
+
+function readCount(value: unknown): number | null {
+  return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;
+}
+
+/** Whitelist worker-health fields from a remote peer; never forward arbitrary peer keys. */
+function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfile | null {
+  if (!isPlainRecord(value) || value['schema_version'] !== 1) return null;
+  const sampledAt = value['sampled_at'];
+  const state = value['state'];
+  const reasonCode = value['reason_code'];
+  const processInfo = value['process'];
+  const summary = value['backend_summary'];
+  const slots = value['worker_slots'];
+  const backends = value['backends'];
+  const roles = value['role_readiness'];
+  if (typeof sampledAt !== 'string' || !Number.isFinite(Date.parse(sampledAt))) return null;
+  if (!['ready', 'degraded', 'unavailable'].includes(String(state)) || !isSafeReasonCode(reasonCode)) return null;
+  if (!isPlainRecord(processInfo) || processInfo['state'] !== 'running'
+    || readCount(processInfo['pid']) === null || Number(processInfo['pid']) < 1
+    || typeof processInfo['uptime_seconds'] !== 'number'
+    || !Number.isFinite(processInfo['uptime_seconds']) || processInfo['uptime_seconds'] < 0) return null;
+  if (!isPlainRecord(summary)
+    || !['ready', 'degraded', 'unavailable', 'not_required'].includes(String(summary['state']))) return null;
+  const configured = readCount(summary['configured']);
+  const ready = readCount(summary['ready']);
+  const unavailable = readCount(summary['unavailable']);
+  if (configured === null || ready === null || unavailable === null
+    || ready + unavailable !== configured || !isPlainRecord(slots)) return null;
+  if (!Array.isArray(backends) || backends.length > 64 || !Array.isArray(roles) || roles.length > 512) return null;
+
+  const sanitizeSlot = (raw: unknown, queue = false) => {
+    if (!isPlainRecord(raw)) return null;
+    const active = readCount(queue ? raw['queued'] : raw['active']);
+    const limit = readCount(raw['limit']);
+    const available = readCount(raw['available']);
+    const slotState = raw['state'];
+    const validStates = queue ? ['ready', 'saturated'] : ['ready', 'saturated', 'unavailable'];
+    if (active === null || limit === null || available === null || !validStates.includes(String(slotState))) return null;
+    return queue
+      ? { queued: active, limit, available, state: slotState as 'ready' | 'saturated' }
+      : { active, limit, available, state: slotState as 'ready' | 'saturated' | 'unavailable' };
+  };
+  const model = sanitizeSlot(slots['model']) as NodeWorkerHealthProfile['worker_slots']['model'] | null;
+  const tool = sanitizeSlot(slots['tool']) as NodeWorkerHealthProfile['worker_slots']['tool'] | null;
+  const queue = sanitizeSlot(slots['queue'], true) as NodeWorkerHealthProfile['worker_slots']['queue'] | null;
+  if (!model || !tool || !queue) return null;
+
+  const safeBackends: NodeWorkerHealthProfile['backends'] = [];
+  for (const raw of backends) {
+    if (!isPlainRecord(raw) || typeof raw['name'] !== 'string' || !raw['name'].trim() || raw['name'].length > 128
+      || !['ready', 'unavailable'].includes(String(raw['state']))) return null;
+    const latency = raw['latency_ms'];
+    if (latency !== null && (typeof latency !== 'number' || !Number.isFinite(latency) || latency < 0)) return null;
+    safeBackends.push({ name: raw['name'], state: raw['state'] as 'ready' | 'unavailable', latency_ms: latency as number | null });
+  }
+  const safeRoles: NodeWorkerHealthProfile['role_readiness'] = [];
+  for (const raw of roles) {
+    if (!isPlainRecord(raw) || typeof raw['role_id'] !== 'string' || !raw['role_id'].trim() || raw['role_id'].length > 256
+      || (raw['capability'] !== null && (typeof raw['capability'] !== 'string' || raw['capability'].length > 128))
+      || (raw['backend'] !== null && (typeof raw['backend'] !== 'string' || raw['backend'].length > 128))
+      || !['ready', 'busy', 'disabled', 'unavailable', 'unknown'].includes(String(raw['state']))
+      || !isSafeReasonCode(raw['reason_code'])) return null;
+    safeRoles.push({
+      role_id: raw['role_id'],
+      capability: raw['capability'] as string | null,
+      backend: raw['backend'] as string | null,
+      state: raw['state'] as NodeWorkerHealthProfile['role_readiness'][number]['state'],
+      reason_code: raw['reason_code'],
+    });
+  }
+  return {
+    schema_version: 1,
+    sampled_at: sampledAt,
+    state: state as NodeWorkerHealthProfile['state'],
+    reason_code: reasonCode,
+    process: { state: 'running', pid: Number(processInfo['pid']), uptime_seconds: Number(processInfo['uptime_seconds']) },
+    backend_summary: {
+      state: summary['state'] as NodeWorkerHealthProfile['backend_summary']['state'],
+      configured, ready, unavailable,
+    },
+    backends: safeBackends,
+    worker_slots: { model, tool, queue },
+    role_readiness: safeRoles,
+  };
+}
+
+function isNodeFederationInfoPayload(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  const numericFields = [
+    'active_model_workers', 'effective_model_limit', 'active_tool_workers',
+    'max_tool_workers', 'queued_jobs', 'max_queue_size',
+  ];
+  return typeof value['node_id'] === 'string'
+    && typeof value['profile'] === 'string'
+    && typeof value['version'] === 'string'
+    && typeof value['pressure_level'] === 'string'
+    && typeof value['backends_ok'] === 'boolean'
+    && Array.isArray(value['capabilities'])
+    && Array.isArray(value['enabled_roles'])
+    && Array.isArray(value['readonly_roles'])
+    && typeof value['timestamp'] === 'string'
+    && numericFields.every((field) => typeof value[field] === 'number' && Number.isFinite(value[field]));
+}
+
+export interface StorageCapacityEligibility {
+  eligible: boolean;
+  scoreAdjustment: number;
+  reason: string;
+}
+
+export interface ResourceSchedulingRequirements {
+  minimum_free_memory_bytes?: number;
+  minimum_cpu_cores?: number;
+  maximum_load_per_core?: number;
+  maximum_memory_used_percent?: number;
+  requires_gpu?: boolean;
+}
+
+export interface ResourceProfileEligibility {
+  eligible: boolean;
+  scoreAdjustment: number;
+  reason: string;
+}
+
+export const RESOURCE_PROFILE_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+export const RESOURCE_PROFILE_MAX_TTL_MS = 120_000;
+
+/** Fresh profile metrics influence scoring; declared requirements fail closed. */
+export function evaluateResourceProfileEligibility(
+  profile: NodeResourceProfile | null | undefined,
+  requirements: ResourceSchedulingRequirements | null | undefined = null,
+  nowMs = Date.now(),
+): ResourceProfileEligibility {
+  const hasRequirements = Boolean(requirements && Object.keys(requirements).length > 0);
+  const sampledAtMs = profile?.sampled_at ? Date.parse(profile.sampled_at) : Number.NaN;
+  const ttl = profile && Number.isSafeInteger(profile.freshness_ttl_ms)
+    ? Math.min(Math.max(profile.freshness_ttl_ms, 1_000), RESOURCE_PROFILE_MAX_TTL_MS) : 0;
+  const ageMs = nowMs - sampledAtMs;
+  const fresh = profile?.schema_version === 1
+    && Number.isFinite(sampledAtMs)
+    && ttl > 0
+    && ageMs <= ttl
+    && ageMs >= -RESOURCE_PROFILE_MAX_CLOCK_SKEW_MS;
+
+  if (!fresh) {
+    return hasRequirements
+      ? { eligible: false, scoreAdjustment: 0, reason: 'resource=unknown (fresh profile required)' }
+      : { eligible: true, scoreAdjustment: 0, reason: 'resource=unknown (no resource constraint)' };
+  }
+
+  const cpuCores = profile.cpu.logical_cores;
+  const loadPerCore = profile.cpu.load_average_1m_per_core;
+  const freeMemory = profile.memory.free_bytes;
+  const memoryUsedPercent = profile.memory.used_percent;
+  const missing: string[] = [];
+
+  if (requirements?.minimum_free_memory_bytes !== undefined) {
+    if (!Number.isFinite(freeMemory)) missing.push('free-memory');
+    else if (freeMemory! < requirements.minimum_free_memory_bytes) {
+      return { eligible: false, scoreAdjustment: 0, reason: `resource=insufficient-memory (${freeMemory} < ${requirements.minimum_free_memory_bytes} bytes free)` };
+    }
+  }
+  if (requirements?.minimum_cpu_cores !== undefined) {
+    if (!Number.isSafeInteger(cpuCores)) missing.push('cpu-cores');
+    else if (cpuCores! < requirements.minimum_cpu_cores) {
+      return { eligible: false, scoreAdjustment: 0, reason: `resource=insufficient-cpu-cores (${cpuCores} < ${requirements.minimum_cpu_cores})` };
+    }
+  }
+  if (requirements?.maximum_load_per_core !== undefined) {
+    if (!Number.isFinite(loadPerCore)) missing.push('cpu-load');
+    else if (loadPerCore! > requirements.maximum_load_per_core) {
+      return { eligible: false, scoreAdjustment: 0, reason: `resource=cpu-load-too-high (${loadPerCore} > ${requirements.maximum_load_per_core})` };
+    }
+  }
+  if (requirements?.maximum_memory_used_percent !== undefined) {
+    if (!Number.isFinite(memoryUsedPercent)) missing.push('memory-pressure');
+    else if (memoryUsedPercent! > requirements.maximum_memory_used_percent) {
+      return { eligible: false, scoreAdjustment: 0, reason: `resource=memory-pressure-too-high (${memoryUsedPercent}% > ${requirements.maximum_memory_used_percent}%)` };
+    }
+  }
+  if (requirements?.requires_gpu) {
+    if (profile.gpu.state !== 'detected') missing.push('gpu-detection');
+    else if (!profile.gpu.backend_ready) {
+      return { eligible: false, scoreAdjustment: 0, reason: 'resource=gpu-backend-not-ready' };
+    }
+  }
+  if (missing.length > 0) {
+    return { eligible: false, scoreAdjustment: 0, reason: `resource=unknown (${missing.join(', ')} unavailable)` };
+  }
+
+  let scoreAdjustment = 0;
+  if (Number.isFinite(loadPerCore)) {
+    if (loadPerCore! > 2) scoreAdjustment -= 30;
+    else if (loadPerCore! > 1) scoreAdjustment -= 15;
+    else if (loadPerCore! > 0.75) scoreAdjustment -= 5;
+  }
+  if (Number.isFinite(memoryUsedPercent)) {
+    if (memoryUsedPercent! >= 95) scoreAdjustment -= 30;
+    else if (memoryUsedPercent! >= 90) scoreAdjustment -= 20;
+    else if (memoryUsedPercent! >= 80) scoreAdjustment -= 10;
+  }
+  const loadLabel = Number.isFinite(loadPerCore) ? `load/core=${loadPerCore}` : 'load/core=unknown';
+  const memoryLabel = Number.isFinite(memoryUsedPercent) ? `memory=${memoryUsedPercent}%` : 'memory=unknown';
+  return {
+    eligible: true,
+    scoreAdjustment,
+    reason: `resource=${scoreAdjustment < 0 ? 'pressured' : 'normal'} (${loadLabel}, ${memoryLabel})`,
+  };
+}
+
+/**
+ * Evaluates storage telemetry without treating absent, stale, or malformed
+ * values as zero. Legacy peers remain eligible for tasks with no declared
+ * storage estimate; they are ineligible when an explicit estimate cannot be
+ * verified against a fresh capacity sample.
+ */
+export function evaluateStorageCapacityEligibility(
+  capacity: NodeStorageCapacity | null | undefined,
+  requiredAvailableBytes: number | null | undefined = null,
+  nowMs = Date.now(),
+): StorageCapacityEligibility {
+  const requirement = requiredAvailableBytes ?? 0;
+  const sampledAtMs = capacity?.sampled_at ? Date.parse(capacity.sampled_at) : Number.NaN;
+  const ageMs = nowMs - sampledAtMs;
+  const hasFreshCapacity = capacity?.state === 'ok'
+    && Number.isFinite(capacity.available_bytes)
+    && capacity.available_bytes! >= 0
+    && Number.isFinite(capacity.total_bytes)
+    && capacity.total_bytes! > 0
+    && Number.isFinite(capacity.used_percent)
+    && capacity.used_percent! >= 0
+    && capacity.used_percent! <= 100
+    && Number.isFinite(sampledAtMs)
+    && ageMs <= STORAGE_CAPACITY_MAX_AGE_MS
+    && ageMs >= -STORAGE_CAPACITY_MAX_CLOCK_SKEW_MS;
+
+  if (!hasFreshCapacity) {
+    return requirement > 0
+      ? { eligible: false, scoreAdjustment: 0, reason: 'storage=unknown (fresh verified filesystem sample required)' }
+      : { eligible: true, scoreAdjustment: 0, reason: 'storage=unknown (no estimate required)' };
+  }
+
+  if (capacity.pressure_level === 'emergency') {
+    return { eligible: false, scoreAdjustment: 0, reason: 'storage=emergency' };
+  }
+  if (requirement > capacity.available_bytes!) {
+    return {
+      eligible: false,
+      scoreAdjustment: 0,
+      reason: `storage=insufficient (${capacity.available_bytes} < ${requirement} bytes)`,
+    };
+  }
+
+  const scoreAdjustment = capacity.pressure_level === 'cleanup'
+    ? -60
+    : capacity.pressure_level === 'warning' ? -20 : 0;
+  return {
+    eligible: true,
+    scoreAdjustment,
+    reason: `storage=${capacity.pressure_level ?? 'unknown'} (${capacity.available_bytes} bytes available)`,
+  };
+}
 
 const NODE_ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 const FEDERATED_RUN_RE = /^node:([a-z][a-z0-9_-]{0,47})::(.+)$/;
@@ -174,6 +453,18 @@ export interface SaveNodeInput {
   description?: string;
 }
 
+function evaluateRoleWorkerReadiness(
+  profile: NodeWorkerHealthProfile | null | undefined,
+  role: RoleDefinition,
+): 'ready' | 'not_ready' | 'unknown' {
+  if (!profile) return 'unknown';
+  const readiness = profile.role_readiness.find((item) =>
+    item.role_id === role.id || item.role_id === role.name,
+  );
+  if (!readiness) return role.capability ? 'not_ready' : 'unknown';
+  return readiness.state === 'ready' ? 'ready' : 'not_ready';
+}
+
 export interface NodeProbeResult {
   node: ComputeNodeConfig;
   online: boolean;
@@ -181,6 +472,8 @@ export interface NodeProbeResult {
   info?: NodeFederationInfo;
   error?: string;
   checkedAt: string;
+  health?: NodeHealthObservation;
+  healthTelemetryInvalid?: boolean;
 }
 
 interface CachedProbe {
@@ -192,6 +485,7 @@ export class NodeFederationManager {
   public readonly configPath: string;
   public readonly localNodeId: string;
   private readonly probeCache = new Map<string, CachedProbe>();
+  private readonly healthObservations = new Map<string, NodeHealthObservation>();
   private readonly probeTtlMs: number;
 
   constructor(
@@ -390,6 +684,26 @@ export class NodeFederationManager {
     return new URL(`${base.origin}${cleanPath}/federation/info`);
   }
 
+  private observeNodeHealth(
+    id: string,
+    options: { online: boolean; checkedAt: string; info?: NodeFederationInfo; healthTelemetryInvalid?: boolean },
+  ): NodeHealthObservation {
+    const previous = this.healthObservations.get(id);
+    const workerHealth = options.info?.worker_health;
+    const observation = evaluateNodeHealthObservation({
+      online: options.online,
+      sampledAt: workerHealth?.sampled_at ?? null,
+      healthState: workerHealth?.state,
+      telemetryInvalid: options.healthTelemetryInvalid,
+      checkedAt: options.checkedAt,
+      previousState: previous?.state,
+      previousLastSeenAt: previous?.last_seen_at,
+      nowMs: Date.now(),
+    });
+    this.healthObservations.set(id, observation);
+    return observation;
+  }
+
   public async probeNode(
     id: string,
     options: { forceRefresh?: boolean; timeoutMs?: number } = {},
@@ -424,17 +738,56 @@ export class NodeFederationManager {
             latencyMs,
             error: `HTTP ${res.status}: ${text.slice(0, 200)}`,
             checkedAt,
+            health: this.observeNodeHealth(id, { online: false, checkedAt }),
           };
           this.probeCache.set(id, { result, expiresAt: Date.now() + 2000 });
           return result;
         }
-        const info = (await res.json()) as NodeFederationInfo;
+        let rawInfo: unknown;
+        try {
+          rawInfo = await res.json();
+        } catch {
+          const result: NodeProbeResult = {
+            node,
+            online: true,
+            latencyMs,
+            error: 'Node returned invalid federation-info JSON',
+            checkedAt,
+            healthTelemetryInvalid: true,
+            health: this.observeNodeHealth(id, { online: true, checkedAt, healthTelemetryInvalid: true }),
+          };
+          this.probeCache.set(id, { result, expiresAt: Date.now() + this.probeTtlMs });
+          return result;
+        }
+        if (!isNodeFederationInfoPayload(rawInfo)) {
+          const result: NodeProbeResult = {
+            node,
+            online: true,
+            latencyMs,
+            error: 'Node returned an invalid federation-info payload',
+            checkedAt,
+            healthTelemetryInvalid: true,
+            health: this.observeNodeHealth(id, { online: true, checkedAt, healthTelemetryInvalid: true }),
+          };
+          this.probeCache.set(id, { result, expiresAt: Date.now() + this.probeTtlMs });
+          return result;
+        }
+        const rawProfile = rawInfo['worker_health'];
+        const sanitizedProfile = rawProfile === undefined
+          ? undefined : sanitizeNodeWorkerHealthProfile(rawProfile) ?? undefined;
+        const healthTelemetryInvalid = rawProfile !== undefined && sanitizedProfile === undefined;
+        const safeInfo = { ...rawInfo };
+        delete safeInfo['worker_health'];
+        if (sanitizedProfile) safeInfo['worker_health'] = sanitizedProfile;
+        const info = safeInfo as unknown as NodeFederationInfo;
         const result: NodeProbeResult = {
           node,
           online: true,
           latencyMs,
           info,
           checkedAt,
+          ...(healthTelemetryInvalid ? { healthTelemetryInvalid: true } : {}),
+          health: this.observeNodeHealth(id, { online: true, checkedAt, info, healthTelemetryInvalid }),
         };
         this.probeCache.set(id, { result, expiresAt: Date.now() + this.probeTtlMs });
         return result;
@@ -448,6 +801,7 @@ export class NodeFederationManager {
         latencyMs: Date.now() - start,
         error: err instanceof Error ? err.message : String(err),
         checkedAt,
+        health: this.observeNodeHealth(id, { online: false, checkedAt }),
       };
       this.probeCache.set(id, { result, expiresAt: Date.now() + 2000 });
       return result;
@@ -555,28 +909,55 @@ export class NodeFederationManager {
       maxToolWorkers: number;
       queuedJobs: number;
       backendsOk: boolean;
+      storageCapacity?: NodeStorageCapacity | null;
+      resourceProfile?: NodeResourceProfile | null;
+      workerHealth?: NodeWorkerHealthProfile | null;
     };
-  }): Promise<{ target: 'local' | string; reason: string }> {
+    requiredAvailableBytes?: number | null;
+    resourceRequirements?: ResourceSchedulingRequirements | null;
+  }): Promise<{ target: 'local' | string | null; reason: string; reasonCode: string }> {
     const { role, localStats } = params;
     const isTool = role.adapter === 'tool_worker';
+    const requiredAvailableBytes = params.requiredAvailableBytes ?? null;
+    const resourceRequirements = params.resourceRequirements ?? null;
+    if (requiredAvailableBytes !== null
+      && (!Number.isSafeInteger(requiredAvailableBytes) || requiredAvailableBytes < 0)) {
+      throw new Error('requiredAvailableBytes must be a non-negative safe integer');
+    }
 
     const localHeadroom = isTool
       ? localStats.maxToolWorkers - localStats.activeToolWorkers
       : localStats.effectiveModelLimit - localStats.activeModelWorkers;
-    const localCanRun =
-      (isTool || localStats.backendsOk) && localStats.pressureLevel !== 'critical';
-
-    const localScore = localCanRun
+    const localStorage = evaluateStorageCapacityEligibility(
+      localStats.storageCapacity,
+      requiredAvailableBytes,
+    );
+    const localResource = evaluateResourceProfileEligibility(
+      localStats.resourceProfile,
+      resourceRequirements,
+    );
+    const localRoleReadiness = evaluateRoleWorkerReadiness(localStats.workerHealth, role);
+    const localBackendReady = localRoleReadiness === 'ready'
+      || (localRoleReadiness === 'unknown' && (isTool || localStats.backendsOk));
+    const localCanRun = localBackendReady && localStats.pressureLevel !== 'critical';
+    const localEligible = localCanRun && localStorage.eligible && localResource.eligible;
+    const localScore = localEligible
       ? localHeadroom * 15 +
         (localStats.pressureLevel === 'normal' ? 30 : -20) -
         localStats.queuedJobs * 5 +
-        10 // Local locality bonus when healthy & uncontended
+        10 +
+        localStorage.scoreAdjustment +
+        localResource.scoreAdjustment
       : -1000;
 
     const probes = await this.probeAllNodes({ enabledOnly: true });
-    let bestTarget: 'local' | string = 'local';
+    let bestTarget: 'local' | string | null = localEligible ? 'local' : null;
     let bestScore = localScore;
-    let bestReason = `local (pressure=${localStats.pressureLevel}, headroom=${localHeadroom})`;
+    let bestReason = localEligible
+      ? `local (pressure=${localStats.pressureLevel}, headroom=${localHeadroom}, ${localStorage.reason}, ${localResource.reason})`
+      : `local ineligible: ${localStorage.reason}; ${localResource.reason}`;
+    let bestReasonCode = localEligible ? 'selected_local' : 'no_eligible_node';
+    let bestKey = this.localNodeId;
 
     for (const p of probes) {
       if (!p.online || !p.info) continue;
@@ -587,12 +968,35 @@ export class NodeFederationManager {
       }
 
       const info = p.info;
-      if (!isTool && !info.backends_ok) continue;
       if (info.pressure_level === 'critical') continue;
 
       const rolePool = p.node.readonly_only ? info.readonly_roles : info.enabled_roles;
       const supportsRole = rolePool.includes(role.id) || rolePool.includes(role.name);
       if (!supportsRole) continue;
+
+      if (p.healthTelemetryInvalid) continue;
+      if (info.worker_health) {
+        if (!p.health || p.health.state === 'stale' || p.health.state === 'unknown' || p.health.state === 'offline') {
+          continue;
+        }
+        const roleReadiness = evaluateRoleWorkerReadiness(info.worker_health, role);
+        if (roleReadiness === 'not_ready') continue;
+        if (roleReadiness === 'unknown' && !isTool && !info.backends_ok) continue;
+      } else if (!isTool && !info.backends_ok) {
+        // Backward compatibility for peers that predate worker_health telemetry.
+        continue;
+      }
+
+      const storage = evaluateStorageCapacityEligibility(
+        info.storage_capacity,
+        requiredAvailableBytes,
+      );
+      if (!storage.eligible) continue;
+      const resource = evaluateResourceProfileEligibility(
+        info.resource_profile,
+        resourceRequirements,
+      );
+      if (!resource.eligible) continue;
 
       const headroom = isTool
         ? info.max_tool_workers - info.active_tool_workers
@@ -601,15 +1005,33 @@ export class NodeFederationManager {
         headroom * 15 +
         (info.pressure_level === 'normal' ? 30 : -20) -
         info.queued_jobs * 5 +
-        p.node.priority * 2;
+        p.node.priority * 2 +
+        storage.scoreAdjustment +
+        resource.scoreAdjustment;
+      const candidateWinsTie = score === bestScore && p.node.id.localeCompare(bestKey) < 0;
 
-      if (score > bestScore) {
+      if (bestTarget === null || score > bestScore || candidateWinsTie) {
         bestScore = score;
         bestTarget = p.node.id;
-        bestReason = `node:${p.node.id} (pressure=${info.pressure_level}, headroom=${headroom}, priority=${p.node.priority})`;
+        bestKey = p.node.id;
+        bestReasonCode = 'selected_node';
+        bestReason = `node:${p.node.id} (pressure=${info.pressure_level}, headroom=${headroom}, priority=${p.node.priority}, ${storage.reason}, ${resource.reason})`;
       }
     }
 
-    return { target: bestTarget, reason: bestReason };
+    if (bestTarget === null) {
+      const storageRequired = requiredAvailableBytes !== null;
+      const resourcesRequired = resourceRequirements !== null
+        && Object.keys(resourceRequirements).length > 0;
+      return {
+        target: null,
+        reasonCode: storageRequired && resourcesRequired
+          ? 'no_eligible_node_for_storage_and_resources'
+          : storageRequired ? 'no_eligible_node_for_storage'
+            : resourcesRequired ? 'no_eligible_node_for_resources' : 'no_eligible_node',
+        reason: `${bestReason}; no node satisfies the requested storage/resource requirements and existing role, backend, health, and trust-zone constraints`,
+      };
+    }
+    return { target: bestTarget, reason: bestReason, reasonCode: bestReasonCode };
   }
 }

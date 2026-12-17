@@ -1,0 +1,179 @@
+import os from 'node:os';
+import type {
+  NodeDeviceInfo,
+  NodeResourceProfile,
+  NodeStorageCapacity,
+} from './types.js';
+
+export const NODE_RESOURCE_PROFILE_SCHEMA_VERSION = 1;
+export const NODE_RESOURCE_PROFILE_FRESHNESS_TTL_MS = 30_000;
+
+export interface SchedulerResourceCounters {
+  activeModel: number;
+  activeTool: number;
+  queuedTotal: number;
+  queuedModel: number;
+  queuedTool: number;
+  effectiveModelLimit: number;
+  activeToolLimit: number;
+  maxQueueSize: number;
+}
+
+export interface NodeResourceProfileSystem {
+  platform: NodeJS.Platform;
+  arch: string;
+  release: string;
+  hostname: string;
+  totalMemoryBytes: number;
+  freeMemoryBytes: number;
+  loadAverage: number[] | null;
+}
+
+export interface NodeResourceProfileInput {
+  device: NodeDeviceInfo;
+  scheduler: SchedulerResourceCounters;
+  storageCapacity: NodeStorageCapacity | null;
+  backendReady: boolean;
+  sampledAt?: number;
+  system?: NodeResourceProfileSystem;
+}
+
+function finiteNonNegative(value: number): boolean {
+  return Number.isFinite(value) && value >= 0;
+}
+
+function finitePositive(value: number): boolean {
+  return Number.isFinite(value) && value > 0;
+}
+
+function sanitizeCounter(value: number): number {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function readSystem(): NodeResourceProfileSystem {
+  const platform = process.platform;
+  return {
+    platform,
+    arch: process.arch,
+    release: os.release(),
+    hostname: os.hostname(),
+    totalMemoryBytes: os.totalmem(),
+    freeMemoryBytes: os.freemem(),
+    // Windows reports [0, 0, 0], which is not a meaningful load average.
+    loadAverage: platform === 'win32' ? null : os.loadavg(),
+  };
+}
+
+/**
+ * Builds a normalized, versioned profile from measured OS, filesystem,
+ * hardware identity and scheduler data. Unsupported GPU runtime values stay
+ * null; CPU load average is not presented as CPU utilization.
+ */
+export function buildNodeResourceProfile(
+  input: NodeResourceProfileInput,
+): NodeResourceProfile {
+  const system = input.system ?? readSystem();
+  const sampledAt = input.sampledAt ?? Date.now();
+  const totalMemoryBytes = finitePositive(system.totalMemoryBytes)
+    ? Math.round(system.totalMemoryBytes) : null;
+  const freeMemoryBytes = totalMemoryBytes !== null
+    && finiteNonNegative(system.freeMemoryBytes)
+    ? Math.min(totalMemoryBytes, Math.round(system.freeMemoryBytes)) : null;
+  const usedMemoryBytes = totalMemoryBytes !== null && freeMemoryBytes !== null
+    ? totalMemoryBytes - freeMemoryBytes : null;
+  const usedMemoryPercent = totalMemoryBytes !== null && usedMemoryBytes !== null
+    ? Math.round((usedMemoryBytes / totalMemoryBytes) * 1000) / 10 : null;
+
+  const loadAverage = system.platform === 'win32' || !Array.isArray(system.loadAverage)
+    ? null : system.loadAverage;
+  const load1 = loadAverage && finiteNonNegative(loadAverage[0] ?? Number.NaN)
+    ? loadAverage[0]! : null;
+  const load5 = loadAverage && finiteNonNegative(loadAverage[1] ?? Number.NaN)
+    ? loadAverage[1]! : null;
+  const load15 = loadAverage && finiteNonNegative(loadAverage[2] ?? Number.NaN)
+    ? loadAverage[2]! : null;
+  const logicalCores = finitePositive(input.device.cpu_cores)
+    ? Math.floor(input.device.cpu_cores) : null;
+
+  const gpuHint = input.device.gpu_hint?.trim() || null;
+  const normalizedGpuHint = gpuHint?.toLowerCase() ?? '';
+  const gpuState: NodeResourceProfile['gpu']['state'] = !gpuHint
+    ? 'unknown'
+    : normalizedGpuHint === 'none' || normalizedGpuHint === 'cpu-only'
+      || normalizedGpuHint === 'cpu / generic' ? 'not_detected' : 'detected';
+
+  const disk = input.storageCapacity?.state === 'ok'
+    && finitePositive(input.storageCapacity.total_bytes ?? Number.NaN)
+    && finiteNonNegative(input.storageCapacity.available_bytes ?? Number.NaN)
+    && finiteNonNegative(input.storageCapacity.used_percent ?? Number.NaN)
+    ? input.storageCapacity : null;
+
+  const confidence: NodeResourceProfile['confidence'] = {
+    platform: system.platform && system.arch ? 'measured' : 'partial',
+    cpu: input.device.cpu_model && logicalCores !== null && load1 !== null
+      ? 'measured' : 'partial',
+    memory: totalMemoryBytes !== null && freeMemoryBytes !== null
+      ? 'measured' : 'unavailable',
+    disk: disk ? 'measured' : 'unavailable',
+    // Device detection is available, but VRAM/utilization require backend-
+    // specific integrations that are not currently implemented.
+    gpu: 'partial',
+    workers: 'measured',
+  };
+  const state = Object.values(confidence).every((quality) => quality === 'measured')
+    ? 'ok' : 'partial';
+
+  const counters = input.scheduler;
+  return {
+    schema_version: NODE_RESOURCE_PROFILE_SCHEMA_VERSION,
+    state,
+    sampled_at: new Date(sampledAt).toISOString(),
+    freshness_ttl_ms: NODE_RESOURCE_PROFILE_FRESHNESS_TTL_MS,
+    platform: {
+      os: String(system.platform),
+      release: system.release || input.device.os_release || '',
+      architecture: system.arch || input.device.arch || '',
+      hostname: system.hostname || input.device.hostname || '',
+    },
+    cpu: {
+      model: input.device.cpu_model || null,
+      logical_cores: logicalCores,
+      load_average_1m: load1,
+      load_average_5m: load5,
+      load_average_15m: load15,
+      load_average_1m_per_core: load1 !== null && logicalCores !== null
+        ? Math.round((load1 / logicalCores) * 1000) / 1000 : null,
+    },
+    memory: {
+      total_bytes: totalMemoryBytes,
+      free_bytes: freeMemoryBytes,
+      used_bytes: usedMemoryBytes,
+      used_percent: usedMemoryPercent,
+    },
+    disk,
+    gpu: {
+      state: gpuState,
+      hint: gpuHint,
+      backend_ready: input.backendReady,
+      runtime_metrics_state: 'unavailable',
+      vram_total_bytes: null,
+      vram_free_bytes: null,
+      utilization_percent: null,
+    },
+    workers: {
+      active_model: sanitizeCounter(counters.activeModel),
+      active_tool: sanitizeCounter(counters.activeTool),
+      queued_total: sanitizeCounter(counters.queuedTotal),
+      queued_model: sanitizeCounter(counters.queuedModel),
+      queued_tool: sanitizeCounter(counters.queuedTool),
+      model_limit: sanitizeCounter(counters.effectiveModelLimit),
+      tool_limit: sanitizeCounter(counters.activeToolLimit),
+      queue_limit: sanitizeCounter(counters.maxQueueSize),
+    },
+    confidence,
+  };
+}
+
+export function collectNodeResourceProfile(input: Omit<NodeResourceProfileInput, 'system'>): NodeResourceProfile {
+  return buildNodeResourceProfile(input);
+}

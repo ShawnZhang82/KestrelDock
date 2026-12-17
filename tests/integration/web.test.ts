@@ -154,6 +154,15 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(html.includes('id="storageView"'));
     assert.ok(html.includes('Run read-only duplicate audit'));
     assert.ok(html.includes('storage-growth-section'));
+    assert.ok(html.includes('storage-forecast-card'));
+    assert.ok(html.includes('Fleet managed-data forecast'));
+    assert.ok(html.includes('storage-alert-panel'));
+    assert.ok(html.includes('Capacity alerts &amp; recovery') || html.includes('Capacity alerts & recovery'));
+    assert.ok(html.includes('storage-fleet-table'));
+    assert.ok(html.includes('Runtime health:'));
+    assert.ok(html.includes('Heartbeat:'));
+    assert.ok(html.includes('Fleet capacity &amp; scheduling eligibility') || html.includes('Fleet capacity & scheduling eligibility'));
+    assert.ok(html.includes('集群节点容量与调度资格'));
     assert.ok(html.includes('Storage growth trends'));
     assert.ok(html.includes('近 7 天净增长'));
     assert.ok(html.includes('近 30 天净增长'));
@@ -166,8 +175,19 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(html.includes('id="dispatchDialog"'));
     assert.ok(html.includes('任务监控'));
     assert.ok(html.includes('Tasks Monitor'));
+    assert.ok(html.includes('queueFairnessPanel'));
+    assert.ok(html.includes('scalingRecommendationsPanel'));
+    assert.ok(html.includes('Worker scaling recommendations'));
+    assert.ok(html.includes('仅提供建议'));
+    assert.ok(html.includes('Evidence:'));
+    assert.ok(html.includes('证据：'));
+    assert.ok(html.includes('Queue fairness'));
+    assert.ok(html.includes('队列公平调度'));
+    assert.ok(html.includes('priority_then_role_round_robin'));
     assert.ok(html.includes('角色与分组'));
     assert.ok(html.includes('Roles & Groups'));
+    assert.ok(html.includes('Trusted Queue Priority'));
+    assert.ok(html.includes('单节点角色并发上限'));
     assert.ok(html.includes('跨网与节点'));
     const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch?.[1], 'Main dashboard <script> block should exist');
@@ -180,11 +200,83 @@ describe('Phase 2: Local Web observability dashboard', () => {
       profile: string;
       device: { hostname: string; device_fingerprint: string };
       backends: Array<{ ok: boolean }>;
+      scheduler: {
+        fairnessPolicy: string;
+        maxStarvationMs: number;
+        roleQueues: Array<{ roleKey: string; priority: number; active: number; queued: number; concurrencyLimit: number | null }>;
+      };
     };
     assert.equal(statusJson.profile, detectDeviceProfile());
     assert.ok(statusJson.device.hostname.length > 0);
     assert.equal(statusJson.device.device_fingerprint.length, 8);
     assert.equal(statusJson.backends[0]?.ok, true);
+    assert.equal(statusJson.scheduler.fairnessPolicy, 'priority_then_role_round_robin');
+    assert.ok(statusJson.scheduler.maxStarvationMs > 0);
+    assert.ok(Array.isArray(statusJson.scheduler.roleQueues));
+    const scalingRes = await fetch(url + '/api/scaling/recommendations');
+    assert.equal(scalingRes.status, 200);
+    const scalingJson = await scalingRes.json() as {
+      schema_version: number;
+      policy: { advisory_only: boolean; manual_provisioning_required: boolean; minimum_samples: number; minimum_window_ms: number };
+      coverage: { nodes: Array<{ node_id: string; sample_count: number; quality: string }> };
+      recommendations: Array<{ manual_only: boolean }>;
+    };
+    assert.equal(scalingJson.schema_version, 1);
+    assert.equal(scalingJson.policy.advisory_only, true);
+    assert.equal(scalingJson.policy.manual_provisioning_required, true);
+    assert.equal(scalingJson.policy.minimum_samples, 3);
+    assert.equal(scalingJson.policy.minimum_window_ms, 120_000);
+    assert.equal(scalingJson.coverage.nodes.length, 1);
+    assert.ok(scalingJson.coverage.nodes.some((node) => node.sample_count === 1 && node.quality === 'insufficient'));
+    assert.ok(scalingJson.recommendations.every((recommendation) => recommendation.manual_only));
+    const groupsRes = await fetch(url + '/api/groups');
+    assert.equal(groupsRes.status, 200);
+    const groupsJson = await groupsRes.json() as { groups: Array<{ roles: Array<{ queue_priority: number; max_concurrent_tasks: number | null }> }> };
+    const listedRoles = groupsJson.groups.flatMap((group) => group.roles);
+    assert.ok(listedRoles.length > 0);
+    assert.ok(listedRoles.every((role) => Number.isInteger(role.queue_priority)));
+    assert.ok(listedRoles.every((role) => role.max_concurrent_tasks === null
+      || (Number.isInteger(role.max_concurrent_tasks) && role.max_concurrent_tasks >= 1 && role.max_concurrent_tasks <= 64)));
+    const groupCreateRes = await fetch(`${url}/api/groups`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'fair_queue_test', title: 'Fair Queue Test', description: 'Test trusted role queue policies' }),
+    });
+    assert.equal(groupCreateRes.status, 201);
+    const roleCreateRes = await fetch(`${url}/api/roles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        group: 'fair_queue_test', name: 'priority_worker', description: 'Role queue policy round trip',
+        enabled: true, adapter: 'tool_worker', capability: null, data_policy: 'local_only',
+        sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', tools: ['read', 'repo_snapshot'],
+        mcp_tools: [], timeout_seconds: 120, max_turns: 1, queue_priority: 7,
+        max_concurrent_tasks: 1, soulContent: '# Priority worker',
+      }),
+    });
+    assert.equal(roleCreateRes.status, 201);
+    const roleCreateJson = await roleCreateRes.json() as { role: { queue_priority: number; max_concurrent_tasks: number | null } };
+    assert.equal(roleCreateJson.role.queue_priority, 7);
+    assert.equal(roleCreateJson.role.max_concurrent_tasks, 1);
+
+    const roleUpdateRes = await fetch(`${url}/api/roles/fair_queue_test/priority_worker`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ queue_priority: -4, max_concurrent_tasks: 2, soulContent: '# Updated priority worker' }),
+    });
+    assert.equal(roleUpdateRes.status, 200);
+    const roleUpdateJson = await roleUpdateRes.json() as { role: { queue_priority: number; max_concurrent_tasks: number | null } };
+    assert.equal(roleUpdateJson.role.queue_priority, -4);
+    assert.equal(roleUpdateJson.role.max_concurrent_tasks, 2);
+
+    const groupsAfterRoleSave = await fetch(`${url}/api/groups`);
+    assert.equal(groupsAfterRoleSave.status, 200);
+    const groupsAfterRoleJson = await groupsAfterRoleSave.json() as { groups: Array<{ id: string; roles: Array<{ id: string; queue_priority: number; max_concurrent_tasks: number | null }> }> };
+    const persistedPolicyRole = groupsAfterRoleJson.groups.find((group) => group.id === 'fair_queue_test')?.roles
+      .find((role) => role.id === 'fair_queue_test/priority_worker');
+    assert.ok(persistedPolicyRole);
+    assert.equal(persistedPolicyRole.queue_priority, -4);
+    assert.equal(persistedPolicyRole.max_concurrent_tasks, 2);
 
     // Storage endpoints are read-only and stay inside this test's isolated data root.
     const storageStatusRes = await fetch(url + '/api/storage/status');
@@ -226,12 +318,51 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(fleetStatusRes.status, 200);
     const fleetStatusJson = await fleetStatusRes.json() as {
       localNodeId: string;
-      local: { roots: Record<string, { path?: string } | undefined> };
-      nodes: unknown[];
+      local: { roots: Record<string, { path?: string } | undefined>; filesystem: { sampledAt: string } | null };
+      localStorageCapacity: {
+        state: 'ok' | 'unavailable'; total_bytes: number | null; available_bytes: number | null;
+        used_percent: number | null; pressure_level: string | null; sampled_at: string | null;
+      } | null;
+      localScheduling: { state: 'eligible' | 'limited' | 'blocked' | 'unknown'; reasonCode: string; reason: string };
+      localHealth: { state: string; reason_code: string; heartbeat_state: string };
+      localWorkerHealth: { schema_version: number; state: string; backend_summary: { state: string }; role_readiness: unknown[] } | null;
+      nodes: Array<{
+        nodeId: string; online: boolean; storageCapacity: unknown;
+        scheduling: { state: string; reasonCode: string; reason: string };
+      }>;
     };
     assert.ok(fleetStatusJson.localNodeId.length > 0);
     assert.ok(fleetStatusJson.local.roots.runs?.path?.startsWith(tmpDir));
+    assert.ok(fleetStatusJson.local.filesystem?.sampledAt);
+    assert.equal(fleetStatusJson.localStorageCapacity?.state, 'ok');
+    assert.ok((fleetStatusJson.localStorageCapacity?.total_bytes ?? 0) > 0);
+    assert.ok((fleetStatusJson.localStorageCapacity?.available_bytes ?? -1) >= 0);
+    assert.ok(fleetStatusJson.localStorageCapacity?.sampled_at);
+    assert.equal(fleetStatusJson.localScheduling.state, 'eligible');
+    assert.equal(fleetStatusJson.localScheduling.reasonCode, 'capacity_ok');
+    assert.equal(fleetStatusJson.localHealth.state, 'ready');
+    assert.equal(fleetStatusJson.localWorkerHealth?.schema_version, 1);
+    assert.ok(Array.isArray(fleetStatusJson.localWorkerHealth?.role_readiness));
     assert.equal(fleetStatusJson.nodes.length, 0);
+
+    const fleetAlertsRes = await fetch(url + '/api/storage/fleet/alerts', { method: 'POST' });
+    assert.equal(fleetAlertsRes.status, 200);
+    const fleetAlertsJson = await fleetAlertsRes.json() as {
+      enabled: boolean;
+      status: string;
+      expectedNodeCount: number;
+      observedNodeCount: number;
+      unavailableNodeCount: number;
+      activeAlerts: unknown[];
+      recentEvents: unknown[];
+    };
+    assert.equal(fleetAlertsJson.enabled, true);
+    assert.equal(fleetAlertsJson.expectedNodeCount, 1);
+    assert.equal(fleetAlertsJson.observedNodeCount, 1);
+    assert.equal(fleetAlertsJson.unavailableNodeCount, 0);
+    assert.ok(['ok', 'warning', 'critical'].includes(fleetAlertsJson.status));
+    assert.ok(Array.isArray(fleetAlertsJson.activeAlerts));
+    assert.ok(Array.isArray(fleetAlertsJson.recentEvents));
 
     const assetsRes = await fetch(url + '/api/assets?limit=2');
     assert.equal(assetsRes.status, 200);
@@ -478,6 +609,29 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(emptyJson.status, 'empty');
     assert.equal(emptyJson.days, 30);
     assert.deepEqual(emptyJson.points, []);
+
+    // Fleet growth is read-only and reports local coverage even with no peer nodes.
+    const fleetEmptyRes = await fetch(url + '/api/storage/fleet/growth');
+    assert.equal(fleetEmptyRes.status, 200);
+    const fleetEmptyJson = await fleetEmptyRes.json() as {
+      status: string;
+      expectedNodeCount: number;
+      reportedNodeCount: number;
+      points: unknown[];
+      forecast: { status: string; horizonDays: number; sampleCount: number };
+    };
+    assert.equal(fleetEmptyJson.status, 'empty');
+    assert.equal(fleetEmptyJson.expectedNodeCount, 1);
+    assert.equal(fleetEmptyJson.reportedNodeCount, 0);
+    assert.deepEqual(fleetEmptyJson.points, []);
+    assert.equal(fleetEmptyJson.forecast.status, 'insufficient');
+    assert.equal(fleetEmptyJson.forecast.horizonDays, 30);
+    assert.equal(fleetEmptyJson.forecast.sampleCount, 0);
+    const fleetBadDaysRes = await fetch(url + '/api/storage/fleet/growth?days=0');
+    assert.equal(fleetBadDaysRes.status, 400);
+    const fleetBadHorizonRes = await fetch(url + '/api/storage/fleet/growth?horizonDays=0');
+    assert.equal(fleetBadHorizonRes.status, 400);
+
     // The GET must not write a snapshot file.
     await assert.rejects(() => fsp.access(path.join(tmpDir, 'storage-snapshots.jsonl')));
 
@@ -530,5 +684,29 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(growthJson.points[0]?.localDate, postJson.snapshot.localDate);
     assert.equal(growthJson.points[0]?.totalBytes, postJson.snapshot.totals.bytes);
     assert.equal(growthJson.points[0]?.deltaBytes, null);
+
+    const fleetGrowthRes = await fetch(url + '/api/storage/fleet/growth?days=7');
+    assert.equal(fleetGrowthRes.status, 200);
+    const fleetGrowthJson = await fleetGrowthRes.json() as {
+      status: string;
+      expectedNodeCount: number;
+      reportedNodeCount: number;
+      points: Array<{
+        observedManagedBytes: number;
+        observedNodeCount: number;
+        complete: boolean;
+      }>;
+      forecast: { status: string; horizonDays: number; sampleCount: number };
+    };
+    assert.equal(fleetGrowthJson.status, 'ok');
+    assert.equal(fleetGrowthJson.expectedNodeCount, 1);
+    assert.equal(fleetGrowthJson.reportedNodeCount, 1);
+    assert.equal(fleetGrowthJson.points.length, 1);
+    assert.equal(fleetGrowthJson.points[0]?.observedManagedBytes, postJson.snapshot.totals.bytes);
+    assert.equal(fleetGrowthJson.points[0]?.observedNodeCount, 1);
+    assert.equal(fleetGrowthJson.points[0]?.complete, true);
+    assert.equal(fleetGrowthJson.forecast.status, 'insufficient');
+    assert.equal(fleetGrowthJson.forecast.horizonDays, 30);
+    assert.equal(fleetGrowthJson.forecast.sampleCount, 1);
   });
 });

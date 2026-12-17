@@ -7,6 +7,14 @@ import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import { GatewayAuthStore } from '../core/remote-server.js';
 import { LifecycleManager } from '../core/lifecycle-manager.js';
 import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
+import { StorageFleetGrowthManager } from '../core/storage-fleet-growth.js';
+import { StorageAlertManager } from '../core/storage-alert-manager.js';
+import { ScalingRecommendationManager } from '../core/scaling-recommendations.js';
+import {
+  DEFAULT_STORAGE_FORECAST_HORIZON_DAYS,
+  MAX_STORAGE_FORECAST_HORIZON_DAYS,
+  MIN_STORAGE_FORECAST_HORIZON_DAYS,
+} from '../core/storage-forecast.js';
 import { RunAssetRegistry, type RunAssetKind } from '../core/run-asset-registry.js';
 import {
   DEFAULT_GROWTH_DAYS,
@@ -84,6 +92,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 
 export class KestrelDockWebServer {
   private readonly dispatcher: KestrelDockDispatcher;
+  private readonly scalingRecommendationManager: ScalingRecommendationManager;
   private readonly host: string;
   private readonly port: number;
   private readonly sseIntervalMs: number;
@@ -92,6 +101,7 @@ export class KestrelDockWebServer {
 
   constructor(dispatcher: KestrelDockDispatcher, options: WebServerOptions = {}) {
     this.dispatcher = dispatcher;
+    this.scalingRecommendationManager = new ScalingRecommendationManager();
     this.host = options.host ?? '127.0.0.1';
     this.port = options.port ?? 8787;
     this.sseIntervalMs = options.sseIntervalMs ?? 1500;
@@ -165,6 +175,23 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/scaling/recommendations') {
+        const [local, remotes] = await Promise.all([
+          this.dispatcher.getStatus(),
+          this.dispatcher.nodeFederation.probeAllNodes({ enabledOnly: true }),
+        ]);
+        const configuredNodeIds = this.dispatcher.nodeFederation.listNodes()
+          .filter((node) => node.enabled)
+          .map((node) => node.id);
+        sendJson(res, 200, this.scalingRecommendationManager.observeFleet({
+          localNodeId: this.dispatcher.nodeFederation.localNodeId,
+          local,
+          remotes,
+          configuredNodeIds,
+        }));
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/storage/status') {
         const manager = new LifecycleManager({
           config: this.dispatcher.config,
@@ -188,6 +215,9 @@ export class KestrelDockWebServer {
       if (method === 'GET' && pathname === '/api/storage/growth') {
         const daysRaw = url.searchParams.get('days');
         const days = daysRaw === null ? DEFAULT_GROWTH_DAYS : Number(daysRaw);
+        const horizonRaw = url.searchParams.get('horizonDays');
+        const horizonDays = horizonRaw === null
+          ? DEFAULT_STORAGE_FORECAST_HORIZON_DAYS : Number(horizonRaw);
         if (!Number.isInteger(days) || days < MIN_GROWTH_DAYS || days > MAX_GROWTH_DAYS) {
           sendJson(res, 400, {
             error: 'Growth days must be an integer between '
@@ -301,8 +331,91 @@ export class KestrelDockWebServer {
           stateStore: this.dispatcher.stateStore,
           projectManager: this.dispatcher.projectManager,
           nodeFederation: this.dispatcher.nodeFederation,
+          getLocalWorkerHealth: () => this.dispatcher.getStatus().then((status) => status.worker_health),
         });
         sendJson(res, 200, await manager.status());
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/storage/fleet/alerts') {
+        const fleetManager = new LifecycleFleetManager({
+          config: this.dispatcher.config,
+          stateStore: this.dispatcher.stateStore,
+          projectManager: this.dispatcher.projectManager,
+          nodeFederation: this.dispatcher.nodeFederation,
+          getLocalWorkerHealth: () => this.dispatcher.getStatus().then((status) => status.worker_health),
+        });
+        const growthManager = new StorageFleetGrowthManager({
+          userDataDir: this.dispatcher.config.paths.userDataDir,
+          localNodeId: this.dispatcher.nodeFederation.localNodeId,
+          nodeFederation: this.dispatcher.nodeFederation,
+        });
+        try {
+          const [fleet, growth] = await Promise.all([
+            fleetManager.status(),
+            growthManager.readGrowth(365),
+          ]);
+          const nodes = [{
+            nodeId: fleet.localNodeId,
+            title: fleet.localNodeId,
+            enabled: true,
+            online: true,
+            storageCapacity: fleet.localStorageCapacity,
+          }, ...fleet.nodes.map((node) => ({
+            nodeId: node.nodeId,
+            title: node.title,
+            enabled: node.enabled,
+            online: node.online,
+            storageCapacity: node.storageCapacity,
+          }))];
+          const alertManager = new StorageAlertManager({
+            userDataDir: this.dispatcher.config.paths.userDataDir,
+            disk: this.dispatcher.config.lifecycle.disk,
+            config: this.dispatcher.config.lifecycle.alerts,
+          });
+          sendJson(res, 200, await alertManager.evaluate({ nodes, growth }));
+        } catch {
+          sendJson(res, 500, {
+            error: { code: 'storage_alert_evaluation_failed', message: 'Fleet storage alert evaluation failed' },
+          });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/storage/fleet/growth') {
+        const daysRaw = url.searchParams.get('days');
+        const days = daysRaw === null ? DEFAULT_GROWTH_DAYS : Number(daysRaw);
+        const horizonRaw = url.searchParams.get('horizonDays');
+        const horizonDays = horizonRaw === null
+          ? DEFAULT_STORAGE_FORECAST_HORIZON_DAYS : Number(horizonRaw);
+        if (!Number.isInteger(days) || days < MIN_GROWTH_DAYS || days > MAX_GROWTH_DAYS) {
+          sendJson(res, 400, {
+            error: 'Growth days must be an integer between '
+              + MIN_GROWTH_DAYS + ' and ' + MAX_GROWTH_DAYS,
+          });
+          return;
+        }
+        if (!Number.isInteger(horizonDays)
+          || horizonDays < MIN_STORAGE_FORECAST_HORIZON_DAYS
+          || horizonDays > MAX_STORAGE_FORECAST_HORIZON_DAYS) {
+          sendJson(res, 400, {
+            error: 'Forecast horizon must be an integer between '
+              + MIN_STORAGE_FORECAST_HORIZON_DAYS + ' and ' + MAX_STORAGE_FORECAST_HORIZON_DAYS,
+          });
+          return;
+        }
+        const manager = new StorageFleetGrowthManager({
+          userDataDir: this.dispatcher.config.paths.userDataDir,
+          localNodeId: this.dispatcher.nodeFederation.localNodeId,
+          nodeFederation: this.dispatcher.nodeFederation,
+        });
+        try {
+          sendJson(res, 200, await manager.readGrowth(days, horizonDays));
+        } catch {
+          sendJson(res, 500, {
+            error: { code: 'storage_fleet_growth_failed', message: 'Fleet storage growth report failed' },
+          });
+        }
         return;
       }
 
@@ -336,7 +449,10 @@ export class KestrelDockWebServer {
             (p) => !p.used && Date.parse(p.expires_at) > Date.now(),
           ).length,
           active_sessions: (cfg.issued_tokens ?? []).filter(
-            (t) => Date.parse(t.expires_at) > Date.now(),
+            (t) =>
+              Date.parse(t.expires_at) > Date.now() ||
+              (Boolean(t.refresh_hash) &&
+                Date.parse(t.refresh_expires_at ?? t.expires_at) > Date.now()),
           ).length,
           oauth_clients: authStore.listOAuthClients(),
           has_master_token: Boolean(cfg.master_token),
@@ -658,6 +774,8 @@ export class KestrelDockWebServer {
             max_turns: r.max_turns,
             idempotent: r.idempotent,
             max_retries: r.max_retries,
+            queue_priority: r.queue_priority ?? 0,
+            max_concurrent_tasks: r.max_concurrent_tasks ?? null,
             result_schema: r.result_schema,
             configHash: r.configHash,
             soulContent: r.soulContent,
@@ -770,6 +888,10 @@ export class KestrelDockWebServer {
             timeout_seconds:
               typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : 240,
             max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : 4,
+            queue_priority: typeof body['queue_priority'] === 'number' ? body['queue_priority'] : undefined,
+            max_concurrent_tasks: body['max_concurrent_tasks'] === null
+              ? null
+              : typeof body['max_concurrent_tasks'] === 'number' ? body['max_concurrent_tasks'] : undefined,
             soulContent: String(body['soulContent'] ?? ''),
           });
           this.dispatcher.reloadRegistry();
@@ -837,6 +959,10 @@ export class KestrelDockWebServer {
               timeout_seconds:
                 typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : undefined,
               max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : undefined,
+              queue_priority: typeof body['queue_priority'] === 'number' ? body['queue_priority'] : undefined,
+              max_concurrent_tasks: body['max_concurrent_tasks'] === null
+                ? null
+                : typeof body['max_concurrent_tasks'] === 'number' ? body['max_concurrent_tasks'] : undefined,
               soulContent: String(body['soulContent'] ?? ''),
             });
             this.dispatcher.reloadRegistry();

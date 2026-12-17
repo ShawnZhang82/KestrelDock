@@ -84,6 +84,44 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     );
   });
 
+  it('reconciles queued and retry-wait tasks on restart without replaying them', async () => {
+    const create = (runId: string, maxRetries: number) => store.createTask({
+      runId,
+      batchId: null,
+      role: 'scout',
+      task: runId,
+      requestJson: '{}',
+      affinityKey: 'base:scout:live',
+      priority: 0,
+      maxRetries,
+      timeoutSeconds: 60,
+      sourceWorkspace: tmpDir,
+    });
+    create('run_recover_queued', 0);
+    create('run_recover_retry_wait', 2);
+    store.transitionStatus('run_recover_retry_wait', 'retry_wait', { attempts: 1 });
+
+    const mockWs: WorkspaceProvider = {
+      name: 'mock',
+      prepare: async () => { throw new Error('unused'); },
+      cleanupStaleWorktree: async () => {},
+    };
+    const recovered = await store.recoverOrphanedTasks(mockWs);
+    assert.ok(recovered.includes('run_recover_queued'));
+    assert.ok(recovered.includes('run_recover_retry_wait'));
+    assert.equal(store.getTask('run_recover_queued')?.status, 'failed');
+    assert.equal(store.getTask('run_recover_queued')?.errorCode, 'dispatcher_restarted_before_execution');
+    assert.equal(store.getTask('run_recover_retry_wait')?.status, 'failed');
+    assert.equal(store.getTask('run_recover_retry_wait')?.errorCode, 'dispatcher_restarted_during_retry_wait');
+    for (const runId of ['run_recover_queued', 'run_recover_retry_wait']) {
+      const decisions = store.getEvents(runId).filter((event) => event.eventType === 'task_recovery_decision');
+      assert.equal(decisions.length, 1);
+      assert.equal(decisions[0]?.payload['decision'], 'fail_closed_no_replay');
+      assert.equal(decisions[0]?.payload['replayed'], false);
+    }
+    assert.deepEqual(await store.recoverOrphanedTasks(mockWs), []);
+  });
+
   it('recovers orphaned running/preparing tasks on startup and cleans stale worktrees', async () => {
     store.createTask({
       runId: 'run_orphan_1',

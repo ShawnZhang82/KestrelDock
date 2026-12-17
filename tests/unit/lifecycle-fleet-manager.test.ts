@@ -5,9 +5,27 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import type { LoadedConfig, LifecycleConfig } from '../../dispatcher/core/config.js';
 import { LifecycleFleetManager } from '../../dispatcher/core/lifecycle-fleet-manager.js';
-import type { ProjectRecord, TaskRecord } from '../../dispatcher/core/types.js';
+import type { ProjectRecord, TaskRecord, NodeWorkerHealthProfile } from '../../dispatcher/core/types.js';
 
 const tempRoots: string[] = [];
+
+function workerHealthProfile(state: 'ready' | 'degraded' = 'ready'): NodeWorkerHealthProfile {
+  return {
+    schema_version: 1,
+    sampled_at: new Date().toISOString(),
+    state,
+    reason_code: state === 'ready' ? 'healthy' : 'partial_backend_outage',
+    process: { state: 'running', pid: 321, uptime_seconds: 50 },
+    backend_summary: { state, configured: 1, ready: state === 'ready' ? 1 : 0, unavailable: state === 'ready' ? 0 : 1 },
+    backends: [{ name: 'local_llm', state: state === 'ready' ? 'ready' : 'unavailable', latency_ms: 10 }],
+    worker_slots: {
+      model: { active: 0, limit: 2, available: 2, state: 'ready' },
+      tool: { active: 0, limit: 2, available: 2, state: 'ready' },
+      queue: { queued: 0, limit: 20, available: 20, state: 'ready' },
+    },
+    role_readiness: [{ role_id: 'coding/worker', capability: 'coding', backend: 'local_llm', state: state === 'ready' ? 'ready' : 'unavailable', reason_code: state === 'ready' ? 'bound_backend_ready' : 'bound_backend_unavailable' }],
+  };
+}
 const lifecycle: LifecycleConfig = {
   enabled: true,
   dry_run: true,
@@ -27,6 +45,7 @@ const lifecycle: LifecycleConfig = {
     failed_tasks_days: 14,
   },
   disk: { warning_percent: 70, cleanup_percent: 85, emergency_percent: 92 },
+  alerts: { enabled: true, hysteresis_percent: 5, sustained_samples: 2, sample_cooldown_seconds: 300, growth_anomaly_multiplier: 3, minimum_growth_bytes_per_day: 1073741824, dedupe_window_minutes: 60 },
 };
 
 function makeTask(runId: string): TaskRecord {
@@ -91,7 +110,13 @@ async function makeFixture() {
       online: nodeId === remoteNode.id,
       latencyMs: 3,
       checkedAt: new Date().toISOString(),
-      ...(nodeId === remoteNode.id ? {} : { error: 'not reachable' }),
+      ...(nodeId === remoteNode.id ? {
+        info: { worker_health: workerHealthProfile() },
+        health: {
+          state: 'ready', reason_code: 'health_ready', sampled_at: new Date().toISOString(),
+          checked_at: new Date().toISOString(), last_seen_at: new Date().toISOString(), heartbeat_state: 'fresh',
+        },
+      } : { error: 'not reachable' }),
     }),
     callRemoteMcpTool: async (nodeId: string, toolName: string, args: Record<string, unknown>) => {
       calls.push({ nodeId, toolName, args });
@@ -142,7 +167,8 @@ async function makeFixture() {
 
   const records = new Map<string, TaskRecord>();
   const projects: ProjectRecord[] = [];
-  const manager = new LifecycleFleetManager({
+  let localHealthState: 'ready' | 'degraded' = 'ready';
+  const managerOptions = {
     config: { paths, lifecycle } as Pick<LoadedConfig, 'paths' | 'lifecycle'>,
     stateStore: { getTask: (id: string) => records.get(id) ?? null } as never,
     projectManager: {
@@ -150,8 +176,14 @@ async function makeFixture() {
       isLocalProject: (project: ProjectRecord) => project.node_id === 'local',
     } as never,
     nodeFederation: fakeFederation as never,
-  });
-  return { userDataDir, paths, manager, calls };
+    getLocalWorkerHealth: async () => workerHealthProfile(localHealthState),
+  };
+  const manager = new LifecycleFleetManager(managerOptions);
+  return {
+    userDataDir, paths, manager, calls,
+    createManager: () => new LifecycleFleetManager(managerOptions),
+    setLocalHealthState: (state: 'ready' | 'degraded') => { localHealthState = state; },
+  };
 }
 
 afterEach(async () => {
@@ -167,10 +199,26 @@ describe('Lifecycle fleet manager', () => {
     assert.equal(result.nodes.length, 2);
     assert.equal(result.nodes[0]?.online, true);
     assert.equal(result.nodes[1]?.online, false);
+    assert.equal(result.localHealth.state, 'ready');
+    assert.equal(result.localWorkerHealth?.schema_version, 1);
+    assert.equal(result.nodes[0]?.health.state, 'ready');
+    assert.equal(result.nodes[0]?.workerHealth?.backend_summary.ready, 1);
+    assert.equal(result.nodes[1]?.health.state, 'disabled');
     const remoteStatus = result.nodes[0]?.status as { filesystem: { usedPercent: number; level: string } };
     assert.equal(remoteStatus.filesystem.usedPercent, 74.1);
     assert.equal(remoteStatus.filesystem.level, 'warning');
     assert.equal(fixture.calls.some((call) => call.toolName.includes('apply') || call.toolName.includes('purge')), false);
+  });
+
+  it('records local health transitions across new manager instances', async () => {
+    const fixture = await makeFixture();
+    const initial = await fixture.manager.status();
+    assert.equal(initial.localHealth.state, 'ready');
+    fixture.setLocalHealthState('degraded');
+    const next = await fixture.createManager().status();
+    assert.equal(next.localHealth.state, 'degraded');
+    assert.equal(next.localHealth.transition?.from, 'ready');
+    assert.equal(next.localHealth.transition?.to, 'degraded');
   });
 
   it('aggregates read-only plans from enabled remote nodes', async () => {

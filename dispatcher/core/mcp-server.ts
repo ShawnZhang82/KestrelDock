@@ -7,6 +7,12 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { KestrelDockDispatcher } from './dispatcher.js';
 import { LifecycleManager } from './lifecycle-manager.js';
+import {
+  DEFAULT_GROWTH_DAYS,
+  MAX_GROWTH_DAYS,
+  MIN_GROWTH_DAYS,
+  StorageSnapshotStore,
+} from './storage-snapshot.js';
 import { RunAssetRegistry, type RunAssetKind } from './run-asset-registry.js';
 import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from './lifecycle-policy.js';
 import { PolicyViolationError } from './policy.js';
@@ -96,6 +102,17 @@ export function buildMcpToolDefinitions(
             default: false,
             description: 'Bypass 5s telemetry cache and force a fresh live probe of all peer nodes.',
           },
+        },
+      },
+    },
+    {
+      name: 'storage_growth',
+      description: 'Read this node local daily storage growth snapshots. This tool never changes files.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          days: { type: 'integer', minimum: 1, maximum: 365, default: 30 },
         },
       },
     },
@@ -563,6 +580,18 @@ export function createKestrelDockMcpServer(
           const forceRefresh = args['refresh'] === true;
           const res = await dispatcher.listNodes({ forceRefresh });
           return jsonText(res);
+        }
+
+        case 'storage_growth': {
+          const days = typeof args['days'] === 'number' ? args['days'] : DEFAULT_GROWTH_DAYS;
+          if (!Number.isInteger(days) || days < MIN_GROWTH_DAYS || days > MAX_GROWTH_DAYS) {
+            return errorResult('invalid_request', 'storage_growth days must be an integer from 1 to 365');
+          }
+          const store = new StorageSnapshotStore({
+            userDataDir: dispatcher.config.paths.userDataDir,
+            nodeId: dispatcher.nodeFederation.localNodeId,
+          });
+          return jsonText(await store.readGrowth(days));
         }
 
         case 'retention_status': {

@@ -55,6 +55,8 @@ export interface SaveRoleInput {
   write_access?: WriteAccess;
   idempotent?: boolean;
   max_retries?: number;
+  queue_priority?: number;
+  max_concurrent_tasks?: number | null;
   timeout_seconds?: number;
   max_turns?: number;
   result_schema?: string;
@@ -220,6 +222,10 @@ export class RoleManager {
       allow_nested_subagents: false,
       idempotent: input.idempotent ?? existingRole?.idempotent ?? true,
       max_retries: input.max_retries ?? existingRole?.max_retries ?? 1,
+      queue_priority: input.queue_priority ?? existingRole?.queue_priority ?? 0,
+      max_concurrent_tasks: input.max_concurrent_tasks !== undefined
+        ? input.max_concurrent_tasks
+        : existingRole?.max_concurrent_tasks ?? null,
       timeout_seconds: input.timeout_seconds ?? existingRole?.timeout_seconds ?? 240,
       max_turns: input.max_turns ?? existingRole?.max_turns ?? 4,
     };

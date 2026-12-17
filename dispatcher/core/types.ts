@@ -368,6 +368,10 @@ export interface RoleDefinition {
   allow_nested_subagents: boolean;
   idempotent: boolean;
   max_retries: number;
+  /** Trusted role-level queue priority (-10..10); higher values dispatch sooner. */
+  queue_priority?: number;
+  /** Per-node active task limit; null/undefined uses only global worker slots. */
+  max_concurrent_tasks?: number | null;
   timeout_seconds: number;
   max_turns: number;
   result_schema: string;
@@ -447,6 +451,99 @@ export interface NodeDeviceInfo {
   detected_profile: string;
 }
 
+export interface NodeStorageCapacity {
+  state: 'ok' | 'unavailable';
+  total_bytes: number | null;
+  available_bytes: number | null;
+  used_percent: number | null;
+  pressure_level: 'normal' | 'warning' | 'cleanup' | 'emergency' | null;
+  sampled_at: string | null;
+}
+
+export type ResourceMetricConfidence = 'measured' | 'derived' | 'partial' | 'unavailable';
+
+export interface NodeResourceProfile {
+  schema_version: 1;
+  state: 'ok' | 'partial';
+  sampled_at: string;
+  freshness_ttl_ms: number;
+  platform: {
+    os: string;
+    release: string;
+    architecture: string;
+    hostname: string;
+  };
+  cpu: {
+    model: string | null;
+    logical_cores: number | null;
+    load_average_1m: number | null;
+    load_average_5m: number | null;
+    load_average_15m: number | null;
+    load_average_1m_per_core: number | null;
+  };
+  memory: {
+    total_bytes: number | null;
+    free_bytes: number | null;
+    used_bytes: number | null;
+    used_percent: number | null;
+  };
+  disk: NodeStorageCapacity | null;
+  gpu: {
+    state: 'detected' | 'not_detected' | 'unknown';
+    hint: string | null;
+    backend_ready: boolean;
+    runtime_metrics_state: 'unavailable';
+    vram_total_bytes: null;
+    vram_free_bytes: null;
+    utilization_percent: null;
+  };
+  workers: {
+    active_model: number;
+    active_tool: number;
+    queued_total: number;
+    queued_model: number;
+    queued_tool: number;
+    model_limit: number;
+    tool_limit: number;
+    queue_limit: number;
+  };
+  confidence: {
+    platform: ResourceMetricConfidence;
+    cpu: ResourceMetricConfidence;
+    memory: ResourceMetricConfidence;
+    disk: ResourceMetricConfidence;
+    gpu: ResourceMetricConfidence;
+    workers: ResourceMetricConfidence;
+  };
+}
+
+export interface NodeWorkerHealthProfile {
+  schema_version: 1;
+  sampled_at: string;
+  state: 'ready' | 'degraded' | 'unavailable';
+  reason_code: string;
+  process: { state: 'running'; pid: number; uptime_seconds: number };
+  backend_summary: {
+    state: 'ready' | 'degraded' | 'unavailable' | 'not_required';
+    configured: number;
+    ready: number;
+    unavailable: number;
+  };
+  backends: Array<{ name: string; state: 'ready' | 'unavailable'; latency_ms: number | null }>;
+  worker_slots: {
+    model: { active: number; limit: number; available: number; state: 'ready' | 'saturated' | 'unavailable' };
+    tool: { active: number; limit: number; available: number; state: 'ready' | 'saturated' | 'unavailable' };
+    queue: { queued: number; limit: number; available: number; state: 'ready' | 'saturated' };
+  };
+  role_readiness: Array<{
+    role_id: string;
+    capability: string | null;
+    backend: string | null;
+    state: 'ready' | 'busy' | 'disabled' | 'unavailable' | 'unknown';
+    reason_code: string;
+  }>;
+}
+
 export interface NodeFederationInfo {
   node_id: string;
   profile: string;
@@ -464,6 +561,12 @@ export interface NodeFederationInfo {
   enabled_roles: string[];
   readonly_roles: string[];
   timestamp: string;
+  /** Optional for compatibility with peers running older KestrelDock versions. */
+  storage_capacity?: NodeStorageCapacity;
+  /** Versioned dynamic resource telemetry; optional for older peers. */
+  resource_profile?: NodeResourceProfile;
+  /** Versioned worker/backend readiness telemetry; optional for older peers. */
+  worker_health?: NodeWorkerHealthProfile;
 }
 
 // ============================================================================

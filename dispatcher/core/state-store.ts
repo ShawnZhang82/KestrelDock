@@ -740,22 +740,38 @@ export class StateStore {
 
   /**
    * Crash self-healing on Dispatcher startup:
-   * Scans tasks left in `preparing`, `running`, `validating`, or `retry_wait` from a previous
-   * crashed process, kills orphan process groups by recorded PGID, cleans up leftover worktrees,
-   * and marks them `failed (dispatcher_restarted)`.
+   * Reconciles tasks left in `queued`, `preparing`, `running`, `validating`, or `retry_wait`
+   * after a previous process exits. Active orphan process groups are stopped by recorded PGID,
+   * leftover worktrees are cleaned, and interrupted tasks are failed closed with a durable
+   * recovery-decision event. Queued/retry-wait tasks are never replayed automatically because
+   * their execution context and side-effect boundary cannot be proven after restart.
    */
   public async recoverOrphanedTasks(
     workspaceProvider: WorkspaceProvider,
   ): Promise<string[]> {
     const staleRows = this.db
       .prepare(
-        `SELECT * FROM tasks WHERE status IN ('preparing', 'running', 'validating', 'retry_wait')`,
+        `SELECT * FROM tasks WHERE status IN ('queued', 'preparing', 'running', 'validating', 'retry_wait')`,
       )
       .all() as unknown as RawTaskRow[];
 
     const recovered: string[] = [];
     for (const row of staleRows) {
       const task = mapRow(row);
+      const recoveryCode = task.status === 'queued'
+        ? 'dispatcher_restarted_before_execution'
+        : task.status === 'retry_wait'
+          ? 'dispatcher_restarted_during_retry_wait'
+          : 'dispatcher_restarted';
+      this.appendEvent(task.runId, 'task_recovery_decision', {
+        decision: 'fail_closed_no_replay',
+        previousStatus: task.status,
+        reasonCode: recoveryCode,
+        attempt: task.attempts,
+        maxRetries: task.maxRetries,
+        idempotentRetryConfigured: task.maxRetries > 0,
+        replayed: false,
+      });
       if (task.pgid && task.pgid > 1) {
         try {
           process.kill(-task.pgid, 'SIGTERM');
@@ -774,13 +790,17 @@ export class StateStore {
           task.sourceWorkspace,
         );
       }
+      const recoveryMessage = task.status === 'queued'
+        ? 'Task was still queued when the dispatcher restarted. It was marked failed rather than replayed automatically.'
+        : task.status === 'retry_wait'
+          ? 'Task was waiting for an in-memory retry timer when the dispatcher restarted. It was marked failed rather than replayed without a live execution context.'
+          : 'Task was interrupted by an unexpected dispatcher restart. Any orphan process group was stopped and the task was marked failed without automatic replay.';
       this.transitionStatus(task.runId, 'failed', {
         pid: null,
         pgid: null,
         worktreePath: null,
-        errorCode: 'dispatcher_restarted',
-        errorMessage:
-          'Task was interrupted by an unexpected dispatcher restart and recovered on startup.',
+        errorCode: recoveryCode,
+        errorMessage: recoveryMessage,
       });
       recovered.push(task.runId);
     }

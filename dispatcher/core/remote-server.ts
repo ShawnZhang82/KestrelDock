@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { buildDefaultNodeId, detectDeviceInfo, sanitizeNodeId } from './device-identity.js';
 import type { KestrelDockDispatcher } from './dispatcher.js';
+
 import { createKestrelDockMcpServer } from './mcp-server.js';
 import type { NodeFederationInfo } from './types.js';
 import { KESTRELDOCK_VERSION } from './version.js';
@@ -15,6 +16,7 @@ import { KESTRELDOCK_VERSION } from './version.js';
 const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB
 const DEFAULT_PAIRING_TTL_SEC = 120;
 const ACCESS_TOKEN_TTL_SEC = 3600 * 24; // 24 hours (rotatable via refresh token)
+const REFRESH_TOKEN_TTL_SEC = 3600 * 24 * 30; // 30 days (rolling on refresh rotation)
 const AUTH_CODE_TTL_SEC = 120;
 
 export interface StoredPairingCode {
@@ -32,6 +34,7 @@ export interface StoredAccessToken {
   read_only: boolean;
   created_at: string;
   expires_at: string;
+  refresh_expires_at?: string;
 }
 
 export interface StoredOAuthClient {
@@ -238,9 +241,13 @@ export class GatewayAuthStore {
       pairing_codes: (data.pairing_codes ?? []).filter(
         (p) => !p.used && Date.parse(p.expires_at) > now,
       ),
-      issued_tokens: (data.issued_tokens ?? []).filter(
-        (t) => Date.parse(t.expires_at) > now,
-      ),
+      issued_tokens: (data.issued_tokens ?? []).filter((t) => {
+        const accessValid = Date.parse(t.expires_at) > now;
+        const refreshValid =
+          Boolean(t.refresh_hash) &&
+          Date.parse(t.refresh_expires_at ?? t.expires_at) > now;
+        return accessValid || refreshValid;
+      }),
       oauth_clients: data.oauth_clients ?? [],
     };
     fs.writeFileSync(this.configPath, stringifyYaml(cleaned), { encoding: 'utf8', mode: 0o600 });
@@ -325,12 +332,19 @@ export class GatewayAuthStore {
   public issueAccessToken(params: {
     clientId: string;
     readOnly: boolean;
-  }): { access_token: string; refresh_token: string; expires_in: number; read_only: boolean } {
+  }): {
+    access_token: string;
+    refresh_token: string;
+    expires_in: number;
+    refresh_expires_in: number;
+    read_only: boolean;
+  } {
     const data = this.ensureInitialized();
     const accessToken = `kdk_at_${randomBytes(24).toString('hex')}`;
     const refreshToken = `kdk_rt_${randomBytes(24).toString('hex')}`;
     const now = Date.now();
     const expiresAt = new Date(now + ACCESS_TOKEN_TTL_SEC * 1000).toISOString();
+    const refreshExpiresAt = new Date(now + REFRESH_TOKEN_TTL_SEC * 1000).toISOString();
     data.issued_tokens = [
       ...(data.issued_tokens ?? []),
       {
@@ -340,6 +354,7 @@ export class GatewayAuthStore {
         read_only: params.readOnly,
         created_at: new Date(now).toISOString(),
         expires_at: expiresAt,
+        refresh_expires_at: refreshExpiresAt,
       },
     ];
     this.writeSync(data);
@@ -347,6 +362,7 @@ export class GatewayAuthStore {
       access_token: accessToken,
       refresh_token: refreshToken,
       expires_in: ACCESS_TOKEN_TTL_SEC,
+      refresh_expires_in: REFRESH_TOKEN_TTL_SEC,
       read_only: params.readOnly,
     };
   }
@@ -355,13 +371,17 @@ export class GatewayAuthStore {
     access_token: string;
     refresh_token: string;
     expires_in: number;
+    refresh_expires_in: number;
     read_only: boolean;
   } | null {
     const hash = sha256Hex(refreshToken.trim());
     const data = this.ensureInitialized();
     const now = Date.now();
     const idx = (data.issued_tokens ?? []).findIndex(
-      (t) => t.refresh_hash && Date.parse(t.expires_at) > now && safeEqual(t.refresh_hash, hash),
+      (t) =>
+        Boolean(t.refresh_hash) &&
+        Date.parse(t.refresh_expires_at ?? t.expires_at) > now &&
+        safeEqual(t.refresh_hash!, hash),
     );
     if (idx < 0) return null;
     const old = data.issued_tokens![idx]!;
@@ -749,11 +769,14 @@ export class KestrelDockRemoteServer {
   private async buildFederationInfo(): Promise<NodeFederationInfo> {
     const status = await this.dispatcher.getStatus();
     const enabledRoles = this.dispatcher.registry.listAll({ enabledOnly: true });
+    const capacity = status.resource_profile.disk;
     return {
       node_id: this.nodeId,
       profile: status.profile,
       version: KESTRELDOCK_VERSION,
-      device: detectDeviceInfo(),
+      device: status.device,
+      resource_profile: status.resource_profile,
+      worker_health: status.worker_health,
       pressure_level: status.scheduler.pressureLevel,
       active_model_workers: status.scheduler.activeModel,
       effective_model_limit: status.scheduler.effectiveModelLimit,
@@ -769,6 +792,14 @@ export class KestrelDockRemoteServer {
         .filter((r) => r.write_access !== 'isolated_worktree')
         .map((r) => r.id),
       timestamp: new Date().toISOString(),
+      storage_capacity: {
+        state: capacity ? 'ok' : 'unavailable',
+        total_bytes: capacity?.total_bytes ?? null,
+        available_bytes: capacity?.available_bytes ?? null,
+        used_percent: capacity?.used_percent ?? null,
+        pressure_level: capacity?.pressure_level ?? null,
+        sampled_at: capacity?.sampled_at ?? null,
+      },
     };
   }
 

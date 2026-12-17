@@ -15,6 +15,12 @@ export interface QueuedJob {
   enqueuedAt: number;
   timeoutMs: number;
   execute: (signal: AbortSignal) => Promise<void>;
+  /** Re-check persisted task state after asynchronous admission and immediately before launch. */
+  shouldEnqueue?: () => boolean;
+  /** Canonical role identity used for fair scheduling and per-node concurrency limits. */
+  roleKey?: string;
+  /** Maximum concurrently active tasks for roleKey on this node; null means uncapped. */
+  roleConcurrencyLimit?: number | null;
 }
 
 export interface SchedulerConfig {
@@ -24,6 +30,14 @@ export interface SchedulerConfig {
   degradeOnWarnTo: number;
   degradeOnCriticalTo: number;
   maxStarvationMs: number;
+}
+
+export interface RoleQueueStats {
+  roleKey: string;
+  priority: number;
+  active: number;
+  queued: number;
+  concurrencyLimit: number | null;
 }
 
 export interface SchedulerStats {
@@ -37,6 +51,9 @@ export interface SchedulerStats {
   activeToolLimit: number;
   pressureLevel: PressureLevel;
   lastResourceSnapshot: ResourceSnapshot | null;
+  fairnessPolicy: 'priority_then_role_round_robin';
+  maxStarvationMs: number;
+  roleQueues: RoleQueueStats[];
 }
 
 export class QueueBackpressureError extends Error {
@@ -55,8 +72,17 @@ export class TaskScheduler {
   private readonly queue: QueuedJob[] = [];
   private readonly activeControllers = new Map<
     string,
-    { kind: 'model' | 'tool'; controller: AbortController; timedOut: boolean }
+    {
+      kind: 'model' | 'tool';
+      controller: AbortController;
+      timedOut: boolean;
+      roleKey: string | null;
+      priority: number;
+      roleConcurrencyLimit: number | null;
+    }
   >();
+  private readonly activeByRole = new Map<string, number>();
+  private readonly lastScheduledRole = new Map<'model' | 'tool', string>();
   private readonly events = new EventEmitter();
   private lastModelAffinity: string | null = null;
   private activeModel = 0;
@@ -91,6 +117,28 @@ export class TaskScheduler {
     const level = this.lastSnapshot?.pressureLevel ?? 'normal';
     const queuedModel = this.queue.filter((j) => j.kind === 'model').length;
     const queuedTool = this.queue.length - queuedModel;
+    const roleStats = new Map<string, RoleQueueStats>();
+    const ensureRole = (roleKey: string, priority: number, concurrencyLimit: number | null) => {
+      let entry = roleStats.get(roleKey);
+      if (!entry) {
+        entry = { roleKey, priority, active: 0, queued: 0, concurrencyLimit };
+        roleStats.set(roleKey, entry);
+      } else {
+        entry.priority = Math.max(entry.priority, priority);
+        if (entry.concurrencyLimit === null && concurrencyLimit !== null) {
+          entry.concurrencyLimit = concurrencyLimit;
+        }
+      }
+      return entry;
+    };
+    for (const active of this.activeControllers.values()) {
+      if (!active.roleKey) continue;
+      ensureRole(active.roleKey, active.priority, active.roleConcurrencyLimit).active += 1;
+    }
+    for (const queued of this.queue) {
+      if (!queued.roleKey) continue;
+      ensureRole(queued.roleKey, queued.priority, queued.roleConcurrencyLimit ?? null).queued += 1;
+    }
     return {
       queuedTotal: this.queue.length,
       queuedModel,
@@ -102,6 +150,9 @@ export class TaskScheduler {
       activeToolLimit: this.cfg.activeToolWorkers,
       pressureLevel: level,
       lastResourceSnapshot: this.lastSnapshot,
+      fairnessPolicy: 'priority_then_role_round_robin',
+      maxStarvationMs: this.cfg.maxStarvationMs,
+      roleQueues: Array.from(roleStats.values()).sort((a, b) => a.roleKey.localeCompare(b.roleKey)),
     };
   }
 
@@ -111,7 +162,26 @@ export class TaskScheduler {
   }
 
   public async enqueue(job: QueuedJob): Promise<number> {
+    if (!Number.isSafeInteger(job.priority) || job.priority < -10 || job.priority > 10) {
+      throw new RangeError('Queued job priority must be an integer between -10 and 10');
+    }
+    if (job.roleKey !== undefined && (!job.roleKey.trim() || job.roleKey.length > 128)) {
+      throw new RangeError('Queued job roleKey must be non-empty and at most 128 characters');
+    }
+    if (job.roleConcurrencyLimit !== undefined && job.roleConcurrencyLimit !== null
+      && (!Number.isSafeInteger(job.roleConcurrencyLimit) || job.roleConcurrencyLimit < 1 || job.roleConcurrencyLimit > 64)) {
+      throw new RangeError('roleConcurrencyLimit must be null or an integer between 1 and 64');
+    }
+    if (job.shouldEnqueue && !job.shouldEnqueue()) return 0;
+    const existingIndex = this.queue.findIndex((queued) => queued.runId === job.runId);
+    if (existingIndex >= 0) return existingIndex + 1;
+    if (this.activeControllers.has(job.runId) && !job.shouldEnqueue) return 0;
+
     const snapshot = await this.refreshResourcePressure();
+    if (job.shouldEnqueue && !job.shouldEnqueue()) return 0;
+    const queuedAgain = this.queue.findIndex((queued) => queued.runId === job.runId);
+    if (queuedAgain >= 0) return queuedAgain + 1;
+    if (this.activeControllers.has(job.runId) && !job.shouldEnqueue) return 0;
     if (snapshot.pressureLevel === 'critical' && job.kind === 'model') {
       throw new QueueBackpressureError(
         'resource_pressure_critical',
@@ -227,26 +297,47 @@ export class TaskScheduler {
 
   private pickNextJobIndex(kind: 'model' | 'tool'): number {
     const now = Date.now();
-    let bestIdx = -1;
-    let bestScore = -Infinity;
+    const eligible: Array<{ index: number; job: QueuedJob; roleKey: string }> = [];
 
-    for (let i = 0; i < this.queue.length; i++) {
-      const job = this.queue[i]!;
-      if (job.kind !== kind) continue;
-      const waitMs = now - job.enqueuedAt;
-      const starved = waitMs >= this.cfg.maxStarvationMs;
-      const affinityBonus =
-        kind === 'model' && this.lastModelAffinity && job.affinityKey === this.lastModelAffinity
-          ? 50
-          : 0;
-      const score =
-        (starved ? 10000 : 0) + job.priority * 100 + affinityBonus + Math.min(waitMs / 1000, 30);
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
+    for (let index = 0; index < this.queue.length; index++) {
+      const job = this.queue[index]!;
+      if (job.kind !== kind || this.activeControllers.has(job.runId)) continue;
+      const roleKey = job.roleKey?.trim() || `__unattributed_${kind}`;
+      const roleActive = this.activeByRole.get(roleKey) ?? 0;
+      if (job.roleConcurrencyLimit != null && roleActive >= job.roleConcurrencyLimit) continue;
+      eligible.push({ index, job, roleKey });
     }
-    return bestIdx;
+    if (eligible.length === 0) return -1;
+
+    // Starved work is selected without regard to priority; the role rotation
+    // prevents a large backlog from one role from monopolizing the worker pool.
+    const starved = eligible.filter(({ job }) => now - job.enqueuedAt >= this.cfg.maxStarvationMs);
+    let candidates = starved.length > 0 ? starved : eligible;
+    if (starved.length === 0) {
+      const highestPriority = Math.max(...candidates.map(({ job }) => job.priority));
+      candidates = candidates.filter(({ job }) => job.priority === highestPriority);
+    }
+
+    const roleKeys = Array.from(new Set(candidates.map((candidate) => candidate.roleKey)))
+      .sort((a, b) => a.localeCompare(b));
+    const lastRole = this.lastScheduledRole.get(kind);
+    const selectedRole = roleKeys.find((roleKey) => lastRole !== undefined && roleKey.localeCompare(lastRole) > 0)
+      ?? roleKeys[0]!;
+    const roleCandidates = candidates.filter((candidate) => candidate.roleKey === selectedRole);
+
+    roleCandidates.sort((a, b) => {
+      if (starved.length === 0 && kind === 'model' && this.lastModelAffinity) {
+        const aAffinity = a.job.affinityKey === this.lastModelAffinity ? 1 : 0;
+        const bAffinity = b.job.affinityKey === this.lastModelAffinity ? 1 : 0;
+        if (aAffinity !== bAffinity) return bAffinity - aAffinity;
+      }
+      if (a.job.enqueuedAt !== b.job.enqueuedAt) return a.job.enqueuedAt - b.job.enqueuedAt;
+      if (a.job.priority !== b.job.priority) return b.job.priority - a.job.priority;
+      return a.job.runId.localeCompare(b.job.runId);
+    });
+
+    this.lastScheduledRole.set(kind, selectedRole);
+    return roleCandidates[0]?.index ?? -1;
   }
 
   private async pump(): Promise<void> {
@@ -290,12 +381,23 @@ export class TaskScheduler {
   }
 
   private launch(job: QueuedJob): void {
+    if (job.shouldEnqueue && !job.shouldEnqueue()) return;
+    if (this.activeControllers.has(job.runId)) return;
     if (job.kind === 'model') this.activeModel += 1;
     else this.activeTool += 1;
 
     const controller = new AbortController();
-    const activeEntry = { kind: job.kind, controller, timedOut: false };
+    const roleKey = job.roleKey?.trim() || null;
+    const activeEntry = {
+      kind: job.kind,
+      controller,
+      timedOut: false,
+      roleKey,
+      priority: job.priority,
+      roleConcurrencyLimit: job.roleConcurrencyLimit ?? null,
+    };
     this.activeControllers.set(job.runId, activeEntry);
+    if (roleKey) this.activeByRole.set(roleKey, (this.activeByRole.get(roleKey) ?? 0) + 1);
 
     const timeoutTimer = setTimeout(() => {
       activeEntry.timedOut = true;
@@ -311,6 +413,11 @@ export class TaskScheduler {
       .finally(() => {
         clearTimeout(timeoutTimer);
         this.activeControllers.delete(job.runId);
+        if (roleKey) {
+          const remaining = Math.max(0, (this.activeByRole.get(roleKey) ?? 1) - 1);
+          if (remaining === 0) this.activeByRole.delete(roleKey);
+          else this.activeByRole.set(roleKey, remaining);
+        }
         if (job.kind === 'model') this.activeModel = Math.max(0, this.activeModel - 1);
         else this.activeTool = Math.max(0, this.activeTool - 1);
         void this.pump();
