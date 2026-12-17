@@ -9,7 +9,10 @@ export const EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER = '(empty assistant response)'
 export function isEmptyWorkerOutput(rawText: string): boolean {
   const trimmed = rawText.trim();
   if (!trimmed) return true;
-  return trimmed === EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER;
+  return (
+    trimmed === EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER ||
+    trimmed === '(empty worker output)'
+  );
 }
 
 /**
@@ -89,6 +92,14 @@ export function validateWorkspaceGroundedPaths(params: {
     for (const item of data['findings']) {
       if (item && typeof item === 'object' && !Array.isArray(item)) {
         checkPath('findings[].path', (item as Record<string, unknown>)['path']);
+      }
+    }
+  }
+
+  if (Array.isArray(data['root_causes'])) {
+    for (const item of data['root_causes']) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        checkPath('root_causes[].path', (item as Record<string, unknown>)['path']);
       }
     }
   }

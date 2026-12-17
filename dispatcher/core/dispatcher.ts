@@ -1503,12 +1503,14 @@ export class KestrelDockDispatcher {
         signal,
       });
 
-      // Grounding check: for LLM-generated reviewer/scout outputs, reject fabricated/hallucinated file paths
+      // Grounding check: for LLM-generated reviewer/scout/tester outputs, reject fabricated/hallucinated file paths
       const isRepoGroundedRole =
         role.name === 'reviewer' ||
         role.name === 'scout' ||
+        role.name === 'tester' ||
         role.result_schema.endsWith('reviewer-result.json') ||
-        role.result_schema.endsWith('scout-result.json');
+        role.result_schema.endsWith('scout-result.json') ||
+        role.result_schema.endsWith('tester-result.json');
       if (validation.valid && validation.data && !preParsed && isRepoGroundedRole) {
         const diffMentionedPaths = extractMentionedDiffPaths(prePipelineSummaryText);
         const groundingErrors = validateWorkspaceGroundedPaths({

@@ -16,5 +16,5 @@ allow_nested_subagents: false
 idempotent: true
 max_retries: 1
 timeout_seconds: 300
-max_turns: 2
+max_turns: 4
 result_schema: schemas/researcher-result.json

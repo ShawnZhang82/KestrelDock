@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { interpolateEnvString } from '../core/mcp-client-pool.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
+import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
   TaskMetrics,
@@ -307,9 +308,15 @@ export class CliWorkerAdapter implements WorkerAdapter {
       const reportArtifact = await this.stateStore.writeArtifact(
         ctx.runId,
         'report.md',
-        rawText || '(empty worker output)',
+        rawText.trim() || EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER,
         'text/markdown; charset=utf-8',
       );
+
+      if (!rawText.trim()) {
+        throw new Error(
+          `CLI worker '${worker.id}' produced an empty output (exit=${exitCode})${stderrBuf.trim() ? `: ${stderrBuf.trim().slice(0, 500)}` : ''}`,
+        );
+      }
 
       const metrics: TaskMetrics = {
         runtimeMs: Date.now() - start,

@@ -211,7 +211,7 @@ describe('Reviewer & Validator Hardening (anti-empty, anti-hallucination, forced
       max_output_tokens: 2048,
     };
 
-    for (const emptyInput of ['', '   \n  ', EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER]) {
+    for (const emptyInput of ['', '   \n  ', EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER, '(empty worker output)']) {
       const outcome = await validator.validateOrExtract({
         roleName: 'reviewer',
         schema: reviewerSchema,
@@ -251,7 +251,7 @@ describe('Reviewer & Validator Hardening (anti-empty, anti-hallucination, forced
     });
     assert.deepEqual(okErrors, []);
 
-    // Invalid: hallucinated paths like src/utils/helpers.ts and src/components/Dashboard.tsx
+    // Invalid: hallucinated paths in findings, checked_files, and tester root_causes
     const badErrors = validateWorkspaceGroundedPaths({
       workspacePath: repoDir,
       allowedExtraPaths: diffPaths,
@@ -262,11 +262,15 @@ describe('Reviewer & Validator Hardening (anti-empty, anti-hallucination, forced
           { severity: 'low', path: 'src/utils/helpers.ts', title: 'Fake', detail: 'd', recommendation: 'r' },
         ],
         checked_files: ['src/real.ts', 'src/components/Dashboard.tsx'],
+        root_causes: [
+          { path: 'src/nonexistent-root-cause.ts', explanation: 'Hallucinated tester cause' },
+        ],
       },
     });
-    assert.equal(badErrors.length, 2);
+    assert.equal(badErrors.length, 3);
     assert.ok(badErrors.some((e) => e.includes('src/utils/helpers.ts')));
     assert.ok(badErrors.some((e) => e.includes('src/components/Dashboard.tsx')));
+    assert.ok(badErrors.some((e) => e.includes('src/nonexistent-root-cause.ts')));
   });
 
   it('disables tools and thinking on the final turn of GenericAgentAdapter to force synthesis', async () => {
@@ -454,6 +458,14 @@ describe('Reviewer & Validator Hardening (anti-empty, anti-hallucination, forced
     const scoutRole = dispatcher.registry.requireEnabled('coding/scout');
     assert.ok(reviewerRole.max_turns >= 12, `Expected reviewer max_turns >= 12, got ${reviewerRole.max_turns}`);
     assert.ok(scoutRole.max_turns >= 12, `Expected scout max_turns >= 12, got ${scoutRole.max_turns}`);
+    assert.ok(dispatcher.registry.requireEnabled('coding/writer').max_turns >= 16);
+    assert.ok(dispatcher.registry.requireEnabled('coding/tester').max_turns >= 10);
+    assert.ok(dispatcher.registry.requireEnabled('office/doc_assistant').max_turns >= 8);
+    assert.ok(dispatcher.registry.requireEnabled('office/sheet_analyst').max_turns >= 8);
+    assert.ok(dispatcher.registry.requireEnabled('office/slide_designer').max_turns >= 8);
+    assert.ok(dispatcher.registry.requireEnabled('office/gworkspace_assistant').max_turns >= 10);
+    assert.ok(dispatcher.registry.requireEnabled('general/researcher').max_turns >= 4);
+    assert.ok(dispatcher.registry.requireEnabled('data-analysis/analyst').max_turns >= 4);
 
     const task = await dispatcher.dispatchTask({
       role: 'coding/reviewer',
