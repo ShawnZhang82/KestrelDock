@@ -113,7 +113,7 @@ test('Docker uses a bounded private tmpfs and disables container networking', ()
   assert.ok(args.includes('--tmpfs'));
   assert.equal(
     args[args.indexOf('--tmpfs') + 1],
-    '/tmp:rw,nosuid,nodev,size=256m',
+    '/tmp:rw,nosuid,nodev,size=256m,mode=1777',
   );
   assert.ok(args.includes('TMPDIR=/tmp'));
   assert.ok(args.includes('TMP=/tmp'));

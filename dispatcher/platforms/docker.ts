@@ -23,17 +23,21 @@ export function buildDockerArgs(
 ): string[] {
   const { workdir, runDir } = canonicalizeSandboxPaths(options.workdir, options.runDir);
   const readOnly = options.profile === 'readonly_local_only';
+  const hostUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  const hostGid = typeof process.getgid === 'function' ? process.getgid() : undefined;
 
   const dockerArgs: string[] = [
     'run',
     '--rm',
     '--init',
+    '--read-only',
+    ...(hostUid !== undefined && hostGid !== undefined ? ['--user', `${hostUid}:${hostGid}`] : []),
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges:true',
     '--network',
     'none',
     '--tmpfs',
-    '/tmp:rw,nosuid,nodev,size=256m',
+    '/tmp:rw,nosuid,nodev,size=256m,mode=1777',
     '--mount',
     `type=bind,source=${workdir},target=/workspace${readOnly ? ',readonly' : ''}`,
     '--mount',

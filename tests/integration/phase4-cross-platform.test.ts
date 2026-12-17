@@ -107,10 +107,16 @@ describe('Phase 4: Cross-platform Providers, Researcher, and Multimodal UI Inspe
       'node:22-slim',
     );
     assert.ok(args.includes('--cap-drop=ALL'));
+    assert.ok(args.includes('--read-only'));
     assert.ok(args.includes('--network'));
     assert.ok(args.includes('none'));
     assert.ok(args.some((a) => a.includes('target=/workspace,readonly')));
-    assert.ok(args.includes('/tmp:rw,nosuid,nodev,size=256m'));
+    assert.ok(args.includes('/tmp:rw,nosuid,nodev,size=256m,mode=1777'));
+    if (typeof process.getuid === 'function' && typeof process.getgid === 'function') {
+      const userIndex = args.indexOf('--user');
+      assert.ok(userIndex >= 0);
+      assert.equal(args[userIndex + 1], `${process.getuid()}:${process.getgid()}`);
+    }
     assert.ok(args.includes('TMPDIR=/tmp'));
     assert.ok(args.includes('TMP=/tmp'));
     assert.ok(args.includes('TEMP=/tmp'));
