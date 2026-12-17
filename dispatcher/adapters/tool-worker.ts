@@ -13,6 +13,7 @@ import {
 } from '../core/custom-tools.js';
 import { detectDeviceInfo } from '../core/device-identity.js';
 import { assertShellCommandPermission, assertToolPermission, PolicyViolationError } from '../core/policy.js';
+import { redactSensitiveJson, redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
   ArtifactEntry,
@@ -1182,7 +1183,9 @@ async function runShellExec(
   const extraEnv = sanitizeUserEnv(args['env'] as Record<string, unknown> | undefined);
 
   const shellBin = process.platform === 'win32' ? 'cmd.exe' : 'bash';
-  const shellArgs = process.platform === 'win32' ? ['/c', command] : ['-lc', command];
+  const shellArgs = process.platform === 'win32'
+    ? ['/c', command]
+    : ['--noprofile', '--norc', '-c', command];
 
   const res = await runBoundedSubprocess({
     command: shellBin,
@@ -1208,10 +1211,12 @@ async function runShellExec(
     ...(res.stderr ? ['', '--- STDERR ---', res.stderr] : []),
   ].join('\n');
 
+  const safeCommand = redactSensitiveText(command);
+  const safeCombinedLog = redactSensitiveText(combinedLog);
   const artifact = await stateStore.writeArtifact(
     runId,
     'shell-output.log',
-    combinedLog,
+    safeCombinedLog,
     'text/plain; charset=utf-8',
   );
 
@@ -1219,18 +1224,18 @@ async function runShellExec(
     tool: 'shell_exec',
     ok: res.ok,
     summary: res.timedOut
-      ? `Command timed out after ${timeoutSec}s: ${command.slice(0, 80)}`
+      ? `Command timed out after ${timeoutSec}s: ${safeCommand.slice(0, 80)}`
       : `Command exited with code ${res.exitCode} in ${res.durationMs}ms.`,
-    contextMarkdown: combinedLog,
+    contextMarkdown: safeCombinedLog,
     stats: {
-      command,
+      command: safeCommand,
       cwd,
       exit_code: res.exitCode,
       timed_out: res.timedOut,
       duration_ms: res.durationMs,
       truncated: res.truncated,
-      stdout_preview: res.stdout.slice(0, 4000),
-      stderr_preview: res.stderr.slice(0, 2000),
+      stdout_preview: redactSensitiveText(res.stdout.slice(0, 4000)),
+      stderr_preview: redactSensitiveText(res.stderr.slice(0, 2000)),
     },
     artifacts: [artifact],
   };
@@ -1413,17 +1418,37 @@ async function runCustomToolRun(
   const artifacts: ArtifactEntry[] = [];
   for (const fileName of createdArtifactFiles) {
     const full = path.join(artifactsDir, fileName);
-    const buf = await fsp.readFile(full).catch(() => null);
-    if (!buf) continue;
+    const rawBuf = await fsp.readFile(full).catch(() => null);
+    if (!rawBuf) continue;
+    const mimeType = guessMimeFromExt(fileName);
+    const normalizedMime = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    const extension = path.extname(fileName).toLowerCase();
+    const textExtensions = new Set([
+      '.txt', '.md', '.log', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.csv', '.tsv',
+      '.env', '.pem', '.key', '.conf', '.ini', '.properties', '.toml', '.cfg', '.sh',
+      '.bash', '.py', '.js', '.ts',
+    ]);
+    const isTextArtifact = normalizedMime.startsWith('text/') ||
+      normalizedMime === 'application/json' || normalizedMime.endsWith('+json') ||
+      normalizedMime.endsWith('+xml') ||
+      ['application/xml', 'application/javascript', 'application/x-yaml', 'application/yaml', 'application/x-www-form-urlencoded'].includes(normalizedMime) ||
+      textExtensions.has(extension);
+    const textValue = rawBuf.toString('utf8');
+    const isJsonArtifact = normalizedMime === 'application/json' || normalizedMime.endsWith('+json') || extension === '.json' || extension === '.jsonl';
+    const safeText = isJsonArtifact ? redactSensitiveJson(textValue) : redactSensitiveText(textValue);
+    const safeBuf = isTextArtifact ? Buffer.from(safeText, 'utf8') : rawBuf;
+    if (safeBuf !== rawBuf) await fsp.writeFile(full, safeBuf);
     artifacts.push({
       name: fileName,
       relativePath: path.posix.join('artifacts', fileName),
-      mimeType: guessMimeFromExt(fileName),
-      sizeBytes: buf.byteLength,
-      sha256: createHash('sha256').update(buf).digest('hex'),
+      mimeType,
+      sizeBytes: safeBuf.byteLength,
+      sha256: createHash('sha256').update(safeBuf).digest('hex'),
     });
   }
 
+  const safeStdout = redactSensitiveText(exec.stdout);
+  const safeStderr = redactSensitiveText(exec.stderr);
   const logText = [
     `# Custom Tool Execution: ${tool.name} (${tool.runtime})`,
     `# exit_code: ${exec.exitCode} | timed_out: ${exec.timedOut} | duration_ms: ${exec.durationMs}`,
@@ -1448,7 +1473,7 @@ async function runCustomToolRun(
     summary: exec.ok
       ? `Custom tool '${tool.name}' succeeded in ${exec.durationMs}ms${createdArtifactFiles.length > 0 ? ` (produced ${createdArtifactFiles.join(', ')})` : ''}.`
       : `Custom tool '${tool.name}' exited with code ${exec.exitCode}${exec.timedOut ? ' (timed out)' : ''}.`,
-    contextMarkdown: logText,
+    contextMarkdown: redactSensitiveText(logText),
     stats: {
       name: tool.name,
       runtime: tool.runtime,
@@ -1456,8 +1481,8 @@ async function runCustomToolRun(
       timed_out: exec.timedOut,
       duration_ms: exec.durationMs,
       created_artifacts: createdArtifactFiles,
-      stdout_preview: exec.stdout.slice(0, 4000),
-      stderr_preview: exec.stderr.slice(0, 2000),
+      stdout_preview: safeStdout.slice(0, 4000),
+      stderr_preview: safeStderr.slice(0, 2000),
     },
     artifacts,
   };
@@ -1504,7 +1529,17 @@ export class ToolWorkerAdapter implements WorkerAdapter {
       ctx.request.inputs?.tool ??
       (ctx.request.inputs?.tool_args?.['pattern'] ? 'rg_search' : 'repo_snapshot');
 
+    const permissionTier = ctx.role.permission_tier ?? 'read';
+    const actionStartedAt = Date.now();
+    ctx.onEvent({ type: 'tool_action_started', tool: requestedTool, permissionTier });
     if (!ctx.role.tools.includes(requestedTool)) {
+      ctx.onEvent({
+        type: 'tool_action_denied',
+        tool: requestedTool,
+        permissionTier,
+        reasonCode: 'tool_not_in_role_allowlist',
+        durationMs: Date.now() - actionStartedAt,
+      });
       throw new Error(
         `Tool '${requestedTool}' is not permitted for role '${ctx.role.name}'`,
       );
@@ -1512,17 +1547,38 @@ export class ToolWorkerAdapter implements WorkerAdapter {
 
     ctx.onEvent({ type: 'tool_worker_start', tool: requestedTool });
 
-    const res = await runDeterministicTool(requestedTool, {
-      workdir: ctx.workspace.workdir,
-      runId: ctx.runId,
-      stateStore: this.stateStore,
-      baseRevision: ctx.request.inputs?.base_revision,
-      paths: ctx.request.inputs?.paths,
-      toolArgs: ctx.request.inputs?.tool_args,
-      task: ctx.request.task,
-      permissionTier: ctx.role.permission_tier ?? 'read',
-      customToolsDir: this.customToolsDir,
-      signal: ctx.signal,
+    let res: DeterministicToolRunResult;
+    try {
+      res = await runDeterministicTool(requestedTool, {
+        workdir: ctx.workspace.workdir,
+        runId: ctx.runId,
+        stateStore: this.stateStore,
+        baseRevision: ctx.request.inputs?.base_revision,
+        paths: ctx.request.inputs?.paths,
+        toolArgs: ctx.request.inputs?.tool_args,
+        task: ctx.request.task,
+        permissionTier,
+        customToolsDir: this.customToolsDir,
+        signal: ctx.signal,
+      });
+    } catch (error) {
+      const denied = error instanceof PolicyViolationError;
+      ctx.onEvent({
+        type: denied ? 'tool_action_denied' : 'tool_action_failed',
+        tool: requestedTool,
+        permissionTier,
+        ...(denied && error instanceof PolicyViolationError ? { reasonCode: error.code } : {}),
+        errorClass: error instanceof Error ? error.name : 'UnknownError',
+        durationMs: Date.now() - actionStartedAt,
+      });
+      throw error;
+    }
+    ctx.onEvent({
+      type: 'tool_action_completed',
+      tool: res.tool,
+      ok: res.ok,
+      permissionTier,
+      durationMs: Date.now() - actionStartedAt,
     });
 
     const structuredResult: Record<string, unknown> = {

@@ -541,8 +541,24 @@ describe('Phase 2: Local Web observability dashboard', () => {
       }),
     });
     assert.equal(dispRes.status, 201);
-    const dispJson = (await dispRes.json()) as { task: { status: string } };
+    const dispJson = (await dispRes.json()) as {
+      task: { status: string; run_id: string; audit_context: { initiator: string; initiatorId: string; correlationId: string } | null };
+    };
     assert.equal(dispJson.task.status, 'succeeded');
+    assert.equal(dispJson.task.audit_context?.initiator, 'web_api');
+    assert.equal(dispJson.task.audit_context?.initiatorId, 'local-dashboard');
+    assert.ok(dispJson.task.audit_context?.correlationId);
+
+    const auditResponse = await fetch(`${url}/api/tasks/${encodeURIComponent(dispJson.task.run_id)}/events?limit=2&after_id=0`);
+    assert.equal(auditResponse.status, 200);
+    const auditPage = (await auditResponse.json()) as { audit_context: { correlationId: string }; events: Array<{ id: number }>; next_after_id: number; has_more: boolean };
+    assert.equal(auditPage.audit_context.correlationId, dispJson.task.audit_context!.correlationId);
+    assert.ok(auditPage.events.length <= 2);
+    assert.ok(auditPage.has_more);
+    const auditPage2Response = await fetch(`${url}/api/tasks/${encodeURIComponent(dispJson.task.run_id)}/events?limit=100&after_id=${auditPage.next_after_id}`);
+    assert.equal(auditPage2Response.status, 200);
+    const auditPage2 = (await auditPage2Response.json()) as { events: Array<{ id: number }> };
+    assert.ok(auditPage2.events.every((event) => event.id > auditPage.next_after_id));
 
     // 5. POST /api/tasks/:runId/cancel on a queued task
     store.createTask({

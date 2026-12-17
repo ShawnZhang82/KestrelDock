@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { registerSecretForRedaction } from './secret-hygiene.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
@@ -260,8 +261,9 @@ export class GatewayAuthStore {
 
   public getEffectiveMasterToken(): string {
     const envTok = process.env['KESTRELDOCK_GATEWAY_TOKEN']?.trim();
-    if (envTok) return envTok;
-    return this.ensureInitialized().master_token;
+    const token = envTok || this.ensureInitialized().master_token;
+    registerSecretForRedaction(token);
+    return token;
   }
 
   public getNodeId(): string {
@@ -342,6 +344,8 @@ export class GatewayAuthStore {
     const data = this.ensureInitialized();
     const accessToken = `kdk_at_${randomBytes(24).toString('hex')}`;
     const refreshToken = `kdk_rt_${randomBytes(24).toString('hex')}`;
+    registerSecretForRedaction(accessToken);
+    registerSecretForRedaction(refreshToken);
     const now = Date.now();
     const expiresAt = new Date(now + ACCESS_TOKEN_TTL_SEC * 1000).toISOString();
     const refreshExpiresAt = new Date(now + REFRESH_TOKEN_TTL_SEC * 1000).toISOString();
@@ -428,6 +432,7 @@ export class GatewayAuthStore {
       .slice(0, 20) || 'client';
     const clientId = `kdk_${slug}_${randomBytes(6).toString('hex')}`;
     const clientSecret = `kdk_sec_${randomBytes(24).toString('hex')}`;
+    registerSecretForRedaction(clientSecret);
     const createdAt = new Date().toISOString();
     const readOnly = Boolean(options.readOnly);
     data.oauth_clients = [
@@ -1232,9 +1237,21 @@ export class KestrelDockRemoteServer {
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
         });
+        const correlationId = req.headers['x-kestreldock-correlation-id'];
+        const parentRunId = req.headers['x-kestreldock-parent-run-id'];
+        const originNodeId = req.headers['x-kestreldock-origin-node-id'] ?? req.headers['x-kestreldock-via'];
         const mcpServer = createKestrelDockMcpServer(this.dispatcher, {
           readOnly: isReadOnly,
           allowedWorkspaces: this.allowedWorkspaces,
+          // initiatorId comes from the authenticated gateway token, never from request JSON.
+          // Correlation headers are diagnostic metadata and do not influence authorization.
+          auditContext: {
+            initiator: 'remote_mcp',
+            initiatorId: auth.clientId,
+            ...(typeof correlationId === 'string' ? { correlationId } : {}),
+            ...(typeof parentRunId === 'string' ? { parentRunId } : {}),
+            ...(typeof originNodeId === 'string' ? { originNodeId } : {}),
+          },
         });
 
         res.on('close', () => {

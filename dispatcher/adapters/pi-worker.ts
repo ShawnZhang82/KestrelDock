@@ -215,6 +215,8 @@ export class PiWorkerAdapter implements WorkerAdapter {
     // Write isolated ephemeral pi agent config pointing strictly to the resolved backend
     const agentDir = path.join(ctx.runDir, 'pi-agent');
     await fsp.mkdir(agentDir, { recursive: true });
+    // The generated provider config is run-scoped and may contain a backend credential.
+    // Restrict it to the service owner before handing it to the local Pi subprocess.
     const modelsJson = {
       providers: {
         kestreldock: {
@@ -234,11 +236,12 @@ export class PiWorkerAdapter implements WorkerAdapter {
         },
       },
     };
-    await fsp.writeFile(
-      path.join(agentDir, 'models.json'),
-      JSON.stringify(modelsJson, null, 2),
-      'utf8',
-    );
+    const modelsConfigPath = path.join(agentDir, 'models.json');
+    await fsp.writeFile(modelsConfigPath, JSON.stringify(modelsJson, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    if (process.platform !== 'win32') await fsp.chmod(modelsConfigPath, 0o600);
 
     const piArgs: string[] = [
       '--agent-dir',
@@ -384,15 +387,19 @@ export class PiWorkerAdapter implements WorkerAdapter {
         child.on('error', (err) => {
           ctx.signal.removeEventListener('abort', onAbort);
           rl.close();
-          logStream.end();
-          reject(err);
+          void logStream.endAndWait().then(
+            () => reject(err),
+            (logError: unknown) => reject(new AggregateError([err, logError], 'Pi worker and log stream failed')),
+          );
         });
 
         child.on('close', (code, signal) => {
           ctx.signal.removeEventListener('abort', onAbort);
           rl.close();
-          logStream.end();
-          resolve({ code, signal });
+          void logStream.endAndWait().then(
+            () => resolve({ code, signal }),
+            reject,
+          );
         });
       },
     ));

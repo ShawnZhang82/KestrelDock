@@ -87,6 +87,7 @@ describe('Pluggable External CLI Agent Workers (Claude Code, Codex, Kimi, Hermes
     dispatcher?.shutdown();
     dispatcher = null;
     delete process.env['MOCK_CLAUDE_KEY'];
+    delete process.env['MOCK_HOST_SECRET_TOKEN'];
     await fsp.rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -117,6 +118,7 @@ describe('Pluggable External CLI Agent Workers (Claude Code, Codex, Kimi, Hermes
 
   it('executes mock Claude Code (claude_json) and Codex (stdin + output_file) CLI workers end-to-end', async () => {
     process.env['MOCK_CLAUDE_KEY'] = 'claude-secret-token';
+    process.env['MOCK_HOST_SECRET_TOKEN'] = 'must-not-reach-cli-worker';
 
     // 1. Mock Claude Code script (arg prompt + claude_json stdout)
     const mockClaudeScript = path.join(tmpDir, 'mock-claude.mjs');
@@ -130,7 +132,7 @@ const userPrompt = args[args.length - 1] || '';
 const resultJson = JSON.stringify({
   summary: 'Claude Code worker analyzed task successfully.',
   sections: [
-    { title: 'EnvCheck', content: 'key=' + (process.env.MOCK_CLAUDE_KEY || 'missing') },
+    { title: 'EnvCheck', content: 'key=' + (process.env.MOCK_CLAUDE_KEY || 'missing') + ' inherited=' + (process.env.MOCK_HOST_SECRET_TOKEN || 'missing') },
     { title: 'PromptCheck', content: 'hasSoul=' + sysText.includes('Claude Specialist') + ' hasTask=' + userPrompt.includes('Audit API') }
   ],
   notes: []
@@ -225,7 +227,12 @@ fs.writeFileSync(outFile, payload, 'utf8');
     assert.equal(r1.status, 'succeeded');
     assert.equal(r1.audit?.sandboxType, 'external_cli_worker:claude_code');
     const r1Sections = (r1.result?.['sections'] as Array<{ content: string }>) ?? [];
-    assert.ok(r1Sections.some((s) => s.content.includes('key=claude-secret-token')));
+    const envCheck = r1Sections.find((section) => section.content.includes('key=claude-secret-token'));
+    assert.ok(envCheck, 'explicit worker environment override should still be passed');
+    assert.ok(
+      !envCheck.content.includes('must-not-reach-cli-worker'),
+      'host process secret must not be inherited by an external CLI worker',
+    );
     assert.ok(r1Sections.some((s) => s.content.includes('hasSoul=true hasTask=true')));
 
     const r2 = await dispatcher.dispatchTask({

@@ -8,6 +8,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { buildDefaultNodeId, sanitizeNodeId } from './device-identity.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
+import { registerSecretForRedaction } from './secret-hygiene.js';
 import { PolicyViolationError } from './policy.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 import { evaluateNodeHealthObservation, type NodeHealthObservation } from './worker-health.js';
@@ -18,6 +19,7 @@ import type {
   NodeStorageCapacity,
   NodeTrustZone,
   NodeWorkerHealthProfile,
+  TaskAuditContext,
   PressureLevel,
   RoleDefinition,
 } from './types.js';
@@ -663,6 +665,7 @@ export class NodeFederationManager {
     };
     if (node.token) {
       const resolved = interpolateEnvString(node.token);
+      registerSecretForRedaction(resolved);
       headers['Authorization'] = `Bearer ${resolved}`;
     }
     return headers;
@@ -824,7 +827,7 @@ export class NodeFederationManager {
     nodeId: string,
     toolName: string,
     args: Record<string, unknown>,
-    options: { timeoutMs?: number } = {},
+    options: { timeoutMs?: number; auditContext?: Partial<TaskAuditContext> } = {},
   ): Promise<T> {
     const node = this.getNode(nodeId);
     if (!node) throw new Error(`Unknown compute node '${nodeId}'`);
@@ -834,6 +837,18 @@ export class NodeFederationManager {
 
     const endpoint = this.buildMcpEndpointUrl(node);
     const headers = this.resolveAuthHeaders(node, 1);
+    // Correlation headers are diagnostic metadata only; the receiving node still
+    // authenticates exclusively with the Bearer token and its own policy checks.
+    const auditContext = options.auditContext;
+    if (auditContext?.correlationId) {
+      headers['X-KestrelDock-Correlation-ID'] = auditContext.correlationId;
+    }
+    if (auditContext?.parentRunId) {
+      headers['X-KestrelDock-Parent-Run-ID'] = auditContext.parentRunId;
+    }
+    if (auditContext?.originNodeId) {
+      headers['X-KestrelDock-Origin-Node-ID'] = auditContext.originNodeId;
+    }
 
     const transport = new StreamableHTTPClientTransport(endpoint, {
       requestInit: { headers },

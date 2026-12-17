@@ -8,6 +8,10 @@ import {
   appendRotatingLog,
   createRotatingLogStream,
 } from '../../dispatcher/core/log-manager.js';
+import {
+  registerSecretForRedaction,
+  SECRET_REDACTION_STREAM_OVERLAP_CHARS,
+} from '../../dispatcher/core/secret-hygiene.js';
 
 const tempDirs: string[] = [];
 
@@ -93,4 +97,88 @@ describe('Rotating log manager', () => {
     assert.equal(await fsp.readFile(file, 'utf8'), 'next');
     assert.equal(await fsp.readFile(file + '.1', 'utf8'), 'oversized-message');
   });
+
+  it('redacts credentials before appending direct log chunks', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    await appendRotatingLog(file, 'Authorization: Bearer log-token-value-123456\\napi_key: key-value-123456');
+    const content = await fsp.readFile(file, 'utf8');
+    assert.ok(!content.includes('log-token-value-123456'));
+    assert.ok(!content.includes('key-value-123456'));
+    assert.ok(content.includes('[REDACTED]'));
+  });
+
+  it('redacts a credential split across Writable chunks without changing normal rotation', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    const stream = createRotatingLogStream(file, { maxFileBytes: 64, rotateCount: 2 });
+    const completion = finished(stream);
+    stream.write('Authorization: Bea');
+    stream.write('rer split-stream-token-123456789');
+    stream.end('\\nnormal-tail\\n');
+    await completion;
+    const content = await fsp.readFile(file, 'utf8');
+    assert.ok(!content.includes('split-stream-token-123456789'));
+    assert.ok(content.includes('[REDACTED]'));
+    assert.ok(content.includes('normal-tail'));
+  });
+
+  it('redacts a PEM private key split across Writable chunks', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    const stream = createRotatingLogStream(file, { maxFileBytes: 4096, rotateCount: 2 });
+    const completion = finished(stream);
+    const nl = String.fromCharCode(10);
+    stream.write('prefix' + nl + '-----BEGIN PRIVATE KEY-----' + nl + 'private-material-part-one');
+    stream.write('private-material-part-two');
+    stream.end(nl + '-----END PRIVATE KEY-----' + nl + 'normal-tail' + nl);
+    await completion;
+    const content = await fsp.readFile(file, 'utf8');
+    assert.ok(!content.includes('private-material-part-one'));
+    assert.ok(!content.includes('private-material-part-two'));
+    assert.ok(content.includes('[REDACTED]'));
+    assert.ok(content.includes('normal-tail'));
+  });
+  it('redacts an unlabelled registered secret split across stream chunks', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    const secret = 'opaque-runtime-credential-without-a-label-123456';
+    registerSecretForRedaction(secret);
+    const stream = createRotatingLogStream(file, { maxFileBytes: 4096, rotateCount: 2 });
+    const completion = finished(stream);
+    stream.write('prefix ' + secret.slice(0, 19));
+    stream.write(secret.slice(19) + ' suffix');
+    stream.end(String.fromCharCode(10));
+    await completion;
+    const content = await fsp.readFile(file, 'utf8');
+    assert.ok(!content.includes(secret));
+    assert.ok(content.includes('prefix [REDACTED] suffix'));
+  });
+
+  it('waits for the redacted tail to finish and propagates log write failures', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    const stream = createRotatingLogStream(file);
+    stream.write('Authorization: Bearer end-and-wait-secret-123456789');
+    await stream.endAndWait();
+    const content = await fsp.readFile(file, 'utf8');
+    assert.ok(!content.includes('end-and-wait-secret-123456789'));
+    assert.ok(content.includes('[REDACTED]'));
+
+    const blocker = path.join(dir, 'not-a-directory');
+    await fsp.writeFile(blocker, 'x', 'utf8');
+    const failing = createRotatingLogStream(path.join(blocker, 'worker.log'));
+    failing.write('pending log data');
+    await assert.rejects(failing.endAndWait());
+  });
+
+  it('fails closed when an unfinished sensitive log record exceeds the redaction buffer limit', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    const stream = createRotatingLogStream(file);
+    stream.write('Authorization: Bearer ' + 'x'.repeat(SECRET_REDACTION_STREAM_OVERLAP_CHARS + 1));
+    await assert.rejects(stream.endAndWait(), /redaction context exceeded/);
+    await assert.rejects(fsp.access(file));
+  });
+
 });

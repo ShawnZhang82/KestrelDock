@@ -17,6 +17,7 @@ import type {
 import type { WorkerRegistry } from '../core/worker-registry.js';
 import type { GenericAgentAdapter } from './generic-agent.js';
 import { resolveExecutable } from './pi-worker.js';
+import { sanitizeWorkerEnv } from '../platforms/generic.js';
 
 function killProcessGroup(pgid: number, graceMs = 2000): void {
   if (pgid <= 1) return;
@@ -189,11 +190,8 @@ export class CliWorkerAdapter implements WorkerAdapter {
 
     let spawnCmd = resolvedBin;
     let spawnArgs = expandedArgs;
-    let spawnEnv: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (typeof v === 'string') spawnEnv[k] = v;
-    }
-    Object.assign(spawnEnv, customEnv);
+    // Apply the same least-privilege environment policy even when OS sandboxing is disabled.
+    let spawnEnv: Record<string, string> = sanitizeWorkerEnv(customEnv);
 
     let sandboxed = false;
     let sandboxType = `external_cli_worker:${worker.id}`;
@@ -343,7 +341,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
         sandboxType,
       };
     } finally {
-      logStream?.end();
+      if (logStream) await logStream.endAndWait();
       if (sandboxCleanup) {
         await sandboxCleanup();
       }

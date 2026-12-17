@@ -59,6 +59,8 @@ import type {
   ProjectRecord,
   RoleDefinition,
   RunAuditRecord,
+  TaskAuditContext,
+  TaskInitiator,
   TaskMetrics,
   TaskRecord,
   TaskStatus,
@@ -149,6 +151,37 @@ export interface DispatcherOverrides {
 export interface DispatchRuntimeOptions {
   readOnlyMode?: boolean;
   allowedWorkspaces?: string[];
+  /** Internal trusted metadata supplied by server/CLI entrypoints, never read from task payload. */
+  auditContext?: Partial<TaskAuditContext>;
+}
+
+const TASK_INITIATORS = new Set<TaskInitiator>([
+  'local_api', 'web_api', 'mcp_client', 'remote_mcp', 'system',
+]);
+
+function safeAuditValue(value: unknown, maxLength: number, pattern: RegExp): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim();
+  return normalized.length > 0 && normalized.length <= maxLength && pattern.test(normalized)
+    ? normalized
+    : null;
+}
+
+function normalizeTaskAuditContext(
+  input: Partial<TaskAuditContext> | undefined,
+  localNodeId: string,
+): TaskAuditContext {
+  const candidateInitiator = input?.initiator;
+  const initiator = candidateInitiator && TASK_INITIATORS.has(candidateInitiator)
+    ? candidateInitiator
+    : 'local_api';
+  return {
+    correlationId: safeAuditValue(input?.correlationId, 96, /^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/) ?? randomUUID(),
+    initiator,
+    initiatorId: safeAuditValue(input?.initiatorId, 128, /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/),
+    originNodeId: safeAuditValue(input?.originNodeId, 64, /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/) ?? localNodeId,
+    parentRunId: safeAuditValue(input?.parentRunId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+  };
 }
 
 export interface TaskSummaryView {
@@ -178,6 +211,7 @@ export interface TaskSummaryView {
   approved_at: string | null;
   review_run_id: string | null;
   worktree_path: string | null;
+  audit_context: TaskAuditContext | null;
 }
 
 export interface PatchPreview {
@@ -441,6 +475,7 @@ export class KestrelDockDispatcher {
       approved_at: task.approvedAt,
       review_run_id: task.reviewRunId,
       worktree_path: task.worktreePath,
+      audit_context: task.auditContext ?? null,
     };
   }
 
@@ -525,6 +560,7 @@ export class KestrelDockDispatcher {
       nodeId,
       'dispatch_task',
       remotePayload,
+      { auditContext: dispatchOpts?.auditContext },
     );
     return {
       ...remoteView,
@@ -537,6 +573,13 @@ export class KestrelDockDispatcher {
     rawRequest: unknown,
     dispatchOpts: DispatchRuntimeOptions = {},
   ): Promise<TaskSummaryView> {
+    // Correlation and initiator metadata are generated/validated out-of-band;
+    // callers cannot grant themselves an identity through the task payload.
+    const auditContext = normalizeTaskAuditContext(
+      dispatchOpts.auditContext,
+      this.nodeFederation.localNodeId,
+    );
+    dispatchOpts = { ...dispatchOpts, auditContext };
     assertNoForbiddenOverrides(rawRequest);
     const rawRecord: Record<string, unknown> = { ...(rawRequest as Record<string, unknown>) };
     const roleName = rawRecord['role'];
@@ -733,9 +776,22 @@ export class KestrelDockDispatcher {
       requestJson: JSON.stringify(validated.request, null, 2),
       affinityKey,
       priority: role.queue_priority ?? 0,
+      auditContext,
       maxRetries: role.idempotent ? role.max_retries : 0,
       timeoutSeconds: validated.effectiveTimeoutSeconds,
       sourceWorkspace: validated.workspacePath,
+    });
+    this.stateStore.appendEvent(runId, 'dispatch_admitted', {
+      decision: 'allowed',
+      role: role.name,
+      adapter: role.adapter,
+      permissionTier: role.permission_tier ?? 'read',
+      dataPolicy: role.data_policy,
+      writeAccess: role.write_access,
+      sandboxProfile: role.sandbox_profile,
+      requestedNode: requestedNode ?? 'local',
+      selectedNode: this.nodeFederation.localNodeId,
+      readOnlyEndpoint: dispatchOpts.readOnlyMode === true,
     });
 
     try {
@@ -904,6 +960,48 @@ export class KestrelDockDispatcher {
   public getTask(runId: string): TaskSummaryView | null {
     const task = this.stateStore.getTask(runId);
     return task ? this.formatTaskView(task) : null;
+  }
+
+  public async getTaskEvents(
+    runId: string,
+    limit = 100,
+    afterId = 0,
+  ): Promise<{
+    run_id: string;
+    audit_context: TaskAuditContext | null;
+    events: Array<{ id: number; ts: string; eventType: string; payload: Record<string, unknown> }>;
+    next_after_id: number;
+    has_more: boolean;
+  } | null> {
+    const fed = parseFederatedRunId(runId);
+    if (fed) {
+      const remotePage = await this.nodeFederation.callRemoteMcpTool<{
+        run_id: string;
+        audit_context: TaskAuditContext | null;
+        events: Array<{ id: number; ts: string; eventType: string; payload: Record<string, unknown> }>;
+        next_after_id: number;
+        has_more: boolean;
+      }>(fed.nodeId, 'get_task_events', {
+        run_id: fed.remoteRunId,
+        limit,
+        after_id: afterId,
+      });
+      return { ...remotePage, run_id: encodeFederatedRunId(fed.nodeId, remotePage.run_id) };
+    }
+    const task = this.stateStore.getTask(runId);
+    if (!task) return null;
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
+    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
+    const events = this.stateStore.getEvents(runId, safeLimit + 1, safeAfterId);
+    const hasMore = events.length > safeLimit;
+    const page = hasMore ? events.slice(0, safeLimit) : events;
+    return {
+      run_id: runId,
+      audit_context: task.auditContext ?? null,
+      events: page,
+      next_after_id: page.at(-1)?.id ?? safeAfterId,
+      has_more: hasMore,
+    };
   }
 
   public async getTaskAsync(runId: string): Promise<TaskSummaryView | null> {

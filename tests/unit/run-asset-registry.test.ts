@@ -49,7 +49,7 @@ afterEach(async () => {
 
 describe('RunAssetRegistry', () => {
   it('unifies SQLite records, run files, artifacts, output mirrors and conversations', async () => {
-    const { runId, registry } = await fixture();
+    const { runId, store, registry } = await fixture();
     const listed = registry.list({ runId, limit: 1000 });
     const kinds = new Set(listed.items.map((item) => item.kind));
     assert.ok(kinds.has('task_record'));
@@ -77,7 +77,11 @@ describe('RunAssetRegistry', () => {
     assert.ok(original);
     assert.ok(mirror);
     assert.equal(mirror.relatedAssetId, original.assetId);
-    assert.equal(listed.items.find((item) => item.kind === 'event_records')?.eventCount, 2);
+    const eventRecordCount = listed.items.find((item) => item.kind === 'event_records')?.eventCount;
+    assert.equal(eventRecordCount, 3);
+    const taskEvents = store.getEvents(runId);
+    assert.ok(taskEvents.some((event) => event.eventType === 'status_changed'));
+    assert.ok(taskEvents.some((event) => event.eventType === 'task_outcome'));
 
     const verified = registry.verify({ runId });
     assert.ok(verified.matched >= 2, 'artifact and its output mirror should match the registered SHA-256');

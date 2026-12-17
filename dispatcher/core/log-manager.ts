@@ -1,6 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Writable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
+import {
+  getRegisteredSecretPrefixStart,
+  redactSensitiveText,
+  SECRET_REDACTION_STREAM_OVERLAP_CHARS,
+} from './secret-hygiene.js';
 
 export interface LogRotationOptions {
   maxFileBytes?: number;
@@ -78,11 +84,14 @@ export async function appendRotatingLog(
   options: LogRotationOptions = {},
 ): Promise<void> {
   const { maxFileBytes, rotateCount } = normalizedOptions(options);
-  const chunk = Buffer.isBuffer(data)
+  const rawChunk = Buffer.isBuffer(data)
     ? data
     : typeof data === 'string'
       ? Buffer.from(data, encoding)
       : Buffer.from(data);
+  const chunk = encoding === 'utf8'
+    ? Buffer.from(redactSensitiveText(rawChunk.toString('utf8')), 'utf8')
+    : rawChunk;
 
   await withPathLock(filePath, async () => {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -110,12 +119,28 @@ export async function appendRotatingLog(
 export class RotatingLogWritable extends Writable {
   private readonly filePath: string;
   private readonly options: LogRotationOptions;
+  private readonly decoder = new StringDecoder('utf8');
+  private pendingText = '';
+  private readonly completion: Promise<void>;
 
   constructor(filePath: string, options: LogRotationOptions = {}) {
     super({ decodeStrings: true });
     normalizedOptions(options);
     this.filePath = filePath;
     this.options = options;
+    // Attach lifecycle handlers immediately so asynchronous file-write failures cannot
+    // become unhandled stream errors before the owning worker reaches its close callback.
+    this.completion = new Promise<void>((resolve, reject) => {
+      this.once('finish', resolve);
+      this.once('error', reject);
+    });
+    void this.completion.catch(() => undefined);
+  }
+
+  /** End the stream and wait until its final redacted tail is durably appended. */
+  public async endAndWait(): Promise<void> {
+    if (!this.writableEnded) this.end();
+    await this.completion;
   }
 
   override _write(
@@ -123,7 +148,49 @@ export class RotatingLogWritable extends Writable {
     _encoding: BufferEncoding,
     callback: (error?: Error | null) => void,
   ): void {
-    void appendRotatingLog(this.filePath, chunk, 'utf8', this.options).then(
+    this.pendingText += this.decoder.write(chunk);
+    const keyBegin = this.pendingText.lastIndexOf('-----BEGIN ');
+    const keyEnd = this.pendingText.lastIndexOf('-----END ');
+    let boundary = this.pendingText.length;
+
+    // Keep a PEM block intact across chunks so its body is never flushed before redaction.
+    if (keyBegin > keyEnd) {
+      const isPrivateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i.test(this.pendingText.slice(keyBegin));
+      if (isPrivateKey) boundary = keyBegin;
+    }
+
+    if (boundary === this.pendingText.length) {
+      const lastNewline = this.pendingText.lastIndexOf(String.fromCharCode(10));
+      const trailingStart = lastNewline + 1;
+      const trailingLine = this.pendingText.slice(trailingStart).toLowerCase();
+      const credentialMarkers = [
+        'authorization', 'bearer', 'basic', 'api_key', 'api-key', 'access_token', 'access-token',
+        'refresh_token', 'refresh-token', 'client_secret', 'client-secret', 'password', 'passwd',
+        'secret', 'token', 'private_key', 'private-key', 'private key', '-----begin', '-----beg',
+        'http://', 'https://', 'eyj', 'sk-', 'ghp_',
+      ];
+      if (credentialMarkers.some((marker) => trailingLine.includes(marker))) {
+        boundary = trailingStart;
+      }
+      const registeredPrefixStart = getRegisteredSecretPrefixStart(this.pendingText);
+      if (registeredPrefixStart !== null) boundary = Math.min(boundary, registeredPrefixStart);
+    }
+
+    const prefix = this.pendingText.slice(0, boundary);
+    const tail = this.pendingText.slice(boundary);
+    if (tail.length > SECRET_REDACTION_STREAM_OVERLAP_CHARS) {
+      this.pendingText = '';
+      callback(new Error(
+        `Log redaction context exceeded ${SECRET_REDACTION_STREAM_OVERLAP_CHARS} characters; refusing to persist an incomplete sensitive record`,
+      ));
+      return;
+    }
+    this.pendingText = tail;
+    if (!prefix) {
+      callback();
+      return;
+    }
+    void appendRotatingLog(this.filePath, prefix, 'utf8', this.options).then(
       () => callback(),
       (error: unknown) => callback(error instanceof Error ? error : new Error(String(error))),
     );
@@ -134,10 +201,15 @@ export class RotatingLogWritable extends Writable {
   }
 
   override _final(callback: (error?: Error | null) => void): void {
-    void this.flush().then(
-      () => callback(),
-      (error: unknown) => callback(error instanceof Error ? error : new Error(String(error))),
-    );
+    this.pendingText += this.decoder.end();
+    const tail = this.pendingText;
+    this.pendingText = '';
+    void appendRotatingLog(this.filePath, tail, 'utf8', this.options)
+      .then(() => this.flush())
+      .then(
+        () => callback(),
+        (error: unknown) => callback(error instanceof Error ? error : new Error(String(error))),
+      );
   }
 }
 

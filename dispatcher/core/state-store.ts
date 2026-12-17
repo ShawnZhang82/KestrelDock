@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from './secret-hygiene.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,6 +9,7 @@ import type {
   ApprovalStatus,
   ArtifactEntry,
   RunAuditRecord,
+  TaskAuditContext,
   TaskMetrics,
   TaskRecord,
   TaskStatus,
@@ -15,6 +17,20 @@ import type {
 } from './types.js';
 
 const COPY_ON_WRITE_MIN_SIZE_BYTES = 4 * 1024 * 1024;
+const MAX_TEXT_ARTIFACT_REDACTION_READ_BYTES = 64 * 1024 * 1024;
+const TEXT_ARTIFACT_EXTENSIONS = new Set([
+  '.txt', '.md', '.log', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.csv', '.tsv',
+  '.env', '.pem', '.key', '.conf', '.ini', '.properties', '.toml', '.cfg', '.sh',
+  '.bash', '.py', '.js', '.ts',
+]);
+
+function isRedactableArtifactMime(mimeType: string): boolean {
+  const normalized = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return normalized.startsWith('text/') || normalized === 'application/json' ||
+    normalized.endsWith('+json') || normalized.endsWith('+xml') ||
+    ['application/xml', 'application/javascript', 'application/x-yaml', 'application/yaml',
+      'application/x-www-form-urlencoded'].includes(normalized);
+}
 
 function copyFileWithCopyOnWriteFallback(sourcePath: string, destinationPath: string): void {
   // macOS's cp -c uses clonefile(2); Node's FICLONE flag currently returns
@@ -63,6 +79,7 @@ export interface CreateTaskInput {
   requestJson: string;
   affinityKey: string;
   priority: number;
+  auditContext?: TaskAuditContext | null;
   maxRetries: number;
   timeoutSeconds: number;
   sourceWorkspace: string;
@@ -110,6 +127,7 @@ interface RawTaskRow {
   error_code: string | null;
   error_message: string | null;
   audit_json: string | null;
+  audit_context_json: string | null;
   metrics_json: string | null;
   artifacts_json: string | null;
   approval_status: string | null;
@@ -124,8 +142,8 @@ function mapRow(row: RawTaskRow): TaskRecord {
     batchId: row.batch_id,
     role: row.role,
     status: row.status as TaskStatus,
-    task: row.task,
-    requestJson: row.request_json,
+    task: redactSensitiveText(row.task),
+    requestJson: redactSensitiveJson(row.request_json),
     affinityKey: row.affinity_key,
     priority: row.priority,
     attempts: row.attempts,
@@ -139,15 +157,18 @@ function mapRow(row: RawTaskRow): TaskRecord {
     startedAt: row.started_at,
     finishedAt: row.finished_at,
     updatedAt: row.updated_at,
-    summary: row.summary,
-    resultJson: row.result_json,
+    summary: row.summary ? redactSensitiveText(row.summary) : null,
+    resultJson: row.result_json ? redactSensitiveJson(row.result_json) : null,
     errorCode: row.error_code,
-    errorMessage: row.error_message,
-    auditJson: row.audit_json,
+    errorMessage: row.error_message ? redactSensitiveText(row.error_message) : null,
+    auditJson: row.audit_json ? redactSensitiveJson(row.audit_json) : null,
+    auditContext: row.audit_context_json
+      ? (JSON.parse(redactSensitiveJson(row.audit_context_json)) as TaskAuditContext)
+      : null,
     metricsJson: row.metrics_json,
-    artifactsJson: row.artifacts_json,
+    artifactsJson: row.artifacts_json ? redactSensitiveJson(row.artifacts_json) : null,
     approvalStatus: (row.approval_status as ApprovalStatus | null) ?? null,
-    approvalNote: row.approval_note ?? null,
+    approvalNote: row.approval_note ? redactSensitiveText(row.approval_note) : null,
     approvedAt: row.approved_at ?? null,
     reviewRunId: row.review_run_id ?? null,
   };
@@ -207,6 +228,7 @@ export class StateStore {
         error_code TEXT,
         error_message TEXT,
         audit_json TEXT,
+        audit_context_json TEXT,
         metrics_json TEXT,
         artifacts_json TEXT,
         approval_status TEXT,
@@ -241,6 +263,7 @@ export class StateStore {
       ['approval_note', 'TEXT'],
       ['approved_at', 'TEXT'],
       ['review_run_id', 'TEXT'],
+      ['audit_context_json', 'TEXT'],
     ] as const) {
       if (!colSet.has(col)) {
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -369,21 +392,24 @@ export class StateStore {
   public createTask(input: CreateTaskInput): TaskRecord {
     const now = new Date().toISOString();
     const { runDir } = this.ensureRunDirs(input.runId);
-    fs.writeFileSync(path.join(runDir, 'request.json'), input.requestJson, 'utf8');
+    const safeTask = redactSensitiveText(input.task);
+    const safeRequestJson = redactSensitiveJson(input.requestJson);
+    fs.writeFileSync(path.join(runDir, 'request.json'), safeRequestJson, 'utf8');
 
     const stmt = this.db.prepare(`
       INSERT INTO tasks (
-        run_id, batch_id, role, status, task, request_json, affinity_key,
+        run_id, batch_id, role, status, task, request_json, audit_context_json, affinity_key,
         priority, attempts, max_retries, timeout_seconds, source_workspace,
         created_at, updated_at
-      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       input.runId,
       input.batchId,
       input.role,
-      input.task,
-      input.requestJson,
+      safeTask,
+      safeRequestJson,
+      input.auditContext ? JSON.stringify(input.auditContext) : null,
       input.affinityKey,
       input.priority,
       input.maxRetries,
@@ -393,6 +419,15 @@ export class StateStore {
       now,
     );
 
+    if (input.auditContext) {
+      this.appendEvent(input.runId, 'audit_context_established', {
+        correlationId: input.auditContext.correlationId,
+        initiator: input.auditContext.initiator,
+        initiatorId: input.auditContext.initiatorId,
+        originNodeId: input.auditContext.originNodeId,
+        parentRunId: input.auditContext.parentRunId,
+      });
+    }
     this.appendEvent(input.runId, 'status_changed', {
       from: null,
       to: 'queued',
@@ -519,10 +554,10 @@ export class StateStore {
     }
     if (patch.summary !== undefined) {
       sets.push('summary = ?');
-      params.push(patch.summary);
+      params.push(patch.summary === null ? null : redactSensitiveText(patch.summary));
     }
     if (patch.result !== undefined) {
-      const jsonStr = patch.result ? JSON.stringify(patch.result, null, 2) : null;
+      const jsonStr = patch.result ? redactSensitiveJson(JSON.stringify(patch.result, null, 2)) : null;
       sets.push('result_json = ?');
       params.push(jsonStr);
       if (jsonStr) {
@@ -536,11 +571,11 @@ export class StateStore {
     }
     if (patch.errorMessage !== undefined) {
       sets.push('error_message = ?');
-      params.push(patch.errorMessage);
+      params.push(patch.errorMessage === null ? null : redactSensitiveText(patch.errorMessage));
     }
     if (patch.audit !== undefined) {
       sets.push('audit_json = ?');
-      params.push(patch.audit ? JSON.stringify(patch.audit) : null);
+      params.push(patch.audit ? redactSensitiveJson(JSON.stringify(patch.audit)) : null);
     }
     if (patch.metrics !== undefined) {
       sets.push('metrics_json = ?');
@@ -548,7 +583,7 @@ export class StateStore {
     }
     if (patch.artifacts !== undefined) {
       sets.push('artifacts_json = ?');
-      params.push(patch.artifacts ? JSON.stringify(patch.artifacts) : null);
+      params.push(patch.artifacts ? redactSensitiveJson(JSON.stringify(patch.artifacts)) : null);
     }
 
     params.push(runId);
@@ -559,6 +594,19 @@ export class StateStore {
       to: nextStatus,
       ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
     });
+
+    const isTerminal =
+      nextStatus === 'succeeded' || nextStatus === 'failed' ||
+      nextStatus === 'cancelled' || nextStatus === 'timed_out';
+    if (isTerminal) {
+      const startedAtMs = Date.parse(existing.startedAt ?? existing.createdAt);
+      this.appendEvent(runId, 'task_outcome', {
+        outcome: nextStatus,
+        ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
+        durationMs: Number.isFinite(startedAtMs) ? Math.max(0, Date.now() - startedAtMs) : null,
+        attempts: patch.attempts ?? existing.attempts,
+      });
+    }
 
     const updated = this.getTask(runId);
     if (
@@ -599,7 +647,7 @@ export class StateStore {
       .prepare(
         'UPDATE tasks SET approval_status = ?, approval_note = ?, approved_at = ?, updated_at = ? WHERE run_id = ?',
       )
-      .run(approvalStatus, note ?? null, approvedAt, now, runId);
+      .run(approvalStatus, note == null ? null : redactSensitiveText(note), approvedAt, now, runId);
     return this.getTask(runId);
   }
 
@@ -616,7 +664,14 @@ export class StateStore {
     payload: Record<string, unknown>,
   ): void {
     const ts = new Date().toISOString();
-    const payloadJson = JSON.stringify(payload);
+    // Every event carries the immutable task audit context so a standalone event
+    // page can be correlated without relying on mutable task summary fields.
+    const auditContext = this.getTask(runId)?.auditContext ?? null;
+    const enrichedPayload = auditContext
+      ? { ...payload, audit_context: auditContext }
+      : payload;
+    const safePayload = redactSensitiveValue(enrichedPayload) as Record<string, unknown>;
+    const payloadJson = JSON.stringify(safePayload);
     this.db
       .prepare(
         'INSERT INTO task_events (run_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?)',
@@ -625,7 +680,7 @@ export class StateStore {
 
     try {
       const { runDir } = this.ensureRunDirs(runId);
-      const line = JSON.stringify({ ts, event: eventType, ...payload }) + '\n';
+      const line = JSON.stringify({ ts, event: eventType, ...safePayload }) + '\n';
       fs.appendFileSync(path.join(runDir, 'events.jsonl'), line, 'utf8');
     } catch {
       // Non-fatal if run dir was externally cleaned
@@ -635,12 +690,15 @@ export class StateStore {
   public getEvents(
     runId: string,
     limit = 100,
+    afterId = 0,
   ): Array<{ id: number; ts: string; eventType: string; payload: Record<string, unknown> }> {
+    const safeLimit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(limit) ? limit : 100)));
+    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
     const rows = this.db
       .prepare(
-        'SELECT id, ts, event_type, payload_json FROM task_events WHERE run_id = ? ORDER BY id ASC LIMIT ?',
+        'SELECT id, ts, event_type, payload_json FROM task_events WHERE run_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
       )
-      .all(runId, limit) as unknown as Array<{
+      .all(runId, safeAfterId, safeLimit) as unknown as Array<{
       id: number;
       ts: string;
       event_type: string;
@@ -650,7 +708,7 @@ export class StateStore {
       id: Number(r.id),
       ts: r.ts,
       eventType: r.event_type,
-      payload: JSON.parse(r.payload_json) as Record<string, unknown>,
+      payload: redactSensitiveValue(JSON.parse(r.payload_json)) as Record<string, unknown>,
     }));
   }
 
@@ -666,7 +724,15 @@ export class StateStore {
     }
     const { artifactsDir } = this.ensureRunDirs(runId);
     const fullPath = path.join(artifactsDir, safeName);
-    const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+    const normalizedMime = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    const isTextMime = normalizedMime.startsWith('text/') || normalizedMime === 'application/json' || normalizedMime.endsWith('+json') || normalizedMime.endsWith('+xml') || ['application/xml', 'application/javascript', 'application/x-yaml', 'application/yaml', 'application/x-www-form-urlencoded'].includes(normalizedMime);
+    const shouldRedact = typeof content === 'string' || isTextMime;
+    const textContent = typeof content === 'string' ? content : content.toString('utf8');
+    const isJsonMime = normalizedMime === 'application/json' || normalizedMime.endsWith('+json');
+    const safeContent = !shouldRedact
+      ? content
+      : isJsonMime ? redactSensitiveJson(textContent) : redactSensitiveText(textContent);
+    const buf = typeof safeContent === 'string' ? Buffer.from(safeContent, 'utf8') : safeContent;
     await fsp.writeFile(fullPath, buf);
     const sha256 = createHash('sha256').update(buf).digest('hex');
 
@@ -704,10 +770,59 @@ export class StateStore {
       throw new Error(`Artifact path escapes run directory: ${artifactName}`);
     }
 
+    // Recover the original artifact MIME type when available. Older runs may have
+    // been written before writeArtifact() started redacting their text payloads.
+    if (!topLevelFiles.has(safeBase)) {
+      try {
+        const artifactsJson = this.getTask(runId)?.artifactsJson;
+        const entries = artifactsJson ? JSON.parse(artifactsJson) as unknown : [];
+        if (Array.isArray(entries)) {
+          const metadata = entries.find((entry) =>
+            entry && typeof entry === 'object' &&
+            ((entry as Record<string, unknown>)['name'] === safeBase ||
+              (entry as Record<string, unknown>)['relativePath'] === path.join('artifacts', safeBase)),
+          ) as Record<string, unknown> | undefined;
+          if (typeof metadata?.['mimeType'] === 'string') mimeType = metadata['mimeType'];
+        }
+      } catch {
+        // Fall back to conservative extension/top-level detection for legacy metadata.
+      }
+    }
+
     const stat = await fsp.stat(targetPath);
+    const extension = path.extname(safeBase).toLowerCase();
+    const normalizedMime = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    const isJson = normalizedMime === 'application/json' || normalizedMime.endsWith('+json') || extension === '.json';
+    const shouldRedact = topLevelFiles.has(safeBase) || TEXT_ARTIFACT_EXTENSIONS.has(extension) ||
+      isRedactableArtifactMime(mimeType);
+
+    if (shouldRedact) {
+      if (stat.size > MAX_TEXT_ARTIFACT_REDACTION_READ_BYTES) {
+        throw new Error(
+          `Text artifact '${safeBase}' exceeds the safe redaction read limit; refusing to return unsanitized content`,
+        );
+      }
+      const raw = await fsp.readFile(targetPath);
+      const source = raw.toString('utf8');
+      const safeText = isJson ? redactSensitiveJson(source) : redactSensitiveText(source);
+      const safeBuffer = Buffer.from(safeText, 'utf8');
+      const safeOffset = Math.max(0, Math.min(offset, safeBuffer.byteLength));
+      const safeLength = Math.max(0, Math.min(maxBytes, safeBuffer.byteLength - safeOffset));
+      const chunk = safeBuffer.subarray(safeOffset, safeOffset + safeLength);
+      return {
+        name: safeBase,
+        mimeType,
+        totalBytes: safeBuffer.byteLength,
+        offset: safeOffset,
+        returnedBytes: chunk.byteLength,
+        eof: safeOffset + chunk.byteLength >= safeBuffer.byteLength,
+        content: chunk.toString('utf8'),
+      };
+    }
+
+    // Binary artifacts retain bounded range reads without UTF-8 conversion.
     const safeOffset = Math.max(0, Math.min(offset, stat.size));
     const safeLength = Math.max(1, Math.min(maxBytes, stat.size - safeOffset));
-
     if (stat.size === 0 || safeOffset >= stat.size) {
       return {
         name: safeBase,

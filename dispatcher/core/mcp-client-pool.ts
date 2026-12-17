@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { PolicyViolationError } from './policy.js';
+import { isSensitiveEnvKey, registerSecretForRedaction } from './secret-hygiene.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 import type {
   McpDiscoveredTool,
@@ -312,6 +313,7 @@ export function interpolateEnvString(
         `Missing required environment variable '${varName}' referenced by MCP server configuration`,
       );
     }
+    if (isSensitiveEnvKey(varName)) registerSecretForRedaction(val);
     return val;
   });
 }
@@ -323,7 +325,9 @@ function interpolateRecord(
   if (!rec) return undefined;
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(rec)) {
-    out[k] = interpolateEnvString(v, envSource);
+    const resolved = interpolateEnvString(v, envSource);
+    if (isSensitiveEnvKey(k)) registerSecretForRedaction(resolved);
+    out[k] = resolved;
   }
   return out;
 }

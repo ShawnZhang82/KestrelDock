@@ -737,7 +737,9 @@ export class KestrelDockWebServer {
       if (method === 'POST' && pathname === '/api/dispatch') {
         const body = await readJsonBody(req);
         try {
-          const view = await this.dispatcher.dispatchTask(body);
+          const view = await this.dispatcher.dispatchTask(body, {
+            auditContext: { initiator: 'web_api', initiatorId: 'local-dashboard' },
+          });
           sendJson(res, 201, { task: view });
         } catch (err) {
           sendJson(res, 400, {
@@ -1263,6 +1265,21 @@ export class KestrelDockWebServer {
       if (method === 'GET' && streamMatch?.[1]) {
         const runId = decodeURIComponent(streamMatch[1]);
         this.handleTaskStreamSse(req, res, runId);
+        return;
+      }
+
+      // /api/tasks/:runId/events (append-only, cursor-paginated audit trail)
+      const auditEventsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/events$/);
+      if (method === 'GET' && auditEventsMatch?.[1]) {
+        const runId = decodeURIComponent(auditEventsMatch[1]);
+        const limit = Number(url.searchParams.get('limit') ?? '100');
+        const afterId = Number(url.searchParams.get('after_id') ?? '0');
+        const page = await this.dispatcher.getTaskEvents(runId, limit, afterId);
+        if (!page) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return;
+        }
+        sendJson(res, 200, page);
         return;
       }
 

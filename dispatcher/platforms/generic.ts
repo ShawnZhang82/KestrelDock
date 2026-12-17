@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { buildSafeSubprocessEnv } from '../core/secret-hygiene.js';
 import type {
   PlatformProvider,
   PreparedWorkspace,
@@ -19,40 +20,17 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-const SAFE_ENV_KEYS = new Set([
-  'PATH',
-  'HOME',
-  'USER',
-  'LOGNAME',
-  'SHELL',
-  'TERM',
-  'LANG',
-  'LC_ALL',
-  'LC_CTYPE',
-  'TMPDIR',
-  'TMP',
-  'TEMP',
-  'TZ',
-]);
-
 /**
- * Strip host secrets (cloud API keys, tokens, credentials) before spawning local workers.
+ * Platform workers share the central credential-safe environment builder.
+ * Only the standard runtime base variables and explicit non-secret overrides pass.
  */
 export function sanitizeWorkerEnv(
   overrides: Record<string, string> = {},
 ): Record<string, string> {
-  const clean: Record<string, string> = {};
-  for (const key of SAFE_ENV_KEYS) {
-    const val = process.env[key];
-    if (val !== undefined) {
-      clean[key] = val;
-    }
-  }
   return {
-    ...clean,
+    ...buildSafeSubprocessEnv(overrides),
     NO_COLOR: '1',
     CI: '1',
-    ...overrides,
   };
 }
 

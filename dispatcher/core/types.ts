@@ -659,6 +659,17 @@ export interface WorkerAdapter {
 // Task Persistence & Audit Records
 // ============================================================================
 
+export type TaskInitiator = 'local_api' | 'web_api' | 'mcp_client' | 'remote_mcp' | 'system';
+
+/** Trusted, non-secret context used to correlate append-only task audit events. */
+export interface TaskAuditContext {
+  correlationId: string;
+  initiator: TaskInitiator;
+  initiatorId: string | null;
+  originNodeId: string | null;
+  parentRunId: string | null;
+}
+
 export interface RunAuditRecord {
   role: string;
   roleConfigHash: string;
@@ -709,6 +720,8 @@ export interface TaskRecord {
   errorCode: string | null;
   errorMessage: string | null;
   auditJson: string | null;
+  /** Present for new tasks; null for legacy rows created before audit-context migration. */
+  auditContext?: TaskAuditContext | null;
   metricsJson: string | null;
   artifactsJson: string | null;
   approvalStatus: ApprovalStatus | null;

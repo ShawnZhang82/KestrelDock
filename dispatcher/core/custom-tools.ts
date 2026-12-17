@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { PolicyViolationError } from './policy.js';
+import { buildSafeSubprocessEnv, isSensitiveEnvKey } from './secret-hygiene.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -102,7 +103,7 @@ export function sanitizeUserEnv(
   for (const [k, v] of Object.entries(customEnv)) {
     const key = k.trim();
     if (!key || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
-    if (DANGEROUS_ENV_KEYS.has(key.toUpperCase())) continue;
+    if (DANGEROUS_ENV_KEYS.has(key.toUpperCase()) || isSensitiveEnvKey(key)) continue;
     safe[key] = String(v ?? '');
   }
   return safe;
@@ -136,7 +137,7 @@ export async function runBoundedSubprocess(params: {
   return new Promise<ProcessRunResult>((resolve) => {
     const child = spawn(params.command, params.args, {
       cwd: params.cwd,
-      env: { ...process.env, ...(params.env ?? {}) },
+      env: buildSafeSubprocessEnv(params.env ?? {}),
       detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
     });

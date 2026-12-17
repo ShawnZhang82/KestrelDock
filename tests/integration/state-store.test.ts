@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import type { WorkspaceProvider } from '../../dispatcher/core/types.js';
@@ -49,7 +50,96 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.ok(fs.existsSync(path.join(tmpDir, 'runs', 'run_test_1', 'events.jsonl')));
 
     const events = store.getEvents('run_test_1');
-    assert.equal(events.length, 5);
+    assert.equal(events.length, 6);
+    assert.equal(events.at(-1)?.eventType, 'task_outcome');
+    assert.equal(events.at(-1)?.payload['outcome'], 'succeeded');
+  });
+
+  it('persists immutable audit context on append-only events and cursor-paginates them', () => {
+    const auditContext = {
+      correlationId: 'trace-test-12345678',
+      initiator: 'web_api' as const,
+      initiatorId: 'local-dashboard',
+      originNodeId: 'kdk-hub',
+      parentRunId: null,
+    };
+    const created = store.createTask({
+      runId: 'run_audit_context',
+      batchId: null,
+      role: 'tool_runner',
+      task: 'Audit correlation test',
+      requestJson: JSON.stringify({ role: 'tool_runner', task: 'Audit correlation test' }),
+      affinityKey: 'base:tool_runner:live',
+      priority: 0,
+      auditContext,
+      maxRetries: 0,
+      timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+    assert.deepEqual(created.auditContext, auditContext);
+    store.appendEvent('run_audit_context', 'dispatch_admitted', { decision: 'allowed', role: 'tool_runner' });
+    store.transitionStatus('run_audit_context', 'preparing');
+    store.transitionStatus('run_audit_context', 'running');
+    store.transitionStatus('run_audit_context', 'succeeded');
+
+    const firstPage = store.getEvents('run_audit_context', 2, 0);
+    const secondPage = store.getEvents('run_audit_context', 2, firstPage.at(-1)?.id ?? 0);
+    const thirdPage = store.getEvents('run_audit_context', 10, secondPage.at(-1)?.id ?? 0);
+    const events = [...firstPage, ...secondPage, ...thirdPage];
+    assert.equal(events[0]?.eventType, 'audit_context_established');
+    assert.equal(events.at(-1)?.eventType, 'task_outcome');
+    assert.equal(events.at(-1)?.payload['outcome'], 'succeeded');
+    assert.ok(events.every((event) =>
+      JSON.stringify(event.payload['audit_context']) === JSON.stringify(auditContext),
+    ));
+    assert.equal(new Set(events.map((event) => event.id)).size, events.length);
+    assert.ok(events.every((event, index) => index === 0 || event.id > events[index - 1]!.id));
+    assert.ok(events.every((event) => typeof event.ts === 'string'));
+  });
+
+  it('adds audit context metadata when opening a pre-P10.4 SQLite schema', () => {
+    const dbPath = path.join(tmpDir, 'state.sqlite');
+    store.createTask({
+      runId: 'run_legacy_before_audit_context',
+      batchId: null,
+      role: 'scout',
+      task: 'Legacy task',
+      requestJson: '{}',
+      affinityKey: 'base:scout:live',
+      priority: 0,
+      maxRetries: 0,
+      timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+    store.close();
+
+    const legacyDb = new DatabaseSync(dbPath);
+    legacyDb.exec('ALTER TABLE tasks DROP COLUMN audit_context_json');
+    legacyDb.close();
+
+    store = new StateStore(dbPath, path.join(tmpDir, 'runs'));
+    assert.equal(store.getTask('run_legacy_before_audit_context')?.auditContext, null);
+    const auditContext = {
+      correlationId: 'post-migration-trace-12345678',
+      initiator: 'mcp_client' as const,
+      initiatorId: 'local-stdio',
+      originNodeId: 'kdk-hub',
+      parentRunId: null,
+    };
+    const migrated = store.createTask({
+      runId: 'run_after_audit_migration',
+      batchId: null,
+      role: 'scout',
+      task: 'New task after migration',
+      requestJson: '{}',
+      affinityKey: 'base:scout:live',
+      priority: 0,
+      auditContext,
+      maxRetries: 0,
+      timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+    assert.deepEqual(migrated.auditContext, auditContext);
   });
 
   it('paginates artifacts and blocks path traversal', async () => {
@@ -158,5 +248,94 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.equal(task?.status, 'failed');
     assert.equal(task?.errorCode, 'dispatcher_restarted');
     assert.equal(task?.worktreePath, null);
+  });
+
+  it('redacts credentials before persisting text artifacts', async () => {
+    const source = [
+      'Authorization: Bearer artifact-token-value-123456',
+      '{"api_key":"artifact-api-key-value-123456"}',
+      'https://user:artifact-password-123456@example.invalid/path',
+    ].join('\\n');
+    const artifact = await store.writeArtifact('run_redacted_artifact', 'diagnostic.log', source, 'text/plain; charset=utf-8');
+    const saved = await store.readArtifactChunk('run_redacted_artifact', artifact.name);
+    assert.ok(!saved.content.includes('artifact-token-value-123456'));
+    assert.ok(!saved.content.includes('artifact-api-key-value-123456'));
+    assert.ok(!saved.content.includes('artifact-password-123456'));
+    assert.ok(saved.content.includes('[REDACTED]'));
+  });
+
+  it('redacts legacy text artifacts before returning paginated reads', async () => {
+    const runId = 'run_legacy_redacted_artifact';
+    const original = [
+      'Authorization: Bearer legacy-artifact-token-123456789',
+      '{"api_key":"legacy-api-key-123456789"}',
+      'https://user:legacy-password-123456789@example.invalid/private',
+    ].join(String.fromCharCode(10));
+    const entry = await store.writeArtifact(runId, 'legacy.log', 'placeholder', 'text/plain; charset=utf-8');
+    const legacyPath = path.join(tmpDir, 'runs', runId, entry.relativePath);
+    // Simulate an artifact written by a pre-P10.3 version before read-time redaction existed.
+    fs.writeFileSync(legacyPath, original, 'utf8');
+
+    let offset = 0;
+    let totalBytes = Number.POSITIVE_INFINITY;
+    let content = '';
+    while (offset < totalBytes) {
+      const chunk = await store.readArtifactChunk(runId, entry.name, offset, 24);
+      content += chunk.content;
+      totalBytes = chunk.totalBytes;
+      offset += chunk.returnedBytes;
+      if (chunk.eof) break;
+    }
+
+    assert.equal(Buffer.byteLength(content), totalBytes);
+    assert.ok(!content.includes('legacy-artifact-token-123456789'));
+    assert.ok(!content.includes('legacy-api-key-123456789'));
+    assert.ok(!content.includes('legacy-password-123456789'));
+    assert.ok(content.includes('[REDACTED]'));
+
+    const legacyRequestPath = path.join(tmpDir, 'runs', runId, 'request.json');
+    fs.writeFileSync(legacyRequestPath, JSON.stringify({ authorization: 'Bearer legacy-request-token-123456789' }), 'utf8');
+    const requestChunk = await store.readArtifactChunk(runId, 'request.json');
+    assert.ok(!requestChunk.content.includes('legacy-request-token-123456789'));
+    assert.equal(JSON.parse(requestChunk.content).authorization, '[REDACTED]');
+  });
+
+  it('redacts task requests, results, events and approval notes before persistence', () => {
+    const secret = 'persistent-secret-value-123456';
+    const runId = 'run_redacted_persistence';
+    store.createTask({
+      runId,
+      batchId: null,
+      role: 'tool_runner',
+      task: `Inspect api_key: ${secret}`,
+      requestJson: JSON.stringify({ role: 'tool_runner', tool_args: { api_key: secret } }),
+      affinityKey: 'base:tool_runner:live',
+      priority: 0,
+      maxRetries: 0,
+      timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+
+    const requestFile = fs.readFileSync(path.join(tmpDir, 'runs', runId, 'request.json'), 'utf8');
+    assert.ok(!requestFile.includes(secret));
+    assert.ok(!JSON.stringify(store.getTask(runId)).includes(secret));
+
+    store.transitionStatus(runId, 'failed', {
+      summary: `Authorization: Bearer ${secret}`,
+      result: { message: `password: ${secret}` },
+      errorMessage: `client_secret=${secret}`,
+    });
+    store.appendEvent(runId, 'credential_probe', { token: secret, note: `secret: ${secret}` });
+    store.updateApproval(runId, 'approved', `password: ${secret}`);
+
+    const resultFile = fs.readFileSync(path.join(tmpDir, 'runs', runId, 'result.json'), 'utf8');
+    const eventsFile = fs.readFileSync(path.join(tmpDir, 'runs', runId, 'events.jsonl'), 'utf8');
+    const storedTask = store.getTask(runId);
+    const events = store.getEvents(runId);
+    for (const serialized of [requestFile, resultFile, eventsFile, JSON.stringify(storedTask), JSON.stringify(events)]) {
+      assert.ok(!serialized.includes(secret));
+    }
+    assert.ok(!storedTask?.approvalNote?.includes(secret));
+    assert.ok(resultFile.includes('[REDACTED]'));
   });
 });

@@ -49,6 +49,8 @@ function errorResult(
 export interface McpServerOptions {
   readOnly?: boolean;
   allowedWorkspaces?: string[];
+  /** Trusted identity and correlation context supplied by the local MCP/HTTP gateway. */
+  auditContext?: import('./types.js').TaskAuditContext | Partial<import('./types.js').TaskAuditContext>;
 }
 
 export function buildMcpToolDefinitions(
@@ -455,6 +457,20 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'get_task_events',
+      description: 'Read append-only task audit events in ascending ID order using cursor pagination. Each event includes the immutable audit context when available.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+          after_id: { type: 'integer', minimum: 0, default: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+        },
+      },
+    },
+    {
       name: 'list_tasks',
       description: 'List tasks filtered optionally by batch_id, role, or status.',
       inputSchema: {
@@ -776,6 +792,7 @@ export function createKestrelDockMcpServer(
           const view = await dispatcher.dispatchTask(args, {
             readOnlyMode: options.readOnly,
             allowedWorkspaces: options.allowedWorkspaces,
+            auditContext: options.auditContext ?? { initiator: 'mcp_client' },
           });
           return jsonText(view);
         }
@@ -787,6 +804,7 @@ export function createKestrelDockMcpServer(
           const res = await dispatcher.dispatchBatch(tasks as unknown[], batchId, {
             readOnlyMode: options.readOnly,
             allowedWorkspaces: options.allowedWorkspaces,
+            auditContext: options.auditContext ?? { initiator: 'mcp_client' },
           });
           return jsonText(res);
         }
@@ -811,6 +829,18 @@ export function createKestrelDockMcpServer(
           const task = await dispatcher.getTaskAsync(runId);
           if (!task) return errorResult('not_found', `Task not found: ${runId}`);
           return jsonText(task);
+        }
+
+        case 'get_task_events': {
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+          if (!runId) return errorResult('invalid_request', 'Missing run_id');
+          const page = await dispatcher.getTaskEvents(
+            runId,
+            typeof args['limit'] === 'number' ? args['limit'] : 100,
+            typeof args['after_id'] === 'number' ? args['after_id'] : 0,
+          );
+          if (!page) return errorResult('not_found', `Task not found: ${runId}`);
+          return jsonText(page);
         }
 
         case 'list_tasks': {

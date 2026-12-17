@@ -1,3 +1,4 @@
+import { registerSecretForRedaction } from '../core/secret-hygiene.js';
 import type {
   BackendCapabilities,
   BackendConfig,
@@ -54,6 +55,7 @@ export class OpenAICompatBackend implements InferenceBackend {
   protected readonly healthPath: string;
 
   constructor(name: string, config: BackendConfig) {
+    registerSecretForRedaction(config.api_key);
     this.name = name;
     this.driver = config.driver;
     this.baseUrl = config.base_url.replace(/\/+$/, '');

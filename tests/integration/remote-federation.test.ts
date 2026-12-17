@@ -432,17 +432,38 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     assert.equal(cluster.nodes.length, 2);
     assert.ok(cluster.nodes.every((n) => n.online));
 
-    // 2. Explicit remote dispatch to gpu-a + federated getTaskAsync + getArtifact
+    // 2. Explicit remote dispatch preserves a single trusted correlation context across Hub -> Worker.
+    const auditCorrelationId = 'coord-trace-2026-12-18';
     const remoteView = await coord.dispatchTask({
       role: 'copywriting/drafter',
       target_node: 'gpu-a',
       task: 'Draft release note on remote GPU node',
       wait_seconds: 10,
+    }, {
+      auditContext: {
+        correlationId: auditCorrelationId,
+        initiator: 'web_api',
+        initiatorId: 'coord-dashboard-test',
+        originNodeId: coord.nodeFederation.localNodeId,
+      },
     });
     assert.equal(remoteView.status, 'succeeded');
     assert.equal(remoteView.node_id, 'gpu-a');
     assert.ok(parseFederatedRunId(remoteView.run_id)?.nodeId === 'gpu-a');
     assert.equal(remoteView.result?.['summary'], 'Executed on gpu-a');
+    assert.equal(remoteView.audit_context?.correlationId, auditCorrelationId);
+    assert.equal(remoteView.audit_context?.initiator, 'remote_mcp');
+    assert.equal(remoteView.audit_context?.originNodeId, coord.nodeFederation.localNodeId);
+    assert.ok(typeof remoteView.audit_context?.initiatorId === 'string' && remoteView.audit_context.initiatorId.length > 0);
+
+    const remoteEvents = await coord.getTaskEvents(remoteView.run_id, 100, 0);
+    assert.ok(remoteEvents);
+    assert.equal(remoteEvents.audit_context?.correlationId, auditCorrelationId);
+    assert.ok(remoteEvents.events.some((event) => event.eventType === 'dispatch_admitted'));
+    assert.ok(remoteEvents.events.some((event) => event.eventType === 'task_outcome'));
+    assert.ok(remoteEvents.events.every((event) =>
+      (event.payload['audit_context'] as Record<string, unknown> | undefined)?.['correlationId'] === auditCorrelationId,
+    ));
 
     const fetched = await coord.getTaskAsync(remoteView.run_id);
     assert.equal(fetched?.run_id, remoteView.run_id);

@@ -280,14 +280,18 @@ export class HybridTwoStageAdapter implements WorkerAdapter {
 
         child.on('error', (err) => {
           ctx.signal.removeEventListener('abort', onAbort);
-          logStream.end();
-          reject(err);
+          void logStream.endAndWait().then(
+            () => reject(err),
+            (logError: unknown) => reject(new AggregateError([err, logError], 'Worker and log stream failed')),
+          );
         });
 
         child.on('close', (code, signal) => {
           ctx.signal.removeEventListener('abort', onAbort);
-          logStream.end();
-          resolve({ code: code ?? 1, signal });
+          void logStream.endAndWait().then(
+            () => resolve({ code: code ?? 1, signal }),
+            reject,
+          );
         });
       },
     ));

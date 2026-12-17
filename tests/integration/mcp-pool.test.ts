@@ -11,6 +11,7 @@ import {
   McpClientPool,
 } from '../../dispatcher/core/mcp-client-pool.js';
 import { PolicyViolationError } from '../../dispatcher/core/policy.js';
+import { redactSensitiveText } from '../../dispatcher/core/secret-hygiene.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import type { ChatCompletionRequest, InferenceBackend } from '../../dispatcher/core/types.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
@@ -212,6 +213,7 @@ describe('Global MCP Client Pool, Tool Allowlists, Multi-Turn Calling & Web UI',
       MY_SECRET_KEY: 'top-secret-123',
     });
     assert.equal(out, 'Bearer top-secret-123');
+    assert.equal(redactSensitiveText('captured=' + out), 'captured=Bearer [REDACTED]');
     assert.throws(
       () => interpolateEnvString('Bearer ${MISSING_VAR}', {}),
       /Missing required environment variable 'MISSING_VAR'/,

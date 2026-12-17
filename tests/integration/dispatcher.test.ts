@@ -92,14 +92,43 @@ describe('KestrelDockDispatcher integration', () => {
     );
     await dispatcher.init();
 
+    const expectedAuditContext = {
+      correlationId: 'local-dispatch-trace-12345678',
+      initiator: 'web_api' as const,
+      initiatorId: 'dashboard-test',
+      originNodeId: 'kdk-hub',
+      parentRunId: null,
+    };
     const view = await dispatcher.dispatchTask({
       role: 'tool_runner',
       task: 'Snapshot repository files',
       inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
       wait_seconds: 10,
-    });
+    }, { auditContext: expectedAuditContext });
 
     assert.equal(view.status, 'succeeded');
+    assert.deepEqual(view.audit_context, expectedAuditContext);
+    const auditPage = await dispatcher.getTaskEvents(view.run_id, 2, 0);
+    assert.ok(auditPage);
+    assert.equal(auditPage.has_more, true);
+    const auditPage2 = await dispatcher.getTaskEvents(view.run_id, 100, auditPage.next_after_id);
+    assert.ok(auditPage2);
+    assert.equal(auditPage2.has_more, false);
+    const auditEvents = [...auditPage.events, ...auditPage2.events];
+    assert.ok(auditEvents.some((event) => event.eventType === 'dispatch_admitted'));
+    assert.ok(auditEvents.some((event) => event.eventType === 'task_outcome'));
+    const toolActionStarted = auditEvents.find((event) => event.eventType === 'tool_action_started');
+    const toolActionCompleted = auditEvents.find((event) => event.eventType === 'tool_action_completed');
+    assert.equal(toolActionStarted?.payload['tool'], 'repo_snapshot');
+    assert.equal(toolActionCompleted?.payload['tool'], 'repo_snapshot');
+    assert.equal(toolActionCompleted?.payload['ok'], true);
+    assert.equal(toolActionCompleted?.payload['permissionTier'], 'admin');
+    assert.ok(!JSON.stringify(toolActionStarted?.payload).includes('tool_args'));
+    assert.equal(new Set(auditEvents.map((event) => event.id)).size, auditEvents.length);
+    assert.ok(auditEvents.every((event, index) => index === 0 || event.id > auditEvents[index - 1]!.id));
+    assert.ok(auditEvents.every((event) =>
+      (event.payload['audit_context'] as Record<string, unknown> | undefined)?.['correlationId'] === expectedAuditContext.correlationId,
+    ));
     assert.equal(view.metrics?.modelCalls, 0);
     assert.equal(view.result?.['tool'], 'repo_snapshot');
     assert.equal(view.result?.['ok'], true);
