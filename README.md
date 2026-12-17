@@ -1,4 +1,8 @@
-# KestrelDock
+<p align="center">
+  <img src="./assets/kestreldock-icon.svg" alt="KestrelDock" width="88" height="88" />
+</p>
+
+<h1 align="center">KestrelDock</h1>
 
 <p align="center">
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
