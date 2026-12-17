@@ -389,19 +389,32 @@ export class PiWorkerAdapter implements WorkerAdapter {
       throw new Error('Worker execution aborted');
     }
 
-    if (exitResult.code !== 0 && !finalAssistantText) {
-      const stderrSummary = stderrChunks.join('').trim().slice(0, 500);
-      throw new Error(
-        `pi worker exited with code ${exitResult.code ?? 'null'} (signal ${exitResult.signal ?? 'none'})${maxTurnsExceeded ? ' [max_turns_exceeded]' : ''}: ${stderrSummary}`,
-      );
-    }
-
     const reportArtifact = await this.stateStore.writeArtifact(
       ctx.runId,
       'report.md',
       finalAssistantText || '(empty assistant response)',
       'text/markdown; charset=utf-8',
     );
+
+    if (maxTurnsExceeded) {
+      throw new Error(
+        `pi worker exceeded max_turns (${ctx.role.max_turns}) before completing final response [max_turns_exceeded]`,
+      );
+    }
+
+    if (!finalAssistantText.trim()) {
+      const stderrSummary = stderrChunks.join('').trim().slice(0, 500);
+      throw new Error(
+        `pi worker produced an empty assistant response (exit=${exitResult.code ?? 'null'}, signal=${exitResult.signal ?? 'none'})${stderrSummary ? `: ${stderrSummary}` : ''}`,
+      );
+    }
+
+    if (exitResult.code !== 0 && !finalAssistantText) {
+      const stderrSummary = stderrChunks.join('').trim().slice(0, 500);
+      throw new Error(
+        `pi worker exited with code ${exitResult.code ?? 'null'} (signal ${exitResult.signal ?? 'none'}): ${stderrSummary}`,
+      );
+    }
 
     const cacheHitRatio =
       promptTokens > 0 ? Number((cachedTokens / promptTokens).toFixed(4)) : 0;

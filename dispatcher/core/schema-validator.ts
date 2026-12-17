@@ -1,6 +1,100 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Ajv, type ValidateFunction } from 'ajv';
 import addFormats from 'ajv-formats';
 import type { CapabilityBinding, InferenceBackend, InferenceUsage } from './types.js';
+
+export const EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER = '(empty assistant response)';
+
+export function isEmptyWorkerOutput(rawText: string): boolean {
+  const trimmed = rawText.trim();
+  if (!trimmed) return true;
+  return trimmed === EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER;
+}
+
+/**
+ * Extracts repository-relative paths referenced in a git diff bundle
+ * (so deleted/renamed paths in a diff do not trigger false grounding failures).
+ */
+export function extractMentionedDiffPaths(diffText?: string): Set<string> {
+  const out = new Set<string>();
+  if (!diffText) return out;
+  const regex = /^(?:diff --git a\/(.+?) b\/(.+)|---\s+a\/(.+)|\+\+\+\s+b\/(.+))$/gm;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(diffText)) !== null) {
+    for (let i = 1; i <= 4; i++) {
+      const candidate = match[i]?.trim();
+      if (candidate && candidate !== '/dev/null') {
+        out.add(normalizeRelativePath(candidate));
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeRelativePath(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^`+|`+$/g, '')
+    .replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?:-\d+)?(?::\d+)?)$/, '')
+    .replace(/^\.\//, '')
+    .replace(/\\/g, '/');
+}
+
+/**
+ * Verifies that file paths cited in `checked_files` and `findings[].path`
+ * actually exist inside `workspacePath` (or appear in `allowedExtraPaths`, e.g., deleted diff files).
+ */
+export function validateWorkspaceGroundedPaths(params: {
+  data: Record<string, unknown>;
+  workspacePath: string;
+  allowedExtraPaths?: Set<string>;
+}): string[] {
+  const { data, workspacePath, allowedExtraPaths } = params;
+  const resolvedRoot = path.resolve(workspacePath);
+  const errors: string[] = [];
+  const seenInvalid = new Set<string>();
+
+  const checkPath = (fieldLabel: string, rawValue: unknown): void => {
+    if (typeof rawValue !== 'string') return;
+    const normalized = normalizeRelativePath(rawValue);
+    if (!normalized) return;
+
+    if (allowedExtraPaths?.has(normalized)) return;
+
+    const abs = path.isAbsolute(normalized)
+      ? path.resolve(normalized)
+      : path.resolve(resolvedRoot, normalized);
+    const insideWorkspace =
+      abs === resolvedRoot || abs.startsWith(resolvedRoot + path.sep);
+
+    if (!insideWorkspace || !fs.existsSync(abs)) {
+      const dedupeKey = `${fieldLabel}:${normalized}`;
+      if (!seenInvalid.has(dedupeKey)) {
+        seenInvalid.add(dedupeKey);
+        errors.push(
+          `Grounded path check failed: ${fieldLabel} '${rawValue}' does not exist in workspace`,
+        );
+      }
+    }
+  };
+
+  if (Array.isArray(data['checked_files'])) {
+    for (const entry of data['checked_files']) {
+      checkPath('checked_files', entry);
+    }
+  }
+
+  if (Array.isArray(data['findings'])) {
+    for (const item of data['findings']) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        checkPath('findings[].path', (item as Record<string, unknown>)['path']);
+      }
+    }
+  }
+
+  return errors;
+}
 
 export interface SchemaValidationResult {
   valid: boolean;
@@ -122,6 +216,14 @@ export class ResultSchemaValidator {
       if (check.valid) {
         return { valid: true, data: check.data, usedExtractor: false };
       }
+    }
+
+    if (isEmptyWorkerOutput(rawText)) {
+      return {
+        valid: false,
+        errors: ['Worker produced an empty report; refusing schema extraction'],
+        usedExtractor: false,
+      };
     }
 
     const directCandidate = this.tryExtractJsonFromText(rawText);

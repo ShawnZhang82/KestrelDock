@@ -41,7 +41,7 @@ capability_bindings:
     adapter: null
     reasoning_mode: "medium"
     max_context_tokens: 32768
-    max_output_tokens: 4096
+    max_output_tokens: 8192
 
   general_research:
     backend: local_primary

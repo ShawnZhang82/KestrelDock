@@ -42,7 +42,7 @@ capability_bindings:
     reasoning_mode: "medium"
     thinking_budget: 4096
     max_context_tokens: 65536
-    max_output_tokens: 4096
+    max_output_tokens: 8192
 
   general_research:
     backend: local_primary

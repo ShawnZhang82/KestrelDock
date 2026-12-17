@@ -32,7 +32,11 @@ import { ProjectManager } from './project-manager.js';
 import { RoleRegistry } from './registry.js';
 import { RoleManager } from './role-manager.js';
 import { QueueBackpressureError, TaskScheduler } from './scheduler.js';
-import { ResultSchemaValidator } from './schema-validator.js';
+import {
+  extractMentionedDiffPaths,
+  ResultSchemaValidator,
+  validateWorkspaceGroundedPaths,
+} from './schema-validator.js';
 import { StateStore, type ArtifactChunk, type ListTasksFilter } from './state-store.js';
 import { isBackendUnavailableError, runZeroModelFallback } from './zero-model-fallback.js';
 import type {
@@ -1498,6 +1502,29 @@ export class KestrelDockDispatcher {
             : undefined,
         signal,
       });
+
+      // Grounding check: for LLM-generated reviewer/scout outputs, reject fabricated/hallucinated file paths
+      const isRepoGroundedRole =
+        role.name === 'reviewer' ||
+        role.name === 'scout' ||
+        role.result_schema.endsWith('reviewer-result.json') ||
+        role.result_schema.endsWith('scout-result.json');
+      if (validation.valid && validation.data && !preParsed && isRepoGroundedRole) {
+        const diffMentionedPaths = extractMentionedDiffPaths(prePipelineSummaryText);
+        const groundingErrors = validateWorkspaceGroundedPaths({
+          data: validation.data,
+          workspacePath: workspace.workdir,
+          allowedExtraPaths: diffMentionedPaths,
+        });
+        if (groundingErrors.length > 0) {
+          validation.valid = false;
+          validation.errors = groundingErrors;
+          this.stateStore.appendEvent(runId, 'grounding_validation_failed', {
+            role: role.name,
+            errors: groundingErrors,
+          });
+        }
+      }
 
       const validateMs = Date.now() - validateStart;
 

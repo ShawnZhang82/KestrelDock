@@ -2,6 +2,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { PolicyViolationError } from '../core/policy.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
+import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
 import type { StateStore } from '../core/state-store.js';
 import {
   buildWorkspaceToolDefinitions,
@@ -213,16 +214,51 @@ export class GenericAgentAdapter implements WorkerAdapter {
     let turnsExecuted = 0;
     let imageCounter = 0;
 
+    const runSynthesisCall = async (
+      reason: string,
+      promptText: string,
+    ): Promise<string> => {
+      messages.push({ role: 'user', content: promptText });
+      const synth = await ctx.backend!.chatCompletion(
+        {
+          model: ctx.capability!.model_id,
+          messages,
+          reasoningMode: 'off',
+          maxTokens: ctx.capability!.max_output_tokens,
+          temperature: 0.1,
+        },
+        ctx.signal,
+      );
+      totalModelCalls += 1;
+      lastModel = synth.model;
+      totalPromptTokens += synth.usage.promptTokens;
+      totalCompletionTokens += synth.usage.completionTokens;
+      totalCachedTokens += synth.usage.cachedTokens;
+      totalReasoningTokens += synth.usage.reasoningTokens;
+      if (firstTtftMs === undefined && synth.usage.ttftMs !== undefined) {
+        firstTtftMs = synth.usage.ttftMs;
+      }
+      if (synth.usage.tokPerSec !== undefined) {
+        lastTokPerSec = synth.usage.tokPerSec;
+      }
+      const synthLog = `[generic_agent] synth reason=${reason} model=${synth.model} prompt=${synth.usage.promptTokens} cached=${synth.usage.cachedTokens} completion=${synth.usage.completionTokens} reasoning=${synth.usage.reasoningTokens} finish=${synth.finishReason ?? 'unknown'} content_chars=${synth.content.trim().length}\n`;
+      await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), synthLog, 'utf8');
+      return synth.content;
+    };
+
     for (let turn = 1; turn <= maxTurns; turn++) {
       turnsExecuted = turn;
+      const isForcedFinalTurn = Boolean(openAiTools) && maxTurns >= 2 && turn === maxTurns;
+      const turnTools = isForcedFinalTurn ? undefined : openAiTools;
+      const turnReasoningMode = isForcedFinalTurn ? 'off' : ctx.capability.reasoning_mode;
       const resp = await ctx.backend.chatCompletion(
         {
           model: ctx.capability.model_id,
           messages,
-          tools: openAiTools,
-          toolChoice: openAiTools ? 'auto' : undefined,
-          reasoningMode: ctx.capability.reasoning_mode,
-          thinkingBudget: ctx.capability.thinking_budget,
+          tools: turnTools,
+          toolChoice: turnTools ? 'auto' : undefined,
+          reasoningMode: turnReasoningMode,
+          thinkingBudget: turnReasoningMode === 'off' ? undefined : ctx.capability.thinking_budget,
           maxTokens: ctx.capability.max_output_tokens,
           temperature: 0.1,
         },
@@ -242,11 +278,22 @@ export class GenericAgentAdapter implements WorkerAdapter {
         lastTokPerSec = resp.usage.tokPerSec;
       }
 
-      const logLine = `[generic_agent] turn=${turn}/${maxTurns} model=${resp.model} prompt=${resp.usage.promptTokens} cached=${resp.usage.cachedTokens} completion=${resp.usage.completionTokens} tool_calls=${resp.toolCalls?.length ?? 0}\n`;
+      const logLine = `[generic_agent] turn=${turn}/${maxTurns} model=${resp.model} prompt=${resp.usage.promptTokens} cached=${resp.usage.cachedTokens} completion=${resp.usage.completionTokens} reasoning=${resp.usage.reasoningTokens} finish=${resp.finishReason ?? 'unknown'} tool_calls=${resp.toolCalls?.length ?? 0}${isForcedFinalTurn ? ' forced_synthesis=true' : ''}\n`;
       await fsp.appendFile(path.join(ctx.runDir, 'worker.log'), logLine, 'utf8');
 
-      if (!resp.toolCalls || resp.toolCalls.length === 0 || !openAiTools) {
+      if (!resp.toolCalls || resp.toolCalls.length === 0 || !turnTools) {
         finalContent = resp.content;
+        if (
+          !finalContent.trim() &&
+          (resp.finishReason === 'length' ||
+            Boolean(resp.reasoningContent) ||
+            turnReasoningMode !== 'off')
+        ) {
+          finalContent = await runSynthesisCall(
+            'empty_after_reasoning',
+            'Your previous response contained no final text output (likely due to reasoning token exhaustion). Output your concise, complete final report directly now with no extra commentary.',
+          );
+        }
         break;
       }
 
@@ -400,40 +447,42 @@ export class GenericAgentAdapter implements WorkerAdapter {
         });
       }
 
-      // If we hit maxTurns while still executing tool calls, ask for a final synthesis without tools
-      if (turn === maxTurns) {
+      // Before entering the final turn (where tools are disabled), explicitly instruct synthesis
+      if (maxTurns >= 2 && turn === maxTurns - 1) {
         messages.push({
           role: 'user',
           content:
-            'You have reached the maximum tool-call turns. Synthesize your final report now based on all gathered tool outputs.',
+            'You have reached the tool-call turn limit. Do NOT call any more tools. Synthesize your final report now based on all gathered tool outputs.',
         });
-        const synth = await ctx.backend.chatCompletion(
-          {
-            model: ctx.capability.model_id,
-            messages,
-            reasoningMode: ctx.capability.reasoning_mode,
-            thinkingBudget: ctx.capability.thinking_budget,
-            maxTokens: ctx.capability.max_output_tokens,
-            temperature: 0.1,
-          },
-          ctx.signal,
+      }
+
+      // Fallback for maxTurns === 1 when the only turn requested tool calls
+      if (turn === maxTurns) {
+        finalContent = await runSynthesisCall(
+          'max_turns_reached',
+          'You have reached the maximum tool-call turns. Synthesize your final report now based on all gathered tool outputs.',
         );
-        totalModelCalls += 1;
-        lastModel = synth.model;
-        totalPromptTokens += synth.usage.promptTokens;
-        totalCompletionTokens += synth.usage.completionTokens;
-        totalCachedTokens += synth.usage.cachedTokens;
-        totalReasoningTokens += synth.usage.reasoningTokens;
-        finalContent = synth.content;
       }
     }
 
     const reportArtifact = await this.stateStore.writeArtifact(
       ctx.runId,
       'report.md',
-      finalContent || '(empty assistant response)',
+      finalContent.trim() || EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER,
       'text/markdown; charset=utf-8',
     );
+
+    if (!finalContent.trim()) {
+      ctx.onEvent({
+        type: 'generic_agent_empty_response',
+        model: lastModel,
+        turns: turnsExecuted,
+        toolCalls: totalToolCalls,
+      });
+      throw new Error(
+        `Worker returned empty assistant response after ${turnsExecuted} turn(s) (possible reasoning token exhaustion or max_turns limit)`,
+      );
+    }
 
     const cacheHitRatio =
       totalPromptTokens > 0
