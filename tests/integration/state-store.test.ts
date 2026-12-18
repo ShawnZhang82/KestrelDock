@@ -449,4 +449,127 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.ok(!storedTask?.approvalNote?.includes(secret));
     assert.ok(resultFile.includes('[REDACTED]'));
   });
+
+  it('stamps trusted event metadata with the configured node id in SQLite and events.jsonl', () => {
+    const nodeIdStore = new StateStore(
+      path.join(tmpDir, 'node-alpha.sqlite'),
+      path.join(tmpDir, 'runs-node-alpha'),
+      { nodeId: 'node-alpha' },
+    );
+    try {
+      nodeIdStore.createTask({
+        runId: 'run_node_alpha',
+        batchId: null,
+        role: 'scout',
+        task: 'Node metadata test',
+        requestJson: '{}',
+        affinityKey: 'base:scout:live',
+        priority: 0,
+        maxRetries: 0,
+        timeoutSeconds: 30,
+        sourceWorkspace: tmpDir,
+      });
+      nodeIdStore.appendEvent('run_node_alpha', 'node_metadata_probe', { detail: 'fixed' });
+
+      const event = nodeIdStore.getEvents('run_node_alpha')
+        .find((entry) => entry.eventType === 'node_metadata_probe');
+      assert.ok(event);
+      const mirrorLine = fs
+        .readFileSync(path.join(tmpDir, 'runs-node-alpha', 'run_node_alpha', 'events.jsonl'), 'utf8')
+        .trim()
+        .split(String.fromCharCode(10))
+        .map((line) => JSON.parse(line))
+        .find((entry: { event?: string }) => entry.event === 'node_metadata_probe');
+      assert.ok(mirrorLine);
+      for (const key of ['schema_version', 'run_id', 'node_id', 'correlation_id', 'agent_id']) {
+        assert.deepEqual(mirrorLine[key], event.payload[key], `mismatch for ${key}`);
+      }
+      assert.equal(event.payload['schema_version'], 1);
+      assert.equal(event.payload['run_id'], 'run_node_alpha');
+      assert.equal(event.payload['node_id'], 'node-alpha');
+      assert.equal(event.payload['correlation_id'], null);
+      assert.equal(event.payload['agent_id'], null);
+    } finally {
+      nodeIdStore.close();
+    }
+  });
+
+  it('defaults node_id to null when no nodeId is configured', () => {
+    const plainStore = new StateStore(
+      path.join(tmpDir, 'plain-node.sqlite'),
+      path.join(tmpDir, 'runs-plain-node'),
+    );
+    try {
+      plainStore.createTask({
+        runId: 'run_plain_node',
+        batchId: null,
+        role: 'scout',
+        task: 'Null node metadata test',
+        requestJson: '{}',
+        affinityKey: 'base:scout:live',
+        priority: 0,
+        maxRetries: 0,
+        timeoutSeconds: 30,
+        sourceWorkspace: tmpDir,
+      });
+      plainStore.appendEvent('run_plain_node', 'plain_node_probe', { detail: 'fixed' });
+
+      const event = plainStore.getEvents('run_plain_node')
+        .find((entry) => entry.eventType === 'plain_node_probe');
+      assert.ok(event);
+      assert.equal(event.payload['node_id'], null);
+    } finally {
+      plainStore.close();
+    }
+  });
+
+  it('prefers trusted audit correlation and snake_case agent fields over forged payload fields', () => {
+    const metaStore = new StateStore(
+      path.join(tmpDir, 'meta-precedence.sqlite'),
+      path.join(tmpDir, 'runs-meta-precedence'),
+    );
+    try {
+      metaStore.createTask({
+        runId: 'run_meta_precedence',
+        batchId: null,
+        role: 'scout',
+        task: 'Metadata precedence test',
+        requestJson: '{}',
+        affinityKey: 'base:scout:live',
+        priority: 0,
+        auditContext: {
+          correlationId: 'trusted-correlation',
+          initiator: 'web_api',
+          initiatorId: 'local-dashboard',
+          originNodeId: 'kdk-hub',
+          parentRunId: null,
+        },
+        maxRetries: 0,
+        timeoutSeconds: 30,
+        sourceWorkspace: tmpDir,
+      });
+      metaStore.appendEvent('run_meta_precedence', 'meta_precedence_probe', {
+        correlation_id: 'forged-snake',
+        correlationId: 'forged-camel',
+        agent_id: 'agent-snake',
+        agentId: 'agent-camel',
+      });
+      const first = metaStore.getEvents('run_meta_precedence')
+        .find((entry) => entry.eventType === 'meta_precedence_probe');
+      assert.ok(first);
+      assert.equal(first.payload['correlation_id'], 'trusted-correlation');
+      assert.equal(first.payload['agent_id'], 'agent-snake');
+
+      metaStore.appendEvent('run_meta_precedence', 'meta_fallback_probe', {
+        agent_id: 42,
+        agentId: 'agent-camel-fallback',
+      });
+      const second = metaStore.getEvents('run_meta_precedence')
+        .find((entry) => entry.eventType === 'meta_fallback_probe');
+      assert.ok(second);
+      assert.equal(second.payload['agent_id'], 'agent-camel-fallback');
+    } finally {
+      metaStore.close();
+    }
+  });
 });

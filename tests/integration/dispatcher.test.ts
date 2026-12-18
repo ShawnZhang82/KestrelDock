@@ -118,10 +118,19 @@ describe('KestrelDockDispatcher integration', () => {
     const auditPage = await dispatcher.getTaskEvents(view.run_id, 2, 0);
     assert.ok(auditPage);
     assert.equal(auditPage.has_more, true);
+    assert.equal(typeof auditPage.node_id, 'string');
+    assert.ok(auditPage.node_id.length > 0);
     const auditPage2 = await dispatcher.getTaskEvents(view.run_id, 100, auditPage.next_after_id);
     assert.ok(auditPage2);
     assert.equal(auditPage2.has_more, false);
     const auditEvents = [...auditPage.events, ...auditPage2.events];
+    assert.ok(auditEvents.every((event) => event.payload['schema_version'] === 1));
+    assert.ok(auditEvents.every((event) => event.payload['run_id'] === view.run_id));
+    assert.ok(auditEvents.every((event) => event.payload['node_id'] === auditPage.node_id));
+    assert.ok(auditEvents.every((event) =>
+      event.payload['correlation_id'] === expectedAuditContext.correlationId,
+    ));
+    assert.ok(auditEvents.every((event) => 'agent_id' in event.payload));
     assert.ok(auditEvents.some((event) => event.eventType === 'dispatch_admitted'));
     assert.ok(auditEvents.some((event) => event.eventType === 'task_outcome'));
     const toolActionStarted = auditEvents.find((event) => event.eventType === 'tool_action_started');

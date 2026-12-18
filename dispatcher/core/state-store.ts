@@ -280,6 +280,7 @@ function mapAgentWorkflowRow(row: RawAgentWorkflowRow): AgentWorkflowRecord {
 
 export class StateStore {
   private readonly db: DatabaseSync;
+  private readonly nodeId: string | null;
   public readonly runsDir: string;
   public readonly outputsDir: string;
   public readonly conversationsDir: string;
@@ -288,10 +289,11 @@ export class StateStore {
   constructor(
     dbPath: string,
     runsDir: string,
-    options: { outputsDir?: string; conversationsDir?: string } = {},
+    options: { outputsDir?: string; conversationsDir?: string; nodeId?: string | null } = {},
   ) {
     this.dbPath = dbPath;
     this.runsDir = runsDir;
+    this.nodeId = options.nodeId ?? null;
     this.outputsDir = options.outputsDir ?? path.join(path.dirname(runsDir), 'outputs');
     this.conversationsDir =
       options.conversationsDir ?? path.join(path.dirname(runsDir), 'conversations');
@@ -943,9 +945,26 @@ export class StateStore {
     // Every event carries the immutable task audit context so a standalone event
     // page can be correlated without relying on mutable task summary fields.
     const auditContext = this.getTask(runId)?.auditContext ?? null;
-    const enrichedPayload = auditContext
-      ? { ...payload, audit_context: auditContext }
-      : payload;
+    // Trusted structural metadata is appended after the caller payload so a
+    // forged correlation_id/agent_id in the payload cannot override it.
+    const correlationId = auditContext?.correlationId
+      ?? (typeof payload.correlation_id === 'string' ? payload.correlation_id : null)
+      ?? (typeof payload.correlationId === 'string' ? payload.correlationId : null);
+    const agentId = typeof payload.agent_id === 'string' ? payload.agent_id
+      : typeof payload.agentId === 'string' ? payload.agentId
+      : null;
+    const metadata = {
+      schema_version: 1,
+      run_id: runId,
+      node_id: this.nodeId,
+      correlation_id: correlationId,
+      agent_id: agentId,
+    };
+    const enrichedPayload = {
+      ...payload,
+      ...metadata,
+      ...(auditContext ? { audit_context: auditContext } : {}),
+    };
     const safePayload = redactSensitiveValue(enrichedPayload) as Record<string, unknown>;
     const payloadJson = JSON.stringify(safePayload);
     this.db
