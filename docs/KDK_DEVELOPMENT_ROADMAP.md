@@ -1,0 +1,668 @@
+# KestrelDock Unified Development Roadmap
+
+> - **Document status:** Proposed canonical roadmap
+> - **Baseline:** v0.4.7 / `afced8d0234f5c6036628e128d4a5db58c36cab6`
+> - **Baseline branch:** `main`
+> - **Baseline node:** `mac-m5`
+> - **Baseline date:** 2026-12-18
+> - **Consolidation:** carries forward unfinished P10.1/P12 work and completed P8–P12 baseline status from the previous optimization plan.
+> **Purpose:** Consolidate unfinished P10/P12 work and define the next product direction: a distributed Agent + Workflow execution platform.
+
+---
+
+## 1. Product direction
+
+KestrelDock (KDK) is moving toward a **distributed Agent and Workflow execution platform**.
+
+The target system combines two execution engines that share the same control plane, security model, worker adapters, tools, nodes, artifacts, and observability:
+
+1. **Agent Engine — adaptive execution.** Agents reason within explicit task boundaries, select authorized tools, react to observations, recover from bounded failures, and delegate work to other registered Agents when appropriate.
+2. **Workflow Engine — repeatable production.** Versioned workflows define stable business processes, typed inputs/outputs, dependencies, quality gates, approvals, retries, and deliverables. Workflow nodes may invoke Agents, deterministic Workers, tools, or nested approved workflows.
+
+The engines are complementary, not competing. A workflow can invoke an Agent for a creative or uncertain step. An Agent may request an approved workflow for a repeatable sub-process. Both remain subject to KDK policy and resource limits.
+
+### 1.1 Responsibility boundary
+
+| Layer | Primary responsibility | Must not become |
+|---|---|---|
+| Cloud Supervisor / customer-facing model | Understand customer intent, own the business objective, agree acceptance criteria, create the top-level task, communicate with the customer, decide business-level trade-offs | A component that must micromanage every tool call and machine-level operation |
+| KDK Control Plane | Validate Task Contracts, select execution mode, resolve Agent/workflow versions, enforce policy, route work, allocate nodes, persist state and audit evidence | A second customer-facing planner with conflicting business goals |
+| KDK Agent Runtime | Make bounded execution-level decisions, use authorized tools, interpret results, propose subtask delegation, verify progress | An unrestricted agent with authority to redefine the customer goal or bypass policy |
+| KDK Workflow Runtime | Execute a version-pinned process, enforce dependencies and gates, manage artifacts, retries, approvals and resumability | An opaque script chain without typed contracts or execution evidence |
+| Worker / Tool / Model adapters | Perform concrete model, CLI, MCP, script, media, build, test and file operations | An independent authority that changes task intent or permissions |
+| Node infrastructure | Provide CPU/GPU, memory, storage, OS isolation, networking and runtime capacity | A source of implicit permissions |
+
+**Core rule:** the cloud owns *what outcome is required*; KDK owns *how the authorized execution is carried out safely and efficiently*.
+
+KDK may adapt the execution plan inside the submitted constraints. Changes to business goals, acceptance criteria, protected data scope, permission level, production deployment or other high-impact actions require explicit authorization or a new Cloud Supervisor decision.
+
+### 1.2 Execution modes
+
+Every submitted task should resolve to one of four explicit modes:
+
+| Mode | Use when | Execution behavior |
+|---|---|---|
+| `deterministic` | The operation is known and repeatable: build, test, file conversion, fixed script, media rendering | Directly execute a deterministic Worker or tool |
+| `agent` | The path is uncertain: diagnosis, research, code understanding, investigation | Run one or more bounded Agents with tool use and feedback |
+| `workflow` | The business process is mature and repeatable | Execute a published, versioned workflow |
+| `hybrid` | The process is fixed but includes uncertain steps | Workflow controls the stages; Agent nodes handle bounded decisions inside individual stages |
+
+Do not force simple deterministic operations through an LLM. Do not let an Agent improvise the structure of a production workflow that should remain fixed.
+
+### 1.3 Workflow portability and compute-node placement
+
+Workflow portability and execution mode are separate dimensions. A Workflow can be fixed and repeatable while still being portable across the fleet, or deliberately restricted to a specific node or node pool.
+
+Every published Workflow must declare an execution scope:
+
+| Scope | Meaning | Placement behavior |
+|---|---|---|
+| `fleet_portable` | No fixed node identity; runs anywhere that satisfies its declared requirements | Scheduler selects compatible healthy nodes across the enabled fleet |
+| `pool_restricted` | Runs only within an explicitly allowed node pool, tag set or policy-defined group | Scheduler selects only from the permitted pool |
+| `node_restricted` | Runs only on one or more explicitly allowed node IDs | Scheduler may choose only from the allowlisted nodes; a strict single-node pin must not silently move elsewhere |
+
+A Workflow also declares a placement strategy independently:
+
+| Strategy | Meaning | Typical use |
+|---|---|---|
+| `single_node` | Keep all nodes of the Workflow on one eligible node | Local data, tightly coupled tools or a single-node runtime |
+| `per_stage` | Select an eligible node independently for each stage | Most heterogeneous workflows |
+| `multi_node` | Intentionally distribute stages or parallel branches across multiple nodes | Parallel generation, batch processing and multi-stage production |
+
+This separation permits a general Workflow, a Workflow restricted to GPU-capable nodes, and a Workflow restricted to a specific node group to use the same Workflow engine and contracts.
+
+**Node requirements must be capability-based, not hostname-based by default.** A Workflow or node may declare:
+
+- Hard requirements: OS/architecture, CPU and memory floor, GPU class or memory, required backend/model, installed executable/tool version, enabled Worker role, storage floor, data residency/trust zone, network policy, device availability and required local assets.
+- Soft preferences: preferred accelerator, model/backend, region, cache locality, available capacity, lower queue pressure or cost/latency preference.
+- Stage overrides: requirements stricter or different from the Workflow-level defaults.
+
+Hard requirements determine eligibility. Soft preferences affect ranking only after eligibility is established. Missing, stale or unverified evidence for a hard requirement is **unknown** and must fail closed; it must never be interpreted as a match. Use the existing ResourceProfile, WorkerHealth, storage telemetry, Role/Agent capability evidence and federation metadata as inputs, with freshness and confidence preserved.
+
+**Placement and fallback rules:**
+
+1. A general Workflow may run on any compatible node; it must not be tied to a machine name.
+2. A restricted Workflow may run only on its declared pool or node allowlist. A caller cannot broaden that scope through a task request.
+3. A distributed Workflow resolves placement per stage or branch, but each stage must satisfy both Workflow-wide and stage-specific constraints.
+4. On node failure, fail over only to another eligible node inside the original scope. A strict single-node pin, local-only data boundary, licensed runtime or device-bound task must stop or request intervention rather than silently move.
+5. The run snapshot records the declared scope, hard/soft requirements, eligible-node evidence, selected node per stage, reason codes and any reassignment.
+6. Artifacts cross node boundaries by authorized artifact references and verified checksums, not assumptions about a shared filesystem. Data policy and trust-zone restrictions apply to every transfer.
+7. Node identity is an execution decision, not an Agent permission. Selecting a capable node never grants additional tools, credentials, network access or permission tier.
+
+**Examples:** a document-summary Workflow can be `fleet_portable`; an image/video-generation Workflow can be `pool_restricted` to GPU-capable nodes; a Workflow requiring a locally licensed editing application can be `node_restricted`; a video production Workflow can use `per_stage` placement, sending planning to general nodes, generation to accelerator nodes and deterministic assembly to nodes with the required media toolchain.
+
+---
+
+## 2. Baseline and current implementation
+
+This section records the inspected state at the baseline. It is not a claim that all features have been re-tested in this roadmap authoring task.
+
+### 2.1 Completed foundations
+
+| Area | Status at baseline | Existing implementation / evidence |
+|---|---|---|
+| P6 unified asset index and P6.2 asset duplicate / CoW work | Complete | `docs/DATA_ASSETS.md` and existing asset registry |
+| P7 storage and disk monitoring foundation | Complete | Existing storage monitoring |
+| P8 capacity management and storage-aware scheduling | Complete | Fleet growth, forecasting, alerts, capacity-aware placement and Dashboard |
+| P9 Worker health and resilient scheduling | Complete | Resource profiles, dynamic placement, health, recovery, fair queues and manual scaling recommendations |
+| P10.2 permission tiers | Complete | Role permission tiers and checks at admission and execution |
+| P10.3 credential hygiene | Complete | Existing secret handling and redaction controls |
+| P10.4 task audit trail | Complete | Existing task audit trail |
+| P10.5 fault recovery | Complete | Existing recovery and reconciliation behavior |
+| P10.6 security regression suite | Complete | Existing security tests |
+| P11.1 Agent Registry | Complete | `dispatcher/core/agent-registry.ts` |
+| P11.2 Agent Capability Profiles | Complete | `dispatcher/core/agent-capability-profile.ts` |
+| P11.3 Agent task routing | Complete | `dispatcher/core/agent-routing.ts` |
+| P11.4 Agent workflow DAG foundation | Complete | `dispatcher/core/agent-workflow.ts`, Dispatcher/Web/MCP workflow lifecycle APIs |
+| P11.5 Agent quality metrics | Complete | `dispatcher/core/agent-quality-metrics.ts` |
+| P11.6 Agent versioning | Complete | Registry V2 catalog, release and rollout metadata |
+| P12.1 centralized task logs | Complete | Structured event metadata, node-aware log collection, provenance checks and bounded buffering |
+
+P11 provides important primitives, but it does not mean the full target Agent platform is finished. The current workflow foundation is a caller-defined DAG; the next roadmap adds constrained adaptive execution and a productized Workflow platform on top of it.
+
+### 2.2 Known implementation boundaries
+
+- `GenericAgentAdapter` already has a bounded model/tool interaction loop. Build on it; do not replace it without evidence.
+- Agent identity, capability declaration, routing, versioning and quality reporting already exist. Extend their contracts compatibly.
+- P11.4 already supports versioned workflow specifications, dependency graphs, persistence, lifecycle controls, failure policies and explicit resume semantics. Preserve this behavior.
+- The existing workflow graph is DAG-oriented. Do not assume arbitrary cycles or unbounded rework loops are supported.
+- Current workflow authoring is primarily API/MCP/spec driven. A complete visual Agent/Workflow operations workbench is not yet present.
+- Current Agent quality metrics are historical/reporting metrics. They are not a complete runtime reflection, evaluator or continual-learning mechanism.
+- P12.1 provides centralized structured task logs, but the remaining P12 tracing, metrics, event-center and lifecycle tasks are still required.
+- Generative media output is inherently variable. Workflow stability means stable process, constraints, artifact contract and quality gates—not byte-identical generated video for every run.
+
+### 2.3 Repository baseline and multi-node hygiene
+
+At the inspection baseline:
+
+- `mac-m5` was on `main`, HEAD `afced8d0`, package version `0.4.7`, synchronized with its `origin/main`.
+- `kdk-hub` was behind at `a03a85b4` / package version `0.4.6`.
+- `mac-m5` contained an untracked file: `.p12-centralized-task-logs-fix-review.patch`.
+
+Before implementation begins, reconcile node versions and designate one canonical development checkout. Inspect the untracked patch and decide whether to retain, apply, archive or discard it through a separate explicit review. **Do not silently delete it, apply it, or overwrite it.** Do not assume an online node is on the same commit as the development baseline.
+
+---
+
+## 3. Carry-over work from the previous roadmap
+
+The following items were still open in the previous P8–P12 optimization roadmap and are carried into this unified roadmap so they remain tracked.
+
+### 3.1 P10.1 — Cross-platform sandbox standardization
+
+**Current status: In progress / partially deferred.** Existing macOS Seatbelt and Docker runtime checks pass; privileged Linux Bubblewrap probes validate key filesystem/process isolation and the explicit no-network profiles. The remaining issues are:
+
+- [ ] Make Linux Bubblewrap usable by the unprivileged KDK `ubuntu` service account. The inspected environment blocks the account's `uid_map` write due to the outer container/AppArmor user-namespace restriction. Do not run KDK as root or grant Docker socket privileges merely to bypass this.
+- [ ] Implement and validate a constrained local-inference broker for Linux `readonly_local_only`. Until then, this profile retains host networking; do not claim that its outbound egress is restricted.
+- [ ] Validate Windows runtime behavior on a real Windows test node when that environment is available. Keep the Windows item explicitly deferred until it can be tested.
+- [ ] Complete protected-path and symlink-parent semantics review, including platform-specific regression tests.
+- [ ] Record the supported security boundary and known limitations per platform and sandbox profile.
+
+**Acceptance:** Linux service-account behavior and inference access have a reviewed, least-privilege solution; Windows validation is completed or remains an explicitly accepted, documented deferral; no platform is reported as sandboxed more strongly than runtime evidence supports. Security review and platform tests pass.
+
+### 3.2 P12.2 — Log lifecycle
+
+- [ ] Define retention, rotation, compression and disk budgets by log class.
+- [ ] Protect active logs and audit records from accidental deletion or premature expiry.
+- [ ] Provide a retention dry-run/report before enabling any deletion behavior.
+- [ ] Keep policy metadata and audit history sufficient to explain lifecycle decisions.
+
+**Acceptance:** log growth is bounded by documented policy; dry-run output is inspectable; actual deletion remains separately approved, scoped and auditable.
+
+### 3.3 P12.3 — End-to-end task tracing
+
+- [ ] Propagate trace/correlation identifiers from task submission through scheduling, Agent selection, child tasks, tools, artifacts, retries, approvals and completion.
+- [ ] Represent parent/child Agent tasks and workflow/node relationships in a queryable timeline.
+- [ ] Correlate local and federated node events without trusting caller-supplied node identity.
+- [ ] Support resuming trace inspection from a cursor without duplicate or missing events.
+
+**Acceptance:** an operator can reconstruct one task's timeline across Cloud submission metadata, KDK, Agents, Workers, tools, nodes and artifacts. Missing remote evidence is marked unavailable, not fabricated.
+
+### 3.4 P12.4 — Unified metrics
+
+- [ ] Standardize task, Agent, workflow, node, queue, storage, backend, tool and artifact metrics.
+- [ ] Define units, labels, cardinality, sampling, freshness and retention.
+- [ ] Distinguish measured values from declared, inferred, stale or unavailable values.
+- [ ] Make APIs and Dashboard use the same metric names and semantics.
+
+**Acceptance:** metrics can be compared across nodes and execution modes without silently mixing unknown values with zero or mixing task-level and node-level attribution.
+
+### 3.5 P12.5 — Operations event center
+
+- [ ] Normalize alerts, failures, recoveries, releases, resource pressure and policy denials.
+- [ ] Group duplicate events and expose incident lifecycle: detected, acknowledged, mitigated, resolved.
+- [ ] Link incidents to task traces, Agent/workflow runs and supporting evidence.
+- [ ] Keep event retention bounded and protect security/audit events.
+
+**Acceptance:** operators can see active incidents, their evidence, affected runs/nodes and recovery history.
+
+### 3.6 P12.6 — Guarded operations automation
+
+- [ ] Generate diagnostic bundles and evidence-backed recommendations.
+- [ ] Add runbooks for reversible, low-risk actions.
+- [ ] Require explicit approval for destructive, privilege-changing, production, credential or deployment operations.
+- [ ] Record proposed action, policy decision, approver, execution result and rollback/evidence where applicable.
+- [ ] Default to recommendation-only when risk or evidence is unclear.
+
+**Acceptance:** automation is policy-gated, auditable, bounded and never silently expands permissions. A recommendation is not an execution authorization.
+
+---
+
+## 4. Roadmap execution rules
+
+These rules apply to every numbered work item below.
+
+1. Work on one numbered item at a time. Do not start the next item until the current item is implemented, reviewed and its required verification is complete.
+2. Before each item, inspect the current source and existing contracts. Reuse completed P8–P12/P11 modules rather than creating parallel implementations.
+3. Keep CLI, HTTP, MCP, configuration and persisted-state contracts backward-compatible unless a versioned migration is part of the item.
+4. Every item must include focused tests, `npm run typecheck`, `npm test`, `git diff --check` and a security/diff review. Run platform-specific tests on the relevant host. Record skipped tests and blockers accurately.
+5. Update this document after each item with status, implementation notes, changed files, verification commands/results, and deferred issues. This document becomes the forward-planning source of truth after it is accepted.
+6. Do not weaken permission tiers, sandbox boundaries, trust zones, credential controls or data-policy enforcement to make a feature work.
+7. Unknown, missing, stale or unreachable telemetry is unknown—not zero, success or healthy.
+8. Do not execute destructive operations, production deployments, release publication, credential rotation or live service configuration changes without separate explicit authorization.
+9. External model/tool calls must be bounded by timeout, retry, concurrency, token/cost and output-size budgets.
+10. Preserve execution evidence. Never report a workflow or Agent run as succeeded solely because a process returned zero; verify its declared outputs and acceptance criteria.
+11. If a prerequisite environment is unavailable, record the blocker and retain the item as incomplete. Do not silently skip or mark it complete.
+12. Keep the existing P8/P9/P11 functionality operational throughout the migration.
+
+### 4.1 Required implementation record per item
+
+For each completed item, record:
+
+- Status and date.
+- Objective and acceptance criteria.
+- Design decision and compatibility impact.
+- Changed files and public API/schema changes.
+- Focused tests and results.
+- Typecheck/build/full-suite results.
+- Platform-specific validation.
+- Security and failure-mode review.
+- Deferred issues and known limitations.
+
+---
+
+## 5. P13 — Security, observability and fleet capability foundation
+
+**Goal:** finish the inherited P10.1 and P12.2–P12.6 obligations before broadening autonomous execution and workflow production.
+
+### P13.1 — Finish P10.1 sandbox standardization
+
+- [ ] Resolve the Linux unprivileged Bubblewrap service-account blocker through a reviewed host/container configuration or supported alternative; do not run the service as root by default.
+- [ ] Design the Linux local-inference broker and explicit egress allowlist for `readonly_local_only`; ensure the broker does not become a general-purpose network tunnel.
+- [ ] Test filesystem, process, network and cleanup boundaries under the actual KDK service account.
+- [ ] Add a Windows test node and validate the selected Windows sandbox provider and fallback behavior.
+- [ ] Complete symlink-parent, protected-path, mount overlap and temporary-directory tests across supported platforms.
+- [ ] Publish a platform/profile capability matrix derived from live probes.
+
+**Acceptance:** all claimed sandbox capabilities have runtime evidence; unsupported configurations fail closed or are clearly marked unsandboxed; no root/Docker-socket privilege shortcut is introduced.
+
+### P13.2 — Complete P12.2 log lifecycle
+
+- [ ] Define log classes, retention defaults, size budgets and rotation/compression policy.
+- [ ] Protect audit and active-run records.
+- [ ] Implement inventory and dry-run reports before any cleanup execution.
+- [ ] Add bounded-storage tests and safe behavior for locked, missing or partially written files.
+- [ ] Require explicit approval and audit evidence for actual deletion.
+
+**Acceptance:** logs have documented growth bounds and an inspectable dry-run. No automatic destructive cleanup is introduced by default.
+
+### P13.3 — Complete P12.3 end-to-end tracing
+
+- [ ] Standardize task, trace, workflow, workflow-node, parent-run, Agent and child-run identifiers.
+- [ ] Propagate IDs through dispatcher, scheduler, worker adapters, MCP, remote federation, tool calls and artifact creation.
+- [ ] Persist ordered events with cursor-based retrieval and restart-safe semantics.
+- [ ] Add trace views for one task and its child Agent/workflow runs.
+- [ ] Redact credentials and sensitive payloads; store references and summaries instead of unrestricted raw prompts/results where appropriate.
+
+**Acceptance:** complete, queryable execution timeline for local and federated runs; uncertain or unavailable evidence is explicit.
+
+### P13.4 — Complete P12.4 unified metrics
+
+- [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
+- [ ] Add bounded sampling and retention.
+- [ ] Report per-task model/tool usage only when directly attributable.
+- [ ] Add freshness, source and confidence metadata.
+- [ ] Align Web APIs and Dashboard displays.
+
+**Acceptance:** consistent metric semantics across local and federated nodes; no unsupported cost or hardware attribution is fabricated.
+
+### P13.5 — Complete P12.5 operations event center
+
+- [ ] Normalize operational and policy events.
+- [ ] Add deduplication, severity, ownership and incident lifecycle.
+- [ ] Link events to trace IDs, affected resources and supporting artifacts.
+- [ ] Add APIs and an operator view with filtering and bounded history.
+
+**Acceptance:** operators can find, inspect, acknowledge and resolve incidents with evidence.
+
+### P13.6 — Complete P12.6 guarded operations automation
+
+- [ ] Add diagnostic bundle generation with secret redaction and bounded size.
+- [ ] Model recommendations as typed proposals with evidence, risk, reversibility and expected impact.
+- [ ] Introduce policy checks and approval gates for execution.
+- [ ] Start with read-only diagnostics and reversible low-risk actions.
+- [ ] Record approval and execution audit events; provide rollback instructions where possible.
+
+**Acceptance:** no high-impact action executes without explicit authorization; every action is attributable and reviewable.
+
+### P13.7 — Node Capability Schema and evidence model
+
+**Goal:** establish one canonical, versioned capability model used by Agent routing, Workflow placement, Worker readiness and fleet scheduling. Capability describes what a node can currently execute; it does not grant authorization.
+
+- [ ] Define a versioned `NodeCapabilitySnapshot` contract with node identity, schema version, producer/probe version, collection time, expiry/freshness, evidence source and per-capability verification state.
+- [ ] Separate relatively static capabilities from dynamic observations. Static examples: OS, architecture, CPU model/count, installed runtimes, GPU devices, supported accelerator APIs, installed tools and versions, available Worker adapters, local model/backend declarations. Dynamic examples: available CPU/memory/GPU memory, queue/slot pressure, backend health, free storage, thermal/resource pressure and transient device availability.
+- [ ] Use namespaced, typed capability keys and normalized units. Cover CPU/architecture, memory, GPU/accelerator, OS/runtime, model/backend, Worker/Role, executable/tool versions, storage, network policy, locality and trust-zone attributes.
+- [ ] Represent evidence explicitly as `declared`, `probed`, `verified`, `unsupported` or `unknown`; include source, observed time and expiry. A declared capability must not be represented as runtime-verified.
+- [ ] Define a query/requirement language with hard requirements and soft preferences. Hard requirements control eligibility; soft preferences rank only eligible candidates.
+- [ ] Reuse and normalize existing ResourceProfile, WorkerHealth, storage snapshots, backend health/model checks, tool discovery and federation metadata. Do not create a parallel resource inventory or duplicate probes without a clear gap.
+- [ ] Add bounded, low-impact capability probes. Probes must be side-effect-limited, timeout-bounded and safe for the KDK service account; do not execute arbitrary user code or reveal credentials, backend URLs, private paths or raw host configuration.
+- [ ] Add read-only local and federated capability snapshot APIs/MCP queries. Whitelist fields, identify source node and freshness, and preserve backward compatibility with peers that do not yet publish the new schema.
+- [ ] Treat absent, malformed, stale, unverified or unreachable hard-capability evidence as `unknown`; do not silently interpret it as zero, healthy or eligible.
+- [ ] Keep capability separate from permission: a GPU, tool, model or network capability does not grant an Agent permission to use it. Existing RoleRegistry, permission tiers, data policy and Sandbox enforcement remain authoritative.
+- [ ] Add deterministic matching and explainability: eligible nodes, rejected candidates, hard requirement failures, unknown evidence, soft preference score and final selection reasons.
+- [ ] Add schema compatibility, freshness, malformed telemetry, legacy peer, platform-specific probe and security regression tests across available nodes. Windows-specific evidence remains blocked until a Windows test node is available.
+
+**Acceptance:** Agent routing, Workflow validation/placement and node scheduling consume the same typed, versioned capability snapshot; every hard match is backed by fresh evidence; unknown requirements fail closed; node claims cannot expand permissions; remote capability responses are bounded and secret-safe.
+
+---
+
+## 6. P14 — Agent Execution Fabric
+
+**Goal:** evolve the existing Agent Registry, Capability, Routing and GenericAgent tool loop into a bounded, observable execution system. This is not a second Cloud Supervisor. KDK owns execution-level autonomy inside a Task Contract.
+
+### P14.1 — Task Contract and execution-mode resolution
+
+- [ ] Define a versioned Task Contract shared by Cloud submission, Web, MCP, CLI and internal dispatch.
+- [ ] Include objective, input references, acceptance criteria, execution mode, required capabilities, constraints, deadline, budget, data policy and permission scope.
+- [ ] Include a placement policy separate from execution mode: allowed scope (`fleet_portable`, `pool_restricted`, `node_restricted`), placement strategy (`single_node`, `per_stage`, `multi_node`), node/pool allowlists, hard requirements, soft preferences and data-locality rules. Resolve these requirements against the P13.7 Node Capability Schema and freshness evidence.
+- [ ] Support `deterministic`, `agent`, `workflow` and `hybrid` modes.
+- [ ] Preserve existing dispatch requests through a backward-compatible adapter.
+- [ ] Reject ambiguous or conflicting selectors before task creation.
+- [ ] Persist the accepted contract snapshot and the source/authority of each constraint.
+- [ ] Ensure child Agent tasks inherit the parent's placement and data constraints; delegation cannot widen allowed nodes, trust zones or permissions.
+
+**Acceptance:** the same validated contract is interpreted consistently by HTTP, MCP and CLI; old callers continue to work; business goal and acceptance criteria cannot be silently rewritten by an Agent; node-placement policy is explicit, validated and non-escalating.
+
+### P14.2 — Agent Runtime lifecycle and execution state machine
+
+- [ ] Define Agent run states, turn states, tool-call states, stop reasons and terminal outcomes.
+- [ ] Reuse and harden `GenericAgentAdapter`'s existing bounded tool loop.
+- [ ] Add per-run limits for turns, tool calls, wall time, token usage, output size, concurrency and retry budget.
+- [ ] Support cancellation, timeout, checkpointed progress and explicit resumability rules.
+- [ ] Make tool calls idempotency-aware where possible; do not automatically replay unknown side-effect outcomes.
+- [ ] Expose structured execution events without leaking hidden reasoning or secrets.
+
+**Acceptance:** Agent execution is bounded, cancellable, restart-safe according to an explicit policy, and produces a structured result with evidence and stop reason.
+
+### P14.3 — Constrained autonomous planning and delegation
+
+- [ ] Allow an Agent to propose a local execution plan and revise it based on tool observations.
+- [ ] Allow delegation only to registered, enabled and compatible Agents resolved through existing capability profiles and routing.
+- [ ] Validate every child task against parent Task Contract, permissions, data policy and acceptance scope.
+- [ ] Enforce maximum delegation depth, child count, concurrency, total time and shared budget.
+- [ ] Propagate parent/child trace IDs and artifact references.
+- [ ] Define escalation when there is no compatible Agent, the task boundary would change, or authorization is missing.
+- [ ] Prevent arbitrary Agent-to-Agent network calls that bypass Dispatcher and audit.
+
+**Acceptance:** Agents can dynamically delegate bounded subtasks, but all child runs pass through KDK policy, routing, resource scheduling and audit.
+
+### P14.4 — Context and memory management
+
+- [ ] Define task context, Agent-local context and explicitly shared workflow context.
+- [ ] Use artifact references and structured summaries instead of copying large payloads between Agents.
+- [ ] Add bounded context assembly, truncation/compaction and provenance metadata.
+- [ ] Start with run-scoped memory and workflow-scoped shared state.
+- [ ] Treat cross-task long-term memory as a separate opt-in capability with tenant/user scope, retention, deletion, provenance and access policy.
+- [ ] Prevent one customer's context or artifacts from being visible to another customer or unrelated task.
+
+**Acceptance:** context is bounded and attributable; shared state has explicit ownership and scope; no implicit cross-customer memory.
+
+### P14.5 — Reflection, verification and recovery
+
+- [ ] Define result verification against Task Contract acceptance criteria.
+- [ ] Combine deterministic validators with optional evaluator Agents.
+- [ ] Classify tool errors, model errors, policy denials, timeouts, incomplete outputs and uncertain side effects.
+- [ ] Support bounded retry, alternate-Agent routing and human escalation only where policy permits.
+- [ ] Record evidence for every pass/fail decision.
+- [ ] Keep historical Agent Quality Metrics separate from per-run acceptance decisions.
+
+**Acceptance:** an Agent cannot self-declare success without required output checks; retries and repair actions are bounded and auditable.
+
+### P14.6 — Agent operations and observability UI
+
+- [ ] Add an Agent catalog view for identity, version, Role, capability, readiness and enablement.
+- [ ] Add Agent run details: plan summary, turns, tool calls, child runs, artifacts, budgets and stop reason.
+- [ ] Display declared capability separately from verified runtime readiness.
+- [ ] Add filtering by Agent, version, status, node and time.
+- [ ] Link each run to P13 task traces and quality reports.
+
+**Acceptance:** operators can understand what an Agent did, which authorized tools it used, which child Agents it invoked and why it stopped.
+
+---
+
+## 7. P15 — Workflow Platform Core
+
+**Goal:** turn the existing P11.4 DAG foundation into a versioned, reusable and operable Workflow product.
+
+### P15.1 — Workflow Catalog and typed definition
+
+- [ ] Define Workflow identity, owner, description, tags, input schema, output schema, permission requirements and compatibility.
+- [ ] Define Workflow execution scope (`fleet_portable`, `pool_restricted`, `node_restricted`) and placement strategy (`single_node`, `per_stage`, `multi_node`).
+- [ ] Define versioned node capability requirements, separating hard eligibility constraints from soft placement preferences; support Workflow-wide defaults and per-node overrides.
+- [ ] Define typed node kinds: `agent`, `worker/tool`, `condition`, `quality_gate`, `approval`, `artifact`, and approved `subworkflow`.
+- [ ] Define edges, dependencies, input/output mappings, timeout and failure policy.
+- [ ] Validate graph size, depth, node count, schema compatibility, permissions, node requirements and placement-scope consistency.
+- [ ] Resolve Workflow hard/soft capability requirements against the P13.7 Node Capability Schema; report eligible nodes, missing/unknown hard requirements and unavailable optional preferences without exposing secrets or private configuration.
+- [ ] Preserve the existing DAG schema through a versioned migration/adapter.
+
+**Acceptance:** a Workflow definition can be validated without executing it; invalid graphs, missing dependencies, unauthorized node capabilities and unresolvable hard placement constraints fail closed.
+
+### P15.2 — Workflow versioning and immutable run snapshots
+
+- [ ] Add draft, validated, published, deprecated and archived lifecycle states.
+- [ ] Pin Workflow version at run creation.
+- [ ] Snapshot Agent IDs/versions, Role bindings, Worker/tool versions, prompt/skill references, model/backend configuration and relevant parameters.
+- [ ] Snapshot the Workflow placement scope, hard/soft requirements, eligible-node evidence and the node assignment/reason for every stage; preserve reassignment history.
+- [ ] Define compatibility rules and explicit upgrade behavior.
+- [ ] Prevent published versions from being mutated in place.
+- [ ] Support rollback to a previous published version.
+
+**Acceptance:** a running task always uses its original Workflow snapshot; publishing a new version does not silently change in-flight runs.
+
+### P15.3 — Workflow Runtime extensions
+
+- [ ] Reuse current DAG scheduling, SQLite persistence, event stream, cancellation and explicit resume behavior.
+- [ ] Add typed node executors for Agent, deterministic Worker/tool, condition, quality gate, approval and subworkflow.
+- [ ] Add bounded node-level retry and explicit rework paths with maximum attempts/iterations; arbitrary unbounded graph cycles remain prohibited.
+- [ ] Define parallel fan-out/fan-in, concurrency limits and deterministic dependency handoff.
+- [ ] Add timeout, cancellation, partial completion and unknown-dispatch-outcome semantics.
+- [ ] Integrate stage-level scheduling with Node ResourceProfile, WorkerHealth, backend/tool readiness, storage capacity, queue pressure and capability evidence.
+- [ ] Support fleet-portable placement, allowed-pool placement, explicit node allowlists and per-stage placement across heterogeneous nodes.
+- [ ] Define bounded node failover: retry only on an eligible node within the original scope, and only when the node operation is safe to retry; strict pins and data-locality constraints must not silently drift.
+- [ ] Define idempotency and side-effect handling per node kind.
+- [ ] Record placement decisions, candidate rejection reasons, selected node, execution evidence and reassignment as trace events.
+
+**Acceptance:** mixed Agent/Worker workflows can execute, pause, cancel and resume safely across heterogeneous nodes; all selected nodes satisfy hard requirements and scope; placement is explainable; no automatic duplicate dispatch or out-of-scope failover occurs after an uncertain outcome.
+
+### P15.4 — Artifact management and lineage
+
+- [ ] Define a first-class Artifact record: ID, type, URI/location, checksum, size, MIME type, producer, Workflow/run/node, version and retention class.
+- [ ] Support input artifacts, intermediate outputs and final deliverables.
+- [ ] Pass artifact references between nodes rather than embedding large files in task messages.
+- [ ] Enforce access control, data policy, trust-zone boundaries and tenant/workspace isolation for every cross-node artifact transfer.
+- [ ] Support secure artifact handoff when producer and consumer stages execute on different nodes; verify identity, checksum and authorization at retrieval.
+- [ ] Add retention and cleanup only under the approved P13.2 policy.
+- [ ] Record provenance from source inputs to final outputs.
+
+**Acceptance:** every deliverable can be traced to its input materials, producing nodes, Agent/Worker versions and validation evidence.
+
+### P15.5 — Quality Gates and human approval
+
+- [ ] Support deterministic validators and Agent-based semantic evaluation.
+- [ ] Define required checks, thresholds, evidence schema and pass/fail/needs-review outcomes.
+- [ ] Support approval checkpoints for customer-visible, paid, irreversible or high-impact steps.
+- [ ] Define bounded repair/rework paths and escalation thresholds.
+- [ ] Prevent final delivery when mandatory gates fail or are unknown.
+- [ ] Distinguish technical validity, content quality and human approval.
+
+**Acceptance:** a Workflow cannot reach an approved/succeeded terminal state while mandatory quality checks remain failed or unknown.
+
+### P15.6 — Workflow APIs, MCP, CLI and test harness
+
+- [ ] Provide versioned APIs to list, validate, publish, run, inspect and deprecate Workflows.
+- [ ] Add equivalent MCP and CLI operations with consistent contracts.
+- [ ] Add a reusable Workflow test harness with fixtures, mocked tools/models and golden structural assertions.
+- [ ] Add integration tests for restart, partial failures, parallel nodes, artifacts, approval, retry exhaustion and heterogeneous-node placement.
+- [ ] Test fleet-portable, pool-restricted, node-restricted and distributed per-stage workflows, including stale/unknown capability telemetry, offline nodes and constrained failover.
+- [ ] Keep workflow authoring initially code/YAML/JSON based; do not make a visual editor a prerequisite for the runtime.
+
+**Acceptance:** developers can define, validate, test, publish and execute a Workflow without hand-editing database state.
+
+---
+
+## 8. P16 — First production Workflow: Video Product Promotion
+
+**Goal:** validate the Agent + Workflow model with a real, multi-stage production use case. The first template is `video.product_promo`.
+
+### 8.1 Initial scope
+
+- [ ] Define the input contract: product documents/images, product facts, target audience, campaign objective, duration, aspect ratio, language, visual style, platform and brand assets.
+- [ ] Publish a fleet-portable profile wherever only broadly available capabilities are needed, plus capability-constrained profiles for GPU/video-model or licensed-tool requirements.
+- [ ] Define per-stage node requirements so script/review stages can run on general compatible nodes, generation stages on eligible accelerator nodes, and deterministic assembly on nodes with the required media toolchain.
+- [ ] Support both single-node execution for local-data/local-tool scenarios and distributed per-stage execution for approved cross-node asset transfer.
+- [ ] Define output contract: final video, cover/thumbnail, subtitles, script, storyboard, asset manifest and quality report.
+- [ ] Support an initial bounded set of delivery presets, for example website landscape and social vertical.
+- [ ] Keep third-party model/provider integrations behind replaceable adapters.
+
+### 8.2 Production stages
+
+- [ ] **Brief normalization:** validate customer requirements and extract product facts from supplied source material. Do not invent specifications or claims.
+- [ ] **Script development:** produce narrative, voiceover, on-screen text and timing plan.
+- [ ] **Storyboard:** produce shot list, scene intent, framing, duration, transitions and visual constraints.
+- [ ] **Asset production:** generate or retrieve images, video shots, voice and sound assets. Run independent shots in bounded parallel tasks where possible.
+- [ ] **Assembly:** use deterministic media tooling for timeline, trimming, captions, audio mixing, transitions, rendering and packaging.
+- [ ] **Quality assurance:** combine media metadata checks with visual/audio/content review.
+- [ ] **Bounded rework:** return failed shots or stages to an explicit repair path, with a fixed retry budget.
+- [ ] **Approval and delivery:** require configured approval before final publication or other external side effects; package artifacts and report.
+
+### 8.3 Quality dimensions
+
+- [ ] Technical: resolution, aspect ratio, frame rate, codec, duration, audio stream, file integrity and subtitle timing.
+- [ ] Content: matches the brief, includes required product facts, avoids unsupported claims and has coherent narrative.
+- [ ] Visual: product identity consistency, shot continuity, brand style and unwanted artifacts.
+- [ ] Audio: intelligibility, loudness, clipping, music/voice balance and subtitle/voice alignment.
+- [ ] Delivery: expected file set, naming, checksums and artifact manifest.
+
+### 8.4 Regression and acceptance
+
+- [ ] Create a small, permission-cleared fixture set of product materials and expected output constraints.
+- [ ] Test the Workflow from input validation through final artifact packaging.
+- [ ] Verify that the same published Workflow version follows the same stage graph and contract.
+- [ ] Record model/provider versions, prompt/skill versions, parameters and random seeds when supported.
+- [ ] Compare quality scores and required constraints across runs; do not require byte-identical generative media.
+- [ ] Test provider outage, malformed assets, failed shot generation, QA rejection, retry exhaustion and human approval.
+- [ ] Publish `video.product_promo@1.0.0` only after end-to-end acceptance.
+
+**Acceptance:** a user can submit a product brief and assets, run a versioned workflow, inspect each stage and its evidence, receive a technically valid video package and quality report, and understand any failure or approval requirement.
+
+---
+
+## 9. P17 — Workflow Catalog, packaging and authoring experience
+
+**Goal:** make successful Workflows reusable and distributable without prematurely building a complex visual editor.
+
+### P17.1 — Workflow package format
+
+- [ ] Define a portable package format containing manifest, definition, schemas, required Agent/Worker capabilities, permissions, version and documentation.
+- [ ] Validate package compatibility against KDK version and available capabilities.
+- [ ] Sign or otherwise verify trusted packages before installation where the threat model requires it.
+- [ ] Separate public metadata from secrets, local paths and customer data.
+
+### P17.2 — Import, export and controlled sharing
+
+- [ ] Import/export Workflow packages with validation and clear conflict behavior.
+- [ ] Support private, team and organization scopes before any public marketplace.
+- [ ] Define package ownership, update and deprecation policies.
+- [ ] Never bundle credentials or customer artifacts in a reusable Workflow package.
+
+### P17.3 — Workflow management UI
+
+- [ ] Add catalog browsing, search, category, version, status and capability compatibility.
+- [ ] Add a Workflow detail view with input/output contracts, execution scope, placement strategy, required resources, compatible node pools and quality gates.
+- [ ] Show hard requirement matches, unknown requirements, soft preference scores and why a node was selected or rejected.
+- [ ] Add run submission and live run visualization.
+- [ ] Add a run timeline with node status, Agent/tool calls, artifacts, retries, approvals and quality results.
+- [ ] Add a basic visual graph viewer first; postpone drag-and-drop authoring until the definition/runtime contract is stable.
+
+**Acceptance:** teams can discover, inspect, install, run and version approved Workflows with clear ownership and permissions.
+
+---
+
+## 10. P18 — Productization, governance and scale
+
+**Goal:** make Agent and Workflow execution suitable for sustained multi-user and multi-node operation.
+
+- [ ] Define per-task and per-workflow budgets for time, model tokens, tool calls, retries, storage and parallelism.
+- [ ] Add quotas and fairness policies across customers, teams, Agents and workflows.
+- [ ] Add provider health, failover and model compatibility rules without bypassing data-policy boundaries.
+- [ ] Add tenant/workspace isolation for Task Contracts, context, memory, artifacts and telemetry.
+- [ ] Add extension interfaces and versioned SDK guidance for custom Agents, Workers and Workflow nodes.
+- [ ] Add load, soak, fault-injection and recovery tests for long-running workflows.
+- [ ] Define operational SLOs: task acceptance latency, run completion, recovery, event delivery, artifact integrity and workflow success.
+- [ ] Create migration, backup, restore and disaster-recovery procedures for workflow definitions, run state and artifact metadata.
+- [ ] Add release compatibility checks for Agent, Workflow, Worker, tool and node versions.
+
+**Acceptance:** the platform can operate multiple teams and diverse workloads with bounded resource use, isolation, traceability and recoverability.
+
+---
+
+## 11. Dependency and delivery order
+
+The recommended sequence is intentionally conservative:
+
+1. **Repository and node baseline hygiene.** Reconcile mac-m5/kdk-hub versions; review the untracked P12 patch separately; designate one canonical development node.
+2. **P13.1 sandbox closeout.** Resolve or explicitly document platform limitations before expanding autonomous execution privileges.
+3. **P13.2–P13.6 observability closeout.** In particular, finish trace propagation before enabling dynamic Agent delegation at scale.
+4. **P13.7 Node Capability Schema.** Establish the shared capability/evidence contract before Agent Task Contract and Workflow placement consume it.
+5. **P14 Agent Execution Fabric.** Start with Task Contract and bounded Runtime, then delegation, context and verification.
+6. **P15 Workflow Platform Core.** Extend the existing DAG engine with versioned definitions, artifacts and quality gates.
+7. **P16 Video Product Promotion MVP.** Use this real workload to validate Agent/Workflow integration and delivery quality.
+8. **P17 Workflow Catalog and authoring experience.** Productize the proven workflow format.
+9. **P18 governance and scale.** Expand only after evidence from real runs.
+
+A blocker in Windows or privileged Linux sandbox testing must remain visible. Where safe, independent read-only design and tests may proceed, but do not mark the blocked security item complete or enable a less-restricted execution profile as a workaround.
+
+---
+
+## 12. Architecture decisions to preserve
+
+1. **Cloud Supervisor + KDK execution autonomy.** Cloud owns the business objective; KDK makes bounded execution decisions.
+2. **Workflow controls process; Agent handles uncertainty.** Do not replace predictable steps with unnecessary model calls.
+3. **Reuse existing P11 primitives.** Registry, capability profiles, routing, versioning, quality metrics and DAG execution are the foundation.
+4. **Prefer typed contracts over prompt-only conventions.** Task, Workflow, node, artifact and quality result schemas are versioned.
+5. **Pin versions for reproducibility.** Workflow, Agent, prompt/skill, Worker/tool and model configuration must be captured in each run snapshot.
+6. **Make autonomy bounded.** Limits apply to turns, tools, child Agents, delegation depth, time, tokens, retries, concurrency and data scope.
+7. **Treat artifacts as first-class outputs.** Large files move by reference; lineage and checksums are recorded.
+8. **Use deterministic checks wherever possible.** File format, duration, codec, schema, test results and integrity should not depend solely on an LLM judgement.
+9. **Keep human approval at consequential boundaries.** Agent autonomy must not implicitly grant deploy/admin or destructive permissions.
+10. **No unsupported guarantees.** Generative outputs can vary; promise stable contracts and quality controls, not identical bytes.
+11. **Node diversity is explicit.** A general Workflow uses capability-based fleet placement; a node-restricted Workflow declares its allowed node scope; a distributed Workflow can assign stages to different compatible nodes. Never hide these differences in a prompt or hard-code a hostname when a capability/pool requirement is sufficient.
+12. **Hard requirements and preferences are different.** Unknown hard capability evidence blocks placement; soft preferences rank eligible candidates but never override security, scope or hard constraints.
+
+---
+
+## 13. Progress tracking
+
+Update the checkbox and status after each accepted work item. Suggested status vocabulary:
+
+- `Not started`
+- `In progress`
+- `Blocked`
+- `Deferred`
+- `Complete`
+
+| Workstream | Current status at roadmap creation |
+|---|---|
+| P10.1 sandbox standardization | In progress / partially deferred |
+| P12.2 log lifecycle | Not started |
+| P12.3 end-to-end tracing | Not started |
+| P12.4 unified metrics | Not started |
+| P12.5 operations event center | Not started |
+| P12.6 guarded operations automation | Not started |
+| P13.7 Node Capability Schema and evidence model | Not started |
+| P14 Agent Execution Fabric | Not started |
+| P15 Workflow Platform Core | Not started |
+| P16 Video Product Promotion MVP | Not started |
+| P17 Workflow Catalog and authoring | Not started |
+| P18 productization and scale | Not started |
+
+### Change log
+
+| Date | Item | Change | Verification | Deferred issues |
+|---|---|---|---|---|
+| 2026-12-18 | Roadmap creation | Consolidated unfinished P10.1/P12.2–P12.6 work and proposed P14–P18 Agent + Workflow roadmap on v0.4.7 baseline | Read-only source and roadmap inspection; no code tests run because no implementation changed | Reconcile development nodes; review untracked P12 patch; P10.1 platform blockers remain |
+| 2026-12-18 | Heterogeneous-node Workflow design | Added portable, pool-restricted and node-restricted scopes; single-node/per-stage/multi-node placement; hard requirements versus soft preferences; compatibility preflight, per-stage scheduling, in-scope failover, cross-node artifact transfer and video Workflow node profiles | Read-only structure and content verification; no source code or tests changed | Runtime schema, scheduler integration and node capability evidence are future P15 implementation work |
+| 2026-12-18 | Node Capability Schema planning | Added P13.7 as a shared, versioned capability/evidence model for Agent routing, Workflow placement and fleet scheduling; separated static claims from dynamic telemetry and capability from authorization | Read-only document inspection; no code implementation or tests run | Cross-node capability schema, probes and scheduler integration remain future implementation work |
+| 2026-12-18 | Roadmap consolidation and obsolete-plan cleanup | Carried forward all unfinished P10.1/P12.2–P12.6 tasks and summarized completed P8/P9/P10.2–P10.6/P11/P12.1 baseline; removed the superseded root roadmap; updated bilingual documentation navigation to the single canonical plan | Main-tree plan search and reference checks passed; `git diff --check` passed; docs-only change, no code tests run | An isolated detached review worktree and the untracked P12 review patch retain their own historical snapshot/reference and were intentionally preserved |
+
+---
+
+## 14. Reference documents and implementation entry points
+
+- Historical Phase 0 calibration baseline: `docs/PHASE0_BASELINE.md`
+- Development and release procedures: `docs/DEVELOPMENT.md`, `docs/DEVELOPMENT.zh-CN.md`
+- Architecture: `docs/ARCHITECTURE.md`
+- Existing node resource profile, health and federation foundations: `dispatcher/core/resource-profile.ts`, `dispatcher/core/worker-health.ts`, `dispatcher/core/node-federation.ts`, `dispatcher/core/scheduler.ts`
+- Agent registry and capabilities: `docs/AGENT_REGISTRY.md`
+- Agent workflows: `docs/AGENT_WORKFLOWS.md`
+- Agent skill guidance: `docs/AGENT_SKILL.md`
+- Agent quality metrics: `docs/AGENT_QUALITY_METRICS.md`
+- Agent Registry: `dispatcher/core/agent-registry.ts`
+- Capability profile: `dispatcher/core/agent-capability-profile.ts`
+- Agent routing: `dispatcher/core/agent-routing.ts`
+- Workflow graph/schema: `dispatcher/core/agent-workflow.ts`
+- Agent quality metrics: `dispatcher/core/agent-quality-metrics.ts`
+- Generic Agent tool loop: `dispatcher/adapters/generic-agent.ts`
+- Web APIs: `dispatcher/web/server.ts`
+- MCP tools: `dispatcher/core/mcp-server.ts`
+
+> This roadmap is a planning document, not evidence that any new item has been implemented. Each item becomes complete only after its acceptance criteria and verification requirements are met.

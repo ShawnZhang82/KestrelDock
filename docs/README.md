@@ -44,8 +44,8 @@ Package: `kestreldock` · Binaries: `kdk` / `kestreldock` · Version: `0.4.7` ·
 | --- | --- |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Local development workflow: build, test, lint, release scripts. |
 | [DEVELOPMENT.zh-CN.md](DEVELOPMENT.zh-CN.md) | 本地开发流程（中文）。 |
+| [KDK_DEVELOPMENT_ROADMAP.md](KDK_DEVELOPMENT_ROADMAP.md) | Canonical unified development roadmap: security, observability, Agent, Workflow and heterogeneous-node execution. |
 | [LIFECYCLE.md](LIFECYCLE.md) | Project lifecycle and stage definitions. |
-| [KDK_OPTIMIZATION_ROADMAP_P8-P12.md](KDK_OPTIMIZATION_ROADMAP_P8-P12.md) | Optimization roadmap, phases P8–P12. |
 | [PHASE0_BASELINE.md](PHASE0_BASELINE.md) | Phase 0 baseline measurements. |
 
 ### Architecture
@@ -117,8 +117,8 @@ KestrelDock 是一个 Cloud-Steered、Local-Docked 的多 Agent 控制平面（M
 | --- | --- |
 | [DEVELOPMENT.zh-CN.md](DEVELOPMENT.zh-CN.md) | 本地开发流程：构建、测试、发布脚本（中文）。 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Local development workflow: build, test, lint, release scripts. |
+| [KDK_DEVELOPMENT_ROADMAP.md](KDK_DEVELOPMENT_ROADMAP.md) | 统一研发计划：安全、可观测性、Agent、Workflow 与异构算力节点执行。 |
 | [LIFECYCLE.md](LIFECYCLE.md) | 项目生命周期与阶段定义。 |
-| [KDK_OPTIMIZATION_ROADMAP_P8-P12.md](KDK_OPTIMIZATION_ROADMAP_P8-P12.md) | 优化路线图，P8–P12 阶段。 |
 | [PHASE0_BASELINE.md](PHASE0_BASELINE.md) | Phase 0 基线测量。 |
 
 ### Architecture（架构）
