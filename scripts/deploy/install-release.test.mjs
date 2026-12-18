@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { installRelease, assertServiceStateReady } from './install-release.mjs';
 
-function fixture(t, { version = '0.4.1', targetPlatform = process.platform, targetArch = process.arch } = {}) {
+function fixture(t, { version = '0.4.1', targetPlatform = process.platform, targetArch = process.arch, artifactFilename = 'artifact.tar.gz' } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-installer-test-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const packageRoot = path.join(base, 'package');
@@ -15,7 +15,7 @@ function fixture(t, { version = '0.4.1', targetPlatform = process.platform, targ
   fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ name: 'kestreldock', version }));
   fs.writeFileSync(path.join(packageRoot, 'dist', 'dispatcher', 'cli', 'index.js'), 'console.log("healthy")');
   fs.writeFileSync(path.join(packageRoot, 'build-info.json'), JSON.stringify({ package: 'kestreldock', version, gitCommit: '468dc619afe3b3d26e791e6b47858da1ad722eb9' }));
-  const artifactPath = path.join(base, 'artifact.tar.gz');
+  const artifactPath = path.join(base, artifactFilename);
   const tar = spawnSync('tar', ['-czf', artifactPath, '-C', base, 'package']);
   assert.equal(tar.status, 0, tar.stderr?.toString());
   const bytes = fs.readFileSync(artifactPath);
@@ -48,6 +48,20 @@ test('installs a verified release and atomically switches current', async (t) =>
   assert.equal(restarted, 1);
   assert.equal(symlinkTarget(root), `releases/${result.releaseName}`);
   assert.equal(fs.existsSync(path.join(root, 'releases', result.releaseName, 'dist/dispatcher/cli/index.js')), true);
+});
+
+test('installs a release when the artifact uses its published release filename', async (t) => {
+  const f = fixture(t, { artifactFilename: 'kestreldock-v0.4.2-linux-x64.tar.gz' });
+  const root = path.join(f.base, 'node');
+  let restarted = 0;
+  const result = await installRelease({
+    ...f, rootDir: root,
+    restartService: async () => { restarted += 1; },
+    healthCheck: async () => true,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(restarted, 1);
+  assert.equal(symlinkTarget(root), `releases/${result.releaseName}`);
 });
 
 test('preserves the previous current release when health check fails', async (t) => {

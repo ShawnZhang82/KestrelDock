@@ -102,7 +102,8 @@ export async function installRelease({
     // Snapshot exact bytes before verification and extraction to prevent archive replacement.
     const artifactBytes = fs.readFileSync(artifactPath);
     const manifestBytes = fs.readFileSync(manifestPath);
-    const snapshotArtifact = path.join(tempRoot, 'artifact.tar.gz');
+    // Preserve the artifact basename because the manifest binds its filename as well as its bytes.
+    const snapshotArtifact = path.join(tempRoot, path.basename(artifactPath));
     const snapshotManifest = `${snapshotArtifact}.manifest.json`;
     fs.writeFileSync(snapshotArtifact, artifactBytes, { mode: 0o600, flag: 'wx' });
     fs.writeFileSync(snapshotManifest, manifestBytes, { mode: 0o600, flag: 'wx' });

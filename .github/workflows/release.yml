@@ -41,6 +41,16 @@ jobs:
           npm run test:security
           npm test
 
+      - name: Build and verify Linux x64 deploy artifact
+        id: deploy
+        run: |
+          npm run deploy:build
+          ARTIFACT=$(find artifacts/deploy -maxdepth 1 -name 'kestreldock-v*-linux-x64.tar.gz' -print -quit)
+          test -n "$ARTIFACT"
+          npm run deploy:verify -- "$ARTIFACT" "$ARTIFACT.manifest.json"
+          sha256sum "$ARTIFACT" "$ARTIFACT.manifest.json" > DEPLOY-SHA256SUMS.txt
+          echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
+
       - name: Pack tarball & generate SHA256SUMS
         id: pack
         run: |
@@ -61,10 +71,12 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           TARBALL="${{ steps.pack.outputs.tarball }}"
+          DEPLOY_ARTIFACT="${{ steps.deploy.outputs.artifact }}"
+          DEPLOY_MANIFEST="$DEPLOY_ARTIFACT.manifest.json"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$TARBALL" SHA256SUMS.txt --clobber
+            gh release upload "$TAG" "$TARBALL" SHA256SUMS.txt "$DEPLOY_ARTIFACT" "$DEPLOY_MANIFEST" DEPLOY-SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" "$TARBALL" SHA256SUMS.txt \
+            gh release create "$TAG" "$TARBALL" SHA256SUMS.txt "$DEPLOY_ARTIFACT" "$DEPLOY_MANIFEST" DEPLOY-SHA256SUMS.txt \
               --title "KestrelDock $TAG" \
               --generate-notes
           fi
