@@ -273,6 +273,45 @@ describe('Reviewer & Validator Hardening (anti-empty, anti-hallucination, forced
     assert.ok(badErrors.some((e) => e.includes('src/nonexistent-root-cause.ts')));
   });
 
+  it('ignores descriptive prose in path fields while grounding concrete paths across coding roles', () => {
+    const proseErrors = validateWorkspaceGroundedPaths({
+      workspacePath: repoDir,
+      data: {
+        findings: [
+          { path: 'validation/output-path checking module' },
+          { path: 'path allowlist/schema' },
+          { path: 'coding role handlers (scout, reviewer, tester)' },
+          { path: 'src/ (fixture source directory)' },
+        ],
+      },
+    });
+    assert.deepEqual(proseErrors, []);
+
+    // Scout/reviewer findings, reviewer checked_files, and tester root_causes
+    // all share this grounding function and must still reject concrete fakes.
+    const concretePathErrors = validateWorkspaceGroundedPaths({
+      workspacePath: repoDir,
+      data: {
+        findings: [{ path: 'dispatcher/core/nonexistent-scout.ts' }],
+        checked_files: ['dispatcher/core/nonexistent-reviewer.ts'],
+        root_causes: [{ path: 'dispatcher/core/nonexistent-tester.ts' }],
+        failed_tests: [{ file: 'dispatcher/core/nonexistent-test-file.ts' }],
+      },
+    });
+    assert.equal(concretePathErrors.length, 4);
+    assert.ok(concretePathErrors.some((e) => e.includes('nonexistent-scout.ts')));
+    assert.ok(concretePathErrors.some((e) => e.includes('nonexistent-reviewer.ts')));
+    assert.ok(concretePathErrors.some((e) => e.includes('nonexistent-tester.ts')));
+    assert.ok(concretePathErrors.some((e) => e.includes('nonexistent-test-file.ts')));
+
+    const escapeErrors = validateWorkspaceGroundedPaths({
+      workspacePath: repoDir,
+      data: { findings: [{ path: '../outside-workspace.ts' }] },
+    });
+    assert.equal(escapeErrors.length, 1);
+    assert.ok(escapeErrors[0]?.includes('../outside-workspace.ts'));
+  });
+
   it('disables tools and thinking on the final turn of GenericAgentAdapter to force synthesis', async () => {
     store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
     const adapter = new GenericAgentAdapter(store);

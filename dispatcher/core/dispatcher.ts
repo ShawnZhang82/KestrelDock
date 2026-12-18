@@ -2927,7 +2927,9 @@ export class KestrelDockDispatcher {
         role.result_schema.endsWith('reviewer-result.json') ||
         role.result_schema.endsWith('scout-result.json') ||
         role.result_schema.endsWith('tester-result.json');
-      if (validation.valid && validation.data && !preParsed && isRepoGroundedRole) {
+      if (validation.valid && validation.data && isRepoGroundedRole) {
+        // Also cover deterministic Tester fast-path results; its current path arrays are empty,
+        // but future schema additions must not silently bypass workspace grounding.
         const diffMentionedPaths = extractMentionedDiffPaths(prePipelineSummaryText);
         const groundingErrors = validateWorkspaceGroundedPaths({
           data: validation.data,

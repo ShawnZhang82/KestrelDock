@@ -38,10 +38,48 @@ export function extractMentionedDiffPaths(diffText?: string): Set<string> {
 function normalizeRelativePath(raw: string): string {
   return raw
     .trim()
-    .replace(/^`+|`+$/g, '')
+    // Models sometimes append a human explanation after a real path, e.g.
+    // `dispatcher/ (two related modules)`. Keep the path, discard the note.
+    .replace(/\s+\([^)]*\)\s*$/, '')
+    .replace(/^[`\"'(<\[]+|[`\"'),;>\]]+$/g, '')
     .replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?:-\d+)?(?::\d+)?)$/, '')
     .replace(/^\.\//, '')
-    .replace(/\\/g, '/');
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+}
+
+/**
+ * Returns the concrete path token to ground, or null when a `path` field is
+ * actually prose (a common model formatting error). Concrete-looking paths
+ * remain strictly checked, including missing files and workspace escapes.
+ */
+function getGroundingPathCandidate(raw: string, workspaceRoot: string): string | null {
+  const normalized = normalizeRelativePath(raw);
+  if (!normalized) return null;
+
+  const resolveCandidate = (candidate: string): string =>
+    path.isAbsolute(candidate)
+      ? path.resolve(candidate)
+      : path.resolve(workspaceRoot, candidate);
+
+  if (fs.existsSync(resolveCandidate(normalized))) return normalized;
+
+  if (!/\s/.test(normalized)) return normalized;
+
+  const firstToken = normalized.split(/\s+/)[0]?.replace(/^[`\"'(<\[]+|[`\"'),;>\]]+$/g, '');
+  if (!firstToken) return null;
+
+  const firstSegment = firstToken.split('/')[0];
+  const looksConcrete =
+    path.isAbsolute(firstToken) ||
+    firstToken.startsWith('../') ||
+    firstToken.startsWith('./') ||
+    /\.[A-Za-z0-9_-]{1,16}$/.test(firstToken) ||
+    raw.trim().endsWith('/') ||
+    raw.trim().endsWith('\\') ||
+    Boolean(firstSegment && fs.existsSync(path.join(workspaceRoot, firstSegment)));
+
+  return looksConcrete ? firstToken : null;
 }
 
 /**
@@ -60,7 +98,7 @@ export function validateWorkspaceGroundedPaths(params: {
 
   const checkPath = (fieldLabel: string, rawValue: unknown): void => {
     if (typeof rawValue !== 'string') return;
-    const normalized = normalizeRelativePath(rawValue);
+    const normalized = getGroundingPathCandidate(rawValue, resolvedRoot);
     if (!normalized) return;
 
     if (allowedExtraPaths?.has(normalized)) return;
@@ -100,6 +138,14 @@ export function validateWorkspaceGroundedPaths(params: {
     for (const item of data['root_causes']) {
       if (item && typeof item === 'object' && !Array.isArray(item)) {
         checkPath('root_causes[].path', (item as Record<string, unknown>)['path']);
+      }
+    }
+  }
+
+  if (Array.isArray(data['failed_tests'])) {
+    for (const item of data['failed_tests']) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        checkPath('failed_tests[].file', (item as Record<string, unknown>)['file']);
       }
     }
   }
