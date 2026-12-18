@@ -201,6 +201,10 @@ export interface WorkspacePrepareOptions {
   writeAccess: WriteAccess;
   baseRevision?: string;
   workspacesDir: string;
+  /** Explicitly carry the source worktree's tracked diff into an isolated worktree. */
+  snapshotDirtyWorktree?: boolean;
+  /** Explicit allowlist of untracked regular files to include in the snapshot. */
+  snapshotUntrackedPaths?: string[];
 }
 
 export interface PreparedWorkspace {

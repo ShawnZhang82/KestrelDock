@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Explicit P10.6 security regression allowlist. Keep this list narrow, reviewed,
 // and fail-closed: a missing compiled test must fail the gate rather than silently
@@ -46,14 +47,17 @@ const SECURITY_TEST_FILES = Object.freeze([
 /**
  * Hermetic test runner: isolates unit & integration tests from the user's live
  * `~/.kestreldock/roles` and `~/.kestreldock/mcp_servers.yaml` overrides.
+ *
+ * Phase 2 isolation: every compiled test file gets its own temporary config
+ * root (KESTRELDOCK_AGENTS_FILE, KESTRELDOCK_MCP_SERVERS_FILE,
+ * KESTRELDOCK_USER_ROLES_DIR) so files can never observe each other's state.
+ * Files run strictly serially (--test-concurrency=1); a failing file is
+ * recorded and the remaining files still execute. Each per-file root is
+ * removed after its file finishes, including spawn-error, non-zero-exit and
+ * thrown-exception paths.
  */
-// Keep test temp files inside the active project/worktree. Worker sandboxes
-// intentionally restrict host /tmp and protect ~/.kestreldock state; the current
-// worktree is the explicitly authorized writable root for this test run.
-const safeTmpBase = fs.realpathSync(process.cwd());
-const tmpRoot = fs.mkdtempSync(path.join(safeTmpBase, '.kestreldock-test-env-'));
 
-function collectTestFiles(dir, out = []) {
+export function collectTestFiles(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -66,9 +70,11 @@ function collectTestFiles(dir, out = []) {
   return out;
 }
 
-try {
-  const distTestsRoot = path.resolve('dist', 'tests');
-  const securityMode = process.argv.includes('--security');
+/**
+ * Resolve and validate the selected test files. Throws when a selected file is
+ * missing or resolves outside the compiled tests root (fail-closed).
+ */
+export function selectTestFiles({ securityMode = false, distTestsRoot = path.resolve('dist', 'tests') } = {}) {
   const testFiles = securityMode
     ? SECURITY_TEST_FILES.map((relativePath) => path.resolve(distTestsRoot, relativePath))
     : collectTestFiles(distTestsRoot).sort();
@@ -79,22 +85,89 @@ try {
       `Test selection is invalid. Missing: ${missingTestFiles.map((file) => path.relative(distTestsRoot, file)).join(', ') || 'none'}; outside root: ${outsideTestFiles.length}`,
     );
   }
-  if (securityMode) {
-    console.log(`[security] Running ${testFiles.length} allowlisted security regression files`);
+  return testFiles;
+}
+
+/**
+ * Create a per-file temporary config root plus the env overrides that point
+ * every KestrelDock state path inside it. The root lives under safeTmpBase so
+ * worker sandboxes (which restrict host /tmp) keep working. No seed data is
+ * required: the registry, role manager and MCP config all treat absent files
+ * as empty and create their own state on demand.
+ */
+export function createFileEnv(safeTmpBase) {
+  const root = fs.mkdtempSync(path.join(safeTmpBase, '.kestreldock-test-env-'));
+  const env = {
+    TMPDIR: safeTmpBase,
+    TMP: safeTmpBase,
+    TEMP: safeTmpBase,
+    KESTRELDOCK_USER_ROLES_DIR: path.join(root, 'roles'),
+    KESTRELDOCK_MCP_SERVERS_FILE: path.join(root, 'mcp_servers.yaml'),
+    KESTRELDOCK_AGENTS_FILE: path.join(root, 'agents.yaml'),
+  };
+  return { root, env };
+}
+
+export function cleanupFileEnv(root) {
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
+/**
+ * Run each test file serially in its own isolated env root. Returns the final
+ * process exit code (0 = all passed, 1 = at least one failure). `spawn` is
+ * injectable for regression tests; it must behave like child_process.spawnSync.
+ */
+export function runTestFiles(
+  testFiles,
+  {
+    baseEnv = process.env,
+    safeTmpBase = fs.realpathSync(process.cwd()),
+    spawn = spawnSync,
+    cleanup = cleanupFileEnv,
+  } = {},
+) {
+  let failed = 0;
+  for (const file of testFiles) {
+    const { root, env } = createFileEnv(safeTmpBase);
+    try {
+      const res = spawn(process.execPath, ['--test', '--test-concurrency=1', file], {
+        stdio: 'inherit',
+        env: { ...baseEnv, ...env },
+      });
+      if (res.error) {
+        console.error(`[runner] spawn error for ${file}: ${res.error.message ?? res.error}`);
+        failed += 1;
+      } else if ((res.status ?? 1) !== 0) {
+        failed += 1;
+      }
+    } catch (err) {
+      console.error(`[runner] unexpected error for ${file}: ${err?.message ?? err}`);
+      failed += 1;
+    } finally {
+      try {
+        cleanup(root);
+      } catch (err) {
+        console.error(`[runner] cleanup error for ${file}: ${err?.message ?? err}`);
+        failed += 1;
+      }
+    }
   }
-  const res = spawnSync(process.execPath, ['--test', ...testFiles], {
-    stdio: 'inherit',
-    env: {
-      ...process.env,
-      TMPDIR: safeTmpBase,
-      TMP: safeTmpBase,
-      TEMP: safeTmpBase,
-      KESTRELDOCK_USER_ROLES_DIR: path.join(tmpRoot, 'roles'),
-      KESTRELDOCK_MCP_SERVERS_FILE: path.join(tmpRoot, 'mcp_servers.yaml'),
-      KESTRELDOCK_AGENTS_FILE: path.join(tmpRoot, 'agents.yaml'),
-    },
-  });
-  process.exitCode = res.status ?? 1;
-} finally {
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  return failed > 0 ? 1 : 0;
+}
+
+const isMain =
+  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  try {
+    const securityMode = process.argv.includes('--security');
+    const testFiles = selectTestFiles({ securityMode });
+    if (securityMode) {
+      console.log(`[security] Running ${testFiles.length} allowlisted security regression files`);
+    }
+    process.exitCode = runTestFiles(testFiles);
+  } catch (err) {
+    console.error(`[runner] ${err?.message ?? err}`);
+    process.exitCode = 1;
+  }
 }

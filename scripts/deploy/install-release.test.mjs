@@ -109,7 +109,8 @@ test('rejects a tampered artifact before changing current', async (t) => {
 });
 
 test('rejects an artifact for a different platform or architecture', async (t) => {
-  const f = fixture(t, { targetPlatform: 'darwin' });
+  const mismatchedPlatform = process.platform === 'darwin' ? 'linux' : 'darwin';
+  const f = fixture(t, { targetPlatform: mismatchedPlatform });
   const root = path.join(f.base, 'node');
   await assert.rejects(() => installRelease({ ...f, rootDir: root }), /Artifact target mismatch/);
   assert.equal(fs.existsSync(path.join(root, 'current')), false);

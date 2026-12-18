@@ -77,6 +77,81 @@ async function runGit(
   }
 }
 
+const MAX_DIRTY_PATCH_BYTES = 2 * 1024 * 1024;
+const MAX_SNAPSHOT_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SNAPSHOT_TOTAL_BYTES = 8 * 1024 * 1024;
+
+async function snapshotDirtyWorktreeInto(
+  sourcePath: string,
+  worktreePath: string,
+  runId: string,
+  untrackedPaths: string[] = [],
+): Promise<void> {
+  let patchContent: string;
+  try {
+    const diffResult = await execFileAsync('git', ['diff', '--binary', 'HEAD', '--'], {
+      cwd: sourcePath,
+      timeout: 15000,
+      maxBuffer: MAX_DIRTY_PATCH_BYTES + 1024,
+    });
+    patchContent = diffResult.stdout;
+  } catch (error) {
+    const detail = error as { stderr?: string; message?: string };
+    throw new Error(`Failed to capture tracked working-tree diff: ${detail.stderr ?? detail.message ?? 'unknown git error'}`);
+  }
+  if (Buffer.byteLength(patchContent, 'utf8') > MAX_DIRTY_PATCH_BYTES) {
+    throw new Error(`Tracked working-tree diff exceeds ${MAX_DIRTY_PATCH_BYTES} bytes`);
+  }
+  if (patchContent.length > 0) {
+    const safeRunId = runId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const patchPath = path.join(path.dirname(worktreePath), `.kdk-snapshot-${safeRunId}.patch`);
+    try {
+      await fs.writeFile(patchPath, patchContent, { encoding: 'utf8', flag: 'wx' });
+      const applyRes = await runGit(worktreePath, ['apply', '--binary', '--whitespace=nowarn', patchPath]);
+      if (!applyRes.ok) throw new Error(`Failed to apply tracked working-tree snapshot: ${applyRes.stderr}`);
+    } finally {
+      await fs.rm(patchPath, { force: true });
+    }
+  }
+  if (untrackedPaths.length > 100) throw new Error('Dirty snapshot accepts at most 100 explicitly listed untracked files');
+  let totalBytes = 0;
+  const sourceRoot = await fs.realpath(sourcePath);
+  for (const rawPath of untrackedPaths) {
+    if (typeof rawPath !== 'string' || !rawPath.trim() || path.isAbsolute(rawPath)) {
+      throw new Error(`Invalid untracked snapshot path: ${String(rawPath)}`);
+    }
+    const normalized = path.normalize(rawPath);
+    const segments = normalized.split(path.sep).map((segment) => segment.toLowerCase());
+    const forbiddenSegment = segments.some((segment) =>
+      segment === '..' || segment === '.git' || segment === 'node_modules' ||
+      segment === 'node-compile-cache' || segment === '.cache' || segment === 'coverage' ||
+      segment === '.ssh' || segment === '.aws' || segment === '.env' || segment.startsWith('.env.'),
+    );
+    const lowerName = path.basename(normalized).toLowerCase();
+    if (normalized === '.' || normalized.startsWith(`..${path.sep}`) || forbiddenSegment ||
+      /secret|token|credential/.test(lowerName) || /\.(pem|key|p12|pfx)$/i.test(lowerName)) {
+      throw new Error(`Untracked snapshot path is not allowed: ${rawPath}`);
+    }
+    const sourceFile = path.resolve(sourceRoot, normalized);
+    if (!sourceFile.startsWith(`${sourceRoot}${path.sep}`)) throw new Error(`Untracked snapshot path escapes source workspace: ${rawPath}`);
+    const stat = await fs.lstat(sourceFile);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Untracked snapshot path must be a regular file: ${rawPath}`);
+    const realFile = await fs.realpath(sourceFile);
+    if (!realFile.startsWith(`${sourceRoot}${path.sep}`)) throw new Error(`Untracked snapshot path resolves outside source workspace: ${rawPath}`);
+    if (stat.size > MAX_SNAPSHOT_FILE_BYTES) throw new Error(`Untracked snapshot file exceeds ${MAX_SNAPSHOT_FILE_BYTES} bytes: ${rawPath}`);
+    totalBytes += stat.size;
+    if (totalBytes > MAX_SNAPSHOT_TOTAL_BYTES) throw new Error(`Untracked snapshot files exceed ${MAX_SNAPSHOT_TOTAL_BYTES} bytes total`);
+    const trackedRes = await runGit(sourceRoot, ['ls-files', '--error-unmatch', '--', normalized]);
+    if (trackedRes.ok) throw new Error(`snapshot_untracked_paths only accepts untracked files: ${rawPath}`);
+    const statusRes = await runGit(sourceRoot, ['status', '--porcelain', '--untracked-files=all', '--', normalized]);
+    if (!statusRes.ok || !statusRes.stdout.startsWith('?? ')) throw new Error(`Snapshot path is not an untracked, non-ignored file: ${rawPath}`);
+    const destination = path.resolve(worktreePath, normalized);
+    if (!destination.startsWith(`${path.resolve(worktreePath)}${path.sep}`)) throw new Error(`Untracked snapshot destination escapes worktree: ${rawPath}`);
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await fs.copyFile(realFile, destination);
+  }
+}
+
 export class GitWorktreeWorkspaceProvider implements WorkspaceProvider {
   public readonly name: string;
 
@@ -86,6 +161,9 @@ export class GitWorktreeWorkspaceProvider implements WorkspaceProvider {
 
   public async prepare(options: WorkspacePrepareOptions): Promise<PreparedWorkspace> {
     const sourcePath = path.resolve(options.sourcePath);
+    if (options.snapshotDirtyWorktree && options.writeAccess !== 'isolated_worktree') {
+      throw new Error('Dirty working-tree snapshots are only supported for isolated_worktree roles');
+    }
     await fs.access(sourcePath);
 
     const revRes = await runGit(sourcePath, ['rev-parse', 'HEAD']);
@@ -106,6 +184,14 @@ export class GitWorktreeWorkspaceProvider implements WorkspaceProvider {
         );
       }
       const targetRev = options.baseRevision ?? headRev;
+      const resolvedTargetRes = await runGit(sourcePath, ['rev-parse', targetRev]);
+      if (!resolvedTargetRes.ok || !resolvedTargetRes.stdout) {
+        throw new Error(`Unable to resolve isolated worktree base revision: ${targetRev}`);
+      }
+      const resolvedTargetRev = resolvedTargetRes.stdout;
+      if (!options.snapshotDirtyWorktree && (options.snapshotUntrackedPaths?.length ?? 0) > 0) {
+        throw new Error('snapshot_untracked_paths requires snapshot_dirty_worktree=true');
+      }
       const worktreePath = path.join(options.workspacesDir, `wt-${options.runId}`);
       await fs.mkdir(options.workspacesDir, { recursive: true });
       const addRes = await runGit(sourcePath, [
@@ -113,16 +199,32 @@ export class GitWorktreeWorkspaceProvider implements WorkspaceProvider {
         'add',
         '--detach',
         worktreePath,
-        targetRev,
+        resolvedTargetRev,
       ]);
       if (!addRes.ok) {
         throw new Error(`Failed to create git worktree at ${worktreePath}: ${addRes.stderr}`);
       }
+      try {
+        if (options.snapshotDirtyWorktree) {
+          if (resolvedTargetRev !== headRev) {
+            throw new Error('Dirty working-tree snapshots require base_revision to match the current HEAD');
+          }
+          await snapshotDirtyWorktreeInto(
+            sourcePath,
+            worktreePath,
+            options.runId,
+            options.snapshotUntrackedPaths ?? [],
+          );
+        }
+      } catch (error) {
+        await this.cleanupStaleWorktree(worktreePath, sourcePath);
+        throw error;
+      }
       return {
         workdir: worktreePath,
         sourcePath,
-        baseRevision: targetRev,
-        isDirty: false,
+        baseRevision: resolvedTargetRev,
+        isDirty: options.snapshotDirtyWorktree ? isDirty : false,
         isIsolatedWorktree: true,
         worktreePath,
         cleanup: async () => {

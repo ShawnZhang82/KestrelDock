@@ -2624,12 +2624,20 @@ export class KestrelDockDispatcher {
       }
 
       const { runDir, artifactsDir } = this.stateStore.ensureRunDirs(runId);
+      const workspaceToolArgs = request.inputs?.tool_args;
       workspace = await this.platform.workspace.prepare({
         runId,
         sourcePath: workspacePath,
         writeAccess: role.write_access,
         baseRevision: request.inputs?.base_revision,
         workspacesDir: this.config.paths.workspacesDir,
+        snapshotDirtyWorktree:
+          workspaceToolArgs?.['snapshot_dirty_worktree'] === true,
+        snapshotUntrackedPaths: Array.isArray(workspaceToolArgs?.['snapshot_untracked_paths'])
+          ? workspaceToolArgs['snapshot_untracked_paths'].filter(
+              (item): item is string => typeof item === 'string',
+            )
+          : undefined,
       });
 
       if (workspace.worktreePath) {
