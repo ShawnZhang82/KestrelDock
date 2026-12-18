@@ -3,7 +3,7 @@ import { buildWorkerLogCallback } from '../core/worker-log.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { appendRotatingLog, createRotatingLogStream } from '../core/log-manager.js';
+import { appendRotatingLog, createRotatingLogStream, writeLogChunkWithBackpressure } from '../core/log-manager.js';
 import { interpolateEnvString } from '../core/mcp-client-pool.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
@@ -263,17 +263,22 @@ export class CliWorkerAdapter implements WorkerAdapter {
         child.stdout.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
           stdoutBuf += text;
-          activeLogStream.write(text);
+          writeLogChunkWithBackpressure(activeLogStream, child.stdout, text);
         });
 
         child.stderr.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
           stderrBuf += text;
-          activeLogStream.write(`[stderr] ${text}`);
+          writeLogChunkWithBackpressure(activeLogStream, child.stderr, `[stderr] ${text}`);
         });
 
         child.on('error', (err) => {
           ctx.signal.removeEventListener('abort', onAbort);
+          // A spawn/child error may arrive while either pipe is paused by log
+          // backpressure. Explicitly close both inputs before rejecting so the
+          // helper cannot retain a paused source awaiting a drain that will not come.
+          child.stdout.destroy();
+          child.stderr.destroy();
           reject(err);
         });
 

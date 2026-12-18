@@ -3,11 +3,14 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { afterEach, describe, it } from 'node:test';
 import {
   appendRotatingLog,
   createRotatingLogStream,
+  LOG_STREAM_HIGH_WATER_MARK_BYTES,
+  writeLogChunkWithBackpressure,
 } from '../../dispatcher/core/log-manager.js';
 import {
   registerSecretForRedaction,
@@ -258,4 +261,83 @@ it('does not fail a durable append when structured log mirroring throws', async 
   ));
 
   assert.equal(await fsp.readFile(file, 'utf8'), 'durable worker output\n');
+});
+
+
+it('bounds worker log Writable buffering and pauses upstream sources until drain', async () => {
+  const dir = await makeTempDir();
+  const file = path.join(dir, 'bounded-worker.log');
+  const logStream = createRotatingLogStream(file);
+  assert.equal(logStream.writableHighWaterMark, LOG_STREAM_HIGH_WATER_MARK_BYTES);
+
+  let finishWrite: (() => void) | undefined;
+  const destination = new Writable({
+    highWaterMark: 1,
+    write(_chunk, _encoding, callback) {
+      finishWrite = () => callback();
+    },
+  });
+  const source = new PassThrough();
+  source.on('data', () => undefined);
+
+  const accepted = writeLogChunkWithBackpressure(destination, source, 'queued log chunk');
+  assert.equal(accepted, false);
+  assert.equal(source.isPaused(), true);
+  assert.ok(destination.writableLength <= destination.writableHighWaterMark + Buffer.byteLength('queued log chunk'));
+
+  const drained = new Promise<void>((resolve) => destination.once('drain', resolve));
+  assert.ok(finishWrite);
+  finishWrite!();
+  await drained;
+  assert.equal(source.isPaused(), false);
+
+  source.destroy();
+  destination.end();
+  await logStream.endAndWait();
+});
+
+
+it('destroys paused upstream sources when the log destination closes', async () => {
+  const destination = new Writable({
+    highWaterMark: 1,
+    write(_chunk, _encoding, _callback) {
+      // Keep the first write pending until the destination is destroyed.
+    },
+  });
+  const source = new PassThrough();
+  source.on('data', () => undefined);
+
+  assert.equal(writeLogChunkWithBackpressure(destination, source, 'blocked'), false);
+  assert.equal(source.isPaused(), true);
+
+  const closed = new Promise<void>((resolve) => destination.once('close', resolve));
+  destination.destroy();
+  await closed;
+  assert.equal(source.destroyed, true);
+});
+
+
+it('emits drain when an oversized redaction hold-back chunk fills the Writable', async () => {
+  const dir = await makeTempDir();
+  const file = path.join(dir, 'redaction-hold-back.log');
+  const logStream = createRotatingLogStream(file);
+  const source = new PassThrough();
+  source.on('data', () => undefined);
+
+  let drainEmitted = false;
+  logStream.once('drain', () => { drainEmitted = true; });
+  const credentialPrefix = ['pass', 'word'].join('') + String.fromCharCode(61);
+  const chunk = `${credentialPrefix}${'x'.repeat(LOG_STREAM_HIGH_WATER_MARK_BYTES)}`;
+  assert.equal(writeLogChunkWithBackpressure(logStream, source, chunk), false);
+  assert.equal(source.isPaused(), true);
+
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(drainEmitted, true);
+  assert.equal(source.isPaused(), false);
+
+  await logStream.endAndWait();
+  const persisted = await fsp.readFile(file, 'utf8');
+  assert.ok(persisted.includes('[REDACTED]'));
+  assert.ok(!persisted.includes('x'.repeat(32)));
+  source.destroy();
 });

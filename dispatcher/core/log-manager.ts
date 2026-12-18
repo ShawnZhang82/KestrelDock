@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { Writable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import {
   getRegisteredSecretPrefixStart,
@@ -14,6 +14,63 @@ export interface LogRotationOptions {
 }
 
 export type LogStructuredOutputCallback = (redactedText: string) => void;
+
+/** Maximum queued bytes accepted by one worker log Writable before backpressure. */
+export const LOG_STREAM_HIGH_WATER_MARK_BYTES = 8 * 1024;
+
+const pausedSourcesByWritable = new WeakMap<Writable, Set<Readable>>();
+
+/**
+ * Write one log chunk and pause its upstream Readable when the bounded Writable
+ * buffer is full. All sources feeding the same destination resume together on
+ * `drain`; a terminal stream error/close destroys paused sources so a child
+ * process cannot remain blocked on a full pipe after its log sink has failed.
+ */
+export function writeLogChunkWithBackpressure(
+  destination: Writable,
+  source: Readable,
+  chunk: string | Uint8Array,
+): boolean {
+  const canContinue = destination.write(chunk);
+  if (canContinue) return true;
+
+  let pausedSources = pausedSourcesByWritable.get(destination);
+  if (!pausedSources) {
+    pausedSources = new Set<Readable>();
+    pausedSourcesByWritable.set(destination, pausedSources);
+
+    const cleanup = () => {
+      destination.off('drain', onDrain);
+      destination.off('error', onTerminal);
+      destination.off('close', onTerminal);
+      if (pausedSourcesByWritable.get(destination) === pausedSources) {
+        pausedSourcesByWritable.delete(destination);
+      }
+    };
+    const onDrain = () => {
+      const sources = [...pausedSources!];
+      cleanup();
+      for (const readable of sources) {
+        if (!readable.destroyed) readable.resume();
+      }
+    };
+    const onTerminal = () => {
+      const sources = [...pausedSources!];
+      cleanup();
+      for (const readable of sources) {
+        if (!readable.destroyed) readable.destroy();
+      }
+    };
+
+    destination.once('drain', onDrain);
+    destination.once('error', onTerminal);
+    destination.once('close', onTerminal);
+  }
+
+  pausedSources.add(source);
+  source.pause();
+  return false;
+}
 
 let defaultMaxFileBytes = 5 * 1024 * 1024;
 let defaultRotateCount = 3;
@@ -144,7 +201,7 @@ export class RotatingLogWritable extends Writable {
     options: LogRotationOptions = {},
     onStructuredOutput?: LogStructuredOutputCallback,
   ) {
-    super({ decodeStrings: true });
+    super({ decodeStrings: true, highWaterMark: LOG_STREAM_HIGH_WATER_MARK_BYTES });
     normalizedOptions(options);
     this.filePath = filePath;
     this.options = options;
@@ -208,7 +265,11 @@ export class RotatingLogWritable extends Writable {
     }
     this.pendingText = tail;
     if (!prefix) {
-      callback();
+      // Defer completion until after write() has returned. A chunk held entirely
+      // in the redaction tail may be larger than highWaterMark; completing
+      // synchronously would suppress Writable's drain event and strand paused
+      // upstream producers even though writableLength has returned to zero.
+      queueMicrotask(() => callback());
       return;
     }
     void appendRotatingLog(this.filePath, prefix, 'utf8', this.options, this.onStructuredOutput).then(

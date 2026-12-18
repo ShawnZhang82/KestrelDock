@@ -3,7 +3,7 @@ import { buildWorkerLogCallback } from '../core/worker-log.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { appendRotatingLog, createRotatingLogStream } from '../core/log-manager.js';
+import { appendRotatingLog, createRotatingLogStream, writeLogChunkWithBackpressure } from '../core/log-manager.js';
 import { withSandboxCleanup } from '../platforms/sandbox-cleanup.js';
 import readline from 'node:readline';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
@@ -325,8 +325,14 @@ export class PiWorkerAdapter implements WorkerAdapter {
         }
 
         const rl = readline.createInterface({ input: child.stdout });
+        rl.on('error', () => {
+          // A failed log destination can destroy stdout while readline holds a
+          // partial line. Route that terminal input failure through the existing
+          // child-close / logStream.endAndWait rejection path.
+          if (!ctx.signal.aborted) killProcessGroup(pgid, this.gracefulKillMs);
+        });
         rl.on('line', (line) => {
-          logStream.write(`${line}\n`);
+          writeLogChunkWithBackpressure(logStream, child.stdout, `${line}\n`);
           if (!line.trim().startsWith('{')) return;
           try {
             const ev = JSON.parse(line) as PiJsonEvent;
@@ -382,7 +388,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
         child.stderr.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
           stderrChunks.push(text);
-          logStream.write(`[stderr] ${text}`);
+          writeLogChunkWithBackpressure(logStream, child.stderr, `[stderr] ${text}`);
         });
 
         child.on('error', (err) => {

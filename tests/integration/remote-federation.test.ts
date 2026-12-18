@@ -473,6 +473,7 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
 
     const remoteEvents = await coord.getTaskEvents(remoteView.run_id, 100, 0);
     assert.ok(remoteEvents);
+    assert.equal(remoteEvents.has_more, false, 'baseline page must capture the complete remote event set');
     assert.equal(remoteEvents.audit_context?.correlationId, auditCorrelationId);
     assert.ok(remoteEvents.events.some((event) => event.eventType === 'dispatch_admitted'));
     assert.ok(remoteEvents.events.some((event) => event.eventType === 'task_outcome'));
@@ -486,6 +487,73 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
 
     const reportChunk = await coord.getArtifact(remoteView.run_id, 'report.md');
     assert.ok(reportChunk.content.includes('Executed on gpu-a'));
+
+    // Network outage policy: the remote node's SQLite/JSONL journal remains authoritative.
+    // Hub reads fail explicitly while the peer is offline; after reconnect, the same
+    // last-confirmed cursor resumes without a synthetic empty page or duplicated events.
+    const cursorPage = await coord.getTaskEvents(remoteView.run_id, 3, 0);
+    assert.ok(cursorPage);
+    assert.ok(cursorPage.events.length > 0);
+    const acknowledgedCursor = cursorPage.next_after_id;
+    const expectedRemainder = remoteEvents.events.filter((event) => event.id > acknowledgedCursor);
+    assert.equal(
+      remoteEvents.events.length,
+      cursorPage.events.length + expectedRemainder.length,
+      'initial and cursor pages must describe the same completed-task event set',
+    );
+    assert.equal(cursorPage.events[0]?.id, remoteEvents.events[0]?.id);
+    assert.equal(cursorPage.events.at(-1)?.id, remoteEvents.events[cursorPage.events.length - 1]?.id);
+
+    await srvA.close();
+    const closedServerIndex = servers.indexOf(srvA);
+    if (closedServerIndex >= 0) servers.splice(closedServerIndex, 1);
+    await assert.rejects(
+      () => coord.getTaskEvents(remoteView.run_id, 3, acknowledgedCursor),
+      (error: unknown) => error instanceof Error && /fetch failed|ECONNREFUSED|EHOSTUNREACH/i.test(error.message),
+      'an offline peer must fail with a transport error, not a synthetic empty event page',
+    );
+
+    const recoveredSrvA = new KestrelDockRemoteServer(dispA, {
+      host: '127.0.0.1',
+      port: 0,
+      nodeId: 'gpu-a',
+      allowedWorkspaces: [wsA],
+    });
+    servers.push(recoveredSrvA);
+    const recoveredInfoA = await recoveredSrvA.start();
+    await coord.nodeFederation.saveNode({
+      id: 'gpu-a',
+      title: 'Remote GPU Node A',
+      url: recoveredInfoA.url,
+      token: recoveredSrvA.authStore.getEffectiveMasterToken(),
+      trust_zone: 'private_lan',
+      priority: 10,
+      default_workspace: wsA,
+      tags: ['nvidia', 'vllm'],
+    });
+
+    const resumedEvents: Array<{ id: number; eventType: string }> = [];
+    let resumeAfterId = acknowledgedCursor;
+    let resumePageCount = 0;
+    const maxResumePages = Math.ceil(expectedRemainder.length / 3) + 1;
+    while (true) {
+      resumePageCount += 1;
+      assert.ok(
+        resumePageCount <= maxResumePages,
+        'remote event pagination must remain bounded by the expected remainder',
+      );
+      const page = await coord.getTaskEvents(remoteView.run_id, 3, resumeAfterId);
+      assert.ok(page);
+      resumedEvents.push(...page.events.map((event) => ({ id: event.id, eventType: event.eventType })));
+      if (!page.has_more) break;
+      assert.ok(page.next_after_id > resumeAfterId, 'remote event cursor must advance');
+      resumeAfterId = page.next_after_id;
+    }
+    assert.deepEqual(
+      resumedEvents,
+      expectedRemainder.map((event) => ({ id: event.id, eventType: event.eventType })),
+    );
+    assert.equal(new Set(resumedEvents.map((event) => event.id)).size, resumedEvents.length);
 
     // 3. Trust-zone guard: local_only role MUST NOT dispatch to public_cloud peer
     await assert.rejects(
