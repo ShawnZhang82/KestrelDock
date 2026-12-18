@@ -31,6 +31,9 @@ jobs:
             sudo apt-get update && sudo apt-get install -y ripgrep
           fi
 
+      - name: Initialize KestrelDock test data directory
+        run: install -d -m 700 "$HOME/.kestreldock"
+
       - name: Install, typecheck, build & test
         run: |
           npm ci
