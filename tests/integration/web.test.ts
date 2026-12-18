@@ -154,7 +154,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
         role: 'general/tool_runner',
         enabled: true,
         description: 'Created through the local agent registry API',
-        compatibility: { platforms: ['linux'], architectures: ['x64'] },
+        compatibility: { platforms: [process.platform], architectures: [process.arch] },
       }),
     });
     assert.equal(createAgentResponse.status, 201);
@@ -173,7 +173,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
         role: 'coding/scout',
         enabled: true,
         description: 'Candidate release for rollout validation',
-        compatibility: { platforms: ['linux'], architectures: ['x64'] },
+        compatibility: { platforms: [process.platform], architectures: [process.arch] },
       }),
     });
     assert.equal(registerReleaseResponse.status, 201);

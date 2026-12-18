@@ -87,6 +87,9 @@ jobs:
           node-version: '22'
           cache: npm
 
+      - name: Initialize KestrelDock test data directory
+        run: install -d -m 700 "$HOME/.kestreldock"
+
       - name: Install dependencies
         run: npm ci
 
