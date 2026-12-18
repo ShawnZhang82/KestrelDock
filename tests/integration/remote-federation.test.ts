@@ -447,10 +447,15 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     };
     const remoteAuditOptions = {
       auditContext: {
+        traceId: 'trace-coord-2026-12-18',
         correlationId: auditCorrelationId,
         initiator: 'web_api' as const,
         initiatorId: 'coord-dashboard-test',
         originNodeId: coord.nodeFederation.localNodeId,
+        parentRunId: 'parent-run-coord-001',
+        workflowId: 'wf_release_001',
+        workflowNodeId: 'draft_release',
+        agentId: remoteAgent.id,
       },
     };
     const remoteView = await coord.dispatchTask(remoteRequest, remoteAuditOptions);
@@ -466,7 +471,12 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     assert.equal(remoteView.node_id, 'gpu-a');
     assert.ok(parseFederatedRunId(remoteView.run_id)?.nodeId === 'gpu-a');
     assert.equal(remoteView.result?.['summary'], 'Executed on gpu-a');
+    assert.equal(remoteView.audit_context?.traceId, 'trace-coord-2026-12-18');
     assert.equal(remoteView.audit_context?.correlationId, auditCorrelationId);
+    assert.equal(remoteView.audit_context?.parentRunId, 'parent-run-coord-001');
+    assert.equal(remoteView.audit_context?.workflowId, 'wf_release_001');
+    assert.equal(remoteView.audit_context?.workflowNodeId, 'draft_release');
+    assert.equal(remoteView.audit_context?.agentId, remoteAgent.id);
     assert.equal(remoteView.audit_context?.initiator, 'remote_mcp');
     assert.equal(remoteView.audit_context?.originNodeId, coord.nodeFederation.localNodeId);
     assert.ok(typeof remoteView.audit_context?.initiatorId === 'string' && remoteView.audit_context.initiatorId.length > 0);
@@ -474,11 +484,19 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     const remoteEvents = await coord.getTaskEvents(remoteView.run_id, 100, 0);
     assert.ok(remoteEvents);
     assert.equal(remoteEvents.has_more, false, 'baseline page must capture the complete remote event set');
+    assert.equal(remoteEvents.audit_context?.traceId, 'trace-coord-2026-12-18');
     assert.equal(remoteEvents.audit_context?.correlationId, auditCorrelationId);
+    assert.equal(remoteEvents.audit_context?.parentRunId, 'parent-run-coord-001');
+    assert.equal(remoteEvents.audit_context?.workflowId, 'wf_release_001');
+    assert.equal(remoteEvents.audit_context?.workflowNodeId, 'draft_release');
+    assert.equal(remoteEvents.audit_context?.agentId, remoteAgent.id);
     assert.ok(remoteEvents.events.some((event) => event.eventType === 'dispatch_admitted'));
     assert.ok(remoteEvents.events.some((event) => event.eventType === 'task_outcome'));
     assert.ok(remoteEvents.events.every((event) =>
-      (event.payload['audit_context'] as Record<string, unknown> | undefined)?.['correlationId'] === auditCorrelationId,
+      (event.payload['audit_context'] as Record<string, unknown> | undefined)?.['correlationId'] === auditCorrelationId
+        && (event.payload['audit_context'] as Record<string, unknown> | undefined)?.['traceId'] === 'trace-coord-2026-12-18'
+        && (event.payload['audit_context'] as Record<string, unknown> | undefined)?.['workflowId'] === 'wf_release_001'
+        && (event.payload['audit_context'] as Record<string, unknown> | undefined)?.['agentId'] === remoteAgent.id,
     ));
 
     const fetched = await coord.getTaskAsync(remoteView.run_id);

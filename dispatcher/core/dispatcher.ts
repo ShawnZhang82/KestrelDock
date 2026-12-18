@@ -203,6 +203,9 @@ function normalizeTaskAuditContext(
     ? candidateInitiator
     : 'local_api';
   return {
+    traceId: safeAuditValue(input?.traceId, 96, /^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/)
+      ?? safeAuditValue(input?.correlationId, 96, /^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/)
+      ?? randomUUID(),
     correlationId: safeAuditValue(input?.correlationId, 96, /^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/) ?? randomUUID(),
     initiator,
     initiatorId: safeAuditValue(input?.initiatorId, 128, /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/),
@@ -210,6 +213,7 @@ function normalizeTaskAuditContext(
     parentRunId: safeAuditValue(input?.parentRunId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     workflowId: safeAuditValue(input?.workflowId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     workflowNodeId: safeAuditValue(input?.workflowNodeId, 48, /^[a-z][a-z0-9_-]{0,47}$/),
+    agentId: safeAuditValue(input?.agentId, 128, /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/),
   };
 }
 

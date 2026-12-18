@@ -120,6 +120,7 @@ describe('KestrelDockDispatcher integration', () => {
     });
 
     const expectedAuditContext = {
+      traceId: 'local-dispatch-trace-12345678',
       correlationId: 'local-dispatch-trace-12345678',
       initiator: 'web_api' as const,
       initiatorId: 'dashboard-test',
@@ -127,6 +128,7 @@ describe('KestrelDockDispatcher integration', () => {
       parentRunId: null,
       workflowId: null,
       workflowNodeId: null,
+      agentId: null,
     };
     const view = await dispatcher.dispatchTask({
       role: 'tool_runner',

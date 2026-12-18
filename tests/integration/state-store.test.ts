@@ -59,6 +59,7 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
 
   it('persists immutable audit context on append-only events and cursor-paginates them', () => {
     const auditContext = {
+      traceId: 'trace-test-12345678',
       correlationId: 'trace-test-12345678',
       initiator: 'web_api' as const,
       initiatorId: 'local-dashboard',
@@ -104,6 +105,7 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
   it('backfills scoped dedupe keys when upgrading from the P10.4 audit context schema', () => {
     const dbPath = path.join(tmpDir, 'state.sqlite');
     const auditContext = {
+      traceId: 'legacy-dedupe-trace-12345678',
       correlationId: 'legacy-dedupe-trace-12345678',
       initiator: 'remote_mcp' as const,
       initiatorId: 'authenticated-hub-client',
@@ -151,6 +153,7 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     store = new StateStore(dbPath, path.join(tmpDir, 'runs'));
     assert.equal(store.getTask('run_legacy_before_audit_context')?.auditContext, null);
     const auditContext = {
+      traceId: 'post-migration-trace-12345678',
       correlationId: 'post-migration-trace-12345678',
       initiator: 'mcp_client' as const,
       initiatorId: 'local-stdio',
@@ -689,6 +692,7 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
         affinityKey: 'base:scout:live',
         priority: 0,
         auditContext: {
+          traceId: 'trusted-correlation',
           correlationId: 'trusted-correlation',
           initiator: 'web_api',
           initiatorId: 'local-dashboard',
@@ -701,6 +705,7 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
       });
       metaStore.appendEvent('run_meta_precedence', 'meta_precedence_probe', {
         correlation_id: 'forged-snake',
+        traceId: 'forged-camel',
         correlationId: 'forged-camel',
         agent_id: 'agent-snake',
         agentId: 'agent-camel',

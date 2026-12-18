@@ -295,6 +295,23 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Acceptance:** complete, queryable execution timeline for local and federated runs; uncertain or unavailable evidence is explicit.
 
+#### P13.3.1 — Canonical trace context and federation propagation
+
+<badge>Complete — 2026-12-19</badge>
+
+- [x] Introduce a stable `traceId` distinct from the per-request `correlationId`; legacy callers that only provide a correlation ID remain compatible.
+- [x] Preserve the trace ID across child/batch task dispatch while retaining distinct per-child correlation behavior.
+- [x] Add normalized optional `agentId` to the task audit context.
+- [x] Propagate trace, correlation, parent-run, origin-node, workflow, workflow-node and Agent identifiers through authenticated federation headers.
+- [x] Receive the identifiers as diagnostic-only metadata; authenticated `initiatorId` continues to come exclusively from the gateway token and no forwarded identifier changes authorization.
+- [x] Verify end-to-end Hub-to-Worker persistence in task summaries and ordered task-event payloads.
+
+**Changed files:** `dispatcher/core/types.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/node-federation.ts`, `dispatcher/core/remote-server.ts`, `tests/integration/state-store.test.ts`, `tests/integration/remote-federation.test.ts`, `tests/integration/dispatcher.test.ts`, and this roadmap.
+
+**Verification:** `npm run typecheck` passed; `npm run build` passed; `node --test dist/tests/integration/remote-federation.test.js` passed (7 passed, 0 failed); focused dispatcher integration passed (8 passed, 1 platform-specific skip); full `npm test` passed (368 aggregated cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Remaining P13.3 work:** trace-indexed event retrieval across multiple run IDs, trace/timeline views for parent and child Agent/Workflow runs, propagation through every tool/artifact execution path, restart-safe end-to-end timeline guarantees, and broader secret/payload redaction remain open. P13.3 is therefore not complete.
+
 ### P13.4 — Complete P12.4 unified metrics
 
 - [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
@@ -665,6 +682,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | 2026-12-18 | Roadmap consolidation and obsolete-plan cleanup | Carried forward all unfinished P10.1/P12.2–P12.6 tasks and summarized completed P8/P9/P10.2–P10.6/P11/P12.1 baseline; removed the superseded root roadmap; updated bilingual documentation navigation to the single canonical plan | Main-tree plan search and reference checks passed; `git diff --check` passed; docs-only change, no code tests run | An isolated detached review worktree and the untracked P12 review patch retain their own historical snapshot/reference and were intentionally preserved |
 | 2026-12-18 | P13.1 user-directed deferral | Paused all cross-platform sandbox work because no Windows test environment is available; retained P13.1 as incomplete with Linux service-account, inference-broker/egress, path-boundary and Windows validation issues still open; designated `kdk-hub` as the only development worktree | Repository/node baseline and P13.1 deferral recorded; no sandbox implementation or privilege change performed | Reopen P13.1 when a real Windows test node is available; do not broaden autonomous execution privileges while deferred |
 | 2026-12-18 | P13.2 log lifecycle — Complete | Bounded worker-log ring segments and event JSONL mirror archives; gzip with size-cap-safe plain fallback; retained SQLite as canonical event journal; moved CLI/Web event readers to cursor-based SQLite reads and fd-based worker-log tailing to handle replacement races; added log-class inventory and dry-run reporting, orphan/partial/unreadable handling and audit-store protection | `npm run typecheck` passed; focused log-manager, LifecycleManager and StateStore suites passed; `npm test` passed after final source hardening (368 aggregated test cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed | Windows mandatory file-lock/rename behavior remains unverified due to missing Windows test environment; no lifecycle quarantine or purge was executed |
+| 2026-12-19 | P13.3.1 canonical trace context and federation propagation — Complete | Added distinct stable traceId and per-request correlationId semantics, Agent ID normalization, child-task trace inheritance, diagnostic-only federation headers for trace/parent/workflow/Agent context, and authenticated remote ingestion; added Hub-to-Worker assertions for task and event audit context and updated strict local audit-context fixtures | `npm run typecheck` and `npm run build` passed; remote-federation integration passed (7/7); dispatcher integration passed (8 passed, 1 platform skip); full `npm test` passed (368 aggregated cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed | P13.3 remains open for trace-indexed multi-run queries, timeline views, complete tool/artifact propagation, restart-safe trace assembly and payload redaction |
 
 ---
 

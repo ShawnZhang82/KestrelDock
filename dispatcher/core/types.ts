@@ -684,6 +684,9 @@ export type TaskInitiator = 'local_api' | 'web_api' | 'mcp_client' | 'remote_mcp
 
 /** Trusted, non-secret context used to correlate append-only task audit events. */
 export interface TaskAuditContext {
+  /** Stable distributed trace identifier shared by all descendants. */
+  traceId: string;
+  /** Per-request idempotency/correlation key; intentionally distinct from traceId. */
   correlationId: string;
   initiator: TaskInitiator;
   initiatorId: string | null;
@@ -691,6 +694,7 @@ export interface TaskAuditContext {
   parentRunId: string | null;
   workflowId?: string | null;
   workflowNodeId?: string | null;
+  agentId?: string | null;
 }
 
 export type AgentWorkflowStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'partial';

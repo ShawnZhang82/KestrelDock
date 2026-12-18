@@ -840,6 +840,7 @@ export class NodeFederationManager {
     // Correlation headers are diagnostic metadata only; the receiving node still
     // authenticates exclusively with the Bearer token and its own policy checks.
     const auditContext = options.auditContext;
+    if (auditContext?.traceId) headers['X-KestrelDock-Trace-ID'] = auditContext.traceId;
     if (auditContext?.correlationId) {
       headers['X-KestrelDock-Correlation-ID'] = auditContext.correlationId;
     }
@@ -849,6 +850,9 @@ export class NodeFederationManager {
     if (auditContext?.originNodeId) {
       headers['X-KestrelDock-Origin-Node-ID'] = auditContext.originNodeId;
     }
+    if (auditContext?.workflowId) headers['X-KestrelDock-Workflow-ID'] = auditContext.workflowId;
+    if (auditContext?.workflowNodeId) headers['X-KestrelDock-Workflow-Node-ID'] = auditContext.workflowNodeId;
+    if (auditContext?.agentId) headers['X-KestrelDock-Agent-ID'] = auditContext.agentId;
 
     const transport = new StreamableHTTPClientTransport(endpoint, {
       requestInit: { headers },

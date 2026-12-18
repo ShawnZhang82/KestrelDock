@@ -1248,9 +1248,13 @@ export class KestrelDockRemoteServer {
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
         });
+        const traceId = req.headers['x-kestreldock-trace-id'];
         const correlationId = req.headers['x-kestreldock-correlation-id'];
         const parentRunId = req.headers['x-kestreldock-parent-run-id'];
         const originNodeId = req.headers['x-kestreldock-origin-node-id'] ?? req.headers['x-kestreldock-via'];
+        const workflowId = req.headers['x-kestreldock-workflow-id'];
+        const workflowNodeId = req.headers['x-kestreldock-workflow-node-id'];
+        const agentId = req.headers['x-kestreldock-agent-id'];
         const mcpServer = createKestrelDockMcpServer(this.dispatcher, {
           readOnly: isReadOnly,
           allowedWorkspaces: this.allowedWorkspaces,
@@ -1259,9 +1263,16 @@ export class KestrelDockRemoteServer {
           auditContext: {
             initiator: 'remote_mcp',
             initiatorId: auth.clientId,
+            // These forwarding headers are diagnostic metadata only. The receiving
+            // gateway authenticates the client from its bearer token and never grants
+            // authority based on caller-supplied trace, workflow, parent or Agent IDs.
+            ...(typeof traceId === 'string' ? { traceId } : {}),
             ...(typeof correlationId === 'string' ? { correlationId } : {}),
             ...(typeof parentRunId === 'string' ? { parentRunId } : {}),
             ...(typeof originNodeId === 'string' ? { originNodeId } : {}),
+            ...(typeof workflowId === 'string' ? { workflowId } : {}),
+            ...(typeof workflowNodeId === 'string' ? { workflowNodeId } : {}),
+            ...(typeof agentId === 'string' ? { agentId } : {}),
           },
         });
 
