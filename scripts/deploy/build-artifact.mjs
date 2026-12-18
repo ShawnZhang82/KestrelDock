@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const DEFAULT_OUT = path.join(ROOT, 'artifacts', 'deploy');
+const EXCLUDED_NAMES = new Set(['.env', '.env.local', '.npmrc', '.netrc', 'id_rsa', 'id_ed25519']);
+const EXCLUDED_SUFFIXES = ['.pem', '.key', '.p12', '.pfx', '.local.yaml', '.local.yml', '.local.json'];
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { cwd: ROOT, encoding: 'utf8', ...options });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`${command} failed (${result.status}): ${result.stderr || result.stdout}`);
+  }
+  return result.stdout ?? '';
+}
+
+function parseArgs(argv) {
+  const options = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--out-dir') options.outDir = argv[++i];
+    else if (arg === '--allow-dirty') options.allowDirty = true;
+    else if (arg === '--help' || arg === '-h') options.help = true;
+    else throw new Error(`Unknown argument: ${arg}`);
+  }
+  return options;
+}
+
+function isExcluded(relativePath) {
+  const parts = relativePath.split('/');
+  return parts.some((part) => EXCLUDED_NAMES.has(part) || EXCLUDED_SUFFIXES.some((suffix) => part.endsWith(suffix)));
+}
+
+function assertSafeTree(root) {
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const absolute = path.join(dir, entry.name);
+      const relative = path.relative(root, absolute).split(path.sep).join('/');
+      if (isExcluded(relative)) throw new Error(`Refusing to package sensitive-looking path: ${relative}`);
+      if (entry.isSymbolicLink()) throw new Error(`Refusing to package symlink: ${relative}`);
+      if (entry.isDirectory()) visit(absolute);
+      else if (!entry.isFile()) throw new Error(`Refusing unsupported filesystem entry: ${relative}`);
+    }
+  };
+  visit(root);
+}
+
+function sha256(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+function getGitState() {
+  const commit = run('git', ['rev-parse', 'HEAD']).trim();
+  const status = run('git', ['status', '--porcelain', '--untracked-files=all'])
+    .split('\n').filter(Boolean)
+    .filter((line) => !line.slice(3).startsWith('node-compile-cache/'));
+  return { commit, dirtyPaths: status.map((line) => line.slice(3)) };
+}
+
+export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false } = {}) {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const lockPath = path.join(ROOT, 'package-lock.json');
+  if (!fs.existsSync(lockPath)) throw new Error('package-lock.json is required to build a deployable artifact');
+  if (!fs.existsSync(path.join(ROOT, 'dist', 'dispatcher', 'cli', 'index.js'))) {
+    throw new Error('Compiled dist entrypoint is missing; run npm run build first');
+  }
+
+  const git = getGitState();
+  if (git.dirtyPaths.length && !allowDirty) {
+    throw new Error(`Refusing to build from a dirty worktree: ${git.dirtyPaths.join(', ')}. Commit changes or pass --allow-dirty for a non-deployable test artifact.`);
+  }
+
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-artifact-'));
+  const packageRoot = path.join(tempRoot, 'package');
+  fs.mkdirSync(packageRoot, { recursive: true });
+  try {
+    if (!Array.isArray(pkg.files) || pkg.files.length === 0) throw new Error('package.json files allowlist is required');
+    for (const relative of pkg.files) {
+      const source = path.join(ROOT, relative);
+      if (!fs.existsSync(source)) throw new Error(`Required runtime path is missing: ${relative}`);
+      const destination = path.join(packageRoot, relative);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.cpSync(source, destination, { recursive: true, dereference: false });
+    }
+    fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(packageRoot, 'package.json'));
+    fs.copyFileSync(lockPath, path.join(packageRoot, 'package-lock.json'));
+    fs.writeFileSync(path.join(packageRoot, 'build-info.json'), `${JSON.stringify({ schemaVersion: 1, package: 'kestreldock', version: pkg.version, gitCommit: git.commit }, null, 2)}\n`, { mode: 0o644 });
+
+    const sourceModules = path.join(ROOT, 'node_modules');
+    if (!fs.existsSync(sourceModules)) throw new Error('node_modules is missing; install dependencies before packaging');
+    fs.cpSync(sourceModules, path.join(packageRoot, 'node_modules'), { recursive: true, dereference: false });
+    const prune = spawnSync('npm', ['prune', '--omit=dev', '--ignore-scripts', '--offline', '--no-audit', '--no-fund'], {
+      cwd: packageRoot, encoding: 'utf8', env: { ...process.env, npm_config_update_notifier: 'false' },
+    });
+    if (prune.error || prune.status !== 0) {
+      throw new Error(`Could not prune development dependencies from staged runtime: ${prune.stderr || prune.error?.message || prune.status}`);
+    }
+    fs.rmSync(path.join(packageRoot, 'node_modules', '.bin'), { recursive: true, force: true });
+    assertSafeTree(packageRoot);
+
+    const tar = spawnSync('tar', [
+      '-cf', '-', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
+      '-C', tempRoot, 'package',
+    ], { encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 });
+    if (tar.error || tar.status !== 0) throw new Error(`tar failed: ${tar.stderr?.toString() || tar.error?.message}`);
+    const gzip = spawnSync('gzip', ['-n', '-c'], { input: tar.stdout, encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 });
+    if (gzip.error || gzip.status !== 0) throw new Error(`gzip failed: ${gzip.stderr?.toString() || gzip.error?.message}`);
+
+    const artifactName = `kestreldock-v${pkg.version}-${process.platform}-${process.arch}.tar.gz`;
+    const destination = path.resolve(outDir);
+    fs.mkdirSync(destination, { recursive: true });
+    const artifactPath = path.join(destination, artifactName);
+    const manifestPath = `${artifactPath}.manifest.json`;
+    fs.writeFileSync(artifactPath, gzip.stdout, { mode: 0o644 });
+
+    const manifest = {
+      schemaVersion: 1,
+      package: 'kestreldock',
+      version: pkg.version,
+      gitCommit: git.commit,
+      dirty: git.dirtyPaths.length > 0,
+      dirtyPaths: git.dirtyPaths,
+      deployable: git.dirtyPaths.length === 0,
+      builtAt: new Date().toISOString(),
+      builder: { platform: process.platform, arch: process.arch, node: process.version },
+      target: { platform: process.platform, arch: process.arch, node: pkg.engines?.node ?? '>=22.5.0' },
+      artifact: artifactName,
+      sizeBytes: gzip.stdout.length,
+      sha256: sha256(gzip.stdout),
+      entrypoint: 'package/dist/dispatcher/cli/index.js',
+    };
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 });
+    return { artifactPath, manifestPath, manifest };
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const options = parseArgs(process.argv.slice(2));
+    if (options.help) {
+      console.log('Usage: node scripts/deploy/build-artifact.mjs [--out-dir DIR] [--allow-dirty]');
+    } else {
+      const result = await buildArtifact(options);
+      console.log(JSON.stringify(result, null, 2));
+      if (!result.manifest.deployable) process.exitCode = 2;
+    }
+  } catch (error) {
+    console.error(`[deploy:build] ${error.message}`);
+    process.exitCode = 1;
+  }
+}

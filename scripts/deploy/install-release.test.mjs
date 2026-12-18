@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import test from 'node:test';
+import { installRelease } from './install-release.mjs';
+
+function fixture(t, { version = '0.4.1', targetPlatform = process.platform, targetArch = process.arch } = {}) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-installer-test-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const packageRoot = path.join(base, 'package');
+  fs.mkdirSync(path.join(packageRoot, 'dist', 'dispatcher', 'cli'), { recursive: true });
+  fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ name: 'kestreldock', version }));
+  fs.writeFileSync(path.join(packageRoot, 'dist', 'dispatcher', 'cli', 'index.js'), 'console.log("healthy")');
+  fs.writeFileSync(path.join(packageRoot, 'build-info.json'), JSON.stringify({ package: 'kestreldock', version, gitCommit: '468dc619afe3b3d26e791e6b47858da1ad722eb9' }));
+  const artifactPath = path.join(base, 'artifact.tar.gz');
+  const tar = spawnSync('tar', ['-czf', artifactPath, '-C', base, 'package']);
+  assert.equal(tar.status, 0, tar.stderr?.toString());
+  const bytes = fs.readFileSync(artifactPath);
+  const manifest = {
+    schemaVersion: 1, package: 'kestreldock', version,
+    gitCommit: '468dc619afe3b3d26e791e6b47858da1ad722eb9',
+    deployable: true, target: { platform: targetPlatform, arch: targetArch, node: '>=22.5.0' },
+    artifact: path.basename(artifactPath), sizeBytes: bytes.length,
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+  };
+  const manifestPath = `${artifactPath}.manifest.json`;
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  return { base, artifactPath, manifestPath };
+}
+
+function symlinkTarget(root) {
+  return fs.readlinkSync(path.join(root, 'current'));
+}
+
+test('installs a verified release and atomically switches current', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  let restarted = 0;
+  const result = await installRelease({
+    ...f, rootDir: root,
+    restartService: async () => { restarted += 1; },
+    healthCheck: async () => true,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(restarted, 1);
+  assert.equal(symlinkTarget(root), `releases/${result.releaseName}`);
+  assert.equal(fs.existsSync(path.join(root, 'releases', result.releaseName, 'dist/dispatcher/cli/index.js')), true);
+});
+
+test('preserves the previous current release when health check fails', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  fs.mkdirSync(path.join(root, 'releases'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'releases', 'previous'));
+  fs.symlinkSync('releases/previous', path.join(root, 'current'), 'dir');
+  let restartCount = 0;
+  await assert.rejects(() => installRelease({
+    ...f, rootDir: root,
+    restartService: async () => { restartCount += 1; },
+    healthCheck: async () => false,
+  }), /restored previous release/);
+  assert.equal(symlinkTarget(root), 'releases/previous');
+  assert.equal(restartCount, 2);
+});
+
+test('rejects a tampered artifact before changing current', async (t) => {
+  const f = fixture(t);
+  fs.appendFileSync(f.artifactPath, 'tamper');
+  const root = path.join(f.base, 'node');
+  await assert.rejects(() => installRelease({ ...f, rootDir: root }), /size does not match|SHA-256 mismatch/);
+  assert.equal(fs.existsSync(path.join(root, 'current')), false);
+});
+
+test('rejects an artifact for a different platform or architecture', async (t) => {
+  const f = fixture(t, { targetPlatform: 'darwin' });
+  const root = path.join(f.base, 'node');
+  await assert.rejects(() => installRelease({ ...f, rootDir: root }), /Artifact target mismatch/);
+  assert.equal(fs.existsSync(path.join(root, 'current')), false);
+});
+
+test('rejects a non-symlink current path without replacing it', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'current'), 'do not replace');
+  await assert.rejects(() => installRelease({ ...f, rootDir: root }), /not a symlink/);
+  assert.equal(fs.readFileSync(path.join(root, 'current'), 'utf8'), 'do not replace');
+});
+
+test('rejects duplicate release versions instead of overwriting immutable releases', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  const releaseName = 'v0.4.1-468dc619afe3';
+  fs.mkdirSync(path.join(root, 'releases', releaseName), { recursive: true });
+  await assert.rejects(() => installRelease({ ...f, rootDir: root }), /Release already exists/);
+});
+
+test('does not switch current when service preflight fails', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  fs.mkdirSync(path.join(root, 'releases', 'previous'), { recursive: true });
+  fs.symlinkSync('releases/previous', path.join(root, 'current'), 'dir');
+  let restarted = 0;
+  await assert.rejects(() => installRelease({
+    ...f, rootDir: root,
+    preflight: async () => { throw new Error('service layout mismatch'); },
+    restartService: async () => { restarted += 1; },
+    healthCheck: async () => true,
+  }), /service layout mismatch/);
+  assert.equal(symlinkTarget(root), 'releases/previous');
+  assert.equal(restarted, 0);
+});
+
+test('refuses activation when the systemd preflight fails', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  let restarted = 0;
+  await assert.rejects(() => installRelease({
+    ...f, rootDir: root,
+    preflight: async () => { throw new Error('service is not configured to use current'); },
+    restartService: async () => { restarted += 1; },
+    healthCheck: async () => true,
+  }), /service is not configured to use current/);
+  assert.equal(fs.existsSync(path.join(root, 'current')), false);
+  assert.equal(restarted, 0);
+});
+
+test('rejects a concurrent deployment lock without changing current', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  fs.mkdirSync(path.join(root, 'releases', 'previous'), { recursive: true });
+  fs.symlinkSync('releases/previous', path.join(root, 'current'), 'dir');
+  fs.mkdirSync(path.join(root, '.deploy.lock'));
+  await assert.rejects(() => installRelease({ ...f, rootDir: root }), /Another deployment is already in progress/);
+  assert.equal(symlinkTarget(root), 'releases/previous');
+});
+
+test('rejects a broken current symlink before staging a new release', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  fs.mkdirSync(root, { recursive: true });
+  fs.symlinkSync('releases/missing', path.join(root, 'current'), 'dir');
+  await assert.rejects(() => installRelease({ ...f, rootDir: root }), /ENOENT/);
+  assert.equal(symlinkTarget(root), 'releases/missing');
+  assert.equal(fs.existsSync(path.join(root, '.deploy.lock')), false);
+});

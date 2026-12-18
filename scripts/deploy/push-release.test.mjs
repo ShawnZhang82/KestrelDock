@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { deployToTarget } from './push-release.mjs';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SCRIPT = path.join(ROOT, 'scripts/deploy/push-release.mjs');
+
+function cli(args) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, encoding: 'utf8' });
+}
+
+test('push command documents supported nodes and explicit SSH mode', () => {
+  const result = cli(['--help']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /shanghai-vps/);
+  assert.match(result.stdout, /nanjing-vps/);
+  assert.match(result.stdout, /--target/);
+});
+
+test('push command rejects unknown node before invoking SSH', () => {
+  const result = cli(['--artifact', 'missing.tar.gz', '--node', 'unknown-vps']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unknown deployment node/);
+});
+
+test('push command requires an artifact', () => {
+  const result = cli(['--node', 'shanghai-vps']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /--artifact is required/);
+});
+
+test('push command requires complete SSH target configuration', () => {
+  const result = cli(['--artifact', 'missing.tar.gz', '--target', 'ubuntu@example.com']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /requires --root, --service and --health-url/);
+});
+
+test('push command rejects shell-injection-like SSH destinations', () => {
+  const result = cli(['--artifact', 'missing.tar.gz', '--target', 'ubuntu@example.com;touch /tmp/pwn', '--root', '/opt/kdk', '--service', 'kdk.service', '--health-url', 'http://127.0.0.1:8787/health']);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /user@host/);
+});
+
+test('push command rejects non-absolute install roots and invalid systemd unit names', () => {
+  const root = cli(['--artifact', 'missing.tar.gz', '--target', 'ubuntu@example.com', '--root', 'relative', '--service', 'kdk.service', '--health-url', 'http://127.0.0.1:8787/health']);
+  assert.notEqual(root.status, 0);
+  assert.match(root.stderr, /must be absolute/);
+  const unit = cli(['--artifact', 'missing.tar.gz', '--target', 'ubuntu@example.com', '--root', '/opt/kdk', '--service', 'kdk;bad.service', '--health-url', 'http://127.0.0.1:8787/health']);
+  assert.notEqual(unit.status, 0);
+  assert.match(unit.stderr, /Invalid systemd service/);
+});
+
+
+test('SSH dry-run preflights service before serial artifact transfer', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-test-'));
+  const artifact = path.join(temp, 'release.tar.gz');
+  const manifest = path.join(temp, 'release.tar.gz.manifest.json');
+  fs.writeFileSync(artifact, 'archive');
+  fs.writeFileSync(manifest, '{}');
+  const lines = [];
+  const originalLog = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    await deployToTarget({
+      target: { id: 'test-node', target: 'ubuntu@example.com', root: '/opt/kdk', service: 'kdk.service', healthUrl: 'http://100.64.0.1:8790/health' },
+      artifact, manifest, dryRun: true,
+    });
+  } finally {
+    console.log = originalLog;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  const output = lines.join('\n');
+  assert.match(output, /StrictHostKeyChecking=yes/);
+  assert.match(output, /BatchMode=yes/);
+  assert.match(output, /systemctl is-active/);
+  assert.match(output, /WorkingDirectory=\/opt\/kdk\/current/);
+  assert.match(output, /\/opt\/kdk\/current\/dist\/dispatcher\/cli\/index\.js/);
+  assert.ok(output.indexOf('systemctl is-active') < output.indexOf('scp'));
+  assert.ok(output.indexOf('release.tar.gz') < output.indexOf('release.tar.gz.manifest.json'));
+  assert.match(output, /install-release\.mjs/);
+  assert.match(output, /dry-run planned/);
+});

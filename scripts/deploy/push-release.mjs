@@ -1,0 +1,163 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const TARGETS = Object.freeze({
+  'shanghai-vps': {
+    target: 'ubuntu@100.106.33.87',
+    root: '/opt/kestreldock',
+    service: 'kdk.service',
+    healthUrl: 'http://100.106.33.87:8790/health',
+  },
+  'nanjing-vps': {
+    target: 'ubuntu@100.67.30.12',
+    root: '/opt/kestreldock',
+    service: 'kdk-nanjing.service',
+    healthUrl: 'http://100.67.30.12:8790/health',
+  },
+});
+
+function parseArgs(argv) {
+  const options = { nodes: [] };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--node') options.nodes.push(argv[++i]);
+    else if (arg === '--target') options.target = argv[++i];
+    else if (arg === '--artifact') options.artifact = argv[++i];
+    else if (arg === '--manifest') options.manifest = argv[++i];
+    else if (arg === '--root') options.root = argv[++i];
+    else if (arg === '--service') options.service = argv[++i];
+    else if (arg === '--health-url') options.healthUrl = argv[++i];
+    else if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--help' || arg === '-h') options.help = true;
+    else throw new Error(`Unknown argument: ${arg}`);
+  }
+  return options;
+}
+
+function shellQuote(value) {
+  return "'" + String(value).replaceAll("'", "'\"'\"'") + "'";
+}
+
+function run(command, args, { dryRun = false } = {}) {
+  if (dryRun) {
+    console.log([command, ...args].map(shellQuote).join(' '));
+    return '';
+  }
+  const result = spawnSync(command, args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`${command} failed (${result.status}): ${result.stderr || result.stdout}`);
+  }
+  return result.stdout ?? '';
+}
+
+function validateOptions(options) {
+  if (options.help) return;
+  if (!options.artifact) throw new Error('--artifact is required');
+  options.manifest ??= `${options.artifact}.manifest.json`;
+  if (options.nodes.length === 0 && !options.target) throw new Error('Specify at least one --node or --target');
+  if (options.nodes.length && options.target) throw new Error('Use --node or --target, not both');
+  if (options.nodes.length && (options.root || options.service || options.healthUrl)) {
+    throw new Error('--root, --service and --health-url are resolved from the selected --node');
+  }
+  if (options.target && (!/^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+$/.test(options.target))) {
+    throw new Error('--target must be a user@host SSH destination');
+  }
+  if (options.target && (!options.root || !options.service || !options.healthUrl)) {
+    throw new Error('--target requires --root, --service and --health-url');
+  }
+  const targets = options.nodes.length ? options.nodes.map((id) => {
+    const target = TARGETS[id];
+    if (!target) throw new Error(`Unknown deployment node: ${id}`);
+    return { id, ...target };
+  }) : [{ id: options.target, target: options.target, root: options.root, service: options.service, healthUrl: options.healthUrl }];
+  for (const target of targets) {
+    if (!path.posix.isAbsolute(target.root)) throw new Error(`Deployment root must be absolute for ${target.id}`);
+    if (!/^[A-Za-z0-9_.@-]+[.]service$/.test(target.service)) throw new Error(`Invalid systemd service for ${target.id}`);
+    const health = new URL(target.healthUrl);
+    if (health.protocol !== 'http:') throw new Error(`Health URL must use HTTP for ${target.id}`);
+  }
+  return targets;
+}
+
+function verifyArtifact(artifact, manifest) {
+  if (!fs.existsSync(artifact) || !fs.statSync(artifact).isFile()) throw new Error(`Artifact not found: ${artifact}`);
+  if (!fs.existsSync(manifest) || !fs.statSync(manifest).isFile()) throw new Error(`Manifest not found: ${manifest}`);
+  run(process.execPath, [path.join(ROOT, 'scripts/deploy/verify-artifact.mjs'), '--artifact', artifact, '--manifest', manifest]);
+}
+
+export async function deployToTarget({ target, artifact, manifest, dryRun = false }) {
+  const stage = `/tmp/kdk-deploy-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=12', '-o', 'ServerAliveInterval=10'];
+  const remoteFiles = [
+    [artifact, 'release.tar.gz'],
+    [manifest, 'release.tar.gz.manifest.json'],
+    [path.join(ROOT, 'scripts/deploy/install-release.mjs'), 'install-release.mjs'],
+    [path.join(ROOT, 'scripts/deploy/verify-artifact.mjs'), 'verify-artifact.mjs'],
+  ];
+  const quote = shellQuote;
+  console.log(`[deploy] ${target.id} -> ${target.target}`);
+  const expectedWorkingDirectory = `${target.root}/current`;
+  const expectedEntry = `${target.root}/current/dist/dispatcher/cli/index.js`;
+  const preflightCommand = [
+    'set -eu',
+    `sudo -n systemctl is-active --quiet ${quote(target.service)}`,
+    `details=$(sudo -n systemctl show ${quote(target.service)} -p WorkingDirectory -p ExecStart)`,
+    `printf '%s\\n' "$details" | grep -Fqx ${quote(`WorkingDirectory=${expectedWorkingDirectory}`)}`,
+    `printf '%s\\n' "$details" | grep -Fq ${quote(expectedEntry)}`,
+  ].join(' && ');
+  run('ssh', [...sshOptions, target.target, preflightCommand], { dryRun });
+  run('ssh', [...sshOptions, target.target, `umask 077 && mkdir -p ${quote(stage)}`], { dryRun });
+  try {
+    for (const [local, name] of remoteFiles) {
+      if (!fs.existsSync(local)) throw new Error(`Required deployment file missing: ${local}`);
+      run('scp', [...sshOptions, local, `${target.target}:${stage}/${name}`], { dryRun });
+    }
+    const remoteCommand = [
+      'set -eu',
+      `trap 'rm -rf -- ${quote(stage)}' EXIT`,
+      'node --version',
+      `node ${quote(`${stage}/install-release.mjs`)}`,
+      `--artifact ${quote(`${stage}/release.tar.gz`)}`,
+      `--manifest ${quote(`${stage}/release.tar.gz.manifest.json`)}`,
+      `--root ${quote(target.root)}`,
+      `--service ${quote(target.service)}`,
+      `--health-url ${quote(target.healthUrl)}`,
+    ].join(' ');
+    run('ssh', [...sshOptions, target.target, remoteCommand], { dryRun });
+    console.log(dryRun ? `[deploy] ${target.id} dry-run planned` : `[deploy] ${target.id} completed`);
+  } catch (error) {
+    if (!dryRun) {
+      try { run('ssh', [...sshOptions, target.target, `rm -rf -- ${quote(stage)}`]); } catch {}
+    }
+    throw error;
+  }
+}
+
+async function main() {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    console.log('Usage: npm run deploy:push -- --artifact <archive> (--node <node-id>... | --target <user@host> --root <absolute-path> --service <unit.service> --health-url <url>) [--dry-run]');
+    console.log('Known nodes: ' + Object.keys(TARGETS).join(', '));
+    return;
+  }
+  const targets = validateOptions(options);
+  const artifact = path.resolve(ROOT, options.artifact);
+  const manifest = path.resolve(ROOT, options.manifest);
+  verifyArtifact(artifact, manifest);
+  for (const target of targets) {
+    await deployToTarget({ target, artifact, manifest, dryRun: options.dryRun });
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(`Deployment failed: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

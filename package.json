@@ -22,7 +22,8 @@
     "docs/AGENT_QUALITY_METRICS.md",
     "docs/RELEASE_NOTES_v0.4.0.md",
     "docs/CLOUDFLARE_TAILSCALE_HUB.md",
-    "README.md"
+    "README.md",
+    "scripts/deploy"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -37,8 +38,13 @@
     "hooks:install": "git config core.hooksPath .githooks && chmod +x .githooks/pre-commit",
     "ship": "node scripts/ship.mjs",
     "release": "node scripts/release.mjs",
+    "deploy:build": "node scripts/deploy/build-artifact.mjs",
+    "deploy:verify": "node scripts/deploy/verify-artifact.mjs",
+    "deploy:install": "node scripts/deploy/install-release.mjs",
+    "deploy:test": "node --test scripts/deploy/*.test.mjs",
     "mcp": "node dist/dispatcher/cli/index.js mcp",
-    "benchmark:cow": "node scripts/benchmark-cow.mjs"
+    "benchmark:cow": "node scripts/benchmark-cow.mjs",
+    "deploy:push": "node scripts/deploy/push-release.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

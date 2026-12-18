@@ -20,6 +20,16 @@ const ACCESS_TOKEN_TTL_SEC = 3600 * 24; // 24 hours (rotatable via refresh token
 const REFRESH_TOKEN_TTL_SEC = 3600 * 24 * 30; // 30 days (rolling on refresh rotation)
 const AUTH_CODE_TTL_SEC = 120;
 
+function getBuildGitCommit(): string | null {
+  try {
+    const buildInfo = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'build-info.json'), 'utf8')) as { gitCommit?: unknown };
+    const commit = typeof buildInfo.gitCommit === 'string' ? buildInfo.gitCommit : '';
+    return /^[a-f0-9]{40}$/i.test(commit) ? commit : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface StoredPairingCode {
   code_hash: string;
   read_only: boolean;
@@ -882,6 +892,7 @@ export class KestrelDockRemoteServer {
           node_id: this.nodeId,
           profile: this.dispatcher.config.profileName,
           version: KESTRELDOCK_VERSION,
+          git_commit: getBuildGitCommit(),
           device: detectDeviceInfo(),
         });
         return;
