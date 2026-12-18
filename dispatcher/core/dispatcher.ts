@@ -1550,6 +1550,28 @@ export class KestrelDockDispatcher {
     return task ? this.formatTaskView(task) : null;
   }
 
+  public getTraceTimeline(traceId: string, limit = 100, afterId = 0) {
+    const runRows = this.stateStore.getTraceRuns(traceId, 501);
+    const runsTruncated = runRows.length > 500;
+    const runs = (runsTruncated ? runRows.slice(0, 500) : runRows).map((run) => ({
+      run_id: run.runId,
+      parent_run_id: run.parentRunId,
+      kind: run.workflowNodeId ? 'workflow_node' : run.agentId ? 'agent' : run.workflowId ? 'workflow' : run.parentRunId ? 'child_task' : 'root',
+      role: run.role,
+      status: run.status,
+      created_at: run.createdAt,
+      started_at: run.startedAt,
+      finished_at: run.finishedAt,
+      workflow_id: run.workflowId,
+      workflow_node_id: run.workflowNodeId,
+      agent_id: run.agentId,
+    }));
+    const runIds = new Set(runs.map((run) => run.run_id));
+    const rootRunIds = runs.filter((run) => !run.parent_run_id || !runIds.has(run.parent_run_id)).map((run) => run.run_id);
+    const eventPage = this.getTraceEvents(traceId, limit, afterId);
+    return { ...eventPage, runs, root_run_ids: rootRunIds, runs_truncated: runsTruncated };
+  }
+
   public getTraceEvents(
     traceId: string, limit = 100, afterId = 0,
   ): { trace_id: string; events: Array<{ id: number; run_id: string; ts: string; eventType: string; payload: Record<string, unknown> }>; next_after_id: number; has_more: boolean } {

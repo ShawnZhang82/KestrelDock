@@ -143,6 +143,35 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.throws(() => store.getTraceEvents('bad'), /Invalid trace ID/);
   });
 
+  it('indexes trusted trace runs and returns parent, Agent and Workflow relationships without prompts', () => {
+    const traceId = 'trace-hierarchy-123456789';
+    const create = (runId: string, context: Record<string, unknown>) => store.createTask({
+      runId, batchId: null, role: 'tool_runner', task: 'Sensitive task prompt must not be returned', requestJson: '{}',
+      affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId, correlationId: `${runId}-correlation`, initiator: 'web_api' as const,
+        initiatorId: 'trace-hierarchy-test', originNodeId: 'kdk-hub', parentRunId: null, ...context },
+    });
+    create('run_trace_root', {});
+    create('run_trace_agent', { parentRunId: 'run_trace_root', agentId: 'builtin:coding/scout' });
+    create('run_trace_workflow', { parentRunId: 'run_trace_root', workflowId: 'wf_trace_1', workflowNodeId: 'compile' });
+    store.createTask({ runId: 'run_trace_other', batchId: null, role: 'tool_runner', task: 'Other', requestJson: '{}',
+      affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30, sourceWorkspace: tmpDir,
+      auditContext: { traceId: 'other-trace-123456', correlationId: 'other-correlation', initiator: 'web_api',
+        initiatorId: 'trace-hierarchy-test', originNodeId: 'kdk-hub', parentRunId: null } });
+    store.createTask({ runId: 'run_trace_legacy', batchId: null, role: 'tool_runner', task: 'Legacy', requestJson: '{}',
+      affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30, sourceWorkspace: tmpDir });
+
+    const runs = store.getTraceRuns(traceId);
+    assert.deepEqual(runs.map((run) => run.runId), ['run_trace_root', 'run_trace_agent', 'run_trace_workflow']);
+    assert.equal(runs[1]?.parentRunId, 'run_trace_root');
+    assert.equal(runs[1]?.agentId, 'builtin:coding/scout');
+    assert.equal(runs[2]?.workflowId, 'wf_trace_1');
+    assert.equal(runs[2]?.workflowNodeId, 'compile');
+    assert.ok(!JSON.stringify(runs).includes('Sensitive task prompt'));
+    assert.throws(() => store.getTraceRuns('bad'), /Invalid trace ID/);
+  });
+
   it('backfills scoped dedupe keys when upgrading from the P10.4 audit context schema', () => {
     const dbPath = path.join(tmpDir, 'state.sqlite');
     const auditContext = {
@@ -187,6 +216,7 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
 
     const legacyDb = new DatabaseSync(dbPath);
     legacyDb.exec('DROP INDEX IF EXISTS idx_tasks_audit_dedupe_key');
+    legacyDb.exec('DROP INDEX IF EXISTS idx_tasks_trace_id');
     legacyDb.exec('ALTER TABLE tasks DROP COLUMN audit_context_json');
     legacyDb.exec('ALTER TABLE tasks DROP COLUMN audit_dedupe_key');
     legacyDb.close();

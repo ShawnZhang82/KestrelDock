@@ -634,6 +634,34 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(fleetPlanJson.local.candidateCount, 0);
     assert.equal(fleetPlanJson.nodes.length, 0);
 
+    // Trace timeline exposes trusted parent/child relationships without task prompts.
+    const traceId = 'web-trace-hierarchy-123456';
+    const makeTraceRun = (runId: string, extra: Record<string, unknown> = {}) => store.createTask({
+      runId, batchId: null, role: 'tool_runner', task: 'Private timeline prompt', requestJson: '{}',
+      affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId, correlationId: `${runId}-corr`, initiator: 'web_api' as const,
+        initiatorId: 'web-trace-test', originNodeId: 'kdk-hub', parentRunId: null, ...extra },
+    });
+    makeTraceRun('run_web_trace_root');
+    makeTraceRun('run_web_trace_child', { parentRunId: 'run_web_trace_root', workflowId: 'wf_web_trace', workflowNodeId: 'build' });
+    store.appendEvent('run_web_trace_root', 'trace_root_event', { detail: 'root' });
+    store.appendEvent('run_web_trace_child', 'trace_child_event', { detail: 'child' });
+    const timelineResponse = await fetch(`${url}/api/traces/${traceId}/timeline?limit=10`);
+    assert.equal(timelineResponse.status, 200);
+    const timeline = await timelineResponse.json() as {
+      runs: Array<{ run_id: string; parent_run_id: string | null; kind: string; workflow_id: string | null; workflow_node_id: string | null }>;
+      root_run_ids: string[]; events: Array<{ run_id: string; eventType: string }>;
+    };
+    assert.deepEqual(timeline.root_run_ids, ['run_web_trace_root']);
+    assert.equal(timeline.runs.find((run) => run.run_id === 'run_web_trace_child')?.parent_run_id, 'run_web_trace_root');
+    assert.equal(timeline.runs.find((run) => run.run_id === 'run_web_trace_child')?.kind, 'workflow_node');
+    assert.equal(timeline.runs.find((run) => run.run_id === 'run_web_trace_child')?.workflow_node_id, 'build');
+    assert.ok(timeline.events.some((event) => event.run_id === 'run_web_trace_child' && event.eventType === 'trace_child_event'));
+    assert.ok(!JSON.stringify(timeline).includes('Private timeline prompt'));
+    const invalidTimelineResponse = await fetch(`${url}/api/traces/bad/timeline`);
+    assert.equal(invalidTimelineResponse.status, 400);
+
     // 3. GET /api/tasks & /api/tasks/:runId
     const listRes = await fetch(`${url}/api/tasks`);
     assert.equal(listRes.status, 200);

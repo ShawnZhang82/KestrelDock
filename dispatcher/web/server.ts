@@ -1453,6 +1453,20 @@ export class KestrelDockWebServer {
         }
       }
 
+      // /api/traces/:traceId/timeline — parent/child run metadata + event page.
+      const traceTimelineMatch = pathname.match(/^\/api\/traces\/([^/]+)\/timeline$/);
+      if (method === 'GET' && traceTimelineMatch?.[1]) {
+        const traceId = decodeURIComponent(traceTimelineMatch[1]);
+        const limit = Number(url.searchParams.get('limit') ?? '100');
+        const afterId = Number(url.searchParams.get('after_id') ?? '0');
+        try {
+          sendJson(res, 200, this.dispatcher.getTraceTimeline(traceId, limit, afterId));
+        } catch (error) {
+          sendJson(res, 400, { error: { code: 'invalid_trace_id', message: error instanceof Error ? error.message : 'Invalid trace ID' } });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/tasks') {
         const role = url.searchParams.get('role') ?? undefined;
         const status = (url.searchParams.get('status') as TaskStatus | null) ?? undefined;
