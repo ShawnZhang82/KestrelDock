@@ -83,7 +83,7 @@ kdk install mcp
 
 # 4. Gateway responds on the default address
 kdk serve &
-curl -s http://127.0.0.1:8790/
+curl -fsS http://127.0.0.1:8790/health
 ```
 
 `kdk status` is the recommended first check after installation: it verifies the local dispatcher configuration and reports what is running.

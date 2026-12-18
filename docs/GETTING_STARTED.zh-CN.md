@@ -83,7 +83,7 @@ kdk install mcp
 
 # 4. Gateway 在默认地址上响应
 kdk serve &
-curl -s http://127.0.0.1:8790/
+curl -fsS http://127.0.0.1:8790/health
 ```
 
 安装后推荐先跑 `kdk status` 做初始检查：它会校验本地 dispatcher 配置并报告当前运行状态。
