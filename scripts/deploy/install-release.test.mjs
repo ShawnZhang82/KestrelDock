@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { installRelease, assertServiceStateReady } from './install-release.mjs';
 
 function fixture(t, { version = '0.4.1', targetPlatform = process.platform, targetArch = process.arch, artifactFilename = 'artifact.tar.gz' } = {}) {
@@ -62,6 +63,17 @@ test('installs a release when the artifact uses its published release filename',
   assert.equal(result.ok, true);
   assert.equal(restarted, 1);
   assert.equal(symlinkTarget(root), `releases/${result.releaseName}`);
+});
+
+test('runs installer CLI when invoked through a symlink path', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-installer-cli-test-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const actualScript = fileURLToPath(new URL('./install-release.mjs', import.meta.url));
+  const linkedScript = path.join(base, 'install-release.mjs');
+  fs.symlinkSync(actualScript, linkedScript);
+  const result = spawnSync(process.execPath, [linkedScript, '--help'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Usage: node scripts\/deploy\/install-release\.mjs/);
 });
 
 test('preserves the previous current release when health check fails', async (t) => {
