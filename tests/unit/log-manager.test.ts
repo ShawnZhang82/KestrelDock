@@ -243,3 +243,19 @@ describe('Rotating log manager', () => {
   });
 
 });
+
+
+it('does not fail a durable append when structured log mirroring throws', async () => {
+  const dir = await makeTempDir();
+  const file = path.join(dir, 'worker.log');
+
+  await assert.doesNotReject(() => appendRotatingLog(
+    file,
+    'durable worker output\n',
+    'utf8',
+    {},
+    () => { throw new Error('structured mirror unavailable'); },
+  ));
+
+  assert.equal(await fsp.readFile(file, 'utf8'), 'durable worker output\n');
+});

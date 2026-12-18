@@ -939,7 +939,7 @@ export class StateStore {
     runId: string,
     eventType: string,
     payload: Record<string, unknown>,
-    options: { mirror?: boolean } = {},
+    options: { mirror?: boolean; source?: 'hub' | 'worker' | 'agent' } = {},
   ): void {
     const ts = new Date().toISOString();
     // Every event carries the immutable task audit context so a standalone event
@@ -953,8 +953,10 @@ export class StateStore {
     const agentId = typeof payload.agent_id === 'string' ? payload.agent_id
       : typeof payload.agentId === 'string' ? payload.agentId
       : null;
-    const source = payload.source === 'worker' || payload.source === 'agent' || payload.source === 'hub'
-      ? payload.source
+    // Producer attribution is supplied only by trusted internal call sites.
+    // Adapter/user payloads cannot label their own events as Hub, Worker, or Agent.
+    const source = options.source === 'worker' || options.source === 'agent'
+      ? options.source
       : 'hub';
     const metadata = {
       schema_version: 1,

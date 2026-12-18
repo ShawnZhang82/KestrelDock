@@ -1615,6 +1615,9 @@ export class KestrelDockDispatcher {
    * events (written before StateStore enrichment) read back with the same
    * schema as new ones. The trusted node id always overrides any self-reported
    * payload value; other fields keep existing values when already present.
+   * `source` is a producer-classification hint, not node identity: current writes
+   * are stamped through StateStore's trusted source option, while historical
+   * whitelisted labels remain for backward compatibility. `node_id` is authoritative.
    */
   private backfillTaskEventMetadata(
     payload: Record<string, unknown>,
@@ -2777,10 +2780,12 @@ export class KestrelDockDispatcher {
           // Adapter-originated events are attributed by the trusted dispatch request,
           // never by a source label supplied by the adapter payload.
           const source = request.agent_id ? 'agent' : 'worker';
-          this.stateStore.appendEvent(runId, String(ev['type'] ?? 'worker_event'), {
-            ...ev,
-            source,
-          });
+          this.stateStore.appendEvent(
+            runId,
+            String(ev['type'] ?? 'worker_event'),
+            ev,
+            { source },
+          );
         },
       };
 
