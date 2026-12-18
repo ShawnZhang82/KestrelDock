@@ -378,6 +378,7 @@ export class KestrelDockDispatcher {
       new StateStore(this.config.paths.sqliteDb, this.config.paths.runsDir, {
         outputsDir: this.config.paths.outputsDir,
         conversationsDir: this.config.paths.conversationsDir,
+        nodeId: this.nodeFederation.localNodeId,
       });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
     this.backends = overrides.backends ?? createBackendMap(this.config.backends);
@@ -1546,6 +1547,7 @@ export class KestrelDockDispatcher {
     afterId = 0,
   ): Promise<{
     run_id: string;
+    node_id: string;
     audit_context: TaskAuditContext | null;
     events: Array<{ id: number; ts: string; eventType: string; payload: Record<string, unknown> }>;
     next_after_id: number;
@@ -1564,7 +1566,20 @@ export class KestrelDockDispatcher {
         limit,
         after_id: afterId,
       });
-      return { ...remotePage, run_id: encodeFederatedRunId(fed.nodeId, remotePage.run_id) };
+      return {
+        ...remotePage,
+        run_id: encodeFederatedRunId(fed.nodeId, remotePage.run_id),
+        node_id: fed.nodeId,
+        events: remotePage.events.map((event) => ({
+          ...event,
+          payload: this.backfillTaskEventMetadata(
+            event.payload,
+            fed.remoteRunId,
+            fed.nodeId,
+            remotePage.audit_context?.correlationId ?? null,
+          ),
+        })),
+      };
     }
     const task = this.stateStore.getTask(runId);
     if (!task) return null;
@@ -1573,12 +1588,57 @@ export class KestrelDockDispatcher {
     const events = this.stateStore.getEvents(runId, safeLimit + 1, safeAfterId);
     const hasMore = events.length > safeLimit;
     const page = hasMore ? events.slice(0, safeLimit) : events;
+    const localNodeId = this.nodeFederation.localNodeId;
+    const trustedCorrelationId = task.auditContext?.correlationId ?? null;
     return {
       run_id: runId,
+      node_id: localNodeId,
       audit_context: task.auditContext ?? null,
-      events: page,
+      events: page.map((event) => ({
+        ...event,
+        payload: this.backfillTaskEventMetadata(
+          event.payload,
+          runId,
+          localNodeId,
+          trustedCorrelationId,
+        ),
+      })),
       next_after_id: page.at(-1)?.id ?? safeAfterId,
       has_more: hasMore,
+    };
+  }
+
+  /**
+   * Backfills trusted structural metadata onto a task event payload so legacy
+   * events (written before StateStore enrichment) read back with the same
+   * schema as new ones. The trusted node id always overrides any self-reported
+   * payload value; other fields keep existing values when already present.
+   */
+  private backfillTaskEventMetadata(
+    payload: Record<string, unknown>,
+    runId: string,
+    nodeId: string,
+    correlationId: string | null,
+  ): Record<string, unknown> {
+    const schemaVersion =
+      typeof payload['schema_version'] === 'number' ? payload['schema_version'] : 1;
+    const resolvedRunId =
+      typeof payload['run_id'] === 'string' ? payload['run_id'] : runId;
+    const trustedCorrelationId =
+      correlationId
+      ?? (typeof payload['correlation_id'] === 'string' ? payload['correlation_id'] : null)
+      ?? (typeof payload['correlationId'] === 'string' ? payload['correlationId'] : null);
+    const agentId =
+      typeof payload['agent_id'] === 'string' ? payload['agent_id']
+      : typeof payload['agentId'] === 'string' ? payload['agentId']
+      : null;
+    return {
+      ...payload,
+      schema_version: schemaVersion,
+      run_id: resolvedRunId,
+      node_id: nodeId,
+      correlation_id: trustedCorrelationId,
+      agent_id: agentId,
     };
   }
 
