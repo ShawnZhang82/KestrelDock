@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { buildWorkerLogCallback } from '../core/worker-log.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRotatingLogStream } from '../core/log-manager.js';
+import { createRotatingLogStream, writeLogChunkWithBackpressure } from '../core/log-manager.js';
 import { withSandboxCleanup } from '../platforms/sandbox-cleanup.js';
 import { PolicyViolationError } from '../core/policy.js';
 import type { StateStore } from '../core/state-store.js';
@@ -270,13 +270,13 @@ export class HybridTwoStageAdapter implements WorkerAdapter {
         child.stdout.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
           outputChunks.push(text);
-          logStream.write(text);
+          writeLogChunkWithBackpressure(logStream, child.stdout, text);
         });
 
         child.stderr.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
           outputChunks.push(text);
-          logStream.write(text);
+          writeLogChunkWithBackpressure(logStream, child.stderr, text);
         });
 
         child.on('error', (err) => {
