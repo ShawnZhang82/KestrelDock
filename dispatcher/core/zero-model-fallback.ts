@@ -366,13 +366,8 @@ function buildSchemaCompatibleFallbackResult(
     case 'ScoutResult':
       return {
         summary,
-        findings: artifacts.map((a) => ({
-          path: a.relativePath,
-          line_start: null,
-          line_end: null,
-          symbol: null,
-          reason: `Collected local deterministic artifact '${a.name}' (${a.sizeBytes} bytes) in zero-model fallback mode.`,
-        })),
+        // Run artifacts are attached separately; they are not workspace source-file findings.
+        findings: [],
         dependencies: [],
         open_questions: notes,
       };
