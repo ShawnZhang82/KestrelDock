@@ -68,3 +68,27 @@ jobs:
           name: kestreldock-npm-package
           path: kestreldock-*.tgz
           retention-days: 14
+
+  security-regression:
+    name: Security Regression (Ubuntu / Node 22)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run fail-closed security regression gate
+        run: npm run test:security

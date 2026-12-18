@@ -35,6 +35,7 @@ jobs:
         run: |
           npm ci
           npm run typecheck
+          npm run test:security
           npm test
 
       - name: Pack tarball & generate SHA256SUMS
