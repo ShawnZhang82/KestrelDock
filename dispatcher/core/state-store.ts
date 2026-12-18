@@ -1558,14 +1558,25 @@ export class StateStore {
     const buf = typeof safeContent === 'string' ? Buffer.from(safeContent, 'utf8') : safeContent;
     await fsp.writeFile(fullPath, buf);
     const sha256 = createHash('sha256').update(buf).digest('hex');
-
-    return {
+    const artifact: ArtifactEntry = {
       name: safeName,
       relativePath: path.join('artifacts', safeName),
       mimeType,
       sizeBytes: buf.byteLength,
       sha256,
     };
+    // Artifact writes performed by adapters are first-class trace events. Only
+    // bounded metadata is recorded; artifact bytes/content never enter the journal.
+    if (this.getTask(runId)) {
+      this.appendEvent(runId, 'artifact_written', {
+        name: artifact.name,
+        relativePath: artifact.relativePath,
+        mimeType: artifact.mimeType,
+        sizeBytes: artifact.sizeBytes,
+        sha256: artifact.sha256,
+      }, { source: 'worker' });
+    }
+    return artifact;
   }
 
   public async readArtifactChunk(

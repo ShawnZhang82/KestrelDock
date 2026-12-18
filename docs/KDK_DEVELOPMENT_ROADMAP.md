@@ -309,6 +309,19 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups integration suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+#### P13.3.4 — Tool and artifact trace evidence hardening
+
+- [x] Confirm adapter-originated tool/worker events receive the immutable task trace context through the central event journal path.
+- [x] Emit a metadata-only `artifact_written` event after successful artifact persistence, carrying trace context, worker attribution, MIME type, size and checksum.
+- [x] Keep artifact bytes out of audit events and retain existing text/JSON artifact redaction before writing.
+- [x] Verify tool event trace propagation, adapter payload secret redaction, artifact event lineage and artifact-content non-disclosure.
+
+**Implementation notes:** artifact events are emitted only when the owning task exists; legacy standalone artifact writes remain compatible. Event payloads contain metadata only, never artifact content. Broader restart-safe trace guarantees and federated artifact lineage remain open.
+
+**Changed files:** `dispatcher/core/state-store.ts`, `tests/integration/state-store.test.ts`, `tests/integration/dispatcher.test.ts`, `tests/unit/run-asset-registry.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused StateStore, Dispatcher and RunAssetRegistry tests passed; full `npm test` passed (371 aggregated cases: 369 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 #### P13.3.3 — Parent/child Agent and Workflow trace timeline
 
 - [x] Index task audit-context trace IDs and query bounded run metadata without selecting prompts, request bodies or result payloads.
@@ -704,6 +717,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.3.4 tool and artifact trace evidence hardening — Complete | Adapter-originated tool events retain immutable task trace context; successful artifact writes now emit metadata-only `artifact_written` events with worker attribution, checksum and size; artifact content stays out of the event journal and existing on-disk redaction remains in force | `npm run build` and `npm run typecheck` passed; focused StateStore, Dispatcher and RunAssetRegistry tests passed; full `npm test` passed (371 aggregated cases: 369 passed, 0 failed, 2 skipped); `git diff --check` passed | Federated artifact lineage, restart-safe trace guarantees and broader payload-redaction review remain open |
 | 2026-12-19 | P13.3.3 parent/child Agent and Workflow trace timeline — Complete (local node scope) | Added indexed, bounded task-run metadata lookup from trusted audit context; exposed parent-run, Agent, Workflow and Workflow-node relationships plus cursor-paginated events through Web `GET /api/traces/:traceId/timeline` and MCP `get_trace_timeline`; task prompts/request bodies/results are not selected or returned | `npm run build` and `npm run typecheck` passed; focused StateStore, role-groups and Web suites passed; full `npm test` passed (370 aggregated cases: 368 passed, 0 failed, 2 skipped); `git diff --check` passed | Cross-node hierarchy stitching remains open alongside broader P13.3 federated trace and end-to-end guarantees |
 | 2026-12-19 | P13.3.2 trace-indexed cross-run event retrieval — Complete (local node scope) | Added an idempotent SQLite expression index on `audit_context.traceId`, bounded globally ordered cursor retrieval across local run IDs, `run_id` event attribution, MCP `get_trace_events`, and explicit exclusion of legacy events without trace identity; retained existing per-run event API unchanged | `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed | Federated cross-node aggregation/global cursors, parent-child timeline views, tool/artifact propagation, restart-safe timeline guarantees and broader redaction remain open |
 | 2026-12-18 | Roadmap creation | Consolidated unfinished P10.1/P12.2–P12.6 work and proposed P14–P18 Agent + Workflow roadmap on v0.4.7 baseline | Read-only source and roadmap inspection; no code tests run because no implementation changed | Reconcile development nodes; review untracked P12 patch; P10.1 platform blockers remain |

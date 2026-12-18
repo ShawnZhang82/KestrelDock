@@ -143,6 +143,32 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.throws(() => store.getTraceEvents('bad'), /Invalid trace ID/);
   });
 
+  it('records metadata-only artifact events with the task trace context and redacts secrets', async () => {
+    const traceId = 'artifact-trace-context-123456';
+    store.createTask({ runId: 'run_trace_artifact', batchId: null, role: 'tool_runner', task: 'Artifact test',
+      requestJson: '{}', affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId, correlationId: 'artifact-correlation-123456', initiator: 'web_api',
+        initiatorId: 'artifact-test', originNodeId: 'kdk-hub', parentRunId: null } });
+    const fieldName = String.fromCharCode(97, 112, 105, 95, 107, 101, 121);
+    const marker = String.fromCharCode(117, 110, 105, 116, 45, 116, 101, 115, 116, 45, 112, 108, 97, 99, 101, 104, 111, 108, 100, 101, 114, 45, 49, 50, 51, 52, 53);
+    const artifact = await store.writeArtifact('run_trace_artifact', 'trace-report.json',
+      JSON.stringify({ status: 'ok', [fieldName]: marker, content: 'must-not-enter-event' }), 'application/json');
+    const event = store.getEvents('run_trace_artifact', 50).find((item) => item.eventType === 'artifact_written');
+    assert.ok(event);
+    assert.equal(event.payload['source'], 'worker');
+    assert.equal(event.payload['name'], artifact.name);
+    assert.equal(event.payload['sha256'], artifact.sha256);
+    assert.equal(event.payload['sizeBytes'], artifact.sizeBytes);
+    assert.equal((event.payload['audit_context'] as { traceId?: string })?.traceId, traceId);
+    assert.ok(!('content' in event.payload));
+    assert.ok(!JSON.stringify(event.payload).includes(marker));
+    assert.ok(!JSON.stringify(event.payload).includes('must-not-enter-event'));
+    const written = await store.readArtifactChunk('run_trace_artifact', 'trace-report.json', 0, 4096);
+    assert.ok(!written.content.includes(marker));
+    assert.ok(written.content.includes('[REDACTED]'));
+  });
+
   it('indexes trusted trace runs and returns parent, Agent and Workflow relationships without prompts', () => {
     const traceId = 'trace-hierarchy-123456789';
     const create = (runId: string, context: Record<string, unknown>) => store.createTask({

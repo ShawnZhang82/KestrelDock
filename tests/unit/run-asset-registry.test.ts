@@ -78,10 +78,14 @@ describe('RunAssetRegistry', () => {
     assert.ok(mirror);
     assert.equal(mirror.relatedAssetId, original.assetId);
     const eventRecordCount = listed.items.find((item) => item.kind === 'event_records')?.eventCount;
-    assert.equal(eventRecordCount, 3);
+    assert.equal(eventRecordCount, 4);
     const taskEvents = store.getEvents(runId);
     assert.ok(taskEvents.some((event) => event.eventType === 'status_changed'));
     assert.ok(taskEvents.some((event) => event.eventType === 'task_outcome'));
+    const artifactEvent = taskEvents.find((event) => event.eventType === 'artifact_written');
+    assert.ok(artifactEvent);
+    assert.equal(artifactEvent.payload['name'], 'report.txt');
+    assert.ok(!('content' in artifactEvent.payload));
 
     const verified = registry.verify({ runId });
     assert.ok(verified.matched >= 2, 'artifact and its output mirror should match the registered SHA-256');

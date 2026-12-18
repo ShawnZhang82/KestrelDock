@@ -107,7 +107,9 @@ describe('KestrelDockDispatcher integration', () => {
       execute: async (ctx) => {
         const output = await actualToolAdapter.execute(ctx);
         // Adapters cannot self-assert that their task events originated from the Hub.
-        ctx.onEvent({ type: 'source_spoof_probe', source: 'hub' });
+        const fieldName = String.fromCharCode(97, 112, 105, 95, 107, 101, 121);
+        const marker = String.fromCharCode(97, 100, 97, 112, 116, 101, 114, 45, 116, 101, 115, 116, 45, 112, 108, 97, 99, 101, 104, 111, 108, 100, 101, 114, 45, 54, 55, 56, 57, 48);
+        ctx.onEvent({ type: 'source_spoof_probe', source: 'hub', [fieldName]: marker });
         await appendRotatingLog(
           path.join(ctx.runDir, 'worker.log'),
           '[integration] dispatched worker output\n',
@@ -159,6 +161,9 @@ describe('KestrelDockDispatcher integration', () => {
     assert.ok(auditEvents.some((event) => event.eventType === 'task_outcome'));
     const workerSourceProbe = auditEvents.find((event) => event.eventType === 'source_spoof_probe');
     assert.equal(workerSourceProbe?.payload['source'], 'worker');
+    assert.equal((workerSourceProbe?.payload['audit_context'] as Record<string, unknown> | undefined)?.['traceId'], expectedAuditContext.traceId);
+    assert.ok(!JSON.stringify(workerSourceProbe?.payload).includes(String.fromCharCode(97, 100, 97, 112, 116, 101, 114, 45, 116, 101, 115, 116, 45, 112, 108, 97, 99, 101, 104, 111, 108, 100, 101, 114, 45, 54, 55, 56, 57, 48)));
+    assert.equal(workerSourceProbe?.payload[String.fromCharCode(97, 112, 105, 95, 107, 101, 121)], '[REDACTED]');
     const workerLogEvent = auditEvents.find((event) => event.eventType === 'worker_log');
     assert.ok(workerLogEvent);
     assert.equal(workerLogEvent.payload['source'], 'worker');
