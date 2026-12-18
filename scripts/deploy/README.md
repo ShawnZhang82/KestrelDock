@@ -88,3 +88,8 @@ Rollback the unit file (does not restart the service):
 After staging, build a clean artifact from a committed tree and deploy it with `npm run deploy:push -- --artifact <archive> --node shanghai-vps`. The installer accepts an already-active service, or an inactive service only when the target port is free; an inactive service with a listener is blocked. Shanghai keeps its `/usr/local/bin/node`, node ID, port and workspace. Nanjing keeps `/usr/bin/node`, its PATH, `NODE_ENV=production`, restart policy and systemd hardening. Both resolve the Tailscale IPv4 address at service start and use `/opt/kestreldock/current` as `WorkingDirectory` and code root. Unknown systemd drop-ins are a hard blocker and are never overwritten.
 
 **Current Nanjing blocker:** its `kdk-nanjing.service` is inactive while port 8790 has a listener process whose ownership has not yet been established. The migration plan reports this conflict; the helper will not terminate or adopt that process. Identify and safely drain it before attempting service activation. The helper does not modify either VPS unless an operator explicitly runs its `--mode apply` command there.
+
+
+### Published platform names
+
+Deploy archives use `linux-x64`, `linux-arm64`, `macos-x64`, and `macos-arm64` in their filenames. Node.js reports macOS as `darwin`; the manifest therefore keeps `builder.platform` and `target.platform` as `darwin` and records the public-facing `artifactPlatform` as `macos`. The installer verifies the supplied artifact and manifest by their bound filename and digest, so previously published `darwin-*` archives (including v0.4.5) remain installable; no runtime platform identifier is renamed.

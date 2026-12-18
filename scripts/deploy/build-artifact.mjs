@@ -55,6 +55,12 @@ function sha256(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+// Node.js reports macOS as 'darwin'; keep that runtime identifier in the
+// manifest target, but use the user-facing 'macos' slug for published assets.
+export function getArtifactPlatform(platform = process.platform) {
+  return platform === 'darwin' ? 'macos' : platform;
+}
+
 function getGitState() {
   const commit = run('git', ['rev-parse', 'HEAD']).trim();
   const status = run('git', ['status', '--porcelain', '--untracked-files=all'])
@@ -112,7 +118,8 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false }
     const gzip = spawnSync('gzip', ['-n', '-c'], { input: tar.stdout, encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 });
     if (gzip.error || gzip.status !== 0) throw new Error(`gzip failed: ${gzip.stderr?.toString() || gzip.error?.message}`);
 
-    const artifactName = `kestreldock-v${pkg.version}-${process.platform}-${process.arch}.tar.gz`;
+    const artifactPlatform = getArtifactPlatform(process.platform);
+    const artifactName = `kestreldock-v${pkg.version}-${artifactPlatform}-${process.arch}.tar.gz`;
     const destination = path.resolve(outDir);
     fs.mkdirSync(destination, { recursive: true });
     const artifactPath = path.join(destination, artifactName);
@@ -128,8 +135,8 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false }
       dirtyPaths: git.dirtyPaths,
       deployable: git.dirtyPaths.length === 0,
       builtAt: new Date().toISOString(),
-      builder: { platform: process.platform, arch: process.arch, node: process.version },
-      target: { platform: process.platform, arch: process.arch, node: pkg.engines?.node ?? '>=22.5.0' },
+      builder: { platform: process.platform, artifactPlatform, arch: process.arch, node: process.version },
+      target: { platform: process.platform, artifactPlatform, arch: process.arch, node: pkg.engines?.node ?? '>=22.5.0' },
       artifact: artifactName,
       sizeBytes: gzip.stdout.length,
       sha256: sha256(gzip.stdout),

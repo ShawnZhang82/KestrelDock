@@ -65,6 +65,14 @@ test('installs a release when the artifact uses its published release filename',
   assert.equal(symlinkTarget(root), `releases/${result.releaseName}`);
 });
 
+test('continues to install legacy macOS darwin artifact filenames', async (t) => {
+  const f = fixture(t, { artifactFilename: 'kestreldock-v0.4.5-darwin-arm64.tar.gz' });
+  const root = path.join(f.base, 'node');
+  const result = await installRelease({ ...f, rootDir: root, restartService: async () => {}, healthCheck: async () => true });
+  assert.equal(result.ok, true);
+  assert.equal(fs.existsSync(path.join(root, 'releases', result.releaseName, 'dist/dispatcher/cli/index.js')), true);
+});
+
 test('runs installer CLI when invoked through a symlink path', (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-installer-cli-test-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
