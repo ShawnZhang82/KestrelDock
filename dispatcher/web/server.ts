@@ -734,6 +734,215 @@ export class KestrelDockWebServer {
         }
       }
 
+      if (method === 'GET' && pathname === '/api/agent-workflows') {
+        sendJson(res, 200, { workflows: this.dispatcher.listAgentWorkflows(Number(url.searchParams.get('limit') ?? 50)) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agent-workflows') {
+        const body = await readJsonBody(req);
+        try {
+          const workflow = this.dispatcher.createAgentWorkflow(body);
+          sendJson(res, 202, { workflow });
+        } catch {
+          sendJson(res, 400, { error: { code: 'invalid_agent_workflow', message: 'Agent workflow specification is invalid' } });
+        }
+        return;
+      }
+
+      const agentWorkflowEventsMatch = pathname.match(/^\/api\/agent-workflows\/([^/]+)\/events$/);
+      if (method === 'GET' && agentWorkflowEventsMatch?.[1]) {
+        const workflowId = decodeURIComponent(agentWorkflowEventsMatch[1]);
+        const page = this.dispatcher.getAgentWorkflowEvents(
+          workflowId,
+          Number(url.searchParams.get('limit') ?? 100),
+          Number(url.searchParams.get('after_id') ?? 0),
+        );
+        if (!page) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
+        else sendJson(res, 200, page);
+        return;
+      }
+
+      const agentWorkflowActionMatch = pathname.match(/^\/api\/agent-workflows\/([^/]+)\/(wait|resume|cancel)$/);
+      if (agentWorkflowActionMatch?.[1] && agentWorkflowActionMatch[2]) {
+        const workflowId = decodeURIComponent(agentWorkflowActionMatch[1]);
+        const action = agentWorkflowActionMatch[2];
+        if (method === 'POST' && action === 'wait') {
+          const workflow = await this.dispatcher.waitForAgentWorkflow(
+            workflowId,
+            Number(url.searchParams.get('timeout_seconds') ?? 25),
+          );
+          if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
+          else sendJson(res, 200, { workflow });
+          return;
+        }
+        if (method === 'POST' && action === 'resume') {
+          try {
+            const workflow = this.dispatcher.resumeAgentWorkflow(workflowId);
+            if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
+            else sendJson(res, 202, { workflow });
+          } catch {
+            sendJson(res, 409, { error: { code: 'workflow_not_resumable', message: 'Agent workflow is not resumable' } });
+          }
+          return;
+        }
+        if (method === 'POST' && action === 'cancel') {
+          const workflow = await this.dispatcher.cancelAgentWorkflow(workflowId);
+          if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
+          else sendJson(res, 200, { workflow });
+          return;
+        }
+      }
+
+      const agentWorkflowMatch = pathname.match(/^\/api\/agent-workflows\/([^/]+)$/);
+      if (method === 'GET' && agentWorkflowMatch?.[1]) {
+        const workflow = this.dispatcher.getAgentWorkflow(decodeURIComponent(agentWorkflowMatch[1]));
+        if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
+        else sendJson(res, 200, { workflow });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/agents/quality') {
+        try {
+          const report = this.dispatcher.getAgentQualityReport({
+            days: url.searchParams.has('days') ? Number(url.searchParams.get('days')) : undefined,
+            agent_id: url.searchParams.get('agent_id') ?? undefined,
+            task_class: url.searchParams.get('task_class') ?? undefined,
+            difficulty_band: url.searchParams.get('difficulty_band') ?? undefined,
+            min_sample_size: url.searchParams.has('min_sample_size') ? Number(url.searchParams.get('min_sample_size')) : undefined,
+            limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
+          });
+          sendJson(res, 200, report);
+        } catch {
+          sendJson(res, 400, { error: { code: 'invalid_agent_quality_query', message: 'Agent quality report options are invalid' } });
+        }
+        return;
+      }
+
+      const agentVersionEventsMatch = pathname.match(/^\/api\/agents\/([^/]+)\/version-events$/);
+      if (method === 'GET' && agentVersionEventsMatch?.[1]) {
+        const agentId = decodeURIComponent(agentVersionEventsMatch[1]);
+        try {
+          sendJson(res, 200, this.dispatcher.getAgentRegistryEvents(
+            agentId,
+            Number(url.searchParams.get('limit') ?? 100),
+            Number(url.searchParams.get('after_id') ?? 0),
+          ));
+        } catch {
+          sendJson(res, 404, { error: { code: 'agent_not_found', message: 'Agent registry entry not found' } });
+        }
+        return;
+      }
+
+      const agentVersionsMatch = pathname.match(/^\/api\/agents\/([^/]+)\/versions$/);
+      if (agentVersionsMatch?.[1]) {
+        const agentId = decodeURIComponent(agentVersionsMatch[1]);
+        if (method === 'GET') {
+          const versions = this.dispatcher.listAgentVersions(agentId);
+          if (versions.length === 0) sendJson(res, 404, { error: { code: 'agent_not_found', message: 'Agent not found' } });
+          else sendJson(res, 200, { versions });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          try {
+            const release = this.dispatcher.registerAgentVersion(agentId, { ...body, id: agentId }, 'web_api');
+            sendJson(res, 201, { release });
+          } catch {
+            sendJson(res, 400, { error: { code: 'agent_release_invalid', message: 'Agent release is invalid or immutable' } });
+          }
+          return;
+        }
+      }
+
+      const agentVersionActionMatch = pathname.match(/^\/api\/agents\/([^/]+)\/(activate|rollback|rollout|deprecate)$/);
+      if (agentVersionActionMatch?.[1] && agentVersionActionMatch[2] && method === 'POST') {
+        const agentId = decodeURIComponent(agentVersionActionMatch[1]);
+        const action = agentVersionActionMatch[2];
+        const body = await readJsonBody(req);
+        try {
+          if (action === 'activate' || action === 'rollback') {
+            if (typeof body['version'] !== 'string' || typeof body['reason'] !== 'string') {
+              sendJson(res, 400, { error: { code: 'invalid_agent_version_action', message: 'version and reason are required' } });
+              return;
+            }
+            const agent = action === 'rollback'
+              ? this.dispatcher.rollbackAgentVersion(agentId, body['version'], body['reason'], 'web_api', body['allow_deprecated'] === true)
+              : this.dispatcher.activateAgentVersion(agentId, body['version'], body['reason'], 'web_api', body['allow_deprecated'] === true);
+            sendJson(res, 200, { agent });
+            return;
+          }
+          if (action === 'rollout') {
+            const policy = body['policy'] === undefined ? null : body['policy'];
+            const updated = this.dispatcher.setAgentRolloutPolicy(agentId, policy, 'web_api');
+            sendJson(res, 200, { policy: updated });
+            return;
+          }
+          if (action === 'deprecate') {
+            if (typeof body['version'] !== 'string' || typeof body['note'] !== 'string') {
+              sendJson(res, 400, { error: { code: 'invalid_agent_deprecation', message: 'version and note are required' } });
+              return;
+            }
+            const version = this.dispatcher.deprecateAgentVersion(agentId, body['version'], body['note'], 'web_api');
+            sendJson(res, 200, { version });
+            return;
+          }
+        } catch {
+          sendJson(res, 409, { error: { code: 'agent_version_operation_rejected', message: 'Agent version operation was rejected' } });
+          return;
+        }
+      }
+
+      const agentCapabilityMatch = pathname.match(/^\/api\/agents\/([^/]+)\/capabilities$/);
+      if (method === 'GET' && agentCapabilityMatch?.[1]) {
+        const agentId = decodeURIComponent(agentCapabilityMatch[1]);
+        const profile = await this.dispatcher.getAgentCapabilityProfile(agentId, {
+          verify: url.searchParams.get('verify') === 'true',
+          version: url.searchParams.get('version') ?? undefined,
+        });
+        if (!profile) {
+          sendJson(res, 404, { error: { code: 'agent_not_found', message: `Agent not found: ${agentId}` } });
+          return;
+        }
+        sendJson(res, 200, profile);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/agents') {
+        sendJson(res, 200, {
+          agents: this.dispatcher.listAgents({
+            enabledOnly: url.searchParams.get('enabled_only') === 'true',
+          }),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agents/route') {
+        const body = await readJsonBody(req);
+        try {
+          const plan = await this.dispatcher.planAgentRoute(body);
+          sendJson(res, 200, plan);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: { code: 'invalid_agent_requirements', message: err instanceof Error ? err.message : String(err) },
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/agents') {
+        const body = await readJsonBody(req);
+        try {
+          const agent = this.dispatcher.registerAgent(body);
+          sendJson(res, 201, { agent });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: { code: 'invalid_agent', message: err instanceof Error ? err.message : String(err) },
+          });
+        }
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/dispatch') {
         const body = await readJsonBody(req);
         try {

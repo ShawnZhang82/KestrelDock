@@ -141,6 +141,10 @@ export class PolicyViolationError extends Error {
 const ALLOWED_TOP_LEVEL_FIELDS = new Set([
   'role',
   'task',
+  'agent_id',
+  'agent_version',
+  'agent_requirements',
+  'task_difficulty',
   'project',
   'target_node',
   'inputs',
@@ -379,6 +383,66 @@ export function validateDispatchRequest(
     );
   }
 
+  if (record['agent_id'] !== undefined && (
+    typeof record['agent_id'] !== 'string' ||
+    !/^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/.test(record['agent_id'])
+  )) {
+    throw new PolicyViolationError('invalid_agent_id', 'agent_id must be a canonical Agent ID');
+  }
+  if (record['agent_version'] !== undefined && (
+    typeof record['agent_version'] !== 'string' ||
+    !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(record['agent_version']) ||
+    typeof record['agent_id'] !== 'string'
+  )) {
+    throw new PolicyViolationError('invalid_agent_version', 'agent_version must be a valid SemVer and requires agent_id');
+  }
+
+  if (record['agent_requirements'] !== undefined) {
+    const requirements = record['agent_requirements'];
+    if (!requirements || typeof requirements !== 'object' || Array.isArray(requirements)) {
+      throw new PolicyViolationError('invalid_agent_requirements', 'agent_requirements must be an object');
+    }
+    const req = requirements as Record<string, unknown>;
+    const allowed = new Set([
+      'task_class', 'required_tools', 'required_mcp_tools', 'backend', 'model_id',
+      'min_context_tokens', 'allow_partial', 'verify',
+    ]);
+    const unknown = Object.keys(req).filter((key) => !allowed.has(key));
+    if (unknown.length > 0) {
+      throw new PolicyViolationError('unknown_field', `Disallowed agent_requirements fields: ${unknown.join(', ')}`, unknown);
+    }
+    if (typeof req['task_class'] !== 'string' ||
+        !/^[a-z][a-z0-9_-]{0,47}(?:\/[a-z][a-z0-9_-]{0,47})?$/.test(req['task_class'])) {
+      throw new PolicyViolationError('invalid_agent_requirements', 'agent_requirements.task_class must be a canonical group or group/role ID');
+    }
+    for (const key of ['required_tools', 'required_mcp_tools'] as const) {
+      const values = req[key];
+      if (values !== undefined && (!Array.isArray(values) || values.length > 32 ||
+        !values.every((value) => typeof value === 'string' && value.length > 0 && value.length <= 128))) {
+        throw new PolicyViolationError('invalid_agent_requirements', `agent_requirements.${key} must be an array of at most 32 names`);
+      }
+    }
+    for (const key of ['backend', 'model_id'] as const) {
+      if (req[key] !== undefined && (typeof req[key] !== 'string' || req[key].length === 0 || req[key].length > 128)) {
+        throw new PolicyViolationError('invalid_agent_requirements', `agent_requirements.${key} must be a non-empty string up to 128 characters`);
+      }
+    }
+    if (req['min_context_tokens'] !== undefined &&
+        (typeof req['min_context_tokens'] !== 'number' || !Number.isSafeInteger(req['min_context_tokens']) || req['min_context_tokens'] < 1 || req['min_context_tokens'] > 1_000_000)) {
+      throw new PolicyViolationError('invalid_agent_requirements', 'agent_requirements.min_context_tokens must be an integer from 1 to 1000000');
+    }
+    for (const key of ['allow_partial', 'verify'] as const) {
+      if (req[key] !== undefined && typeof req[key] !== 'boolean') {
+        throw new PolicyViolationError('invalid_agent_requirements', `agent_requirements.${key} must be boolean`);
+      }
+    }
+  }
+
+  if (record['task_difficulty'] !== undefined &&
+      !['low', 'medium', 'high'].includes(String(record['task_difficulty']))) {
+    throw new PolicyViolationError('invalid_task_difficulty', 'task_difficulty must be low, medium, or high');
+  }
+
   if (typeof record['role'] !== 'string' || record['role'].trim().length === 0) {
     throw new PolicyViolationError('invalid_request', 'Field "role" must be a non-empty string');
   }
@@ -545,6 +609,12 @@ export function validateDispatchRequest(
   const request: DispatchRequest = {
     role: record['role'].trim(),
     task: record['task'].trim(),
+    ...(typeof record['agent_id'] === 'string' ? { agent_id: record['agent_id'] } : {}),
+    ...(typeof record['agent_version'] === 'string' ? { agent_version: record['agent_version'] } : {}),
+    ...(record['agent_requirements'] ? { agent_requirements: record['agent_requirements'] as DispatchRequest['agent_requirements'] } : {}),
+    ...(record['task_difficulty'] === 'low' || record['task_difficulty'] === 'medium' || record['task_difficulty'] === 'high'
+      ? { task_difficulty: record['task_difficulty'] }
+      : {}),
     ...(typeof record['project'] === 'string' && record['project'].trim()
       ? { project: record['project'].trim() }
       : {}),

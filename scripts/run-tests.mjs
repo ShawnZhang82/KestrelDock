@@ -8,6 +8,9 @@ import path from 'node:path';
 // reducing coverage. The full suite remains the default when --security is absent.
 const SECURITY_TEST_FILES = Object.freeze([
   'role-policy/policy.test.js',
+  'integration/agent-workflow-store.test.js',
+  'integration/agent-quality-store.test.js',
+  'integration/agent-registry-audit.test.js',
   'integration/dispatcher.test.js',
   'integration/external-workers.test.js',
   'integration/installer.test.js',
@@ -26,6 +29,11 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/log-manager.test.js',
   'unit/role-queue-policy.test.js',
   'unit/run-asset-registry.test.js',
+  'unit/agent-capability-profile.test.js',
+  'unit/agent-registry.test.js',
+  'unit/agent-routing.test.js',
+  'unit/agent-workflow.test.js',
+  'unit/agent-quality-metrics.test.js',
   'unit/sandbox-cleanup.test.js',
   'unit/sandbox-paths.test.js',
   'unit/sandbox-tempdir.test.js',
@@ -83,6 +91,7 @@ try {
       TEMP: safeTmpBase,
       KESTRELDOCK_USER_ROLES_DIR: path.join(tmpRoot, 'roles'),
       KESTRELDOCK_MCP_SERVERS_FILE: path.join(tmpRoot, 'mcp_servers.yaml'),
+      KESTRELDOCK_AGENTS_FILE: path.join(tmpRoot, 'agents.yaml'),
     },
   });
   process.exitCode = res.status ?? 1;

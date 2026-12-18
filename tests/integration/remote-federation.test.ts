@@ -434,8 +434,13 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
 
     // 2. Explicit remote dispatch preserves a single trusted correlation context across Hub -> Worker.
     const auditCorrelationId = 'coord-trace-2026-12-18';
+    const remoteAgent = coord.agentRegistry.listAgents().find((agent) =>
+      agent.role === 'copywriting/drafter' && agent.effective_enabled,
+    );
+    assert.ok(remoteAgent, 'Hub should expose an enabled Agent alias for the copywriting role');
     const remoteRequest = {
       role: 'copywriting/drafter',
+      agent_id: remoteAgent.id,
       target_node: 'gpu-a',
       task: 'Draft release note on remote GPU node',
       wait_seconds: 10,
@@ -451,6 +456,8 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     const remoteView = await coord.dispatchTask(remoteRequest, remoteAuditOptions);
     const remoteRetry = await coord.dispatchTask(remoteRequest, remoteAuditOptions);
     assert.equal(remoteRetry.run_id, remoteView.run_id, 'retry must return the original execution, not enqueue another task');
+    assert.equal(remoteView.agent_id, remoteAgent.id);
+    assert.equal(remoteView.agent_route_status, 'pinned');
     await assert.rejects(
       coord.dispatchTask({ ...remoteRequest, task: 'different task under reused correlation' }, remoteAuditOptions),
       /correlation ID is already bound to a different task request/,

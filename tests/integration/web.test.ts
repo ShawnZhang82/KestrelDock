@@ -133,6 +133,196 @@ describe('Phase 2: Local Web observability dashboard', () => {
     });
     const { url } = await web.start();
 
+    const agentsResponse = await fetch(`${url}/api/agents`);
+    assert.equal(agentsResponse.status, 200);
+    const agentsPayload = await agentsResponse.json() as { agents: Array<{ id: string; version: string; owner: string; role: string; effective_enabled: boolean; source: string }> };
+    assert.ok(agentsPayload.agents.some((agent) => agent.id === 'builtin:general/tool_runner'));
+    const toolRunnerAgent = agentsPayload.agents.find((agent) => agent.role.endsWith('/tool_runner'));
+    assert.ok(toolRunnerAgent);
+    assert.equal(toolRunnerAgent.version, '1.0.0');
+    assert.equal(toolRunnerAgent.owner, 'kestreldock');
+    assert.equal(toolRunnerAgent.source, 'builtin_role');
+    assert.equal(typeof toolRunnerAgent.effective_enabled, 'boolean');
+
+    const createAgentResponse = await fetch(`${url}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'web_registered_agent',
+        version: '1.0.0',
+        owner: 'web-test',
+        role: 'general/tool_runner',
+        enabled: true,
+        description: 'Created through the local agent registry API',
+        compatibility: { platforms: ['linux'], architectures: ['x64'] },
+      }),
+    });
+    assert.equal(createAgentResponse.status, 201);
+    const createdAgent = await createAgentResponse.json() as { agent: { id: string; source: string; effective_enabled: boolean } };
+    assert.equal(createdAgent.agent.id, 'web_registered_agent');
+    assert.equal(createdAgent.agent.source, 'local_registry');
+    assert.equal(createdAgent.agent.effective_enabled, true);
+
+    const registerReleaseResponse = await fetch(`${url}/api/agents/web_registered_agent/versions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'web_registered_agent',
+        version: '1.1.0',
+        owner: 'web-test',
+        role: 'coding/scout',
+        enabled: true,
+        description: 'Candidate release for rollout validation',
+        compatibility: { platforms: ['linux'], architectures: ['x64'] },
+      }),
+    });
+    assert.equal(registerReleaseResponse.status, 201);
+    const registeredRelease = await registerReleaseResponse.json() as { release: { version: string; role: string } };
+    assert.equal(registeredRelease.release.version, '1.1.0');
+    assert.equal(registeredRelease.release.role, 'coding/scout');
+
+    const versionsBeforeRolloutResponse = await fetch(`${url}/api/agents/web_registered_agent/versions`);
+    assert.equal(versionsBeforeRolloutResponse.status, 200);
+    const versionsBeforeRollout = await versionsBeforeRolloutResponse.json() as { versions: Array<{ version: string; active: boolean; rollout_candidate: boolean }> };
+    assert.equal(versionsBeforeRollout.versions.find((version) => version.version === '1.0.0')?.active, true);
+    assert.equal(versionsBeforeRollout.versions.find((version) => version.version === '1.1.0')?.active, false);
+
+    const rolloutResponse = await fetch(`${url}/api/agents/web_registered_agent/rollout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policy: { strategy: 'percentage', candidate_version: '1.1.0', percentage: 100 } }),
+    });
+    assert.equal(rolloutResponse.status, 200);
+    const rolloutPayload = await rolloutResponse.json() as { policy: Record<string, unknown> };
+    assert.equal(rolloutPayload.policy['candidate_version'], '1.1.0');
+    assert.equal('salt' in rolloutPayload.policy, false, 'server-generated rollout salt must not be returned');
+    const versionsDuringRollout = await (await fetch(`${url}/api/agents/web_registered_agent/versions`)).json() as { versions: Array<{ version: string; active: boolean; rollout_candidate: boolean }> };
+    assert.equal(versionsDuringRollout.versions.find((version) => version.version === '1.0.0')?.active, true);
+    assert.equal(versionsDuringRollout.versions.find((version) => version.version === '1.1.0')?.rollout_candidate, true);
+
+    const activateResponse = await fetch(`${url}/api/agents/web_registered_agent/activate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: '1.1.0', reason: 'promote release after staging validation' }),
+    });
+    assert.equal(activateResponse.status, 200);
+    const activatedAgent = await activateResponse.json() as { agent: { version: string } };
+    assert.equal(activatedAgent.agent.version, '1.1.0');
+
+    const rollbackResponse = await fetch(`${url}/api/agents/web_registered_agent/rollback`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: '1.0.0', reason: 'rollback after regression check' }),
+    });
+    assert.equal(rollbackResponse.status, 200);
+    const rolledBackAgent = await rollbackResponse.json() as { agent: { version: string } };
+    assert.equal(rolledBackAgent.agent.version, '1.0.0');
+
+    const deprecateResponse = await fetch(`${url}/api/agents/web_registered_agent/deprecate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: '1.1.0', note: 'superseded after rollback review' }),
+    });
+    assert.equal(deprecateResponse.status, 200);
+    const deprecatedRelease = await deprecateResponse.json() as { version: { deprecated: boolean } };
+    assert.equal(deprecatedRelease.version.deprecated, true);
+
+    const versionEventsResponse = await fetch(`${url}/api/agents/web_registered_agent/version-events?limit=50`);
+    assert.equal(versionEventsResponse.status, 200);
+    const versionEvents = await versionEventsResponse.json() as { events: Array<{ action: string }> };
+    for (const action of ['release_registered', 'rollout_changed', 'version_activated', 'version_rolled_back', 'version_deprecated']) {
+      assert.ok(versionEvents.events.some((event) => event.action === action), `missing version audit action ${action}`);
+    }
+    assert.ok(!JSON.stringify(versionEvents).includes('salt'));
+
+    const profileResponse = await fetch(`${url}/api/agents/web_registered_agent/capabilities?verify=true`);
+    assert.equal(profileResponse.status, 200);
+    const capabilityProfile = await profileResponse.json() as {
+      verification_requested: boolean;
+      declared: { task_classes: Array<{ id: string; source: string }>; data_access: { permission_tier: string }; limits: { max_turns: number; timeout_seconds: number } };
+      verified: { role: { status: string }; built_in_tools: { status: string }; context_limits: { status: string; observed_context_tokens: number | null } };
+      overall_status: string;
+    };
+    assert.equal(capabilityProfile.verification_requested, true);
+    assert.ok(capabilityProfile.declared.task_classes.some((item) => item.id === 'general/tool_runner' && item.source === 'role_registry'));
+    assert.equal(capabilityProfile.declared.data_access.permission_tier, 'admin');
+    assert.ok(capabilityProfile.declared.limits.max_turns > 0);
+    assert.equal(capabilityProfile.verified.role.status, 'verified');
+    assert.equal(capabilityProfile.verified.context_limits.status, 'not_required');
+    assert.equal(capabilityProfile.verified.context_limits.observed_context_tokens, null);
+    assert.ok(['verified', 'partial', 'unavailable'].includes(capabilityProfile.overall_status));
+    const forbiddenAgentResponse = await fetch(`${url}/api/agents`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'unsafe_agent', version: '1.0.0', owner: 'test', role: 'general/tool_runner', tools: ['shell_exec'] }),
+    });
+    assert.equal(forbiddenAgentResponse.status, 400);
+
+    const routePlanResponse = await fetch(`${url}/api/agents/route`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        task_class: 'general/tool_runner',
+        required_tools: ['repo_snapshot'],
+        verify: false,
+      }),
+    });
+    assert.equal(routePlanResponse.status, 200);
+    const routePlan = await routePlanResponse.json() as {
+      status: string; selected_agent_id: string | null; selected_role: string | null; fallback_used: boolean;
+    };
+    assert.equal(routePlan.status, 'exact');
+    assert.equal(routePlan.selected_agent_id, 'builtin:general/tool_runner');
+    assert.equal(routePlan.selected_role, 'general/tool_runner');
+    assert.equal(routePlan.fallback_used, false);
+
+    const enabledAgentsResponse = await fetch(`${url}/api/agents?enabled_only=true`);
+    assert.equal(enabledAgentsResponse.status, 200);
+    const enabledAgents = await enabledAgentsResponse.json() as { agents: Array<{ effective_enabled: boolean }> };
+    assert.ok(enabledAgents.agents.every((agent) => agent.effective_enabled));
+
+    const workflowCreateResponse = await fetch(`${url}/api/agent-workflows`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        max_parallel: 2,
+        failure_policy: 'stop',
+        nodes: [
+          {
+            id: 'snapshot',
+            agent_id: 'builtin:general/tool_runner',
+            task: 'Create a repository snapshot for Web workflow test',
+            inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+          },
+          {
+            id: 'followup',
+            agent_id: 'builtin:general/tool_runner',
+            task: 'Use the completed snapshot from the previous workflow node',
+            inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+            depends_on: ['snapshot'],
+          },
+        ],
+      }),
+    });
+    assert.equal(workflowCreateResponse.status, 202);
+    const workflowCreated = await workflowCreateResponse.json() as { workflow: { workflowId: string; status: string } };
+    assert.ok(workflowCreated.workflow.workflowId);
+    const workflowWaitResponse = await fetch(`${url}/api/agent-workflows/${workflowCreated.workflow.workflowId}/wait?timeout_seconds=30`, { method: 'POST' });
+    assert.equal(workflowWaitResponse.status, 200);
+    const workflowWait = await workflowWaitResponse.json() as { workflow: { status: string; execution: { nodes: Record<string, { status: string; runId: string | null }> } } };
+    assert.equal(workflowWait.workflow.status, 'succeeded');
+    assert.equal(workflowWait.workflow.execution.nodes['snapshot']?.status, 'succeeded');
+    assert.equal(workflowWait.workflow.execution.nodes['followup']?.status, 'succeeded');
+    const workflowGetResponse = await fetch(`${url}/api/agent-workflows/${workflowCreated.workflow.workflowId}`);
+    assert.equal(workflowGetResponse.status, 200);
+    const workflowEventsResponse = await fetch(`${url}/api/agent-workflows/${workflowCreated.workflow.workflowId}/events?limit=100`);
+    assert.equal(workflowEventsResponse.status, 200);
+    const workflowEvents = await workflowEventsResponse.json() as { events: Array<{ eventType: string }> };
+    assert.ok(workflowEvents.events.some((event) => event.eventType === 'workflow_node_dispatched'));
+    assert.ok(workflowEvents.events.some((event) => event.eventType === 'workflow_completed'));
+    const workflowListResponse = await fetch(`${url}/api/agent-workflows?limit=10`);
+    assert.equal(workflowListResponse.status, 200);
+    const workflowList = await workflowListResponse.json() as { workflows: Array<{ workflowId: string }> };
+    assert.ok(workflowList.workflows.some((workflow) => workflow.workflowId === workflowCreated.workflow.workflowId));
+
     // Create a real completed deterministic task
     const task = await dispatcher.dispatchTask({
       role: 'tool_runner',
@@ -534,7 +724,12 @@ describe('Phase 2: Local Web observability dashboard', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'web-idempotency-key-2026-12' },
       body: JSON.stringify({
-        role: 'tool_runner',
+        agent_requirements: {
+          task_class: 'general/tool_runner',
+          required_tools: ['repo_snapshot'],
+          verify: false,
+        },
+        task_difficulty: 'high',
         task: 'Quick dispatch test',
         inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
         wait_seconds: 5,
@@ -542,9 +737,11 @@ describe('Phase 2: Local Web observability dashboard', () => {
     });
     assert.equal(dispRes.status, 201);
     const dispJson = (await dispRes.json()) as {
-      task: { status: string; run_id: string; audit_context: { initiator: string; initiatorId: string; correlationId: string } | null };
+      task: { status: string; run_id: string; agent_id: string | null; agent_route_status: string | null; audit_context: { initiator: string; initiatorId: string; correlationId: string } | null };
     };
     assert.equal(dispJson.task.status, 'succeeded');
+    assert.equal(dispJson.task.agent_id, 'builtin:general/tool_runner');
+    assert.equal(dispJson.task.agent_route_status, 'exact');
     assert.equal(dispJson.task.audit_context?.initiator, 'web_api');
     assert.equal(dispJson.task.audit_context?.initiatorId, 'local-dashboard');
     assert.equal(dispJson.task.audit_context?.correlationId, 'web-idempotency-key-2026-12');
@@ -552,7 +749,12 @@ describe('Phase 2: Local Web observability dashboard', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'web-idempotency-key-2026-12' },
       body: JSON.stringify({
-        role: 'tool_runner',
+        agent_requirements: {
+          task_class: 'general/tool_runner',
+          required_tools: ['repo_snapshot'],
+          verify: false,
+        },
+        task_difficulty: 'high',
         task: 'Quick dispatch test',
         inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
         wait_seconds: 5,
@@ -572,6 +774,35 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(auditPage2Response.status, 200);
     const auditPage2 = (await auditPage2Response.json()) as { events: Array<{ id: number }> };
     assert.ok(auditPage2.events.every((event) => event.id > auditPage.next_after_id));
+
+    const qualityResponse = await fetch(`${url}/api/agents/quality?days=30&agent_id=builtin%3Ageneral%2Ftool_runner&task_class=general%2Ftool_runner&difficulty_band=high&min_sample_size=5`);
+    assert.equal(qualityResponse.status, 200);
+    const qualityReport = await qualityResponse.json() as {
+      scope: string;
+      ranking: null;
+      cohorts: Array<{
+        cohort: { agent_id: string; difficulty_band: string; difficulty_source: string };
+        sample_size: number;
+        success_rate: number | null;
+        cost_usd: { value: number | null; status: string };
+        resource_usage: { status: string };
+      }>;
+    };
+    assert.equal(qualityReport.scope, 'local_task_store');
+    assert.equal(qualityReport.ranking, null);
+    const quickDispatchCohort = qualityReport.cohorts.find((cohort) =>
+      cohort.cohort.agent_id === 'builtin:general/tool_runner' && cohort.cohort.difficulty_band === 'high',
+    );
+    assert.ok(quickDispatchCohort);
+    assert.equal(quickDispatchCohort.cohort.difficulty_source, 'caller_declared');
+    assert.ok(quickDispatchCohort.sample_size >= 1);
+    assert.equal(quickDispatchCohort.success_rate, null, 'rates are suppressed below min_sample_size');
+    assert.equal(quickDispatchCohort.cost_usd.value, null);
+    assert.equal(quickDispatchCohort.cost_usd.status, 'unavailable_no_rate_card');
+    assert.equal(quickDispatchCohort.resource_usage.status, 'unavailable_no_task_level_attribution');
+
+    const invalidQualityResponse = await fetch(`${url}/api/agents/quality?min_sample_size=1`);
+    assert.equal(invalidQualityResponse.status, 400);
 
     // 5. POST /api/tasks/:runId/cancel on a queued task
     store.createTask({

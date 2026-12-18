@@ -10,6 +10,28 @@ import { runDeterministicTool } from '../adapters/tool-worker.js';
 import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
+import { AgentRegistry, type AgentRegistryEntry } from './agent-registry.js';
+import { buildDeclaredAgentCapabilityProfile, type AgentCapabilityProfile } from './agent-capability-profile.js';
+import {
+  AgentRoutingRequirementsSchema,
+  planAgentRoute as buildAgentRoutePlan,
+  type AgentRoutePlan,
+} from './agent-routing.js';
+import {
+  AgentQualityReportOptionsSchema,
+  buildAgentQualityReport,
+  type AgentQualityReport,
+} from './agent-quality-metrics.js';
+import {
+  AgentWorkflowSpecSchema,
+  initialAgentWorkflowResult,
+  parseAgentWorkflowResult,
+  validateAgentWorkflowGraph,
+  type AgentWorkflowExecutionResult,
+  type AgentWorkflowNodeResult,
+  type AgentWorkflowNodeSpec,
+  type AgentWorkflowSpec,
+} from './agent-workflow.js';
 import { configureDefaultLogRotation } from './log-manager.js';
 import { redactSensitiveJson } from './secret-hygiene.js';
 import { LifecycleManager } from './lifecycle-manager.js';
@@ -29,6 +51,7 @@ import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry
 import {
   assertDataPolicyCompliance,
   assertNoForbiddenOverrides,
+  assertToolPermission,
   PolicyViolationError,
   validateDispatchRequest,
 } from './policy.js';
@@ -47,6 +70,7 @@ import { StateStore, type ArtifactChunk, type ListTasksFilter } from './state-st
 import { isBackendUnavailableError, runZeroModelFallback } from './zero-model-fallback.js';
 import type {
   ApprovalStatus,
+  AgentWorkflowRecord,
   ArtifactEntry,
   BackendHealth,
   CapabilityBinding,
@@ -182,6 +206,8 @@ function normalizeTaskAuditContext(
     initiatorId: safeAuditValue(input?.initiatorId, 128, /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/),
     originNodeId: safeAuditValue(input?.originNodeId, 64, /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/) ?? localNodeId,
     parentRunId: safeAuditValue(input?.parentRunId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    workflowId: safeAuditValue(input?.workflowId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
+    workflowNodeId: safeAuditValue(input?.workflowNodeId, 48, /^[a-z][a-z0-9_-]{0,47}$/),
   };
 }
 
@@ -213,6 +239,9 @@ export interface TaskSummaryView {
   review_run_id: string | null;
   worktree_path: string | null;
   audit_context: TaskAuditContext | null;
+  agent_id?: string | null;
+  agent_version?: string | null;
+  agent_route_status?: 'exact' | 'partial' | 'pinned' | null;
 }
 
 export interface PatchPreview {
@@ -295,6 +324,7 @@ function readResourceRequirements(inputs: unknown): {
 export class KestrelDockDispatcher {
   public readonly config: LoadedConfig;
   public registry: RoleRegistry;
+  public readonly agentRegistry: AgentRegistry;
   public readonly roleManager: RoleManager;
   public readonly mcpPool: McpClientPool;
   public readonly workerRegistry: WorkerRegistry;
@@ -307,6 +337,8 @@ export class KestrelDockDispatcher {
   public readonly scheduler: TaskScheduler;
   private readonly validator: ResultSchemaValidator;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
+  private readonly activeAgentWorkflowRuns = new Map<string, Promise<void>>();
+  private readonly cancelledAgentWorkflows = new Set<string>();
   private recoveredRunIds: string[] = [];
   private closed = false;
 
@@ -337,6 +369,10 @@ export class KestrelDockDispatcher {
       RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
         userRolesDir: this.config.paths.userRolesDir,
       });
+    this.agentRegistry = new AgentRegistry(
+      this.registry,
+      process.env['KESTRELDOCK_AGENTS_FILE'] ?? path.join(this.config.paths.userDataDir, 'agents.yaml'),
+    );
     this.stateStore =
       overrides.stateStore ??
       new StateStore(this.config.paths.sqliteDb, this.config.paths.runsDir, {
@@ -368,6 +404,7 @@ export class KestrelDockDispatcher {
 
   public async init(): Promise<{
     recoveredRunIds: string[];
+    recoveredWorkflows: number;
     eventMirrors: ReturnType<StateStore['reconcileEventMirrors']>;
   }> {
     // SQLite is the authoritative event journal. Repair JSONL mirrors before
@@ -376,14 +413,349 @@ export class KestrelDockDispatcher {
     this.recoveredRunIds = await this.stateStore.recoverOrphanedTasks(
       this.platform.workspace,
     );
+    const recoveredWorkflows = this.stateStore.recoverInterruptedAgentWorkflows();
     await this.scheduler.refreshResourcePressure(true);
-    return { recoveredRunIds: this.recoveredRunIds, eventMirrors };
+    return { recoveredRunIds: this.recoveredRunIds, recoveredWorkflows, eventMirrors };
   }
 
   public reloadRegistry(): RoleRegistry {
     this.registry = this.roleManager.loadRegistry();
+    this.agentRegistry.reload(this.registry);
     this.validator.clearCache();
     return this.registry;
+  }
+
+  public listAgents(options: { enabledOnly?: boolean } = {}): AgentRegistryEntry[] {
+    return this.agentRegistry.listAgents(options);
+  }
+
+  public registerAgent(input: unknown): AgentRegistryEntry {
+    return this.agentRegistry.registerAgent(input);
+  }
+
+  public listAgentVersions(agentId: string) {
+    return this.agentRegistry.listAgentVersions(agentId);
+  }
+
+  public registerAgentVersion(
+    agentId: string,
+    input: unknown,
+    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
+  ) {
+    const fromVersion = this.agentRegistry.getAgent(agentId)?.version ?? null;
+    const release = this.agentRegistry.registerAgentVersion(agentId, input);
+    this.stateStore.appendAgentRegistryEvent({
+      agentId,
+      action: 'release_registered',
+      actor,
+      fromVersion,
+      toVersion: release.version,
+      reason: 'registered new immutable Agent release',
+      payload: { role: release.role },
+    });
+    return release;
+  }
+
+  public activateAgentVersion(
+    agentId: string,
+    version: string,
+    reason: string,
+    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
+    allowDeprecated = false,
+  ) {
+    const fromVersion = this.agentRegistry.getAgent(agentId)?.version ?? null;
+    const release = this.agentRegistry.activateAgentVersion(agentId, version, { reason, allowDeprecated });
+    this.stateStore.appendAgentRegistryEvent({
+      agentId,
+      action: 'version_activated',
+      actor,
+      fromVersion,
+      toVersion: version,
+      reason,
+      payload: { role: release.role, allowDeprecated },
+    });
+    return release;
+  }
+
+  public rollbackAgentVersion(
+    agentId: string,
+    version: string,
+    reason: string,
+    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
+    allowDeprecated = false,
+  ) {
+    const fromVersion = this.agentRegistry.getAgent(agentId)?.version ?? null;
+    const release = this.agentRegistry.activateAgentVersion(agentId, version, { reason, allowDeprecated });
+    this.stateStore.appendAgentRegistryEvent({
+      agentId,
+      action: 'version_rolled_back',
+      actor,
+      fromVersion,
+      toVersion: version,
+      reason,
+      payload: { role: release.role, allowDeprecated },
+    });
+    return release;
+  }
+
+  public setAgentRolloutPolicy(
+    agentId: string,
+    policy: unknown,
+    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
+  ) {
+    const previous = this.agentRegistry.getAgentRolloutPolicy(agentId) ?? null;
+    const current = this.agentRegistry.setAgentRolloutPolicy(agentId, policy);
+    this.stateStore.appendAgentRegistryEvent({
+      agentId,
+      action: 'rollout_changed',
+      actor,
+      fromVersion: previous?.candidate_version ?? null,
+      toVersion: current?.candidate_version ?? null,
+      reason: 'Agent rollout policy updated',
+      payload: current ? {
+        strategy: current.strategy,
+        candidateVersion: current.candidate_version,
+        percentage: current.strategy === 'percentage' ? current.percentage : null,
+        allowlistCount: current.strategy === 'allowlist' ? current.initiator_ids.length : null,
+      } : { strategy: null },
+    });
+    if (!current) return null;
+    return current.strategy === 'percentage'
+      ? { strategy: current.strategy, candidate_version: current.candidate_version, percentage: current.percentage }
+      : { strategy: current.strategy, candidate_version: current.candidate_version, allowlist_count: current.initiator_ids.length };
+  }
+
+  public deprecateAgentVersion(
+    agentId: string,
+    version: string,
+    note: string,
+    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
+  ) {
+    const release = this.agentRegistry.deprecateAgentVersion(agentId, version, note);
+    this.stateStore.appendAgentRegistryEvent({
+      agentId,
+      action: 'version_deprecated',
+      actor,
+      fromVersion: version,
+      toVersion: version,
+      reason: note,
+      payload: { role: release.role },
+    });
+    return release;
+  }
+
+  public getAgentRegistryEvents(agentId: string, limit = 100, afterId = 0) {
+    return this.stateStore.getAgentRegistryEvents(agentId, limit, afterId);
+  }
+
+  public async getAgentCapabilityProfile(
+    agentId: string,
+    options: { verify?: boolean; version?: string } = {},
+  ): Promise<AgentCapabilityProfile | null> {
+    const agent = options.version
+      ? this.agentRegistry.getAgentVersion(agentId, options.version)
+      : this.agentRegistry.getAgent(agentId);
+    if (!agent) return null;
+    const role = this.registry.get(agent.role);
+    if (!role) return null;
+    const binding = role.capability ? this.config.capabilityBindings[role.capability] ?? null : null;
+    const profile = buildDeclaredAgentCapabilityProfile(agent, role, binding);
+    const verify = options.verify === true;
+    profile.verification_requested = verify;
+
+    for (const tool of role.tools) {
+      try {
+        assertToolPermission(tool, role.permission_tier ?? 'read', 'dispatch_admission');
+        profile.verified.built_in_tools.allowed.push(tool);
+      } catch (error) {
+        profile.verified.built_in_tools.denied.push({
+          name: tool,
+          reason_code: error instanceof PolicyViolationError ? error.code : 'tool_permission_check_failed',
+        });
+      }
+    }
+    if (profile.verified.built_in_tools.allowed.length > 0 && profile.verified.built_in_tools.denied.length === 0) {
+      profile.verified.built_in_tools.status = 'verified';
+    } else if (profile.verified.built_in_tools.allowed.length > 0) {
+      profile.verified.built_in_tools.status = 'partial';
+    } else if (profile.verified.built_in_tools.denied.length > 0) {
+      profile.verified.built_in_tools.status = 'unavailable';
+    }
+
+    if (role.adapter === 'cli_worker') {
+      try {
+        const worker = role.worker_id
+          ? this.workerRegistry.listWorkers().find((entry) => entry.id === role.worker_id)
+          : undefined;
+        if (!role.worker_id) {
+          profile.verified.worker.status = 'unavailable';
+          profile.verified.worker.reason_code = 'worker_id_not_configured';
+        } else if (!worker) {
+          profile.verified.worker.status = 'unavailable';
+          profile.verified.worker.reason_code = 'worker_not_registered';
+        } else if (!worker.enabled) {
+          profile.verified.worker.status = 'unavailable';
+          profile.verified.worker.reason_code = 'worker_disabled';
+        } else if (!worker.available) {
+          profile.verified.worker.status = 'unavailable';
+          profile.verified.worker.reason_code = 'worker_executable_not_found';
+        } else {
+          profile.verified.worker.status = 'verified';
+          profile.verified.worker.reason_code = null;
+          profile.verified.worker.evidence = 'executable_resolution';
+        }
+      } catch {
+        profile.verified.worker.status = 'unavailable';
+        profile.verified.worker.reason_code = 'worker_registry_unavailable';
+      }
+    } else {
+      profile.verified.worker.status = 'not_required';
+    }
+
+    if (!role.capability) {
+      profile.verified.backend.status = 'not_required';
+      profile.verified.context_limits.status = 'not_required';
+    } else if (!binding) {
+      profile.verified.backend.status = 'unavailable';
+      profile.verified.backend.reason_code = 'capability_binding_missing';
+    } else {
+      const backend = this.backends.get(binding.backend);
+      if (!backend) {
+        profile.verified.backend.status = 'unavailable';
+        profile.verified.backend.reason_code = 'backend_not_configured';
+      } else if (verify && agent.effective_enabled) {
+        try {
+          assertDataPolicyCompliance(role, backend);
+        } catch {
+          profile.verified.backend.status = 'unavailable';
+          profile.verified.backend.reason_code = 'data_policy_backend_mismatch';
+        }
+        if (profile.verified.backend.status !== 'unavailable') {
+          try {
+            const health = await backend.healthCheck();
+            profile.verified.backend.health_ok = health.ok;
+            profile.verified.backend.latency_ms = Number.isFinite(health.latencyMs)
+              ? Math.max(0, health.latencyMs)
+              : null;
+            profile.verified.backend.evidence = 'backend_health_check';
+            if (!health.ok) {
+              profile.verified.backend.status = 'unavailable';
+              profile.verified.backend.reason_code = 'backend_health_failed';
+            } else if (health.models.length === 0) {
+              profile.verified.backend.status = 'partial';
+              profile.verified.backend.reason_code = 'backend_model_list_empty';
+            } else if (!health.models.includes(binding.model_id)) {
+              profile.verified.backend.model_available = false;
+              profile.verified.backend.status = 'unavailable';
+              profile.verified.backend.reason_code = 'model_not_advertised';
+            } else {
+              profile.verified.backend.model_available = true;
+              profile.verified.backend.status = 'verified';
+              profile.verified.backend.reason_code = null;
+            }
+          } catch {
+            profile.verified.backend.status = 'unavailable';
+            profile.verified.backend.reason_code = 'backend_health_check_failed';
+          }
+        }
+      } else if (verify && !agent.effective_enabled) {
+        profile.verified.backend.reason_code = 'agent_disabled_probe_skipped';
+      }
+    }
+
+    if (role.mcp_tools.length === 0) {
+      profile.verified.mcp_tools.status = 'not_required';
+    } else if (verify && agent.effective_enabled) {
+      try {
+        const resolved = await this.mcpPool.resolveToolsForRole(role);
+        const resolvedSet = new Set(resolved.map((tool) => `${tool.serverId}/${tool.toolName}`));
+        profile.verified.mcp_tools.resolved = resolved.map((tool) => tool.qualifiedName);
+        const missing = role.mcp_tools.flatMap((item) => item.allow.includes('*')
+          ? (resolved.some((tool) => tool.serverId === item.server) ? [] : [`${item.server}/*`])
+          : item.allow.filter((toolName) => !resolvedSet.has(`${item.server}/${toolName}`))
+            .map((toolName) => `${item.server}/${toolName}`));
+        profile.verified.mcp_tools.missing = [...new Set(missing)].sort();
+        profile.verified.mcp_tools.evidence = 'live_mcp_discovery';
+        profile.verified.mcp_tools.status = profile.verified.mcp_tools.missing.length === 0
+          ? 'verified'
+          : resolved.length > 0 ? 'partial' : 'unavailable';
+        profile.verified.mcp_tools.reason_code = profile.verified.mcp_tools.missing.length > 0
+          ? 'mcp_binding_tools_missing'
+          : null;
+      } catch (error) {
+        profile.verified.mcp_tools.status = 'unavailable';
+        profile.verified.mcp_tools.reason_code = error instanceof PolicyViolationError
+          ? error.code
+          : 'mcp_discovery_failed';
+      }
+    } else if (verify && !agent.effective_enabled) {
+      profile.verified.mcp_tools.reason_code = 'agent_disabled_probe_skipped';
+    }
+
+    const componentStatuses = [
+      profile.verified.role.status,
+      profile.verified.built_in_tools.status,
+      profile.verified.mcp_tools.status,
+      profile.verified.worker.status,
+      profile.verified.backend.status,
+      profile.verified.context_limits.status,
+    ];
+    profile.overall_status = !agent.effective_enabled || componentStatuses.includes('unavailable')
+      ? 'unavailable'
+      : componentStatuses.every((status) => status === 'verified' || status === 'not_required')
+        ? 'verified'
+        : 'partial';
+    return profile;
+  }
+
+  public getAgentQualityReport(rawOptions: unknown): AgentQualityReport {
+    const parsed = AgentQualityReportOptionsSchema.safeParse(rawOptions ?? {});
+    if (!parsed.success) {
+      throw new PolicyViolationError('invalid_agent_quality_query', 'Agent quality report options failed validation');
+    }
+    const options = parsed.data;
+    const generatedAt = new Date();
+    const since = new Date(generatedAt.getTime() - options.days * 24 * 60 * 60 * 1000);
+    const page = this.stateStore.listAgentQualitySamples(since.toISOString(), options.limit);
+    return buildAgentQualityReport(page.samples, options, page.truncated, generatedAt);
+  }
+
+  public async planAgentRoute(
+    rawRequirements: unknown,
+    routingContext: { assignmentKey?: string; initiatorId?: string | null } = {},
+  ): Promise<AgentRoutePlan> {
+    const parsed = AgentRoutingRequirementsSchema.safeParse(rawRequirements);
+    if (!parsed.success) {
+      throw new PolicyViolationError('invalid_agent_requirements', 'Agent routing requirements failed schema validation');
+    }
+    const requirements = parsed.data;
+    const matching = this.agentRegistry.listAgents().filter((agent) =>
+      this.agentRegistry.listAgentVersions(agent.id).some((version) =>
+        version.role === requirements.task_class || version.role.split('/')[0] === requirements.task_class,
+      ),
+    ).sort((a, b) => Number(b.effective_enabled) - Number(a.effective_enabled) || a.id.localeCompare(b.id));
+    const candidateLimit = 32;
+    const candidates = matching.slice(0, candidateLimit);
+    const candidatesTruncated = matching.length > candidateLimit;
+    const profiles: AgentCapabilityProfile[] = [];
+    let cursor = 0;
+    const concurrency = Math.min(4, candidates.length);
+    await Promise.all(Array.from({ length: concurrency }, async () => {
+      while (cursor < candidates.length) {
+        const current = candidates[cursor++];
+        if (!current) continue;
+        const resolved = this.agentRegistry.resolveAgentForDispatch(current.id, {
+          assignmentKey: routingContext.assignmentKey,
+          initiatorId: routingContext.initiatorId,
+        });
+        const profile = await this.getAgentCapabilityProfile(current.id, {
+          verify: requirements.verify && resolved?.effective_enabled === true,
+          version: resolved?.version ?? current.version,
+        });
+        if (profile) profiles.push(profile);
+      }
+    }));
+    return buildAgentRoutePlan(profiles, requirements, { candidatesTruncated });
   }
 
   public shutdown(): void {
@@ -400,13 +772,25 @@ export class KestrelDockDispatcher {
   public formatTaskView(task: TaskRecord): TaskSummaryView {
     const isTerminal = TERMINAL_TASK_STATUSES.has(task.status);
     let projectId: string | null = null;
+    let agentId: string | null = null;
+    let agentVersion: string | null = null;
+    let agentRouteStatus: 'exact' | 'partial' | 'pinned' | null = null;
     try {
-      const reqObj = JSON.parse(task.requestJson) as { project?: unknown };
-      if (typeof reqObj?.project === 'string' && reqObj.project.trim()) {
-        projectId = reqObj.project.trim();
-      }
+      const reqObj = JSON.parse(task.requestJson) as { project?: unknown; agent_id?: unknown };
+      if (typeof reqObj?.project === 'string' && reqObj.project.trim()) projectId = reqObj.project.trim();
+      if (typeof reqObj?.agent_id === 'string') agentId = reqObj.agent_id;
     } catch {
       // ignore
+    }
+    // Derived routing metadata lives in the append-only audit journal, not in the
+    // caller request snapshot used for idempotency comparison.
+    const routeEvent = this.stateStore.getEvents(task.runId, 200)
+      .find((event) => event.eventType === 'agent_route_selected');
+    if (typeof routeEvent?.payload['agentId'] === 'string') agentId = routeEvent.payload['agentId'];
+    if (typeof routeEvent?.payload['agentVersion'] === 'string') agentVersion = routeEvent.payload['agentVersion'];
+    const routeStatus = routeEvent?.payload['routeStatus'];
+    if (routeStatus === 'exact' || routeStatus === 'partial' || routeStatus === 'pinned') {
+      agentRouteStatus = routeStatus;
     }
     const project = projectId ? this.projectManager.getProject(projectId) : null;
     const workMode: WorkMode = projectId ? 'project' : 'session';
@@ -483,6 +867,9 @@ export class KestrelDockDispatcher {
       review_run_id: task.reviewRunId,
       worktree_path: task.worktreePath,
       audit_context: task.auditContext ?? null,
+      agent_id: agentId,
+      agent_version: agentVersion,
+      agent_route_status: agentRouteStatus,
     };
   }
 
@@ -526,6 +913,7 @@ export class KestrelDockDispatcher {
     rawRecord: Record<string, unknown>,
     role: RoleDefinition | undefined,
     dispatchOpts?: DispatchRuntimeOptions,
+    agentRouting?: { agentId: string | null; agentVersion: string | null; routeStatus: 'exact' | 'partial' | 'pinned' | null },
   ): Promise<TaskSummaryView> {
     const node = this.nodeFederation.getNode(nodeId);
     if (!node) {
@@ -549,6 +937,11 @@ export class KestrelDockDispatcher {
     const remotePayload: Record<string, unknown> = { ...rawRecord };
     delete remotePayload['target_node'];
     delete remotePayload['project'];
+    // Agent selection is a Hub-side routing decision. The Worker receives only the
+    // canonical Role/task and independently enforces its own Role policy.
+    delete remotePayload['agent_id'];
+    delete remotePayload['agent_version'];
+    delete remotePayload['agent_requirements'];
 
     if (node.default_workspace) {
       const inp =
@@ -573,6 +966,9 @@ export class KestrelDockDispatcher {
       ...remoteView,
       run_id: encodeFederatedRunId(nodeId, remoteView.run_id),
       node_id: nodeId,
+      agent_id: agentRouting?.agentId ?? null,
+      agent_version: agentRouting?.agentVersion ?? null,
+      agent_route_status: agentRouting?.routeStatus ?? null,
     };
   }
 
@@ -587,8 +983,85 @@ export class KestrelDockDispatcher {
       this.nodeFederation.localNodeId,
     );
     dispatchOpts = { ...dispatchOpts, auditContext };
-    assertNoForbiddenOverrides(rawRequest);
     const rawRecord: Record<string, unknown> = { ...(rawRequest as Record<string, unknown>) };
+    const callerProvidedRole = rawRecord['role'] !== undefined;
+    const overrideScan = { ...rawRecord };
+    // Agent requirements are validated by AgentRoutingRequirementsSchema; their
+    // descriptive backend/model criteria are not execution overrides.
+    delete overrideScan['agent_requirements'];
+    assertNoForbiddenOverrides(overrideScan);
+
+    let selectedAgentId: string | null = null;
+    let selectedAgentVersion: string | null = null;
+    let agentRoutePlan: AgentRoutePlan | null = null;
+    let agentRouteStatus: 'exact' | 'partial' | 'pinned' | null = null;
+    const requestedAgentId = rawRecord['agent_id'];
+    const requestedAgentVersion = rawRecord['agent_version'];
+    const agentRequirements = rawRecord['agent_requirements'];
+    if (requestedAgentVersion !== undefined && requestedAgentId === undefined) {
+      throw new PolicyViolationError('invalid_agent_version', 'agent_version requires agent_id');
+    }
+    if ((requestedAgentId !== undefined && agentRequirements !== undefined) ||
+        (requestedAgentVersion !== undefined && agentRequirements !== undefined)) {
+      throw new PolicyViolationError('invalid_agent_route', 'Specify an Agent pin or Agent requirements, not both');
+    }
+    if (requestedAgentId !== undefined) {
+      if (typeof requestedAgentId !== 'string') {
+        throw new PolicyViolationError('invalid_agent_id', 'agent_id must be a string');
+      }
+      const agent = this.agentRegistry.resolveAgentForDispatch(requestedAgentId, {
+        assignmentKey: auditContext.correlationId,
+        initiatorId: auditContext.initiatorId,
+        requestedVersion: typeof requestedAgentVersion === 'string' ? requestedAgentVersion : undefined,
+      });
+      if (!agent) {
+        throw new PolicyViolationError(
+          requestedAgentVersion !== undefined ? 'unknown_agent_version' : 'unknown_agent',
+          requestedAgentVersion !== undefined
+            ? `Agent '${requestedAgentId}' has no release '${String(requestedAgentVersion)}'`
+            : `Unknown Agent '${requestedAgentId}'`,
+        );
+      }
+      if (!agent.effective_enabled) {
+        throw new PolicyViolationError('agent_unavailable', `Agent '${requestedAgentId}' release is disabled, deprecated or incompatible with this runtime`);
+      }
+      if (typeof rawRecord['role'] === 'string') {
+        const providedRole = this.registry.get(rawRecord['role'].trim());
+        if (!providedRole || providedRole.id !== agent.role) {
+          throw new PolicyViolationError('agent_role_conflict', 'The supplied role does not match the selected Agent canonical Role');
+        }
+      }
+      rawRecord['role'] = agent.role;
+      selectedAgentId = agent.id;
+      selectedAgentVersion = agent.version;
+      agentRouteStatus = 'pinned';
+    } else if (agentRequirements !== undefined) {
+      agentRoutePlan = await this.planAgentRoute(agentRequirements, {
+        assignmentKey: auditContext.correlationId,
+        initiatorId: auditContext.initiatorId,
+      });
+      if (!agentRoutePlan.selected_agent_id || !agentRoutePlan.selected_agent_version || !agentRoutePlan.selected_role) {
+        const explanation = agentRoutePlan.candidates.slice(0, 8)
+          .map((candidate) => `${candidate.agent_id}:${candidate.status}:${candidate.reasons.join('+')}`)
+          .join('; ');
+        throw new PolicyViolationError(
+          'agent_route_unavailable',
+          `No acceptable Agent route for task class '${agentRoutePlan.task_class}'. ${explanation || 'No compatible Agent candidates were found.'}`,
+        );
+      }
+      if (typeof rawRecord['role'] === 'string') {
+        const providedRole = this.registry.get(rawRecord['role'].trim());
+        if (!providedRole || providedRole.id !== agentRoutePlan.selected_role) {
+          throw new PolicyViolationError('agent_role_conflict', 'The supplied role does not match the Agent selected by the routing requirements');
+        }
+      }
+      rawRecord['role'] = agentRoutePlan.selected_role;
+      rawRecord['agent_id'] = agentRoutePlan.selected_agent_id;
+      selectedAgentId = agentRoutePlan.selected_agent_id;
+      selectedAgentVersion = agentRoutePlan.selected_agent_version;
+      agentRouteStatus = agentRoutePlan.status === 'partial' ? 'partial' : 'exact';
+    }
+
     const roleName = rawRecord['role'];
     if (typeof roleName !== 'string' || !roleName.trim()) {
       throw new PolicyViolationError('invalid_request', 'Missing required "role" field');
@@ -624,7 +1097,10 @@ export class KestrelDockDispatcher {
     // Explicit remote node routing (or automatic routing for remote-bound project)
     if (requestedNode && requestedNode !== 'local' && requestedNode !== 'auto') {
       const maybeRole = this.registry.get(roleName.trim());
-      const remoteView = await this.dispatchToRemoteNode(requestedNode, rawRecord, maybeRole, dispatchOpts);
+      const remoteView = await this.dispatchToRemoteNode(
+        requestedNode, rawRecord, maybeRole, dispatchOpts,
+        { agentId: selectedAgentId, agentVersion: selectedAgentVersion, routeStatus: agentRouteStatus },
+      );
       return activeProject
         ? {
             ...remoteView,
@@ -725,7 +1201,10 @@ export class KestrelDockDispatcher {
             throw new PolicyViolationError(errorCode, decision.reason);
           }
         } else if (decision.target !== 'local') {
-          const remoteView = await this.dispatchToRemoteNode(decision.target, rawRecord, role, dispatchOpts);
+          const remoteView = await this.dispatchToRemoteNode(
+            decision.target, rawRecord, role, dispatchOpts,
+            { agentId: selectedAgentId, agentVersion: selectedAgentVersion, routeStatus: agentRouteStatus },
+          );
           return activeProject
             ? {
                 ...remoteView,
@@ -758,6 +1237,7 @@ export class KestrelDockDispatcher {
       allowedWorkspaces: effectiveAllowedWorkspaces,
       readOnlyMode: dispatchOpts.readOnlyMode,
     });
+    validated.request.agent_route_status = agentRouteStatus ?? undefined;
 
     const adapter = this.adapters.get(role.adapter);
     if (!adapter) {
@@ -770,12 +1250,29 @@ export class KestrelDockDispatcher {
     // Hard guards: verify MCP bindings and external CLI worker policy before queueing
     this.mcpPool.assertRoleBindingsAllowed(role);
     this.workerRegistry.assertRoleWorkerAllowed(role);
-    const canonicalRequestJson = JSON.stringify(validated.request, null, 2);
+    const {
+      role: canonicalRole,
+      agent_route_status: _agentRouteStatus,
+      agent_id: canonicalAgentId,
+      agent_version: canonicalAgentVersion,
+      ...persistedRequestFields
+    } = validated.request;
+    const persistedRequest: Record<string, unknown> = { ...persistedRequestFields };
+    // Auto-selected Agent/Role values are derived decisions, not caller intent.
+    // Keep only explicit Agent pins and roles in the idempotency request snapshot.
+    if (agentRequirements === undefined && canonicalAgentId !== undefined) {
+      persistedRequest['agent_id'] = canonicalAgentId;
+    }
+    if (rawRecord['agent_version'] !== undefined && canonicalAgentVersion !== undefined) {
+      persistedRequest['agent_version'] = canonicalAgentVersion;
+    }
+    if (callerProvidedRole) persistedRequest['role'] = canonicalRole;
+    const canonicalRequestJson = JSON.stringify(persistedRequest, null, 2);
     if (auditContext.initiator === 'remote_mcp' || auditContext.initiator === 'web_api') {
       const existing = this.stateStore.getTaskByAuditContext(auditContext);
       if (existing) {
         if (
-          existing.role !== role.name ||
+          (agentRequirements === undefined && !(requestedAgentId !== undefined && requestedAgentVersion === undefined) && existing.role !== role.name) ||
           existing.requestJson !== redactSensitiveJson(canonicalRequestJson)
         ) {
           throw new PolicyViolationError(
@@ -811,7 +1308,8 @@ export class KestrelDockDispatcher {
       if (auditContext.initiator === 'remote_mcp' || auditContext.initiator === 'web_api') {
         const concurrent = this.stateStore.getTaskByAuditContext(auditContext);
         if (
-          concurrent && concurrent.role === role.name &&
+          concurrent &&
+          (agentRequirements !== undefined || (requestedAgentId !== undefined && requestedAgentVersion === undefined) || concurrent.role === role.name) &&
           concurrent.requestJson === redactSensitiveJson(canonicalRequestJson)
         ) {
           return this.formatTaskView(concurrent);
@@ -819,7 +1317,39 @@ export class KestrelDockDispatcher {
       }
       throw error;
     }
+    this.stateStore.appendEvent(runId, 'agent_route_selected', {
+      agentId: selectedAgentId,
+      agentVersion: selectedAgentVersion,
+      activeVersion: selectedAgentId ? this.agentRegistry.getAgent(selectedAgentId)?.version ?? null : null,
+      rolloutCandidate: selectedAgentId && selectedAgentVersion
+        ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)?.rollout_candidate === true
+        : false,
+      rolloutStrategy: selectedAgentId && selectedAgentVersion
+        ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)?.rollout_strategy ?? null
+        : null,
+      roleId: role.id,
+      roleGroup: role.group,
+      taskClass: role.id,
+      difficultyBand: validated.request.task_difficulty ?? 'unclassified',
+      difficultySource: validated.request.task_difficulty ? 'caller_declared' : 'not_provided',
+      routeStatus: agentRouteStatus,
+      ...(agentRoutePlan ? {
+        matchStatus: agentRoutePlan.status,
+        fallbackUsed: agentRoutePlan.fallback_used,
+        candidates: agentRoutePlan.candidates.slice(0, 8).map((candidate) => ({
+          agentId: candidate.agent_id,
+          roleId: candidate.role_id,
+          status: candidate.status,
+          score: candidate.score,
+          matched: candidate.matched,
+          missing: candidate.missing,
+          reasons: candidate.reasons,
+        })),
+      } : { reasonCode: selectedAgentId ? 'explicit_agent_pin' : 'legacy_role_dispatch' }),
+    });
     this.stateStore.appendEvent(runId, 'dispatch_admitted', {
+      agentId: selectedAgentId,
+      agentRouteStatus,
       decision: 'allowed',
       role: role.name,
       adapter: role.adapter,
@@ -1140,6 +1670,469 @@ export class KestrelDockDispatcher {
         ...(p.info ? { info: p.info } : {}),
       })),
     };
+  }
+
+  private toAgentWorkflowView(record: import('./types.js').AgentWorkflowRecord): AgentWorkflowRecord & {
+    spec: AgentWorkflowSpec | null;
+    execution: AgentWorkflowExecutionResult | null;
+  } {
+    let spec: AgentWorkflowSpec | null = null;
+    try { spec = AgentWorkflowSpecSchema.parse(JSON.parse(record.specJson)); } catch { /* malformed persisted specs fail closed */ }
+    return { ...record, spec, execution: parseAgentWorkflowResult(record.resultJson) };
+  }
+
+  public createAgentWorkflow(rawSpec: unknown): ReturnType<KestrelDockDispatcher['getAgentWorkflow']> {
+    const parsed = AgentWorkflowSpecSchema.safeParse(rawSpec);
+    if (!parsed.success) {
+      throw new PolicyViolationError('invalid_agent_workflow', 'Agent workflow specification failed schema validation');
+    }
+    try { validateAgentWorkflowGraph(parsed.data); } catch (error) {
+      throw new PolicyViolationError('invalid_agent_workflow_graph', error instanceof Error ? error.message : 'Invalid workflow dependency graph');
+    }
+    const workflowId = `wf_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const batchId = `awb_${randomUUID().slice(0, 12)}`;
+    const initial = initialAgentWorkflowResult(parsed.data);
+    this.stateStore.createAgentWorkflow({
+      workflowId,
+      batchId,
+      spec: { ...parsed.data },
+      result: initial as unknown as Record<string, unknown>,
+      maxParallel: parsed.data.max_parallel,
+    });
+    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_queued', {
+      nodeCount: parsed.data.nodes.length,
+      dependencyEdgeCount: parsed.data.nodes.reduce((sum, node) => sum + node.depends_on.length, 0),
+      maxParallel: parsed.data.max_parallel,
+      failurePolicy: parsed.data.failure_policy,
+    });
+    this.launchAgentWorkflowRun(workflowId);
+    return this.getAgentWorkflow(workflowId);
+  }
+
+  public getAgentWorkflow(workflowId: string): (AgentWorkflowRecord & {
+    spec: AgentWorkflowSpec | null;
+    execution: AgentWorkflowExecutionResult | null;
+  }) | null {
+    const record = this.stateStore.getAgentWorkflow(workflowId);
+    return record ? this.toAgentWorkflowView(record) : null;
+  }
+
+  public listAgentWorkflows(limit = 50): Array<AgentWorkflowRecord & {
+    spec: AgentWorkflowSpec | null;
+    execution: AgentWorkflowExecutionResult | null;
+  }> {
+    return this.stateStore.listAgentWorkflows(limit).map((record) => this.toAgentWorkflowView(record));
+  }
+
+  public getAgentWorkflowEvents(workflowId: string, limit = 100, afterId = 0) {
+    if (!this.stateStore.getAgentWorkflow(workflowId)) return null;
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
+    const fetched = this.stateStore.getAgentWorkflowEvents(workflowId, safeLimit + 1, afterId);
+    const events = fetched.slice(0, safeLimit);
+    const nextId = events.at(-1)?.id ?? afterId;
+    return {
+      workflow_id: workflowId,
+      events,
+      next_after_id: nextId,
+      has_more: fetched.length > safeLimit,
+    };
+  }
+
+  public async waitForAgentWorkflow(workflowId: string, timeoutSeconds = 25) {
+    const running = this.activeAgentWorkflowRuns.get(workflowId);
+    const bounded = Math.max(0, Math.min(300, Number.isFinite(timeoutSeconds) ? timeoutSeconds : 25));
+    if (running && bounded > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          running,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, bounded * 1000);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return this.getAgentWorkflow(workflowId);
+  }
+
+  public resumeAgentWorkflow(workflowId: string) {
+    const record = this.stateStore.getAgentWorkflow(workflowId);
+    if (!record) return null;
+    if (record.status !== 'partial') {
+      throw new PolicyViolationError('workflow_not_resumable', 'Only partial Agent workflows can be explicitly resumed');
+    }
+    const view = this.toAgentWorkflowView(record);
+    if (!view.spec || !view.execution) {
+      throw new PolicyViolationError('workflow_state_invalid', 'Persisted Agent workflow state is invalid');
+    }
+    this.cancelledAgentWorkflows.delete(workflowId);
+    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_resume_requested', {
+      pendingNodes: Object.values(view.execution.nodes).filter((node) => node.status === 'pending').map((node) => node.nodeId),
+      replayExistingChildren: false,
+    });
+    this.launchAgentWorkflowRun(workflowId);
+    return this.getAgentWorkflow(workflowId);
+  }
+
+  public async cancelAgentWorkflow(workflowId: string) {
+    const record = this.stateStore.getAgentWorkflow(workflowId);
+    if (!record) return null;
+    if (['succeeded', 'failed', 'cancelled'].includes(record.status)) return this.getAgentWorkflow(workflowId);
+    this.cancelledAgentWorkflows.add(workflowId);
+    const view = this.toAgentWorkflowView(record);
+    const execution: AgentWorkflowExecutionResult = view.execution ?? {
+      version: 1,
+      nodes: {} as Record<string, AgentWorkflowNodeResult>,
+      cancelRequested: true,
+    };
+    execution.cancelRequested = true;
+    this.stateStore.updateAgentWorkflow(workflowId, 'running', {
+      result: execution as unknown as Record<string, unknown>,
+    });
+    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_cancel_requested', {});
+    const active = Object.values(execution.nodes).filter((node) =>
+      node.runId && ['queued', 'running'].includes(node.status),
+    );
+    await Promise.all(active.map((node) => this.cancelTask(node.runId!).catch(() => null)));
+    for (const node of Object.values(execution.nodes)) {
+      if (['pending', 'queued', 'running'].includes(node.status)) {
+        node.status = node.runId ? 'cancelled' : 'blocked';
+        node.errorCode = 'workflow_cancelled';
+        node.finishedAt = new Date().toISOString();
+      }
+    }
+    const updated = this.stateStore.updateAgentWorkflow(workflowId, 'cancelled', {
+      result: execution as unknown as Record<string, unknown>,
+      errorCode: 'workflow_cancelled',
+    });
+    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_cancelled', {});
+    return updated ? this.toAgentWorkflowView(updated) : null;
+  }
+
+  private launchAgentWorkflowRun(workflowId: string): void {
+    if (this.activeAgentWorkflowRuns.has(workflowId)) return;
+    const run = this.executeAgentWorkflow(workflowId).catch(() => {
+      const current = this.stateStore.getAgentWorkflow(workflowId);
+      if (current && !['succeeded', 'failed', 'cancelled'].includes(current.status)) {
+        this.stateStore.updateAgentWorkflow(workflowId, 'failed', { errorCode: 'workflow_runner_failed' });
+        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_runner_failed', {
+          errorCode: 'workflow_runner_failed',
+        });
+      }
+    });
+    this.activeAgentWorkflowRuns.set(workflowId, run);
+    void run.finally(() => {
+      if (this.activeAgentWorkflowRuns.get(workflowId) === run) {
+        this.activeAgentWorkflowRuns.delete(workflowId);
+      }
+    });
+  }
+
+  private async executeAgentWorkflow(workflowId: string): Promise<void> {
+    let record = this.stateStore.getAgentWorkflow(workflowId);
+    if (!record) return;
+    const view = this.toAgentWorkflowView(record);
+    if (!view.spec || !view.execution) {
+      this.stateStore.updateAgentWorkflow(workflowId, 'failed', { errorCode: 'workflow_state_invalid' });
+      return;
+    }
+    const spec = view.spec;
+    const order = validateAgentWorkflowGraph(spec);
+    let execution = view.execution;
+    if (execution.cancelRequested || this.cancelledAgentWorkflows.has(workflowId)) {
+      await this.cancelAgentWorkflow(workflowId);
+      return;
+    }
+    this.stateStore.updateAgentWorkflow(workflowId, 'running', {
+      result: execution as unknown as Record<string, unknown>,
+    });
+    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_started', {
+      resumed: record.status === 'partial',
+    });
+
+    const persist = () => {
+      const latestRecord = this.stateStore.getAgentWorkflow(workflowId);
+      const latestExecution = parseAgentWorkflowResult(latestRecord?.resultJson ?? null);
+      if (latestExecution?.cancelRequested) execution.cancelRequested = true;
+      this.stateStore.updateAgentWorkflow(workflowId, 'running', {
+        result: execution as unknown as Record<string, unknown>,
+      });
+    };
+    const setNode = (nodeId: string, patch: Partial<AgentWorkflowNodeResult>) => {
+      const current = execution.nodes[nodeId];
+      if (!current) return;
+      execution.nodes[nodeId] = { ...current, ...patch };
+      persist();
+    };
+
+    // Recover child run IDs that committed locally before the workflow result was
+    // updated. Remote dispatch uncertainty is never replayed automatically.
+    const localChildren = this.stateStore.listTasks({ batchId: record.batchId, limit: 100 });
+    for (const child of localChildren) {
+      const context = child.auditContext;
+      if (context?.workflowId !== workflowId || !context.workflowNodeId) continue;
+      const current = execution.nodes[context.workflowNodeId];
+      if (current && !current.runId) {
+        setNode(context.workflowNodeId, { runId: child.runId, status: 'queued' });
+        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_recovered', {
+          nodeId: context.workflowNodeId,
+          runId: child.runId,
+        });
+      }
+    }
+    const intentEvents = this.stateStore.getAgentWorkflowEvents(workflowId, 501, 0)
+      .filter((event) => event.eventType === 'workflow_node_dispatch_intent');
+    const intentNodeIds = new Set(intentEvents.map((event) => String(event.payload['nodeId'] ?? '')));
+    for (const node of Object.values(execution.nodes)) {
+      if (!node.runId && ['queued', 'running'].includes(node.status) && !intentNodeIds.has(node.nodeId)) {
+        setNode(node.nodeId, { status: 'pending', startedAt: null });
+      }
+    }
+    for (const nodeId of intentNodeIds) {
+      const current = execution.nodes[nodeId];
+      if (current && !current.runId && current.status === 'pending') {
+        setNode(nodeId, {
+          status: 'failed',
+          errorCode: 'workflow_dispatch_outcome_unknown_no_replay',
+          finishedAt: new Date().toISOString(),
+        });
+        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_outcome_unknown', {
+          nodeId,
+          replay: false,
+          errorCode: 'workflow_dispatch_outcome_unknown_no_replay',
+        });
+      }
+    }
+
+    const syncChildStates = async (): Promise<void> => {
+      const runIds = Object.values(execution.nodes)
+        .filter((node) => node.runId && ['queued', 'running'].includes(node.status))
+        .map((node) => node.runId!);
+      if (runIds.length === 0) return;
+      const page = await this.waitForTasks(runIds, 'all', 0);
+      for (const task of page.tasks) {
+        const node = Object.values(execution.nodes).find((candidate) => candidate.runId === task.run_id);
+        if (!node) continue;
+        const mapped = task.status === 'succeeded' ? 'succeeded'
+          : task.status === 'cancelled' ? 'cancelled'
+          : ['failed', 'timed_out'].includes(task.status) ? 'failed'
+          : task.status === 'running' ? 'running' : 'queued';
+        if (mapped !== node.status || node.summary !== task.summary || node.errorCode !== (task.error?.code ?? null)) {
+          setNode(node.nodeId, {
+            status: mapped,
+            summary: task.summary,
+            errorCode: task.error?.code ?? null,
+            finishedAt: ['succeeded', 'failed', 'cancelled'].includes(mapped) ? task.finished_at : null,
+          });
+          if (['succeeded', 'failed', 'cancelled'].includes(mapped)) {
+            this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_completed', {
+              nodeId: node.nodeId,
+              runId: task.run_id,
+              status: mapped,
+              errorCode: task.error?.code ?? null,
+            });
+          }
+        }
+      }
+    };
+
+    while (true) {
+      record = this.stateStore.getAgentWorkflow(workflowId);
+      if (!record) return;
+      if (this.cancelledAgentWorkflows.has(workflowId)) {
+        await this.cancelAgentWorkflow(workflowId);
+        return;
+      }
+      const latestExecution = parseAgentWorkflowResult(record.resultJson);
+      if (latestExecution?.cancelRequested) {
+        await this.cancelAgentWorkflow(workflowId);
+        return;
+      }
+      await syncChildStates();
+
+      let changed = false;
+      for (const nodeId of order) {
+        const nodeSpec = spec.nodes.find((candidate) => candidate.id === nodeId);
+        const nodeState = execution.nodes[nodeId];
+        if (!nodeSpec || !nodeState || nodeState.status !== 'pending') continue;
+        const dependencyStates = nodeSpec.depends_on.map((dependency) => execution.nodes[dependency]);
+        if (dependencyStates.some((dependency) => dependency && ['failed', 'cancelled', 'blocked'].includes(dependency.status))) {
+          setNode(nodeId, { status: 'blocked', errorCode: 'workflow_dependency_failed', finishedAt: new Date().toISOString() });
+          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_blocked', {
+            nodeId, reasonCode: 'workflow_dependency_failed',
+          });
+          changed = true;
+          continue;
+        }
+        const failureAlreadyObserved = Object.values(execution.nodes).some((item) =>
+          ['failed', 'cancelled', 'blocked'].includes(item.status),
+        );
+        if (spec.failure_policy === 'stop' && failureAlreadyObserved) {
+          setNode(nodeId, { status: 'blocked', errorCode: 'workflow_failure_policy_stop', finishedAt: new Date().toISOString() });
+          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_blocked', {
+            nodeId, reasonCode: 'workflow_failure_policy_stop',
+          });
+          changed = true;
+          continue;
+        }
+        if (!dependencyStates.every((dependency) => dependency?.status === 'succeeded')) continue;
+        const activeNodes = Object.values(execution.nodes).filter((item) =>
+          ['queued', 'running'].includes(item.status) && item.runId,
+        );
+        if (activeNodes.length >= spec.max_parallel) break;
+
+        const correlationId = `wf_${workflowId.slice(-32)}_${nodeId}`.slice(0, 96);
+        const now = new Date().toISOString();
+        setNode(nodeId, { status: 'queued', startedAt: now, errorCode: null });
+        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_dispatch_intent', {
+          nodeId,
+          correlationId,
+          replaySafe: 'persistent_scoped_idempotency',
+        });
+
+        const dependencyEntries = nodeSpec.depends_on.map((dependency) => execution.nodes[dependency]).filter(Boolean);
+        const dependencyRunIds = dependencyEntries.map((dependency) => dependency!.runId).filter((id): id is string => Boolean(id));
+        const dependencyViews = dependencyRunIds.length > 0
+          ? (await this.waitForTasks(dependencyRunIds, 'all', 0)).tasks
+          : [];
+        const handoff = dependencyViews.map((dependencyTask) => {
+          const node = dependencyEntries.find((entry) => entry?.runId === dependencyTask.run_id);
+          let result: unknown = dependencyTask.result;
+          if (result !== null && Buffer.byteLength(JSON.stringify(result), 'utf8') > 4096) result = null;
+          return {
+            node_id: node?.nodeId ?? dependencyTask.run_id,
+            run_id: dependencyTask.run_id,
+            status: dependencyTask.status,
+            summary: dependencyTask.summary?.slice(0, 4000) ?? null,
+            result,
+            artifacts: dependencyTask.artifacts.slice(0, 20).map((artifact) => ({ name: artifact.name, mime_type: artifact.mimeType })),
+          };
+        });
+        let handoffJson = JSON.stringify(handoff);
+        while (Buffer.byteLength(handoffJson, 'utf8') > 12 * 1024 && handoff.length > 0) {
+          const last = handoff[handoff.length - 1];
+          if (last) {
+            last.result = null;
+            last.summary = last.summary?.slice(0, 1000) ?? null;
+            last.artifacts = [];
+          }
+          handoffJson = JSON.stringify(handoff);
+          if (Buffer.byteLength(handoffJson, 'utf8') > 12 * 1024 && handoff.length > 1) handoff.pop();
+          else break;
+        }
+        const originalInputs = nodeSpec.inputs ? { ...nodeSpec.inputs } : {};
+        const originalExtra = originalInputs.extra ? { ...originalInputs.extra } : {};
+        if (Object.prototype.hasOwnProperty.call(originalExtra, 'kestreldock_workflow')) {
+          setNode(nodeId, { status: 'failed', errorCode: 'workflow_reserved_input_collision', finishedAt: new Date().toISOString() });
+          continue;
+        }
+        originalExtra['kestreldock_workflow'] = {
+          workflow_id: workflowId,
+          node_id: nodeId,
+          dependencies: handoff,
+        };
+        originalInputs.extra = originalExtra;
+        const enrichedTask = handoff.length > 0
+          ? `${nodeSpec.task}\n\nCompleted Agent workflow dependency context (JSON):\n${handoffJson}`
+          : nodeSpec.task;
+        const childRequest: Record<string, unknown> = {
+          ...(nodeSpec.agent_id ? { agent_id: nodeSpec.agent_id } : {}),
+          ...(nodeSpec.agent_requirements ? { agent_requirements: nodeSpec.agent_requirements } : {}),
+          task: enrichedTask,
+          inputs: originalInputs,
+          wait_seconds: 0,
+          batch_id: record.batchId,
+          ...(nodeSpec.timeout_seconds ? { timeout_seconds: nodeSpec.timeout_seconds } : {}),
+        };
+        try {
+          const child = await this.dispatchTask(childRequest, {
+            auditContext: {
+              initiator: 'system',
+              initiatorId: 'agent-workflow',
+              originNodeId: this.nodeFederation.localNodeId,
+              parentRunId: null,
+              workflowId,
+              workflowNodeId: nodeId,
+              correlationId,
+            },
+          });
+          const childStatus: AgentWorkflowNodeResult['status'] = child.status === 'succeeded' ? 'succeeded'
+            : child.status === 'failed' || child.status === 'timed_out' ? 'failed'
+            : child.status === 'cancelled' ? 'cancelled'
+            : child.status === 'running' ? 'running' : 'queued';
+          setNode(nodeId, {
+            runId: child.run_id,
+            status: childStatus,
+            summary: child.summary,
+            errorCode: child.error?.code ?? null,
+            finishedAt: ['succeeded', 'failed', 'cancelled'].includes(childStatus) ? child.finished_at : null,
+          });
+          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_dispatched', {
+            nodeId,
+            runId: child.run_id,
+            status: childStatus,
+            agentId: child.agent_id ?? null,
+            routeStatus: child.agent_route_status ?? null,
+          });
+          if (['succeeded', 'failed', 'cancelled'].includes(childStatus)) {
+            this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_completed', {
+              nodeId, runId: child.run_id, status: childStatus, errorCode: child.error?.code ?? null,
+            });
+          }
+        } catch (error) {
+          const errorCode = error instanceof PolicyViolationError ? error.code : 'workflow_node_dispatch_failed';
+          setNode(nodeId, { status: 'failed', errorCode, finishedAt: new Date().toISOString() });
+          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_dispatch_failed', { nodeId, errorCode });
+        }
+        changed = true;
+      }
+
+      const activeIds = Object.values(execution.nodes)
+        .filter((node) => node.runId && ['queued', 'running'].includes(node.status))
+        .map((node) => node.runId!);
+      const pending = Object.values(execution.nodes).some((node) => node.status === 'pending');
+      if (activeIds.length > 0) {
+        await this.waitForTasks(activeIds, 'any', 2);
+        continue;
+      }
+      if (pending && changed) continue;
+      if (pending && !changed) {
+        for (const node of Object.values(execution.nodes)) {
+          if (node.status === 'pending') {
+            node.status = 'blocked';
+            node.errorCode = 'workflow_dependencies_unresolved';
+            node.finishedAt = new Date().toISOString();
+          }
+        }
+        persist();
+      }
+      break;
+    }
+
+    const statuses = Object.values(execution.nodes).map((node) => node.status);
+    const succeededCount = statuses.filter((status) => status === 'succeeded').length;
+    const failedCount = statuses.filter((status) => ['failed', 'blocked'].includes(status)).length;
+    const cancelledCount = statuses.filter((status) => status === 'cancelled').length;
+    const finalStatus = this.cancelledAgentWorkflows.has(workflowId) || execution.cancelRequested
+      ? 'cancelled'
+      : succeededCount === statuses.length ? 'succeeded'
+      : succeededCount === 0 && cancelledCount === statuses.length ? 'cancelled'
+      : succeededCount === 0 && failedCount > 0 ? 'failed'
+      : 'partial';
+    this.stateStore.updateAgentWorkflow(workflowId, finalStatus, {
+      result: execution as unknown as Record<string, unknown>,
+      ...(finalStatus === 'failed' ? { errorCode: 'workflow_nodes_failed' } : {}),
+    });
+    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_completed', {
+      status: finalStatus,
+      succeeded: succeededCount,
+      failedOrBlocked: failedCount,
+      cancelled: cancelledCount,
+    });
+    this.cancelledAgentWorkflows.delete(workflowId);
   }
 
   public async cancelTask(runId: string): Promise<TaskSummaryView | null> {

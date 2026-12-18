@@ -396,9 +396,26 @@ export interface ProjectRecord {
   last_active_at: string;
 }
 
+export interface AgentRoutingRequirementsRequest {
+  task_class: string;
+  required_tools?: string[];
+  required_mcp_tools?: string[];
+  backend?: string;
+  model_id?: string;
+  min_context_tokens?: number;
+  allow_partial?: boolean;
+  verify?: boolean;
+}
+
 export interface DispatchRequest {
   role: string;
   task: string;
+  agent_id?: string;
+  agent_version?: string;
+  agent_requirements?: AgentRoutingRequirementsRequest;
+  /** Internal normalized routing result; callers cannot set this via request validation. */
+  agent_route_status?: 'exact' | 'partial' | 'pinned';
+  task_difficulty?: 'low' | 'medium' | 'high';
   project?: string;
   target_node?: string;
   inputs?: {
@@ -668,6 +685,31 @@ export interface TaskAuditContext {
   initiatorId: string | null;
   originNodeId: string | null;
   parentRunId: string | null;
+  workflowId?: string | null;
+  workflowNodeId?: string | null;
+}
+
+export type AgentWorkflowStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'partial';
+
+export interface AgentWorkflowRecord {
+  workflowId: string;
+  batchId: string;
+  status: AgentWorkflowStatus;
+  specJson: string;
+  resultJson: string | null;
+  errorCode: string | null;
+  maxParallel: number;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+export interface AgentWorkflowEvent {
+  id: number;
+  workflowId: string;
+  ts: string;
+  eventType: string;
+  payload: Record<string, unknown>;
 }
 
 export interface RunAuditRecord {

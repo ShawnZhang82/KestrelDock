@@ -60,14 +60,19 @@ function createMockBackend(extractedJson: Record<string, unknown>): InferenceBac
 describe('KestrelDockDispatcher integration', () => {
   let tmpDir: string;
   let dispatcher: KestrelDockDispatcher | null = null;
+  let previousAgentRegistryFile: string | undefined;
 
   beforeEach(async () => {
     tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kestreldock-int-'));
+    previousAgentRegistryFile = process.env['KESTRELDOCK_AGENTS_FILE'];
+    process.env['KESTRELDOCK_AGENTS_FILE'] = path.join(tmpDir, 'agents.yaml');
   });
 
   afterEach(async () => {
     dispatcher?.shutdown();
     dispatcher = null;
+    if (previousAgentRegistryFile === undefined) delete process.env['KESTRELDOCK_AGENTS_FILE'];
+    else process.env['KESTRELDOCK_AGENTS_FILE'] = previousAgentRegistryFile;
     await fsp.rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -98,6 +103,8 @@ describe('KestrelDockDispatcher integration', () => {
       initiatorId: 'dashboard-test',
       originNodeId: 'kdk-hub',
       parentRunId: null,
+      workflowId: null,
+      workflowNodeId: null,
     };
     const view = await dispatcher.dispatchTask({
       role: 'tool_runner',
@@ -136,6 +143,357 @@ describe('KestrelDockDispatcher integration', () => {
 
     const chunk = await dispatcher.getArtifact(view.run_id, 'repo-snapshot.md', 0, 4096);
     assert.ok(chunk.content.includes('README.md'));
+
+    const pinnedAgentView = await dispatcher.dispatchTask({
+      agent_id: 'builtin:general/tool_runner',
+      task: 'Pinned Agent repository snapshot',
+      inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+      wait_seconds: 10,
+    });
+    assert.equal(pinnedAgentView.status, 'succeeded');
+    assert.equal(pinnedAgentView.agent_id, 'builtin:general/tool_runner');
+    assert.equal(pinnedAgentView.agent_route_status, 'pinned');
+    const pinnedEvents = await dispatcher.getTaskEvents(pinnedAgentView.run_id, 100, 0);
+    assert.ok(pinnedEvents?.events.some((event) =>
+      event.eventType === 'agent_route_selected' && event.payload['routeStatus'] === 'pinned',
+    ));
+
+    const routedAgentView = await dispatcher.dispatchTask({
+      agent_requirements: {
+        task_class: 'general/tool_runner',
+        required_tools: ['repo_snapshot'],
+        verify: false,
+      },
+      task: 'Automatically routed Agent repository snapshot',
+      inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+      wait_seconds: 10,
+    });
+    assert.equal(routedAgentView.status, 'succeeded');
+    assert.equal(routedAgentView.agent_id, 'builtin:general/tool_runner');
+    assert.equal(routedAgentView.agent_route_status, 'exact');
+    const routedEvents = await dispatcher.getTaskEvents(routedAgentView.run_id, 100, 0);
+    const selectedEvent = routedEvents?.events.find((event) => event.eventType === 'agent_route_selected');
+    assert.equal(selectedEvent?.payload['routeStatus'], 'exact');
+    assert.equal(selectedEvent?.payload['matchStatus'], 'exact');
+    assert.equal(selectedEvent?.payload['fallbackUsed'], false);
+    assert.equal(selectedEvent?.payload['difficultyBand'], 'unclassified');
+    assert.equal(selectedEvent?.payload['difficultySource'], 'not_provided');
+
+    dispatcher.registerAgent({
+      id: 'version_dispatch_agent', version: '1.0.0', owner: 'test-team',
+      role: 'general/tool_runner', enabled: true, description: 'Version dispatch test Agent',
+      compatibility: {},
+    });
+    dispatcher.registerAgentVersion('version_dispatch_agent', {
+      id: 'version_dispatch_agent', version: '1.1.0', owner: 'test-team',
+      role: 'general/tool_runner', enabled: true, description: 'Canary release',
+      compatibility: {},
+    });
+    dispatcher.setAgentRolloutPolicy('version_dispatch_agent', {
+      strategy: 'percentage', candidate_version: '1.1.0', percentage: 100,
+    });
+    const versionedRequest = {
+      agent_id: 'version_dispatch_agent',
+      task: 'Versioned Agent rollout snapshot',
+      inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+      wait_seconds: 10,
+    };
+    const rolloutAssignmentA = dispatcher.agentRegistry.resolveAgentForDispatch('version_dispatch_agent', {
+      assignmentKey: 'p11_6_fixed_assignment_key',
+      initiatorId: 'qa-cohort',
+    });
+    const rolloutAssignmentB = dispatcher.agentRegistry.resolveAgentForDispatch('version_dispatch_agent', {
+      assignmentKey: 'p11_6_fixed_assignment_key',
+      initiatorId: 'qa-cohort',
+    });
+    assert.equal(rolloutAssignmentA?.version, '1.1.0');
+    assert.equal(rolloutAssignmentB?.version, rolloutAssignmentA?.version);
+
+    const stableAssignment = {
+      auditContext: {
+        initiator: 'system' as const,
+        initiatorId: 'qa-cohort',
+        originNodeId: 'kdk-hub',
+        parentRunId: null,
+        correlationId: 'p11_6_fixed_assignment_key',
+      },
+    };
+    const versionedView = await dispatcher.dispatchTask(versionedRequest, stableAssignment);
+    assert.equal(versionedView.status, 'succeeded');
+    assert.equal(versionedView.agent_id, 'version_dispatch_agent');
+    assert.equal(versionedView.agent_version, '1.1.0');
+    const versionedEvents = await dispatcher.getTaskEvents(versionedView.run_id, 100, 0);
+    const versionedRoute = versionedEvents?.events.find((event) => event.eventType === 'agent_route_selected');
+    assert.equal(versionedRoute?.payload['agentVersion'], '1.1.0');
+    assert.equal(versionedRoute?.payload['activeVersion'], '1.0.0');
+    assert.equal(versionedRoute?.payload['rolloutCandidate'], true);
+
+    dispatcher.activateAgentVersion('version_dispatch_agent', '1.0.0', 'rollback test active pointer');
+    const oldTaskAfterSwitch = await dispatcher.getTask(versionedView.run_id);
+    assert.equal(oldTaskAfterSwitch?.agent_version, '1.1.0', 'in-flight/completed task keeps the release snapshot selected at dispatch');
+
+    const pinnedOldVersion = await dispatcher.dispatchTask({
+      agent_id: 'version_dispatch_agent', agent_version: '1.0.0',
+      task: 'Explicitly pinned old Agent release',
+      inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' }, wait_seconds: 10,
+    }, { auditContext: { ...stableAssignment.auditContext, correlationId: 'p11_6_explicit_version_pin' } });
+    assert.equal(pinnedOldVersion.status, 'succeeded');
+    assert.equal(pinnedOldVersion.agent_version, '1.0.0');
+    assert.equal(pinnedOldVersion.agent_route_status, 'pinned');
+    await assert.rejects(
+      dispatcher.dispatchTask({ agent_id: 'version_dispatch_agent', agent_version: '9.0.0', task: 'Unknown release' }),
+      /has no release/,
+    );
+
+    await assert.rejects(
+      dispatcher.dispatchTask({
+        role: 'coding/scout',
+        agent_id: 'builtin:general/tool_runner',
+        task: 'Agent role mismatch must be rejected',
+      }),
+      /supplied role does not match the selected Agent canonical Role/,
+    );
+    await assert.rejects(
+      dispatcher.dispatchTask({
+        role: 'tool_runner',
+        task: 'Invalid difficulty must be rejected',
+        task_difficulty: 'expert',
+      } as never),
+      /task_difficulty must be low, medium, or high/,
+    );
+  });
+
+  it('orchestrates a bounded Agent DAG and hands completed dependency results to downstream nodes', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            userDataDir: tmpDir,
+            runsDir: path.join(tmpDir, 'runs'),
+            workspacesDir: path.join(tmpDir, 'workspaces'),
+            sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          },
+        },
+        stateStore: store,
+        platform: createGenericPlatformProvider(),
+      },
+    );
+    await dispatcher.init();
+
+    const created = dispatcher.createAgentWorkflow({
+      version: 1,
+      max_parallel: 2,
+      failure_policy: 'stop',
+      nodes: [
+        {
+          id: 'snapshot',
+          agent_id: 'builtin:general/tool_runner',
+          task: 'Create the upstream repository snapshot',
+          inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+        },
+        {
+          id: 'summarize',
+          agent_requirements: {
+            task_class: 'general/tool_runner',
+            required_tools: ['repo_snapshot'],
+            verify: false,
+          },
+          task: 'Review the repository using the completed upstream node',
+          inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+          depends_on: ['snapshot'],
+        },
+      ],
+    });
+    assert.ok(created);
+    const completed = await dispatcher.waitForAgentWorkflow(created.workflowId, 30);
+    assert.ok(completed);
+    assert.equal(completed.status, 'succeeded');
+    assert.equal(completed.execution?.nodes['snapshot']?.status, 'succeeded');
+    assert.equal(completed.execution?.nodes['summarize']?.status, 'succeeded');
+
+    const snapshotRunId = completed.execution?.nodes['snapshot']?.runId;
+    const summarizeRunId = completed.execution?.nodes['summarize']?.runId;
+    assert.ok(snapshotRunId);
+    assert.ok(summarizeRunId);
+    const summarizeTask = store.getTask(summarizeRunId);
+    assert.ok(summarizeTask);
+    assert.equal(summarizeTask.auditContext?.workflowId, created.workflowId);
+    assert.equal(summarizeTask.auditContext?.workflowNodeId, 'summarize');
+    const summarizeRequest = JSON.parse(summarizeTask.requestJson) as {
+      inputs?: { extra?: { kestreldock_workflow?: { dependencies?: Array<{ node_id: string; run_id: string }> } } };
+      task?: string;
+    };
+    assert.equal(summarizeRequest.inputs?.extra?.kestreldock_workflow?.dependencies?.[0]?.node_id, 'snapshot');
+    assert.equal(summarizeRequest.inputs?.extra?.kestreldock_workflow?.dependencies?.[0]?.run_id, snapshotRunId);
+    assert.ok(summarizeRequest.task?.includes('Completed Agent workflow dependency context'));
+
+    const events = dispatcher.getAgentWorkflowEvents(created.workflowId, 100, 0);
+    assert.ok(events);
+    const upstreamDone = events.events.find((event) => event.eventType === 'workflow_node_completed' && event.payload['nodeId'] === 'snapshot');
+    const downstreamIntent = events.events.find((event) => event.eventType === 'workflow_node_dispatch_intent' && event.payload['nodeId'] === 'summarize');
+    assert.ok(upstreamDone && downstreamIntent);
+    assert.ok(upstreamDone.id < downstreamIntent.id);
+  });
+
+  it('propagates DAG failures to dependents while continue policy releases independent branches', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            userDataDir: tmpDir,
+            runsDir: path.join(tmpDir, 'runs'),
+            workspacesDir: path.join(tmpDir, 'workspaces'),
+            sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          },
+        },
+        stateStore: store,
+        platform: createGenericPlatformProvider(),
+      },
+    );
+    await dispatcher.init();
+    const created = dispatcher.createAgentWorkflow({
+      version: 1,
+      max_parallel: 2,
+      failure_policy: 'continue',
+      nodes: [
+        { id: 'bad', agent_id: 'unknown_agent', task: 'This node cannot resolve its Agent' },
+        { id: 'dependent', agent_id: 'builtin:general/tool_runner', task: 'Must stay blocked', depends_on: ['bad'] },
+        { id: 'independent', agent_id: 'builtin:general/tool_runner', task: 'Independent branch continues', inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' } },
+      ],
+    });
+    assert.ok(created);
+    const completed = await dispatcher.waitForAgentWorkflow(created.workflowId, 30);
+    assert.ok(completed);
+    assert.equal(completed.status, 'partial');
+    assert.equal(completed.execution?.nodes['bad']?.status, 'failed');
+    assert.equal(completed.execution?.nodes['dependent']?.status, 'blocked');
+    assert.equal(completed.execution?.nodes['independent']?.status, 'succeeded');
+  });
+
+  it('applies stop policy by blocking independent nodes after the first failure', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: { ...baseCfg, paths: { ...baseCfg.paths, userDataDir: tmpDir, runsDir: path.join(tmpDir, 'runs'), workspacesDir: path.join(tmpDir, 'workspaces'), sqliteDb: path.join(tmpDir, 'state.sqlite') } },
+        stateStore: store,
+        platform: createGenericPlatformProvider(),
+      },
+    );
+    await dispatcher.init();
+    const created = dispatcher.createAgentWorkflow({
+      version: 1, max_parallel: 2, failure_policy: 'stop',
+      nodes: [
+        { id: 'bad', agent_id: 'unknown_agent', task: 'Fail to resolve Agent before dispatch' },
+        { id: 'independent', agent_id: 'builtin:general/tool_runner', task: 'Must not be released under stop policy', inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' } },
+      ],
+    });
+    assert.ok(created);
+    const completed = await dispatcher.waitForAgentWorkflow(created.workflowId, 30);
+    assert.ok(completed);
+    assert.equal(completed.status, 'failed');
+    assert.equal(completed.execution?.nodes['bad']?.status, 'failed');
+    assert.equal(completed.execution?.nodes['independent']?.status, 'blocked');
+    assert.equal(completed.execution?.nodes['independent']?.runId, null);
+  });
+
+  it('cancels active workflow children and blocks nodes that have not started', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: { ...baseCfg, paths: { ...baseCfg.paths, userDataDir: tmpDir, runsDir: path.join(tmpDir, 'runs'), workspacesDir: path.join(tmpDir, 'workspaces'), sqliteDb: path.join(tmpDir, 'state.sqlite') } },
+        stateStore: store,
+        platform: createGenericPlatformProvider(),
+      },
+    );
+    await dispatcher.init();
+    const workflowId = 'wf_cancel_fixture_01';
+    const spec = {
+      version: 1,
+      max_parallel: 1,
+      failure_policy: 'stop',
+      nodes: [
+        { id: 'active', agent_id: 'builtin:general/tool_runner', task: 'Already active' },
+        { id: 'pending', agent_id: 'builtin:general/tool_runner', task: 'Not started yet' },
+      ],
+    };
+    store.createAgentWorkflow({ workflowId, batchId: 'awb_cancel_fixture_01', spec, maxParallel: 1 });
+    store.updateAgentWorkflow(workflowId, 'running', {
+      result: {
+        version: 1,
+        cancelRequested: false,
+        nodes: {
+          active: { nodeId: 'active', status: 'running', runId: 'run_missing_cancel', summary: null, errorCode: null, startedAt: new Date().toISOString(), finishedAt: null },
+          pending: { nodeId: 'pending', status: 'pending', runId: null, summary: null, errorCode: null, startedAt: null, finishedAt: null },
+        },
+      },
+    });
+    const cancelled = await dispatcher.cancelAgentWorkflow(workflowId);
+    assert.ok(cancelled);
+    assert.equal(cancelled.status, 'cancelled');
+    assert.equal(cancelled.execution?.cancelRequested, true);
+    assert.equal(cancelled.execution?.nodes['active']?.status, 'cancelled');
+    assert.equal(cancelled.execution?.nodes['pending']?.status, 'blocked');
+    assert.ok(store.getAgentWorkflowEvents(workflowId).some((event) => event.eventType === 'workflow_cancelled'));
+  });
+
+  it('requires explicit resume after restart and fails closed on an unknown dispatch outcome', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    const workflowId = 'wf_unknown_intent_01';
+    const batchId = 'awb_unknown_intent_01';
+    const spec = {
+      version: 1,
+      max_parallel: 1,
+      failure_policy: 'stop',
+      nodes: [{ id: 'dispatch_maybe', agent_id: 'builtin:general/tool_runner', task: 'This intent may have reached a remote worker' }],
+    };
+    store.createAgentWorkflow({ workflowId, batchId, spec, maxParallel: 1 });
+    store.updateAgentWorkflow(workflowId, 'running', {
+      result: {
+        version: 1,
+        cancelRequested: false,
+        nodes: {
+          dispatch_maybe: { nodeId: 'dispatch_maybe', status: 'pending', runId: null, summary: null, errorCode: null, startedAt: null, finishedAt: null },
+        },
+      },
+    });
+    store.appendAgentWorkflowEvent(workflowId, 'workflow_node_dispatch_intent', {
+      nodeId: 'dispatch_maybe', correlationId: 'wf_unknown_intent_01_dispatch_maybe',
+    });
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: { ...baseCfg, paths: { ...baseCfg.paths, userDataDir: tmpDir, runsDir: path.join(tmpDir, 'runs'), workspacesDir: path.join(tmpDir, 'workspaces'), sqliteDb: path.join(tmpDir, 'state.sqlite') } },
+        stateStore: store,
+        platform: createGenericPlatformProvider(),
+      },
+    );
+    const init = await dispatcher.init();
+    assert.equal(init.recoveredWorkflows, 1);
+    assert.equal(dispatcher.getAgentWorkflow(workflowId)?.status, 'partial');
+    dispatcher.resumeAgentWorkflow(workflowId);
+    const completed = await dispatcher.waitForAgentWorkflow(workflowId, 30);
+    assert.ok(completed);
+    assert.equal(completed.status, 'failed');
+    assert.equal(completed.execution?.nodes['dispatch_maybe']?.status, 'failed');
+    assert.equal(completed.execution?.nodes['dispatch_maybe']?.errorCode, 'workflow_dispatch_outcome_unknown_no_replay');
+    assert.equal(store.listTasks({ batchId, limit: 10 }).length, 0);
+    const unknownEvent = store.getAgentWorkflowEvents(workflowId).find((event) => event.eventType === 'workflow_node_outcome_unknown');
+    assert.equal(unknownEvent?.payload['replay'], false);
   });
 
   it('runs Mode B markdown-to-JSON extraction and enforces bounded concurrency + backpressure', async () => {

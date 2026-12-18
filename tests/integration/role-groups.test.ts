@@ -85,6 +85,7 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
           ...baseCfg,
           paths: {
             ...baseCfg.paths,
+            userDataDir: tmpDir,
             runsDir: path.join(tmpDir, 'runs'),
             workspacesDir: path.join(tmpDir, 'workspaces'),
             userRolesDir,
@@ -118,6 +119,13 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     assert.equal(byFull.id, 'coding/scout');
     assert.equal(byShort.id, 'coding/scout');
 
+    const agents = dispatcher!.listAgents();
+    const scoutAgent = agents.find((agent) => agent.id === 'builtin:coding/scout');
+    assert.ok(scoutAgent);
+    assert.equal(scoutAgent.role, 'coding/scout');
+    assert.equal(scoutAgent.source, 'builtin_role');
+    assert.ok(agents.some((agent) => agent.id === 'builtin:general/tool_runner'));
+
     const storyboarder = dispatcher!.registry.requireEnabled('video/storyboarder');
     assert.equal(storyboarder.group, 'video');
     assert.equal(storyboarder.adapter, 'generic_agent');
@@ -125,8 +133,47 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
 
     // Includes lifecycle controls and the read-only unified asset index tools.
     const mcpTools = buildMcpToolDefinitions(dispatcher!);
-    assert.equal(mcpTools.length, 20);
+    assert.equal(mcpTools.length, 38);
     assert.ok(mcpTools.some((tool) => tool.name === 'get_task_events'));
+    assert.ok(mcpTools.some((tool) => tool.name === 'list_agents'));
+    assert.ok(mcpTools.some((tool) => tool.name === 'get_agent_capability_profile'));
+    assert.ok(mcpTools.some((tool) => tool.name === 'plan_agent_route'));
+    assert.ok(mcpTools.some((tool) => tool.name === 'get_agent_quality_report'));
+    for (const versionTool of [
+      'list_agent_versions', 'register_agent_version', 'activate_agent_version',
+      'rollback_agent_version', 'set_agent_rollout_policy', 'deprecate_agent_version',
+      'get_agent_registry_events',
+    ]) {
+      assert.ok(mcpTools.some((tool) => tool.name === versionTool), `missing MCP tool ${versionTool}`);
+    }
+    const registerVersionTool = mcpTools.find((tool) => tool.name === 'register_agent_version');
+    assert.ok(registerVersionTool);
+    assert.equal((registerVersionTool.inputSchema as { additionalProperties?: boolean }).additionalProperties, false);
+    const rolloutTool = mcpTools.find((tool) => tool.name === 'set_agent_rollout_policy');
+    assert.ok(rolloutTool);
+    assert.equal((rolloutTool.inputSchema as { additionalProperties?: boolean }).additionalProperties, false);
+    const qualityTool = mcpTools.find((tool) => tool.name === 'get_agent_quality_report');
+    assert.ok(qualityTool);
+    const qualitySchema = qualityTool.inputSchema as { additionalProperties?: boolean; properties?: Record<string, { minimum?: number; maximum?: number }> };
+    assert.equal(qualitySchema.additionalProperties, false);
+    assert.equal(qualitySchema.properties?.['min_sample_size']?.minimum, 5);
+    assert.equal(qualitySchema.properties?.['min_sample_size']?.maximum, 100);
+    for (const workflowTool of [
+      'create_agent_workflow', 'get_agent_workflow', 'list_agent_workflows',
+      'wait_for_agent_workflow', 'resume_agent_workflow', 'cancel_agent_workflow',
+      'get_agent_workflow_events',
+    ]) {
+      assert.ok(mcpTools.some((tool) => tool.name === workflowTool), `missing MCP tool ${workflowTool}`);
+    }
+    const workflowCreateTool = mcpTools.find((tool) => tool.name === 'create_agent_workflow');
+    assert.ok(workflowCreateTool);
+    assert.deepEqual((workflowCreateTool.inputSchema as { required?: string[] }).required, ['spec']);
+    const dispatchTool = mcpTools.find((tool) => tool.name === 'dispatch_task');
+    assert.ok(dispatchTool);
+    const dispatchSchema = dispatchTool.inputSchema as { required?: string[]; properties?: Record<string, unknown> };
+    assert.deepEqual(dispatchSchema.required, ['task']);
+    assert.ok(dispatchSchema.properties?.['agent_id']);
+    assert.ok(dispatchSchema.properties?.['agent_requirements']);
     assert.ok(mcpTools.some((t) => t.name === 'storage_growth'));
     assert.ok(mcpTools.some((t) => t.name === 'list_roles'));
     assert.ok(mcpTools.some((t) => t.name === 'list_nodes'));
@@ -186,6 +233,10 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     });
     assert.equal(crRes.status, 201);
     assert.equal(dispatcher!.registry.requireEnabled('podcast/show_notes').source, 'user');
+    const customRoleAgent = dispatcher!.agentRegistry.getAgent('role:podcast/show_notes');
+    assert.ok(customRoleAgent);
+    assert.equal(customRoleAgent.source, 'role_alias');
+    assert.equal(customRoleAgent.effective_enabled, true);
 
     // 3. Dispatch the newly hot-reloaded custom role immediately!
     const customRun = await dispatcher!.dispatchTask({
@@ -203,6 +254,7 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
       body: JSON.stringify({ enabled: false }),
     });
     assert.equal(disRes.status, 200);
+    assert.equal(dispatcher!.agentRegistry.getAgent('role:podcast/show_notes')?.effective_enabled, false);
     await assert.rejects(
       () =>
         dispatcher!.dispatchTask({
