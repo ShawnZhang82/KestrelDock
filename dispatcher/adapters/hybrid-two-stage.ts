@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { buildWorkerLogCallback } from '../core/worker-log.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRotatingLogStream } from '../core/log-manager.js';
@@ -245,7 +246,7 @@ export class HybridTwoStageAdapter implements WorkerAdapter {
     );
 
     const workerLogPath = path.join(ctx.runDir, 'worker.log');
-    const logStream = createRotatingLogStream(workerLogPath);
+    const logStream = createRotatingLogStream(workerLogPath, {}, buildWorkerLogCallback(ctx));
     const outputChunks: string[] = [];
 
     const stage1 = await withSandboxCleanup(wrapped, () =>

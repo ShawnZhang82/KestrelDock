@@ -212,9 +212,10 @@ Deferred per user decision: resume cross-platform sandbox standardization when a
 
 ### P12.1 — Centralized logs
 - [x] Standardize structured fields and correlation IDs.
-- [ ] Collect Hub/Worker/Agent logs with node identity.
+- [x] Collect Hub/Worker/Agent logs with node identity.
 - [ ] Bound buffering and define network-outage behavior.
 - Implementation note (P12.1.1): standardized event fields are `schema_version`, `run_id`, `node_id`, `correlation_id`, and `agent_id`; StateStore persists the same event payload to SQLite and its JSONL mirror; Dispatcher backfills metadata for legacy local and federated events, with remote `node_id` taken from the federation route.
+- Implementation note (P12.1.2): Worker/Agent worker.log output is mirrored as worker_log task events only after the redacted raw append succeeds. Records carry source, adapter component, level, a message capped at 4 KiB, and the P12.1.1 identity fields; Dispatcher-authored events default to source=hub. Existing worker.log, rotation behavior, and CLI logs --raw remain compatible.
 - Acceptance: cross-node task logs can be correlated from a single view.
 
 ### P12.2 — Log lifecycle

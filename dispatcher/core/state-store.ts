@@ -953,6 +953,9 @@ export class StateStore {
     const agentId = typeof payload.agent_id === 'string' ? payload.agent_id
       : typeof payload.agentId === 'string' ? payload.agentId
       : null;
+    const source = payload.source === 'worker' || payload.source === 'agent' || payload.source === 'hub'
+      ? payload.source
+      : 'hub';
     const metadata = {
       schema_version: 1,
       run_id: runId,
@@ -962,6 +965,7 @@ export class StateStore {
     };
     const enrichedPayload = {
       ...payload,
+      source,
       ...metadata,
       ...(auditContext ? { audit_context: auditContext } : {}),
     };

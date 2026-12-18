@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { buildWorkerLogCallback } from '../core/worker-log.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -132,7 +133,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
         const fallbackCapability = ctx.capability ?? ctx.extractorCapability;
         if (fallbackBackend && fallbackCapability) {
           const msg = `[cli_worker:${worker.id}] Binary '${worker.command}' not found on PATH; automatically falling back to built-in generic_agent.\n`;
-          await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8');
+          await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8', {}, buildWorkerLogCallback(ctx));
           ctx.onEvent({
             type: 'worker_fallback',
             from: `cli_worker:${worker.id}`,
@@ -226,7 +227,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
       });
 
       const workerLogPath = path.join(ctx.runDir, 'worker.log');
-      const activeLogStream = createRotatingLogStream(workerLogPath);
+      const activeLogStream = createRotatingLogStream(workerLogPath, {}, buildWorkerLogCallback(ctx));
       logStream = activeLogStream;
       activeLogStream.write(
         `[cli_worker:${worker.id}] exec=${resolvedBin} prompt_mode=${worker.prompt_mode} output_mode=${worker.output_mode}\n`,

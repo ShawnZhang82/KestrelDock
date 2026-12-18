@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -179,6 +180,66 @@ describe('Rotating log manager', () => {
     stream.write('Authorization: Bearer ' + 'x'.repeat(SECRET_REDACTION_STREAM_OVERLAP_CHARS + 1));
     await assert.rejects(stream.endAndWait(), /redaction context exceeded/);
     await assert.rejects(fsp.access(file));
+  });
+
+
+  it('emits redacted structured output only after a successful raw append', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    const marker = 'logmark_7654321';
+    registerSecretForRedaction(marker);
+    const captured: string[] = [];
+    let fileVisibleAtCallback = false;
+
+    await appendRotatingLog(file, `prefix ${marker} suffix\n`, 'utf8', {}, (text) => {
+      captured.push(text);
+      fileVisibleAtCallback = true;
+      assert.equal(fs.existsSync(file), true);
+    });
+
+    const persisted = await fsp.readFile(file, 'utf8');
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0], persisted);
+    assert.ok(!captured[0]!.includes(marker));
+    assert.ok(captured[0]!.includes('[REDACTED]'));
+    assert.equal(fileVisibleAtCallback, true);
+  });
+
+  it('does not emit structured output when the raw append fails', async () => {
+    const dir = await makeTempDir();
+    const blocker = path.join(dir, 'not-a-directory');
+    await fsp.writeFile(blocker, 'x', 'utf8');
+    let called = false;
+
+    await assert.rejects(
+      appendRotatingLog(path.join(blocker, 'worker.log'), 'must-not-emit\n', 'utf8', {}, () => {
+        called = true;
+      }),
+    );
+    assert.equal(called, false);
+  });
+
+  it('mirrors only redacted, successfully flushed stream chunks to structured output', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    const marker = 'streammark_7654321';
+    registerSecretForRedaction(marker);
+    const captured: string[] = [];
+    const stream = createRotatingLogStream(file, { maxFileBytes: 4096, rotateCount: 2 }, (text) => {
+      captured.push(text);
+    });
+    const completion = finished(stream);
+
+    stream.write('prefix ');
+    stream.write(marker.slice(0, 11));
+    stream.write(marker.slice(11) + ' suffix\n');
+    stream.end('tail\n');
+    await completion;
+
+    const persisted = await fsp.readFile(file, 'utf8');
+    assert.equal(captured.join(''), persisted);
+    assert.ok(!captured.join('').includes(marker));
+    assert.ok(captured.join('').includes('[REDACTED]'));
   });
 
 });

@@ -13,6 +13,8 @@ export interface LogRotationOptions {
   rotateCount?: number;
 }
 
+export type LogStructuredOutputCallback = (redactedText: string) => void;
+
 let defaultMaxFileBytes = 5 * 1024 * 1024;
 let defaultRotateCount = 3;
 const pathTails = new Map<string, Promise<void>>();
@@ -82,6 +84,7 @@ export async function appendRotatingLog(
   data: string | Buffer | Uint8Array,
   encoding: BufferEncoding = 'utf8',
   options: LogRotationOptions = {},
+  onStructuredOutput?: LogStructuredOutputCallback,
 ): Promise<void> {
   const { maxFileBytes, rotateCount } = normalizedOptions(options);
   const rawChunk = Buffer.isBuffer(data)
@@ -89,9 +92,10 @@ export async function appendRotatingLog(
     : typeof data === 'string'
       ? Buffer.from(data, encoding)
       : Buffer.from(data);
-  const chunk = encoding === 'utf8'
-    ? Buffer.from(redactSensitiveText(rawChunk.toString('utf8')), 'utf8')
-    : rawChunk;
+  const redactedText = encoding === 'utf8'
+    ? redactSensitiveText(rawChunk.toString('utf8'))
+    : null;
+  const chunk = redactedText !== null ? Buffer.from(redactedText, 'utf8') : rawChunk;
 
   await withPathLock(filePath, async () => {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -114,20 +118,30 @@ export async function appendRotatingLog(
 
     await fs.appendFile(filePath, chunk);
   });
+
+  // Mirror only bytes that were successfully persisted; the callback sees the same
+  // secret-redacted UTF-8 text as the raw worker log.
+  if (redactedText && onStructuredOutput) onStructuredOutput(redactedText);
 }
 
 export class RotatingLogWritable extends Writable {
   private readonly filePath: string;
   private readonly options: LogRotationOptions;
+  private readonly onStructuredOutput?: LogStructuredOutputCallback;
   private readonly decoder = new StringDecoder('utf8');
   private pendingText = '';
   private readonly completion: Promise<void>;
 
-  constructor(filePath: string, options: LogRotationOptions = {}) {
+  constructor(
+    filePath: string,
+    options: LogRotationOptions = {},
+    onStructuredOutput?: LogStructuredOutputCallback,
+  ) {
     super({ decodeStrings: true });
     normalizedOptions(options);
     this.filePath = filePath;
     this.options = options;
+    this.onStructuredOutput = onStructuredOutput;
     // Attach lifecycle handlers immediately so asynchronous file-write failures cannot
     // become unhandled stream errors before the owning worker reaches its close callback.
     this.completion = new Promise<void>((resolve, reject) => {
@@ -190,7 +204,7 @@ export class RotatingLogWritable extends Writable {
       callback();
       return;
     }
-    void appendRotatingLog(this.filePath, prefix, 'utf8', this.options).then(
+    void appendRotatingLog(this.filePath, prefix, 'utf8', this.options, this.onStructuredOutput).then(
       () => callback(),
       (error: unknown) => callback(error instanceof Error ? error : new Error(String(error))),
     );
@@ -204,7 +218,7 @@ export class RotatingLogWritable extends Writable {
     this.pendingText += this.decoder.end();
     const tail = this.pendingText;
     this.pendingText = '';
-    void appendRotatingLog(this.filePath, tail, 'utf8', this.options)
+    void appendRotatingLog(this.filePath, tail, 'utf8', this.options, this.onStructuredOutput)
       .then(() => this.flush())
       .then(
         () => callback(),
@@ -216,6 +230,7 @@ export class RotatingLogWritable extends Writable {
 export function createRotatingLogStream(
   filePath: string,
   options: LogRotationOptions = {},
+  onStructuredOutput?: LogStructuredOutputCallback,
 ): RotatingLogWritable {
-  return new RotatingLogWritable(filePath, options);
+  return new RotatingLogWritable(filePath, options, onStructuredOutput);
 }
