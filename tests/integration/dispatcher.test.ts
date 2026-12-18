@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 import { ToolWorkerAdapter } from '../../dispatcher/adapters/tool-worker.js';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
+import { appendRotatingLog } from '../../dispatcher/core/log-manager.js';
+import { buildWorkerLogCallback } from '../../dispatcher/core/worker-log.js';
 import { QueueBackpressureError } from '../../dispatcher/core/scheduler.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import type {
@@ -97,6 +99,26 @@ describe('KestrelDockDispatcher integration', () => {
     );
     await dispatcher.init();
 
+    const actualToolAdapter = dispatcher.adapters.get('tool_worker');
+    assert.ok(actualToolAdapter);
+    dispatcher.adapters.set('tool_worker', {
+      name: 'tool_worker',
+      kind: 'tool',
+      execute: async (ctx) => {
+        const output = await actualToolAdapter.execute(ctx);
+        // Adapters cannot self-assert that their task events originated from the Hub.
+        ctx.onEvent({ type: 'source_spoof_probe', source: 'hub' });
+        await appendRotatingLog(
+          path.join(ctx.runDir, 'worker.log'),
+          '[integration] dispatched worker output\n',
+          'utf8',
+          {},
+          buildWorkerLogCallback(ctx),
+        );
+        return output;
+      },
+    });
+
     const expectedAuditContext = {
       correlationId: 'local-dispatch-trace-12345678',
       initiator: 'web_api' as const,
@@ -133,6 +155,18 @@ describe('KestrelDockDispatcher integration', () => {
     assert.ok(auditEvents.every((event) => 'agent_id' in event.payload));
     assert.ok(auditEvents.some((event) => event.eventType === 'dispatch_admitted'));
     assert.ok(auditEvents.some((event) => event.eventType === 'task_outcome'));
+    const workerSourceProbe = auditEvents.find((event) => event.eventType === 'source_spoof_probe');
+    assert.equal(workerSourceProbe?.payload['source'], 'worker');
+    const workerLogEvent = auditEvents.find((event) => event.eventType === 'worker_log');
+    assert.ok(workerLogEvent);
+    assert.equal(workerLogEvent.payload['source'], 'worker');
+    assert.equal(workerLogEvent.payload['component'], 'tool_worker');
+    assert.equal(workerLogEvent.payload['message'], '[integration] dispatched worker output\n');
+    assert.equal(workerLogEvent.payload['schema_version'], 1);
+    assert.equal(workerLogEvent.payload['run_id'], view.run_id);
+    assert.equal(workerLogEvent.payload['node_id'], auditPage.node_id);
+    assert.equal(workerLogEvent.payload['correlation_id'], expectedAuditContext.correlationId);
+    assert.equal('agent_id' in workerLogEvent.payload, true);
     const toolActionStarted = auditEvents.find((event) => event.eventType === 'tool_action_started');
     const toolActionCompleted = auditEvents.find((event) => event.eventType === 'tool_action_completed');
     assert.equal(toolActionStarted?.payload['tool'], 'repo_snapshot');
@@ -166,6 +200,14 @@ describe('KestrelDockDispatcher integration', () => {
     assert.ok(pinnedEvents?.events.some((event) =>
       event.eventType === 'agent_route_selected' && event.payload['routeStatus'] === 'pinned',
     ));
+    const agentLogEvent = pinnedEvents?.events.find((event) => event.eventType === 'worker_log');
+    assert.ok(agentLogEvent);
+    assert.equal(agentLogEvent.payload['source'], 'agent');
+    assert.equal(agentLogEvent.payload['component'], 'tool_worker');
+    assert.equal(agentLogEvent.payload['run_id'], pinnedAgentView.run_id);
+    assert.equal(agentLogEvent.payload['node_id'], pinnedEvents?.node_id);
+    assert.equal(agentLogEvent.payload['correlation_id'], pinnedAgentView.audit_context?.correlationId);
+    assert.equal(agentLogEvent.payload['agent_id'], 'builtin:general/tool_runner');
 
     const routedAgentView = await dispatcher.dispatchTask({
       agent_requirements: {

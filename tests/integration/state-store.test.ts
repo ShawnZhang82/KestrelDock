@@ -572,4 +572,40 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
       metaStore.close();
     }
   });
+
+  it('defaults task event provenance to hub and accepts only trusted worker or agent source options', () => {
+    const runId = 'run_event_source_metadata';
+    store.createTask({
+      runId,
+      batchId: null,
+      role: 'scout',
+      task: 'Task event source metadata',
+      requestJson: '{}',
+      affinityKey: 'base:scout:live',
+      priority: 0,
+      maxRetries: 0,
+      timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+
+    store.appendEvent(runId, 'hub_source_probe', { source: 'worker', detail: 'hub' });
+    store.appendEvent(
+      runId,
+      'worker_source_probe',
+      { source: 'agent', detail: 'worker' },
+      { source: 'worker' },
+    );
+    store.appendEvent(
+      runId,
+      'agent_source_probe',
+      { source: 'worker', agent_id: 'agent-a', detail: 'agent' },
+      { source: 'agent' },
+    );
+
+    const events = store.getEvents(runId);
+    assert.equal(events.find((event) => event.eventType === 'hub_source_probe')?.payload['source'], 'hub');
+    assert.equal(events.find((event) => event.eventType === 'worker_source_probe')?.payload['source'], 'worker');
+    assert.equal(events.find((event) => event.eventType === 'agent_source_probe')?.payload['source'], 'agent');
+  });
+
 });

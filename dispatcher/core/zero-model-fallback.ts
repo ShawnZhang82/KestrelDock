@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { buildWorkerLogCallback } from './worker-log.js';
 import path from 'node:path';
 import { appendRotatingLog } from './log-manager.js';
 import {
@@ -445,8 +446,7 @@ export async function runZeroModelFallback(
   await appendRotatingLog(
     path.join(ctx.runDir, 'worker.log'),
     `[dispatcher] Local inference backend unreachable (${originalError}); engaging zero-model native fallback for role '${ctx.role.id}'.\n`,
-    'utf8',
-  );
+    'utf8', {}, buildWorkerLogCallback(ctx));
   ctx.onEvent({
     type: 'worker_fallback',
     from: 'local_backend_offline',

@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { buildWorkerLogCallback } from './worker-log.js';
+import { appendRotatingLog } from './log-manager.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1613,6 +1615,9 @@ export class KestrelDockDispatcher {
    * events (written before StateStore enrichment) read back with the same
    * schema as new ones. The trusted node id always overrides any self-reported
    * payload value; other fields keep existing values when already present.
+   * `source` is a producer-classification hint, not node identity: current writes
+   * are stamped through StateStore's trusted source option, while historical
+   * whitelisted labels remain for backward compatibility. `node_id` is authoritative.
    */
   private backfillTaskEventMetadata(
     payload: Record<string, unknown>,
@@ -1632,8 +1637,12 @@ export class KestrelDockDispatcher {
       typeof payload['agent_id'] === 'string' ? payload['agent_id']
       : typeof payload['agentId'] === 'string' ? payload['agentId']
       : null;
+    const source = payload['source'] === 'worker' || payload['source'] === 'agent' || payload['source'] === 'hub'
+      ? payload['source']
+      : 'hub';
     return {
       ...payload,
+      source,
       schema_version: schemaVersion,
       run_id: resolvedRunId,
       node_id: nodeId,
@@ -2768,7 +2777,15 @@ export class KestrelDockDispatcher {
           this.stateStore.appendEvent(runId, 'worker_spawned', { pid, pgid });
         },
         onEvent: (ev) => {
-          this.stateStore.appendEvent(runId, String(ev['type'] ?? 'worker_event'), ev);
+          // Adapter-originated events are attributed by the trusted dispatch request,
+          // never by a source label supplied by the adapter payload.
+          const source = request.agent_id ? 'agent' : 'worker';
+          this.stateStore.appendEvent(
+            runId,
+            String(ev['type'] ?? 'worker_event'),
+            ev,
+            { source },
+          );
         },
       };
 
@@ -2854,10 +2871,13 @@ export class KestrelDockDispatcher {
 
           assertDataPolicyCompliance(role, fbBackend);
           const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
-          fs.appendFileSync(
+          const dispatcherLogLine = `[dispatcher] External worker '${extWorker.id}' failed (${origMsg}); fallback_on_error=true -> falling back to built-in generic_agent.\n`;
+          await appendRotatingLog(
             path.join(runDir, 'worker.log'),
-            `[dispatcher] External worker '${extWorker.id}' failed (${origMsg}); fallback_on_error=true -> falling back to built-in generic_agent.\n`,
+            dispatcherLogLine,
             'utf8',
+            {},
+            buildWorkerLogCallback(execCtx),
           );
           this.stateStore.appendEvent(runId, 'worker_fallback', {
             from: `cli_worker:${extWorker.id}`,
