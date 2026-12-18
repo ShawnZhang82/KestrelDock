@@ -309,6 +309,19 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups integration suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+#### P13.3.7 — Structured and free-text audit redaction suffix coverage
+
+- [x] Extend structured JSON field matching for compound/suffixed credential names (service secrets, OAuth tokens, API key values, password hashes, connection strings and JWT fields).
+- [x] Extend free-text key/value redaction to common credential suffixes while preserving JSON structure.
+- [x] Preserve benign usage metrics such as `prompt_tokens` and `token_count` rather than redacting every field containing the word token.
+- [x] Verify the helper directly and through persisted StateStore event payloads.
+
+**Implementation notes:** redaction is deliberately bounded to credential-bearing names and common suffixes; this does not claim to detect arbitrary secrets hidden in opaque binary payloads or semantically unlabelled prose. Existing PEM, bearer/basic, provider-key, URL-userinfo and registered-runtime-secret rules remain unchanged.
+
+**Changed files:** `dispatcher/core/secret-hygiene.ts`, `tests/unit/secret-hygiene.test.ts`, `tests/integration/state-store.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 #### P13.3.6 — Federated trace timeline aggregation
 
 - [x] Query each enabled peer through its authenticated MCP endpoint without recursive fanout.
@@ -378,7 +391,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; `node --test dist/tests/integration/remote-federation.test.js` passed (7 passed, 0 failed); focused dispatcher integration passed (8 passed, 1 platform-specific skip); full `npm test` passed (368 aggregated cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
-**Remaining P13.3 work:** power-loss/filesystem fault-injection guarantees beyond process close/reopen, and broader secret/payload redaction remain open. Local and federated parent/child Agent/Workflow timelines, per-node global cursors, tool/artifact event lineage and process-level restart persistence are covered by P13.3.2–P13.3.6. P13.3 is therefore not complete.
+**Remaining P13.3 work:** power-loss/filesystem fault-injection guarantees beyond process close/reopen remain open. Local and federated parent/child Agent/Workflow timelines, per-node global cursors, tool/artifact event lineage, process-level restart persistence and expanded structured/free-text redaction are covered by P13.3.2–P13.3.7. P13.3 is therefore not complete.
 
 ### P13.4 — Complete P12.4 unified metrics
 
@@ -744,6 +757,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.3.7 structured and free-text audit redaction suffix coverage — Complete | Extended structured JSON and free-text redaction for compound/suffixed credentials including service secrets, OAuth tokens, API-key values, password hashes, connection strings and JWTs, while preserving benign `prompt_tokens`/`token_count` metrics; verified direct helper and persisted event paths | `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection beyond process close/reopen remains open |
 | 2026-12-19 | P13.3.6 federated trace timeline aggregation — Complete | Added authenticated fanout to enabled peers, local-only peer queries to prevent recursive mesh calls, deterministic k-way event merge preserving per-node cursor prefixes, opaque topology-bound vector cursors, node-qualified run/event IDs and explicit partial-coverage reporting for offline/invalid/unsupported peers; verified two-node pagination and recovery after one peer outage | `npm run build` and `npm run typecheck` passed; focused remote-federation, Web, StateStore and role-groups suites passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection and broader secret/payload redaction remain open |
 | 2026-12-19 | P13.3.5 restart-safe trace timeline persistence — Complete (process close/reopen) | Added regression coverage proving indexed run hierarchy, event IDs/order, cursor continuation and per-run JSONL mirror counts remain stable after closing and reopening the same SQLite store | `npm run build` and `npm run typecheck` passed; focused StateStore suite passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection and federated multi-node recovery remain open |
 | 2026-12-19 | P13.3.4 tool and artifact trace evidence hardening — Complete | Adapter-originated tool events retain immutable task trace context; successful artifact writes now emit metadata-only `artifact_written` events with worker attribution, checksum and size; artifact content stays out of the event journal and existing on-disk redaction remains in force | `npm run build` and `npm run typecheck` passed; focused StateStore, Dispatcher and RunAssetRegistry tests passed; full `npm test` passed (371 aggregated cases: 369 passed, 0 failed, 2 skipped); `git diff --check` passed | Federated artifact lineage, restart-safe trace guarantees and broader payload-redaction review remain open |

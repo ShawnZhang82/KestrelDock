@@ -94,6 +94,37 @@ describe('P10.3 secret hygiene', () => {
     assert.equal(safe.safe, 'visible');
   });
 
+  it('redacts credential suffix variants in nested JSON and free text without hiding token metrics', () => {
+    const marker = String.fromCharCode(117, 110, 105, 116, 45, 114, 101, 100, 97, 99, 116, 45, 109, 97, 114, 107, 101, 114, 45, 49, 50, 51);
+    const source = JSON.stringify({
+      nested: {
+        service_secret: marker,
+        oauth_token: marker,
+        api_key_value: marker,
+        client_secret_value: marker,
+        db_password_hash: marker,
+        db_connection_string: marker,
+        jwt: marker,
+        prompt_tokens: 17,
+        token_count: 9,
+      },
+      details: `service_secret_value=${marker}; oauth_token=${marker}; api_key_value=${marker}; prompt_tokens=17; token_count=9`,
+    });
+    const safe = JSON.parse(redactSensitiveJson(source)) as {
+      nested: Record<string, unknown>; details: string;
+    };
+    for (const field of ['service_secret', 'oauth_token', 'api_key_value', 'client_secret_value', 'db_password_hash', 'db_connection_string', 'jwt']) {
+      assert.equal(safe.nested[field], '[REDACTED]', `${field} should be redacted`);
+    }
+    assert.equal(safe.nested['prompt_tokens'], 17);
+    assert.equal(safe.nested['token_count'], 9);
+    assert.ok(!JSON.stringify(safe).includes(marker));
+    const textSafe = redactSensitiveText(`service_secret_value=${marker}; oauth_token=${marker}; api_key_value=${marker}; prompt_tokens=17; token_count=9`);
+    assert.ok(!textSafe.includes(marker));
+    assert.ok(textSafe.includes('prompt_tokens=17'));
+    assert.ok(textSafe.includes('token_count=9'));
+  });
+
   it('redacts registered exact runtime credentials everywhere in text', () => {
     registerSecretForRedaction(TEST_SECRET);
     assert.equal(redactSensitiveText(`token in output: ${TEST_SECRET}`), 'token in output: [REDACTED]');

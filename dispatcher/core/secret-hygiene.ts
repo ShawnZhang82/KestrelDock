@@ -37,7 +37,7 @@ const SENSITIVE_JSON_FIELD_NAMES = new Set([
 ]);
 
 const SENSITIVE_FIELD_VALUE =
-  /(["']?(?:api[_-]?key|x-api-key|aws[_-]?access[_-]?key[_-]?id|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|aws[_-]?session[_-]?token|session[_-]?token|access[_-]?token|refresh[_-]?token|client[_-]?secret|client[_-]?assertion|client[_-]?certificate|secret|password|passwd|credential|credentials|authorization|proxy-authorization|cookie|set-cookie|auth[_-]?token|master[_-]?token|gateway[_-]?token|private[_-]?key|database[_-]?url|connection[_-]?string|dsn)["']?\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)/gi;
+  /(["']?(?:api[_-]?key|x-api-key|aws[_-]?access[_-]?key[_-]?id|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|aws[_-]?session[_-]?token|session[_-]?token|access[_-]?token|refresh[_-]?token|client[_-]?secret|client[_-]?assertion|client[_-]?certificate|secret|password|passwd|credential|credentials|authorization|proxy-authorization|cookie|set-cookie|auth[_-]?token|master[_-]?token|gateway[_-]?token|private[_-]?key|database[_-]?url|connection[_-]?string|dsn|jwt|token)(?:[_-]?(?:value|text|data|header|param|query|hash|pem|file))?["']?\s*[:=]\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)/gi;
 const CLI_SECRET_ARGUMENT =
   /((?:--?)(?:api[-_]?key|aws[-_]?access[-_]?key[-_]?id|aws[-_]?secret[-_]?access[-_]?key|aws[-_]?session[-_]?token|access[-_]?token|refresh[-_]?token|session[-_]?token|token|password|passwd|secret|client[-_]?secret|cookie|credential)(?:=|\s+))("[^"\r\n]*"|'[^'\r\n]*'|[^\s]+)/gi;
 const FAST_REDACTION_HINT = /(?:-----BEGIN|authorization|bearer|basic|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|client[_-]?assertion|client[_-]?certificate|secret|password|passwd|credential|private[_-]?key|https?:\/\/|eyJ[A-Za-z0-9_-]{8,}|sk-|gh[pousr]_|github_pat_|AKIA|ASIA|xox[baprs]-|glpat-|npm_|pypi-|AIza|ya29\.)/i;
@@ -108,15 +108,23 @@ export function registerSecretForRedaction(value: unknown): void {
 function isSensitiveJsonField(name: string): boolean {
   const normalized = name.replace(/[^a-z0-9]/gi, '').toLowerCase();
   if (SENSITIVE_JSON_FIELD_NAMES.has(normalized)) return true;
-  return normalized.endsWith('apikey') ||
-    normalized.endsWith('accesstoken') ||
-    normalized.endsWith('refreshtoken') ||
-    normalized.endsWith('authtoken') ||
-    normalized.endsWith('clientsecret') ||
-    normalized.endsWith('privatekey') ||
-    normalized.endsWith('password') ||
-    normalized.endsWith('passwd') ||
-    normalized.endsWith('secretaccesskey');
+  return normalized.includes('apikey') ||
+    normalized.includes('accesstoken') ||
+    normalized.includes('refreshtoken') ||
+    normalized.includes('authtoken') ||
+    normalized.includes('clientsecret') ||
+    normalized.includes('secret') ||
+    normalized.includes('privatekey') ||
+    normalized.includes('password') ||
+    normalized.includes('passwd') ||
+    normalized.includes('credential') ||
+    normalized.includes('authorization') ||
+    normalized.includes('cookie') ||
+    normalized.includes('connectionstring') ||
+    normalized.endsWith('secretaccesskey') ||
+    normalized.endsWith('token') ||
+    normalized.startsWith('tokenvalue') ||
+    normalized.endsWith('jwt');
 }
 
 /** Recursively redacts credential-bearing fields in parsed JSON values. */

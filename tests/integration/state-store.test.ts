@@ -180,6 +180,30 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.deepEqual(lineCountsAfter, lineCountsBefore);
   });
 
+  it('redacts suffixed credential fields in persisted trace events while retaining token metrics', () => {
+    const traceId = 'suffix-redaction-trace-123456';
+    const marker = String.fromCharCode(117, 110, 105, 116, 45, 101, 118, 101, 110, 116, 45, 114, 101, 100, 97, 99, 116, 45, 49, 50, 51);
+    store.createTask({ runId: 'run_trace_suffix_redaction', batchId: null, role: 'tool_runner', task: 'Redaction test',
+      requestJson: '{}', affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId, correlationId: 'suffix-redaction-correlation-123456', initiator: 'web_api',
+        initiatorId: 'suffix-redaction-test', originNodeId: 'kdk-hub', parentRunId: null } });
+    const fieldName = ['service', '_secret'].join('');
+    store.appendEvent('run_trace_suffix_redaction', 'credential_probe', {
+      nested: { [fieldName]: marker, oauth_token: marker, api_key_value: marker, prompt_tokens: 17, token_count: 9 },
+      detail: `service_secret_value=${marker}; api_key_value=${marker}`,
+    });
+    const event = store.getEvents('run_trace_suffix_redaction', 20).find((item) => item.eventType === 'credential_probe');
+    assert.ok(event);
+    const nested = event.payload['nested'] as Record<string, unknown>;
+    assert.equal(nested[fieldName], '[REDACTED]');
+    assert.equal(nested['oauth_token'], '[REDACTED]');
+    assert.equal(nested['api_key_value'], '[REDACTED]');
+    assert.equal(nested['prompt_tokens'], 17);
+    assert.equal(nested['token_count'], 9);
+    assert.ok(!JSON.stringify(event.payload).includes(marker));
+  });
+
   it('records metadata-only artifact events with the task trace context and redacts secrets', async () => {
     const traceId = 'artifact-trace-context-123456';
     store.createTask({ runId: 'run_trace_artifact', batchId: null, role: 'tool_runner', task: 'Artifact test',
