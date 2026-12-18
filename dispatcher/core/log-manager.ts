@@ -113,7 +113,28 @@ async function withPathLock<T>(filePath: string, operation: () => Promise<T>): P
   }
 }
 
+async function assertRegularRotationFile(filePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(filePath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error('Refusing to rotate non-regular log file: ' + filePath);
+    }
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function rotateFiles(filePath: string, rotateCount: number): Promise<void> {
+  // Preflight every segment before changing any path. This makes permission,
+  // lock and path-type failures fail closed rather than deleting an older
+  // segment before discovering that a later rename cannot proceed.
+  await assertRegularRotationFile(filePath);
+  for (let index = 1; index <= rotateCount; index += 1) {
+    await assertRegularRotationFile(filePath + '.' + index);
+  }
+
   if (rotateCount === 0) {
     await fs.truncate(filePath, 0);
     return;
@@ -153,6 +174,15 @@ export async function appendRotatingLog(
     ? redactSensitiveText(rawChunk.toString('utf8'))
     : null;
   const chunk = redactedText !== null ? Buffer.from(redactedText, 'utf8') : rawChunk;
+  const retainedBudgetBytes = Math.min(
+    Number.MAX_SAFE_INTEGER,
+    maxFileBytes * (rotateCount + 1),
+  );
+  if (chunk.length > retainedBudgetBytes) {
+    throw new RangeError(
+      'Log chunk exceeds configured retention budget (' + retainedBudgetBytes + ' bytes)',
+    );
+  }
 
   await withPathLock(filePath, async () => {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -169,11 +199,32 @@ export async function appendRotatingLog(
       if (code !== 'ENOENT') throw error;
     }
 
-    if (currentSize > 0 && currentSize + chunk.length > maxFileBytes) {
+    const retainedBudgetBytes = maxFileBytes * (rotateCount + 1);
+    if (currentSize > 0 && currentSize + chunk.length > retainedBudgetBytes) {
+      // Make room for the complete incoming chunk before splitting it across
+      // the ring; otherwise the first part of a max-sized chunk could be
+      // evicted by later rotations in the same append operation.
       await rotateFiles(filePath, rotateCount);
+      currentSize = 0;
     }
 
-    await fs.appendFile(filePath, chunk);
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (currentSize >= maxFileBytes) {
+        await rotateFiles(filePath, rotateCount);
+        currentSize = 0;
+      }
+
+      const writableBytes = Math.min(maxFileBytes - currentSize, chunk.length - offset);
+      await fs.appendFile(filePath, chunk.subarray(offset, offset + writableBytes));
+      currentSize += writableBytes;
+      offset += writableBytes;
+
+      if (offset < chunk.length) {
+        await rotateFiles(filePath, rotateCount);
+        currentSize = 0;
+      }
+    }
   });
 
   // Mirror only bytes that were successfully persisted; the callback sees the same

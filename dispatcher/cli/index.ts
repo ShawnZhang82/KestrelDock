@@ -1021,36 +1021,84 @@ async function cmdLogs(
   flags: Record<string, string | boolean>,
 ): Promise<void> {
   if (!runId) throw new Error('logs requires <run_id>');
-  const runDir = dispatcher.stateStore.getRunDir(runId);
-  const fileName = boolFlag(flags, 'raw') ? 'worker.log' : 'events.jsonl';
-  const filePath = path.join(runDir, fileName);
+  if (!dispatcher.stateStore.getTask(runId)) throw new Error(`Task not found: ${runId}`);
+  const follow = boolFlag(flags, 'follow');
 
-  if (!fs.existsSync(filePath)) {
-    throw new Error(`Log file not found: ${filePath}`);
+  if (!boolFlag(flags, 'raw')) {
+    // SQLite task_events is the authoritative audit journal. The JSONL file is
+    // only a bounded, disposable mirror and may contain only the newest segment.
+    let cursor = 0;
+    const printNew = () => {
+      let events;
+      do {
+        events = dispatcher.stateStore.getEvents(runId, 500, cursor);
+        for (const event of events) {
+          process.stdout.write(JSON.stringify({
+            ts: event.ts,
+            event: event.eventType,
+            ...event.payload,
+          }) + '\n');
+          cursor = event.id;
+        }
+      } while (events.length === 500);
+    };
+
+    printNew();
+    if (follow) {
+      await new Promise<void>((resolve) => {
+        const timer = setInterval(printNew, 500);
+        const stop = () => {
+          clearInterval(timer);
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
+          resolve();
+        };
+        process.once('SIGINT', stop);
+        process.once('SIGTERM', stop);
+      });
+    }
+    return;
   }
 
+  const runDir = dispatcher.stateStore.getRunDir(runId);
+  const filePath = path.join(runDir, 'worker.log');
+  if (!fs.existsSync(filePath)) throw new Error(`Log file not found: ${filePath}`);
+
   let offset = 0;
+  let fileIdentity: string | null = null;
   const printNew = () => {
-    const stat = fs.statSync(filePath);
-    if (stat.size <= offset) return;
-    const fd = fs.openSync(filePath, 'r');
+    let fd: number;
     try {
+      fd = fs.openSync(filePath, 'r');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    try {
+      // Inspect and read the same descriptor so a concurrent rename cannot
+      // make the offset refer to a different inode between stat and open.
+      const stat = fs.fstatSync(fd);
+      const nextIdentity = String(stat.dev) + ':' + String(stat.ino);
+      if (fileIdentity !== null && (fileIdentity !== nextIdentity || stat.size < offset)) offset = 0;
+      fileIdentity = nextIdentity;
+      if (stat.size <= offset) return;
       const buf = Buffer.alloc(stat.size - offset);
-      fs.readSync(fd, buf, 0, buf.length, offset);
-      offset = stat.size;
-      process.stdout.write(buf.toString('utf8'));
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, offset);
+      offset += bytesRead;
+      if (bytesRead > 0) process.stdout.write(buf.subarray(0, bytesRead).toString('utf8'));
     } finally {
       fs.closeSync(fd);
     }
   };
 
   printNew();
-
-  if (boolFlag(flags, 'follow')) {
+  if (follow) {
     await new Promise<void>((resolve) => {
-      const watcher = fs.watch(filePath, () => printNew());
+      const timer = setInterval(printNew, 500);
       const stop = () => {
-        watcher.close();
+        clearInterval(timer);
+        process.off('SIGINT', stop);
+        process.off('SIGTERM', stop);
         resolve();
       };
       process.once('SIGINT', stop);

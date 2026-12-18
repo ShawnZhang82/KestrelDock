@@ -32,7 +32,7 @@ const lifecycle: LifecycleConfig = {
   scan_interval_hours: 24,
   quarantine_days: 7,
   worker_logs: { max_file_mb: 5, rotate_count: 3, retention_days: 7 },
-  events: { retention_days: 30, compress: true },
+  events: { max_file_mb: 5, rotate_count: 3, retention_days: 30, compress: true },
   conversations: { retention_days: 90 },
   task_records: { retention_days: 180 },
   task_artifacts: { retention_days: 30 },

@@ -381,6 +381,9 @@ export class KestrelDockDispatcher {
         outputsDir: this.config.paths.outputsDir,
         conversationsDir: this.config.paths.conversationsDir,
         nodeId: this.nodeFederation.localNodeId,
+        eventMirrorMaxFileBytes: Math.round(this.config.lifecycle.events.max_file_mb * 1024 * 1024),
+        eventMirrorRotateCount: this.config.lifecycle.events.rotate_count,
+        eventMirrorCompress: this.config.lifecycle.events.compress,
       });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
     this.backends = overrides.backends ?? createBackendMap(this.config.backends);

@@ -46,14 +46,14 @@ describe('Rotating log manager', () => {
     const file = path.join(dir, 'worker.log');
     const options = { maxFileBytes: 1, rotateCount: 3 };
 
-    for (const chunk of ['aa', 'bb', 'cc', 'dd', 'ee']) {
+    for (const chunk of ['a', 'b', 'c', 'd', 'e']) {
       await appendRotatingLog(file, chunk, 'utf8', options);
     }
 
-    assert.equal(await fsp.readFile(file, 'utf8'), 'ee');
-    assert.equal(await fsp.readFile(file + '.1', 'utf8'), 'dd');
-    assert.equal(await fsp.readFile(file + '.2', 'utf8'), 'cc');
-    assert.equal(await fsp.readFile(file + '.3', 'utf8'), 'bb');
+    assert.equal(await fsp.readFile(file, 'utf8'), 'e');
+    assert.equal(await fsp.readFile(file + '.1', 'utf8'), 'd');
+    assert.equal(await fsp.readFile(file + '.2', 'utf8'), 'c');
+    assert.equal(await fsp.readFile(file + '.3', 'utf8'), 'b');
     await assert.rejects(fsp.stat(file + '.4'), { code: 'ENOENT' });
   });
 
@@ -89,17 +89,48 @@ describe('Rotating log manager', () => {
     assert.equal(await fsp.readFile(file + '.2', 'utf8'), '1111');
   });
 
-  it('allows a single oversized chunk without splitting it', async () => {
+  it('splits a chunk across bounded rotation segments without losing retained bytes', async () => {
     const dir = await makeTempDir();
     const file = path.join(dir, 'worker.log');
     const options = { maxFileBytes: 4, rotateCount: 2 };
 
-    await appendRotatingLog(file, 'oversized-message', 'utf8', options);
-    assert.equal(await fsp.readFile(file, 'utf8'), 'oversized-message');
+    await appendRotatingLog(file, 'old', 'utf8', options);
+    await appendRotatingLog(file, 'abcdefghijkl', 'utf8', options);
 
-    await appendRotatingLog(file, 'next', 'utf8', options);
-    assert.equal(await fsp.readFile(file, 'utf8'), 'next');
-    assert.equal(await fsp.readFile(file + '.1', 'utf8'), 'oversized-message');
+    assert.equal(await fsp.readFile(file, 'utf8'), 'ijkl');
+    assert.equal(await fsp.readFile(file + '.1', 'utf8'), 'efgh');
+    assert.equal(await fsp.readFile(file + '.2', 'utf8'), 'abcd');
+    for (const segment of [file, file + '.1', file + '.2']) {
+      assert.ok((await fsp.stat(segment)).size <= options.maxFileBytes);
+    }
+  });
+
+  it('rejects a chunk larger than the aggregate retention budget without changing existing logs', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    const options = { maxFileBytes: 4, rotateCount: 2 };
+    await appendRotatingLog(file, 'keep', 'utf8', options);
+
+    await assert.rejects(
+      appendRotatingLog(file, '1234567890123', 'utf8', options),
+      /exceeds configured retention budget/,
+    );
+    assert.equal(await fsp.readFile(file, 'utf8'), 'keep');
+    assert.equal(await fsp.stat(file).then((stat) => stat.size), 4);
+  });
+
+  it('fails closed when a rotated segment is not a regular file', async () => {
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'worker.log');
+    await fsp.writeFile(file, 'abc');
+    await fsp.mkdir(file + '.1');
+
+    await assert.rejects(
+      appendRotatingLog(file, 'd', 'utf8', { maxFileBytes: 3, rotateCount: 1 }),
+      /non-regular log file/,
+    );
+    assert.equal(await fsp.readFile(file, 'utf8'), 'abc');
+    assert.equal((await fsp.stat(file + '.1')).isDirectory(), true);
   });
 
   it('redacts credentials before appending direct log chunks', async () => {

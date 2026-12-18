@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from './secret-hygiene.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   ApprovalStatus,
@@ -285,15 +286,35 @@ export class StateStore {
   public readonly outputsDir: string;
   public readonly conversationsDir: string;
   public readonly dbPath: string;
+  private readonly eventMirrorMaxFileBytes: number;
+  private readonly eventMirrorRotateCount: number;
+  private readonly eventMirrorCompress: boolean;
 
   constructor(
     dbPath: string,
     runsDir: string,
-    options: { outputsDir?: string; conversationsDir?: string; nodeId?: string | null } = {},
+    options: {
+      outputsDir?: string;
+      conversationsDir?: string;
+      nodeId?: string | null;
+      eventMirrorMaxFileBytes?: number;
+      eventMirrorRotateCount?: number;
+      eventMirrorCompress?: boolean;
+    } = {},
   ) {
     this.dbPath = dbPath;
     this.runsDir = runsDir;
     this.nodeId = options.nodeId ?? null;
+    this.eventMirrorMaxFileBytes = options.eventMirrorMaxFileBytes ?? 5 * 1024 * 1024;
+    this.eventMirrorRotateCount = options.eventMirrorRotateCount ?? 3;
+    this.eventMirrorCompress = options.eventMirrorCompress ?? true;
+    if (!Number.isSafeInteger(this.eventMirrorMaxFileBytes) || this.eventMirrorMaxFileBytes < 1) {
+      throw new RangeError('eventMirrorMaxFileBytes must be a positive safe integer');
+    }
+    if (!Number.isSafeInteger(this.eventMirrorRotateCount)
+      || this.eventMirrorRotateCount < 0 || this.eventMirrorRotateCount > 32) {
+      throw new RangeError('eventMirrorRotateCount must be an integer between 0 and 32');
+    }
     this.outputsDir = options.outputsDir ?? path.join(path.dirname(runsDir), 'outputs');
     this.conversationsDir =
       options.conversationsDir ?? path.join(path.dirname(runsDir), 'conversations');
@@ -935,6 +956,87 @@ export class StateStore {
       .run(reviewRunId, now, runId);
   }
 
+  private rotateEventMirror(runDir: string, mirrorPath: string): void {
+    const activeStat = fs.lstatSync(mirrorPath);
+    if (activeStat.isSymbolicLink() || !activeStat.isFile()) {
+      throw new Error('Event mirror path must be a regular file');
+    }
+    if (activeStat.size === 0) return;
+
+    const archivePattern = /^events\.jsonl\.\d{8}T\d{9}Z-[a-f0-9-]{36}(?:\.gz)?$/;
+    const archiveNames = fs.readdirSync(runDir)
+      .filter((name) => archivePattern.test(name))
+      .sort();
+    for (const name of archiveNames) {
+      const stat = fs.lstatSync(path.join(runDir, name));
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error('Event archive path must be a regular file: ' + name);
+      }
+      // Opening each archive catches permission/lock failures before any archive
+      // is removed. On platforms with mandatory file locks, open also fails.
+      const fd = fs.openSync(path.join(runDir, name), 'r');
+      fs.closeSync(fd);
+    }
+
+    if (this.eventMirrorRotateCount === 0) {
+      fs.truncateSync(mirrorPath, 0);
+      return;
+    }
+
+    const raw = fs.readFileSync(mirrorPath);
+    const compressed = this.eventMirrorCompress ? gzipSync(raw) : null;
+    // Compression is preferred, but the configured file-size cap is absolute:
+    // small or incompressible segments fall back to plain JSONL when gzip adds
+    // framing overhead or otherwise produces a larger archive.
+    const useCompression = compressed !== null
+      && compressed.length <= this.eventMirrorMaxFileBytes;
+    const archiveData = useCompression ? compressed : raw;
+    const stamp = new Date().toISOString().replace(/[^0-9TZ]/g, '');
+    const archiveName = 'events.jsonl.' + stamp + '-' + randomUUID()
+      + (useCompression ? '.gz' : '');
+    const archivePath = path.join(runDir, archiveName);
+    const temporaryPath = path.join(runDir, '.events-jsonl-' + randomUUID() + '.tmp');
+    let archiveCreated = false;
+    let temporaryCreated = false;
+    try {
+      const fd = fs.openSync(temporaryPath, 'wx', 0o600);
+      temporaryCreated = true;
+      try {
+        fs.writeFileSync(fd, archiveData);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+
+      fs.renameSync(temporaryPath, archivePath);
+      temporaryCreated = false;
+      archiveCreated = true;
+      const dirFd = fs.openSync(runDir, fs.constants.O_RDONLY);
+      try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+      const retained = [...archiveNames, archiveName].sort();
+      while (retained.length > this.eventMirrorRotateCount) {
+        const oldest = retained.shift()!;
+        const oldestPath = path.join(runDir, oldest);
+        const oldestStat = fs.lstatSync(oldestPath);
+        if (oldestStat.isSymbolicLink() || !oldestStat.isFile()) {
+          throw new Error('Event archive path must be a regular file: ' + oldest);
+        }
+        fs.unlinkSync(oldestPath);
+      }
+      fs.truncateSync(mirrorPath, 0);
+    } catch (error) {
+      if (temporaryCreated) {
+        try { fs.unlinkSync(temporaryPath); } catch { /* best-effort temp cleanup */ }
+      }
+      // Do not rotate/truncate the active mirror if archive retention cannot
+      // be maintained. The canonical SQLite event remains committed.
+      if (archiveCreated) {
+        try { fs.unlinkSync(archivePath); } catch { /* retain evidence if rollback is blocked */ }
+      }
+      throw error;
+    }
+  }
+
   public appendEvent(
     runId: string,
     eventType: string,
@@ -982,8 +1084,26 @@ export class StateStore {
     if (options.mirror === false) return;
     try {
       const { runDir } = this.ensureRunDirs(runId);
+      const mirrorPath = path.join(runDir, 'events.jsonl');
       const line = JSON.stringify({ ts, event: eventType, ...safePayload }) + '\n';
-      fs.appendFileSync(path.join(runDir, 'events.jsonl'), line, 'utf8');
+      const lineBytes = Buffer.byteLength(line, 'utf8');
+      // Oversized individual events remain in the canonical SQLite journal but
+      // are not mirrored, so one record cannot exceed the configured file cap.
+      if (lineBytes > this.eventMirrorMaxFileBytes) return;
+      let currentSize = 0;
+      try {
+        const stat = fs.lstatSync(mirrorPath);
+        if (stat.isSymbolicLink() || !stat.isFile()) {
+          throw new Error('Event mirror path must be a regular file');
+        }
+        currentSize = stat.size;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      if (currentSize > 0 && currentSize + lineBytes > this.eventMirrorMaxFileBytes) {
+        this.rotateEventMirror(runDir, mirrorPath);
+      }
+      fs.appendFileSync(mirrorPath, line, 'utf8');
     } catch {
       // Non-fatal if run dir was externally cleaned
     }
@@ -993,6 +1113,13 @@ export class StateStore {
     return Boolean(this.db.prepare(
       'SELECT 1 FROM task_events WHERE run_id = ? AND event_type = ? LIMIT 1',
     ).get(runId, eventType));
+  }
+
+  public getLatestEventId(runId: string): number {
+    const row = this.db.prepare(
+      'SELECT COALESCE(MAX(id), 0) AS latest_id FROM task_events WHERE run_id = ?',
+    ).get(runId) as { latest_id: number };
+    return Number(row.latest_id);
   }
 
   public getEvents(
@@ -1283,13 +1410,32 @@ export class StateStore {
     const rows = this.db.prepare(
       'SELECT ts, event_type, payload_json FROM task_events WHERE run_id = ? ORDER BY id ASC',
     ).all(runId) as unknown as Array<{ ts: string; event_type: string; payload_json: string }>;
-    const content = rows.map((event) => {
+    const lines = rows.map((event) => {
       const payload = JSON.parse(event.payload_json) as Record<string, unknown>;
       return JSON.stringify({ ts: event.ts, event: event.event_type, ...payload });
-    }).join('\n') + '\n';
-    if (Buffer.byteLength(content, 'utf8') > MAX_EVENT_MIRROR_REBUILD_BYTES) {
+    });
+    const fullContentBytes = lines.reduce(
+      (sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1,
+      0,
+    );
+    if (fullContentBytes > MAX_EVENT_MIRROR_REBUILD_BYTES) {
       throw new Error('Event mirror exceeds the safe rebuild size limit');
     }
+
+    // The SQLite journal remains complete and authoritative. Rebuild only the
+    // newest whole JSONL records that fit the bounded active mirror segment.
+    const retainedLines: string[] = [];
+    let retainedBytes = 0;
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index]!;
+      const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
+      if (lineBytes > this.eventMirrorMaxFileBytes) continue;
+      if (retainedBytes + lineBytes > this.eventMirrorMaxFileBytes) break;
+      retainedLines.push(line);
+      retainedBytes += lineBytes;
+    }
+    const content = retainedLines.reverse().join('\n')
+      + (retainedLines.length > 0 ? '\n' : '');
     const mirrorPath = path.join(runDir, 'events.jsonl');
     let current: string | null = null;
     try {

@@ -149,7 +149,9 @@ The following items were still open in the previous P8–P12 optimization roadma
 
 ### 3.1 P10.1 — Cross-platform sandbox standardization
 
-**Current status: In progress / partially deferred.** Existing macOS Seatbelt and Docker runtime checks pass; privileged Linux Bubblewrap probes validate key filesystem/process isolation and the explicit no-network profiles. The remaining issues are:
+**Current status: Deferred by user on 2026-12-18.** No Windows test environment is available. At the user's direction, all P13.1 cross-platform sandbox implementation and validation work is paused until a Windows test node can be used. The known Linux service-account, inference-broker/egress, symlink/mount and platform-capability items below remain unresolved and unchecked; the deferral is not completion or a security exception. Do not expand autonomous execution privileges or claim stronger sandbox guarantees while this item remains open.
+
+Existing evidence and the outstanding issues are:
 
 - [ ] Make Linux Bubblewrap usable by the unprivileged KDK `ubuntu` service account. The inspected environment blocks the account's `uid_map` write due to the outer container/AppArmor user-namespace restriction. Do not run KDK as root or grant Docker socket privileges merely to bypass this.
 - [ ] Implement and validate a constrained local-inference broker for Linux `readonly_local_only`. Until then, this profile retains host networking; do not claim that its outbound egress is restricted.
@@ -161,10 +163,7 @@ The following items were still open in the previous P8–P12 optimization roadma
 
 ### 3.2 P12.2 — Log lifecycle
 
-- [ ] Define retention, rotation, compression and disk budgets by log class.
-- [ ] Protect active logs and audit records from accidental deletion or premature expiry.
-- [ ] Provide a retention dry-run/report before enabling any deletion behavior.
-- [ ] Keep policy metadata and audit history sufficient to explain lifecycle decisions.
+**Current status: Complete as P13.2 on 2026-12-18.** Log retention, size budgets, rotation/compression, audit protection and dry-run inventory are implemented in the existing logging and lifecycle managers. See the P13.2 implementation record below.
 
 **Acceptance:** log growth is bounded by documented policy; dry-run output is inspectable; actual deletion remains separately approved, scoped and auditable.
 
@@ -246,6 +245,8 @@ For each completed item, record:
 
 ### P13.1 — Finish P10.1 sandbox standardization
 
+> **Status: Deferred by user on 2026-12-18 — no Windows test environment.** Keep this item incomplete and all checks below unchecked. Resume only when the cross-platform sandbox can be validated on a real Windows test node; retain the Linux and security blockers as open issues.
+
 - [ ] Resolve the Linux unprivileged Bubblewrap service-account blocker through a reviewed host/container configuration or supported alternative; do not run the service as root by default.
 - [ ] Design the Linux local-inference broker and explicit egress allowlist for `readonly_local_only`; ensure the broker does not become a general-purpose network tunnel.
 - [ ] Test filesystem, process, network and cleanup boundaries under the actual KDK service account.
@@ -253,17 +254,36 @@ For each completed item, record:
 - [ ] Complete symlink-parent, protected-path, mount overlap and temporary-directory tests across supported platforms.
 - [ ] Publish a platform/profile capability matrix derived from live probes.
 
-**Acceptance:** all claimed sandbox capabilities have runtime evidence; unsupported configurations fail closed or are clearly marked unsandboxed; no root/Docker-socket privilege shortcut is introduced.
+**Acceptance:** all claimed sandbox capabilities have runtime evidence; unsupported configurations fail closed or are clearly marked unsandboxed; no root/Docker-socket privilege shortcut is introduced. P13.1 remains a gate before enabling less-restricted or broader autonomous execution.
 
 ### P13.2 — Complete P12.2 log lifecycle
 
-- [ ] Define log classes, retention defaults, size budgets and rotation/compression policy.
-- [ ] Protect audit and active-run records.
-- [ ] Implement inventory and dry-run reports before any cleanup execution.
-- [ ] Add bounded-storage tests and safe behavior for locked, missing or partially written files.
-- [ ] Require explicit approval and audit evidence for actual deletion.
+> **Status: Complete — 2026-12-18.** Implemented on `kdk-hub` only; no production cleanup was executed.
 
-**Acceptance:** logs have documented growth bounds and an inspectable dry-run. No automatic destructive cleanup is introduced by default.
+- [x] Define log classes, retention defaults, size budgets and rotation/compression policy.
+- [x] Protect audit and active-run records.
+- [x] Implement inventory and dry-run reports before any cleanup execution.
+- [x] Add bounded-storage tests and safe behavior for locked, missing or partially written files.
+- [x] Require explicit operator `--apply` and audit evidence for actual quarantine/purge operations.
+
+**Implemented policy:**
+
+| Log class | Active/rotation limit | Retention | Compression | Per-run bound |
+|---|---|---:|---|---:|
+| Worker logs (`worker.log`, `.1`–`.3`) | 5 MiB per file; 3 rotated segments plus active | 7 days | None | 20 MiB |
+| Task event mirror (`events.jsonl` plus timestamped archives) | 5 MiB per file; 3 archives plus active | 30 days | Gzip preferred; plain JSONL fallback if gzip would exceed the file cap | 20 MiB raw |
+
+The 20 MiB event figure is the retained raw mirror budget before compression; on-disk compressed archives are normally smaller. A single event larger than the active mirror cap remains in SQLite but is not copied into JSONL. Event mirror rebuild restores only the newest complete lines that fit the active-segment cap.
+
+`task_events` in SQLite is the canonical, append-only task event/audit journal; rotating, truncating or rebuilding `events.jsonl` never deletes canonical event records. `lifecycle-audit.jsonl` is also excluded from cleanup candidates. Active, queued/retry, pending-approval/review, pinned, active-project and recently failed runs remain protected by the existing lifecycle policy.
+
+The existing `/api/storage/plan` dry-run now reports worker/event inventory counts and bytes, retention days, per-file cap, rotation count, per-run budget, compression policy, protected audit stores, candidates, protected/skipped counts and warnings. Unreadable/locked files, non-regular paths, orphan run logs and incomplete JSONL tails are skipped with warnings rather than proposed for cleanup. CLI/default `kdk logs` and Web task-event SSE read the canonical SQLite cursor API; `--raw` continues to read the bounded worker log and detects replacement/truncation.
+
+Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligible files to a reversible quarantine; `kdk retention purge --apply` is a separate operator action after the configured 7-day recovery window and verifies file identity/content (including SHA-256) before deletion, with audit evidence. The default remains dry-run. No quarantine, purge, or production data cleanup was run as part of this task.
+
+**Changed files:** `dispatcher/cli/index.ts`, `dispatcher/core/config.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/lifecycle-manager.ts`, `dispatcher/core/log-manager.ts`, `dispatcher/core/state-store.ts`, `dispatcher/web/server.ts`, `tests/integration/state-store.test.ts`, `tests/unit/lifecycle-fleet-manager.test.ts`, `tests/unit/lifecycle-manager.test.ts`, `tests/unit/lifecycle-policy.test.ts`, `tests/unit/log-manager.test.ts`, and this roadmap.
+
+**Verification scope and limitations:** Linux `kdk-hub` runtime and test coverage only. File-open failures and unreadable files are handled fail-closed; Windows mandatory-lock and cross-platform rename semantics were not validated because no Windows test environment exists. This limitation does not change the P13.1 deferral.
 
 ### P13.3 — Complete P12.3 end-to-end tracing
 
@@ -579,9 +599,9 @@ For each completed item, record:
 
 The recommended sequence is intentionally conservative:
 
-1. **Repository and node baseline hygiene.** Reconcile mac-m5/kdk-hub versions; review the untracked P12 patch separately; designate one canonical development node.
-2. **P13.1 sandbox closeout.** Resolve or explicitly document platform limitations before expanding autonomous execution privileges.
-3. **P13.2–P13.6 observability closeout.** In particular, finish trace propagation before enabling dynamic Agent delegation at scale.
+1. **Repository and node baseline hygiene — complete.** `kdk-hub` is the canonical development node and sole worktree for implementation; `mac-m5` is not used for future development tasks.
+2. **P13.1 sandbox closeout — deferred.** At the user's direction, pause all P13.1 sandbox work until a Windows test environment is available. Keep the item and its Linux/security issues open; do not widen autonomous execution privileges while it is deferred.
+3. **P13.2–P13.6 observability closeout — proceed.** P13.2 log lifecycle is complete; continue with P13.3 tracing, then P13.4 metrics, P13.5 operations events and P13.6 guarded automation in order. In particular, finish trace propagation before enabling dynamic Agent delegation at scale.
 4. **P13.7 Node Capability Schema.** Establish the shared capability/evidence contract before Agent Task Contract and Workflow placement consume it.
 5. **P14 Agent Execution Fabric.** Start with Task Contract and bounded Runtime, then delegation, context and verification.
 6. **P15 Workflow Platform Core.** Extend the existing DAG engine with versioned definitions, artifacts and quality gates.
@@ -620,10 +640,10 @@ Update the checkbox and status after each accepted work item. Suggested status v
 - `Deferred`
 - `Complete`
 
-| Workstream | Current status at roadmap creation |
+| Workstream | Current status |
 |---|---|
-| P10.1 sandbox standardization | In progress / partially deferred |
-| P12.2 log lifecycle | Not started |
+| P10.1 / P13.1 sandbox standardization | Deferred by user — no Windows test environment; unresolved |
+| P12.2 / P13.2 log lifecycle | Complete (2026-12-18) |
 | P12.3 end-to-end tracing | Not started |
 | P12.4 unified metrics | Not started |
 | P12.5 operations event center | Not started |
@@ -643,6 +663,8 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | 2026-12-18 | Heterogeneous-node Workflow design | Added portable, pool-restricted and node-restricted scopes; single-node/per-stage/multi-node placement; hard requirements versus soft preferences; compatibility preflight, per-stage scheduling, in-scope failover, cross-node artifact transfer and video Workflow node profiles | Read-only structure and content verification; no source code or tests changed | Runtime schema, scheduler integration and node capability evidence are future P15 implementation work |
 | 2026-12-18 | Node Capability Schema planning | Added P13.7 as a shared, versioned capability/evidence model for Agent routing, Workflow placement and fleet scheduling; separated static claims from dynamic telemetry and capability from authorization | Read-only document inspection; no code implementation or tests run | Cross-node capability schema, probes and scheduler integration remain future implementation work |
 | 2026-12-18 | Roadmap consolidation and obsolete-plan cleanup | Carried forward all unfinished P10.1/P12.2–P12.6 tasks and summarized completed P8/P9/P10.2–P10.6/P11/P12.1 baseline; removed the superseded root roadmap; updated bilingual documentation navigation to the single canonical plan | Main-tree plan search and reference checks passed; `git diff --check` passed; docs-only change, no code tests run | An isolated detached review worktree and the untracked P12 review patch retain their own historical snapshot/reference and were intentionally preserved |
+| 2026-12-18 | P13.1 user-directed deferral | Paused all cross-platform sandbox work because no Windows test environment is available; retained P13.1 as incomplete with Linux service-account, inference-broker/egress, path-boundary and Windows validation issues still open; designated `kdk-hub` as the only development worktree | Repository/node baseline and P13.1 deferral recorded; no sandbox implementation or privilege change performed | Reopen P13.1 when a real Windows test node is available; do not broaden autonomous execution privileges while deferred |
+| 2026-12-18 | P13.2 log lifecycle — Complete | Bounded worker-log ring segments and event JSONL mirror archives; gzip with size-cap-safe plain fallback; retained SQLite as canonical event journal; moved CLI/Web event readers to cursor-based SQLite reads and fd-based worker-log tailing to handle replacement races; added log-class inventory and dry-run reporting, orphan/partial/unreadable handling and audit-store protection | `npm run typecheck` passed; focused log-manager, LifecycleManager and StateStore suites passed; `npm test` passed after final source hardening (368 aggregated test cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed | Windows mandatory file-lock/rename behavior remains unverified due to missing Windows test environment; no lifecycle quarantine or purge was executed |
 
 ---
 

@@ -44,13 +44,34 @@ export interface LifecycleCandidate {
   retentionDays: number;
 }
 
+export interface LifecycleLogInventoryClass {
+  fileCount: number;
+  totalBytes: number;
+  retentionDays: number;
+  maxFileBytes: number;
+  rotateCount: number;
+  maxBytesPerRun: number;
+  compression: 'none' | 'gzip';
+}
+
 export interface LifecyclePlan {
   generatedAt: string;
+  mode: 'dry_run';
   candidateCount: number;
   candidateBytes: number;
   protectedCount: number;
   skippedCount: number;
   candidates: LifecycleCandidate[];
+  inventory: {
+    workerLogs: LifecycleLogInventoryClass;
+    eventLogs: LifecycleLogInventoryClass;
+    auditRecords: {
+      canonicalStore: 'SQLite task_events';
+      lifecycleAudit: 'lifecycle-audit.jsonl';
+      cleanupEligible: false;
+      note: string;
+    };
+  };
   warnings: string[];
 }
 
@@ -426,7 +447,8 @@ export class LifecycleManager {
       if (/^worker\.log(?:\.\d+)?$/.test(filename)) {
         return { kind: 'worker_log', retentionDays: this.config.worker_logs.retention_days };
       }
-      if (filename === 'events.jsonl') {
+      if (filename === 'events.jsonl' ||
+        /^events\.jsonl\.\d{8}T\d{9}Z-[a-f0-9-]{36}(?:\.gz)?$/.test(filename)) {
         return { kind: 'event_log', retentionDays: this.config.events.retention_days };
       }
       return null;
@@ -477,7 +499,36 @@ export class LifecycleManager {
     const roots = await this.getManagedRoots(warnings);
     const pins = await this.readPinnedRuns();
     const runTasks = new Map<string, TaskRecord>();
+    const runFolderIds: string[] = [];
     const candidates: LifecycleCandidate[] = [];
+    const inventory: LifecyclePlan['inventory'] = {
+      workerLogs: {
+        fileCount: 0,
+        totalBytes: 0,
+        retentionDays: this.config.worker_logs.retention_days,
+        maxFileBytes: Math.round(this.config.worker_logs.max_file_mb * 1024 * 1024),
+        rotateCount: this.config.worker_logs.rotate_count,
+        maxBytesPerRun: Math.round(this.config.worker_logs.max_file_mb * 1024 * 1024)
+          * (this.config.worker_logs.rotate_count + 1),
+        compression: 'none',
+      },
+      eventLogs: {
+        fileCount: 0,
+        totalBytes: 0,
+        retentionDays: this.config.events.retention_days,
+        maxFileBytes: Math.round(this.config.events.max_file_mb * 1024 * 1024),
+        rotateCount: this.config.events.rotate_count,
+        maxBytesPerRun: Math.round(this.config.events.max_file_mb * 1024 * 1024)
+          * (this.config.events.rotate_count + 1),
+        compression: this.config.events.compress ? 'gzip' : 'none',
+      },
+      auditRecords: {
+        canonicalStore: 'SQLite task_events',
+        lifecycleAudit: 'lifecycle-audit.jsonl',
+        cleanupEligible: false,
+        note: 'Canonical task events and lifecycle audit records are outside log cleanup candidates and are retained as audit evidence.',
+      },
+    };
     let protectedCount = 0;
     let skippedCount = 0;
     const now = this.now();
@@ -492,6 +543,8 @@ export class LifecycleManager {
         protectedCount,
         skippedCount,
         candidates,
+        inventory,
+        mode: 'dry_run',
         warnings,
       };
     }
@@ -504,6 +557,7 @@ export class LifecycleManager {
       if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
       const realDir = await fs.realpath(runDir).catch(() => '');
       if (!realDir || !isWithin(runsRoot.realPath, realDir)) continue;
+      runFolderIds.push(entry.name);
       const task = this.stateStore.getTask(entry.name);
       if (task) runTasks.set(entry.name, task);
     }
@@ -517,17 +571,64 @@ export class LifecycleManager {
 
     for (const root of roots) {
       if (root.kind === 'runs') {
-        for (const [runId, task] of runTasks) {
+        for (const runId of runFolderIds) {
+          const task = runTasks.get(runId) ?? null;
           const runDir = path.join(root.configuredPath, runId);
           const entries = await fs.readdir(runDir, { withFileTypes: true }).catch(() => []);
-          const taskProtected = this.isTaskProtected(task, pins);
+          const taskProtected = task ? this.isTaskProtected(task, pins) : false;
           for (const entry of entries) {
             if (!entry.isFile()) continue;
             const absolutePath = path.join(runDir, entry.name);
-            const stat = await fs.lstat(absolutePath).catch(() => null);
-            if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
+            let stat;
+            try {
+              stat = await fs.lstat(absolutePath);
+            } catch (error) {
+              skippedCount += 1;
+              warnings.push('Skipped unreadable run log entry for ' + runId + ' (' + entry.name + '): '
+                + ((error as NodeJS.ErrnoException).code ?? 'filesystem_error'));
+              continue;
+            }
+            if (stat.isSymbolicLink() || !stat.isFile()) {
+              skippedCount += 1;
+              warnings.push('Skipped non-regular run log entry for ' + runId + ' (' + entry.name + ')');
+              continue;
+            }
             const spec = this.candidateKind('runs', entry.name, entry.name);
             if (!spec) continue;
+
+            const classInventory = spec.kind === 'worker_log' ? inventory.workerLogs : inventory.eventLogs;
+            classInventory.fileCount += 1;
+            classInventory.totalBytes += stat.size;
+
+            try {
+              const handle = await fs.open(absolutePath, 'r');
+              try {
+                if (spec.kind === 'event_log' && !entry.name.endsWith('.gz') && stat.size > 0) {
+                  const lastByte = Buffer.alloc(1);
+                  const read = await handle.read(lastByte, 0, 1, stat.size - 1);
+                  if (read.bytesRead !== 1 || lastByte[0] !== 0x0a) {
+                    skippedCount += 1;
+                    warnings.push('Skipped incomplete event JSONL mirror for ' + runId
+                      + ' (' + entry.name + '); canonical SQLite task_events remains authoritative');
+                    continue;
+                  }
+                }
+              } finally {
+                await handle.close();
+              }
+            } catch (error) {
+              skippedCount += 1;
+              warnings.push('Skipped unreadable or locked log file for ' + runId + ' (' + entry.name + '): '
+                + ((error as NodeJS.ErrnoException).code ?? 'filesystem_error'));
+              continue;
+            }
+
+            if (!task) {
+              skippedCount += 1;
+              warnings.push('Skipped orphaned log file without a task record for ' + runId
+                + ' (' + entry.name + ')');
+              continue;
+            }
             if (now - stat.mtimeMs < daysToMs(spec.retentionDays)) {
               skippedCount += 1;
               continue;
@@ -609,6 +710,8 @@ export class LifecycleManager {
       protectedCount,
       skippedCount,
       candidates: candidates.sort((a, b) => a.mtimeMs - b.mtimeMs),
+      inventory,
+      mode: 'dry_run',
       warnings,
     };
   }

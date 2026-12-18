@@ -64,11 +64,13 @@ const LifecycleSchema = z.object({
   scan_interval_hours: z.number().int().min(1).max(720).default(24),
   quarantine_days: z.number().int().min(1).max(90).default(7),
   worker_logs: z.object({
-    max_file_mb: z.number().positive().max(1024).default(5),
+    max_file_mb: z.number().min(0.1).max(1024).default(5),
     rotate_count: z.number().int().min(0).max(32).default(3),
     retention_days: z.number().int().min(1).max(3650).default(7),
   }).default({}),
   events: z.object({
+    max_file_mb: z.number().min(0.1).max(1024).default(5),
+    rotate_count: z.number().int().min(0).max(32).default(3),
     retention_days: z.number().int().min(1).max(3650).default(30),
     compress: z.boolean().default(true),
   }).default({}),

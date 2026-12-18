@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { StateStore } from '../../dispatcher/core/state-store.js';
@@ -317,6 +319,155 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     const cleanupDb = new DatabaseSync(path.join(tmpDir, 'state.sqlite'));
     cleanupDb.exec('DROP TRIGGER IF EXISTS inject_initial_status_event_failure');
     cleanupDb.close();
+  });
+
+  it('bounds event mirrors with compressed archives while retaining the complete SQLite journal', () => {
+    store.close();
+    store = new StateStore(
+      path.join(tmpDir, 'state.sqlite'),
+      path.join(tmpDir, 'runs'),
+      { eventMirrorMaxFileBytes: 1024, eventMirrorRotateCount: 2, eventMirrorCompress: true },
+    );
+    const runId = 'run_event_rotation';
+    store.createTask({
+      runId, batchId: null, role: 'scout', task: 'Event mirror rotation', requestJson: '{}',
+      affinityKey: 'base:scout:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+
+    for (let index = 0; index < 24; index += 1) {
+      store.appendEvent(runId, 'rotation_probe', { sequence: index, note: 'bounded-event-record' });
+    }
+
+    const runDir = store.getRunDir(runId);
+    const mirrorPath = path.join(runDir, 'events.jsonl');
+    assert.ok(fs.statSync(mirrorPath).size <= 1024);
+    const archives = fs.readdirSync(runDir)
+      .filter((name) => /^events\.jsonl\.\d{8}T\d{9}Z-[a-f0-9-]{36}\.gz$/.test(name));
+    assert.ok(archives.length > 0);
+    assert.ok(archives.length <= 2);
+    for (const archive of archives) {
+      const bytes = gunzipSync(fs.readFileSync(path.join(runDir, archive)));
+      assert.ok(bytes.toString('utf8').endsWith('\n'));
+    }
+
+    const events = store.getEvents(runId, 500);
+    assert.ok(events.filter((event) => event.eventType === 'rotation_probe').length === 24);
+    assert.ok(events.some((event) => event.eventType === 'status_changed'));
+  });
+
+  it('falls back to plain archives when gzip would exceed the configured file cap', () => {
+    store.close();
+    const maxFileBytes = 300;
+    store = new StateStore(
+      path.join(tmpDir, 'state.sqlite'),
+      path.join(tmpDir, 'runs'),
+      { eventMirrorMaxFileBytes: maxFileBytes, eventMirrorRotateCount: 1, eventMirrorCompress: true },
+    );
+    const runId = 'run_event_archive_plain_fallback';
+    store.createTask({
+      runId, batchId: null, role: 'scout', task: 'Event archive compression fallback', requestJson: '{}',
+      affinityKey: 'base:scout:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+    const runDir = store.getRunDir(runId);
+    const mirrorPath = path.join(runDir, 'events.jsonl');
+    const raw = Buffer.concat([randomBytes(maxFileBytes - 1), Buffer.from('\n')]);
+    assert.ok(gzipSync(raw).length > maxFileBytes);
+    fs.writeFileSync(mirrorPath, raw);
+
+    store.appendEvent(runId, 'fallback_probe', { note: 'new mirror record' });
+
+    const archiveNames = fs.readdirSync(runDir)
+      .filter((name) => /^events\.jsonl\.\d{8}T\d{9}Z-[a-f0-9-]{36}$/.test(name));
+    assert.equal(archiveNames.length, 1);
+    const archivePath = path.join(runDir, archiveNames[0]!);
+    assert.deepEqual(fs.readFileSync(archivePath), raw);
+    assert.ok(fs.statSync(archivePath).size <= maxFileBytes);
+    assert.ok(store.getEvents(runId, 500).some((event) => event.eventType === 'fallback_probe'));
+  });
+
+  it('keeps the active event mirror intact when a matching archive path is a symlink', () => {
+    store.close();
+    store = new StateStore(
+      path.join(tmpDir, 'state.sqlite'),
+      path.join(tmpDir, 'runs'),
+      { eventMirrorMaxFileBytes: 1024, eventMirrorRotateCount: 1, eventMirrorCompress: true },
+    );
+    const runId = 'run_event_archive_symlink';
+    store.createTask({
+      runId, batchId: null, role: 'scout', task: 'Event archive symlink', requestJson: '{}',
+      affinityKey: 'base:scout:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+    const runDir = store.getRunDir(runId);
+    const mirrorPath = path.join(runDir, 'events.jsonl');
+    for (let index = 0; index < 20 && fs.statSync(mirrorPath).size < 700; index += 1) {
+      store.appendEvent(runId, 'fill_probe', { sequence: index, value: 'fill-event-mirror' });
+    }
+    const before = fs.readFileSync(mirrorPath);
+    const target = path.join(runDir, 'archive-target.txt');
+    fs.writeFileSync(target, 'preserve target');
+    const archiveLink = path.join(
+      runDir,
+      'events.jsonl.20261218T123456789Z-12345678-1234-1234-1234-123456789abc.gz',
+    );
+    fs.symlinkSync(target, archiveLink);
+
+    store.appendEvent(runId, 'rotation_rejected', { note: 'n'.repeat(200) });
+
+    assert.deepEqual(fs.readFileSync(mirrorPath), before);
+    assert.equal(fs.readlinkSync(archiveLink), target);
+    assert.ok(store.getEvents(runId, 500).some((event) => event.eventType === 'rotation_rejected'));
+  });
+
+  it('rebuilds only the bounded event mirror tail while keeping the full SQLite journal', async () => {
+    store.close();
+    store = new StateStore(
+      path.join(tmpDir, 'state.sqlite'),
+      path.join(tmpDir, 'runs'),
+      { eventMirrorMaxFileBytes: 1024, eventMirrorRotateCount: 2, eventMirrorCompress: true },
+    );
+    const runId = 'run_event_mirror_rebuild_bound';
+    store.createTask({
+      runId, batchId: null, role: 'scout', task: 'Event mirror rebuild bound', requestJson: '{}',
+      affinityKey: 'base:scout:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+    for (let index = 0; index < 24; index += 1) {
+      store.appendEvent(runId, 'rebuild_probe', { sequence: index, value: 'mirror-rebuild' });
+    }
+    const mirrorPath = path.join(store.getRunDir(runId), 'events.jsonl');
+    await fsp.unlink(mirrorPath);
+
+    const report = store.reconcileEventMirrors();
+
+    assert.equal(report.repaired, 1);
+    assert.ok(fs.statSync(mirrorPath).size <= 1024);
+    assert.equal(store.getLatestEventId(runId), store.getEvents(runId, 500).at(-1)?.id);
+    assert.equal(store.getEvents(runId, 500).filter((event) => event.eventType === 'rebuild_probe').length, 24);
+  });
+
+  it('persists an event larger than the mirror cap in SQLite without exceeding the mirror bound', () => {
+    store.close();
+    store = new StateStore(
+      path.join(tmpDir, 'state.sqlite'),
+      path.join(tmpDir, 'runs'),
+      { eventMirrorMaxFileBytes: 1024, eventMirrorRotateCount: 1, eventMirrorCompress: true },
+    );
+    const runId = 'run_oversized_event_mirror';
+    store.createTask({
+      runId, batchId: null, role: 'scout', task: 'Oversized event mirror', requestJson: '{}',
+      affinityKey: 'base:scout:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+    const mirrorPath = path.join(store.getRunDir(runId), 'events.jsonl');
+    const beforeSize = fs.statSync(mirrorPath).size;
+
+    store.appendEvent(runId, 'oversized_probe', { body: 'x'.repeat(2048) });
+
+    assert.equal(fs.statSync(mirrorPath).size, beforeSize);
+    assert.ok(store.getEvents(runId, 500).some((event) => event.eventType === 'oversized_probe'));
   });
 
   it('repairs truncated JSONL event mirrors from the canonical SQLite journal', () => {

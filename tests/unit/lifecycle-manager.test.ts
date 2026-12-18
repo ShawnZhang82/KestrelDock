@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { afterEach, describe, it } from 'node:test';
 import type { LoadedConfig, LifecycleConfig } from '../../dispatcher/core/config.js';
 import { classifyDiskPressure, LifecycleManager } from '../../dispatcher/core/lifecycle-manager.js';
@@ -26,7 +27,7 @@ const lifecycleConfig: LifecycleConfig = {
   scan_interval_hours: 24,
   quarantine_days: 7,
   worker_logs: { max_file_mb: 5, rotate_count: 3, retention_days: 7 },
-  events: { retention_days: 30, compress: true },
+  events: { max_file_mb: 5, rotate_count: 3, retention_days: 30, compress: true },
   conversations: { retention_days: 90 },
   task_records: { retention_days: 180 },
   task_artifacts: { retention_days: 30 },
@@ -178,6 +179,92 @@ describe('Lifecycle manager', () => {
     assert.ok('candidateCount' in result);
     await fs.access(file);
     assert.equal((await fixture.manager.status()).dryRunByDefault, true);
+  });
+
+  it('reports worker/event log inventory, retention budgets and protected audit stores', async () => {
+    const fixture = await makeFixture();
+    const runId = 'run_log_inventory';
+    const runDir = path.join(fixture.paths.runsDir, runId);
+    await fs.mkdir(runDir, { recursive: true });
+    const files: Array<[string, Buffer]> = [
+      ['worker.log', Buffer.from('worker-main')],
+      ['worker.log.1', Buffer.from('worker-rotated')],
+      ['events.jsonl', Buffer.from('{"event":"active"}\n')],
+      ['events.jsonl.20261218T123456789Z-12345678-1234-1234-1234-123456789abc.gz',
+        gzipSync(Buffer.from('{"event":"archived"}\n'))],
+    ];
+    const old = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+    for (const [name, content] of files) {
+      const file = path.join(runDir, name);
+      await fs.writeFile(file, content);
+      await fs.utimes(file, old, old);
+    }
+    fixture.records.set(runId, makeTask(runId));
+    await fs.writeFile(path.join(fixture.userDataDir, 'lifecycle-audit.jsonl'), '{"audit":true}\n');
+
+    const plan = await fixture.manager.plan();
+    assert.equal(plan.mode, 'dry_run');
+    assert.equal(plan.inventory.workerLogs.fileCount, 2);
+    assert.equal(plan.inventory.workerLogs.totalBytes, Buffer.byteLength('worker-mainworker-rotated'));
+    assert.equal(plan.inventory.workerLogs.retentionDays, 7);
+    assert.equal(plan.inventory.workerLogs.maxFileBytes, 5 * 1024 * 1024);
+    assert.equal(plan.inventory.workerLogs.maxBytesPerRun, 20 * 1024 * 1024);
+    assert.equal(plan.inventory.eventLogs.fileCount, 2);
+    assert.equal(plan.inventory.eventLogs.retentionDays, 30);
+    assert.equal(plan.inventory.eventLogs.compression, 'gzip');
+    assert.equal(plan.inventory.eventLogs.maxBytesPerRun, 20 * 1024 * 1024);
+    assert.equal(plan.inventory.auditRecords.cleanupEligible, false);
+    assert.equal(plan.candidateCount, 4);
+    assert.ok(plan.candidates.every((candidate) => !candidate.relativePath.includes('lifecycle-audit.jsonl')));
+  });
+
+  it('counts and skips orphan run logs without matching task metadata', async () => {
+    const fixture = await makeFixture();
+    const runId = 'run_orphan_log';
+    const runDir = path.join(fixture.paths.runsDir, runId);
+    await fs.mkdir(runDir, { recursive: true });
+    const file = path.join(runDir, 'worker.log');
+    await fs.writeFile(file, 'orphan-log-bytes', 'utf8');
+    const old = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+    await fs.utimes(file, old, old);
+
+    const plan = await fixture.manager.plan();
+    assert.equal(plan.inventory.workerLogs.fileCount, 1);
+    assert.equal(plan.inventory.workerLogs.totalBytes, Buffer.byteLength('orphan-log-bytes'));
+    assert.equal(plan.candidateCount, 0);
+    assert.equal(plan.skippedCount, 1);
+    assert.ok(plan.warnings.some((warning) => warning.includes('orphaned log file')));
+  });
+
+  it('excludes incomplete event JSONL mirrors from cleanup candidates', async () => {
+    const fixture = await makeFixture();
+    const runId = 'run_partial_event_mirror';
+    const runDir = path.join(fixture.paths.runsDir, runId);
+    await fs.mkdir(runDir, { recursive: true });
+    const file = path.join(runDir, 'events.jsonl');
+    await fs.writeFile(file, '{"event":"partial"}', 'utf8');
+    const old = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+    await fs.utimes(file, old, old);
+    fixture.records.set(runId, makeTask(runId));
+
+    const plan = await fixture.manager.plan();
+    assert.equal(plan.candidateCount, 0);
+    assert.equal(plan.skippedCount, 1);
+    assert.ok(plan.warnings.some((warning) => warning.includes('incomplete event JSONL mirror')));
+  });
+
+  it('skips unreadable log files instead of proposing cleanup', async () => {
+    const fixture = await makeFixture();
+    const file = await createOldWorkerLog(fixture, 'run_unreadable_log');
+    await fs.chmod(file, 0o000);
+    try {
+      const plan = await fixture.manager.plan();
+      assert.equal(plan.candidateCount, 0);
+      assert.equal(plan.skippedCount, 1);
+      assert.ok(plan.warnings.some((warning) => warning.includes('unreadable or locked log file')));
+    } finally {
+      await fs.chmod(file, 0o600);
+    }
   });
 
   it('protects running and pending-approval tasks', async () => {

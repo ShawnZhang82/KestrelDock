@@ -1731,21 +1731,40 @@ export class KestrelDockWebServer {
     res.write(': task-stream-connected\n\n');
 
     const runDir = this.dispatcher.stateStore.getRunDir(runId);
-    const eventsPath = path.join(runDir, 'events.jsonl');
     const logPath = path.join(runDir, 'worker.log');
-    let eventsOffset = fs.existsSync(eventsPath) ? fs.statSync(eventsPath).size : 0;
+    let eventCursor = this.dispatcher.stateStore.getLatestEventId(runId);
     let logOffset = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
+    let logIdentity = fs.existsSync(logPath)
+      ? (() => { const stat = fs.statSync(logPath); return String(stat.dev) + ':' + String(stat.ino); })()
+      : null;
     let closed = false;
 
     const readDelta = (filePath: string, currentOffset: number): { nextOffset: number; text: string } => {
-      if (!fs.existsSync(filePath)) return { nextOffset: currentOffset, text: '' };
-      const size = fs.statSync(filePath).size;
-      if (size <= currentOffset) return { nextOffset: currentOffset, text: '' };
-      const fd = fs.openSync(filePath, 'r');
+      let fd: number;
       try {
-        const buf = Buffer.alloc(size - currentOffset);
-        fs.readSync(fd, buf, 0, buf.length, currentOffset);
-        return { nextOffset: size, text: buf.toString('utf8') };
+        fd = fs.openSync(filePath, 'r');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return { nextOffset: 0, text: '' };
+        }
+        throw error;
+      }
+      try {
+        // fstat/read on one descriptor avoids a rotate/rename race between
+        // examining the path and opening the bytes being tailed.
+        const stat = fs.fstatSync(fd);
+        const size = stat.size;
+        const nextIdentity = String(stat.dev) + ':' + String(stat.ino);
+        const identityChanged = filePath === logPath && logIdentity !== null && logIdentity !== nextIdentity;
+        if (filePath === logPath) logIdentity = nextIdentity;
+        const startOffset = identityChanged || size < currentOffset ? 0 : currentOffset;
+        if (size <= startOffset) return { nextOffset: startOffset, text: '' };
+        const buf = Buffer.alloc(size - startOffset);
+        const bytesRead = fs.readSync(fd, buf, 0, buf.length, startOffset);
+        return {
+          nextOffset: startOffset + bytesRead,
+          text: bytesRead > 0 ? buf.subarray(0, bytesRead).toString('utf8') : '',
+        };
       } finally {
         fs.closeSync(fd);
       }
@@ -1753,14 +1772,16 @@ export class KestrelDockWebServer {
 
     const timer = setInterval(() => {
       if (closed) return;
-      const evDelta = readDelta(eventsPath, eventsOffset);
-      eventsOffset = evDelta.nextOffset;
-      if (evDelta.text) {
-        for (const line of evDelta.text.split('\n')) {
-          if (line.trim()) {
-            res.write(`event: task_event\ndata: ${line}\n\n`);
-          }
+      try {
+        const events = this.dispatcher.stateStore.getEvents(runId, 500, eventCursor);
+        for (const event of events) {
+          const line = JSON.stringify({ ts: event.ts, event: event.eventType, ...event.payload });
+          res.write(`event: task_event\ndata: ${line}\n\n`);
+          eventCursor = event.id;
         }
+      } catch {
+        // The stream remains open; SQLite read failures are surfaced through
+        // the task's normal status/health endpoints without fabricating events.
       }
 
       const logDelta = readDelta(logPath, logOffset);
