@@ -106,6 +106,8 @@ describe('KestrelDockDispatcher integration', () => {
       kind: 'tool',
       execute: async (ctx) => {
         const output = await actualToolAdapter.execute(ctx);
+        // Adapters cannot self-assert that their task events originated from the Hub.
+        ctx.onEvent({ type: 'source_spoof_probe', source: 'hub' });
         await appendRotatingLog(
           path.join(ctx.runDir, 'worker.log'),
           '[integration] dispatched worker output\n',
@@ -153,6 +155,8 @@ describe('KestrelDockDispatcher integration', () => {
     assert.ok(auditEvents.every((event) => 'agent_id' in event.payload));
     assert.ok(auditEvents.some((event) => event.eventType === 'dispatch_admitted'));
     assert.ok(auditEvents.some((event) => event.eventType === 'task_outcome'));
+    const workerSourceProbe = auditEvents.find((event) => event.eventType === 'source_spoof_probe');
+    assert.equal(workerSourceProbe?.payload['source'], 'worker');
     const workerLogEvent = auditEvents.find((event) => event.eventType === 'worker_log');
     assert.ok(workerLogEvent);
     assert.equal(workerLogEvent.payload['source'], 'worker');

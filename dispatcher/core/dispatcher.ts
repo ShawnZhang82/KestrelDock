@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { buildWorkerLogCallback } from './worker-log.js';
+import { appendRotatingLog } from './log-manager.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -2773,9 +2774,9 @@ export class KestrelDockDispatcher {
           this.stateStore.appendEvent(runId, 'worker_spawned', { pid, pgid });
         },
         onEvent: (ev) => {
-          const source = ev['source'] === 'worker' || ev['source'] === 'agent' || ev['source'] === 'hub'
-            ? ev['source']
-            : request.agent_id ? 'agent' : 'worker';
+          // Adapter-originated events are attributed by the trusted dispatch request,
+          // never by a source label supplied by the adapter payload.
+          const source = request.agent_id ? 'agent' : 'worker';
           this.stateStore.appendEvent(runId, String(ev['type'] ?? 'worker_event'), {
             ...ev,
             source,
@@ -2866,8 +2867,13 @@ export class KestrelDockDispatcher {
           assertDataPolicyCompliance(role, fbBackend);
           const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
           const dispatcherLogLine = `[dispatcher] External worker '${extWorker.id}' failed (${origMsg}); fallback_on_error=true -> falling back to built-in generic_agent.\n`;
-          fs.appendFileSync(path.join(runDir, 'worker.log'), dispatcherLogLine, 'utf8');
-          buildWorkerLogCallback(execCtx)(dispatcherLogLine);
+          await appendRotatingLog(
+            path.join(runDir, 'worker.log'),
+            dispatcherLogLine,
+            'utf8',
+            {},
+            buildWorkerLogCallback(execCtx),
+          );
           this.stateStore.appendEvent(runId, 'worker_fallback', {
             from: `cli_worker:${extWorker.id}`,
             to: 'generic_agent',

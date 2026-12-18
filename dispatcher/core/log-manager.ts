@@ -121,7 +121,7 @@ export async function appendRotatingLog(
 
   // Mirror only bytes that were successfully persisted; the callback sees the same
   // secret-redacted UTF-8 text as the raw worker log.
-  if (redactedText && onStructuredOutput) onStructuredOutput(redactedText);
+  if (redactedText !== null && onStructuredOutput) onStructuredOutput(redactedText);
 }
 
 export class RotatingLogWritable extends Writable {
