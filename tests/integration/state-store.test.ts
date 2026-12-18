@@ -143,6 +143,43 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.throws(() => store.getTraceEvents('bad'), /Invalid trace ID/);
   });
 
+  it('reopens a trace timeline without losing run relationships, event order or cursor position', () => {
+    const traceId = 'restart-safe-trace-123456';
+    const create = (runId: string, parentRunId: string | null) => store.createTask({
+      runId, batchId: null, role: 'tool_runner', task: 'Restart trace test', requestJson: '{}',
+      affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId, correlationId: `${runId}-correlation`, initiator: 'web_api' as const,
+        initiatorId: 'restart-trace-test', originNodeId: 'kdk-hub', parentRunId },
+    });
+    create('run_restart_root', null);
+    store.appendEvent('run_restart_root', 'root_before_restart', { marker: 'root' });
+    create('run_restart_child', 'run_restart_root');
+    store.appendEvent('run_restart_child', 'child_before_restart', { marker: 'child' });
+    const before = store.getTraceEvents(traceId, 500, 0);
+    const firstPage = store.getTraceEvents(traceId, 2, 0);
+    const cursor = firstPage.at(-1)?.id ?? 0;
+    const lineCountsBefore = ['run_restart_root', 'run_restart_child'].map((runId) =>
+      fs.readFileSync(path.join(tmpDir, 'runs', runId, 'events.jsonl'), 'utf8').trim().split('\n').length);
+
+    store.close();
+    store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+
+    const after = store.getTraceEvents(traceId, 500, 0);
+    const continued = store.getTraceEvents(traceId, 500, cursor);
+    const runs = store.getTraceRuns(traceId);
+    const lineCountsAfter = ['run_restart_root', 'run_restart_child'].map((runId) =>
+      fs.readFileSync(path.join(tmpDir, 'runs', runId, 'events.jsonl'), 'utf8').trim().split('\n').length);
+    assert.deepEqual(after.map((event) => event.id), before.map((event) => event.id));
+    assert.deepEqual(after.map((event) => event.eventType), before.map((event) => event.eventType));
+    assert.deepEqual(continued.map((event) => event.id), after.filter((event) => event.id > cursor).map((event) => event.id));
+    assert.equal(new Set(after.map((event) => event.id)).size, after.length);
+    assert.deepEqual(runs.map((run) => run.runId), ['run_restart_root', 'run_restart_child']);
+    assert.equal(runs[1]?.parentRunId, 'run_restart_root');
+    assert.ok(after.every((event) => (event.payload['audit_context'] as { traceId?: string })?.traceId === traceId));
+    assert.deepEqual(lineCountsAfter, lineCountsBefore);
+  });
+
   it('records metadata-only artifact events with the task trace context and redacts secrets', async () => {
     const traceId = 'artifact-trace-context-123456';
     store.createTask({ runId: 'run_trace_artifact', batchId: null, role: 'tool_runner', task: 'Artifact test',
