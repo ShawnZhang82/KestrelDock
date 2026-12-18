@@ -1,0 +1,113 @@
+# 多节点联邦与远程网关
+
+[English](./MULTI_NODE_FEDERATION.md) | [简体中文](./MULTI_NODE_FEDERATION.zh-CN.md) · [← 文档目录](./README.md)
+
+KestrelDock 使用一个 Hub 作为客户端接入的控制面，并可将其他机器注册为算力节点。常见生产部署方式是仅通过 HTTPS 隧道暴露 Hub，Worker 节点则通过私有网络与 Hub 通信。
+
+## 1. 拓扑与职责
+
+- **主客户端**：Gemini Web、Claude Web、IDE 或其他支持 MCP 的 Agent 宿主。客户端连接 Hub，不需要直接连接每个 Worker。
+- **Hub**：运行 kdk serve，负责 MCP 客户端认证、维护节点注册表、路由任务和联邦读取任务/事件。
+- **算力节点**：运行自己的 kdk serve、本地 Worker、允许访问的工作区以及本地状态数据库。
+- **私有网络 / HTTPS 边缘入口**：承载客户端到 Hub 的加密流量，以及受信任机器之间的节点流量。
+
+Hub 可以使用轻量级主机。模型驱动执行取决于所选算力节点的能力和运行时配置；即使 Hub 没有本地模型后端，确定性本地工具仍可能有用。
+
+## 2. 网关端点
+
+远程网关使用 Streamable HTTP MCP。常见端点如下：
+
+| 端点 | 用途 |
+| --- | --- |
+| /mcp | 完整的、受本地策略控制的 MCP 访问。 |
+| /mcp/ro | 受限的只读 MCP 访问。 |
+| /health | 网关健康状态和版本信息。 |
+| /federation/info | 用于节点发现和诊断的联邦元数据。 |
+
+网关端口与 Web 管理看板端口分离。网关不会暴露管理看板及其通用 /api 路由；这些路由在网关监听端口上返回 404。
+
+## 3. 启动 Hub
+
+在 Hub 上安装 KestrelDock。如果通过隧道或反向代理提供外部 HTTPS 入口，建议将网关绑定在本机回环地址：
+
+    kdk serve --host 127.0.0.1 --port 8790 --node-id kdk-hub --allow-workspace /srv/codeworks --public-url https://kdkhub.example.com
+
+请替换为部署环境中的工作区路径和公网 URL。网关默认本机监听地址为 127.0.0.1:8790。
+
+使用 Cloudflare Tunnel 时，将公网主机名配置为转发到本地网关的 HTTP 流量。不要通过同一公网主机名暴露管理看板。私有部署可以使用 Tailscale Serve 或私有反向代理，无需开放公网入站端口。
+
+完整生产部署步骤（包括服务安装和端点检查）见 [Cloudflare Tunnel 与 Tailscale 部署指南](./CLOUDFLARE_TAILSCALE_HUB.md)。
+
+## 4. 启动算力节点
+
+1. 在 Hub 和算力主机上安装并登录 Tailscale，加入同一个私有网络。
+2. 获取算力主机的 Tailscale IPv4 地址。
+3. 在该机器上安装并构建 KestrelDock。
+4. 将 Worker 网关绑定到机器自己的 Tailscale 地址，而不是公网接口：
+
+    kdk serve --host 100.100.10.20 --port 8790 --node-id mac-m5 --allow-workspace /Users/worker/workspace
+
+请替换为设备真实的 Tailscale 地址和工作区路径。节点 ID 应在联邦内保持唯一。KestrelDock 可以根据设备派生身份；需要显式覆盖时可设置 KESTRELDOCK_NODE_ID。
+
+Hub 与算力节点保留各自独立的本地状态。不要把正在运行的状态目录从一台机器复制到另一台机器。
+
+## 5. 注册与验证节点
+
+从 Hub 注册算力节点，提供节点 ID、私有端点、信任域、优先级和标签。部署可能要求节点凭据；请使用当前 CLI 支持的安全方式提供，并避免将凭据写入受版本控制的 YAML 或 shell 历史。
+
+    kdk node add mac-m5 --url http://100.100.10.20:8790 --trust-zone private_lan --priority 10 --tags macos,omlx
+    kdk node list
+    kdk node test mac-m5
+
+以上命令展示不含机密的节点元数据。完整凭据参数及可选参数请运行 kdk node --help 查看。
+
+常用节点元数据包括端点、信任域、优先级、标签、工作区限制和只读状态。可能执行 local_only 任务的机器应放入私有信任域。不要将不受信任的互联网端点注册为私有算力节点。
+
+## 6. 任务派发与联邦 Run ID
+
+任务可以指定某个算力节点，也可以在启用自动路由时交给调度器选择：
+
+    kdk dispatch --role coding/scout --node mac-m5 --task "检查模块依赖" --sync
+    kdk dispatch --role coding/scout --node auto --task "总结代码仓库" --sync
+
+自动路由会参考节点可用性、负载和优先级等信息。任务需要特定机器、模型运行时、GPU 或本地工作区时，应显式指定目标节点。
+
+远程任务会以联邦 Run ID 表示，格式为 node:<node-id>::<remote-run-id>。Dispatcher 使用该标识将任务状态、等待、工件、取消和事件读取操作路由到正确节点。
+
+## 7. 认证与网络安全
+
+- 交互式客户端优先使用带 PKCE 的 OAuth 2.1；支持时，长期集成可以使用已注册客户端凭据。
+- 短时配对码可用于客户端初次接入。
+- 网关主凭据具有较高权限，应安全保存，并在需要撤销访问时轮换。
+- 网关凭据状态通过严格文件权限保护。自定义 MCP Server 和节点密钥应从环境变量在运行时注入，不要提交到 YAML。
+- 通过 HTTPS 暴露 Hub，并尽可能让算力节点留在 Tailscale 等私有网络中。
+- 为每个节点配置明确的工作区白名单。节点只应暴露预期处理的目录。
+- 对不应派发写角色的客户端，使用只读 MCP 端点。
+
+KestrelDock 还会对联邦调用执行信任域检查和环路保护。private_lan 信任域适用于通过可信私有网络访问的节点。可能造成节点路由环路的请求会被拒绝，不会无限转发。
+
+## 8. 事件读取与网络中断
+
+每个执行节点都会在本地 SQLite 数据库和事件日志中持久化任务状态。执行节点是其 Run 历史的事实来源；Hub 通过联邦机制读取远程事件。
+
+远程节点不可用时，联邦事件读取会明确报告传输错误，不会静默地把不完整页面当成完整结果。网络恢复后，应从最后一个已确认的事件游标 after_id 继续读取。这样可以避免分页读取时漏事件或重复事件。
+
+不要对任意 MCP 操作增加盲目的自动重试。重新执行任务创建等有副作用的操作可能导致重复工作。应先确认远程操作是否完成，再通过任务/Run ID 或最后确认的事件游标恢复。
+
+## 9. 运维检查清单
+
+- 确认 Hub 和所有目标算力节点上的 kdk serve 均正常运行。
+- 确认 /health 在正确的私有或回环地址返回健康状态。
+- 从 Hub 执行 kdk node list 和 kdk node test <node-id>。
+- 核对节点信任域、工作区白名单、优先级和标签。
+- 启用写工作流前，先派发只读检查任务。
+- 确认 Hub 可以读取远程工件和联邦事件。
+- 网络、证书、节点地址或凭据变更后重新测试。
+
+## 相关指南
+
+- [快速开始](./GETTING_STARTED.zh-CN.md)
+- [CLI 命令参考](./CLI_REFERENCE.zh-CN.md)
+- [配置说明](./CONFIGURATION.zh-CN.md)
+- [系统架构](./ARCHITECTURE.md)
+- [Cloudflare Tunnel 与 Tailscale 部署](./CLOUDFLARE_TAILSCALE_HUB.md)
