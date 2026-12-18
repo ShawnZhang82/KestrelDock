@@ -44,7 +44,8 @@
     "deploy:test": "node --test scripts/deploy/*.test.mjs",
     "mcp": "node dist/dispatcher/cli/index.js mcp",
     "benchmark:cow": "node scripts/benchmark-cow.mjs",
-    "deploy:push": "node scripts/deploy/push-release.mjs"
+    "deploy:push": "node scripts/deploy/push-release.mjs",
+    "deploy:migrate-service": "node scripts/deploy/service-migration.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

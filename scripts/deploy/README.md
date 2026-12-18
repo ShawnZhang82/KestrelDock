@@ -67,3 +67,24 @@ A custom target can be supplied explicitly:
 The known Shanghai and Nanjing target profiles use `/opt/kestreldock` as the intended versioned deployment root. They are not production-ready yet: their current systemd units still use legacy working directories/launch paths, and Nanjing's unit was observed inactive while its worker process remained present. The installer deliberately refuses activation until each unit is migrated to `<root>/current` and passes its preflight. This command must not be used to bypass that guard.
 
 Before transferring bytes, `deploy:push` performs a remote preflight: the target systemd unit must be active, non-interactive sudo must be available, its `WorkingDirectory` must equal `<root>/current`, and its `ExecStart` must reference `<root>/current/dist/dispatcher/cli/index.js`. The node-side installer repeats these checks immediately before activation. This intentionally prevents the current legacy Shanghai/Nanjing service layouts from receiving or activating a release until their service migration has been completed.
+
+## Systemd service migration
+
+The service migration helper first creates a sanitized immutable copy of the existing workspace under `releases/legacy-<version>-<commit>` and atomically points `current` at it. It excludes `.git`, `.env*`, credential files/directories, caches, artifacts and logs, and refuses source symlinks. This legacy copy is the rollback baseline for the first artifact install. It then backs up the original unit and metadata, atomically writes the replacement unit, and runs only `systemctl daemon-reload`; it deliberately does **not** stop, start, or restart the service. The artifact installer performs the controlled restart after the new release is installed and `current` switches, then checks health and restores the legacy release symlink if needed.
+
+Plan a migration (read-only):
+
+    node scripts/deploy/service-migration.mjs --node shanghai-vps
+    node scripts/deploy/service-migration.mjs --node nanjing-vps
+
+Stage the unit only after reviewing the plan (must run as root). This also seeds the current legacy workspace as the first rollback release:
+
+    sudo node scripts/deploy/service-migration.mjs --node shanghai-vps --mode apply --confirm "MIGRATE shanghai-vps"
+
+Rollback the unit file (does not restart the service):
+
+    sudo node scripts/deploy/service-migration.mjs --node shanghai-vps --mode rollback --backup-dir <backup-dir> --confirm "ROLLBACK shanghai-vps"
+
+After staging, build a clean artifact from a committed tree and deploy it with `npm run deploy:push -- --artifact <archive> --node shanghai-vps`. The installer accepts an already-active service, or an inactive service only when the target port is free; an inactive service with a listener is blocked. Shanghai keeps its `/usr/local/bin/node`, node ID, port and workspace. Nanjing keeps `/usr/bin/node`, its PATH, `NODE_ENV=production`, restart policy and systemd hardening. Both resolve the Tailscale IPv4 address at service start and use `/opt/kestreldock/current` as `WorkingDirectory` and code root. Unknown systemd drop-ins are a hard blocker and are never overwritten.
+
+**Current Nanjing blocker:** its `kdk-nanjing.service` is inactive while port 8790 has a listener process whose ownership has not yet been established. The migration plan reports this conflict; the helper will not terminate or adopt that process. Identify and safely drain it before attempting service activation. The helper does not modify either VPS unless an operator explicitly runs its `--mode apply` command there.

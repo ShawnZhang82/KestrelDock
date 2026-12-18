@@ -106,7 +106,8 @@ export async function deployToTarget({ target, artifact, manifest, dryRun = fals
   const expectedEntry = `${target.root}/current/dist/dispatcher/cli/index.js`;
   const preflightCommand = [
     'set -eu',
-    `sudo -n systemctl is-active --quiet ${quote(target.service)}`,
+    `state=$(sudo -n systemctl show ${quote(target.service)} -p ActiveState --value)`,
+    `case "$state" in active) ;; inactive) test -z "$(ss -ltnpH ${quote(`sport = :${new URL(target.healthUrl).port}`)})" ;; *) exit 41 ;; esac`,
     `details=$(sudo -n systemctl show ${quote(target.service)} -p WorkingDirectory -p ExecStart)`,
     `printf '%s\\n' "$details" | grep -Fqx ${quote(`WorkingDirectory=${expectedWorkingDirectory}`)}`,
     `printf '%s\\n' "$details" | grep -Fq ${quote(expectedEntry)}`,

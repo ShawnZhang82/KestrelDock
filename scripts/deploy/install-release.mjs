@@ -53,6 +53,13 @@ function atomicSwitch(rootDir, target) {
   }
 }
 
+export function assertServiceStateReady({ activeState, listenerOutput = '' }) {
+  if (activeState === 'active') return;
+  if (activeState === 'inactive' && listenerOutput.trim().length === 0) return;
+  if (activeState === 'inactive') throw new Error('Service is inactive but its port is still occupied by another process');
+  throw new Error(`Service must be active or inactive before deployment; current state is ${activeState || 'unknown'}`);
+}
+
 export async function installRelease({
   artifactPath,
   manifestPath = artifactPath ? `${artifactPath}.manifest.json` : undefined,
@@ -186,7 +193,9 @@ async function main() {
   const result = await installRelease({
     ...options,
     preflight: async () => {
-      run('sudo', ['-n', 'systemctl', 'is-active', options.service]);
+      const activeState = run('sudo', ['-n', 'systemctl', 'show', options.service, '-p', 'ActiveState', '--value']).trim();
+      const listenerOutput = run('ss', ['-ltnpH', `sport = :${healthUrl.port}`]);
+      assertServiceStateReady({ activeState, listenerOutput });
       const details = run('sudo', ['-n', 'systemctl', 'show', options.service, '-p', 'WorkingDirectory', '-p', 'ExecStart']);
       const previousRelease = currentTarget(currentRoot);
       if (!previousRelease) throw new Error('A current symlink to an existing release is required for safe rollback');

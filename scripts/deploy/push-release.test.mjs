@@ -77,7 +77,9 @@ test('SSH dry-run preflights service before serial artifact transfer', async () 
   const output = lines.join('\n');
   assert.match(output, /StrictHostKeyChecking=yes/);
   assert.match(output, /BatchMode=yes/);
-  assert.match(output, /systemctl is-active/);
+  assert.match(output, /systemctl show .*ActiveState --value/);
+  assert.match(output, /case \"\$state\" in active/);
+  assert.match(output, /sport = :8790/);
   assert.match(output, /WorkingDirectory=\/opt\/kdk\/current/);
   assert.match(output, /\/opt\/kdk\/current\/dist\/dispatcher\/cli\/index\.js/);
   assert.ok(output.indexOf('systemctl is-active') < output.indexOf('scp'));

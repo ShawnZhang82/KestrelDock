@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { installRelease } from './install-release.mjs';
+import { installRelease, assertServiceStateReady } from './install-release.mjs';
 
 function fixture(t, { version = '0.4.1', targetPlatform = process.platform, targetArch = process.arch } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-installer-test-'));
@@ -146,4 +146,15 @@ test('rejects a broken current symlink before staging a new release', async (t) 
   await assert.rejects(() => installRelease({ ...f, rootDir: root }), /ENOENT/);
   assert.equal(symlinkTarget(root), 'releases/missing');
   assert.equal(fs.existsSync(path.join(root, '.deploy.lock')), false);
+});
+
+
+test('service preflight permits active services and inactive services with a free port', () => {
+  assert.doesNotThrow(() => assertServiceStateReady({ activeState: 'active', listenerOutput: 'LISTEN pid=123' }));
+  assert.doesNotThrow(() => assertServiceStateReady({ activeState: 'inactive', listenerOutput: '' }));
+});
+
+test('service preflight rejects inactive services with an occupied port and failed states', () => {
+  assert.throws(() => assertServiceStateReady({ activeState: 'inactive', listenerOutput: 'LISTEN pid=123' }), /port is still occupied/);
+  assert.throws(() => assertServiceStateReady({ activeState: 'failed', listenerOutput: '' }), /must be active or inactive/);
 });
