@@ -295,6 +295,20 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Acceptance:** complete, queryable execution timeline for local and federated runs; uncertain or unavailable evidence is explicit.
 
+#### P13.3.2 — Trace-indexed cross-run event retrieval
+
+- [x] Add a SQLite expression index over `audit_context.traceId`; preserve `task_events` as the authoritative append-only journal.
+- [x] Add bounded, cursor-paginated trace event retrieval across multiple local run IDs, ordered by global event ID, with `run_id` included per event.
+- [x] Expose the query through MCP `get_trace_events` without changing the existing per-run `get_task_events` contract.
+- [x] Explicitly exclude legacy events without a trace ID; do not infer trace identity from correlation IDs during reads.
+- [x] Verify cross-run aggregation, unrelated-trace exclusion, deterministic pagination, legacy-event exclusion and invalid trace-ID rejection.
+
+**Implementation notes:** the expression index is created idempotently with StateStore schema initialization, so existing databases receive it on open without a table rebuild. This increment is local-node scoped; federated multi-node aggregation and cross-node cursor semantics remain open.
+
+**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `tests/integration/state-store.test.ts`, `tests/integration/role-groups.test.ts`, and this roadmap.
+
+**Verification:** `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups integration suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 #### P13.3.1 — Canonical trace context and federation propagation
 
 <badge>Complete — 2026-12-19</badge>
@@ -310,7 +324,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; `node --test dist/tests/integration/remote-federation.test.js` passed (7 passed, 0 failed); focused dispatcher integration passed (8 passed, 1 platform-specific skip); full `npm test` passed (368 aggregated cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
-**Remaining P13.3 work:** trace-indexed event retrieval across multiple run IDs, trace/timeline views for parent and child Agent/Workflow runs, propagation through every tool/artifact execution path, restart-safe end-to-end timeline guarantees, and broader secret/payload redaction remain open. P13.3 is therefore not complete.
+**Remaining P13.3 work:** federated cross-node trace aggregation and global cursor semantics, trace/timeline views for parent and child Agent/Workflow runs, propagation through every tool/artifact execution path, restart-safe end-to-end timeline guarantees, and broader secret/payload redaction remain open. P13.3 is therefore not complete.
 
 ### P13.4 — Complete P12.4 unified metrics
 
@@ -676,6 +690,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.3.2 trace-indexed cross-run event retrieval — Complete (local node scope) | Added an idempotent SQLite expression index on `audit_context.traceId`, bounded globally ordered cursor retrieval across local run IDs, `run_id` event attribution, MCP `get_trace_events`, and explicit exclusion of legacy events without trace identity; retained existing per-run event API unchanged | `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed | Federated cross-node aggregation/global cursors, parent-child timeline views, tool/artifact propagation, restart-safe timeline guarantees and broader redaction remain open |
 | 2026-12-18 | Roadmap creation | Consolidated unfinished P10.1/P12.2–P12.6 work and proposed P14–P18 Agent + Workflow roadmap on v0.4.7 baseline | Read-only source and roadmap inspection; no code tests run because no implementation changed | Reconcile development nodes; review untracked P12 patch; P10.1 platform blockers remain |
 | 2026-12-18 | Heterogeneous-node Workflow design | Added portable, pool-restricted and node-restricted scopes; single-node/per-stage/multi-node placement; hard requirements versus soft preferences; compatibility preflight, per-stage scheduling, in-scope failover, cross-node artifact transfer and video Workflow node profiles | Read-only structure and content verification; no source code or tests changed | Runtime schema, scheduler integration and node capability evidence are future P15 implementation work |
 | 2026-12-18 | Node Capability Schema planning | Added P13.7 as a shared, versioned capability/evidence model for Agent routing, Workflow placement and fleet scheduling; separated static claims from dynamic telemetry and capability from authorization | Read-only document inspection; no code implementation or tests run | Cross-node capability schema, probes and scheduler integration remain future implementation work |

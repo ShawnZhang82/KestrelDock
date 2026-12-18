@@ -646,6 +646,15 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'get_trace_events',
+      description: 'Read append-only audit events across all local task runs sharing a trace ID, in ascending global event ID order using cursor pagination. Legacy events without trace IDs are excluded.',
+      inputSchema: { type: 'object', required: ['trace_id'], additionalProperties: false, properties: {
+        trace_id: { type: 'string', minLength: 8, maxLength: 96 },
+        after_id: { type: 'integer', minimum: 0, default: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+      } },
+    },
+    {
       name: 'list_tasks',
       description: 'List tasks filtered optionally by batch_id, role, or status.',
       inputSchema: {
@@ -1170,6 +1179,19 @@ export function createKestrelDockMcpServer(
           );
           if (!page) return errorResult('not_found', `Task not found: ${runId}`);
           return jsonText(page);
+        }
+
+        case 'get_trace_events': {
+          const traceId = typeof args['trace_id'] === 'string' ? args['trace_id'] : '';
+          if (!traceId) return errorResult('invalid_request', 'Missing trace_id');
+          try {
+            return jsonText(dispatcher.getTraceEvents(
+              traceId, typeof args['limit'] === 'number' ? args['limit'] : 100,
+              typeof args['after_id'] === 'number' ? args['after_id'] : 0,
+            ));
+          } catch (error) {
+            return errorResult('invalid_request', error instanceof Error ? error.message : 'Invalid trace_id');
+          }
         }
 
         case 'list_tasks': {

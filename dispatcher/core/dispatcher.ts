@@ -1550,6 +1550,19 @@ export class KestrelDockDispatcher {
     return task ? this.formatTaskView(task) : null;
   }
 
+  public getTraceEvents(
+    traceId: string, limit = 100, afterId = 0,
+  ): { trace_id: string; events: Array<{ id: number; run_id: string; ts: string; eventType: string; payload: Record<string, unknown> }>; next_after_id: number; has_more: boolean } {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
+    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
+    const rows = this.stateStore.getTraceEvents(traceId, safeLimit + 1, safeAfterId);
+    const hasMore = rows.length > safeLimit;
+    const events = (hasMore ? rows.slice(0, safeLimit) : rows).map((event) => ({
+      id: event.id, run_id: event.runId, ts: event.ts, eventType: event.eventType, payload: event.payload,
+    }));
+    return { trace_id: traceId, events, next_after_id: events.at(-1)?.id ?? safeAfterId, has_more: hasMore };
+  }
+
   public async getTaskEvents(
     runId: string,
     limit = 100,

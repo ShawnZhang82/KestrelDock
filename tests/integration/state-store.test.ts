@@ -102,6 +102,47 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.ok(events.every((event) => typeof event.ts === 'string'));
   });
 
+  it('queries trace events across runs with stable global cursor pagination and excludes legacy events', () => {
+    const traceId = 'shared-trace-across-runs-123456';
+    const makeTask = (runId: string, taskTraceId = traceId) => store.createTask({
+      runId, batchId: null, role: 'tool_runner', task: 'Trace query test', requestJson: '{}',
+      affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId: taskTraceId, correlationId: `${runId}-correlation`, initiator: 'web_api' as const,
+        initiatorId: 'trace-query-test', originNodeId: 'kdk-hub', parentRunId: null },
+    });
+    makeTask('run_trace_a');
+    store.appendEvent('run_trace_a', 'trace_a_first', { detail: 'a' });
+    makeTask('run_trace_b');
+    store.appendEvent('run_trace_b', 'trace_b_first', { detail: 'b' });
+    makeTask('run_trace_other', 'unrelated-trace-123456');
+    store.appendEvent('run_trace_other', 'unrelated_trace', { detail: 'other trace' });
+    store.createTask({ runId: 'run_trace_legacy', batchId: null, role: 'tool_runner', task: 'Legacy event',
+      requestJson: '{}', affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir });
+    store.appendEvent('run_trace_legacy', 'legacy_without_trace', { legacy: true });
+
+    const all: ReturnType<typeof store.getTraceEvents> = [];
+    let afterId = 0;
+    while (true) {
+      const page = store.getTraceEvents(traceId, 2, afterId);
+      all.push(...page);
+      if (page.length < 2) break;
+      afterId = page.at(-1)!.id;
+    }
+    const eventTypes = all.map((event) => event.eventType);
+    assert.ok(eventTypes.includes('trace_a_first'));
+    assert.ok(eventTypes.includes('trace_b_first'));
+    assert.ok(!eventTypes.includes('unrelated_trace'));
+    assert.ok(!eventTypes.includes('legacy_without_trace'));
+    assert.deepEqual(new Set(all.map((event) => event.runId)), new Set(['run_trace_a', 'run_trace_b']));
+    assert.ok(all.every((event, index) => index === 0 || event.id > all[index - 1]!.id));
+    assert.equal(new Set(all.map((event) => event.id)).size, all.length);
+    assert.ok(all.every((event) => (event.payload['audit_context'] as { traceId?: string })?.traceId === traceId));
+    assert.equal(store.getTraceEvents(traceId, 10, all.at(-1)?.id ?? 0).length, 0);
+    assert.throws(() => store.getTraceEvents('bad'), /Invalid trace ID/);
+  });
+
   it('backfills scoped dedupe keys when upgrading from the P10.4 audit context schema', () => {
     const dbPath = path.join(tmpDir, 'state.sqlite');
     const auditContext = {

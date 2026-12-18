@@ -379,6 +379,8 @@ export class StateStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_events_run_id ON task_events(run_id, id);
+      CREATE INDEX IF NOT EXISTS idx_events_trace_id
+        ON task_events(json_extract(payload_json, '$.audit_context.traceId'), id);
 
       CREATE TABLE IF NOT EXISTS agent_workflows (
         workflow_id TEXT PRIMARY KEY,
@@ -1144,6 +1146,30 @@ export class StateStore {
       ts: r.ts,
       eventType: r.event_type,
       payload: redactSensitiveValue(JSON.parse(r.payload_json)) as Record<string, unknown>,
+    }));
+  }
+
+  /** Read one trace across all local runs in stable global event-ID order. Legacy events without a trace ID are intentionally excluded. */
+  public getTraceEvents(
+    traceId: string,
+    limit = 100,
+    afterId = 0,
+  ): Array<{ id: number; runId: string; ts: string; eventType: string; payload: Record<string, unknown> }> {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/.test(traceId)) {
+      throw new Error('Invalid trace ID');
+    }
+    const safeLimit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(limit) ? limit : 100)));
+    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
+    const rows = this.db.prepare(
+      `SELECT id, run_id, ts, event_type, payload_json FROM task_events
+       WHERE json_extract(payload_json, '$.audit_context.traceId') = ? AND id > ?
+       ORDER BY id ASC LIMIT ?`,
+    ).all(traceId, safeAfterId, safeLimit) as unknown as Array<{
+      id: number; run_id: string; ts: string; event_type: string; payload_json: string;
+    }>;
+    return rows.map((row) => ({
+      id: Number(row.id), runId: row.run_id, ts: row.ts, eventType: row.event_type,
+      payload: redactSensitiveValue(JSON.parse(row.payload_json)) as Record<string, unknown>,
     }));
   }
 
