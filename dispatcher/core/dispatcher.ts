@@ -1550,26 +1550,201 @@ export class KestrelDockDispatcher {
     return task ? this.formatTaskView(task) : null;
   }
 
-  public getTraceTimeline(traceId: string, limit = 100, afterId = 0) {
-    const runRows = this.stateStore.getTraceRuns(traceId, 501);
-    const runsTruncated = runRows.length > 500;
-    const runs = (runsTruncated ? runRows.slice(0, 500) : runRows).map((run) => ({
-      run_id: run.runId,
-      parent_run_id: run.parentRunId,
-      kind: run.workflowNodeId ? 'workflow_node' : run.agentId ? 'agent' : run.workflowId ? 'workflow' : run.parentRunId ? 'child_task' : 'root',
-      role: run.role,
-      status: run.status,
-      created_at: run.createdAt,
-      started_at: run.startedAt,
-      finished_at: run.finishedAt,
-      workflow_id: run.workflowId,
-      workflow_node_id: run.workflowNodeId,
-      agent_id: run.agentId,
-    }));
-    const runIds = new Set(runs.map((run) => run.run_id));
-    const rootRunIds = runs.filter((run) => !run.parent_run_id || !runIds.has(run.parent_run_id)).map((run) => run.run_id);
-    const eventPage = this.getTraceEvents(traceId, limit, afterId);
-    return { ...eventPage, runs, root_run_ids: rootRunIds, runs_truncated: runsTruncated };
+  public async getTraceTimeline(
+    traceId: string,
+    limit = 100,
+    afterId = 0,
+    cursor?: string,
+    includeFederated = true,
+  ) {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
+    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
+    const localNodeId = this.nodeFederation.localNodeId;
+    const configuredNodes = includeFederated ? this.nodeFederation.listNodes() : [];
+    const enabledNodes = configuredNodes.filter((node) => node.enabled).sort((a, b) => a.id.localeCompare(b.id));
+    const disabledNodes = configuredNodes.filter((node) => !node.enabled).map((node) => node.id).sort();
+    const nodeIds = [localNodeId, ...enabledNodes.map((node) => node.id)].sort();
+    const afterByNode: Record<string, number> = Object.fromEntries(nodeIds.map((id) => [id, 0]));
+
+    if (cursor) {
+      if (!includeFederated) throw new Error('Federated trace cursor is not valid in local-only mode');
+      try {
+        if (cursor.length > 8192) throw new Error('cursor too large');
+        const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+          version?: number; node_ids?: unknown; after_by_node?: unknown;
+        };
+        if (decoded.version !== 1 || !Array.isArray(decoded.node_ids) || !decoded.after_by_node || typeof decoded.after_by_node !== 'object') {
+          throw new Error('invalid cursor shape');
+        }
+        const cursorNodeIds = decoded.node_ids.filter((value): value is string => typeof value === 'string').sort();
+        if (cursorNodeIds.length !== nodeIds.length || cursorNodeIds.some((id, index) => id !== nodeIds[index])) {
+          throw new Error('node topology changed');
+        }
+        const offsets = decoded.after_by_node as Record<string, unknown>;
+        if (Object.keys(offsets).sort().some((id, index) => id !== nodeIds[index]) || Object.keys(offsets).length !== nodeIds.length) {
+          throw new Error('invalid cursor offsets');
+        }
+        for (const id of nodeIds) {
+          const value = offsets[id];
+          if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('invalid cursor offset');
+          afterByNode[id] = value;
+        }
+      } catch {
+        throw new Error('Invalid or stale trace cursor; restart the timeline query');
+      }
+    } else {
+      afterByNode[localNodeId] = safeAfterId;
+    }
+
+    const localRunRows = this.stateStore.getTraceRuns(traceId, 501);
+    const localRunsTruncated = localRunRows.length > 500;
+    const localRunIds = new Set(localRunRows.slice(0, 500).map((run) => run.runId));
+    const localRuns = localRunRows.slice(0, 500).map((run) => {
+      const parentNodeId = run.parentRunId
+        ? (localRunIds.has(run.parentRunId) ? localNodeId : run.originNodeId && run.originNodeId !== localNodeId ? run.originNodeId : null)
+        : null;
+      const parentRunId = run.parentRunId && parentNodeId && parentNodeId !== localNodeId
+        ? encodeFederatedRunId(parentNodeId, run.parentRunId)
+        : run.parentRunId;
+      return {
+        run_id: run.runId, node_id: localNodeId, parent_run_id: parentRunId, parent_node_id: parentNodeId,
+        origin_node_id: run.originNodeId,
+        kind: run.workflowNodeId ? 'workflow_node' : run.agentId ? 'agent' : run.workflowId ? 'workflow' : run.parentRunId ? 'child_task' : 'root',
+        role: run.role, status: run.status, created_at: run.createdAt, started_at: run.startedAt,
+        finished_at: run.finishedAt, workflow_id: run.workflowId, workflow_node_id: run.workflowNodeId, agent_id: run.agentId,
+      };
+    });
+
+    const localRows = this.stateStore.getTraceEvents(traceId, safeLimit + 1, afterByNode[localNodeId] ?? 0);
+    const localHasMore = localRows.length > safeLimit;
+    type TimelineEvent = { id: number; event_key: string; node_id: string; run_id: string; ts: string; eventType: string; payload: Record<string, unknown> };
+    const eventPages = new Map<string, TimelineEvent[]>();
+    eventPages.set(localNodeId, localRows.slice(0, safeLimit).map((event) => ({
+      id: event.id, event_key: `${localNodeId}:${event.id}`, node_id: localNodeId, run_id: event.runId,
+      ts: event.ts, eventType: event.eventType, payload: event.payload,
+    })).sort((a, b) => a.id - b.id));
+    let hasMoreFromSource = localHasMore;
+    let remoteRunsTruncated = false;
+    const failures: Array<{ node_id: string; status: 'offline' | 'invalid_telemetry' | 'query_failed'; message: string }> = [];
+    const queriedNodes: string[] = [];
+    const remoteRuns: Array<Record<string, unknown>> = [];
+
+    if (includeFederated && enabledNodes.length > 0) {
+      let probes: NodeProbeResult[] = [];
+      try {
+        probes = await this.nodeFederation.probeAllNodes({ forceRefresh: true, enabledOnly: true });
+      } catch {
+        for (const node of enabledNodes) failures.push({ node_id: node.id, status: 'offline', message: 'Node health probe failed' });
+      }
+      const probeById = new Map(probes.map((probe) => [probe.node.id, probe]));
+      const remoteResults = await Promise.all(enabledNodes.map(async (node) => {
+        const probe = probeById.get(node.id);
+        if (!probe || !probe.online) {
+          return { nodeId: node.id, failure: { node_id: node.id, status: 'offline' as const, message: 'Node is unavailable' } };
+        }
+        if (probe.healthTelemetryInvalid === true) {
+          return { nodeId: node.id, failure: { node_id: node.id, status: 'invalid_telemetry' as const, message: 'Node health telemetry is invalid' } };
+        }
+        try {
+          const remote = await this.nodeFederation.callRemoteMcpTool<{
+            events: Array<{ id: number; run_id: string; ts: string; eventType: string; payload: Record<string, unknown> }>;
+            runs: Array<Record<string, unknown>>; has_more?: boolean; runs_truncated?: boolean;
+          }>(node.id, 'get_trace_timeline', {
+            trace_id: traceId, limit: safeLimit, after_id: afterByNode[node.id] ?? 0, include_federated: false,
+          });
+          if (!Array.isArray(remote.events) || !Array.isArray(remote.runs)) throw new Error('Invalid remote timeline response');
+          return { nodeId: node.id, remote };
+        } catch {
+          return { nodeId: node.id, failure: { node_id: node.id, status: 'query_failed' as const, message: 'Remote trace query failed or is unsupported' } };
+        }
+      }));
+
+      for (const result of remoteResults) {
+        if ('failure' in result && result.failure) {
+          failures.push(result.failure);
+          continue;
+        }
+        if (!('remote' in result) || !result.remote || !Array.isArray(result.remote.events) || !Array.isArray(result.remote.runs)) {
+          failures.push({ node_id: result.nodeId, status: 'query_failed', message: 'Remote trace response is invalid' });
+          continue;
+        }
+        queriedNodes.push(result.nodeId);
+        const remote = result.remote;
+        hasMoreFromSource ||= remote.has_more === true;
+        remoteRunsTruncated ||= remote.runs_truncated === true;
+        const remoteRunIds = new Set(remote.runs.map((run) => typeof run['run_id'] === 'string' ? run['run_id'] as string : ''));
+        for (const run of remote.runs) {
+          const rawRunId = typeof run['run_id'] === 'string' ? run['run_id'] : '';
+          if (!rawRunId) continue;
+          const rawParentId = typeof run['parent_run_id'] === 'string' ? run['parent_run_id'] : null;
+          const originNodeId = typeof run['origin_node_id'] === 'string' ? run['origin_node_id'] : null;
+          const parsedParent = rawParentId ? parseFederatedRunId(rawParentId) : null;
+          const parentNodeId = !rawParentId ? null : parsedParent?.nodeId
+            ?? (remoteRunIds.has(rawParentId) ? result.nodeId : originNodeId && originNodeId !== result.nodeId ? originNodeId : null);
+          const parentRunId = !rawParentId ? null : parsedParent ? rawParentId
+            : parentNodeId === localNodeId ? rawParentId
+              : parentNodeId ? encodeFederatedRunId(parentNodeId, rawParentId) : rawParentId;
+          remoteRuns.push({ ...run, run_id: encodeFederatedRunId(result.nodeId, rawRunId), node_id: result.nodeId,
+            parent_run_id: parentRunId, parent_node_id: parentNodeId });
+        }
+        const page = remote.events
+          .filter((event) => Number.isSafeInteger(event.id) && typeof event.run_id === 'string' && typeof event.ts === 'string')
+          .map((event) => ({ ...event, event_key: `${result.nodeId}:${event.id}`, node_id: result.nodeId,
+            run_id: encodeFederatedRunId(result.nodeId, event.run_id) }))
+          .sort((a, b) => a.id - b.id);
+        eventPages.set(result.nodeId, page);
+      }
+    }
+
+    // K-way merge the node-local ID-ordered pages. This preserves a prefix per
+    // node, so advancing each vector-cursor offset cannot skip a prefetched row.
+    const pagePositions = new Map<string, number>(nodeIds.map((id) => [id, 0]));
+    const events: TimelineEvent[] = [];
+    const fetchedEventCount = Array.from(eventPages.values()).reduce((sum, page) => sum + page.length, 0);
+    while (events.length < safeLimit) {
+      let next: TimelineEvent | undefined;
+      for (const nodeId of nodeIds) {
+        const candidate = eventPages.get(nodeId)?.[pagePositions.get(nodeId) ?? 0];
+        if (!candidate) continue;
+        if (!next || candidate.ts.localeCompare(next.ts) < 0
+          || (candidate.ts === next.ts && (candidate.node_id.localeCompare(next.node_id) < 0
+            || (candidate.node_id === next.node_id && candidate.id < next.id)))) next = candidate;
+      }
+      if (!next) break;
+      events.push(next);
+      pagePositions.set(next.node_id, (pagePositions.get(next.node_id) ?? 0) + 1);
+    }
+    const nextOffsets = { ...afterByNode };
+    for (const event of events) nextOffsets[event.node_id] = Math.max(nextOffsets[event.node_id] ?? 0, event.id);
+    const hasMore = fetchedEventCount > events.length || hasMoreFromSource || failures.length > 0;
+    const nextCursor = hasMore && includeFederated
+      ? Buffer.from(JSON.stringify({ version: 1, node_ids: nodeIds, after_by_node: nextOffsets })).toString('base64url')
+      : null;
+
+    const allRuns = [...localRuns, ...remoteRuns];
+    const allRunIds = new Set(allRuns.map((run) => run['run_id'] as string));
+    const rootRunIds = allRuns.filter((run) => {
+      const parent = typeof run['parent_run_id'] === 'string' ? run['parent_run_id'] : null;
+      return !parent || !allRunIds.has(parent);
+    }).map((run) => run['run_id'] as string);
+
+    return {
+      trace_id: traceId,
+      events,
+      runs: allRuns,
+      root_run_ids: rootRunIds,
+      runs_truncated: localRunsTruncated || remoteRunsTruncated,
+      next_after_id: nextOffsets[localNodeId] ?? safeAfterId,
+      next_cursor: nextCursor,
+      has_more: hasMore,
+      coverage: {
+        complete: failures.length === 0 && disabledNodes.length === 0,
+        local_node_id: localNodeId,
+        queried_nodes: queriedNodes,
+        failures,
+        disabled_nodes: disabledNodes,
+      },
+    };
   }
 
   public getTraceEvents(

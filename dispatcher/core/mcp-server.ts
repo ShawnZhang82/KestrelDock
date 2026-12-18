@@ -660,6 +660,8 @@ export function buildMcpToolDefinitions(
       inputSchema: { type: 'object', required: ['trace_id'], additionalProperties: false, properties: {
         trace_id: { type: 'string', minLength: 8, maxLength: 96 },
         after_id: { type: 'integer', minimum: 0, default: 0 },
+        cursor: { type: 'string', maxLength: 8192 },
+        include_federated: { type: 'boolean', default: true },
         limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
       } },
     },
@@ -1207,9 +1209,11 @@ export function createKestrelDockMcpServer(
           const traceId = typeof args['trace_id'] === 'string' ? args['trace_id'] : '';
           if (!traceId) return errorResult('invalid_request', 'Missing trace_id');
           try {
-            return jsonText(dispatcher.getTraceTimeline(
+            return jsonText(await dispatcher.getTraceTimeline(
               traceId, typeof args['limit'] === 'number' ? args['limit'] : 100,
               typeof args['after_id'] === 'number' ? args['after_id'] : 0,
+              typeof args['cursor'] === 'string' ? args['cursor'] : undefined,
+              args['include_federated'] !== false,
             ));
           } catch (error) {
             return errorResult('invalid_request', error instanceof Error ? error.message : 'Invalid trace_id');

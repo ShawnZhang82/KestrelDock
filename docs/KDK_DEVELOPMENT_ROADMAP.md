@@ -309,6 +309,20 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups integration suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+#### P13.3.6 — Federated trace timeline aggregation
+
+- [x] Query each enabled peer through its authenticated MCP endpoint without recursive fanout.
+- [x] Merge local and remote trace events with deterministic timestamp/node/event ordering and node-qualified run/event identities.
+- [x] Add an opaque vector cursor so each node advances independently without skipping prefetched events.
+- [x] Probe enabled nodes before querying; report offline, invalid-telemetry, unsupported and failed peers as incomplete coverage rather than empty success.
+- [x] Preserve parent-node references using trusted origin-node metadata and reject stale cursors when enabled-node topology changes.
+
+**Implementation notes:** remote queries use `include_federated:false` to avoid recursive mesh fanout. Cursor offsets are per node; a deterministic k-way merge orders node-local ID-sorted pages by timestamp/node/event ID while preserving each node's ID prefix, preventing cursor skips even when clocks differ. Unavailable peers mark `coverage.complete=false` and keep `has_more=true` so the same cursor can be retried after recovery. Disabled peers are reported separately and excluded from the cursor topology; enabling/disabling a peer invalidates the old cursor and requires a fresh query.
+
+**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `tests/integration/remote-federation.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused remote-federation, Web, StateStore and role-groups suites passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 #### P13.3.5 — Restart-safe trace timeline persistence
 
 - [x] Verify trace-indexed run metadata and parent/child relationships survive StateStore close/reopen on the same SQLite database.
@@ -364,7 +378,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; `node --test dist/tests/integration/remote-federation.test.js` passed (7 passed, 0 failed); focused dispatcher integration passed (8 passed, 1 platform-specific skip); full `npm test` passed (368 aggregated cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
-**Remaining P13.3 work:** federated cross-node trace aggregation and global cursor semantics, power-loss/filesystem fault-injection guarantees beyond process close/reopen, and broader secret/payload redaction remain open. Local parent/child Agent/Workflow timelines, tool/artifact event lineage and process-level restart persistence are covered by P13.3.2–P13.3.5. P13.3 is therefore not complete.
+**Remaining P13.3 work:** power-loss/filesystem fault-injection guarantees beyond process close/reopen, and broader secret/payload redaction remain open. Local and federated parent/child Agent/Workflow timelines, per-node global cursors, tool/artifact event lineage and process-level restart persistence are covered by P13.3.2–P13.3.6. P13.3 is therefore not complete.
 
 ### P13.4 — Complete P12.4 unified metrics
 
@@ -730,6 +744,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.3.6 federated trace timeline aggregation — Complete | Added authenticated fanout to enabled peers, local-only peer queries to prevent recursive mesh calls, deterministic k-way event merge preserving per-node cursor prefixes, opaque topology-bound vector cursors, node-qualified run/event IDs and explicit partial-coverage reporting for offline/invalid/unsupported peers; verified two-node pagination and recovery after one peer outage | `npm run build` and `npm run typecheck` passed; focused remote-federation, Web, StateStore and role-groups suites passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection and broader secret/payload redaction remain open |
 | 2026-12-19 | P13.3.5 restart-safe trace timeline persistence — Complete (process close/reopen) | Added regression coverage proving indexed run hierarchy, event IDs/order, cursor continuation and per-run JSONL mirror counts remain stable after closing and reopening the same SQLite store | `npm run build` and `npm run typecheck` passed; focused StateStore suite passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection and federated multi-node recovery remain open |
 | 2026-12-19 | P13.3.4 tool and artifact trace evidence hardening — Complete | Adapter-originated tool events retain immutable task trace context; successful artifact writes now emit metadata-only `artifact_written` events with worker attribution, checksum and size; artifact content stays out of the event journal and existing on-disk redaction remains in force | `npm run build` and `npm run typecheck` passed; focused StateStore, Dispatcher and RunAssetRegistry tests passed; full `npm test` passed (371 aggregated cases: 369 passed, 0 failed, 2 skipped); `git diff --check` passed | Federated artifact lineage, restart-safe trace guarantees and broader payload-redaction review remain open |
 | 2026-12-19 | P13.3.3 parent/child Agent and Workflow trace timeline — Complete (local node scope) | Added indexed, bounded task-run metadata lookup from trusted audit context; exposed parent-run, Agent, Workflow and Workflow-node relationships plus cursor-paginated events through Web `GET /api/traces/:traceId/timeline` and MCP `get_trace_timeline`; task prompts/request bodies/results are not selected or returned | `npm run build` and `npm run typecheck` passed; focused StateStore, role-groups and Web suites passed; full `npm test` passed (370 aggregated cases: 368 passed, 0 failed, 2 skipped); `git diff --check` passed | Cross-node hierarchy stitching remains open alongside broader P13.3 federated trace and end-to-end guarantees |

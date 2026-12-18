@@ -1155,7 +1155,7 @@ export class StateStore {
   /** Return bounded, non-prompt run metadata for the parent/child timeline of a trace. */
   public getTraceRuns(traceId: string, limit = 500): Array<{
     runId: string; role: string; status: string; createdAt: string; startedAt: string | null; finishedAt: string | null;
-    parentRunId: string | null; workflowId: string | null; workflowNodeId: string | null; agentId: string | null;
+    parentRunId: string | null; workflowId: string | null; workflowNodeId: string | null; agentId: string | null; originNodeId: string | null;
   }> {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/.test(traceId)) throw new Error('Invalid trace ID');
     const safeLimit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(limit) ? limit : 500)));
@@ -1164,18 +1164,19 @@ export class StateStore {
         json_extract(audit_context_json, '$.parentRunId') AS parent_run_id,
         json_extract(audit_context_json, '$.workflowId') AS workflow_id,
         json_extract(audit_context_json, '$.workflowNodeId') AS workflow_node_id,
-        json_extract(audit_context_json, '$.agentId') AS agent_id
+        json_extract(audit_context_json, '$.agentId') AS agent_id,
+        json_extract(audit_context_json, '$.originNodeId') AS origin_node_id
       FROM tasks
       WHERE json_extract(audit_context_json, '$.traceId') = ?
       ORDER BY created_at ASC, run_id ASC LIMIT ?
     `).all(traceId, safeLimit) as unknown as Array<{
       run_id: string; role: string; status: string; created_at: string; started_at: string | null; finished_at: string | null;
-      parent_run_id: string | null; workflow_id: string | null; workflow_node_id: string | null; agent_id: string | null;
+      parent_run_id: string | null; workflow_id: string | null; workflow_node_id: string | null; agent_id: string | null; origin_node_id: string | null;
     }>;
     return rows.map((row) => ({
       runId: row.run_id, role: row.role, status: row.status, createdAt: row.created_at,
       startedAt: row.started_at, finishedAt: row.finished_at, parentRunId: row.parent_run_id,
-      workflowId: row.workflow_id, workflowNodeId: row.workflow_node_id, agentId: row.agent_id,
+      workflowId: row.workflow_id, workflowNodeId: row.workflow_node_id, agentId: row.agent_id, originNodeId: row.origin_node_id,
     }));
   }
 

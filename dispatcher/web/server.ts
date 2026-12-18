@@ -1459,8 +1459,9 @@ export class KestrelDockWebServer {
         const traceId = decodeURIComponent(traceTimelineMatch[1]);
         const limit = Number(url.searchParams.get('limit') ?? '100');
         const afterId = Number(url.searchParams.get('after_id') ?? '0');
+        const cursor = url.searchParams.get('cursor') ?? undefined;
         try {
-          sendJson(res, 200, this.dispatcher.getTraceTimeline(traceId, limit, afterId));
+          sendJson(res, 200, await this.dispatcher.getTraceTimeline(traceId, limit, afterId, cursor));
         } catch (error) {
           sendJson(res, 400, { error: { code: 'invalid_trace_id', message: error instanceof Error ? error.message : 'Invalid trace ID' } });
         }

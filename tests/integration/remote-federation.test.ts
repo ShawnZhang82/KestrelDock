@@ -499,6 +499,36 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
         && (event.payload['audit_context'] as Record<string, unknown> | undefined)?.['agentId'] === remoteAgent.id,
     ));
 
+    const cloudTraceView = await coord.dispatchTask({
+      role: 'office/gworkspace_assistant', target_node: 'cloud-b',
+      task: 'Prepare a cloud review note for the same distributed trace', wait_seconds: 10,
+    }, {
+      auditContext: {
+        traceId: 'trace-coord-2026-12-18', correlationId: 'coord-cloud-trace-2026-12-18',
+        initiator: 'web_api', initiatorId: 'coord-dashboard-test',
+        originNodeId: coord.nodeFederation.localNodeId, parentRunId: 'parent-run-cloud-001',
+        workflowId: 'wf_release_001', workflowNodeId: 'cloud_review',
+      },
+    });
+    assert.equal(cloudTraceView.status, 'succeeded');
+
+    const federatedTracePage = await coord.getTraceTimeline('trace-coord-2026-12-18', 3);
+    assert.equal(federatedTracePage.coverage.complete, true);
+    assert.ok(federatedTracePage.coverage.queried_nodes.includes('gpu-a'));
+    assert.ok(federatedTracePage.events.length > 0 && federatedTracePage.events.length <= 3);
+    assert.ok(federatedTracePage.events.every((event) => ['gpu-a', 'cloud-b'].includes(event.node_id)));
+    assert.ok(federatedTracePage.events.some((event) => event.run_id === remoteView.run_id));
+    assert.ok(federatedTracePage.runs.some((run) => run['run_id'] === cloudTraceView.run_id));
+    assert.ok(federatedTracePage.runs.some((run) => run['node_id'] === 'gpu-a'));
+    assert.ok(federatedTracePage.runs.some((run) => run['node_id'] === 'cloud-b'));
+    assert.ok(federatedTracePage.next_cursor, 'federated trace pagination must return an opaque vector cursor');
+    await assert.rejects(() => coord.getTraceTimeline('trace-coord-2026-12-18', 3, 0, 'malformed-cursor'), /Invalid or stale trace cursor/);
+    const federatedRun = federatedTracePage.runs.find((run) => run['run_id'] === remoteView.run_id);
+    assert.equal(federatedRun?.['node_id'], 'gpu-a');
+    assert.equal(federatedRun?.['parent_node_id'], coord.nodeFederation.localNodeId);
+    const lastTraceIds = new Map<string, number>();
+    for (const event of federatedTracePage.events) lastTraceIds.set(event.node_id, Math.max(lastTraceIds.get(event.node_id) ?? 0, event.id));
+
     const fetched = await coord.getTaskAsync(remoteView.run_id);
     assert.equal(fetched?.run_id, remoteView.run_id);
     assert.equal(fetched?.status, 'succeeded');
@@ -531,6 +561,16 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
       'an offline peer must fail with a transport error, not a synthetic empty event page',
     );
 
+    const offlineTracePage = await coord.getTraceTimeline(
+      'trace-coord-2026-12-18', 3, 0, federatedTracePage.next_cursor!,
+    );
+    assert.equal(offlineTracePage.coverage.complete, false);
+    assert.ok(offlineTracePage.coverage.failures.some((failure) => failure.node_id === 'gpu-a'));
+    assert.ok(offlineTracePage.coverage.queried_nodes.includes('cloud-b'));
+    assert.equal(offlineTracePage.has_more, true);
+    for (const event of offlineTracePage.events) lastTraceIds.set(event.node_id, Math.max(lastTraceIds.get(event.node_id) ?? 0, event.id));
+    const acknowledgedTraceEventKeys = new Set([...federatedTracePage.events, ...offlineTracePage.events].map((event) => event.event_key));
+
     const recoveredSrvA = new KestrelDockRemoteServer(dispA, {
       host: '127.0.0.1',
       port: 0,
@@ -549,6 +589,15 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
       default_workspace: wsA,
       tags: ['nvidia', 'vllm'],
     });
+
+    const recoveredTracePage = await coord.getTraceTimeline(
+      'trace-coord-2026-12-18', 3, 0, offlineTracePage.next_cursor!,
+    );
+    assert.equal(recoveredTracePage.coverage.complete, true);
+    assert.ok(recoveredTracePage.events.every((event) => ['gpu-a', 'cloud-b'].includes(event.node_id)));
+    assert.ok(recoveredTracePage.events.every((event) => event.id > (lastTraceIds.get(event.node_id) ?? 0)));
+    assert.equal(new Set(recoveredTracePage.events.map((event) => event.event_key)).size, recoveredTracePage.events.length);
+    assert.ok(!recoveredTracePage.events.some((event) => acknowledgedTraceEventKeys.has(event.event_key)));
 
     const resumedEvents: Array<{ id: number; eventType: string }> = [];
     let resumeAfterId = acknowledgedCursor;
