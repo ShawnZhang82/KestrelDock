@@ -14,6 +14,15 @@ export const NODE_CAPABILITY_EVIDENCE_SOURCES = [
 ] as const;
 export type NodeCapabilityEvidenceSource = (typeof NODE_CAPABILITY_EVIDENCE_SOURCES)[number];
 
+/** Provenance rules prevent declarations from being promoted to runtime verification. */
+export const NODE_CAPABILITY_EVIDENCE_SOURCE_RULES = {
+  declared: ['configuration', 'federation_claim'],
+  probed: ['node_probe', 'worker_health', 'backend_health', 'tool_discovery', 'scheduler', 'storage_probe'],
+  verified: ['verification_probe'],
+  unsupported: ['node_probe', 'tool_discovery', 'verification_probe'],
+  unknown: NODE_CAPABILITY_EVIDENCE_SOURCES,
+} as const satisfies Record<NodeCapabilityEvidenceState, readonly NodeCapabilityEvidenceSource[]>;
+
 export const NODE_CAPABILITY_UNITS = [
   'none', 'count', 'bytes', 'cores', 'percent', 'milliseconds', 'seconds',
   'bytes_per_second', 'tokens_per_second', 'load_average', 'celsius',
@@ -150,6 +159,16 @@ function isCapabilityValue(value: unknown): value is NodeCapabilityValue {
   return false;
 }
 
+function isValidEvidenceSemantics(
+  state: NodeCapabilityEvidenceState,
+  source: NodeCapabilityEvidenceSource,
+  reasonCode: unknown,
+): boolean {
+  if (!(NODE_CAPABILITY_EVIDENCE_SOURCE_RULES[state] as readonly string[]).includes(source)) return false;
+  if (state === 'unknown' || state === 'unsupported') return typeof reasonCode === 'string' && SAFE_REASON_CODE.test(reasonCode);
+  return reasonCode === undefined || (typeof reasonCode === 'string' && SAFE_REASON_CODE.test(reasonCode));
+}
+
 /** Shape validation only; callers must separately check freshness and authorization. */
 export function validateNodeCapabilitySnapshotV1(value: unknown): value is NodeCapabilitySnapshotV1 {
   if (!isRecord(value) || !hasOnlyKeys(value, [
@@ -204,6 +223,8 @@ export function validateNodeCapabilitySnapshotV1(value: unknown): value is NodeC
       && (typeof evidence['reasonCode'] !== 'string' || !SAFE_REASON_CODE.test(evidence['reasonCode']))) return false;
 
     const state = evidence['state'] as NodeCapabilityEvidenceState;
+    const source = evidence['source'] as NodeCapabilityEvidenceSource;
+    if (!isValidEvidenceSemantics(state, source, evidence['reasonCode'])) return false;
     if ((state === 'unknown' || state === 'unsupported') && factValue['value'] !== undefined) return false;
     if (state !== 'unknown' && state !== 'unsupported'
       && (factValue['value'] === undefined || !isCapabilityValue(factValue['value']))) return false;

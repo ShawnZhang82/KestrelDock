@@ -144,4 +144,30 @@ describe('NodeCapabilitySnapshotV1 contract', () => {
     assert.equal(validateNodeCapabilitySnapshotV1(unknownKey), false);
   });
 
+  it('keeps declarations, probes and verification evidence distinct', () => {
+    const declaredAsVerified = validSnapshot();
+    declaredAsVerified.capabilities[2]!.evidence.source = 'verification_probe';
+    assert.equal(validateNodeCapabilitySnapshotV1(declaredAsVerified), false);
+
+    const configAsProbe = validSnapshot();
+    configAsProbe.capabilities[0]!.evidence.source = 'configuration';
+    assert.equal(validateNodeCapabilitySnapshotV1(configAsProbe), false);
+
+    const configAsVerified = validSnapshot();
+    configAsVerified.capabilities[1]!.evidence.source = 'configuration';
+    assert.equal(validateNodeCapabilitySnapshotV1(configAsVerified), false);
+
+    const missingUnknownReason = validSnapshot();
+    delete missingUnknownReason.capabilities[3]!.evidence.reasonCode;
+    assert.equal(validateNodeCapabilitySnapshotV1(missingUnknownReason), false);
+
+    const missingUnsupportedReason = validSnapshot();
+    delete missingUnsupportedReason.capabilities[4]!.evidence.reasonCode;
+    assert.equal(validateNodeCapabilitySnapshotV1(missingUnsupportedReason), false);
+
+    const remoteUnknown = validSnapshot();
+    remoteUnknown.capabilities[3]!.evidence.source = 'federation_peer';
+    assert.equal(validateNodeCapabilitySnapshotV1(remoteUnknown), true);
+  });
+
 });
