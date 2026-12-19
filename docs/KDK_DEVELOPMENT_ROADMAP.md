@@ -609,6 +609,22 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Added transition-based node health and administrative enable/disable events to the normalized operations journal.
 
+#### P13.5.5 — Backend availability transition events
+
+- [x] Add indexed latest-event lookup by resource so backend state can be reconstructed after process restart.
+- [x] Observe `BackendHealth` snapshots from `Dispatcher.getStatus` and emit only first-unavailable, healthy-to-unavailable and unavailable-to-recovered transitions.
+- [x] Reuse the latest persisted backend event to suppress duplicate unavailable events and preserve recovery semantics across restart.
+- [x] Store only backend resource identity and allowlisted driver code; omit base URLs, API keys, model names, latency and error text.
+- [x] Verify down/down/up/up emits exactly unavailable/recovered and latest-event lookup returns the persisted final state.
+
+**Implementation notes:** backend transitions are sampled when `getStatus` performs health checks; this increment does not introduce a separate polling loop. Event persistence is best-effort and failed writes leave the prior state eligible for retry.
+
+**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `tests/unit/state-store-operations-events.test.ts`, `tests/integration/dispatcher.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused Dispatcher and StateStore operations-event suites passed; full `npm test` passed (400 aggregated cases: 398 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added persistent, transition-based backend availability and recovery events with restart-aware deduplication.
+
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [ ] Add diagnostic bundle generation with secret redaction and bounded size.

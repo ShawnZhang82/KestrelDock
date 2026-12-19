@@ -1438,6 +1438,22 @@ export class StateStore {
     }
   }
 
+  public getLatestOperationsEventByResource(
+    resourceKind: OperationsEventQuery['resourceKind'],
+    resourceId: string,
+  ): StoredOperationsEvent | null {
+    if (typeof resourceKind !== 'string' || !OPERATIONS_RESOURCE_KINDS.includes(resourceKind)
+      || !OPERATIONS_EVENT_SAFE_ID.test(resourceId)) throw new RangeError('Invalid operations event resource lookup');
+    const row = this.db.prepare(`
+      SELECT id, event_json FROM operations_events
+      WHERE resource_kind = ? AND resource_id = ? ORDER BY id DESC LIMIT 1
+    `).get(resourceKind, resourceId) as { id: number; event_json: string } | undefined;
+    if (!row) return null;
+    const event = validateOperationsEventV1(JSON.parse(row.event_json));
+    if (!event) throw new Error(`Stored operations event ${row.id} failed schema validation`);
+    return { id: Number(row.id), event };
+  }
+
   public getOperationsEventCount(): number {
     const row = this.db.prepare('SELECT event_count FROM operations_event_state WHERE id = 1').get() as { event_count: number } | undefined;
     return Number(row?.event_count ?? 0);

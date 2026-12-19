@@ -351,6 +351,41 @@ describe('KestrelDockDispatcher integration', () => {
     } finally {
       dispatcher.adapters.set('tool_worker', originalToolAdapter);
     }
+    const previousBackends = new Map(dispatcher.backends);
+    let backendOk = false;
+    dispatcher.backends.clear();
+    dispatcher.backends.set('event_test_backend', {
+      name: 'event_test_backend', driver: 'openai_compat', baseUrl: 'https://secret-backend.invalid/v1',
+      apiKey: 'secret-api-key', isLocal: true,
+      capabilities: { continuous_batching: false, prefix_cache: 'none', dynamic_lora: false, native_grammar: false },
+      healthCheck: async () => ({
+        ok: backendOk, backend: 'event_test_backend', driver: 'openai_compat',
+        baseUrl: 'https://secret-backend.invalid/v1', latencyMs: 4, models: ['private-model'],
+        ...(!backendOk ? { error: 'private backend error details' } : {}),
+      }),
+      chatCompletion: async () => { throw new Error('not used in health event test'); },
+    });
+    try {
+      await dispatcher.getStatus(); // first unhealthy observation
+      await dispatcher.getStatus(); // unchanged: no duplicate event
+      (dispatcher as unknown as { backendHealthStates: Map<string, boolean> }).backendHealthStates.clear();
+      backendOk = true;
+      await dispatcher.getStatus(); // simulated restart: recover previous state from persisted event
+      await dispatcher.getStatus(); // unchanged: no duplicate event
+      const backendEvents = dispatcher.stateStore.listOperationsEvents({
+        category: 'backend', resourceKind: 'backend', resourceId: 'event_test_backend', limit: 20,
+      }).items;
+      assert.deepEqual(backendEvents.map((item) => item.event.eventType), ['backend.unavailable', 'backend.recovered']);
+      assert.deepEqual(backendEvents[0]?.event.details, { backendCode: 'openai_compat' });
+      assert.equal(JSON.stringify(backendEvents).includes('secret-backend.invalid'), false);
+      assert.equal(JSON.stringify(backendEvents).includes('secret-api-key'), false);
+      assert.equal(JSON.stringify(backendEvents).includes('private backend error details'), false);
+      assert.equal(JSON.stringify(backendEvents).includes('private-model'), false);
+      assert.equal(dispatcher.stateStore.getLatestOperationsEventByResource('backend', 'event_test_backend')?.event.eventType, 'backend.recovered');
+    } finally {
+      dispatcher.backends.clear();
+      for (const [id, backend] of previousBackends) dispatcher.backends.set(id, backend);
+    }
   });
 
   it('orchestrates a bounded Agent DAG and hands completed dependency results to downstream nodes', async () => {

@@ -346,6 +346,7 @@ export class KestrelDockDispatcher {
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private readonly activeAgentWorkflowRuns = new Map<string, Promise<void>>();
   private readonly cancelledAgentWorkflows = new Set<string>();
+  private readonly backendHealthStates = new Map<string, boolean>();
   private recoveredRunIds: string[] = [];
   private closed = false;
 
@@ -2940,6 +2941,39 @@ export class KestrelDockDispatcher {
     return this.formatTaskView(updated);
   }
 
+  private recordBackendHealthTransitions(backends: BackendHealth[]): void {
+    for (const backend of backends) {
+      const backendId = backend.backend;
+      let previous = this.backendHealthStates.get(backendId);
+      if (previous === undefined) {
+        const latest = this.stateStore.getLatestOperationsEventByResource('backend', backendId);
+        if (latest?.event.eventType === 'backend.unavailable') previous = false;
+        else if (latest?.event.eventType === 'backend.recovered') previous = true;
+      }
+      if (previous === backend.ok) {
+        this.backendHealthStates.set(backendId, backend.ok);
+        continue;
+      }
+      if (previous === undefined && backend.ok) {
+        this.backendHealthStates.set(backendId, true);
+        continue;
+      }
+      this.backendHealthStates.set(backendId, backend.ok);
+      try {
+        this.stateStore.recordOperationsEvent({
+          sourceEventType: backend.ok ? 'backend_recovered' : 'backend_unavailable',
+          nodeId: this.nodeFederation.localNodeId,
+          resource: { kind: 'backend', id: backendId },
+          details: { backendCode: backend.driver },
+        });
+      } catch {
+        // Keep the previous observation so a later health read can retry event persistence.
+        if (previous === undefined) this.backendHealthStates.delete(backendId);
+        else this.backendHealthStates.set(backendId, previous);
+      }
+    }
+  }
+
   public async getStatus(): Promise<{
     profile: string;
     platform: LoadedConfig['platform'];
@@ -2984,6 +3018,7 @@ export class KestrelDockDispatcher {
     const backends = await Promise.all(
       Array.from(this.backends.values()).map((b) => b.healthCheck()),
     );
+    this.recordBackendHealthTransitions(backends);
     const allRoles = this.registry.listAll();
     const piAdapter = this.adapters.get('pi_worker');
     const piStatus =

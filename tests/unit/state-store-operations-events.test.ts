@@ -76,6 +76,9 @@ describe('StateStore operations-event journal', () => {
     assert.ok(event.sourceEventId > 1, 'system source sequence must not collide with task event IDs');
     assert.equal(store.getOperationsEventCount(), 2);
     assert.equal(store.listOperationsEvents({ runId, limit: 10 }).items.length, 1);
+    assert.equal(store.getLatestOperationsEventByResource('system', 'dispatcher')?.event.eventType, 'policy.denied');
+    assert.equal(store.getLatestOperationsEventByResource('backend', 'missing-backend'), null);
+    assert.throws(() => store.getLatestOperationsEventByResource('backend', '../unsafe'), /resource lookup/);
     assert.throws(() => store.recordOperationsEvent({
       sourceEventType: 'unregistered_policy_event', nodeId: 'node-ops-test',
       resource: { kind: 'system', id: 'dispatcher' },
