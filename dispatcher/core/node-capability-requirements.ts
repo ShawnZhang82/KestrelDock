@@ -109,6 +109,36 @@ export function validateNodeCapabilityRequirementSetV1(value: unknown): value is
 
 export type NodeCapabilityRequirementEvaluationState = 'satisfied' | 'unsatisfied' | 'unknown';
 
+/**
+ * Merge inherited and child capability requirements without allowing a child to
+ * replace or weaken any parent condition. Both sets are validated independently;
+ * the combined bounded set is validated again before it is returned.
+ */
+export function mergeNodeCapabilityRequirementSetsV1(
+  parentValue: unknown,
+  childValue: unknown,
+): NodeCapabilityRequirementSetV1 | undefined {
+  if (parentValue === undefined && childValue === undefined) return undefined;
+  const empty: NodeCapabilityRequirementSetV1 = { schemaVersion: 1, hardRequirements: [], softPreferences: [] };
+  if (parentValue !== undefined && !validateNodeCapabilityRequirementSetV1(parentValue)) {
+    throw new TypeError('Parent capability requirements are invalid');
+  }
+  if (childValue !== undefined && !validateNodeCapabilityRequirementSetV1(childValue)) {
+    throw new TypeError('Child capability requirements are invalid');
+  }
+  const parent = parentValue === undefined ? empty : parentValue;
+  const child = childValue === undefined ? empty : childValue;
+  const merged: NodeCapabilityRequirementSetV1 = {
+    schemaVersion: NODE_CAPABILITY_REQUIREMENT_SCHEMA_VERSION,
+    hardRequirements: [...parent.hardRequirements, ...child.hardRequirements],
+    softPreferences: [...parent.softPreferences, ...child.softPreferences],
+  };
+  if (!validateNodeCapabilityRequirementSetV1(merged)) {
+    throw new RangeError('Merged capability requirements exceed the supported limits');
+  }
+  return merged;
+}
+
 export interface NodeCapabilityHardRequirementResultV1 {
   index: number;
   key: string;

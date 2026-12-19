@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import { AgentRoutingRequirementsSchema } from './agent-routing.js';
+import { validateNodeCapabilityRequirementSetV1, type NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
+
+const CapabilityRequirementSetSchema = z.custom<NodeCapabilityRequirementSetV1>(validateNodeCapabilityRequirementSetV1, {
+  message: 'Capability requirements failed schema validation',
+});
 
 const NODE_ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 const AGENT_ID_RE = /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/;
@@ -19,6 +24,7 @@ const WorkflowNodeSchema = z.object({
   task: z.string().trim().min(1).max(10_000),
   agent_id: z.string().regex(AGENT_ID_RE).optional(),
   agent_requirements: AgentRoutingRequirementsSchema.optional(),
+  capability_requirements: CapabilityRequirementSetSchema.optional(),
   inputs: WorkflowInputsSchema.optional(),
   depends_on: z.array(z.string().regex(NODE_ID_RE)).max(32).default([]),
   timeout_seconds: z.number().int().min(1).max(7200).optional(),
@@ -43,6 +49,7 @@ export const AgentWorkflowSpecSchema = z.object({
   name: z.string().trim().min(1).max(128).optional(),
   max_parallel: z.number().int().min(1).max(8).default(2),
   failure_policy: z.enum(['stop', 'continue']).default('stop'),
+  capability_requirements: CapabilityRequirementSetSchema.optional(),
   nodes: z.array(WorkflowNodeSchema).min(1).max(32),
 }).strict();
 

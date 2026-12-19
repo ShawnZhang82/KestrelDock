@@ -79,6 +79,49 @@ describe('KestrelDockDispatcher integration', () => {
     await fsp.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('fails closed before local scheduling when inherited hard capability requirements are not met', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            runsDir: path.join(tmpDir, 'runs'),
+            workspacesDir: path.join(tmpDir, 'workspaces'),
+            sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          },
+        },
+        stateStore: store,
+        platform: createGenericPlatformProvider(),
+      },
+    );
+    await dispatcher.init();
+
+    await assert.rejects(
+      dispatcher.dispatchTask(
+        { role: 'general/tool_runner', task: 'must not be scheduled' },
+        {
+          inheritedCapabilityRequirements: {
+            schemaVersion: 1,
+            hardRequirements: [{
+              key: 'cpu.logical_cores',
+              operator: 'greater_than_or_equal',
+              value: 1_000_000,
+              unit: 'cores',
+              minimumEvidenceState: 'probed',
+            }],
+            softPreferences: [],
+          },
+        },
+      ),
+      (error: unknown) => error instanceof PolicyViolationError
+        && error.code === 'node_capability_requirements_not_met',
+    );
+  });
+
   it('executes deterministic tool_runner with zero model calls', async () => {
     const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
     const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));

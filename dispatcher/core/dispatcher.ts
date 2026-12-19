@@ -42,7 +42,7 @@ import { buildNodeWorkerHealthProfile } from './worker-health.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
 import { NODE_CAPABILITY_PROBE_VERSION, type NodeCapabilitySnapshotV1 } from './node-capabilities.js';
 import { matchNodeCapabilityCandidates as buildNodeCapabilityMatchResult } from './node-capability-matching.js';
-import { validateNodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
+import { evaluateNodeCapabilityHardRequirements, mergeNodeCapabilityRequirementSetsV1, validateNodeCapabilityRequirementSetV1, type NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
 import {
   buildNodeCapabilitySnapshotQueryResult,
   DEFAULT_FEDERATED_CAPABILITY_NODE_LIMIT,
@@ -196,6 +196,8 @@ export interface DispatchRuntimeOptions {
   allowedWorkspaces?: string[];
   /** Internal trusted metadata supplied by server/CLI entrypoints, never read from task payload. */
   auditContext?: Partial<TaskAuditContext>;
+  /** Trusted internal parent constraints; never populated from a task payload. */
+  inheritedCapabilityRequirements?: NodeCapabilityRequirementSetV1;
 }
 
 const TASK_INITIATORS = new Set<TaskInitiator>([
@@ -955,6 +957,12 @@ export class KestrelDockDispatcher {
     dispatchOpts?: DispatchRuntimeOptions,
     agentRouting?: { agentId: string | null; agentVersion: string | null; routeStatus: 'exact' | 'partial' | 'pinned' | null },
   ): Promise<TaskSummaryView> {
+    if (dispatchOpts?.inheritedCapabilityRequirements?.hardRequirements.length) {
+      throw new PolicyViolationError(
+        'inherited_capability_requirements_remote_unsupported',
+        'Federated dispatch cannot safely forward trusted inherited capability requirements yet',
+      );
+    }
     const node = this.nodeFederation.getNode(nodeId);
     if (!node) {
       throw new PolicyViolationError(
@@ -1050,6 +1058,13 @@ export class KestrelDockDispatcher {
       this.nodeFederation.localNodeId,
     );
     dispatchOpts = { ...dispatchOpts, auditContext };
+    if (dispatchOpts.inheritedCapabilityRequirements !== undefined
+      && !validateNodeCapabilityRequirementSetV1(dispatchOpts.inheritedCapabilityRequirements)) {
+      throw new PolicyViolationError(
+        'invalid_inherited_capability_requirements',
+        'Trusted inherited capability requirements failed validation',
+      );
+    }
     const rawRecord: Record<string, unknown> = { ...(rawRequest as Record<string, unknown>) };
     const callerProvidedRole = rawRecord['role'] !== undefined;
     const overrideScan = { ...rawRecord };
@@ -1283,6 +1298,18 @@ export class KestrelDockDispatcher {
               }
             : remoteView;
         }
+      }
+    }
+
+    const inheritedHardRequirements = dispatchOpts.inheritedCapabilityRequirements;
+    if (inheritedHardRequirements?.hardRequirements.length) {
+      const localCapability = await this.queryNodeCapabilitySnapshot();
+      const evaluation = evaluateNodeCapabilityHardRequirements(localCapability.snapshot, inheritedHardRequirements);
+      if (!evaluation.eligible) {
+        throw new PolicyViolationError(
+          'node_capability_requirements_not_met',
+          `Local node does not satisfy inherited hard capability requirements (${evaluation.reasonCode ?? 'hard_requirements_not_satisfied'}; unknown=${evaluation.unknownCount}; unsatisfied=${evaluation.unsatisfiedCount})`,
+        );
       }
     }
 
@@ -2598,7 +2625,20 @@ export class KestrelDockDispatcher {
           ...(nodeSpec.timeout_seconds ? { timeout_seconds: nodeSpec.timeout_seconds } : {}),
         };
         try {
+          let inheritedCapabilityRequirements: NodeCapabilityRequirementSetV1 | undefined;
+          try {
+            inheritedCapabilityRequirements = mergeNodeCapabilityRequirementSetsV1(
+              view.spec.capability_requirements,
+              nodeSpec.capability_requirements,
+            );
+          } catch {
+            throw new PolicyViolationError(
+              'invalid_inherited_capability_requirements',
+              'Workflow parent and child capability requirements could not be safely merged',
+            );
+          }
           const child = await this.dispatchTask(childRequest, {
+            inheritedCapabilityRequirements,
             auditContext: {
               initiator: 'system',
               initiatorId: 'agent-workflow',
