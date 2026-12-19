@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { detectDeviceInfo } from '../core/device-identity.js';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
+import { PolicyViolationError } from '../core/policy.js';
 import type { OperationsIncidentQuery } from '../core/operations-incidents.js';
 import { GatewayAuthStore } from '../core/remote-server.js';
 import { LifecycleManager } from '../core/lifecycle-manager.js';
@@ -64,6 +65,23 @@ export interface WebServerOptions {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
+interface WebApiPrincipal {
+  clientId: string;
+  tenantId?: string;
+  platformWide: boolean;
+  readOnly: boolean;
+}
+
+const TENANT_SCOPED_API_PATHS = [
+  /^\/api\/projects(?:\/[^/]+)?$/,
+  /^\/api\/assets$/,
+  /^\/api\/assets\/(?:duplicates|verify)$/,
+];
+
+function isTenantScopedApiPath(pathname: string): boolean {
+  return TENANT_SCOPED_API_PATHS.some((pattern) => pattern.test(pathname));
+}
+
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
   const body = JSON.stringify(payload, null, 2);
   res.writeHead(statusCode, {
@@ -98,6 +116,8 @@ export class KestrelDockWebServer {
   private readonly host: string;
   private readonly port: number;
   private readonly sseIntervalMs: number;
+  private readonly allowRemote: boolean;
+  private readonly authStore: GatewayAuthStore;
   private readonly server: http.Server;
   private readonly activeStreams = new Set<() => void>();
 
@@ -107,6 +127,8 @@ export class KestrelDockWebServer {
     this.host = options.host ?? '127.0.0.1';
     this.port = options.port ?? 8787;
     this.sseIntervalMs = options.sseIntervalMs ?? 1500;
+    this.allowRemote = options.allowRemote === true;
+    this.authStore = new GatewayAuthStore(this.dispatcher.config.paths.gatewayFile);
 
     if (!options.allowRemote && !LOOPBACK_HOSTS.has(this.host)) {
       throw new Error(
@@ -147,11 +169,75 @@ export class KestrelDockWebServer {
     });
   }
 
+  private authorizeApiRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: string,
+    pathname: string,
+  ): WebApiPrincipal | null {
+    // Loopback-only Dashboard remains a trusted local management surface. Once
+    // remote access is explicitly enabled, every REST API request requires a
+    // Gateway-issued bearer token and a verified principal.
+    if (!this.allowRemote) {
+      return { clientId: 'local', platformWide: true, readOnly: false };
+    }
+
+    const authorization = req.headers.authorization;
+    const match = typeof authorization === 'string'
+      ? authorization.match(/^Bearer\s+([^\s]+)$/i)
+      : null;
+    if (!match || match[1]!.length > 4096) {
+      res.setHeader('WWW-Authenticate', 'Bearer realm="kestreldock"');
+      sendJson(res, 401, { error: { code: 'authentication_required', message: 'A valid Gateway Bearer token is required.' } });
+      return null;
+    }
+
+    let verified: ReturnType<GatewayAuthStore['verifyBearerToken']>;
+    try {
+      verified = this.authStore.verifyBearerToken(match[1]!);
+    } catch {
+      sendJson(res, 503, { error: { code: 'authentication_unavailable', message: 'Gateway authentication is unavailable.' } });
+      return null;
+    }
+    if (!verified.valid) {
+      res.setHeader('WWW-Authenticate', 'Bearer realm="kestreldock", error="invalid_token"');
+      sendJson(res, 401, { error: { code: 'invalid_bearer_token', message: 'The Gateway Bearer token is invalid or expired.' } });
+      return null;
+    }
+
+    const platformWide = verified.tenantId === null
+      && (verified.clientId === 'master' || verified.clientId === 'explicit');
+    const tenantId = platformWide
+      ? undefined
+      : (verified.tenantId ?? this.authStore.getTenantIdForClient(verified.clientId) ?? undefined);
+    if (!platformWide && !tenantId) {
+      sendJson(res, 401, { error: { code: 'tenant_scope_unavailable', message: 'The authenticated principal has no valid Tenant scope.' } });
+      return null;
+    }
+
+    if (verified.readOnly && !['GET', 'HEAD'].includes(method.toUpperCase())) {
+      sendJson(res, 403, { error: { code: 'read_only_token', message: 'This Gateway token is read-only.' } });
+      return null;
+    }
+
+    if (!platformWide && !isTenantScopedApiPath(pathname)) {
+      sendJson(res, 403, { error: { code: 'platform_operator_required', message: 'This REST resource is platform-scoped and requires a platform operator principal.' } });
+      return null;
+    }
+
+    return { clientId: verified.clientId, tenantId, platformWide, readOnly: verified.readOnly };
+  }
+
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const method = req.method ?? 'GET';
       const url = new URL(req.url ?? '/', `http://${this.host}:${this.port}`);
       const pathname = url.pathname;
+      let apiPrincipal: WebApiPrincipal | null = null;
+      if (pathname.startsWith('/api/')) {
+        apiPrincipal = this.authorizeApiRequest(req, res, method, pathname);
+        if (!apiPrincipal) return;
+      }
 
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         res.writeHead(200, {
@@ -463,6 +549,7 @@ export class KestrelDockWebServer {
         const registry = new RunAssetRegistry(this.dispatcher.stateStore);
         sendJson(res, 200, registry.list({
           runId: url.searchParams.get('runId') ?? undefined,
+          tenantId: apiPrincipal?.tenantId,
           kind: kind ?? undefined,
           limit,
           offset,
@@ -480,6 +567,7 @@ export class KestrelDockWebServer {
         const registry = new RunAssetRegistry(this.dispatcher.stateStore);
         sendJson(res, 200, registry.auditDuplicates({
           runId: url.searchParams.get('runId') ?? undefined,
+          tenantId: apiPrincipal?.tenantId,
           limit,
         }));
         return;
@@ -506,6 +594,7 @@ export class KestrelDockWebServer {
         const registry = new RunAssetRegistry(this.dispatcher.stateStore);
         sendJson(res, 200, registry.verify({
           runId: url.searchParams.get('runId') ?? undefined,
+          tenantId: apiPrincipal?.tenantId,
           kind: kindRaw as RunAssetKind | null ?? undefined,
           limit,
           offset,
@@ -697,11 +786,16 @@ export class KestrelDockWebServer {
           const includeArchived =
             url.searchParams.get('all') === '1' || url.searchParams.get('all') === 'true';
           sendJson(res, 200, {
-            config_path: this.dispatcher.projectManager.configPath,
-            projects_dir: this.dispatcher.projectManager.projectsDir,
+            ...(apiPrincipal?.platformWide ? {
+              config_path: this.dispatcher.projectManager.configPath,
+              projects_dir: this.dispatcher.projectManager.projectsDir,
+              allowed_workspaces: this.dispatcher.config.security.allowedWorkspaces,
+            } : {}),
             local_node_id: this.dispatcher.nodeFederation.localNodeId,
-            allowed_workspaces: this.dispatcher.config.security.allowedWorkspaces,
-            projects: this.dispatcher.projectManager.listProjects({ includeArchived }),
+            projects: this.dispatcher.projectManager.listProjects({
+              includeArchived,
+              tenantId: apiPrincipal?.tenantId,
+            }),
           });
           return;
         }
@@ -734,6 +828,7 @@ export class KestrelDockWebServer {
                 description: typeof body['description'] === 'string' ? body['description'] : undefined,
                 nodeId,
                 allowedWorkspaces: allowed,
+                tenantId: apiPrincipal?.tenantId,
               });
               sendJson(res, 201, { project: attached });
               return;
@@ -746,16 +841,21 @@ export class KestrelDockWebServer {
               nodeId,
               gitInit: Boolean(body['git_init']),
               allowedWorkspaces: allowed,
+              tenantId: apiPrincipal?.tenantId,
             });
             sendJson(res, 201, { project: created });
             return;
           } catch (err) {
-            sendJson(res, 400, {
-              error: {
-                code: 'project_save_failed',
-                message: err instanceof Error ? err.message : String(err),
-              },
-            });
+            if (err instanceof PolicyViolationError && err.code === 'project_not_found') {
+              sendJson(res, 404, { error: { code: 'project_not_found', message: 'Project not found.' } });
+            } else {
+              sendJson(res, 400, {
+                error: {
+                  code: 'project_save_failed',
+                  message: err instanceof Error ? err.message : String(err),
+                },
+              });
+            }
             return;
           }
         }
@@ -766,16 +866,20 @@ export class KestrelDockWebServer {
         const id = decodeURIComponent(projectItemMatch[1]);
         if (method === 'GET') {
           try {
-            const project = this.dispatcher.projectManager.getProject(id);
+            const project = this.dispatcher.projectManager.getProject(id, { tenantId: apiPrincipal?.tenantId });
             if (!project) {
               sendJson(res, 404, { error: { code: 'project_not_found', message: `Project not found: ${id}` } });
               return;
             }
             sendJson(res, 200, { project });
           } catch (err) {
-            sendJson(res, 400, {
-              error: { code: 'invalid_project', message: err instanceof Error ? err.message : String(err) },
-            });
+            if (err instanceof PolicyViolationError && err.code === 'project_not_found') {
+              sendJson(res, 404, { error: { code: 'project_not_found', message: 'Project not found.' } });
+            } else {
+              sendJson(res, 400, {
+                error: { code: 'invalid_project', message: err instanceof Error ? err.message : String(err) },
+              });
+            }
           }
           return;
         }
@@ -786,19 +890,34 @@ export class KestrelDockWebServer {
               title: typeof body['title'] === 'string' ? body['title'] : undefined,
               description: typeof body['description'] === 'string' ? body['description'] : undefined,
               archived: typeof body['archived'] === 'boolean' ? body['archived'] : undefined,
-            });
+            }, { tenantId: apiPrincipal?.tenantId });
             sendJson(res, 200, { project: updated });
           } catch (err) {
-            sendJson(res, 400, {
-              error: { code: 'project_update_failed', message: err instanceof Error ? err.message : String(err) },
-            });
+            if (err instanceof PolicyViolationError && err.code === 'project_not_found') {
+              sendJson(res, 404, { error: { code: 'project_not_found', message: 'Project not found.' } });
+            } else {
+              sendJson(res, 400, {
+                error: { code: 'project_update_failed', message: err instanceof Error ? err.message : String(err) },
+              });
+            }
           }
           return;
         }
         if (method === 'DELETE') {
           const deleteFiles = url.searchParams.get('delete_files') === '1';
-          const out = await this.dispatcher.projectManager.deleteProject(id, { deleteFiles });
-          sendJson(res, out.deleted ? 200 : 404, out);
+          try {
+            const out = await this.dispatcher.projectManager.deleteProject(id, {
+              deleteFiles,
+              tenantId: apiPrincipal?.tenantId,
+            });
+            sendJson(res, out.deleted ? 200 : 404, out);
+          } catch (err) {
+            if (err instanceof PolicyViolationError && err.code === 'project_not_found') {
+              sendJson(res, 404, { error: { code: 'project_not_found', message: 'Project not found.' } });
+            } else {
+              sendJson(res, 400, { error: { code: 'project_delete_failed', message: err instanceof Error ? err.message : String(err) } });
+            }
+          }
           return;
         }
       }

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { assertWorkspaceAllowed, PolicyViolationError } from '../../dispatcher/core/policy.js';
-import { KestrelDockRemoteServer } from '../../dispatcher/core/remote-server.js';
+import { GatewayAuthStore, KestrelDockRemoteServer } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
@@ -455,6 +455,162 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
 
     const deleteOwn = await callMcpAs(teamAToken, 'manage_project', { action: 'delete', id: 'team-a-project' });
     assert.notEqual(deleteOwn.result.isError, true);
+  });
+
+  it('authenticates remote Dashboard REST and scopes Project/Asset APIs by Gateway Tenant', async () => {
+    const authStore = new GatewayAuthStore(dispatcher!.config.paths.gatewayFile);
+    const teamA = authStore.createOAuthClient({ name: 'web-team-a', tenantId: 'web-team-a' });
+    const teamB = authStore.createOAuthClient({ name: 'web-team-b', tenantId: 'web-team-b' });
+    const readOnlyTeamA = authStore.createOAuthClient({ name: 'web-team-a-readonly', tenantId: 'web-team-a', readOnly: true });
+    const tokenFor = (clientId: string, readOnly = false) =>
+      authStore.issueAccessToken({ clientId, readOnly }).access_token;
+    const teamAToken = tokenFor(teamA.client_id);
+    const teamBToken = tokenFor(teamB.client_id);
+    const readOnlyToken = tokenFor(readOnlyTeamA.client_id, true);
+    const masterToken = authStore.getEffectiveMasterToken();
+
+    const seedTenantAssetRun = async (runId: string, tenantId: string) => {
+      dispatcher!.stateStore.createTask({
+        runId,
+        batchId: null,
+        role: 'tester',
+        task: `REST tenant asset fixture for ${tenantId}`,
+        requestJson: JSON.stringify({ task: 'asset fixture' }),
+        affinityKey: `rest-asset-${runId}`,
+        priority: 0,
+        auditContext: {
+          traceId: `trace-${runId}`,
+          correlationId: `corr-${runId}`,
+          initiator: 'remote_mcp',
+          initiatorId: `client-${runId}`,
+          tenantId,
+          originNodeId: null,
+          parentRunId: null,
+        },
+        maxRetries: 0,
+        timeoutSeconds: 30,
+        sourceWorkspace: tmpDir,
+      });
+      const artifact = await dispatcher!.stateStore.writeArtifact(runId, 'tenant-private.txt', `private asset for ${tenantId}`);
+      dispatcher!.stateStore.transitionStatus(runId, 'succeeded', {
+        artifacts: [artifact], result: { completed: true }, summary: 'tenant asset fixture complete',
+      });
+    };
+    const teamARunId = 'run_web_rest_team_a_assets';
+    const teamBRunId = 'run_web_rest_team_b_assets';
+    await seedTenantAssetRun(teamARunId, teamA.tenant_id);
+    await seedTenantAssetRun(teamBRunId, teamB.tenant_id);
+
+    const web = new KestrelDockWebServer(dispatcher!, {
+      host: '127.0.0.1', port: 0, allowRemote: true,
+    });
+    const info = await web.start();
+    const callApi = (pathname: string, options: {
+      token?: string; method?: string; body?: Record<string, unknown>;
+    } = {}) => fetch(`${info.url}${pathname}`, {
+      method: options.method ?? 'GET',
+      headers: {
+        ...(options.token ? { Authorization: 'Bearer ' + options.token } : {}),
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+    });
+
+    try {
+      // Every remote REST API requires a valid Gateway bearer token.
+      assert.equal((await callApi('/api/projects')).status, 401);
+      assert.equal((await callApi('/api/status')).status, 401);
+      assert.equal((await callApi('/api/projects', { token: 'not-a-real-token' })).status, 401);
+
+      const created = await callApi('/api/projects', {
+        token: teamAToken, method: 'POST',
+        body: { action: 'create', id: 'web-tenant-a-project', title: 'Tenant A Web Project' },
+      });
+      assert.equal(created.status, 201);
+      const createdPayload = await created.json() as { project: { id: string; tenant_id?: string } };
+      assert.equal(createdPayload.project.tenant_id, teamA.tenant_id);
+
+      const teamAListResponse = await callApi('/api/projects', { token: teamAToken });
+      assert.equal(teamAListResponse.status, 200);
+      const teamAList = await teamAListResponse.json() as {
+        projects: Array<{ id: string }>;
+        config_path?: string;
+        projects_dir?: string;
+        allowed_workspaces?: string[];
+      };
+      assert.ok(teamAList.projects.some((project) => project.id === 'web-tenant-a-project'));
+      assert.equal(teamAList.config_path, undefined);
+      assert.equal(teamAList.projects_dir, undefined);
+      assert.equal(teamAList.allowed_workspaces, undefined);
+
+      const teamBListResponse = await callApi('/api/projects?all=1', { token: teamBToken });
+      assert.equal(teamBListResponse.status, 200);
+      const teamBList = await teamBListResponse.json() as { projects: Array<{ id: string }> };
+      assert.equal(teamBList.projects.some((project) => project.id === 'web-tenant-a-project'), false);
+
+      const crossTenantGet = await callApi('/api/projects/web-tenant-a-project', { token: teamBToken });
+      assert.equal(crossTenantGet.status, 404);
+      assert.equal(((await crossTenantGet.json()) as { error: { code: string } }).error.code, 'project_not_found');
+      const crossTenantPatch = await callApi('/api/projects/web-tenant-a-project', {
+        token: teamBToken, method: 'PATCH', body: { title: 'Unauthorized edit' },
+      });
+      assert.equal(crossTenantPatch.status, 404);
+      const crossTenantDelete = await callApi('/api/projects/web-tenant-a-project', {
+        token: teamBToken, method: 'DELETE',
+      });
+      assert.equal(crossTenantDelete.status, 404);
+      const crossTenantClaim = await callApi('/api/projects', {
+        token: teamBToken, method: 'POST',
+        body: { action: 'create', id: 'web-tenant-a-project', title: 'Attempted Claim' },
+      });
+      assert.equal(crossTenantClaim.status, 404);
+
+      // Tenant principals may use only REST surfaces that already enforce ownership.
+      for (const assetPath of ['/api/assets', '/api/assets/duplicates', '/api/assets/verify']) {
+        assert.equal((await callApi(assetPath, { token: teamAToken })).status, 200, assetPath);
+      }
+      const teamAAssetsResponse = await callApi('/api/assets', { token: teamAToken });
+      const teamAAssets = await teamAAssetsResponse.json() as { items: Array<{ runId: string }> };
+      assert.ok(teamAAssets.items.some((asset) => asset.runId === teamARunId));
+      assert.equal(teamAAssets.items.some((asset) => asset.runId === teamBRunId), false);
+      const teamBAssetsResponse = await callApi('/api/assets', { token: teamBToken });
+      const teamBAssets = await teamBAssetsResponse.json() as { items: Array<{ runId: string }> };
+      assert.ok(teamBAssets.items.some((asset) => asset.runId === teamBRunId));
+      assert.equal(teamBAssets.items.some((asset) => asset.runId === teamARunId), false);
+      const tenantIncidentAccess = await callApi('/api/incidents', { token: teamAToken });
+      assert.equal(tenantIncidentAccess.status, 403);
+      assert.equal(((await tenantIncidentAccess.json()) as { error: { code: string } }).error.code, 'platform_operator_required');
+      assert.equal((await callApi('/api/metrics', { token: teamBToken })).status, 403);
+      assert.equal((await callApi('/api/nodes', { token: teamBToken })).status, 403);
+
+      // Read-only Gateway tokens can browse owned Projects but cannot mutate them.
+      assert.equal((await callApi('/api/projects', { token: readOnlyToken })).status, 200);
+      const readOnlyCreate = await callApi('/api/projects', {
+        token: readOnlyToken, method: 'POST',
+        body: { action: 'create', id: 'readonly-project', title: 'Should Not Be Created' },
+      });
+      assert.equal(readOnlyCreate.status, 403);
+      assert.equal(((await readOnlyCreate.json()) as { error: { code: string } }).error.code, 'read_only_token');
+
+      // A real platform master token retains access to global Operations REST.
+      assert.equal((await callApi('/api/incidents', { token: masterToken })).status, 200);
+      const platformProjectsResponse = await callApi('/api/projects', { token: masterToken });
+      assert.equal(platformProjectsResponse.status, 200);
+      const platformProjects = await platformProjectsResponse.json() as { config_path?: string };
+      assert.equal(typeof platformProjects.config_path, 'string');
+
+      // The project remains owned by team-a and can still be changed/deleted by its owner.
+      const ownPatch = await callApi('/api/projects/web-tenant-a-project', {
+        token: teamAToken, method: 'PATCH', body: { title: 'Tenant A Updated' },
+      });
+      assert.equal(ownPatch.status, 200);
+      const ownDelete = await callApi('/api/projects/web-tenant-a-project', {
+        token: teamAToken, method: 'DELETE',
+      });
+      assert.equal(ownDelete.status, 200);
+    } finally {
+      await web.close();
+    }
   });
 
   it('serves full Web /api/projects CRUD (create, attach, get, patch, archive/unarchive, delete) and valid bilingual Projects UI', async () => {
