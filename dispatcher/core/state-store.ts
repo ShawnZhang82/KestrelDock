@@ -6,8 +6,8 @@ import { METRIC_DEFINITIONS, stableMetricSubjectId, taskMetricsToSamples, valida
 import {
   DEFAULT_OPERATIONS_EVENT_MAX_EVENTS, DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS,
   OPERATIONS_EVENT_CATEGORIES, OPERATIONS_EVENT_SEVERITIES, OPERATIONS_EVENT_SOURCES, OPERATIONS_RESOURCE_KINDS,
-  normalizeTaskEvent, validateOperationsEventV1,
-  type OperationsEventQuery, type OperationsEventV1, type StoredOperationsEvent,
+  createSystemOperationsEvent, normalizeTaskEvent, validateOperationsEventV1,
+  type NewSystemOperationsEventInput, type OperationsEventQuery, type OperationsEventV1, type StoredOperationsEvent,
 } from './operations-events.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -479,7 +479,8 @@ export class StateStore {
       CREATE TABLE IF NOT EXISTS operations_event_state (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         event_count INTEGER NOT NULL CHECK (event_count >= 0),
-        backfill_complete INTEGER NOT NULL DEFAULT 0
+        backfill_complete INTEGER NOT NULL DEFAULT 0,
+        next_source_event_id INTEGER NOT NULL DEFAULT 1
       );
       INSERT OR IGNORE INTO operations_event_state (id, event_count, backfill_complete) VALUES (1, 0, 0);
       UPDATE operations_event_state SET event_count = (SELECT COUNT(*) FROM operations_events) WHERE id = 1;
@@ -571,6 +572,17 @@ export class StateStore {
       );
       CREATE INDEX IF NOT EXISTS idx_agent_registry_events ON agent_registry_events(agent_id, id);
     `);
+
+    // Safe forward-compatible migration for existing normalized event state rows.
+    const operationsStateCols = this.db.prepare('PRAGMA table_info(operations_event_state)').all() as unknown as Array<{ name: string }>;
+    if (!operationsStateCols.some((column) => column.name === 'next_source_event_id')) {
+      this.db.exec('ALTER TABLE operations_event_state ADD COLUMN next_source_event_id INTEGER NOT NULL DEFAULT 1');
+    }
+    this.db.exec(`UPDATE operations_event_state SET next_source_event_id = MAX(
+      next_source_event_id,
+      (SELECT COALESCE(MAX(id), 0) + 1 FROM task_events),
+      (SELECT COALESCE(MAX(source_event_id), 0) + 1 FROM operations_events)
+    ) WHERE id = 1`);
 
     // Safe forward-compatible column migration for existing SQLite databases
     const cols = this.db.prepare('PRAGMA table_info(tasks)').all() as unknown as Array<{
@@ -1265,8 +1277,11 @@ export class StateStore {
           'INSERT INTO task_events (run_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?)',
         )
         .run(runId, ts, eventType, payloadJson);
+      const sourceEventId = Number(insertedEvent.lastInsertRowid);
+      this.db.prepare(`UPDATE operations_event_state SET next_source_event_id = MAX(next_source_event_id, ?) WHERE id = 1`)
+        .run(sourceEventId + 1);
       const normalizedEvent = normalizeTaskEvent({
-        id: Number(insertedEvent.lastInsertRowid), ts, eventType, payload: safePayload,
+        id: sourceEventId, ts, eventType, payload: safePayload,
       });
       if (normalizedEvent && this.insertOperationsEvent(normalizedEvent)) {
         this.pruneOperationsEventsInTransaction(Date.now());
@@ -1319,10 +1334,13 @@ export class StateStore {
       validated.eventKey, validated.sourceEventId, validated.sourceEventType, validated.eventType,
       validated.category, validated.severity, validated.source, validated.occurredAt,
       Date.parse(validated.occurredAt), validated.resource.kind, validated.resource.id,
-      validated.runId, validated.nodeId, validated.traceId ?? null, validated.correlationId ?? null,
+      validated.runId ?? '', validated.nodeId, validated.traceId ?? null, validated.correlationId ?? null,
       JSON.stringify(validated.relatedResources), JSON.stringify(validated.details), JSON.stringify(validated),
     );
-    return Number(result.changes) > 0;
+    const inserted = Number(result.changes) > 0;
+    if (inserted) this.db.prepare('UPDATE operations_event_state SET next_source_event_id = MAX(next_source_event_id, ?) WHERE id = 1')
+      .run(validated.sourceEventId + 1);
+    return inserted;
   }
 
   /** Append an already normalized event. eventKey uniqueness makes retries idempotent. */
@@ -1338,6 +1356,30 @@ export class StateStore {
     } catch (error) {
       try { this.db.exec('ROLLBACK TO SAVEPOINT append_operations_event'); } catch { /* savepoint may already be rolled back */ }
       try { this.db.exec('RELEASE SAVEPOINT append_operations_event'); } catch { /* savepoint may already be released */ }
+      throw error;
+    }
+  }
+
+  /** Record a registered non-task event using a monotonic local source identity. */
+  public recordOperationsEvent(input: NewSystemOperationsEventInput): OperationsEventV1 {
+    if (this.nodeId && input.nodeId !== this.nodeId) throw new Error('Operations event nodeId does not match this StateStore');
+    this.db.exec('SAVEPOINT record_operations_event');
+    try {
+      const row = this.db.prepare('SELECT next_source_event_id FROM operations_event_state WHERE id = 1').get() as { next_source_event_id: number } | undefined;
+      const sourceEventId = Number(row?.next_source_event_id ?? 0);
+      if (!Number.isSafeInteger(sourceEventId) || sourceEventId < 1 || sourceEventId >= Number.MAX_SAFE_INTEGER) {
+        throw new RangeError('Operations event source sequence is exhausted');
+      }
+      this.db.prepare('UPDATE operations_event_state SET next_source_event_id = ? WHERE id = 1').run(sourceEventId + 1);
+      const event = createSystemOperationsEvent(input, sourceEventId);
+      if (!event) throw new Error('Unregistered or invalid system operations event');
+      this.insertOperationsEvent(event);
+      this.pruneOperationsEventsInTransaction(Date.now());
+      this.db.exec('RELEASE SAVEPOINT record_operations_event');
+      return event;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK TO SAVEPOINT record_operations_event'); } catch { /* savepoint may already be rolled back */ }
+      try { this.db.exec('RELEASE SAVEPOINT record_operations_event'); } catch { /* savepoint may already be released */ }
       throw error;
     }
   }
@@ -1384,7 +1426,10 @@ export class StateStore {
           if (normalized) this.insertOperationsEvent(normalized);
         } catch { /* malformed legacy rows are skipped; they remain in the canonical task event journal */ }
       }
-      this.db.prepare('UPDATE operations_event_state SET backfill_complete = 1 WHERE id = 1').run();
+      this.db.prepare(`UPDATE operations_event_state SET
+        next_source_event_id = MAX(next_source_event_id, (SELECT COALESCE(MAX(id), 0) + 1 FROM task_events),
+          (SELECT COALESCE(MAX(source_event_id), 0) + 1 FROM operations_events)),
+        backfill_complete = 1 WHERE id = 1`).run();
       this.pruneOperationsEventsInTransaction(Date.now());
       this.db.exec('COMMIT');
     } catch (error) {

@@ -12,6 +12,7 @@ import { appendRotatingLog } from '../../dispatcher/core/log-manager.js';
 import { buildWorkerLogCallback } from '../../dispatcher/core/worker-log.js';
 import { QueueBackpressureError } from '../../dispatcher/core/scheduler.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
+import { PolicyViolationError } from '../../dispatcher/core/policy.js';
 import type {
   InferenceBackend,
   WorkerAdapter,
@@ -319,6 +320,37 @@ describe('KestrelDockDispatcher integration', () => {
       } as never),
       /task_difficulty must be low, medium, or high/,
     );
+    const policyEvents = dispatcher.stateStore.listOperationsEvents({ category: 'policy', limit: 50 }).items;
+    assert.ok(policyEvents.some((item) => item.event.details['policyCode'] === 'unknown_agent_version'));
+    assert.ok(policyEvents.some((item) => item.event.details['policyCode'] === 'agent_role_conflict'));
+    assert.ok(policyEvents.some((item) => item.event.details['policyCode'] === 'invalid_task_difficulty'));
+    assert.ok(policyEvents.every((item) => item.event.runId === undefined));
+    assert.ok(policyEvents.every((item) => !JSON.stringify(item.event).includes('Unknown release')));
+    const originalToolAdapter = dispatcher.adapters.get('tool_worker');
+    assert.ok(originalToolAdapter);
+    dispatcher.adapters.set('tool_worker', {
+      name: 'tool_worker',
+      kind: 'tool',
+      execute: async () => {
+        throw new PolicyViolationError('ssrf_blocked', 'blocked URL http://127.0.0.1/private', ['internal host disclosure']);
+      },
+    });
+    try {
+      const blockedTask = await dispatcher.dispatchTask({
+        role: 'tool_runner', task: 'Attempt a blocked URL operation',
+        inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' }, wait_seconds: 10,
+      });
+      assert.equal(blockedTask.status, 'failed');
+      const ssrfEvent = dispatcher.stateStore.listOperationsEvents({ category: 'security', limit: 20 }).items
+        .find((item) => item.event.eventType === 'security.ssrf_blocked' && item.event.runId === blockedTask.run_id);
+      assert.ok(ssrfEvent);
+      assert.equal(ssrfEvent.event.severity, 'critical');
+      assert.deepEqual(ssrfEvent.event.details, { policyCode: 'ssrf_blocked' });
+      assert.equal(JSON.stringify(ssrfEvent.event).includes('127.0.0.1'), false);
+      assert.equal(JSON.stringify(ssrfEvent.event).includes('internal host disclosure'), false);
+    } finally {
+      dispatcher.adapters.set('tool_worker', originalToolAdapter);
+    }
   });
 
   it('orchestrates a bounded Agent DAG and hands completed dependency results to downstream nodes', async () => {

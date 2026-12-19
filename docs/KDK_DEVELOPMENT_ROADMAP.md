@@ -576,6 +576,23 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Added SQLite-backed normalized event history, one-time bounded backfill, idempotent event insertion, indexed filters, ID cursors and hard retention/cap enforcement.
 
+#### P13.5.3 — Non-task policy and security event producers
+
+- [x] Allow normalized operations events without a task run ID while preserving stable local source identity.
+- [x] Add a monotonic source-event sequence shared with task-event IDs, including forward migration from the P13.5.2 state schema.
+- [x] Add a registered system-event constructor with allowlisted details and canonical policy/security/node/backend taxonomy.
+- [x] Record dispatch-time `PolicyViolationError` events and preserve the original policy exception if event recording fails.
+- [x] Record worker-execution policy violations with task/resource/trace linkage; classify SSRF blocks as critical security events.
+- [x] Never persist exception messages, violation text, URLs or arbitrary caller payloads in policy/security event details.
+
+**Implementation notes:** the policy producer covers dispatcher preflight and worker lifecycle catches. Node/backend event types are registered for subsequent producer integration; no synthetic health transitions are emitted by this increment.
+
+**Changed files:** `dispatcher/core/operations-events.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `tests/unit/state-store-operations-events.test.ts`, `tests/integration/dispatcher.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused operations-event and Dispatcher integration suites passed; full `npm test` passed (400 aggregated cases: 398 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added run-independent operations-event identities and policy/security event recording at dispatch and worker enforcement boundaries.
+
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [ ] Add diagnostic bundle generation with secret redaction and bounded size.

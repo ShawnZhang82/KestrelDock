@@ -58,6 +58,38 @@ describe('StateStore operations-event journal', () => {
     assert.equal(listed.hasMore, false);
   });
 
+  it('records non-task policy events with generated source identity and allowlisted details', () => {
+    const { store, runId } = fixture();
+    const event = store.recordOperationsEvent({
+      sourceEventType: 'policy_denied',
+      nodeId: 'node-ops-test',
+      resource: { kind: 'system', id: 'dispatcher' },
+      correlationId: 'corr_policy_001',
+      details: { policyCode: 'permission_denied', message: 'must not be stored', rawPath: '/private' },
+    });
+    assert.equal(event.eventType, 'policy.denied');
+    assert.equal(event.category, 'policy');
+    assert.equal(event.severity, 'warning');
+    assert.equal(event.runId, undefined);
+    assert.equal(event.eventKey, `node-ops-test:${event.sourceEventId}`);
+    assert.deepEqual(event.details, { policyCode: 'permission_denied' });
+    assert.ok(event.sourceEventId > 1, 'system source sequence must not collide with task event IDs');
+    assert.equal(store.getOperationsEventCount(), 2);
+    assert.equal(store.listOperationsEvents({ runId, limit: 10 }).items.length, 1);
+    assert.throws(() => store.recordOperationsEvent({
+      sourceEventType: 'unregistered_policy_event', nodeId: 'node-ops-test',
+      resource: { kind: 'system', id: 'dispatcher' },
+    }), /Unregistered or invalid/);
+    const ssrf = store.recordOperationsEvent({
+      sourceEventType: 'ssrf_blocked', nodeId: 'node-ops-test',
+      resource: { kind: 'tool', id: 'fetch_url' },
+      details: { policyCode: 'ssrf_blocked', url: 'http://127.0.0.1/private' },
+    });
+    assert.equal(ssrf.severity, 'critical');
+    assert.equal(ssrf.category, 'security');
+    assert.deepEqual(ssrf.details, { policyCode: 'ssrf_blocked' });
+  });
+
   it('rolls back the source task event if its normalized projection cannot be persisted', () => {
     const { store, runId } = fixture();
     const db = (store as unknown as { db: DatabaseSync }).db;
@@ -77,7 +109,7 @@ describe('StateStore operations-event journal', () => {
     stores.splice(stores.indexOf(store), 1);
 
     const raw = new DatabaseSync(dbPath);
-    raw.exec('DELETE FROM operations_events; UPDATE operations_event_state SET event_count = 0, backfill_complete = 0 WHERE id = 1;');
+    raw.exec('DELETE FROM operations_events; UPDATE operations_event_state SET event_count = 0, backfill_complete = 0 WHERE id = 1; ALTER TABLE operations_event_state DROP COLUMN next_source_event_id;');
     raw.close();
 
     const reopened = new StateStore(dbPath, runsDir, { nodeId: 'node-ops-test' });

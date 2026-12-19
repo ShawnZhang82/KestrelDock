@@ -990,6 +990,33 @@ export class KestrelDockDispatcher {
     rawRequest: unknown,
     dispatchOpts: DispatchRuntimeOptions = {},
   ): Promise<TaskSummaryView> {
+    try {
+      return await this.dispatchTaskInternal(rawRequest, dispatchOpts);
+    } catch (error) {
+      if (error instanceof PolicyViolationError) {
+        try {
+          const auditContext = dispatchOpts.auditContext;
+          const correlationId = auditContext && typeof auditContext.correlationId === 'string'
+            ? auditContext.correlationId : undefined;
+          this.stateStore.recordOperationsEvent({
+            sourceEventType: error.code === 'ssrf_blocked' ? 'ssrf_blocked' : 'policy_denied',
+            nodeId: this.nodeFederation.localNodeId,
+            resource: { kind: 'system', id: 'dispatcher' },
+            ...(correlationId ? { correlationId } : {}),
+            details: { policyCode: error.code },
+          });
+        } catch {
+          // Recording is best-effort and must never mask the original policy decision.
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async dispatchTaskInternal(
+    rawRequest: unknown,
+    dispatchOpts: DispatchRuntimeOptions = {},
+  ): Promise<TaskSummaryView> {
     // Correlation and initiator metadata are generated/validated out-of-band;
     // callers cannot grant themselves an identity through the task payload.
     const auditContext = normalizeTaskAuditContext(
@@ -3532,6 +3559,20 @@ export class KestrelDockDispatcher {
       const errorMessage = err instanceof Error ? err.message : String(err);
 
       const currentTask = this.stateStore.getTask(runId);
+      if (err instanceof PolicyViolationError) {
+        try {
+          this.stateStore.recordOperationsEvent({
+            sourceEventType: err.code === 'ssrf_blocked' ? 'ssrf_blocked' : 'policy_denied',
+            nodeId: this.nodeFederation.localNodeId,
+            resource: { kind: 'task', id: runId },
+            runId,
+            ...(currentTask?.auditContext?.correlationId ? { correlationId: currentTask.auditContext.correlationId } : {}),
+            details: { policyCode: err.code },
+          });
+        } catch {
+          // Event recording is best-effort and must not change the task failure/retry decision.
+        }
+      }
       const currentAttempt = currentTask?.attempts ?? 1;
       const maxRetries = currentTask?.maxRetries ?? role.max_retries;
       const classification = classifyTaskFailure({

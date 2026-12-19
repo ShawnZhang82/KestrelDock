@@ -38,7 +38,7 @@ export interface OperationsEventV1 {
   occurredAt: string;
   resource: OperationsResourceRef;
   relatedResources: OperationsResourceRef[];
-  runId: string;
+  runId?: string;
   nodeId: string;
   traceId?: string;
   correlationId?: string;
@@ -113,6 +113,26 @@ export const TASK_EVENT_DEFINITIONS: Readonly<Record<string, TaskEventDefinition
   artifact_written: { eventType: 'artifact.written', summaryCode: 'artifact_written', category: 'artifact', severity: 'info', source: 'hub' },
   task_recovery_decision: { eventType: 'task.recovery_decision', summaryCode: 'recovery_decision', category: 'task', severity: 'warning', source: 'hub' },
 };
+
+export const SYSTEM_OPERATIONS_EVENT_DEFINITIONS: Readonly<Record<string, TaskEventDefinition>> = {
+  policy_denied: { eventType: 'policy.denied', summaryCode: 'policy_denied', category: 'policy', severity: 'warning', source: 'policy' },
+  ssrf_blocked: { eventType: 'security.ssrf_blocked', summaryCode: 'ssrf_blocked', category: 'security', severity: 'critical', source: 'policy' },
+  node_unreachable: { eventType: 'node.unreachable', summaryCode: 'node_unreachable', category: 'node', severity: 'error', source: 'node' },
+  node_disabled: { eventType: 'node.disabled', summaryCode: 'node_disabled', category: 'node', severity: 'warning', source: 'node' },
+  backend_unavailable: { eventType: 'backend.unavailable', summaryCode: 'backend_unavailable', category: 'backend', severity: 'error', source: 'backend' },
+  backend_recovered: { eventType: 'backend.recovered', summaryCode: 'backend_recovered', category: 'backend', severity: 'info', source: 'backend' },
+};
+
+export interface NewSystemOperationsEventInput {
+  sourceEventType: keyof typeof SYSTEM_OPERATIONS_EVENT_DEFINITIONS | string;
+  nodeId: string;
+  occurredAt?: string;
+  resource: OperationsResourceRef;
+  relatedResources?: OperationsResourceRef[];
+  runId?: string;
+  correlationId?: string;
+  details?: Record<string, unknown>;
+}
 
 const CATEGORY_SET = new Set<string>(OPERATIONS_EVENT_CATEGORIES);
 const SEVERITY_SET = new Set<string>(OPERATIONS_EVENT_SEVERITIES);
@@ -209,7 +229,7 @@ export function validateOperationsEventV1(value: unknown): OperationsEventV1 | n
     || typeof value['severity'] !== 'string' || !SEVERITY_SET.has(value['severity'])
     || typeof value['source'] !== 'string' || !SOURCE_SET.has(value['source'])
     || typeof value['occurredAt'] !== 'string' || !ISO_TIMESTAMP.test(value['occurredAt']) || !Number.isFinite(Date.parse(value['occurredAt']))
-    || !safeId(value['runId']) || !safeId(value['nodeId'])) return null;
+    || (value['runId'] !== undefined && !safeId(value['runId'])) || !safeId(value['nodeId'])) return null;
   if (value['eventKey'] !== `${value['nodeId']}:${value['sourceEventId']}`) return null;
   const resource = value['resource'];
   if (!isRecord(resource) || typeof resource['kind'] !== 'string' || !RESOURCE_KIND_SET.has(resource['kind']) || !safeId(resource['id'])) return null;
@@ -240,7 +260,7 @@ export function validateOperationsEventV1(value: unknown): OperationsEventV1 | n
     occurredAt: value['occurredAt'],
     resource: { kind: resource['kind'] as OperationsResourceKind, id: resource['id'] },
     relatedResources: relatedResources.map((item) => ({ kind: (item as Record<string, unknown>)['kind'] as OperationsResourceKind, id: (item as Record<string, unknown>)['id'] as string })),
-    runId: value['runId'],
+    ...(value['runId'] ? { runId: value['runId'] as string } : {}),
     nodeId: value['nodeId'],
     ...(value['traceId'] ? { traceId: value['traceId'] as string } : {}),
     ...(value['correlationId'] ? { correlationId: value['correlationId'] as string } : {}),
@@ -290,4 +310,40 @@ export function normalizeTaskEvent(record: TaskEventRecordV1): OperationsEventV1
     details: projectDetails(record.eventType, payload),
   };
   return validateOperationsEventV1(normalized);
+}
+
+
+/** Build a non-task operations event from a registered system/security producer type. */
+export function createSystemOperationsEvent(input: NewSystemOperationsEventInput, sourceEventId: number): OperationsEventV1 | null {
+  const definition = SYSTEM_OPERATIONS_EVENT_DEFINITIONS[input.sourceEventType];
+  if (!definition || !Number.isSafeInteger(sourceEventId) || sourceEventId < 1) return null;
+  const occurredAt = input.occurredAt ?? new Date().toISOString();
+  const rawDetails = isRecord(input.details) ? input.details : {};
+  const details: Record<string, OperationsEventDetail> = {};
+  if (input.sourceEventType === 'policy_denied' || input.sourceEventType === 'ssrf_blocked') {
+    addDetail(details, 'policyCode', rawDetails['policyCode']);
+  } else if (input.sourceEventType === 'node_unreachable' || input.sourceEventType === 'node_disabled') {
+    addDetail(details, 'reasonCode', rawDetails['reasonCode']);
+  } else if (input.sourceEventType === 'backend_unavailable' || input.sourceEventType === 'backend_recovered') {
+    addDetail(details, 'backendCode', rawDetails['backendCode']);
+  }
+  const event: OperationsEventV1 = {
+    schemaVersion: 1,
+    eventKey: `${input.nodeId}:${sourceEventId}`,
+    sourceEventId,
+    sourceEventType: input.sourceEventType,
+    eventType: definition.eventType,
+    summaryCode: `operations.events.${definition.summaryCode}`,
+    category: definition.category,
+    severity: definition.severity,
+    source: definition.source,
+    occurredAt,
+    resource: input.resource,
+    relatedResources: input.relatedResources ?? [],
+    ...(input.runId ? { runId: input.runId } : {}),
+    nodeId: input.nodeId,
+    ...(input.correlationId ? { correlationId: input.correlationId } : {}),
+    details,
+  };
+  return validateOperationsEventV1(event);
 }
