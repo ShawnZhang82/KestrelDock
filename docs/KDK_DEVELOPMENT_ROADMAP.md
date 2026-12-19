@@ -407,6 +407,20 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Known durability limitation:** StateStore currently configures `PRAGMA synchronous=NORMAL`. P13.3.8 validates recovery after an abrupt process SIGKILL with committed WAL contents, but this does not prove survival of host power loss, storage-controller cache loss or filesystem corruption. No such platform-level fault injection was performed; no power-loss durability guarantee is claimed.
 
+### P13.4.1 — Versioned metric sample contract and unit registry
+
+- [x] Define a versioned `MetricSampleV1` with subject kind, metric name/kind, numeric value, explicit unit, sample timestamp, producer source, confidence, attribution and optional freshness TTL.
+- [x] Define subject dimensions for task, Agent, Workflow, Workflow node, Worker, Tool, node, queue, backend and artifact.
+- [x] Add a stable initial metric catalogue covering existing task timing/model usage and the current node/worker/queue/backend/artifact measurements.
+- [x] Add strict runtime validation for known metric definitions, finite values, counter/range constraints, IDs, timestamp, freshness and source/confidence; drop unknown fields.
+- [x] Keep legacy `TaskMetrics`, `InferenceUsage`, `NodeResourceProfile` and `NodeWorkerHealthProfile` schemas unchanged for compatibility; do not fabricate missing measurements or costs.
+
+**Implementation notes:** P13.4.1 establishes the shared type/registry/validation layer only. Existing legacy per-task metrics and node snapshot payloads are not migrated or re-stored in this increment; producer conversion, bounded retention and APIs are separate follow-ups.
+
+**Changed files:** `dispatcher/core/types.ts`, `dispatcher/core/metrics.ts`, `tests/unit/metrics.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused metrics unit tests passed (6/6); full `npm test` passed (381 aggregated cases: 379 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 ### P13.4 — Complete P12.4 unified metrics
 
 - [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
@@ -771,6 +785,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.4.1 versioned metric sample contract and unit registry — Complete | Added `MetricSampleV1`, ten subject dimensions, stable metric definitions with explicit kind/unit/aggregation, source/confidence/attribution/freshness semantics and strict allowlist validation; retained legacy TaskMetrics, InferenceUsage and node snapshot schemas unchanged | `npm run build` and `npm run typecheck` passed; focused metrics unit tests passed (6/6); full `npm test` passed (381 aggregated cases: 379 passed, 0 failed, 2 skipped); `git diff --check` passed | Producer conversion, bounded storage/retention, Web APIs and Dashboard consumption remain for subsequent P13.4 tasks |
 | 2026-12-19 | P13.3.8 abrupt process-crash trace recovery — Complete (writer-process SIGKILL) | Added an isolated temporary SQLite WAL writer process that commits task/trace/artifact metadata and is terminated with SIGKILL without closing StateStore; verified remaining WAL recovery, task state, trace-run metadata, single/nonduplicated event evidence and Artifact bytes/checksum after reopen | `npm run typecheck` and `npm run build` passed; focused StateStore integration passed; full `npm test` passed (375 aggregated cases: 373 passed, 0 failed, 2 skipped); `git diff --check` passed | Host power-loss/storage-controller cache/filesystem corruption durability is not validated; synchronous=NORMAL semantics remain the explicit boundary |
 | 2026-12-19 | P13.3.7 structured and free-text audit redaction suffix coverage — Complete | Extended structured JSON and free-text redaction for compound/suffixed credentials including service secrets, OAuth tokens, API-key values, password hashes, connection strings and JWTs, while preserving benign `prompt_tokens`/`token_count` metrics; verified direct helper and persisted event paths | `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection beyond process close/reopen remains open |
 | 2026-12-19 | P13.3.6 federated trace timeline aggregation — Complete | Added authenticated fanout to enabled peers, local-only peer queries to prevent recursive mesh calls, deterministic k-way event merge preserving per-node cursor prefixes, opaque topology-bound vector cursors, node-qualified run/event IDs and explicit partial-coverage reporting for offline/invalid/unsupported peers; verified two-node pagination and recovery after one peer outage | `npm run build` and `npm run typecheck` passed; focused remote-federation, Web, StateStore and role-groups suites passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection and broader secret/payload redaction remain open |

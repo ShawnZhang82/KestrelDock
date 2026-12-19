@@ -486,6 +486,62 @@ export interface NodeStorageCapacity {
 
 export type ResourceMetricConfidence = 'measured' | 'derived' | 'partial' | 'unavailable';
 
+/** Logical owner of a metric; not an authorization boundary. */
+export type MetricSubjectKind =
+  | 'task' | 'agent' | 'workflow' | 'workflow_node' | 'worker'
+  | 'tool' | 'node' | 'queue' | 'backend' | 'artifact';
+
+/** Canonical units. Durations are milliseconds unless explicitly seconds. */
+export type MetricUnit =
+  | 'count' | 'bytes' | 'milliseconds' | 'seconds' | 'tokens'
+  | 'tokens_per_second' | 'bytes_per_second' | 'percent' | 'ratio'
+  | 'cores' | 'load_average' | 'load_per_core';
+
+export type MetricKind = 'counter' | 'gauge';
+export type MetricSource =
+  | 'dispatcher' | 'scheduler' | 'worker_adapter' | 'tool_executor'
+  | 'model_backend' | 'node_probe' | 'federation' | 'artifact_store';
+export type MetricSampleConfidence = Exclude<ResourceMetricConfidence, 'unavailable'>;
+export type MetricAttribution = 'direct' | 'derived' | 'aggregate';
+export type MetricAggregation = 'sum' | 'last' | 'avg' | 'max';
+
+export interface MetricDefinition {
+  subjectKind: MetricSubjectKind;
+  kind: MetricKind;
+  unit: MetricUnit;
+  aggregation: MetricAggregation;
+  description: string;
+}
+
+export interface MetricSampleContext {
+  nodeId?: string;
+  runId?: string;
+  traceId?: string;
+  parentRunId?: string;
+  workflowId?: string;
+  workflowNodeId?: string;
+  agentId?: string;
+  roleId?: string;
+  backendId?: string;
+  toolId?: string;
+}
+
+/** Versioned, source-attributed numeric observation. Missing measurements are omitted, never zero-filled. */
+export interface MetricSampleV1 {
+  schemaVersion: 1;
+  name: string;
+  kind: MetricKind;
+  value: number;
+  unit: MetricUnit;
+  subject: { kind: MetricSubjectKind; id: string };
+  sampledAt: string;
+  source: MetricSource;
+  confidence: MetricSampleConfidence;
+  attribution: MetricAttribution;
+  freshnessTtlMs?: number;
+  context?: MetricSampleContext;
+}
+
 export interface NodeResourceProfile {
   schema_version: 1;
   state: 'ok' | 'partial';
@@ -636,17 +692,21 @@ export interface WorkerExecutionContext {
 }
 
 export interface TaskMetrics {
+  /** Time spent waiting for a worker, in milliseconds. */
   queueMs?: number;
+  /** Preparation, execution, validation and total durations, in milliseconds. */
   prepareMs?: number;
   runtimeMs?: number;
   validateMs?: number;
   totalMs?: number;
   turns?: number;
   toolCalls?: number;
+  /** Token counts reported by the model/adapter; absent means unreported, not zero. */
   promptTokens?: number;
   completionTokens?: number;
   cachedTokens?: number;
   reasoningTokens?: number;
+  /** Ratio in [0, 1], time-to-first-token in milliseconds, throughput in tokens/second. */
   cacheHitRatio?: number;
   ttftMs?: number;
   tokPerSec?: number;
