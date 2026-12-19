@@ -797,7 +797,15 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 **Verification:** `npm run typecheck` passed; `npm run build` passed; focused deterministic matching tests passed (9/9); REST/MCP capability-query integration and role-groups tests passed (7/7); full `npm test` passed (exit code 0); `npm run test:security` passed after the capability security coverage consolidation (44 allowlisted files); `git diff --check` passed. The matching test is included in both the full recursive suite and explicit security allowlist.
 
 **Changelog:** Added bounded deterministic node candidate eligibility/ranking with explainable hard failures, unknown evidence, weighted soft preferences and stable final selection reasons, exposed through a read-only placement preview API/MCP tool.
-- [ ] **P13.7.12 — Compatibility and security tests:** add schema compatibility, freshness, malformed telemetry, legacy peer, platform-specific probe and security regression tests across available nodes. Windows-specific evidence remains blocked until a Windows test node is available.
+- [x] **P13.7.12 — Compatibility and security tests:** add schema compatibility, freshness, malformed telemetry, legacy peer, platform-specific probe and security regression tests across available nodes. Windows-specific evidence remains blocked until a Windows test node is available.
+
+**Implementation notes:** Consolidated the P13.7 regression surface into the explicit, fail-closed security test allowlist. Coverage now includes strict V1 schema/key/unit/TTL validation; static versus dynamic freshness; hard/soft requirement validation; absent, stale, malformed and under-evidenced telemetry; normalized local and federated sources; legacy federation-info fallback; remote evidence downgrade and configured trust-zone enforcement; native peer snapshot identity mismatch and oversized federation responses; bounded Linux-available runtime/GPU/accelerator probe behavior including timeout, nonzero exit, output limits, allowlist, concurrency and secret-redaction cases; deterministic matching and authorization separation; and REST/MCP read-only query behavior. Tests run on the currently available local Linux node. Windows-specific probe/runtime evidence is intentionally not claimed because no Windows test node is available; that platform gap remains tracked under deferred P13.1 and is not waived.
+
+**Changed files:** `scripts/run-tests.mjs` and this roadmap. The allowlist adds the existing capability schema, requirement, source, probe, query, hard-requirement, federation-health and REST/MCP integration test files; their implementation remains in the original P13.7 task commits/files rather than being duplicated here.
+
+**Verification:** `npm run typecheck` passed; `npm run build` passed; all P13.7 capability/federation test files are selected by the full recursive suite; the same compatibility and security cases are selected by `npm run test:security`; `npm test` passed (exit code 0); `npm run test:security` passed with 44 allowlisted files (exit code 0); `git diff --check` passed. Windows remains explicitly untested/deferred.
+
+**Changelog:** Promoted the complete P13.7 capability compatibility/freshness/federation/probe regression matrix into the explicit security gate for currently available platforms, while preserving the Windows deferral.
 
 
 
