@@ -9,6 +9,7 @@ import type {
   MetricSource,
   MetricSubjectKind,
   MetricUnit,
+  TaskMetrics,
 } from './types.js';
 
 /** Stable v1 metric catalogue. Adding/changing unit or aggregation semantics requires a schema review. */
@@ -131,4 +132,106 @@ export function validateMetricSample(value: unknown): MetricSampleV1 | null {
     ...(freshnessTtlMs !== undefined ? { freshnessTtlMs: freshnessTtlMs as number } : {}),
     ...(context ? { context } : {}),
   };
+}
+
+
+export interface TaskMetricSampleContext {
+  runId: string;
+  nodeId?: string | null;
+  roleId?: string | null;
+  traceId?: string | null;
+  parentRunId?: string | null;
+  workflowId?: string | null;
+  workflowNodeId?: string | null;
+  agentId?: string | null;
+}
+
+/** Project legacy per-task metrics into v1 samples without inventing absent/zero usage. */
+export function taskMetricsToSamples(
+  metrics: TaskMetrics,
+  owner: TaskMetricSampleContext,
+  sampledAt: string,
+): MetricSampleV1[] {
+  const context: MetricSampleContext = {
+    runId: owner.runId,
+    ...(owner.nodeId ? { nodeId: owner.nodeId } : {}),
+    ...(owner.roleId ? { roleId: owner.roleId } : {}),
+    ...(owner.traceId ? { traceId: owner.traceId } : {}),
+    ...(owner.parentRunId ? { parentRunId: owner.parentRunId } : {}),
+    ...(owner.workflowId ? { workflowId: owner.workflowId } : {}),
+    ...(owner.workflowNodeId ? { workflowNodeId: owner.workflowNodeId } : {}),
+    ...(owner.agentId ? { agentId: owner.agentId } : {}),
+  };
+  const samples: MetricSampleV1[] = [];
+  const add = (
+    name: keyof typeof METRIC_DEFINITIONS,
+    value: number | undefined,
+    source: MetricSource,
+    confidence: MetricSampleConfidence = 'measured',
+    attribution: MetricAttribution = 'direct',
+    subjectId = owner.runId,
+  ) => {
+    if (value === undefined || !Number.isFinite(value)) return;
+    const definition = METRIC_DEFINITIONS[name];
+    const sample = validateMetricSample({
+      schemaVersion: 1,
+      name,
+      kind: definition.kind,
+      value,
+      unit: definition.unit,
+      subject: { kind: definition.subjectKind, id: subjectId },
+      sampledAt,
+      source,
+      confidence,
+      attribution,
+      context,
+    });
+    if (sample) samples.push(sample);
+  };
+  const addCounter = (
+    name: keyof typeof METRIC_DEFINITIONS,
+    value: number | undefined,
+    source: MetricSource,
+    confidence: MetricSampleConfidence = 'measured',
+    attribution: MetricAttribution = 'direct',
+    subjectId = owner.runId,
+  ) => {
+    // Worker adapters initialize some optional counters to zero when no usage metadata was reported.
+    // Omit zero rather than claiming that absence of telemetry means a measured zero.
+    if (value !== undefined && Number.isFinite(value) && value > 0) {
+      add(name, value, source, confidence, attribution, subjectId);
+    }
+  };
+
+  add('task.queue_wait_ms', metrics.queueMs, 'dispatcher');
+  add('task.prepare_ms', metrics.prepareMs, 'dispatcher');
+  add('task.runtime_ms', metrics.runtimeMs, 'worker_adapter');
+  add('task.validate_ms', metrics.validateMs, 'dispatcher');
+  add('task.total_ms', metrics.totalMs, 'dispatcher');
+  addCounter('task.turns', metrics.turns, 'worker_adapter');
+  addCounter('task.tool_calls', metrics.toolCalls, 'worker_adapter');
+  addCounter('task.model_calls', metrics.modelCalls, 'dispatcher', 'measured', 'aggregate');
+  addCounter('task.prompt_tokens', metrics.promptTokens, 'worker_adapter');
+  addCounter('task.completion_tokens', metrics.completionTokens, 'worker_adapter');
+  addCounter('task.cached_tokens', metrics.cachedTokens, 'worker_adapter');
+  addCounter('task.reasoning_tokens', metrics.reasoningTokens, 'worker_adapter');
+  if ((metrics.promptTokens ?? 0) > 0) {
+    add('task.cache_hit_ratio', metrics.cacheHitRatio, 'worker_adapter', 'derived', 'derived');
+  }
+  add('task.ttft_ms', metrics.ttftMs, 'worker_adapter');
+  add('task.tokens_per_second', metrics.tokPerSec, 'worker_adapter');
+
+  if (owner.agentId) {
+    add('agent.execution_count', 1, 'dispatcher', 'measured', 'direct', owner.agentId);
+    add('agent.execution_ms', metrics.runtimeMs, 'worker_adapter', 'measured', 'direct', owner.agentId);
+  }
+  if (owner.workflowId && owner.workflowNodeId) {
+    const subjectId = `${owner.workflowId}:${owner.workflowNodeId}`;
+    add('workflow_node.execution_count', 1, 'dispatcher', 'measured', 'direct', subjectId);
+    add('workflow_node.execution_ms', metrics.runtimeMs, 'worker_adapter', 'measured', 'direct', subjectId);
+  } else if (owner.workflowId && !owner.parentRunId) {
+    add('workflow.execution_count', 1, 'dispatcher', 'measured', 'direct', owner.workflowId);
+    add('workflow.execution_ms', metrics.runtimeMs, 'worker_adapter', 'measured', 'direct', owner.workflowId);
+  }
+  return samples;
 }

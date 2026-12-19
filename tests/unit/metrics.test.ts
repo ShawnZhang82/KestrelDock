@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { METRIC_DEFINITIONS, validateMetricSample } from '../../dispatcher/core/metrics.js';
+import { METRIC_DEFINITIONS, taskMetricsToSamples, validateMetricSample } from '../../dispatcher/core/metrics.js';
 import type { MetricSampleV1 } from '../../dispatcher/core/types.js';
 
 describe('versioned metrics contract', () => {
@@ -67,6 +67,33 @@ describe('versioned metrics contract', () => {
     assert.equal(validateMetricSample({ ...percent, value: 101 }), null);
     const ratio = { ...base, name: 'task.cache_hit_ratio', kind: 'gauge', unit: 'ratio' };
     assert.equal(validateMetricSample({ ...ratio, value: 1.1 }), null);
+  });
+
+  it('projects only directly attributable task, Agent and Workflow samples', () => {
+    const samples = taskMetricsToSamples({
+      queueMs: 0, prepareMs: 4, runtimeMs: 80, validateMs: 2, totalMs: 90,
+      turns: 2, toolCalls: 1, modelCalls: 3, promptTokens: 100, completionTokens: 25,
+      cachedTokens: 20, reasoningTokens: 5, cacheHitRatio: 0.2, ttftMs: 70, tokPerSec: 30,
+    }, {
+      runId: 'run_metrics_projection_1', nodeId: 'kdk-hub', roleId: 'general/researcher',
+      traceId: 'trace-metrics-projection-1', parentRunId: 'run_parent_001',
+      agentId: 'builtin:research-agent', workflowId: 'wf_release_01', workflowNodeId: 'build',
+    }, '2026-12-19T00:00:00.000Z');
+    const find = (name: string) => samples.find((sample) => sample.name === name);
+    assert.equal(find('task.queue_wait_ms')?.value, 0);
+    assert.equal(find('task.prompt_tokens')?.value, 100);
+    assert.equal(find('task.model_calls')?.attribution, 'aggregate');
+    assert.equal(find('task.cache_hit_ratio')?.confidence, 'derived');
+    assert.equal(find('agent.execution_count')?.subject.id, 'builtin:research-agent');
+    assert.equal(find('workflow_node.execution_count')?.subject.id, 'wf_release_01:build');
+    assert.equal(find('task.runtime_ms')?.context?.traceId, 'trace-metrics-projection-1');
+    assert.ok(!samples.some((sample) => sample.name.startsWith('tool.') || sample.name.startsWith('backend.')));
+
+    const unknownUsage = taskMetricsToSamples({ turns: 0, toolCalls: 0, modelCalls: 0, promptTokens: 0, cacheHitRatio: 0 }, {
+      runId: 'run_metrics_projection_2', roleId: 'tool_runner',
+    }, '2026-12-19T00:00:00.000Z');
+    assert.ok(!unknownUsage.some((sample) => sample.name.endsWith('_tokens') || sample.name.endsWith('_calls') || sample.name === 'task.cache_hit_ratio'));
+    assert.ok(!unknownUsage.some((sample) => sample.name.startsWith('agent.') || sample.name.startsWith('workflow')));
   });
 
   it('requires a valid sample time, bounded freshness TTL and safe context identifiers', () => {

@@ -435,6 +435,21 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run build` and `npm run typecheck` passed; focused StateStore and lifecycle manager/policy/fleet suites passed; full `npm test` passed (384 aggregated cases: 382 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+### P13.4.3 — Direct task and workflow metric producer projection
+
+- [x] Project legacy per-task timing, token, model-call, tool-call, turn, TTFT and throughput values into the canonical sample store when task metrics are persisted.
+- [x] Preserve producer provenance: Dispatcher-owned timing vs Worker-adapter usage; mark aggregate model-call totals as aggregate attribution.
+- [x] Emit Agent and Workflow/Workflow-node execution samples only when a trusted audit context supplies the corresponding identity.
+- [x] Omit zero-initialized/unknown token and call counters; emit cache ratio only when prompt-token usage is present.
+- [x] Batch samples per transition and make metric projection best-effort so telemetry storage failure cannot reverse a committed task outcome.
+- [x] Verify mapping, trace/node/role lineage and the absence of guessed Tool/Backend identities.
+
+**Implementation notes:** `tasks.metrics_json` remains the compatibility source and is not rewritten. The sample projection runs after the task status/event transaction commits; metrics are a telemetry sidecar. Tool-call counts remain task-attributed because legacy metrics do not identify a stable individual tool subject; backend request counts are omitted because model-call totals can include extractor calls. Worker/instance identity and node snapshots are handled by later producer work.
+
+**Changed files:** `dispatcher/core/metrics.ts`, `dispatcher/core/state-store.ts`, `tests/unit/metrics.test.ts`, `tests/integration/state-store.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused metrics and StateStore integration suites passed, including task projection, trusted Agent/Workflow lineage and telemetry-sidecar failure isolation; full `npm test` passed (387 aggregated cases: 385 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 ### P13.4 — Complete P12.4 unified metrics
 
 - [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
@@ -799,6 +814,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.4.3 direct task and workflow metric producer projection — Complete | Projects legacy TaskMetrics on task transitions into bounded samples for timing, turn/tool/model calls and reported token/latency usage; preserves Dispatcher vs Worker-adapter provenance and aggregate model-call attribution; emits Agent and Workflow-node execution metrics only from trusted audit context; omits zero-initialized unknown usage and never guesses individual Tool/Backend subjects; sample writes are best-effort and cannot reverse a committed task outcome | `npm run build` and `npm run typecheck` passed; focused metrics and StateStore suites passed; full `npm test` passed (387 aggregated cases: 385 passed, 0 failed, 2 skipped); `git diff --check` passed | Direct node/queue/worker/individual Tool/Backend/artifact producer snapshots and metric query APIs/Dashboard remain for following tasks |
 | 2026-12-19 | P13.4.2 bounded metric sample storage and retention — Complete | Added SQLite sample storage with metric/subject/time indexes and count-maintenance triggers; configurable 30-day retention, 100,000 global sample cap and 60-second gauge coalescing interval; bounded ID-cursor listing; gauges coalesce to latest sample per series bucket while counters retain individual observations; startup/write pruning and expired-input rejection | `npm run build` and `npm run typecheck` passed; focused StateStore and lifecycle manager/policy/fleet suites passed; full `npm test` passed (384 aggregated cases: 382 passed, 0 failed, 2 skipped); `git diff --check` passed | Producer conversion, metric query API and Dashboard integration remain open |
 | 2026-12-19 | P13.4.1 versioned metric sample contract and unit registry — Complete | Added `MetricSampleV1`, ten subject dimensions, stable metric definitions with explicit kind/unit/aggregation, source/confidence/attribution/freshness semantics and strict allowlist validation; retained legacy TaskMetrics, InferenceUsage and node snapshot schemas unchanged | `npm run build` and `npm run typecheck` passed; focused metrics unit tests passed (6/6); full `npm test` passed (381 aggregated cases: 379 passed, 0 failed, 2 skipped); `git diff --check` passed | Producer conversion, bounded storage/retention, Web APIs and Dashboard consumption remain for subsequent P13.4 tasks |
 | 2026-12-19 | P13.3.8 abrupt process-crash trace recovery — Complete (writer-process SIGKILL) | Added an isolated temporary SQLite WAL writer process that commits task/trace/artifact metadata and is terminated with SIGKILL without closing StateStore; verified remaining WAL recovery, task state, trace-run metadata, single/nonduplicated event evidence and Artifact bytes/checksum after reopen | `npm run typecheck` and `npm run build` passed; focused StateStore integration passed; full `npm test` passed (375 aggregated cases: 373 passed, 0 failed, 2 skipped); `git diff --check` passed | Host power-loss/storage-controller cache/filesystem corruption durability is not validated; synchronous=NORMAL semantics remain the explicit boundary |

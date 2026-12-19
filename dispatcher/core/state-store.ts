@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from './secret-hygiene.js';
-import { validateMetricSample } from './metrics.js';
+import { taskMetricsToSamples, validateMetricSample } from './metrics.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -999,6 +999,27 @@ export class StateStore {
 
     try { this.reconcileEventMirrorForRun(runId); } catch { /* SQLite is canonical; startup reconciliation retries the mirror. */ }
     const updated = this.getTask(runId);
+    if (updated && patch.metrics) {
+      const auditContext = updated.auditContext;
+      const samples = taskMetricsToSamples(patch.metrics, {
+        runId,
+        nodeId: this.nodeId ?? auditContext?.originNodeId,
+        roleId: updated.role,
+        traceId: auditContext?.traceId,
+        parentRunId: auditContext?.parentRunId,
+        workflowId: auditContext?.workflowId,
+        workflowNodeId: auditContext?.workflowNodeId,
+        agentId: auditContext?.agentId,
+      }, now);
+      if (samples.length > 0) {
+        try {
+          this.appendMetricSamples(samples);
+        } catch {
+          // Metrics are a telemetry sidecar; an observability write must never reverse a task outcome.
+          try { this.appendEvent(runId, 'metric_samples_write_failed', { sampleCount: samples.length }, { mirror: false }); } catch { /* storage failure also blocks diagnostic event */ }
+        }
+      }
+    }
     if (
       updated &&
       (nextStatus === 'succeeded' ||
@@ -1239,67 +1260,81 @@ export class StateStore {
     }));
   }
 
-  /** Persist one validated sample. Gauge values are coalesced per series/time bucket; counters remain individual observations. */
-  public appendMetricSample(value: unknown): { status: 'inserted' | 'coalesced' | 'rejected'; id?: number } {
-    const sample = validateMetricSample(value);
-    if (!sample) return { status: 'rejected' };
-    const sampledAtMs = Date.parse(sample.sampledAt);
-    const retentionCutoffMs = Date.now() - this.metricSampleRetentionDays * 24 * 60 * 60 * 1000;
-    if (sampledAtMs < retentionCutoffMs) return { status: 'rejected' };
-    const bucketMs = sample.kind === 'gauge'
-      ? Math.floor(sampledAtMs / this.metricGaugeSampleIntervalMs) * this.metricGaugeSampleIntervalMs
-      : null;
-    const contextJson = sample.context ? JSON.stringify(sample.context) : null;
+  /** Batch append validated samples in one transaction. Gauges coalesce by series/time bucket; counters remain independent observations. */
+  public appendMetricSamples(values: readonly unknown[]): Array<{ status: 'inserted' | 'coalesced' | 'rejected'; id?: number }> {
+    const results: Array<{ status: 'inserted' | 'coalesced' | 'rejected'; id?: number }> = values.map(() => ({ status: 'rejected' }));
+    const nowMs = Date.now();
+    const retentionCutoffMs = nowMs - this.metricSampleRetentionDays * 24 * 60 * 60 * 1000;
+    const accepted: Array<{ index: number; sample: MetricSampleV1; sampledAtMs: number; bucketMs: number | null; contextJson: string | null }> = [];
+    values.forEach((value, index) => {
+      const sample = validateMetricSample(value);
+      if (!sample) return;
+      const sampledAtMs = Date.parse(sample.sampledAt);
+      if (sampledAtMs < retentionCutoffMs) return;
+      const bucketMs = sample.kind === 'gauge'
+        ? Math.floor(sampledAtMs / this.metricGaugeSampleIntervalMs) * this.metricGaugeSampleIntervalMs
+        : null;
+      accepted.push({ index, sample, sampledAtMs, bucketMs, contextJson: sample.context ? JSON.stringify(sample.context) : null });
+    });
+    if (accepted.length === 0) return results;
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      let id: number;
-      let status: 'inserted' | 'coalesced' = 'inserted';
-      if (sample.kind === 'gauge') {
-        const existing = this.db.prepare(
-          `SELECT id, sampled_at_ms FROM metric_samples
-           WHERE name = ? AND subject_kind = ? AND subject_id = ? AND sample_bucket_ms = ? AND kind = 'gauge'`,
-        ).get(sample.name, sample.subject.kind, sample.subject.id, bucketMs) as { id: number; sampled_at_ms: number } | undefined;
-        if (existing) {
-          id = Number(existing.id);
-          status = 'coalesced';
-          // Out-of-order observations never overwrite a newer sample in the same bucket.
-          if (sampledAtMs >= Number(existing.sampled_at_ms)) {
-            this.db.prepare(`UPDATE metric_samples SET schema_version = ?, value = ?, unit = ?, sampled_at = ?, sampled_at_ms = ?,
-              source = ?, confidence = ?, attribution = ?, freshness_ttl_ms = ?, context_json = ? WHERE id = ?`).run(
-              sample.schemaVersion, sample.value, sample.unit, sample.sampledAt, sampledAtMs,
-              sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson, id,
+      for (const item of accepted) {
+        const { index, sample, sampledAtMs, bucketMs, contextJson } = item;
+        let id: number;
+        let status: 'inserted' | 'coalesced' = 'inserted';
+        if (sample.kind === 'gauge') {
+          const existing = this.db.prepare(
+            `SELECT id, sampled_at_ms FROM metric_samples
+             WHERE name = ? AND subject_kind = ? AND subject_id = ? AND sample_bucket_ms = ? AND kind = 'gauge'`,
+          ).get(sample.name, sample.subject.kind, sample.subject.id, bucketMs) as { id: number; sampled_at_ms: number } | undefined;
+          if (existing) {
+            id = Number(existing.id);
+            status = 'coalesced';
+            // Out-of-order observations never overwrite a newer sample in the same bucket.
+            if (sampledAtMs >= Number(existing.sampled_at_ms)) {
+              this.db.prepare(`UPDATE metric_samples SET schema_version = ?, value = ?, unit = ?, sampled_at = ?, sampled_at_ms = ?,
+                source = ?, confidence = ?, attribution = ?, freshness_ttl_ms = ?, context_json = ? WHERE id = ?`).run(
+                sample.schemaVersion, sample.value, sample.unit, sample.sampledAt, sampledAtMs,
+                sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson, id,
+              );
+            }
+          } else {
+            const result = this.db.prepare(`INSERT INTO metric_samples (
+              schema_version, name, kind, value, unit, subject_kind, subject_id, sampled_at, sampled_at_ms,
+              sample_bucket_ms, source, confidence, attribution, freshness_ttl_ms, context_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+              sample.schemaVersion, sample.name, sample.kind, sample.value, sample.unit,
+              sample.subject.kind, sample.subject.id, sample.sampledAt, sampledAtMs, bucketMs,
+              sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson,
             );
+            id = Number(result.lastInsertRowid);
           }
         } else {
           const result = this.db.prepare(`INSERT INTO metric_samples (
             schema_version, name, kind, value, unit, subject_kind, subject_id, sampled_at, sampled_at_ms,
             sample_bucket_ms, source, confidence, attribution, freshness_ttl_ms, context_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`).run(
             sample.schemaVersion, sample.name, sample.kind, sample.value, sample.unit,
-            sample.subject.kind, sample.subject.id, sample.sampledAt, sampledAtMs, bucketMs,
+            sample.subject.kind, sample.subject.id, sample.sampledAt, sampledAtMs,
             sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson,
           );
           id = Number(result.lastInsertRowid);
         }
-      } else {
-        const result = this.db.prepare(`INSERT INTO metric_samples (
-          schema_version, name, kind, value, unit, subject_kind, subject_id, sampled_at, sampled_at_ms,
-          sample_bucket_ms, source, confidence, attribution, freshness_ttl_ms, context_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`).run(
-          sample.schemaVersion, sample.name, sample.kind, sample.value, sample.unit,
-          sample.subject.kind, sample.subject.id, sample.sampledAt, sampledAtMs,
-          sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson,
-        );
-        id = Number(result.lastInsertRowid);
+        results[index] = { status, id };
       }
-      this.pruneMetricSamplesInTransaction(Date.now());
+      this.pruneMetricSamplesInTransaction(nowMs);
       this.db.exec('COMMIT');
-      return { status, id };
+      return results;
     } catch (error) {
       try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
       throw error;
     }
+  }
+
+  public appendMetricSample(value: unknown): { status: 'inserted' | 'coalesced' | 'rejected'; id?: number } {
+    return this.appendMetricSamples([value])[0] ?? { status: 'rejected' };
   }
 
   /** Delete expired samples and enforce the global hard cap, retaining newest observations. */

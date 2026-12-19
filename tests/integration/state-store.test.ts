@@ -209,6 +209,62 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     }
   });
 
+  it('projects task metrics at transition time with trusted Agent/Workflow lineage', () => {
+    const traceId = 'task-metrics-transition-trace-123';
+    store.createTask({ runId: 'run_metric_transition', batchId: null, role: 'general/researcher', task: 'Metric projection',
+      requestJson: '{}', affinityKey: 'base:researcher:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId, correlationId: 'metric-transition-correlation-123', initiator: 'web_api',
+        initiatorId: 'metric-transition-test', originNodeId: 'kdk-hub', parentRunId: 'run_parent_metric',
+        agentId: 'builtin:research-agent', workflowId: 'wf_metric_123', workflowNodeId: 'review' } });
+    const updated = store.transitionStatus('run_metric_transition', 'succeeded', { metrics: {
+      queueMs: 3, prepareMs: 5, runtimeMs: 120, validateMs: 4, totalMs: 132,
+      turns: 2, toolCalls: 1, modelCalls: 2, promptTokens: 70, completionTokens: 15,
+      cachedTokens: 10, reasoningTokens: 3, cacheHitRatio: 10 / 70, ttftMs: 60, tokPerSec: 22,
+    } });
+    assert.equal(updated?.status, 'succeeded');
+    const taskSamples = store.listMetricSamples({ subjectKind: 'task', subjectId: 'run_metric_transition', limit: 100 });
+    const byName = new Map(taskSamples.map((item) => [item.sample.name, item.sample]));
+    assert.equal(byName.get('task.queue_wait_ms')?.value, 3);
+    assert.equal(byName.get('task.prompt_tokens')?.value, 70);
+    assert.equal(byName.get('task.tool_calls')?.source, 'worker_adapter');
+    assert.equal(byName.get('task.model_calls')?.attribution, 'aggregate');
+    assert.equal(byName.get('task.cache_hit_ratio')?.confidence, 'derived');
+    assert.equal(byName.get('task.runtime_ms')?.context?.traceId, traceId);
+    assert.ok(taskSamples.every((item) => item.sample.context?.nodeId === 'kdk-hub'));
+    const agentSamples = store.listMetricSamples({ subjectKind: 'agent', subjectId: 'builtin:research-agent', limit: 20 });
+    assert.ok(agentSamples.some((item) => item.sample.name === 'agent.execution_count'));
+    const workflowSamples = store.listMetricSamples({ subjectKind: 'workflow_node', subjectId: 'wf_metric_123:review', limit: 20 });
+    assert.ok(workflowSamples.some((item) => item.sample.name === 'workflow_node.execution_count'));
+    assert.equal(store.listMetricSamples({ name: 'tool.invocation_count', limit: 20 }).length, 0);
+    assert.equal(store.listMetricSamples({ name: 'backend.request_count', limit: 20 }).length, 0);
+  });
+
+  it('does not reverse a committed task outcome when metric sidecar storage fails', () => {
+    store.createTask({ runId: 'run_metric_sidecar_failure', batchId: null, role: 'tool_runner', task: 'Sidecar failure isolation',
+      requestJson: '{}', affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId: 'metric-sidecar-failure-trace-123', correlationId: 'metric-sidecar-failure-correlation',
+        initiator: 'web_api', initiatorId: 'metric-sidecar-test', originNodeId: 'kdk-hub', parentRunId: null } });
+    const originalAppendMetricSamples = store.appendMetricSamples.bind(store);
+    try {
+      store.appendMetricSamples = (() => { throw new Error('simulated telemetry storage failure'); }) as typeof store.appendMetricSamples;
+      const updated = store.transitionStatus('run_metric_sidecar_failure', 'succeeded', {
+        metrics: { runtimeMs: 15, promptTokens: 10 },
+      });
+      assert.equal(updated?.status, 'succeeded');
+      const failures = store.getEvents('run_metric_sidecar_failure', 50).filter((event) => event.eventType === 'metric_samples_write_failed');
+      assert.equal(failures.length, 1);
+      assert.ok(Number.isSafeInteger(failures[0]?.payload['sampleCount']) && Number(failures[0]?.payload['sampleCount']) > 0);
+      assert.ok(!('error' in (failures[0]?.payload ?? {})));
+      assert.ok(!('message' in (failures[0]?.payload ?? {})));
+      assert.ok(!('stack' in (failures[0]?.payload ?? {})));
+      assert.equal(store.listMetricSamples({ subjectKind: 'task', subjectId: 'run_metric_sidecar_failure', limit: 20 }).length, 0);
+    } finally {
+      store.appendMetricSamples = originalAppendMetricSamples;
+    }
+  });
+
   it('stores bounded metric samples, coalesces gauge buckets and retains counter observations', () => {
     const gauge = {
       schemaVersion: 1, name: 'node.memory.free_bytes', kind: 'gauge', value: 4096, unit: 'bytes',
