@@ -159,6 +159,11 @@ function isCapabilityValue(value: unknown): value is NodeCapabilityValue {
   return false;
 }
 
+/** Safe bounded scalar/list value validator shared by requirement contracts and snapshots. */
+export function isNodeCapabilityValueSafe(value: unknown): value is NodeCapabilityValue {
+  return isCapabilityValue(value);
+}
+
 function isValidEvidenceSemantics(
   state: NodeCapabilityEvidenceState,
   source: NodeCapabilityEvidenceSource,

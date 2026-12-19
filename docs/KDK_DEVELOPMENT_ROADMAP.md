@@ -772,7 +772,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 - [x] **P13.7.2 — Static and dynamic classes:** separate relatively static capabilities from dynamic observations. Static examples: OS, architecture, CPU model/count, installed runtimes, GPU devices, supported accelerator APIs, installed tools and versions, available Worker adapters, local model/backend declarations. Dynamic examples: available CPU/memory/GPU memory, queue/slot pressure, backend health, free storage, thermal/resource pressure and transient device availability.
 - [x] **P13.7.3 — Namespaced typed keys and units:** use namespaced, typed capability keys and normalized units. Cover CPU/architecture, memory, GPU/accelerator, OS/runtime, model/backend, Worker/Role, executable/tool versions, storage, network policy, locality and trust-zone attributes.
 - [x] **P13.7.4 — Evidence semantics:** represent evidence explicitly as `declared`, `probed`, `verified`, `unsupported` or `unknown`; include source, observed time and expiry. A declared capability must not be represented as runtime-verified.
-- [ ] **P13.7.5 — Requirement language:** define a query/requirement language with hard requirements and soft preferences. Hard requirements control eligibility; soft preferences rank only eligible candidates.
+- [x] **P13.7.5 — Requirement language:** define a query/requirement language with hard requirements and soft preferences. Hard requirements control eligibility; soft preferences rank only eligible candidates.
 - [ ] **P13.7.6 — Normalize existing sources:** reuse and normalize existing ResourceProfile, WorkerHealth, storage snapshots, backend health/model checks, tool discovery and federation metadata. Do not create a parallel resource inventory or duplicate probes without a clear gap.
 - [ ] **P13.7.7 — Bounded capability probes:** add bounded, low-impact capability probes. Probes must be side-effect-limited, timeout-bounded and safe for the KDK service account; do not execute arbitrary user code or reveal credentials, backend URLs, private paths or raw host configuration.
 - [ ] **P13.7.8 — Read-only APIs and MCP:** add read-only local and federated capability snapshot APIs/MCP queries. Whitelist fields, identify source node and freshness, and preserve backward compatibility with peers that do not yet publish the new schema.
@@ -823,6 +823,16 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Enforced evidence provenance and reason codes so declared node claims cannot be promoted to runtime-verified capability.
 
+
+#### P13.7.5 — Hard requirement and soft preference query language
+
+**Implementation notes:** Added versioned `NodeCapabilityRequirementSetV1` with separate bounded `hardRequirements` and `softPreferences` arrays (maximum 32 each). Conditions reference only registered capability keys and carry the exact canonical unit, an explicit minimum evidence state (`declared`, `probed` or `verified`), and optional maximum evidence age. Typed operators are `exists`, `equals`, `not_equals`, `greater_than_or_equal`, `less_than_or_equal`, `contains`, and `includes`; validation constrains each operator/value to the registered key value type. `exists` is the only operator that omits a value. Dynamic max-age cannot exceed five minutes; static max-age cannot exceed 24 hours. Soft preferences require an integer weight from 1–100. All values reuse the capability snapshot safe-value bounds, and unknown keys/fields or mismatched units are rejected. The contract deliberately does not perform candidate matching or ranking: hard requirements define future eligibility, while soft preferences remain ranking-only inputs for P13.7.11.
+
+**Changed files:** `dispatcher/core/node-capability-requirements.ts`, `dispatcher/core/node-capabilities.ts`, `tests/unit/node-capability-requirements.test.ts`, and this roadmap.
+
+**Verification:** `npm run typecheck` passed; `npm run build` passed; focused requirement-contract tests passed (10/10); full `npm test` passed: 12/12 test-runner regression tests and all 68 compiled test files selected/executed successfully (exit code 0); `git diff --check` passed.
+
+**Changelog:** Added a typed hard/soft node-capability requirement language with bounded comparisons, evidence thresholds, freshness limits and weighted preferences.
 
 **Acceptance:** Agent routing, Workflow validation/placement and node scheduling consume the same typed, versioned capability snapshot; every hard match is backed by fresh evidence; unknown requirements fail closed; node claims cannot expand permissions; remote capability responses are bounded and secret-safe.
 
