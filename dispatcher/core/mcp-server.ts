@@ -18,6 +18,7 @@ import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from '.
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskStatus } from './types.js';
+import { OPERATIONS_INCIDENT_RESOLUTION_CODES, type OperationsIncidentQuery, type OperationsIncidentResolutionCode } from './operations-incidents.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 
 function jsonText(payload: unknown): { content: Array<{ type: 'text'; text: string }> } {
@@ -678,6 +679,49 @@ export function buildMcpToolDefinitions(
       } },
     },
     {
+      name: 'list_operations_incidents',
+      description: 'List normalized incidents with status/category/severity/resource/run/node filters and bounded ID-cursor pagination. Evidence contains only sanitized event snapshots.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+        after_id: { type: 'integer', minimum: 0, default: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+        status: { type: 'string', enum: ['open', 'acknowledged', 'resolved'] },
+        category: { type: 'string' },
+        severity: { type: 'string', enum: ['debug', 'info', 'warning', 'error', 'critical'] },
+        resource_kind: { type: 'string' },
+        resource_id: { type: 'string', maxLength: 128 },
+        run_id: { type: 'string', maxLength: 128 },
+        node_id: { type: 'string', maxLength: 128 },
+      } },
+    },
+    {
+      name: 'get_operations_incident',
+      description: 'Get one incident and its bounded sanitized evidence snapshots by local incident ID.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, required: ['incident_id'], additionalProperties: false, properties: {
+        incident_id: { type: 'integer', minimum: 1 },
+      } },
+    },
+    ...(options.readOnly ? [] : [
+      {
+        name: 'acknowledge_operations_incident',
+        description: 'Acknowledge an open incident. Actor identity is derived from the authenticated MCP gateway context, never from tool arguments.',
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: { type: 'object' as const, required: ['incident_id'], additionalProperties: false, properties: {
+          incident_id: { type: 'integer', minimum: 1 },
+        } },
+      },
+      {
+        name: 'resolve_operations_incident',
+        description: 'Resolve an open or acknowledged incident using an enumerated resolution code. Actor identity is derived from the authenticated MCP gateway context.',
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: { type: 'object' as const, required: ['incident_id', 'resolution_code'], additionalProperties: false, properties: {
+          incident_id: { type: 'integer', minimum: 1 },
+          resolution_code: { type: 'string', enum: [...OPERATIONS_INCIDENT_RESOLUTION_CODES] },
+        } },
+      },
+    ]),
+    {
       name: 'get_trace_events',
       description: 'Read append-only audit events across all local task runs sharing a trace ID, in ascending global event ID order using cursor pagination. Legacy events without trace IDs are excluded.',
       inputSchema: { type: 'object', required: ['trace_id'], additionalProperties: false, properties: {
@@ -1240,6 +1284,47 @@ export function createKestrelDockMcpServer(
           } catch (error) {
             return errorResult('invalid_metric_query', error instanceof Error ? error.message : 'Invalid metric query');
           }
+        }
+        case 'list_operations_incidents': {
+          const query: OperationsIncidentQuery = {
+            ...(typeof args['after_id'] === 'number' ? { afterId: args['after_id'] } : {}),
+            ...(typeof args['limit'] === 'number' ? { limit: args['limit'] } : {}),
+            ...(typeof args['status'] === 'string' ? { status: args['status'] as OperationsIncidentQuery['status'] } : {}),
+            ...(typeof args['category'] === 'string' ? { category: args['category'] as OperationsIncidentQuery['category'] } : {}),
+            ...(typeof args['severity'] === 'string' ? { severity: args['severity'] as OperationsIncidentQuery['severity'] } : {}),
+            ...(typeof args['resource_kind'] === 'string' ? { resourceKind: args['resource_kind'] as OperationsIncidentQuery['resourceKind'] } : {}),
+            ...(typeof args['resource_id'] === 'string' ? { resourceId: args['resource_id'] } : {}),
+            ...(typeof args['run_id'] === 'string' ? { runId: args['run_id'] } : {}),
+            ...(typeof args['node_id'] === 'string' ? { nodeId: args['node_id'] } : {}),
+          };
+          try { return jsonText(dispatcher.stateStore.listOperationsIncidents(query)); }
+          catch (error) { return errorResult('invalid_incident_query', error instanceof Error ? error.message : 'Invalid incident query'); }
+        }
+        case 'get_operations_incident': {
+          const id = args['incident_id'];
+          if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return errorResult('invalid_request', 'incident_id must be a positive integer');
+          const incident = dispatcher.stateStore.getOperationsIncident(id);
+          return incident ? jsonText(incident) : errorResult('not_found', 'Operations incident not found');
+        }
+        case 'acknowledge_operations_incident': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Incident acknowledgement is blocked on read-only endpoints');
+          const id = args['incident_id'];
+          if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return errorResult('invalid_request', 'incident_id must be a positive integer');
+          const actorId = typeof options.auditContext?.initiatorId === 'string' ? options.auditContext.initiatorId : 'local-operator';
+          try { return jsonText(dispatcher.stateStore.acknowledgeOperationsIncident(id, actorId)); }
+          catch (error) { return errorResult('incident_action_failed', error instanceof Error ? error.message : 'Unable to acknowledge incident'); }
+        }
+        case 'resolve_operations_incident': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Incident resolution is blocked on read-only endpoints');
+          const id = args['incident_id'];
+          const resolutionCode = args['resolution_code'];
+          if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || typeof resolutionCode !== 'string'
+            || !OPERATIONS_INCIDENT_RESOLUTION_CODES.includes(resolutionCode as never)) {
+            return errorResult('invalid_request', 'incident_id or resolution_code is invalid');
+          }
+          const actorId = typeof options.auditContext?.initiatorId === 'string' ? options.auditContext.initiatorId : 'local-operator';
+          try { return jsonText(dispatcher.stateStore.resolveOperationsIncident(id, actorId, resolutionCode as OperationsIncidentResolutionCode)); }
+          catch (error) { return errorResult('incident_action_failed', error instanceof Error ? error.message : 'Unable to resolve incident'); }
         }
 
         case 'get_trace_events': {

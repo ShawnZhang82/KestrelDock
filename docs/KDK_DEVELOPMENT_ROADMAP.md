@@ -643,6 +643,23 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Added deduplicated incident creation, severity escalation, evidence retention, automatic recovery, operator acknowledgement and resolution workflows.
 
+#### P13.5.7 — Incident query and operator action APIs
+
+- [x] Add local Web read-only `GET /api/incidents` and `GET /api/incidents/:id` with strict filters, pagination and 404/400 handling.
+- [x] Add MCP list/detail/acknowledge/resolve tools with explicit input schemas and bounded filters.
+- [x] Hide and hard-block acknowledge/resolve tools on read-only MCP endpoints.
+- [x] Derive action actor IDs from trusted MCP gateway audit context; never accept actor identity from tool arguments.
+- [x] Keep unauthenticated local Web API read-only; no HTTP mutation route is exposed without a proper web auth boundary.
+- [x] Add end-to-end Web and MCP tests for query/detail, read-only blocking, actor identity and manual lifecycle actions.
+
+**Implementation notes:** Remote MCP action identity comes from the gateway's verified bearer-token client ID. Local stdio actions use the explicit `local-operator` actor fallback. `/mcp/ro` omits mutation tools and rejects direct invocation. The local Web server exposes only read APIs.
+
+**Changed files:** `dispatcher/web/server.ts`, `dispatcher/core/mcp-server.ts`, `tests/integration/operations-incidents-api.test.ts`, `tests/integration/role-groups.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused Web/MCP/role-group integration tests passed (5 tests); full `npm test` passed (410 aggregated cases: 408 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Exposed incident list/detail REST APIs and authenticated MCP incident acknowledgement/resolution tools with read-only enforcement.
+
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [ ] Add diagnostic bundle generation with secret redaction and bounded size.

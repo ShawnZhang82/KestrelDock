@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { detectDeviceInfo } from '../core/device-identity.js';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
+import type { OperationsIncidentQuery } from '../core/operations-incidents.js';
 import { GatewayAuthStore } from '../core/remote-server.js';
 import { LifecycleManager } from '../core/lifecycle-manager.js';
 import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
@@ -217,6 +218,46 @@ export class KestrelDockWebServer {
         } catch (error) {
           sendJson(res, 400, { error: { code: 'invalid_metric_query', message: error instanceof Error ? error.message : 'Invalid metric query' } });
         }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/incidents') {
+        const query: Record<string, unknown> = {};
+        for (const [param, key] of [
+          ['status', 'status'], ['category', 'category'], ['severity', 'severity'],
+          ['resource_kind', 'resourceKind'], ['resource_id', 'resourceId'], ['run_id', 'runId'], ['node_id', 'nodeId'],
+        ] as const) {
+          const value = url.searchParams.get(param);
+          if (value !== null) query[key] = value;
+        }
+        for (const [param, key] of [['after_id', 'afterId'], ['limit', 'limit']] as const) {
+          const value = url.searchParams.get(param);
+          if (value !== null) {
+            if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value))) {
+              sendJson(res, 400, { error: { code: 'invalid_incident_query', message: `Invalid ${param}` } });
+              return;
+            }
+            query[key] = Number(value);
+          }
+        }
+        try {
+          sendJson(res, 200, this.dispatcher.stateStore.listOperationsIncidents(query as OperationsIncidentQuery));
+        } catch (error) {
+          sendJson(res, 400, { error: { code: 'invalid_incident_query', message: error instanceof Error ? error.message : 'Invalid incident query' } });
+        }
+        return;
+      }
+
+      const incidentMatch = pathname.match(/^\/api\/incidents\/([0-9]+)$/);
+      if (method === 'GET' && incidentMatch) {
+        const id = Number(incidentMatch[1]);
+        if (!Number.isSafeInteger(id) || id < 1) {
+          sendJson(res, 400, { error: { code: 'invalid_incident_id', message: 'Invalid incident ID' } });
+          return;
+        }
+        const incident = this.dispatcher.stateStore.getOperationsIncident(id);
+        if (!incident) sendJson(res, 404, { error: { code: 'incident_not_found', message: 'Operations incident not found' } });
+        else sendJson(res, 200, incident);
         return;
       }
 
