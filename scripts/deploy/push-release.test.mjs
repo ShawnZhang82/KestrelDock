@@ -19,6 +19,9 @@ test('push command documents supported nodes and explicit SSH mode', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /shanghai-vps/);
   assert.match(result.stdout, /nanjing-vps/);
+  assert.match(result.stdout, /tokyo-vps/);
+  assert.match(result.stdout, /google-vps/);
+  assert.match(result.stdout, /--preflight-only/);
   assert.match(result.stdout, /--target/);
 });
 
@@ -67,7 +70,7 @@ test('SSH dry-run preflights service before serial artifact transfer', async () 
   console.log = (...args) => lines.push(args.join(' '));
   try {
     await deployToTarget({
-      target: { id: 'test-node', target: 'ubuntu@example.com', root: '/opt/kdk', service: 'kdk.service', healthUrl: 'http://100.64.0.1:8790/health' },
+      target: { id: 'test-node', target: 'ubuntu@example.com', root: '/opt/kdk', service: 'kdk.service', healthUrl: 'http://100.64.0.1:8790/health', installerAsRoot: true },
       artifact, manifest, dryRun: true,
     });
   } finally {
@@ -82,8 +85,88 @@ test('SSH dry-run preflights service before serial artifact transfer', async () 
   assert.match(output, /sport = :8790/);
   assert.match(output, /WorkingDirectory=\/opt\/kdk\/current/);
   assert.match(output, /\/opt\/kdk\/current\/dist\/dispatcher\/cli\/index\.js/);
+  assert.match(output, /sudo -n node/);
   assert.ok(output.indexOf('systemctl is-active') < output.indexOf('scp'));
   assert.ok(output.indexOf('release.tar.gz') < output.indexOf('release.tar.gz.manifest.json'));
   assert.match(output, /install-release\.mjs/);
   assert.match(output, /dry-run planned/);
+});
+
+test('preflight-only performs strict SSH preflight without transferring release files', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-preflight-'));
+  const artifact = path.join(temp, 'release.tar.gz');
+  const manifest = path.join(temp, 'release.tar.gz.manifest.json');
+  fs.writeFileSync(artifact, 'archive');
+  fs.writeFileSync(manifest, '{}');
+  const lines = [];
+  const originalLog = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    await deployToTarget({
+      target: {
+        id: 'google-vps',
+        target: 'oslogin@example.com',
+        root: '/opt/kestreldock',
+        service: 'kdk-google-vps.service',
+        healthUrl: 'http://100.87.44.91:8790/health',
+        sshOptions: ['-o', 'HostKeyAlias=compute.test', '-o', 'UserKnownHostsFile=/tmp/google-known-hosts'],
+        installerAsRoot: true,
+      },
+      artifact,
+      manifest,
+      dryRun: true,
+      preflightOnly: true,
+    });
+  } finally {
+    console.log = originalLog;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  const output = lines.join('\\n');
+  assert.match(output, /StrictHostKeyChecking=yes/);
+  assert.match(output, /HostKeyAlias=compute.test/);
+  assert.ok(output.includes('UserKnownHostsFile=/tmp/google-known-hosts'));
+  assert.match(output, /preflight passed/);
+  assert.doesNotMatch(output, /scp/);
+  assert.doesNotMatch(output, /umask 077/);
+});
+
+test('Google installer uses the registered absolute Node binary under sudo', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-google-node-path-'));
+  const artifact = path.join(temp, 'release.tar.gz');
+  const manifest = path.join(temp, 'release.tar.gz.manifest.json');
+  fs.writeFileSync(artifact, 'archive');
+  fs.writeFileSync(manifest, '{}');
+  const lines = [];
+  const originalLog = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    await deployToTarget({
+      target: {
+        id: 'google-vps',
+        target: 'xiaotianzh82_gmail_com@100.87.44.91',
+        root: '/opt/kestreldock',
+        service: 'kdk-google-vps.service',
+        healthUrl: 'http://100.87.44.91:8790/health',
+        nodeExecutable: '/home/xiaotianzh82_gmail_com/.local/bin/node',
+        installerAsRoot: true,
+        sshOptions: [
+          '-o', 'CheckHostIP=no',
+          '-o', 'HostKeyAlias=compute.6587492782905508561',
+          '-o', 'UserKnownHostsFile=/tmp/google-compute-known-hosts',
+        ],
+      },
+      artifact,
+      manifest,
+      dryRun: true,
+    });
+  } finally {
+    console.log = originalLog;
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+  const output = lines.join('\n');
+  assert.ok(output.includes('HostKeyAlias=compute.6587492782905508561'));
+  assert.ok(output.includes('StrictHostKeyChecking=yes'));
+  assert.ok(output.includes('sudo -n'));
+  assert.ok(output.includes('/home/xiaotianzh82_gmail_com/.local/bin/node'));
+  assert.ok(output.includes('/tmp/kdk-deploy-'));
 });

@@ -15,6 +15,7 @@ import { detectDeviceInfo } from '../core/device-identity.js';
 import { assertShellCommandPermission, assertToolPermission, PolicyViolationError } from '../core/policy.js';
 import { redactSensitiveJson, redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
+import { runOpsDeployPreflight, runOpsDeployRelease, runOpsNodeInventory, runOpsNodeMigration } from './ops-deployment-tools.js';
 import type {
   ArtifactEntry,
   PermissionTier,
@@ -516,6 +517,18 @@ export async function runDeterministicTool(
         options.stateStore,
         options.customToolsDir,
       );
+
+    case 'ops_node_inventory':
+      return runOpsNodeInventory(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
+
+    case 'ops_deploy_preflight':
+      return runOpsDeployPreflight(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
+
+    case 'ops_node_migrate_layout':
+      return runOpsNodeMigration(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
+
+    case 'ops_deploy_release':
+      return runOpsDeployRelease(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
 
     case 'custom_tool_list':
       return runCustomToolList(options.runId, options.stateStore, options.customToolsDir);

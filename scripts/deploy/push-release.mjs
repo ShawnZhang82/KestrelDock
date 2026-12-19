@@ -6,18 +6,47 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const HOME = process.env.HOME ?? '';
 const TARGETS = Object.freeze({
   'shanghai-vps': {
     target: 'ubuntu@100.106.33.87',
     root: '/opt/kestreldock',
     service: 'kdk.service',
     healthUrl: 'http://100.106.33.87:8790/health',
+    nodeExecutable: '/usr/local/bin/node',
+    installerAsRoot: true,
   },
   'nanjing-vps': {
     target: 'ubuntu@100.67.30.12',
     root: '/opt/kestreldock',
     service: 'kdk-nanjing.service',
     healthUrl: 'http://100.67.30.12:8790/health',
+    nodeExecutable: '/usr/bin/node',
+    installerAsRoot: true,
+  },
+  'tokyo-vps': {
+    target: 'ubuntu@100.93.230.97',
+    root: '/opt/kestreldock',
+    service: 'kdk-tokyo.service',
+    healthUrl: 'http://100.93.230.97:8790/health',
+    nodeExecutable: '/usr/local/bin/node',
+    installerAsRoot: true,
+  },
+  'google-vps': {
+    target: 'xiaotianzh82_gmail_com@100.87.44.91',
+    root: '/opt/kestreldock',
+    service: 'kdk-google-vps.service',
+    healthUrl: 'http://100.87.44.91:8790/health',
+    nodeExecutable: '/home/xiaotianzh82_gmail_com/.local/bin/node',
+    installerAsRoot: true,
+    sshOptions: [
+      '-o', 'CheckHostIP=no',
+      '-o', 'HostKeyAlias=compute.6587492782905508561',
+      '-o', `UserKnownHostsFile=${path.join(HOME, '.ssh', 'google_compute_known_hosts')}`,
+      '-o', 'GlobalKnownHostsFile=/dev/null',
+      '-o', 'IdentitiesOnly=yes',
+      '-i', path.join(HOME, '.ssh', 'google_compute_engine'),
+    ],
   },
 });
 
@@ -33,6 +62,7 @@ function parseArgs(argv) {
     else if (arg === '--service') options.service = argv[++i];
     else if (arg === '--health-url') options.healthUrl = argv[++i];
     else if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--preflight-only') options.preflightOnly = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
@@ -91,9 +121,9 @@ function verifyArtifact(artifact, manifest) {
   run(process.execPath, [path.join(ROOT, 'scripts/deploy/verify-artifact.mjs'), '--artifact', artifact, '--manifest', manifest]);
 }
 
-export async function deployToTarget({ target, artifact, manifest, dryRun = false }) {
+export async function deployToTarget({ target, artifact, manifest, dryRun = false, preflightOnly = false }) {
   const stage = `/tmp/kdk-deploy-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=12', '-o', 'ServerAliveInterval=10'];
+  const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=12', '-o', 'ServerAliveInterval=10', ...(target.sshOptions ?? [])];
   const remoteFiles = [
     [artifact, 'release.tar.gz'],
     [manifest, 'release.tar.gz.manifest.json'],
@@ -113,6 +143,10 @@ export async function deployToTarget({ target, artifact, manifest, dryRun = fals
     `printf '%s\\n' "$details" | grep -Fq ${quote(expectedEntry)}`,
   ].join(' && ');
   run('ssh', [...sshOptions, target.target, preflightCommand], { dryRun });
+  if (preflightOnly) {
+    console.log(`[deploy] ${target.id} preflight passed`);
+    return;
+  }
   run('ssh', [...sshOptions, target.target, `umask 077 && mkdir -p ${quote(stage)}`], { dryRun });
   try {
     for (const [local, name] of remoteFiles) {
@@ -123,7 +157,7 @@ export async function deployToTarget({ target, artifact, manifest, dryRun = fals
       'set -eu',
       `trap 'rm -rf -- ${quote(stage)}' EXIT`,
       'node --version',
-      `node ${quote(`${stage}/install-release.mjs`)}`,
+      `${target.installerAsRoot ? 'sudo -n ' : ''}${target.nodeExecutable ? quote(target.nodeExecutable) : 'node'} ${quote(`${stage}/install-release.mjs`)}`,
       `--artifact ${quote(`${stage}/release.tar.gz`)}`,
       `--manifest ${quote(`${stage}/release.tar.gz.manifest.json`)}`,
       `--root ${quote(target.root)}`,
@@ -145,6 +179,7 @@ async function main() {
   if (options.help) {
     console.log('Usage: npm run deploy:push -- --artifact <archive> (--node <node-id>... | --target <user@host> --root <absolute-path> --service <unit.service> --health-url <url>) [--dry-run]');
     console.log('Known nodes: ' + Object.keys(TARGETS).join(', '));
+    console.log('Use --preflight-only to validate SSH, service state and canonical deployment paths without transferring files.');
     return;
   }
   const targets = validateOptions(options);
@@ -152,7 +187,7 @@ async function main() {
   const manifest = path.resolve(ROOT, options.manifest);
   verifyArtifact(artifact, manifest);
   for (const target of targets) {
-    await deployToTarget({ target, artifact, manifest, dryRun: options.dryRun });
+    await deployToTarget({ target, artifact, manifest, dryRun: options.dryRun, preflightOnly: options.preflightOnly });
   }
 }
 

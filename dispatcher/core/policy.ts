@@ -35,6 +35,11 @@ export const DETERMINISTIC_TOOL_PERMISSIONS: Readonly<Record<string, PermissionT
   // side effects cannot be inferred from the tool name or safely inspected here.
   custom_tool_run: 'deploy',
   custom_tool_delete: 'admin',
+  // Network operations are fixed-purpose tools; no arbitrary shell or SSH command is exposed.
+  ops_node_inventory: 'deploy',
+  ops_deploy_preflight: 'deploy',
+  ops_node_migrate_layout: 'deploy',
+  ops_deploy_release: 'deploy',
 };
 
 export function assertToolPermission(
@@ -124,6 +129,8 @@ export const MUTATING_DETERMINISTIC_TOOLS = new Set([
   'custom_tool_create',
   'custom_tool_run',
   'custom_tool_delete',
+  'ops_node_migrate_layout',
+  'ops_deploy_release',
 ]);
 
 export class PolicyViolationError extends Error {

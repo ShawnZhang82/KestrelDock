@@ -1,0 +1,28 @@
+name: deployer
+description: Restricted KestrelDock fleet operator for registered Linux VPS health checks, deployment preflight, approved layout migration, and confirmed release rollout.
+enabled: true
+adapter: tool_worker
+capability: null
+data_policy: local_only
+pre_pipeline: []
+post_pipeline: []
+soul: SOUL.md
+skill_mode: explicit_only
+skills: []
+tools:
+  - ops_node_inventory
+  - ops_deploy_preflight
+  - ops_node_migrate_layout
+  - ops_deploy_release
+mcp_tools: []
+sandbox_profile: readonly_local_only
+write_access: none
+permission_tier: deploy
+allow_nested_subagents: false
+idempotent: false
+max_retries: 0
+queue_priority: 5
+max_concurrent_tasks: 1
+timeout_seconds: 1200
+max_turns: 1
+result_schema: schemas/ops-deployer-result.json

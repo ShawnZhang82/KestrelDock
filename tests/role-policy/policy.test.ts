@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import {
   assertDataPolicyCompliance,
+  assertToolPermission,
   PolicyViolationError,
   validateDispatchRequest,
 } from '../../dispatcher/core/policy.js';
@@ -17,6 +19,10 @@ const config = loadConfig({ projectRoot: PROJECT_ROOT });
 const registry = RoleRegistry.load(PROJECT_ROOT, config.paths.rolesRegistry, {
   userRolesDir: path.join(os.tmpdir(), 'kestreldock-policy-test-empty-roles'),
 });
+const opsUserRolesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-ops-role-policy-'));
+fs.writeFileSync(path.join(opsUserRolesDir, 'overrides.yaml'), 'groups:\n  ops: true\nroles:\n  ops/deployer: true\n');
+const opsRegistry = RoleRegistry.load(PROJECT_ROOT, config.paths.rolesRegistry, { userRolesDir: opsUserRolesDir });
+after(() => fs.rmSync(opsUserRolesDir, { recursive: true, force: true }));
 
 describe('Role policy & anti-override enforcement', () => {
   it('blocks every forbidden policy override field at top level', () => {
@@ -188,5 +194,56 @@ describe('Role policy & anti-override enforcement', () => {
     assert.equal(p1.l2Hash, p2.l2Hash);
     assert.notEqual(p1.userPrompt, p2.userPrompt);
     assert.ok(p1.systemPrompt.includes('Code Review Checklist'));
+  });
+});
+
+
+describe('Restricted ops/deployer role', () => {
+  it('is disabled by default unless the local operator explicitly enables the ops group', () => {
+    assert.throws(() => registry.requireEnabled('ops/deployer'));
+    assert.ok(opsRegistry.requireEnabled('ops/deployer'));
+  });
+
+  it('loads with only fixed network-operations tools and no workspace write access', () => {
+    const ops = opsRegistry.requireEnabled('ops/deployer');
+    assert.equal(ops.adapter, 'tool_worker');
+    assert.equal(ops.data_policy, 'local_only');
+    assert.equal(ops.sandbox_profile, 'readonly_local_only');
+    assert.equal(ops.write_access, 'none');
+    assert.equal(ops.permission_tier, 'deploy');
+    assert.equal(ops.allow_nested_subagents, false);
+    assert.equal(ops.max_concurrent_tasks, 1);
+    assert.deepEqual([...ops.tools].sort(), [
+      'ops_deploy_preflight',
+      'ops_deploy_release',
+      'ops_node_inventory',
+      'ops_node_migrate_layout',
+    ]);
+    assert.ok(!ops.tools.includes('shell_exec'));
+    assert.ok(!ops.tools.includes('custom_tool_run'));
+    assert.ok(!ops.tools.includes('custom_tool_delete'));
+  });
+
+  it('requires deploy permission for the fixed deployment operations', () => {
+    const ops = opsRegistry.requireEnabled('ops/deployer');
+    for (const tool of ops.tools) {
+      assert.equal(assertToolPermission(tool, ops.permission_tier, 'execution'), 'deploy');
+    }
+    assert.throws(
+      () => assertToolPermission('custom_tool_delete', ops.permission_tier, 'execution'),
+      (err: unknown) => err instanceof PolicyViolationError && err.code === 'permission_denied',
+    );
+  });
+
+  it('rejects arbitrary shell tools even though the role has deploy-tier permission', () => {
+    const ops = opsRegistry.requireEnabled('ops/deployer');
+    assert.throws(
+      () => validateDispatchRequest(
+        { role: 'ops/deployer', task: 'Run an arbitrary shell command', inputs: { tool: 'shell_exec' } },
+        ops,
+        { defaultWorkspace: PROJECT_ROOT, maxWaitSeconds: 25 },
+      ),
+      (err: unknown) => err instanceof PolicyViolationError && err.code === 'tool_not_allowed',
+    );
   });
 });

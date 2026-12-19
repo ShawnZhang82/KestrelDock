@@ -1186,6 +1186,23 @@ A blocker in Windows or privileged Linux sandbox testing must remain visible. Wh
 
 ---
 
+### P13.8 — Restricted Network Operations and Fleet Deployer (P14 prerequisite)
+
+**Goal:** provide KDK with a bounded, auditable way to inspect and update its registered Linux VPS fleet from kdk-hub. This work is a prerequisite to P14 Agent Execution Fabric; do not start P14 until the P13.8 acceptance conditions below are met.
+
+- [x] **P13.8.1 — Restricted role contract:** add `ops/deployer` with `tool_worker`, `local_only`, `readonly_local_only`, `write_access: none`, deploy permission tier, no nested agents, one concurrent task and a fixed four-tool allowlist.
+- [x] **P13.8.2 — Fixed node and SSH trust registry:** register Shanghai, Nanjing, Tokyo and Google VPS; require BatchMode and strict host-key checking; use the existing GCE HostKeyAlias/known-hosts source for Google.
+- [x] **P13.8.3 — Safe operation tools:** add bounded node inventory, deployment preflight, explicit Google legacy-layout migration and confirmed release deployment tools. Do not expose arbitrary shell, SSH, SCP, user-selected services or filesystem writes.
+- [x] **P13.8.4 — Release pipeline support:** add Tokyo and Google to the official Linux release push script, add no-transfer preflight mode, run installer with non-interactive sudo and keep exact-version health/rollback behavior.
+- [x] **P13.8.5 — Google legacy-layout migration profile:** support the existing GCE OS Login service account and Node binary; preserve the currently running process during migration plan/apply and back up the old unit.
+- [ ] **P13.8.6 — Regression and runtime verification:** prove the role is disabled by default, can be enabled only by the kdk-hub user override, rejects arbitrary tools, and can perform a real read-only inventory/preflight.
+- [ ] **P13.8.7 — Deployment acceptance:** build, test, publish and install the release on kdk-hub; verify a canary and then the remaining registered Linux VPS nodes with exact health version/commit evidence.
+- [ ] **P13.8.8 — Fleet-scope boundary:** document and preserve separate deployment adapters for kdk-hub self-update and mac-m5 LaunchAgent updates; do not claim full six-node convergence until those adapters are tested and included.
+
+**Security boundary:** the initial role is hub-only by configuration, manages only the four registered Linux VPS nodes, and never receives arbitrary shell or OS-administration authority. The exact deployment confirmation is a safety guard; a proposal-scoped authenticated approval mechanism remains a future governance improvement.
+
+---
+
 ## 12. Architecture decisions to preserve
 
 1. **Cloud Supervisor + KDK execution autonomy.** Cloud owns the business objective; KDK makes bounded execution decisions.
@@ -1221,7 +1238,8 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P12.4 unified metrics | Not started |
 | P12.5 operations event center | Not started |
 | P12.6 guarded operations automation | Not started |
-| P13.7 Node Capability Schema and evidence model | Not started |
+| P13.7 Node Capability Schema and evidence model | Complete (2026-12-19) |
+| P13.8 Restricted Network Operations and Fleet Deployer | In progress (P14 prerequisite) |
 | P14 Agent Execution Fabric | Not started |
 | P15 Workflow Platform Core | Not started |
 | P16 Video Product Promotion MVP | Not started |

@@ -42,6 +42,26 @@ export const MIGRATION_TARGETS = Object.freeze({
     timeoutStartSec: 0,
     extraHardening: ['NoNewPrivileges=true', 'PrivateTmp=true'],
   },
+  'google-vps': {
+    nodeId: 'google-vps',
+    service: 'kdk-google-vps.service',
+    description: 'KestrelDock Google VPS Compute Node',
+    rootDir: '/opt/kestreldock',
+    legacyWorkspace: '/home/xiaotianzh82_gmail_com/.local/lib/node_modules/kestreldock',
+    nodeExecutable: '/home/xiaotianzh82_gmail_com/.local/bin/node',
+    tailscaleExecutable: '/usr/bin/tailscale',
+    tailscaleIp: '100.87.44.91',
+    port: 8790,
+    allowWorkspace: '/home/xiaotianzh82_gmail_com/codeworks',
+    pathEnv: '/home/xiaotianzh82_gmail_com/.local/bin:/usr/local/bin:/usr/bin:/bin',
+    nodeEnv: 'production',
+    restart: 'on-failure',
+    restartSec: 3,
+    timeoutStartSec: 90,
+    serviceUser: 'xiaotianzh82_gmail_com',
+    serviceGroup: 'xiaotianzh82_gmail_com',
+    extraHardening: [],
+  },
 });
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -62,8 +82,8 @@ export function renderServiceUnit(profile) {
     '',
     '[Service]',
     'Type=simple',
-    'User=ubuntu',
-    'Group=ubuntu',
+    `User=${profile.serviceUser ?? 'ubuntu'}`,
+    `Group=${profile.serviceGroup ?? 'ubuntu'}`,
     `WorkingDirectory=${profile.rootDir}/current`,
     `Environment=PATH=${profile.pathEnv}`,
     `Environment=NODE_ENV=${profile.nodeEnv}`,
@@ -90,6 +110,9 @@ export function validateProfile(profile) {
     if (!path.posix.isAbsolute(profile[field]) || !/^[A-Za-z0-9_./-]+$/.test(profile[field])) throw new Error(`${field} must be an absolute safe path`);
   }
   if (!/^[A-Za-z0-9_./:-]+$/.test(profile.pathEnv) || !/^[A-Za-z0-9_-]+$/.test(profile.nodeEnv)) throw new Error('Invalid service environment');
+  for (const field of ['serviceUser', 'serviceGroup']) {
+    if (profile[field] !== undefined && !/^[a-z_][a-z0-9_-]{0,31}$/.test(profile[field])) throw new Error('Invalid ' + field);
+  }
   if (!/^100(?:\.\d{1,3}){3}$/.test(profile.tailscaleIp)) throw new Error('Invalid Tailscale IPv4 address');
   if (!Number.isInteger(profile.port) || profile.port < 1 || profile.port > 65535) throw new Error('Invalid service port');
   if (!['always', 'on-failure', 'no'].includes(profile.restart)) throw new Error('Invalid restart policy');
@@ -204,7 +227,8 @@ export function seedLegacyRelease({ profile, fsApi = fs, command = run }) {
   if (!workspaceStat.isDirectory() || workspaceStat.isSymbolicLink()) throw new Error('Legacy workspace must be a real directory');
   const packageJson = JSON.parse(fsApi.readFileSync(path.join(workspace, 'package.json'), 'utf8'));
   if (packageJson.name !== 'kestreldock' || typeof packageJson.version !== 'string') throw new Error('Legacy workspace package identity is invalid');
-  const commit = command('git', ['-C', workspace, 'rev-parse', 'HEAD']).trim();
+  let commit = '';
+  try { commit = command('git', ['-C', workspace, 'rev-parse', 'HEAD']).trim(); } catch { /* packaged installs may not include .git */ }
   const shortCommit = /^[a-f0-9]{40}$/i.test(commit) ? commit.slice(0, 12) : 'unknown000000';
   const releaseName = `legacy-${packageJson.version}-${shortCommit}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9.+_-]{0,95}$/.test(releaseName)) throw new Error('Legacy release name is unsafe');
@@ -340,7 +364,7 @@ export function rollbackServiceMigration({ backupDir, fsApi = fs, command = run,
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log('Usage: sudo node scripts/deploy/service-migration.mjs --node <shanghai-vps|nanjing-vps> [--mode plan|apply|rollback] [--confirm "MIGRATE <node>"] [--backup-dir <absolute-path>]');
+    console.log('Usage: sudo node scripts/deploy/service-migration.mjs --node <shanghai-vps|nanjing-vps|google-vps> [--mode plan|apply|rollback] [--confirm "MIGRATE <node>"] [--backup-dir <absolute-path>]');
     return;
   }
   const profile = MIGRATION_TARGETS[options.node];

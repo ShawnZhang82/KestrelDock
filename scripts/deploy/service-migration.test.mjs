@@ -302,3 +302,22 @@ test('legacy seed removes partial release when source contains a symlink', () =>
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('Google VPS migration profile preserves OS Login account and fixed Node binary', () => {
+  const profile = MIGRATION_TARGETS['google-vps'];
+  assert.equal(profile.service, 'kdk-google-vps.service');
+  assert.equal(profile.serviceUser, 'xiaotianzh82_gmail_com');
+  assert.equal(profile.serviceGroup, 'xiaotianzh82_gmail_com');
+  const unit = renderServiceUnit(profile);
+  assert.match(unit, /User=xiaotianzh82_gmail_com/);
+  assert.match(unit, /Group=xiaotianzh82_gmail_com/);
+  assert.ok(unit.includes('WorkingDirectory=/opt/kestreldock/current'));
+  assert.ok(unit.includes('/home/xiaotianzh82_gmail_com/.local/bin/node'));
+  assert.match(unit, /--node-id google-vps/);
+  assert.ok(unit.includes('--allow-workspace /home/xiaotianzh82_gmail_com/codeworks'));
+});
+
+test('profile validation rejects invalid service user or group', () => {
+  assert.throws(() => validateProfile({ ...MIGRATION_TARGETS['google-vps'], serviceUser: 'bad user' }), /Invalid serviceUser/);
+  assert.throws(() => validateProfile({ ...MIGRATION_TARGETS['google-vps'], serviceGroup: 'bad;group' }), /Invalid serviceGroup/);
+});
