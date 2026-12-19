@@ -4,7 +4,11 @@ import {
   isNodeCapabilityValueSafe,
   MAX_DYNAMIC_CAPABILITY_TTL_MS,
   MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS,
+  isNodeCapabilityFactFresh,
+  isNodeCapabilitySnapshotFresh,
+  validateNodeCapabilitySnapshotV1,
   type NodeCapabilityEvidenceState,
+  type NodeCapabilitySnapshotV1,
   type NodeCapabilityUnit,
   type NodeCapabilityValue,
 } from './node-capabilities.js';
@@ -101,4 +105,172 @@ export function validateNodeCapabilityRequirementSetV1(value: unknown): value is
     || value['softPreferences'].length > MAX_NODE_CAPABILITY_SOFT_PREFERENCES) return false;
   return value['hardRequirements'].every((item) => validateCondition(item, false))
     && value['softPreferences'].every((item) => validateCondition(item, true));
+}
+
+export type NodeCapabilityRequirementEvaluationState = 'satisfied' | 'unsatisfied' | 'unknown';
+
+export interface NodeCapabilityHardRequirementResultV1 {
+  index: number;
+  key: string;
+  state: NodeCapabilityRequirementEvaluationState;
+  reasonCode?: string;
+  evidenceState?: NodeCapabilityEvidenceState;
+}
+
+export interface NodeCapabilityHardRequirementEvaluationV1 {
+  schemaVersion: 1;
+  validationStatus: 'valid' | 'invalid';
+  eligible: boolean;
+  evaluatedAt: string;
+  totalRequirements: number;
+  satisfiedCount: number;
+  unsatisfiedCount: number;
+  unknownCount: number;
+  requirements: NodeCapabilityHardRequirementResultV1[];
+  reasonCode?: string;
+}
+
+const EVIDENCE_LEVEL: Record<NodeCapabilityMinimumEvidenceState, number> = {
+  declared: 0,
+  probed: 1,
+  verified: 2,
+};
+
+function valuesEqual(left: NodeCapabilityValue, right: NodeCapabilityValue): boolean {
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length && left.every((item, index) => item === right[index]);
+  }
+  return Object.is(left, right);
+}
+
+function evaluateConditionValue(
+  factValue: NodeCapabilityValue,
+  condition: NodeCapabilityConditionV1,
+): boolean {
+  switch (condition.operator) {
+    case 'exists': return true;
+    case 'equals': return condition.value !== undefined && valuesEqual(factValue, condition.value);
+    case 'not_equals': return condition.value !== undefined && !valuesEqual(factValue, condition.value);
+    case 'greater_than_or_equal':
+      return typeof factValue === 'number' && typeof condition.value === 'number' && factValue >= condition.value;
+    case 'less_than_or_equal':
+      return typeof factValue === 'number' && typeof condition.value === 'number' && factValue <= condition.value;
+    case 'contains':
+      return typeof factValue === 'string' && typeof condition.value === 'string' && factValue.includes(condition.value);
+    case 'includes':
+      return Array.isArray(factValue) && typeof condition.value === 'string' && factValue.includes(condition.value);
+  }
+}
+
+function unknownRequirement(
+  index: number,
+  requirement: NodeCapabilityHardRequirementV1,
+  reasonCode: string,
+  evidenceState?: NodeCapabilityEvidenceState,
+): NodeCapabilityHardRequirementResultV1 {
+  return {
+    index,
+    key: requirement.key,
+    state: 'unknown',
+    reasonCode,
+    ...(evidenceState ? { evidenceState } : {}),
+  };
+}
+
+/**
+ * Evaluates hard requirements only. Unknown, missing, stale, malformed or
+ * insufficiently verified evidence is never treated as satisfied. Soft
+ * preferences are deliberately ignored here and cannot change eligibility.
+ */
+export function evaluateNodeCapabilityHardRequirements(
+  snapshotValue: unknown,
+  requirementValue: unknown,
+  now = Date.now(),
+): NodeCapabilityHardRequirementEvaluationV1 {
+  const evaluationTimeValid = Number.isFinite(now) && Math.abs(now) <= 8.64e15;
+  const evaluatedAt = new Date(evaluationTimeValid ? now : Date.now()).toISOString();
+  if (!validateNodeCapabilityRequirementSetV1(requirementValue) || !evaluationTimeValid) {
+    return {
+      schemaVersion: 1,
+      validationStatus: 'invalid',
+      eligible: false,
+      evaluatedAt,
+      totalRequirements: 0,
+      satisfiedCount: 0,
+      unsatisfiedCount: 0,
+      unknownCount: 0,
+      requirements: [],
+      reasonCode: !evaluationTimeValid ? 'evaluation_time_invalid' : 'requirements_invalid',
+    };
+  }
+
+  const requirements = requirementValue.hardRequirements;
+  if (requirements.length === 0) {
+    return {
+      schemaVersion: 1,
+      validationStatus: 'valid',
+      eligible: true,
+      evaluatedAt,
+      totalRequirements: 0,
+      satisfiedCount: 0,
+      unsatisfiedCount: 0,
+      unknownCount: 0,
+      requirements: [],
+    };
+  }
+
+  const snapshotValid = validateNodeCapabilitySnapshotV1(snapshotValue);
+  const snapshotFresh = snapshotValid && isNodeCapabilitySnapshotFresh(snapshotValue, now);
+  const results = requirements.map((requirement, index): NodeCapabilityHardRequirementResultV1 => {
+    if (!snapshotValid) return unknownRequirement(index, requirement, 'snapshot_invalid');
+    if (!snapshotFresh) return unknownRequirement(index, requirement, 'snapshot_stale');
+
+    const fact = (snapshotValue as NodeCapabilitySnapshotV1).capabilities.find((item) => item.key === requirement.key);
+    if (!fact) return unknownRequirement(index, requirement, 'capability_absent');
+    const evidenceState = fact.evidence.state;
+    if (evidenceState === 'unknown' || evidenceState === 'unsupported') {
+      return unknownRequirement(index, requirement, fact.evidence.reasonCode ?? 'capability_unknown', evidenceState);
+    }
+    if (EVIDENCE_LEVEL[evidenceState] < EVIDENCE_LEVEL[requirement.minimumEvidenceState]) {
+      return unknownRequirement(index, requirement, 'evidence_below_minimum', evidenceState);
+    }
+    if (now < Date.parse(fact.evidence.observedAt)) {
+      return unknownRequirement(index, requirement, 'evidence_from_future', evidenceState);
+    }
+    if (!isNodeCapabilityFactFresh(snapshotValue, requirement.key, now)) {
+      return unknownRequirement(index, requirement, 'evidence_stale', evidenceState);
+    }
+    const ageMs = now - Date.parse(fact.evidence.observedAt);
+    if (requirement.maxAgeMs !== undefined && ageMs > requirement.maxAgeMs) {
+      return unknownRequirement(index, requirement, 'evidence_too_old', evidenceState);
+    }
+    if (fact.unit !== requirement.unit || fact.value === undefined) {
+      return unknownRequirement(index, requirement, 'capability_value_unavailable', evidenceState);
+    }
+
+    const satisfied = evaluateConditionValue(fact.value, requirement);
+    return {
+      index,
+      key: requirement.key,
+      state: satisfied ? 'satisfied' : 'unsatisfied',
+      ...(!satisfied ? { reasonCode: 'condition_not_met' } : {}),
+      evidenceState,
+    };
+  });
+
+  const satisfiedCount = results.filter((item) => item.state === 'satisfied').length;
+  const unsatisfiedCount = results.filter((item) => item.state === 'unsatisfied').length;
+  const unknownCount = results.filter((item) => item.state === 'unknown').length;
+  return {
+    schemaVersion: 1,
+    validationStatus: 'valid',
+    eligible: satisfiedCount === requirements.length,
+    evaluatedAt,
+    totalRequirements: requirements.length,
+    satisfiedCount,
+    unsatisfiedCount,
+    unknownCount,
+    requirements: results,
+  };
 }
