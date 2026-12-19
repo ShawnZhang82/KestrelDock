@@ -393,6 +393,9 @@ export class KestrelDockDispatcher {
         metricSampleMaxSamples: this.config.lifecycle.metrics.max_samples,
         metricGaugeSampleIntervalMs: this.config.lifecycle.metrics.gauge_sample_interval_seconds * 1000,
       });
+    this.nodeFederation.setOperationsEventSink((event) => {
+      try { this.stateStore.recordOperationsEvent(event); } catch { /* observability must not alter federation behavior */ }
+    });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
     this.backends = overrides.backends ?? createBackendMap(this.config.backends);
     this.adapters =

@@ -593,6 +593,22 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Added run-independent operations-event identities and policy/security event recording at dispatch and worker enforcement boundaries.
 
+#### P13.5.4 — Node federation health transition events
+
+- [x] Add an optional, failure-isolated operations-event sink to `NodeFederationManager` and wire it to the local `StateStore` in Dispatcher.
+- [x] Emit node unreachable/degraded/stale/recovered events only on initial non-ready observations or actual health-state transitions; repeated probes in the same state do not duplicate events.
+- [x] Emit node enabled/disabled events only when persisted administrative state changes.
+- [x] Include only node resource identity, stable reason codes and observation timestamps; never include remote URLs, tokens or raw probe errors.
+- [x] Verify health transitions and administrative toggles at the manager boundary, and verify node unreachable/recovered events persist through Dispatcher federation flows.
+
+**Implementation notes:** health events are emitted only when an explicit probe or configuration change occurs; this increment does not introduce a background polling loop. The event sink is best-effort and cannot change probe or node configuration outcomes.
+
+**Changed files:** `dispatcher/core/operations-events.ts`, `dispatcher/core/node-federation.ts`, `dispatcher/core/dispatcher.ts`, `tests/unit/node-federation-health.test.ts`, `tests/integration/remote-federation.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused `node-federation-health` and `remote-federation` suites passed (12 tests); full `npm test` passed (400 aggregated cases: 398 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added transition-based node health and administrative enable/disable events to the normalized operations journal.
+
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [ ] Add diagnostic bundle generation with secret redaction and bounded size.

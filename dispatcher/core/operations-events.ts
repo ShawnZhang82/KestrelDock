@@ -119,6 +119,10 @@ export const SYSTEM_OPERATIONS_EVENT_DEFINITIONS: Readonly<Record<string, TaskEv
   ssrf_blocked: { eventType: 'security.ssrf_blocked', summaryCode: 'ssrf_blocked', category: 'security', severity: 'critical', source: 'policy' },
   node_unreachable: { eventType: 'node.unreachable', summaryCode: 'node_unreachable', category: 'node', severity: 'error', source: 'node' },
   node_disabled: { eventType: 'node.disabled', summaryCode: 'node_disabled', category: 'node', severity: 'warning', source: 'node' },
+  node_enabled: { eventType: 'node.enabled', summaryCode: 'node_enabled', category: 'node', severity: 'info', source: 'node' },
+  node_degraded: { eventType: 'node.degraded', summaryCode: 'node_degraded', category: 'node', severity: 'warning', source: 'node' },
+  node_telemetry_stale: { eventType: 'node.telemetry_stale', summaryCode: 'node_telemetry_stale', category: 'node', severity: 'warning', source: 'node' },
+  node_recovered: { eventType: 'node.recovered', summaryCode: 'node_recovered', category: 'node', severity: 'info', source: 'node' },
   backend_unavailable: { eventType: 'backend.unavailable', summaryCode: 'backend_unavailable', category: 'backend', severity: 'error', source: 'backend' },
   backend_recovered: { eventType: 'backend.recovered', summaryCode: 'backend_recovered', category: 'backend', severity: 'info', source: 'backend' },
 };
@@ -322,7 +326,7 @@ export function createSystemOperationsEvent(input: NewSystemOperationsEventInput
   const details: Record<string, OperationsEventDetail> = {};
   if (input.sourceEventType === 'policy_denied' || input.sourceEventType === 'ssrf_blocked') {
     addDetail(details, 'policyCode', rawDetails['policyCode']);
-  } else if (input.sourceEventType === 'node_unreachable' || input.sourceEventType === 'node_disabled') {
+  } else if (input.sourceEventType.startsWith('node_')) {
     addDetail(details, 'reasonCode', rawDetails['reasonCode']);
   } else if (input.sourceEventType === 'backend_unavailable' || input.sourceEventType === 'backend_recovered') {
     addDetail(details, 'backendCode', rawDetails['backendCode']);

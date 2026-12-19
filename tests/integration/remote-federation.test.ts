@@ -648,6 +648,11 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     assert.ok(recoveredFederatedMetricPage.samples.some((entry) =>
       entry.node_id === 'gpu-a' && entry.sample.sampledAt === '2026-12-19T00:00:01.000Z',
     ), 'recovery must read the peer sample whose offset was not advanced while offline');
+    const gpuAOperationsEvents = coord.stateStore.listOperationsEvents({
+      category: 'node', resourceKind: 'node', resourceId: 'gpu-a', limit: 100,
+    }).items;
+    assert.ok(gpuAOperationsEvents.some((item) => item.event.eventType === 'node.unreachable'));
+    assert.ok(gpuAOperationsEvents.some((item) => item.event.eventType === 'node.recovered'));
     const federatedMetricKeys = [
       ...federatedMetricFirst.samples.map((entry) => entry.event_key),
       ...offlineFederatedMetricPage.samples.map((entry) => entry.event_key),

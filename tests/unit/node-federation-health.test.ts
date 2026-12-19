@@ -68,6 +68,8 @@ test('NodeFederationManager emits health transitions independently from HTTP onl
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(info(healthyProfile(state))));
   }, async (manager) => {
+    const operationsEvents: Array<{ sourceEventType: string; resource: { id: string }; details?: Record<string, unknown> }> = [];
+    manager.setOperationsEventSink((event) => operationsEvents.push(event));
     const ready = await manager.probeNode('remote-health', { forceRefresh: true });
     assert.equal(ready.online, true);
     assert.equal(ready.health?.state, 'ready');
@@ -93,6 +95,17 @@ test('NodeFederationManager emits health transitions independently from HTTP onl
       from: offline.health.transition.from,
       to: offline.health.transition.to,
     }, { from: 'degraded', to: 'offline' });
+    state = 'ready';
+    const recovered = await manager.probeNode('remote-health', { forceRefresh: true });
+    assert.equal(recovered.health?.state, 'ready');
+    assert.deepEqual(operationsEvents.map((event) => event.sourceEventType), [
+      'node_degraded', 'node_unreachable', 'node_recovered',
+    ]);
+    assert.ok(operationsEvents.every((event) => event.resource.id === 'remote-health'));
+    assert.deepEqual(operationsEvents.map((event) => event.details?.reasonCode), ['worker_degraded', 'probe_offline', 'health_ready']);
+    await manager.setNodeEnabled('remote-health', false);
+    await manager.setNodeEnabled('remote-health', true);
+    assert.deepEqual(operationsEvents.slice(-2).map((event) => event.sourceEventType), ['node_disabled', 'node_enabled']);
   });
 });
 
@@ -101,9 +114,12 @@ test('legacy peers remain online while worker readiness is explicitly unknown', 
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify(info()));
   }, async (manager) => {
+    const operationsEvents: Array<{ sourceEventType: string }> = [];
+    manager.setOperationsEventSink((event) => operationsEvents.push(event));
     const probe = await manager.probeNode('remote-health', { forceRefresh: true });
     assert.equal(probe.online, true);
     assert.equal(probe.health?.state, 'unknown');
+    assert.deepEqual(operationsEvents, [], 'initial legacy unknown telemetry is not a failure transition');
     assert.equal(probe.health?.heartbeat_state, 'unknown');
     assert.equal(probe.health?.reason_code, 'health_telemetry_unavailable');
   });

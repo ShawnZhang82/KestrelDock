@@ -12,6 +12,7 @@ import { registerSecretForRedaction } from './secret-hygiene.js';
 import { PolicyViolationError } from './policy.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 import { evaluateNodeHealthObservation, type NodeHealthObservation } from './worker-health.js';
+import type { NewSystemOperationsEventInput } from './operations-events.js';
 import type {
   ComputeNodeConfig,
   NodeFederationInfo,
@@ -488,6 +489,7 @@ export class NodeFederationManager {
   public readonly localNodeId: string;
   private readonly probeCache = new Map<string, CachedProbe>();
   private readonly healthObservations = new Map<string, NodeHealthObservation>();
+  private operationsEventSink?: (event: NewSystemOperationsEventInput) => void;
   private readonly probeTtlMs: number;
 
   constructor(
@@ -499,6 +501,19 @@ export class NodeFederationManager {
       ? sanitizeNodeId(options.localNodeId)
       : buildDefaultNodeId();
     this.probeTtlMs = options.probeTtlMs ?? 5000;
+  }
+
+  public setOperationsEventSink(sink?: (event: NewSystemOperationsEventInput) => void): void {
+    this.operationsEventSink = sink;
+  }
+
+  private emitOperationsEvent(input: Omit<NewSystemOperationsEventInput, 'nodeId'>): void {
+    if (!this.operationsEventSink) return;
+    try {
+      this.operationsEventSink({ ...input, nodeId: this.localNodeId });
+    } catch {
+      // Observability must never change node configuration or probe outcomes.
+    }
   }
 
   private loadFileSync(): Map<string, ComputeNodeConfig> {
@@ -569,6 +584,7 @@ export class NodeFederationManager {
     assertValidNodeId(input.id);
     const nodes = this.loadFileSync();
     const existing = nodes.get(input.id);
+    const previousEnabled = existing?.enabled;
 
     const allowPrivateHttp = input.allow_private_http ?? existing?.allow_private_http ?? false;
     const normalizedUrl = input.url.trim().replace(/\/+$/, '');
@@ -612,6 +628,13 @@ export class NodeFederationManager {
     nodes.set(input.id, saved);
     this.probeCache.delete(input.id);
     await this.saveFile(nodes);
+    if (existing && previousEnabled !== saved.enabled) {
+      this.emitOperationsEvent({
+        sourceEventType: saved.enabled ? 'node_enabled' : 'node_disabled',
+        resource: { kind: 'node', id: input.id },
+        details: { reasonCode: saved.enabled ? 'administratively_enabled' : 'administratively_disabled' },
+      });
+    }
     return saved;
   }
 
@@ -620,10 +643,18 @@ export class NodeFederationManager {
     const nodes = this.loadFileSync();
     const existing = nodes.get(id);
     if (!existing) throw new Error(`Unknown compute node '${id}'`);
+    const previousEnabled = existing.enabled;
     existing.enabled = enabled;
     nodes.set(id, existing);
     this.probeCache.delete(id);
     await this.saveFile(nodes);
+    if (previousEnabled !== enabled) {
+      this.emitOperationsEvent({
+        sourceEventType: enabled ? 'node_enabled' : 'node_disabled',
+        resource: { kind: 'node', id },
+        details: { reasonCode: enabled ? 'administratively_enabled' : 'administratively_disabled' },
+      });
+    }
     return existing;
   }
 
@@ -704,6 +735,31 @@ export class NodeFederationManager {
       nowMs: Date.now(),
     });
     this.healthObservations.set(id, observation);
+    const previousState = previous?.state;
+    let sourceEventType: string | undefined;
+    if (observation.state === 'offline' && previousState !== 'offline') sourceEventType = 'node_unreachable';
+    else if (observation.state === 'degraded' && previousState !== 'degraded') sourceEventType = 'node_degraded';
+    else if (observation.state === 'unavailable' && previousState !== 'unavailable') sourceEventType = 'node_degraded';
+    else if (observation.state === 'stale' && previousState !== 'stale') {
+      sourceEventType = 'node_telemetry_stale';
+    } else if (observation.state === 'unknown' && previousState !== undefined && previousState !== 'unknown') {
+      sourceEventType = 'node_telemetry_stale';
+    } else if (observation.state === 'ready' && previousState
+      && ['offline', 'degraded', 'stale', 'unavailable'].includes(previousState)) {
+      sourceEventType = 'node_recovered';
+    }
+    if (sourceEventType) {
+      const reasonCode = sourceEventType === 'node_unreachable' ? 'probe_offline'
+        : sourceEventType === 'node_degraded' ? 'worker_degraded'
+        : sourceEventType === 'node_telemetry_stale' ? (observation.state === 'unknown' ? 'telemetry_unknown' : 'telemetry_stale')
+        : 'health_ready';
+      this.emitOperationsEvent({
+        sourceEventType,
+        occurredAt: options.checkedAt,
+        resource: { kind: 'node', id },
+        details: { reasonCode },
+      });
+    }
     return observation;
   }
 
