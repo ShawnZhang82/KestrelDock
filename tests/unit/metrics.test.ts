@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { METRIC_DEFINITIONS, nodeResourceProfileToSamples, taskMetricsToSamples, validateMetricSample } from '../../dispatcher/core/metrics.js';
+import { METRIC_DEFINITIONS, nodeResourceProfileToSamples, taskMetricsToSamples, validateMetricSample, validateMetricSampleQuery } from '../../dispatcher/core/metrics.js';
 import type { MetricSampleV1, NodeResourceProfile } from '../../dispatcher/core/types.js';
 
 describe('versioned metrics contract', () => {
@@ -17,6 +17,23 @@ describe('versioned metrics contract', () => {
     attribution: 'direct',
     context: { nodeId: 'kdk-hub', runId: 'run_metric_test_01', traceId: 'trace-metric-test-001' },
   };
+
+  it('validates metric queries with strict filters, cursor and time windows', () => {
+    assert.deepEqual(validateMetricSampleQuery({
+      name: 'task.prompt_tokens', subject_kind: 'task', subject_id: 'run_metrics_query_1',
+      since: '2026-12-19T00:00:00.000Z', until: '2026-12-19T01:00:00.000Z', after_id: 3, limit: 50,
+    }), {
+      name: 'task.prompt_tokens', subjectKind: 'task', subjectId: 'run_metrics_query_1',
+      since: '2026-12-19T00:00:00.000Z', until: '2026-12-19T01:00:00.000Z', afterId: 3, limit: 50,
+    });
+    assert.throws(() => validateMetricSampleQuery({ name: 'task.forged_metric' }), /Unknown metric name/);
+    assert.throws(() => validateMetricSampleQuery({ subject_kind: 'invalid' }), /Invalid metric subject_kind/);
+    assert.throws(() => validateMetricSampleQuery({ subject_id: 'unsafe subject id' }), /Invalid metric subject_id/);
+    assert.throws(() => validateMetricSampleQuery({ since: 'yesterday' }), /Invalid metric since timestamp/);
+    assert.throws(() => validateMetricSampleQuery({ since: '2026-12-19T02:00:00.000Z', until: '2026-12-19T01:00:00.000Z' }), /must not be later/);
+    assert.throws(() => validateMetricSampleQuery({ after_id: -1 }), /Invalid metric after_id/);
+    assert.throws(() => validateMetricSampleQuery({ limit: 501 }), /from 1 to 500/);
+  });
 
   it('defines metric contracts across every required subject dimension', () => {
     const subjectKinds = new Set(Object.values(METRIC_DEFINITIONS).map((item) => item.subjectKind));

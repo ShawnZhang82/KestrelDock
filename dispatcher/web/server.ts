@@ -175,6 +175,40 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/metrics/definitions') {
+        sendJson(res, 200, this.dispatcher.getMetricDefinitions());
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/metrics') {
+        const query: Record<string, unknown> = {};
+        for (const key of ['name', 'subject_kind', 'subject_id', 'since', 'until'] as const) {
+          const value = url.searchParams.get(key);
+          if (value !== null) query[key] = value;
+        }
+        for (const key of ['after_id', 'limit'] as const) {
+          const value = url.searchParams.get(key);
+          if (value !== null) {
+            if (!/^(0|[1-9]\d*)$/.test(value)) {
+              sendJson(res, 400, { error: { code: 'invalid_metric_query', message: `Invalid ${key}` } });
+              return;
+            }
+            const number = Number(value);
+            if (!Number.isSafeInteger(number)) {
+              sendJson(res, 400, { error: { code: 'invalid_metric_query', message: `Invalid ${key}` } });
+              return;
+            }
+            query[key] = number;
+          }
+        }
+        try {
+          sendJson(res, 200, this.dispatcher.listMetricSamples(query));
+        } catch (error) {
+          sendJson(res, 400, { error: { code: 'invalid_metric_query', message: error instanceof Error ? error.message : 'Invalid metric query' } });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/scaling/recommendations') {
         const [local, remotes] = await Promise.all([
           this.dispatcher.getStatus(),

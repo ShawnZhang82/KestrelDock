@@ -1366,7 +1366,7 @@ export class StateStore {
 
   /** Bounded, ID-cursor query. Filters use validated, parameterized columns only. */
   public listMetricSamples(query: MetricSampleQuery = {}): StoredMetricSample[] {
-    const limit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(query.limit) ? query.limit ?? 100 : 100)));
+    const limit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(query.limit) ? query.limit ?? 100 : 100)));
     const afterId = Math.max(0, Math.floor(Number.isSafeInteger(query.afterId) && (query.afterId ?? 0) >= 0 ? query.afterId ?? 0 : 0));
     const clauses = ['id > ?'];
     const params: Array<string | number> = [afterId];

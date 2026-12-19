@@ -646,6 +646,24 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'get_metric_definitions',
+      description: 'List the canonical versioned metric definitions, units and aggregation semantics. Definition metadata only; no samples.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    },
+    {
+      name: 'list_metric_samples',
+      description: 'List metric samples from this node only, using bounded ID-cursor pagination and optional metric/subject/time filters. The response explicitly states scope=local_node; this does not aggregate the fleet.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {
+        name: { type: 'string' },
+        subject_kind: { type: 'string', enum: ['task', 'agent', 'workflow', 'workflow_node', 'worker', 'tool', 'node', 'queue', 'backend', 'artifact'] },
+        subject_id: { type: 'string', maxLength: 128 },
+        since: { type: 'string', format: 'date-time' },
+        until: { type: 'string', format: 'date-time' },
+        after_id: { type: 'integer', minimum: 0, default: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+      } },
+    },
+    {
       name: 'get_trace_events',
       description: 'Read append-only audit events across all local task runs sharing a trace ID, in ascending global event ID order using cursor pagination. Legacy events without trace IDs are excluded.',
       inputSchema: { type: 'object', required: ['trace_id'], additionalProperties: false, properties: {
@@ -1190,6 +1208,17 @@ export function createKestrelDockMcpServer(
           );
           if (!page) return errorResult('not_found', `Task not found: ${runId}`);
           return jsonText(page);
+        }
+
+        case 'get_metric_definitions': {
+          return jsonText(dispatcher.getMetricDefinitions());
+        }
+        case 'list_metric_samples': {
+          try {
+            return jsonText(dispatcher.listMetricSamples(args));
+          } catch (error) {
+            return errorResult('invalid_metric_query', error instanceof Error ? error.message : 'Invalid metric query');
+          }
         }
 
         case 'get_trace_events': {

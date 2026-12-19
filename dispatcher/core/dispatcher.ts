@@ -63,7 +63,7 @@ import { ProjectManager } from './project-manager.js';
 import { RoleRegistry } from './registry.js';
 import { RoleManager } from './role-manager.js';
 import { QueueBackpressureError, TaskScheduler } from './scheduler.js';
-import { nodeResourceProfileToSamples } from './metrics.js';
+import { getMetricDefinitionList, nodeResourceProfileToSamples, validateMetricSampleQuery } from './metrics.js';
 import {
   extractMentionedDiffPaths,
   ResultSchemaValidator,
@@ -1547,6 +1547,34 @@ export class KestrelDockDispatcher {
         ? settled.some((s) => s.completed)
         : settled.every((s) => s.completed);
     return { completed, tasks: allTasks };
+  }
+
+  /** Metric definitions are global schema; sample values are intentionally local-node scoped here. */
+  public getMetricDefinitions() {
+    return { scope: 'metric_schema', definitions: getMetricDefinitionList() };
+  }
+
+  /** Query local metric samples with bounded ID-cursor pagination. */
+  public listMetricSamples(input: unknown) {
+    const query = validateMetricSampleQuery(input);
+    const rows = this.stateStore.listMetricSamples({
+      name: query.name,
+      subjectKind: query.subjectKind,
+      subjectId: query.subjectId,
+      since: query.since,
+      until: query.until,
+      afterId: query.afterId,
+      limit: query.limit + 1,
+    });
+    const hasMore = rows.length > query.limit;
+    const samples = hasMore ? rows.slice(0, query.limit) : rows;
+    return {
+      scope: 'local_node' as const,
+      node_id: this.nodeFederation.localNodeId,
+      samples,
+      next_after_id: samples.at(-1)?.id ?? query.afterId,
+      has_more: hasMore,
+    };
   }
 
   public getTask(runId: string): TaskSummaryView | null {

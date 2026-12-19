@@ -403,6 +403,45 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(statusJson.scheduler.fairnessPolicy, 'priority_then_role_round_robin');
     assert.ok(statusJson.scheduler.maxStarvationMs > 0);
     assert.ok(Array.isArray(statusJson.scheduler.roleQueues));
+    const metricDefinitionsResponse = await fetch(`${url}/api/metrics/definitions`);
+    assert.equal(metricDefinitionsResponse.status, 200);
+    const metricDefinitions = await metricDefinitionsResponse.json() as { definitions: Array<{ name: string; unit: string }> };
+    assert.ok(metricDefinitions.definitions.some((definition) => definition.name === 'task.prompt_tokens' && definition.unit === 'tokens'));
+
+    const metricRunId = 'run_web_metrics_query';
+    const metricTraceId = 'trace-web-metrics-query-123';
+    dispatcher.stateStore.createTask({ runId: metricRunId, batchId: null, role: 'tool_runner', task: 'metric query test',
+      requestJson: '{}', affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+      auditContext: { traceId: metricTraceId, correlationId: 'web-metrics-correlation', initiator: 'web_api',
+        initiatorId: 'web-metrics-test', originNodeId: 'kdk-hub', parentRunId: null } });
+    dispatcher.stateStore.appendMetricSample({ schemaVersion: 1, name: 'task.prompt_tokens', kind: 'counter', value: 10, unit: 'tokens',
+      subject: { kind: 'task', id: metricRunId }, sampledAt: '2026-12-19T00:00:00.000Z', source: 'worker_adapter', confidence: 'measured', attribution: 'direct',
+      context: { runId: metricRunId, traceId: metricTraceId } });
+    dispatcher.stateStore.appendMetricSample({ schemaVersion: 1, name: 'task.prompt_tokens', kind: 'counter', value: 15, unit: 'tokens',
+      subject: { kind: 'task', id: metricRunId }, sampledAt: '2026-12-19T00:00:01.000Z', source: 'worker_adapter', confidence: 'measured', attribution: 'direct',
+      context: { runId: metricRunId, traceId: metricTraceId } });
+    const metricPage1Response = await fetch(`${url}/api/metrics?name=task.prompt_tokens&subject_kind=task&subject_id=${metricRunId}&limit=1`);
+    assert.equal(metricPage1Response.status, 200);
+    const metricPage1 = await metricPage1Response.json() as {
+      scope: string; node_id: string; samples: Array<{ id: number; sample: { value: number; context?: { traceId?: string } } }>;
+      next_after_id: number; has_more: boolean;
+    };
+    assert.equal(metricPage1.scope, 'local_node');
+    assert.equal(metricPage1.node_id, dispatcher.nodeFederation.localNodeId);
+    assert.equal(metricPage1.samples.length, 1);
+    assert.equal(metricPage1.samples[0]?.sample.value, 10);
+    assert.equal(metricPage1.samples[0]?.sample.context?.traceId, metricTraceId);
+    assert.equal(metricPage1.has_more, true);
+    const metricPage2Response = await fetch(`${url}/api/metrics?name=task.prompt_tokens&subject_kind=task&subject_id=${metricRunId}&limit=1&after_id=${metricPage1.next_after_id}`);
+    const metricPage2 = await metricPage2Response.json() as { samples: Array<{ id: number; sample: { value: number } }>; has_more: boolean };
+    assert.equal(metricPage2Response.status, 200);
+    assert.deepEqual(metricPage2.samples.map((item) => item.sample.value), [15]);
+    assert.equal(metricPage2.has_more, false);
+    assert.equal((await fetch(`${url}/api/metrics?name=task.unknown_metric`)).status, 400);
+    assert.equal((await fetch(`${url}/api/metrics?limit=501`)).status, 400);
+    assert.equal((await fetch(`${url}/api/metrics?since=yesterday`)).status, 400);
+
     const scalingRes = await fetch(url + '/api/scaling/recommendations');
     assert.equal(scalingRes.status, 200);
     const scalingJson = await scalingRes.json() as {

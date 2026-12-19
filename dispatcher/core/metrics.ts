@@ -322,3 +322,66 @@ export function nodeResourceProfileToSamples(profile: NodeResourceProfile, nodeI
   add('queue.active_tool_slots', profile.workers.active_tool, queueSubject, 'scheduler', workerConfidence);
   return samples;
 }
+
+export interface MetricSampleQueryInput {
+  name?: string;
+  subjectKind?: MetricSubjectKind;
+  subjectId?: string;
+  since?: string;
+  until?: string;
+  afterId: number;
+  limit: number;
+}
+
+const SUBJECT_KIND_VALUES = new Set<MetricSubjectKind>([
+  'task', 'agent', 'workflow', 'workflow_node', 'worker', 'tool', 'node', 'queue', 'backend', 'artifact',
+]);
+
+/** Strict shared query parsing for Web and MCP. No free-form labels or SQL fragments are accepted. */
+export function validateMetricSampleQuery(input: unknown): MetricSampleQueryInput {
+  if (!isRecord(input)) throw new Error('Metric query must be an object');
+  const query: MetricSampleQueryInput = { afterId: 0, limit: 100 };
+  const name = input['name'];
+  if (name !== undefined) {
+    if (typeof name !== 'string' || !Object.hasOwn(METRIC_DEFINITIONS, name)) throw new Error('Unknown metric name');
+    query.name = name;
+  }
+  const subjectKind = input['subject_kind'] ?? input['subjectKind'];
+  if (subjectKind !== undefined) {
+    if (typeof subjectKind !== 'string' || !SUBJECT_KIND_VALUES.has(subjectKind as MetricSubjectKind)) throw new Error('Invalid metric subject_kind');
+    query.subjectKind = subjectKind as MetricSubjectKind;
+  }
+  const subjectId = input['subject_id'] ?? input['subjectId'];
+  if (subjectId !== undefined) {
+    if (typeof subjectId !== 'string' || !SAFE_ID.test(subjectId)) throw new Error('Invalid metric subject_id');
+    query.subjectId = subjectId;
+  }
+  const since = input['since'];
+  if (since !== undefined) {
+    if (typeof since !== 'string' || !ISO_TIMESTAMP.test(since) || !Number.isFinite(Date.parse(since))) throw new Error('Invalid metric since timestamp');
+    query.since = since;
+  }
+  const until = input['until'];
+  if (until !== undefined) {
+    if (typeof until !== 'string' || !ISO_TIMESTAMP.test(until) || !Number.isFinite(Date.parse(until))) throw new Error('Invalid metric until timestamp');
+    query.until = until;
+  }
+  if (query.since && query.until && Date.parse(query.since) > Date.parse(query.until)) throw new Error('Metric since must not be later than until');
+  const afterId = input['after_id'] ?? input['afterId'];
+  if (afterId !== undefined) {
+    if (typeof afterId !== 'number' || !Number.isSafeInteger(afterId) || afterId < 0) throw new Error('Invalid metric after_id');
+    query.afterId = afterId;
+  }
+  const limit = input['limit'];
+  if (limit !== undefined) {
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error('Metric limit must be an integer from 1 to 500');
+    query.limit = limit;
+  }
+  return query;
+}
+
+export function getMetricDefinitionList(): Array<{ name: string } & MetricDefinition> {
+  return Object.entries(METRIC_DEFINITIONS)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, definition]) => ({ name, ...definition }));
+}

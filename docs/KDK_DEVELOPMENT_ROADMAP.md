@@ -479,6 +479,20 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run build` and `npm run typecheck` passed; focused metrics, StateStore and PI fallback integration suites passed; full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+### P13.4.6 — Local metric query APIs (Web and MCP)
+
+- [x] Expose canonical metric definitions and explicit unit/aggregation metadata through Web and read-only MCP tools.
+- [x] Expose bounded Web/MCP sample queries with metric-name, subject-kind/ID, ISO time-window and ID-cursor filters.
+- [x] Reject unknown metric names, invalid subjects/timestamps, reversed time windows, malformed cursors and limits outside 1–500.
+- [x] Return explicit `scope=local_node` and `node_id`; do not imply local results are fleet-wide or complete across peers.
+- [x] Verify filtered query, stable cursor pagination, definitions and invalid-parameter rejection through Web integration tests; register both MCP read tools.
+
+**Implementation notes:** this increment intentionally exposes local-node query semantics only. The Web API inherits the existing loopback-by-default/explicit-remote-bind boundary; MCP inherits the remote gateway's authenticated bearer/OAuth and read-only tool filtering. Federated aggregation/coverage and Dashboard rendering are separate follow-ups.
+
+**Changed files:** `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/core/metrics.ts`, `dispatcher/core/state-store.ts`, `dispatcher/web/server.ts`, `tests/integration/role-groups.test.ts`, `tests/integration/web.test.ts`, `tests/unit/metrics.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused metrics, Web API and MCP registry suites passed (15 tests); full `npm test` passed (389 aggregated cases: 387 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 ### P13.4 — Complete P12.4 unified metrics
 
 - [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
@@ -843,6 +857,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.4.6 local metric query APIs (Web and MCP) — Complete | Added Web `GET /api/metrics/definitions` and `GET /api/metrics`, plus read-only MCP `get_metric_definitions` and `list_metric_samples`; strict allowlisted filters, ISO time range, ID cursor and 1–500 page limits; all sample responses declare `scope=local_node` and `node_id` rather than implying Fleet-wide coverage | `npm run build` and `npm run typecheck` passed; focused metrics, Web API and MCP registry suites passed (15 tests); full `npm test` passed (389 aggregated cases: 387 passed, 0 failed, 2 skipped); `git diff --check` passed | Federated metric aggregation/coverage and Dashboard panels remain open for subsequent tasks |
 | 2026-12-19 | P13.4.5 direct Tool, Backend and Artifact execution metrics — Complete | Added Tool invocation counts and measured durations for workspace/MCP tools with opaque stable Tool IDs; recorded direct GenericAgent `chatCompletion()` Backend request counts and wall-clock latency including failed attempts (not health-check latency); recorded Artifact write counts and persisted sizes with opaque Artifact IDs; source/context are explicit and samples contain no tool arguments/output or artifact contents | `npm run build` and `npm run typecheck` passed; focused metrics, StateStore and PI fallback suites passed; full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed | Metrics query APIs, Dashboard consumption and equivalent Backend producers in other adapters remain open |
 | 2026-12-19 | P13.4.4 node resource and scheduler queue metric producers — Complete | Projects local NodeResourceProfile CPU/memory/disk measurements and scheduler queue depth/limits/model-tool depth/active slots into samples when getStatus gathers a fresh snapshot; preserves source, component confidence and 30-second freshness TTL; derives load-per-core and used percentages explicitly; unavailable/null/GPU-runtime values are omitted; telemetry writes are best-effort | `npm run build` and `npm run typecheck` passed; focused metrics and PI fallback integration suites passed (12 tests); full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed | Direct artifact/tool/backend execution samples and metric query APIs/Dashboard remain open |
 | 2026-12-19 | P13.4.3 direct task and workflow metric producer projection — Complete | Projects legacy TaskMetrics on task transitions into bounded samples for timing, turn/tool/model calls and reported token/latency usage; preserves Dispatcher vs Worker-adapter provenance and aggregate model-call attribution; emits Agent and Workflow-node execution metrics only from trusted audit context; omits zero-initialized unknown usage and never guesses individual Tool/Backend subjects; sample writes are best-effort and cannot reverse a committed task outcome | `npm run build` and `npm run typecheck` passed; focused metrics and StateStore suites passed; full `npm test` passed (387 aggregated cases: 385 passed, 0 failed, 2 skipped); `git diff --check` passed | Direct node/queue/worker/individual Tool/Backend/artifact producer snapshots and metric query APIs/Dashboard remain for following tasks |

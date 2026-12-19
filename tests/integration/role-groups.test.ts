@@ -133,10 +133,12 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
 
     // Includes lifecycle controls and the read-only unified asset index tools.
     const mcpTools = buildMcpToolDefinitions(dispatcher!);
-    assert.equal(mcpTools.length, 40);
+    assert.equal(mcpTools.length, 42);
     assert.ok(mcpTools.some((tool) => tool.name === 'get_task_events'));
     assert.ok(mcpTools.some((tool) => tool.name === 'get_trace_events'));
     assert.ok(mcpTools.some((tool) => tool.name === 'get_trace_timeline'));
+    assert.ok(mcpTools.some((tool) => tool.name === 'get_metric_definitions'));
+    assert.ok(mcpTools.some((tool) => tool.name === 'list_metric_samples'));
     assert.ok(mcpTools.some((tool) => tool.name === 'list_agents'));
     assert.ok(mcpTools.some((tool) => tool.name === 'get_agent_capability_profile'));
     assert.ok(mcpTools.some((tool) => tool.name === 'plan_agent_route'));
