@@ -16,6 +16,7 @@ import {
 import { RunAssetRegistry, type RunAssetKind } from './run-asset-registry.js';
 import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from './lifecycle-policy.js';
 import { evaluateOperationProposalPolicy, OPERATION_PROPOSAL_POLICY_VERSION } from './operation-proposal-policy.js';
+import { executeReadOnlyOperationRunbook, listReadOnlyOperationRunbooks } from './operation-runbooks.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskStatus } from './types.js';
@@ -688,6 +689,21 @@ export function buildMcpToolDefinitions(
       } },
     },
     {
+      name: 'list_operation_runbooks',
+      description: 'List the fixed catalog of local read-only operations runbooks. No actions or mutations are performed.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, additionalProperties: false, properties: {} },
+    },
+    {
+      name: 'run_readonly_operation_runbook',
+      description: 'Run one allowlisted local read-only diagnostic runbook with a strict output byte bound. Does not mutate scheduler, tasks, configuration or nodes.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, required: ['runbook_id'], additionalProperties: false, properties: {
+        runbook_id: { type: 'string', enum: ['collect_local_diagnostics', 'inspect_scheduler_pressure', 'inspect_recent_operations', 'inspect_metrics_window'] },
+        max_bytes: { type: 'integer', minimum: 4096, maximum: 131072, default: 32768 },
+      } },
+    },
+    {
       name: 'list_operation_proposals',
       description: 'List current validated operation proposals with their policy evaluation and approval status. Read-only; proposals never execute through this tool.',
       annotations: { readOnlyHint: true, destructiveHint: false },
@@ -1321,6 +1337,24 @@ export function createKestrelDockMcpServer(
             return errorResult('invalid_metric_query', error instanceof Error ? error.message : 'Invalid metric query');
           }
         }
+        case 'list_operation_runbooks': {
+          return jsonText({ runbooks: listReadOnlyOperationRunbooks(), scope: 'local_node' });
+        }
+
+        case 'run_readonly_operation_runbook': {
+          const runbookId = args['runbook_id'];
+          const maxBytesValue = args['max_bytes'];
+          if (typeof runbookId !== 'string' || (maxBytesValue !== undefined && typeof maxBytesValue !== 'number')) {
+            return errorResult('invalid_request', 'runbook_id and numeric max_bytes are required');
+          }
+          const maxBytes = typeof maxBytesValue === 'number' ? maxBytesValue : undefined;
+          try {
+            return jsonText(await executeReadOnlyOperationRunbook(dispatcher, runbookId, { maxBytes }));
+          } catch (error) {
+            return errorResult('operation_runbook_failed', error instanceof Error ? error.message : 'Read-only runbook failed');
+          }
+        }
+
         case 'list_operation_proposals': {
           const limit = typeof args['limit'] === 'number' ? args['limit'] : 100;
           try {

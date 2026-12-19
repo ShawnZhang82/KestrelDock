@@ -188,6 +188,15 @@ describe('Operations incidents Web and MCP APIs', () => {
       const tools = await roClient.listTools();
       assert.ok(tools.tools.some((tool) => tool.name === 'list_operation_proposals'));
       assert.ok(!tools.tools.some((tool) => tool.name === 'approve_operation_proposal'));
+      const runbookCatalog = parseToolResult(await roClient.callTool({ name: 'list_operation_runbooks', arguments: {} }));
+      assert.equal((runbookCatalog.runbooks as unknown[]).length, 4);
+      const runbookResult = parseToolResult(await roClient.callTool({ name: 'run_readonly_operation_runbook', arguments: {
+        runbook_id: 'inspect_scheduler_pressure', max_bytes: 16_384,
+      } }));
+      assert.equal(runbookResult.status, 'completed');
+      assert.equal(runbookResult.mode, 'read_only');
+      assert.equal((runbookResult.preconditions as { localOnly: boolean }).localOnly, true);
+      assert.equal((runbookResult.preconditions as { noMutationPerformed: boolean }).noMutationPerformed, true);
       const denied = await roClient.callTool({ name: 'approve_operation_proposal', arguments: {
         proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint, confirm: true,
       } });

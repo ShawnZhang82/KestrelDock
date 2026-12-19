@@ -716,6 +716,19 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 **Changelog:** Added versioned policy evaluation, exact-snapshot approval persistence, and authenticated MCP approval controls without any operation execution path.
 
 - [ ] **P13.6.4 — Safe runbooks:** start with read-only diagnostics and reversible low-risk actions, with preconditions and bounded execution.
+  - [x] **P13.6.4.1 — Read-only runbook catalog and executor:** four fixed local diagnostic runbooks, strict output bounds, and explicit no-mutation preconditions.
+  - [ ] **P13.6.4.2 — Reversible low-risk actions:** introduce a narrowly scoped, approval-bound scheduler tuning runbook with fresh preconditions and bounded parameters.
+  - [ ] **P13.6.4.3 — Idempotency and rollback:** persist execution state, prevent duplicate application, and provide a verified rollback path.
+
+#### P13.6.4.1 — Read-only runbook catalog and executor
+
+**Implementation notes:** Added four fixed runbooks: `collect_local_diagnostics`, `inspect_scheduler_pressure`, `inspect_recent_operations`, and `inspect_metrics_window`. All use the sanitized local diagnostic bundle, require `scope=local_node`, expose only allowlisted sections, and enforce a 4 KiB–128 KiB final JSON UTF-8 output bound. MCP exposes list/run tools to read-only clients; no arbitrary command, path, task mutation, or configuration mutation is accepted.
+
+**Changed files:** `dispatcher/core/operation-runbooks.ts`, `dispatcher/core/mcp-server.ts`, `tests/unit/operation-runbooks.test.ts`, `tests/integration/operations-incidents-api.test.ts`, `tests/integration/role-groups.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; read-only runbook unit tests, MCP runbook integration tests, and Role Groups MCP compatibility tests passed (10 focused tests); full `npm test` passed (434 aggregated cases: 432 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added a fixed, bounded, local-only read-only runbook catalog and MCP execution interface.
 - [ ] **P13.6.5 — Audit and rollback:** record proposal, policy decision, approver, execution result, and rollback/evidence where applicable.
 
 **Acceptance:** no high-impact action executes without explicit authorization; every action is attributable and reviewable.
