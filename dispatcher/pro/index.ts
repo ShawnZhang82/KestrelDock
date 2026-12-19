@@ -41,3 +41,4 @@ export * from './agent-runtime-state.js';
 export * from './context-assembler.js';
 export * from './result-verifier.js';
 export * from './delegation-guard.js';
+export * from './workflow-definition.js';
