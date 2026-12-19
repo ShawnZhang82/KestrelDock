@@ -309,18 +309,17 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups integration suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
-#### P13.3.7 — Structured and free-text audit redaction suffix coverage
+#### P13.3.8 — Abrupt process-crash trace recovery
 
-- [x] Extend structured JSON field matching for compound/suffixed credential names (service secrets, OAuth tokens, API key values, password hashes, connection strings and JWT fields).
-- [x] Extend free-text key/value redaction to common credential suffixes while preserving JSON structure.
-- [x] Preserve benign usage metrics such as `prompt_tokens` and `token_count` rather than redacting every field containing the word token.
-- [x] Verify the helper directly and through persisted StateStore event payloads.
+- [x] Use an isolated temporary SQLite WAL database and a separate writer process.
+- [x] Commit task, trace event and artifact metadata, then terminate the writer with SIGKILL without calling StateStore.close().
+- [x] Reopen the same database and verify task state, trace-indexed run metadata, event IDs/context and artifact bytes recover without duplicate journal entries.
 
-**Implementation notes:** redaction is deliberately bounded to credential-bearing names and common suffixes; this does not claim to detect arbitrary secrets hidden in opaque binary payloads or semantically unlabelled prose. Existing PEM, bearer/basic, provider-key, URL-userinfo and registered-runtime-secret rules remain unchanged.
+**Implementation notes:** this validates abrupt process termination and SQLite WAL recovery after committed writes. The store currently configures `PRAGMA synchronous=NORMAL`; this test does not establish durability under host power loss, storage-controller cache loss or filesystem corruption. Those require a controlled fault-injection environment and remain deferred.
 
-**Changed files:** `dispatcher/core/secret-hygiene.ts`, `tests/unit/secret-hygiene.test.ts`, `tests/integration/state-store.test.ts`, and this roadmap.
+**Changed files:** pending.
 
-**Verification:** `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed.
+**Verification:** pending.
 
 #### P13.3.6 — Federated trace timeline aggregation
 
@@ -335,6 +334,20 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 **Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `tests/integration/remote-federation.test.ts`, and this roadmap.
 
 **Verification:** `npm run build` and `npm run typecheck` passed; focused remote-federation, Web, StateStore and role-groups suites passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+
+#### P13.3.7 — Structured and free-text audit redaction suffix coverage
+
+- [x] Extend structured JSON field matching for compound/suffixed credential names (service secrets, OAuth tokens, API key values, password hashes, connection strings and JWT fields).
+- [x] Extend free-text key/value redaction to common credential suffixes while preserving JSON structure.
+- [x] Preserve benign usage metrics such as `prompt_tokens` and `token_count` rather than redacting every field containing the word token.
+- [x] Verify the helper directly and through persisted StateStore event payloads.
+
+**Implementation notes:** redaction is deliberately bounded to credential-bearing names and common suffixes; this does not claim to detect arbitrary secrets hidden in opaque binary payloads or semantically unlabelled prose. Existing PEM, bearer/basic, provider-key, URL-userinfo and registered-runtime-secret rules remain unchanged.
+
+**Changed files:** `dispatcher/core/secret-hygiene.ts`, `tests/unit/secret-hygiene.test.ts`, `tests/integration/state-store.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
 #### P13.3.5 — Restart-safe trace timeline persistence
 

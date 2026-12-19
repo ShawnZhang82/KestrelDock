@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -141,6 +142,64 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     assert.ok(all.every((event) => (event.payload['audit_context'] as { traceId?: string })?.traceId === traceId));
     assert.equal(store.getTraceEvents(traceId, 10, all.at(-1)?.id ?? 0).length, 0);
     assert.throws(() => store.getTraceEvents('bad'), /Invalid trace ID/);
+  });
+
+  it('recovers committed trace events and artifacts after an abrupt writer-process SIGKILL', async () => {
+    const crashRoot = path.join(tmpDir, 'sigkill-recovery');
+    const dbPath = path.join(crashRoot, 'state.sqlite');
+    const runsRoot = path.join(crashRoot, 'runs');
+    const readyPath = path.join(crashRoot, 'writer-ready');
+    await fsp.mkdir(crashRoot, { recursive: true });
+    const storeModuleUrl = new URL('../../dispatcher/core/state-store.js', import.meta.url).href;
+    const childSource = `
+      import fs from 'node:fs';
+      import { StateStore } from ${JSON.stringify(storeModuleUrl)};
+      const [dbPath, runsRoot, readyPath] = process.argv.slice(1);
+      const store = new StateStore(dbPath, runsRoot);
+      const traceId = 'sigkill-trace-recovery-123456';
+      store.createTask({ runId: 'run_sigkill_trace', batchId: null, role: 'tool_runner', task: 'SIGKILL recovery',
+        requestJson: '{}', affinityKey: 'base:tool_runner:live', priority: 0, maxRetries: 0, timeoutSeconds: 30,
+        sourceWorkspace: process.cwd(), auditContext: { traceId, correlationId: 'sigkill-correlation-123456',
+          initiator: 'web_api', initiatorId: 'sigkill-test', originNodeId: 'kdk-hub', parentRunId: null } });
+      store.appendEvent('run_sigkill_trace', 'committed_before_sigkill', { checkpoint: 'durable-commit' });
+      await store.writeArtifact('run_sigkill_trace', 'crash-proof.txt', 'artifact survived abrupt process exit', 'text/plain');
+      fs.writeFileSync(readyPath, 'ready');
+      process.stdout.write('READY\n', () => process.kill(process.pid, 'SIGKILL'));
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', childSource, dbPath, runsRoot, readyPath], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      let ready = false;
+      let stderr = '';
+      child.stdout.on('data', (chunk: Buffer) => { if (chunk.toString().includes('READY')) ready = true; });
+      child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+      child.once('error', reject);
+      child.once('close', (code, signal) => {
+        if (!ready || !fs.existsSync(readyPath)) reject(new Error(`Crash writer did not reach checkpoint: ${stderr}`));
+        else resolve({ code, signal });
+      });
+    });
+    assert.equal(outcome.code, null);
+    assert.equal(outcome.signal, 'SIGKILL');
+
+    const recovered = new StateStore(dbPath, runsRoot);
+    try {
+      const task = recovered.getTask('run_sigkill_trace');
+      assert.equal(task?.status, 'queued');
+      const runs = recovered.getTraceRuns('sigkill-trace-recovery-123456');
+      assert.equal(runs.length, 1);
+      assert.equal(runs[0]?.runId, 'run_sigkill_trace');
+      const events = recovered.getTraceEvents('sigkill-trace-recovery-123456', 100, 0);
+      assert.ok(events.some((event) => event.eventType === 'committed_before_sigkill'));
+      assert.ok(events.some((event) => event.eventType === 'artifact_written'));
+      assert.ok(events.every((event) => (event.payload['audit_context'] as { traceId?: string })?.traceId === 'sigkill-trace-recovery-123456'));
+      assert.equal(new Set(events.map((event) => event.id)).size, events.length);
+      const artifact = await recovered.readArtifactChunk('run_sigkill_trace', 'crash-proof.txt', 0, 4096);
+      assert.equal(artifact.content, 'artifact survived abrupt process exit');
+    } finally {
+      recovered.close();
+    }
   });
 
   it('reopens a trace timeline without losing run relationships, event order or cursor position', () => {
