@@ -1730,6 +1730,16 @@ export class StateStore {
   }
 
   /** Bounded, ID-cursor query over the normalized local operations-event journal. */
+  public listLatestOperationsEvents(limit = 100): StoredOperationsEvent[] {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('Latest operations event limit must be from 1 to 500');
+    const rows = this.db.prepare('SELECT id, event_json FROM operations_events ORDER BY id DESC LIMIT ?').all(limit) as unknown as Array<{ id: number; event_json: string }>;
+    return rows.map((row) => {
+      const event = validateOperationsEventV1(JSON.parse(row.event_json));
+      if (!event) throw new Error(`Stored operations event ${row.id} failed schema validation`);
+      return { id: Number(row.id), event };
+    });
+  }
+
   public listOperationsEvents(query: OperationsEventQuery = {}): { items: StoredOperationsEvent[]; nextAfterId: number; hasMore: boolean } {
     const limit = query.limit ?? 100;
     const afterId = query.afterId ?? 0;

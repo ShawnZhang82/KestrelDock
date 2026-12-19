@@ -679,11 +679,21 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 ### P13.6 — Complete P12.6 guarded operations automation
 
-- [ ] Add diagnostic bundle generation with secret redaction and bounded size.
-- [ ] Model recommendations as typed proposals with evidence, risk, reversibility and expected impact.
-- [ ] Introduce policy checks and approval gates for execution.
-- [ ] Start with read-only diagnostics and reversible low-risk actions.
-- [ ] Record approval and execution audit events; provide rollback instructions where possible.
+- [x] **P13.6.1 — Diagnostic bundles:** local-node-only bundle generation with explicit field allowlisting, credential redaction, and a hard UTF-8 byte cap.
+#### P13.6.1 — Local diagnostic bundle core
+
+**Implementation notes:** Added versioned `DiagnosticBundleV1` generation on the local dispatcher. The bundle uses an explicit recursive field allowlist, credential-pattern redaction, depth/array/string bounds, and an exact final UTF-8 JSON byte count with deterministic trimming. Incident evidence and event details are deliberately excluded as arbitrary free-form payloads. Collection is local-node-only and uses bounded reads (up to 100 incidents per active status, 100 events, and 100 metric samples); node inventory is filtered to the local node. No diagnostic REST/MCP export endpoint is exposed in this item.
+
+**Changed files:** `dispatcher/core/diagnostics.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/state-store.ts`, `tests/unit/diagnostics.test.ts`, `tests/integration/diagnostics.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused diagnostic unit/integration tests passed (6 tests); full `npm test` passed (416 aggregated cases: 414 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added bounded, redacted, local-only diagnostic bundles with strict field filtering and verifiable serialized-size limits.
+
+- [ ] **P13.6.2 — Typed recommendations:** model proposals with evidence references, risk, reversibility, expected impact, and bounded parameters.
+- [ ] **P13.6.3 — Policy and approval gates:** evaluate proposals against policy and require explicit approval for high-impact or uncertain actions.
+- [ ] **P13.6.4 — Safe runbooks:** start with read-only diagnostics and reversible low-risk actions, with preconditions and bounded execution.
+- [ ] **P13.6.5 — Audit and rollback:** record proposal, policy decision, approver, execution result, and rollback/evidence where applicable.
 
 **Acceptance:** no high-impact action executes without explicit authorization; every action is attributable and reviewable.
 

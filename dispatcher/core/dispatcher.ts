@@ -40,6 +40,7 @@ import { LifecycleManager } from './lifecycle-manager.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
+import { buildDiagnosticBundle, type DiagnosticBundleV1 } from './diagnostics.js';
 import { detectDeviceInfo } from './device-identity.js';
 import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
 import {
@@ -2972,6 +2973,106 @@ export class KestrelDockDispatcher {
         else this.backendHealthStates.set(backendId, previous);
       }
     }
+  }
+
+  public async getDiagnosticBundle(options: { maxBytes?: number } = {}): Promise<DiagnosticBundleV1> {
+    const status = await this.getStatus();
+    const incidents = [
+      ...this.stateStore.listOperationsIncidents({ status: 'open', limit: 100 }).items,
+      ...this.stateStore.listOperationsIncidents({ status: 'acknowledged', limit: 100 }).items,
+    ].map(({ incident }) => ({
+      id: incident.id, incidentKey: incident.incidentKey, titleCode: incident.titleCode,
+      category: incident.category, severity: incident.severity, status: incident.status,
+      resource: incident.resource, ...(incident.runId ? { runId: incident.runId } : {}),
+      nodeId: incident.nodeId, ...(incident.traceId ? { traceId: incident.traceId } : {}),
+      ...(incident.correlationId ? { correlationId: incident.correlationId } : {}),
+      firstSeenAt: incident.firstSeenAt, lastSeenAt: incident.lastSeenAt,
+      occurrenceCount: incident.occurrenceCount,
+    }));
+    const recentEvents = this.stateStore.listLatestOperationsEvents(100).map(({ event }) => ({
+      eventKey: event.eventKey, eventType: event.eventType, summaryCode: event.summaryCode,
+      category: event.category, severity: event.severity, occurredAt: event.occurredAt,
+      resource: event.resource, ...(event.runId ? { runId: event.runId } : {}),
+      nodeId: event.nodeId, ...(event.traceId ? { traceId: event.traceId } : {}),
+      ...(event.correlationId ? { correlationId: event.correlationId } : {}),
+    }));
+    const metrics = this.stateStore.listLatestMetricSamples({ limit: 100 }).map(({ sample }) => ({
+      name: sample.name, kind: sample.kind, value: sample.value, unit: sample.unit,
+      subjectKind: sample.subject.kind, sampledAt: sample.sampledAt, source: sample.source,
+      confidence: sample.confidence, attribution: sample.attribution,
+      ...(sample.freshnessTtlMs !== undefined ? { freshnessTtlMs: sample.freshnessTtlMs } : {}),
+    }));
+    const nodes = this.nodeFederation.listNodes().filter((node) => node.id === this.nodeFederation.localNodeId).map((node) => ({
+      id: node.id, enabled: node.enabled, priority: node.priority,
+      trustZone: node.trust_zone, readonlyOnly: node.readonly_only,
+    }));
+    return buildDiagnosticBundle({
+      generatedAt: new Date().toISOString(),
+      nodeId: this.nodeFederation.localNodeId,
+      sections: {
+        health: {
+          platform: {
+            os: status.resource_profile.platform.os,
+            release: status.resource_profile.platform.release,
+            architecture: status.resource_profile.platform.architecture,
+          },
+          resources: {
+            state: status.resource_profile.state,
+            sampledAt: status.resource_profile.sampled_at,
+            freshnessTtlMs: status.resource_profile.freshness_ttl_ms,
+            cpu: {
+              logicalCores: status.resource_profile.cpu.logical_cores,
+              loadAverage1m: status.resource_profile.cpu.load_average_1m,
+              loadAverage5m: status.resource_profile.cpu.load_average_5m,
+              loadAverage15m: status.resource_profile.cpu.load_average_15m,
+            },
+            memory: {
+              totalBytes: status.resource_profile.memory.total_bytes,
+              freeBytes: status.resource_profile.memory.free_bytes,
+              usedBytes: status.resource_profile.memory.used_bytes,
+              usedPercent: status.resource_profile.memory.used_percent,
+            },
+            disk: status.resource_profile.disk ? {
+              state: status.resource_profile.disk.state,
+              totalBytes: status.resource_profile.disk.total_bytes,
+              availableBytes: status.resource_profile.disk.available_bytes,
+              usedPercent: status.resource_profile.disk.used_percent,
+              pressureLevel: status.resource_profile.disk.pressure_level,
+              sampledAt: status.resource_profile.disk.sampled_at,
+            } : null,
+            gpu: {
+              state: status.resource_profile.gpu.state,
+              backendReady: status.resource_profile.gpu.backend_ready,
+              runtimeMetricsState: status.resource_profile.gpu.runtime_metrics_state,
+            },
+            confidence: status.resource_profile.confidence,
+          },
+          workerHealth: {
+            state: status.worker_health.state,
+          },
+        },
+        scheduler: {
+          queuedTotal: status.scheduler.queuedTotal,
+          queuedModel: status.scheduler.queuedModel,
+          queuedTool: status.scheduler.queuedTool,
+          activeModel: status.scheduler.activeModel,
+          activeTool: status.scheduler.activeTool,
+          maxQueueSize: status.scheduler.maxQueueSize,
+          effectiveModelLimit: status.scheduler.effectiveModelLimit,
+          activeToolLimit: status.scheduler.activeToolLimit,
+          pressureLevel: status.scheduler.pressureLevel,
+        },
+        taskCounts: status.taskCounts,
+        backends: status.backends.map((backend) => ({
+          name: backend.backend, driver: backend.driver, available: backend.ok,
+          latencyMs: backend.latencyMs, modelCount: backend.models.length,
+        })),
+        nodes,
+        incidents,
+        recentEvents,
+        metrics,
+      },
+    }, options);
   }
 
   public async getStatus(): Promise<{
