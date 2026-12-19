@@ -544,6 +544,22 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Acceptance:** operators can find, inspect, acknowledge and resolve incidents with evidence.
 
+#### P13.5.1 — Canonical operations-event contract and normalization
+
+- [x] Define a versioned `OperationsEventV1` contract with stable source-event identity, canonical event type, category, severity, producer source, occurrence time, primary/related resources, task/run identity and trace/correlation links.
+- [x] Add strict runtime validation for IDs, timestamps, enumerations, bounded details and related-resource counts.
+- [x] Add an explicit allowlist registry for existing task-event producers and deterministic severity projection for task status/outcome transitions.
+- [x] Normalize only trusted structural metadata and allowlisted detail fields; never copy raw prompts, arbitrary payloads, paths or log text into the operator event projection.
+- [x] Return no normalized event for unknown producer event types until they are explicitly registered.
+
+**Implementation notes:** this increment defines the event contract and pure projection only. It does not yet add persistence, incident deduplication/lifecycle, policy-event producers, or operator APIs/UI; those remain subsequent P13.5 increments.
+
+**Changed files:** `dispatcher/core/operations-events.ts`, `tests/unit/operations-events.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; `node --test dist/tests/unit/operations-events.test.js` passed (5 tests); full `npm test` passed (394 aggregated cases: 392 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Introduced the v1 operations-event contract, strict validator and allowlisted normalization registry for existing task lifecycle, worker, retry, approval, artifact and recovery events.
+
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [ ] Add diagnostic bundle generation with secret redaction and bounded size.
