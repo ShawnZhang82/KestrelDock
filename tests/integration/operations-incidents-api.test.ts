@@ -191,6 +191,8 @@ describe('Operations incidents Web and MCP APIs', () => {
       assert.ok(!tools.tools.some((tool) => tool.name === 'approve_operation_proposal'));
       assert.ok(!tools.tools.some((tool) => tool.name === 'prepare_role_concurrency_change'));
       assert.ok(!tools.tools.some((tool) => tool.name === 'execute_approved_operation_runbook'));
+      assert.ok(tools.tools.some((tool) => tool.name === 'list_operation_runbook_executions'));
+      assert.ok(!tools.tools.some((tool) => tool.name === 'rollback_approved_operation_runbook'));
       const runbookCatalog = parseToolResult(await roClient.callTool({ name: 'list_operation_runbooks', arguments: {} }));
       assert.equal((runbookCatalog.runbooks as unknown[]).length, 4);
       const runbookResult = parseToolResult(await roClient.callTool({ name: 'run_readonly_operation_runbook', arguments: {
@@ -220,6 +222,7 @@ describe('Operations incidents Web and MCP APIs', () => {
       assert.ok(!tools.tools.some((tool) => tool.name === 'approve_operation_proposal'));
       assert.ok(!tools.tools.some((tool) => tool.name === 'prepare_role_concurrency_change'));
       assert.ok(!tools.tools.some((tool) => tool.name === 'execute_approved_operation_runbook'));
+      assert.ok(!tools.tools.some((tool) => tool.name === 'rollback_approved_operation_runbook'));
     } finally {
       await masterClient.close();
       await masterServer.close();
@@ -255,6 +258,7 @@ describe('Operations incidents Web and MCP APIs', () => {
       assert.ok(tools.tools.some((tool) => tool.name === 'approve_operation_proposal'));
       assert.ok(tools.tools.some((tool) => tool.name === 'prepare_role_concurrency_change'));
       assert.ok(tools.tools.some((tool) => tool.name === 'execute_approved_operation_runbook'));
+      assert.ok(tools.tools.some((tool) => tool.name === 'rollback_approved_operation_runbook'));
       const listed = parseToolResult(await client.callTool({ name: 'list_operation_proposals', arguments: { limit: 10 } }));
       const items = listed.items as Array<{ fingerprint: string; proposal: { id: string } }>;
       assert.equal(items.length, 1);
@@ -335,11 +339,104 @@ describe('Operations incidents Web and MCP APIs', () => {
         assert.equal((execution.rollback as { available: boolean }).available, true);
         assert.equal(activeDispatcher.scheduler.getRoleConcurrencyOverride('general/tool_runner'), 3);
 
-        const duplicate = await client.callTool({ name: 'execute_approved_operation_runbook', arguments: {
+        const duplicate = parseToolResult(await client.callTool({ name: 'execute_approved_operation_runbook', arguments: {
+          proposal_id: roleProposal.id, proposal_fingerprint: roleFingerprint, confirm: true,
+        } }));
+        assert.equal(duplicate.idempotent, true);
+        assert.equal(duplicate.status, 'applied');
+        const executionList = parseToolResult(await client.callTool({ name: 'list_operation_runbook_executions', arguments: { limit: 10 } }));
+        const executions = executionList.items as Array<{ status: string; proposalId: string }>;
+        assert.equal(executions.length, 1);
+        assert.equal(executions[0]?.status, 'applied');
+        assert.equal(executions[0]?.proposalId, roleProposal.id);
+        activeDispatcher.scheduler.setRoleConcurrencyOverride('general/tool_runner', null);
+        const runtimeLost = await client.callTool({ name: 'execute_approved_operation_runbook', arguments: {
           proposal_id: roleProposal.id, proposal_fingerprint: roleFingerprint, confirm: true,
         } });
-        assert.equal(duplicate.isError, true);
-        assert.equal((parseToolResult(duplicate).error as { code?: string }).code, 'operation_runbook_execution_failed');
+        assert.equal(runtimeLost.isError, true);
+        assert.equal((parseToolResult(runtimeLost).error as { code?: string }).code, 'runtime_override_not_present');
+
+        const rollback = parseToolResult(await client.callTool({ name: 'rollback_approved_operation_runbook', arguments: {
+          proposal_id: roleProposal.id, proposal_fingerprint: roleFingerprint, confirm: true,
+        } }));
+        assert.equal(rollback.status, 'rolled_back');
+        assert.equal(rollback.restoredOverride, null);
+        assert.equal(activeDispatcher.scheduler.getRoleConcurrencyOverride('general/tool_runner'), null);
+        const repeatedRollback = parseToolResult(await client.callTool({ name: 'rollback_approved_operation_runbook', arguments: {
+          proposal_id: roleProposal.id, proposal_fingerprint: roleFingerprint, confirm: true,
+        } }));
+        assert.equal(repeatedRollback.idempotent, true);
+        const afterRollback = await client.callTool({ name: 'execute_approved_operation_runbook', arguments: {
+          proposal_id: roleProposal.id, proposal_fingerprint: roleFingerprint, confirm: true,
+        } });
+        assert.equal(afterRollback.isError, true);
+        assert.equal((parseToolResult(afterRollback).error as { code?: string }).code, 'runbook_already_rolled_back');
+        const finalLedger = parseToolResult(await client.callTool({ name: 'list_operation_runbook_executions', arguments: { limit: 10 } }));
+        assert.equal((finalLedger.items as Array<{ status: string }>)[0]?.status, 'rolled_back');
+
+        const preparedRecovery = parseToolResult(await client.callTool({ name: 'prepare_role_concurrency_change', arguments: {
+          role_key: 'general/tool_runner',
+        } }));
+        const recoveryProposal = preparedRecovery.proposal as { id: string; action: { parameters: { previousLimit: number; targetLimit: number; previousOverride: number | null } } };
+        const recoveryFingerprint = preparedRecovery.fingerprint as string;
+        const recoveryApproval = parseToolResult(await client.callTool({ name: 'approve_operation_proposal', arguments: {
+          proposal_id: recoveryProposal.id, proposal_fingerprint: recoveryFingerprint, confirm: true,
+        } }));
+        assert.equal(recoveryApproval.status, 'approved');
+        const recoveryStored = activeDispatcher.stateStore.getOperationProposal(recoveryProposal.id);
+        assert.ok(recoveryStored?.approvedBy);
+        const pending = activeDispatcher.stateStore.beginOperationRunbookExecution({
+          proposalId: recoveryProposal.id,
+          fingerprint: recoveryFingerprint,
+          nodeId: activeDispatcher.nodeFederation.localNodeId,
+          roleKey: 'general/tool_runner',
+          previousLimit: recoveryProposal.action.parameters.previousLimit,
+          targetLimit: recoveryProposal.action.parameters.targetLimit,
+          previousOverride: recoveryProposal.action.parameters.previousOverride,
+          approvedBy: recoveryStored!.approvedBy!,
+          executedBy: 'kdk_client_executor_01',
+        });
+        assert.equal(pending.created, true);
+        activeDispatcher.scheduler.setRoleConcurrencyOverride('general/tool_runner', recoveryProposal.action.parameters.targetLimit);
+        const reconciled = parseToolResult(await client.callTool({ name: 'execute_approved_operation_runbook', arguments: {
+          proposal_id: recoveryProposal.id, proposal_fingerprint: recoveryFingerprint, confirm: true,
+        } }));
+        assert.equal(reconciled.status, 'applied');
+        assert.equal(reconciled.reconciled, true);
+        const recoveryRollback = parseToolResult(await client.callTool({ name: 'rollback_approved_operation_runbook', arguments: {
+          proposal_id: recoveryProposal.id, proposal_fingerprint: recoveryFingerprint, confirm: true,
+        } }));
+        assert.equal(recoveryRollback.status, 'rolled_back');
+        assert.equal(activeDispatcher.scheduler.getRoleConcurrencyOverride('general/tool_runner'), null);
+
+        const preparedInterrupted = parseToolResult(await client.callTool({ name: 'prepare_role_concurrency_change', arguments: {
+          role_key: 'general/tool_runner',
+        } }));
+        const interruptedProposal = preparedInterrupted.proposal as { id: string; action: { parameters: { previousLimit: number; targetLimit: number; previousOverride: number | null } } };
+        const interruptedFingerprint = preparedInterrupted.fingerprint as string;
+        const interruptedApproval = parseToolResult(await client.callTool({ name: 'approve_operation_proposal', arguments: {
+          proposal_id: interruptedProposal.id, proposal_fingerprint: interruptedFingerprint, confirm: true,
+        } }));
+        assert.equal(interruptedApproval.status, 'approved');
+        const interruptedStored = activeDispatcher.stateStore.getOperationProposal(interruptedProposal.id);
+        assert.ok(interruptedStored?.approvedBy);
+        activeDispatcher.stateStore.beginOperationRunbookExecution({
+          proposalId: interruptedProposal.id,
+          fingerprint: interruptedFingerprint,
+          nodeId: activeDispatcher.nodeFederation.localNodeId,
+          roleKey: 'general/tool_runner',
+          previousLimit: interruptedProposal.action.parameters.previousLimit,
+          targetLimit: interruptedProposal.action.parameters.targetLimit,
+          previousOverride: interruptedProposal.action.parameters.previousOverride,
+          approvedBy: interruptedStored!.approvedBy!,
+          executedBy: 'kdk_client_executor_01',
+        });
+        const interrupted = await client.callTool({ name: 'execute_approved_operation_runbook', arguments: {
+          proposal_id: interruptedProposal.id, proposal_fingerprint: interruptedFingerprint, confirm: true,
+        } });
+        assert.equal(interrupted.isError, true);
+        assert.equal((parseToolResult(interrupted).error as { code?: string }).code, 'runbook_execution_interrupted');
+        assert.equal(activeDispatcher.stateStore.getOperationRunbookExecution(interruptedProposal.id, interruptedFingerprint)?.status, 'failed');
       } finally {
         scheduler.getStats = originalGetStats;
         activeDispatcher.scheduler.setRoleConcurrencyOverride('general/tool_runner', null);

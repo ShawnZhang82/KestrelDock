@@ -200,6 +200,7 @@ export async function executeApprovedRoleConcurrencyChange(
     approvalStatus: string;
     approvedBy: string;
     executedBy: string;
+    beforeApply?: () => void;
   },
 ): Promise<RoleConcurrencyChangeExecutionResultV1> {
   const proposal = validateOperationProposalV1(input.proposal);
@@ -230,6 +231,7 @@ export async function executeApprovedRoleConcurrencyChange(
   if (dispatcher.scheduler.getRoleConcurrencyOverride(roleKey) !== previousOverride) {
     throw new Error('Role concurrency override changed; runbook precondition failed');
   }
+  input.beforeApply?.();
   dispatcher.scheduler.setRoleConcurrencyOverride(roleKey, targetLimit);
   return {
     schemaVersion: 1,
@@ -258,5 +260,71 @@ export async function executeApprovedRoleConcurrencyChange(
       instructionsCode: ROLE_CONCURRENCY_ROLLBACK_CODE,
       restoreOverrideTo: previousOverride,
     },
+  };
+}
+
+
+export interface RoleConcurrencyRollbackResultV1 {
+  schemaVersion: 1;
+  runbookId: 'set_role_concurrency_limit';
+  status: 'rolled_back';
+  executionId: string;
+  proposalId: string;
+  nodeId: string;
+  roleKey: string;
+  previousOverride: number | null;
+  restoredOverride: number | null;
+  rollbackBy: string;
+  rolledBackAt: string;
+  idempotent: boolean;
+}
+
+export function rollbackRoleConcurrencyRunbook(
+  dispatcher: Pick<KestrelDockDispatcher, 'scheduler' | 'nodeFederation'>,
+  input: {
+    executionId: string;
+    proposalId: string;
+    nodeId: string;
+    roleKey: string;
+    previousLimit: number;
+    targetLimit: number;
+    previousOverride: number | null;
+    status: string;
+    rollbackBy: string;
+  },
+): RoleConcurrencyRollbackResultV1 {
+  if (input.status !== 'applied') throw new Error('Only an applied runbook execution can be rolled back');
+  if (!isValidOperationRoleKey(input.roleKey) || !Number.isSafeInteger(input.previousLimit) || input.previousLimit < 1 || input.previousLimit > 63
+    || !Number.isSafeInteger(input.targetLimit) || input.targetLimit !== input.previousLimit + 1 || input.targetLimit > 64
+    || (input.previousOverride !== null && input.previousOverride !== input.previousLimit)) throw new Error('Stored rollback parameters are invalid');
+  if (input.nodeId !== dispatcher.nodeFederation.localNodeId) throw new Error('Runbook rollback is local-node-only');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.rollbackBy)) throw new Error('Trusted rollback identity is required');
+  const currentOverride = dispatcher.scheduler.getRoleConcurrencyOverride(input.roleKey);
+  let idempotent = false;
+  if (currentOverride === input.targetLimit) {
+    dispatcher.scheduler.setRoleConcurrencyOverride(input.roleKey, input.previousOverride);
+  } else if (currentOverride === input.previousOverride) {
+    idempotent = true;
+  } else if (currentOverride === null && input.previousOverride !== null) {
+    dispatcher.scheduler.setRoleConcurrencyOverride(input.roleKey, input.previousOverride);
+  } else {
+    throw new Error('Current role override differs from both applied and previous values; rollback blocked');
+  }
+  if (dispatcher.scheduler.getRoleConcurrencyOverride(input.roleKey) !== input.previousOverride) {
+    throw new Error('Role concurrency rollback did not restore the recorded previous override');
+  }
+  return {
+    schemaVersion: 1,
+    runbookId: 'set_role_concurrency_limit',
+    status: 'rolled_back',
+    executionId: input.executionId,
+    proposalId: input.proposalId,
+    nodeId: input.nodeId,
+    roleKey: input.roleKey,
+    previousOverride: input.previousOverride,
+    restoredOverride: input.previousOverride,
+    rollbackBy: input.rollbackBy,
+    rolledBackAt: new Date().toISOString(),
+    idempotent,
   };
 }

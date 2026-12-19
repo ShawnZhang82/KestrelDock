@@ -10,7 +10,7 @@ import {
   type NewSystemOperationsEventInput, type OperationsEventQuery, type OperationsEventV1, type StoredOperationsEvent,
 } from './operations-events.js';
 import { evaluateOperationProposalPolicy, fingerprintOperationProposal } from './operation-proposal-policy.js';
-import { validateOperationProposalV1, type OperationProposalV1, type OperationProposalSourceKind } from './operation-proposals.js';
+import { isValidOperationRoleKey, validateOperationProposalV1, type OperationProposalV1, type OperationProposalSourceKind } from './operation-proposals.js';
 import {
   OPERATIONS_INCIDENT_RESOLUTION_CODES, OPERATIONS_INCIDENT_STATUSES,
   classifyOperationsIncidentEvent, operationsIncidentSeverityMax, validateOperationsIncidentV1,
@@ -51,6 +51,36 @@ export interface StoredOperationProposal {
   approvedBy?: string;
   approvedAt?: string;
   policyVersion?: string;
+}
+
+export type OperationRunbookExecutionStatus = 'pending' | 'applied' | 'rolled_back' | 'failed';
+
+export interface OperationRunbookExecutionRecord {
+  executionId: string;
+  proposalId: string;
+  fingerprint: string;
+  runbookId: 'set_role_concurrency_limit';
+  nodeId: string;
+  roleKey: string;
+  previousLimit: number;
+  targetLimit: number;
+  previousOverride: number | null;
+  approvedBy: string;
+  executedBy: string;
+  status: OperationRunbookExecutionStatus;
+  startedAt: string;
+  appliedAt?: string;
+  rolledBackAt?: string;
+  rollbackBy?: string;
+  lastErrorCode?: string;
+}
+
+export const MAX_OPERATION_RUNBOOK_EXECUTION_RECORDS = 500;
+export const MAX_PENDING_OPERATION_RUNBOOK_EXECUTIONS = 50;
+
+export interface BeginOperationRunbookExecutionResult {
+  record: OperationRunbookExecutionRecord;
+  created: boolean;
 }
 
 export interface EventMirrorRepairReport {
@@ -561,6 +591,29 @@ export class StateStore {
         ON operation_proposals(status, generated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_operation_proposals_expiry
         ON operation_proposals(valid_until);
+
+      CREATE TABLE IF NOT EXISTS operation_runbook_executions (
+        execution_id TEXT PRIMARY KEY,
+        proposal_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        runbook_id TEXT NOT NULL CHECK (runbook_id = 'set_role_concurrency_limit'),
+        node_id TEXT NOT NULL,
+        role_key TEXT NOT NULL,
+        previous_limit INTEGER NOT NULL,
+        target_limit INTEGER NOT NULL,
+        previous_override INTEGER,
+        approved_by TEXT NOT NULL,
+        executed_by TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'applied', 'rolled_back', 'failed')),
+        started_at TEXT NOT NULL,
+        applied_at TEXT,
+        rolled_back_at TEXT,
+        rollback_by TEXT,
+        last_error_code TEXT,
+        UNIQUE(proposal_id, fingerprint)
+      );
+      CREATE INDEX IF NOT EXISTS idx_operation_runbook_executions_status_time
+        ON operation_runbook_executions(status, started_at DESC);
 
       CREATE TABLE IF NOT EXISTS metric_samples (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1791,6 +1844,166 @@ export class StateStore {
       this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
       throw error;
     }
+  }
+
+  private parseOperationRunbookExecutionRow(row: Record<string, unknown>): OperationRunbookExecutionRecord {
+    const proposalId = String(row['proposal_id']);
+    const fingerprint = String(row['fingerprint']);
+    const executionId = String(row['execution_id']);
+    const nodeId = String(row['node_id']);
+    const roleKey = String(row['role_key']);
+    const previousLimit = Number(row['previous_limit']);
+    const targetLimit = Number(row['target_limit']);
+    const previousOverride = row['previous_override'] === null ? null : Number(row['previous_override']);
+    const approvedBy = String(row['approved_by']);
+    const executedBy = String(row['executed_by']);
+    const status = String(row['status']);
+    const startedAt = String(row['started_at']);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(proposalId) || proposalId.includes('..')
+      || !/^[a-f0-9]{64}$/.test(fingerprint) || executionId !== `${proposalId}:${fingerprint}`
+      || String(row['runbook_id']) !== 'set_role_concurrency_limit'
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(nodeId)
+      || !isValidOperationRoleKey(roleKey)
+      || !Number.isSafeInteger(previousLimit) || previousLimit < 1 || previousLimit > 63
+      || !Number.isSafeInteger(targetLimit) || targetLimit !== previousLimit + 1 || targetLimit > 64
+      || (previousOverride !== null && (!Number.isSafeInteger(previousOverride) || previousOverride !== previousLimit))
+      || !OPERATIONS_EVENT_SAFE_ID.test(approvedBy) || !OPERATIONS_EVENT_SAFE_ID.test(executedBy)
+      || !['pending', 'applied', 'rolled_back', 'failed'].includes(status)
+      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(startedAt) || !Number.isFinite(Date.parse(startedAt))) {
+      throw new Error('Stored operation runbook execution failed validation');
+    }
+    const appliedAt = typeof row['applied_at'] === 'string' ? row['applied_at'] : undefined;
+    const rolledBackAt = typeof row['rolled_back_at'] === 'string' ? row['rolled_back_at'] : undefined;
+    const rollbackBy = typeof row['rollback_by'] === 'string' ? row['rollback_by'] : undefined;
+    const lastErrorCode = typeof row['last_error_code'] === 'string' ? row['last_error_code'] : undefined;
+    if ((appliedAt && (!OPERATIONS_EVENT_ISO_TIMESTAMP.test(appliedAt) || !Number.isFinite(Date.parse(appliedAt))))
+      || (rolledBackAt && (!OPERATIONS_EVENT_ISO_TIMESTAMP.test(rolledBackAt) || !Number.isFinite(Date.parse(rolledBackAt))))
+      || (rollbackBy && !OPERATIONS_EVENT_SAFE_ID.test(rollbackBy))
+      || (lastErrorCode && !/^[a-z0-9_]{1,64}$/.test(lastErrorCode))) {
+      throw new Error('Stored operation runbook execution metadata failed validation');
+    }
+    return {
+      executionId, proposalId, fingerprint, runbookId: 'set_role_concurrency_limit', nodeId, roleKey,
+      previousLimit, targetLimit, previousOverride, approvedBy, executedBy,
+      status: status as OperationRunbookExecutionStatus, startedAt,
+      ...(appliedAt ? { appliedAt } : {}),
+      ...(rolledBackAt ? { rolledBackAt } : {}),
+      ...(rollbackBy ? { rollbackBy } : {}),
+      ...(lastErrorCode ? { lastErrorCode } : {}),
+    };
+  }
+
+  private getOperationRunbookExecutionById(executionId: string): OperationRunbookExecutionRecord | null {
+    const row = this.db.prepare('SELECT * FROM operation_runbook_executions WHERE execution_id = ?').get(executionId) as Record<string, unknown> | undefined;
+    return row ? this.parseOperationRunbookExecutionRow(row) : null;
+  }
+
+  public getOperationRunbookExecution(proposalId: string, fingerprint: string): OperationRunbookExecutionRecord | null {
+    if (typeof proposalId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(proposalId)
+      || proposalId.includes('..') || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+      throw new RangeError('Invalid operation runbook execution key');
+    }
+    return this.getOperationRunbookExecutionById(`${proposalId}:${fingerprint}`);
+  }
+
+  public beginOperationRunbookExecution(input: {
+    proposalId: string;
+    fingerprint: string;
+    nodeId: string;
+    roleKey: string;
+    previousLimit: number;
+    targetLimit: number;
+    previousOverride: number | null;
+    approvedBy: string;
+    executedBy: string;
+    startedAt?: string;
+  }): BeginOperationRunbookExecutionResult {
+    const startedAt = input.startedAt ?? new Date().toISOString();
+    if (typeof input.proposalId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(input.proposalId)
+      || input.proposalId.includes('..') || !/^[a-f0-9]{64}$/.test(input.fingerprint)
+      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.nodeId) || !isValidOperationRoleKey(input.roleKey)
+      || !Number.isSafeInteger(input.previousLimit) || input.previousLimit < 1 || input.previousLimit > 63
+      || !Number.isSafeInteger(input.targetLimit) || input.targetLimit !== input.previousLimit + 1 || input.targetLimit > 64
+      || (input.previousOverride !== null && (!Number.isSafeInteger(input.previousOverride) || input.previousOverride !== input.previousLimit))
+      || !OPERATIONS_EVENT_SAFE_ID.test(input.approvedBy) || !OPERATIONS_EVENT_SAFE_ID.test(input.executedBy)
+      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(startedAt) || !Number.isFinite(Date.parse(startedAt))) {
+      throw new RangeError('Invalid operation runbook execution request');
+    }
+    const stored = this.getOperationProposal(input.proposalId);
+    if (!stored || stored.status !== 'approved' || stored.fingerprint !== input.fingerprint
+      || Date.parse(stored.proposal.validUntil) <= Date.parse(startedAt)
+      || evaluateOperationProposalPolicy(stored.proposal, new Date(startedAt)).decision === 'blocked'
+      || stored.approvedBy !== input.approvedBy || stored.proposal.source.kind !== 'operator_request'
+      || stored.proposal.action.kind !== 'set_role_concurrency_limit'
+      || stored.proposal.action.target.nodeId !== input.nodeId || stored.proposal.action.target.roleKey !== input.roleKey
+      || stored.proposal.action.parameters.previousLimit !== input.previousLimit
+      || stored.proposal.action.parameters.targetLimit !== input.targetLimit
+      || stored.proposal.action.parameters.previousOverride !== input.previousOverride) {
+      throw new Error('Runbook execution must match an approved role concurrency proposal');
+    }
+    const executionId = `${input.proposalId}:${input.fingerprint}`;
+    const existing = this.getOperationRunbookExecutionById(executionId);
+    if (existing) return { record: existing, created: false };
+    const pendingCountRow = this.db.prepare("SELECT COUNT(*) AS count FROM operation_runbook_executions WHERE status = 'pending'").get() as Record<string, unknown> | undefined;
+    const pendingCount = Number(pendingCountRow?.['count'] ?? 0);
+    if (pendingCount >= MAX_PENDING_OPERATION_RUNBOOK_EXECUTIONS) throw new Error('Too many pending operation runbook executions');
+    const insert = this.db.prepare(`INSERT INTO operation_runbook_executions (
+      execution_id, proposal_id, fingerprint, runbook_id, node_id, role_key, previous_limit,
+      target_limit, previous_override, approved_by, executed_by, status, started_at
+    ) VALUES (?, ?, ?, 'set_role_concurrency_limit', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    ON CONFLICT(proposal_id, fingerprint) DO NOTHING`).run(
+      executionId, input.proposalId, input.fingerprint, input.nodeId, input.roleKey,
+      input.previousLimit, input.targetLimit, input.previousOverride, input.approvedBy, input.executedBy, startedAt,
+    );
+    const record = this.getOperationRunbookExecutionById(executionId);
+    if (!record) throw new Error('Unable to persist operation runbook execution intent');
+    if (Number(insert.changes) === 1) {
+      const terminalRetention = Math.max(0, MAX_OPERATION_RUNBOOK_EXECUTION_RECORDS - pendingCount - 1);
+      this.db.prepare(`DELETE FROM operation_runbook_executions
+        WHERE status IN ('applied', 'rolled_back', 'failed') AND execution_id IN (
+          SELECT execution_id FROM operation_runbook_executions
+          WHERE status IN ('applied', 'rolled_back', 'failed')
+          ORDER BY started_at DESC LIMIT -1 OFFSET ?
+        )`).run(terminalRetention);
+    }
+    return { record, created: Number(insert.changes) === 1 };
+  }
+
+  public completeOperationRunbookExecution(proposalId: string, fingerprint: string, appliedAt = new Date().toISOString()): OperationRunbookExecutionRecord | null {
+    if (!OPERATIONS_EVENT_ISO_TIMESTAMP.test(appliedAt) || !Number.isFinite(Date.parse(appliedAt))) throw new RangeError('Invalid runbook applied timestamp');
+    const executionId = `${proposalId}:${fingerprint}`;
+    this.db.prepare(`UPDATE operation_runbook_executions SET status = 'applied', applied_at = ?
+      WHERE execution_id = ? AND status = 'pending'`).run(appliedAt, executionId);
+    const record = this.getOperationRunbookExecution(proposalId, fingerprint);
+    return record?.status === 'applied' ? record : null;
+  }
+
+  public failOperationRunbookExecution(proposalId: string, fingerprint: string, errorCode: string): OperationRunbookExecutionRecord | null {
+    if (!/^[a-z0-9_]{1,64}$/.test(errorCode)) throw new RangeError('Invalid runbook execution error code');
+    this.db.prepare(`UPDATE operation_runbook_executions SET status = 'failed', last_error_code = ?
+      WHERE proposal_id = ? AND fingerprint = ? AND status = 'pending'`).run(errorCode, proposalId, fingerprint);
+    const record = this.getOperationRunbookExecution(proposalId, fingerprint);
+    return record?.status === 'failed' ? record : null;
+  }
+
+  public rollbackOperationRunbookExecution(
+    proposalId: string,
+    fingerprint: string,
+    rollbackBy: string,
+    rolledBackAt = new Date().toISOString(),
+  ): OperationRunbookExecutionRecord | null {
+    if (!OPERATIONS_EVENT_SAFE_ID.test(rollbackBy) || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(rolledBackAt)
+      || !Number.isFinite(Date.parse(rolledBackAt))) throw new RangeError('Invalid runbook rollback metadata');
+    this.db.prepare(`UPDATE operation_runbook_executions SET status = 'rolled_back', rollback_by = ?, rolled_back_at = ?
+      WHERE proposal_id = ? AND fingerprint = ? AND status = 'applied'`).run(rollbackBy, rolledBackAt, proposalId, fingerprint);
+    const record = this.getOperationRunbookExecution(proposalId, fingerprint);
+    return record?.status === 'rolled_back' ? record : null;
+  }
+
+  public listOperationRunbookExecutions(limit = 100): OperationRunbookExecutionRecord[] {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError('Runbook execution limit must be from 1 to 100');
+    const rows = this.db.prepare('SELECT * FROM operation_runbook_executions ORDER BY started_at DESC LIMIT ?').all(limit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((row) => this.parseOperationRunbookExecutionRow(row));
   }
 
   public getOperationsIncident(id: number): OperationsIncidentV1 | null {

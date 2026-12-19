@@ -18,7 +18,7 @@ import { RunAssetRegistry, type RunAssetKind } from './run-asset-registry.js';
 import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from './lifecycle-policy.js';
 import { evaluateOperationProposalPolicy, fingerprintOperationProposal, OPERATION_PROPOSAL_POLICY_VERSION } from './operation-proposal-policy.js';
 import { executeReadOnlyOperationRunbook, listReadOnlyOperationRunbooks } from './operation-runbooks.js';
-import { executeApprovedRoleConcurrencyChange, prepareRoleConcurrencyChangeProposal } from './operation-runbooks.js';
+import { executeApprovedRoleConcurrencyChange, prepareRoleConcurrencyChangeProposal, rollbackRoleConcurrencyRunbook } from './operation-runbooks.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskStatus } from './types.js';
@@ -706,6 +706,14 @@ export function buildMcpToolDefinitions(
       } },
     },
     {
+      name: 'list_operation_runbook_executions',
+      description: 'List bounded persisted runbook execution and rollback states for local operations.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 100 },
+      } },
+    },
+    {
       name: 'list_operation_proposals',
       description: 'List current validated operation proposals with their policy evaluation and approval status. Read-only; proposals never execute through this tool.',
       annotations: { readOnlyHint: true, destructiveHint: false },
@@ -744,6 +752,16 @@ export function buildMcpToolDefinitions(
       {
         name: 'execute_approved_operation_runbook',
         description: 'Execute only an approved, exact-fingerprint set_role_concurrency_limit proposal. Applies one bounded +1 runtime override after fresh preconditions; no arbitrary commands or persistent config changes are allowed.',
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: { type: 'object' as const, required: ['proposal_id', 'proposal_fingerprint', 'confirm'], additionalProperties: false, properties: {
+          proposal_id: { type: 'string', minLength: 1, maxLength: 192 },
+          proposal_fingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+          confirm: { type: 'boolean', const: true },
+        } },
+      },
+      {
+        name: 'rollback_approved_operation_runbook',
+        description: 'Restore the exact previous runtime role concurrency override for an applied runbook execution. Requires trusted authentication and confirm=true; no unrelated scheduler settings are changed.',
         annotations: { readOnlyHint: false, destructiveHint: false },
         inputSchema: { type: 'object' as const, required: ['proposal_id', 'proposal_fingerprint', 'confirm'], additionalProperties: false, properties: {
           proposal_id: { type: 'string', minLength: 1, maxLength: 192 },
@@ -1410,6 +1428,8 @@ export function createKestrelDockMcpServer(
           if (typeof proposalId !== 'string' || typeof fingerprint !== 'string' || args['confirm'] !== true) {
             return errorResult('explicit_confirmation_required', 'Execution requires proposal_id, proposal_fingerprint and confirm=true');
           }
+          let executionCreated = false;
+          let actionApplied = false;
           try {
             const stored = dispatcher.stateStore.getOperationProposal(proposalId);
             if (!stored) return errorResult('not_found', 'Operation proposal not found');
@@ -1417,16 +1437,102 @@ export function createKestrelDockMcpServer(
             if (stored.status !== 'approved' || !stored.approvedBy) return errorResult('approval_required', 'The exact proposal must be approved before runbook execution');
             const policy = evaluateOperationProposalPolicy(stored.proposal);
             if (policy.decision === 'blocked') return errorResult('operation_proposal_policy_blocked', 'Policy blocked runbook execution', { policy });
+
+            const existing = dispatcher.stateStore.getOperationRunbookExecution(proposalId, fingerprint);
+            if (existing && existing.nodeId !== dispatcher.nodeFederation.localNodeId) return errorResult('runbook_node_mismatch', 'Execution ledger belongs to another node');
+            if (existing?.status === 'applied') {
+              const runtimeOverridePresent = dispatcher.scheduler.getRoleConcurrencyOverride(existing.roleKey) === existing.targetLimit;
+              if (!runtimeOverridePresent) return errorResult('runtime_override_not_present', 'Execution was recorded but its runtime-only override is no longer present; prepare a fresh proposal');
+              return jsonText({ ...existing, idempotent: true, runtimeOverridePresent, policy });
+            }
+            if (existing?.status === 'pending') {
+              const currentOverride = dispatcher.scheduler.getRoleConcurrencyOverride(existing.roleKey);
+              if (currentOverride === existing.targetLimit) {
+                const reconciled = dispatcher.stateStore.completeOperationRunbookExecution(proposalId, fingerprint);
+                if (!reconciled) return errorResult('runbook_ledger_reconciliation_failed', 'Unable to reconcile pending execution record');
+                return jsonText({ ...reconciled, idempotent: true, reconciled: true, policy });
+              }
+              const errorCode = currentOverride === existing.previousOverride ? 'interrupted_before_apply' : 'runtime_state_conflict';
+              dispatcher.stateStore.failOperationRunbookExecution(proposalId, fingerprint, errorCode);
+              return errorResult('runbook_execution_interrupted', 'A pending execution could not be safely reconciled; create a fresh proposal', { errorCode });
+            }
+            if (existing?.status === 'rolled_back') return errorResult('runbook_already_rolled_back', 'This proposal execution was rolled back; prepare a fresh proposal before applying again');
+            if (existing?.status === 'failed') return errorResult('runbook_execution_failed', 'This proposal execution previously failed; prepare a fresh proposal');
+
+            let executionId: string | null = null;
             const result = await executeApprovedRoleConcurrencyChange(dispatcher, {
               proposal: stored.proposal,
               fingerprint,
               approvalStatus: stored.status,
               approvedBy: stored.approvedBy,
               executedBy: actorId,
+              beforeApply: () => {
+                const begun = dispatcher.stateStore.beginOperationRunbookExecution({
+                  proposalId,
+                  fingerprint,
+                  nodeId: stored.proposal.action.target.nodeId!,
+                  roleKey: stored.proposal.action.target.roleKey!,
+                  previousLimit: stored.proposal.action.parameters.previousLimit!,
+                  targetLimit: stored.proposal.action.parameters.targetLimit!,
+                  previousOverride: stored.proposal.action.parameters.previousOverride,
+                  approvedBy: stored.approvedBy!,
+                  executedBy: actorId,
+                });
+                if (!begun.created) throw new Error(`Runbook execution already exists with status ${begun.record.status}`);
+                executionCreated = true;
+                executionId = begun.record.executionId;
+              },
             });
-            return jsonText({ ...result, policy });
+            actionApplied = true;
+            const completed = dispatcher.stateStore.completeOperationRunbookExecution(proposalId, fingerprint);
+            if (!completed) return errorResult('runbook_ledger_pending', 'Runtime override was applied but the ledger remains pending; retry to reconcile safely');
+            return jsonText({ ...result, executionId: executionId ?? completed.executionId, ledgerStatus: completed.status, idempotent: false, policy });
           } catch (error) {
+            if (executionCreated && !actionApplied) dispatcher.stateStore.failOperationRunbookExecution(proposalId, fingerprint, 'runbook_execution_failed');
             return errorResult('operation_runbook_execution_failed', error instanceof Error ? error.message : 'Approved runbook execution failed');
+          }
+        }
+
+        case 'rollback_approved_operation_runbook': {
+          const actorId = getTrustedApprovalActor(options);
+          if (!actorId) return errorResult('authenticated_operator_required', 'Runbook rollback requires a trusted authenticated remote MCP operator');
+          const proposalId = args['proposal_id'];
+          const fingerprint = args['proposal_fingerprint'];
+          if (typeof proposalId !== 'string' || typeof fingerprint !== 'string' || args['confirm'] !== true) {
+            return errorResult('explicit_confirmation_required', 'Rollback requires proposal_id, proposal_fingerprint and confirm=true');
+          }
+          try {
+            const record = dispatcher.stateStore.getOperationRunbookExecution(proposalId, fingerprint);
+            if (!record) return errorResult('runbook_execution_not_found', 'No persisted execution exists for this proposal snapshot');
+            if (record.status === 'rolled_back') return jsonText({ ...record, idempotent: true });
+            if (record.status !== 'applied') return errorResult('runbook_not_applied', 'Only an applied runbook execution can be rolled back');
+            const rollback = rollbackRoleConcurrencyRunbook(dispatcher, {
+              executionId: record.executionId,
+              proposalId: record.proposalId,
+              nodeId: record.nodeId,
+              roleKey: record.roleKey,
+              previousLimit: record.previousLimit,
+              targetLimit: record.targetLimit,
+              previousOverride: record.previousOverride,
+              status: record.status,
+              rollbackBy: actorId,
+            });
+            const rolledBack = dispatcher.stateStore.rollbackOperationRunbookExecution(proposalId, fingerprint, actorId, rollback.rolledBackAt);
+            if (!rolledBack) return errorResult('runbook_rollback_ledger_pending', 'Runtime override was restored but rollback ledger update is pending; retry to reconcile safely');
+            return jsonText({ ...rollback, ledgerStatus: rolledBack.status });
+          } catch (error) {
+            return errorResult('operation_runbook_rollback_failed', error instanceof Error ? error.message : 'Runbook rollback failed');
+          }
+        }
+
+        case 'list_operation_runbook_executions': {
+          const limitValue = args['limit'];
+          if (limitValue !== undefined && typeof limitValue !== 'number') return errorResult('invalid_runbook_execution_query', 'limit must be numeric');
+          const limit = typeof limitValue === 'number' ? limitValue : 100;
+          try {
+            return jsonText({ items: dispatcher.stateStore.listOperationRunbookExecutions(limit), scope: 'local_node' });
+          } catch (error) {
+            return errorResult('invalid_runbook_execution_query', error instanceof Error ? error.message : 'Invalid runbook execution query');
           }
         }
 

@@ -101,6 +101,104 @@ describe('StateStore operation proposal approval persistence', () => {
     assert.ok(active.some((item) => item.proposal.source.kind === 'scaling_recommendation'));
   });
 
+  it('persists idempotent runbook execution, completion and rollback state', () => {
+    const store = fixture();
+    const proposal = buildRoleConcurrencyChangeProposal({
+      requestId: 'operator:role_concurrency:node-proposal-01:general/tool_runner:ledger-001',
+      nodeId: 'node-proposal-01', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+      currentLimit: 2, currentOverride: null, active: 2, queued: 1,
+    });
+    store.registerOperationProposals([proposal], 'operator_request');
+    const fingerprint = fingerprintOperationProposal(proposal)!;
+    const approved = store.approveOperationProposal(proposal.id, fingerprint, 'kdk_client_approver_01', '1.0.0');
+    assert.equal(approved?.status, 'approved');
+    const input = {
+      proposalId: proposal.id, fingerprint, nodeId: 'node-proposal-01', roleKey: 'general/tool_runner',
+      previousLimit: 2, targetLimit: 3, previousOverride: null,
+      approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01',
+    };
+    const begun = store.beginOperationRunbookExecution(input);
+    assert.equal(begun.created, true);
+    assert.equal(begun.record.status, 'pending');
+    const duplicate = store.beginOperationRunbookExecution({ ...input, executedBy: 'kdk_client_executor_02' });
+    assert.equal(duplicate.created, false);
+    assert.equal(store.listOperationRunbookExecutions().filter((entry) => entry.status === 'pending').length, 1);
+    assert.equal(duplicate.record.executionId, begun.record.executionId);
+    assert.equal(duplicate.record.executedBy, 'kdk_client_executor_01');
+    const applied = store.completeOperationRunbookExecution(proposal.id, fingerprint);
+    assert.equal(applied?.status, 'applied');
+    assert.ok(applied?.appliedAt);
+    assert.equal(store.listOperationRunbookExecutions().length, 1);
+    const rolledBack = store.rollbackOperationRunbookExecution(proposal.id, fingerprint, 'kdk_client_rollback_01');
+    assert.equal(rolledBack?.status, 'rolled_back');
+    assert.equal(rolledBack?.rollbackBy, 'kdk_client_rollback_01');
+    assert.equal(store.rollbackOperationRunbookExecution(proposal.id, fingerprint, 'kdk_client_rollback_02')?.rollbackBy, 'kdk_client_rollback_01');
+    assert.throws(() => store.listOperationRunbookExecutions(101), /limit/);
+  });
+
+  it('persists failed runbook execution state and rejects unapproved or mismatched intents', () => {
+    const store = fixture();
+    const proposal = buildRoleConcurrencyChangeProposal({
+      requestId: 'operator:role_concurrency:node-proposal-01:general/tool_runner:ledger-002',
+      nodeId: 'node-proposal-01', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+      currentLimit: 2, currentOverride: null, active: 2, queued: 1,
+    });
+    store.registerOperationProposals([proposal], 'operator_request');
+    const fingerprint = fingerprintOperationProposal(proposal)!;
+    assert.throws(() => store.beginOperationRunbookExecution({
+      proposalId: proposal.id, fingerprint, nodeId: 'node-proposal-01', roleKey: 'general/tool_runner',
+      previousLimit: 2, targetLimit: 3, previousOverride: null,
+      approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01',
+    }), /approved role concurrency proposal/);
+    store.approveOperationProposal(proposal.id, fingerprint, 'kdk_client_approver_01', '1.0.0');
+    assert.throws(() => store.beginOperationRunbookExecution({
+      proposalId: proposal.id, fingerprint, nodeId: 'node-proposal-01', roleKey: 'general/tool_runner',
+      previousLimit: 2, targetLimit: 4, previousOverride: null,
+      approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01',
+    }), /Invalid operation runbook execution request/);
+    store.beginOperationRunbookExecution({
+      proposalId: proposal.id, fingerprint, nodeId: 'node-proposal-01', roleKey: 'general/tool_runner',
+      previousLimit: 2, targetLimit: 3, previousOverride: null,
+      approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01',
+    });
+    const failed = store.failOperationRunbookExecution(proposal.id, fingerprint, 'runbook_execution_failed');
+    assert.equal(failed?.status, 'failed');
+    assert.equal(failed?.lastErrorCode, 'runbook_execution_failed');
+    assert.equal(store.completeOperationRunbookExecution(proposal.id, fingerprint), null);
+  });
+
+  it('bounds pending runbook intents without pruning in-flight records', () => {
+    const store = fixture();
+    const generatedAt = new Date().toISOString();
+    const proposals = Array.from({ length: 51 }, (_, index) => buildRoleConcurrencyChangeProposal({
+      requestId: `operator:role_concurrency:node-proposal-01:general/tool_runner:pending-${index}`,
+      nodeId: 'node-proposal-01', roleKey: 'general/tool_runner', generatedAt,
+      currentLimit: 2, currentOverride: null, active: 2, queued: 1,
+    }));
+    store.registerOperationProposals(proposals, 'operator_request');
+    for (let index = 0; index < 50; index += 1) {
+      const proposal = proposals[index]!;
+      const fingerprint = fingerprintOperationProposal(proposal)!;
+      store.approveOperationProposal(proposal.id, fingerprint, 'kdk_client_approver_01', '1.0.0');
+      const begun = store.beginOperationRunbookExecution({
+        proposalId: proposal.id, fingerprint, nodeId: 'node-proposal-01', roleKey: 'general/tool_runner',
+        previousLimit: 2, targetLimit: 3, previousOverride: null,
+        approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01',
+      });
+      assert.equal(begun.created, true);
+    }
+    const last = proposals[50]!;
+    const lastFingerprint = fingerprintOperationProposal(last)!;
+    store.approveOperationProposal(last.id, lastFingerprint, 'kdk_client_approver_01', '1.0.0');
+    assert.throws(() => store.beginOperationRunbookExecution({
+      proposalId: last.id, fingerprint: lastFingerprint, nodeId: 'node-proposal-01', roleKey: 'general/tool_runner',
+      previousLimit: 2, targetLimit: 3, previousOverride: null,
+      approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01',
+    }), /Too many pending/);
+    assert.equal(store.listOperationRunbookExecutions(100).length, 50);
+    assert.ok(store.listOperationRunbookExecutions(100).every((record) => record.status === 'pending'));
+  });
+
   it('rejects expired proposals and marks them expired during listing', () => {
     const store = fixture();
     const expired = createProposal(new Date(Date.now() - 10 * 60_000).toISOString());
