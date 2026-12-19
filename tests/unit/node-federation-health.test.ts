@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { NodeFederationManager } from '../../dispatcher/core/node-federation.js';
+import { evaluateNodeCapabilityHardRequirements } from '../../dispatcher/core/node-capability-requirements.js';
 import type { NodeCapabilitySnapshotV1 } from '../../dispatcher/core/node-capabilities.js';
 import type { NodeFederationInfo, NodeWorkerHealthProfile } from '../../dispatcher/core/types.js';
 
@@ -124,6 +125,25 @@ test('legacy peers remain online while worker readiness is explicitly unknown', 
     assert.deepEqual(operationsEvents, [], 'initial legacy unknown telemetry is not a failure transition');
     assert.equal(probe.health?.heartbeat_state, 'unknown');
     assert.equal(probe.health?.reason_code, 'health_telemetry_unavailable');
+    assert.equal(probe.info?.protocol, undefined, 'legacy peers may omit the protocol range');
+    assert.equal(probe.info?.edition_profile, undefined, 'legacy peers may omit EditionProfile');
+    assert.equal(probe.info?.capability_snapshot, undefined, 'legacy peers do not provide canonical capability evidence');
+
+    const hardRequirements = evaluateNodeCapabilityHardRequirements(probe.info?.capability_snapshot, {
+      schemaVersion: 1,
+      hardRequirements: [{
+        key: 'cpu.logical_cores',
+        operator: 'greater_than_or_equal',
+        value: 8,
+        unit: 'cores',
+        minimumEvidenceState: 'probed',
+      }],
+      softPreferences: [],
+    });
+    assert.equal(hardRequirements.eligible, false, 'an online legacy peer must not be eligible without capability evidence');
+    assert.equal(hardRequirements.unknownCount, 1);
+    assert.equal(hardRequirements.requirements[0]?.state, 'unknown');
+    assert.equal(hardRequirements.requirements[0]?.reasonCode, 'snapshot_invalid');
   });
 });
 
