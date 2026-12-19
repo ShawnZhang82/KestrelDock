@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -64,6 +65,62 @@ export interface WebServerOptions {
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+const DASHBOARD_SESSION_COOKIE = 'kdk_dashboard_session';
+const DASHBOARD_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const DASHBOARD_SESSION_MAX_COUNT = 4096;
+
+interface DashboardBrowserSession {
+  token: string;
+  expiresAt: number;
+}
+
+function readCookie(req: IncomingMessage, name: string): string | null {
+  const raw = req.headers.cookie;
+  if (typeof raw !== 'string') return null;
+  for (const part of raw.split(';')) {
+    const separator = part.indexOf('=');
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() === name) return part.slice(separator + 1).trim();
+  }
+  return null;
+}
+
+function isSameOriginRequest(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (typeof origin !== 'string' || typeof host !== 'string' || !host.trim()) return false;
+  try {
+    const parsed = new URL(origin);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && parsed.host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function shouldUseSecureCookie(req: IncomingMessage): boolean {
+  if (Boolean((req.socket as typeof req.socket & { encrypted?: boolean }).encrypted)) return true;
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || !isSameOriginRequest(req)) return false;
+  try {
+    return new URL(origin).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function dashboardSessionCookie(req: IncomingMessage, sessionId: string, maxAgeSeconds: number): string {
+  const attributes = [
+    `${DASHBOARD_SESSION_COOKIE}=${sessionId}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (shouldUseSecureCookie(req)) attributes.push('Secure');
+  if (maxAgeSeconds === 0) attributes.push('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+  return attributes.join('; ');
+}
 
 interface WebApiPrincipal {
   clientId: string;
@@ -138,6 +195,7 @@ export class KestrelDockWebServer {
   private readonly authStore: GatewayAuthStore;
   private readonly server: http.Server;
   private readonly activeStreams = new Set<() => void>();
+  private readonly dashboardSessions = new Map<string, DashboardBrowserSession>();
 
   constructor(dispatcher: KestrelDockDispatcher, options: WebServerOptions = {}) {
     this.dispatcher = dispatcher;
@@ -182,6 +240,7 @@ export class KestrelDockWebServer {
       cleanup();
     }
     this.activeStreams.clear();
+    this.dashboardSessions.clear();
     await new Promise<void>((resolve) => {
       this.server.close(() => resolve());
     });
@@ -193,36 +252,61 @@ export class KestrelDockWebServer {
     method: string,
     pathname: string,
   ): WebApiPrincipal | null {
-    // Loopback-only Dashboard remains a trusted local management surface. Once
-    // remote access is explicitly enabled, every REST API request requires a
-    // Gateway-issued bearer token and a verified principal.
+    // Loopback-only Dashboard remains a trusted local management surface. With
+    // remote access enabled, REST calls require either a Gateway bearer credential
+    // or an opaque browser session; both are revalidated against GatewayAuthStore.
     if (!this.allowRemote) {
       return { clientId: 'local', platformWide: true, readOnly: false };
     }
 
     const authorization = req.headers.authorization;
-    const match = typeof authorization === 'string'
-      ? authorization.match(/^Bearer\s+([^\s]+)$/i)
-      : null;
-    if (!match || match[1]!.length > 4096) {
-      res.setHeader('WWW-Authenticate', 'Bearer realm="kestreldock"');
-      sendJson(res, 401, { error: { code: 'authentication_required', message: 'A valid Gateway Bearer token is required.' } });
-      return null;
+    let token = '';
+    let sessionId: string | null = null;
+    if (typeof authorization === 'string') {
+      const match = authorization.match(/^Bearer\s+([^\s]+)$/i);
+      if (!match || match[1]!.length > 4096) {
+        res.setHeader('WWW-Authenticate', 'Bearer realm=\"kestreldock\"');
+        sendJson(res, 401, { error: { code: 'authentication_required', message: 'A valid Gateway Bearer credential is required.' } });
+        return null;
+      }
+      token = match[1]!;
+    } else {
+      sessionId = readCookie(req, DASHBOARD_SESSION_COOKIE);
+      const session = sessionId ? this.dashboardSessions.get(sessionId) : undefined;
+      if (!session || session.expiresAt <= Date.now()) {
+        if (sessionId) {
+          this.dashboardSessions.delete(sessionId);
+          res.setHeader('Set-Cookie', dashboardSessionCookie(req, '', 0));
+        }
+        res.setHeader('WWW-Authenticate', 'Bearer realm=\"kestreldock\"');
+        sendJson(res, 401, { error: { code: 'authentication_required', message: 'A valid Gateway Bearer credential or Dashboard session is required.' } });
+        return null;
+      }
+      const fetchSite = req.headers['sec-fetch-site'];
+      const unsafeMethod = !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+      if (fetchSite === 'cross-site' || (unsafeMethod && !isSameOriginRequest(req))) {
+        sendJson(res, 403, { error: { code: 'cross_site_request_rejected', message: 'Cross-site requests are not allowed for Dashboard sessions.' } });
+        return null;
+      }
+      token = session.token;
     }
 
     let verified: ReturnType<GatewayAuthStore['verifyBearerToken']>;
     try {
-      verified = this.authStore.verifyBearerToken(match[1]!);
+      verified = this.authStore.verifyBearerToken(token);
     } catch {
       sendJson(res, 503, { error: { code: 'authentication_unavailable', message: 'Gateway authentication is unavailable.' } });
       return null;
     }
     if (!verified.valid) {
-      res.setHeader('WWW-Authenticate', 'Bearer realm="kestreldock", error="invalid_token"');
-      sendJson(res, 401, { error: { code: 'invalid_bearer_token', message: 'The Gateway Bearer token is invalid or expired.' } });
+      if (sessionId) {
+        this.dashboardSessions.delete(sessionId);
+        res.setHeader('Set-Cookie', dashboardSessionCookie(req, '', 0));
+      }
+      res.setHeader('WWW-Authenticate', 'Bearer realm=\"kestreldock\", error=\"invalid_token\"');
+      sendJson(res, 401, { error: { code: 'invalid_bearer_token', message: 'The Gateway credential is invalid or expired.' } });
       return null;
     }
-
     const platformWide = verified.tenantId === null
       && (verified.clientId === 'master' || verified.clientId === 'explicit');
     const tenantId = platformWide
@@ -246,6 +330,124 @@ export class KestrelDockWebServer {
     return { clientId: verified.clientId, tenantId, platformWide, readOnly: verified.readOnly };
   }
 
+  private getDashboardSession(req: IncomingMessage): { sessionId: string; session: DashboardBrowserSession } | null {
+    const sessionId = readCookie(req, DASHBOARD_SESSION_COOKIE);
+    if (!sessionId) return null;
+    const session = this.dashboardSessions.get(sessionId);
+    if (!session) return null;
+    if (session.expiresAt <= Date.now()) {
+      this.dashboardSessions.delete(sessionId);
+      return null;
+    }
+    return { sessionId, session };
+  }
+
+  private async handleDashboardLogin(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!this.allowRemote) {
+      sendJson(res, 409, { error: { code: 'dashboard_auth_not_required', message: 'This Dashboard is operating in local-only mode.' } });
+      return;
+    }
+    if (!isSameOriginRequest(req)) {
+      sendJson(res, 403, { error: { code: 'cross_site_request_rejected', message: 'Dashboard sign-in must be submitted from the same origin.' } });
+      return;
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendJson(res, 400, { error: { code: 'invalid_login_request', message: 'A valid JSON request with a Gateway token is required.' } });
+      return;
+    }
+    const token = typeof body['token'] === 'string' ? body['token'].trim() : '';
+    if (!token || token.length > 4096) {
+      sendJson(res, 400, { error: { code: 'invalid_login_request', message: 'A Gateway token is required.' } });
+      return;
+    }
+
+    let verified: ReturnType<GatewayAuthStore['verifyBearerToken']>;
+    try {
+      verified = this.authStore.verifyBearerToken(token);
+    } catch {
+      sendJson(res, 503, { error: { code: 'authentication_unavailable', message: 'Gateway authentication is unavailable.' } });
+      return;
+    }
+    if (!verified.valid) {
+      sendJson(res, 401, { error: { code: 'invalid_bearer_token', message: 'The Gateway credential is invalid or expired.' } });
+      return;
+    }
+
+    const now = Date.now();
+    for (const [id, session] of this.dashboardSessions) {
+      if (session.expiresAt <= now) this.dashboardSessions.delete(id);
+    }
+    if (this.dashboardSessions.size >= DASHBOARD_SESSION_MAX_COUNT) {
+      sendJson(res, 503, { error: { code: 'dashboard_session_capacity', message: 'Dashboard session capacity is temporarily full.' } });
+      return;
+    }
+
+    const sessionId = randomBytes(32).toString('base64url');
+    const expiresAt = now + DASHBOARD_SESSION_TTL_MS;
+    this.dashboardSessions.set(sessionId, { token, expiresAt });
+    res.setHeader('Set-Cookie', dashboardSessionCookie(req, sessionId, DASHBOARD_SESSION_TTL_MS / 1000));
+    sendJson(res, 200, {
+      authenticated: true,
+      mode: 'remote',
+      clientId: verified.clientId,
+      tenantId: verified.tenantId,
+      readOnly: verified.readOnly,
+      expiresAt: new Date(expiresAt).toISOString(),
+    });
+  }
+
+  private handleDashboardSessionStatus(req: IncomingMessage, res: ServerResponse): void {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!this.allowRemote) {
+      sendJson(res, 200, { authenticated: true, mode: 'local', clientId: 'local', readOnly: false });
+      return;
+    }
+    const found = this.getDashboardSession(req);
+    if (!found) {
+      sendJson(res, 200, { authenticated: false, mode: 'remote' });
+      return;
+    }
+
+    let verified: ReturnType<GatewayAuthStore['verifyBearerToken']>;
+    try {
+      verified = this.authStore.verifyBearerToken(found.session.token);
+    } catch {
+      sendJson(res, 503, { error: { code: 'authentication_unavailable', message: 'Gateway authentication is unavailable.' } });
+      return;
+    }
+    if (!verified.valid) {
+      this.dashboardSessions.delete(found.sessionId);
+      res.setHeader('Set-Cookie', dashboardSessionCookie(req, '', 0));
+      sendJson(res, 200, { authenticated: false, mode: 'remote' });
+      return;
+    }
+    sendJson(res, 200, {
+      authenticated: true,
+      mode: 'remote',
+      clientId: verified.clientId,
+      tenantId: verified.tenantId,
+      readOnly: verified.readOnly,
+      expiresAt: new Date(found.session.expiresAt).toISOString(),
+    });
+  }
+
+  private handleDashboardSessionEnd(req: IncomingMessage, res: ServerResponse): void {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!isSameOriginRequest(req)) {
+      sendJson(res, 403, { error: { code: 'cross_site_request_rejected', message: 'Dashboard session changes must be submitted from the same origin.' } });
+      return;
+    }
+    const sessionId = readCookie(req, DASHBOARD_SESSION_COOKIE);
+    if (sessionId) this.dashboardSessions.delete(sessionId);
+    res.setHeader('Set-Cookie', dashboardSessionCookie(req, '', 0));
+    sendJson(res, 200, { authenticated: !this.allowRemote, mode: this.allowRemote ? 'remote' : 'local' });
+  }
+
   /** Resolve a task only when the authenticated principal owns its persisted Tenant scope. */
   private getAuthorizedTask(
     runId: string,
@@ -266,6 +468,18 @@ export class KestrelDockWebServer {
       const url = new URL(req.url ?? '/', `http://${this.host}:${this.port}`);
       const pathname = url.pathname;
       let apiPrincipal: WebApiPrincipal | null = null;
+      if (method === 'GET' && pathname === '/auth/session') {
+        this.handleDashboardSessionStatus(req, res);
+        return;
+      }
+      if (method === 'POST' && pathname === '/auth/login') {
+        await this.handleDashboardLogin(req, res);
+        return;
+      }
+      if (method === 'POST' && pathname === '/auth/session/end') {
+        this.handleDashboardSessionEnd(req, res);
+        return;
+      }
       if (pathname.startsWith('/api/')) {
         apiPrincipal = this.authorizeApiRequest(req, res, method, pathname);
         if (!apiPrincipal) return;

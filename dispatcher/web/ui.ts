@@ -803,6 +803,44 @@ export function renderDashboardHtml(): string {
     .toast.err { border-color: var(--err-border); color: var(--err); }
     .toast-close { padding: 2px 6px; font-size: 11px; }
 
+    .auth-gate {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 10000;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: var(--bg);
+    }
+    body.auth-checking .app-shell,
+    body.auth-required .app-shell { visibility: hidden; }
+    body.auth-checking .auth-gate,
+    body.auth-required .auth-gate { display: flex; }
+    .auth-card {
+      width: min(440px, 100%);
+      padding: 28px;
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      background: var(--panel);
+      box-shadow: var(--shadow-md);
+    }
+    .auth-card h1 { margin: 0 0 8px; font-size: 22px; }
+    .auth-card p { color: var(--muted); line-height: 1.55; font-size: 13px; }
+    .auth-card label { display: block; margin: 18px 0 7px; font-size: 12px; font-weight: 650; }
+    .auth-card input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      background: var(--panel-alt);
+      color: var(--text);
+      font: inherit;
+    }
+    .auth-card button { width: 100%; margin-top: 14px; }
+    #dashboardAuthError { min-height: 18px; color: var(--err); }
+    .session-badge { color: var(--muted); font-size: 11px; }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
     }
@@ -822,7 +860,20 @@ export function renderDashboardHtml(): string {
     }
   </style>
 </head>
-<body>
+<body class="auth-checking">
+  <div id="dashboardAuthGate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="dashboardAuthTitle">
+    <section class="auth-card">
+      <h1 id="dashboardAuthTitle">Sign in to KestrelDock</h1>
+      <p>This Dashboard is configured for remote access. Enter a Gateway-issued Bearer token to create a short-lived browser session.</p>
+      <form id="dashboardAuthForm">
+        <label for="dashboardGatewayToken">Gateway Bearer Token</label>
+        <input id="dashboardGatewayToken" name="token" type="password" autocomplete="current-password" maxlength="4096" required />
+        <p>The token is sent to the Gateway for verification and is not stored in browser storage. The session expires after 8 hours or immediately when its Gateway token is revoked.</p>
+        <button id="dashboardAuthSubmit" class="primary" type="submit">Connect</button>
+        <p id="dashboardAuthError" role="alert" aria-live="polite"></p>
+      </form>
+    </section>
+  </div>
   <div class="app-shell">
     <aside class="rail" aria-label="Primary Navigation">
       <div class="brand">
@@ -919,6 +970,8 @@ export function renderDashboardHtml(): string {
           <div id="backendBadges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
         </div>
         <div class="topbar-right">
+          <span id="dashboardSessionBadge" class="session-badge" hidden></span>
+          <button id="dashboardSignOutBtn" type="button" hidden>Sign out</button>
           <button id="openDispatchBtn" class="primary">+ Dispatch Task</button>
         </div>
       </header>
@@ -1192,6 +1245,113 @@ export function renderDashboardHtml(): string {
   <div id="toastRegion" class="toast-region" role="region" aria-label="Notifications" aria-live="polite"></div>
 
   <script>
+    (() => {
+      const form = document.getElementById('dashboardAuthForm');
+      const tokenInput = document.getElementById('dashboardGatewayToken');
+      const authError = document.getElementById('dashboardAuthError');
+      const signOutButton = document.getElementById('dashboardSignOutBtn');
+      const sessionBadge = document.getElementById('dashboardSessionBadge');
+      const nativeFetch = window.fetch.bind(window);
+
+      function requireSignIn(message) {
+        document.body.classList.remove('auth-checking');
+        document.body.classList.add('auth-required');
+        if (message && authError) authError.textContent = message;
+      }
+
+      async function checkDashboardSession() {
+        try {
+          const response = await nativeFetch('/auth/session', {
+            cache: 'no-store',
+            credentials: 'same-origin',
+          });
+          if (!response.ok) throw new Error('Dashboard session status is unavailable.');
+          const session = await response.json();
+          if (!session.authenticated) {
+            requireSignIn('');
+            return;
+          }
+          document.body.classList.remove('auth-checking', 'auth-required');
+          if (session.mode === 'remote') {
+            if (signOutButton) signOutButton.hidden = false;
+            if (sessionBadge) {
+              const scope = session.tenantId ? ' · ' + session.tenantId : '';
+              sessionBadge.textContent = (session.clientId || 'Gateway client') + scope;
+              sessionBadge.hidden = false;
+            }
+          } else {
+            if (signOutButton) signOutButton.hidden = true;
+            if (sessionBadge) sessionBadge.hidden = true;
+          }
+        } catch {
+          requireSignIn('Unable to verify the Gateway session. Refresh the page or check the server connection.');
+        }
+      }
+
+      window.fetch = async (input, init) => {
+        const response = await nativeFetch(input, init);
+        const requestUrl = typeof input === 'string'
+          ? input
+          : (input instanceof Request ? input.url : '');
+        if (requestUrl.startsWith('/api/') && response.status === 401) {
+          requireSignIn('Your Gateway session is invalid or expired. Sign in again.');
+        }
+        return response;
+      };
+
+      form?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!tokenInput || !authError) return;
+        const token = tokenInput.value.trim();
+        if (!token) {
+          authError.textContent = 'Enter a Gateway Bearer token.';
+          return;
+        }
+        const submit = document.getElementById('dashboardAuthSubmit');
+        if (submit) submit.disabled = true;
+        authError.textContent = '';
+        try {
+          const response = await nativeFetch('/auth/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token }),
+          });
+          const payload = await response.json();
+          tokenInput.value = '';
+          if (!response.ok) {
+            authError.textContent = payload?.error?.message || 'Gateway authentication failed.';
+            return;
+          }
+          await checkDashboardSession();
+          window.location.reload();
+        } catch {
+          authError.textContent = 'Unable to contact the Gateway. Check the connection and try again.';
+        } finally {
+          if (submit) submit.disabled = false;
+        }
+      });
+
+      signOutButton?.addEventListener('click', async () => {
+        signOutButton.disabled = true;
+        try {
+          const response = await nativeFetch('/auth/session/end', {
+            method: 'POST',
+            credentials: 'same-origin',
+          });
+          if (response.ok) {
+            window.location.reload();
+            return;
+          }
+        } catch {
+          // Keep the current session UI visible when the request cannot reach the server.
+        }
+        signOutButton.disabled = false;
+      });
+
+      void checkDashboardSession();
+    })();
+
     const I18N = {
       en: {
         pageTitle: 'KestrelDock — Multi-Agent Control Plane',
