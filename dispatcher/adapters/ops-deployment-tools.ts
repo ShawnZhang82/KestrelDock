@@ -117,7 +117,7 @@ export async function runOpsNodeInventory(workdir: string, runId: string, state:
     }
   }
   const allReachable = results.every((item) => item.ssh === 'ok');
-  return output(state, runId, 'ops-node-inventory', 'Collected status for ' + ids.length + ' registered Linux nodes.', lines.join('\n'), { nodes: results, all_reachable: allReachable }, allReachable);
+  return output(state, runId, 'ops_node_inventory', 'Collected status for ' + ids.length + ' registered Linux nodes.', lines.join('\n'), { nodes: results, all_reachable: allReachable }, allReachable);
 }
 
 export async function runOpsDeployPreflight(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal) {
@@ -130,7 +130,7 @@ export async function runOpsDeployPreflight(workdir: string, runId: string, stat
     const result = await run(process.execPath, [script, '--artifact', artifact.artifact, '--node', id, '--preflight-only'], repo, 90_000, signal);
     lines.push('## ' + id, '', result.stdout.trim(), result.stderr.trim(), '');
   }
-  return output(state, runId, 'ops-deploy-preflight', 'Preflight passed for ' + ids.length + ' node(s) at ' + artifact.version + '.', lines.join('\n'), { version: artifact.version, nodes: ids, preflight: 'passed' });
+  return output(state, runId, 'ops_deploy_preflight', 'Preflight passed for ' + ids.length + ' node(s) at ' + artifact.version + '.', lines.join('\n'), { version: artifact.version, nodes: ids, preflight: 'passed' });
 }
 
 export async function runOpsNodeMigration(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal) {
@@ -148,7 +148,7 @@ export async function runOpsNodeMigration(workdir: string, runId: string, state:
     : nodeExecutable + ' ' + stage + ' --node google-vps --mode plan';
   const remote = 'set -eu; trap "rm -f -- ' + stage + '" EXIT; ' + action;
   const result = await run('ssh', [...sshArgs(node), node.target, remote], repo, 180_000, signal);
-  return output(state, runId, 'ops-node-migration', 'Google VPS layout migration ' + mode + ' completed.', result.stdout.trim(), { node_id: 'google-vps', mode });
+  return output(state, runId, 'ops_node_migrate_layout', 'Google VPS layout migration ' + mode + ' completed.', result.stdout.trim(), { node_id: 'google-vps', mode });
 }
 
 export async function runOpsDeployRelease(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal) {
@@ -165,5 +165,5 @@ export async function runOpsDeployRelease(workdir: string, runId: string, state:
   const markdown = ['# KDK Release Deployment', '', '- Version: ' + artifact.version, '- Nodes: ' + ids.join(', '),
     '- Installer: verified immutable release artifact', '- Rollback: automatic on restart or exact-version health-check failure', '',
     result.stdout.trim(), result.stderr.trim()].join('\n');
-  return output(state, runId, 'ops-deploy-release', 'Deployed KestrelDock ' + artifact.version + ' to ' + ids.length + ' Linux node(s).', markdown, { version: artifact.version, nodes: ids });
+  return output(state, runId, 'ops_deploy_release', 'Deployed KestrelDock ' + artifact.version + ' to ' + ids.length + ' Linux node(s).', markdown, { version: artifact.version, nodes: ids });
 }

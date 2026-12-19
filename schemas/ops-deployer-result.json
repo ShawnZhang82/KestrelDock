@@ -1,27 +1,28 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OpsDeployerResult",
   "type": "object",
-  "required": ["tool", "ok", "summary", "stats", "artifacts"],
+  "required": ["tool", "ok", "summary", "stats"],
+  "additionalProperties": false,
   "properties": {
-    "tool": { "type": "string" },
+    "tool": {
+      "type": "string",
+      "enum": [
+        "ops_node_inventory",
+        "ops_deploy_preflight",
+        "ops_node_migrate_layout",
+        "ops_deploy_release"
+      ]
+    },
     "ok": { "type": "boolean" },
-    "summary": { "type": "string" },
-    "stats": { "type": "object" },
+    "summary": { "type": "string", "minLength": 1 },
+    "stats": {
+      "type": "object",
+      "additionalProperties": true
+    },
     "artifacts": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["name", "relativePath", "mimeType", "sizeBytes", "sha256"],
-        "properties": {
-          "name": { "type": "string" },
-          "relativePath": { "type": "string" },
-          "mimeType": { "type": "string" },
-          "sizeBytes": { "type": "integer", "minimum": 0 },
-          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
-        },
-        "additionalProperties": false
-      }
+      "items": { "type": "string" }
     }
-  },
-  "additionalProperties": true
+  }
 }

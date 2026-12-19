@@ -525,3 +525,28 @@ describe('Reviewer & Validator Hardening (anti-empty, anti-hallucination, forced
     assert.ok(finalTask.error?.message.includes('src/utils/helpers.ts'));
   });
 });
+
+
+it('validates the ops/deployer normalized tool-worker result contract', async () => {
+  const schema = JSON.parse(
+    await fsp.readFile(path.join(PROJECT_ROOT, 'schemas', 'ops-deployer-result.json'), 'utf8'),
+  ) as Record<string, unknown>;
+  assert.equal(schema['$schema'], 'http://json-schema.org/draft-07/schema#');
+  const validator = new ResultSchemaValidator();
+  const result = validator.validateObject('ops/deployer', schema, {
+    tool: 'ops_node_inventory',
+    ok: true,
+    summary: 'Collected status for four registered Linux nodes.',
+    stats: { all_reachable: true, nodes: [] },
+    artifacts: ['ops-node-inventory.md'],
+  });
+  assert.equal(result.valid, true, result.errors?.join('; '));
+  const deniedTool = validator.validateObject('ops/deployer', schema, {
+    tool: 'shell_exec',
+    ok: true,
+    summary: 'unexpected',
+    stats: {},
+    artifacts: [],
+  });
+  assert.equal(deniedTool.valid, false);
+});
