@@ -139,6 +139,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(scalingPayload.schema_version, 1);
     assert.ok(Array.isArray(scalingPayload.recommendations));
     assert.ok(Array.isArray(scalingPayload.proposals));
+    assert.equal(dispatcher.stateStore.listOperationProposals().length, scalingPayload.proposals.length);
 
     const agentsResponse = await fetch(`${url}/api/agents`);
     assert.equal(agentsResponse.status, 200);

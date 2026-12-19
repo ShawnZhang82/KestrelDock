@@ -310,7 +310,9 @@ export class KestrelDockWebServer {
           remotes,
           configuredNodeIds,
         });
-        sendJson(res, 200, { ...scaling, proposals: buildOperationProposals(scaling) });
+        const proposals = buildOperationProposals(scaling);
+        this.dispatcher.stateStore.registerOperationProposals(proposals);
+        sendJson(res, 200, { ...scaling, proposals });
         return;
       }
 

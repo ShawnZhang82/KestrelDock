@@ -15,6 +15,7 @@ import {
 } from './storage-snapshot.js';
 import { RunAssetRegistry, type RunAssetKind } from './run-asset-registry.js';
 import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from './lifecycle-policy.js';
+import { evaluateOperationProposalPolicy, OPERATION_PROPOSAL_POLICY_VERSION } from './operation-proposal-policy.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskStatus } from './types.js';
@@ -52,6 +53,14 @@ export interface McpServerOptions {
   allowedWorkspaces?: string[];
   /** Trusted identity and correlation context supplied by the local MCP/HTTP gateway. */
   auditContext?: import('./types.js').TaskAuditContext | Partial<import('./types.js').TaskAuditContext>;
+}
+
+function getTrustedApprovalActor(options: McpServerOptions): string | null {
+  const actorId = options.auditContext?.initiatorId;
+  if (options.readOnly || options.auditContext?.initiator !== 'remote_mcp'
+    || typeof actorId !== 'string' || actorId === 'explicit'
+    || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(actorId)) return null;
+  return actorId;
 }
 
 export function buildMcpToolDefinitions(
@@ -679,6 +688,33 @@ export function buildMcpToolDefinitions(
       } },
     },
     {
+      name: 'list_operation_proposals',
+      description: 'List current validated operation proposals with their policy evaluation and approval status. Read-only; proposals never execute through this tool.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 100 },
+      } },
+    },
+    {
+      name: 'evaluate_operation_proposal',
+      description: 'Evaluate one exact proposal snapshot by ID and SHA-256 fingerprint. Returns policy reasons; never authorizes execution.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, required: ['proposal_id', 'proposal_fingerprint'], additionalProperties: false, properties: {
+        proposal_id: { type: 'string', minLength: 1, maxLength: 192 },
+        proposal_fingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+      } },
+    },
+    ...(getTrustedApprovalActor(options) ? [{
+      name: 'approve_operation_proposal',
+      description: 'Record explicit approval for the exact proposal snapshot. Requires confirm=true and a trusted authenticated remote MCP client identity. Approval does not execute any operation or grant execution authority.',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: { type: 'object' as const, required: ['proposal_id', 'proposal_fingerprint', 'confirm'], additionalProperties: false, properties: {
+        proposal_id: { type: 'string', minLength: 1, maxLength: 192 },
+        proposal_fingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+        confirm: { type: 'boolean', const: true },
+      } },
+    }] : []),
+    {
       name: 'list_operations_incidents',
       description: 'List normalized incidents with status/category/severity/resource/run/node filters and bounded ID-cursor pagination. Evidence contains only sanitized event snapshots.',
       annotations: { readOnlyHint: true, destructiveHint: false },
@@ -1285,6 +1321,77 @@ export function createKestrelDockMcpServer(
             return errorResult('invalid_metric_query', error instanceof Error ? error.message : 'Invalid metric query');
           }
         }
+        case 'list_operation_proposals': {
+          const limit = typeof args['limit'] === 'number' ? args['limit'] : 100;
+          try {
+            const items = dispatcher.stateStore.listOperationProposals(limit).map((stored) => ({
+              ...stored,
+              policy: evaluateOperationProposalPolicy(stored.proposal),
+            }));
+            return jsonText({ items, scope: 'local_registry' });
+          } catch (error) {
+            return errorResult('invalid_operation_proposal_query', error instanceof Error ? error.message : 'Invalid operation proposal query');
+          }
+        }
+
+        case 'evaluate_operation_proposal': {
+          const proposalId = args['proposal_id'];
+          const fingerprint = args['proposal_fingerprint'];
+          if (typeof proposalId !== 'string' || typeof fingerprint !== 'string') {
+            return errorResult('invalid_request', 'proposal_id and proposal_fingerprint are required');
+          }
+          try {
+            const stored = dispatcher.stateStore.getOperationProposal(proposalId);
+            if (!stored) return errorResult('not_found', 'Operation proposal not found');
+            if (stored.fingerprint !== fingerprint) return errorResult('stale_proposal', 'Proposal fingerprint does not match the current snapshot');
+            return jsonText({
+              proposal: stored.proposal,
+              fingerprint: stored.fingerprint,
+              status: stored.status,
+              approvedBy: stored.approvedBy ?? null,
+              approvedAt: stored.approvedAt ?? null,
+              policy: evaluateOperationProposalPolicy(stored.proposal),
+            });
+          } catch (error) {
+            return errorResult('invalid_operation_proposal', error instanceof Error ? error.message : 'Invalid operation proposal');
+          }
+        }
+
+        case 'approve_operation_proposal': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Operation proposal approval is blocked on read-only endpoints');
+          const actorId = getTrustedApprovalActor(options);
+          if (!actorId) return errorResult('authenticated_operator_required', 'Approval requires a trusted authenticated remote MCP operator identity');
+          const proposalId = args['proposal_id'];
+          const fingerprint = args['proposal_fingerprint'];
+          if (typeof proposalId !== 'string' || typeof fingerprint !== 'string' || args['confirm'] !== true) {
+            return errorResult('explicit_confirmation_required', 'Approval requires proposal_id, proposal_fingerprint and confirm=true');
+          }
+          try {
+            const stored = dispatcher.stateStore.getOperationProposal(proposalId);
+            if (!stored) return errorResult('not_found', 'Operation proposal not found');
+            if (stored.fingerprint !== fingerprint) return errorResult('stale_proposal', 'Proposal fingerprint does not match the current snapshot');
+            const policy = evaluateOperationProposalPolicy(stored.proposal);
+            if (policy.decision === 'blocked') return errorResult('operation_proposal_policy_blocked', 'Policy blocked approval for this proposal', { policy });
+            const approved = dispatcher.stateStore.approveOperationProposal(
+              proposalId, fingerprint, actorId, OPERATION_PROPOSAL_POLICY_VERSION,
+            );
+            if (!approved) return errorResult('stale_operation_proposal', 'Proposal is expired, superseded or changed; fetch and review the latest proposal');
+            return jsonText({
+              proposalId: approved.proposal.id,
+              status: approved.status,
+              approvedBy: approved.approvedBy ?? null,
+              approvedAt: approved.approvedAt ?? null,
+              policyVersion: approved.policyVersion ?? null,
+              policy,
+              executionAllowed: false,
+              executed: false,
+              message: 'Approval recorded. No operation was executed.',
+            });
+          } catch (error) {
+            return errorResult('operation_proposal_approval_failed', error instanceof Error ? error.message : 'Unable to approve operation proposal');
+          }
+        }
+
         case 'list_operations_incidents': {
           const query: OperationsIncidentQuery = {
             ...(typeof args['after_id'] === 'number' ? { afterId: args['after_id'] } : {}),

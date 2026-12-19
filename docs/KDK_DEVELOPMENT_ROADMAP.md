@@ -680,6 +680,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [x] **P13.6.1 — Diagnostic bundles:** local-node-only bundle generation with explicit field allowlisting, credential redaction, and a hard UTF-8 byte cap.
+
 #### P13.6.1 — Local diagnostic bundle core
 
 **Implementation notes:** Added versioned `DiagnosticBundleV1` generation on the local dispatcher. The bundle uses an explicit recursive field allowlist, credential-pattern redaction, depth/array/string bounds, and an exact final UTF-8 JSON byte count with deterministic trimming. Incident evidence and event details are deliberately excluded as arbitrary free-form payloads. Collection is local-node-only and uses bounded reads (up to 100 incidents per active status, 100 events, and 100 metric samples); node inventory is filtered to the local node. No diagnostic REST/MCP export endpoint is exposed in this item.
@@ -691,6 +692,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 **Changelog:** Added bounded, redacted, local-only diagnostic bundles with strict field filtering and verifiable serialized-size limits.
 
 - [x] **P13.6.2 — Typed recommendations:** model proposals with evidence references, risk, reversibility, expected impact, and bounded parameters.
+
 #### P13.6.2 — Typed, advisory-only operation proposals
 
 **Implementation notes:** Added versioned `OperationProposalV1` contracts and a strict validator. Existing scaling recommendations are mapped to typed action categories, bounded numeric parameters, allowlisted evidence facts/references, risk levels and rationale codes, reversibility metadata, and typed expected-impact fields. Proposals expire after five minutes, are capped at 100 per response, and always carry `executionAuthorization: none` plus `requiresApprovalBeforeExecution: true`. The scaling REST response adds a `proposals` array while preserving the legacy `recommendations` payload. No action execution or approval API was added.
@@ -701,7 +703,18 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Added typed, validated, evidence-backed operation proposals to the scaling recommendation API without changing its existing recommendation fields or granting execution authority.
 
-- [ ] **P13.6.3 — Policy and approval gates:** evaluate proposals against policy and require explicit approval for high-impact or uncertain actions.
+- [x] **P13.6.3 — Policy and approval gates:** evaluate proposals against policy and require explicit approval for high-impact or uncertain actions.
+
+#### P13.6.3 — Policy evaluation and explicit approval
+
+**Implementation notes:** Added policy version `1.0.0` with blocked/approval-required/eligible decisions, high-risk and uncertain-evidence reasons, expiry checks, reversibility checks, and SHA-256 fingerprints bound to exact proposal snapshots. StateStore now persists at most 500 proposals/approval records, invalidates approval when a proposal snapshot changes, and records approver identity, approval time, and policy version. MCP exposes read-only list/evaluate tools; the approval tool is visible only to authenticated, non-read-only remote MCP clients with a specific client identity (the shared `explicit` master token is not accepted). Approval requires the exact fingerprint and `confirm=true`; actor identity is derived only from trusted gateway context. Approval never executes an action and always returns `executionAllowed=false`.
+
+**Changed files:** `dispatcher/core/operation-proposal-policy.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `tests/unit/operation-proposal-policy.test.ts`, `tests/unit/state-store-operation-proposals.test.ts`, `tests/integration/operations-incidents-api.test.ts`, `tests/integration/role-groups.test.ts`, `tests/integration/web.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused policy/StateStore/MCP/Web tests and Role Groups MCP compatibility tests passed (17 focused tests); full `npm test` passed (430 aggregated cases: 428 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added versioned policy evaluation, exact-snapshot approval persistence, and authenticated MCP approval controls without any operation execution path.
+
 - [ ] **P13.6.4 — Safe runbooks:** start with read-only diagnostics and reversible low-risk actions, with preconditions and bounded execution.
 - [ ] **P13.6.5 — Audit and rollback:** record proposal, policy decision, approver, execution result, and rollback/evidence where applicable.
 

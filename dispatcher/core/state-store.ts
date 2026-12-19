@@ -9,6 +9,8 @@ import {
   createSystemOperationsEvent, normalizeTaskEvent, validateOperationsEventV1,
   type NewSystemOperationsEventInput, type OperationsEventQuery, type OperationsEventV1, type StoredOperationsEvent,
 } from './operations-events.js';
+import { evaluateOperationProposalPolicy, fingerprintOperationProposal } from './operation-proposal-policy.js';
+import { validateOperationProposalV1, type OperationProposalV1 } from './operation-proposals.js';
 import {
   OPERATIONS_INCIDENT_RESOLUTION_CODES, OPERATIONS_INCIDENT_STATUSES,
   classifyOperationsIncidentEvent, operationsIncidentSeverityMax, validateOperationsIncidentV1,
@@ -41,6 +43,15 @@ const MAX_EVENT_MIRROR_REBUILD_BYTES = 64 * 1024 * 1024;
 const OPERATIONS_EVENT_SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const OPERATIONS_EVENT_TYPE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_]*)+$/;
 const OPERATIONS_EVENT_ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+export interface StoredOperationProposal {
+  proposal: OperationProposalV1;
+  fingerprint: string;
+  status: 'proposed' | 'approved' | 'superseded' | 'expired';
+  approvedBy?: string;
+  approvedAt?: string;
+  policyVersion?: string;
+}
 
 export interface EventMirrorRepairReport {
   checked: number;
@@ -534,6 +545,22 @@ export class StateStore {
       CREATE INDEX IF NOT EXISTS idx_operations_incidents_node ON operations_incidents(node_id, id DESC);
       CREATE TABLE IF NOT EXISTS operations_incident_state (id INTEGER PRIMARY KEY CHECK (id = 1), backfill_complete INTEGER NOT NULL DEFAULT 0);
       INSERT OR IGNORE INTO operations_incident_state (id, backfill_complete) VALUES (1, 0);
+
+      CREATE TABLE IF NOT EXISTS operation_proposals (
+        proposal_id TEXT PRIMARY KEY,
+        proposal_json TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        generated_at TEXT NOT NULL,
+        valid_until TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('proposed', 'approved', 'superseded', 'expired')),
+        approved_by TEXT,
+        approved_at TEXT,
+        policy_version TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_operation_proposals_status_time
+        ON operation_proposals(status, generated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_operation_proposals_expiry
+        ON operation_proposals(valid_until);
 
       CREATE TABLE IF NOT EXISTS metric_samples (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1621,6 +1648,140 @@ export class StateStore {
     const incident = validateOperationsIncidentV1(value);
     if (!incident) throw new Error(`Stored operations incident ${String(row['id'])} failed schema validation`);
     return incident;
+  }
+
+  private parseOperationProposalRow(row: Record<string, unknown>): StoredOperationProposal {
+    let parsed: unknown;
+    try { parsed = JSON.parse(String(row['proposal_json'])); }
+    catch { throw new Error('Stored operation proposal JSON is invalid'); }
+    const proposal = validateOperationProposalV1(parsed);
+    const fingerprint = String(row['fingerprint']);
+    if (!proposal || fingerprintOperationProposal(proposal) !== fingerprint) {
+      throw new Error('Stored operation proposal failed schema or fingerprint validation');
+    }
+    const status = String(row['status']);
+    if (!['proposed', 'approved', 'superseded', 'expired'].includes(status)) {
+      throw new Error('Stored operation proposal status is invalid');
+    }
+    return {
+      proposal,
+      fingerprint,
+      status: status as StoredOperationProposal['status'],
+      ...(typeof row['approved_by'] === 'string' ? { approvedBy: row['approved_by'] } : {}),
+      ...(typeof row['approved_at'] === 'string' ? { approvedAt: row['approved_at'] } : {}),
+      ...(typeof row['policy_version'] === 'string' ? { policyVersion: row['policy_version'] } : {}),
+    };
+  }
+
+  public registerOperationProposals(values: readonly unknown[]): number {
+    if (!Array.isArray(values) || values.length > 100) throw new RangeError('Operation proposal batch must contain at most 100 items');
+    const proposals = values.map((value) => validateOperationProposalV1(value));
+    if (proposals.some((proposal) => !proposal)) throw new RangeError('Operation proposal batch contains an invalid proposal');
+    this.db.exec('SAVEPOINT register_operation_proposals');
+    try {
+      this.db.prepare("UPDATE operation_proposals SET status = 'superseded' WHERE status = 'proposed'").run();
+      const insert = this.db.prepare(`
+        INSERT INTO operation_proposals (
+          proposal_id, proposal_json, fingerprint, generated_at, valid_until, status
+        ) VALUES (?, ?, ?, ?, ?, 'proposed')
+        ON CONFLICT(proposal_id) DO UPDATE SET
+          proposal_json = excluded.proposal_json,
+          fingerprint = excluded.fingerprint,
+          generated_at = excluded.generated_at,
+          valid_until = excluded.valid_until,
+          status = CASE WHEN operation_proposals.status = 'approved'
+            AND operation_proposals.fingerprint = excluded.fingerprint THEN 'approved' ELSE 'proposed' END,
+          approved_by = CASE WHEN operation_proposals.status = 'approved'
+            AND operation_proposals.fingerprint = excluded.fingerprint THEN operation_proposals.approved_by ELSE NULL END,
+          approved_at = CASE WHEN operation_proposals.status = 'approved'
+            AND operation_proposals.fingerprint = excluded.fingerprint THEN operation_proposals.approved_at ELSE NULL END,
+          policy_version = CASE WHEN operation_proposals.status = 'approved'
+            AND operation_proposals.fingerprint = excluded.fingerprint THEN operation_proposals.policy_version ELSE NULL END
+      `);
+      for (const proposal of proposals as OperationProposalV1[]) {
+        const fingerprint = fingerprintOperationProposal(proposal);
+        if (!fingerprint) throw new Error('Unable to fingerprint validated operation proposal');
+        insert.run(proposal.id, JSON.stringify(proposal), fingerprint, proposal.generatedAt, proposal.validUntil);
+      }
+      this.db.prepare("DELETE FROM operation_proposals WHERE status = 'superseded'").run();
+      this.db.prepare(`
+        DELETE FROM operation_proposals WHERE proposal_id IN (
+          SELECT proposal_id FROM operation_proposals ORDER BY generated_at DESC LIMIT -1 OFFSET 500
+        )
+      `).run();
+      this.db.exec('RELEASE SAVEPOINT register_operation_proposals');
+      return proposals.length;
+    } catch (error) {
+      this.db.exec('ROLLBACK TO SAVEPOINT register_operation_proposals');
+      this.db.exec('RELEASE SAVEPOINT register_operation_proposals');
+      throw error;
+    }
+  }
+
+  public getOperationProposal(proposalId: string): StoredOperationProposal | null {
+    if (typeof proposalId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(proposalId)
+      || proposalId.includes('..') || proposalId.includes('//')) throw new RangeError('Invalid operation proposal id');
+    const row = this.db.prepare('SELECT * FROM operation_proposals WHERE proposal_id = ?').get(proposalId) as Record<string, unknown> | undefined;
+    return row ? this.parseOperationProposalRow(row) : null;
+  }
+
+  public listOperationProposals(limit = 100, now = new Date().toISOString()): StoredOperationProposal[] {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(now) || !Number.isFinite(Date.parse(now))) {
+      throw new RangeError('Invalid operation proposal list query');
+    }
+    this.db.prepare(`UPDATE operation_proposals SET status = 'expired'
+      WHERE status IN ('proposed', 'approved') AND valid_until <= ?`).run(now);
+    const rows = this.db.prepare(`
+      SELECT * FROM operation_proposals WHERE status IN ('proposed', 'approved')
+      ORDER BY generated_at DESC LIMIT ?
+    `).all(limit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((row) => this.parseOperationProposalRow(row));
+  }
+
+  public approveOperationProposal(
+    proposalId: string,
+    expectedFingerprint: string,
+    actorId: string,
+    policyVersion: string,
+    at = new Date().toISOString(),
+  ): StoredOperationProposal | null {
+    if (typeof expectedFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(expectedFingerprint)
+      || !OPERATIONS_EVENT_SAFE_ID.test(actorId) || !/^\d+\.\d+\.\d+$/.test(policyVersion)
+      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(at) || !Number.isFinite(Date.parse(at))) {
+      throw new RangeError('Invalid operation proposal approval');
+    }
+    this.db.exec('SAVEPOINT approve_operation_proposal');
+    try {
+      const current = this.getOperationProposal(proposalId);
+      if (!current || current.fingerprint !== expectedFingerprint
+        || Date.parse(current.proposal.validUntil) <= Date.parse(at)) {
+        this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
+        return null;
+      }
+      if (evaluateOperationProposalPolicy(current.proposal, new Date(at)).decision === 'blocked') {
+        this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
+        return null;
+      }
+      if (current.status === 'approved') {
+        this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
+        return current;
+      }
+      if (current.status !== 'proposed') {
+        this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
+        return null;
+      }
+      const update = this.db.prepare(`UPDATE operation_proposals SET status = 'approved', approved_by = ?, approved_at = ?, policy_version = ?
+        WHERE proposal_id = ? AND fingerprint = ? AND status = 'proposed' AND valid_until > ?`)
+        .run(actorId, at, policyVersion, proposalId, expectedFingerprint, at);
+      this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
+      if (Number(update.changes) !== 1) return null;
+      return this.getOperationProposal(proposalId);
+    } catch (error) {
+      this.db.exec('ROLLBACK TO SAVEPOINT approve_operation_proposal');
+      this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
+      throw error;
+    }
   }
 
   public getOperationsIncident(id: number): OperationsIncidentV1 | null {

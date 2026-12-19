@@ -11,9 +11,28 @@ import { createKestrelDockMcpServer } from '../../dispatcher/core/mcp-server.js'
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
+import { buildOperationProposals } from '../../dispatcher/core/operation-proposals.js';
+import type { ScalingRecommendation, ScalingRecommendationsResponse } from '../../dispatcher/core/scaling-recommendations.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 type JsonResult = Record<string, unknown>;
+function createTestOperationProposal() {
+  const generatedAt = new Date(Date.now() - 30_000).toISOString();
+  const recommendation: ScalingRecommendation = {
+    id: 'worker_capacity:node-approval-test', category: 'worker_capacity', severity: 'medium',
+    title: 'private title', summary: 'private summary', node_id: 'node-approval-test',
+    evidence: { samples: 4, congested_samples: 2 }, expected_impact: 'private impact',
+    recommended_action: 'private action', manual_only: true,
+  };
+  const response: ScalingRecommendationsResponse = {
+    schema_version: 1, generated_at: generatedAt,
+    policy: { advisory_only: true, manual_provisioning_required: true, minimum_samples: 3, minimum_window_ms: 120_000, sample_interval_ms: 30_000, history_ttl_ms: 1_800_000, max_samples_per_node: 24 },
+    coverage: { nodes: [{ node_id: 'node-approval-test', sample_count: 4, window_ms: 120_000, fresh_samples: 4, quality: 'sufficient' }] },
+    recommendations: [recommendation],
+  };
+  return buildOperationProposals(response)[0]!;
+}
+
 function parseToolResult(result: unknown): JsonResult {
   const content = (result as { content?: Array<{ type: string; text?: string }> }).content ?? [];
   const block = content.find((item) => item.type === 'text' && typeof item.text === 'string');
@@ -145,6 +164,118 @@ describe('Operations incidents Web and MCP APIs', () => {
       assert.equal(resolved.status, 'resolved');
       assert.equal(resolved.resolvedBy, 'kdk_client_operator_01');
       assert.equal(resolved.resolutionCode, 'fixed');
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('requires trusted explicit approval for an exact proposal snapshot and never executes it', async () => {
+    assert.ok(dispatcher);
+    const proposal = createTestOperationProposal();
+    dispatcher.stateStore.registerOperationProposals([proposal]);
+    const stored = dispatcher.stateStore.getOperationProposal(proposal.id);
+    assert.ok(stored);
+
+    const [roClientTransport, roServerTransport] = InMemoryTransport.createLinkedPair();
+    const roServer = createKestrelDockMcpServer(dispatcher, {
+      readOnly: true, auditContext: { initiator: 'remote_mcp', initiatorId: 'kdk_client_readonly_02' },
+    });
+    const roClient = new Client({ name: 'proposal-readonly-test', version: '1.0.0' }, { capabilities: {} });
+    await roServer.connect(roServerTransport);
+    await roClient.connect(roClientTransport);
+    try {
+      const tools = await roClient.listTools();
+      assert.ok(tools.tools.some((tool) => tool.name === 'list_operation_proposals'));
+      assert.ok(!tools.tools.some((tool) => tool.name === 'approve_operation_proposal'));
+      const denied = await roClient.callTool({ name: 'approve_operation_proposal', arguments: {
+        proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint, confirm: true,
+      } });
+      assert.equal(denied.isError, true);
+      assert.equal((parseToolResult(denied).error as { code?: string }).code, 'readonly_endpoint_violation');
+    } finally {
+      await roClient.close();
+      await roServer.close();
+    }
+
+    const [masterClientTransport, masterServerTransport] = InMemoryTransport.createLinkedPair();
+    const masterServer = createKestrelDockMcpServer(dispatcher, { auditContext: { initiator: 'remote_mcp', initiatorId: 'explicit' } });
+    const masterClient = new Client({ name: 'proposal-master-token-test', version: '1.0.0' }, { capabilities: {} });
+    await masterServer.connect(masterServerTransport);
+    await masterClient.connect(masterClientTransport);
+    try {
+      const tools = await masterClient.listTools();
+      assert.ok(!tools.tools.some((tool) => tool.name === 'approve_operation_proposal'));
+    } finally {
+      await masterClient.close();
+      await masterServer.close();
+    }
+
+    const [untrustedClientTransport, untrustedServerTransport] = InMemoryTransport.createLinkedPair();
+    const untrustedServer = createKestrelDockMcpServer(dispatcher, { auditContext: { initiator: 'mcp_client' } });
+    const untrustedClient = new Client({ name: 'proposal-untrusted-test', version: '1.0.0' }, { capabilities: {} });
+    await untrustedServer.connect(untrustedServerTransport);
+    await untrustedClient.connect(untrustedClientTransport);
+    try {
+      const tools = await untrustedClient.listTools();
+      assert.ok(!tools.tools.some((tool) => tool.name === 'approve_operation_proposal'));
+      const denied = await untrustedClient.callTool({ name: 'approve_operation_proposal', arguments: {
+        proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint, confirm: true,
+      } });
+      assert.equal(denied.isError, true);
+      assert.equal((parseToolResult(denied).error as { code?: string }).code, 'authenticated_operator_required');
+    } finally {
+      await untrustedClient.close();
+      await untrustedServer.close();
+    }
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const server = createKestrelDockMcpServer(dispatcher, {
+      auditContext: { initiator: 'remote_mcp', initiatorId: 'kdk_client_operator_approval_01' },
+    });
+    const client = new Client({ name: 'proposal-operator-test', version: '1.0.0' }, { capabilities: {} });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const tools = await client.listTools();
+      assert.ok(tools.tools.some((tool) => tool.name === 'approve_operation_proposal'));
+      const listed = parseToolResult(await client.callTool({ name: 'list_operation_proposals', arguments: { limit: 10 } }));
+      const items = listed.items as Array<{ fingerprint: string; proposal: { id: string } }>;
+      assert.equal(items.length, 1);
+      assert.equal(items[0]?.proposal.id, proposal.id);
+      assert.equal(items[0]?.fingerprint, stored.fingerprint);
+
+      const evaluated = parseToolResult(await client.callTool({ name: 'evaluate_operation_proposal', arguments: {
+        proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint,
+      } }));
+      assert.equal((evaluated.policy as { decision: string }).decision, 'approval_required');
+      assert.equal((evaluated.policy as { executionAllowed: boolean }).executionAllowed, false);
+
+      const stale = await client.callTool({ name: 'approve_operation_proposal', arguments: {
+        proposal_id: proposal.id, proposal_fingerprint: '0'.repeat(64), confirm: true,
+      } });
+      assert.equal(stale.isError, true);
+      assert.equal((parseToolResult(stale).error as { code?: string }).code, 'stale_proposal');
+
+      const unconfirmed = await client.callTool({ name: 'approve_operation_proposal', arguments: {
+        proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint, confirm: false,
+      } });
+      assert.equal(unconfirmed.isError, true);
+
+      const approved = parseToolResult(await client.callTool({ name: 'approve_operation_proposal', arguments: {
+        proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint, confirm: true,
+        actor_id: 'kdk_client_spoofed_actor',
+      } }));
+      assert.equal(approved.status, 'approved');
+      assert.equal(approved.approvedBy, 'kdk_client_operator_approval_01');
+      assert.equal(approved.executionAllowed, false);
+      assert.equal(approved.executed, false);
+
+      const repeated = parseToolResult(await client.callTool({ name: 'approve_operation_proposal', arguments: {
+        proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint, confirm: true,
+      } }));
+      assert.equal(repeated.approvedBy, 'kdk_client_operator_approval_01');
+      assert.equal(repeated.executed, false);
     } finally {
       await client.close();
       await server.close();
