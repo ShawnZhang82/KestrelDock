@@ -570,7 +570,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Implementation notes:** event identity is deduplicated by source node plus source event ID. The normalized projection stores only the allowlisted contract; raw task-event payloads remain in their existing canonical journal and are not copied into the operations table. Retention and cap are enforced on startup, backfill and writes.
 
-**Changed files:** `dispatcher/core/operations-events.ts`, `dispatcher/core/state-store.ts`, `tests/unit/state-store-operations-events.test.ts`, and this roadmap.
+**Changed files:** `dispatcher/core/operations-events.ts`, `dispatcher/core/state-store.ts`, `tests/unit/operations-events.test.ts`, `tests/unit/state-store-operations-events.test.ts`, and this roadmap.
 
 **Verification:** `npm run build` passed; `npm run typecheck` passed; focused operations-event unit tests passed (10 tests); full `npm test` passed (399 aggregated cases: 397 passed, 0 failed, 2 skipped); `git diff --check` passed.
 

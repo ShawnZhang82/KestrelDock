@@ -89,6 +89,7 @@ describe('OperationsEventV1 normalization', () => {
     assert.equal(validateOperationsEventV1(event)?.eventKey, event.eventKey);
     assert.equal(validateOperationsEventV1({ ...event, privatePath: '/secret' }), null);
     assert.equal(validateOperationsEventV1({ ...event, severity: 'emergency' }), null);
+    assert.equal(validateOperationsEventV1({ ...event, eventKey: 'forged:999' }), null);
     assert.equal(validateOperationsEventV1({ ...event, details: { rawPrompt: 'x'.repeat(300) } }), null);
     assert.equal(validateOperationsEventV1({ ...event, relatedResources: Array.from({ length: 17 }, () => ({ kind: 'agent', id: 'agent-01' })) }), null);
   });
