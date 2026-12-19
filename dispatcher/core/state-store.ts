@@ -237,6 +237,7 @@ export interface ListTasksFilter {
   batchId?: string;
   role?: string;
   status?: TaskStatus;
+  tenantId?: string;
   limit?: number;
 }
 
@@ -967,6 +968,10 @@ export class StateStore {
     if (filter.status) {
       clauses.push('status = ?');
       params.push(filter.status);
+    }
+    if (filter.tenantId) {
+      clauses.push("json_extract(audit_context_json, '$.tenantId') = ?");
+      params.push(filter.tenantId);
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';

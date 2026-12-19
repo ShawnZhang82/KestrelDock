@@ -78,7 +78,14 @@ const TENANT_SCOPED_API_PATHS = [
   /^\/api\/assets\/(?:duplicates|verify)$/,
 ];
 
-function isTenantScopedApiPath(pathname: string): boolean {
+function isTenantScopedApiPath(method: string, pathname: string): boolean {
+  if (pathname === '/api/tasks' || /^\/api\/tasks\/[^/]+(?:\/(?:stream|events|diff))?$/.test(pathname) ||
+      /^\/api\/tasks\/[^/]+\/artifacts\/[^/]+(?:\/download)?$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/tasks\/[^/]+\/cancel$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
   return TENANT_SCOPED_API_PATHS.some((pattern) => pattern.test(pathname));
 }
 
@@ -220,12 +227,26 @@ export class KestrelDockWebServer {
       return null;
     }
 
-    if (!platformWide && !isTenantScopedApiPath(pathname)) {
+    if (!platformWide && !isTenantScopedApiPath(method, pathname)) {
       sendJson(res, 403, { error: { code: 'platform_operator_required', message: 'This REST resource is platform-scoped and requires a platform operator principal.' } });
       return null;
     }
 
     return { clientId: verified.clientId, tenantId, platformWide, readOnly: verified.readOnly };
+  }
+
+  /** Resolve a task only when the authenticated principal owns its persisted Tenant scope. */
+  private getAuthorizedTask(
+    runId: string,
+    principal: WebApiPrincipal | null,
+  ): ReturnType<KestrelDockDispatcher['getTask']> {
+    const task = this.dispatcher.getTask(runId);
+    if (!task) return null;
+    if (principal && !principal.platformWide &&
+        (!principal.tenantId || task.audit_context?.tenantId !== principal.tenantId)) {
+      return null;
+    }
+    return task;
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1785,6 +1806,7 @@ export class KestrelDockWebServer {
           role: role || undefined,
           status: status || undefined,
           batchId: batchId || undefined,
+          tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
           limit: Number.isFinite(limit) ? limit : 50,
         });
         sendJson(res, 200, { tasks });
@@ -1800,6 +1822,10 @@ export class KestrelDockWebServer {
       const streamMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/stream$/);
       if (method === 'GET' && streamMatch?.[1]) {
         const runId = decodeURIComponent(streamMatch[1]);
+        if (!this.getAuthorizedTask(runId, apiPrincipal)) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return;
+        }
         this.handleTaskStreamSse(req, res, runId);
         return;
       }
@@ -1808,6 +1834,10 @@ export class KestrelDockWebServer {
       const auditEventsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/events$/);
       if (method === 'GET' && auditEventsMatch?.[1]) {
         const runId = decodeURIComponent(auditEventsMatch[1]);
+        if (!this.getAuthorizedTask(runId, apiPrincipal)) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return;
+        }
         const limit = Number(url.searchParams.get('limit') ?? '100');
         const afterId = Number(url.searchParams.get('after_id') ?? '0');
         const page = await this.dispatcher.getTaskEvents(runId, limit, afterId);
@@ -1823,6 +1853,10 @@ export class KestrelDockWebServer {
       const cancelMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
       if (method === 'POST' && cancelMatch?.[1]) {
         const runId = decodeURIComponent(cancelMatch[1]);
+        if (!this.getAuthorizedTask(runId, apiPrincipal)) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return;
+        }
         const updated = await this.dispatcher.cancelTask(runId);
         if (!updated) {
           sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
@@ -1836,6 +1870,10 @@ export class KestrelDockWebServer {
       const diffMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/diff$/);
       if (method === 'GET' && diffMatch?.[1]) {
         const runId = decodeURIComponent(diffMatch[1]);
+        if (!this.getAuthorizedTask(runId, apiPrincipal)) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return;
+        }
         try {
           const preview = await this.dispatcher.getPatchPreview(runId);
           sendJson(res, 200, preview);
@@ -1909,6 +1947,10 @@ export class KestrelDockWebServer {
       const artDlMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)\/download$/);
       if (method === 'GET' && artDlMatch?.[1] && artDlMatch[2]) {
         const runId = decodeURIComponent(artDlMatch[1]);
+        if (!this.getAuthorizedTask(runId, apiPrincipal)) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return;
+        }
         const name = path.basename(decodeURIComponent(artDlMatch[2]));
         const runDir = path.resolve(this.dispatcher.stateStore.getRunDir(runId));
         const target = path.resolve(runDir, 'artifacts', name);
@@ -1948,6 +1990,10 @@ export class KestrelDockWebServer {
       const artMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)$/);
       if (method === 'GET' && artMatch?.[1] && artMatch[2]) {
         const runId = decodeURIComponent(artMatch[1]);
+        if (!this.getAuthorizedTask(runId, apiPrincipal)) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return;
+        }
         const name = decodeURIComponent(artMatch[2]);
         const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10) || 0;
         const maxBytes = Number.parseInt(url.searchParams.get('max_bytes') ?? '65536', 10) || 65536;
@@ -1969,7 +2015,7 @@ export class KestrelDockWebServer {
       const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
       if (method === 'GET' && taskMatch?.[1]) {
         const runId = decodeURIComponent(taskMatch[1]);
-        const task = this.dispatcher.getTask(runId);
+        const task = this.getAuthorizedTask(runId, apiPrincipal);
         if (!task) {
           sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
           return;

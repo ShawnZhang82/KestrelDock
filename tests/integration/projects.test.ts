@@ -613,6 +613,155 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     }
   });
 
+  it('authenticates remote Task REST and scopes task details, events, artifacts, and cancellation by Gateway Tenant', async () => {
+    const authStore = new GatewayAuthStore(dispatcher!.config.paths.gatewayFile);
+    const teamA = authStore.createOAuthClient({ name: 'task-web-team-a', tenantId: 'task-web-team-a' });
+    const teamB = authStore.createOAuthClient({ name: 'task-web-team-b', tenantId: 'task-web-team-b' });
+    const readOnlyA = authStore.createOAuthClient({ name: 'task-web-team-a-ro', tenantId: 'task-web-team-a', readOnly: true });
+    const tokenFor = (clientId: string, readOnly = false) =>
+      authStore.issueAccessToken({ clientId, readOnly }).access_token;
+    const teamAToken = tokenFor(teamA.client_id);
+    const teamBToken = tokenFor(teamB.client_id);
+    const readOnlyToken = tokenFor(readOnlyA.client_id, true);
+    const masterToken = tokenFor('master');
+
+    const seedTask = async (runId: string, tenantId: string | null, completed: boolean) => {
+      dispatcher!.stateStore.createTask({
+        runId,
+        batchId: null,
+        role: 'writer',
+        task: `REST task fixture ${runId}`,
+        requestJson: JSON.stringify({ task: 'REST task fixture' }),
+        affinityKey: `rest-task-${runId}`,
+        priority: 0,
+        auditContext: tenantId ? {
+          traceId: `trace-${runId}`,
+          correlationId: `corr-${runId}`,
+          initiator: 'remote_mcp',
+          initiatorId: `client-${runId}`,
+          tenantId,
+          originNodeId: null,
+          parentRunId: null,
+        } : undefined,
+        maxRetries: 0,
+        timeoutSeconds: 30,
+        sourceWorkspace: tmpDir,
+      });
+      if (completed) {
+        const artifact = await dispatcher!.stateStore.writeArtifact(runId, 'tenant-private.txt', `private content ${runId}`);
+        dispatcher!.stateStore.transitionStatus(runId, 'succeeded', {
+          artifacts: [artifact],
+          result: { completed: true },
+          summary: `completed ${runId}`,
+        });
+      }
+    };
+
+    const teamARun = 'run_web_task_team_a_done';
+    const teamBRun = 'run_web_task_team_b_done';
+    const teamAQueuedRun = 'run_web_task_team_a_queued';
+    const legacyRun = 'run_web_task_legacy_done';
+    await seedTask(teamARun, teamA.tenant_id, true);
+    await seedTask(teamBRun, teamB.tenant_id, true);
+    await seedTask(legacyRun, null, true);
+
+    const web = new KestrelDockWebServer(dispatcher!, {
+      host: '127.0.0.1', port: 0, allowRemote: true,
+    });
+    const info = await web.start();
+    // Seed the queued fixture only after start() completes recovery of orphaned runs.
+    await seedTask(teamAQueuedRun, teamA.tenant_id, false);
+    const callApi = (pathname: string, options: {
+      token?: string; method?: string; body?: Record<string, unknown>;
+    } = {}) => fetch(`${info.url}${pathname}`, {
+      method: options.method ?? 'GET',
+      headers: {
+        ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+    });
+
+    try {
+      const teamAListResponse = await callApi('/api/tasks?limit=100', { token: teamAToken });
+      assert.equal(teamAListResponse.status, 200);
+      const teamAList = await teamAListResponse.json() as { tasks: Array<{ run_id: string }> };
+      const teamAIds = teamAList.tasks.map((task) => task.run_id);
+      assert.ok(teamAIds.includes(teamARun));
+      assert.ok(teamAIds.includes(teamAQueuedRun));
+      assert.ok(!teamAIds.includes(teamBRun));
+      assert.ok(!teamAIds.includes(legacyRun));
+
+      assert.equal((await callApi(`/api/tasks/${teamARun}`, { token: teamAToken })).status, 200);
+      assert.equal((await callApi(`/api/tasks/${teamARun}/events`, { token: teamAToken })).status, 200);
+      assert.equal((await callApi(`/api/tasks/${teamARun}/diff`, { token: teamAToken })).status, 200);
+      assert.equal((await callApi(`/api/tasks/${teamARun}/artifacts/tenant-private.txt`, { token: teamAToken })).status, 200);
+      assert.equal((await callApi(`/api/tasks/${teamARun}/artifacts/tenant-private.txt/download`, { token: teamAToken })).status, 200);
+
+      // Cross-tenant and legacy task IDs are concealed as not found on every tenant path.
+      for (const pathname of [
+        `/api/tasks/${teamARun}`,
+        `/api/tasks/${teamARun}/events`,
+        `/api/tasks/${teamARun}/stream`,
+        `/api/tasks/${teamARun}/diff`,
+        `/api/tasks/${teamARun}/artifacts/tenant-private.txt`,
+        `/api/tasks/${teamARun}/artifacts/tenant-private.txt/download`,
+        `/api/tasks/${legacyRun}`,
+      ]) {
+        const response = await callApi(pathname, { token: teamBToken });
+        assert.equal(response.status, 404, `${pathname} should be hidden from another Tenant`);
+      }
+
+      const crossTenantCancel = await callApi(`/api/tasks/${teamAQueuedRun}/cancel`, {
+        token: teamBToken, method: 'POST',
+      });
+      assert.equal(crossTenantCancel.status, 404);
+      assert.equal(dispatcher!.stateStore.getTask(teamAQueuedRun)?.status, 'queued');
+
+      const readOnlyDetail = await callApi(`/api/tasks/${teamARun}`, { token: readOnlyToken });
+      assert.equal(readOnlyDetail.status, 200);
+      const readOnlyCancel = await callApi(`/api/tasks/${teamAQueuedRun}/cancel`, {
+        token: readOnlyToken, method: 'POST',
+      });
+      assert.equal(readOnlyCancel.status, 403);
+      assert.equal(((await readOnlyCancel.json()) as { error: { code: string } }).error.code, 'read_only_token');
+
+      // Tenant-scoped clients cannot reach global Trace/SSE or workspace-changing review controls.
+      assert.equal((await callApi('/api/stream', { token: teamAToken })).status, 403);
+      assert.equal((await callApi('/api/traces/trace-web-task/timeline', { token: teamAToken })).status, 403);
+      assert.equal((await callApi(`/api/tasks/${teamARun}/review`, {
+        token: teamAToken, method: 'POST', body: {},
+      })).status, 403);
+      assert.equal((await callApi(`/api/tasks/${teamARun}/approve`, {
+        token: teamAToken, method: 'POST', body: {},
+      })).status, 403);
+      assert.equal((await callApi(`/api/tasks/${teamARun}`, {
+        token: teamAToken, method: 'DELETE',
+      })).status, 403);
+
+      const ownCancel = await callApi(`/api/tasks/${teamAQueuedRun}/cancel`, {
+        token: teamAToken, method: 'POST',
+      });
+      assert.equal(ownCancel.status, 200);
+      const cancelledPayload = await ownCancel.json() as { task: { status: string } };
+      assert.equal(cancelledPayload.task.status, 'cancelled');
+
+      const teamBDetail = await callApi(`/api/tasks/${teamBRun}`, { token: teamBToken });
+      assert.equal(teamBDetail.status, 200);
+      const platformDetail = await callApi(`/api/tasks/${teamBRun}`, { token: masterToken });
+      assert.equal(platformDetail.status, 200);
+      const platformList = await callApi('/api/tasks?limit=100', { token: masterToken });
+      assert.equal(platformList.status, 200);
+      const platformTasks = await platformList.json() as { tasks: Array<{ run_id: string }> };
+      const platformIds = platformTasks.tasks.map((task) => task.run_id);
+      assert.ok(platformIds.includes(teamARun));
+      assert.ok(platformIds.includes(teamBRun));
+      assert.ok(platformIds.includes(legacyRun));
+    } finally {
+      await web.close();
+    }
+  });
+
   it('serves full Web /api/projects CRUD (create, attach, get, patch, archive/unarchive, delete) and valid bilingual Projects UI', async () => {
     const html = renderDashboardHtml();
     const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
