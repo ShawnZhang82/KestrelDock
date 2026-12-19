@@ -171,6 +171,27 @@ export function renderDashboardHtml(): string {
     }
     .storage-dashboard-panel { min-width: 0; width: 100%; }
     .storage-dashboard-panel .detail-body { display: flex; flex-direction: column; gap: 16px; }
+    .metrics-dashboard-panel { min-width: 0; width: 100%; }
+    .metrics-dashboard-panel .detail-body { display: flex; flex-direction: column; gap: 16px; }
+    .metrics-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .metrics-stat-card, .metrics-chart-card, .metrics-table-card { min-width: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); padding: 14px; }
+    .metrics-stat-label { color: var(--muted); font-size: 12px; margin-bottom: 7px; }
+    .metrics-stat-value { font-size: 21px; font-weight: 700; overflow-wrap: anywhere; }
+    .metrics-stat-note, .metrics-muted { color: var(--muted); font-size: 11px; margin-top: 5px; }
+    .metrics-controls { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+    .metrics-controls .field { min-width: 220px; max-width: 440px; margin: 0; }
+    .metrics-chart { width: 100%; height: 200px; display: block; overflow: visible; }
+    .metrics-table-wrap { width: 100%; overflow-x: auto; }
+    .metrics-table { width: 100%; border-collapse: collapse; min-width: 760px; font-size: 12px; }
+    .metrics-table th, .metrics-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    .metrics-table th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+    .metrics-table td { overflow-wrap: anywhere; }
+    .metrics-pill { display: inline-flex; border-radius: 999px; padding: 3px 8px; font-size: 10px; font-weight: 650; background: var(--soft); color: var(--muted); }
+    .metrics-pill.fresh { color: var(--success, #16a34a); }
+    .metrics-pill.stale { color: var(--danger, #dc2626); }
+    .metrics-scope { font-size: 11px; letter-spacing: .04em; white-space: nowrap; }
+    @media (max-width: 900px) { .metrics-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .metrics-stat-grid { gap: 8px; } .metrics-stat-card { padding: 10px; } .metrics-stat-value { font-size: 17px; } }
     .storage-stat-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
@@ -835,6 +856,11 @@ export function renderDashboardHtml(): string {
           <span class="nav-label" id="navStorageLabel">Storage</span>
           <span class="nav-count" id="cntStorage">RO</span>
         </button>
+        <button id="navMetrics" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 6-7"/><path d="M17 6h3v3"/></svg>
+          <span class="nav-label" id="navMetricsLabel">Metrics</span>
+          <span class="nav-count">RO</span>
+        </button>
       </nav>
 
       <div class="rail-foot">
@@ -1058,6 +1084,21 @@ export function renderDashboardHtml(): string {
           </div>
         </section>
       </main>
+      <main id="metricsView" class="storage-view metrics-view" style="display:none;">
+        <section class="detail metrics-dashboard-panel">
+          <div class="detail-header">
+            <div>
+              <strong id="metricsTitle">Metrics &amp; Telemetry</strong>
+              <div class="run-id" id="metricsSubtitle">Recent samples from this node only.</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span class="badge metrics-scope" id="metricsScopeBadge">LOCAL NODE ONLY</span>
+              <button id="refreshMetricsBtn" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="detail-body" id="metricsBody"><div class="empty">Open Metrics to load recent samples.</div></div>
+        </section>
+      </main>
     </div>
   </div>
 
@@ -1120,6 +1161,18 @@ export function renderDashboardHtml(): string {
         navMcp: 'MCP Servers',
         navWorkers: 'Workers',
         navStorage: 'Storage & Retention',
+        navMetrics: 'Metrics',
+        metricsTitleText: 'Metrics & Telemetry',
+        metricsSubtitleText: 'Recent samples from this node only. Fleet aggregation is not included.',
+        metricsRefreshText: 'Refresh',
+        metricsScopeLocal: 'LOCAL NODE ONLY',
+        metricsSamplesLabel: 'Samples', metricsSeriesLabel: 'Series', metricsFreshLabel: 'Fresh', metricsStaleLabel: 'Stale',
+        metricsUnknownFreshnessLabel: 'TTL not set', metricsFilterLabel: 'Metric', metricsAllMetrics: 'All metrics',
+        metricsTrendTitle: 'Recent trend', metricsTrendEmpty: 'Select a metric with at least two samples to see a trend.',
+        metricsRecentTitle: 'Recent samples', metricsNoSamples: 'No metric samples are available yet.',
+        metricsLoading: 'Loading local metric samples...', metricsLoadError: 'Unable to load metric samples.',
+        metricsColMetric: 'Metric', metricsColSubject: 'Subject', metricsColValue: 'Value', metricsColTime: 'Sampled at',
+        metricsColSource: 'Source', metricsColConfidence: 'Confidence', metricsColFreshness: 'Freshness', metricsLastUpdated: 'Updated',
         storageTitleText: 'Storage & Retention',
         storageSubtitleText: 'Local storage, federated node usage, and read-only retention previews.',
         storageRecoveryText: 'Recovery window',
@@ -1448,6 +1501,15 @@ export function renderDashboardHtml(): string {
         navMcp: 'MCP 服务',
         navWorkers: 'Worker 引擎',
         navStorage: '存储与保留策略',
+        navMetrics: '指标看板',
+        metricsTitleText: '指标与遥测', metricsSubtitleText: '仅显示当前节点最新样本，不代表全 Fleet 汇总。',
+        metricsRefreshText: '刷新', metricsScopeLocal: '仅本节点', metricsSamplesLabel: '样本数', metricsSeriesLabel: '指标序列',
+        metricsFreshLabel: '新鲜', metricsStaleLabel: '已过期', metricsUnknownFreshnessLabel: '未设置 TTL',
+        metricsFilterLabel: '指标', metricsAllMetrics: '全部指标', metricsTrendTitle: '近期趋势',
+        metricsTrendEmpty: '选择至少有两个样本的指标查看趋势。', metricsRecentTitle: '最新样本',
+        metricsNoSamples: '暂无指标样本。', metricsLoading: '正在加载本节点指标...', metricsLoadError: '指标样本加载失败。',
+        metricsColMetric: '指标', metricsColSubject: '主体', metricsColValue: '数值', metricsColTime: '采样时间',
+        metricsColSource: '来源', metricsColConfidence: '置信度', metricsColFreshness: '新鲜度', metricsLastUpdated: '更新时间',
         storageTitleText: '存储与保留策略',
         storageSubtitleText: '查看本机和集群节点的存储使用情况及只读清理预览。',
         storageRecoveryText: '恢复期',
@@ -1803,6 +1865,12 @@ export function renderDashboardHtml(): string {
       viewMode: 'tasks',
       nodesData: { config_path: '', local: null, nodes: [] },
       storageStatus: null,
+      metricsData: null,
+      metricDefinitions: [],
+      metricsError: null,
+      metricsLoading: false,
+      metricsSelectedName: 'all',
+      metricsLastFetchedAt: null,
       storagePlan: null,
       storageAssets: null,
       storageDuplicateAudit: null,
@@ -1948,6 +2016,11 @@ export function renderDashboardHtml(): string {
       document.getElementById('navMcpLabel').textContent = t('navMcp');
       document.getElementById('navWorkersLabel').textContent = t('navWorkers');
       document.getElementById('navStorageLabel').textContent = t('navStorage');
+      document.getElementById('navMetricsLabel').textContent = t('navMetrics');
+      document.getElementById('metricsTitle').textContent = t('metricsTitleText');
+      document.getElementById('metricsSubtitle').textContent = t('metricsSubtitleText');
+      document.getElementById('metricsScopeBadge').textContent = t('metricsScopeLocal');
+      document.getElementById('refreshMetricsBtn').textContent = t('metricsRefreshText');
       document.getElementById('storageTitle').textContent = t('storageTitleText');
       document.getElementById('storageSubtitle').textContent = t('storageSubtitleText');
       document.getElementById('lblTheme').textContent = t('lblTheme');
@@ -2507,6 +2580,7 @@ export function renderDashboardHtml(): string {
         ['mcp', 'mcpView', 'navMcp'],
         ['workers', 'workersView', 'navWorkers'],
         ['storage', 'storageView', 'navStorage'],
+        ['metrics', 'metricsView', 'navMetrics'],
       ];
       for (const [m, vid, nid] of views) {
         document.getElementById(vid).style.display = mode === m ? 'grid' : 'none';
@@ -2529,6 +2603,8 @@ export function renderDashboardHtml(): string {
         fetchWorkers();
       } else if (mode === 'storage') {
         fetchStorage();
+      } else if (mode === 'metrics') {
+        fetchMetrics();
       }
     }
 
@@ -3601,6 +3677,116 @@ export function renderDashboardHtml(): string {
         state.storageDuplicateLoading = false;
         renderStorage();
       }
+    }
+
+    function renderMetricsView() {
+      const body = document.getElementById('metricsBody');
+      if (!body) return;
+      body.replaceChildren();
+      if (state.metricsError) { body.appendChild(document.createTextNode(t('metricsLoadError') + ' ' + state.metricsError)); return; }
+      const data = state.metricsData;
+      if (!data) { body.textContent = state.metricsLoading ? t('metricsLoading') : t('metricsNoSamples'); return; }
+      const samples = Array.isArray(data.samples) ? data.samples : [];
+      const now = Date.now();
+      const freshness = (sample) => {
+        const ts = Date.parse(sample.sampledAt);
+        if (!Number.isFinite(ts) || !Number.isFinite(sample.freshnessTtlMs) || sample.freshnessTtlMs <= 0) return 'unknown';
+        return now - ts <= sample.freshnessTtlMs ? 'fresh' : 'stale';
+      };
+      const fmt = (sample) => {
+        const value = Number(sample.value);
+        if (!Number.isFinite(value)) return '—';
+        if (sample.unit === 'bytes') {
+          if (Math.abs(value) >= 1073741824) return (value / 1073741824).toFixed(2) + ' GiB';
+          if (Math.abs(value) >= 1048576) return (value / 1048576).toFixed(2) + ' MiB';
+          if (Math.abs(value) >= 1024) return (value / 1024).toFixed(1) + ' KiB';
+        }
+        if (sample.unit === 'percent') return value.toFixed(1) + '%';
+        return value.toLocaleString() + ' ' + sample.unit;
+      };
+      const fresh = samples.filter((item) => freshness(item.sample) === 'fresh').length;
+      const stale = samples.filter((item) => freshness(item.sample) === 'stale').length;
+      const unknown = samples.length - fresh - stale;
+      const series = new Set(samples.map((item) => item.sample.name + '|' + item.sample.subject.kind + '|' + item.sample.subject.id));
+      const grid = document.createElement('div'); grid.className = 'metrics-stat-grid';
+      const stat = (label, value, note) => {
+        const card = document.createElement('div'); card.className = 'metrics-stat-card';
+        const l = document.createElement('div'); l.className = 'metrics-stat-label'; l.textContent = label; card.appendChild(l);
+        const v = document.createElement('div'); v.className = 'metrics-stat-value'; v.textContent = String(value); card.appendChild(v);
+        if (note) { const n = document.createElement('div'); n.className = 'metrics-stat-note'; n.textContent = note; card.appendChild(n); }
+        grid.appendChild(card);
+      };
+      stat(t('metricsSamplesLabel'), samples.length, data.node_id);
+      stat(t('metricsSeriesLabel'), series.size, t('metricsScopeLocal'));
+      stat(t('metricsFreshLabel'), fresh, t('metricsUnknownFreshnessLabel') + ': ' + unknown);
+      stat(t('metricsStaleLabel'), stale, data.sampled_at ? new Date(data.sampled_at).toLocaleTimeString() : '');
+      body.appendChild(grid);
+
+      const controls = document.createElement('div'); controls.className = 'metrics-controls';
+      const field = document.createElement('div'); field.className = 'field';
+      const label = document.createElement('label'); label.textContent = t('metricsFilterLabel'); label.htmlFor = 'metricsMetricFilter'; field.appendChild(label);
+      const select = document.createElement('select'); select.id = 'metricsMetricFilter';
+      const all = document.createElement('option'); all.value = 'all'; all.textContent = t('metricsAllMetrics'); select.appendChild(all);
+      (state.metricDefinitions || []).forEach((def) => { const option = document.createElement('option'); option.value = def.name; option.textContent = def.name + ' · ' + def.unit; select.appendChild(option); });
+      if (state.metricsSelectedName !== 'all' && !(state.metricDefinitions || []).some((def) => def.name === state.metricsSelectedName)) state.metricsSelectedName = 'all';
+      select.value = state.metricsSelectedName; select.addEventListener('change', () => { state.metricsSelectedName = select.value; renderMetricsView(); });
+      field.appendChild(select); controls.appendChild(field); body.appendChild(controls);
+
+      const chartCard = document.createElement('div'); chartCard.className = 'metrics-chart-card';
+      const chartTitle = document.createElement('strong'); chartTitle.textContent = t('metricsTrendTitle'); chartCard.appendChild(chartTitle);
+      const chartHost = document.createElement('div'); chartCard.appendChild(chartHost); body.appendChild(chartCard);
+      const selectedName = state.metricsSelectedName === 'all' ? (samples[0] ? samples[0].sample.name : '') : state.metricsSelectedName;
+      const named = samples.filter((item) => item.sample.name === selectedName);
+      if (named.length) {
+        const subjectKey = named[0].sample.subject.kind + ':' + named[0].sample.subject.id;
+        const points = named.filter((item) => item.sample.subject.kind + ':' + item.sample.subject.id === subjectKey)
+          .slice(0, 40).sort((a, b) => Date.parse(a.sample.sampledAt) - Date.parse(b.sample.sampledAt));
+        if (points.length >= 2) {
+          const values = points.map((item) => Number(item.sample.value));
+          let min = Math.min.apply(null, values), max = Math.max.apply(null, values);
+          if (max === min) { min -= 1; max += 1; }
+          const width = 720, height = 190, left = 28, right = 12, top = 12, bottom = 24;
+          const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height); svg.setAttribute('class', 'metrics-chart');
+          const xy = values.map((value, i) => ({ x: left + i * (width - left - right) / Math.max(1, values.length - 1), y: top + (max - value) / (max - min) * (height - top - bottom) }));
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+          line.setAttribute('points', xy.map((point) => point.x + ',' + point.y).join(' '));
+          line.setAttribute('fill', 'none'); line.setAttribute('stroke', 'var(--accent)'); line.setAttribute('stroke-width', '3');
+          line.setAttribute('stroke-linecap', 'round'); line.setAttribute('stroke-linejoin', 'round'); svg.appendChild(line);
+          xy.forEach((point) => { const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); dot.setAttribute('cx', String(point.x)); dot.setAttribute('cy', String(point.y)); dot.setAttribute('r', '3'); dot.setAttribute('fill', 'var(--accent)'); svg.appendChild(dot); });
+          chartHost.appendChild(document.createTextNode(subjectKey)); chartHost.appendChild(svg);
+          const range = document.createElement('div'); range.className = 'metrics-muted'; range.textContent = new Date(points[0].sample.sampledAt).toLocaleString() + ' — ' + new Date(points[points.length - 1].sample.sampledAt).toLocaleString(); chartHost.appendChild(range);
+        } else { chartHost.textContent = t('metricsTrendEmpty'); }
+      } else { chartHost.textContent = t('metricsTrendEmpty'); }
+
+      const tableCard = document.createElement('div'); tableCard.className = 'metrics-table-card';
+      const tableTitle = document.createElement('strong'); tableTitle.textContent = t('metricsRecentTitle'); tableCard.appendChild(tableTitle);
+      const wrap = document.createElement('div'); wrap.className = 'metrics-table-wrap';
+      const table = document.createElement('table'); table.className = 'metrics-table';
+      const thead = document.createElement('thead'), hr = document.createElement('tr');
+      [t('metricsColMetric'),t('metricsColSubject'),t('metricsColValue'),t('metricsColTime'),t('metricsColSource'),t('metricsColConfidence'),t('metricsColFreshness')].forEach((text) => { const th=document.createElement('th'); th.textContent=text; hr.appendChild(th); });
+      thead.appendChild(hr); table.appendChild(thead);
+      const tbody = document.createElement('tbody');
+      const visible = state.metricsSelectedName === 'all' ? samples : samples.filter((item) => item.sample.name === state.metricsSelectedName);
+      visible.slice(0, 40).forEach((item) => {
+        const sample=item.sample, tr=document.createElement('tr'), values=[sample.name,sample.subject.kind+':'+sample.subject.id,fmt(sample),new Date(sample.sampledAt).toLocaleString(),sample.source,sample.confidence+' · '+sample.attribution,freshness(sample) === 'fresh' ? t('metricsFreshLabel') : freshness(sample) === 'stale' ? t('metricsStaleLabel') : t('metricsUnknownFreshnessLabel')];
+        values.forEach((text) => { const td=document.createElement('td'); td.textContent=String(text); tr.appendChild(td); }); tbody.appendChild(tr);
+      });
+      table.appendChild(tbody); wrap.appendChild(table); tableCard.appendChild(wrap); body.appendChild(tableCard);
+      if (!samples.length) body.appendChild(document.createTextNode(t('metricsNoSamples')));
+      const updated = document.createElement('div'); updated.className='metrics-muted'; updated.textContent=t('metricsLastUpdated')+': '+(state.metricsLastFetchedAt ? new Date(state.metricsLastFetchedAt).toLocaleString() : '—'); body.appendChild(updated);
+    }
+
+    async function fetchMetrics() {
+      state.metricsLoading = true; state.metricsError = null; renderMetricsView();
+      const button = document.getElementById('refreshMetricsBtn'); if (button) button.disabled = true;
+      try {
+        const responses = await Promise.all([fetch('/api/metrics/definitions'), fetch('/api/metrics/latest?limit=500')]);
+        if (!responses[0].ok || !responses[1].ok) throw new Error('HTTP ' + (!responses[0].ok ? responses[0].status : responses[1].status));
+        const definitions = await responses[0].json(); state.metricDefinitions = Array.isArray(definitions.definitions) ? definitions.definitions : [];
+        state.metricsData = await responses[1].json(); state.metricsLastFetchedAt = new Date().toISOString();
+      } catch (error) { state.metricsError = error && error.message ? error.message : String(error); }
+      finally { state.metricsLoading = false; if (button) button.disabled = false; renderMetricsView(); }
     }
 
     async function fetchStorage() {
@@ -5551,6 +5737,8 @@ export function renderDashboardHtml(): string {
     document.getElementById('navMcp').addEventListener('click', () => switchView('mcp'));
     document.getElementById('navWorkers').addEventListener('click', () => switchView('workers'));
     document.getElementById('navStorage').addEventListener('click', () => switchView('storage'));
+    document.getElementById('navMetrics').addEventListener('click', () => switchView('metrics'));
+    document.getElementById('refreshMetricsBtn').addEventListener('click', fetchMetrics);
     document.getElementById('refreshStorageBtn').addEventListener('click', fetchStorage);
     document.getElementById('openGatewayBtn').addEventListener('click', () => {
       state.nodesPanelMode = 'gateway';

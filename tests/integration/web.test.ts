@@ -353,6 +353,10 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(html.includes('Heartbeat:'));
     assert.ok(html.includes('Fleet capacity &amp; scheduling eligibility') || html.includes('Fleet capacity & scheduling eligibility'));
     assert.ok(html.includes('集群节点容量与调度资格'));
+    assert.ok(html.includes('id="navMetrics"'));
+    assert.ok(html.includes('id="metricsView"'));
+    assert.ok(html.includes('id="metricsBody"'));
+    assert.ok(html.includes('/api/metrics/latest?limit=500'));
     assert.ok(html.includes('Storage growth trends'));
     assert.ok(html.includes('近 7 天净增长'));
     assert.ok(html.includes('近 30 天净增长'));
@@ -438,6 +442,16 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(metricPage2Response.status, 200);
     assert.deepEqual(metricPage2.samples.map((item) => item.sample.value), [15]);
     assert.equal(metricPage2.has_more, false);
+    const latestMetricResponse = await fetch(`${url}/api/metrics/latest?name=task.prompt_tokens&subject_kind=task&subject_id=${metricRunId}&limit=10`);
+    assert.equal(latestMetricResponse.status, 200);
+    const latestMetricData = await latestMetricResponse.json() as {
+      scope: string; node_id: string; samples: Array<{ sample: { name: string; subject: { id: string }; value: number } }>;
+    };
+    assert.equal(latestMetricData.scope, 'local_node');
+    assert.equal(latestMetricData.node_id, dispatcher.nodeFederation.localNodeId);
+    const latestTaskUsage = latestMetricData.samples.filter((item) => item.sample.name === 'task.prompt_tokens' && item.sample.subject.id === metricRunId);
+    assert.deepEqual(latestTaskUsage.map((item) => item.sample.value), [15, 10]);
+    assert.equal((await fetch(`${url}/api/metrics/latest?limit=501`)).status, 400);
     assert.equal((await fetch(`${url}/api/metrics?name=task.unknown_metric`)).status, 400);
     assert.equal((await fetch(`${url}/api/metrics?limit=501`)).status, 400);
     assert.equal((await fetch(`${url}/api/metrics?since=yesterday`)).status, 400);

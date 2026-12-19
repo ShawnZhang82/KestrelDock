@@ -1416,6 +1416,52 @@ export class StateStore {
     }));
   }
 
+  /** Return the newest bounded metric observations for dashboard snapshot views. */
+  public listLatestMetricSamples(query: MetricSampleQuery = {}): StoredMetricSample[] {
+    const limit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(query.limit) ? query.limit ?? 500 : 500)));
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (query.name !== undefined) { clauses.push('name = ?'); params.push(query.name); }
+    if (query.subjectKind !== undefined) { clauses.push('subject_kind = ?'); params.push(query.subjectKind); }
+    if (query.subjectId !== undefined) { clauses.push('subject_id = ?'); params.push(query.subjectId); }
+    if (query.since !== undefined) {
+      const sinceMs = Date.parse(query.since);
+      if (!Number.isFinite(sinceMs)) throw new RangeError('Invalid metric sample since timestamp');
+      clauses.push('sampled_at_ms >= ?'); params.push(sinceMs);
+    }
+    if (query.until !== undefined) {
+      const untilMs = Date.parse(query.until);
+      if (!Number.isFinite(untilMs)) throw new RangeError('Invalid metric sample until timestamp');
+      clauses.push('sampled_at_ms <= ?'); params.push(untilMs);
+    }
+    params.push(limit);
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db.prepare(`SELECT id, schema_version, name, kind, value, unit, subject_kind, subject_id,
+      sampled_at, source, confidence, attribution, freshness_ttl_ms, context_json
+      FROM metric_samples ${where} ORDER BY sampled_at_ms DESC, id DESC LIMIT ?`).all(...params) as unknown as Array<{
+        id: number; schema_version: number; name: string; kind: string; value: number; unit: string;
+        subject_kind: string; subject_id: string; sampled_at: string; source: string; confidence: string;
+        attribution: string; freshness_ttl_ms: number | null; context_json: string | null;
+      }>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      sample: {
+        schemaVersion: 1,
+        name: row.name,
+        kind: row.kind as MetricSampleV1['kind'],
+        value: Number(row.value),
+        unit: row.unit as MetricSampleV1['unit'],
+        subject: { kind: row.subject_kind as MetricSampleV1['subject']['kind'], id: row.subject_id },
+        sampledAt: row.sampled_at,
+        source: row.source as MetricSampleV1['source'],
+        confidence: row.confidence as MetricSampleV1['confidence'],
+        attribution: row.attribution as MetricSampleV1['attribution'],
+        ...(row.freshness_ttl_ms !== null ? { freshnessTtlMs: Number(row.freshness_ttl_ms) } : {}),
+        ...(row.context_json ? { context: JSON.parse(redactSensitiveJson(row.context_json)) as MetricSampleV1['context'] } : {}),
+      },
+    }));
+  }
+
   /** Return bounded, non-prompt run metadata for the parent/child timeline of a trace. */
   public getTraceRuns(traceId: string, limit = 500): Array<{
     runId: string; role: string; status: string; createdAt: string; startedAt: string | null; finishedAt: string | null;

@@ -1577,6 +1577,21 @@ export class KestrelDockDispatcher {
     };
   }
 
+  /** Latest bounded metric observations for the local node dashboard. */
+  public listLatestMetricSamples(input: unknown = {}) {
+    const query = validateMetricSampleQuery(input);
+    const samples = this.stateStore.listLatestMetricSamples({
+      name: query.name, subjectKind: query.subjectKind, subjectId: query.subjectId,
+      since: query.since, until: query.until, limit: query.limit,
+    });
+    return {
+      scope: 'local_node' as const,
+      node_id: this.nodeFederation.localNodeId,
+      sampled_at: samples[0]?.sample.sampledAt ?? null,
+      samples,
+    };
+  }
+
   public getTask(runId: string): TaskSummaryView | null {
     const task = this.stateStore.getTask(runId);
     return task ? this.formatTaskView(task) : null;

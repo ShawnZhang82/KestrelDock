@@ -175,6 +175,28 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/metrics/latest') {
+        const query: Record<string, unknown> = {};
+        for (const key of ['name', 'subject_kind', 'subject_id', 'since', 'until'] as const) {
+          const value = url.searchParams.get(key);
+          if (value !== null) query[key] = value;
+        }
+        const rawLimit = url.searchParams.get('limit');
+        if (rawLimit !== null) {
+          if (!/^[1-9]\d*$/.test(rawLimit) || !Number.isSafeInteger(Number(rawLimit))) {
+            sendJson(res, 400, { error: { code: 'invalid_metric_query', message: 'Invalid limit' } });
+            return;
+          }
+          query['limit'] = Number(rawLimit);
+        }
+        try {
+          sendJson(res, 200, this.dispatcher.listLatestMetricSamples(query));
+        } catch (error) {
+          sendJson(res, 400, { error: { code: 'invalid_metric_query', message: error instanceof Error ? error.message : 'Invalid metric query' } });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/metrics/definitions') {
         sendJson(res, 200, this.dispatcher.getMetricDefinitions());
         return;
