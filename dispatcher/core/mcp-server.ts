@@ -646,6 +646,20 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'list_federated_metric_samples',
+      description: 'List metric samples across enabled authenticated peers with a topology-bound per-node cursor and explicit partial coverage. Does not recursively fan out; local and peers are queried individually.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {
+        name: { type: 'string' },
+        subject_kind: { type: 'string', enum: ['task', 'agent', 'workflow', 'workflow_node', 'worker', 'tool', 'node', 'queue', 'backend', 'artifact'] },
+        subject_id: { type: 'string', maxLength: 128 },
+        since: { type: 'string', format: 'date-time' },
+        until: { type: 'string', format: 'date-time' },
+        after_id: { type: 'integer', minimum: 0, default: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+        cursor: { type: 'string', maxLength: 8192 },
+      } },
+    },
+    {
       name: 'get_metric_definitions',
       description: 'List the canonical versioned metric definitions, units and aggregation semantics. Definition metadata only; no samples.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {} },
@@ -1210,6 +1224,13 @@ export function createKestrelDockMcpServer(
           return jsonText(page);
         }
 
+        case 'list_federated_metric_samples': {
+          try {
+            return jsonText(await dispatcher.listFederatedMetricSamples(args, typeof args['cursor'] === 'string' ? args['cursor'] : undefined));
+          } catch (error) {
+            return errorResult('invalid_metric_query', error instanceof Error ? error.message : 'Invalid federated metric query');
+          }
+        }
         case 'get_metric_definitions': {
           return jsonText(dispatcher.getMetricDefinitions());
         }

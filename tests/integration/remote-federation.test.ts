@@ -14,6 +14,7 @@ import {
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import {
   assertSafeNodeUrl,
+  NodeFederationManager,
   parseFederatedRunId,
 } from '../../dispatcher/core/node-federation.js';
 import { assertWorkspaceAllowed, PolicyViolationError } from '../../dispatcher/core/policy.js';
@@ -107,6 +108,7 @@ async function createIsolatedDispatcher(params: {
         },
       },
       stateStore: store,
+      nodeFederation: new NodeFederationManager(path.join(params.dir, 'nodes.yaml'), { localNodeId: params.tag }),
       platform: mockPlatform(params.pressure ?? 'normal'),
       backends: new Map([['local_primary', mockBackend(params.tag)]]),
     },
@@ -552,6 +554,46 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     assert.equal(cursorPage.events[0]?.id, remoteEvents.events[0]?.id);
     assert.equal(cursorPage.events.at(-1)?.id, remoteEvents.events[cursorPage.events.length - 1]?.id);
 
+    const federatedMetricSubjectId = 'run_federated_metrics_probe_001';
+    const federatedMetricSample = (sampledAt: string, value: number) => ({
+      schemaVersion: 1 as const, name: 'task.prompt_tokens', kind: 'counter' as const, value, unit: 'tokens' as const,
+      subject: { kind: 'task' as const, id: federatedMetricSubjectId }, sampledAt,
+      source: 'worker_adapter' as const, confidence: 'measured' as const, attribution: 'direct' as const,
+    });
+    assert.equal(coord.stateStore.appendMetricSample(federatedMetricSample('2026-12-19T00:00:02.000Z', 20)).status, 'inserted');
+    assert.equal(dispA.stateStore.appendMetricSample(federatedMetricSample('2026-12-19T00:00:01.000Z', 10)).status, 'inserted');
+    const federatedMetricFirst = await coord.listFederatedMetricSamples({
+      name: 'task.prompt_tokens', subjectKind: 'task', subjectId: federatedMetricSubjectId, limit: 1,
+    });
+    assert.equal(federatedMetricFirst.scope, 'federated');
+    assert.ok(federatedMetricFirst.samples.every((entry) => entry.sample.name === 'task.prompt_tokens'
+      && entry.sample.subject.kind === 'task' && entry.sample.subject.id === federatedMetricSubjectId));
+    assert.equal(federatedMetricFirst.coverage.complete, true);
+    assert.ok(federatedMetricFirst.coverage.queried_nodes.includes(coord.nodeFederation.localNodeId));
+    assert.ok(federatedMetricFirst.coverage.queried_nodes.includes('gpu-a'));
+    assert.equal(federatedMetricFirst.samples[0]?.node_id, coord.nodeFederation.localNodeId,
+      'newer local sample should be consumed first, leaving the peer vector offset unchanged');
+    assert.ok(federatedMetricFirst.next_cursor);
+    await assert.rejects(
+      () => coord.listFederatedMetricSamples({ name: 'task.prompt_tokens', subjectKind: 'task', subjectId: federatedMetricSubjectId, limit: 1 }, 'malformed-cursor'),
+      /Invalid or stale federated metric cursor/,
+    );
+    await assert.rejects(
+      () => coord.listFederatedMetricSamples({ name: 'task.prompt_tokens', subjectKind: 'task', subjectId: 'run_federated_metrics_other_001', limit: 1 }, federatedMetricFirst.next_cursor!),
+      /Invalid or stale federated metric cursor/,
+      'a vector cursor must be bound to the normalized filters',
+    );
+    const metricFilter = { name: 'task.prompt_tokens', subjectKind: 'task', subjectId: federatedMetricSubjectId, limit: 10 };
+    const localMetricId = coord.listMetricSamples(metricFilter).samples[0]?.id;
+    const peerMetricId = dispA.listMetricSamples(metricFilter).samples[0]?.id;
+    assert.ok(localMetricId && peerMetricId);
+    const afterIdMetricPage = await coord.listFederatedMetricSamples({
+      name: 'task.prompt_tokens', subjectKind: 'task', subjectId: federatedMetricSubjectId,
+      after_id: Math.max(localMetricId, peerMetricId), limit: 10,
+    });
+    assert.equal(afterIdMetricPage.samples.length, 0, 'initial after_id must apply consistently to local and remote nodes');
+    assert.equal(afterIdMetricPage.coverage.complete, true);
+
     await srvA.close();
     const closedServerIndex = servers.indexOf(srvA);
     if (closedServerIndex >= 0) servers.splice(closedServerIndex, 1);
@@ -560,6 +602,14 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
       (error: unknown) => error instanceof Error && /fetch failed|ECONNREFUSED|EHOSTUNREACH/i.test(error.message),
       'an offline peer must fail with a transport error, not a synthetic empty event page',
     );
+
+    const offlineFederatedMetricPage = await coord.listFederatedMetricSamples({
+      name: 'task.prompt_tokens', subjectKind: 'task', subjectId: federatedMetricSubjectId, limit: 1,
+    }, federatedMetricFirst.next_cursor!);
+    assert.equal(offlineFederatedMetricPage.coverage.complete, false);
+    assert.ok(offlineFederatedMetricPage.coverage.failures.some((failure) => failure.node_id === 'gpu-a'));
+    assert.equal(offlineFederatedMetricPage.has_more, true);
+    assert.ok(offlineFederatedMetricPage.next_cursor);
 
     const offlineTracePage = await coord.getTraceTimeline(
       'trace-coord-2026-12-18', 3, 0, federatedTracePage.next_cursor!,
@@ -589,6 +639,21 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
       default_workspace: wsA,
       tags: ['nvidia', 'vllm'],
     });
+
+    const recoveredFederatedMetricPage = await coord.listFederatedMetricSamples({
+      name: 'task.prompt_tokens', subjectKind: 'task', subjectId: federatedMetricSubjectId, limit: 1,
+    }, offlineFederatedMetricPage.next_cursor!);
+    assert.equal(recoveredFederatedMetricPage.coverage.complete, true);
+    assert.ok(recoveredFederatedMetricPage.coverage.queried_nodes.includes('gpu-a'));
+    assert.ok(recoveredFederatedMetricPage.samples.some((entry) =>
+      entry.node_id === 'gpu-a' && entry.sample.sampledAt === '2026-12-19T00:00:01.000Z',
+    ), 'recovery must read the peer sample whose offset was not advanced while offline');
+    const federatedMetricKeys = [
+      ...federatedMetricFirst.samples.map((entry) => entry.event_key),
+      ...offlineFederatedMetricPage.samples.map((entry) => entry.event_key),
+      ...recoveredFederatedMetricPage.samples.map((entry) => entry.event_key),
+    ];
+    assert.equal(new Set(federatedMetricKeys).size, federatedMetricKeys.length, 'federated metric cursor must not duplicate consumed samples');
 
     const recoveredTracePage = await coord.getTraceTimeline(
       'trace-coord-2026-12-18', 3, 0, offlineTracePage.next_cursor!,

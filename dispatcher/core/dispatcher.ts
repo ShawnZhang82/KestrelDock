@@ -63,7 +63,7 @@ import { ProjectManager } from './project-manager.js';
 import { RoleRegistry } from './registry.js';
 import { RoleManager } from './role-manager.js';
 import { QueueBackpressureError, TaskScheduler } from './scheduler.js';
-import { getMetricDefinitionList, nodeResourceProfileToSamples, validateMetricSampleQuery } from './metrics.js';
+import { getMetricDefinitionList, nodeResourceProfileToSamples, validateMetricSample, validateMetricSampleQuery } from './metrics.js';
 import {
   extractMentionedDiffPaths,
   ResultSchemaValidator,
@@ -1577,6 +1577,153 @@ export class KestrelDockDispatcher {
     };
   }
 
+  /** Federated metric query with a topology- and filter-bound per-node vector cursor. */
+  public async listFederatedMetricSamples(input: unknown, cursor?: string) {
+    const query = validateMetricSampleQuery(input);
+    const localNodeId = this.nodeFederation.localNodeId;
+    const configuredNodes = this.nodeFederation.listNodes();
+    const enabledNodes = configuredNodes.filter((node) => node.enabled).sort((a, b) => a.id.localeCompare(b.id));
+    const disabledNodes = configuredNodes.filter((node) => !node.enabled).map((node) => node.id).sort();
+    const nodeIds = [localNodeId, ...enabledNodes.map((node) => node.id)].sort();
+    const afterByNode: Record<string, number> = Object.fromEntries(nodeIds.map((id) => [id, 0]));
+
+    if (cursor) {
+      try {
+        if (cursor.length > 8192) throw new Error('cursor too large');
+        const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+          version?: number; node_ids?: unknown; after_by_node?: unknown; query?: unknown;
+        };
+        if (decoded.version !== 1 || !Array.isArray(decoded.node_ids) || !decoded.after_by_node
+          || typeof decoded.after_by_node !== 'object' || Array.isArray(decoded.after_by_node)) throw new Error('invalid shape');
+        const cursorNodeIds = decoded.node_ids;
+        if (cursorNodeIds.length !== nodeIds.length || cursorNodeIds.some((id, index) => typeof id !== 'string' || id !== nodeIds[index])) throw new Error('topology changed');
+        if (JSON.stringify(decoded.query) !== JSON.stringify(query)) throw new Error('query changed');
+        const offsets = decoded.after_by_node as Record<string, unknown>;
+        if (Object.keys(offsets).length !== nodeIds.length || Object.keys(offsets).sort().some((id, index) => id !== [...nodeIds].sort()[index])) throw new Error('offset keys changed');
+        for (const id of nodeIds) {
+          const offset = offsets[id];
+          if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) throw new Error('invalid offset');
+          afterByNode[id] = offset;
+        }
+      } catch {
+        throw new Error('Invalid or stale federated metric cursor; restart the query');
+      }
+    } else {
+      for (const id of nodeIds) afterByNode[id] = query.afterId;
+    }
+
+    type SampleEntry = { id: number; event_key: string; node_id: string; sample: NonNullable<ReturnType<typeof validateMetricSample>> };
+    const pages = new Map<string, SampleEntry[]>();
+    const localRows = this.stateStore.listMetricSamples({
+      name: query.name, subjectKind: query.subjectKind, subjectId: query.subjectId,
+      since: query.since, until: query.until, afterId: afterByNode[localNodeId] ?? 0,
+      limit: query.limit + 1,
+    });
+    const localHasMore = localRows.length > query.limit;
+    pages.set(localNodeId, localRows.slice(0, query.limit).map((row) => ({
+      id: row.id, event_key: `${localNodeId}:${row.id}`, node_id: localNodeId, sample: row.sample,
+    })));
+
+    const failures: Array<{ node_id: string; status: 'offline' | 'invalid_telemetry' | 'query_failed'; message: string }> = [];
+    const queriedNodes: string[] = [localNodeId];
+    const disabledNodeIds = disabledNodes;
+    let hasMoreFromSource = localHasMore;
+
+    if (enabledNodes.length > 0) {
+      let probes = [] as Awaited<ReturnType<typeof this.nodeFederation.probeAllNodes>>;
+      let probeFailed = false;
+      try { probes = await this.nodeFederation.probeAllNodes({ forceRefresh: true, enabledOnly: true }); }
+      catch { probeFailed = true; }
+      const probeMap = new Map(probes.map((item) => [item.node.id, item]));
+      const remoteResults = await Promise.all(enabledNodes.map(async (node) => {
+        if (probeFailed) return { kind: 'failure' as const, nodeId: node.id, failure: { node_id: node.id, status: 'offline' as const, message: 'Node health probe failed' } };
+        const probe = probeMap.get(node.id);
+        if (!probe || !probe.online) return { kind: 'failure' as const, nodeId: node.id, failure: { node_id: node.id, status: 'offline' as const, message: 'Node is unavailable' } };
+        if (probe.healthTelemetryInvalid === true) return { kind: 'failure' as const, nodeId: node.id, failure: { node_id: node.id, status: 'invalid_telemetry' as const, message: 'Node health telemetry is invalid' } };
+        try {
+          const remote = await this.nodeFederation.callRemoteMcpTool<{
+            scope?: string; node_id?: string;
+            samples?: Array<{ id: number; sample: unknown }>;
+            has_more?: boolean; next_after_id?: number;
+          }>(node.id, 'list_metric_samples', {
+            name: query.name, subject_kind: query.subjectKind, subject_id: query.subjectId,
+            since: query.since, until: query.until, after_id: afterByNode[node.id] ?? 0, limit: query.limit,
+          });
+          if (remote.scope !== 'local_node' || typeof probe.info?.node_id !== 'string' || !probe.info.node_id
+            || remote.node_id !== probe.info.node_id || !Array.isArray(remote.samples)
+            || remote.samples.length > query.limit || typeof remote.has_more !== 'boolean') throw new Error('invalid response');
+          const page: SampleEntry[] = [];
+          let priorId = afterByNode[node.id] ?? 0;
+          for (const row of remote.samples) {
+            if (!Number.isSafeInteger(row.id) || row.id <= priorId) throw new Error('invalid sample cursor');
+            const sample = validateMetricSample(row.sample);
+            if (!sample || (query.name && sample.name !== query.name)
+              || (query.subjectKind && sample.subject.kind !== query.subjectKind)
+              || (query.subjectId && sample.subject.id !== query.subjectId)
+              || (query.since && Date.parse(sample.sampledAt) < Date.parse(query.since))
+              || (query.until && Date.parse(sample.sampledAt) > Date.parse(query.until))) throw new Error('invalid sample');
+            page.push({ id: row.id, event_key: `${node.id}:${row.id}`, node_id: node.id, sample });
+            priorId = row.id;
+          }
+          const expectedNextAfterId = page.at(-1)?.id ?? (afterByNode[node.id] ?? 0);
+          if (!Number.isSafeInteger(remote.next_after_id) || remote.next_after_id !== expectedNextAfterId) throw new Error('invalid next cursor');
+          return { kind: 'success' as const, nodeId: node.id, page, hasMore: remote.has_more };
+        } catch {
+          return { kind: 'failure' as const, nodeId: node.id, failure: { node_id: node.id, status: 'query_failed' as const, message: 'Remote metric query failed or is unsupported' } };
+        }
+      }));
+      for (const result of remoteResults) {
+        if (result.kind === 'failure') {
+          failures.push(result.failure);
+          continue;
+        }
+        pages.set(result.nodeId, result.page);
+        queriedNodes.push(result.nodeId);
+        hasMoreFromSource ||= result.hasMore;
+      }
+    }
+
+    // Each source page stays in ascending local-ID order. K-way merge by sample
+    // time preserves a consumable prefix for every vector-cursor component.
+    const positions = new Map<string, number>(nodeIds.map((id) => [id, 0]));
+    const merged: SampleEntry[] = [];
+    const fetchedCount = Array.from(pages.values()).reduce((sum, page) => sum + page.length, 0);
+    while (merged.length < query.limit) {
+      let next: SampleEntry | undefined;
+      for (const id of nodeIds) {
+        const candidate = pages.get(id)?.[positions.get(id) ?? 0];
+        if (!candidate) continue;
+        if (!next || candidate.sample.sampledAt.localeCompare(next.sample.sampledAt) > 0
+          || (candidate.sample.sampledAt === next.sample.sampledAt && (candidate.node_id.localeCompare(next.node_id) < 0
+            || (candidate.node_id === next.node_id && candidate.id < next.id)))) next = candidate;
+      }
+      if (!next) break;
+      merged.push(next);
+      positions.set(next.node_id, (positions.get(next.node_id) ?? 0) + 1);
+    }
+
+    const nextOffsets = { ...afterByNode };
+    for (const entry of merged) nextOffsets[entry.node_id] = Math.max(nextOffsets[entry.node_id] ?? 0, entry.id);
+    const hasUnconsumed = fetchedCount > merged.length;
+    const hasMore = hasUnconsumed || hasMoreFromSource || failures.length > 0;
+    const nextCursor = hasMore
+      ? Buffer.from(JSON.stringify({ version: 1, node_ids: nodeIds, after_by_node: nextOffsets, query })).toString('base64url')
+      : null;
+    return {
+      scope: 'federated' as const,
+      samples: merged,
+      next_cursor: nextCursor,
+      has_more: hasMore,
+      coverage: {
+        complete: failures.length === 0 && disabledNodeIds.length === 0,
+        local_node_id: localNodeId,
+        queried_nodes: queriedNodes,
+        failures,
+        disabled_nodes: disabledNodeIds,
+      },
+    };
+  }
+
   /** Latest bounded metric observations for the local node dashboard. */
   public listLatestMetricSamples(input: unknown = {}) {
     const query = validateMetricSampleQuery(input);
@@ -1687,10 +1834,10 @@ export class KestrelDockDispatcher {
       const remoteResults = await Promise.all(enabledNodes.map(async (node) => {
         const probe = probeById.get(node.id);
         if (!probe || !probe.online) {
-          return { nodeId: node.id, failure: { node_id: node.id, status: 'offline' as const, message: 'Node is unavailable' } };
+          return { kind: 'failure' as const, nodeId: node.id, failure: { node_id: node.id, status: 'offline' as const, message: 'Node is unavailable' } };
         }
         if (probe.healthTelemetryInvalid === true) {
-          return { nodeId: node.id, failure: { node_id: node.id, status: 'invalid_telemetry' as const, message: 'Node health telemetry is invalid' } };
+          return { kind: 'failure' as const, nodeId: node.id, failure: { node_id: node.id, status: 'invalid_telemetry' as const, message: 'Node health telemetry is invalid' } };
         }
         try {
           const remote = await this.nodeFederation.callRemoteMcpTool<{

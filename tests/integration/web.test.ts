@@ -455,6 +455,16 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal((await fetch(`${url}/api/metrics?name=task.unknown_metric`)).status, 400);
     assert.equal((await fetch(`${url}/api/metrics?limit=501`)).status, 400);
     assert.equal((await fetch(`${url}/api/metrics?since=yesterday`)).status, 400);
+    const federatedMetricResponse = await fetch(`${url}/api/metrics/federated?name=task.prompt_tokens&subject_kind=task&subject_id=${metricRunId}&limit=10`);
+    assert.equal(federatedMetricResponse.status, 200);
+    const federatedMetricData = await federatedMetricResponse.json() as {
+      scope: string; samples: Array<{ node_id: string }>; coverage: { complete: boolean; local_node_id: string; queried_nodes: string[] };
+    };
+    assert.equal(federatedMetricData.scope, 'federated');
+    assert.equal(federatedMetricData.coverage.complete, true);
+    assert.equal(federatedMetricData.coverage.local_node_id, dispatcher.nodeFederation.localNodeId);
+    assert.ok(federatedMetricData.coverage.queried_nodes.includes(dispatcher.nodeFederation.localNodeId));
+    assert.equal((await fetch(`${url}/api/metrics/federated?limit=10&cursor=malformed-cursor`)).status, 400);
 
     const scalingRes = await fetch(url + '/api/scaling/recommendations');
     assert.equal(scalingRes.status, 200);

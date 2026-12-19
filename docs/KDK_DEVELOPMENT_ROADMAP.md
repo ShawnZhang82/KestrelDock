@@ -508,6 +508,23 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run build` and `npm run typecheck` passed; Web integration passed including dashboard inline JavaScript syntax, Metrics view HTML and latest-sample API coverage; full `npm test` passed (389 aggregated cases: 387 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+### P13.4.8 — Federated metric sample aggregation
+
+- [x] Fan out a filtered metric sample query to enabled authenticated peers through MCP without recursive federation.
+- [x] Use an opaque vector cursor bound to both enabled-node topology and normalized filters; maintain independent per-node ID offsets.
+- [x] Merge bounded per-node pages deterministically while preserving each node's local ID prefix to avoid cursor skips.
+- [x] Validate remote response scope/node IDs and every sample against the canonical v1 registry before exposing it.
+- [x] Report offline, invalid-telemetry, unsupported and failed peers explicitly as incomplete coverage; keep failed peer offsets unchanged for retry after recovery.
+- [x] Expose the federated read path through Web and MCP while retaining existing local-only APIs.
+
+**Implementation notes:** this is a read-only federation query; the existing local `/api/metrics` and MCP `list_metric_samples` semantics are unchanged. Remote peers are queried via authenticated MCP `list_metric_samples` only, so fan-out never recurses. The remote response identity is checked against the authenticated federation-info identity, while stable local peer aliases remain the vector-cursor keys. The initial `after_id` is applied consistently to every node. Every remote sample is checked against the canonical v1 registry and the requested name/subject/time filters; response page bounds, ascending IDs and next cursor are validated before merge. Cursor reuse after node topology or filter changes is rejected; any unavailable, invalid or disabled peer prevents `coverage.complete=true`, and failed peer offsets remain unchanged for recovery retry.
+
+**Changed files:** `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `tests/integration/remote-federation.test.ts`, `tests/integration/role-groups.test.ts`, `tests/integration/web.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused `remote-federation`, `web`, and `role-groups` integration suites passed; full `npm test` passed (389 aggregated cases: 387 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added authenticated, bounded multi-node metric aggregation over Web and readonly MCP, with topology/filter-bound vector pagination, explicit partial-coverage reporting, strict peer/sample validation, and offline cursor recovery.
+
 ### P13.4 — Complete P12.4 unified metrics
 
 - [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
