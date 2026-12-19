@@ -16,11 +16,13 @@ export type NodeCapabilityEvidenceSource = (typeof NODE_CAPABILITY_EVIDENCE_SOUR
 
 export const NODE_CAPABILITY_UNITS = [
   'none', 'count', 'bytes', 'cores', 'percent', 'milliseconds', 'seconds',
-  'bytes_per_second', 'tokens_per_second', 'load_average',
+  'bytes_per_second', 'tokens_per_second', 'load_average', 'celsius',
 ] as const;
 export type NodeCapabilityUnit = (typeof NODE_CAPABILITY_UNITS)[number];
 
 export type NodeCapabilityTemporalClass = 'static' | 'dynamic';
+export type NodeCapabilityValueType = 'string' | 'number' | 'boolean' | 'string_list';
+export interface NodeCapabilityKeyDefinition { readonly valueType: NodeCapabilityValueType; readonly unit: NodeCapabilityUnit; readonly temporalClass: NodeCapabilityTemporalClass }
 export type NodeCapabilityValue = string | number | boolean | string[];
 
 export interface NodeCapabilityEvidenceV1 {
@@ -32,11 +34,11 @@ export interface NodeCapabilityEvidenceV1 {
 }
 
 export interface NodeCapabilityFactV1 {
-  /** Namespaced key, for example `cpu.logical_cores` or `worker.adapter.pi_worker`. */
+  /** Registered namespaced key, for example `cpu.logical_cores` or `worker.adapter.pi_worker.available`. */
   key: string;
   temporalClass: NodeCapabilityTemporalClass;
   value?: NodeCapabilityValue;
-  unit?: NodeCapabilityUnit;
+  unit: NodeCapabilityUnit;
   evidence: NodeCapabilityEvidenceV1;
 }
 
@@ -59,6 +61,67 @@ const UNSAFE_VALUE_PATTERN = /(?:https?:\/\/|\bbearer(?:\s+|[:=])|\b(?:password|
 const EVIDENCE_STATE_SET = new Set<string>(NODE_CAPABILITY_EVIDENCE_STATES);
 const EVIDENCE_SOURCE_SET = new Set<string>(NODE_CAPABILITY_EVIDENCE_SOURCES);
 const UNIT_SET = new Set<string>(NODE_CAPABILITY_UNITS);
+
+type RegistryEntry = { pattern: RegExp; definition: NodeCapabilityKeyDefinition };
+const ID_SEGMENT = '[a-z0-9][a-z0-9_-]{0,63}';
+const CAPABILITY_KEY_REGISTRY: readonly RegistryEntry[] = [
+  // Platform, locality and trust-zone declarations.
+  { pattern: /^platform\.os$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^platform\.release$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^platform\.architecture$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^node\.locality$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^node\.trust_zone$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  // CPU and memory capacity versus live utilization.
+  { pattern: /^cpu\.model$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^cpu\.logical_cores$/, definition: { valueType: 'number', unit: 'cores', temporalClass: 'static' } },
+  { pattern: /^cpu\.load_average_(?:1m|5m|15m)(?:_per_core)?$/, definition: { valueType: 'number', unit: 'load_average', temporalClass: 'dynamic' } },
+  { pattern: /^memory\.total_bytes$/, definition: { valueType: 'number', unit: 'bytes', temporalClass: 'static' } },
+  { pattern: /^memory\.(?:available|free|used)_bytes$/, definition: { valueType: 'number', unit: 'bytes', temporalClass: 'dynamic' } },
+  { pattern: /^memory\.used_percent$/, definition: { valueType: 'number', unit: 'percent', temporalClass: 'dynamic' } },
+  // GPU devices and accelerator APIs.
+  { pattern: /^gpu\.present$/, definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^gpu\\.vendor\\.${ID_SEGMENT}\\.supported$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^gpu\\.device\\.${ID_SEGMENT}\\.(?:vendor|name)$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^gpu\\.device\\.${ID_SEGMENT}\\.memory_total_bytes$`), definition: { valueType: 'number', unit: 'bytes', temporalClass: 'static' } },
+  { pattern: new RegExp(`^gpu\\.device\\.${ID_SEGMENT}\\.memory_available_bytes$`), definition: { valueType: 'number', unit: 'bytes', temporalClass: 'dynamic' } },
+  { pattern: new RegExp(`^gpu\\.device\\.${ID_SEGMENT}\\.utilization_percent$`), definition: { valueType: 'number', unit: 'percent', temporalClass: 'dynamic' } },
+  { pattern: /^accelerator\.apis\.available$/, definition: { valueType: 'string_list', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^accelerator\\.api\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  // Operating-system runtimes, models and backend declarations/health.
+  { pattern: new RegExp(`^runtime\\.${ID_SEGMENT}\\.version$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^runtime\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^backend\\.${ID_SEGMENT}\\.declared$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^backend\\.${ID_SEGMENT}\\.health$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
+  { pattern: new RegExp(`^backend\\.${ID_SEGMENT}\\.latency_ms$`), definition: { valueType: 'number', unit: 'milliseconds', temporalClass: 'dynamic' } },
+  { pattern: new RegExp(`^model\\.${ID_SEGMENT}\\.declared$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^model\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'dynamic' } },
+  // Worker adapters/roles, slots and executable/tool inventory.
+  { pattern: new RegExp(`^worker\\.adapter\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.enabled$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.readiness$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
+  { pattern: /^worker\.slots\.(?:model|tool)\.(?:active|limit)$/, definition: { valueType: 'number', unit: 'count', temporalClass: 'dynamic' } },
+  { pattern: /^worker\.queue\.(?:depth|limit)$/, definition: { valueType: 'number', unit: 'count', temporalClass: 'dynamic' } },
+  { pattern: new RegExp(`^tool\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^tool\\.${ID_SEGMENT}\\.version$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^tool\\.${ID_SEGMENT}\\.capabilities$`), definition: { valueType: 'string_list', unit: 'none', temporalClass: 'static' } },
+  // Storage, network policy and transient system pressure.
+  { pattern: /^storage\.total_bytes$/, definition: { valueType: 'number', unit: 'bytes', temporalClass: 'static' } },
+  { pattern: /^storage\.available_bytes$/, definition: { valueType: 'number', unit: 'bytes', temporalClass: 'dynamic' } },
+  { pattern: /^storage\.used_percent$/, definition: { valueType: 'number', unit: 'percent', temporalClass: 'dynamic' } },
+  { pattern: /^storage\.pressure_level$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
+  { pattern: /^network\.policy$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^network\.private_access$/, definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^network\.reachable$/, definition: { valueType: 'boolean', unit: 'none', temporalClass: 'dynamic' } },
+  { pattern: /^system\.temperature_celsius$/, definition: { valueType: 'number', unit: 'celsius', temporalClass: 'dynamic' } },
+  { pattern: /^system\.pressure_level$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
+];
+
+/** Resolve a namespaced key to its single canonical value type, unit and temporal class. */
+export function getNodeCapabilityKeyDefinition(key: string): NodeCapabilityKeyDefinition | null {
+  if (typeof key !== 'string' || !SAFE_CAPABILITY_KEY.test(key)) return null;
+  const definition = CAPABILITY_KEY_REGISTRY.find((entry) => entry.pattern.test(key))?.definition;
+  return definition ? Object.freeze({ ...definition }) : null;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -122,8 +185,9 @@ export function validateNodeCapabilitySnapshotV1(value: unknown): value is NodeC
     const key = factValue['key'];
     if (typeof key !== 'string' || !SAFE_CAPABILITY_KEY.test(key) || seen.has(key)) return false;
     seen.add(key);
-    if (factValue['temporalClass'] !== 'static' && factValue['temporalClass'] !== 'dynamic') return false;
-    if (factValue['unit'] !== undefined && (typeof factValue['unit'] !== 'string' || !UNIT_SET.has(factValue['unit']))) return false;
+    const definition = getNodeCapabilityKeyDefinition(key);
+    if (!definition || factValue['temporalClass'] !== definition.temporalClass
+      || factValue['unit'] !== definition.unit || !UNIT_SET.has(String(factValue['unit']))) return false;
 
     const evidence = factValue['evidence'];
     if (!isRecord(evidence) || !hasOnlyKeys(evidence, ['state', 'source', 'observedAt', 'expiresAt', 'reasonCode'])
@@ -144,7 +208,14 @@ export function validateNodeCapabilitySnapshotV1(value: unknown): value is NodeC
     if (state !== 'unknown' && state !== 'unsupported'
       && (factValue['value'] === undefined || !isCapabilityValue(factValue['value']))) return false;
     if (factValue['value'] !== undefined && !isCapabilityValue(factValue['value'])) return false;
-    if (typeof factValue['value'] === 'number' && factValue['unit'] === undefined) return false;
+    const capabilityValue = factValue['value'];
+    if (capabilityValue !== undefined) {
+      const typeMatches = definition.valueType === 'string' ? typeof capabilityValue === 'string'
+        : definition.valueType === 'number' ? typeof capabilityValue === 'number'
+        : definition.valueType === 'boolean' ? typeof capabilityValue === 'boolean'
+        : Array.isArray(capabilityValue) && capabilityValue.every((item) => typeof item === 'string');
+      if (!typeMatches) return false;
+    }
   }
   return true;
 }

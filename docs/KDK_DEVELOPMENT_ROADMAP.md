@@ -770,7 +770,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 - [x] **P13.7.1 — Snapshot contract:** define the versioned `NodeCapabilitySnapshotV1` contract with node identity, schema version, producer/probe version, collection time, expiry/freshness, evidence source and per-capability verification state.
 - [x] **P13.7.2 — Static and dynamic classes:** separate relatively static capabilities from dynamic observations. Static examples: OS, architecture, CPU model/count, installed runtimes, GPU devices, supported accelerator APIs, installed tools and versions, available Worker adapters, local model/backend declarations. Dynamic examples: available CPU/memory/GPU memory, queue/slot pressure, backend health, free storage, thermal/resource pressure and transient device availability.
-- [ ] **P13.7.3 — Namespaced typed keys and units:** use namespaced, typed capability keys and normalized units. Cover CPU/architecture, memory, GPU/accelerator, OS/runtime, model/backend, Worker/Role, executable/tool versions, storage, network policy, locality and trust-zone attributes.
+- [x] **P13.7.3 — Namespaced typed keys and units:** use namespaced, typed capability keys and normalized units. Cover CPU/architecture, memory, GPU/accelerator, OS/runtime, model/backend, Worker/Role, executable/tool versions, storage, network policy, locality and trust-zone attributes.
 - [ ] **P13.7.4 — Evidence semantics:** represent evidence explicitly as `declared`, `probed`, `verified`, `unsupported` or `unknown`; include source, observed time and expiry. A declared capability must not be represented as runtime-verified.
 - [ ] **P13.7.5 — Requirement language:** define a query/requirement language with hard requirements and soft preferences. Hard requirements control eligibility; soft preferences rank only eligible candidates.
 - [ ] **P13.7.6 — Normalize existing sources:** reuse and normalize existing ResourceProfile, WorkerHealth, storage snapshots, backend health/model checks, tool discovery and federation metadata. Do not create a parallel resource inventory or duplicate probes without a clear gap.
@@ -780,6 +780,16 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 - [ ] **P13.7.10 — Permission separation:** keep capability separate from permission: a GPU, tool, model or network capability does not grant an Agent permission to use it. Existing RoleRegistry, permission tiers, data policy and Sandbox enforcement remain authoritative.
 - [ ] **P13.7.11 — Deterministic matching:** add deterministic matching and explainability: eligible nodes, rejected candidates, hard requirement failures, unknown evidence, soft preference score and final selection reasons.
 - [ ] **P13.7.12 — Compatibility and security tests:** add schema compatibility, freshness, malformed telemetry, legacy peer, platform-specific probe and security regression tests across available nodes. Windows-specific evidence remains blocked until a Windows test node is available.
+
+#### P13.7.3 — Namespaced typed capability keys and normalized units
+
+**Implementation notes:** Added a closed capability-key registry with typed definitions (`string`, `number`, `boolean`, `string_list`), required canonical units, and required temporal class for every registered key. The registry covers platform/architecture, CPU, memory, GPU device/vendor, accelerator APIs, OS runtimes, model/backend declarations and health, Worker adapters/roles/slots/queues, executable/tool availability and versions, storage capacity/availability, network policy/reachability, locality, trust zone, and system pressure/temperature. Numeric facts require their exact dimension (`bytes`, `cores`, `count`, `percent`, `milliseconds`, `load_average`, `celsius`, etc.); non-numeric facts use `none`. Validation rejects unregistered keys, type/unit/class mismatches, and missing units. Registry lookup returns an immutable copy so consumers cannot mutate validation semantics. Existing bounds and evidence validation remain in force.
+
+**Changed files:** `dispatcher/core/node-capabilities.ts`, `tests/unit/node-capabilities.test.ts`, and this roadmap.
+
+**Verification:** `npm run typecheck` passed; `npm run build` passed; focused NodeCapabilitySnapshot tests passed (11 tests); full `npm test` passed (457 aggregated cases: 455 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added a closed namespaced capability-key registry with fixed types, units and temporal classes across the required node capability domains.
 
 #### P13.7.2 — Static inventory and dynamic observation separation
 

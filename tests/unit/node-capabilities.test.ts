@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   isNodeCapabilityFactFresh,
   isNodeCapabilitySnapshotFresh,
+  getNodeCapabilityKeyDefinition,
   MAX_DYNAMIC_CAPABILITY_TTL_MS,
   MAX_NODE_CAPABILITY_FACTS,
   MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS,
@@ -20,10 +21,10 @@ function validSnapshot(): NodeCapabilitySnapshotV1 {
     collectedAt, expiresAt, freshnessTtlMs: 5 * 60_000,
     capabilities: [
       { key: 'cpu.logical_cores', temporalClass: 'static', value: 16, unit: 'cores', evidence: { state: 'probed', source: 'node_probe', observedAt: collectedAt, expiresAt } },
-      { key: 'runtime.node.version', temporalClass: 'static', value: '22.23.0', evidence: { state: 'verified', source: 'verification_probe', observedAt: collectedAt, expiresAt } },
-      { key: 'gpu.nvidia.available', temporalClass: 'static', value: true, evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } },
-      { key: 'gpu.nvidia.memory_bytes', temporalClass: 'dynamic', evidence: { state: 'unknown', source: 'node_probe', observedAt: collectedAt, expiresAt, reasonCode: 'telemetry_unavailable' } },
-      { key: 'gpu.amd.supported', temporalClass: 'static', evidence: { state: 'unsupported', source: 'node_probe', observedAt: collectedAt, expiresAt, reasonCode: 'device_not_detected' } },
+      { key: 'runtime.node.version', temporalClass: 'static', value: '22.23.0', unit: 'none', evidence: { state: 'verified', source: 'verification_probe', observedAt: collectedAt, expiresAt } },
+      { key: 'gpu.present', temporalClass: 'static', value: true, unit: 'none', evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } },
+      { key: 'gpu.device.nvidia0.memory_available_bytes', temporalClass: 'dynamic', unit: 'bytes', evidence: { state: 'unknown', source: 'node_probe', observedAt: collectedAt, expiresAt, reasonCode: 'telemetry_unavailable' } },
+      { key: 'gpu.vendor.amd.supported', temporalClass: 'static', unit: 'none', evidence: { state: 'unsupported', source: 'node_probe', observedAt: collectedAt, expiresAt, reasonCode: 'device_not_detected' } },
     ],
   };
 }
@@ -59,20 +60,20 @@ describe('NodeCapabilitySnapshotV1 contract', () => {
   it('bounds fact counts, TTL, strings and list values', () => {
     const tooMany = validSnapshot();
     tooMany.capabilities = Array.from({ length: MAX_NODE_CAPABILITY_FACTS + 1 }, (_, index) => ({
-      key: `tool.adapter_${index}.available`, temporalClass: 'static' as const, value: true,
+      key: `worker.adapter.adapter_${index}.available`, temporalClass: 'static' as const, value: true, unit: 'none' as const,
       evidence: { state: 'declared' as const, source: 'configuration' as const, observedAt: collectedAt, expiresAt },
     }));
     assert.equal(validateNodeCapabilitySnapshotV1(tooMany), false);
     const longTtl = validSnapshot(); longTtl.freshnessTtlMs = MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS + 1;
     assert.equal(validateNodeCapabilitySnapshotV1(longTtl), false);
     const longList = validSnapshot();
-    longList.capabilities[0] = { key: 'tool.adapters.available', temporalClass: 'static', value: Array.from({ length: 33 }, () => 'adapter'), evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } };
+    longList.capabilities[0] = { key: 'accelerator.apis.available', temporalClass: 'static', value: Array.from({ length: 33 }, () => 'adapter'), unit: 'none', evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } };
     assert.equal(validateNodeCapabilitySnapshotV1(longList), false);
   });
   it('rejects URL, credential-like strings and private absolute paths', () => {
     for (const unsafe of ['https://private.internal', 'Bearer token=abc', '/var/tmp/private-data', 'C:\\Users\\name\\private']) {
       const snapshot = validSnapshot();
-      snapshot.capabilities[0] = { key: 'host.runtime.label', temporalClass: 'static', value: unsafe, evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } };
+      snapshot.capabilities[0] = { key: 'runtime.node.version', temporalClass: 'static', value: unsafe, unit: 'none', evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } };
       assert.equal(validateNodeCapabilitySnapshotV1(snapshot), false, unsafe);
     }
   });
@@ -90,7 +91,7 @@ describe('NodeCapabilitySnapshotV1 contract', () => {
     assert.equal(validateNodeCapabilitySnapshotV1(snapshot), true);
     assert.equal(isNodeCapabilitySnapshotFresh(snapshot, now), true);
     assert.equal(isNodeCapabilityFactFresh(snapshot, 'cpu.logical_cores', now), true);
-    assert.equal(isNodeCapabilityFactFresh(snapshot, 'gpu.nvidia.memory_bytes', now), false);
+    assert.equal(isNodeCapabilityFactFresh(snapshot, 'gpu.device.nvidia0.memory_available_bytes', now), false);
   });
 
   it('caps dynamic observation TTL independently of the longer snapshot envelope', () => {
@@ -101,6 +102,46 @@ describe('NodeCapabilitySnapshotV1 contract', () => {
     const dynamic = snapshot.capabilities.find((fact) => fact.temporalClass === 'dynamic')!;
     dynamic.evidence.expiresAt = new Date(Date.parse(collectedAt) + MAX_DYNAMIC_CAPABILITY_TTL_MS + 1).toISOString();
     assert.equal(validateNodeCapabilitySnapshotV1(snapshot), false);
+  });
+
+  it('covers all required capability namespaces with stable canonical types and units', () => {
+    const examples = [
+      ['platform.os', 'string', 'none', 'static'],
+      ['platform.architecture', 'string', 'none', 'static'],
+      ['cpu.logical_cores', 'number', 'cores', 'static'],
+      ['memory.available_bytes', 'number', 'bytes', 'dynamic'],
+      ['gpu.device.nvidia0.utilization_percent', 'number', 'percent', 'dynamic'],
+      ['accelerator.api.cuda.available', 'boolean', 'none', 'static'],
+      ['runtime.node.version', 'string', 'none', 'static'],
+      ['backend.llamacpp.health', 'string', 'none', 'dynamic'],
+      ['model.qwen.declared', 'boolean', 'none', 'static'],
+      ['worker.adapter.pi_worker.available', 'boolean', 'none', 'static'],
+      ['worker.role.general_tool_runner.readiness', 'string', 'none', 'dynamic'],
+      ['tool.git.version', 'string', 'none', 'static'],
+      ['storage.available_bytes', 'number', 'bytes', 'dynamic'],
+      ['network.policy', 'string', 'none', 'static'],
+      ['node.locality', 'string', 'none', 'static'],
+      ['node.trust_zone', 'string', 'none', 'static'],
+    ] as const;
+    for (const [key, valueType, unit, temporalClass] of examples) {
+      const definition = getNodeCapabilityKeyDefinition(key);
+      assert.deepEqual(definition, { valueType, unit, temporalClass }, key);
+    }
+  });
+
+  it('rejects unregistered keys, wrong value types, units and temporal classes', () => {
+    const base = validSnapshot();
+    base.capabilities[0]!.unit = 'bytes';
+    assert.equal(validateNodeCapabilitySnapshotV1(base), false);
+    const wrongType = validSnapshot();
+    wrongType.capabilities[0]!.value = 'sixteen';
+    assert.equal(validateNodeCapabilitySnapshotV1(wrongType), false);
+    const wrongClass = validSnapshot();
+    wrongClass.capabilities[0]!.temporalClass = 'dynamic';
+    assert.equal(validateNodeCapabilitySnapshotV1(wrongClass), false);
+    const unknownKey = validSnapshot();
+    unknownKey.capabilities[0]!.key = 'custom.unregistered';
+    assert.equal(validateNodeCapabilitySnapshotV1(unknownKey), false);
   });
 
 });
