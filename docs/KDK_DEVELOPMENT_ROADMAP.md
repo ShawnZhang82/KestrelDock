@@ -312,8 +312,6 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; `node --test dist/tests/integration/remote-federation.test.js` passed (7 passed, 0 failed); focused dispatcher integration passed (8 passed, 1 platform-specific skip); full `npm test` passed (368 aggregated cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
-**Known durability limitation:** StateStore currently configures `PRAGMA synchronous=NORMAL`. P13.3.8 validates recovery after an abrupt process SIGKILL with committed WAL contents, but this does not prove survival of host power loss, storage-controller cache loss or filesystem corruption. No such platform-level fault injection was performed; no power-loss durability guarantee is claimed.
-
 #### P13.3.2 — Trace-indexed cross-run event retrieval
 
 - [x] Add a SQLite expression index over `audit_context.traceId`; preserve `task_events` as the authoritative append-only journal.
@@ -406,6 +404,8 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 **Changed files:** `tests/integration/state-store.test.ts` and this roadmap.
 
 **Verification:** `npm run typecheck` and `npm run build` passed; focused StateStore integration suite passed, including an isolated writer process terminated with SIGKILL while the SQLite WAL remained; recovery verified task status, indexed trace metadata, unique trace event IDs/context, single artifact metadata event, artifact size/checksum and exact artifact bytes; full `npm test` passed (375 aggregated cases: 373 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Known durability limitation:** StateStore currently configures `PRAGMA synchronous=NORMAL`. P13.3.8 validates recovery after an abrupt process SIGKILL with committed WAL contents, but this does not prove survival of host power loss, storage-controller cache loss or filesystem corruption. No such platform-level fault injection was performed; no power-loss durability guarantee is claimed.
 
 ### P13.4 — Complete P12.4 unified metrics
 
