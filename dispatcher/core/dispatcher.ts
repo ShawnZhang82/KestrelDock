@@ -2223,7 +2223,10 @@ export class KestrelDockDispatcher {
     return { ...record, spec, execution: parseAgentWorkflowResult(record.resultJson) };
   }
 
-  public createAgentWorkflow(rawSpec: unknown): ReturnType<KestrelDockDispatcher['getAgentWorkflow']> {
+  public createAgentWorkflow(
+    rawSpec: unknown,
+    auditContext?: Partial<TaskAuditContext>,
+  ): ReturnType<KestrelDockDispatcher['getAgentWorkflow']> {
     const parsed = AgentWorkflowSpecSchema.safeParse(rawSpec);
     if (!parsed.success) {
       throw new PolicyViolationError('invalid_agent_workflow', 'Agent workflow specification failed schema validation');
@@ -2237,6 +2240,7 @@ export class KestrelDockDispatcher {
     this.stateStore.createAgentWorkflow({
       workflowId,
       batchId,
+      tenantId: getTenantFilterForPrincipal(auditContext) ?? null,
       spec: { ...parsed.data },
       result: initial as unknown as Record<string, unknown>,
       maxParallel: parsed.data.max_parallel,
@@ -2251,23 +2255,24 @@ export class KestrelDockDispatcher {
     return this.getAgentWorkflow(workflowId);
   }
 
-  public getAgentWorkflow(workflowId: string): (AgentWorkflowRecord & {
+  public getAgentWorkflow(workflowId: string, tenantId?: string): (AgentWorkflowRecord & {
     spec: AgentWorkflowSpec | null;
     execution: AgentWorkflowExecutionResult | null;
   }) | null {
     const record = this.stateStore.getAgentWorkflow(workflowId);
-    return record ? this.toAgentWorkflowView(record) : null;
+    if (!record || (tenantId !== undefined && record.tenantId !== tenantId)) return null;
+    return this.toAgentWorkflowView(record);
   }
 
-  public listAgentWorkflows(limit = 50): Array<AgentWorkflowRecord & {
+  public listAgentWorkflows(limit = 50, tenantId?: string): Array<AgentWorkflowRecord & {
     spec: AgentWorkflowSpec | null;
     execution: AgentWorkflowExecutionResult | null;
   }> {
-    return this.stateStore.listAgentWorkflows(limit).map((record) => this.toAgentWorkflowView(record));
+    return this.stateStore.listAgentWorkflows(limit, tenantId).map((record) => this.toAgentWorkflowView(record));
   }
 
-  public getAgentWorkflowEvents(workflowId: string, limit = 100, afterId = 0) {
-    if (!this.stateStore.getAgentWorkflow(workflowId)) return null;
+  public getAgentWorkflowEvents(workflowId: string, limit = 100, afterId = 0, tenantId?: string) {
+    if (!this.getAgentWorkflow(workflowId, tenantId)) return null;
     const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
     const fetched = this.stateStore.getAgentWorkflowEvents(workflowId, safeLimit + 1, afterId);
     const events = fetched.slice(0, safeLimit);
@@ -2280,7 +2285,8 @@ export class KestrelDockDispatcher {
     };
   }
 
-  public async waitForAgentWorkflow(workflowId: string, timeoutSeconds = 25) {
+  public async waitForAgentWorkflow(workflowId: string, timeoutSeconds = 25, tenantId?: string) {
+    if (!this.getAgentWorkflow(workflowId, tenantId)) return null;
     const running = this.activeAgentWorkflowRuns.get(workflowId);
     const bounded = Math.max(0, Math.min(300, Number.isFinite(timeoutSeconds) ? timeoutSeconds : 25));
     if (running && bounded > 0) {
@@ -2297,10 +2303,11 @@ export class KestrelDockDispatcher {
         if (timer) clearTimeout(timer);
       }
     }
-    return this.getAgentWorkflow(workflowId);
+    return this.getAgentWorkflow(workflowId, tenantId);
   }
 
-  public resumeAgentWorkflow(workflowId: string) {
+  public resumeAgentWorkflow(workflowId: string, tenantId?: string) {
+    if (!this.getAgentWorkflow(workflowId, tenantId)) return null;
     const record = this.stateStore.getAgentWorkflow(workflowId);
     if (!record) return null;
     if (record.status !== 'partial') {
@@ -2316,13 +2323,14 @@ export class KestrelDockDispatcher {
       replayExistingChildren: false,
     });
     this.launchAgentWorkflowRun(workflowId);
-    return this.getAgentWorkflow(workflowId);
+    return this.getAgentWorkflow(workflowId, tenantId);
   }
 
-  public async cancelAgentWorkflow(workflowId: string) {
+  public async cancelAgentWorkflow(workflowId: string, tenantId?: string) {
+    if (!this.getAgentWorkflow(workflowId, tenantId)) return null;
     const record = this.stateStore.getAgentWorkflow(workflowId);
     if (!record) return null;
-    if (['succeeded', 'failed', 'cancelled'].includes(record.status)) return this.getAgentWorkflow(workflowId);
+    if (['succeeded', 'failed', 'cancelled'].includes(record.status)) return this.getAgentWorkflow(workflowId, tenantId);
     this.cancelledAgentWorkflows.add(workflowId);
     const view = this.toAgentWorkflowView(record);
     const execution: AgentWorkflowExecutionResult = view.execution ?? {
@@ -2594,6 +2602,7 @@ export class KestrelDockDispatcher {
             auditContext: {
               initiator: 'system',
               initiatorId: 'agent-workflow',
+              tenantId: record.tenantId,
               originNodeId: this.nodeFederation.localNodeId,
               parentRunId: null,
               workflowId,

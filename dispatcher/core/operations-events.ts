@@ -67,6 +67,8 @@ export interface OperationsEventQuery {
   runId?: string;
   nodeId?: string;
   traceId?: string;
+  /** Exact persisted Tenant owner; null selects platform/unowned events. */
+  tenantId?: string | null;
   since?: string;
   until?: string;
 }

@@ -108,7 +108,7 @@ describe('StateStore operation proposal approval persistence', () => {
       nodeId: 'node-proposal-01', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
       currentLimit: 2, currentOverride: null, active: 2, queued: 1,
     });
-    store.registerOperationProposals([proposal], 'operator_request');
+    store.registerOperationProposals([proposal], 'operator_request', 'tenant-runbook-a');
     const fingerprint = fingerprintOperationProposal(proposal)!;
     const approved = store.approveOperationProposal(proposal.id, fingerprint, 'kdk_client_approver_01', '1.0.0');
     assert.equal(approved?.status, 'approved');
@@ -120,6 +120,11 @@ describe('StateStore operation proposal approval persistence', () => {
     const begun = store.beginOperationRunbookExecution(input);
     assert.equal(begun.created, true);
     assert.equal(begun.record.status, 'pending');
+    assert.equal(begun.record.tenantId, 'tenant-runbook-a', 'execution inherits its Proposal owner');
+    assert.equal(store.getOperationRunbookExecution(proposal.id, fingerprint, 'tenant-runbook-b'), null);
+    assert.equal(store.getOperationRunbookExecution(proposal.id, fingerprint, 'tenant-runbook-a')?.tenantId, 'tenant-runbook-a');
+    assert.equal(store.listOperationRunbookExecutions(100, 'tenant-runbook-b').length, 0);
+    assert.equal(store.listOperationRunbookExecutions(100, 'tenant-runbook-a').length, 1);
     const duplicate = store.beginOperationRunbookExecution({ ...input, executedBy: 'kdk_client_executor_02' });
     assert.equal(duplicate.created, false);
     assert.equal(store.listOperationRunbookExecutions().filter((entry) => entry.status === 'pending').length, 1);
@@ -207,5 +212,24 @@ describe('StateStore operation proposal approval persistence', () => {
     assert.equal(store.approveOperationProposal(expired.id, fingerprint, 'kdk_client_operator_01', '1.0.0'), null);
     assert.deepEqual(store.listOperationProposals(), []);
     assert.equal(store.getOperationProposal(expired.id)?.status, 'expired');
+  });
+});
+
+
+describe('StateStore operation proposal Tenant ownership', () => {
+  it('filters proposals by persisted Tenant owner and rejects cross-Tenant owner reassignment', () => {
+    const store = fixture();
+    const proposal = createProposal();
+    assert.equal(store.registerOperationProposals([proposal], 'scaling_recommendation', 'tenant-ops-a'), 1);
+    const owned = store.getOperationProposal(proposal.id, 'tenant-ops-a');
+    assert.equal(owned?.tenantId, 'tenant-ops-a');
+    assert.equal(store.getOperationProposal(proposal.id, 'tenant-ops-b'), null);
+    assert.equal(store.listOperationProposals(100, new Date().toISOString(), 'tenant-ops-a').length, 1);
+    assert.equal(store.listOperationProposals(100, new Date().toISOString(), 'tenant-ops-b').length, 0);
+    assert.throws(
+      () => store.registerOperationProposals([proposal], 'scaling_recommendation', 'tenant-ops-b'),
+      /owner cannot be changed across Tenant scopes/,
+    );
+    assert.equal(store.getOperationProposal(proposal.id, 'tenant-ops-a')?.tenantId, 'tenant-ops-a');
   });
 });

@@ -45,6 +45,7 @@ const OPERATIONS_EVENT_TYPE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_]*)+$/;
 const OPERATIONS_EVENT_ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export interface StoredOperationProposal {
+  tenantId?: string | null;
   proposal: OperationProposalV1;
   fingerprint: string;
   status: 'proposed' | 'approved' | 'superseded' | 'expired';
@@ -56,6 +57,7 @@ export interface StoredOperationProposal {
 export type OperationRunbookExecutionStatus = 'pending' | 'applied' | 'rolled_back' | 'failed';
 
 export interface OperationRunbookExecutionRecord {
+  tenantId?: string | null;
   executionId: string;
   proposalId: string;
   fingerprint: string;
@@ -202,6 +204,7 @@ export interface AgentRegistryAuditEvent extends AgentRegistryAuditEventInput {
 export interface CreateAgentWorkflowInput {
   workflowId: string;
   batchId: string;
+  tenantId?: string | null;
   spec: Record<string, unknown>;
   result?: Record<string, unknown> | null;
   maxParallel: number;
@@ -335,6 +338,7 @@ function mapRow(row: RawTaskRow): TaskRecord {
 interface RawAgentWorkflowRow {
   workflow_id: string;
   batch_id: string;
+  tenant_id: string | null;
   status: string;
   spec_json: string;
   result_json: string | null;
@@ -349,6 +353,7 @@ function mapAgentWorkflowRow(row: RawAgentWorkflowRow): AgentWorkflowRecord {
   return {
     workflowId: row.workflow_id,
     batchId: row.batch_id,
+    tenantId: row.tenant_id ?? null,
     status: row.status as AgentWorkflowStatus,
     specJson: redactSensitiveJson(row.spec_json),
     resultJson: row.result_json ? redactSensitiveJson(row.result_json) : null,
@@ -495,6 +500,7 @@ export class StateStore {
 
       CREATE TABLE IF NOT EXISTS operations_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id TEXT,
         event_key TEXT NOT NULL UNIQUE,
         source_event_id INTEGER NOT NULL,
         source_event_type TEXT NOT NULL,
@@ -543,6 +549,7 @@ export class StateStore {
 
       CREATE TABLE IF NOT EXISTS operations_incidents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id TEXT,
         incident_key TEXT NOT NULL,
         title_code TEXT NOT NULL,
         category TEXT NOT NULL,
@@ -579,6 +586,7 @@ export class StateStore {
 
       CREATE TABLE IF NOT EXISTS operation_proposals (
         proposal_id TEXT PRIMARY KEY,
+        tenant_id TEXT,
         proposal_json TEXT NOT NULL,
         fingerprint TEXT NOT NULL,
         generated_at TEXT NOT NULL,
@@ -595,6 +603,7 @@ export class StateStore {
 
       CREATE TABLE IF NOT EXISTS operation_runbook_executions (
         execution_id TEXT PRIMARY KEY,
+        tenant_id TEXT,
         proposal_id TEXT NOT NULL,
         fingerprint TEXT NOT NULL,
         runbook_id TEXT NOT NULL CHECK (runbook_id = 'set_role_concurrency_limit'),
@@ -662,6 +671,7 @@ export class StateStore {
       CREATE TABLE IF NOT EXISTS agent_workflows (
         workflow_id TEXT PRIMARY KEY,
         batch_id TEXT NOT NULL,
+        tenant_id TEXT,
         status TEXT NOT NULL,
         spec_json TEXT NOT NULL,
         result_json TEXT,
@@ -724,6 +734,51 @@ export class StateStore {
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
       }
     }
+    // Operations resources share the authenticated Gateway Tenant boundary. Older rows
+    // remain platform/unowned unless a normalized event can be linked to a Task whose
+    // persisted audit context contains an explicit Tenant ID. Never infer ownership
+    // from event JSON or caller-controlled resource fields.
+    for (const table of ['operations_events', 'operations_incidents', 'operation_proposals', 'operation_runbook_executions']) {
+      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as unknown as Array<{ name: string }>;
+      if (!columns.some((column) => column.name === 'tenant_id')) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN tenant_id TEXT`);
+      }
+    }
+    this.db.exec(`
+      UPDATE operations_events
+      SET tenant_id = (
+        SELECT json_extract(tasks.audit_context_json, '$.tenantId')
+        FROM tasks WHERE tasks.run_id = operations_events.run_id
+          AND tasks.audit_context_json IS NOT NULL AND json_valid(tasks.audit_context_json)
+      )
+      WHERE tenant_id IS NULL AND run_id <> ''
+    `);
+    this.db.exec(`
+      UPDATE operations_incidents
+      SET tenant_id = (SELECT tenant_id FROM operations_events WHERE event_key = operations_incidents.first_event_key)
+      WHERE tenant_id IS NULL
+    `);
+    // Replace the old global active-incident uniqueness rule with separate platform
+    // and per-Tenant scopes. NULL remains a single platform namespace.
+    this.db.exec(`
+      DROP INDEX IF EXISTS idx_operations_incidents_active_key;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_incidents_active_platform_key
+        ON operations_incidents(incident_key) WHERE tenant_id IS NULL AND status IN ('open', 'acknowledged');
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_incidents_active_tenant_key
+        ON operations_incidents(tenant_id, incident_key) WHERE tenant_id IS NOT NULL AND status IN ('open', 'acknowledged');
+      CREATE INDEX IF NOT EXISTS idx_operations_events_tenant_id ON operations_events(tenant_id, id);
+      CREATE INDEX IF NOT EXISTS idx_operations_incidents_tenant_id ON operations_incidents(tenant_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operation_proposals_tenant_time ON operation_proposals(tenant_id, generated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_operation_runbook_executions_tenant_time ON operation_runbook_executions(tenant_id, started_at DESC);
+    `);
+
+    const workflowCols = this.db.prepare('PRAGMA table_info(agent_workflows)').all() as unknown as Array<{ name: string }>;
+    if (!workflowCols.some((column) => column.name === 'tenant_id')) {
+      this.db.exec('ALTER TABLE agent_workflows ADD COLUMN tenant_id TEXT');
+    }
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_agent_workflows_tenant_created
+      ON agent_workflows(tenant_id, created_at DESC, workflow_id DESC)`);
+
     // Backfill contexts from the previous schema only when their scope is unique.
     // Older batch dispatches could share one correlation across siblings; keep those
     // legacy rows unkeyed rather than retroactively merging distinct tasks.
@@ -1449,17 +1504,44 @@ export class StateStore {
     }
   }
 
+  private getOperationsTenantIdForRunId(runId: string | undefined): string | null {
+    if (!runId) return null;
+    try {
+      const row = this.db.prepare(`
+        SELECT json_extract(audit_context_json, '$.tenantId') AS tenant_id
+        FROM tasks WHERE run_id = ? AND audit_context_json IS NOT NULL AND json_valid(audit_context_json)
+      `).get(runId) as { tenant_id?: unknown } | undefined;
+      return typeof row?.tenant_id === 'string' && row.tenant_id.length > 0 ? row.tenant_id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private getOperationsTenantIdForEvent(event: OperationsEventV1): string | null {
+    const taskTenant = this.getOperationsTenantIdForRunId(event.runId);
+    if (taskTenant) return taskTenant;
+    // Operation audit events are keyed by the persisted proposal ID. Resolve their
+    // owner from the Proposal row rather than trusting event details or resource data.
+    if (event.resource.kind === 'system') {
+      const row = this.db.prepare('SELECT tenant_id FROM operation_proposals WHERE proposal_id = ?')
+        .get(event.resource.id) as { tenant_id?: string | null } | undefined;
+      return typeof row?.tenant_id === 'string' && row.tenant_id.length > 0 ? row.tenant_id : null;
+    }
+    return null;
+  }
+
   private insertOperationsEvent(event: OperationsEventV1): boolean {
     const validated = validateOperationsEventV1(event);
     if (!validated) throw new Error('Invalid OperationsEventV1; refusing to persist');
+    const tenantId = this.getOperationsTenantIdForEvent(validated);
     const result = this.db.prepare(`
       INSERT OR IGNORE INTO operations_events (
-        event_key, source_event_id, source_event_type, event_type, category, severity, source,
+        tenant_id, event_key, source_event_id, source_event_type, event_type, category, severity, source,
         occurred_at, occurred_at_ms, resource_kind, resource_id, run_id, node_id, trace_id,
         correlation_id, related_resources_json, details_json, event_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      validated.eventKey, validated.sourceEventId, validated.sourceEventType, validated.eventType,
+      tenantId, validated.eventKey, validated.sourceEventId, validated.sourceEventType, validated.eventType,
       validated.category, validated.severity, validated.source, validated.occurredAt,
       Date.parse(validated.occurredAt), validated.resource.kind, validated.resource.id,
       validated.runId ?? '', validated.nodeId, validated.traceId ?? null, validated.correlationId ?? null,
@@ -1469,7 +1551,7 @@ export class StateStore {
     if (inserted) {
       this.db.prepare('UPDATE operations_event_state SET next_source_event_id = MAX(next_source_event_id, ?) WHERE id = 1')
         .run(validated.sourceEventId + 1);
-      this.applyOperationsIncidentEvent(validated);
+      this.applyOperationsIncidentEvent(validated, tenantId);
     }
     return inserted;
   }
@@ -1550,7 +1632,7 @@ export class StateStore {
       for (const row of rows) {
         try {
           const event = validateOperationsEventV1(JSON.parse(row.event_json));
-          if (event) this.applyOperationsIncidentEvent(event);
+          if (event) this.applyOperationsIncidentEvent(event, this.getOperationsTenantIdForRunId(event.runId));
         } catch { /* malformed legacy rows are skipped; event journal remains canonical */ }
       }
       this.db.prepare('UPDATE operations_incident_state SET backfill_complete = 1 WHERE id = 1').run();
@@ -1625,14 +1707,14 @@ export class StateStore {
     return JSON.stringify([...evidence, this.incidentEvidence(event)].slice(-10));
   }
 
-  private applyOperationsIncidentEvent(event: OperationsEventV1): void {
+  private applyOperationsIncidentEvent(event: OperationsEventV1, tenantId: string | null): void {
     const action = classifyOperationsIncidentEvent(event);
     if (!action) return;
     const active = this.db.prepare(`
       SELECT * FROM operations_incidents
-      WHERE incident_key = ? AND status IN ('open', 'acknowledged')
+      WHERE incident_key = ? AND tenant_id IS ? AND status IN ('open', 'acknowledged')
       ORDER BY id DESC LIMIT 1
-    `).get(action.incidentKey) as Record<string, unknown> | undefined;
+    `).get(action.incidentKey, tenantId) as Record<string, unknown> | undefined;
     if (action.action === 'resolve') {
       if (!active) return;
       const evidenceJson = this.appendIncidentEvidence(String(active['evidence_json']), event);
@@ -1665,12 +1747,12 @@ export class StateStore {
     const evidenceJson = JSON.stringify([this.incidentEvidence(event)]);
     this.db.prepare(`
       INSERT INTO operations_incidents (
-        incident_key, title_code, category, severity, status, resource_kind, resource_id,
+        tenant_id, incident_key, title_code, category, severity, status, resource_kind, resource_id,
         run_id, node_id, trace_id, correlation_id, first_seen_at, last_seen_at,
         occurrence_count, first_event_key, last_event_key, evidence_json
-      ) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
     `).run(
-      action.incidentKey, action.titleCode, action.category, action.severity,
+      tenantId, action.incidentKey, action.titleCode, action.category, action.severity,
       action.resource.kind, action.resource.id, action.runId ?? '', action.nodeId,
       action.traceId ?? null, action.correlationId ?? null, event.occurredAt, event.occurredAt,
       event.eventKey, event.eventKey, evidenceJson,
@@ -1722,6 +1804,7 @@ export class StateStore {
       throw new Error('Stored operation proposal status is invalid');
     }
     return {
+      tenantId: typeof row['tenant_id'] === 'string' ? String(row['tenant_id']) : null,
       proposal,
       fingerprint,
       status: status as StoredOperationProposal['status'],
@@ -1731,26 +1814,27 @@ export class StateStore {
     };
   }
 
-  public registerOperationProposals(values: readonly unknown[], replaceSourceKind: OperationProposalSourceKind = 'scaling_recommendation'): number {
+  public registerOperationProposals(values: readonly unknown[], replaceSourceKind: OperationProposalSourceKind = 'scaling_recommendation', tenantId: string | null = null): number {
+    if (tenantId !== null && (typeof tenantId !== 'string' || !OPERATIONS_EVENT_SAFE_ID.test(tenantId))) throw new RangeError('Invalid operation proposal Tenant owner');
     if (!Array.isArray(values) || values.length > 100) throw new RangeError('Operation proposal batch must contain at most 100 items');
     const proposals = values.map((value) => validateOperationProposalV1(value));
     if (proposals.some((proposal) => !proposal)) throw new RangeError('Operation proposal batch contains an invalid proposal');
     this.db.exec('SAVEPOINT register_operation_proposals');
     try {
-      const pendingRows = this.db.prepare("SELECT proposal_id, proposal_json FROM operation_proposals WHERE status = 'proposed'").all() as unknown as Array<Record<string, unknown>>;
-      const supersede = this.db.prepare("UPDATE operation_proposals SET status = 'superseded' WHERE proposal_id = ? AND status = 'proposed'");
+      const pendingRows = this.db.prepare("SELECT proposal_id, proposal_json FROM operation_proposals WHERE status = 'proposed' AND tenant_id IS ?").all(tenantId) as unknown as Array<Record<string, unknown>>;
+      const supersede = this.db.prepare("UPDATE operation_proposals SET status = 'superseded' WHERE proposal_id = ? AND status = 'proposed' AND tenant_id IS ?");
       for (const row of pendingRows) {
         try {
           const parsed = JSON.parse(String(row['proposal_json'])) as { source?: { kind?: string } };
-          if (parsed.source?.kind === replaceSourceKind) supersede.run(String(row['proposal_id']));
+          if (parsed.source?.kind === replaceSourceKind) supersede.run(String(row['proposal_id']), tenantId);
         } catch {
-          supersede.run(String(row['proposal_id']));
+          supersede.run(String(row['proposal_id']), tenantId);
         }
       }
       const insert = this.db.prepare(`
         INSERT INTO operation_proposals (
-          proposal_id, proposal_json, fingerprint, generated_at, valid_until, status
-        ) VALUES (?, ?, ?, ?, ?, 'proposed')
+          proposal_id, tenant_id, proposal_json, fingerprint, generated_at, valid_until, status
+        ) VALUES (?, ?, ?, ?, ?, ?, 'proposed')
         ON CONFLICT(proposal_id) DO UPDATE SET
           proposal_json = excluded.proposal_json,
           fingerprint = excluded.fingerprint,
@@ -1768,14 +1852,16 @@ export class StateStore {
       for (const proposal of proposals as OperationProposalV1[]) {
         const fingerprint = fingerprintOperationProposal(proposal);
         if (!fingerprint) throw new Error('Unable to fingerprint validated operation proposal');
-        insert.run(proposal.id, JSON.stringify(proposal), fingerprint, proposal.generatedAt, proposal.validUntil);
+        const existing = this.db.prepare('SELECT tenant_id FROM operation_proposals WHERE proposal_id = ?').get(proposal.id) as { tenant_id?: string | null } | undefined;
+        if (existing && (existing.tenant_id ?? null) !== tenantId) throw new Error('Operation proposal owner cannot be changed across Tenant scopes');
+        insert.run(proposal.id, tenantId, JSON.stringify(proposal), fingerprint, proposal.generatedAt, proposal.validUntil);
       }
-      this.db.prepare("DELETE FROM operation_proposals WHERE status = 'superseded'").run();
+      this.db.prepare("DELETE FROM operation_proposals WHERE status = 'superseded' AND tenant_id IS ?").run(tenantId);
       this.db.prepare(`
-        DELETE FROM operation_proposals WHERE proposal_id IN (
-          SELECT proposal_id FROM operation_proposals ORDER BY generated_at DESC LIMIT -1 OFFSET 500
+        DELETE FROM operation_proposals WHERE tenant_id IS ? AND proposal_id IN (
+          SELECT proposal_id FROM operation_proposals WHERE tenant_id IS ? ORDER BY generated_at DESC LIMIT -1 OFFSET 500
         )
-      `).run();
+      `).run(tenantId, tenantId);
       this.db.exec('RELEASE SAVEPOINT register_operation_proposals');
       return proposals.length;
     } catch (error) {
@@ -1785,24 +1871,30 @@ export class StateStore {
     }
   }
 
-  public getOperationProposal(proposalId: string): StoredOperationProposal | null {
+  public getOperationProposal(proposalId: string, tenantId?: string | null): StoredOperationProposal | null {
     if (typeof proposalId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(proposalId)
       || proposalId.includes('..') || proposalId.includes('//')) throw new RangeError('Invalid operation proposal id');
-    const row = this.db.prepare('SELECT * FROM operation_proposals WHERE proposal_id = ?').get(proposalId) as Record<string, unknown> | undefined;
+    const row = (tenantId === undefined
+      ? this.db.prepare('SELECT * FROM operation_proposals WHERE proposal_id = ?').get(proposalId)
+      : this.db.prepare('SELECT * FROM operation_proposals WHERE proposal_id = ? AND tenant_id IS ?').get(proposalId, tenantId)) as Record<string, unknown> | undefined;
     return row ? this.parseOperationProposalRow(row) : null;
   }
 
-  public listOperationProposals(limit = 100, now = new Date().toISOString()): StoredOperationProposal[] {
+  public listOperationProposals(limit = 100, now = new Date().toISOString(), tenantId?: string | null): StoredOperationProposal[] {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
       || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(now) || !Number.isFinite(Date.parse(now))) {
       throw new RangeError('Invalid operation proposal list query');
     }
-    this.db.prepare(`UPDATE operation_proposals SET status = 'expired'
-      WHERE status IN ('proposed', 'approved') AND valid_until <= ?`).run(now);
-    const rows = this.db.prepare(`
-      SELECT * FROM operation_proposals WHERE status IN ('proposed', 'approved')
-      ORDER BY generated_at DESC LIMIT ?
-    `).all(limit) as unknown as Array<Record<string, unknown>>;
+    if (tenantId === undefined) {
+      this.db.prepare(`UPDATE operation_proposals SET status = 'expired'
+        WHERE status IN ('proposed', 'approved') AND valid_until <= ?`).run(now);
+    } else {
+      this.db.prepare(`UPDATE operation_proposals SET status = 'expired'
+        WHERE tenant_id IS ? AND status IN ('proposed', 'approved') AND valid_until <= ?`).run(tenantId, now);
+    }
+    const rows = (tenantId === undefined
+      ? this.db.prepare(`SELECT * FROM operation_proposals WHERE status IN ('proposed', 'approved') ORDER BY generated_at DESC LIMIT ?`).all(limit)
+      : this.db.prepare(`SELECT * FROM operation_proposals WHERE tenant_id IS ? AND status IN ('proposed', 'approved') ORDER BY generated_at DESC LIMIT ?`).all(tenantId, limit)) as unknown as Array<Record<string, unknown>>;
     return rows.map((row) => this.parseOperationProposalRow(row));
   }
 
@@ -1888,6 +1980,7 @@ export class StateStore {
       throw new Error('Stored operation runbook execution metadata failed validation');
     }
     return {
+      tenantId: typeof row['tenant_id'] === 'string' ? String(row['tenant_id']) : null,
       executionId, proposalId, fingerprint, runbookId: 'set_role_concurrency_limit', nodeId, roleKey,
       previousLimit, targetLimit, previousOverride, approvedBy, executedBy,
       status: status as OperationRunbookExecutionStatus, startedAt,
@@ -1898,17 +1991,19 @@ export class StateStore {
     };
   }
 
-  private getOperationRunbookExecutionById(executionId: string): OperationRunbookExecutionRecord | null {
-    const row = this.db.prepare('SELECT * FROM operation_runbook_executions WHERE execution_id = ?').get(executionId) as Record<string, unknown> | undefined;
+  private getOperationRunbookExecutionById(executionId: string, tenantId?: string | null): OperationRunbookExecutionRecord | null {
+    const row = (tenantId === undefined
+      ? this.db.prepare('SELECT * FROM operation_runbook_executions WHERE execution_id = ?').get(executionId)
+      : this.db.prepare('SELECT * FROM operation_runbook_executions WHERE execution_id = ? AND tenant_id IS ?').get(executionId, tenantId)) as Record<string, unknown> | undefined;
     return row ? this.parseOperationRunbookExecutionRow(row) : null;
   }
 
-  public getOperationRunbookExecution(proposalId: string, fingerprint: string): OperationRunbookExecutionRecord | null {
+  public getOperationRunbookExecution(proposalId: string, fingerprint: string, tenantId?: string | null): OperationRunbookExecutionRecord | null {
     if (typeof proposalId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(proposalId)
       || proposalId.includes('..') || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) {
       throw new RangeError('Invalid operation runbook execution key');
     }
-    return this.getOperationRunbookExecutionById(`${proposalId}:${fingerprint}`);
+    return this.getOperationRunbookExecutionById(`${proposalId}:${fingerprint}`, tenantId);
   }
 
   public beginOperationRunbookExecution(input: {
@@ -1953,11 +2048,11 @@ export class StateStore {
     const pendingCount = Number(pendingCountRow?.['count'] ?? 0);
     if (pendingCount >= MAX_PENDING_OPERATION_RUNBOOK_EXECUTIONS) throw new Error('Too many pending operation runbook executions');
     const insert = this.db.prepare(`INSERT INTO operation_runbook_executions (
-      execution_id, proposal_id, fingerprint, runbook_id, node_id, role_key, previous_limit,
+      execution_id, tenant_id, proposal_id, fingerprint, runbook_id, node_id, role_key, previous_limit,
       target_limit, previous_override, approved_by, executed_by, status, started_at
-    ) VALUES (?, ?, ?, 'set_role_concurrency_limit', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    ) VALUES (?, ?, ?, ?, 'set_role_concurrency_limit', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
     ON CONFLICT(proposal_id, fingerprint) DO NOTHING`).run(
-      executionId, input.proposalId, input.fingerprint, input.nodeId, input.roleKey,
+      executionId, stored.tenantId ?? null, input.proposalId, input.fingerprint, input.nodeId, input.roleKey,
       input.previousLimit, input.targetLimit, input.previousOverride, input.approvedBy, input.executedBy, startedAt,
     );
     const record = this.getOperationRunbookExecutionById(executionId);
@@ -1965,11 +2060,11 @@ export class StateStore {
     if (Number(insert.changes) === 1) {
       const terminalRetention = Math.max(0, MAX_OPERATION_RUNBOOK_EXECUTION_RECORDS - pendingCount - 1);
       this.db.prepare(`DELETE FROM operation_runbook_executions
-        WHERE status IN ('applied', 'rolled_back', 'failed') AND execution_id IN (
+        WHERE status IN ('applied', 'rolled_back', 'failed') AND tenant_id IS ? AND execution_id IN (
           SELECT execution_id FROM operation_runbook_executions
-          WHERE status IN ('applied', 'rolled_back', 'failed')
+          WHERE status IN ('applied', 'rolled_back', 'failed') AND tenant_id IS ?
           ORDER BY started_at DESC LIMIT -1 OFFSET ?
-        )`).run(terminalRetention);
+        )`).run(stored.tenantId ?? null, stored.tenantId ?? null, terminalRetention);
     }
     return { record, created: Number(insert.changes) === 1 };
   }
@@ -2005,15 +2100,19 @@ export class StateStore {
     return record?.status === 'rolled_back' ? record : null;
   }
 
-  public listOperationRunbookExecutions(limit = 100): OperationRunbookExecutionRecord[] {
+  public listOperationRunbookExecutions(limit = 100, tenantId?: string | null): OperationRunbookExecutionRecord[] {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError('Runbook execution limit must be from 1 to 100');
-    const rows = this.db.prepare('SELECT * FROM operation_runbook_executions ORDER BY started_at DESC LIMIT ?').all(limit) as unknown as Array<Record<string, unknown>>;
+    const rows = (tenantId === undefined
+      ? this.db.prepare('SELECT * FROM operation_runbook_executions ORDER BY started_at DESC LIMIT ?').all(limit)
+      : this.db.prepare('SELECT * FROM operation_runbook_executions WHERE tenant_id IS ? ORDER BY started_at DESC LIMIT ?').all(tenantId, limit)) as unknown as Array<Record<string, unknown>>;
     return rows.map((row) => this.parseOperationRunbookExecutionRow(row));
   }
 
-  public getOperationsIncident(id: number): OperationsIncidentV1 | null {
+  public getOperationsIncident(id: number, tenantId?: string | null): OperationsIncidentV1 | null {
     if (!Number.isSafeInteger(id) || id < 1) throw new RangeError('Operations incident id must be a positive safe integer');
-    const row = this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const row = (tenantId === undefined
+      ? this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id)
+      : this.db.prepare('SELECT * FROM operations_incidents WHERE id = ? AND tenant_id IS ?').get(id, tenantId)) as Record<string, unknown> | undefined;
     return row ? this.parseOperationsIncidentRow(row) : null;
   }
 
@@ -2024,6 +2123,8 @@ export class StateStore {
     if (!Number.isSafeInteger(afterId) || afterId < 0) throw new RangeError('Operations incident afterId must be a non-negative safe integer');
     const clauses = ['id > ?'];
     const params: Array<string | number> = [afterId];
+    if (query.tenantId === null) clauses.push('tenant_id IS NULL');
+    else if (typeof query.tenantId === 'string') { clauses.push('tenant_id = ?'); params.push(query.tenantId); }
     const enumFilters: Array<[keyof OperationsIncidentQuery, readonly string[], string]> = [
       ['status', OPERATIONS_INCIDENT_STATUSES, 'status'],
       ['category', OPERATIONS_EVENT_CATEGORIES, 'category'],
@@ -2055,14 +2156,16 @@ export class StateStore {
     return { items, nextAfterId: items.at(-1)?.id ?? afterId, hasMore };
   }
 
-  public acknowledgeOperationsIncident(id: number, actorId: string, at = new Date().toISOString()): OperationsIncidentV1 {
+  public acknowledgeOperationsIncident(id: number, actorId: string, at = new Date().toISOString(), tenantId?: string | null): OperationsIncidentV1 {
     if (!Number.isSafeInteger(id) || id < 1 || !OPERATIONS_EVENT_SAFE_ID.test(actorId)
       || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(at) || !Number.isFinite(Date.parse(at))) {
       throw new RangeError('Invalid operations incident acknowledgement');
     }
     this.db.exec('SAVEPOINT acknowledge_operations_incident');
     try {
-      const row = this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+      const row = (tenantId === undefined
+        ? this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id)
+        : this.db.prepare('SELECT * FROM operations_incidents WHERE id = ? AND tenant_id IS ?').get(id, tenantId)) as Record<string, unknown> | undefined;
       if (!row) throw new Error('Operations incident not found');
       if (row['status'] === 'resolved') throw new Error('Resolved operations incidents cannot be acknowledged');
       if (row['status'] === 'open') {
@@ -2070,7 +2173,7 @@ export class StateStore {
           .run(at, actorId, id);
       }
       this.db.exec('RELEASE SAVEPOINT acknowledge_operations_incident');
-      const incident = this.getOperationsIncident(id);
+      const incident = this.getOperationsIncident(id, tenantId);
       if (!incident) throw new Error('Operations incident disappeared after acknowledgement');
       return incident;
     } catch (error) {
@@ -2085,6 +2188,7 @@ export class StateStore {
     actorId: string,
     resolutionCode: OperationsIncidentResolutionCode,
     at = new Date().toISOString(),
+    tenantId?: string | null,
   ): OperationsIncidentV1 {
     if (!Number.isSafeInteger(id) || id < 1 || !OPERATIONS_EVENT_SAFE_ID.test(actorId)
       || !OPERATIONS_INCIDENT_RESOLUTION_CODES.includes(resolutionCode)
@@ -2093,7 +2197,9 @@ export class StateStore {
     }
     this.db.exec('SAVEPOINT resolve_operations_incident');
     try {
-      const row = this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+      const row = (tenantId === undefined
+        ? this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id)
+        : this.db.prepare('SELECT * FROM operations_incidents WHERE id = ? AND tenant_id IS ?').get(id, tenantId)) as Record<string, unknown> | undefined;
       if (!row) throw new Error('Operations incident not found');
       if (row['status'] === 'resolved') {
         if (row['resolution_code'] !== resolutionCode) throw new Error('Operations incident is already resolved with a different resolution');
@@ -2102,7 +2208,7 @@ export class StateStore {
           .run(at, actorId, resolutionCode, id);
       }
       this.db.exec('RELEASE SAVEPOINT resolve_operations_incident');
-      const incident = this.getOperationsIncident(id);
+      const incident = this.getOperationsIncident(id, tenantId);
       if (!incident) throw new Error('Operations incident disappeared after resolution');
       return incident;
     } catch (error) {
@@ -2118,9 +2224,11 @@ export class StateStore {
   }
 
   /** Bounded, ID-cursor query over the normalized local operations-event journal. */
-  public listLatestOperationsEvents(limit = 100): StoredOperationsEvent[] {
+  public listLatestOperationsEvents(limit = 100, tenantId?: string | null): StoredOperationsEvent[] {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('Latest operations event limit must be from 1 to 500');
-    const rows = this.db.prepare('SELECT id, event_json FROM operations_events ORDER BY id DESC LIMIT ?').all(limit) as unknown as Array<{ id: number; event_json: string }>;
+    const rows = (tenantId === undefined
+      ? this.db.prepare('SELECT id, event_json FROM operations_events ORDER BY id DESC LIMIT ?').all(limit)
+      : this.db.prepare('SELECT id, event_json FROM operations_events WHERE tenant_id IS ? ORDER BY id DESC LIMIT ?').all(tenantId, limit)) as unknown as Array<{ id: number; event_json: string }>;
     return rows.map((row) => {
       const event = validateOperationsEventV1(JSON.parse(row.event_json));
       if (!event) throw new Error(`Stored operations event ${row.id} failed schema validation`);
@@ -2135,6 +2243,8 @@ export class StateStore {
     if (!Number.isSafeInteger(afterId) || afterId < 0) throw new RangeError('Operations event afterId must be a non-negative safe integer');
     const clauses = ['id > ?'];
     const params: Array<string | number> = [afterId];
+    if (query.tenantId === null) clauses.push('tenant_id IS NULL');
+    else if (typeof query.tenantId === 'string') { clauses.push('tenant_id = ?'); params.push(query.tenantId); }
     const enumFilters: Array<[keyof OperationsEventQuery, readonly string[], string]> = [
       ['category', OPERATIONS_EVENT_CATEGORIES, 'category'],
       ['severity', OPERATIONS_EVENT_SEVERITIES, 'severity'],
@@ -2155,9 +2265,10 @@ export class StateStore {
     for (const [key, column] of stringFilters) {
       const value = query[key];
       if (value !== undefined) {
+        if (typeof value !== 'string') throw new RangeError(`Invalid operations event ${key}`);
         const valid = key === 'eventType'
-          ? typeof value === 'string' && OPERATIONS_EVENT_TYPE.test(value)
-          : typeof value === 'string' && OPERATIONS_EVENT_SAFE_ID.test(value);
+          ? OPERATIONS_EVENT_TYPE.test(value)
+          : OPERATIONS_EVENT_SAFE_ID.test(value);
         if (!valid) throw new RangeError(`Invalid operations event ${key}`);
         clauses.push(`${column} = ?`); params.push(value);
       }
@@ -2569,10 +2680,10 @@ export class StateStore {
     try {
       this.db.prepare(`
         INSERT INTO agent_workflows (
-          workflow_id, batch_id, status, spec_json, result_json, error_code,
+          workflow_id, batch_id, tenant_id, status, spec_json, result_json, error_code,
           max_parallel, created_at, updated_at, finished_at
-        ) VALUES (?, ?, 'queued', ?, ?, NULL, ?, ?, ?, NULL)
-      `).run(input.workflowId, input.batchId, specJson, resultJson, input.maxParallel, now, now);
+        ) VALUES (?, ?, ?, 'queued', ?, ?, NULL, ?, ?, ?, NULL)
+      `).run(input.workflowId, input.batchId, input.tenantId ?? null, specJson, resultJson, input.maxParallel, now, now);
       this.insertAgentWorkflowEvent(input.workflowId, 'workflow_created', {
         batchId: input.batchId,
         maxParallel: input.maxParallel,
@@ -2593,11 +2704,15 @@ export class StateStore {
     return row ? mapAgentWorkflowRow(row) : null;
   }
 
-  public listAgentWorkflows(limit = 50): AgentWorkflowRecord[] {
+  public listAgentWorkflows(limit = 50, tenantId?: string): AgentWorkflowRecord[] {
     const safeLimit = Math.max(1, Math.min(100, Math.floor(Number.isFinite(limit) ? limit : 50)));
-    const rows = this.db.prepare(
-      'SELECT * FROM agent_workflows ORDER BY created_at DESC, workflow_id DESC LIMIT ?',
-    ).all(safeLimit) as unknown as RawAgentWorkflowRow[];
+    const rows = tenantId === undefined
+      ? this.db.prepare(
+          'SELECT * FROM agent_workflows ORDER BY created_at DESC, workflow_id DESC LIMIT ?',
+        ).all(safeLimit) as unknown as RawAgentWorkflowRow[]
+      : this.db.prepare(
+          'SELECT * FROM agent_workflows WHERE tenant_id = ? ORDER BY created_at DESC, workflow_id DESC LIMIT ?',
+        ).all(tenantId, safeLimit) as unknown as RawAgentWorkflowRow[];
     return rows.map(mapAgentWorkflowRow);
   }
 

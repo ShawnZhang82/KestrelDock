@@ -434,11 +434,67 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     const teamAProjects = JSON.parse(teamAList.result.content[0]!.text) as { projects: Array<{ id: string }> };
     assert.equal(teamAProjects.projects.some((project) => project.id === 'legacy-unowned-project'), false);
 
-    for (const toolName of ['list_operations_incidents', 'list_operation_proposals', 'run_readonly_operation_runbook']) {
-      const deniedOps = await callMcpAs(teamAToken, toolName, { runbook_id: 'inspect_recent_operations' });
-      assert.equal(deniedOps.result.isError, true, `${toolName} must be platform-only until tenant ownership is implemented`);
-      assert.equal(JSON.parse(deniedOps.result.content[0]!.text).error.code, 'platform_operator_required');
+    for (const toolName of ['list_operations_incidents', 'list_operation_proposals']) {
+      const readableOps = await callMcpAs(teamAToken, toolName, { limit: 10 });
+      assert.notEqual(readableOps.result.isError, true, `${toolName} is owner-scoped and readable by its Tenant`);
     }
+    const deniedRunbook = await callMcpAs(teamAToken, 'run_readonly_operation_runbook', { runbook_id: 'inspect_recent_operations' });
+    assert.equal(deniedRunbook.result.isError, true, 'the global diagnostic runbook remains platform-only');
+    assert.equal(JSON.parse(deniedRunbook.result.content[0]!.text).error.code, 'platform_operator_required');
+    const workflowCreated = await callMcpAs(teamAToken, 'create_agent_workflow', {
+      spec: {
+        version: 1,
+        max_parallel: 1,
+        failure_policy: 'stop',
+        nodes: [{
+          id: 'scan',
+          agent_id: 'builtin:general/tool_runner',
+          task: 'Collect a repository snapshot',
+          inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+        }],
+      },
+    });
+    assert.notEqual(workflowCreated.result.isError, true);
+    const createdWorkflow = JSON.parse(workflowCreated.result.content[0]!.text) as {
+      workflowId: string; tenantId: string | null;
+    };
+    assert.equal(createdWorkflow.tenantId, teamA.tenant_id);
+
+    const ownWorkflowRead = await callMcpAs(teamAToken, 'get_agent_workflow', {
+      workflow_id: createdWorkflow.workflowId,
+    });
+    assert.notEqual(ownWorkflowRead.result.isError, true);
+    const ownWorkflowEvents = await callMcpAs(teamAToken, 'get_agent_workflow_events', {
+      workflow_id: createdWorkflow.workflowId,
+    });
+    assert.notEqual(ownWorkflowEvents.result.isError, true);
+    const crossTenantWorkflowRead = await callMcpAs(teamBToken, 'get_agent_workflow', {
+      workflow_id: createdWorkflow.workflowId,
+    });
+    assert.equal(crossTenantWorkflowRead.result.isError, true);
+    const crossTenantWorkflowEvents = await callMcpAs(teamBToken, 'get_agent_workflow_events', {
+      workflow_id: createdWorkflow.workflowId,
+    });
+    assert.equal(crossTenantWorkflowEvents.result.isError, true);
+    for (const [toolName, argumentsObj] of [
+      ['wait_for_agent_workflow', { workflow_id: createdWorkflow.workflowId, timeout_seconds: 0 }],
+      ['resume_agent_workflow', { workflow_id: createdWorkflow.workflowId }],
+      ['cancel_agent_workflow', { workflow_id: createdWorkflow.workflowId }],
+    ] as Array<[string, Record<string, unknown>]>) {
+      const deniedWorkflowAction = await callMcpAs(teamBToken, toolName, argumentsObj);
+      assert.equal(deniedWorkflowAction.result.isError, true, `${toolName} must conceal cross-Tenant workflow`);
+    }
+    const teamBWorkflowList = await callMcpAs(teamBToken, 'list_agent_workflows', { limit: 50 });
+    const teamBWorkflowIds = (JSON.parse(teamBWorkflowList.result.content[0]!.text) as {
+      workflows: Array<{ workflowId: string }>;
+    }).workflows.map((workflow) => workflow.workflowId);
+    assert.equal(teamBWorkflowIds.includes(createdWorkflow.workflowId), false);
+    const teamAWorkflowList = await callMcpAs(teamAToken, 'list_agent_workflows', { limit: 50 });
+    const teamAWorkflowIds = (JSON.parse(teamAWorkflowList.result.content[0]!.text) as {
+      workflows: Array<{ workflowId: string }>;
+    }).workflows.map((workflow) => workflow.workflowId);
+    assert.ok(teamAWorkflowIds.includes(createdWorkflow.workflowId));
+
     const tenantToolsResponse = await fetch(`${hubInfo.url}/mcp`, {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + teamAToken, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
@@ -447,11 +503,26 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     assert.equal(tenantToolsResponse.status, 200);
     const tenantTools = await tenantToolsResponse.json() as { result: { tools: Array<{ name: string }> } };
     const tenantToolNames = tenantTools.result.tools.map((tool) => tool.name);
-    assert.equal(tenantToolNames.includes('list_operations_incidents'), false);
-    assert.equal(tenantToolNames.includes('list_operation_proposals'), false);
+    assert.equal(tenantToolNames.includes('list_operations_incidents'), true);
+    assert.equal(tenantToolNames.includes('list_operation_proposals'), true);
     assert.equal(tenantToolNames.includes('approve_operation_proposal'), false);
     assert.equal(tenantToolNames.includes('assets_list'), true);
     assert.equal(tenantToolNames.includes('get_trace_timeline'), true);
+    for (const registryTool of [
+      'list_agents', 'get_agent_capability_profile', 'list_agent_versions', 'register_agent_version',
+      'activate_agent_version', 'rollback_agent_version', 'set_agent_rollout_policy',
+      'deprecate_agent_version', 'get_agent_registry_events', 'plan_agent_route', 'get_agent_quality_report',
+    ]) {
+      assert.equal(tenantToolNames.includes(registryTool), false, `${registryTool} is platform-scoped`);
+    }
+    assert.equal(tenantToolNames.includes('create_agent_workflow'), true);
+    assert.equal(tenantToolNames.includes('get_agent_workflow'), true);
+    assert.equal(tenantToolNames.includes('list_agent_workflows'), true);
+    for (const registryTool of ['list_agents', 'register_agent_version', 'activate_agent_version', 'get_agent_quality_report']) {
+      const deniedRegistryCall = await callMcpAs(teamAToken, registryTool, {});
+      assert.equal(deniedRegistryCall.result.isError, true, `${registryTool} direct call must be blocked`);
+      assert.equal(JSON.parse(deniedRegistryCall.result.content[0]!.text).error.code, 'platform_operator_required');
+    }
 
     const deleteOwn = await callMcpAs(teamAToken, 'manage_project', { action: 'delete', id: 'team-a-project' });
     assert.notEqual(deleteOwn.result.isError, true);
@@ -578,8 +649,7 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
       assert.ok(teamBAssets.items.some((asset) => asset.runId === teamBRunId));
       assert.equal(teamBAssets.items.some((asset) => asset.runId === teamARunId), false);
       const tenantIncidentAccess = await callApi('/api/incidents', { token: teamAToken });
-      assert.equal(tenantIncidentAccess.status, 403);
-      assert.equal(((await tenantIncidentAccess.json()) as { error: { code: string } }).error.code, 'platform_operator_required');
+      assert.equal(tenantIncidentAccess.status, 200, 'incident reads are allowed when filtered by persisted Tenant ownership');
       assert.equal((await callApi('/api/metrics', { token: teamBToken })).status, 403);
       assert.equal((await callApi('/api/nodes', { token: teamBToken })).status, 403);
 
@@ -757,6 +827,157 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
       assert.ok(platformIds.includes(teamARun));
       assert.ok(platformIds.includes(teamBRun));
       assert.ok(platformIds.includes(legacyRun));
+    } finally {
+      await web.close();
+    }
+  });
+
+  it('authenticates remote Agent Workflow REST and scopes workflow resources by Gateway Tenant', async () => {
+    const authStore = new GatewayAuthStore(dispatcher!.config.paths.gatewayFile);
+    const teamA = authStore.createOAuthClient({ name: 'workflow-web-team-a', tenantId: 'workflow-web-team-a' });
+    const teamB = authStore.createOAuthClient({ name: 'workflow-web-team-b', tenantId: 'workflow-web-team-b' });
+    const readOnlyA = authStore.createOAuthClient({ name: 'workflow-web-team-a-ro', tenantId: 'workflow-web-team-a', readOnly: true });
+    const tokenFor = (clientId: string, readOnly = false) =>
+      authStore.issueAccessToken({ clientId, readOnly }).access_token;
+    const teamAToken = tokenFor(teamA.client_id);
+    const teamBToken = tokenFor(teamB.client_id);
+    const readOnlyToken = tokenFor(readOnlyA.client_id, true);
+    const masterToken = tokenFor('master');
+
+    const web = new KestrelDockWebServer(dispatcher!, {
+      host: '127.0.0.1', port: 0, allowRemote: true,
+    });
+    const info = await web.start();
+    const callApi = (pathname: string, options: {
+      token?: string; method?: string; body?: Record<string, unknown>;
+    } = {}) => fetch(`${info.url}${pathname}`, {
+      method: options.method ?? 'GET',
+      headers: {
+        ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+    });
+
+    const seededSpec = {
+      version: 1,
+      max_parallel: 1,
+      failure_policy: 'stop',
+      nodes: [{
+        id: 'seed', agent_id: 'builtin:general/tool_runner', task: 'Seed workflow owner metadata',
+        inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+      }],
+    };
+    try {
+      assert.equal((await callApi('/api/agent-workflows')).status, 401);
+
+      const created = await callApi('/api/agent-workflows', {
+        token: teamAToken,
+        method: 'POST',
+        body: {
+          version: 1,
+          max_parallel: 1,
+          failure_policy: 'stop',
+          nodes: [{
+            id: 'scan',
+            agent_id: 'builtin:general/tool_runner',
+            task: 'Collect a repository snapshot',
+            inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+          }],
+        },
+      });
+      assert.equal(created.status, 202);
+      const createdPayload = await created.json() as { workflow: { workflowId: string; tenantId: string | null; status: string } };
+      const teamAWorkflowId = createdPayload.workflow.workflowId;
+      assert.equal(createdPayload.workflow.tenantId, teamA.tenant_id);
+
+      // Seed a second-Tenant workflow and a legacy unowned row after server start/recovery.
+      const teamBWorkflowId = 'wf_web_tenant_b_seed';
+      const legacyWorkflowId = 'wf_web_legacy_seed';
+      dispatcher!.stateStore.createAgentWorkflow({
+        workflowId: teamBWorkflowId,
+        batchId: 'awb_web_tenant_b_seed',
+        tenantId: teamB.tenant_id,
+        spec: seededSpec,
+        maxParallel: 1,
+      });
+      dispatcher!.stateStore.createAgentWorkflow({
+        workflowId: legacyWorkflowId,
+        batchId: 'awb_web_legacy_seed',
+        spec: seededSpec,
+        maxParallel: 1,
+      });
+
+      const teamAListResponse = await callApi('/api/agent-workflows?limit=100', { token: teamAToken });
+      assert.equal(teamAListResponse.status, 200);
+      const teamAList = await teamAListResponse.json() as { workflows: Array<{ workflowId: string }> };
+      const teamAIds = teamAList.workflows.map((workflow) => workflow.workflowId);
+      assert.ok(teamAIds.includes(teamAWorkflowId));
+      assert.ok(!teamAIds.includes(teamBWorkflowId));
+      assert.ok(!teamAIds.includes(legacyWorkflowId));
+
+      const teamBListResponse = await callApi('/api/agent-workflows?limit=100', { token: teamBToken });
+      assert.equal(teamBListResponse.status, 200);
+      const teamBList = await teamBListResponse.json() as { workflows: Array<{ workflowId: string }> };
+      const teamBIds = teamBList.workflows.map((workflow) => workflow.workflowId);
+      assert.ok(teamBIds.includes(teamBWorkflowId));
+      assert.ok(!teamBIds.includes(teamAWorkflowId));
+      assert.ok(!teamBIds.includes(legacyWorkflowId));
+
+      assert.equal((await callApi(`/api/agent-workflows/${teamAWorkflowId}`, { token: teamAToken })).status, 200);
+      assert.equal((await callApi(`/api/agent-workflows/${teamAWorkflowId}/events`, { token: teamAToken })).status, 200);
+      assert.equal((await callApi(`/api/agent-workflows/${teamBWorkflowId}`, { token: teamBToken })).status, 200);
+
+      for (const pathname of [
+        `/api/agent-workflows/${teamAWorkflowId}`,
+        `/api/agent-workflows/${teamAWorkflowId}/events`,
+        `/api/agent-workflows/${legacyWorkflowId}`,
+      ]) {
+        const response = await callApi(pathname, { token: teamBToken });
+        assert.equal(response.status, 404, `${pathname} must be concealed from another Tenant`);
+      }
+      for (const action of ['wait', 'resume', 'cancel']) {
+        const response = await callApi(`/api/agent-workflows/${teamAWorkflowId}/${action}`, {
+          token: teamBToken, method: 'POST',
+        });
+        assert.equal(response.status, 404, `${action} must not operate on another Tenant workflow`);
+      }
+      const teamBStatusBefore = dispatcher!.stateStore.getAgentWorkflow(teamBWorkflowId)?.status;
+      const crossTenantCancel = await callApi(`/api/agent-workflows/${teamBWorkflowId}/cancel`, {
+        token: teamAToken, method: 'POST',
+      });
+      assert.equal(crossTenantCancel.status, 404);
+      assert.equal(dispatcher!.stateStore.getAgentWorkflow(teamBWorkflowId)?.status, teamBStatusBefore);
+
+      const ownCancel = await callApi(`/api/agent-workflows/${teamBWorkflowId}/cancel`, {
+        token: teamBToken, method: 'POST',
+      });
+      assert.equal(ownCancel.status, 200);
+      assert.equal((await ownCancel.json() as { workflow: { status: string } }).workflow.status, 'cancelled');
+
+      assert.equal((await callApi('/api/agent-workflows', { token: readOnlyToken })).status, 200);
+      const readOnlyWait = await callApi(`/api/agent-workflows/${teamAWorkflowId}/wait`, {
+        token: readOnlyToken, method: 'POST',
+      });
+      assert.equal(readOnlyWait.status, 403);
+      assert.equal(((await readOnlyWait.json()) as { error: { code: string } }).error.code, 'read_only_token');
+
+      for (const pathname of ['/api/agents', '/api/agents/quality']) {
+        assert.equal((await callApi(pathname, { token: teamAToken })).status, 403, pathname);
+      }
+      assert.equal((await callApi('/api/agents', {
+        token: teamAToken, method: 'POST', body: { id: 'tenant-agent' },
+      })).status, 403);
+
+      const legacyPlatformRead = await callApi(`/api/agent-workflows/${legacyWorkflowId}`, { token: masterToken });
+      assert.equal(legacyPlatformRead.status, 200);
+      const platformListResponse = await callApi('/api/agent-workflows?limit=100', { token: masterToken });
+      assert.equal(platformListResponse.status, 200);
+      const platformList = await platformListResponse.json() as { workflows: Array<{ workflowId: string }> };
+      const platformIds = platformList.workflows.map((workflow) => workflow.workflowId);
+      assert.ok(platformIds.includes(teamAWorkflowId));
+      assert.ok(platformIds.includes(teamBWorkflowId));
+      assert.ok(platformIds.includes(legacyWorkflowId));
     } finally {
       await web.close();
     }

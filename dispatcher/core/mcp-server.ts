@@ -40,19 +40,29 @@ function getMcpTenantFilter(context: Partial<TaskAuditContext> | undefined): str
   return getTenantFilterForPrincipal(context);
 }
 
-// These Operations resources are currently platform-scoped. Tenant-facing asset and
-// trace tools have their own ownership filters and are intentionally not in this set.
+// Global Operations administration remains platform-only. Owner-backed resource reads
+// (Incidents, Proposals and Runbook executions) use the authenticated Tenant filter below.
 const PLATFORM_OPERATIONS_ONLY_TOOLS = new Set([
   'storage_growth', 'retention_status', 'retention_plan',
   'retention_get_policy', 'retention_set_policy', 'retention_clear_policy',
   'list_federated_metric_samples', 'get_metric_definitions', 'list_metric_samples',
   'list_operation_runbooks', 'run_readonly_operation_runbook',
-  'list_operation_runbook_executions', 'list_operation_audit_events',
-  'list_operation_proposals', 'evaluate_operation_proposal',
+
+
   'approve_operation_proposal', 'prepare_role_concurrency_change',
   'execute_approved_operation_runbook', 'rollback_approved_operation_runbook',
-  'list_operations_incidents', 'get_operations_incident',
+
   'acknowledge_operations_incident', 'resolve_operations_incident',
+]);
+
+// Agent Registry is a global platform catalog without per-Tenant ownership.
+// Keep inspection and version/rollout administration platform-only until
+// registry entries gain an explicit Tenant ownership contract.
+const PLATFORM_AGENT_REGISTRY_ONLY_TOOLS = new Set([
+  'list_agents', 'get_agent_capability_profile', 'list_agent_versions',
+  'register_agent_version', 'activate_agent_version', 'rollback_agent_version',
+  'set_agent_rollout_policy', 'deprecate_agent_version',
+  'get_agent_registry_events', 'plan_agent_route', 'get_agent_quality_report',
 ]);
 
 function assertMcpTaskAccess(
@@ -1021,7 +1031,8 @@ export function buildMcpToolDefinitions(
   ];
   const tenantScoped = getMcpTenantFilter(options.auditContext) !== undefined;
   const visibleTools = tenantScoped
-    ? tools.filter((tool) => !PLATFORM_OPERATIONS_ONLY_TOOLS.has(tool.name))
+    ? tools.filter((tool) => !PLATFORM_OPERATIONS_ONLY_TOOLS.has(tool.name)
+      && !PLATFORM_AGENT_REGISTRY_ONLY_TOOLS.has(tool.name))
     : tools;
   // Validate the complete catalog before applying principal-specific exposure filtering.
   const uncategorized = tools.map((tool) => tool.name).filter((name) => getMcpToolGroup(name) === null);
@@ -1059,12 +1070,19 @@ export function createKestrelDockMcpServer(
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
 
     try {
-      if (PLATFORM_OPERATIONS_ONLY_TOOLS.has(toolName)
-        && getMcpTenantFilter(options.auditContext) !== undefined) {
-        return errorResult(
-          'platform_operator_required',
-          'This Operations resource is platform-scoped and requires a platform operator principal.',
-        );
+      if (getMcpTenantFilter(options.auditContext) !== undefined) {
+        if (PLATFORM_OPERATIONS_ONLY_TOOLS.has(toolName)) {
+          return errorResult(
+            'platform_operator_required',
+            'This Operations resource is platform-scoped and requires a platform operator principal.',
+          );
+        }
+        if (PLATFORM_AGENT_REGISTRY_ONLY_TOOLS.has(toolName)) {
+          return errorResult(
+            'platform_operator_required',
+            'Agent Registry resources are platform-scoped and require a platform operator principal.',
+          );
+        }
       }
       switch (toolName) {
         case 'list_roles': {
@@ -1239,7 +1257,7 @@ export function createKestrelDockMcpServer(
             return errorResult('invalid_request', 'create_agent_workflow requires a spec object');
           }
           try {
-            return jsonText(dispatcher.createAgentWorkflow(args['spec']));
+            return jsonText(dispatcher.createAgentWorkflow(args['spec'], options.auditContext));
           } catch {
             return errorResult('invalid_agent_workflow', 'Agent workflow specification is invalid');
           }
@@ -1247,26 +1265,26 @@ export function createKestrelDockMcpServer(
 
         case 'get_agent_workflow': {
           const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
-          const workflow = workflowId ? dispatcher.getAgentWorkflow(workflowId) : null;
+          const workflow = workflowId ? dispatcher.getAgentWorkflow(workflowId, getMcpTenantFilter(options.auditContext)) : null;
           return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
         }
 
         case 'list_agent_workflows': {
           const limit = typeof args['limit'] === 'number' ? args['limit'] : 50;
-          return jsonText({ workflows: dispatcher.listAgentWorkflows(limit) });
+          return jsonText({ workflows: dispatcher.listAgentWorkflows(limit, getMcpTenantFilter(options.auditContext)) });
         }
 
         case 'wait_for_agent_workflow': {
           const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
           const timeoutSeconds = typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : 25;
-          const workflow = workflowId ? await dispatcher.waitForAgentWorkflow(workflowId, timeoutSeconds) : null;
+          const workflow = workflowId ? await dispatcher.waitForAgentWorkflow(workflowId, timeoutSeconds, getMcpTenantFilter(options.auditContext)) : null;
           return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
         }
 
         case 'resume_agent_workflow': {
           const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
           try {
-            const workflow = workflowId ? dispatcher.resumeAgentWorkflow(workflowId) : null;
+            const workflow = workflowId ? dispatcher.resumeAgentWorkflow(workflowId, getMcpTenantFilter(options.auditContext)) : null;
             return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
           } catch {
             return errorResult('workflow_not_resumable', 'Agent workflow is not resumable');
@@ -1275,7 +1293,7 @@ export function createKestrelDockMcpServer(
 
         case 'cancel_agent_workflow': {
           const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
-          const workflow = workflowId ? await dispatcher.cancelAgentWorkflow(workflowId) : null;
+          const workflow = workflowId ? await dispatcher.cancelAgentWorkflow(workflowId, getMcpTenantFilter(options.auditContext)) : null;
           return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
         }
 
@@ -1283,7 +1301,7 @@ export function createKestrelDockMcpServer(
           const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
           const limit = typeof args['limit'] === 'number' ? args['limit'] : 100;
           const afterId = typeof args['after_id'] === 'number' ? args['after_id'] : 0;
-          const page = workflowId ? dispatcher.getAgentWorkflowEvents(workflowId, limit, afterId) : null;
+          const page = workflowId ? dispatcher.getAgentWorkflowEvents(workflowId, limit, afterId, getMcpTenantFilter(options.auditContext)) : null;
           return page ? jsonText(page) : errorResult('not_found', 'Agent workflow not found');
         }
 
@@ -1814,7 +1832,7 @@ export function createKestrelDockMcpServer(
           if (limitValue !== undefined && typeof limitValue !== 'number') return errorResult('invalid_runbook_execution_query', 'limit must be numeric');
           const limit = typeof limitValue === 'number' ? limitValue : 100;
           try {
-            return jsonText({ items: dispatcher.stateStore.listOperationRunbookExecutions(limit), scope: 'local_node' });
+            return jsonText({ items: dispatcher.stateStore.listOperationRunbookExecutions(limit, getMcpTenantFilter(options.auditContext)), scope: 'local_node' });
           } catch (error) {
             return errorResult('invalid_runbook_execution_query', error instanceof Error ? error.message : 'Invalid runbook execution query');
           }
@@ -1827,7 +1845,7 @@ export function createKestrelDockMcpServer(
           if (typeof proposalId !== 'string') return errorResult('invalid_operation_audit_query', 'proposal_id is required');
           try {
             const result = dispatcher.stateStore.listOperationsEvents({
-              resourceKind: 'system', resourceId: proposalId, afterId, limit,
+              resourceKind: 'system', resourceId: proposalId, afterId, limit, tenantId: getMcpTenantFilter(options.auditContext),
             });
             const items = result.items.filter((item) => item.event.eventType.startsWith('operation.'));
             return jsonText({ items, nextAfterId: result.nextAfterId, hasMore: result.hasMore, scope: 'local_node', proposalId });
@@ -1839,7 +1857,7 @@ export function createKestrelDockMcpServer(
         case 'list_operation_proposals': {
           const limit = typeof args['limit'] === 'number' ? args['limit'] : 100;
           try {
-            const items = dispatcher.stateStore.listOperationProposals(limit).map((stored) => ({
+            const items = dispatcher.stateStore.listOperationProposals(limit, undefined, getMcpTenantFilter(options.auditContext)).map((stored) => ({
               ...stored,
               policy: evaluateOperationProposalPolicy(stored.proposal),
             }));
@@ -1856,7 +1874,7 @@ export function createKestrelDockMcpServer(
             return errorResult('invalid_request', 'proposal_id and proposal_fingerprint are required');
           }
           try {
-            const stored = dispatcher.stateStore.getOperationProposal(proposalId);
+            const stored = dispatcher.stateStore.getOperationProposal(proposalId, getMcpTenantFilter(options.auditContext));
             if (!stored) return errorResult('not_found', 'Operation proposal not found');
             if (stored.fingerprint !== fingerprint) return errorResult('stale_proposal', 'Proposal fingerprint does not match the current snapshot');
             const policy = evaluateOperationProposalPolicy(stored.proposal);
@@ -1934,6 +1952,7 @@ export function createKestrelDockMcpServer(
             ...(typeof args['resource_id'] === 'string' ? { resourceId: args['resource_id'] } : {}),
             ...(typeof args['run_id'] === 'string' ? { runId: args['run_id'] } : {}),
             ...(typeof args['node_id'] === 'string' ? { nodeId: args['node_id'] } : {}),
+            tenantId: getMcpTenantFilter(options.auditContext),
           };
           try { return jsonText(dispatcher.stateStore.listOperationsIncidents(query)); }
           catch (error) { return errorResult('invalid_incident_query', error instanceof Error ? error.message : 'Invalid incident query'); }
@@ -1941,7 +1960,7 @@ export function createKestrelDockMcpServer(
         case 'get_operations_incident': {
           const id = args['incident_id'];
           if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return errorResult('invalid_request', 'incident_id must be a positive integer');
-          const incident = dispatcher.stateStore.getOperationsIncident(id);
+          const incident = dispatcher.stateStore.getOperationsIncident(id, getMcpTenantFilter(options.auditContext));
           return incident ? jsonText(incident) : errorResult('not_found', 'Operations incident not found');
         }
         case 'acknowledge_operations_incident': {

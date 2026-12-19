@@ -86,6 +86,17 @@ function isTenantScopedApiPath(method: string, pathname: string): boolean {
   if (/^\/api\/tasks\/[^/]+\/cancel$/.test(pathname)) {
     return method.toUpperCase() === 'POST';
   }
+  if ((pathname === '/api/incidents' || /^\/api\/incidents\/[0-9]+$/.test(pathname))
+      && ['GET', 'HEAD'].includes(method.toUpperCase())) return true;
+  if (pathname === '/api/agent-workflows') {
+    return ['GET', 'HEAD', 'POST'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-workflows\/[^/]+(?:\/events)?$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-workflows\/[^/]+\/(?:wait|resume|cancel)$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
   return TENANT_SCOPED_API_PATHS.some((pattern) => pattern.test(pathname));
 }
 
@@ -412,6 +423,7 @@ export class KestrelDockWebServer {
             query[key] = Number(value);
           }
         }
+        if (apiPrincipal && !apiPrincipal.platformWide) query['tenantId'] = apiPrincipal.tenantId;
         try {
           sendJson(res, 200, this.dispatcher.stateStore.listOperationsIncidents(query as OperationsIncidentQuery));
         } catch (error) {
@@ -427,7 +439,9 @@ export class KestrelDockWebServer {
           sendJson(res, 400, { error: { code: 'invalid_incident_id', message: 'Invalid incident ID' } });
           return;
         }
-        const incident = this.dispatcher.stateStore.getOperationsIncident(id);
+        const incident = this.dispatcher.stateStore.getOperationsIncident(
+          id, apiPrincipal && !apiPrincipal.platformWide ? apiPrincipal.tenantId : undefined,
+        );
         if (!incident) sendJson(res, 404, { error: { code: 'incident_not_found', message: 'Operations incident not found' } });
         else sendJson(res, 200, incident);
         return;
@@ -1063,14 +1077,19 @@ export class KestrelDockWebServer {
       }
 
       if (method === 'GET' && pathname === '/api/agent-workflows') {
-        sendJson(res, 200, { workflows: this.dispatcher.listAgentWorkflows(Number(url.searchParams.get('limit') ?? 50)) });
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        sendJson(res, 200, { workflows: this.dispatcher.listAgentWorkflows(Number(url.searchParams.get('limit') ?? 50), tenantId) });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/agent-workflows') {
         const body = await readJsonBody(req);
         try {
-          const workflow = this.dispatcher.createAgentWorkflow(body);
+          const workflow = this.dispatcher.createAgentWorkflow(body, {
+            initiator: 'web_api',
+            initiatorId: apiPrincipal?.platformWide ? 'master' : (apiPrincipal?.clientId ?? 'master'),
+            tenantId: apiPrincipal?.platformWide ? null : (apiPrincipal?.tenantId ?? null),
+          });
           sendJson(res, 202, { workflow });
         } catch {
           sendJson(res, 400, { error: { code: 'invalid_agent_workflow', message: 'Agent workflow specification is invalid' } });
@@ -1085,6 +1104,7 @@ export class KestrelDockWebServer {
           workflowId,
           Number(url.searchParams.get('limit') ?? 100),
           Number(url.searchParams.get('after_id') ?? 0),
+          apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
         );
         if (!page) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
         else sendJson(res, 200, page);
@@ -1099,6 +1119,7 @@ export class KestrelDockWebServer {
           const workflow = await this.dispatcher.waitForAgentWorkflow(
             workflowId,
             Number(url.searchParams.get('timeout_seconds') ?? 25),
+            apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
           );
           if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
           else sendJson(res, 200, { workflow });
@@ -1106,7 +1127,9 @@ export class KestrelDockWebServer {
         }
         if (method === 'POST' && action === 'resume') {
           try {
-            const workflow = this.dispatcher.resumeAgentWorkflow(workflowId);
+            const workflow = this.dispatcher.resumeAgentWorkflow(
+              workflowId, apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+            );
             if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
             else sendJson(res, 202, { workflow });
           } catch {
@@ -1115,7 +1138,9 @@ export class KestrelDockWebServer {
           return;
         }
         if (method === 'POST' && action === 'cancel') {
-          const workflow = await this.dispatcher.cancelAgentWorkflow(workflowId);
+          const workflow = await this.dispatcher.cancelAgentWorkflow(
+            workflowId, apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+          );
           if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
           else sendJson(res, 200, { workflow });
           return;
@@ -1124,7 +1149,10 @@ export class KestrelDockWebServer {
 
       const agentWorkflowMatch = pathname.match(/^\/api\/agent-workflows\/([^/]+)$/);
       if (method === 'GET' && agentWorkflowMatch?.[1]) {
-        const workflow = this.dispatcher.getAgentWorkflow(decodeURIComponent(agentWorkflowMatch[1]));
+        const workflow = this.dispatcher.getAgentWorkflow(
+          decodeURIComponent(agentWorkflowMatch[1]),
+          apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+        );
         if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
         else sendJson(res, 200, { workflow });
         return;

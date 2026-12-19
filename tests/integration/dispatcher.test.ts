@@ -434,9 +434,16 @@ describe('KestrelDockDispatcher integration', () => {
           depends_on: ['snapshot'],
         },
       ],
+    }, {
+      initiator: 'remote_mcp',
+      initiatorId: 'workflow-tenant-client',
+      tenantId: 'workflow-tenant-a',
     });
     assert.ok(created);
-    const completed = await dispatcher.waitForAgentWorkflow(created.workflowId, 30);
+    assert.equal(created.tenantId, 'workflow-tenant-a');
+    assert.equal(dispatcher.getAgentWorkflow(created.workflowId, 'workflow-tenant-b'), null);
+    assert.equal(dispatcher.getAgentWorkflowEvents(created.workflowId, 100, 0, 'workflow-tenant-b'), null);
+    const completed = await dispatcher.waitForAgentWorkflow(created.workflowId, 30, 'workflow-tenant-a');
     assert.ok(completed);
     assert.equal(completed.status, 'succeeded');
     assert.equal(completed.execution?.nodes['snapshot']?.status, 'succeeded');
@@ -450,6 +457,7 @@ describe('KestrelDockDispatcher integration', () => {
     assert.ok(summarizeTask);
     assert.equal(summarizeTask.auditContext?.workflowId, created.workflowId);
     assert.equal(summarizeTask.auditContext?.workflowNodeId, 'summarize');
+    assert.equal(summarizeTask.auditContext?.tenantId, 'workflow-tenant-a');
     const summarizeRequest = JSON.parse(summarizeTask.requestJson) as {
       inputs?: { extra?: { kestreldock_workflow?: { dependencies?: Array<{ node_id: string; run_id: string }> } } };
       task?: string;
@@ -464,6 +472,29 @@ describe('KestrelDockDispatcher integration', () => {
     const downstreamIntent = events.events.find((event) => event.eventType === 'workflow_node_dispatch_intent' && event.payload['nodeId'] === 'summarize');
     assert.ok(upstreamDone && downstreamIntent);
     assert.ok(upstreamDone.id < downstreamIntent.id);
+
+    const platformWorkflow = dispatcher.createAgentWorkflow({
+      version: 1,
+      max_parallel: 1,
+      failure_policy: 'stop',
+      nodes: [{
+        id: 'platform_child',
+        agent_id: 'builtin:general/tool_runner',
+        task: 'Run a platform-level workflow child',
+        inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+      }],
+    });
+    assert.ok(platformWorkflow);
+    assert.equal(platformWorkflow.tenantId, null);
+    const platformCompleted = await dispatcher.waitForAgentWorkflow(platformWorkflow.workflowId, 30);
+    assert.ok(platformCompleted);
+    assert.equal(platformCompleted.status, 'succeeded');
+    const platformChildRunId = platformCompleted.execution?.nodes['platform_child']?.runId;
+    assert.ok(platformChildRunId);
+    const platformChildTask = store.getTask(platformChildRunId);
+    assert.ok(platformChildTask);
+    assert.equal(platformChildTask.auditContext?.initiatorId, 'agent-workflow');
+    assert.equal(platformChildTask.auditContext?.tenantId, null);
   });
 
   it('propagates DAG failures to dependents while continue policy releases independent branches', async () => {

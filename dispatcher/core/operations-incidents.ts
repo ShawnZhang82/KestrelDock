@@ -63,6 +63,8 @@ export interface OperationsIncidentQuery {
   resourceId?: string;
   runId?: string;
   nodeId?: string;
+  /** Exact persisted Tenant owner; null selects platform/unowned incidents. */
+  tenantId?: string | null;
 }
 
 export interface StoredOperationsIncident {

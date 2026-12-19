@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +35,80 @@ describe('P11.4 Agent workflow SQLite persistence', () => {
     assert.equal(store.listAgentWorkflows(10).length, 1);
     const events = store.getAgentWorkflowEvents('wf_test_create_01');
     assert.equal(events[0]?.eventType, 'workflow_created');
+  });
+
+  it('persists Tenant ownership and filters workflow listings without exposing legacy workflows', () => {
+    store.createAgentWorkflow({
+      workflowId: 'wf_team_a_owner', batchId: 'awb_team_a_owner', tenantId: 'team-a',
+      spec: { version: 1 }, maxParallel: 1,
+    });
+    store.createAgentWorkflow({
+      workflowId: 'wf_team_b_owner', batchId: 'awb_team_b_owner', tenantId: 'team-b',
+      spec: { version: 1 }, maxParallel: 1,
+    });
+    store.createAgentWorkflow({
+      workflowId: 'wf_legacy_owner', batchId: 'awb_legacy_owner',
+      spec: { version: 1 }, maxParallel: 1,
+    });
+
+    assert.equal(store.getAgentWorkflow('wf_team_a_owner')?.tenantId, 'team-a');
+    assert.equal(store.getAgentWorkflow('wf_team_b_owner')?.tenantId, 'team-b');
+    assert.equal(store.getAgentWorkflow('wf_legacy_owner')?.tenantId, null);
+    assert.deepEqual(
+      store.listAgentWorkflows(50, 'team-a').map((workflow) => workflow.workflowId),
+      ['wf_team_a_owner'],
+    );
+    assert.deepEqual(
+      store.listAgentWorkflows(50, 'team-b').map((workflow) => workflow.workflowId),
+      ['wf_team_b_owner'],
+    );
+    const globalIds = store.listAgentWorkflows(50).map((workflow) => workflow.workflowId);
+    assert.ok(globalIds.includes('wf_team_a_owner'));
+    assert.ok(globalIds.includes('wf_team_b_owner'));
+    assert.ok(globalIds.includes('wf_legacy_owner'));
+  });
+
+  it('migrates a legacy Agent Workflow table without assigning a Tenant owner', () => {
+    const legacyDbPath = path.join(root, 'legacy-workflows.sqlite');
+    const legacyDb = new DatabaseSync(legacyDbPath);
+    legacyDb.exec(`
+      CREATE TABLE agent_workflows (
+        workflow_id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        spec_json TEXT NOT NULL,
+        result_json TEXT,
+        error_code TEXT,
+        max_parallel INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+      );
+    `);
+    legacyDb.prepare(`
+      INSERT INTO agent_workflows (
+        workflow_id, batch_id, status, spec_json, result_json, error_code,
+        max_parallel, created_at, updated_at, finished_at
+      ) VALUES (?, ?, 'queued', '{}', NULL, NULL, 1, ?, ?, NULL)
+    `).run('wf_legacy_migration_01', 'awb_legacy_migration_01', new Date().toISOString(), new Date().toISOString());
+    legacyDb.close();
+
+    const migratedStore = new StateStore(legacyDbPath, path.join(root, 'legacy-runs'));
+    try {
+      assert.equal(migratedStore.getAgentWorkflow('wf_legacy_migration_01')?.tenantId, null);
+    } finally {
+      migratedStore.close();
+    }
+
+    const verifyDb = new DatabaseSync(legacyDbPath);
+    try {
+      const columns = verifyDb.prepare('PRAGMA table_info(agent_workflows)').all() as Array<{ name: string }>;
+      assert.ok(columns.some((column) => column.name === 'tenant_id'));
+      const indexes = verifyDb.prepare('PRAGMA index_list(agent_workflows)').all() as Array<{ name: string }>;
+      assert.ok(indexes.some((index) => index.name === 'idx_agent_workflows_tenant_created'));
+    } finally {
+      verifyDb.close();
+    }
   });
 
   it('cursor-paginates workflow events and redacts sensitive payload fields', () => {

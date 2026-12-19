@@ -193,3 +193,97 @@ describe('StateStore operation audit event journal', () => {
     assert.equal(JSON.stringify(listed).includes('do not persist'), false);
   });
 });
+
+
+describe('StateStore Operations Tenant ownership', () => {
+  it('derives event and incident ownership from persisted Task audit context and conceals cross-Tenant records', () => {
+    const { root, dbPath, store, runId: runA } = fixture();
+    const runB = 'run_ops_store_tenant_b';
+    store.createTask({
+      runId: runB, batchId: null, role: 'tester', task: 'tenant B event fixture',
+      requestJson: JSON.stringify({ prompt: 'fixture' }), affinityKey: 'operations-event-test-tenant-b',
+      priority: 0, maxRetries: 0, timeoutSeconds: 30, sourceWorkspace: root,
+    });
+    const db = new DatabaseSync(dbPath);
+    db.prepare('UPDATE tasks SET audit_context_json = ? WHERE run_id = ?')
+      .run(JSON.stringify({ tenantId: 'tenant-ops-a' }), runA);
+    db.prepare('UPDATE tasks SET audit_context_json = ? WHERE run_id = ?')
+      .run(JSON.stringify({ tenantId: 'tenant-ops-b' }), runB);
+    db.close();
+
+    const eventA = store.recordOperationsEvent({
+      sourceEventType: 'node_unreachable', nodeId: 'node-ops-test',
+      resource: { kind: 'node', id: 'shared-node-tenant-resource' }, runId: runA,
+    });
+    const eventB = store.recordOperationsEvent({
+      sourceEventType: 'node_unreachable', nodeId: 'node-ops-test',
+      resource: { kind: 'node', id: 'shared-node-tenant-resource' }, runId: runB,
+    });
+
+    const eventsA = store.listOperationsEvents({ tenantId: 'tenant-ops-a', limit: 100 });
+    const eventsB = store.listOperationsEvents({ tenantId: 'tenant-ops-b', limit: 100 });
+    const platformEvents = store.listOperationsEvents({ tenantId: null, limit: 100 });
+    assert.ok(eventsA.items.some((item) => item.event.eventKey === eventA.eventKey));
+    assert.ok(!eventsA.items.some((item) => item.event.eventKey === eventB.eventKey));
+    assert.ok(eventsB.items.some((item) => item.event.eventKey === eventB.eventKey));
+    assert.ok(!eventsB.items.some((item) => item.event.eventKey === eventA.eventKey));
+    assert.ok(!platformEvents.items.some((item) => [eventA.eventKey, eventB.eventKey].includes(item.event.eventKey)));
+
+    const incidentsA = store.listOperationsIncidents({ tenantId: 'tenant-ops-a', limit: 10 }).items;
+    const incidentsB = store.listOperationsIncidents({ tenantId: 'tenant-ops-b', limit: 10 }).items;
+    assert.equal(incidentsA.length, 1);
+    assert.equal(incidentsB.length, 1);
+    const incidentA = incidentsA[0]!.incident;
+    const incidentB = incidentsB[0]!.incident;
+    assert.notEqual(incidentA.id, incidentB.id, 'identical incident keys are partitioned by Tenant');
+    assert.equal(store.getOperationsIncident(incidentA.id, 'tenant-ops-b'), null);
+    assert.equal(store.getOperationsIncident(incidentB.id, 'tenant-ops-a'), null);
+    assert.throws(
+      () => store.acknowledgeOperationsIncident(incidentA.id, 'tenant-ops-b-actor', new Date().toISOString(), 'tenant-ops-b'),
+      /Operations incident not found/,
+    );
+    assert.equal(
+      store.acknowledgeOperationsIncident(incidentA.id, 'tenant-ops-a-actor', new Date().toISOString(), 'tenant-ops-a').status,
+      'acknowledged',
+    );
+  });
+});
+
+
+describe('StateStore Operations Tenant schema migration', () => {
+  it('adds Tenant owner columns to legacy Operations tables and leaves ambiguous legacy records unowned', () => {
+    const { dbPath, runsDir, store } = fixture();
+    store.recordOperationsEvent({
+      sourceEventType: 'node_unreachable', nodeId: 'node-ops-test',
+      resource: { kind: 'node', id: 'legacy-unowned-node' },
+    });
+    assert.equal(store.listOperationsIncidents({ tenantId: null, resourceId: 'legacy-unowned-node' }).items.length, 1);
+    store.close();
+    const storeIndex = stores.indexOf(store);
+    if (storeIndex >= 0) stores.splice(storeIndex, 1);
+
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      DROP INDEX IF EXISTS idx_operations_events_tenant_id;
+      DROP INDEX IF EXISTS idx_operations_incidents_tenant_id;
+      DROP INDEX IF EXISTS idx_operation_proposals_tenant_time;
+      DROP INDEX IF EXISTS idx_operation_runbook_executions_tenant_time;
+      DROP INDEX IF EXISTS idx_operations_incidents_active_platform_key;
+      DROP INDEX IF EXISTS idx_operations_incidents_active_tenant_key;
+      ALTER TABLE operations_events DROP COLUMN tenant_id;
+      ALTER TABLE operations_incidents DROP COLUMN tenant_id;
+      ALTER TABLE operation_proposals DROP COLUMN tenant_id;
+      ALTER TABLE operation_runbook_executions DROP COLUMN tenant_id;
+    `);
+    db.close();
+
+    const reopened = new StateStore(dbPath, runsDir, { nodeId: 'node-ops-test' });
+    stores.push(reopened);
+    assert.equal(reopened.listOperationsEvents({ tenantId: null, limit: 100 }).items.some((item) =>
+      item.event.resource.id === 'legacy-unowned-node'), true);
+    assert.equal(reopened.listOperationsEvents({ tenantId: 'tenant-migration-a', limit: 100 }).items.some((item) =>
+      item.event.resource.id === 'legacy-unowned-node'), false);
+    assert.equal(reopened.listOperationsIncidents({ tenantId: null, resourceId: 'legacy-unowned-node' }).items.length, 1);
+    assert.equal(reopened.listOperationsIncidents({ tenantId: 'tenant-migration-a', resourceId: 'legacy-unowned-node' }).items.length, 0);
+  });
+});

@@ -772,6 +772,8 @@ export type AgentWorkflowStatus = 'queued' | 'running' | 'succeeded' | 'failed' 
 export interface AgentWorkflowRecord {
   workflowId: string;
   batchId: string;
+  /** Authenticated Gateway Tenant owner; null is reserved for legacy/platform workflows. */
+  tenantId: string | null;
   status: AgentWorkflowStatus;
   specJson: string;
   resultJson: string | null;
