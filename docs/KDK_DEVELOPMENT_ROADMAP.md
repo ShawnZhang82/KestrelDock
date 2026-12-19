@@ -151,13 +151,13 @@ The following items were still open in the previous P8–P12 optimization roadma
 
 **Current status: Deferred by user on 2026-12-18.** No Windows test environment is available. At the user's direction, all P13.1 cross-platform sandbox implementation and validation work is paused until a Windows test node can be used. The known Linux service-account, inference-broker/egress, symlink/mount and platform-capability items below remain unresolved and unchecked; the deferral is not completion or a security exception. Do not expand autonomous execution privileges or claim stronger sandbox guarantees while this item remains open.
 
-Existing evidence and the outstanding issues are:
+Existing evidence and the outstanding issues are preserved below as historical context. The sole active execution checklist for these issues is P13.1 in Section 5; do not track or execute a parallel P10.1 checklist here. The details below remain unresolved, not completed:
 
-- [ ] Make Linux Bubblewrap usable by the unprivileged KDK `ubuntu` service account. The inspected environment blocks the account's `uid_map` write due to the outer container/AppArmor user-namespace restriction. Do not run KDK as root or grant Docker socket privileges merely to bypass this.
-- [ ] Implement and validate a constrained local-inference broker for Linux `readonly_local_only`. Until then, this profile retains host networking; do not claim that its outbound egress is restricted.
-- [ ] Validate Windows runtime behavior on a real Windows test node when that environment is available. Keep the Windows item explicitly deferred until it can be tested.
-- [ ] Complete protected-path and symlink-parent semantics review, including platform-specific regression tests.
-- [ ] Record the supported security boundary and known limitations per platform and sandbox profile.
+- Make Linux Bubblewrap usable by the unprivileged KDK `ubuntu` service account. The inspected environment blocks the account's `uid_map` write due to the outer container/AppArmor user-namespace restriction. Do not run KDK as root or grant Docker socket privileges merely to bypass this.
+- Implement and validate a constrained local-inference broker for Linux `readonly_local_only`. Until then, this profile retains host networking; do not claim that its outbound egress is restricted.
+- Validate Windows runtime behavior on a real Windows test node when that environment is available. Keep the Windows item explicitly deferred until it can be tested.
+- Complete protected-path and symlink-parent semantics review, including platform-specific regression tests.
+- Record the supported security boundary and known limitations per platform and sandbox profile.
 
 **Acceptance:** Linux service-account behavior and inference access have a reviewed, least-privilege solution; Windows validation is completed or remains an explicitly accepted, documented deferral; no platform is reported as sandboxed more strongly than runtime evidence supports. Security review and platform tests pass.
 
@@ -169,38 +169,50 @@ Existing evidence and the outstanding issues are:
 
 ### 3.3 P12.3 — End-to-end task tracing
 
-- [ ] Propagate trace/correlation identifiers from task submission through scheduling, Agent selection, child tasks, tools, artifacts, retries, approvals and completion.
-- [ ] Represent parent/child Agent tasks and workflow/node relationships in a queryable timeline.
-- [ ] Correlate local and federated node events without trusting caller-supplied node identity.
-- [ ] Support resuming trace inspection from a cursor without duplicate or missing events.
+**Current status: Complete as P13.3 on 2026-12-19.** This historical carry-over is closed by the canonical implementation and verification recorded in the P13.3 section; do not maintain a parallel implementation checklist here.
+
+
+- [x] Propagate trace/correlation identifiers from task submission through scheduling, Agent selection, child tasks, tools, artifacts, retries, approvals and completion.
+- [x] Represent parent/child Agent tasks and workflow/node relationships in a queryable timeline.
+- [x] Correlate local and federated node events without trusting caller-supplied node identity.
+- [x] Support resuming trace inspection from a cursor without duplicate or missing events.
 
 **Acceptance:** an operator can reconstruct one task's timeline across Cloud submission metadata, KDK, Agents, Workers, tools, nodes and artifacts. Missing remote evidence is marked unavailable, not fabricated.
 
 ### 3.4 P12.4 — Unified metrics
 
-- [ ] Standardize task, Agent, workflow, node, queue, storage, backend, tool and artifact metrics.
-- [ ] Define units, labels, cardinality, sampling, freshness and retention.
-- [ ] Distinguish measured values from declared, inferred, stale or unavailable values.
-- [ ] Make APIs and Dashboard use the same metric names and semantics.
+**Current status: Complete as P13.4 on 2026-12-19.** This historical carry-over is closed by the canonical implementation and verification recorded in the P13.4 section; do not maintain a parallel implementation checklist here.
+
+
+- [x] Standardize task, Agent, workflow, node, queue, storage, backend, tool and artifact metrics.
+- [x] Define units, labels, cardinality, sampling, freshness and retention.
+- [x] Distinguish measured values from declared, inferred, stale or unavailable values.
+- [x] Make APIs and Dashboard use the same metric names and semantics.
 
 **Acceptance:** metrics can be compared across nodes and execution modes without silently mixing unknown values with zero or mixing task-level and node-level attribution.
 
 ### 3.5 P12.5 — Operations event center
 
-- [ ] Normalize alerts, failures, recoveries, releases, resource pressure and policy denials.
-- [ ] Group duplicate events and expose incident lifecycle: detected, acknowledged, mitigated, resolved.
-- [ ] Link incidents to task traces, Agent/workflow runs and supporting evidence.
-- [ ] Keep event retention bounded and protect security/audit events.
+**Current status: Complete as P13.5 on 2026-12-19.** This historical carry-over is closed by the canonical implementation and verification recorded in the P13.5 section; do not maintain a parallel implementation checklist here.
+
+
+- [x] Normalize alerts, failures, recoveries, releases, resource pressure and policy denials.
+- [x] Group duplicate events and expose incident lifecycle: detected, acknowledged, mitigated, resolved.
+- [x] Link incidents to task traces, Agent/workflow runs and supporting evidence.
+- [x] Keep event retention bounded and protect security/audit events.
 
 **Acceptance:** operators can see active incidents, their evidence, affected runs/nodes and recovery history.
 
 ### 3.6 P12.6 — Guarded operations automation
 
-- [ ] Generate diagnostic bundles and evidence-backed recommendations.
-- [ ] Add runbooks for reversible, low-risk actions.
-- [ ] Require explicit approval for destructive, privilege-changing, production, credential or deployment operations.
-- [ ] Record proposed action, policy decision, approver, execution result and rollback/evidence where applicable.
-- [ ] Default to recommendation-only when risk or evidence is unclear.
+**Current status: Complete as P13.6 on 2026-12-19.** This historical carry-over is closed by the canonical implementation and verification recorded in the P13.6 section; do not maintain a parallel implementation checklist here.
+
+
+- [x] Generate diagnostic bundles and evidence-backed recommendations.
+- [x] Add runbooks for reversible, low-risk actions.
+- [x] Require explicit approval for destructive, privilege-changing, production, credential or deployment operations.
+- [x] Record proposed action, policy decision, approver, execution result and rollback/evidence where applicable.
+- [x] Default to recommendation-only when risk or evidence is unclear.
 
 **Acceptance:** automation is policy-gated, auditable, bounded and never silently expands permissions. A recommendation is not an execution authorization.
 
@@ -527,20 +539,20 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 ### P13.4 — Complete P12.4 unified metrics
 
-- [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
-- [ ] Add bounded sampling and retention.
-- [ ] Report per-task model/tool usage only when directly attributable.
-- [ ] Add freshness, source and confidence metadata.
-- [ ] Align Web APIs and Dashboard displays.
+- [x] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
+- [x] Add bounded sampling and retention.
+- [x] Report per-task model/tool usage only when directly attributable.
+- [x] Add freshness, source and confidence metadata.
+- [x] Align Web APIs and Dashboard displays.
 
 **Acceptance:** consistent metric semantics across local and federated nodes; no unsupported cost or hardware attribution is fabricated.
 
 ### P13.5 — Complete P12.5 operations event center
 
-- [ ] Normalize operational and policy events.
-- [ ] Add deduplication, severity, ownership and incident lifecycle.
-- [ ] Link events to trace IDs, affected resources and supporting artifacts.
-- [ ] Add APIs and an operator view with filtering and bounded history.
+- [x] Normalize operational and policy events.
+- [x] Add deduplication, severity, ownership and incident lifecycle.
+- [x] Link events to trace IDs, affected resources and supporting artifacts.
+- [x] Add APIs and an operator view with filtering and bounded history.
 
 **Acceptance:** operators can find, inspect, acknowledge and resolve incidents with evidence.
 
