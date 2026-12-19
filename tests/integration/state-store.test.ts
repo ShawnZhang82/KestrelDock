@@ -209,6 +209,99 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     }
   });
 
+  it('stores bounded metric samples, coalesces gauge buckets and retains counter observations', () => {
+    const gauge = {
+      schemaVersion: 1, name: 'node.memory.free_bytes', kind: 'gauge', value: 4096, unit: 'bytes',
+      subject: { kind: 'node', id: 'kdk-hub' }, sampledAt: '2026-12-19T00:00:10.000Z',
+      source: 'node_probe', confidence: 'measured', attribution: 'direct',
+    } as const;
+    const first = store.appendMetricSample(gauge);
+    const coalesced = store.appendMetricSample({ ...gauge, value: 2048, sampledAt: '2026-12-19T00:00:45.000Z' });
+    assert.equal(first.status, 'inserted');
+    assert.equal(coalesced.status, 'coalesced');
+    assert.equal(coalesced.id, first.id);
+    const gaugeRows = store.listMetricSamples({ name: 'node.memory.free_bytes', subjectKind: 'node', subjectId: 'kdk-hub' });
+    assert.equal(gaugeRows.length, 1);
+    assert.equal(gaugeRows[0]?.sample.value, 2048);
+
+    const counterBase = {
+      schemaVersion: 1, name: 'task.prompt_tokens', kind: 'counter', value: 12, unit: 'tokens',
+      subject: { kind: 'task', id: 'run_metric_counter_1' }, source: 'worker_adapter',
+      confidence: 'measured', attribution: 'direct',
+    } as const;
+    const counter1 = store.appendMetricSample({ ...counterBase, sampledAt: '2026-12-19T00:00:10.000Z' });
+    const counter2 = store.appendMetricSample({ ...counterBase, value: 5, sampledAt: '2026-12-19T00:00:11.000Z' });
+    assert.equal(counter1.status, 'inserted');
+    assert.equal(counter2.status, 'inserted');
+    const counterRows = store.listMetricSamples({ name: 'task.prompt_tokens', subjectId: 'run_metric_counter_1' });
+    assert.deepEqual(counterRows.map((row) => row.sample.value), [12, 5]);
+    assert.equal(store.appendMetricSample({ ...counterBase, name: 'unknown.metric' }).status, 'rejected');
+
+    const page1 = store.listMetricSamples({ limit: 2 });
+    const page2 = store.listMetricSamples({ limit: 10, afterId: page1.at(-1)?.id });
+    assert.equal(page1.length, 2);
+    assert.ok(page2.every((row) => row.id > page1.at(-1)!.id));
+    assert.ok(page2.length <= 10);
+    assert.throws(() => store.listMetricSamples({ since: 'not-a-date' }), /Invalid metric sample since timestamp/);
+  });
+
+  it('prunes metric samples by retention age and a hard global cap', () => {
+    const tempDb = path.join(tmpDir, 'bounded-metrics.sqlite');
+    const tempRuns = path.join(tmpDir, 'bounded-metric-runs');
+    const bounded = new StateStore(tempDb, tempRuns, { metricSampleRetentionDays: 1, metricSampleMaxSamples: 3 });
+    try {
+      const makeSample = (id: string, sampledAt: string) => ({
+        schemaVersion: 1, name: 'task.prompt_tokens', kind: 'counter', value: 1, unit: 'tokens',
+        subject: { kind: 'task', id }, sampledAt, source: 'worker_adapter', confidence: 'measured', attribution: 'direct',
+      });
+      const day = 24 * 60 * 60 * 1000;
+      const now = Date.now();
+      const expired = bounded.appendMetricSample(makeSample('run_metric_old', new Date(now - 3 * day).toISOString()));
+      assert.equal(expired.status, 'rejected', 'expired samples are rejected rather than silently inserted and pruned');
+      bounded.appendMetricSample(makeSample('run_metric_a', new Date(now - 10_000).toISOString()));
+      bounded.appendMetricSample(makeSample('run_metric_b', new Date(now - 9_000).toISOString()));
+      bounded.appendMetricSample(makeSample('run_metric_c', new Date(now - 8_000).toISOString()));
+      bounded.appendMetricSample(makeSample('run_metric_d', new Date(now - 7_000).toISOString()));
+      const retained = bounded.listMetricSamples({ limit: 20 });
+      assert.equal(retained.length, 3);
+      assert.deepEqual(retained.map((row) => row.sample.subject.id), ['run_metric_b', 'run_metric_c', 'run_metric_d']);
+      const report = bounded.pruneMetricSamples(now + 2 * day);
+      assert.equal(report.totalDeleted, 3);
+      assert.equal(bounded.listMetricSamples({ limit: 20 }).length, 0);
+    } finally {
+      bounded.close();
+    }
+  });
+
+  it('persists metric samples and bounded-count metadata across StateStore reopen', () => {
+    const dbPath = path.join(tmpDir, 'metric-reopen.sqlite');
+    const runsPath = path.join(tmpDir, 'metric-reopen-runs');
+    let metricStore = new StateStore(dbPath, runsPath, { metricSampleRetentionDays: 30, metricSampleMaxSamples: 3 });
+    const sample = {
+      schemaVersion: 1, name: 'task.prompt_tokens', kind: 'counter', value: 25, unit: 'tokens',
+      subject: { kind: 'task', id: 'run_metric_reopen_1' }, sampledAt: new Date().toISOString(),
+      source: 'worker_adapter', confidence: 'measured', attribution: 'direct',
+    } as const;
+    try {
+      metricStore.appendMetricSample(sample);
+      metricStore.appendMetricSample({ ...sample, value: 30, subject: { kind: 'task', id: 'run_metric_reopen_2' } });
+      assert.equal(metricStore.listMetricSamples({ limit: 20 }).length, 2);
+      metricStore.close();
+      metricStore = new StateStore(dbPath, runsPath, { metricSampleRetentionDays: 30, metricSampleMaxSamples: 3 });
+      const rows = metricStore.listMetricSamples({ limit: 20 });
+      assert.deepEqual(rows.map((row) => row.sample.value), [25, 30]);
+      metricStore.appendMetricSample({ ...sample, value: 35, subject: { kind: 'task', id: 'run_metric_reopen_3' } });
+      metricStore.appendMetricSample({ ...sample, value: 40, subject: { kind: 'task', id: 'run_metric_reopen_4' } });
+      const boundedRows = metricStore.listMetricSamples({ limit: 20 });
+      assert.equal(boundedRows.length, 3);
+      assert.deepEqual(boundedRows.map((row) => row.sample.subject.id), [
+        'run_metric_reopen_2', 'run_metric_reopen_3', 'run_metric_reopen_4',
+      ]);
+    } finally {
+      metricStore.close();
+    }
+  });
+
   it('reopens a trace timeline without losing run relationships, event order or cursor position', () => {
     const traceId = 'restart-safe-trace-123456';
     const create = (runId: string, parentRunId: string | null) => store.createTask({

@@ -388,6 +388,9 @@ export class KestrelDockDispatcher {
         eventMirrorMaxFileBytes: Math.round(this.config.lifecycle.events.max_file_mb * 1024 * 1024),
         eventMirrorRotateCount: this.config.lifecycle.events.rotate_count,
         eventMirrorCompress: this.config.lifecycle.events.compress,
+        metricSampleRetentionDays: this.config.lifecycle.metrics.retention_days,
+        metricSampleMaxSamples: this.config.lifecycle.metrics.max_samples,
+        metricGaugeSampleIntervalMs: this.config.lifecycle.metrics.gauge_sample_interval_seconds * 1000,
       });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
     this.backends = overrides.backends ?? createBackendMap(this.config.backends);

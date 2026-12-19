@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from './secret-hygiene.js';
+import { validateMetricSample } from './metrics.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -15,6 +16,8 @@ import type {
   RunAuditRecord,
   TaskAuditContext,
   TaskMetrics,
+  MetricSampleV1,
+  MetricSubjectKind,
   TaskRecord,
   TaskStatus,
   WorkspaceProvider,
@@ -28,6 +31,27 @@ export interface EventMirrorRepairReport {
   checked: number;
   repaired: number;
   failed: number;
+}
+
+export interface MetricSampleQuery {
+  name?: string;
+  subjectKind?: MetricSubjectKind;
+  subjectId?: string;
+  since?: string;
+  until?: string;
+  afterId?: number;
+  limit?: number;
+}
+
+export interface StoredMetricSample {
+  id: number;
+  sample: MetricSampleV1;
+}
+
+export interface MetricSamplePruneReport {
+  expiredDeleted: number;
+  capDeleted: number;
+  totalDeleted: number;
 }
 const TEXT_ARTIFACT_EXTENSIONS = new Set([
   '.txt', '.md', '.log', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.csv', '.tsv',
@@ -289,6 +313,9 @@ export class StateStore {
   private readonly eventMirrorMaxFileBytes: number;
   private readonly eventMirrorRotateCount: number;
   private readonly eventMirrorCompress: boolean;
+  private readonly metricSampleRetentionDays: number;
+  private readonly metricSampleMaxSamples: number;
+  private readonly metricGaugeSampleIntervalMs: number;
 
   constructor(
     dbPath: string,
@@ -300,6 +327,9 @@ export class StateStore {
       eventMirrorMaxFileBytes?: number;
       eventMirrorRotateCount?: number;
       eventMirrorCompress?: boolean;
+      metricSampleRetentionDays?: number;
+      metricSampleMaxSamples?: number;
+      metricGaugeSampleIntervalMs?: number;
     } = {},
   ) {
     this.dbPath = dbPath;
@@ -308,6 +338,18 @@ export class StateStore {
     this.eventMirrorMaxFileBytes = options.eventMirrorMaxFileBytes ?? 5 * 1024 * 1024;
     this.eventMirrorRotateCount = options.eventMirrorRotateCount ?? 3;
     this.eventMirrorCompress = options.eventMirrorCompress ?? true;
+    this.metricSampleRetentionDays = options.metricSampleRetentionDays ?? 30;
+    this.metricSampleMaxSamples = options.metricSampleMaxSamples ?? 100_000;
+    this.metricGaugeSampleIntervalMs = options.metricGaugeSampleIntervalMs ?? 60_000;
+    if (!Number.isSafeInteger(this.metricSampleRetentionDays) || this.metricSampleRetentionDays < 1 || this.metricSampleRetentionDays > 3650) {
+      throw new RangeError('metricSampleRetentionDays must be an integer between 1 and 3650');
+    }
+    if (!Number.isSafeInteger(this.metricSampleMaxSamples) || this.metricSampleMaxSamples < 1 || this.metricSampleMaxSamples > 1_000_000) {
+      throw new RangeError('metricSampleMaxSamples must be an integer between 1 and 1000000');
+    }
+    if (!Number.isSafeInteger(this.metricGaugeSampleIntervalMs) || this.metricGaugeSampleIntervalMs < 1000 || this.metricGaugeSampleIntervalMs > 3_600_000) {
+      throw new RangeError('metricGaugeSampleIntervalMs must be an integer between 1000 and 3600000');
+    }
     if (!Number.isSafeInteger(this.eventMirrorMaxFileBytes) || this.eventMirrorMaxFileBytes < 1) {
       throw new RangeError('eventMirrorMaxFileBytes must be a positive safe integer');
     }
@@ -381,6 +423,49 @@ export class StateStore {
       CREATE INDEX IF NOT EXISTS idx_events_run_id ON task_events(run_id, id);
       CREATE INDEX IF NOT EXISTS idx_events_trace_id
         ON task_events(json_extract(payload_json, '$.audit_context.traceId'), id);
+
+      CREATE TABLE IF NOT EXISTS metric_samples (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        schema_version INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        value REAL NOT NULL,
+        unit TEXT NOT NULL,
+        subject_kind TEXT NOT NULL,
+        subject_id TEXT NOT NULL,
+        sampled_at TEXT NOT NULL,
+        sampled_at_ms INTEGER NOT NULL,
+        sample_bucket_ms INTEGER,
+        source TEXT NOT NULL,
+        confidence TEXT NOT NULL,
+        attribution TEXT NOT NULL,
+        freshness_ttl_ms INTEGER,
+        context_json TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_metric_samples_name_time
+        ON metric_samples(name, sampled_at_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_metric_samples_subject_time
+        ON metric_samples(subject_kind, subject_id, sampled_at_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_metric_samples_time
+        ON metric_samples(sampled_at_ms DESC, id DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_samples_gauge_bucket
+        ON metric_samples(name, subject_kind, subject_id, sample_bucket_ms)
+        WHERE kind = 'gauge';
+
+      CREATE TABLE IF NOT EXISTS metric_sample_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        sample_count INTEGER NOT NULL CHECK (sample_count >= 0)
+      );
+      INSERT OR IGNORE INTO metric_sample_state (id, sample_count)
+        SELECT 1, COUNT(*) FROM metric_samples;
+      CREATE TRIGGER IF NOT EXISTS trg_metric_samples_count_insert
+        AFTER INSERT ON metric_samples BEGIN
+          UPDATE metric_sample_state SET sample_count = sample_count + 1 WHERE id = 1;
+        END;
+      CREATE TRIGGER IF NOT EXISTS trg_metric_samples_count_delete
+        AFTER DELETE ON metric_samples BEGIN
+          UPDATE metric_sample_state SET sample_count = sample_count - 1 WHERE id = 1;
+        END;
 
       CREATE TABLE IF NOT EXISTS agent_workflows (
         workflow_id TEXT PRIMARY KEY,
@@ -463,6 +548,8 @@ export class StateStore {
     this.db.exec(
       "CREATE INDEX IF NOT EXISTS idx_tasks_trace_id ON tasks(json_extract(audit_context_json, '$.traceId'), created_at, run_id)",
     );
+    // Retention is enforced on startup and every metric write; legacy task metrics remain untouched.
+    this.pruneMetricSamples(Date.now());
   }
 
   public close(): void {
@@ -1149,6 +1236,148 @@ export class StateStore {
       ts: r.ts,
       eventType: r.event_type,
       payload: redactSensitiveValue(JSON.parse(r.payload_json)) as Record<string, unknown>,
+    }));
+  }
+
+  /** Persist one validated sample. Gauge values are coalesced per series/time bucket; counters remain individual observations. */
+  public appendMetricSample(value: unknown): { status: 'inserted' | 'coalesced' | 'rejected'; id?: number } {
+    const sample = validateMetricSample(value);
+    if (!sample) return { status: 'rejected' };
+    const sampledAtMs = Date.parse(sample.sampledAt);
+    const retentionCutoffMs = Date.now() - this.metricSampleRetentionDays * 24 * 60 * 60 * 1000;
+    if (sampledAtMs < retentionCutoffMs) return { status: 'rejected' };
+    const bucketMs = sample.kind === 'gauge'
+      ? Math.floor(sampledAtMs / this.metricGaugeSampleIntervalMs) * this.metricGaugeSampleIntervalMs
+      : null;
+    const contextJson = sample.context ? JSON.stringify(sample.context) : null;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      let id: number;
+      let status: 'inserted' | 'coalesced' = 'inserted';
+      if (sample.kind === 'gauge') {
+        const existing = this.db.prepare(
+          `SELECT id, sampled_at_ms FROM metric_samples
+           WHERE name = ? AND subject_kind = ? AND subject_id = ? AND sample_bucket_ms = ? AND kind = 'gauge'`,
+        ).get(sample.name, sample.subject.kind, sample.subject.id, bucketMs) as { id: number; sampled_at_ms: number } | undefined;
+        if (existing) {
+          id = Number(existing.id);
+          status = 'coalesced';
+          // Out-of-order observations never overwrite a newer sample in the same bucket.
+          if (sampledAtMs >= Number(existing.sampled_at_ms)) {
+            this.db.prepare(`UPDATE metric_samples SET schema_version = ?, value = ?, unit = ?, sampled_at = ?, sampled_at_ms = ?,
+              source = ?, confidence = ?, attribution = ?, freshness_ttl_ms = ?, context_json = ? WHERE id = ?`).run(
+              sample.schemaVersion, sample.value, sample.unit, sample.sampledAt, sampledAtMs,
+              sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson, id,
+            );
+          }
+        } else {
+          const result = this.db.prepare(`INSERT INTO metric_samples (
+            schema_version, name, kind, value, unit, subject_kind, subject_id, sampled_at, sampled_at_ms,
+            sample_bucket_ms, source, confidence, attribution, freshness_ttl_ms, context_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+            sample.schemaVersion, sample.name, sample.kind, sample.value, sample.unit,
+            sample.subject.kind, sample.subject.id, sample.sampledAt, sampledAtMs, bucketMs,
+            sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson,
+          );
+          id = Number(result.lastInsertRowid);
+        }
+      } else {
+        const result = this.db.prepare(`INSERT INTO metric_samples (
+          schema_version, name, kind, value, unit, subject_kind, subject_id, sampled_at, sampled_at_ms,
+          sample_bucket_ms, source, confidence, attribution, freshness_ttl_ms, context_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`).run(
+          sample.schemaVersion, sample.name, sample.kind, sample.value, sample.unit,
+          sample.subject.kind, sample.subject.id, sample.sampledAt, sampledAtMs,
+          sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson,
+        );
+        id = Number(result.lastInsertRowid);
+      }
+      this.pruneMetricSamplesInTransaction(Date.now());
+      this.db.exec('COMMIT');
+      return { status, id };
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
+      throw error;
+    }
+  }
+
+  /** Delete expired samples and enforce the global hard cap, retaining newest observations. */
+  private pruneMetricSamplesInTransaction(nowMs: number): MetricSamplePruneReport {
+    const cutoffMs = nowMs - this.metricSampleRetentionDays * 24 * 60 * 60 * 1000;
+    const expiredDeleted = Number(this.db.prepare('DELETE FROM metric_samples WHERE sampled_at_ms < ?').run(cutoffMs).changes);
+    const countRow = this.db.prepare('SELECT sample_count FROM metric_sample_state WHERE id = 1').get() as { sample_count: number } | undefined;
+    const overflow = Math.max(0, Number(countRow?.sample_count ?? 0) - this.metricSampleMaxSamples);
+    const capDeleted = overflow > 0
+      ? Number(this.db.prepare(`DELETE FROM metric_samples WHERE id IN (
+          SELECT id FROM metric_samples ORDER BY sampled_at_ms ASC, id ASC LIMIT ?
+        )`).run(overflow).changes)
+      : 0;
+    return { expiredDeleted, capDeleted, totalDeleted: expiredDeleted + capDeleted };
+  }
+
+  public pruneMetricSamples(nowMs = Date.now()): MetricSamplePruneReport {
+    if (!Number.isFinite(nowMs)) throw new RangeError('nowMs must be finite');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const report = this.pruneMetricSamplesInTransaction(nowMs);
+      this.db.exec('COMMIT');
+      return report;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
+      throw error;
+    }
+  }
+
+  /** Bounded, ID-cursor query. Filters use validated, parameterized columns only. */
+  public listMetricSamples(query: MetricSampleQuery = {}): StoredMetricSample[] {
+    const limit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(query.limit) ? query.limit ?? 100 : 100)));
+    const afterId = Math.max(0, Math.floor(Number.isSafeInteger(query.afterId) && (query.afterId ?? 0) >= 0 ? query.afterId ?? 0 : 0));
+    const clauses = ['id > ?'];
+    const params: Array<string | number> = [afterId];
+    if (query.name !== undefined) {
+      clauses.push('name = ?'); params.push(query.name);
+    }
+    if (query.subjectKind !== undefined) {
+      clauses.push('subject_kind = ?'); params.push(query.subjectKind);
+    }
+    if (query.subjectId !== undefined) {
+      clauses.push('subject_id = ?'); params.push(query.subjectId);
+    }
+    if (query.since !== undefined) {
+      const sinceMs = Date.parse(query.since);
+      if (!Number.isFinite(sinceMs)) throw new RangeError('Invalid metric sample since timestamp');
+      clauses.push('sampled_at_ms >= ?'); params.push(sinceMs);
+    }
+    if (query.until !== undefined) {
+      const untilMs = Date.parse(query.until);
+      if (!Number.isFinite(untilMs)) throw new RangeError('Invalid metric sample until timestamp');
+      clauses.push('sampled_at_ms <= ?'); params.push(untilMs);
+    }
+    params.push(limit);
+    const rows = this.db.prepare(`SELECT id, schema_version, name, kind, value, unit, subject_kind, subject_id,
+      sampled_at, source, confidence, attribution, freshness_ttl_ms, context_json
+      FROM metric_samples WHERE ${clauses.join(' AND ')} ORDER BY id ASC LIMIT ?`).all(...params) as unknown as Array<{
+        id: number; schema_version: number; name: string; kind: string; value: number; unit: string;
+        subject_kind: string; subject_id: string; sampled_at: string; source: string; confidence: string;
+        attribution: string; freshness_ttl_ms: number | null; context_json: string | null;
+      }>;
+    return rows.map((row) => ({
+      id: Number(row.id),
+      sample: {
+        schemaVersion: 1,
+        name: row.name,
+        kind: row.kind as MetricSampleV1['kind'],
+        value: Number(row.value),
+        unit: row.unit as MetricSampleV1['unit'],
+        subject: { kind: row.subject_kind as MetricSampleV1['subject']['kind'], id: row.subject_id },
+        sampledAt: row.sampled_at,
+        source: row.source as MetricSampleV1['source'],
+        confidence: row.confidence as MetricSampleV1['confidence'],
+        attribution: row.attribution as MetricSampleV1['attribution'],
+        ...(row.freshness_ttl_ms !== null ? { freshnessTtlMs: Number(row.freshness_ttl_ms) } : {}),
+        ...(row.context_json ? { context: JSON.parse(redactSensitiveJson(row.context_json)) as MetricSampleV1['context'] } : {}),
+      },
     }));
   }
 

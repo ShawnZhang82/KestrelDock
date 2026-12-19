@@ -74,6 +74,11 @@ const LifecycleSchema = z.object({
     retention_days: z.number().int().min(1).max(3650).default(30),
     compress: z.boolean().default(true),
   }).default({}),
+  metrics: z.object({
+    retention_days: z.number().int().min(1).max(3650).default(30),
+    max_samples: z.number().int().min(100).max(1_000_000).default(100_000),
+    gauge_sample_interval_seconds: z.number().int().min(1).max(3600).default(60),
+  }).default({}),
   conversations: z.object({
     retention_days: z.number().int().min(1).max(3650).default(90),
   }).default({}),

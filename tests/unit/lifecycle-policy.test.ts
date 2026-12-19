@@ -20,6 +20,7 @@ const baseConfig: LifecycleConfig = {
   quarantine_days: 7,
   worker_logs: { max_file_mb: 5, rotate_count: 3, retention_days: 7 },
   events: { max_file_mb: 5, rotate_count: 3, retention_days: 30, compress: true },
+  metrics: { retention_days: 30, max_samples: 100_000, gauge_sample_interval_seconds: 60 },
   conversations: { retention_days: 90 },
   task_records: { retention_days: 180 },
   task_artifacts: { retention_days: 30 },

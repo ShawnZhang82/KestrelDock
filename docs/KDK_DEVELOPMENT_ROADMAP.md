@@ -421,6 +421,20 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run build` and `npm run typecheck` passed; focused metrics unit tests passed (6/6); full `npm test` passed (381 aggregated cases: 379 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+### P13.4.2 — Bounded metric sample storage and retention
+
+- [x] Add an idempotent SQLite `metric_samples` table with indexes for metric/time and subject/time queries.
+- [x] Bound gauge cardinality by coalescing same-series samples within a configured time bucket; preserve every counter observation as an independent row.
+- [x] Configure a default 30-day retention, configurable sample cap (100,000 default) and gauge sample interval (60 seconds default).
+- [x] Enforce retention and global row cap at startup, after each write and through an explicit prune method.
+- [x] Add bounded ID-cursor listing and tests for coalescing, counter preservation, filtering, retention expiry and global cap.
+
+**Implementation notes:** This step adds storage and limits only. Legacy `tasks.metrics_json` stays unchanged; producer migration, API exposure and dashboard consumption remain separate tasks. A gauge bucket retains the newest timestamp/value; counters are not bucket-coalesced so increments are not silently lost. Expired and over-cap rows are pruned oldest-first.
+
+**Changed files:** `dispatcher/core/config.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/state-store.ts`, `tests/integration/state-store.test.ts`, `tests/unit/lifecycle-manager.test.ts`, `tests/unit/lifecycle-policy.test.ts`, `tests/unit/lifecycle-fleet-manager.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused StateStore and lifecycle manager/policy/fleet suites passed; full `npm test` passed (384 aggregated cases: 382 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 ### P13.4 — Complete P12.4 unified metrics
 
 - [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
@@ -785,6 +799,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.4.2 bounded metric sample storage and retention — Complete | Added SQLite sample storage with metric/subject/time indexes and count-maintenance triggers; configurable 30-day retention, 100,000 global sample cap and 60-second gauge coalescing interval; bounded ID-cursor listing; gauges coalesce to latest sample per series bucket while counters retain individual observations; startup/write pruning and expired-input rejection | `npm run build` and `npm run typecheck` passed; focused StateStore and lifecycle manager/policy/fleet suites passed; full `npm test` passed (384 aggregated cases: 382 passed, 0 failed, 2 skipped); `git diff --check` passed | Producer conversion, metric query API and Dashboard integration remain open |
 | 2026-12-19 | P13.4.1 versioned metric sample contract and unit registry — Complete | Added `MetricSampleV1`, ten subject dimensions, stable metric definitions with explicit kind/unit/aggregation, source/confidence/attribution/freshness semantics and strict allowlist validation; retained legacy TaskMetrics, InferenceUsage and node snapshot schemas unchanged | `npm run build` and `npm run typecheck` passed; focused metrics unit tests passed (6/6); full `npm test` passed (381 aggregated cases: 379 passed, 0 failed, 2 skipped); `git diff --check` passed | Producer conversion, bounded storage/retention, Web APIs and Dashboard consumption remain for subsequent P13.4 tasks |
 | 2026-12-19 | P13.3.8 abrupt process-crash trace recovery — Complete (writer-process SIGKILL) | Added an isolated temporary SQLite WAL writer process that commits task/trace/artifact metadata and is terminated with SIGKILL without closing StateStore; verified remaining WAL recovery, task state, trace-run metadata, single/nonduplicated event evidence and Artifact bytes/checksum after reopen | `npm run typecheck` and `npm run build` passed; focused StateStore integration passed; full `npm test` passed (375 aggregated cases: 373 passed, 0 failed, 2 skipped); `git diff --check` passed | Host power-loss/storage-controller cache/filesystem corruption durability is not validated; synchronous=NORMAL semantics remain the explicit boundary |
 | 2026-12-19 | P13.3.7 structured and free-text audit redaction suffix coverage — Complete | Extended structured JSON and free-text redaction for compound/suffixed credentials including service secrets, OAuth tokens, API-key values, password hashes, connection strings and JWTs, while preserving benign `prompt_tokens`/`token_count` metrics; verified direct helper and persisted event paths | `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection beyond process close/reopen remains open |
