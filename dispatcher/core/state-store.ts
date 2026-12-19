@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from './secret-hygiene.js';
-import { taskMetricsToSamples, validateMetricSample } from './metrics.js';
+import { METRIC_DEFINITIONS, stableMetricSubjectId, taskMetricsToSamples, validateMetricSample } from './metrics.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -1832,7 +1832,8 @@ export class StateStore {
     };
     // Artifact writes performed by adapters are first-class trace events. Only
     // bounded metadata is recorded; artifact bytes/content never enter the journal.
-    if (this.getTask(runId)) {
+    const task = this.getTask(runId);
+    if (task) {
       this.appendEvent(runId, 'artifact_written', {
         name: artifact.name,
         relativePath: artifact.relativePath,
@@ -1840,6 +1841,36 @@ export class StateStore {
         sizeBytes: artifact.sizeBytes,
         sha256: artifact.sha256,
       }, { source: 'worker' });
+      const audit = task.auditContext;
+      const subjectId = stableMetricSubjectId('artifact', `${runId}:${artifact.name}`);
+      const context = {
+        runId,
+        ...(audit?.traceId ? { traceId: audit.traceId } : {}),
+        ...(audit?.parentRunId ? { parentRunId: audit.parentRunId } : {}),
+        ...(audit?.workflowId ? { workflowId: audit.workflowId } : {}),
+        ...(audit?.workflowNodeId ? { workflowNodeId: audit.workflowNodeId } : {}),
+        ...(audit?.agentId ? { agentId: audit.agentId } : {}),
+        ...(task.role ? { roleId: task.role } : {}),
+      };
+      const sampledAt = new Date().toISOString();
+      const samples = (['artifact.write_count', 'artifact.size_bytes'] as const).flatMap((name) => {
+        const definition = METRIC_DEFINITIONS[name];
+        const sample = validateMetricSample({
+          schemaVersion: 1,
+          name,
+          kind: definition.kind,
+          value: name === 'artifact.write_count' ? 1 : artifact.sizeBytes,
+          unit: definition.unit,
+          subject: { kind: 'artifact', id: subjectId },
+          sampledAt,
+          source: 'artifact_store',
+          confidence: 'measured',
+          attribution: 'direct',
+          context,
+        });
+        return sample ? [sample] : [];
+      });
+      try { this.appendMetricSamples(samples); } catch { /* telemetry must not change artifact write outcome */ }
     }
     return artifact;
   }

@@ -191,6 +191,16 @@ describe('Automatic pi_worker -> built-in generic_agent fallback', () => {
 
     assert.equal(view.status, 'succeeded');
     assert.equal(view.audit?.sandboxType, 'fallback_generic_agent_workspace_scoped');
+    const workspaceToolId = (await import('../../dispatcher/core/metrics.js')).stableMetricSubjectId('workspace_tool', 'read');
+    const workspaceToolSamples = store.listMetricSamples({ subjectKind: 'tool', subjectId: workspaceToolId, limit: 50 });
+    assert.ok(workspaceToolSamples.some((sample) => sample.sample.name === 'tool.invocation_count'));
+    assert.ok(workspaceToolSamples.some((sample) => sample.sample.name === 'tool.execution_ms'));
+    assert.ok(workspaceToolSamples.every((sample) => sample.sample.source === 'tool_executor'));
+    const backendId = (await import('../../dispatcher/core/metrics.js')).stableMetricSubjectId('backend', 'local_primary');
+    const backendSamples = store.listMetricSamples({ subjectKind: 'backend', subjectId: backendId, limit: 50 });
+    assert.ok(backendSamples.some((sample) => sample.sample.name === 'backend.request_count'));
+    assert.ok(backendSamples.some((sample) => sample.sample.name === 'backend.latency_ms'));
+    assert.ok(backendSamples.every((sample) => sample.sample.source === 'model_backend'));
     // Scout only receives read-only workspace tools (never write/edit/bash)
     assert.deepEqual(
       seenRequests[0]!.tools?.map((t) => t.function.name),

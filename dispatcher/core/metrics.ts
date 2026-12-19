@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   MetricAggregation,
   MetricAttribution,
@@ -77,7 +78,15 @@ const CONTEXT_KEYS = new Set<keyof MetricSampleContext>([
 ]);
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+
 const MAX_FRESHNESS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Stable opaque identifier for user/config-provided tool, backend and artifact labels. */
+export function stableMetricSubjectId(prefix: string, identity: string): string {
+  const safePrefix = /^[A-Za-z][A-Za-z0-9_-]{0,20}$/.test(prefix) ? prefix : 'metric';
+  const digest = createHash('sha256').update(`${prefix}\0${identity}`).digest('hex').slice(0, 32);
+  return `${safePrefix}:${digest}`;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

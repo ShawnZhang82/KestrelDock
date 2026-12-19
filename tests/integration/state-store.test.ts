@@ -443,6 +443,11 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     const written = await store.readArtifactChunk('run_trace_artifact', 'trace-report.json', 0, 4096);
     assert.ok(!written.content.includes(marker));
     assert.ok(written.content.includes('[REDACTED]'));
+    const artifactSubjectId = (await import('../../dispatcher/core/metrics.js')).stableMetricSubjectId('artifact', 'run_trace_artifact:trace-report.json');
+    const artifactMetrics = store.listMetricSamples({ subjectKind: 'artifact', subjectId: artifactSubjectId, limit: 20 });
+    assert.ok(artifactMetrics.some((item) => item.sample.name === 'artifact.write_count' && item.sample.value === 1));
+    assert.ok(artifactMetrics.some((item) => item.sample.name === 'artifact.size_bytes' && item.sample.value === artifact.sizeBytes));
+    assert.ok(artifactMetrics.every((item) => item.sample.context?.traceId === traceId));
   });
 
   it('indexes trusted trace runs and returns parent, Agent and Workflow relationships without prompts', () => {

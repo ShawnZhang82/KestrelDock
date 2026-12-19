@@ -1,4 +1,5 @@
 import fsp from 'node:fs/promises';
+import { METRIC_DEFINITIONS, stableMetricSubjectId, validateMetricSample } from '../core/metrics.js';
 import { buildWorkerLogCallback } from '../core/worker-log.js';
 import path from 'node:path';
 import { appendRotatingLog } from '../core/log-manager.js';
@@ -54,6 +55,55 @@ export class GenericAgentAdapter implements WorkerAdapter {
 
   constructor(stateStore: StateStore) {
     this.stateStore = stateStore;
+  }
+
+  private recordExecutionMetric(
+    runId: string,
+    subjectKind: 'tool' | 'backend',
+    subjectId: string,
+    countName: 'tool.invocation_count' | 'backend.request_count',
+    durationMs: number,
+    durationName: 'tool.execution_ms' | 'backend.latency_ms',
+    source: 'tool_executor' | 'model_backend',
+  ): void {
+    if (!Number.isFinite(durationMs) || durationMs < 0) return;
+    const task = this.stateStore.getTask(runId);
+    const audit = task?.auditContext;
+    const context = {
+      runId,
+      ...(audit?.traceId ? { traceId: audit.traceId } : {}),
+      ...(audit?.parentRunId ? { parentRunId: audit.parentRunId } : {}),
+      ...(audit?.workflowId ? { workflowId: audit.workflowId } : {}),
+      ...(audit?.workflowNodeId ? { workflowNodeId: audit.workflowNodeId } : {}),
+      ...(audit?.agentId ? { agentId: audit.agentId } : {}),
+      ...(task?.role ? { roleId: task.role } : {}),
+      ...(subjectKind === 'tool' ? { toolId: subjectId } : { backendId: subjectId }),
+    };
+    const sampledAt = new Date().toISOString();
+    const definitions = [
+      { name: countName, value: 1 },
+      { name: durationName, value: durationMs },
+    ] as const;
+    const samples = definitions.flatMap(({ name, value }) => {
+      const definition = METRIC_DEFINITIONS[name];
+      const sample = validateMetricSample({
+        schemaVersion: 1,
+        name,
+        kind: definition.kind,
+        value,
+        unit: definition.unit,
+        subject: { kind: subjectKind, id: subjectId },
+        sampledAt,
+        source,
+        confidence: 'measured',
+        attribution: 'direct',
+        context,
+      });
+      return sample ? [sample] : [];
+    });
+    if (samples.length > 0) {
+      try { this.stateStore.appendMetricSamples(samples); } catch { /* telemetry must not change tool/model outcomes */ }
+    }
   }
 
   private async loadValidatedImages(
@@ -255,6 +305,8 @@ export class GenericAgentAdapter implements WorkerAdapter {
       const isForcedFinalTurn = Boolean(openAiTools) && maxTurns >= 2 && turn === maxTurns;
       const turnTools = isForcedFinalTurn ? undefined : openAiTools;
       const turnReasoningMode = isForcedFinalTurn ? 'off' : ctx.capability.reasoning_mode;
+      const backendStartedAt = Date.now();
+      const backendSubjectId = stableMetricSubjectId('backend', ctx.backend.name);
       const resp = await ctx.backend.chatCompletion(
         {
           model: ctx.capability.model_id,
@@ -267,6 +319,17 @@ export class GenericAgentAdapter implements WorkerAdapter {
           temperature: 0.1,
         },
         ctx.signal,
+      ).then(
+        (response) => {
+          this.recordExecutionMetric(ctx.runId, 'backend', backendSubjectId, 'backend.request_count',
+            Date.now() - backendStartedAt, 'backend.latency_ms', 'model_backend');
+          return response;
+        },
+        (error: unknown) => {
+          this.recordExecutionMetric(ctx.runId, 'backend', backendSubjectId, 'backend.request_count',
+            Date.now() - backendStartedAt, 'backend.latency_ms', 'model_backend');
+          throw error;
+        },
       );
 
       totalModelCalls += 1;
@@ -365,6 +428,10 @@ export class GenericAgentAdapter implements WorkerAdapter {
             runId: ctx.runId,
             signal: ctx.signal,
           });
+          this.recordExecutionMetric(
+            ctx.runId, 'tool', stableMetricSubjectId('workspace_tool', tc.function.name),
+            'tool.invocation_count', wsRes.durationMs, 'tool.execution_ms', 'tool_executor',
+          );
           if (wsRes.ok && (tc.function.name === 'edit' || tc.function.name === 'write')) {
             hasMutatedWorkspace = true;
           }
@@ -400,6 +467,8 @@ export class GenericAgentAdapter implements WorkerAdapter {
         });
 
         const remainingMs = Math.max(1000, ctx.timeoutMs - (Date.now() - start));
+        const mcpToolSubjectId = stableMetricSubjectId('mcp_tool', `${mcpTarget.serverId}:${mcpTarget.toolName}`);
+        const mcpCallStartedAt = Date.now();
         const callRes = await ctx.mcpPool!.callTool(
           mcpTarget.serverId,
           mcpTarget.toolName,
@@ -408,6 +477,16 @@ export class GenericAgentAdapter implements WorkerAdapter {
             timeoutMs: remainingMs,
             signal: ctx.signal,
           },
+        ).catch((error: unknown) => {
+          this.recordExecutionMetric(
+            ctx.runId, 'tool', mcpToolSubjectId,
+            'tool.invocation_count', Date.now() - mcpCallStartedAt, 'tool.execution_ms', 'tool_executor',
+          );
+          throw error;
+        });
+        this.recordExecutionMetric(
+          ctx.runId, 'tool', mcpToolSubjectId,
+          'tool.invocation_count', callRes.durationMs, 'tool.execution_ms', 'tool_executor',
         );
 
         let toolOutputText = callRes.text;

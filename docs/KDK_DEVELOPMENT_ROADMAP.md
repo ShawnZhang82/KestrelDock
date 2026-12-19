@@ -465,6 +465,20 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run build` and `npm run typecheck` passed; focused metrics and PI fallback integration suites passed (12 tests); full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+### P13.4.5 — Direct Tool, Backend and Artifact execution metrics
+
+- [x] Record workspace and MCP tool invocation counters and execution durations with stable opaque Tool subject IDs and trusted task context.
+- [x] Record direct `chatCompletion()` request counts and measured end-to-end request latency per configured Backend; do not reuse health-check latency.
+- [x] Record Artifact write counts and persisted byte sizes using stable opaque Artifact subject IDs; retain artifact bytes/content/path out of metric labels.
+- [x] Preserve source (`tool_executor`, `model_backend`, `artifact_store`), measured confidence and direct attribution; make metric writes best-effort.
+- [x] Verify PI fallback workspace/backend measurements and StateStore artifact metric evidence.
+
+**Implementation notes:** Backend request counts are specific to GenericAgent's direct InferenceBackend calls; other adapters without equivalent direct backend calls are not inferred. Tool identity is hashed into a stable opaque subject ID; names and arguments are not placed in samples. Backend health-check latency remains a separate health signal and is not mixed into request latency.
+
+**Changed files:** `dispatcher/adapters/generic-agent.ts`, `dispatcher/core/metrics.ts`, `dispatcher/core/state-store.ts`, `tests/integration/pi-fallback.test.ts`, `tests/integration/state-store.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused metrics, StateStore and PI fallback integration suites passed; full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 ### P13.4 — Complete P12.4 unified metrics
 
 - [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
@@ -829,6 +843,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.4.5 direct Tool, Backend and Artifact execution metrics — Complete | Added Tool invocation counts and measured durations for workspace/MCP tools with opaque stable Tool IDs; recorded direct GenericAgent `chatCompletion()` Backend request counts and wall-clock latency including failed attempts (not health-check latency); recorded Artifact write counts and persisted sizes with opaque Artifact IDs; source/context are explicit and samples contain no tool arguments/output or artifact contents | `npm run build` and `npm run typecheck` passed; focused metrics, StateStore and PI fallback suites passed; full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed | Metrics query APIs, Dashboard consumption and equivalent Backend producers in other adapters remain open |
 | 2026-12-19 | P13.4.4 node resource and scheduler queue metric producers — Complete | Projects local NodeResourceProfile CPU/memory/disk measurements and scheduler queue depth/limits/model-tool depth/active slots into samples when getStatus gathers a fresh snapshot; preserves source, component confidence and 30-second freshness TTL; derives load-per-core and used percentages explicitly; unavailable/null/GPU-runtime values are omitted; telemetry writes are best-effort | `npm run build` and `npm run typecheck` passed; focused metrics and PI fallback integration suites passed (12 tests); full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed | Direct artifact/tool/backend execution samples and metric query APIs/Dashboard remain open |
 | 2026-12-19 | P13.4.3 direct task and workflow metric producer projection — Complete | Projects legacy TaskMetrics on task transitions into bounded samples for timing, turn/tool/model calls and reported token/latency usage; preserves Dispatcher vs Worker-adapter provenance and aggregate model-call attribution; emits Agent and Workflow-node execution metrics only from trusted audit context; omits zero-initialized unknown usage and never guesses individual Tool/Backend subjects; sample writes are best-effort and cannot reverse a committed task outcome | `npm run build` and `npm run typecheck` passed; focused metrics and StateStore suites passed; full `npm test` passed (387 aggregated cases: 385 passed, 0 failed, 2 skipped); `git diff --check` passed | Direct node/queue/worker/individual Tool/Backend/artifact producer snapshots and metric query APIs/Dashboard remain for following tasks |
 | 2026-12-19 | P13.4.2 bounded metric sample storage and retention — Complete | Added SQLite sample storage with metric/subject/time indexes and count-maintenance triggers; configurable 30-day retention, 100,000 global sample cap and 60-second gauge coalescing interval; bounded ID-cursor listing; gauges coalesce to latest sample per series bucket while counters retain individual observations; startup/write pruning and expired-input rejection | `npm run build` and `npm run typecheck` passed; focused StateStore and lifecycle manager/policy/fleet suites passed; full `npm test` passed (384 aggregated cases: 382 passed, 0 failed, 2 skipped); `git diff --check` passed | Producer conversion, metric query API and Dashboard integration remain open |
