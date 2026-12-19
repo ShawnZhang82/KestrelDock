@@ -395,6 +395,8 @@ export interface ProjectRecord {
   mode: ProjectMode;
   root_path: string;
   node_id: string;
+  /** Authenticated owning tenant; absent on legacy/platform-owned projects. */
+  tenant_id?: string | null;
   archived: boolean;
   created_at: string;
   last_active_at: string;

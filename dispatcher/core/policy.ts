@@ -249,7 +249,7 @@ function isPathWithinRoot(targetReal: string, rootReal: string): boolean {
   return targetReal.startsWith(prefix);
 }
 
-function resolveRealPathOrAncestor(targetPath: string): string {
+export function resolveRealPathOrAncestor(targetPath: string): string {
   const abs = path.resolve(targetPath);
   if (fs.existsSync(abs)) {
     return fs.realpathSync(abs);

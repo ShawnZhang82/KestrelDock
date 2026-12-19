@@ -32,6 +32,16 @@ export function isPrivilegedArtifactPrincipal(context: Partial<TaskAuditContext>
   return false;
 }
 
+/** Return undefined for platform-wide principals, otherwise the authenticated tenant. */
+export function getTenantFilterForPrincipal(
+  context: Partial<TaskAuditContext> | null | undefined,
+): string | undefined {
+  if (isPrivilegedArtifactPrincipal(context)) return undefined;
+  const tenantId = getAuditTenantId(context);
+  if (!tenantId) throw new Error('tenant_scope_unavailable');
+  return tenantId;
+}
+
 /**
  * Enforce task ownership at artifact-link issuance/read time. A possession
  * download link may be shared after issuance, but one tenant cannot mint a

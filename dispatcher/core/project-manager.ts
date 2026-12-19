@@ -6,7 +6,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
-import { assertWorkspaceAllowed, PolicyViolationError } from './policy.js';
+import { assertWorkspaceAllowed, PolicyViolationError, resolveRealPathOrAncestor } from './policy.js';
+import { isValidTenantId } from './tenant-scope.js';
 import type { StateStore } from './state-store.js';
 import type { ArtifactEntry, ProjectMode, ProjectRecord, TaskRecord } from './types.js';
 
@@ -24,6 +25,7 @@ const ProjectEntrySchema = z.object({
   archived: z.boolean().default(false),
   created_at: z.string().min(1),
   last_active_at: z.string().min(1),
+  tenant_id: z.string().refine(isValidTenantId).nullable().optional(),
 });
 
 const ProjectsFileSchema = z.object({
@@ -116,6 +118,7 @@ export class ProjectManager {
         archived: entry.archived,
         created_at: entry.created_at,
         last_active_at: entry.last_active_at,
+        ...(entry.tenant_id !== undefined ? { tenant_id: entry.tenant_id } : {}),
       });
     }
     return map;
@@ -134,6 +137,7 @@ export class ProjectManager {
         archived: rec.archived,
         created_at: rec.created_at,
         last_active_at: rec.last_active_at,
+        ...(rec.tenant_id ? { tenant_id: rec.tenant_id } : {}),
       };
     }
     await fsp.writeFile(
@@ -151,15 +155,72 @@ export class ProjectManager {
     );
   }
 
-  public listProjects(options: { includeArchived?: boolean; nodeId?: string } = {}): ProjectRecord[] {
+  private validateTenantId(tenantId?: string): void {
+    if (tenantId !== undefined && !isValidTenantId(tenantId)) {
+      throw new PolicyViolationError('invalid_tenant_id', 'Invalid project tenant scope');
+    }
+  }
+
+  private assertTenantOwner(project: ProjectRecord, tenantId?: string): void {
+    this.validateTenantId(tenantId);
+    // Undefined scope is reserved for trusted platform-wide callers. A tenant
+    // caller cannot read or mutate legacy/unowned projects.
+    if (tenantId !== undefined && project.tenant_id !== tenantId) {
+      throw new PolicyViolationError('project_not_found', `Project '${project.id}' not found`);
+    }
+  }
+
+  private assertProjectPathTenant(
+    rootPath: string,
+    nodeId: string,
+    tenantId?: string,
+    ignoreProjectId?: string,
+  ): void {
+    this.validateTenantId(tenantId);
+    if (tenantId === undefined) return;
+    const local = !nodeId || nodeId === 'local' || nodeId === this.localNodeId;
+    const nodeKey = local ? this.localNodeId : nodeId;
+    const normalizeRemotePath = (value: string): string => {
+      const normalized = value.trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+      return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+    };
+    const pathKey = local ? resolveRealPathOrAncestor(rootPath) : normalizeRemotePath(rootPath);
+    const containsPath = (parent: string, candidate: string): boolean => {
+      if (parent === candidate) return true;
+      if (local) {
+        const relative = path.relative(parent, candidate);
+        return relative !== '..'
+          && !relative.startsWith('..' + path.sep)
+          && !path.isAbsolute(relative);
+      }
+      const prefix = parent.endsWith('/') ? parent : parent + '/';
+      return candidate.startsWith(prefix);
+    };
+    for (const project of this.loadFileSync().values()) {
+      if (project.id === ignoreProjectId) continue;
+      const projectLocal = this.isLocalProject(project);
+      const projectNodeKey = projectLocal ? this.localNodeId : project.node_id;
+      const projectPathKey = projectLocal
+        ? resolveRealPathOrAncestor(project.root_path)
+        : normalizeRemotePath(project.root_path);
+      const overlaps = containsPath(pathKey, projectPathKey) || containsPath(projectPathKey, pathKey);
+      if (projectNodeKey === nodeKey && overlaps && project.tenant_id !== tenantId) {
+        throw new PolicyViolationError('project_not_found', 'Project location is not available');
+      }
+    }
+  }
+
+  public listProjects(options: { includeArchived?: boolean; nodeId?: string; tenantId?: string } = {}): ProjectRecord[] {
+    this.validateTenantId(options.tenantId);
     const all = Array.from(this.loadFileSync().values());
     return all
+      .filter((p) => options.tenantId === undefined || p.tenant_id === options.tenantId)
       .filter((p) => (options.includeArchived ? true : !p.archived))
       .filter((p) => (!options.nodeId ? true : p.node_id === options.nodeId))
       .sort((a, b) => b.last_active_at.localeCompare(a.last_active_at));
   }
 
-  public getProject(id: string): (ProjectRecord & {
+  public getProject(id: string, options: { tenantId?: string } = {}): (ProjectRecord & {
     exists_locally: boolean;
     context_markdown?: string;
     output_files?: Array<{ name: string; path: string; size: number; mtime: string }>;
@@ -167,6 +228,7 @@ export class ProjectManager {
     const cleanId = assertValidProjectId(id);
     const rec = this.loadFileSync().get(cleanId);
     if (!rec) return null;
+    this.assertTenantOwner(rec, options.tenantId);
     const isLocal = this.isLocalProject(rec);
     const existsLocally = isLocal && fs.existsSync(rec.root_path);
     let contextMarkdown: string | undefined;
@@ -208,7 +270,7 @@ export class ProjectManager {
     };
   }
 
-  public requireProject(id: string): ProjectRecord {
+  public requireProject(id: string, options: { tenantId?: string } = {}): ProjectRecord {
     const cleanId = assertValidProjectId(id);
     const rec = this.loadFileSync().get(cleanId);
     if (!rec) {
@@ -217,6 +279,7 @@ export class ProjectManager {
         `Project '${cleanId}' is not registered. Use manage_project(action="list"|"create"|"attach") first.`,
       );
     }
+    this.assertTenantOwner(rec, options.tenantId);
     if (rec.archived) {
       throw new PolicyViolationError(
         'project_archived',
@@ -271,17 +334,23 @@ export class ProjectManager {
     nodeId?: string;
     gitInit?: boolean;
     allowedWorkspaces?: string[];
+    tenantId?: string;
   }): Promise<ProjectRecord> {
     const title = params.title.trim();
     if (!title) {
       throw new PolicyViolationError('invalid_request', 'Project "title" is required');
     }
+    this.validateTenantId(params.tenantId);
     const id = params.id ? assertValidProjectId(params.id) : sanitizeProjectId(title);
     const map = this.loadFileSync();
     if (map.has(id)) {
+      const existing = map.get(id)!;
+      if (params.tenantId !== undefined && existing.tenant_id !== params.tenantId) {
+        throw new PolicyViolationError('project_not_found', `Project '${id}' not found`);
+      }
       throw new PolicyViolationError(
         'project_already_exists',
-        `Project '${id}' already exists (root: ${map.get(id)!.root_path})`,
+        `Project '${id}' already exists`,
       );
     }
 
@@ -302,6 +371,7 @@ export class ProjectManager {
       rootPath = path.join(this.projectsDir, id);
     }
 
+    this.assertProjectPathTenant(rootPath, nodeId, params.tenantId, id);
     const now = new Date().toISOString();
     const record: ProjectRecord = {
       id,
@@ -310,6 +380,7 @@ export class ProjectManager {
       mode,
       root_path: rootPath,
       node_id: nodeId,
+      ...(params.tenantId ? { tenant_id: params.tenantId } : {}),
       archived: false,
       created_at: now,
       last_active_at: now,
@@ -334,7 +405,9 @@ export class ProjectManager {
     description?: string;
     nodeId?: string;
     allowedWorkspaces?: string[];
+    tenantId?: string;
   }): Promise<ProjectRecord> {
+    this.validateTenantId(params.tenantId);
     if (!params.path || !params.path.trim()) {
       throw new PolicyViolationError('invalid_request', 'Project "path" is required for attach');
     }
@@ -361,6 +434,8 @@ export class ProjectManager {
     const map = this.loadFileSync();
     const now = new Date().toISOString();
     const existing = map.get(id);
+    if (existing) this.assertTenantOwner(existing, params.tenantId);
+    this.assertProjectPathTenant(rootPath, nodeId, params.tenantId, id);
     const record: ProjectRecord = {
       id,
       title,
@@ -368,6 +443,7 @@ export class ProjectManager {
       mode: 'attached',
       root_path: rootPath,
       node_id: nodeId,
+      ...(existing?.tenant_id ? { tenant_id: existing.tenant_id } : (params.tenantId ? { tenant_id: params.tenantId } : {})),
       archived: false,
       created_at: existing?.created_at ?? now,
       last_active_at: now,
@@ -382,13 +458,14 @@ export class ProjectManager {
     return record;
   }
 
-  public async archiveProject(id: string, archived = true): Promise<ProjectRecord> {
+  public async archiveProject(id: string, archived = true, options: { tenantId?: string } = {}): Promise<ProjectRecord> {
     const cleanId = assertValidProjectId(id);
     const map = this.loadFileSync();
     const rec = map.get(cleanId);
     if (!rec) {
       throw new PolicyViolationError('project_not_found', `Project '${cleanId}' not found`);
     }
+    this.assertTenantOwner(rec, options.tenantId);
     rec.archived = archived;
     rec.last_active_at = new Date().toISOString();
     await this.saveFile(map);
@@ -398,6 +475,7 @@ export class ProjectManager {
   public async updateProject(
     id: string,
     patch: { title?: string; description?: string; archived?: boolean },
+    options: { tenantId?: string } = {},
   ): Promise<ProjectRecord> {
     const cleanId = assertValidProjectId(id);
     const map = this.loadFileSync();
@@ -405,6 +483,7 @@ export class ProjectManager {
     if (!rec) {
       throw new PolicyViolationError('project_not_found', `Project '${cleanId}' not found`);
     }
+    this.assertTenantOwner(rec, options.tenantId);
     if (typeof patch.title === 'string') {
       const trimmed = patch.title.trim();
       if (!trimmed) {
@@ -425,12 +504,13 @@ export class ProjectManager {
 
   public async deleteProject(
     id: string,
-    options: { deleteFiles?: boolean } = {},
+    options: { deleteFiles?: boolean; tenantId?: string } = {},
   ): Promise<{ deleted: boolean; files_removed: boolean; root_path?: string }> {
     const cleanId = assertValidProjectId(id);
     const map = this.loadFileSync();
     const rec = map.get(cleanId);
     if (!rec) return { deleted: false, files_removed: false };
+    this.assertTenantOwner(rec, options.tenantId);
 
     let filesRemoved = false;
     if (
@@ -547,6 +627,7 @@ export class ProjectManager {
     path?: string;
     stateStore: StateStore;
     allowedWorkspaces?: string[];
+    tenantId?: string;
   }): Promise<{
     project: ProjectRecord;
     output_files: string[];
@@ -556,10 +637,12 @@ export class ProjectManager {
     if (!task) {
       throw new PolicyViolationError('not_found', `Task not found: ${params.runId}`);
     }
+    this.validateTenantId(params.tenantId);
     let project: ProjectRecord | undefined;
     if (params.projectId) {
       const cleanId = assertValidProjectId(params.projectId);
       project = this.loadFileSync().get(cleanId);
+      if (project) this.assertTenantOwner(project, params.tenantId);
     }
     if (!project) {
       project = await this.createProject({
@@ -568,6 +651,7 @@ export class ProjectManager {
         description: `Promoted from daily session run ${task.runId}`,
         path: params.path,
         allowedWorkspaces: params.allowedWorkspaces,
+        tenantId: params.tenantId,
       });
     }
     const mirrored = this.mirrorCompletedTaskToProject(project, task, params.stateStore);

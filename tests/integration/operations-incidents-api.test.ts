@@ -119,7 +119,7 @@ describe('Operations incidents Web and MCP APIs', () => {
     const incident = await createNodeIncident();
     const [roClientTransport, roServerTransport] = InMemoryTransport.createLinkedPair();
     const roServer = createKestrelDockMcpServer(dispatcher, {
-      readOnly: true, auditContext: { initiator: 'remote_mcp', initiatorId: 'kdk_client_readonly_01' },
+      readOnly: true, auditContext: { initiator: 'remote_mcp', initiatorId: 'master', tenantId: null },
     });
     const roClient = new Client({ name: 'incident-readonly-test', version: '1.0.0' }, { capabilities: {} });
     await roServer.connect(roServerTransport);
@@ -139,7 +139,7 @@ describe('Operations incidents Web and MCP APIs', () => {
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const server = createKestrelDockMcpServer(dispatcher, {
-      auditContext: { initiator: 'remote_mcp', initiatorId: 'kdk_client_operator_01' },
+      auditContext: { initiator: 'remote_mcp', initiatorId: 'master', tenantId: null },
     });
     const client = new Client({ name: 'incident-operator-test', version: '1.0.0' }, { capabilities: {} });
     await server.connect(serverTransport);
@@ -156,13 +156,13 @@ describe('Operations incidents Web and MCP APIs', () => {
         arguments: { incident_id: incident.id, actor_id: 'kdk_client_spoofed_actor' },
       }));
       assert.equal(acknowledged.status, 'acknowledged');
-      assert.equal(acknowledged.acknowledgedBy, 'kdk_client_operator_01');
+      assert.equal(acknowledged.acknowledgedBy, 'master');
       const resolved = parseToolResult(await client.callTool({
         name: 'resolve_operations_incident',
         arguments: { incident_id: incident.id, resolution_code: 'fixed', actor_id: 'kdk_client_spoofed_actor' },
       }));
       assert.equal(resolved.status, 'resolved');
-      assert.equal(resolved.resolvedBy, 'kdk_client_operator_01');
+      assert.equal(resolved.resolvedBy, 'master');
       assert.equal(resolved.resolutionCode, 'fixed');
     } finally {
       await client.close();
@@ -180,7 +180,7 @@ describe('Operations incidents Web and MCP APIs', () => {
 
     const [roClientTransport, roServerTransport] = InMemoryTransport.createLinkedPair();
     const roServer = createKestrelDockMcpServer(dispatcher, {
-      readOnly: true, auditContext: { initiator: 'remote_mcp', initiatorId: 'kdk_client_readonly_02' },
+      readOnly: true, auditContext: { initiator: 'remote_mcp', initiatorId: 'master', tenantId: null },
     });
     const roClient = new Client({ name: 'proposal-readonly-test', version: '1.0.0' }, { capabilities: {} });
     await roServer.connect(roServerTransport);
@@ -214,7 +214,7 @@ describe('Operations incidents Web and MCP APIs', () => {
     }
 
     const [masterClientTransport, masterServerTransport] = InMemoryTransport.createLinkedPair();
-    const masterServer = createKestrelDockMcpServer(dispatcher, { auditContext: { initiator: 'remote_mcp', initiatorId: 'explicit' } });
+    const masterServer = createKestrelDockMcpServer(dispatcher, { auditContext: { initiator: 'remote_mcp', initiatorId: 'explicit', tenantId: null } });
     const masterClient = new Client({ name: 'proposal-master-token-test', version: '1.0.0' }, { capabilities: {} });
     await masterServer.connect(masterServerTransport);
     await masterClient.connect(masterClientTransport);
@@ -230,7 +230,7 @@ describe('Operations incidents Web and MCP APIs', () => {
     }
 
     const [untrustedClientTransport, untrustedServerTransport] = InMemoryTransport.createLinkedPair();
-    const untrustedServer = createKestrelDockMcpServer(dispatcher, { auditContext: { initiator: 'mcp_client' } });
+    const untrustedServer = createKestrelDockMcpServer(dispatcher, { auditContext: { initiator: 'mcp_client', initiatorId: 'untrusted-client' } });
     const untrustedClient = new Client({ name: 'proposal-untrusted-test', version: '1.0.0' }, { capabilities: {} });
     await untrustedServer.connect(untrustedServerTransport);
     await untrustedClient.connect(untrustedClientTransport);
@@ -241,7 +241,7 @@ describe('Operations incidents Web and MCP APIs', () => {
         proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint, confirm: true,
       } });
       assert.equal(denied.isError, true);
-      assert.equal((parseToolResult(denied).error as { code?: string }).code, 'authenticated_operator_required');
+      assert.equal((parseToolResult(denied).error as { code?: string }).code, 'platform_operator_required');
     } finally {
       await untrustedClient.close();
       await untrustedServer.close();
@@ -249,7 +249,7 @@ describe('Operations incidents Web and MCP APIs', () => {
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const server = createKestrelDockMcpServer(dispatcher, {
-      auditContext: { initiator: 'remote_mcp', initiatorId: 'kdk_client_operator_approval_01' },
+      auditContext: { initiator: 'remote_mcp', initiatorId: 'master', tenantId: null },
     });
     const client = new Client({ name: 'proposal-operator-test', version: '1.0.0' }, { capabilities: {} });
     await server.connect(serverTransport);
@@ -288,14 +288,14 @@ describe('Operations incidents Web and MCP APIs', () => {
         actor_id: 'kdk_client_spoofed_actor',
       } }));
       assert.equal(approved.status, 'approved');
-      assert.equal(approved.approvedBy, 'kdk_client_operator_approval_01');
+      assert.equal(approved.approvedBy, 'master');
       assert.equal(approved.executionAllowed, false);
       assert.equal(approved.executed, false);
 
       const repeated = parseToolResult(await client.callTool({ name: 'approve_operation_proposal', arguments: {
         proposal_id: proposal.id, proposal_fingerprint: stored.fingerprint, confirm: true,
       } }));
-      assert.equal(repeated.approvedBy, 'kdk_client_operator_approval_01');
+      assert.equal(repeated.approvedBy, 'master');
       assert.equal(repeated.executed, false);
 
       const scheduler = activeDispatcher.scheduler as unknown as {
@@ -451,7 +451,7 @@ describe('Operations incidents Web and MCP APIs', () => {
         assert.ok(auditTypes.includes('operation.runbook_execution_applied'));
         assert.ok(auditTypes.includes('operation.runbook_rolled_back'));
         const approvedEvent = auditEvents.find((item) => item.event.eventType === 'operation.proposal_approved');
-        assert.equal(approvedEvent?.event.details.approverId, 'kdk_client_operator_approval_01');
+        assert.equal(approvedEvent?.event.details.approverId, 'master');
         const rollbackEvent = auditEvents.find((item) => item.event.eventType === 'operation.runbook_rolled_back');
         assert.equal(rollbackEvent?.event.details.rollbackVerified, true);
         assert.equal(audit.scope, 'local_node');

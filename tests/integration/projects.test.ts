@@ -346,6 +346,115 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     assert.equal(routedTask.work_mode, 'project');
     assert.equal(routedTask.project_id, 'mac-proj');
     assert.equal(routedTask.result.stats.preview, 'from-remote-peer');
+
+    // 5. Tenant-owned projects are isolated across MCP CRUD and task binding.
+    const teamA = hubSrv.authStore.createOAuthClient({ name: 'team-a-projects', tenantId: 'team-a' });
+    const teamAColleague = hubSrv.authStore.createOAuthClient({ name: 'team-a-colleague', tenantId: 'team-a' });
+    const teamB = hubSrv.authStore.createOAuthClient({ name: 'team-b-projects', tenantId: 'team-b' });
+    const tokenFor = (clientId: string) => hubSrv.authStore.issueAccessToken({ clientId, readOnly: false }).access_token;
+    const teamAToken = tokenFor(teamA.client_id);
+    const teamAColleagueToken = tokenFor(teamAColleague.client_id);
+    const teamBToken = tokenFor(teamB.client_id);
+    const callMcpAs = async (token: string, name: string, argumentsObj: Record<string, unknown>) => {
+      const res = await fetch(`${hubInfo.url}/mcp`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + token,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name, arguments: argumentsObj },
+        }),
+      });
+      assert.equal(res.status, 200);
+      return await res.json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    };
+
+    const createdA = await callMcpAs(teamAToken, 'manage_project', {
+      action: 'create', id: 'team-a-project', title: 'Team A Private Project',
+    });
+    assert.notEqual(createdA.result.isError, true);
+    const createdAProject = JSON.parse(createdA.result.content[0]!.text) as { project: { tenant_id?: string; root_path: string } };
+    assert.equal(createdAProject.project.tenant_id, teamA.tenant_id);
+
+    const crossTenantPathAlias = await callMcpAs(teamBToken, 'manage_project', {
+      action: 'attach', id: 'team-b-path-alias', path: createdAProject.project.root_path,
+    });
+    assert.equal(crossTenantPathAlias.result.isError, true);
+    assert.equal(JSON.parse(crossTenantPathAlias.result.content[0]!.text).error.code, 'project_not_found');
+    const nestedTenantPath = path.join(createdAProject.project.root_path, 'team-b-nested');
+    await fsp.mkdir(nestedTenantPath, { recursive: true });
+    const crossTenantNestedPath = await callMcpAs(teamBToken, 'manage_project', {
+      action: 'attach', id: 'team-b-nested-project', path: nestedTenantPath,
+    });
+    assert.equal(crossTenantNestedPath.result.isError, true);
+    assert.equal(JSON.parse(crossTenantNestedPath.result.content[0]!.text).error.code, 'project_not_found');
+    const symlinkTenantPath = path.join(allowedDir, 'team-a-project-symlink');
+    await fsp.symlink(createdAProject.project.root_path, symlinkTenantPath, 'dir');
+    const crossTenantSymlinkPath = await callMcpAs(teamBToken, 'manage_project', {
+      action: 'attach', id: 'team-b-symlink-project', path: symlinkTenantPath,
+    });
+    assert.equal(crossTenantSymlinkPath.result.isError, true);
+    assert.equal(JSON.parse(crossTenantSymlinkPath.result.content[0]!.text).error.code, 'project_not_found');
+
+    const colleagueRead = await callMcpAs(teamAColleagueToken, 'manage_project', {
+      action: 'get', id: 'team-a-project',
+    });
+    assert.notEqual(colleagueRead.result.isError, true);
+
+    const teamBList = await callMcpAs(teamBToken, 'manage_project', { action: 'list' });
+    const teamBProjects = JSON.parse(teamBList.result.content[0]!.text) as { projects: Array<{ id: string }> };
+    assert.equal(teamBProjects.projects.some((project) => project.id === 'team-a-project'), false);
+
+    for (const action of ['get', 'archive', 'delete'] as const) {
+      const denied = await callMcpAs(teamBToken, 'manage_project', { action, id: 'team-a-project' });
+      assert.equal(denied.result.isError, true, `team-b ${action} must be denied`);
+      assert.equal(JSON.parse(denied.result.content[0]!.text).error.code, 'project_not_found');
+    }
+
+    const duplicateCreate = await callMcpAs(teamBToken, 'manage_project', {
+      action: 'create', id: 'team-a-project', title: 'Attempted Claim',
+    });
+    assert.equal(duplicateCreate.result.isError, true);
+    assert.equal(JSON.parse(duplicateCreate.result.content[0]!.text).error.code, 'project_not_found');
+
+    const wrongTenantDispatch = await callMcpAs(teamBToken, 'dispatch_task', {
+      role: 'tool_runner', task: 'Attempt to bind another tenant project', project: 'team-a-project',
+      inputs: { tool: 'sys_info' }, wait_seconds: 1,
+    });
+    assert.equal(wrongTenantDispatch.result.isError, true);
+    assert.match(wrongTenantDispatch.result.content[0]!.text, /project_not_found/);
+
+    const legacyProject = await callMcp('/mcp', 'manage_project', {
+      action: 'create', id: 'legacy-unowned-project', title: 'Legacy Unowned Project',
+    });
+    assert.notEqual(legacyProject.result.isError, true);
+    const teamAList = await callMcpAs(teamAToken, 'manage_project', { action: 'list', include_archived: true });
+    const teamAProjects = JSON.parse(teamAList.result.content[0]!.text) as { projects: Array<{ id: string }> };
+    assert.equal(teamAProjects.projects.some((project) => project.id === 'legacy-unowned-project'), false);
+
+    for (const toolName of ['list_operations_incidents', 'list_operation_proposals', 'run_readonly_operation_runbook']) {
+      const deniedOps = await callMcpAs(teamAToken, toolName, { runbook_id: 'inspect_recent_operations' });
+      assert.equal(deniedOps.result.isError, true, `${toolName} must be platform-only until tenant ownership is implemented`);
+      assert.equal(JSON.parse(deniedOps.result.content[0]!.text).error.code, 'platform_operator_required');
+    }
+    const tenantToolsResponse = await fetch(`${hubInfo.url}/mcp`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + teamAToken, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 21, method: 'tools/list', params: {} }),
+    });
+    assert.equal(tenantToolsResponse.status, 200);
+    const tenantTools = await tenantToolsResponse.json() as { result: { tools: Array<{ name: string }> } };
+    const tenantToolNames = tenantTools.result.tools.map((tool) => tool.name);
+    assert.equal(tenantToolNames.includes('list_operations_incidents'), false);
+    assert.equal(tenantToolNames.includes('list_operation_proposals'), false);
+    assert.equal(tenantToolNames.includes('approve_operation_proposal'), false);
+    assert.equal(tenantToolNames.includes('assets_list'), true);
+    assert.equal(tenantToolNames.includes('get_trace_timeline'), true);
+
+    const deleteOwn = await callMcpAs(teamAToken, 'manage_project', { action: 'delete', id: 'team-a-project' });
+    assert.notEqual(deleteOwn.result.isError, true);
   });
 
   it('serves full Web /api/projects CRUD (create, attach, get, patch, archive/unarchive, delete) and valid bilingual Projects UI', async () => {

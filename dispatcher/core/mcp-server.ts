@@ -31,16 +31,29 @@ import {
   assertArtifactTenantAccess,
   getAuditTenantId,
   isPrivilegedArtifactPrincipal,
+  getTenantFilterForPrincipal,
 } from './tenant-scope.js';
 import { OPERATIONS_INCIDENT_RESOLUTION_CODES, type OperationsIncidentQuery, type OperationsIncidentResolutionCode } from './operations-incidents.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 
 function getMcpTenantFilter(context: Partial<TaskAuditContext> | undefined): string | undefined {
-  if (isPrivilegedArtifactPrincipal(context)) return undefined;
-  const tenantId = getAuditTenantId(context);
-  if (!tenantId) throw new Error('tenant_scope_unavailable');
-  return tenantId;
+  return getTenantFilterForPrincipal(context);
 }
+
+// These Operations resources are currently platform-scoped. Tenant-facing asset and
+// trace tools have their own ownership filters and are intentionally not in this set.
+const PLATFORM_OPERATIONS_ONLY_TOOLS = new Set([
+  'storage_growth', 'retention_status', 'retention_plan',
+  'retention_get_policy', 'retention_set_policy', 'retention_clear_policy',
+  'list_federated_metric_samples', 'get_metric_definitions', 'list_metric_samples',
+  'list_operation_runbooks', 'run_readonly_operation_runbook',
+  'list_operation_runbook_executions', 'list_operation_audit_events',
+  'list_operation_proposals', 'evaluate_operation_proposal',
+  'approve_operation_proposal', 'prepare_role_concurrency_change',
+  'execute_approved_operation_runbook', 'rollback_approved_operation_runbook',
+  'list_operations_incidents', 'get_operations_incident',
+  'acknowledge_operations_incident', 'resolve_operations_incident',
+]);
 
 function assertMcpTaskAccess(
   task: { audit_context?: Partial<TaskAuditContext> | null } | null,
@@ -125,6 +138,7 @@ export interface McpServerOptions {
 }
 
 function getTrustedApprovalActor(options: McpServerOptions): string | null {
+  if (getMcpTenantFilter(options.auditContext) !== undefined) return null;
   const actorId = options.auditContext?.initiatorId;
   if (options.readOnly || options.auditContext?.initiator !== 'remote_mcp'
     || typeof actorId !== 'string' || actorId === 'explicit'
@@ -1005,11 +1019,16 @@ export function buildMcpToolDefinitions(
       },
     },
   ];
+  const tenantScoped = getMcpTenantFilter(options.auditContext) !== undefined;
+  const visibleTools = tenantScoped
+    ? tools.filter((tool) => !PLATFORM_OPERATIONS_ONLY_TOOLS.has(tool.name))
+    : tools;
+  // Validate the complete catalog before applying principal-specific exposure filtering.
   const uncategorized = tools.map((tool) => tool.name).filter((name) => getMcpToolGroup(name) === null);
   if (uncategorized.length) {
     throw new Error('MCP tools must belong to core/workflow/ops: ' + uncategorized.join(', '));
   }
-  return tools;
+  return visibleTools;
 }
 
 export function createKestrelDockMcpServer(
@@ -1040,6 +1059,13 @@ export function createKestrelDockMcpServer(
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
 
     try {
+      if (PLATFORM_OPERATIONS_ONLY_TOOLS.has(toolName)
+        && getMcpTenantFilter(options.auditContext) !== undefined) {
+        return errorResult(
+          'platform_operator_required',
+          'This Operations resource is platform-scoped and requires a platform operator principal.',
+        );
+      }
       switch (toolName) {
         case 'list_roles': {
           const groupFilter =
@@ -1375,6 +1401,7 @@ export function createKestrelDockMcpServer(
           return jsonText(await clearLifecyclePolicy(dispatcher.config.paths.userDataDir));
 
         case 'manage_project': {
+          const tenantId = getMcpTenantFilter(options.auditContext);
           const action = typeof args['action'] === 'string' ? args['action'].trim() : 'list';
           const mutatingActions = new Set(['create', 'attach', 'promote', 'archive', 'delete']);
           if (options.readOnly && mutatingActions.has(action)) {
@@ -1389,9 +1416,10 @@ export function createKestrelDockMcpServer(
               const projects = dispatcher.projectManager.listProjects({
                 includeArchived: args['include_archived'] === true,
                 nodeId: typeof args['node_id'] === 'string' ? args['node_id'] : undefined,
+                tenantId,
               });
               return jsonText({
-                projects_dir: dispatcher.projectManager.projectsDir,
+                ...(tenantId === undefined ? { projects_dir: dispatcher.projectManager.projectsDir } : {}),
                 count: projects.length,
                 projects,
               });
@@ -1399,7 +1427,7 @@ export function createKestrelDockMcpServer(
             case 'get': {
               const id = typeof args['id'] === 'string' ? args['id'] : '';
               if (!id) return errorResult('invalid_request', 'manage_project get requires "id"');
-              const proj = dispatcher.projectManager.getProject(id);
+              const proj = dispatcher.projectManager.getProject(id, { tenantId });
               if (!proj) return errorResult('project_not_found', `Project not found: ${id}`);
               return jsonText(proj);
             }
@@ -1413,6 +1441,7 @@ export function createKestrelDockMcpServer(
                 nodeId: typeof args['node_id'] === 'string' ? args['node_id'] : undefined,
                 gitInit: args['git_init'] === true,
                 allowedWorkspaces: allowed,
+                tenantId,
               });
               return jsonText({ created: true, project: proj });
             }
@@ -1425,6 +1454,7 @@ export function createKestrelDockMcpServer(
                 description: typeof args['description'] === 'string' ? args['description'] : undefined,
                 nodeId: typeof args['node_id'] === 'string' ? args['node_id'] : undefined,
                 allowedWorkspaces: allowed,
+                tenantId,
               });
               return jsonText({ attached: true, project: proj });
             }
@@ -1441,13 +1471,14 @@ export function createKestrelDockMcpServer(
                 path: typeof args['path'] === 'string' ? args['path'] : undefined,
                 stateStore: dispatcher.stateStore,
                 allowedWorkspaces: allowed,
+                tenantId,
               });
               return jsonText(res);
             }
             case 'archive': {
               const id = typeof args['id'] === 'string' ? args['id'] : '';
               if (!id) return errorResult('invalid_request', 'manage_project archive requires "id"');
-              const proj = await dispatcher.projectManager.archiveProject(id, true);
+              const proj = await dispatcher.projectManager.archiveProject(id, true, { tenantId });
               return jsonText({ archived: true, project: proj });
             }
             case 'delete': {
@@ -1455,6 +1486,7 @@ export function createKestrelDockMcpServer(
               if (!id) return errorResult('invalid_request', 'manage_project delete requires "id"');
               const res = await dispatcher.projectManager.deleteProject(id, {
                 deleteFiles: args['delete_files'] === true,
+                tenantId,
               });
               return jsonText(res);
             }

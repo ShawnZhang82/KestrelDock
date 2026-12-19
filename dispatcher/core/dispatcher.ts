@@ -69,7 +69,7 @@ import {
   PolicyViolationError,
   validateDispatchRequest,
 } from './policy.js';
-import { deriveTenantIdFromPrincipal, isValidTenantId } from './tenant-scope.js';
+import { deriveTenantIdFromPrincipal, isValidTenantId, getTenantFilterForPrincipal } from './tenant-scope.js';
 import { runPostPipeline, type PostPipelineOutcome } from './post-pipeline.js';
 import { buildFrozenPrefixPrompt } from './prefix.js';
 import { ProjectManager } from './project-manager.js';
@@ -1138,7 +1138,9 @@ export class KestrelDockDispatcher {
     // When omitted, task executes in Daily Session mode (~/.kestreldock/{outputs,conversations}).
     let activeProject: ProjectRecord | null = null;
     if (typeof rawRecord['project'] === 'string' && rawRecord['project'].trim()) {
-      activeProject = this.projectManager.requireProject(rawRecord['project'].trim());
+      activeProject = this.projectManager.requireProject(rawRecord['project'].trim(), {
+        tenantId: getTenantFilterForPrincipal(auditContext),
+      });
       rawRecord['project'] = activeProject.id;
       const existingInputs =
         rawRecord['inputs'] &&

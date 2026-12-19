@@ -8,7 +8,7 @@ const dispatcher = {
   registry: { listGroups: () => [], listAll: () => [] },
 } as unknown as KestrelDockDispatcher;
 const toolNames = buildMcpToolDefinitions(dispatcher, {
-  auditContext: { initiator: 'remote_mcp', initiatorId: 'test-approved-client' },
+  auditContext: { initiator: 'remote_mcp', initiatorId: 'master', tenantId: null },
 }).map((tool) => tool.name);
 
 test('every currently exposed MCP tool belongs to exactly one group', () => {
