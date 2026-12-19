@@ -44,3 +44,5 @@ export * from './delegation-guard.js';
 export * from './workflow-definition.js';
 export * from './workflow-versioning.js';
 export * from './workflow-runtime-policy.js';
+export * from './artifact-lineage.js';
+export * from './quality-gates.js';
