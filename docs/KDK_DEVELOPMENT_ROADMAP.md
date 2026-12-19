@@ -287,107 +287,15 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 ### P13.3 — Complete P12.3 end-to-end tracing
 
-- [ ] Standardize task, trace, workflow, workflow-node, parent-run, Agent and child-run identifiers.
-- [ ] Propagate IDs through dispatcher, scheduler, worker adapters, MCP, remote federation, tool calls and artifact creation.
-- [ ] Persist ordered events with cursor-based retrieval and restart-safe semantics.
-- [ ] Add trace views for one task and its child Agent/workflow runs.
-- [ ] Redact credentials and sensitive payloads; store references and summaries instead of unrestricted raw prompts/results where appropriate.
+- [x] Standardize task, trace, workflow, workflow-node, parent-run, Agent and child-run identifiers.
+- [x] Propagate IDs through dispatcher, scheduler, worker adapters, MCP, remote federation, tool calls and artifact creation.
+- [x] Persist ordered events with cursor-based retrieval and restart-safe semantics.
+- [x] Add trace views for one task and its child Agent/workflow runs.
+- [x] Redact credentials and sensitive payloads; store references and summaries instead of unrestricted raw prompts/results where appropriate.
 
 **Acceptance:** complete, queryable execution timeline for local and federated runs; uncertain or unavailable evidence is explicit.
 
-#### P13.3.2 — Trace-indexed cross-run event retrieval
-
-- [x] Add a SQLite expression index over `audit_context.traceId`; preserve `task_events` as the authoritative append-only journal.
-- [x] Add bounded, cursor-paginated trace event retrieval across multiple local run IDs, ordered by global event ID, with `run_id` included per event.
-- [x] Expose the query through MCP `get_trace_events` without changing the existing per-run `get_task_events` contract.
-- [x] Explicitly exclude legacy events without a trace ID; do not infer trace identity from correlation IDs during reads.
-- [x] Verify cross-run aggregation, unrelated-trace exclusion, deterministic pagination, legacy-event exclusion and invalid trace-ID rejection.
-
-**Implementation notes:** the expression index is created idempotently with StateStore schema initialization, so existing databases receive it on open without a table rebuild. This increment is local-node scoped; federated multi-node aggregation and cross-node cursor semantics remain open.
-
-**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `tests/integration/state-store.test.ts`, `tests/integration/role-groups.test.ts`, and this roadmap.
-
-**Verification:** `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups integration suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed.
-
-#### P13.3.8 — Abrupt process-crash trace recovery
-
-- [x] Use an isolated temporary SQLite WAL database and a separate writer process.
-- [x] Commit task, trace event and artifact metadata, then terminate the writer with SIGKILL without calling StateStore.close().
-- [x] Reopen the same database and verify task state, trace-indexed run metadata, event IDs/context and artifact bytes recover without duplicate journal entries.
-
-**Implementation notes:** this validates abrupt process termination and SQLite WAL recovery after committed writes. The store currently configures `PRAGMA synchronous=NORMAL`; this test does not establish durability under host power loss, storage-controller cache loss or filesystem corruption. Those require a controlled fault-injection environment and remain deferred.
-
-**Changed files:** pending.
-
-**Verification:** pending.
-
-#### P13.3.6 — Federated trace timeline aggregation
-
-- [x] Query each enabled peer through its authenticated MCP endpoint without recursive fanout.
-- [x] Merge local and remote trace events with deterministic timestamp/node/event ordering and node-qualified run/event identities.
-- [x] Add an opaque vector cursor so each node advances independently without skipping prefetched events.
-- [x] Probe enabled nodes before querying; report offline, invalid-telemetry, unsupported and failed peers as incomplete coverage rather than empty success.
-- [x] Preserve parent-node references using trusted origin-node metadata and reject stale cursors when enabled-node topology changes.
-
-**Implementation notes:** remote queries use `include_federated:false` to avoid recursive mesh fanout. Cursor offsets are per node; a deterministic k-way merge orders node-local ID-sorted pages by timestamp/node/event ID while preserving each node's ID prefix, preventing cursor skips even when clocks differ. Unavailable peers mark `coverage.complete=false` and keep `has_more=true` so the same cursor can be retried after recovery. Disabled peers are reported separately and excluded from the cursor topology; enabling/disabling a peer invalidates the old cursor and requires a fresh query.
-
-**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `tests/integration/remote-federation.test.ts`, and this roadmap.
-
-**Verification:** `npm run build` and `npm run typecheck` passed; focused remote-federation, Web, StateStore and role-groups suites passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed.
-
-
-#### P13.3.7 — Structured and free-text audit redaction suffix coverage
-
-- [x] Extend structured JSON field matching for compound/suffixed credential names (service secrets, OAuth tokens, API key values, password hashes, connection strings and JWT fields).
-- [x] Extend free-text key/value redaction to common credential suffixes while preserving JSON structure.
-- [x] Preserve benign usage metrics such as `prompt_tokens` and `token_count` rather than redacting every field containing the word token.
-- [x] Verify the helper directly and through persisted StateStore event payloads.
-
-**Implementation notes:** redaction is deliberately bounded to credential-bearing names and common suffixes; this does not claim to detect arbitrary secrets hidden in opaque binary payloads or semantically unlabelled prose. Existing PEM, bearer/basic, provider-key, URL-userinfo and registered-runtime-secret rules remain unchanged.
-
-**Changed files:** `dispatcher/core/secret-hygiene.ts`, `tests/unit/secret-hygiene.test.ts`, `tests/integration/state-store.test.ts`, and this roadmap.
-
-**Verification:** `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed.
-
-#### P13.3.5 — Restart-safe trace timeline persistence
-
-- [x] Verify trace-indexed run metadata and parent/child relationships survive StateStore close/reopen on the same SQLite database.
-- [x] Verify trace event IDs and global ordering remain stable across restart.
-- [x] Verify cursor continuation after restart returns only later events without duplicates or gaps.
-- [x] Verify the per-run `events.jsonl` mirrors are not replayed or duplicated during StateStore reopen.
-
-**Implementation notes:** SQLite remains the canonical event journal; `events.jsonl` remains a compatibility mirror and is not used to reconstruct or reassign trace identity during startup. This increment validates process-level close/reopen on the same durable store; power-loss/filesystem fault injection and multi-node recovery remain outside scope.
-
-**Changed files:** `tests/integration/state-store.test.ts` and this roadmap.
-
-**Verification:** `npm run build` and `npm run typecheck` passed; focused StateStore integration suite passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed.
-
-#### P13.3.4 — Tool and artifact trace evidence hardening
-
-- [x] Confirm adapter-originated tool/worker events receive the immutable task trace context through the central event journal path.
-- [x] Emit a metadata-only `artifact_written` event after successful artifact persistence, carrying trace context, worker attribution, MIME type, size and checksum.
-- [x] Keep artifact bytes out of audit events and retain existing text/JSON artifact redaction before writing.
-- [x] Verify tool event trace propagation, adapter payload secret redaction, artifact event lineage and artifact-content non-disclosure.
-
-**Implementation notes:** artifact events are emitted only when the owning task exists; legacy standalone artifact writes remain compatible. Event payloads contain metadata only, never artifact content. Broader restart-safe trace guarantees and federated artifact lineage remain open.
-
-**Changed files:** `dispatcher/core/state-store.ts`, `tests/integration/state-store.test.ts`, `tests/integration/dispatcher.test.ts`, `tests/unit/run-asset-registry.test.ts`, and this roadmap.
-
-**Verification:** `npm run build` and `npm run typecheck` passed; focused StateStore, Dispatcher and RunAssetRegistry tests passed; full `npm test` passed (371 aggregated cases: 369 passed, 0 failed, 2 skipped); `git diff --check` passed.
-
-#### P13.3.3 — Parent/child Agent and Workflow trace timeline
-
-- [x] Index task audit-context trace IDs and query bounded run metadata without selecting prompts, request bodies or result payloads.
-- [x] Preserve parent-run, Agent, Workflow and Workflow-node relationships in the timeline response.
-- [x] Combine run hierarchy metadata with the P13.3.2 cursor-paginated event page.
-- [x] Expose the timeline through Web `GET /api/traces/:traceId/timeline` and MCP `get_trace_timeline`.
-- [x] Verify parent/child roots, Agent/Workflow metadata, event association, legacy/unrelated exclusion, invalid trace IDs and prompt non-disclosure.
-
-**Implementation notes:** the timeline is local-node scoped. Run metadata is capped at 500 entries and reports truncation; events retain the independent global event-ID cursor. Cross-node hierarchy stitching remains open.
-
-**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `tests/integration/state-store.test.ts`, `tests/integration/role-groups.test.ts`, `tests/integration/web.test.ts`, and this roadmap.
-
-**Verification:** `npm run build` passed; `npm run typecheck` passed; focused StateStore, role-groups and Web integration suites passed; full `npm test` passed (370 aggregated cases: 368 passed, 0 failed, 2 skipped); `git diff --check` passed.
+**Acceptance verification:** P13.3.1–P13.3.8 validate local and federated trace identity, ordered/cursor event retrieval, parent/child Agent and Workflow timelines, tool/artifact lineage, structured/free-text redaction, process close/reopen, and abrupt writer-process SIGKILL recovery.
 
 #### P13.3.1 — Canonical trace context and federation propagation
 
@@ -404,7 +312,100 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run typecheck` passed; `npm run build` passed; `node --test dist/tests/integration/remote-federation.test.js` passed (7 passed, 0 failed); focused dispatcher integration passed (8 passed, 1 platform-specific skip); full `npm test` passed (368 aggregated cases: 366 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
-**Remaining P13.3 work:** power-loss/filesystem fault-injection guarantees beyond process close/reopen remain open. Local and federated parent/child Agent/Workflow timelines, per-node global cursors, tool/artifact event lineage, process-level restart persistence and expanded structured/free-text redaction are covered by P13.3.2–P13.3.7. P13.3 is therefore not complete.
+**Known durability limitation:** StateStore currently configures `PRAGMA synchronous=NORMAL`. P13.3.8 validates recovery after an abrupt process SIGKILL with committed WAL contents, but this does not prove survival of host power loss, storage-controller cache loss or filesystem corruption. No such platform-level fault injection was performed; no power-loss durability guarantee is claimed.
+
+#### P13.3.2 — Trace-indexed cross-run event retrieval
+
+- [x] Add a SQLite expression index over `audit_context.traceId`; preserve `task_events` as the authoritative append-only journal.
+- [x] Add bounded, cursor-paginated trace event retrieval across multiple local run IDs, ordered by global event ID, with `run_id` included per event.
+- [x] Expose the query through MCP `get_trace_events` without changing the existing per-run `get_task_events` contract.
+- [x] Explicitly exclude legacy events without a trace ID; do not infer trace identity from correlation IDs during reads.
+- [x] Verify cross-run aggregation, unrelated-trace exclusion, deterministic pagination, legacy-event exclusion and invalid trace-ID rejection.
+
+**Implementation notes:** the expression index is created idempotently with StateStore schema initialization, so existing databases receive it on open without a table rebuild. This increment is local-node scoped; federated multi-node aggregation and cross-node cursor semantics remain open.
+
+**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `tests/integration/state-store.test.ts`, `tests/integration/role-groups.test.ts`, and this roadmap.
+
+**Verification:** `npm run typecheck` passed; `npm run build` passed; focused StateStore and role-groups integration suites passed; full `npm test` passed (369 aggregated cases: 367 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+#### P13.3.3 — Parent/child Agent and Workflow trace timeline
+
+- [x] Index task audit-context trace IDs and query bounded run metadata without selecting prompts, request bodies or result payloads.
+- [x] Preserve parent-run, Agent, Workflow and Workflow-node relationships in the timeline response.
+- [x] Combine run hierarchy metadata with the P13.3.2 cursor-paginated event page.
+- [x] Expose the timeline through Web `GET /api/traces/:traceId/timeline` and MCP `get_trace_timeline`.
+- [x] Verify parent/child roots, Agent/Workflow metadata, event association, legacy/unrelated exclusion, invalid trace IDs and prompt non-disclosure.
+
+**Implementation notes:** the timeline is local-node scoped. Run metadata is capped at 500 entries and reports truncation; events retain the independent global event-ID cursor. Cross-node hierarchy stitching remains open.
+
+**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `tests/integration/state-store.test.ts`, `tests/integration/role-groups.test.ts`, `tests/integration/web.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused StateStore, role-groups and Web integration suites passed; full `npm test` passed (370 aggregated cases: 368 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+#### P13.3.4 — Tool and artifact trace evidence hardening
+
+- [x] Confirm adapter-originated tool/worker events receive the immutable task trace context through the central event journal path.
+- [x] Emit a metadata-only `artifact_written` event after successful artifact persistence, carrying trace context, worker attribution, MIME type, size and checksum.
+- [x] Keep artifact bytes out of audit events and retain existing text/JSON artifact redaction before writing.
+- [x] Verify tool event trace propagation, adapter payload secret redaction, artifact event lineage and artifact-content non-disclosure.
+
+**Implementation notes:** artifact events are emitted only when the owning task exists; legacy standalone artifact writes remain compatible. Event payloads contain metadata only, never artifact content. Broader restart-safe trace guarantees and federated artifact lineage remain open.
+
+**Changed files:** `dispatcher/core/state-store.ts`, `tests/integration/state-store.test.ts`, `tests/integration/dispatcher.test.ts`, `tests/unit/run-asset-registry.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused StateStore, Dispatcher and RunAssetRegistry tests passed; full `npm test` passed (371 aggregated cases: 369 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+#### P13.3.5 — Restart-safe trace timeline persistence
+
+- [x] Verify trace-indexed run metadata and parent/child relationships survive StateStore close/reopen on the same SQLite database.
+- [x] Verify trace event IDs and global ordering remain stable across restart.
+- [x] Verify cursor continuation after restart returns only later events without duplicates or gaps.
+- [x] Verify the per-run `events.jsonl` mirrors are not replayed or duplicated during StateStore reopen.
+
+**Implementation notes:** SQLite remains the canonical event journal; `events.jsonl` remains a compatibility mirror and is not used to reconstruct or reassign trace identity during startup. This increment validates process-level close/reopen on the same durable store; power-loss/filesystem fault injection and multi-node recovery remain outside scope.
+
+**Changed files:** `tests/integration/state-store.test.ts` and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused StateStore integration suite passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+#### P13.3.6 — Federated trace timeline aggregation
+
+- [x] Query each enabled peer through its authenticated MCP endpoint without recursive fanout.
+- [x] Merge local and remote trace events with deterministic timestamp/node/event ordering and node-qualified run/event identities.
+- [x] Add an opaque vector cursor so each node advances independently without skipping prefetched events.
+- [x] Probe enabled nodes before querying; report offline, invalid-telemetry, unsupported and failed peers as incomplete coverage rather than empty success.
+- [x] Preserve parent-node references using trusted origin-node metadata and reject stale cursors when enabled-node topology changes.
+
+**Implementation notes:** remote queries use `include_federated:false` to avoid recursive mesh fanout. Cursor offsets are per node; a deterministic k-way merge orders node-local ID-sorted pages by timestamp/node/event ID while preserving each node's ID prefix, preventing cursor skips even when clocks differ. Unavailable peers mark `coverage.complete=false` and keep `has_more=true` so the same cursor can be retried after recovery. Disabled peers are reported separately and excluded from the cursor topology; enabling/disabling a peer invalidates the old cursor and requires a fresh query.
+
+**Changed files:** `dispatcher/core/state-store.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `tests/integration/remote-federation.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused remote-federation, Web, StateStore and role-groups suites passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+#### P13.3.7 — Structured and free-text audit redaction suffix coverage
+
+- [x] Extend structured JSON field matching for compound/suffixed credential names (service secrets, OAuth tokens, API key values, password hashes, connection strings and JWT fields).
+- [x] Extend free-text key/value redaction to common credential suffixes while preserving JSON structure.
+- [x] Preserve benign usage metrics such as `prompt_tokens` and `token_count` rather than redacting every field containing the word token.
+- [x] Verify the helper directly and through persisted StateStore event payloads.
+
+**Implementation notes:** redaction is deliberately bounded to credential-bearing names and common suffixes; this does not claim to detect arbitrary secrets hidden in opaque binary payloads or semantically unlabelled prose. Existing PEM, bearer/basic, provider-key, URL-userinfo and registered-runtime-secret rules remain unchanged.
+
+**Changed files:** `dispatcher/core/secret-hygiene.ts`, `tests/unit/secret-hygiene.test.ts`, `tests/integration/state-store.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+#### P13.3.8 — Abrupt process-crash trace recovery
+
+- [x] Use an isolated temporary SQLite WAL database and a separate writer process.
+- [x] Commit task, trace event and artifact metadata, then terminate the writer with SIGKILL without calling StateStore.close().
+- [x] Reopen the same database and verify task state, trace-indexed run metadata, event IDs/context and artifact bytes recover without duplicate journal entries.
+
+**Implementation notes:** this validates abrupt process termination and SQLite WAL recovery after committed writes. The store currently configures `PRAGMA synchronous=NORMAL`; this test does not establish durability under host power loss, storage-controller cache loss or filesystem corruption. Those require a controlled fault-injection environment and remain deferred.
+
+**Changed files:** `tests/integration/state-store.test.ts` and this roadmap.
+
+**Verification:** `npm run typecheck` and `npm run build` passed; focused StateStore integration suite passed, including an isolated writer process terminated with SIGKILL while the SQLite WAL remained; recovery verified task status, indexed trace metadata, unique trace event IDs/context, single artifact metadata event, artifact size/checksum and exact artifact bytes; full `npm test` passed (375 aggregated cases: 373 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
 ### P13.4 — Complete P12.4 unified metrics
 
@@ -770,6 +771,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.3.8 abrupt process-crash trace recovery — Complete (writer-process SIGKILL) | Added an isolated temporary SQLite WAL writer process that commits task/trace/artifact metadata and is terminated with SIGKILL without closing StateStore; verified remaining WAL recovery, task state, trace-run metadata, single/nonduplicated event evidence and Artifact bytes/checksum after reopen | `npm run typecheck` and `npm run build` passed; focused StateStore integration passed; full `npm test` passed (375 aggregated cases: 373 passed, 0 failed, 2 skipped); `git diff --check` passed | Host power-loss/storage-controller cache/filesystem corruption durability is not validated; synchronous=NORMAL semantics remain the explicit boundary |
 | 2026-12-19 | P13.3.7 structured and free-text audit redaction suffix coverage — Complete | Extended structured JSON and free-text redaction for compound/suffixed credentials including service secrets, OAuth tokens, API-key values, password hashes, connection strings and JWTs, while preserving benign `prompt_tokens`/`token_count` metrics; verified direct helper and persisted event paths | `npm run build` and `npm run typecheck` passed; focused secret-hygiene and StateStore suites passed; full `npm test` passed (374 aggregated cases: 372 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection beyond process close/reopen remains open |
 | 2026-12-19 | P13.3.6 federated trace timeline aggregation — Complete | Added authenticated fanout to enabled peers, local-only peer queries to prevent recursive mesh calls, deterministic k-way event merge preserving per-node cursor prefixes, opaque topology-bound vector cursors, node-qualified run/event IDs and explicit partial-coverage reporting for offline/invalid/unsupported peers; verified two-node pagination and recovery after one peer outage | `npm run build` and `npm run typecheck` passed; focused remote-federation, Web, StateStore and role-groups suites passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection and broader secret/payload redaction remain open |
 | 2026-12-19 | P13.3.5 restart-safe trace timeline persistence — Complete (process close/reopen) | Added regression coverage proving indexed run hierarchy, event IDs/order, cursor continuation and per-run JSONL mirror counts remain stable after closing and reopening the same SQLite store | `npm run build` and `npm run typecheck` passed; focused StateStore suite passed; full `npm test` passed (372 aggregated cases: 370 passed, 0 failed, 2 skipped); `git diff --check` passed | Power-loss/filesystem fault injection and federated multi-node recovery remain open |

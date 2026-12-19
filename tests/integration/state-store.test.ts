@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -164,7 +164,7 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
       store.appendEvent('run_sigkill_trace', 'committed_before_sigkill', { checkpoint: 'durable-commit' });
       await store.writeArtifact('run_sigkill_trace', 'crash-proof.txt', 'artifact survived abrupt process exit', 'text/plain');
       fs.writeFileSync(readyPath, 'ready');
-      process.stdout.write('READY\n', () => process.kill(process.pid, 'SIGKILL'));
+      process.stdout.write('READY\\n', () => process.kill(process.pid, 'SIGKILL'));
     `;
     const child = spawn(process.execPath, ['--input-type=module', '-e', childSource, dbPath, runsRoot, readyPath], {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -182,6 +182,7 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
     });
     assert.equal(outcome.code, null);
     assert.equal(outcome.signal, 'SIGKILL');
+    assert.ok(fs.existsSync(`${dbPath}-wal`), 'SIGKILL should leave the committed SQLite WAL for recovery');
 
     const recovered = new StateStore(dbPath, runsRoot);
     try {
@@ -191,12 +192,18 @@ describe('StateStore (SQLite WAL, artifacts, crash recovery)', () => {
       assert.equal(runs.length, 1);
       assert.equal(runs[0]?.runId, 'run_sigkill_trace');
       const events = recovered.getTraceEvents('sigkill-trace-recovery-123456', 100, 0);
-      assert.ok(events.some((event) => event.eventType === 'committed_before_sigkill'));
-      assert.ok(events.some((event) => event.eventType === 'artifact_written'));
+      const committedEvents = events.filter((event) => event.eventType === 'committed_before_sigkill');
+      const artifactEvents = events.filter((event) => event.eventType === 'artifact_written');
+      assert.equal(committedEvents.length, 1);
+      assert.equal(artifactEvents.length, 1);
+      assert.equal(artifactEvents[0]?.payload['name'], 'crash-proof.txt');
+      assert.equal(artifactEvents[0]?.payload['sizeBytes'], Buffer.byteLength('artifact survived abrupt process exit'));
+      assert.match(String(artifactEvents[0]?.payload['sha256'] ?? ''), /^[a-f0-9]{64}$/);
       assert.ok(events.every((event) => (event.payload['audit_context'] as { traceId?: string })?.traceId === 'sigkill-trace-recovery-123456'));
       assert.equal(new Set(events.map((event) => event.id)).size, events.length);
       const artifact = await recovered.readArtifactChunk('run_sigkill_trace', 'crash-proof.txt', 0, 4096);
       assert.equal(artifact.content, 'artifact survived abrupt process exit');
+      assert.equal(artifactEvents[0]?.payload['sha256'], createHash('sha256').update(artifact.content).digest('hex'));
     } finally {
       recovered.close();
     }
