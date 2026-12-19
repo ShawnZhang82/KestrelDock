@@ -660,6 +660,23 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Exposed incident list/detail REST APIs and authenticated MCP incident acknowledgement/resolution tools with read-only enforcement.
 
+#### P13.5.8 — Bilingual incident operator dashboard
+
+- [x] Add an independent Incidents navigation item and responsive operator view with English/Chinese labels.
+- [x] Add status/category/severity/resource filters and bounded 100-item ID-cursor pagination.
+- [x] Show incident status, severity, resource, occurrence count, first/last seen, run/trace/correlation links and resolution metadata.
+- [x] Show the bounded sanitized evidence timeline using safe DOM text APIs only; never interpolate incident values as HTML.
+- [x] Keep the Web view read-only and direct state changes to the authenticated MCP acknowledge/resolve tools.
+- [x] Add dashboard HTML and inline JavaScript syntax smoke assertions.
+
+**Implementation notes:** the page uses only the local read-only incident REST endpoints. It does not expose unauthenticated acknowledge/resolve controls; authenticated operator actions remain on MCP.
+
+**Changed files:** `dispatcher/web/ui.ts`, `tests/integration/web.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused Web integration and dashboard inline-JavaScript smoke tests passed; full `npm test` passed (410 aggregated cases: 408 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added a bilingual, responsive incident dashboard with bounded filtering, evidence inspection and explicit read-only action guidance.
+
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [ ] Add diagnostic bundle generation with secret redaction and bounded size.

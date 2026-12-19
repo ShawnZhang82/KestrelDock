@@ -357,6 +357,11 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(html.includes('id="metricsView"'));
     assert.ok(html.includes('id="metricsBody"'));
     assert.ok(html.includes('/api/metrics/latest?limit=500'));
+    assert.ok(html.includes('id="navIncidents"'));
+    assert.ok(html.includes('id="incidentsView"'));
+    assert.ok(html.includes('id="incidentsBody"'));
+    assert.ok(html.includes('/api/incidents?'));
+    assert.ok(html.includes('incidentsReadonlyNote'));
     assert.ok(html.includes('Storage growth trends'));
     assert.ok(html.includes('近 7 天净增长'));
     assert.ok(html.includes('近 30 天净增长'));

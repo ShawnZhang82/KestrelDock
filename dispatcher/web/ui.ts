@@ -192,6 +192,30 @@ export function renderDashboardHtml(): string {
     .metrics-scope { font-size: 11px; letter-spacing: .04em; white-space: nowrap; }
     @media (max-width: 900px) { .metrics-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 560px) { .metrics-stat-grid { gap: 8px; } .metrics-stat-card { padding: 10px; } .metrics-stat-value { font-size: 17px; } }
+    .incidents-dashboard-panel { min-width: 0; width: 100%; }
+    .incidents-controls { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin-bottom: 14px; }
+    .incidents-controls .field { min-width: 145px; max-width: 240px; margin: 0; }
+    .incidents-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(280px, .9fr); gap: 12px; align-items: start; }
+    .incidents-list-card, .incidents-detail-card { min-width: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); padding: 14px; }
+    .incidents-table-wrap { width: 100%; overflow-x: auto; }
+    .incidents-table { width: 100%; border-collapse: collapse; min-width: 640px; font-size: 12px; }
+    .incidents-table th, .incidents-table td { padding: 9px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    .incidents-table th { color: var(--muted); white-space: nowrap; font-weight: 600; }
+    .incident-select { border: 0; padding: 0; background: transparent; color: var(--accent); text-align: left; cursor: pointer; font: inherit; font-weight: 650; }
+    .incident-select.selected { text-decoration: underline; }
+    .incident-pill { display: inline-flex; border-radius: 999px; padding: 3px 8px; font-size: 10px; font-weight: 650; background: var(--soft); color: var(--muted); white-space: nowrap; }
+    .incident-pill.critical, .incident-pill.error { color: var(--danger, #dc2626); }
+    .incident-pill.warning, .incident-pill.acknowledged { color: var(--warning, #b45309); }
+    .incident-pill.resolved, .incident-pill.info { color: var(--success, #16a34a); }
+    .incident-meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+    .incident-meta-item { min-width: 0; padding: 9px; border-radius: 8px; background: var(--soft); }
+    .incident-meta-label { color: var(--muted); font-size: 10px; margin-bottom: 4px; }
+    .incident-meta-value { font-size: 12px; overflow-wrap: anywhere; }
+    .incident-evidence { border-top: 1px solid var(--border); padding: 10px 0; }
+    .incident-evidence-title { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+    .incident-evidence-details { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; margin-top: 5px; }
+    .incidents-readonly-note { color: var(--muted); font-size: 11px; margin-top: 12px; }
+    @media (max-width: 900px) { .incidents-layout { grid-template-columns: minmax(0, 1fr); } }
     .storage-stat-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
@@ -861,6 +885,11 @@ export function renderDashboardHtml(): string {
           <span class="nav-label" id="navMetricsLabel">Metrics</span>
           <span class="nav-count">RO</span>
         </button>
+        <button id="navIncidents" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>
+          <span class="nav-label" id="navIncidentsLabel">Incidents</span>
+          <span class="nav-count">RO</span>
+        </button>
       </nav>
 
       <div class="rail-foot">
@@ -1099,6 +1128,18 @@ export function renderDashboardHtml(): string {
           <div class="detail-body" id="metricsBody"><div class="empty">Open Metrics to load recent samples.</div></div>
         </section>
       </main>
+      <main id="incidentsView" class="storage-view incidents-view" style="display:none;">
+        <section class="detail incidents-dashboard-panel">
+          <div class="detail-header">
+            <div>
+              <strong id="incidentsTitle">Operations Incidents</strong>
+              <div class="run-id" id="incidentsSubtitle">Inspect active and historical incidents with sanitized evidence.</div>
+            </div>
+            <button id="refreshIncidentsBtn" type="button">Refresh</button>
+          </div>
+          <div class="detail-body" id="incidentsBody"><div class="empty">Open Incidents to load the bounded incident history.</div></div>
+        </section>
+      </main>
     </div>
   </div>
 
@@ -1162,6 +1203,20 @@ export function renderDashboardHtml(): string {
         navWorkers: 'Workers',
         navStorage: 'Storage & Retention',
         navMetrics: 'Metrics',
+        navIncidents: 'Incidents',
+        incidentsTitleText: 'Operations Incidents',
+        incidentsSubtitleText: 'Inspect active and historical incidents with sanitized evidence. Use authenticated MCP tools for state changes.',
+        incidentsRefreshText: 'Refresh', incidentsStatusFilter: 'Status', incidentsCategoryFilter: 'Category',
+        incidentsSeverityFilter: 'Severity', incidentsResourceFilter: 'Resource ID', incidentsAll: 'All',
+        incidentsOpen: 'Open', incidentsAcknowledged: 'Acknowledged', incidentsResolved: 'Resolved',
+        incidentsLoading: 'Loading incidents...', incidentsLoadError: 'Unable to load incidents.',
+        incidentsNoItems: 'No incidents match these filters.', incidentsSelectPrompt: 'Select an incident to inspect its evidence.',
+        incidentsListTitle: 'Incident history', incidentsDetailTitle: 'Incident details', incidentsEvidenceTitle: 'Evidence',
+        incidentsColIncident: 'Incident', incidentsColStatus: 'Status', incidentsColSeverity: 'Severity',
+        incidentsColResource: 'Resource', incidentsColOccurrences: 'Occurrences', incidentsColLastSeen: 'Last seen',
+        incidentsFirstSeen: 'First seen', incidentsLastSeen: 'Last seen', incidentsRunId: 'Run ID',
+        incidentsTraceId: 'Trace ID', incidentsCorrelationId: 'Correlation ID', incidentsResolution: 'Resolution',
+        incidentsLoadMore: 'Load more', incidentsReadonlyNote: 'This dashboard is read-only. Acknowledge or resolve incidents with the authenticated MCP tools.',
         metricsTitleText: 'Metrics & Telemetry',
         metricsSubtitleText: 'Recent samples from this node only. Fleet aggregation is not included.',
         metricsRefreshText: 'Refresh',
@@ -1502,6 +1557,20 @@ export function renderDashboardHtml(): string {
         navWorkers: 'Worker 引擎',
         navStorage: '存储与保留策略',
         navMetrics: '指标看板',
+        navIncidents: '事件中心',
+        incidentsTitleText: '运营事件中心',
+        incidentsSubtitleText: '查看当前及历史事件单与经过脱敏的证据；状态变更请使用经过认证的 MCP 工具。',
+        incidentsRefreshText: '刷新', incidentsStatusFilter: '状态', incidentsCategoryFilter: '类别',
+        incidentsSeverityFilter: '严重级别', incidentsResourceFilter: '资源 ID', incidentsAll: '全部',
+        incidentsOpen: '待处理', incidentsAcknowledged: '已确认', incidentsResolved: '已解决',
+        incidentsLoading: '正在加载事件单...', incidentsLoadError: '事件单加载失败。',
+        incidentsNoItems: '没有符合筛选条件的事件单。', incidentsSelectPrompt: '选择一个事件单查看证据。',
+        incidentsListTitle: '事件单列表', incidentsDetailTitle: '事件单详情', incidentsEvidenceTitle: '证据记录',
+        incidentsColIncident: '事件单', incidentsColStatus: '状态', incidentsColSeverity: '严重级别',
+        incidentsColResource: '关联资源', incidentsColOccurrences: '发生次数', incidentsColLastSeen: '最近发生',
+        incidentsFirstSeen: '首次发生', incidentsLastSeen: '最近发生', incidentsRunId: '运行 ID',
+        incidentsTraceId: 'Trace ID', incidentsCorrelationId: '关联 ID', incidentsResolution: '解决方式',
+        incidentsLoadMore: '加载更多', incidentsReadonlyNote: '此页面为只读视图。请使用经过认证的 MCP 工具确认或解决事件单。',
         metricsTitleText: '指标与遥测', metricsSubtitleText: '仅显示当前节点最新样本，不代表全 Fleet 汇总。',
         metricsRefreshText: '刷新', metricsScopeLocal: '仅本节点', metricsSamplesLabel: '样本数', metricsSeriesLabel: '指标序列',
         metricsFreshLabel: '新鲜', metricsStaleLabel: '已过期', metricsUnknownFreshnessLabel: '未设置 TTL',
@@ -1871,6 +1940,14 @@ export function renderDashboardHtml(): string {
       metricsLoading: false,
       metricsSelectedName: 'all',
       metricsLastFetchedAt: null,
+      incidentsData: null,
+      incidentsError: null,
+      incidentsLoading: false,
+      incidentsFilters: { status: 'open', category: 'all', severity: 'all', resourceId: '' },
+      selectedIncidentId: null,
+      incidentDetail: null,
+      incidentDetailError: null,
+      incidentLastFetchedAt: null,
       storagePlan: null,
       storageAssets: null,
       storageDuplicateAudit: null,
@@ -2017,6 +2094,9 @@ export function renderDashboardHtml(): string {
       document.getElementById('navWorkersLabel').textContent = t('navWorkers');
       document.getElementById('navStorageLabel').textContent = t('navStorage');
       document.getElementById('navMetricsLabel').textContent = t('navMetrics');
+      document.getElementById('navIncidentsLabel').textContent = t('navIncidents');
+      document.getElementById('incidentsTitle').textContent = t('incidentsTitleText');
+      document.getElementById('incidentsSubtitle').textContent = t('incidentsSubtitleText');
       document.getElementById('metricsTitle').textContent = t('metricsTitleText');
       document.getElementById('metricsSubtitle').textContent = t('metricsSubtitleText');
       document.getElementById('metricsScopeBadge').textContent = t('metricsScopeLocal');
@@ -2581,6 +2661,7 @@ export function renderDashboardHtml(): string {
         ['workers', 'workersView', 'navWorkers'],
         ['storage', 'storageView', 'navStorage'],
         ['metrics', 'metricsView', 'navMetrics'],
+        ['incidents', 'incidentsView', 'navIncidents'],
       ];
       for (const [m, vid, nid] of views) {
         document.getElementById(vid).style.display = mode === m ? 'grid' : 'none';
@@ -2605,6 +2686,8 @@ export function renderDashboardHtml(): string {
         fetchStorage();
       } else if (mode === 'metrics') {
         fetchMetrics();
+      } else if (mode === 'incidents') {
+        fetchIncidents(true);
       }
     }
 
@@ -3677,6 +3760,127 @@ export function renderDashboardHtml(): string {
         state.storageDuplicateLoading = false;
         renderStorage();
       }
+    }
+
+    function renderIncidentsView() {
+      const body = document.getElementById('incidentsBody');
+      if (!body) return;
+      body.replaceChildren();
+      if (state.incidentsError) { body.textContent = t('incidentsLoadError') + ' ' + state.incidentsError; return; }
+      const data = state.incidentsData;
+      if (!data && state.incidentsLoading) { body.textContent = t('incidentsLoading'); return; }
+      const items = data && Array.isArray(data.items) ? data.items : [];
+      const controls = document.createElement('div'); controls.className = 'incidents-controls';
+      const addSelect = (id, labelText, values, current, onChange) => {
+        const field = document.createElement('div'); field.className = 'field';
+        const label = document.createElement('label'); label.textContent = labelText; label.htmlFor = id; field.appendChild(label);
+        const select = document.createElement('select'); select.id = id;
+        values.forEach((item) => { const option = document.createElement('option'); option.value = item.value; option.textContent = item.label; select.appendChild(option); });
+        select.value = current; select.addEventListener('change', () => onChange(select.value)); field.appendChild(select); controls.appendChild(field);
+      };
+      addSelect('incidentStatusFilter', t('incidentsStatusFilter'), [
+        { value: 'all', label: t('incidentsAll') }, { value: 'open', label: t('incidentsOpen') },
+        { value: 'acknowledged', label: t('incidentsAcknowledged') }, { value: 'resolved', label: t('incidentsResolved') },
+      ], state.incidentsFilters.status, (value) => { state.incidentsFilters.status = value; fetchIncidents(true); });
+      addSelect('incidentCategoryFilter', t('incidentsCategoryFilter'), [
+        { value: 'all', label: t('incidentsAll') }, ...['task','agent','workflow','worker','node','backend','artifact','policy','security','system','approval','review'].map((value) => ({ value, label: value })),
+      ], state.incidentsFilters.category, (value) => { state.incidentsFilters.category = value; fetchIncidents(true); });
+      addSelect('incidentSeverityFilter', t('incidentsSeverityFilter'), [
+        { value: 'all', label: t('incidentsAll') }, ...['debug','info','warning','error','critical'].map((value) => ({ value, label: value })),
+      ], state.incidentsFilters.severity, (value) => { state.incidentsFilters.severity = value; fetchIncidents(true); });
+      const resourceField = document.createElement('div'); resourceField.className = 'field';
+      const resourceLabel = document.createElement('label'); resourceLabel.textContent = t('incidentsResourceFilter'); resourceLabel.htmlFor = 'incidentResourceFilter'; resourceField.appendChild(resourceLabel);
+      const resourceInput = document.createElement('input'); resourceInput.id = 'incidentResourceFilter'; resourceInput.value = state.incidentsFilters.resourceId;
+      resourceInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') { state.incidentsFilters.resourceId = resourceInput.value.trim(); fetchIncidents(true); } });
+      resourceField.appendChild(resourceInput); controls.appendChild(resourceField);
+      const applyButton = document.createElement('button'); applyButton.type = 'button'; applyButton.textContent = t('incidentsRefreshText');
+      applyButton.addEventListener('click', () => { state.incidentsFilters.resourceId = resourceInput.value.trim(); fetchIncidents(true); }); controls.appendChild(applyButton);
+      body.appendChild(controls);
+
+      const layout = document.createElement('div'); layout.className = 'incidents-layout';
+      const listCard = document.createElement('div'); listCard.className = 'incidents-list-card';
+      const listTitle = document.createElement('strong'); listTitle.textContent = t('incidentsListTitle'); listCard.appendChild(listTitle);
+      const tableWrap = document.createElement('div'); tableWrap.className = 'incidents-table-wrap';
+      const table = document.createElement('table'); table.className = 'incidents-table';
+      const head = document.createElement('thead'); const headRow = document.createElement('tr');
+      [t('incidentsColIncident'),t('incidentsColStatus'),t('incidentsColSeverity'),t('incidentsColResource'),t('incidentsColOccurrences'),t('incidentsColLastSeen')].forEach((label) => { const th=document.createElement('th'); th.textContent=label; headRow.appendChild(th); });
+      head.appendChild(headRow); table.appendChild(head);
+      const tbody = document.createElement('tbody');
+      items.forEach((item) => {
+        const incident = item.incident; const row = document.createElement('tr');
+        const titleCell = document.createElement('td'); const titleButton = document.createElement('button'); titleButton.type='button';
+        titleButton.className = 'incident-select' + (state.selectedIncidentId === item.id ? ' selected' : '');
+        titleButton.textContent = incident.titleCode; titleButton.addEventListener('click', () => loadIncidentDetail(item.id)); titleCell.appendChild(titleButton); row.appendChild(titleCell);
+        const statusCell=document.createElement('td'); const statusPill=document.createElement('span'); statusPill.className='incident-pill '+incident.status; statusPill.textContent=incident.status; statusCell.appendChild(statusPill); row.appendChild(statusCell);
+        const severityCell=document.createElement('td'); const severityPill=document.createElement('span'); severityPill.className='incident-pill '+incident.severity; severityPill.textContent=incident.severity; severityCell.appendChild(severityPill); row.appendChild(severityCell);
+        [incident.resource.kind+':'+incident.resource.id, String(incident.occurrenceCount), new Date(incident.lastSeenAt).toLocaleString()].forEach((value) => { const td=document.createElement('td'); td.textContent=value; row.appendChild(td); });
+        tbody.appendChild(row);
+      });
+      table.appendChild(tbody); tableWrap.appendChild(table); listCard.appendChild(tableWrap);
+      if (!items.length && !state.incidentsLoading) { const empty=document.createElement('div'); empty.className='empty'; empty.textContent=t('incidentsNoItems'); listCard.appendChild(empty); }
+      if (data && data.hasMore) { const more=document.createElement('button'); more.type='button'; more.textContent=t('incidentsLoadMore'); more.disabled=state.incidentsLoading; more.addEventListener('click', () => fetchIncidents(false)); listCard.appendChild(more); }
+      layout.appendChild(listCard);
+
+      const detailCard = document.createElement('div'); detailCard.className='incidents-detail-card';
+      const detailTitle = document.createElement('strong'); detailTitle.textContent=t('incidentsDetailTitle'); detailCard.appendChild(detailTitle);
+      const detail = state.incidentDetail;
+      if (detail && detail.id === state.selectedIncidentId) {
+        const title=document.createElement('h3'); title.textContent=detail.titleCode; detailCard.appendChild(title);
+        const meta=document.createElement('div'); meta.className='incident-meta-grid';
+        const addMeta=(label,value) => { if (value === undefined || value === null || value === '') return; const item=document.createElement('div'); item.className='incident-meta-item'; const l=document.createElement('div'); l.className='incident-meta-label'; l.textContent=label; const v=document.createElement('div'); v.className='incident-meta-value'; v.textContent=String(value); item.append(l,v); meta.appendChild(item); };
+        addMeta(t('incidentsColStatus'),detail.status); addMeta(t('incidentsColSeverity'),detail.severity);
+        addMeta(t('incidentsColResource'),detail.resource.kind+':'+detail.resource.id); addMeta(t('incidentsColOccurrences'),detail.occurrenceCount);
+        addMeta(t('incidentsFirstSeen'),new Date(detail.firstSeenAt).toLocaleString()); addMeta(t('incidentsLastSeen'),new Date(detail.lastSeenAt).toLocaleString());
+        addMeta(t('incidentsRunId'),detail.runId); addMeta(t('incidentsTraceId'),detail.traceId); addMeta(t('incidentsCorrelationId'),detail.correlationId);
+        addMeta(t('incidentsResolution'),detail.resolutionCode ? detail.resolutionCode+' · '+(detail.resolvedBy || '') : '');
+        detailCard.appendChild(meta);
+        const evidenceTitle=document.createElement('h4'); evidenceTitle.textContent=t('incidentsEvidenceTitle'); detailCard.appendChild(evidenceTitle);
+        (Array.isArray(detail.evidence) ? detail.evidence : []).forEach((evidence) => {
+          const item=document.createElement('div'); item.className='incident-evidence';
+          const title=document.createElement('div'); title.className='incident-evidence-title'; title.textContent=evidence.eventType+' · '+evidence.summaryCode; item.appendChild(title);
+          const time=document.createElement('div'); time.className='incident-meta-label'; time.textContent=new Date(evidence.occurredAt).toLocaleString()+' · '+evidence.severity; item.appendChild(time);
+          const details=document.createElement('div'); details.className='incident-evidence-details';
+          details.textContent=Object.entries(evidence.details || {}).map(([key,value]) => key+': '+String(value)).join(' · '); item.appendChild(details);
+          detailCard.appendChild(item);
+        });
+      } else {
+        const empty=document.createElement('div'); empty.className='empty'; empty.textContent=state.incidentDetailError || t('incidentsSelectPrompt'); detailCard.appendChild(empty);
+      }
+      const note=document.createElement('div'); note.className='incidents-readonly-note'; note.textContent=t('incidentsReadonlyNote'); detailCard.appendChild(note);
+      layout.appendChild(detailCard); body.appendChild(layout);
+      const updated=document.createElement('div'); updated.className='metrics-muted'; updated.textContent=(state.incidentLastFetchedAt ? new Date(state.incidentLastFetchedAt).toLocaleString() : ''); body.appendChild(updated);
+    }
+
+    async function loadIncidentDetail(id) {
+      state.selectedIncidentId = id; state.incidentDetail = null; state.incidentDetailError = null; renderIncidentsView();
+      try {
+        const response = await fetch('/api/incidents/' + encodeURIComponent(id));
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        state.incidentDetail = await response.json();
+      } catch (error) { state.incidentDetailError = error && error.message ? error.message : String(error); }
+      renderIncidentsView();
+    }
+
+    async function fetchIncidents(reset) {
+      if (reset) { state.incidentsData = null; state.selectedIncidentId = null; state.incidentDetail = null; state.incidentDetailError = null; }
+      state.incidentsLoading = true; state.incidentsError = null; renderIncidentsView();
+      const button=document.getElementById('refreshIncidentsBtn'); if (button) button.disabled=true;
+      try {
+        const params=new URLSearchParams(); params.set('limit','100');
+        const filters=state.incidentsFilters;
+        if (filters.status !== 'all') params.set('status',filters.status);
+        if (filters.category !== 'all') params.set('category',filters.category);
+        if (filters.severity !== 'all') params.set('severity',filters.severity);
+        if (filters.resourceId) params.set('resource_id',filters.resourceId);
+        if (!reset && state.incidentsData && state.incidentsData.nextAfterId) params.set('after_id',String(state.incidentsData.nextAfterId));
+        const response=await fetch('/api/incidents?'+params.toString());
+        if (!response.ok) throw new Error('HTTP '+response.status);
+        const page=await response.json();
+        if (reset || !state.incidentsData) state.incidentsData=page;
+        else state.incidentsData={ ...page, items:[...(state.incidentsData.items || []),...(page.items || [])] };
+        state.incidentLastFetchedAt=new Date().toISOString();
+      } catch (error) { state.incidentsError=error && error.message ? error.message : String(error); }
+      finally { state.incidentsLoading=false; if (button) button.disabled=false; renderIncidentsView(); }
     }
 
     function renderMetricsView() {
@@ -5738,6 +5942,8 @@ export function renderDashboardHtml(): string {
     document.getElementById('navWorkers').addEventListener('click', () => switchView('workers'));
     document.getElementById('navStorage').addEventListener('click', () => switchView('storage'));
     document.getElementById('navMetrics').addEventListener('click', () => switchView('metrics'));
+    document.getElementById('navIncidents').addEventListener('click', () => switchView('incidents'));
+    document.getElementById('refreshIncidentsBtn').addEventListener('click', () => fetchIncidents(true));
     document.getElementById('refreshMetricsBtn').addEventListener('click', fetchMetrics);
     document.getElementById('refreshStorageBtn').addEventListener('click', fetchStorage);
     document.getElementById('openGatewayBtn').addEventListener('click', () => {
