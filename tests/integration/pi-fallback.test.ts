@@ -171,6 +171,16 @@ describe('Automatic pi_worker -> built-in generic_agent fallback', () => {
     const status = await dispatcher.getStatus();
     assert.equal(status.workerRuntimes.pi.available, false);
     assert.equal(status.workerRuntimes.pi.fallbackEnabled, true);
+    const localNodeId = dispatcher.nodeFederation.localNodeId;
+    const nodeMetricSamples = store.listMetricSamples({ subjectKind: 'node', subjectId: localNodeId, limit: 100 });
+    const queueMetricSamples = store.listMetricSamples({ subjectKind: 'queue', subjectId: `${localNodeId}:scheduler`, limit: 100 });
+    assert.ok(nodeMetricSamples.some((sample) => sample.sample.name === 'node.memory.total_bytes'));
+    assert.ok(nodeMetricSamples.every((sample) => sample.sample.source === 'node_probe'));
+    assert.ok(nodeMetricSamples.every((sample) => sample.sample.context?.nodeId === localNodeId));
+    assert.ok(nodeMetricSamples.every((sample) => sample.sample.freshnessTtlMs === status.resource_profile.freshness_ttl_ms));
+    assert.ok(queueMetricSamples.some((sample) => sample.sample.name === 'queue.depth'));
+    assert.ok(queueMetricSamples.some((sample) => sample.sample.name === 'queue.limit'));
+    assert.ok(queueMetricSamples.every((sample) => sample.sample.source === 'scheduler'));
 
     const view = await dispatcher.dispatchTask({
       role: 'coding/scout',

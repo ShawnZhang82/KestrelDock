@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { METRIC_DEFINITIONS, taskMetricsToSamples, validateMetricSample } from '../../dispatcher/core/metrics.js';
-import type { MetricSampleV1 } from '../../dispatcher/core/types.js';
+import { METRIC_DEFINITIONS, nodeResourceProfileToSamples, taskMetricsToSamples, validateMetricSample } from '../../dispatcher/core/metrics.js';
+import type { MetricSampleV1, NodeResourceProfile } from '../../dispatcher/core/types.js';
 
 describe('versioned metrics contract', () => {
   const base: MetricSampleV1 = {
@@ -67,6 +67,40 @@ describe('versioned metrics contract', () => {
     assert.equal(validateMetricSample({ ...percent, value: 101 }), null);
     const ratio = { ...base, name: 'task.cache_hit_ratio', kind: 'gauge', unit: 'ratio' };
     assert.equal(validateMetricSample({ ...ratio, value: 1.1 }), null);
+  });
+
+  it('projects fresh node resource and queue snapshots while omitting unavailable dimensions', () => {
+    const profile: NodeResourceProfile = {
+      schema_version: 1, state: 'partial', sampled_at: '2026-12-19T00:00:00.000Z', freshness_ttl_ms: 30_000,
+      platform: { os: 'linux', release: 'test', architecture: 'x64', hostname: 'kdk-hub' },
+      cpu: { model: 'CPU', logical_cores: 8, load_average_1m: 4, load_average_5m: 3, load_average_15m: 2, load_average_1m_per_core: 0.5 },
+      memory: { total_bytes: 16_000, free_bytes: 4_000, used_bytes: 12_000, used_percent: 75 },
+      disk: { state: 'ok', total_bytes: 100_000, available_bytes: 25_000, used_percent: 75, pressure_level: 'normal', sampled_at: '2026-12-19T00:00:00.000Z' },
+      gpu: { state: 'unknown', hint: null, backend_ready: false, runtime_metrics_state: 'unavailable', vram_total_bytes: null, vram_free_bytes: null, utilization_percent: null },
+      workers: { active_model: 2, active_tool: 1, queued_total: 5, queued_model: 3, queued_tool: 2, model_limit: 4, tool_limit: 2, queue_limit: 32 },
+      confidence: { platform: 'measured', cpu: 'measured', memory: 'measured', disk: 'measured', gpu: 'partial', workers: 'measured' },
+    };
+    const samples = nodeResourceProfileToSamples(profile, 'kdk-hub');
+    const find = (name: string) => samples.find((sample) => sample.name === name);
+    assert.equal(find('node.cpu.logical_cores')?.value, 8);
+    assert.equal(find('node.cpu.load_average_1m_per_core')?.attribution, 'derived');
+    assert.equal(find('node.memory.used_percent')?.confidence, 'derived');
+    assert.equal(find('node.disk.available_bytes')?.value, 25_000);
+    assert.equal(find('queue.depth')?.value, 5);
+    assert.equal(find('queue.model_depth')?.value, 3);
+    assert.equal(find('queue.active_tool_slots')?.value, 1);
+    assert.ok(samples.every((sample) => sample.freshnessTtlMs === 30_000));
+    assert.ok(samples.every((sample) => sample.context?.nodeId === 'kdk-hub'));
+    assert.ok(!samples.some((sample) => sample.name.startsWith('node.gpu.')));
+
+    const unavailable = nodeResourceProfileToSamples({
+      ...profile,
+      cpu: { ...profile.cpu, load_average_1m: null, logical_cores: null, load_average_1m_per_core: null },
+      memory: { total_bytes: null, free_bytes: null, used_bytes: null, used_percent: null },
+      disk: null,
+      confidence: { ...profile.confidence, cpu: 'unavailable', memory: 'unavailable', disk: 'unavailable' },
+    }, 'worker-unknown');
+    assert.ok(!unavailable.some((sample) => sample.name.startsWith('node.cpu.') || sample.name.startsWith('node.memory.') || sample.name.startsWith('node.disk.')));
   });
 
   it('projects only directly attributable task, Agent and Workflow samples', () => {

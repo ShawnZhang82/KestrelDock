@@ -63,6 +63,7 @@ import { ProjectManager } from './project-manager.js';
 import { RoleRegistry } from './registry.js';
 import { RoleManager } from './role-manager.js';
 import { QueueBackpressureError, TaskScheduler } from './scheduler.js';
+import { nodeResourceProfileToSamples } from './metrics.js';
 import {
   extractMentionedDiffPaths,
   ResultSchemaValidator,
@@ -2804,6 +2805,15 @@ export class KestrelDockDispatcher {
       storageCapacity,
       backendReady: backends.length === 0 || backends.some((backend) => backend.ok),
     });
+    // Persist the same fresh local snapshot returned by getStatus. Metric storage
+    // is best-effort and must not make status/health reads unavailable.
+    try {
+      this.stateStore.appendMetricSamples(
+        nodeResourceProfileToSamples(resourceProfile, this.nodeFederation.localNodeId),
+      );
+    } catch {
+      // The status response remains useful even when telemetry storage is unavailable.
+    }
     const workerHealth = buildNodeWorkerHealthProfile({
       backends,
       roles: allRoles.map((role) => ({

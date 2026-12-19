@@ -450,6 +450,21 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Verification:** `npm run build` and `npm run typecheck` passed; focused metrics and StateStore integration suites passed, including task projection, trusted Agent/Workflow lineage and telemetry-sidecar failure isolation; full `npm test` passed (387 aggregated cases: 385 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
+### P13.4.4 — Node resource and scheduler queue metric producers
+
+- [x] Project the existing `NodeResourceProfile` CPU, memory and disk measurements into node-subject metric samples.
+- [x] Project current scheduler queue depth/limit, model/tool queue depths and active model/tool slots into queue-subject samples.
+- [x] Preserve `sampled_at`, 30-second freshness TTL, per-dimension confidence and source (`node_probe` vs `scheduler`).
+- [x] Mark computed per-core load and used-percent values as derived; omit null/unavailable fields and all unmeasured GPU runtime metrics.
+- [x] Persist snapshots best-effort from `Dispatcher.getStatus()` so a metrics storage failure does not affect status/health responses.
+- [x] Verify the mapping helper and status-to-store wiring in integration coverage.
+
+**Implementation notes:** this samples the local node only when its existing status path collects a fresh resource profile; periodic scheduler updates without a status read are not independently sampled. Gauge time-bucket coalescing and retention are handled by P13.4.2. Node hardware/GPU values remain limited to measurements already exposed by `NodeResourceProfile`.
+
+**Changed files:** `dispatcher/core/metrics.ts`, `dispatcher/core/dispatcher.ts`, `tests/unit/metrics.test.ts`, `tests/integration/pi-fallback.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` and `npm run typecheck` passed; focused metrics and PI fallback integration suites passed (12 tests); full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
 ### P13.4 — Complete P12.4 unified metrics
 
 - [ ] Define shared metric contracts and units for task, Agent, workflow, Worker, tool, node, queue, backend and artifact dimensions.
@@ -814,6 +829,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.4.4 node resource and scheduler queue metric producers — Complete | Projects local NodeResourceProfile CPU/memory/disk measurements and scheduler queue depth/limits/model-tool depth/active slots into samples when getStatus gathers a fresh snapshot; preserves source, component confidence and 30-second freshness TTL; derives load-per-core and used percentages explicitly; unavailable/null/GPU-runtime values are omitted; telemetry writes are best-effort | `npm run build` and `npm run typecheck` passed; focused metrics and PI fallback integration suites passed (12 tests); full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed | Direct artifact/tool/backend execution samples and metric query APIs/Dashboard remain open |
 | 2026-12-19 | P13.4.3 direct task and workflow metric producer projection — Complete | Projects legacy TaskMetrics on task transitions into bounded samples for timing, turn/tool/model calls and reported token/latency usage; preserves Dispatcher vs Worker-adapter provenance and aggregate model-call attribution; emits Agent and Workflow-node execution metrics only from trusted audit context; omits zero-initialized unknown usage and never guesses individual Tool/Backend subjects; sample writes are best-effort and cannot reverse a committed task outcome | `npm run build` and `npm run typecheck` passed; focused metrics and StateStore suites passed; full `npm test` passed (387 aggregated cases: 385 passed, 0 failed, 2 skipped); `git diff --check` passed | Direct node/queue/worker/individual Tool/Backend/artifact producer snapshots and metric query APIs/Dashboard remain for following tasks |
 | 2026-12-19 | P13.4.2 bounded metric sample storage and retention — Complete | Added SQLite sample storage with metric/subject/time indexes and count-maintenance triggers; configurable 30-day retention, 100,000 global sample cap and 60-second gauge coalescing interval; bounded ID-cursor listing; gauges coalesce to latest sample per series bucket while counters retain individual observations; startup/write pruning and expired-input rejection | `npm run build` and `npm run typecheck` passed; focused StateStore and lifecycle manager/policy/fleet suites passed; full `npm test` passed (384 aggregated cases: 382 passed, 0 failed, 2 skipped); `git diff --check` passed | Producer conversion, metric query API and Dashboard integration remain open |
 | 2026-12-19 | P13.4.1 versioned metric sample contract and unit registry — Complete | Added `MetricSampleV1`, ten subject dimensions, stable metric definitions with explicit kind/unit/aggregation, source/confidence/attribution/freshness semantics and strict allowlist validation; retained legacy TaskMetrics, InferenceUsage and node snapshot schemas unchanged | `npm run build` and `npm run typecheck` passed; focused metrics unit tests passed (6/6); full `npm test` passed (381 aggregated cases: 379 passed, 0 failed, 2 skipped); `git diff --check` passed | Producer conversion, bounded storage/retention, Web APIs and Dashboard consumption remain for subsequent P13.4 tasks |

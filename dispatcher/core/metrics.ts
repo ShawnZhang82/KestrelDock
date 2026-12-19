@@ -10,6 +10,8 @@ import type {
   MetricSubjectKind,
   MetricUnit,
   TaskMetrics,
+  NodeResourceProfile,
+  ResourceMetricConfidence,
 } from './types.js';
 
 /** Stable v1 metric catalogue. Adding/changing unit or aggregation semantics requires a schema review. */
@@ -50,6 +52,10 @@ export const METRIC_DEFINITIONS = {
   'node.disk.used_percent': { subjectKind: 'node', kind: 'gauge', unit: 'percent', aggregation: 'last', description: 'Filesystem use percentage.' },
   'queue.depth': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Current queue depth.' },
   'queue.limit': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Configured queue capacity.' },
+  'queue.model_depth': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Current queued model jobs.' },
+  'queue.tool_depth': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Current queued tool jobs.' },
+  'queue.active_model_slots': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Active model worker slots.' },
+  'queue.active_tool_slots': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Active tool worker slots.' },
   'queue.wait_ms': { subjectKind: 'queue', kind: 'gauge', unit: 'milliseconds', aggregation: 'avg', description: 'Observed queue wait duration.' },
   'backend.latency_ms': { subjectKind: 'backend', kind: 'gauge', unit: 'milliseconds', aggregation: 'avg', description: 'Observed backend request latency.' },
   'backend.request_count': { subjectKind: 'backend', kind: 'counter', unit: 'count', aggregation: 'sum', description: 'Requests directly observed by the backend adapter.' },
@@ -233,5 +239,77 @@ export function taskMetricsToSamples(
     add('workflow.execution_count', 1, 'dispatcher', 'measured', 'direct', owner.workflowId);
     add('workflow.execution_ms', metrics.runtimeMs, 'worker_adapter', 'measured', 'direct', owner.workflowId);
   }
+  return samples;
+}
+
+
+function sampleConfidence(value: ResourceMetricConfidence): MetricSampleConfidence | null {
+  return value === 'unavailable' ? null : value;
+}
+
+function derivedSampleConfidence(value: ResourceMetricConfidence): MetricSampleConfidence | null {
+  if (value === 'unavailable') return null;
+  return value === 'partial' ? 'partial' : 'derived';
+}
+
+/** Project only measured/derived node profile values and scheduler snapshots; null/unknown stays absent. */
+export function nodeResourceProfileToSamples(profile: NodeResourceProfile, nodeId: string): MetricSampleV1[] {
+  const samples: MetricSampleV1[] = [];
+  const add = (
+    name: keyof typeof METRIC_DEFINITIONS,
+    value: number | null,
+    subject: MetricSampleV1['subject'],
+    source: MetricSource,
+    confidence: MetricSampleConfidence | null,
+    attribution: MetricAttribution = 'direct',
+  ) => {
+    if (value === null || !Number.isFinite(value) || confidence === null) return;
+    const definition = METRIC_DEFINITIONS[name];
+    const sample = validateMetricSample({
+      schemaVersion: 1,
+      name,
+      kind: definition.kind,
+      value,
+      unit: definition.unit,
+      subject,
+      sampledAt: profile.sampled_at,
+      source,
+      confidence,
+      attribution,
+      freshnessTtlMs: profile.freshness_ttl_ms,
+      context: { nodeId },
+    });
+    if (sample) samples.push(sample);
+  };
+
+  const nodeSubject: MetricSampleV1['subject'] = { kind: 'node', id: nodeId };
+  const cpuConfidence = sampleConfidence(profile.confidence.cpu);
+  add('node.cpu.logical_cores', profile.cpu.logical_cores, nodeSubject, 'node_probe', cpuConfidence);
+  add('node.cpu.load_average_1m', profile.cpu.load_average_1m, nodeSubject, 'node_probe', cpuConfidence);
+  add('node.cpu.load_average_1m_per_core', profile.cpu.load_average_1m_per_core, nodeSubject, 'node_probe',
+    derivedSampleConfidence(profile.confidence.cpu), 'derived');
+
+  const memoryConfidence = sampleConfidence(profile.confidence.memory);
+  add('node.memory.total_bytes', profile.memory.total_bytes, nodeSubject, 'node_probe', memoryConfidence);
+  add('node.memory.free_bytes', profile.memory.free_bytes, nodeSubject, 'node_probe', memoryConfidence);
+  add('node.memory.used_percent', profile.memory.used_percent, nodeSubject, 'node_probe',
+    derivedSampleConfidence(profile.confidence.memory), 'derived');
+
+  if (profile.disk && profile.confidence.disk !== 'unavailable') {
+    const diskConfidence = sampleConfidence(profile.confidence.disk);
+    add('node.disk.total_bytes', profile.disk.total_bytes, nodeSubject, 'node_probe', diskConfidence);
+    add('node.disk.available_bytes', profile.disk.available_bytes, nodeSubject, 'node_probe', diskConfidence);
+    add('node.disk.used_percent', profile.disk.used_percent, nodeSubject, 'node_probe',
+      derivedSampleConfidence(profile.confidence.disk), 'derived');
+  }
+
+  const queueSubject: MetricSampleV1['subject'] = { kind: 'queue', id: `${nodeId}:scheduler` };
+  const workerConfidence = sampleConfidence(profile.confidence.workers);
+  add('queue.depth', profile.workers.queued_total, queueSubject, 'scheduler', workerConfidence);
+  add('queue.limit', profile.workers.queue_limit, queueSubject, 'scheduler', workerConfidence);
+  add('queue.model_depth', profile.workers.queued_model, queueSubject, 'scheduler', workerConfidence);
+  add('queue.tool_depth', profile.workers.queued_tool, queueSubject, 'scheduler', workerConfidence);
+  add('queue.active_model_slots', profile.workers.active_model, queueSubject, 'scheduler', workerConfidence);
+  add('queue.active_tool_slots', profile.workers.active_tool, queueSubject, 'scheduler', workerConfidence);
   return samples;
 }
