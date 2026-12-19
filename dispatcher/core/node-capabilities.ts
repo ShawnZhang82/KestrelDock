@@ -96,6 +96,7 @@ const CAPABILITY_KEY_REGISTRY: readonly RegistryEntry[] = [
   { pattern: new RegExp(`^gpu\\.device\\.${ID_SEGMENT}\\.utilization_percent$`), definition: { valueType: 'number', unit: 'percent', temporalClass: 'dynamic' } },
   { pattern: /^accelerator\.apis\.available$/, definition: { valueType: 'string_list', unit: 'none', temporalClass: 'static' } },
   { pattern: new RegExp(`^accelerator\\.api\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^accelerator\\.api\\.${ID_SEGMENT}\\.version$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
   // Operating-system runtimes, models and backend declarations/health.
   { pattern: new RegExp(`^runtime\\.${ID_SEGMENT}\\.version$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
   { pattern: new RegExp(`^runtime\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
