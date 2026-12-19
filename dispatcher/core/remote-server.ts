@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Transform, type Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -12,7 +14,18 @@ import type { KestrelDockDispatcher } from './dispatcher.js';
 
 import { createKestrelDockMcpServer } from './mcp-server.js';
 import type { NodeFederationInfo } from './types.js';
+import { RunAssetRegistry } from './run-asset-registry.js';
+import { verifyFederationPrincipalAssertion } from './federation-principal.js';
+import {
+  verifyArtifactDownloadToken,
+} from './artifact-download-token.js';
 import { KESTRELDOCK_VERSION } from './version.js';
+import {
+  DEFAULT_FEDERATION_PROTOCOL_RANGE,
+  getDefaultEditionProfile,
+  getRuntimeEditionProfile,
+  type KdkEditionId,
+} from './edition-profile.js';
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB
 const DEFAULT_PAIRING_TTL_SEC = 120;
@@ -42,6 +55,7 @@ export interface StoredAccessToken {
   token_hash: string;
   refresh_hash?: string;
   client_id: string;
+  tenant_id?: string | null;
   read_only: boolean;
   created_at: string;
   expires_at: string;
@@ -52,6 +66,7 @@ export interface StoredOAuthClient {
   client_id: string;
   client_secret_hash: string;
   name: string;
+  tenant_id?: string;
   read_only: boolean;
   created_at: string;
 }
@@ -124,6 +139,16 @@ function escapeHtml(s: string): string {
  * Manages persisted remote gateway identity, master Bearer token, 2-minute one-time pairing codes,
  * and OAuth 2.1 access/refresh tokens in `~/.kestreldock/gateway.yaml` (owner-only 0600 permissions).
  */
+const TENANT_SLUG_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+function normalizeTenantId(value: string): string {
+  const tenant = value.trim();
+  if (!TENANT_SLUG_PATTERN.test(tenant)) {
+    throw new Error('Invalid tenant_id: use 1-64 letters, numbers, dot, underscore or hyphen.');
+  }
+  return 'tenant:' + tenant;
+}
+
 export class GatewayAuthStore {
   public readonly configPath: string;
 
@@ -341,9 +366,18 @@ export class GatewayAuthStore {
     return { ok: true, readOnly: entry.read_only, method: 'pairing_code' };
   }
 
+  public getTenantIdForClient(clientId: string): string | null {
+    const id = clientId.trim();
+    if (!id || id === 'master' || id === 'explicit') return null;
+    const configured = this.getOAuthClient(id)?.tenant_id;
+    if (configured) return configured;
+    return 'tenant:' + id;
+  }
+
   public issueAccessToken(params: {
     clientId: string;
     readOnly: boolean;
+    tenantId?: string | null;
   }): {
     access_token: string;
     refresh_token: string;
@@ -365,6 +399,7 @@ export class GatewayAuthStore {
         token_hash: sha256Hex(accessToken),
         refresh_hash: sha256Hex(refreshToken),
         client_id: params.clientId,
+        tenant_id: params.tenantId !== undefined ? params.tenantId : this.getTenantIdForClient(params.clientId),
         read_only: params.readOnly,
         created_at: new Date(now).toISOString(),
         expires_at: expiresAt,
@@ -401,16 +436,16 @@ export class GatewayAuthStore {
     const old = data.issued_tokens![idx]!;
     data.issued_tokens!.splice(idx, 1);
     this.writeSync(data);
-    return this.issueAccessToken({ clientId: old.client_id, readOnly: old.read_only });
+    return this.issueAccessToken({ clientId: old.client_id, readOnly: old.read_only, tenantId: old.tenant_id ?? this.getTenantIdForClient(old.client_id) });
   }
 
-  public verifyBearerToken(token: string): { valid: boolean; readOnly: boolean; clientId: string } {
+  public verifyBearerToken(token: string): { valid: boolean; readOnly: boolean; clientId: string; tenantId: string | null } {
     const trimmed = token.trim();
-    if (!trimmed) return { valid: false, readOnly: false, clientId: '' };
+    if (!trimmed) return { valid: false, readOnly: false, clientId: '', tenantId: null };
 
     const master = this.getEffectiveMasterToken();
     if (safeEqual(trimmed, master)) {
-      return { valid: true, readOnly: false, clientId: 'master' };
+      return { valid: true, readOnly: false, clientId: 'master', tenantId: null };
     }
 
     const hash = sha256Hex(trimmed);
@@ -419,17 +454,19 @@ export class GatewayAuthStore {
     const match = (data.issued_tokens ?? []).find(
       (t) => Date.parse(t.expires_at) > now && safeEqual(t.token_hash, hash),
     );
-    if (!match) return { valid: false, readOnly: false, clientId: '' };
-    return { valid: true, readOnly: match.read_only, clientId: match.client_id };
+    if (!match) return { valid: false, readOnly: false, clientId: '', tenantId: null };
+    return { valid: true, readOnly: match.read_only, clientId: match.client_id, tenantId: match.tenant_id ?? this.getTenantIdForClient(match.client_id) };
   }
 
   public createOAuthClient(options: {
     name?: string;
     readOnly?: boolean;
+    tenantId?: string;
   } = {}): {
     client_id: string;
     client_secret: string;
     name: string;
+    tenant_id: string;
     read_only: boolean;
     created_at: string;
   } {
@@ -445,12 +482,14 @@ export class GatewayAuthStore {
     registerSecretForRedaction(clientSecret);
     const createdAt = new Date().toISOString();
     const readOnly = Boolean(options.readOnly);
+    const tenantId = options.tenantId ? normalizeTenantId(options.tenantId) : 'tenant:' + clientId;
     data.oauth_clients = [
       ...(data.oauth_clients ?? []),
       {
         client_id: clientId,
         client_secret_hash: sha256Hex(clientSecret),
         name: rawName,
+        tenant_id: tenantId,
         read_only: readOnly,
         created_at: createdAt,
       },
@@ -460,6 +499,7 @@ export class GatewayAuthStore {
       client_id: clientId,
       client_secret: clientSecret,
       name: rawName,
+      tenant_id: tenantId,
       read_only: readOnly,
       created_at: createdAt,
     };
@@ -468,6 +508,7 @@ export class GatewayAuthStore {
   public listOAuthClients(): Array<{
     client_id: string;
     name: string;
+    tenant_id: string;
     read_only: boolean;
     created_at: string;
   }> {
@@ -475,6 +516,7 @@ export class GatewayAuthStore {
     return (data.oauth_clients ?? []).map((c) => ({
       client_id: c.client_id,
       name: c.name,
+      tenant_id: c.tenant_id ?? 'tenant:' + c.client_id,
       read_only: c.read_only,
       created_at: c.created_at,
     }));
@@ -490,16 +532,16 @@ export class GatewayAuthStore {
   public verifyOAuthClient(
     clientId: string,
     clientSecret: string,
-  ): { valid: boolean; readOnly: boolean; clientId: string; name: string } {
+  ): { valid: boolean; readOnly: boolean; clientId: string; name: string; tenantId: string | null } {
     const id = clientId.trim();
     const sec = clientSecret.trim();
-    if (!id || !sec) return { valid: false, readOnly: false, clientId: '', name: '' };
+    if (!id || !sec) return { valid: false, readOnly: false, clientId: '', name: '', tenantId: null };
     const entry = this.getOAuthClient(id);
-    if (!entry) return { valid: false, readOnly: false, clientId: '', name: '' };
+    if (!entry) return { valid: false, readOnly: false, clientId: '', name: '', tenantId: null };
     if (!safeEqual(sha256Hex(sec), entry.client_secret_hash)) {
-      return { valid: false, readOnly: false, clientId: '', name: '' };
+      return { valid: false, readOnly: false, clientId: '', name: '', tenantId: null };
     }
-    return { valid: true, readOnly: entry.read_only, clientId: entry.client_id, name: entry.name };
+    return { valid: true, readOnly: entry.read_only, clientId: entry.client_id, name: entry.name, tenantId: entry.tenant_id ?? 'tenant:' + entry.client_id };
   }
 
   public revokeOAuthClient(clientId: string): boolean {
@@ -531,6 +573,8 @@ export interface RemoteServerOptions {
   allowedWorkspaces?: string[];
   readOnlyOnly?: boolean;
   token?: string;
+  /** Product declaration for this Gateway process; never changes permission or node capability policy. */
+  edition?: KdkEditionId;
 }
 
 function sendJson(
@@ -567,6 +611,48 @@ function extractBearer(req: IncomingMessage): string {
   if (typeof auth !== 'string') return '';
   const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
   return m?.[1]?.trim() ?? '';
+}
+
+async function pipelineVerifiedArtifact(
+  source: Readable,
+  destination: ServerResponse,
+  expectedSha256: string,
+): Promise<void> {
+  const hash = createHash('sha256');
+  const verifier = new Transform({
+    transform(chunk: Buffer | string, _encoding, callback) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      hash.update(bytes);
+      callback(null, bytes);
+    },
+    flush(callback) {
+      const actualSha256 = hash.digest('hex');
+      callback(actualSha256 === expectedSha256.toLowerCase()
+        ? undefined
+        : new Error('Artifact stream SHA-256 mismatch.'));
+    },
+  });
+  await pipeline(source, verifier, destination);
+}
+
+function artifactResponseHeaders(params: {
+  name: string;
+  mimeType: string | null;
+  sizeBytes: number;
+  sha256: string;
+}): Record<string, string> {
+  const mime = params.mimeType && /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:\s*;\s*[A-Za-z0-9=._-]+(?:\s*;\s*[A-Za-z0-9=._-]+)*)?$/.test(params.mimeType)
+    ? params.mimeType
+    : 'application/octet-stream';
+  const safeName = params.name.replace(/[\r\n"]/g, '_');
+  return {
+    'Content-Type': mime,
+    'Content-Length': String(params.sizeBytes),
+    'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(safeName),
+    'Cache-Control': 'private, no-store, max-age=0',
+    'X-Content-Type-Options': 'nosniff',
+    'X-KestrelDock-SHA256': params.sha256,
+  };
 }
 
 function safeDecodeFormComponent(value: string): string {
@@ -631,6 +717,7 @@ export class KestrelDockRemoteServer {
   private readonly allowedWorkspaces: string[];
   private readonly readOnlyOnly: boolean;
   private readonly explicitToken?: string;
+  private readonly editionProfile: ReturnType<typeof getRuntimeEditionProfile>;
   private readonly server: http.Server;
   private readonly registeredClients = new Map<string, { redirectUris: string[]; name: string }>();
   private readonly pendingAuthCodes = new Map<string, PendingAuthCode>();
@@ -649,6 +736,9 @@ export class KestrelDockRemoteServer {
     this.nodeId = initialized.node_id;
     this.configuredPublicUrl = options.publicUrl?.replace(/\/+$/, '') ?? initialized.public_url?.replace(/\/+$/, '');
     this.readOnlyOnly = Boolean(options.readOnlyOnly);
+    this.editionProfile = options.edition
+      ? getDefaultEditionProfile(options.edition)
+      : getRuntimeEditionProfile();
     this.explicitToken = options.token?.trim() || undefined;
 
     const mergedWorkspaces = Array.from(
@@ -729,18 +819,20 @@ export class KestrelDockRemoteServer {
     ok: boolean;
     readOnly: boolean;
     clientId: string;
+    tenantId: string | null;
   } {
     const token = extractBearer(req);
-    if (!token) return { ok: false, readOnly: false, clientId: '' };
+    if (!token) return { ok: false, readOnly: false, clientId: '', tenantId: null };
     if (this.explicitToken && safeEqual(token, this.explicitToken)) {
-      return { ok: true, readOnly: this.readOnlyOnly, clientId: 'explicit' };
+      return { ok: true, readOnly: this.readOnlyOnly, clientId: 'explicit', tenantId: null };
     }
     const check = this.authStore.verifyBearerToken(token);
-    if (!check.valid) return { ok: false, readOnly: false, clientId: '' };
+    if (!check.valid) return { ok: false, readOnly: false, clientId: '', tenantId: null };
     return {
       ok: true,
       readOnly: this.readOnlyOnly || check.readOnly,
       clientId: check.clientId,
+      tenantId: check.tenantId,
     };
   }
 
@@ -789,6 +881,8 @@ export class KestrelDockRemoteServer {
       node_id: this.nodeId,
       profile: status.profile,
       version: KESTRELDOCK_VERSION,
+      protocol: DEFAULT_FEDERATION_PROTOCOL_RANGE,
+      edition_profile: this.editionProfile,
       device: status.device,
       resource_profile: status.resource_profile,
       worker_health: status.worker_health,
@@ -1228,6 +1322,89 @@ export class KestrelDockRemoteServer {
       }
 
       // 8. Authenticated Streamable HTTP MCP Endpoints (`/mcp` and hard read-only `/mcp/ro`)
+      // Authenticated binary Artifact stream for a federating Hub.
+      if (pathname === '/federation/artifacts' && method === 'GET') {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+        const bearer = extractBearer(req);
+        const token = typeof req.headers['x-kestreldock-artifact-token'] === 'string'
+          ? req.headers['x-kestreldock-artifact-token'] : '';
+        try {
+          const claims = verifyArtifactDownloadToken(token, bearer);
+          if (claims.node_id !== this.nodeId) {
+            sendJson(res, 403, { error: 'artifact_node_mismatch' });
+            return;
+          }
+          const registry = new RunAssetRegistry(this.dispatcher.stateStore);
+          const opened = await registry.openArtifactStream(claims.run_id, claims.artifact_name, claims.sha256);
+          res.writeHead(200, artifactResponseHeaders({
+            name: opened.asset.name,
+            mimeType: opened.asset.mimeType,
+            sizeBytes: opened.asset.sizeBytes ?? 0,
+            sha256: opened.asset.sha256 ?? claims.sha256,
+          }));
+          try {
+            await pipelineVerifiedArtifact(opened.stream, res, claims.sha256);
+          } finally {
+            await opened.close();
+          }
+        } catch {
+          if (!res.headersSent) sendJson(res, 404, { error: 'registered_artifact_unavailable' });
+          else res.destroy();
+        }
+        return;
+      }
+
+      // Download by possession of a short-lived Hub-signed HMAC link.
+      const downloadMatch = /^\/dl\/([A-Za-z0-9_.-]{16,4096})$/.exec(pathname);
+      if (method === 'GET' && downloadMatch) {
+        try {
+          const token = downloadMatch[1]!;
+          const claims = verifyArtifactDownloadToken(token, this.authStore.getEffectiveMasterToken());
+          if (claims.node_id === this.dispatcher.nodeFederation.localNodeId) {
+            const opened = await new RunAssetRegistry(this.dispatcher.stateStore)
+              .openArtifactStream(claims.run_id, claims.artifact_name, claims.sha256);
+            res.writeHead(200, artifactResponseHeaders({
+              name: opened.asset.name,
+              mimeType: opened.asset.mimeType,
+              sizeBytes: opened.asset.sizeBytes ?? 0,
+              sha256: opened.asset.sha256 ?? claims.sha256,
+            }));
+            try {
+              await pipelineVerifiedArtifact(opened.stream, res, claims.sha256);
+            } finally {
+              await opened.close();
+            }
+          } else {
+            const remote = await this.dispatcher.nodeFederation.openRemoteArtifactStream({
+              nodeId: claims.node_id,
+              runId: claims.run_id,
+              artifactName: claims.artifact_name,
+              sha256: claims.sha256,
+            });
+            res.writeHead(200, artifactResponseHeaders({
+              name: claims.artifact_name,
+              mimeType: remote.mimeType,
+              sizeBytes: remote.sizeBytes,
+              sha256: remote.sha256,
+            }));
+            try {
+              await pipelineVerifiedArtifact(remote.stream, res, claims.sha256);
+            } finally {
+              remote.close();
+            }
+          }
+        } catch {
+          if (!res.headersSent) sendJson(res, 404, { error: 'artifact_download_unavailable' });
+          else res.destroy();
+        }
+        return;
+      }
+
       if (pathname === '/mcp' || pathname === '/mcp/ro') {
         const auth = this.authenticate(req);
         if (!auth.ok) {
@@ -1237,6 +1414,19 @@ export class KestrelDockRemoteServer {
         if (this.checkFederationLoop(req, res)) return;
 
         const isReadOnly = pathname === '/mcp/ro' || auth.readOnly;
+        let delegatedPrincipal: ReturnType<typeof verifyFederationPrincipalAssertion> | null = null;
+        const principalAssertion = req.headers['x-kestreldock-principal-assertion'];
+        if (auth.clientId === 'master' && typeof principalAssertion === 'string') {
+          try {
+            const verified = verifyFederationPrincipalAssertion(principalAssertion, extractBearer(req));
+            const viaNode = req.headers['x-kestreldock-via'];
+            if (typeof viaNode === 'string' && viaNode === verified.origin_node_id) {
+              delegatedPrincipal = verified;
+            }
+          } catch {
+            delegatedPrincipal = null;
+          }
+        }
         const parsedBody =
           method === 'POST'
             ? (() => {
@@ -1257,13 +1447,17 @@ export class KestrelDockRemoteServer {
         const workflowNodeId = req.headers['x-kestreldock-workflow-node-id'];
         const agentId = req.headers['x-kestreldock-agent-id'];
         const mcpServer = createKestrelDockMcpServer(this.dispatcher, {
+          artifactSigningSecret: this.authStore.getEffectiveMasterToken(),
+          downloadBaseUrl: this.configuredPublicUrl,
+          editionProfile: this.editionProfile,
           readOnly: isReadOnly,
           allowedWorkspaces: this.allowedWorkspaces,
           // initiatorId comes from the authenticated gateway token, never from request JSON.
           // Correlation headers are diagnostic metadata and do not influence authorization.
           auditContext: {
             initiator: 'remote_mcp',
-            initiatorId: auth.clientId,
+            initiatorId: delegatedPrincipal?.principal_id ?? auth.clientId,
+            tenantId: delegatedPrincipal ? delegatedPrincipal.tenant_id : auth.tenantId,
             // These forwarding headers are diagnostic metadata only. The receiving
             // gateway authenticates the client from its bearer token and never grants
             // authority based on caller-supplied trace, workflow, parent or Agent IDs.

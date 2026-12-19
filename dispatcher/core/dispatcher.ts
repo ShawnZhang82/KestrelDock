@@ -9,7 +9,6 @@ import { createDefaultAdapters } from '../adapters/index.js';
 import { GenericAgentAdapter } from '../adapters/generic-agent.js';
 import { PiWorkerAdapter } from '../adapters/pi-worker.js';
 import { runDeterministicTool } from '../adapters/tool-worker.js';
-import { createBackendMap } from '../backends/index.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
 import { AgentRegistry, type AgentRegistryEntry } from './agent-registry.js';
@@ -70,6 +69,7 @@ import {
   PolicyViolationError,
   validateDispatchRequest,
 } from './policy.js';
+import { deriveTenantIdFromPrincipal, isValidTenantId } from './tenant-scope.js';
 import { runPostPipeline, type PostPipelineOutcome } from './post-pipeline.js';
 import { buildFrozenPrefixPrompt } from './prefix.js';
 import { ProjectManager } from './project-manager.js';
@@ -218,13 +218,20 @@ function normalizeTaskAuditContext(
   const initiator = candidateInitiator && TASK_INITIATORS.has(candidateInitiator)
     ? candidateInitiator
     : 'local_api';
+  const initiatorId = safeAuditValue(input?.initiatorId, 128, /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/);
+  const tenantId = input?.tenantId === null
+    ? null
+    : (isValidTenantId(input?.tenantId)
+      ? input!.tenantId!
+      : deriveTenantIdFromPrincipal(initiatorId));
   return {
     traceId: safeAuditValue(input?.traceId, 96, /^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/)
       ?? safeAuditValue(input?.correlationId, 96, /^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/)
       ?? randomUUID(),
     correlationId: safeAuditValue(input?.correlationId, 96, /^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/) ?? randomUUID(),
     initiator,
-    initiatorId: safeAuditValue(input?.initiatorId, 128, /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/),
+    initiatorId,
+    tenantId,
     originNodeId: safeAuditValue(input?.originNodeId, 64, /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/) ?? localNodeId,
     parentRunId: safeAuditValue(input?.parentRunId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     workflowId: safeAuditValue(input?.workflowId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
@@ -413,7 +420,7 @@ export class KestrelDockDispatcher {
       try { this.stateStore.recordOperationsEvent(event); } catch { /* observability must not alter federation behavior */ }
     });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
-    this.backends = overrides.backends ?? createBackendMap(this.config.backends);
+    this.backends = overrides.backends ?? new Map<string, InferenceBackend>();
     this.adapters =
       overrides.adapters ??
       createDefaultAdapters(this.stateStore, {
@@ -1508,6 +1515,7 @@ export class KestrelDockDispatcher {
     runIds: string[],
     mode: 'any' | 'all' = 'all',
     timeoutSeconds = 25,
+    auditContext?: Partial<TaskAuditContext>,
   ): Promise<{ completed: boolean; tasks: TaskSummaryView[] }> {
     const localIds: string[] = [];
     const remoteGroups = new Map<string, string[]>();
@@ -1573,7 +1581,7 @@ export class KestrelDockDispatcher {
               mode,
               timeout_seconds: clampedSec,
             },
-            { timeoutMs: Math.max(clampedMs + 10000, 15000) },
+            { timeoutMs: Math.max(clampedMs + 10000, 15000), auditContext },
           )
           .then((res) => ({
             completed: Boolean(res.completed),
@@ -1796,6 +1804,7 @@ export class KestrelDockDispatcher {
     afterId = 0,
     cursor?: string,
     includeFederated = true,
+    auditContext?: Partial<TaskAuditContext>,
   ) {
     const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
     const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
@@ -1891,7 +1900,7 @@ export class KestrelDockDispatcher {
             runs: Array<Record<string, unknown>>; has_more?: boolean; runs_truncated?: boolean;
           }>(node.id, 'get_trace_timeline', {
             trace_id: traceId, limit: safeLimit, after_id: afterByNode[node.id] ?? 0, include_federated: false,
-          });
+          }, { auditContext });
           if (!Array.isArray(remote.events) || !Array.isArray(remote.runs)) throw new Error('Invalid remote timeline response');
           return { nodeId: node.id, remote };
         } catch {
@@ -2004,6 +2013,7 @@ export class KestrelDockDispatcher {
     runId: string,
     limit = 100,
     afterId = 0,
+    auditContext?: Partial<TaskAuditContext>,
   ): Promise<{
     run_id: string;
     node_id: string;
@@ -2024,7 +2034,7 @@ export class KestrelDockDispatcher {
         run_id: fed.remoteRunId,
         limit,
         after_id: afterId,
-      });
+      }, { auditContext });
       return {
         ...remotePage,
         run_id: encodeFederatedRunId(fed.nodeId, remotePage.run_id),
@@ -2108,7 +2118,10 @@ export class KestrelDockDispatcher {
     };
   }
 
-  public async getTaskAsync(runId: string): Promise<TaskSummaryView | null> {
+  public async getTaskAsync(
+    runId: string,
+    auditContext?: Partial<TaskAuditContext>,
+  ): Promise<TaskSummaryView | null> {
     const fed = parseFederatedRunId(runId);
     if (!fed) {
       return this.getTask(runId);
@@ -2118,6 +2131,7 @@ export class KestrelDockDispatcher {
         fed.nodeId,
         'get_task',
         { run_id: fed.remoteRunId },
+        { auditContext },
       );
       return {
         ...remoteView,
@@ -2661,13 +2675,17 @@ export class KestrelDockDispatcher {
     this.cancelledAgentWorkflows.delete(workflowId);
   }
 
-  public async cancelTask(runId: string): Promise<TaskSummaryView | null> {
+  public async cancelTask(
+    runId: string,
+    auditContext?: Partial<TaskAuditContext>,
+  ): Promise<TaskSummaryView | null> {
     const fed = parseFederatedRunId(runId);
     if (fed) {
       const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
         fed.nodeId,
         'cancel_task',
         { run_id: fed.remoteRunId },
+        { auditContext },
       );
       return {
         ...remoteView,
@@ -2742,6 +2760,7 @@ export class KestrelDockDispatcher {
     artifactName: string,
     offset = 0,
     maxBytes?: number,
+    auditContext?: Partial<TaskAuditContext>,
   ): Promise<ArtifactChunk> {
     const fed = parseFederatedRunId(runId);
     if (fed) {
@@ -2754,6 +2773,7 @@ export class KestrelDockDispatcher {
           offset,
           ...(maxBytes !== undefined ? { max_bytes: maxBytes } : {}),
         },
+        { auditContext },
       );
     }
 

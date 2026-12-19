@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import path from 'node:path';
 import type { ArtifactEntry, TaskRecord } from './types.js';
 import type { StateStore } from './state-store.js';
+import { getAuditTenantId } from './tenant-scope.js';
 
 export type RunAssetKind =
   | 'task_record' | 'request' | 'result' | 'audit' | 'metrics' | 'event_records'
@@ -31,8 +34,16 @@ export interface RunAsset {
   eventCount?: number;
 }
 
+export interface OpenRunArtifactStream {
+  asset: RunAsset;
+  stream: Readable;
+  close(): Promise<void>;
+}
+
 export interface RunAssetListOptions {
   runId?: string;
+  /** Optional exact tenant scope; omitted means trusted local/operator access. */
+  tenantId?: string;
   kind?: RunAssetKind;
   limit?: number;
   offset?: number;
@@ -213,7 +224,7 @@ export class RunAssetRegistry {
   constructor(private readonly stateStore: StateStore) {}
 
   public list(options: RunAssetListOptions = {}): RunAssetListResult {
-    const { tasks, assets: allAssets } = this.collectAssets(options.runId);
+    const { tasks, assets: allAssets } = this.collectAssets(options.runId, options.tenantId);
     const filtered = options.kind ? allAssets.filter((asset) => asset.kind === options.kind) : allAssets;
     const limit = Math.min(Math.max(Math.floor(options.limit ?? 250), 1), 1000);
     const offset = Math.min(Math.max(Math.floor(options.offset ?? 0), 0), 10_000_000);
@@ -236,10 +247,151 @@ export class RunAssetRegistry {
     return this.list({ runId, limit: 1000 }).items.find((asset) => asset.assetId === assetIdValue) ?? null;
   }
 
-  public verify(options: { runId?: string; kind?: RunAssetKind; limit?: number; offset?: number } = {}): RunAssetVerificationResult {
+  /**
+   * Opens one registered binary Artifact from a stable, already-verified file
+   * descriptor. Hashing and streaming use the same descriptor to avoid a
+   * path-swap between integrity verification and download.
+   */
+  public async openArtifactStream(
+    runIdValue: string,
+    artifactName: string,
+    expectedSha256?: string,
+  ): Promise<OpenRunArtifactStream> {
+    if (!safeRunId(runIdValue)) throw new Error('Invalid artifact run_id.');
+    if (!artifactName || artifactName.length > 255
+      || path.basename(artifactName) !== artifactName
+      || artifactName === '.' || artifactName === '..'
+      || artifactName.includes(String.fromCharCode(92))
+      || artifactName.includes(String.fromCharCode(0))) {
+      throw new Error('Invalid artifact name.');
+    }
+    if (expectedSha256 !== undefined && !SHA256_PATTERN.test(expectedSha256)) {
+      throw new Error('Invalid expected artifact SHA-256.');
+    }
+
+    const matches = this.list({ runId: runIdValue, kind: 'artifact', limit: 1000 }).items
+      .filter((asset) => asset.name === artifactName);
+    if (matches.length !== 1) {
+      throw new Error(matches.length === 0 ? 'Registered artifact not found.' : 'Artifact name is ambiguous.');
+    }
+    const asset = matches[0]!;
+    if (asset.state !== 'available' || asset.storage !== 'runs' || !asset.path || !asset.relativePath) {
+      throw new Error('Artifact is not available for secure streaming.');
+    }
+
+    const root = path.resolve(this.stateStore.runsDir);
+    const runDir = path.resolve(this.stateStore.getRunDir(runIdValue));
+    const relative = path.normalize(asset.relativePath);
+    if (path.isAbsolute(relative) || relative.split(path.sep).includes('..')
+      || !relative.startsWith('artifacts' + path.sep)
+      || path.basename(relative) !== artifactName
+      || path.resolve(runDir, relative) !== path.resolve(asset.path)) {
+      throw new Error('Registered artifact path is invalid.');
+    }
+
+    const rootReal = fs.realpathSync(root);
+    const runDirStat = fs.lstatSync(runDir);
+    if (!runDirStat.isDirectory() || runDirStat.isSymbolicLink()) {
+      throw new Error('Artifact run directory is not a safe directory.');
+    }
+    const runDirReal = fs.realpathSync(runDir);
+    if (!isWithin(rootReal, runDirReal)) throw new Error('Artifact run directory escapes registered storage.');
+
+    const targetStat = fs.lstatSync(asset.path);
+    if (!targetStat.isFile() || targetStat.isSymbolicLink()) {
+      throw new Error('Artifact path is not a regular file.');
+    }
+    const targetReal = fs.realpathSync(asset.path);
+    if (!isWithin(runDirReal, targetReal)) throw new Error('Artifact path escapes its run directory.');
+
+    const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+    const handle = await fsp.open(asset.path, fs.constants.O_RDONLY | noFollow);
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      await handle.close();
+    };
+
+    try {
+      const openedStat = await handle.stat();
+      if (!openedStat.isFile() || openedStat.dev !== targetStat.dev || openedStat.ino !== targetStat.ino) {
+        throw new Error('Artifact changed while it was being opened.');
+      }
+
+      const hash = crypto.createHash('sha256');
+      const buffer = Buffer.allocUnsafe(128 * 1024);
+      let offset = 0;
+      while (offset < openedStat.size) {
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, openedStat.size - offset), offset);
+        if (bytesRead <= 0) throw new Error('Artifact ended before its registered size.');
+        hash.update(buffer.subarray(0, bytesRead));
+        offset += bytesRead;
+      }
+      const afterHashStat = await handle.stat();
+      if (afterHashStat.size !== openedStat.size
+        || afterHashStat.mtimeMs !== openedStat.mtimeMs
+        || afterHashStat.ino !== openedStat.ino
+        || afterHashStat.dev !== openedStat.dev) {
+        throw new Error('Artifact changed during integrity verification.');
+      }
+
+      const actualSha256 = hash.digest('hex');
+      const requiredSha = expectedSha256?.toLowerCase() ?? asset.expectedSha256?.toLowerCase() ?? null;
+      if (requiredSha && actualSha256 !== requiredSha) {
+        throw new Error('Artifact SHA-256 does not match the required digest.');
+      }
+
+      const stream = Readable.from((async function* () {
+        let readOffset = 0;
+        const streamHash = crypto.createHash('sha256');
+        const chunkBuffer = Buffer.allocUnsafe(128 * 1024);
+        try {
+          while (readOffset < openedStat.size) {
+            const { bytesRead } = await handle.read(
+              chunkBuffer, 0, Math.min(chunkBuffer.length, openedStat.size - readOffset), readOffset,
+            );
+            if (bytesRead <= 0) throw new Error('Artifact stream ended unexpectedly.');
+            readOffset += bytesRead;
+            const chunk = Buffer.from(chunkBuffer.subarray(0, bytesRead));
+            streamHash.update(chunk);
+            yield chunk;
+          }
+          const streamedSha256 = streamHash.digest('hex');
+          const finalStat = await handle.stat();
+          if (streamedSha256 !== actualSha256
+            || finalStat.size !== openedStat.size
+            || finalStat.mtimeMs !== openedStat.mtimeMs
+            || finalStat.ino !== openedStat.ino
+            || finalStat.dev !== openedStat.dev) {
+            throw new Error('Artifact changed while it was being streamed.');
+          }
+        } finally {
+          await close();
+        }
+      })());
+
+      return {
+        asset: {
+          ...asset,
+          state: 'available',
+          sizeBytes: openedStat.size,
+          sha256: actualSha256,
+          expectedSha256: asset.expectedSha256,
+        },
+        stream,
+        close,
+      };
+    } catch (error) {
+      await close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  public verify(options: { runId?: string; tenantId?: string; kind?: RunAssetKind; limit?: number; offset?: number } = {}): RunAssetVerificationResult {
     const limit = Math.min(Math.max(Math.floor(options.limit ?? 250), 1), 1000);
     const offset = Math.min(Math.max(Math.floor(options.offset ?? 0), 0), 10_000_000);
-    const { assets: allAssets } = this.collectAssets(options.runId);
+    const { assets: allAssets } = this.collectAssets(options.runId, options.tenantId);
     const fileAssets = allAssets.filter((asset) => asset.storage !== 'sqlite' && (!options.kind || asset.kind === options.kind));
     const assets = fileAssets.slice(offset, offset + limit);
     const items: RunAssetVerificationItem[] = [];
@@ -296,9 +448,9 @@ export class RunAssetRegistry {
     };
   }
 
-  public auditDuplicates(options: { runId?: string; limit?: number } = {}): DuplicateAuditResult {
+  public auditDuplicates(options: { runId?: string; tenantId?: string; limit?: number } = {}): DuplicateAuditResult {
     const limit = Math.min(Math.max(Math.floor(options.limit ?? 100), 1), 500);
-    const { tasks, assets } = this.collectAssets(options.runId);
+    const { tasks, assets } = this.collectAssets(options.runId, options.tenantId);
     const candidates = assets.filter((asset) => asset.kind === 'artifact' || asset.kind === 'output_mirror');
     const available = candidates.filter((asset) => asset.state === 'available' && asset.path && asset.sizeBytes !== null);
     const missingFiles = candidates.filter((asset) => asset.state === 'missing').length;
@@ -465,10 +617,13 @@ export class RunAssetRegistry {
     };
   }
 
-  private collectAssets(runId?: string): { tasks: TaskRecord[]; assets: RunAsset[] } {
-    const tasks = runId
+  private collectAssets(runId?: string, tenantId?: string): { tasks: TaskRecord[]; assets: RunAsset[] } {
+    const allTasks = runId
       ? (safeRunId(runId) ? [this.stateStore.getTask(runId)].filter((t): t is TaskRecord => t !== null) : [])
       : this.stateStore.listAllTasks();
+    const tasks = tenantId === undefined
+      ? allTasks
+      : allTasks.filter((task) => getAuditTenantId(task.auditContext) === tenantId);
     const assets: RunAsset[] = [];
     for (const task of tasks) assets.push(...this.buildTaskAssets(task));
     return { tasks, assets };

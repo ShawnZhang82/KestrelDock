@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { loadConfig } from '../../dispatcher/core/config.js';
-import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
+import { createRuntimeDispatcher } from '../../dispatcher/runtime.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 
 const LIVE = process.env['KESTRELDOCK_LIVE'] === '1';
@@ -20,7 +20,7 @@ describe('Live oMLX + Pi + macOS Seatbelt E2E smoke', () => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kestreldock-live-'));
     const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
     const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
-    const dispatcher = new KestrelDockDispatcher(
+    const dispatcher = createRuntimeDispatcher(
       { projectRoot: PROJECT_ROOT },
       {
         config: {

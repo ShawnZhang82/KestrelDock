@@ -11,6 +11,7 @@ import { LifecycleManager } from '../core/lifecycle-manager.js';
 import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
 import { RunAssetRegistry, type RunAssetKind } from '../core/run-asset-registry.js';
 import { KestrelDockDispatcher } from '../core/dispatcher.js';
+import { createRuntimeDispatcher } from '../runtime.js';
 import {
   installClientIntegration,
   SUPPORTED_INSTALL_TARGETS,
@@ -1199,7 +1200,7 @@ async function main(): Promise<void> {
   const projectRoot = strFlag(parsed.flags, 'home');
   const asJson = boolFlag(parsed.flags, 'json');
 
-  const dispatcher = new KestrelDockDispatcher({ projectRoot, profileName });
+  const dispatcher = createRuntimeDispatcher({ projectRoot, profileName });
 
   if (parsed.command === 'mcp') {
     if (strFlag(parsed.flags, 'transport') === 'http') {

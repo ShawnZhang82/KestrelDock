@@ -36,6 +36,33 @@ function mockNormalPlatform() {
   };
 }
 
+function policyGateBackend(): InferenceBackend {
+  return {
+    name: 'local_primary',
+    driver: 'omlx_openai',
+    baseUrl: 'http://127.0.0.1:8800/v1',
+    apiKey: 'test-policy-gate',
+    isLocal: true,
+    capabilities: {
+      continuous_batching: true,
+      prefix_cache: 'none',
+      dynamic_lora: false,
+      native_grammar: false,
+    },
+    healthCheck: async () => ({
+      ok: true,
+      backend: 'local_primary',
+      driver: 'omlx_openai',
+      baseUrl: 'http://127.0.0.1:8800/v1',
+      latencyMs: 1,
+      models: ['policy-gate-mock'],
+    }),
+    chatCompletion: async () => {
+      throw new Error('policyGateBackend must not be called by the policy rejection test.');
+    },
+  };
+}
+
 /**
  * Writes a real stdio MCP server (simulating Blender MCP) to a temp .mjs file
  * so we exercise the real @modelcontextprotocol/sdk StdioClientTransport end-to-end.
@@ -470,6 +497,7 @@ describe('Global MCP Client Pool, Tool Allowlists, Multi-Turn Calling & Web UI',
         },
         stateStore: store,
         platform: mockNormalPlatform(),
+        backends: new Map([['local_primary', policyGateBackend()]]),
       },
     );
     await dispatcher.init();

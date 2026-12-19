@@ -10,7 +10,7 @@ import { RunAssetRegistry } from '../../dispatcher/core/run-asset-registry.js';
 const roots: string[] = [];
 const stores: StateStore[] = [];
 
-async function fixture(artifactContent = 'asset-registry-content') {
+async function fixture(artifactContent: string | Buffer = 'asset-registry-content') {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-assets-'));
   roots.push(root);
   const runsDir = path.join(root, 'runs');
@@ -31,7 +31,12 @@ async function fixture(artifactContent = 'asset-registry-content') {
     timeoutSeconds: 30,
     sourceWorkspace: root,
   });
-  const artifact = await store.writeArtifact(runId, 'report.txt', artifactContent);
+  const artifact = await store.writeArtifact(
+    runId,
+    'report.txt',
+    artifactContent,
+    Buffer.isBuffer(artifactContent) ? 'application/octet-stream' : 'text/plain; charset=utf-8',
+  );
   store.transitionStatus(runId, 'succeeded', {
     result: { ok: true },
     artifacts: [artifact],
@@ -48,6 +53,69 @@ afterEach(async () => {
 });
 
 describe('RunAssetRegistry', () => {
+  it('opens only registered artifacts and hashes the same file descriptor used for streaming', async () => {
+    const { runId, artifact, registry } = await fixture('binary-artifact-payload');
+    const opened = await registry.openArtifactStream(runId, 'report.txt', artifact.sha256);
+    const chunks: Buffer[] = [];
+    for await (const chunk of opened.stream) chunks.push(Buffer.from(chunk));
+    assert.equal(Buffer.concat(chunks).toString('utf8'), 'binary-artifact-payload');
+    assert.equal(opened.asset.sha256, artifact.sha256);
+
+    await assert.rejects(
+      () => registry.openArtifactStream(runId, 'missing.txt'),
+      /not found/,
+    );
+    await assert.rejects(
+      () => registry.openArtifactStream(runId, 'report.txt', 'b'.repeat(64)),
+      /does not match/,
+    );
+    await assert.rejects(
+      () => registry.openArtifactStream(runId, '../report.txt'),
+      /Invalid artifact name/,
+    );
+    await assert.rejects(
+      () => registry.openArtifactStream('run_other_tenant_001', 'report.txt', artifact.sha256),
+      /not found/,
+    );
+  });
+
+  it('terminates the stream if registered file contents change after preflight hashing', async () => {
+    const { runId, registry } = await fixture(Buffer.from('original-binary-content'));
+    const opened = await registry.openArtifactStream(runId, 'report.txt');
+    assert.ok(opened.asset.path);
+    fs.writeFileSync(opened.asset.path!, Buffer.from('tampered-after-preflight'));
+    await assert.rejects(async () => {
+      for await (const _chunk of opened.stream) {
+        // Consume the complete stream so its final SHA-256 check executes.
+      }
+    }, /changed while it was being streamed/);
+    await opened.close();
+  });
+
+  it('streams multi-megabyte artifacts in bounded chunks and closes cleanly on cancellation', async () => {
+    const large = Buffer.alloc(8 * 1024 * 1024);
+    for (let i = 0; i < large.length; i++) large[i] = (i * 31) % 256;
+    const { runId, registry } = await fixture(large);
+    const opened = await registry.openArtifactStream(runId, 'report.txt');
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of opened.stream) {
+      const buffer = Buffer.from(chunk);
+      chunks.push(buffer);
+      total += buffer.length;
+    }
+    assert.equal(total, large.length);
+    assert.deepEqual(Buffer.concat(chunks), large);
+
+    const cancelled = await registry.openArtifactStream(runId, 'report.txt');
+    const iterator = cancelled.stream[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    assert.equal(first.done, false);
+    assert.ok(Buffer.from(first.value as Uint8Array).byteLength <= 128 * 1024);
+    await iterator.return?.();
+    await cancelled.close();
+  });
+
   it('unifies SQLite records, run files, artifacts, output mirrors and conversations', async () => {
     const { runId, store, registry } = await fixture();
     const listed = registry.list({ runId, limit: 1000 });

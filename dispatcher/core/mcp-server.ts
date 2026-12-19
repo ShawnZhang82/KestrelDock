@@ -15,15 +15,61 @@ import {
   StorageSnapshotStore,
 } from './storage-snapshot.js';
 import { RunAssetRegistry, type RunAssetKind } from './run-asset-registry.js';
+import { createArtifactDownloadToken } from './artifact-download-token.js';
+import { parseFederatedRunId } from './node-federation.js';
+import { getMcpToolGroup } from './mcp-tool-groups.js';
+import { splitRoleDefinition } from './role-layers.js';
+import { getRuntimeEditionProfile, type EditionProfile } from './edition-profile.js';
 import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from './lifecycle-policy.js';
 import { evaluateOperationProposalPolicy, fingerprintOperationProposal, OPERATION_PROPOSAL_POLICY_VERSION } from './operation-proposal-policy.js';
 import { executeReadOnlyOperationRunbook, listReadOnlyOperationRunbooks } from './operation-runbooks.js';
 import { executeApprovedRoleConcurrencyChange, prepareRoleConcurrencyChangeProposal, rollbackRoleConcurrencyRunbook } from './operation-runbooks.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
-import type { TaskStatus } from './types.js';
+import type { TaskAuditContext, TaskStatus } from './types.js';
+import {
+  assertArtifactTenantAccess,
+  getAuditTenantId,
+  isPrivilegedArtifactPrincipal,
+} from './tenant-scope.js';
 import { OPERATIONS_INCIDENT_RESOLUTION_CODES, type OperationsIncidentQuery, type OperationsIncidentResolutionCode } from './operations-incidents.js';
 import { KESTRELDOCK_VERSION } from './version.js';
+
+function getMcpTenantFilter(context: Partial<TaskAuditContext> | undefined): string | undefined {
+  if (isPrivilegedArtifactPrincipal(context)) return undefined;
+  const tenantId = getAuditTenantId(context);
+  if (!tenantId) throw new Error('tenant_scope_unavailable');
+  return tenantId;
+}
+
+function assertMcpTaskAccess(
+  task: { audit_context?: Partial<TaskAuditContext> | null } | null,
+  context: Partial<TaskAuditContext> | undefined,
+): void {
+  if (!task) throw new Error('task_not_found');
+  assertArtifactTenantAccess(task.audit_context ?? null, context);
+}
+
+function assertMcpTraceAccess(
+  dispatcher: KestrelDockDispatcher,
+  traceId: string,
+  context: Partial<TaskAuditContext> | undefined,
+): void {
+  if (isPrivilegedArtifactPrincipal(context)) return;
+  const matchingTasks = dispatcher.stateStore.listAllTasks()
+    .filter((task) => task.auditContext?.traceId === traceId);
+  if (matchingTasks.length === 0
+    || matchingTasks.some((task) => {
+      try {
+        assertArtifactTenantAccess(task.auditContext ?? null, context);
+        return false;
+      } catch {
+        return true;
+      }
+    })) {
+    throw new Error('trace_not_found');
+  }
+}
 
 function jsonText(payload: unknown): { content: Array<{ type: 'text'; text: string }> } {
   return {
@@ -67,6 +113,11 @@ function errorResult(
 }
 
 export interface McpServerOptions {
+  /** Stable Hub signing key used only for possession-based download links. */
+  artifactSigningSecret?: string;
+  /** Optional public Gateway base URL; when omitted, return a relative /dl path. */
+  downloadBaseUrl?: string;
+  editionProfile?: EditionProfile;
   readOnly?: boolean;
   allowedWorkspaces?: string[];
   /** Trusted identity and correlation context supplied by the local MCP/HTTP gateway. */
@@ -97,7 +148,7 @@ export function buildMcpToolDefinitions(
     })
     .join('; ');
 
-  return [
+  const tools: Tool[] = [
     {
       name: 'list_roles',
       description:
@@ -924,6 +975,20 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'create_artifact_download_link',
+      description: 'Create a short-lived, Hub-signed download link for one registered Run artifact. The token is bound to the node, run, filename and SHA-256; links expire within 30 minutes.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id', 'name'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+          name: { type: 'string' },
+          ttl_seconds: { type: 'integer', minimum: 30, maximum: 1800, default: 900 },
+        },
+      },
+    },
+    {
       name: 'get_artifact',
       description:
         'Read a paginated byte chunk of a run artifact (e.g., report.md, git-diff-bundle.md, rg-matches.txt, worker.log, events.jsonl, result.json).',
@@ -940,12 +1005,18 @@ export function buildMcpToolDefinitions(
       },
     },
   ];
+  const uncategorized = tools.map((tool) => tool.name).filter((name) => getMcpToolGroup(name) === null);
+  if (uncategorized.length) {
+    throw new Error('MCP tools must belong to core/workflow/ops: ' + uncategorized.join(', '));
+  }
+  return tools;
 }
 
 export function createKestrelDockMcpServer(
   dispatcher: KestrelDockDispatcher,
   options: McpServerOptions = {},
 ): Server {
+  const editionProfile = options.editionProfile ?? getRuntimeEditionProfile();
   const server = new Server(
     {
       name: 'kestreldock',
@@ -988,19 +1059,50 @@ export function createKestrelDockMcpServer(
               roles: dispatcher.registry
                 .listAll({ group: g.id, enabledOnly: !includeDisabled })
                 .filter((r) => !options.readOnly || r.write_access !== 'isolated_worktree')
-                .map((r) => ({
-                  id: r.id,
-                  name: r.name,
-                  description: r.description,
-                  enabled: r.enabled && r.groupEnabled,
-                  adapter: r.adapter,
-                  worker_id: r.worker_id ?? null,
-                  capability: r.capability,
-                  write_access: r.write_access,
-                  data_policy: r.data_policy,
-                  tools: r.tools,
-                  mcp_tools: r.mcp_tools,
-                })),
+                .map((r) => {
+                  const layers = splitRoleDefinition(r, dispatcher.config.capabilityBindings, editionProfile);
+                  return {
+                    id: r.id,
+                    name: r.name,
+                    description: r.description,
+                    enabled: r.enabled && r.groupEnabled,
+                    adapter: r.adapter,
+                    worker_id: r.worker_id ?? null,
+                    // Legacy declaration retained for existing clients; it is not proof of runtime readiness.
+                    capability: r.capability,
+                    write_access: r.write_access,
+                    data_policy: r.data_policy,
+                    tools: r.tools,
+                    mcp_tools: r.mcp_tools,
+                    execution_policy: {
+                      sandbox_profile: layers.policy.sandbox_profile,
+                      permission_tier: layers.policy.permission_tier ?? 'read',
+                      write_access: layers.policy.write_access,
+                      data_policy: layers.policy.data_policy,
+                      tool_allowlist: layers.policy.tools,
+                      mcp_tool_allowlist: layers.policy.mcp_tools,
+                      max_retries: layers.policy.max_retries,
+                      max_concurrent_tasks: layers.policy.max_concurrent_tasks ?? null,
+                      timeout_seconds: layers.policy.timeout_seconds,
+                      max_turns: layers.policy.max_turns,
+                    },
+                    inference_binding: {
+                      mode: layers.inference.mode,
+                      capability: layers.inference.capability,
+                      ...(layers.inference.backend ? { backend: layers.inference.backend } : {}),
+                      ...(layers.inference.model_id ? { model_id: layers.inference.model_id } : {}),
+                      ...(layers.inference.quant ? { quant: layers.inference.quant } : {}),
+                      ...(layers.inference.reasoning_mode ? { reasoning_mode: layers.inference.reasoning_mode } : {}),
+                      ...(layers.inference.thinking_budget !== undefined
+                        ? { thinking_budget: layers.inference.thinking_budget } : {}),
+                      ...(layers.inference.max_context_tokens !== undefined
+                        ? { max_context_tokens: layers.inference.max_context_tokens } : {}),
+                      ...(layers.inference.max_output_tokens !== undefined
+                        ? { max_output_tokens: layers.inference.max_output_tokens } : {}),
+                      multi_turn_tool_loop: layers.inference.multiTurnToolLoop,
+                    },
+                  };
+                }),
             }));
           return jsonText({ groups, read_only: Boolean(options.readOnly) });
         }
@@ -1203,6 +1305,7 @@ export function createKestrelDockMcpServer(
           const registry = new RunAssetRegistry(dispatcher.stateStore);
           return jsonText(registry.auditDuplicates({
             runId: typeof args['run_id'] === 'string' ? args['run_id'] : undefined,
+            tenantId: getMcpTenantFilter(options.auditContext),
             limit,
           }));
         }
@@ -1218,6 +1321,7 @@ export function createKestrelDockMcpServer(
           const registry = new RunAssetRegistry(dispatcher.stateStore);
           return jsonText(registry.list({
             runId: typeof args['run_id'] === 'string' ? args['run_id'] : undefined,
+            tenantId: getMcpTenantFilter(options.auditContext),
             kind,
             limit: limitValue,
             offset: offsetValue,
@@ -1241,6 +1345,7 @@ export function createKestrelDockMcpServer(
           const registry = new RunAssetRegistry(dispatcher.stateStore);
           return jsonText(registry.verify({
             runId: typeof args['run_id'] === 'string' ? args['run_id'] : undefined,
+            tenantId: getMcpTenantFilter(options.auditContext),
             kind,
             limit,
             offset,
@@ -1326,6 +1431,9 @@ export function createKestrelDockMcpServer(
             case 'promote': {
               const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
               if (!runId) return errorResult('invalid_request', 'manage_project promote requires "run_id"');
+              const task = await dispatcher.getTaskAsync(runId, options.auditContext);
+              try { assertMcpTaskAccess(task, options.auditContext); }
+              catch { return errorResult('not_found', 'Task not found: ' + runId); }
               const res = await dispatcher.projectManager.promoteRunToProject({
                 runId,
                 projectId: typeof args['id'] === 'string' ? args['id'] : undefined,
@@ -1386,15 +1494,22 @@ export function createKestrelDockMcpServer(
           const mode = args['mode'] === 'any' ? 'any' : 'all';
           const timeoutSeconds =
             typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : 25;
-          const res = await dispatcher.waitForTasks(runIds, mode, timeoutSeconds);
+          for (const runId of runIds) {
+            const task = await dispatcher.getTaskAsync(runId, options.auditContext);
+            try { assertMcpTaskAccess(task, options.auditContext); }
+            catch { return errorResult('not_found', 'One or more tasks were not found'); }
+          }
+          const res = await dispatcher.waitForTasks(runIds, mode, timeoutSeconds, options.auditContext);
           return jsonText(res);
         }
 
         case 'get_task': {
           const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
           if (!runId) return errorResult('invalid_request', 'Missing run_id');
-          const task = await dispatcher.getTaskAsync(runId);
-          if (!task) return errorResult('not_found', `Task not found: ${runId}`);
+          const task = await dispatcher.getTaskAsync(runId, options.auditContext);
+          if (!task) return errorResult('not_found', 'Task not found: ' + runId);
+          try { assertMcpTaskAccess(task, options.auditContext); }
+          catch { return errorResult('not_found', 'Task not found: ' + runId); }
           return jsonText(task);
         }
 
@@ -1405,8 +1520,11 @@ export function createKestrelDockMcpServer(
             runId,
             typeof args['limit'] === 'number' ? args['limit'] : 100,
             typeof args['after_id'] === 'number' ? args['after_id'] : 0,
+            options.auditContext,
           );
-          if (!page) return errorResult('not_found', `Task not found: ${runId}`);
+          if (!page) return errorResult('not_found', 'Task not found: ' + runId);
+          try { assertMcpTaskAccess(page, options.auditContext); }
+          catch { return errorResult('not_found', 'Task not found: ' + runId); }
           return jsonText(page);
         }
 
@@ -1819,6 +1937,7 @@ export function createKestrelDockMcpServer(
           const traceId = typeof args['trace_id'] === 'string' ? args['trace_id'] : '';
           if (!traceId) return errorResult('invalid_request', 'Missing trace_id');
           try {
+            assertMcpTraceAccess(dispatcher, traceId, options.auditContext);
             return jsonText(dispatcher.getTraceEvents(
               traceId, typeof args['limit'] === 'number' ? args['limit'] : 100,
               typeof args['after_id'] === 'number' ? args['after_id'] : 0,
@@ -1832,11 +1951,13 @@ export function createKestrelDockMcpServer(
           const traceId = typeof args['trace_id'] === 'string' ? args['trace_id'] : '';
           if (!traceId) return errorResult('invalid_request', 'Missing trace_id');
           try {
+            assertMcpTraceAccess(dispatcher, traceId, options.auditContext);
             return jsonText(await dispatcher.getTraceTimeline(
               traceId, typeof args['limit'] === 'number' ? args['limit'] : 100,
               typeof args['after_id'] === 'number' ? args['after_id'] : 0,
               typeof args['cursor'] === 'string' ? args['cursor'] : undefined,
               args['include_federated'] !== false,
+              options.auditContext,
             ));
           } catch (error) {
             return errorResult('invalid_request', error instanceof Error ? error.message : 'Invalid trace_id');
@@ -1849,6 +1970,9 @@ export function createKestrelDockMcpServer(
             role: typeof args['role'] === 'string' ? args['role'] : undefined,
             status: typeof args['status'] === 'string' ? (args['status'] as TaskStatus) : undefined,
             limit: typeof args['limit'] === 'number' ? args['limit'] : undefined,
+          }).filter((task) => {
+            if (isPrivilegedArtifactPrincipal(options.auditContext)) return true;
+            return getAuditTenantId(task.audit_context) === getMcpTenantFilter(options.auditContext);
           });
           return jsonText({ tasks });
         }
@@ -1856,9 +1980,74 @@ export function createKestrelDockMcpServer(
         case 'cancel_task': {
           const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
           if (!runId) return errorResult('invalid_request', 'Missing run_id');
-          const res = await dispatcher.cancelTask(runId);
+          const task = await dispatcher.getTaskAsync(runId, options.auditContext);
+          try { assertMcpTaskAccess(task, options.auditContext); }
+          catch { return errorResult('not_found', 'Task not found: ' + runId); }
+          const res = await dispatcher.cancelTask(runId, options.auditContext);
           if (!res) return errorResult('not_found', `Task not found: ${runId}`);
           return jsonText(res);
+        }
+
+        case 'create_artifact_download_link': {
+          if (!options.artifactSigningSecret) {
+            return errorResult('download_link_unavailable', 'Download links are available only through an initialized authenticated Gateway.');
+          }
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'].trim() : '';
+          const name = typeof args['name'] === 'string' ? args['name'].trim() : '';
+          const ttlSeconds = typeof args['ttl_seconds'] === 'number' ? args['ttl_seconds'] : 900;
+          if (!runId || !name || !Number.isSafeInteger(ttlSeconds) || ttlSeconds < 30 || ttlSeconds > 1800) {
+            return errorResult('invalid_request', 'run_id, name and ttl_seconds (30–1800) are required.');
+          }
+
+          const federated = parseFederatedRunId(runId);
+          const nodeId = federated?.nodeId ?? dispatcher.nodeFederation.localNodeId;
+          const targetRunId = federated?.remoteRunId ?? runId;
+          const listing = federated
+            ? await dispatcher.nodeFederation.callRemoteMcpTool<ReturnType<RunAssetRegistry['list']>>(
+              nodeId, 'assets_list', { run_id: targetRunId, kind: 'artifact', limit: 1000, offset: 0 },
+              { auditContext: options.auditContext },
+            )
+            : new RunAssetRegistry(dispatcher.stateStore).list({
+              runId: targetRunId, tenantId: getMcpTenantFilter(options.auditContext), kind: 'artifact', limit: 1000,
+            });
+          const matches = listing.items.filter((asset) => asset.kind === 'artifact' && asset.name === name);
+          if (matches.length !== 1 || matches[0]!.state !== 'available') {
+            return errorResult('artifact_not_found', 'A unique, available registered artifact with this name was not found.');
+          }
+          const asset = matches[0]!;
+          const verification = federated
+            ? await dispatcher.nodeFederation.callRemoteMcpTool<ReturnType<RunAssetRegistry['verify']>>(
+              nodeId, 'assets_verify', { run_id: targetRunId, kind: 'artifact', limit: 1000, offset: 0 },
+            )
+            : new RunAssetRegistry(dispatcher.stateStore).verify({ runId: targetRunId, kind: 'artifact', limit: 1000, offset: 0 });
+          const verified = verification.items.find((item) => item.assetId === asset.assetId);
+          if (!verified || (verified.state !== 'match' && verified.state !== 'hashed') || !verified.actualSha256) {
+            return errorResult('artifact_integrity_failed', 'The registered artifact could not pass SHA-256 verification.');
+          }
+
+          const token = createArtifactDownloadToken({
+            nodeId,
+            runId: targetRunId,
+            artifactName: name,
+            sha256: verified.actualSha256,
+          }, options.artifactSigningSecret, { ttlSeconds });
+          const downloadPath = '/dl/' + token;
+          const downloadUrl = options.downloadBaseUrl
+            ? new URL(downloadPath, options.downloadBaseUrl).toString()
+            : null;
+          return jsonText({
+            node_id: nodeId,
+            run_id: targetRunId,
+            artifact_name: name,
+            sha256: verified.actualSha256,
+            size_bytes: verified.sizeBytes,
+            mime_type: asset.mimeType,
+            expires_at: new Date(Date.now() + ttlSeconds * 1000).toISOString(),
+            expires_in_seconds: ttlSeconds,
+            download_path: downloadPath,
+            download_url: downloadUrl,
+            url_note: downloadUrl ? undefined : 'Append download_path to this node Gateway public URL.',
+          });
         }
 
         case 'get_artifact': {
@@ -1869,7 +2058,10 @@ export function createKestrelDockMcpServer(
           }
           const offset = typeof args['offset'] === 'number' ? args['offset'] : 0;
           const maxBytes = typeof args['max_bytes'] === 'number' ? args['max_bytes'] : undefined;
-          const chunk = await dispatcher.getArtifact(runId, name, offset, maxBytes);
+          const task = await dispatcher.getTaskAsync(runId, options.auditContext);
+          try { assertMcpTaskAccess(task, options.auditContext); }
+          catch { return errorResult('not_found', 'Artifact not found'); }
+          const chunk = await dispatcher.getArtifact(runId, name, offset, maxBytes, options.auditContext);
           return jsonText(chunk);
         }
 

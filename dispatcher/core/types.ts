@@ -641,6 +641,10 @@ export interface NodeFederationInfo {
   enabled_roles: string[];
   readonly_roles: string[];
   timestamp: string;
+  /** Optional during rolling upgrades; absence means legacy protocol range v1. */
+  protocol?: import('./edition-profile.js').ProtocolVersionRange;
+  /** Product feature declaration only; never an authorization or capability grant. */
+  edition_profile?: import('./edition-profile.js').EditionProfile;
   /** Optional for compatibility with peers running older KestrelDock versions. */
   storage_capacity?: NodeStorageCapacity;
   /** Versioned dynamic resource telemetry; optional for older peers. */
@@ -752,6 +756,8 @@ export interface TaskAuditContext {
   correlationId: string;
   initiator: TaskInitiator;
   initiatorId: string | null;
+  /** Stable tenant scope assigned by the authenticated Gateway; absent on legacy task records. */
+  tenantId?: string | null;
   originNodeId: string | null;
   parentRunId: string | null;
   workflowId?: string | null;

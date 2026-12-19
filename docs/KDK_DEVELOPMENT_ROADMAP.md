@@ -986,9 +986,83 @@ The following records the current transitional implementation for Shanghai, Nanj
 - [ ] Add integration/security tests for dynamic enrollment, auth, all providers/adapters, migration, custom strategies, rollback, tenant isolation and rollout failures.
 **Acceptance (overall P13.8):** (1) new registered+authorized compatible nodes need no code change; (2) unregistered/unauthorized/unsupported targets fail closed; (3) Connected never implies Deployable; (4) all special methods derive from standard Core/Adapters; (5) failures roll back; (6) tenant profiles/credentials are isolated; (7) mac-m5 is explicitly excluded; (8) no fixed four-node hardcoding remains.
 
-#### P14 entry gate
+#### P13.8 completion gate (deployment prerequisite for P14)
 
-P14 may not start until every P13.8.1–P13.8.8 task, acceptance criterion, regression/integration test and document is complete. P14 may consume deployed-node capability and placement evidence, but it must not build or backfill deployment-platform fundamentals.
+P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, regression/integration test and document is complete. This closes the deployment-platform prerequisite; it does not independently authorize P14 to start. P14 may start only after both P13.8 and P13.9 pass their respective completion gates. P14 may consume deployed-node capability and placement evidence, but it must not build or backfill deployment-platform fundamentals.
+
+---
+
+### P13.9 — Multi-Edition Core Contracts and Artifact Delivery (mandatory P14 prerequisite)
+
+**Status:** In progress. Shared edition/protocol contracts, Role policy/inference projection, MCP taxonomy, authenticated Artifact streaming and Tenant isolation for task/artifact/trace resources are implemented and verified; Lite-to-Pro deterministic federation is proven. Full three-edition security compatibility, broader project/operations Tenant integration and physical Pro module migration remain open. P14 is still blocked on full P13.8 and P13.9 acceptance.
+
+**Goal:** establish one codebase, one federation protocol and stable product/module boundaries for kdk lite, kdk standard and kdk pro, while deliberately deferring the full multi-entry build, dependency pruning and MCP exposure reduction until P14/P15 are stable and P16 has validated the platform with a real workload.
+
+**Non-interchangeable platform contracts:**
+- EditionProfile defines which product capabilities are included in a release; it is not an authorization grant.
+- DeploymentProfile defines how a registered node is installed, run and explicitly authorized for deployment; edition selection does not set deploy_enabled.
+- NodeCapabilitySnapshot reports the node's actual capabilities and freshness/evidence; an edition label or declared feature never substitutes for capability evidence.
+- Permission, tenant scope, trust zone and sandbox policy remain authoritative in every edition. Edition, capability and deployment authorization must never widen one another.
+
+#### P13.9.1 — Shared edition and federation protocol contracts
+- [x] Define a versioned EditionProfile and document the product feature boundary for Lite, Standard and Pro.
+- [x] Keep federation handshake, capability snapshot, Role discovery and task-dispatch schemas in the shared protocol/core contract.
+- [x] Define protocol/version negotiation and backward-compatible behavior for mixed-edition peers.
+- [x] Ensure a Lite node can join a Pro federation and accept compatible deterministic tasks without requiring a local model runtime.
+- [x] Ensure edition declarations cannot be interpreted as runtime capability, permission, trust or deployment authorization.
+**Acceptance:** Lite/Standard/Pro peers interoperate through the same versioned federation and task contracts; unsupported or unknown protocol/capability evidence fails safely without granting additional access.
+
+#### P13.9.2 — Role policy and inference separation
+- [x] Keep the execution/policy layer in all editions: Role ID and group, enablement, sandbox, tool/MCP allowlists, permission tier, data policy, concurrency, timeout, retry limits, Skills and execution rules.
+- [x] Make the inference/model layer optional: capability/backend/model binding, local model runtime and multi-turn Tool Loop are available only where the edition supports them.
+- [x] Support Lite Roles in deterministic or cloud_driven mode with no local inference backend; lack of a model must not make a deterministic Role unavailable.
+- [x] Preserve list_roles and dispatch_task(role=...) as the stable cross-edition caller contract; existing callers remain backward-compatible.
+- [x] Keep tool execution subject to the same Role sandbox, permission and data-policy enforcement regardless of who supplies the model reasoning.
+**Acceptance:** the same Role policy applies in every edition; a model-less Lite Role can be ready for deterministic/cloud-driven work; removing model bindings never removes sandbox, tool restrictions or permission checks.
+
+#### P13.9.3 — Core, Backends and Pro module boundaries
+- [x] Define the shared core boundary for federation, Role policy/registry and groups, sandbox, deterministic tool workers, dispatch foundations and P13.7 capability contracts.
+- [x] Define backends as optional model/provider integrations for Standard and Pro; core must not import or require them.
+- [x] Define the Pro boundary for P14 Agent execution and P15 Workflow orchestration, including their runtime-only dependencies, through a stable dispatcher/pro entry point and explicit module-ownership/dependency manifest.
+- [x] Enforce the dependency direction: core depends only on shared contracts and must never depend on backends or pro.
+- [ ] Place new P14/P15 work behind the agreed Pro boundary; use compatibility adapters for existing modules and avoid a broad source-tree move in P13.9.
+- [x] Add a lightweight dependency-boundary check or architecture test so later changes cannot silently reverse the dependency direction.
+**Acceptance:** module ownership and allowed dependency directions are documented and mechanically checked; P14/P15 additions can be implemented without making Lite depend on model or Pro runtime packages.
+
+#### P13.9.4 — MCP tool-group taxonomy and compatibility
+- [x] Assign every existing MCP tool to exactly one exposure group: core, workflow or ops.
+- [x] Keep stable tool names, input/output schemas and authorization checks while adding group metadata.
+- [x] Verify that workflow and operational tools are not accidentally classified as general Core tools.
+- [x] Do not remove tools, change the default exposed set or perform the full MCP slimming in this phase; filtered registration and edition-specific exposure belong to P17.
+**Acceptance:** the complete existing MCP catalog has an auditable group mapping and compatibility tests, without changing current client-visible tool behavior before P17.
+
+#### P13.9.5 — Hub artifact delivery foundation
+- [x] Reuse RunAssetRegistry and the existing task/artifact index as the source of truth; do not create a parallel artifact inventory.
+- [x] Add a Hub-issued, short-lived HMAC-signed streaming download token bound at minimum to node_id, run_id, artifact_name, sha256 and expiry.
+- [x] Have Hub fetch the registered artifact stream from the target node over an authenticated federation channel and stream it to the caller without long-term Hub-side file storage.
+- [x] Keep Worker nodes off public download exposure; only artifacts registered to the specified run may be resolved.
+- [x] Enforce path traversal protection, content metadata safety, token expiry and streaming SHA-256 integrity verification.
+- [x] Add explicit tenant/owner scope enforcement to artifact references using Gateway OAuth Tenant bindings and task audit ownership.
+- [x] Test expired/tampered tokens, cross-run access, unregistered names, path traversal, large-file streaming, mid-stream file mutation, cancellation cleanup and unavailable-Worker fail-closed behavior.
+- [x] Add explicit cross-tenant isolation tests based on the Gateway OAuth Tenant identity model, including same-Tenant sharing and cross-Tenant denial.
+- [x] Keep this as the minimal delivery path; P15.4 remains responsible for full artifact lifecycle, retention, lineage, versioning and quality/integrity management.
+**Acceptance:** an authorized caller can securely stream a registered binary artifact from any supported federated node through Hub; unauthorized, stale, modified or unregistered requests fail closed; Hub does not become a permanent artifact store.
+
+#### P13.9.6 — Mixed-edition compatibility and security acceptance
+- [ ] Exercise Lite/Standard/Pro nodes in one federation for discovery, capability queries, Role listing, task dispatch and artifact reference exchange.
+- [ ] Verify protocol/schema compatibility and explicit behavior for older or partial-capability peers.
+- [x] Verify the EditionProfile contract rejects permission/deployment fields and is not used as a runtime permission or deployment grant.
+- [ ] Verify hard capability requirements fail closed on unknown/stale evidence and that child work cannot widen parent constraints.
+- [ ] Verify tenant isolation, Role allowlists and sandbox behavior across edition boundaries.
+- [ ] Preserve mac-m5 as development-only and deploy_enabled=false; do not upgrade or deploy to it through Hub. A generic macOS adapter for other authorized nodes must not implicitly authorize this node.
+**Acceptance:** mixed-edition interoperability passes security and regression tests; no edition or peer declaration bypasses capability evidence, sandbox, permission, tenant or deployment gates.
+
+#### P14 entry gate for P13.9
+- [ ] Complete P13.9.1–P13.9.6 and their acceptance tests.
+- [x] Review the common protocol, Role split, module dependency rules and MCP group catalog.
+- [x] Demonstrate the minimal Hub artifact delivery path end-to-end.
+- [x] Confirm no unapproved source-tree-wide refactor or multi-edition packaging has been pulled into the prerequisite.
+**Gate:** P14 may start only after P13.8 and P13.9 are both fully accepted. P13.9 does not require the final esbuild/tsup multi-entry release build, production MCP slimming or Dashboard Node Switcher; those belong to P17.
 
 ---
 
@@ -1193,25 +1267,86 @@ P14 may not start until every P13.8.1–P13.8.8 task, acceptance criterion, regr
 
 ---
 
-## 9. P17 — Workflow Catalog, packaging and authoring experience
+## 9. P17 — KDK Editions and Hub Control Plane
+
+**Status:** Proposed / Not started. This phase starts only after P14, P15 and P16 have passed their respective acceptance gates.
+
+**Goal:** turn the stable KDK execution platform into three interoperable product editions and a Hub-centered control plane. This is the release/build and product-exposure phase; it is intentionally not a prerequisite for P14.
+
+#### P17.1 — Edition feature matrix and release contract
+- [ ] Publish the supported feature matrix and compatibility contract for kdk lite, kdk standard and kdk pro.
+- [ ] Lite includes federation, shared Role/Role Group policy, deterministic tool execution, permissions and sandboxing; it excludes local/API model backends and the full autonomous Agent/Workflow engines.
+- [ ] Standard includes Lite capabilities plus local/API model backends and single-step Role inference; it does not include the full autonomous Agent/Workflow platform.
+- [ ] Pro includes the Standard foundation plus multi-backend health/routing, P14 Agent execution, P15 Workflow orchestration, quality gates and approval capabilities.
+- [ ] Keep EditionProfile, DeploymentProfile and NodeCapabilitySnapshot separate in release metadata and runtime reporting.
+**Acceptance:** every edition has an explicit, testable capability manifest; feature omissions are intentional and do not break shared federation or security contracts.
+
+#### P17.2 — Three static build entries and compile-time pruning
+- [ ] Create explicit static build entries for lite, standard and pro, all from the same repository and protocol contracts.
+- [ ] Use a build-time edition constant and static dependency graph/tree-shaking through a suitable bundler such as esbuild or tsup.
+- [ ] Avoid multiple Git repositories, macro-comment based compilation and dynamically constructed import paths that defeat static analysis.
+- [ ] Keep the shared Core dependency direction enforced: Core cannot import Backends or Pro modules.
+**Acceptance:** each edition is built from a declared entry point; build output excludes modules outside that edition's feature boundary without weakening shared type contracts.
+
+#### P17.3 — Edition-specific manifests and release verification
+- [ ] Generate independent dist/lite, dist/standard and dist/pro artifacts with minimal matching package manifests and dependencies.
+- [ ] Run one full TypeScript typecheck over shared and edition-specific entry points.
+- [ ] Add per-edition startup smoke tests and dependency/content scans; prove Lite does not contain Pro-only Agent/Workflow code or local model runtime dependencies.
+- [ ] Verify reproducible release manifests, checksums, protocol compatibility metadata and rollback to the previous known-good release.
+**Acceptance:** all three packages install and start in their supported environments; Lite's transitive production dependency set contains no Pro-only or local-model runtime dependency; failed release verification blocks publication.
+
+#### P17.4 — MCP Core / Workflow / Ops filtered registration
+- [ ] Implement edition/profile-aware MCP registration using the P13.9 core, workflow and ops group catalog.
+- [ ] Expose only the approved shared Core tool set in Lite; expose Core plus supported single-step Role tools in Standard.
+- [ ] Allow Pro to mount Workflow and Ops groups explicitly/on demand; high-risk operational tools must not become default general-purpose entry points.
+- [ ] Preserve authorization, tenant boundaries, audit and sandbox checks independently of MCP visibility; hiding a tool is not an authorization boundary.
+- [ ] Keep Dashboard and CLI governance/operations functions available where appropriate even when they are not exposed through default MCP.
+**Acceptance:** each edition exposes its declared tool catalog; excluded tools cannot be called through that MCP endpoint; visible tools remain subject to the same permission and audit policies.
+
+#### P17.5 — Hub-centered star topology and Dashboard Node Switcher
+- [ ] Consolidate the normal fleet Dashboard/control-plane experience at Hub and add a Node Switcher for fleet-wide and selected-node views.
+- [ ] Use a star-oriented control topology: Hub reads Worker health, metrics, logs and capability snapshots over authenticated federation links.
+- [ ] Keep Worker defaults minimal: lightweight health endpoint and authenticated federation RPC; do not automatically expose the full fleet Dashboard or unrestricted cross-node proxy on every Worker.
+- [ ] Preserve local troubleshooting when Hub is unavailable through local CLI/Web bound to localhost and SSH port forwarding.
+- [ ] Keep the selected node context explicit in UI/API requests; do not imply that node selection changes authorization.
+**Acceptance:** Hub can present fleet and single-node views; Worker exposure remains minimal and authenticated; local diagnostics remain possible without Hub availability.
+
+#### P17.6 — Mixed-edition federation, upgrades and compatibility CI
+- [ ] Add a version/edition compatibility matrix covering Lite, Standard and Pro peers across supported protocol versions.
+- [ ] Test Lite workers executing deterministic tasks submitted from a Pro Hub, including Role policy, capability matching, artifact references and failure behavior.
+- [ ] Test protocol negotiation, rolling upgrades, older-peer fallback and explicit rejection of unsupported schema versions.
+- [ ] Verify edition-specific update artifacts and rollback without changing protected configuration, identity, credentials or customer data.
+- [ ] Add the edition matrix to CI and release qualification.
+**Acceptance:** supported mixed-edition deployments interoperate predictably; incompatible versions fail clearly; upgrade and rollback tests preserve security boundaries and durable state.
+
+#### P17.7 — Release documentation and distribution readiness
+- [ ] Document install/update requirements, supported platforms, feature matrix, federation compatibility and migration between editions.
+- [ ] Document resource/dependency expectations for lightweight Lite nodes and model-capable Standard/Pro nodes.
+- [ ] Publish release checksums, manifests, security notes and operator rollback guidance for each edition.
+- [ ] Keep macOS support generic; mac-m5 remains development-only and excluded from Hub deployment/upgrade unless a separate explicit authorization decision changes that policy.
+**Acceptance:** each edition can be installed and operated from its release documentation with a verified manifest, clear support boundary and safe recovery path.
+
+---
+
+## 10. P18 — Workflow Catalog, packaging and authoring experience
 
 **Goal:** make successful Workflows reusable and distributable without prematurely building a complex visual editor.
 
-### P17.1 — Workflow package format
+### P18.1 — Workflow package format
 
 - [ ] Define a portable package format containing manifest, definition, schemas, required Agent/Worker capabilities, permissions, version and documentation.
 - [ ] Validate package compatibility against KDK version and available capabilities.
 - [ ] Sign or otherwise verify trusted packages before installation where the threat model requires it.
 - [ ] Separate public metadata from secrets, local paths and customer data.
 
-### P17.2 — Import, export and controlled sharing
+### P18.2 — Import, export and controlled sharing
 
 - [ ] Import/export Workflow packages with validation and clear conflict behavior.
 - [ ] Support private, team and organization scopes before any public marketplace.
 - [ ] Define package ownership, update and deprecation policies.
 - [ ] Never bundle credentials or customer artifacts in a reusable Workflow package.
 
-### P17.3 — Workflow management UI
+### P18.3 — Workflow management UI
 
 - [ ] Add catalog browsing, search, category, version, status and capability compatibility.
 - [ ] Add a Workflow detail view with input/output contracts, execution scope, placement strategy, required resources, compatible node pools and quality gates.
@@ -1224,7 +1359,7 @@ P14 may not start until every P13.8.1–P13.8.8 task, acceptance criterion, regr
 
 ---
 
-## 10. P18 — Productization, governance and scale
+## 11. P19 — Productization, governance and scale
 
 **Goal:** make Agent and Workflow execution suitable for sustained multi-user and multi-node operation.
 
@@ -1242,26 +1377,30 @@ P14 may not start until every P13.8.1–P13.8.8 task, acceptance criterion, regr
 
 ---
 
-## 11. Dependency and delivery order
+## 12. Dependency and delivery order
 
-The recommended sequence is intentionally conservative:
+The recommended sequence is intentionally conservative and now includes the multi-edition contract and release stages:
 
-1. **Repository and node baseline hygiene — complete.** `kdk-hub` is the canonical development node and sole worktree for implementation; `mac-m5` is not used for future development tasks.
+1. **Repository and node baseline hygiene — complete.** kdk-hub is the canonical development node and sole worktree for implementation; mac-m5 is not used for future development tasks.
 2. **P13.1 sandbox closeout — deferred.** At the user's direction, pause all P13.1 sandbox work until a Windows test environment is available. Keep the item and its Linux/security issues open; do not widen autonomous execution privileges while it is deferred.
 3. **P13.2–P13.6 observability closeout — proceed.** P13.2 log lifecycle is complete; continue with P13.3 tracing, then P13.4 metrics, P13.5 operations events and P13.6 guarded automation in order. In particular, finish trace propagation before enabling dynamic Agent delegation at scale.
-4. **P13.7 Node Capability Schema.** Establish the shared capability/evidence contract before Agent Task Contract and Workflow placement consume it.
-5. **P13.8 Generic Node Deployment Platform.** Complete the full generic deployment platform (P13.8.1–P13.8.8, including the P14 entry gate) before any P14 work begins; the interim restricted-deployer prototype does not satisfy this gate.
-6. **P14 Agent Execution Fabric.** Start with Task Contract and bounded Runtime, then delegation, context and verification.
-7. **P15 Workflow Platform Core.** Extend the existing DAG engine with versioned definitions, artifacts and quality gates.
-8. **P16 Video Product Promotion MVP.** Use this real workload to validate Agent/Workflow integration and delivery quality.
-9. **P17 Workflow Catalog and authoring experience.** Productize the proven workflow format.
-10. **P18 governance and scale.** Expand only after evidence from real runs.
+4. **P13.7 Node Capability Schema — complete.** Preserve its versioned evidence model as the common capability contract for Agent routing, Workflow placement, dispatch and fleet scheduling.
+5. **P13.8 Generic Node Deployment Platform — mandatory.** Complete P13.8.1–P13.8.8, including authorization, platform adapters, generic migration, tenant-scoped strategies, rollout control and security acceptance. The interim fixed-fleet prototype does not satisfy this gate.
+6. **P13.9 Multi-Edition Core Contracts and Artifact Delivery — mandatory.** Complete P13.9.1–P13.9.6, including shared protocol/edition contracts, Role policy/inference separation, module dependency rules, MCP tool taxonomy, minimum Hub artifact streaming and mixed-edition security tests. This freezes the contracts and delivery foundation only; it does not pull final three-edition packaging, MCP slimming or the Dashboard Node Switcher ahead of P14.
+7. **P14 Agent Execution Fabric.** Start with the Task Contract and bounded Runtime, then delegation, context, verification and operations visibility. New Agent runtime capability belongs behind the agreed Pro boundary.
+8. **P15 Workflow Platform Core.** Extend the existing DAG engine with typed/versioned definitions, immutable run snapshots, workflow runtime, artifact lineage and quality/approval gates, reusing the P13.9 delivery foundation.
+9. **P16 Video Product Promotion MVP.** Validate Agent, Workflow, heterogeneous-node placement and artifact delivery with a real production workload and end-to-end acceptance.
+10. **P17 KDK Editions and Hub Control Plane.** Only after P14, P15 and P16 are accepted, implement Lite/Standard/Pro multi-entry builds, dependency pruning, filtered MCP exposure, Hub-centered Dashboard/Node Switcher and the mixed-edition release/upgrade matrix.
+11. **P18 Workflow Catalog and authoring experience.** Productize the proven Workflow package format, import/export and management UX after the runtime and edition boundaries are stable.
+12. **P19 Productization, governance and scale.** Expand governance and fleet scale only after evidence from real runs and supported editions.
+
+P13.8 and P13.9 are both mandatory prerequisites for P14. P13.9 must not be interpreted as a requirement to finish the final multi-edition build, MCP tool reduction or Node Switcher before P14.
 
 A blocker in Windows or privileged Linux sandbox testing must remain visible. Where safe, independent read-only design and tests may proceed, but do not mark the blocked security item complete or enable a less-restricted execution profile as a workaround.
 
 ---
 
-## 12. Architecture decisions to preserve
+## 13. Architecture decisions to preserve
 
 1. **Cloud Supervisor + KDK execution autonomy.** Cloud owns the business objective; KDK makes bounded execution decisions.
 2. **Workflow controls process; Agent handles uncertainty.** Do not replace predictable steps with unnecessary model calls.
@@ -1278,7 +1417,14 @@ A blocker in Windows or privileged Linux sandbox testing must remain visible. Wh
 
 ---
 
-## 13. Progress tracking
+13. **One codebase, one federation protocol, multiple editions.** Lite, Standard and Pro are build/runtime product profiles over shared contracts, not separate repositories or incompatible networks.
+14. **Edition, capability and authorization are orthogonal.** Edition determines shipped features, capability evidence determines technical compatibility, and explicit policy determines permission/deployability; none may grant another.
+15. **Separate Role policy from optional inference.** Role permissions, sandbox and tool constraints remain common; model/backend bindings and multi-turn inference are optional edition capabilities.
+16. **Hub is the normal control plane; Workers stay minimal.** Prefer authenticated star-oriented federation and keep local diagnostics available without exposing every Worker Dashboard or proxy.
+17. **MCP groups classify exposure, not authority.** core, workflow and ops decide which tools are mounted in an edition/profile; every invocation still requires independent authorization, tenant checks, audit and sandbox enforcement.
+18. **Artifacts move by reference with integrity and tenant isolation.** Prefer registered artifact references and authenticated streaming over copying large payloads into model context; verify ownership, checksums, expiry and lineage.
+
+## 14. Progress tracking
 
 Update the checkbox and status after each accepted work item. Suggested status vocabulary:
 
@@ -1298,16 +1444,20 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P12.6 guarded operations automation | Not started |
 | P13.7 Node Capability Schema and evidence model | Complete (2026-12-19) |
 | P13.8 Generic Node Deployment Platform | In progress (P14 prerequisite) |
+| P13.9 Multi-Edition Core Contracts and Artifact Delivery | In progress — strict edition contracts, Role policy/inference in list_roles, Lite/Standard Workers under Pro Hub, Core/Backends inversion, Pro boundary contract, MCP taxonomy, authenticated Artifact streaming and Task/Artifact/Trace Tenant ACL verified; Pro code migration, full three-edition security matrix and broader Project/Operations Tenant scope remain open (P14 prerequisite) |
 | P14 Agent Execution Fabric | Not started |
 | P15 Workflow Platform Core | Not started |
 | P16 Video Product Promotion MVP | Not started |
-| P17 Workflow Catalog and authoring | Not started |
-| P18 productization and scale | Not started |
+| P17 KDK Editions and Hub Control Plane | Not started (after P14–P16) |
+| P18 Workflow Catalog and authoring | Not started |
+| P19 productization, governance and scale | Not started |
 
 ### Change log
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-19 | P13.9 shared contracts and Artifact stream foundation — In progress | Added typed Lite/Standard/Pro EditionProfile and federation protocol range negotiation with legacy-v1 fallback; separated Role policy/inference projection; classified the 57-tool MCP inventory into core/workflow/ops and added runtime group coverage enforcement; enforced strict EditionProfile allowlists; added edition-aware Role policy/inference projection with configured backend/model resolution and Lite inference omission; exposed execution_policy and inference_binding additively in list_roles while retaining the legacy Role fields; verified a model-less Lite Worker joining a Pro Hub and completing a deterministic task; added the Pro module ownership facade and manifest while retaining legacy Agent/Workflow implementations as Core compatibility adapters; moved configured Backend factory construction to dispatcher/runtime.ts so Core no longer imports Backends; added short-lived HMAC download links, authenticated Worker Artifact endpoint, Hub streaming proxy and safe registered-file stream reader with SHA-256 verification before and during streaming; added OAuth client Tenant binding (private-by-default, explicit shared Tenant), legacy-principal Tenant derivation, HMAC-signed Hub-to-Worker principal assertions, Task/Artifact/Trace ACL and Tenant-filtered RunAssetRegistry; updated MCP inventory regression assertion | npm run typecheck, npm run build and full npm test passed (exit code 0); corrected source dependency scanner resolves TypeScript .js specifiers and verifies Core has no Backends/Pro reverse import and Backends has no Pro import; focused P13.9 suites passed including 8 MB bounded streaming, mid-stream mutation rejection, local and cross-node download, unauthenticated/invalid-signature rejection, cancellation/retry of an 8 MB relay, unavailable-Worker fail-closed behavior, Lite-to-Pro federation/task dispatch, same-Tenant OAuth sharing, cross-Tenant download/task/event/chunk/wait/cancel/Trace denial, Tenant-filtered local/remote assets and tasks, existing Remote Federation and Projects integration; git diff --check passed | P13.9 remains In progress: full Lite/Standard/Pro security/compatibility matrix and release build/pruning, routing new P14/P15 implementation into the Pro boundary, broader Role-layer adoption outside list_roles, and Tenant ownership for Project/Operations resources remain open; no deployment or service restart performed |
+| 2026-12-19 | Multi-edition roadmap integration — Proposed | Added P13.9 as the second mandatory P14 prerequisite; added P17 KDK Editions and Hub Control Plane after P16; renumbered Workflow Catalog and governance to P18/P19; updated dependency order, architecture decisions and progress tracking | Documentation-only structure checks passed; top-level sections are continuous; P13.8/P13.9 gates and phase order verified; git diff --check passed; no code tests or service operations run | All new P13.9/P17 work remains Proposed / Not started |
 | 2026-12-19 | P13.4.7 Dashboard Metrics view — Complete | Added an independent bilingual Metrics view showing explicit local-node scope, bounded latest 500 samples, sample/series totals, fresh/stale/unknown-TTL counts, metric filtering, a lightweight SVG trend for one subject series and a recent sample table; renders sample fields via safe DOM text/SVG APIs | `npm run build` and `npm run typecheck` passed; Web integration passed including dashboard inline JavaScript syntax and latest-sample API coverage; full `npm test` passed (389 aggregated cases: 387 passed, 0 failed, 2 skipped); `git diff --check` passed | Federated metric aggregation and deep historical query/export UX remain open |
 | 2026-12-19 | P13.4.6 local metric query APIs (Web and MCP) — Complete | Added Web `GET /api/metrics/definitions` and `GET /api/metrics`, plus read-only MCP `get_metric_definitions` and `list_metric_samples`; strict allowlisted filters, ISO time range, ID cursor and 1–500 page limits; all sample responses declare `scope=local_node` and `node_id` rather than implying Fleet-wide coverage | `npm run build` and `npm run typecheck` passed; focused metrics, Web API and MCP registry suites passed (15 tests); full `npm test` passed (389 aggregated cases: 387 passed, 0 failed, 2 skipped); `git diff --check` passed | Federated metric aggregation/coverage and Dashboard panels remain open for subsequent tasks |
 | 2026-12-19 | P13.4.5 direct Tool, Backend and Artifact execution metrics — Complete | Added Tool invocation counts and measured durations for workspace/MCP tools with opaque stable Tool IDs; recorded direct GenericAgent `chatCompletion()` Backend request counts and wall-clock latency including failed attempts (not health-check latency); recorded Artifact write counts and persisted sizes with opaque Artifact IDs; source/context are explicit and samples contain no tool arguments/output or artifact contents | `npm run build` and `npm run typecheck` passed; focused metrics, StateStore and PI fallback suites passed; full `npm test` passed (388 aggregated cases: 386 passed, 0 failed, 2 skipped); `git diff --check` passed | Metrics query APIs, Dashboard consumption and equivalent Backend producers in other adapters remain open |
@@ -1332,7 +1482,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 ---
 
-## 14. Reference documents and implementation entry points
+## 15. Reference documents and implementation entry points
 
 - Historical Phase 0 calibration baseline: `docs/PHASE0_BASELINE.md`
 - Development and release procedures: `docs/DEVELOPMENT.md`, `docs/DEVELOPMENT.zh-CN.md`

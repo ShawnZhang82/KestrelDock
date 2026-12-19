@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
+import { Readable } from 'node:stream';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -10,6 +11,14 @@ import { sanitizeFederatedNodeCapabilitySnapshot } from './node-capabilities.js'
 import { buildDefaultNodeId, sanitizeNodeId } from './device-identity.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { registerSecretForRedaction } from './secret-hygiene.js';
+import { createArtifactDownloadToken } from './artifact-download-token.js';
+import { createFederationPrincipalAssertion } from './federation-principal.js';
+import { getAuditTenantId } from './tenant-scope.js';
+import {
+  DEFAULT_FEDERATION_PROTOCOL_RANGE,
+  isEditionProfile,
+  negotiateProtocolVersion,
+} from './edition-profile.js';
 import { PolicyViolationError } from './policy.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 import { evaluateNodeHealthObservation, type NodeHealthObservation } from './worker-health.js';
@@ -171,6 +180,14 @@ function isNodeFederationInfoPayload(value: unknown): value is Record<string, un
     && Array.isArray(value['enabled_roles'])
     && Array.isArray(value['readonly_roles'])
     && typeof value['timestamp'] === 'string'
+    && (value['protocol'] === undefined || (
+      isPlainRecord(value['protocol'])
+      && Number.isInteger(value['protocol']['min'])
+      && Number.isInteger(value['protocol']['max'])
+      && Number(value['protocol']['min']) >= 1
+      && Number(value['protocol']['max']) >= Number(value['protocol']['min'])
+    ))
+    && (value['edition_profile'] === undefined || isEditionProfile(value['edition_profile']))
     && numericFields.every((field) => typeof value[field] === 'number' && Number.isFinite(value[field]));
 }
 
@@ -752,6 +769,89 @@ export class NodeFederationManager {
     return new URL(`${base.origin}${cleanPath}/federation/info`);
   }
 
+  private buildArtifactEndpointUrl(node: ComputeNodeConfig): URL {
+    const base = assertSafeNodeUrl(node.url, node.allow_private_http);
+    const cleanPath = base.pathname.replace(/\/mcp(\/ro)?\/?$/, '').replace(/\/+$/, '');
+    return new URL(base.origin + cleanPath + '/federation/artifacts');
+  }
+
+  /**
+   * Opens a binary Artifact stream from a registered Worker using the node's
+   * existing federation credential. The request token is separately HMAC
+   * signed with that credential and bound to this node/run/file/checksum.
+   */
+  public async openRemoteArtifactStream(params: {
+    nodeId: string;
+    runId: string;
+    artifactName: string;
+    sha256: string;
+  }): Promise<{ stream: Readable; sizeBytes: number; mimeType: string; sha256: string; close(): void }> {
+    const node = this.getNode(params.nodeId);
+    if (!node || !node.enabled) throw new Error('Federated node is unavailable or disabled: ' + params.nodeId);
+    if (!node.token) throw new Error('Federated node has no configured authentication credential: ' + params.nodeId);
+    const handshake = await this.probeNode(params.nodeId);
+    if (!handshake.online || !handshake.info
+      || negotiateProtocolVersion(DEFAULT_FEDERATION_PROTOCOL_RANGE, handshake.info.protocol ?? DEFAULT_FEDERATION_PROTOCOL_RANGE) === null) {
+      throw new PolicyViolationError(
+        'federation_protocol_incompatible',
+        'Federated node has no compatible authenticated Artifact transfer protocol.',
+      );
+    }
+    const bearer = interpolateEnvString(node.token);
+    registerSecretForRedaction(bearer);
+    const requestToken = createArtifactDownloadToken({
+      nodeId: node.id,
+      runId: params.runId,
+      artifactName: params.artifactName,
+      sha256: params.sha256,
+    }, bearer);
+
+    const controller = new AbortController();
+    const timeoutMs = Math.min(Math.max(node.timeout_seconds * 1000, 10_000), 15 * 60 * 1000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    let response: Response;
+    try {
+      const url = this.buildArtifactEndpointUrl(node);
+      response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          ...this.resolveAuthHeaders(node, 1),
+          'X-KestrelDock-Artifact-Token': requestToken,
+        },
+        signal: controller.signal,
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      throw error;
+    }
+    if (!response.ok || !response.body) {
+      const detail = await response.text().catch(() => '');
+      clearTimeout(timer);
+      throw new Error('Remote artifact request failed (HTTP ' + response.status + '): ' + detail.slice(0, 200));
+    }
+
+    const actualSha = response.headers.get('x-kestreldock-sha256')?.toLowerCase();
+    if (actualSha !== params.sha256.toLowerCase()) {
+      controller.abort();
+      clearTimeout(timer);
+      throw new Error('Remote artifact checksum header does not match the signed request.');
+    }
+    const sizeHeader = response.headers.get('content-length');
+    const sizeBytes = sizeHeader && /^\d+$/.test(sizeHeader) ? Number(sizeHeader) : -1;
+    const mimeType = response.headers.get('content-type') ?? 'application/octet-stream';
+    const stream = Readable.fromWeb(response.body as import('node:stream/web').ReadableStream<Uint8Array>);
+    const close = () => {
+      clearTimeout(timer);
+      controller.abort();
+      stream.destroy();
+    };
+    stream.once('end', () => clearTimeout(timer));
+    stream.once('close', () => clearTimeout(timer));
+    stream.once('error', () => clearTimeout(timer));
+    return { stream, sizeBytes, mimeType, sha256: actualSha, close };
+  }
+
   private observeNodeHealth(
     id: string,
     options: { online: boolean; checkedAt: string; info?: NodeFederationInfo; healthTelemetryInvalid?: boolean },
@@ -933,11 +1033,31 @@ export class NodeFederationManager {
       throw new PolicyViolationError('node_disabled', `Compute node '${nodeId}' is disabled`);
     }
 
+    const handshake = await this.probeNode(nodeId);
+    if (!handshake.online || !handshake.info) {
+      throw new Error('Federated node did not provide a valid authenticated protocol handshake: ' + nodeId);
+    }
+    const peerProtocol = handshake.info.protocol ?? DEFAULT_FEDERATION_PROTOCOL_RANGE;
+    if (negotiateProtocolVersion(DEFAULT_FEDERATION_PROTOCOL_RANGE, peerProtocol) === null) {
+      throw new PolicyViolationError(
+        'federation_protocol_incompatible',
+        'Federated node does not support a compatible protocol version: ' + nodeId,
+      );
+    }
+
     const endpoint = this.buildMcpEndpointUrl(node);
     const headers = this.resolveAuthHeaders(node, 1);
     // Correlation headers are diagnostic metadata only; the receiving node still
     // authenticates exclusively with the Bearer token and its own policy checks.
     const auditContext = options.auditContext;
+    if (auditContext?.initiatorId && node.token) {
+      const workerCredential = interpolateEnvString(node.token);
+      headers['X-KestrelDock-Principal-Assertion'] = createFederationPrincipalAssertion({
+        origin_node_id: this.localNodeId,
+        principal_id: auditContext.initiatorId,
+        tenant_id: getAuditTenantId(auditContext),
+      }, workerCredential);
+    }
     if (auditContext?.traceId) headers['X-KestrelDock-Trace-ID'] = auditContext.traceId;
     if (auditContext?.correlationId) {
       headers['X-KestrelDock-Correlation-ID'] = auditContext.correlationId;

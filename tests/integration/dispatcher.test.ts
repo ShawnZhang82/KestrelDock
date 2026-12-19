@@ -127,6 +127,7 @@ describe('KestrelDockDispatcher integration', () => {
       correlationId: 'local-dispatch-trace-12345678',
       initiator: 'web_api' as const,
       initiatorId: 'dashboard-test',
+      tenantId: 'tenant:dashboard-test',
       originNodeId: 'kdk-hub',
       parentRunId: null,
       workflowId: null,
