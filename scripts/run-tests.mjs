@@ -42,6 +42,7 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/secret-hygiene.test.js',
   'unit/task-recovery.test.js',
   'unit/tool-permissions.test.js',
+  'unit/node-capability-authorization-boundary.test.js',
 ]);
 
 /**
