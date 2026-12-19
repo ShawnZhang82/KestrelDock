@@ -38,3 +38,4 @@ export * from '../core/agent-routing.js';
 export * from '../core/agent-workflow.js';
 export * from './task-contract.js';
 export * from './agent-runtime-state.js';
+export * from './context-assembler.js';
