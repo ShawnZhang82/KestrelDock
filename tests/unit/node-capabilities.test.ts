@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  isNodeCapabilitySnapshotFresh,
+  MAX_NODE_CAPABILITY_FACTS,
+  MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS,
+  validateNodeCapabilitySnapshotV1,
+  type NodeCapabilitySnapshotV1,
+} from '../../dispatcher/core/node-capabilities.js';
+
+const collectedAt = '2026-12-19T04:00:00.000Z';
+const expiresAt = '2026-12-19T04:05:00.000Z';
+function validSnapshot(): NodeCapabilitySnapshotV1 {
+  return {
+    schemaVersion: 1,
+    node: { id: 'kdk-hub', trustZone: 'private_lan' },
+    producer: { name: 'kestreldock', version: '0.4.7', probeVersion: '1.0.0' },
+    collectedAt, expiresAt, freshnessTtlMs: 5 * 60_000,
+    capabilities: [
+      { key: 'cpu.logical_cores', value: 16, unit: 'cores', evidence: { state: 'probed', source: 'node_probe', observedAt: collectedAt, expiresAt } },
+      { key: 'runtime.node.version', value: '22.23.0', evidence: { state: 'verified', source: 'verification_probe', observedAt: collectedAt, expiresAt } },
+      { key: 'gpu.nvidia.available', value: true, evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } },
+      { key: 'gpu.nvidia.memory_bytes', evidence: { state: 'unknown', source: 'node_probe', observedAt: collectedAt, expiresAt, reasonCode: 'telemetry_unavailable' } },
+      { key: 'gpu.amd.supported', evidence: { state: 'unsupported', source: 'node_probe', observedAt: collectedAt, expiresAt, reasonCode: 'device_not_detected' } },
+    ],
+  };
+}
+
+describe('NodeCapabilitySnapshotV1 contract', () => {
+  it('accepts versioned node identity, producer metadata and mixed evidence states', () => {
+    const snapshot = validSnapshot();
+    assert.equal(validateNodeCapabilitySnapshotV1(snapshot), true);
+    assert.equal(isNodeCapabilitySnapshotFresh(snapshot, Date.parse(collectedAt) + 1_000), true);
+  });
+  it('rejects unknown fields, malformed identity/version and unsupported schema versions', () => {
+    assert.equal(validateNodeCapabilitySnapshotV1({ ...validSnapshot(), token: 'secret' }), false);
+    const badNode = validSnapshot(); badNode.node.id = '../escape';
+    assert.equal(validateNodeCapabilitySnapshotV1(badNode), false);
+    const badVersion = validSnapshot(); badVersion.producer.probeVersion = 'latest';
+    assert.equal(validateNodeCapabilitySnapshotV1(badVersion), false);
+    assert.equal(validateNodeCapabilitySnapshotV1({ ...validSnapshot(), schemaVersion: 2 }), false);
+  });
+  it('requires namespaced unique keys and well-formed evidence freshness windows', () => {
+    const badKey = validSnapshot(); badKey.capabilities[0]!.key = 'cpu';
+    assert.equal(validateNodeCapabilitySnapshotV1(badKey), false);
+    const duplicate = validSnapshot(); duplicate.capabilities[1]!.key = duplicate.capabilities[0]!.key;
+    assert.equal(validateNodeCapabilitySnapshotV1(duplicate), false);
+    const futureEvidence = validSnapshot(); futureEvidence.capabilities[0]!.evidence.observedAt = '2026-12-19T04:10:00.000Z';
+    assert.equal(validateNodeCapabilitySnapshotV1(futureEvidence), false);
+    const longEvidence = validSnapshot(); longEvidence.capabilities[0]!.evidence.expiresAt = '2026-12-19T04:06:00.000Z';
+    assert.equal(validateNodeCapabilitySnapshotV1(longEvidence), false);
+  });
+  it('fails closed when unknown or unsupported evidence carries a value', () => {
+    const snapshot = validSnapshot(); snapshot.capabilities[3] = { ...snapshot.capabilities[3]!, value: 0 };
+    assert.equal(validateNodeCapabilitySnapshotV1(snapshot), false);
+  });
+  it('bounds fact counts, TTL, strings and list values', () => {
+    const tooMany = validSnapshot();
+    tooMany.capabilities = Array.from({ length: MAX_NODE_CAPABILITY_FACTS + 1 }, (_, index) => ({
+      key: `tool.adapter_${index}.available`, value: true,
+      evidence: { state: 'declared' as const, source: 'configuration' as const, observedAt: collectedAt, expiresAt },
+    }));
+    assert.equal(validateNodeCapabilitySnapshotV1(tooMany), false);
+    const longTtl = validSnapshot(); longTtl.freshnessTtlMs = MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS + 1;
+    assert.equal(validateNodeCapabilitySnapshotV1(longTtl), false);
+    const longList = validSnapshot();
+    longList.capabilities[0] = { key: 'tool.adapters.available', value: Array.from({ length: 33 }, () => 'adapter'), evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } };
+    assert.equal(validateNodeCapabilitySnapshotV1(longList), false);
+  });
+  it('rejects URL, credential-like strings and private absolute paths', () => {
+    for (const unsafe of ['https://private.internal', 'Bearer token=abc', '/var/tmp/private-data', 'C:\\Users\\name\\private']) {
+      const snapshot = validSnapshot();
+      snapshot.capabilities[0] = { key: 'host.runtime.label', value: unsafe, evidence: { state: 'declared', source: 'configuration', observedAt: collectedAt, expiresAt } };
+      assert.equal(validateNodeCapabilitySnapshotV1(snapshot), false, unsafe);
+    }
+  });
+  it('distinguishes shape validity from runtime freshness', () => {
+    const snapshot = validSnapshot();
+    assert.equal(validateNodeCapabilitySnapshotV1(snapshot), true);
+    assert.equal(isNodeCapabilitySnapshotFresh(snapshot, Date.parse(expiresAt)), false);
+    assert.equal(isNodeCapabilitySnapshotFresh(snapshot, Date.parse(collectedAt) - 1), false);
+    assert.equal(isNodeCapabilitySnapshotFresh({ ...snapshot, capabilities: 'invalid' }, Date.parse(collectedAt)), false);
+  });
+});
