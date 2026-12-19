@@ -11,6 +11,7 @@ import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
 import { StorageFleetGrowthManager } from '../core/storage-fleet-growth.js';
 import { StorageAlertManager } from '../core/storage-alert-manager.js';
 import { ScalingRecommendationManager } from '../core/scaling-recommendations.js';
+import { buildOperationProposals } from '../core/operation-proposals.js';
 import {
   DEFAULT_STORAGE_FORECAST_HORIZON_DAYS,
   MAX_STORAGE_FORECAST_HORIZON_DAYS,
@@ -303,12 +304,13 @@ export class KestrelDockWebServer {
         const configuredNodeIds = this.dispatcher.nodeFederation.listNodes()
           .filter((node) => node.enabled)
           .map((node) => node.id);
-        sendJson(res, 200, this.scalingRecommendationManager.observeFleet({
+        const scaling = this.scalingRecommendationManager.observeFleet({
           localNodeId: this.dispatcher.nodeFederation.localNodeId,
           local,
           remotes,
           configuredNodeIds,
-        }));
+        });
+        sendJson(res, 200, { ...scaling, proposals: buildOperationProposals(scaling) });
         return;
       }
 

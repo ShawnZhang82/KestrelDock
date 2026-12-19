@@ -690,7 +690,17 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Added bounded, redacted, local-only diagnostic bundles with strict field filtering and verifiable serialized-size limits.
 
-- [ ] **P13.6.2 — Typed recommendations:** model proposals with evidence references, risk, reversibility, expected impact, and bounded parameters.
+- [x] **P13.6.2 — Typed recommendations:** model proposals with evidence references, risk, reversibility, expected impact, and bounded parameters.
+#### P13.6.2 — Typed, advisory-only operation proposals
+
+**Implementation notes:** Added versioned `OperationProposalV1` contracts and a strict validator. Existing scaling recommendations are mapped to typed action categories, bounded numeric parameters, allowlisted evidence facts/references, risk levels and rationale codes, reversibility metadata, and typed expected-impact fields. Proposals expire after five minutes, are capped at 100 per response, and always carry `executionAuthorization: none` plus `requiresApprovalBeforeExecution: true`. The scaling REST response adds a `proposals` array while preserving the legacy `recommendations` payload. No action execution or approval API was added.
+
+**Changed files:** `dispatcher/core/operation-proposals.ts`, `dispatcher/web/server.ts`, `tests/unit/operation-proposals.test.ts`, `tests/integration/web.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused proposal unit and Web integration tests passed (8 tests); full `npm test` passed (421 aggregated cases: 419 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added typed, validated, evidence-backed operation proposals to the scaling recommendation API without changing its existing recommendation fields or granting execution authority.
+
 - [ ] **P13.6.3 — Policy and approval gates:** evaluate proposals against policy and require explicit approval for high-impact or uncertain actions.
 - [ ] **P13.6.4 — Safe runbooks:** start with read-only diagnostics and reversible low-risk actions, with preconditions and bounded execution.
 - [ ] **P13.6.5 — Audit and rollback:** record proposal, policy decision, approver, execution result, and rollback/evidence where applicable.

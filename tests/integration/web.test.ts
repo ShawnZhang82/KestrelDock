@@ -133,6 +133,13 @@ describe('Phase 2: Local Web observability dashboard', () => {
     });
     const { url } = await web.start();
 
+    const scalingResponse = await fetch(`${url}/api/scaling/recommendations`);
+    assert.equal(scalingResponse.status, 200);
+    const scalingPayload = await scalingResponse.json() as { schema_version: number; recommendations: unknown[]; proposals: unknown[] };
+    assert.equal(scalingPayload.schema_version, 1);
+    assert.ok(Array.isArray(scalingPayload.recommendations));
+    assert.ok(Array.isArray(scalingPayload.proposals));
+
     const agentsResponse = await fetch(`${url}/api/agents`);
     assert.equal(agentsResponse.status, 200);
     const agentsPayload = await agentsResponse.json() as { agents: Array<{ id: string; version: string; owner: string; role: string; effective_enabled: boolean; source: string }> };
