@@ -4,15 +4,19 @@ export const OPERATION_PROPOSAL_SCHEMA_VERSION = 1 as const;
 export const MAX_OPERATION_PROPOSALS = 100;
 export const MAX_OPERATION_PROPOSAL_EVIDENCE_FACTS = 12;
 export const OPERATION_PROPOSAL_TTL_MS = 5 * 60_000;
+export const MAX_ROLE_CONCURRENCY_LIMIT = 64;
+export const ROLE_CONCURRENCY_ROLLBACK_CODE = 'restore_previous_role_concurrency_override';
 
 export type OperationProposalActionKind =
   | 'inspect_resource_pressure'
   | 'review_worker_capacity'
   | 'review_role_concurrency'
   | 'inspect_backend_health'
-  | 'review_capability_gap';
+  | 'review_capability_gap'
+  | 'set_role_concurrency_limit';
 export type OperationProposalRiskLevel = 'low' | 'medium' | 'high';
 export type OperationProposalEvidenceQuality = 'sufficient' | 'partial' | 'insufficient' | 'unknown';
+export type OperationProposalSourceKind = 'scaling_recommendation' | 'operator_request';
 export type OperationProposalEvidenceFactKey =
   | 'sample_count'
   | 'congested_sample_count'
@@ -25,7 +29,10 @@ export type OperationProposalEvidenceFactKey =
   | 'queued_now'
   | 'unavailable_sample_count'
   | 'known_node_count'
-  | 'ready_node_count';
+  | 'ready_node_count'
+  | 'current_concurrency_limit'
+  | 'active_now'
+  | 'resource_pressure_level';
 
 export interface OperationProposalEvidenceFact {
   key: OperationProposalEvidenceFactKey;
@@ -39,14 +46,21 @@ export interface OperationProposalV1 {
   validUntil: string;
   status: 'proposed';
   executionAuthorization: 'none';
-  source: {
-    kind: 'scaling_recommendation';
-    recommendationId: string;
-    category: ScalingRecommendation['category'];
-    severity: ScalingRecommendation['severity'];
-  };
+  source:
+    | {
+        kind: 'scaling_recommendation';
+        recommendationId: string;
+        category: ScalingRecommendation['category'];
+        severity: ScalingRecommendation['severity'];
+      }
+    | {
+        kind: 'operator_request';
+        requestId: string;
+        category: 'role_concurrency';
+        severity: 'low';
+      };
   evidence: Array<{
-    kind: 'scaling_observation';
+    kind: 'scaling_observation' | 'runtime_scheduler_snapshot';
     referenceId: string;
     nodeId: string | null;
     observedAt: string;
@@ -56,7 +70,13 @@ export interface OperationProposalV1 {
   action: {
     kind: OperationProposalActionKind;
     target: { nodeId: string | null; roleKey: string | null };
-    parameters: { sampleCount: number; windowMs: number };
+    parameters: {
+      sampleCount: number;
+      windowMs: number;
+      targetLimit: number | null;
+      previousLimit: number | null;
+      previousOverride: number | null;
+    };
   };
   risk: {
     level: OperationProposalRiskLevel;
@@ -64,9 +84,9 @@ export interface OperationProposalV1 {
     requiresApprovalBeforeExecution: true;
   };
   reversibility: {
-    classification: 'unknown';
-    rollbackAvailable: false;
-    rollbackInstructionsCode: null;
+    classification: 'unknown' | 'reversible';
+    rollbackAvailable: boolean;
+    rollbackInstructionsCode: string | null;
   };
   expectedImpact: {
     area: 'throughput' | 'stability' | 'availability' | 'capability_coverage';
@@ -111,7 +131,9 @@ const FACT_KEY_MAP: Readonly<Record<string, OperationProposalEvidenceFactKey>> =
   known_nodes: 'known_node_count',
   ready_nodes: 'ready_node_count',
 };
-const FACT_KEYS = new Set<OperationProposalEvidenceFactKey>(Object.values(FACT_KEY_MAP));
+const FACT_KEYS = new Set<OperationProposalEvidenceFactKey>([
+  ...Object.values(FACT_KEY_MAP), 'current_concurrency_limit', 'active_now', 'resource_pressure_level',
+]);
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/;
 const NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ROLE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -131,7 +153,7 @@ function validId(value: unknown): value is string {
 function validNodeId(value: unknown): value is string {
   return typeof value === 'string' && NODE_ID_PATTERN.test(value);
 }
-function validRoleKey(value: unknown): value is string {
+export function isValidOperationRoleKey(value: unknown): value is string {
   return typeof value === 'string' && ROLE_PATTERN.test(value) && !value.includes('..') && !value.includes('//') && !value.includes('/./');
 }
 function validTimestamp(value: unknown): value is string {
@@ -140,19 +162,16 @@ function validTimestamp(value: unknown): value is string {
 function finiteBounded(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 }
-function riskLevel(severity: ScalingRecommendation['severity']): OperationProposalRiskLevel {
-  return severity;
-}
 function mapFacts(evidence: ScalingRecommendation['evidence']): OperationProposalEvidenceFact[] {
   const facts: OperationProposalEvidenceFact[] = [];
   for (const [sourceKey, value] of Object.entries(evidence).slice(0, 32)) {
     const key = FACT_KEY_MAP[sourceKey];
     if (!key || facts.length >= MAX_OPERATION_PROPOSAL_EVIDENCE_FACTS) continue;
     if (key === 'role_key') {
-      if (validRoleKey(value)) facts.push({ key, value });
+      if (isValidOperationRoleKey(value)) facts.push({ key, value });
       continue;
     }
-    if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1_000_000_000) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1_000_000_000) {
       facts.push({ key, value });
     }
   }
@@ -170,82 +189,117 @@ export function validateOperationProposalV1(value: unknown): OperationProposalV1
     || value.status !== 'proposed' || value.executionAuthorization !== 'none') return null;
 
   const source = value.source;
-  if (!isRecord(source) || !hasExactKeys(source, ['kind', 'recommendationId', 'category', 'severity'])
-    || source.kind !== 'scaling_recommendation' || !validId(source.recommendationId)
-    || !['resource_pressure', 'worker_capacity', 'role_concurrency', 'backend_health', 'capability_gap'].includes(String(source.category))
-    || !['low', 'medium', 'high'].includes(String(source.severity))) return null;
+  if (!isRecord(source)) return null;
+  let sourceId: string;
+  let category: ScalingRecommendation['category'];
+  let severity: ScalingRecommendation['severity'];
+  if (source.kind === 'scaling_recommendation') {
+    if (!hasExactKeys(source, ['kind', 'recommendationId', 'category', 'severity'])
+      || !validId(source.recommendationId)
+      || !['resource_pressure', 'worker_capacity', 'role_concurrency', 'backend_health', 'capability_gap'].includes(String(source.category))
+      || !['low', 'medium', 'high'].includes(String(source.severity))) return null;
+    sourceId = source.recommendationId;
+    category = source.category as ScalingRecommendation['category'];
+    severity = source.severity as ScalingRecommendation['severity'];
+  } else if (source.kind === 'operator_request') {
+    if (!hasExactKeys(source, ['kind', 'requestId', 'category', 'severity'])
+      || !validId(source.requestId) || source.category !== 'role_concurrency' || source.severity !== 'low') return null;
+    sourceId = source.requestId;
+    category = 'role_concurrency';
+    severity = 'low';
+  } else return null;
 
-  const category = source.category as ScalingRecommendation['category'];
-  const severity = source.severity as ScalingRecommendation['severity'];
-
-  if (!Array.isArray(value.evidence) || value.evidence.length < 1 || value.evidence.length > 20) return null;
-  for (const item of value.evidence) {
-    if (!isRecord(item) || !hasExactKeys(item, ['kind', 'referenceId', 'nodeId', 'observedAt', 'quality', 'facts'])
-      || item.kind !== 'scaling_observation' || !validId(item.referenceId)
-      || (item.nodeId !== null && !validNodeId(item.nodeId)) || !validTimestamp(item.observedAt)
-      || !['sufficient', 'partial', 'insufficient', 'unknown'].includes(String(item.quality))
-      || !Array.isArray(item.facts) || item.facts.length > MAX_OPERATION_PROPOSAL_EVIDENCE_FACTS) return null;
-    const seenFacts = new Set<string>();
-    for (const fact of item.facts) {
-      if (!isRecord(fact) || !hasExactKeys(fact, ['key', 'value'])
-        || typeof fact.key !== 'string' || !FACT_KEYS.has(fact.key as OperationProposalEvidenceFactKey)
-        || seenFacts.has(fact.key)) return null;
-      seenFacts.add(fact.key);
-      if (fact.key === 'role_key') {
-        if (!validRoleKey(fact.value)) return null;
-      } else if (!finiteBounded(fact.value, 0, 1_000_000_000)) return null;
-    }
+  if (!Array.isArray(value.evidence) || value.evidence.length !== 1) return null;
+  const evidence = value.evidence[0];
+  if (!isRecord(evidence) || !hasExactKeys(evidence, ['kind', 'referenceId', 'nodeId', 'observedAt', 'quality', 'facts'])
+    || !['scaling_observation', 'runtime_scheduler_snapshot'].includes(String(evidence.kind))
+    || !validId(evidence.referenceId) || (evidence.nodeId !== null && !validNodeId(evidence.nodeId))
+    || !validTimestamp(evidence.observedAt)
+    || !['sufficient', 'partial', 'insufficient', 'unknown'].includes(String(evidence.quality))
+    || !Array.isArray(evidence.facts) || evidence.facts.length > MAX_OPERATION_PROPOSAL_EVIDENCE_FACTS) return null;
+  const seenFacts = new Set<string>();
+  for (const fact of evidence.facts) {
+    if (!isRecord(fact) || !hasExactKeys(fact, ['key', 'value'])
+      || typeof fact.key !== 'string' || !FACT_KEYS.has(fact.key as OperationProposalEvidenceFactKey)
+      || seenFacts.has(fact.key)) return null;
+    seenFacts.add(fact.key);
+    if (fact.key === 'role_key') {
+      if (!isValidOperationRoleKey(fact.value)) return null;
+    } else if (fact.key === 'resource_pressure_level') {
+      if (!['normal', 'warn', 'critical'].includes(String(fact.value))) return null;
+    } else if (!finiteBounded(fact.value, 0, 1_000_000_000)) return null;
   }
 
   const action = value.action;
   if (!isRecord(action) || !hasExactKeys(action, ['kind', 'target', 'parameters'])
-    || !['inspect_resource_pressure', 'review_worker_capacity', 'review_role_concurrency', 'inspect_backend_health', 'review_capability_gap'].includes(String(action.kind))) return null;
+    || !['inspect_resource_pressure', 'review_worker_capacity', 'review_role_concurrency', 'inspect_backend_health', 'review_capability_gap', 'set_role_concurrency_limit'].includes(String(action.kind))) return null;
   if (!isRecord(action.target) || !hasExactKeys(action.target, ['nodeId', 'roleKey'])
     || (action.target.nodeId !== null && !validNodeId(action.target.nodeId))
-    || (action.target.roleKey !== null && !validRoleKey(action.target.roleKey))) return null;
-  const roleTargetRequired = category === 'role_concurrency' || category === 'capability_gap';
-  if (roleTargetRequired ? action.target.roleKey === null : action.target.roleKey !== null) return null;
-  if (!isRecord(action.parameters) || !hasExactKeys(action.parameters, ['sampleCount', 'windowMs'])
+    || (action.target.roleKey !== null && !isValidOperationRoleKey(action.target.roleKey))) return null;
+  if (!isRecord(action.parameters) || !hasExactKeys(action.parameters, ['sampleCount', 'windowMs', 'targetLimit', 'previousLimit', 'previousOverride'])
     || !finiteBounded(action.parameters.sampleCount, 0, 10_000) || !Number.isSafeInteger(action.parameters.sampleCount)
     || !finiteBounded(action.parameters.windowMs, 0, 86_400_000) || !Number.isSafeInteger(action.parameters.windowMs)) return null;
 
+  const roleTargetRequired = category === 'role_concurrency' || category === 'capability_gap';
+  if (roleTargetRequired ? action.target.roleKey === null : action.target.roleKey !== null) return null;
+  const isRoleConcurrencyMutation = action.kind === 'set_role_concurrency_limit';
+  if ((source.kind === 'operator_request') !== isRoleConcurrencyMutation) return null;
+  if (source.kind === 'operator_request' && (evidence.kind !== 'runtime_scheduler_snapshot' || evidence.quality !== 'sufficient'
+    || action.target.nodeId === null || action.target.roleKey === null)) return null;
+  if (source.kind === 'scaling_recommendation' && evidence.kind !== 'scaling_observation') return null;
+  if (action.kind !== (isRoleConcurrencyMutation ? 'set_role_concurrency_limit' : ACTION_BY_CATEGORY[category])) return null;
+
+  if (isRoleConcurrencyMutation) {
+    if (action.parameters.sampleCount !== 0 || action.parameters.windowMs !== 0
+      || category !== 'role_concurrency'
+      || !finiteBounded(action.parameters.previousLimit, 1, MAX_ROLE_CONCURRENCY_LIMIT - 1)
+      || !Number.isSafeInteger(action.parameters.previousLimit)
+      || !finiteBounded(action.parameters.targetLimit, 2, MAX_ROLE_CONCURRENCY_LIMIT)
+      || !Number.isSafeInteger(action.parameters.targetLimit)
+      || action.parameters.targetLimit !== action.parameters.previousLimit + 1
+      || (action.parameters.previousOverride !== null
+        && (!finiteBounded(action.parameters.previousOverride, 1, MAX_ROLE_CONCURRENCY_LIMIT)
+          || !Number.isSafeInteger(action.parameters.previousOverride)
+          || action.parameters.previousOverride !== action.parameters.previousLimit))) return null;
+  } else if (action.parameters.targetLimit !== null || action.parameters.previousLimit !== null
+    || action.parameters.previousOverride !== null) return null;
+
   const risk = value.risk;
+  const expectedRiskLevel: OperationProposalRiskLevel = source.kind === 'operator_request' ? 'low' : severity;
   if (!isRecord(risk) || !hasExactKeys(risk, ['level', 'rationaleCode', 'requiresApprovalBeforeExecution'])
-    || !['low', 'medium', 'high'].includes(String(risk.level)) || !validId(risk.rationaleCode)
+    || risk.level !== expectedRiskLevel || risk.rationaleCode !== `risk_${category}_${expectedRiskLevel}`
     || risk.requiresApprovalBeforeExecution !== true) return null;
   const reversibility = value.reversibility;
+  const expectedReversibility = isRoleConcurrencyMutation ? 'reversible' : 'unknown';
+  const expectedRollback = isRoleConcurrencyMutation;
+  const expectedRollbackCode = isRoleConcurrencyMutation ? ROLE_CONCURRENCY_ROLLBACK_CODE : null;
   if (!isRecord(reversibility) || !hasExactKeys(reversibility, ['classification', 'rollbackAvailable', 'rollbackInstructionsCode'])
-    || reversibility.classification !== 'unknown' || reversibility.rollbackAvailable !== false
-    || reversibility.rollbackInstructionsCode !== null) return null;
+    || reversibility.classification !== expectedReversibility || reversibility.rollbackAvailable !== expectedRollback
+    || reversibility.rollbackInstructionsCode !== expectedRollbackCode) return null;
   const impact = value.expectedImpact;
   if (!isRecord(impact) || !hasExactKeys(impact, ['area', 'direction', 'magnitude', 'summaryCode'])
-    || !['throughput', 'stability', 'availability', 'capability_coverage'].includes(String(impact.area))
-    || !['improve', 'reduce_contention', 'restore_availability', 'unknown'].includes(String(impact.direction))
-    || !['low', 'medium', 'high'].includes(String(impact.magnitude)) || !validId(impact.summaryCode)) return null;
+    || impact.area !== IMPACT_AREA_BY_CATEGORY[category]
+    || impact.direction !== IMPACT_DIRECTION_BY_CATEGORY[category]
+    || impact.magnitude !== expectedRiskLevel
+    || impact.summaryCode !== `impact_${category}`) return null;
 
-  const evidence = value.evidence[0] as Record<string, unknown>;
-  const actionTarget = action.target as Record<string, unknown>;
-  const actionParameters = action.parameters as Record<string, unknown>;
-  const riskValue = risk as Record<string, unknown>;
-  const impactValue = impact as Record<string, unknown>;
-  if (value.id !== `proposal:${source.recommendationId}`
-    || value.evidence.length !== 1
-    || evidence.referenceId !== source.recommendationId
-    || evidence.nodeId !== actionTarget.nodeId
-    || evidence.observedAt !== value.generatedAt
-    || action.kind !== ACTION_BY_CATEGORY[category]
-    || (roleTargetRequired ? actionTarget.roleKey === null : actionTarget.roleKey !== null)
-    || riskValue.level !== severity
-    || riskValue.rationaleCode !== `risk_${category}_${severity}`
-    || impactValue.area !== IMPACT_AREA_BY_CATEGORY[category]
-    || impactValue.direction !== IMPACT_DIRECTION_BY_CATEGORY[category]
-    || impactValue.magnitude !== severity
-    || impactValue.summaryCode !== `impact_${category}`) return null;
+  if (value.id !== `proposal:${sourceId}` || evidence.referenceId !== sourceId
+    || evidence.nodeId !== action.target.nodeId || evidence.observedAt !== value.generatedAt) return null;
   const roleFact = (evidence.facts as Array<Record<string, unknown>>).find((fact) => fact.key === 'role_key');
-  if (roleTargetRequired && (!roleFact || roleFact.value !== actionTarget.roleKey)) return null;
+  if (roleTargetRequired && (!roleFact || roleFact.value !== action.target.roleKey)) return null;
   if (!roleTargetRequired && roleFact) return null;
   const sampleFact = (evidence.facts as Array<Record<string, unknown>>).find((fact) => fact.key === 'sample_count');
-  if (sampleFact && actionParameters.sampleCount !== sampleFact.value) return null;
+  if (sampleFact && action.parameters.sampleCount !== sampleFact.value) return null;
+  if (isRoleConcurrencyMutation) {
+    const currentLimitFact = (evidence.facts as Array<Record<string, unknown>>).find((fact) => fact.key === 'current_concurrency_limit');
+    const activeFact = (evidence.facts as Array<Record<string, unknown>>).find((fact) => fact.key === 'active_now');
+    const queuedFact = (evidence.facts as Array<Record<string, unknown>>).find((fact) => fact.key === 'queued_now');
+    const pressureFact = (evidence.facts as Array<Record<string, unknown>>).find((fact) => fact.key === 'resource_pressure_level');
+    if (currentLimitFact?.value !== action.parameters.previousLimit
+      || typeof activeFact?.value !== 'number' || activeFact.value < action.parameters.previousLimit!
+      || typeof queuedFact?.value !== 'number' || queuedFact.value < 1
+      || pressureFact?.value !== 'normal') return null;
+  }
 
   return value as unknown as OperationProposalV1;
 }
@@ -259,7 +313,7 @@ export function buildOperationProposals(response: ScalingRecommendationsResponse
     const coverage = recommendation.node_id ? coverageByNode.get(recommendation.node_id) : undefined;
     const roleValue = recommendation.evidence['role'];
     const roleKey = (recommendation.category === 'role_concurrency' || recommendation.category === 'capability_gap')
-      && validRoleKey(roleValue) ? roleValue : null;
+      && isValidOperationRoleKey(roleValue) ? roleValue : null;
     const sampleCount = recommendation.evidence['samples'];
     const candidate: OperationProposalV1 = {
       schemaVersion: OPERATION_PROPOSAL_SCHEMA_VERSION,
@@ -285,30 +339,65 @@ export function buildOperationProposals(response: ScalingRecommendationsResponse
       action: {
         kind: ACTION_BY_CATEGORY[recommendation.category],
         target: { nodeId: recommendation.node_id, roleKey },
-        parameters: {
-          sampleCount: finiteBounded(sampleCount, 0, 10_000) ? Math.floor(sampleCount) : 0,
-          windowMs: coverage && finiteBounded(coverage.window_ms, 0, 86_400_000) ? Math.floor(coverage.window_ms) : 0,
-        },
+        parameters: { sampleCount: finiteBounded(sampleCount, 0, 10_000) ? Math.floor(sampleCount) : 0, windowMs: coverage && finiteBounded(coverage.window_ms, 0, 86_400_000) ? Math.floor(coverage.window_ms) : 0, targetLimit: null, previousLimit: null, previousOverride: null },
       },
-      risk: {
-        level: riskLevel(recommendation.severity),
-        rationaleCode: `risk_${recommendation.category}_${recommendation.severity}`,
-        requiresApprovalBeforeExecution: true,
-      },
-      reversibility: {
-        classification: 'unknown',
-        rollbackAvailable: false,
-        rollbackInstructionsCode: null,
-      },
-      expectedImpact: {
-        area: IMPACT_AREA_BY_CATEGORY[recommendation.category],
-        direction: IMPACT_DIRECTION_BY_CATEGORY[recommendation.category],
-        magnitude: recommendation.severity,
-        summaryCode: `impact_${recommendation.category}`,
-      },
+      risk: { level: recommendation.severity, rationaleCode: `risk_${recommendation.category}_${recommendation.severity}`, requiresApprovalBeforeExecution: true },
+      reversibility: { classification: 'unknown', rollbackAvailable: false, rollbackInstructionsCode: null },
+      expectedImpact: { area: IMPACT_AREA_BY_CATEGORY[recommendation.category], direction: IMPACT_DIRECTION_BY_CATEGORY[recommendation.category], magnitude: recommendation.severity, summaryCode: `impact_${recommendation.category}` },
     };
     const validated = validateOperationProposalV1(candidate);
     if (validated) proposals.push(validated);
   }
   return proposals;
+}
+
+export function buildRoleConcurrencyChangeProposal(input: {
+  requestId: string;
+  nodeId: string;
+  roleKey: string;
+  generatedAt: string;
+  currentLimit: number;
+  currentOverride: number | null;
+  active: number;
+  queued: number;
+}): OperationProposalV1 {
+  const targetLimit = input.currentLimit + 1;
+  if (!validId(input.requestId) || !validNodeId(input.nodeId) || !isValidOperationRoleKey(input.roleKey)
+    || !validTimestamp(input.generatedAt) || !Number.isSafeInteger(input.currentLimit)
+    || input.currentLimit < 1 || input.currentLimit >= MAX_ROLE_CONCURRENCY_LIMIT
+    || (input.currentOverride !== null && input.currentOverride !== input.currentLimit)
+    || !Number.isSafeInteger(input.active) || input.active < input.currentLimit
+    || !Number.isSafeInteger(input.queued) || input.queued < 1) {
+    throw new RangeError('Role concurrency change preconditions are invalid');
+  }
+  const candidate: OperationProposalV1 = {
+    schemaVersion: 1,
+    id: `proposal:${input.requestId}`,
+    generatedAt: input.generatedAt,
+    validUntil: new Date(Date.parse(input.generatedAt) + OPERATION_PROPOSAL_TTL_MS).toISOString(),
+    status: 'proposed',
+    executionAuthorization: 'none',
+    source: { kind: 'operator_request', requestId: input.requestId, category: 'role_concurrency', severity: 'low' },
+    evidence: [{
+      kind: 'runtime_scheduler_snapshot', referenceId: input.requestId, nodeId: input.nodeId,
+      observedAt: input.generatedAt, quality: 'sufficient', facts: [
+        { key: 'role_key', value: input.roleKey },
+        { key: 'current_concurrency_limit', value: input.currentLimit },
+        { key: 'active_now', value: input.active },
+        { key: 'queued_now', value: input.queued },
+        { key: 'resource_pressure_level', value: 'normal' },
+      ],
+    }],
+    action: {
+      kind: 'set_role_concurrency_limit',
+      target: { nodeId: input.nodeId, roleKey: input.roleKey },
+      parameters: { sampleCount: 0, windowMs: 0, targetLimit, previousLimit: input.currentLimit, previousOverride: input.currentOverride },
+    },
+    risk: { level: 'low', rationaleCode: 'risk_role_concurrency_low', requiresApprovalBeforeExecution: true },
+    reversibility: { classification: 'reversible', rollbackAvailable: true, rollbackInstructionsCode: ROLE_CONCURRENCY_ROLLBACK_CODE },
+    expectedImpact: { area: 'throughput', direction: 'improve', magnitude: 'low', summaryCode: 'impact_role_concurrency' },
+  };
+  const validated = validateOperationProposalV1(candidate);
+  if (!validated) throw new RangeError('Generated role concurrency proposal failed validation');
+  return validated;
 }

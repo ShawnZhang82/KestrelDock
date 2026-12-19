@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { executeReadOnlyOperationRunbook, listReadOnlyOperationRunbooks } from '../../dispatcher/core/operation-runbooks.js';
+import { executeApprovedRoleConcurrencyChange, executeReadOnlyOperationRunbook, listReadOnlyOperationRunbooks, prepareRoleConcurrencyChangeProposal } from '../../dispatcher/core/operation-runbooks.js';
+import { fingerprintOperationProposal } from '../../dispatcher/core/operation-proposal-policy.js';
 import type { DiagnosticBundleV1 } from '../../dispatcher/core/diagnostics.js';
 
 const bundle: DiagnosticBundleV1 = {
@@ -24,6 +25,27 @@ const bundle: DiagnosticBundleV1 = {
   },
 };
 const fakeDispatcher = { getDiagnosticBundle: async () => bundle } as never;
+
+function createRoleConcurrencyDispatcher(options: { pressure?: string; active?: number; queued?: number; limit?: number; nodeId?: string } = {}) {
+  let override: number | null = null;
+  let pressure = options.pressure ?? 'normal';
+  const roleKey = 'general/tool_runner';
+  const scheduler = {
+    refreshResourcePressure: async () => ({ pressureLevel: pressure }),
+    getStats: () => ({
+      pressureLevel: pressure,
+      roleQueues: [{ roleKey, active: options.active ?? 2, queued: options.queued ?? 1, concurrencyLimit: override ?? (options.limit ?? 2) }],
+    }),
+    getRoleConcurrencyOverride: () => override,
+    setRoleConcurrencyOverride: (_role: string, limit: number | null) => {
+      const previous = override;
+      override = limit;
+      return previous;
+    },
+  };
+  const dispatcher = { scheduler, nodeFederation: { localNodeId: options.nodeId ?? 'node-1' } } as never;
+  return { dispatcher, scheduler, setPressure: (value: string) => { pressure = value; }, getOverride: () => override };
+}
 
 describe('P13.6.4.1 read-only operation runbooks', () => {
   it('registers a small explicit catalog of read-only runbooks', () => {
@@ -61,4 +83,59 @@ describe('P13.6.4.1 read-only operation runbooks', () => {
     const nonLocal = { getDiagnosticBundle: async () => ({ ...bundle, scope: 'federated_fleet' }) } as never;
     await assert.rejects(() => executeReadOnlyOperationRunbook(nonLocal, 'collect_local_diagnostics'), /local-node/);
   });
+
+  it('prepares and executes only an approved one-step reversible role concurrency change', async () => {
+    const fake = createRoleConcurrencyDispatcher();
+    const proposal = await prepareRoleConcurrencyChangeProposal(fake.dispatcher, {
+      requestId: 'operator:role_concurrency:node-1:general/tool_runner:runbook-001',
+      roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+    });
+    assert.equal(proposal.action.parameters.previousLimit, 2);
+    assert.equal(proposal.action.parameters.targetLimit, 3);
+    const fingerprint = fingerprintOperationProposal(proposal)!;
+    const result = await executeApprovedRoleConcurrencyChange(fake.dispatcher, {
+      proposal, fingerprint, approvalStatus: 'approved', approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01',
+    });
+    assert.equal(result.status, 'applied');
+    assert.equal(result.targetLimit, 3);
+    assert.equal(result.persistence, 'runtime_only');
+    assert.equal(result.rollback.available, true);
+    assert.equal(fake.getOverride(), 3);
+    await assert.rejects(() => executeApprovedRoleConcurrencyChange(fake.dispatcher, {
+      proposal, fingerprint, approvalStatus: 'approved', approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01',
+    }), /Role queue state changed/);
+  });
+
+  it('rejects role concurrency runbooks when fresh safety preconditions fail', async () => {
+    const pressure = createRoleConcurrencyDispatcher({ pressure: 'warn' });
+    await assert.rejects(() => prepareRoleConcurrencyChangeProposal(pressure.dispatcher, {
+      requestId: 'operator:role_concurrency:node-1:general/tool_runner:pressure', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+    }), /pressure must be normal/);
+    const notSaturated = createRoleConcurrencyDispatcher({ active: 1 });
+    await assert.rejects(() => prepareRoleConcurrencyChangeProposal(notSaturated.dispatcher, {
+      requestId: 'operator:role_concurrency:node-1:general/tool_runner:active', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+    }), /saturated/);
+    const noQueued = createRoleConcurrencyDispatcher({ queued: 0 });
+    await assert.rejects(() => prepareRoleConcurrencyChangeProposal(noQueued.dispatcher, {
+      requestId: 'operator:role_concurrency:node-1:general/tool_runner:queued', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+    }), /saturated/);
+    const maxed = createRoleConcurrencyDispatcher({ active: 64, limit: 64 });
+    await assert.rejects(() => prepareRoleConcurrencyChangeProposal(maxed.dispatcher, {
+      requestId: 'operator:role_concurrency:node-1:general/tool_runner:max', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+    }), /preconditions/);
+  });
+
+  it('requires approval, exact fingerprint and local node scope before execution', async () => {
+    const fake = createRoleConcurrencyDispatcher();
+    const proposal = await prepareRoleConcurrencyChangeProposal(fake.dispatcher, {
+      requestId: 'operator:role_concurrency:node-1:general/tool_runner:guards', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+    });
+    const fingerprint = fingerprintOperationProposal(proposal)!;
+    const input = { proposal, fingerprint, approvedBy: 'kdk_client_approver_01', executedBy: 'kdk_client_executor_01' };
+    await assert.rejects(() => executeApprovedRoleConcurrencyChange(fake.dispatcher, { ...input, approvalStatus: 'proposed' }), /approved proposal/);
+    await assert.rejects(() => executeApprovedRoleConcurrencyChange(fake.dispatcher, { ...input, fingerprint: '0'.repeat(64), approvalStatus: 'approved' }), /fingerprint mismatch/);
+    const remote = createRoleConcurrencyDispatcher({ nodeId: 'node-2' });
+    await assert.rejects(() => executeApprovedRoleConcurrencyChange(remote.dispatcher, { ...input, approvalStatus: 'approved' }), /local-node-only/);
+  });
+
 });

@@ -175,6 +175,38 @@ test('enforces per-role concurrency without blocking other roles and reports rol
   releaseB1.resolve();
 });
 
+test('applies bounded runtime role concurrency overrides and wakes queued work', async () => {
+  const scheduler = createScheduler({ modelSlots: 2 });
+  const a1Started = deferred();
+  const releaseA1 = deferred();
+  const a2Started = deferred();
+  const releaseA2 = deferred();
+  await scheduler.enqueue(job({ runId: 'override-a1', roleKey: 'general/tool_runner', roleConcurrencyLimit: 1, started: () => a1Started.resolve(), wait: releaseA1.promise }));
+  await waitFor(a1Started.promise);
+  await scheduler.enqueue(job({ runId: 'override-a2', roleKey: 'general/tool_runner', roleConcurrencyLimit: 1, started: () => a2Started.resolve(), wait: releaseA2.promise }));
+
+  assert.equal(scheduler.getRoleConcurrencyOverride('general/tool_runner'), null);
+  const previous = scheduler.setRoleConcurrencyOverride('general/tool_runner', 2);
+  assert.equal(previous, null);
+  await waitFor(a2Started.promise);
+  const roleQueue = scheduler.getStats().roleQueues.find((entry) => entry.roleKey === 'general/tool_runner');
+  assert.deepEqual(roleQueue && { active: roleQueue.active, queued: roleQueue.queued, concurrencyLimit: roleQueue.concurrencyLimit }, {
+    active: 2, queued: 0, concurrencyLimit: 2,
+  });
+  assert.equal(scheduler.getRoleConcurrencyOverride('general/tool_runner'), 2);
+
+  assert.equal(scheduler.setRoleConcurrencyOverride('general/tool_runner', 1), 2);
+  assert.equal(scheduler.getStats().roleQueues.find((entry) => entry.roleKey === 'general/tool_runner')?.active, 2,
+    'lowering the limit does not preempt active jobs');
+  assert.equal(scheduler.setRoleConcurrencyOverride('general/tool_runner', null), 1);
+  assert.equal(scheduler.getRoleConcurrencyOverride('general/tool_runner'), null);
+  assert.throws(() => scheduler.setRoleConcurrencyOverride('general/tool_runner', 0), RangeError);
+  assert.throws(() => scheduler.setRoleConcurrencyOverride('general/tool_runner', 65), RangeError);
+  assert.throws(() => scheduler.setRoleConcurrencyOverride('general/../tool_runner', 2), RangeError);
+  releaseA1.resolve();
+  releaseA2.resolve();
+});
+
 test('validates task priority and role concurrency limits at queue admission', async () => {
   const scheduler = createScheduler();
   let invalidSequence = 0;

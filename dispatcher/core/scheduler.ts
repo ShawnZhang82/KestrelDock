@@ -82,6 +82,7 @@ export class TaskScheduler {
     }
   >();
   private readonly activeByRole = new Map<string, number>();
+  private readonly roleConcurrencyOverrides = new Map<string, number>();
   private readonly lastScheduledRole = new Map<'model' | 'tool', string>();
   private readonly events = new EventEmitter();
   private lastModelAffinity: string | null = null;
@@ -90,6 +91,7 @@ export class TaskScheduler {
   private lastSnapshot: ResourceSnapshot | null = null;
   private lastSampleAt = 0;
   private pumping = false;
+  private pumpRequested = false;
 
   constructor(cfg: SchedulerConfig, resourceMonitor: ResourceMonitor) {
     this.cfg = cfg;
@@ -113,20 +115,40 @@ export class TaskScheduler {
     return this.cfg.activeModelWorkers;
   }
 
+  public getRoleConcurrencyOverride(roleKey: string): number | null {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(roleKey) || roleKey.includes('..') || roleKey.includes('//') || roleKey.includes('/./')) {
+      throw new RangeError('Invalid role key');
+    }
+    return this.roleConcurrencyOverrides.get(roleKey) ?? null;
+  }
+
+  public setRoleConcurrencyOverride(roleKey: string, limit: number | null): number | null {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(roleKey) || roleKey.includes('..') || roleKey.includes('//') || roleKey.includes('/./')
+      || (limit !== null && (!Number.isSafeInteger(limit) || limit < 1 || limit > 64))) {
+      throw new RangeError('Role concurrency override must be null or an integer between 1 and 64');
+    }
+    const previous = this.roleConcurrencyOverrides.get(roleKey) ?? null;
+    if (limit === null) this.roleConcurrencyOverrides.delete(roleKey);
+    else this.roleConcurrencyOverrides.set(roleKey, limit);
+    void this.pump();
+    return previous;
+  }
+
   public getStats(): SchedulerStats {
     const level = this.lastSnapshot?.pressureLevel ?? 'normal';
     const queuedModel = this.queue.filter((j) => j.kind === 'model').length;
     const queuedTool = this.queue.length - queuedModel;
     const roleStats = new Map<string, RoleQueueStats>();
     const ensureRole = (roleKey: string, priority: number, concurrencyLimit: number | null) => {
+      const effectiveConcurrencyLimit = this.roleConcurrencyOverrides.get(roleKey) ?? concurrencyLimit;
       let entry = roleStats.get(roleKey);
       if (!entry) {
-        entry = { roleKey, priority, active: 0, queued: 0, concurrencyLimit };
+        entry = { roleKey, priority, active: 0, queued: 0, concurrencyLimit: effectiveConcurrencyLimit };
         roleStats.set(roleKey, entry);
       } else {
         entry.priority = Math.max(entry.priority, priority);
-        if (entry.concurrencyLimit === null && concurrencyLimit !== null) {
-          entry.concurrencyLimit = concurrencyLimit;
+        if (entry.concurrencyLimit === null && effectiveConcurrencyLimit !== null) {
+          entry.concurrencyLimit = effectiveConcurrencyLimit;
         }
       }
       return entry;
@@ -137,7 +159,7 @@ export class TaskScheduler {
     }
     for (const queued of this.queue) {
       if (!queued.roleKey) continue;
-      ensureRole(queued.roleKey, queued.priority, queued.roleConcurrencyLimit ?? null).queued += 1;
+      ensureRole(queued.roleKey.trim(), queued.priority, queued.roleConcurrencyLimit ?? null).queued += 1;
     }
     return {
       queuedTotal: this.queue.length,
@@ -304,7 +326,8 @@ export class TaskScheduler {
       if (job.kind !== kind || this.activeControllers.has(job.runId)) continue;
       const roleKey = job.roleKey?.trim() || `__unattributed_${kind}`;
       const roleActive = this.activeByRole.get(roleKey) ?? 0;
-      if (job.roleConcurrencyLimit != null && roleActive >= job.roleConcurrencyLimit) continue;
+      const effectiveRoleLimit = job.roleKey ? this.roleConcurrencyOverrides.get(roleKey) ?? job.roleConcurrencyLimit : job.roleConcurrencyLimit;
+      if (effectiveRoleLimit != null && roleActive >= effectiveRoleLimit) continue;
       eligible.push({ index, job, roleKey });
     }
     if (eligible.length === 0) return -1;
@@ -341,7 +364,10 @@ export class TaskScheduler {
   }
 
   private async pump(): Promise<void> {
-    if (this.pumping) return;
+    if (this.pumping) {
+      this.pumpRequested = true;
+      return;
+    }
     this.pumping = true;
     try {
       while (this.queue.length > 0) {
@@ -377,6 +403,10 @@ export class TaskScheduler {
       }
     } finally {
       this.pumping = false;
+      if (this.pumpRequested) {
+        this.pumpRequested = false;
+        void this.pump();
+      }
     }
   }
 

@@ -10,7 +10,7 @@ import {
   type NewSystemOperationsEventInput, type OperationsEventQuery, type OperationsEventV1, type StoredOperationsEvent,
 } from './operations-events.js';
 import { evaluateOperationProposalPolicy, fingerprintOperationProposal } from './operation-proposal-policy.js';
-import { validateOperationProposalV1, type OperationProposalV1 } from './operation-proposals.js';
+import { validateOperationProposalV1, type OperationProposalV1, type OperationProposalSourceKind } from './operation-proposals.js';
 import {
   OPERATIONS_INCIDENT_RESOLUTION_CODES, OPERATIONS_INCIDENT_STATUSES,
   classifyOperationsIncidentEvent, operationsIncidentSeverityMax, validateOperationsIncidentV1,
@@ -1673,13 +1673,22 @@ export class StateStore {
     };
   }
 
-  public registerOperationProposals(values: readonly unknown[]): number {
+  public registerOperationProposals(values: readonly unknown[], replaceSourceKind: OperationProposalSourceKind = 'scaling_recommendation'): number {
     if (!Array.isArray(values) || values.length > 100) throw new RangeError('Operation proposal batch must contain at most 100 items');
     const proposals = values.map((value) => validateOperationProposalV1(value));
     if (proposals.some((proposal) => !proposal)) throw new RangeError('Operation proposal batch contains an invalid proposal');
     this.db.exec('SAVEPOINT register_operation_proposals');
     try {
-      this.db.prepare("UPDATE operation_proposals SET status = 'superseded' WHERE status = 'proposed'").run();
+      const pendingRows = this.db.prepare("SELECT proposal_id, proposal_json FROM operation_proposals WHERE status = 'proposed'").all() as unknown as Array<Record<string, unknown>>;
+      const supersede = this.db.prepare("UPDATE operation_proposals SET status = 'superseded' WHERE proposal_id = ? AND status = 'proposed'");
+      for (const row of pendingRows) {
+        try {
+          const parsed = JSON.parse(String(row['proposal_json'])) as { source?: { kind?: string } };
+          if (parsed.source?.kind === replaceSourceKind) supersede.run(String(row['proposal_id']));
+        } catch {
+          supersede.run(String(row['proposal_id']));
+        }
+      }
       const insert = this.db.prepare(`
         INSERT INTO operation_proposals (
           proposal_id, proposal_json, fingerprint, generated_at, valid_until, status

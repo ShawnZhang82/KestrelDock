@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -15,8 +16,9 @@ import {
 } from './storage-snapshot.js';
 import { RunAssetRegistry, type RunAssetKind } from './run-asset-registry.js';
 import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from './lifecycle-policy.js';
-import { evaluateOperationProposalPolicy, OPERATION_PROPOSAL_POLICY_VERSION } from './operation-proposal-policy.js';
+import { evaluateOperationProposalPolicy, fingerprintOperationProposal, OPERATION_PROPOSAL_POLICY_VERSION } from './operation-proposal-policy.js';
 import { executeReadOnlyOperationRunbook, listReadOnlyOperationRunbooks } from './operation-runbooks.js';
+import { executeApprovedRoleConcurrencyChange, prepareRoleConcurrencyChangeProposal } from './operation-runbooks.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskStatus } from './types.js';
@@ -730,6 +732,26 @@ export function buildMcpToolDefinitions(
         confirm: { type: 'boolean', const: true },
       } },
     }] : []),
+    ...(getTrustedApprovalActor(options) ? [
+      {
+        name: 'prepare_role_concurrency_change',
+        description: 'Prepare a proposal for a single +1 role concurrency override only when the local queue is saturated and resource pressure is normal. This stores a proposal but does not change scheduler settings; explicit approval is required before execution.',
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: { type: 'object' as const, required: ['role_key'], additionalProperties: false, properties: {
+          role_key: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$' },
+        } },
+      },
+      {
+        name: 'execute_approved_operation_runbook',
+        description: 'Execute only an approved, exact-fingerprint set_role_concurrency_limit proposal. Applies one bounded +1 runtime override after fresh preconditions; no arbitrary commands or persistent config changes are allowed.',
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: { type: 'object' as const, required: ['proposal_id', 'proposal_fingerprint', 'confirm'], additionalProperties: false, properties: {
+          proposal_id: { type: 'string', minLength: 1, maxLength: 192 },
+          proposal_fingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+          confirm: { type: 'boolean', const: true },
+        } },
+      },
+    ] : []),
     {
       name: 'list_operations_incidents',
       description: 'List normalized incidents with status/category/severity/resource/run/node filters and bounded ID-cursor pagination. Evidence contains only sanitized event snapshots.',
@@ -1352,6 +1374,59 @@ export function createKestrelDockMcpServer(
             return jsonText(await executeReadOnlyOperationRunbook(dispatcher, runbookId, { maxBytes }));
           } catch (error) {
             return errorResult('operation_runbook_failed', error instanceof Error ? error.message : 'Read-only runbook failed');
+          }
+        }
+
+        case 'prepare_role_concurrency_change': {
+          const actorId = getTrustedApprovalActor(options);
+          if (!actorId) return errorResult('authenticated_operator_required', 'Preparing a mutating runbook proposal requires a trusted authenticated remote MCP operator');
+          const roleKey = args['role_key'];
+          if (typeof roleKey !== 'string') return errorResult('invalid_request', 'role_key is required');
+          const generatedAt = new Date().toISOString();
+          const requestId = `operator:role_concurrency:${randomUUID()}`;
+          try {
+            const proposal = await prepareRoleConcurrencyChangeProposal(dispatcher, { requestId, roleKey, generatedAt });
+            dispatcher.stateStore.registerOperationProposals([proposal], 'operator_request');
+            const fingerprint = fingerprintOperationProposal(proposal);
+            if (!fingerprint) return errorResult('invalid_operation_proposal', 'Generated proposal failed fingerprint validation');
+            return jsonText({
+              proposal,
+              fingerprint,
+              preparedBy: actorId,
+              policy: evaluateOperationProposalPolicy(proposal),
+              executionAllowed: false,
+              message: 'Proposal prepared only. Approve the exact fingerprint before executing the runbook.',
+            });
+          } catch (error) {
+            return errorResult('role_concurrency_proposal_failed', error instanceof Error ? error.message : 'Unable to prepare role concurrency proposal');
+          }
+        }
+
+        case 'execute_approved_operation_runbook': {
+          const actorId = getTrustedApprovalActor(options);
+          if (!actorId) return errorResult('authenticated_operator_required', 'Runbook execution requires a trusted authenticated remote MCP operator');
+          const proposalId = args['proposal_id'];
+          const fingerprint = args['proposal_fingerprint'];
+          if (typeof proposalId !== 'string' || typeof fingerprint !== 'string' || args['confirm'] !== true) {
+            return errorResult('explicit_confirmation_required', 'Execution requires proposal_id, proposal_fingerprint and confirm=true');
+          }
+          try {
+            const stored = dispatcher.stateStore.getOperationProposal(proposalId);
+            if (!stored) return errorResult('not_found', 'Operation proposal not found');
+            if (stored.fingerprint !== fingerprint) return errorResult('stale_proposal', 'Proposal fingerprint does not match the current snapshot');
+            if (stored.status !== 'approved' || !stored.approvedBy) return errorResult('approval_required', 'The exact proposal must be approved before runbook execution');
+            const policy = evaluateOperationProposalPolicy(stored.proposal);
+            if (policy.decision === 'blocked') return errorResult('operation_proposal_policy_blocked', 'Policy blocked runbook execution', { policy });
+            const result = await executeApprovedRoleConcurrencyChange(dispatcher, {
+              proposal: stored.proposal,
+              fingerprint,
+              approvalStatus: stored.status,
+              approvedBy: stored.approvedBy,
+              executedBy: actorId,
+            });
+            return jsonText({ ...result, policy });
+          } catch (error) {
+            return errorResult('operation_runbook_execution_failed', error instanceof Error ? error.message : 'Approved runbook execution failed');
           }
         }
 

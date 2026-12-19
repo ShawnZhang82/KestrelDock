@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { buildOperationProposals } from '../../dispatcher/core/operation-proposals.js';
+import { buildOperationProposals, buildRoleConcurrencyChangeProposal } from '../../dispatcher/core/operation-proposals.js';
 import { fingerprintOperationProposal } from '../../dispatcher/core/operation-proposal-policy.js';
 import type { ScalingRecommendation, ScalingRecommendationsResponse } from '../../dispatcher/core/scaling-recommendations.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
@@ -80,6 +80,25 @@ describe('StateStore operation proposal approval persistence', () => {
     assert.equal(current.status, 'proposed');
     assert.equal(current.approvedBy, undefined);
     assert.equal(store.approveOperationProposal(original.id, originalFingerprint, 'kdk_client_operator_01', '1.0.0'), null);
+  });
+
+  it('keeps scaling and operator-request proposal refreshes in separate source groups', () => {
+    const store = fixture();
+    const scaling = createProposal();
+    const operator = buildRoleConcurrencyChangeProposal({
+      requestId: 'operator:role_concurrency:node-proposal-01:general/tool_runner:request-001',
+      nodeId: 'node-proposal-01', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+      currentLimit: 2, currentOverride: null, active: 2, queued: 1,
+    });
+    store.registerOperationProposals([scaling]);
+    store.registerOperationProposals([operator], 'operator_request');
+    assert.equal(store.listOperationProposals().length, 2);
+    const refreshedScaling = createProposal(new Date(Date.now() - 10_000).toISOString());
+    store.registerOperationProposals([refreshedScaling]);
+    const active = store.listOperationProposals();
+    assert.equal(active.length, 2);
+    assert.ok(active.some((item) => item.proposal.source.kind === 'operator_request'));
+    assert.ok(active.some((item) => item.proposal.source.kind === 'scaling_recommendation'));
   });
 
   it('rejects expired proposals and marks them expired during listing', () => {

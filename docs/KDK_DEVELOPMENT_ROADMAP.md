@@ -717,7 +717,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 - [ ] **P13.6.4 — Safe runbooks:** start with read-only diagnostics and reversible low-risk actions, with preconditions and bounded execution.
   - [x] **P13.6.4.1 — Read-only runbook catalog and executor:** four fixed local diagnostic runbooks, strict output bounds, and explicit no-mutation preconditions.
-  - [ ] **P13.6.4.2 — Reversible low-risk actions:** introduce a narrowly scoped, approval-bound scheduler tuning runbook with fresh preconditions and bounded parameters.
+  - [x] **P13.6.4.2 — Reversible low-risk actions:** introduce a narrowly scoped, approval-bound scheduler tuning runbook with fresh preconditions and bounded parameters.
   - [ ] **P13.6.4.3 — Idempotency and rollback:** persist execution state, prevent duplicate application, and provide a verified rollback path.
 
 #### P13.6.4.1 — Read-only runbook catalog and executor
@@ -729,6 +729,16 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 **Verification:** `npm run build` passed; `npm run typecheck` passed; read-only runbook unit tests, MCP runbook integration tests, and Role Groups MCP compatibility tests passed (10 focused tests); full `npm test` passed (434 aggregated cases: 432 passed, 0 failed, 2 skipped); `git diff --check` passed.
 
 **Changelog:** Added a fixed, bounded, local-only read-only runbook catalog and MCP execution interface.
+#### P13.6.4.2 — Reversible low-risk role concurrency runbook
+
+**Implementation notes:** Added an operator-requested `set_role_concurrency_limit` proposal that is bound to a SHA-256 snapshot and can only raise one local role limit by exactly one (maximum 64). Preparation requires a fresh resource sample with `pressureLevel=normal`, an existing role queue, `active >= currentLimit`, and `queued > 0`. The proposal records the previous effective limit and previous runtime override for rollback. Execution requires trusted non-read-only remote MCP identity, an approved exact fingerprint, `confirm=true`, local-node match, and rechecked pressure/queue/override preconditions. Scheduler override changes only queued-job admission for that role; lowering a limit never preempts active jobs. The change is runtime-only and returns rollback metadata; durable execution ledger and rollback tool remain P13.6.4.3.
+
+**Changed files:** `dispatcher/core/operation-proposals.ts`, `dispatcher/core/operation-runbooks.ts`, `dispatcher/core/scheduler.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/mcp-server.ts`, `tests/unit/operation-proposals.test.ts`, `tests/unit/operation-runbooks.test.ts`, `tests/unit/scheduler-fairness.test.ts`, `tests/unit/state-store-operation-proposals.test.ts`, `tests/integration/operations-incidents-api.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; proposal schema, runbook precondition/execution, scheduler override, StateStore source-group, and MCP approval/execution tests passed (28 focused tests); full `npm test` passed (441 aggregated cases: 439 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added approval-bound one-step role concurrency tuning with runtime-only override and explicit rollback metadata.
+
 - [ ] **P13.6.5 — Audit and rollback:** record proposal, policy decision, approver, execution result, and rollback/evidence where applicable.
 
 **Acceptance:** no high-impact action executes without explicit authorization; every action is attributable and reviewable.

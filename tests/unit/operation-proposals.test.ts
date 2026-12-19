@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildOperationProposals,
+  buildRoleConcurrencyChangeProposal,
   validateOperationProposalV1,
 } from '../../dispatcher/core/operation-proposals.js';
 import type { ScalingRecommendation, ScalingRecommendationsResponse } from '../../dispatcher/core/scaling-recommendations.js';
@@ -101,6 +102,35 @@ describe('P13.6.2 typed operation proposals', () => {
     assert.ok(validateOperationProposalV1({ ...proposal, validUntil: generatedAt }) === null);
     assert.ok(validateOperationProposalV1({ ...proposal, evidence: [] }) === null);
     assert.ok(validateOperationProposalV1({ ...proposal, evidence: [{ ...proposal.evidence[0], facts: [{ key: 'private_note', value: 'secret' }] }] }) === null);
+  });
+
+  it('builds a low-risk reversible one-step role concurrency change proposal', () => {
+    const proposal = buildRoleConcurrencyChangeProposal({
+      requestId: 'operator:role_concurrency:node-1:general/tool_runner:request-001',
+      nodeId: 'node-1', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+      currentLimit: 2, currentOverride: null, active: 2, queued: 1,
+    });
+    assert.equal(proposal.source.kind, 'operator_request');
+    assert.equal(proposal.action.kind, 'set_role_concurrency_limit');
+    assert.equal(proposal.action.parameters.previousLimit, 2);
+    assert.equal(proposal.action.parameters.targetLimit, 3);
+    assert.equal(proposal.risk.level, 'low');
+    assert.equal(proposal.risk.requiresApprovalBeforeExecution, true);
+    assert.equal(proposal.reversibility.classification, 'reversible');
+    assert.equal(proposal.reversibility.rollbackAvailable, true);
+    assert.equal(validateOperationProposalV1(proposal), proposal);
+  });
+
+  it('rejects role concurrency proposals without headroom-safe preconditions', () => {
+    const base = {
+      requestId: 'operator:role_concurrency:node-1:general/tool_runner:request-002',
+      nodeId: 'node-1', roleKey: 'general/tool_runner', generatedAt: new Date().toISOString(),
+      currentLimit: 2, currentOverride: null, active: 2, queued: 1,
+    };
+    assert.throws(() => buildRoleConcurrencyChangeProposal({ ...base, currentLimit: 64 }), RangeError);
+    assert.throws(() => buildRoleConcurrencyChangeProposal({ ...base, active: 1 }), RangeError);
+    assert.throws(() => buildRoleConcurrencyChangeProposal({ ...base, queued: 0 }), RangeError);
+    assert.throws(() => buildRoleConcurrencyChangeProposal({ ...base, currentOverride: 3 }), RangeError);
   });
 
   it('caps generated proposal count and rejects invalid source timestamps', () => {

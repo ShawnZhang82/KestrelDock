@@ -1,5 +1,7 @@
 import type { DiagnosticBundleV1 } from './diagnostics.js';
 import type { KestrelDockDispatcher } from './dispatcher.js';
+import { evaluateOperationProposalPolicy, fingerprintOperationProposal } from './operation-proposal-policy.js';
+import { buildRoleConcurrencyChangeProposal, isValidOperationRoleKey, ROLE_CONCURRENCY_ROLLBACK_CODE, validateOperationProposalV1, type OperationProposalV1 } from './operation-proposals.js';
 
 export const MAX_OPERATION_RUNBOOK_OUTPUT_BYTES = 128 * 1024;
 export const MIN_OPERATION_RUNBOOK_OUTPUT_BYTES = 4 * 1024;
@@ -130,4 +132,131 @@ export async function executeReadOnlyOperationRunbook(
   if (result.outputBytes !== outputBytes) throw new Error('Runbook output size did not converge');
   if (outputBytes > maxBytes) throw new RangeError('Runbook result exceeded its configured output bound');
   return result;
+}
+
+export interface RoleConcurrencyChangeExecutionResultV1 {
+  schemaVersion: 1;
+  runbookId: 'set_role_concurrency_limit';
+  status: 'applied';
+  proposalId: string;
+  fingerprint: string;
+  nodeId: string;
+  roleKey: string;
+  previousLimit: number;
+  targetLimit: number;
+  previousOverride: number | null;
+  appliedAt: string;
+  approvedBy: string;
+  executedBy: string;
+  persistence: 'runtime_only';
+  preconditions: {
+    localNodeMatched: true;
+    resourcePressureNormal: true;
+    roleQueueSaturated: true;
+    proposalApproved: true;
+    exactFingerprintMatched: true;
+  };
+  rollback: {
+    available: true;
+    instructionsCode: string;
+    restoreOverrideTo: number | null;
+  };
+}
+
+export async function prepareRoleConcurrencyChangeProposal(
+  dispatcher: Pick<KestrelDockDispatcher, 'scheduler' | 'nodeFederation'>,
+  input: { requestId: string; roleKey: string; generatedAt: string },
+): Promise<OperationProposalV1> {
+
+  if (!isValidOperationRoleKey(input.roleKey)) throw new RangeError('Invalid role key');
+  await dispatcher.scheduler.refreshResourcePressure(true);
+  const stats = dispatcher.scheduler.getStats();
+  if (stats.pressureLevel !== 'normal') throw new Error('Resource pressure must be normal before preparing a concurrency change');
+  const roleQueue = stats.roleQueues.find((entry) => entry.roleKey === input.roleKey);
+  if (!roleQueue || roleQueue.concurrencyLimit === null || roleQueue.queued < 1 || roleQueue.active < roleQueue.concurrencyLimit) {
+    throw new Error('Role queue must be saturated with queued work before preparing a concurrency change');
+  }
+  const currentOverride = dispatcher.scheduler.getRoleConcurrencyOverride(input.roleKey);
+  if (currentOverride !== null && currentOverride !== roleQueue.concurrencyLimit) {
+    throw new Error('Current role override does not match the effective concurrency limit');
+  }
+  return buildRoleConcurrencyChangeProposal({
+    requestId: input.requestId,
+    nodeId: dispatcher.nodeFederation.localNodeId,
+    roleKey: input.roleKey,
+    generatedAt: input.generatedAt,
+    currentLimit: roleQueue.concurrencyLimit,
+    currentOverride,
+    active: roleQueue.active,
+    queued: roleQueue.queued,
+  });
+}
+
+export async function executeApprovedRoleConcurrencyChange(
+  dispatcher: Pick<KestrelDockDispatcher, 'scheduler' | 'nodeFederation'>,
+  input: {
+    proposal: unknown;
+    fingerprint: string;
+    approvalStatus: string;
+    approvedBy: string;
+    executedBy: string;
+  },
+): Promise<RoleConcurrencyChangeExecutionResultV1> {
+  const proposal = validateOperationProposalV1(input.proposal);
+  if (!proposal || proposal.source.kind !== 'operator_request' || proposal.action.kind !== 'set_role_concurrency_limit') {
+    throw new Error('Proposal does not authorize this reversible runbook');
+  }
+  if (input.approvalStatus !== 'approved') throw new Error('An approved proposal is required');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.approvedBy)
+    || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.executedBy)) throw new Error('Trusted approver and executor identities are required');
+  if (evaluateOperationProposalPolicy(proposal).decision === 'blocked') throw new Error('Proposal policy blocks execution');
+  const actualFingerprint = fingerprintOperationProposal(proposal);
+  if (!actualFingerprint || actualFingerprint !== input.fingerprint) throw new Error('Proposal fingerprint mismatch');
+  const nodeId = dispatcher.nodeFederation.localNodeId;
+  if (proposal.action.target.nodeId !== nodeId) throw new Error('Role concurrency runbook is local-node-only');
+  const roleKey = proposal.action.target.roleKey;
+  const previousLimit = proposal.action.parameters.previousLimit;
+  const targetLimit = proposal.action.parameters.targetLimit;
+  const previousOverride = proposal.action.parameters.previousOverride;
+  if (!roleKey || previousLimit === null || targetLimit === null) throw new Error('Proposal is missing bounded concurrency parameters');
+
+  await dispatcher.scheduler.refreshResourcePressure(true);
+  const stats = dispatcher.scheduler.getStats();
+  if (stats.pressureLevel !== 'normal') throw new Error('Resource pressure changed; runbook precondition failed');
+  const roleQueue = stats.roleQueues.find((entry) => entry.roleKey === roleKey);
+  if (!roleQueue || roleQueue.concurrencyLimit !== previousLimit || roleQueue.queued < 1 || roleQueue.active < previousLimit) {
+    throw new Error('Role queue state changed; runbook precondition failed');
+  }
+  if (dispatcher.scheduler.getRoleConcurrencyOverride(roleKey) !== previousOverride) {
+    throw new Error('Role concurrency override changed; runbook precondition failed');
+  }
+  dispatcher.scheduler.setRoleConcurrencyOverride(roleKey, targetLimit);
+  return {
+    schemaVersion: 1,
+    runbookId: 'set_role_concurrency_limit',
+    status: 'applied',
+    proposalId: proposal.id,
+    fingerprint: actualFingerprint,
+    nodeId,
+    roleKey,
+    previousLimit,
+    targetLimit,
+    previousOverride,
+    appliedAt: new Date().toISOString(),
+    approvedBy: input.approvedBy,
+    executedBy: input.executedBy,
+    persistence: 'runtime_only',
+    preconditions: {
+      localNodeMatched: true,
+      resourcePressureNormal: true,
+      roleQueueSaturated: true,
+      proposalApproved: true,
+      exactFingerprintMatched: true,
+    },
+    rollback: {
+      available: true,
+      instructionsCode: ROLE_CONCURRENCY_ROLLBACK_CODE,
+      restoreOverrideTo: previousOverride,
+    },
+  };
 }
