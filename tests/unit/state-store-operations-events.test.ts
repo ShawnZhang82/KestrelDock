@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { StateStore } from '../../dispatcher/core/state-store.js';
+import { normalizeTaskEvent } from '../../dispatcher/core/operations-events.js';
+
+const roots: string[] = [];
+const stores: StateStore[] = [];
+
+function fixture(options: { maxEvents?: number; retentionDays?: number } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-operations-events-'));
+  roots.push(root);
+  const runsDir = path.join(root, 'runs');
+  const dbPath = path.join(root, 'state.sqlite');
+  const store = new StateStore(dbPath, runsDir, {
+    nodeId: 'node-ops-test',
+    operationsEventMaxEvents: options.maxEvents ?? 100,
+    operationsEventRetentionDays: options.retentionDays ?? 90,
+  });
+  stores.push(store);
+  const runId = 'run_ops_store_001';
+  store.createTask({
+    runId,
+    batchId: null,
+    role: 'tester',
+    task: 'operations event journal fixture',
+    requestJson: JSON.stringify({ prompt: 'fixture' }),
+    affinityKey: 'operations-event-test',
+    priority: 0,
+    maxRetries: 0,
+    timeoutSeconds: 30,
+    sourceWorkspace: root,
+  });
+  return { root, runsDir, dbPath, store, runId };
+}
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('StateStore operations-event journal', () => {
+  it('projects task events transactionally and deduplicates by stable eventKey', () => {
+    const { store, runId } = fixture();
+    assert.equal(store.getOperationsEventCount(), 1, 'createTask status_changed should be normalized');
+    const source = store.getEvents(runId, 10)[0];
+    assert.ok(source);
+    const normalized = normalizeTaskEvent(source);
+    assert.ok(normalized);
+    assert.equal(store.appendOperationsEvent(normalized), false, 'replaying the same source event must be idempotent');
+    store.appendEvent(runId, 'task_outcome', { outcome: 'failed', errorCode: 'test_failure' }, { mirror: false });
+    assert.equal(store.getOperationsEventCount(), 2);
+    const listed = store.listOperationsEvents({ runId, limit: 10 });
+    assert.deepEqual(listed.items.map((item) => item.event.eventType), ['task.status_changed', 'task.outcome']);
+    assert.equal(listed.hasMore, false);
+  });
+
+  it('rolls back the source task event if its normalized projection cannot be persisted', () => {
+    const { store, runId } = fixture();
+    const db = (store as unknown as { db: DatabaseSync }).db;
+    db.exec(`CREATE TRIGGER fail_operations_event_insert BEFORE INSERT ON operations_events
+      WHEN NEW.event_type = 'task.outcome' BEGIN SELECT RAISE(ABORT, 'injected operations journal failure'); END;`);
+    assert.throws(() => store.appendEvent(runId, 'task_outcome', { outcome: 'failed' }, { mirror: false }), /injected operations journal failure/);
+    assert.equal(store.getEvents(runId, 10).some((event) => event.eventType === 'task_outcome'), false);
+    assert.equal(store.getOperationsEventCount(), 1);
+  });
+
+  it('backfills recent legacy task events once when the normalized journal is first enabled', () => {
+    const { dbPath, runsDir, store, runId } = fixture();
+    store.appendEvent(runId, 'retry_scheduled', { attempt: 1, delayMs: 500, reasonCode: 'transient' }, { mirror: false });
+    const expectedCount = store.getOperationsEventCount();
+    assert.ok(expectedCount >= 2);
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+
+    const raw = new DatabaseSync(dbPath);
+    raw.exec('DELETE FROM operations_events; UPDATE operations_event_state SET event_count = 0, backfill_complete = 0 WHERE id = 1;');
+    raw.close();
+
+    const reopened = new StateStore(dbPath, runsDir, { nodeId: 'node-ops-test' });
+    stores.push(reopened);
+    assert.equal(reopened.getOperationsEventCount(), expectedCount);
+    const after = reopened.listOperationsEvents({ runId, limit: 10 });
+    assert.ok(after.items.some((item) => item.event.eventType === 'task.retry_scheduled'));
+    reopened.close();
+    stores.splice(stores.indexOf(reopened), 1);
+    const reopenedAgain = new StateStore(dbPath, runsDir, { nodeId: 'node-ops-test' });
+    stores.push(reopenedAgain);
+    assert.equal(reopenedAgain.getOperationsEventCount(), expectedCount, 'backfill marker prevents repeated import');
+  });
+
+  it('supports allowlisted filters and bounded ID-cursor pagination', () => {
+    const { store, runId } = fixture();
+    store.appendEvent(runId, 'retry_scheduled', { attempt: 1, delayMs: 250, reasonCode: 'transient' }, { mirror: false });
+    store.appendEvent(runId, 'retry_declined', { attempt: 1, reasonCode: 'not_idempotent' }, { mirror: false });
+    store.appendEvent(runId, 'retry_exhausted', { attempt: 3, maxRetries: 2, reasonCode: 'budget' }, { mirror: false });
+    const filtered = store.listOperationsEvents({
+      category: 'task', severity: 'warning', source: 'hub', eventType: 'task.retry_scheduled',
+      resourceKind: 'task', resourceId: runId, runId, nodeId: 'node-ops-test', limit: 10,
+    });
+    assert.equal(filtered.items.length, 1);
+    assert.equal(filtered.items[0]?.event.details['reasonCode'], 'transient');
+
+    const first = store.listOperationsEvents({ runId, limit: 1 });
+    assert.equal(first.items.length, 1);
+    assert.equal(first.hasMore, true);
+    const second = store.listOperationsEvents({ runId, afterId: first.nextAfterId, limit: 1 });
+    assert.equal(second.items.length, 1);
+    assert.ok(second.items[0]!.id > first.items[0]!.id);
+    assert.throws(() => store.listOperationsEvents({ limit: 501 }), /limit/);
+    assert.throws(() => store.listOperationsEvents({ severity: 'emergency' as never }), /severity/);
+    assert.throws(() => store.listOperationsEvents({ since: 'yesterday' }), /since/);
+    assert.throws(() => store.listOperationsEvents({ runId: '../escape' }), /runId/);
+    assert.throws(() => store.listOperationsEvents({ eventType: 'status_changed' }), /eventType/);
+  });
+
+  it('enforces the hard event cap and age-based retention with O(1) count tracking', () => {
+    const { store, runId } = fixture({ maxEvents: 3, retentionDays: 2 });
+    store.appendEvent(runId, 'retry_scheduled', { attempt: 1, delayMs: 100, reasonCode: 'a' }, { mirror: false });
+    store.appendEvent(runId, 'retry_scheduled', { attempt: 2, delayMs: 200, reasonCode: 'b' }, { mirror: false });
+    store.appendEvent(runId, 'retry_scheduled', { attempt: 3, delayMs: 300, reasonCode: 'c' }, { mirror: false });
+    assert.equal(store.getOperationsEventCount(), 3);
+    const newest = store.listOperationsEvents({ runId, limit: 10 });
+    assert.equal(newest.items.length, 3);
+    assert.equal(newest.items[0]?.event.eventType, 'task.retry_scheduled', 'oldest row is evicted when the hard cap is exceeded');
+    const pruned = store.pruneOperationsEvents(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    assert.equal(pruned.expiredDeleted, 3);
+    assert.equal(store.getOperationsEventCount(), 0);
+    assert.throws(() => store.pruneOperationsEvents(Number.NaN), /finite/);
+  });
+});

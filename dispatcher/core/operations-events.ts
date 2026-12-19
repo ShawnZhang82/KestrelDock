@@ -52,6 +52,30 @@ export interface TaskEventRecordV1 {
   payload: Record<string, unknown>;
 }
 
+export const DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS = 90;
+export const DEFAULT_OPERATIONS_EVENT_MAX_EVENTS = 100_000;
+
+export interface OperationsEventQuery {
+  afterId?: number;
+  limit?: number;
+  category?: OperationsEventCategory;
+  severity?: OperationsEventSeverity;
+  source?: OperationsEventSource;
+  eventType?: string;
+  resourceKind?: OperationsResourceKind;
+  resourceId?: string;
+  runId?: string;
+  nodeId?: string;
+  traceId?: string;
+  since?: string;
+  until?: string;
+}
+
+export interface StoredOperationsEvent {
+  id: number;
+  event: OperationsEventV1;
+}
+
 interface TaskEventDefinition {
   eventType: string;
   summaryCode: string;
@@ -186,6 +210,7 @@ export function validateOperationsEventV1(value: unknown): OperationsEventV1 | n
     || typeof value['source'] !== 'string' || !SOURCE_SET.has(value['source'])
     || typeof value['occurredAt'] !== 'string' || !ISO_TIMESTAMP.test(value['occurredAt']) || !Number.isFinite(Date.parse(value['occurredAt']))
     || !safeId(value['runId']) || !safeId(value['nodeId'])) return null;
+  if (value['eventKey'] !== `${value['nodeId']}:${value['sourceEventId']}`) return null;
   const resource = value['resource'];
   if (!isRecord(resource) || typeof resource['kind'] !== 'string' || !RESOURCE_KIND_SET.has(resource['kind']) || !safeId(resource['id'])) return null;
   const relatedResources = value['relatedResources'];

@@ -3,6 +3,12 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from './secret-hygiene.js';
 import { METRIC_DEFINITIONS, stableMetricSubjectId, taskMetricsToSamples, validateMetricSample } from './metrics.js';
+import {
+  DEFAULT_OPERATIONS_EVENT_MAX_EVENTS, DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS,
+  OPERATIONS_EVENT_CATEGORIES, OPERATIONS_EVENT_SEVERITIES, OPERATIONS_EVENT_SOURCES, OPERATIONS_RESOURCE_KINDS,
+  normalizeTaskEvent, validateOperationsEventV1,
+  type OperationsEventQuery, type OperationsEventV1, type StoredOperationsEvent,
+} from './operations-events.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -26,6 +32,9 @@ import type {
 const COPY_ON_WRITE_MIN_SIZE_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_ARTIFACT_REDACTION_READ_BYTES = 64 * 1024 * 1024;
 const MAX_EVENT_MIRROR_REBUILD_BYTES = 64 * 1024 * 1024;
+const OPERATIONS_EVENT_SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const OPERATIONS_EVENT_TYPE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_]*)+$/;
+const OPERATIONS_EVENT_ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export interface EventMirrorRepairReport {
   checked: number;
@@ -316,6 +325,8 @@ export class StateStore {
   private readonly metricSampleRetentionDays: number;
   private readonly metricSampleMaxSamples: number;
   private readonly metricGaugeSampleIntervalMs: number;
+  private readonly operationsEventRetentionDays: number;
+  private readonly operationsEventMaxEvents: number;
 
   constructor(
     dbPath: string,
@@ -330,6 +341,8 @@ export class StateStore {
       metricSampleRetentionDays?: number;
       metricSampleMaxSamples?: number;
       metricGaugeSampleIntervalMs?: number;
+      operationsEventRetentionDays?: number;
+      operationsEventMaxEvents?: number;
     } = {},
   ) {
     this.dbPath = dbPath;
@@ -341,6 +354,8 @@ export class StateStore {
     this.metricSampleRetentionDays = options.metricSampleRetentionDays ?? 30;
     this.metricSampleMaxSamples = options.metricSampleMaxSamples ?? 100_000;
     this.metricGaugeSampleIntervalMs = options.metricGaugeSampleIntervalMs ?? 60_000;
+    this.operationsEventRetentionDays = options.operationsEventRetentionDays ?? DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS;
+    this.operationsEventMaxEvents = options.operationsEventMaxEvents ?? DEFAULT_OPERATIONS_EVENT_MAX_EVENTS;
     if (!Number.isSafeInteger(this.metricSampleRetentionDays) || this.metricSampleRetentionDays < 1 || this.metricSampleRetentionDays > 3650) {
       throw new RangeError('metricSampleRetentionDays must be an integer between 1 and 3650');
     }
@@ -349,6 +364,12 @@ export class StateStore {
     }
     if (!Number.isSafeInteger(this.metricGaugeSampleIntervalMs) || this.metricGaugeSampleIntervalMs < 1000 || this.metricGaugeSampleIntervalMs > 3_600_000) {
       throw new RangeError('metricGaugeSampleIntervalMs must be an integer between 1000 and 3600000');
+    }
+    if (!Number.isSafeInteger(this.operationsEventRetentionDays) || this.operationsEventRetentionDays < 1 || this.operationsEventRetentionDays > 3650) {
+      throw new RangeError('operationsEventRetentionDays must be an integer between 1 and 3650');
+    }
+    if (!Number.isSafeInteger(this.operationsEventMaxEvents) || this.operationsEventMaxEvents < 1 || this.operationsEventMaxEvents > 1_000_000) {
+      throw new RangeError('operationsEventMaxEvents must be an integer between 1 and 1000000');
     }
     if (!Number.isSafeInteger(this.eventMirrorMaxFileBytes) || this.eventMirrorMaxFileBytes < 1) {
       throw new RangeError('eventMirrorMaxFileBytes must be a positive safe integer');
@@ -423,6 +444,53 @@ export class StateStore {
       CREATE INDEX IF NOT EXISTS idx_events_run_id ON task_events(run_id, id);
       CREATE INDEX IF NOT EXISTS idx_events_trace_id
         ON task_events(json_extract(payload_json, '$.audit_context.traceId'), id);
+
+      CREATE TABLE IF NOT EXISTS operations_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_key TEXT NOT NULL UNIQUE,
+        source_event_id INTEGER NOT NULL,
+        source_event_type TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        source TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        occurred_at_ms INTEGER NOT NULL,
+        resource_kind TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        trace_id TEXT,
+        correlation_id TEXT,
+        related_resources_json TEXT NOT NULL,
+        details_json TEXT NOT NULL,
+        event_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_operations_events_time ON operations_events(occurred_at_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_events_category_time ON operations_events(category, occurred_at_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_events_severity_time ON operations_events(severity, occurred_at_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_events_type_time ON operations_events(event_type, occurred_at_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_events_source_time ON operations_events(source, occurred_at_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_events_resource_time ON operations_events(resource_kind, resource_id, occurred_at_ms DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_events_run ON operations_events(run_id, id);
+      CREATE INDEX IF NOT EXISTS idx_operations_events_trace ON operations_events(trace_id, id);
+      CREATE INDEX IF NOT EXISTS idx_operations_events_node ON operations_events(node_id, id);
+
+      CREATE TABLE IF NOT EXISTS operations_event_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        event_count INTEGER NOT NULL CHECK (event_count >= 0),
+        backfill_complete INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT OR IGNORE INTO operations_event_state (id, event_count, backfill_complete) VALUES (1, 0, 0);
+      UPDATE operations_event_state SET event_count = (SELECT COUNT(*) FROM operations_events) WHERE id = 1;
+      CREATE TRIGGER IF NOT EXISTS trg_operations_events_count_insert
+        AFTER INSERT ON operations_events BEGIN
+          UPDATE operations_event_state SET event_count = event_count + 1 WHERE id = 1;
+        END;
+      CREATE TRIGGER IF NOT EXISTS trg_operations_events_count_delete
+        AFTER DELETE ON operations_events BEGIN
+          UPDATE operations_event_state SET event_count = event_count - 1 WHERE id = 1;
+        END;
 
       CREATE TABLE IF NOT EXISTS metric_samples (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -550,6 +618,8 @@ export class StateStore {
     );
     // Retention is enforced on startup and every metric write; legacy task metrics remain untouched.
     this.pruneMetricSamples(Date.now());
+    this.backfillOperationsEvents();
+    this.pruneOperationsEvents(Date.now());
   }
 
   public close(): void {
@@ -1188,11 +1258,25 @@ export class StateStore {
     };
     const safePayload = redactSensitiveValue(enrichedPayload) as Record<string, unknown>;
     const payloadJson = JSON.stringify(safePayload);
-    this.db
-      .prepare(
-        'INSERT INTO task_events (run_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?)',
-      )
-      .run(runId, ts, eventType, payloadJson);
+    this.db.exec('SAVEPOINT append_task_event');
+    try {
+      const insertedEvent = this.db
+        .prepare(
+          'INSERT INTO task_events (run_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?)',
+        )
+        .run(runId, ts, eventType, payloadJson);
+      const normalizedEvent = normalizeTaskEvent({
+        id: Number(insertedEvent.lastInsertRowid), ts, eventType, payload: safePayload,
+      });
+      if (normalizedEvent && this.insertOperationsEvent(normalizedEvent)) {
+        this.pruneOperationsEventsInTransaction(Date.now());
+      }
+      this.db.exec('RELEASE SAVEPOINT append_task_event');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK TO SAVEPOINT append_task_event'); } catch { /* savepoint may already be rolled back */ }
+      try { this.db.exec('RELEASE SAVEPOINT append_task_event'); } catch { /* savepoint may already be released */ }
+      throw error;
+    }
 
     if (options.mirror === false) return;
     try {
@@ -1220,6 +1304,156 @@ export class StateStore {
     } catch {
       // Non-fatal if run dir was externally cleaned
     }
+  }
+
+  private insertOperationsEvent(event: OperationsEventV1): boolean {
+    const validated = validateOperationsEventV1(event);
+    if (!validated) throw new Error('Invalid OperationsEventV1; refusing to persist');
+    const result = this.db.prepare(`
+      INSERT OR IGNORE INTO operations_events (
+        event_key, source_event_id, source_event_type, event_type, category, severity, source,
+        occurred_at, occurred_at_ms, resource_kind, resource_id, run_id, node_id, trace_id,
+        correlation_id, related_resources_json, details_json, event_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      validated.eventKey, validated.sourceEventId, validated.sourceEventType, validated.eventType,
+      validated.category, validated.severity, validated.source, validated.occurredAt,
+      Date.parse(validated.occurredAt), validated.resource.kind, validated.resource.id,
+      validated.runId, validated.nodeId, validated.traceId ?? null, validated.correlationId ?? null,
+      JSON.stringify(validated.relatedResources), JSON.stringify(validated.details), JSON.stringify(validated),
+    );
+    return Number(result.changes) > 0;
+  }
+
+  /** Append an already normalized event. eventKey uniqueness makes retries idempotent. */
+  public appendOperationsEvent(value: unknown): boolean {
+    const event = validateOperationsEventV1(value);
+    if (!event) throw new Error('Invalid OperationsEventV1; refusing to persist');
+    this.db.exec('SAVEPOINT append_operations_event');
+    try {
+      const inserted = this.insertOperationsEvent(event);
+      if (inserted) this.pruneOperationsEventsInTransaction(Date.now());
+      this.db.exec('RELEASE SAVEPOINT append_operations_event');
+      return inserted;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK TO SAVEPOINT append_operations_event'); } catch { /* savepoint may already be rolled back */ }
+      try { this.db.exec('RELEASE SAVEPOINT append_operations_event'); } catch { /* savepoint may already be released */ }
+      throw error;
+    }
+  }
+
+  private pruneOperationsEventsInTransaction(nowMs: number): { expiredDeleted: number; capDeleted: number; totalDeleted: number } {
+    const cutoffMs = nowMs - this.operationsEventRetentionDays * 24 * 60 * 60 * 1000;
+    const expiredDeleted = Number(this.db.prepare('DELETE FROM operations_events WHERE occurred_at_ms < ?').run(cutoffMs).changes);
+    const countRow = this.db.prepare('SELECT event_count FROM operations_event_state WHERE id = 1').get() as { event_count: number } | undefined;
+    const overflow = Math.max(0, Number(countRow?.event_count ?? 0) - this.operationsEventMaxEvents);
+    const capDeleted = overflow > 0
+      ? Number(this.db.prepare(`DELETE FROM operations_events WHERE id IN (
+          SELECT id FROM operations_events ORDER BY occurred_at_ms ASC, id ASC LIMIT ?
+        )`).run(overflow).changes)
+      : 0;
+    return { expiredDeleted, capDeleted, totalDeleted: expiredDeleted + capDeleted };
+  }
+
+  public pruneOperationsEvents(nowMs = Date.now()): { expiredDeleted: number; capDeleted: number; totalDeleted: number } {
+    if (!Number.isFinite(nowMs)) throw new RangeError('nowMs must be finite');
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const report = this.pruneOperationsEventsInTransaction(nowMs);
+      this.db.exec('COMMIT');
+      return report;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
+      throw error;
+    }
+  }
+
+  private backfillOperationsEvents(): void {
+    const state = this.db.prepare('SELECT backfill_complete FROM operations_event_state WHERE id = 1').get() as { backfill_complete: number } | undefined;
+    if (state?.backfill_complete === 1) return;
+    const rows = this.db.prepare(`
+      SELECT id, ts, event_type, payload_json FROM task_events ORDER BY id DESC LIMIT ?
+    `).all(this.operationsEventMaxEvents) as unknown as Array<{ id: number; ts: string; event_type: string; payload_json: string }>;
+    rows.reverse();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of rows) {
+        try {
+          const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+          const normalized = normalizeTaskEvent({ id: Number(row.id), ts: row.ts, eventType: row.event_type, payload });
+          if (normalized) this.insertOperationsEvent(normalized);
+        } catch { /* malformed legacy rows are skipped; they remain in the canonical task event journal */ }
+      }
+      this.db.prepare('UPDATE operations_event_state SET backfill_complete = 1 WHERE id = 1').run();
+      this.pruneOperationsEventsInTransaction(Date.now());
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
+      throw error;
+    }
+  }
+
+  public getOperationsEventCount(): number {
+    const row = this.db.prepare('SELECT event_count FROM operations_event_state WHERE id = 1').get() as { event_count: number } | undefined;
+    return Number(row?.event_count ?? 0);
+  }
+
+  /** Bounded, ID-cursor query over the normalized local operations-event journal. */
+  public listOperationsEvents(query: OperationsEventQuery = {}): { items: StoredOperationsEvent[]; nextAfterId: number; hasMore: boolean } {
+    const limit = query.limit ?? 100;
+    const afterId = query.afterId ?? 0;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('Operations event limit must be from 1 to 500');
+    if (!Number.isSafeInteger(afterId) || afterId < 0) throw new RangeError('Operations event afterId must be a non-negative safe integer');
+    const clauses = ['id > ?'];
+    const params: Array<string | number> = [afterId];
+    const enumFilters: Array<[keyof OperationsEventQuery, readonly string[], string]> = [
+      ['category', OPERATIONS_EVENT_CATEGORIES, 'category'],
+      ['severity', OPERATIONS_EVENT_SEVERITIES, 'severity'],
+      ['source', OPERATIONS_EVENT_SOURCES, 'source'],
+      ['resourceKind', OPERATIONS_RESOURCE_KINDS, 'resource_kind'],
+    ];
+    for (const [key, allowed, column] of enumFilters) {
+      const value = query[key];
+      if (value !== undefined) {
+        if (typeof value !== 'string' || !allowed.includes(value)) throw new RangeError(`Invalid operations event ${key}`);
+        clauses.push(`${column} = ?`); params.push(value);
+      }
+    }
+    const stringFilters: Array<[keyof OperationsEventQuery, string]> = [
+      ['eventType', 'event_type'], ['resourceId', 'resource_id'], ['runId', 'run_id'],
+      ['nodeId', 'node_id'], ['traceId', 'trace_id'],
+    ];
+    for (const [key, column] of stringFilters) {
+      const value = query[key];
+      if (value !== undefined) {
+        const valid = key === 'eventType'
+          ? typeof value === 'string' && OPERATIONS_EVENT_TYPE.test(value)
+          : typeof value === 'string' && OPERATIONS_EVENT_SAFE_ID.test(value);
+        if (!valid) throw new RangeError(`Invalid operations event ${key}`);
+        clauses.push(`${column} = ?`); params.push(value);
+      }
+    }
+    if (query.since !== undefined) {
+      const sinceMs = typeof query.since === 'string' ? Date.parse(query.since) : Number.NaN;
+      if (typeof query.since !== 'string' || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(query.since) || !Number.isFinite(sinceMs)) throw new RangeError('Invalid operations event since');
+      clauses.push('occurred_at_ms >= ?'); params.push(sinceMs);
+    }
+    if (query.until !== undefined) {
+      const untilMs = typeof query.until === 'string' ? Date.parse(query.until) : Number.NaN;
+      if (typeof query.until !== 'string' || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(query.until) || !Number.isFinite(untilMs)) throw new RangeError('Invalid operations event until');
+      clauses.push('occurred_at_ms <= ?'); params.push(untilMs);
+    }
+    if (query.since && query.until && Date.parse(query.since) > Date.parse(query.until)) throw new RangeError('Operations event since must not be later than until');
+    const rows = this.db.prepare(`
+      SELECT id, event_json FROM operations_events WHERE ${clauses.join(' AND ')} ORDER BY id ASC LIMIT ?
+    `).all(...params, limit + 1) as unknown as Array<{ id: number; event_json: string }>;
+    const hasMore = rows.length > limit;
+    const items = rows.slice(0, limit).map((row) => {
+      const event = validateOperationsEventV1(JSON.parse(row.event_json));
+      if (!event) throw new Error(`Stored operations event ${row.id} failed schema validation`);
+      return { id: Number(row.id), event };
+    });
+    return { items, nextAfterId: items.at(-1)?.id ?? afterId, hasMore };
   }
 
   public hasEvent(runId: string, eventType: string): boolean {

@@ -560,6 +560,22 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Introduced the v1 operations-event contract, strict validator and allowlisted normalization registry for existing task lifecycle, worker, retry, approval, artifact and recovery events.
 
+#### P13.5.2 — Bounded durable operations-event journal
+
+- [x] Persist normalized events in SQLite with a unique stable `eventKey` and query indexes for time, severity, category, resource, run, node and trace.
+- [x] Project registered `task_events` into the normalized journal in the same SQLite transaction as their source event.
+- [x] Backfill the most recent bounded legacy task-event history once, skipping malformed and unregistered source events.
+- [x] Enforce StateStore-option-configurable retention (90 days by default) and a hard maximum event count (100,000 by default), with O(1) trigger-maintained count.
+- [x] Add validated local filters and bounded ascending ID-cursor pagination.
+
+**Implementation notes:** event identity is deduplicated by source node plus source event ID. The normalized projection stores only the allowlisted contract; raw task-event payloads remain in their existing canonical journal and are not copied into the operations table. Retention and cap are enforced on startup, backfill and writes.
+
+**Changed files:** `dispatcher/core/operations-events.ts`, `dispatcher/core/state-store.ts`, `tests/unit/state-store-operations-events.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused operations-event unit tests passed (10 tests); full `npm test` passed (399 aggregated cases: 397 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added SQLite-backed normalized event history, one-time bounded backfill, idempotent event insertion, indexed filters, ID cursors and hard retention/cap enforcement.
+
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [ ] Add diagnostic bundle generation with secret redaction and bounded size.
