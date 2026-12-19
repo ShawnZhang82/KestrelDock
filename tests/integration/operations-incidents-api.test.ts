@@ -192,6 +192,7 @@ describe('Operations incidents Web and MCP APIs', () => {
       assert.ok(!tools.tools.some((tool) => tool.name === 'prepare_role_concurrency_change'));
       assert.ok(!tools.tools.some((tool) => tool.name === 'execute_approved_operation_runbook'));
       assert.ok(tools.tools.some((tool) => tool.name === 'list_operation_runbook_executions'));
+      assert.ok(tools.tools.some((tool) => tool.name === 'list_operation_audit_events'));
       assert.ok(!tools.tools.some((tool) => tool.name === 'rollback_approved_operation_runbook'));
       const runbookCatalog = parseToolResult(await roClient.callTool({ name: 'list_operation_runbooks', arguments: {} }));
       assert.equal((runbookCatalog.runbooks as unknown[]).length, 4);
@@ -437,6 +438,24 @@ describe('Operations incidents Web and MCP APIs', () => {
         assert.equal(interrupted.isError, true);
         assert.equal((parseToolResult(interrupted).error as { code?: string }).code, 'runbook_execution_interrupted');
         assert.equal(activeDispatcher.stateStore.getOperationRunbookExecution(interruptedProposal.id, interruptedFingerprint)?.status, 'failed');
+
+        const audit = parseToolResult(await client.callTool({ name: 'list_operation_audit_events', arguments: {
+          proposal_id: roleProposal.id, limit: 50,
+        } }));
+        const auditEvents = audit.items as Array<{ event: { eventType: string; details: Record<string, unknown> } }>;
+        const auditTypes = auditEvents.map((item) => item.event.eventType);
+        assert.ok(auditTypes.includes('operation.proposal_prepared'));
+        assert.ok(auditTypes.includes('operation.proposal_evaluated'));
+        assert.ok(auditTypes.includes('operation.proposal_approved'));
+        assert.ok(auditTypes.includes('operation.runbook_execution_started'));
+        assert.ok(auditTypes.includes('operation.runbook_execution_applied'));
+        assert.ok(auditTypes.includes('operation.runbook_rolled_back'));
+        const approvedEvent = auditEvents.find((item) => item.event.eventType === 'operation.proposal_approved');
+        assert.equal(approvedEvent?.event.details.approverId, 'kdk_client_operator_approval_01');
+        const rollbackEvent = auditEvents.find((item) => item.event.eventType === 'operation.runbook_rolled_back');
+        assert.equal(rollbackEvent?.event.details.rollbackVerified, true);
+        assert.equal(audit.scope, 'local_node');
+
       } finally {
         scheduler.getStats = originalGetStats;
         activeDispatcher.scheduler.setRoleConcurrencyOverride('general/tool_runner', null);

@@ -167,3 +167,29 @@ describe('StateStore operations-event journal', () => {
     assert.throws(() => store.pruneOperationsEvents(Number.NaN), /finite/);
   });
 });
+
+
+describe('StateStore operation audit event journal', () => {
+  it('persists allowlisted operation audit events and retrieves them by proposal resource', () => {
+    const { store } = fixture();
+    const proposalId = 'operator:proposal_store_001';
+    const event = store.recordOperationsEvent({
+      sourceEventType: 'operation_proposal_approved',
+      nodeId: 'node-ops-test',
+      resource: { kind: 'system', id: proposalId },
+      details: {
+        proposalId, proposalFingerprint: 'b'.repeat(64), approverId: 'kdk_client_approver_01',
+        policyDecision: 'approval_required', policyVersion: '1.0.0', approvalNote: 'do not persist',
+      },
+    });
+    assert.equal(event.eventType, 'operation.proposal_approved');
+    const listed = store.listOperationsEvents({ resourceKind: 'system', resourceId: proposalId, limit: 10 });
+    assert.equal(listed.items.length, 1);
+    assert.equal(listed.items[0]?.event.eventKey, event.eventKey);
+    assert.deepEqual(listed.items[0]?.event.details, {
+      proposalId, proposalFingerprint: 'b'.repeat(64), approverId: 'kdk_client_approver_01',
+      policyDecision: 'approval_required', policyVersion: '1.0.0',
+    });
+    assert.equal(JSON.stringify(listed).includes('do not persist'), false);
+  });
+});

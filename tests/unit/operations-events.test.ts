@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  createSystemOperationsEvent,
   normalizeTaskEvent,
   TASK_EVENT_DEFINITIONS,
   validateOperationsEventV1,
@@ -92,5 +93,71 @@ describe('OperationsEventV1 normalization', () => {
     assert.equal(validateOperationsEventV1({ ...event, eventKey: 'forged:999' }), null);
     assert.equal(validateOperationsEventV1({ ...event, details: { rawPrompt: 'x'.repeat(300) } }), null);
     assert.equal(validateOperationsEventV1({ ...event, relatedResources: Array.from({ length: 17 }, () => ({ kind: 'agent', id: 'agent-01' })) }), null);
+  });
+});
+
+
+describe('Operation audit event projection', () => {
+  it('projects the full proposal/approval/execution/rollback lifecycle using only allowlisted evidence', () => {
+    const event = createSystemOperationsEvent({
+      sourceEventType: 'operation_runbook_rolled_back',
+      nodeId: 'node-hub-01',
+      resource: { kind: 'system', id: 'operator:proposal_001' },
+      details: {
+        proposalId: 'operator:proposal_001',
+        proposalFingerprint: 'a'.repeat(64),
+        approverId: 'kdk_client_approver_01',
+        actorId: 'kdk_client_rollback_01',
+        runbookId: 'set_role_concurrency_limit',
+        executionId: 'operator:proposal_001:' + 'a'.repeat(64),
+        status: 'rolled_back',
+        roleKey: 'general/tool_runner',
+        previousLimit: 2,
+        targetLimit: 3,
+        restoredOverride: null,
+        rollbackVerified: true,
+        approvalNote: 'PRIVATE APPROVAL NOTE',
+        token: 'SECRET TOKEN',
+        toolArgs: 'PRIVATE TOOL ARGUMENTS',
+        privatePath: '/home/private',
+      },
+    }, 1);
+    assert.ok(event);
+    assert.equal(event.eventType, 'operation.runbook_rolled_back');
+    assert.equal(event.category, 'approval');
+    assert.deepEqual(event.details, {
+      proposalId: 'operator:proposal_001',
+      proposalFingerprint: 'a'.repeat(64),
+      approverId: 'kdk_client_approver_01',
+      actorId: 'kdk_client_rollback_01',
+      runbookId: 'set_role_concurrency_limit',
+      executionId: 'operator:proposal_001:' + 'a'.repeat(64),
+      status: 'rolled_back',
+      roleKey: 'general/tool_runner',
+      previousLimit: 2,
+      targetLimit: 3,
+      rollbackVerified: true,
+    });
+    const serialized = JSON.stringify(event);
+    for (const forbidden of ['PRIVATE APPROVAL NOTE', 'SECRET TOKEN', 'PRIVATE TOOL ARGUMENTS', '/home/private']) {
+      assert.equal(serialized.includes(forbidden), false);
+    }
+  });
+
+  it('registers lifecycle event types and rejects unknown operation audit producers', () => {
+    const types = [
+      'operation_proposal_prepared', 'operation_proposal_evaluated', 'operation_proposal_approved',
+      'operation_runbook_execution_started', 'operation_runbook_execution_applied',
+      'operation_runbook_execution_failed', 'operation_runbook_rolled_back',
+    ];
+    for (const sourceEventType of types) {
+      assert.ok(createSystemOperationsEvent({
+        sourceEventType, nodeId: 'node-hub-01', resource: { kind: 'system', id: 'proposal_001' },
+      }, 1));
+    }
+    assert.equal(createSystemOperationsEvent({
+      sourceEventType: 'operation_custom_unregistered', nodeId: 'node-hub-01',
+      resource: { kind: 'system', id: 'proposal_001' },
+    }, 1), null);
   });
 });

@@ -31,6 +31,21 @@ function jsonText(payload: unknown): { content: Array<{ type: 'text'; text: stri
   };
 }
 
+/** Append a normalized, allowlisted operation audit event to the shared local event journal. */
+function recordOperationAuditEvent(
+  dispatcher: KestrelDockDispatcher,
+  sourceEventType: string,
+  proposalId: string,
+  details: Record<string, unknown>,
+): void {
+  dispatcher.stateStore.recordOperationsEvent({
+    sourceEventType,
+    nodeId: dispatcher.nodeFederation.localNodeId,
+    resource: { kind: 'system', id: proposalId },
+    details: { proposalId, ...details },
+  });
+}
+
 function errorResult(
   code: string,
   message: string,
@@ -710,6 +725,16 @@ export function buildMcpToolDefinitions(
       description: 'List bounded persisted runbook execution and rollback states for local operations.',
       annotations: { readOnlyHint: true, destructiveHint: false },
       inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 100 },
+      } },
+    },
+    {
+      name: 'list_operation_audit_events',
+      description: 'Read the append-only, allowlisted audit lifecycle for one local operation proposal. Includes policy, approval, execution and rollback evidence; never returns prompts, free-form notes or credentials.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, required: ['proposal_id'], additionalProperties: false, properties: {
+        proposal_id: { type: 'string', minLength: 1, maxLength: 192 },
+        after_id: { type: 'integer', minimum: 0, default: 0 },
         limit: { type: 'integer', minimum: 1, maximum: 100, default: 100 },
       } },
     },
@@ -1407,11 +1432,22 @@ export function createKestrelDockMcpServer(
             dispatcher.stateStore.registerOperationProposals([proposal], 'operator_request');
             const fingerprint = fingerprintOperationProposal(proposal);
             if (!fingerprint) return errorResult('invalid_operation_proposal', 'Generated proposal failed fingerprint validation');
+            const policy = evaluateOperationProposalPolicy(proposal);
+            recordOperationAuditEvent(dispatcher, 'operation_proposal_prepared', proposal.id, {
+              proposalFingerprint: fingerprint, policyDecision: policy.decision,
+              policyVersion: OPERATION_PROPOSAL_POLICY_VERSION, actorId, runbookId: 'set_role_concurrency_limit',
+              roleKey, previousLimit: proposal.action.parameters.previousLimit, targetLimit: proposal.action.parameters.targetLimit,
+            });
+            recordOperationAuditEvent(dispatcher, 'operation_proposal_evaluated', proposal.id, {
+              proposalFingerprint: fingerprint, policyDecision: policy.decision,
+              policyVersion: OPERATION_PROPOSAL_POLICY_VERSION, policyReasonCode: policy.reasons[0],
+              runbookId: 'set_role_concurrency_limit',
+            });
             return jsonText({
               proposal,
               fingerprint,
               preparedBy: actorId,
-              policy: evaluateOperationProposalPolicy(proposal),
+              policy,
               executionAllowed: false,
               message: 'Proposal prepared only. Approve the exact fingerprint before executing the runbook.',
             });
@@ -1450,10 +1486,19 @@ export function createKestrelDockMcpServer(
               if (currentOverride === existing.targetLimit) {
                 const reconciled = dispatcher.stateStore.completeOperationRunbookExecution(proposalId, fingerprint);
                 if (!reconciled) return errorResult('runbook_ledger_reconciliation_failed', 'Unable to reconcile pending execution record');
+                recordOperationAuditEvent(dispatcher, 'operation_runbook_execution_applied', proposalId, {
+                  proposalFingerprint: fingerprint, executionId: reconciled.executionId, runbookId: reconciled.runbookId,
+                  approverId: reconciled.approvedBy, actorId, roleKey: reconciled.roleKey,
+                  previousLimit: reconciled.previousLimit, targetLimit: reconciled.targetLimit, status: reconciled.status,
+                });
                 return jsonText({ ...reconciled, idempotent: true, reconciled: true, policy });
               }
               const errorCode = currentOverride === existing.previousOverride ? 'interrupted_before_apply' : 'runtime_state_conflict';
-              dispatcher.stateStore.failOperationRunbookExecution(proposalId, fingerprint, errorCode);
+              const failed = dispatcher.stateStore.failOperationRunbookExecution(proposalId, fingerprint, errorCode);
+              recordOperationAuditEvent(dispatcher, 'operation_runbook_execution_failed', proposalId, {
+                proposalFingerprint: fingerprint, executionId: failed?.executionId, runbookId: existing.runbookId,
+                approverId: existing.approvedBy, actorId, roleKey: existing.roleKey, errorCode, status: 'failed',
+              });
               return errorResult('runbook_execution_interrupted', 'A pending execution could not be safely reconciled; create a fresh proposal', { errorCode });
             }
             if (existing?.status === 'rolled_back') return errorResult('runbook_already_rolled_back', 'This proposal execution was rolled back; prepare a fresh proposal before applying again');
@@ -1481,14 +1526,30 @@ export function createKestrelDockMcpServer(
                 if (!begun.created) throw new Error(`Runbook execution already exists with status ${begun.record.status}`);
                 executionCreated = true;
                 executionId = begun.record.executionId;
+                recordOperationAuditEvent(dispatcher, 'operation_runbook_execution_started', proposalId, {
+                  proposalFingerprint: fingerprint, executionId: begun.record.executionId, runbookId: begun.record.runbookId,
+                  approverId: begun.record.approvedBy, actorId, roleKey: begun.record.roleKey,
+                  previousLimit: begun.record.previousLimit, targetLimit: begun.record.targetLimit, status: begun.record.status,
+                });
               },
             });
             actionApplied = true;
             const completed = dispatcher.stateStore.completeOperationRunbookExecution(proposalId, fingerprint);
             if (!completed) return errorResult('runbook_ledger_pending', 'Runtime override was applied but the ledger remains pending; retry to reconcile safely');
+            recordOperationAuditEvent(dispatcher, 'operation_runbook_execution_applied', proposalId, {
+              proposalFingerprint: fingerprint, executionId: completed.executionId, runbookId: completed.runbookId,
+              approverId: completed.approvedBy, actorId, roleKey: completed.roleKey,
+              previousLimit: completed.previousLimit, targetLimit: completed.targetLimit, status: completed.status,
+            });
             return jsonText({ ...result, executionId: executionId ?? completed.executionId, ledgerStatus: completed.status, idempotent: false, policy });
           } catch (error) {
-            if (executionCreated && !actionApplied) dispatcher.stateStore.failOperationRunbookExecution(proposalId, fingerprint, 'runbook_execution_failed');
+            if (executionCreated && !actionApplied) {
+              const failed = dispatcher.stateStore.failOperationRunbookExecution(proposalId, fingerprint, 'runbook_execution_failed');
+              recordOperationAuditEvent(dispatcher, 'operation_runbook_execution_failed', proposalId, {
+                proposalFingerprint: fingerprint, executionId: failed?.executionId,
+                runbookId: 'set_role_concurrency_limit', actorId, status: 'failed', errorCode: 'runbook_execution_failed',
+              });
+            }
             return errorResult('operation_runbook_execution_failed', error instanceof Error ? error.message : 'Approved runbook execution failed');
           }
         }
@@ -1519,6 +1580,12 @@ export function createKestrelDockMcpServer(
             });
             const rolledBack = dispatcher.stateStore.rollbackOperationRunbookExecution(proposalId, fingerprint, actorId, rollback.rolledBackAt);
             if (!rolledBack) return errorResult('runbook_rollback_ledger_pending', 'Runtime override was restored but rollback ledger update is pending; retry to reconcile safely');
+            recordOperationAuditEvent(dispatcher, 'operation_runbook_rolled_back', proposalId, {
+              proposalFingerprint: fingerprint, executionId: rolledBack.executionId, runbookId: rolledBack.runbookId,
+              approverId: rolledBack.approvedBy, actorId, roleKey: rolledBack.roleKey,
+              previousLimit: rolledBack.previousLimit, targetLimit: rolledBack.targetLimit,
+              restoredOverride: rollback.restoredOverride, rollbackVerified: true, status: rolledBack.status,
+            });
             return jsonText({ ...rollback, ledgerStatus: rolledBack.status });
           } catch (error) {
             return errorResult('operation_runbook_rollback_failed', error instanceof Error ? error.message : 'Runbook rollback failed');
@@ -1533,6 +1600,22 @@ export function createKestrelDockMcpServer(
             return jsonText({ items: dispatcher.stateStore.listOperationRunbookExecutions(limit), scope: 'local_node' });
           } catch (error) {
             return errorResult('invalid_runbook_execution_query', error instanceof Error ? error.message : 'Invalid runbook execution query');
+          }
+        }
+
+        case 'list_operation_audit_events': {
+          const proposalId = args['proposal_id'];
+          const afterId = typeof args['after_id'] === 'number' ? args['after_id'] : 0;
+          const limit = typeof args['limit'] === 'number' ? args['limit'] : 100;
+          if (typeof proposalId !== 'string') return errorResult('invalid_operation_audit_query', 'proposal_id is required');
+          try {
+            const result = dispatcher.stateStore.listOperationsEvents({
+              resourceKind: 'system', resourceId: proposalId, afterId, limit,
+            });
+            const items = result.items.filter((item) => item.event.eventType.startsWith('operation.'));
+            return jsonText({ items, nextAfterId: result.nextAfterId, hasMore: result.hasMore, scope: 'local_node', proposalId });
+          } catch (error) {
+            return errorResult('invalid_operation_audit_query', error instanceof Error ? error.message : 'Invalid operation audit query');
           }
         }
 
@@ -1559,13 +1642,19 @@ export function createKestrelDockMcpServer(
             const stored = dispatcher.stateStore.getOperationProposal(proposalId);
             if (!stored) return errorResult('not_found', 'Operation proposal not found');
             if (stored.fingerprint !== fingerprint) return errorResult('stale_proposal', 'Proposal fingerprint does not match the current snapshot');
+            const policy = evaluateOperationProposalPolicy(stored.proposal);
+            recordOperationAuditEvent(dispatcher, 'operation_proposal_evaluated', proposalId, {
+              proposalFingerprint: fingerprint, policyDecision: policy.decision,
+              policyVersion: OPERATION_PROPOSAL_POLICY_VERSION, policyReasonCode: policy.reasons[0],
+              runbookId: 'set_role_concurrency_limit',
+            });
             return jsonText({
               proposal: stored.proposal,
               fingerprint: stored.fingerprint,
               status: stored.status,
               approvedBy: stored.approvedBy ?? null,
               approvedAt: stored.approvedAt ?? null,
-              policy: evaluateOperationProposalPolicy(stored.proposal),
+              policy,
             });
           } catch (error) {
             return errorResult('invalid_operation_proposal', error instanceof Error ? error.message : 'Invalid operation proposal');
@@ -1586,11 +1675,21 @@ export function createKestrelDockMcpServer(
             if (!stored) return errorResult('not_found', 'Operation proposal not found');
             if (stored.fingerprint !== fingerprint) return errorResult('stale_proposal', 'Proposal fingerprint does not match the current snapshot');
             const policy = evaluateOperationProposalPolicy(stored.proposal);
+            recordOperationAuditEvent(dispatcher, 'operation_proposal_evaluated', proposalId, {
+              proposalFingerprint: fingerprint, policyDecision: policy.decision,
+              policyVersion: OPERATION_PROPOSAL_POLICY_VERSION, policyReasonCode: policy.reasons[0],
+              actorId, runbookId: 'set_role_concurrency_limit',
+            });
             if (policy.decision === 'blocked') return errorResult('operation_proposal_policy_blocked', 'Policy blocked approval for this proposal', { policy });
             const approved = dispatcher.stateStore.approveOperationProposal(
               proposalId, fingerprint, actorId, OPERATION_PROPOSAL_POLICY_VERSION,
             );
             if (!approved) return errorResult('stale_operation_proposal', 'Proposal is expired, superseded or changed; fetch and review the latest proposal');
+            recordOperationAuditEvent(dispatcher, 'operation_proposal_approved', proposalId, {
+              proposalFingerprint: fingerprint, approverId: actorId,
+              policyVersion: OPERATION_PROPOSAL_POLICY_VERSION, policyDecision: policy.decision,
+              runbookId: 'set_role_concurrency_limit', status: approved.status,
+            });
             return jsonText({
               proposalId: approved.proposal.id,
               status: approved.status,

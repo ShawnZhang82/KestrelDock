@@ -750,7 +750,17 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Added durable execution intent/completion state, crash-window reconciliation, idempotent rollback, and bounded read-only execution ledger query.
 
-- [ ] **P13.6.5 — Audit and rollback:** record proposal, policy decision, approver, execution result, and rollback/evidence where applicable.
+- [x] **P13.6.5 — Audit and rollback:** record proposal, policy decision, approver, execution result, and rollback/evidence where applicable.
+
+#### P13.6.5 — Append-only operation audit evidence
+
+**Implementation notes:** Extended the normalized operations-event registry with fixed proposal-prepared, policy-evaluated, proposal-approved, runbook-execution-started/applied/failed, and verified-rollback event types. Every event is correlated to the exact proposal ID and SHA-256 fingerprint; trusted approver/operator identity, policy version/decision, runbook/execution ID, bounded role-concurrency parameters, terminal status, enumerated error code, and rollback verification are captured where applicable. Producer details use an explicit field allowlist; arbitrary notes, prompts, credentials, private paths, request/response bodies, and tool arguments are excluded. Events are persisted in the existing bounded SQLite operations-event journal (existing 90-day / 100,000-event retention policy), not a parallel audit store. Added read-only MCP `list_operation_audit_events` with proposal-scoped resource filtering and bounded ID-cursor pagination (maximum 100 per call), available to read-only clients. The existing exact-fingerprint approval, trusted identity, explicit `confirm=true`, local-node and rollback verification gates remain unchanged.
+
+**Changed files:** `dispatcher/core/operations-events.ts`, `dispatcher/core/mcp-server.ts`, `tests/unit/operations-events.test.ts`, `tests/unit/state-store-operations-events.test.ts`, `tests/integration/operations-incidents-api.test.ts`, `tests/integration/role-groups.test.ts`, and this roadmap.
+
+**Verification:** `npm run typecheck` passed; `npm run build` passed; focused OperationsEvent, StateStore event journal, MCP operations lifecycle, and Role Groups tests passed; full `npm test` passed (449 aggregated cases: 447 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added a proposal-scoped, append-only audit trail from policy evaluation through trusted approval and runbook execution to verified rollback, exposed through a bounded read-only MCP query.
 
 **Acceptance:** no high-impact action executes without explicit authorization; every action is attributable and reviewable.
 

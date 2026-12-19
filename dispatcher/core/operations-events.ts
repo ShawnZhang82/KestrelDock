@@ -125,6 +125,13 @@ export const SYSTEM_OPERATIONS_EVENT_DEFINITIONS: Readonly<Record<string, TaskEv
   node_recovered: { eventType: 'node.recovered', summaryCode: 'node_recovered', category: 'node', severity: 'info', source: 'node' },
   backend_unavailable: { eventType: 'backend.unavailable', summaryCode: 'backend_unavailable', category: 'backend', severity: 'error', source: 'backend' },
   backend_recovered: { eventType: 'backend.recovered', summaryCode: 'backend_recovered', category: 'backend', severity: 'info', source: 'backend' },
+  operation_proposal_prepared: { eventType: 'operation.proposal_prepared', summaryCode: 'proposal_prepared', category: 'policy', severity: 'info', source: 'system' },
+  operation_proposal_evaluated: { eventType: 'operation.proposal_evaluated', summaryCode: 'proposal_evaluated', category: 'policy', severity: 'info', source: 'policy' },
+  operation_proposal_approved: { eventType: 'operation.proposal_approved', summaryCode: 'proposal_approved', category: 'approval', severity: 'info', source: 'system' },
+  operation_runbook_execution_started: { eventType: 'operation.runbook_execution_started', summaryCode: 'runbook_execution_started', category: 'system', severity: 'info', source: 'system' },
+  operation_runbook_execution_applied: { eventType: 'operation.runbook_execution_applied', summaryCode: 'runbook_execution_applied', category: 'system', severity: 'info', source: 'system' },
+  operation_runbook_execution_failed: { eventType: 'operation.runbook_execution_failed', summaryCode: 'runbook_execution_failed', category: 'system', severity: 'error', source: 'system' },
+  operation_runbook_rolled_back: { eventType: 'operation.runbook_rolled_back', summaryCode: 'runbook_rolled_back', category: 'approval', severity: 'warning', source: 'system' },
 };
 
 export interface NewSystemOperationsEventInput {
@@ -330,6 +337,13 @@ export function createSystemOperationsEvent(input: NewSystemOperationsEventInput
     addDetail(details, 'reasonCode', rawDetails['reasonCode']);
   } else if (input.sourceEventType === 'backend_unavailable' || input.sourceEventType === 'backend_recovered') {
     addDetail(details, 'backendCode', rawDetails['backendCode']);
+  } else if (input.sourceEventType.startsWith('operation_')) {
+    const operationFields = [
+      'proposalId', 'proposalFingerprint', 'policyDecision', 'policyVersion', 'policyReasonCode',
+      'approverId', 'actorId', 'runbookId', 'executionId', 'status', 'errorCode', 'roleKey',
+      'previousLimit', 'targetLimit', 'restoredOverride', 'rollbackVerified',
+    ] as const;
+    for (const field of operationFields) addDetail(details, field, rawDetails[field]);
   }
   const event: OperationsEventV1 = {
     schemaVersion: 1,
