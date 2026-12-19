@@ -54,9 +54,9 @@ KestrelDock 负责协调执行，但并不让所有主机能力相同。模型�
 
 ### 1. 安装 CLI
 
-从 [v0.4.7 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.4.7) 下载安装包 kestreldock-0.4.7.tgz，再从本地文件安装：
+从 [v0.4.8 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.4.8) 下载安装包 kestreldock-0.4.8.tgz，再从本地文件安装：
 
-    npm install -g ./kestreldock-0.4.7.tgz
+    npm install -g ./kestreldock-0.4.8.tgz
 
 安装后可使用 kdk 和 kestreldock 两个命令别名。当前安装包通过 GitHub Releases 分发。
 

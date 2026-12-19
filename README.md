@@ -54,9 +54,9 @@ KestrelDock coordinates execution; it does not make every host equivalent. Model
 
 ### 1. Install the CLI
 
-Download the package tarball, **kestreldock-0.4.7.tgz**, from the [v0.4.7 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.4.7), then install it from the downloaded local file:
+Download the package tarball, **kestreldock-0.4.8.tgz**, from the [v0.4.8 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.4.8), then install it from the downloaded local file:
 
-    npm install -g ./kestreldock-0.4.7.tgz
+    npm install -g ./kestreldock-0.4.8.tgz
 
 This installs the kdk and kestreldock command-line aliases. The release tarball is distributed through GitHub Releases.
 

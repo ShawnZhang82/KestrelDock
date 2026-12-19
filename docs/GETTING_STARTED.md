@@ -23,12 +23,12 @@ Three distinct steps are covered below — do not confuse them:
 
 ## Step 1 — Install the CLI
 
-### Option A: Install from the v0.4.7 release tarball
+### Option A: Install from the v0.4.8 release tarball
 
-Download the release artifact `kestreldock-0.4.7.tgz` from the v0.4.7 release, then install it globally from the local tarball path:
+Download the release artifact `kestreldock-0.4.8.tgz` from the v0.4.8 release, then install it globally from the local tarball path:
 
 ```bash
-npm install -g ./kestreldock-0.4.7.tgz
+npm install -g ./kestreldock-0.4.8.tgz
 ```
 
 > Note: the package is distributed as a release tarball. It is **not** claimed to be published on the npm registry, so install it from the local tarball path (or from source, below).
@@ -102,7 +102,7 @@ See [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md) for hub networkin
 ## Troubleshooting / FAQ
 
 **`kdk: command not found`**
-The global bin directory is not on your `PATH`. Re-run `npm install -g ./kestreldock-0.4.7.tgz` (or `npm link` from source) and check `npm bin -g` / `npm prefix -g`.
+The global bin directory is not on your `PATH`. Re-run `npm install -g ./kestreldock-0.4.8.tgz` (or `npm link` from source) and check `npm bin -g` / `npm prefix -g`.
 
 **Node version errors (`engines` mismatch)**
 KestrelDock requires Node.js >= 22.5.0. Run `node --version` and upgrade Node if needed (e.g. via `nvm install 22`).

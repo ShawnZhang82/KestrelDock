@@ -23,12 +23,12 @@ KestrelDock 是一个 Cloud-Steered、Local-Docked 的多 Agent 控制平面（M
 
 ## 步骤 1 — 安装 CLI
 
-### 方式 A：使用 v0.4.7 Release tarball 安装
+### 方式 A：使用 v0.4.8 Release tarball 安装
 
-从 v0.4.7 Release 下载发布产物 `kestreldock-0.4.7.tgz`，然后用本地 tarball 路径全局安装：
+从 v0.4.8 Release 下载发布产物 `kestreldock-0.4.8.tgz`，然后用本地 tarball 路径全局安装：
 
 ```bash
-npm install -g ./kestreldock-0.4.7.tgz
+npm install -g ./kestreldock-0.4.8.tgz
 ```
 
 > 说明：本包以 Release tarball 形式分发，**并未发布到 npm registry**，因此请从本地 tarball 路径（或源码，见方式 B）安装。
@@ -102,7 +102,7 @@ Hub 网络与凭据处理见 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_
 ## 常见问题（FAQ）
 
 **`kdk: command not found`**
-全局 bin 目录不在 `PATH` 中。重新执行 `npm install -g ./kestreldock-0.4.7.tgz`（或在源码目录 `npm link`），并用 `npm bin -g` / `npm prefix -g` 检查路径。
+全局 bin 目录不在 `PATH` 中。重新执行 `npm install -g ./kestreldock-0.4.8.tgz`（或在源码目录 `npm link`），并用 `npm bin -g` / `npm prefix -g` 检查路径。
 
 **Node 版本报错（`engines` 不匹配）**
 KestrelDock 要求 Node.js >= 22.5.0。运行 `node --version` 检查，必要时升级（如 `nvm install 22`）。
