@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { createVerifyArtifactArgs, deployToTarget } from './push-release.mjs';
+import { createRemoteInstallCommand, createVerifyArtifactArgs, deployToTarget } from './push-release.mjs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -13,6 +13,28 @@ const SCRIPT = path.join(ROOT, 'scripts/deploy/push-release.mjs');
 function cli(args) {
   return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, encoding: 'utf8' });
 }
+
+test('remote installer command executes every step and always cleans staging files', () => {
+  const command = createRemoteInstallCommand({
+    installerAsRoot: true,
+    nodeExecutable: '/usr/local/bin/node',
+    root: '/opt/kestreldock',
+    service: 'kdk-tokyo.service',
+    healthUrl: 'http://100.93.230.97:8790/health',
+  }, '/tmp/kdk-deploy-safe-id', 'kestreldock-v0.4.10-linux-x64.tar.gz');
+  assert.match(command, /^set -eu && trap 'rm -rf -- \/tmp\/kdk-deploy-safe-id' EXIT && node --version && sudo -n/);
+  assert.ok(command.includes('/usr/local/bin/node'));
+  assert.ok(command.includes('/tmp/kdk-deploy-safe-id/install-release.mjs'));
+  assert.ok(command.includes('/tmp/kdk-deploy-safe-id/kestreldock-v0.4.10-linux-x64.tar.gz'));
+  assert.ok(command.includes('/tmp/kdk-deploy-safe-id/kestreldock-v0.4.10-linux-x64.tar.gz.manifest.json'));
+  assert.ok(!command.includes('/tmp/kdk-deploy-safe-id/release.tar.gz'));
+  assert.ok(command.includes('--artifact'));
+  assert.ok(command.includes('--manifest'));
+  assert.ok(command.includes("--root '/opt/kestreldock'"));
+  assert.ok(command.includes("--service 'kdk-tokyo.service'"));
+  assert.ok(command.includes("--health-url 'http://100.93.230.97:8790/health'"));
+  assert.equal(command.split(' && ').length, 4);
+});
 
 test('release verifier receives positional archive and manifest arguments', () => {
   const artifact = path.join(ROOT, 'artifacts/deploy/kestreldock-v0.4.10-linux-x64.tar.gz');
@@ -71,8 +93,8 @@ test('push command rejects non-absolute install roots and invalid systemd unit n
 
 test('SSH dry-run preflights service before serial artifact transfer', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-test-'));
-  const artifact = path.join(temp, 'release.tar.gz');
-  const manifest = path.join(temp, 'release.tar.gz.manifest.json');
+  const artifact = path.join(temp, 'kestreldock-v0.4.10-linux-x64.tar.gz');
+  const manifest = `${artifact}.manifest.json`;
   fs.writeFileSync(artifact, 'archive');
   fs.writeFileSync(manifest, '{}');
   const lines = [];
@@ -97,15 +119,15 @@ test('SSH dry-run preflights service before serial artifact transfer', async () 
   assert.match(output, /\/opt\/kdk\/current\/dist\/dispatcher\/cli\/index\.js/);
   assert.match(output, /sudo -n node/);
   assert.ok(output.indexOf('systemctl is-active') < output.indexOf('scp'));
-  assert.ok(output.indexOf('release.tar.gz') < output.indexOf('release.tar.gz.manifest.json'));
+  assert.ok(output.indexOf('kestreldock-v0.4.10-linux-x64.tar.gz') < output.indexOf('kestreldock-v0.4.10-linux-x64.tar.gz.manifest.json'));
   assert.match(output, /install-release\.mjs/);
   assert.match(output, /dry-run planned/);
 });
 
 test('preflight-only performs strict SSH preflight without transferring release files', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-preflight-'));
-  const artifact = path.join(temp, 'release.tar.gz');
-  const manifest = path.join(temp, 'release.tar.gz.manifest.json');
+  const artifact = path.join(temp, 'kestreldock-v0.4.10-linux-x64.tar.gz');
+  const manifest = `${artifact}.manifest.json`;
   fs.writeFileSync(artifact, 'archive');
   fs.writeFileSync(manifest, '{}');
   const lines = [];
@@ -142,8 +164,8 @@ test('preflight-only performs strict SSH preflight without transferring release 
 
 test('Google installer uses the registered absolute Node binary under sudo', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-google-node-path-'));
-  const artifact = path.join(temp, 'release.tar.gz');
-  const manifest = path.join(temp, 'release.tar.gz.manifest.json');
+  const artifact = path.join(temp, 'kestreldock-v0.4.10-linux-x64.tar.gz');
+  const manifest = `${artifact}.manifest.json`;
   fs.writeFileSync(artifact, 'archive');
   fs.writeFileSync(manifest, '{}');
   const lines = [];

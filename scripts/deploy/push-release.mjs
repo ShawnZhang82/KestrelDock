@@ -125,12 +125,39 @@ function verifyArtifact(artifact, manifest) {
   run(process.execPath, createVerifyArtifactArgs(artifact, manifest));
 }
 
+export function createRemoteInstallCommand(target, stage, artifactName = 'release.tar.gz') {
+  if (path.basename(artifactName) !== artifactName || !artifactName.endsWith('.tar.gz')) {
+    throw new Error('Invalid remote artifact filename');
+  }
+  const manifestName = `${artifactName}.manifest.json`;
+  const quote = shellQuote;
+  const installer = [
+    `${target.installerAsRoot ? 'sudo -n ' : ''}${target.nodeExecutable ? quote(target.nodeExecutable) : 'node'} ${quote(`${stage}/install-release.mjs`)}`,
+    `--artifact ${quote(`${stage}/${artifactName}`)}`,
+    `--manifest ${quote(`${stage}/${manifestName}`)}`,
+    `--root ${quote(target.root)}`,
+    `--service ${quote(target.service)}`,
+    `--health-url ${quote(target.healthUrl)}`,
+  ].join(' ');
+  return [
+    'set -eu',
+    `trap ${quote(`rm -rf -- ${stage}`)} EXIT`,
+    'node --version',
+    installer,
+  ].join(' && ');
+}
+
 export async function deployToTarget({ target, artifact, manifest, dryRun = false, preflightOnly = false }) {
   const stage = `/tmp/kdk-deploy-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=12', '-o', 'ServerAliveInterval=10', ...(target.sshOptions ?? [])];
+  const artifactName = path.basename(artifact);
+  if (!/^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-linux-x64\.tar\.gz$/.test(artifactName)) {
+    throw new Error('Unsafe or unsupported release artifact filename');
+  }
+  const manifestName = `${artifactName}.manifest.json`;
   const remoteFiles = [
-    [artifact, 'release.tar.gz'],
-    [manifest, 'release.tar.gz.manifest.json'],
+    [artifact, artifactName],
+    [manifest, manifestName],
     [path.join(ROOT, 'scripts/deploy/install-release.mjs'), 'install-release.mjs'],
     [path.join(ROOT, 'scripts/deploy/verify-artifact.mjs'), 'verify-artifact.mjs'],
   ];
@@ -157,17 +184,7 @@ export async function deployToTarget({ target, artifact, manifest, dryRun = fals
       if (!fs.existsSync(local)) throw new Error(`Required deployment file missing: ${local}`);
       run('scp', [...sshOptions, local, `${target.target}:${stage}/${name}`], { dryRun });
     }
-    const remoteCommand = [
-      'set -eu',
-      `trap 'rm -rf -- ${quote(stage)}' EXIT`,
-      'node --version',
-      `${target.installerAsRoot ? 'sudo -n ' : ''}${target.nodeExecutable ? quote(target.nodeExecutable) : 'node'} ${quote(`${stage}/install-release.mjs`)}`,
-      `--artifact ${quote(`${stage}/release.tar.gz`)}`,
-      `--manifest ${quote(`${stage}/release.tar.gz.manifest.json`)}`,
-      `--root ${quote(target.root)}`,
-      `--service ${quote(target.service)}`,
-      `--health-url ${quote(target.healthUrl)}`,
-    ].join(' ');
+    const remoteCommand = createRemoteInstallCommand(target, stage, artifactName);
     run('ssh', [...sshOptions, target.target, remoteCommand], { dryRun });
     console.log(dryRun ? `[deploy] ${target.id} dry-run planned` : `[deploy] ${target.id} completed`);
   } catch (error) {
