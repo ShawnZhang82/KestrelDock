@@ -115,10 +115,14 @@ function validateOptions(options) {
   return targets;
 }
 
+export function createVerifyArtifactArgs(artifact, manifest) {
+  return [path.join(ROOT, 'scripts/deploy/verify-artifact.mjs'), artifact, manifest];
+}
+
 function verifyArtifact(artifact, manifest) {
   if (!fs.existsSync(artifact) || !fs.statSync(artifact).isFile()) throw new Error(`Artifact not found: ${artifact}`);
   if (!fs.existsSync(manifest) || !fs.statSync(manifest).isFile()) throw new Error(`Manifest not found: ${manifest}`);
-  run(process.execPath, [path.join(ROOT, 'scripts/deploy/verify-artifact.mjs'), '--artifact', artifact, '--manifest', manifest]);
+  run(process.execPath, createVerifyArtifactArgs(artifact, manifest));
 }
 
 export async function deployToTarget({ target, artifact, manifest, dryRun = false, preflightOnly = false }) {

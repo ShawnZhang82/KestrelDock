@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { deployToTarget } from './push-release.mjs';
+import { createVerifyArtifactArgs, deployToTarget } from './push-release.mjs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -13,6 +13,16 @@ const SCRIPT = path.join(ROOT, 'scripts/deploy/push-release.mjs');
 function cli(args) {
   return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, encoding: 'utf8' });
 }
+
+test('release verifier receives positional archive and manifest arguments', () => {
+  const artifact = path.join(ROOT, 'artifacts/deploy/kestreldock-v0.4.10-linux-x64.tar.gz');
+  const manifest = `${artifact}.manifest.json`;
+  const args = createVerifyArtifactArgs(artifact, manifest);
+  assert.equal(args[0], path.join(ROOT, 'scripts/deploy/verify-artifact.mjs'));
+  assert.deepEqual(args.slice(1), [artifact, manifest]);
+  assert.ok(!args.includes('--artifact'));
+  assert.ok(!args.includes('--manifest'));
+});
 
 test('push command documents supported nodes and explicit SSH mode', () => {
   const result = cli(['--help']);
