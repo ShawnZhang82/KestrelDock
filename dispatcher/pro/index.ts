@@ -42,3 +42,4 @@ export * from './context-assembler.js';
 export * from './result-verifier.js';
 export * from './delegation-guard.js';
 export * from './workflow-definition.js';
+export * from './workflow-versioning.js';
