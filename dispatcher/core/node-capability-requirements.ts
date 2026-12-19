@@ -274,3 +274,91 @@ export function evaluateNodeCapabilityHardRequirements(
     requirements: results,
   };
 }
+
+export type NodeCapabilitySoftPreferenceState = 'matched' | 'not_matched' | 'unknown';
+
+export interface NodeCapabilitySoftPreferenceResultV1 {
+  index: number;
+  key: string;
+  weight: number;
+  state: NodeCapabilitySoftPreferenceState;
+  reasonCode?: string;
+  evidenceState?: NodeCapabilityEvidenceState;
+}
+
+export interface NodeCapabilitySoftPreferenceEvaluationV1 {
+  schemaVersion: 1;
+  validationStatus: 'valid' | 'invalid';
+  evaluatedAt: string;
+  totalWeight: number;
+  matchedWeight: number;
+  scorePercent: number;
+  preferences: NodeCapabilitySoftPreferenceResultV1[];
+  reasonCode?: string;
+}
+
+/**
+ * Scores soft preferences for ranking only. Unknown, absent or stale facts earn
+ * no score and remain explainable; this result must never be used for eligibility.
+ */
+export function evaluateNodeCapabilitySoftPreferences(
+  snapshotValue: unknown,
+  requirementValue: unknown,
+  now = Date.now(),
+): NodeCapabilitySoftPreferenceEvaluationV1 {
+  const evaluationTimeValid = Number.isFinite(now) && Math.abs(now) <= 8.64e15;
+  const evaluatedAt = new Date(evaluationTimeValid ? now : Date.now()).toISOString();
+  if (!validateNodeCapabilityRequirementSetV1(requirementValue) || !evaluationTimeValid) {
+    return {
+      schemaVersion: 1,
+      validationStatus: 'invalid',
+      evaluatedAt,
+      totalWeight: 0,
+      matchedWeight: 0,
+      scorePercent: 0,
+      preferences: [],
+      reasonCode: !evaluationTimeValid ? 'evaluation_time_invalid' : 'requirements_invalid',
+    };
+  }
+
+  const preferences = requirementValue.softPreferences;
+  const totalWeight = preferences.reduce((sum, item) => sum + item.weight, 0);
+  if (preferences.length === 0) {
+    return { schemaVersion: 1, validationStatus: 'valid', evaluatedAt, totalWeight: 0, matchedWeight: 0, scorePercent: 0, preferences: [] };
+  }
+
+  const snapshotValid = validateNodeCapabilitySnapshotV1(snapshotValue);
+  const snapshotFresh = snapshotValid && isNodeCapabilitySnapshotFresh(snapshotValue, now);
+  const results = preferences.map((preference, index): NodeCapabilitySoftPreferenceResultV1 => {
+    const unknown = (reasonCode: string, evidenceState?: NodeCapabilityEvidenceState): NodeCapabilitySoftPreferenceResultV1 => ({
+      index, key: preference.key, weight: preference.weight, state: 'unknown', reasonCode,
+      ...(evidenceState ? { evidenceState } : {}),
+    });
+    if (!snapshotValid) return unknown('snapshot_invalid');
+    if (!snapshotFresh) return unknown('snapshot_stale');
+    const fact = (snapshotValue as NodeCapabilitySnapshotV1).capabilities.find((item) => item.key === preference.key);
+    if (!fact) return unknown('capability_absent');
+    const evidenceState = fact.evidence.state;
+    if (evidenceState === 'unknown' || evidenceState === 'unsupported') {
+      return unknown(fact.evidence.reasonCode ?? 'capability_unknown', evidenceState);
+    }
+    if (EVIDENCE_LEVEL[evidenceState] < EVIDENCE_LEVEL[preference.minimumEvidenceState]) {
+      return unknown('evidence_below_minimum', evidenceState);
+    }
+    if (now < Date.parse(fact.evidence.observedAt)) return unknown('evidence_from_future', evidenceState);
+    if (!isNodeCapabilityFactFresh(snapshotValue, preference.key, now)) return unknown('evidence_stale', evidenceState);
+    const ageMs = now - Date.parse(fact.evidence.observedAt);
+    if (preference.maxAgeMs !== undefined && ageMs > preference.maxAgeMs) return unknown('evidence_too_old', evidenceState);
+    if (fact.unit !== preference.unit || fact.value === undefined) return unknown('capability_value_unavailable', evidenceState);
+    const matched = evaluateConditionValue(fact.value, preference);
+    return {
+      index, key: preference.key, weight: preference.weight,
+      state: matched ? 'matched' : 'not_matched',
+      ...(!matched ? { reasonCode: 'condition_not_met' } : {}),
+      evidenceState,
+    };
+  });
+  const matchedWeight = results.reduce((sum, item) => sum + (item.state === 'matched' ? item.weight : 0), 0);
+  const scorePercent = totalWeight === 0 ? 0 : Math.round((matchedWeight / totalWeight) * 10_000) / 100;
+  return { schemaVersion: 1, validationStatus: 'valid', evaluatedAt, totalWeight, matchedWeight, scorePercent, preferences: results };
+}

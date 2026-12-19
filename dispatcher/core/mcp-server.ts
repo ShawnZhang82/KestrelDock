@@ -682,6 +682,15 @@ export function buildMcpToolDefinitions(
       } },
     },
     {
+      name: 'match_node_capability_candidates',
+      description: 'Read-only placement preview over the local node and bounded configured federation peers. Hard requirements determine eligibility; weighted soft preferences rank eligible candidates. Returns rejected/unknown evidence and selection reasons. Never dispatches tasks or grants permissions.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, required: ['requirement_set'], additionalProperties: false, properties: {
+        requirement_set: { type: 'object' },
+        limit: { type: 'integer', minimum: 1, maximum: 25, default: 25 },
+      } },
+    },
+    {
       name: 'list_federated_node_capability_snapshots',
       description: 'Read bounded capability snapshots from enabled federation peers. Older peers fall back to sanitized federation-info fields; unreachable peers are reported with explicit coverage status.',
       annotations: { readOnlyHint: true, destructiveHint: false },
@@ -1410,6 +1419,24 @@ export function createKestrelDockMcpServer(
             return jsonText(await dispatcher.queryNodeCapabilitySnapshot(nodeId as string | undefined));
           } catch {
             return errorResult('capability_snapshot_unavailable', 'Capability snapshot is unavailable');
+          }
+        }
+
+        case 'match_node_capability_candidates': {
+          const requirementSet = args['requirement_set'];
+          if (!requirementSet || typeof requirementSet !== 'object' || Array.isArray(requirementSet)) {
+            return errorResult('invalid_capability_match', 'Missing or invalid requirement_set');
+          }
+          const limit = args['limit'] === undefined ? 25 : args['limit'];
+          if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 25) {
+            return errorResult('invalid_capability_match', 'Invalid candidate limit');
+          }
+          try {
+            const result = await dispatcher.previewNodeCapabilityMatch(requirementSet, limit);
+            if (result.validationStatus !== 'valid') return errorResult('invalid_capability_match', result.reasonCode ?? 'Invalid capability requirements');
+            return jsonText(result);
+          } catch {
+            return errorResult('capability_match_unavailable', 'Capability match preview is unavailable');
           }
         }
 

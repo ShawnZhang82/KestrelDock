@@ -191,6 +191,38 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/capabilities/match') {
+        let body: Record<string, unknown>;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          sendJson(res, 400, { error: { code: 'invalid_capability_match', message: 'Invalid or oversized JSON request body' } });
+          return;
+        }
+        const allowedKeys = new Set(['requirement_set', 'limit']);
+        if (Object.keys(body).some((key) => !allowedKeys.has(key))
+          || !body['requirement_set'] || typeof body['requirement_set'] !== 'object' || Array.isArray(body['requirement_set'])) {
+          sendJson(res, 400, { error: { code: 'invalid_capability_match', message: 'requirement_set is required and extra fields are not allowed' } });
+          return;
+        }
+        const limit = body['limit'] === undefined ? 25 : body['limit'];
+        if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 25) {
+          sendJson(res, 400, { error: { code: 'invalid_capability_match', message: 'limit must be an integer between 1 and 25' } });
+          return;
+        }
+        try {
+          const result = await this.dispatcher.previewNodeCapabilityMatch(body['requirement_set'], limit);
+          if (result.validationStatus !== 'valid') {
+            sendJson(res, 400, { error: { code: 'invalid_capability_match', message: result.reasonCode ?? 'Invalid capability requirements' } });
+            return;
+          }
+          sendJson(res, 200, result);
+        } catch {
+          sendJson(res, 503, { error: { code: 'capability_match_unavailable', message: 'Capability match preview is unavailable' } });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/capabilities/federated') {
         const rawLimit = url.searchParams.get('limit');
         let limit = 25;

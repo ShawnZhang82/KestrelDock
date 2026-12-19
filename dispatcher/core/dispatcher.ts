@@ -42,6 +42,8 @@ import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
 import { NODE_CAPABILITY_PROBE_VERSION, type NodeCapabilitySnapshotV1 } from './node-capabilities.js';
+import { matchNodeCapabilityCandidates as buildNodeCapabilityMatchResult } from './node-capability-matching.js';
+import { validateNodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
 import {
   buildNodeCapabilitySnapshotQueryResult,
   DEFAULT_FEDERATED_CAPABILITY_NODE_LIMIT,
@@ -3363,6 +3365,60 @@ export class KestrelDockDispatcher {
       returnedNodes: items.length,
       truncated: nodes.length > selected.length,
       items,
+    };
+  }
+
+  /**
+   * Read-only placement preview over the local node and a bounded set of configured peers.
+   * This returns an explainable recommendation only; it never dispatches work or grants access.
+   */
+  public async previewNodeCapabilityMatch(requirementValue: unknown, limit = DEFAULT_FEDERATED_CAPABILITY_NODE_LIMIT) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_FEDERATED_CAPABILITY_NODE_LIMIT) {
+      throw new RangeError('Invalid capability match candidate limit');
+    }
+    if (!validateNodeCapabilityRequirementSetV1(requirementValue)) {
+      return {
+        ...buildNodeCapabilityMatchResult([], requirementValue),
+        sourceCoverage: {
+          checkedAt: new Date().toISOString(), totalCandidates: 0, availableSnapshots: 0,
+          unavailableNodeIds: [], totalEnabledFederationPeers: 0, returnedFederationPeers: 0, federationTruncated: false,
+        },
+      };
+    }
+
+    const checkedAt = new Date().toISOString();
+    const localNodeId = this.nodeFederation.localNodeId;
+    const candidates: Array<{ nodeId: string; snapshot?: unknown; unavailableReasonCode?: string }> = [];
+    try {
+      const local = await this.queryNodeCapabilitySnapshot();
+      candidates.push(local.snapshot
+        ? { nodeId: localNodeId, snapshot: local.snapshot }
+        : { nodeId: localNodeId, unavailableReasonCode: local.reasonCode ?? 'local_snapshot_unavailable' });
+    } catch {
+      candidates.push({ nodeId: localNodeId, unavailableReasonCode: 'local_snapshot_unavailable' });
+    }
+
+    const peers = await this.listFederatedNodeCapabilitySnapshots(limit);
+    for (const peer of peers.items) {
+      const safeReason = typeof peer.reasonCode === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(peer.reasonCode)
+        ? peer.reasonCode : 'snapshot_unavailable';
+      candidates.push(peer.snapshot
+        ? { nodeId: peer.sourceNodeId, snapshot: peer.snapshot }
+        : { nodeId: peer.sourceNodeId, unavailableReasonCode: safeReason });
+    }
+
+    const result = buildNodeCapabilityMatchResult(candidates, requirementValue);
+    return {
+      ...result,
+      sourceCoverage: {
+        checkedAt,
+        totalCandidates: candidates.length,
+        availableSnapshots: candidates.filter((item) => item.snapshot !== undefined).length,
+        unavailableNodeIds: candidates.filter((item) => item.snapshot === undefined).map((item) => item.nodeId),
+        totalEnabledFederationPeers: peers.totalEnabledNodes,
+        returnedFederationPeers: peers.returnedNodes,
+        federationTruncated: peers.truncated,
+      },
     };
   }
 

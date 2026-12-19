@@ -122,6 +122,22 @@ describe('Node capability snapshot REST and MCP queries', () => {
     assert.equal(local.sourceMode, 'local');
     assert.equal((local.snapshot as { node: { id: string } }).node.id, dispatcher.nodeFederation.localNodeId);
 
+    const matchResponse = await fetch(`${url}/api/capabilities/match`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requirement_set: { schemaVersion: 1, hardRequirements: [], softPreferences: [] }, limit: 5 }),
+    });
+    assert.equal(matchResponse.status, 200);
+    const match = await matchResponse.json() as Record<string, unknown>;
+    assert.equal(match.validationStatus, 'valid');
+    assert.ok(Array.isArray(match.candidates));
+    assert.equal((match.sourceCoverage as { returnedFederationPeers: number }).returnedFederationPeers, 1);
+    assert.ok((match.selection as { nodeId?: string } | null)?.nodeId);
+    const badMatch = await fetch(`${url}/api/capabilities/match`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requirement_set: { schemaVersion: 2, hardRequirements: [], softPreferences: [] } }),
+    });
+    assert.equal(badMatch.status, 400);
+
     const peerResponse = await fetch(`${url}/api/capabilities/snapshot?node_id=legacy-peer`);
     assert.equal(peerResponse.status, 200);
     const peer = await peerResponse.json() as Record<string, unknown>;
@@ -225,6 +241,12 @@ describe('Node capability snapshot REST and MCP queries', () => {
       const tools = await client.listTools();
       assert.ok(tools.tools.some((tool) => tool.name === 'get_node_capability_snapshot'));
       assert.ok(tools.tools.some((tool) => tool.name === 'list_federated_node_capability_snapshots'));
+      assert.ok(tools.tools.some((tool) => tool.name === 'match_node_capability_candidates'));
+      const preview = parseToolResult(await client.callTool({ name: 'match_node_capability_candidates', arguments: {
+        requirement_set: { schemaVersion: 1, hardRequirements: [], softPreferences: [] }, limit: 5,
+      } }));
+      assert.equal(preview.validationStatus, 'valid');
+      assert.ok((preview.selection as { nodeId?: string } | null)?.nodeId);
       const local = parseToolResult(await client.callTool({ name: 'get_node_capability_snapshot', arguments: {} }));
       assert.equal(local.sourceMode, 'local');
       assert.equal(local.status, 'available');

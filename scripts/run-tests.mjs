@@ -43,6 +43,7 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/task-recovery.test.js',
   'unit/tool-permissions.test.js',
   'unit/node-capability-authorization-boundary.test.js',
+  'unit/node-capability-matching.test.js',
 ]);
 
 /**
