@@ -792,6 +792,7 @@ export class KestrelDockRemoteServer {
       device: status.device,
       resource_profile: status.resource_profile,
       worker_health: status.worker_health,
+      capability_snapshot: await this.dispatcher.getNodeCapabilitySnapshot(status),
       pressure_level: status.scheduler.pressureLevel,
       active_model_workers: status.scheduler.activeModel,
       effective_model_limit: status.scheduler.effectiveModelLimit,

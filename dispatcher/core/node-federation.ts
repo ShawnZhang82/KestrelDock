@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
+import { sanitizeFederatedNodeCapabilitySnapshot } from './node-capabilities.js';
 import { buildDefaultNodeId, sanitizeNodeId } from './device-identity.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { registerSecretForRedaction } from './secret-hygiene.js';
@@ -27,6 +28,7 @@ import type {
 
 export const STORAGE_CAPACITY_MAX_AGE_MS = 60_000;
 export const STORAGE_CAPACITY_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+export const MAX_NODE_FEDERATION_INFO_BYTES = 512 * 1024;
 
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -121,6 +123,37 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
     worker_slots: { model, tool, queue },
     role_readiness: safeRoles,
   };
+}
+
+
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  const contentLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new RangeError('Federation response exceeded size limit');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new RangeError('Federation response exceeded size limit');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const joined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) { joined.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder('utf-8').decode(joined);
 }
 
 function isNodeFederationInfoPayload(value: unknown): value is Record<string, unknown> {
@@ -477,6 +510,7 @@ export interface NodeProbeResult {
   checkedAt: string;
   health?: NodeHealthObservation;
   healthTelemetryInvalid?: boolean;
+  capabilitySnapshotInvalid?: boolean;
 }
 
 interface CachedProbe {
@@ -804,7 +838,8 @@ export class NodeFederationManager {
         }
         let rawInfo: unknown;
         try {
-          rawInfo = await res.json();
+          const responseText = await readBoundedResponseText(res, MAX_NODE_FEDERATION_INFO_BYTES);
+          rawInfo = JSON.parse(responseText);
         } catch {
           const result: NodeProbeResult = {
             node,
@@ -835,9 +870,15 @@ export class NodeFederationManager {
         const sanitizedProfile = rawProfile === undefined
           ? undefined : sanitizeNodeWorkerHealthProfile(rawProfile) ?? undefined;
         const healthTelemetryInvalid = rawProfile !== undefined && sanitizedProfile === undefined;
+        const rawCapabilitySnapshot = rawInfo['capability_snapshot'];
+        const sanitizedCapabilitySnapshot = rawCapabilitySnapshot === undefined
+          ? undefined : sanitizeFederatedNodeCapabilitySnapshot(rawCapabilitySnapshot, node.id, node.trust_zone) ?? undefined;
+        const capabilitySnapshotInvalid = rawCapabilitySnapshot !== undefined && sanitizedCapabilitySnapshot === undefined;
         const safeInfo = { ...rawInfo };
         delete safeInfo['worker_health'];
+        delete safeInfo['capability_snapshot'];
         if (sanitizedProfile) safeInfo['worker_health'] = sanitizedProfile;
+        if (sanitizedCapabilitySnapshot) safeInfo['capability_snapshot'] = sanitizedCapabilitySnapshot;
         const info = safeInfo as unknown as NodeFederationInfo;
         const result: NodeProbeResult = {
           node,
@@ -846,6 +887,7 @@ export class NodeFederationManager {
           info,
           checkedAt,
           ...(healthTelemetryInvalid ? { healthTelemetryInvalid: true } : {}),
+          ...(capabilitySnapshotInvalid ? { capabilitySnapshotInvalid: true } : {}),
           health: this.observeNodeHealth(id, { online: true, checkedAt, info, healthTelemetryInvalid }),
         };
         this.probeCache.set(id, { result, expiresAt: Date.now() + this.probeTtlMs });

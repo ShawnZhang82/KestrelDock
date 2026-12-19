@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { NodeFederationManager } from '../../dispatcher/core/node-federation.js';
+import type { NodeCapabilitySnapshotV1 } from '../../dispatcher/core/node-capabilities.js';
 import type { NodeFederationInfo, NodeWorkerHealthProfile } from '../../dispatcher/core/types.js';
 
 const healthyProfile = (state: NodeWorkerHealthProfile['state'], sampledAt = new Date().toISOString()): NodeWorkerHealthProfile => ({
@@ -23,7 +24,7 @@ const healthyProfile = (state: NodeWorkerHealthProfile['state'], sampledAt = new
   role_readiness: [{ role_id: 'coding/worker', capability: 'coding', backend: 'local_llm', state: state === 'ready' ? 'ready' : 'unavailable', reason_code: state === 'ready' ? 'bound_backend_ready' : 'bound_backend_unavailable' }],
 });
 
-function info(profile?: NodeWorkerHealthProfile): NodeFederationInfo {
+function info(profile?: NodeWorkerHealthProfile, capabilitySnapshot?: NodeCapabilitySnapshotV1): NodeFederationInfo {
   return {
     node_id: 'remote-health', profile: 'test', version: '0.0.0',
     pressure_level: 'normal', active_model_workers: 0, effective_model_limit: 2,
@@ -31,6 +32,7 @@ function info(profile?: NodeWorkerHealthProfile): NodeFederationInfo {
     backends_ok: true, capabilities: ['coding'], enabled_roles: ['coding/worker'], readonly_roles: [],
     timestamp: new Date().toISOString(),
     ...(profile ? { worker_health: profile } : {}),
+    ...(capabilitySnapshot ? { capability_snapshot: capabilitySnapshot } : {}),
   };
 }
 
@@ -176,5 +178,60 @@ test('keeps malformed HTTP 200 JSON online but marks health telemetry invalid', 
     assert.equal(probe.healthTelemetryInvalid, true);
     assert.equal(probe.health?.state, 'unknown');
     assert.equal(probe.health?.reason_code, 'health_telemetry_invalid');
+  });
+});
+
+const capabilitySnapshot = (nodeId = 'remote-health'): NodeCapabilitySnapshotV1 => {
+  const observedAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  return {
+    schemaVersion: 1,
+    node: { id: nodeId, trustZone: 'private_lan' },
+    producer: { name: 'kestreldock', version: '0.4.7', probeVersion: '1.0.0' },
+    collectedAt: observedAt, expiresAt, freshnessTtlMs: 60_000,
+    capabilities: [{ key: 'cpu.logical_cores', temporalClass: 'static', unit: 'cores', value: 8,
+      evidence: { state: 'verified', source: 'verification_probe', observedAt, expiresAt } }],
+  };
+};
+
+test('NodeFederationManager validates and downgrades native peer capability snapshots', async () => {
+  const peerSnapshot = capabilitySnapshot();
+  await withFixture((res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(info(undefined, peerSnapshot)));
+  }, async (manager) => {
+    const result = await manager.probeNode('remote-health', { forceRefresh: true });
+    assert.equal(result.online, true);
+    assert.equal(result.capabilitySnapshotInvalid, undefined);
+    const received = result.info?.capability_snapshot;
+    assert.ok(received);
+    assert.equal(received.node.id, 'remote-health');
+    assert.equal(received.capabilities[0]?.evidence.state, 'declared');
+    assert.equal(received.capabilities[0]?.evidence.source, 'federation_claim');
+  });
+});
+
+test('NodeFederationManager flags misbound optional capability snapshots without taking an older peer offline', async () => {
+  const mismatched = capabilitySnapshot('different-peer');
+  await withFixture((res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(info(undefined, mismatched)));
+  }, async (manager) => {
+    const result = await manager.probeNode('remote-health', { forceRefresh: true });
+    assert.equal(result.online, true);
+    assert.equal(result.capabilitySnapshotInvalid, true);
+    assert.equal(result.info?.capability_snapshot, undefined);
+  });
+});
+
+test('NodeFederationManager rejects oversized federation-info responses', async () => {
+  await withFixture((res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(' '.repeat(600 * 1024));
+  }, async (manager) => {
+    const result = await manager.probeNode('remote-health', { forceRefresh: true });
+    assert.equal(result.online, true);
+    assert.equal(result.info, undefined);
+    assert.equal(result.healthTelemetryInvalid, true);
   });
 });

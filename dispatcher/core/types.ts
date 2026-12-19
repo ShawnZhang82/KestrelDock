@@ -647,6 +647,8 @@ export interface NodeFederationInfo {
   resource_profile?: NodeResourceProfile;
   /** Versioned worker/backend readiness telemetry; optional for older peers. */
   worker_health?: NodeWorkerHealthProfile;
+  /** Canonical capability snapshot; optional for peers that predate P13.7.8. */
+  capability_snapshot?: import('./node-capabilities.js').NodeCapabilitySnapshotV1;
 }
 
 // ============================================================================

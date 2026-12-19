@@ -40,6 +40,16 @@ import { LifecycleManager } from './lifecycle-manager.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
+import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
+import { NODE_CAPABILITY_PROBE_VERSION, type NodeCapabilitySnapshotV1 } from './node-capabilities.js';
+import {
+  buildNodeCapabilitySnapshotQueryResult,
+  DEFAULT_FEDERATED_CAPABILITY_NODE_LIMIT,
+  FEDERATED_CAPABILITY_PROBE_CONCURRENCY,
+  MAX_FEDERATED_CAPABILITY_NODE_LIMIT,
+  type FederatedNodeCapabilitySnapshotListV1,
+  type NodeCapabilitySnapshotQueryV1,
+} from './node-capability-query.js';
 import { buildDiagnosticBundle, type DiagnosticBundleV1 } from './diagnostics.js';
 import { detectDeviceInfo } from './device-identity.js';
 import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
@@ -72,6 +82,7 @@ import {
 } from './schema-validator.js';
 import { StateStore, type ArtifactChunk, type ListTasksFilter } from './state-store.js';
 import { isBackendUnavailableError, runZeroModelFallback } from './zero-model-fallback.js';
+import { KESTRELDOCK_VERSION } from './version.js';
 import type {
   ApprovalStatus,
   AgentWorkflowRecord,
@@ -81,6 +92,7 @@ import type {
   DispatchRequest,
   InferenceBackend,
   NodeDeviceInfo,
+  NodeResourceProfile,
   NodeStorageCapacity,
   NodeWorkerHealthProfile,
   PlatformProvider,
@@ -3075,7 +3087,7 @@ export class KestrelDockDispatcher {
     }, options);
   }
 
-  public async getStatus(): Promise<{
+  public async getStatus(options: { recordObservations?: boolean } = {}): Promise<{
     profile: string;
     platform: LoadedConfig['platform'];
     device: NodeDeviceInfo;
@@ -3115,11 +3127,11 @@ export class KestrelDockDispatcher {
       capability: string | null;
     }>;
   }> {
-    await this.scheduler.refreshResourcePressure(true);
+    await this.scheduler.refreshResourcePressure(options.recordObservations !== false);
     const backends = await Promise.all(
       Array.from(this.backends.values()).map((b) => b.healthCheck()),
     );
-    this.recordBackendHealthTransitions(backends);
+    if (options.recordObservations !== false) this.recordBackendHealthTransitions(backends);
     const allRoles = this.registry.listAll();
     const piAdapter = this.adapters.get('pi_worker');
     const piStatus =
@@ -3161,14 +3173,15 @@ export class KestrelDockDispatcher {
       storageCapacity,
       backendReady: backends.length === 0 || backends.some((backend) => backend.ok),
     });
-    // Persist the same fresh local snapshot returned by getStatus. Metric storage
-    // is best-effort and must not make status/health reads unavailable.
-    try {
-      this.stateStore.appendMetricSamples(
-        nodeResourceProfileToSamples(resourceProfile, this.nodeFederation.localNodeId),
-      );
-    } catch {
-      // The status response remains useful even when telemetry storage is unavailable.
+    // Status callers may explicitly request observation-only reads (no event or metric writes).
+    if (options.recordObservations !== false) {
+      try {
+        this.stateStore.appendMetricSamples(
+          nodeResourceProfileToSamples(resourceProfile, this.nodeFederation.localNodeId),
+        );
+      } catch {
+        // The status response remains useful even when telemetry storage is unavailable.
+      }
     }
     const workerHealth = buildNodeWorkerHealthProfile({
       backends,
@@ -3228,6 +3241,128 @@ export class KestrelDockDispatcher {
         adapter: r.adapter,
         capability: r.capability,
       })),
+    };
+  }
+
+  /** Build the local versioned capability snapshot from the same source views used by getStatus. */
+  public async getNodeCapabilitySnapshot(status?: {
+    resource_profile: NodeResourceProfile;
+    worker_health: NodeWorkerHealthProfile;
+    backends: BackendHealth[];
+    mcpServers: McpServerStatusView[];
+  }): Promise<NodeCapabilitySnapshotV1> {
+    const current = status ?? await this.getStatus({ recordObservations: false });
+    const nodeId = this.nodeFederation.localNodeId;
+    const configuredLocalNode = this.nodeFederation.getNode(nodeId);
+    return buildNodeCapabilitySnapshotFromSources({
+      sourceMode: 'local',
+      nodeId,
+      trustZone: configuredLocalNode?.trust_zone ?? 'private_lan',
+      producerVersion: KESTRELDOCK_VERSION,
+      probeVersion: NODE_CAPABILITY_PROBE_VERSION,
+      collectedAt: new Date().toISOString(),
+      resourceProfile: current.resource_profile,
+      workerHealth: current.worker_health,
+      backendHealth: current.backends,
+      mcpServers: current.mcpServers,
+    });
+  }
+
+  /** Query the local node or one configured federation peer without exposing its URL/token. */
+  public async queryNodeCapabilitySnapshot(nodeId?: string): Promise<NodeCapabilitySnapshotQueryV1> {
+    const checkedAt = new Date().toISOString();
+    const localNodeId = this.nodeFederation.localNodeId;
+    if (nodeId === undefined || nodeId === '' || nodeId === localNodeId) {
+      const snapshot = await this.getNodeCapabilitySnapshot();
+      return buildNodeCapabilitySnapshotQueryResult({
+        sourceNodeId: localNodeId, sourceMode: 'local', compatibility: 'native_v1',
+        checkedAt, snapshot,
+      });
+    }
+
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(nodeId)) return buildNodeCapabilitySnapshotQueryResult({
+      sourceNodeId: 'unknown', sourceMode: 'federated', compatibility: 'unavailable',
+      checkedAt, reasonCode: 'node_id_invalid',
+    });
+
+    const configuredNode = this.nodeFederation.getNode(nodeId);
+    if (!configuredNode) return buildNodeCapabilitySnapshotQueryResult({
+      sourceNodeId: nodeId, sourceMode: 'federated', compatibility: 'unavailable',
+      checkedAt, reasonCode: 'node_not_found',
+    });
+    if (!configuredNode.enabled) return buildNodeCapabilitySnapshotQueryResult({
+      sourceNodeId: nodeId, sourceMode: 'federated', compatibility: 'unavailable',
+      checkedAt, reasonCode: 'node_disabled',
+    });
+
+    const probe = await this.nodeFederation.probeNode(nodeId, { timeoutMs: 3_000 });
+    if (!probe.online || !probe.info) return buildNodeCapabilitySnapshotQueryResult({
+      sourceNodeId: nodeId, sourceMode: 'federated', compatibility: 'unavailable',
+      checkedAt, reasonCode: 'node_unreachable',
+    });
+    if (probe.info.node_id !== nodeId) return buildNodeCapabilitySnapshotQueryResult({
+      sourceNodeId: nodeId, sourceMode: 'federated', compatibility: 'unavailable',
+      checkedAt, reasonCode: 'node_identity_mismatch',
+    });
+
+    if (probe.info.capability_snapshot) return buildNodeCapabilitySnapshotQueryResult({
+      sourceNodeId: nodeId, sourceMode: 'federated', compatibility: 'native_v1',
+      checkedAt, snapshot: probe.info.capability_snapshot,
+    });
+
+    try {
+      const peerVersion = typeof probe.info.version === 'string'
+        && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(probe.info.version)
+        ? probe.info.version : '0.0.0';
+      const snapshot = buildNodeCapabilitySnapshotFromSources({
+        sourceMode: 'federated',
+        nodeId,
+        trustZone: configuredNode.trust_zone,
+        producerVersion: peerVersion,
+        probeVersion: '0.0.0',
+        collectedAt: checkedAt,
+        federationInfo: probe.info,
+      });
+      return buildNodeCapabilitySnapshotQueryResult({
+        sourceNodeId: nodeId,
+        sourceMode: 'federated',
+        compatibility: probe.capabilitySnapshotInvalid ? 'invalid_snapshot_legacy_fallback' : 'legacy_federation_info',
+        checkedAt,
+        snapshot,
+        ...(probe.capabilitySnapshotInvalid ? { reasonCode: 'peer_snapshot_invalid_legacy_fallback' } : {}),
+      });
+    } catch {
+      return buildNodeCapabilitySnapshotQueryResult({
+        sourceNodeId: nodeId, sourceMode: 'federated', compatibility: 'unavailable',
+        checkedAt, reasonCode: 'legacy_peer_data_invalid',
+      });
+    }
+  }
+
+  /** Bounded list of enabled federation peers. Probe concurrency and fan-out are capped. */
+  public async listFederatedNodeCapabilitySnapshots(
+    limit = DEFAULT_FEDERATED_CAPABILITY_NODE_LIMIT,
+  ): Promise<FederatedNodeCapabilitySnapshotListV1> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_FEDERATED_CAPABILITY_NODE_LIMIT) {
+      throw new RangeError('Invalid federated capability node limit');
+    }
+    const checkedAt = new Date().toISOString();
+    const nodes = this.nodeFederation.listNodes()
+      .filter((node) => node.enabled && node.id !== this.nodeFederation.localNodeId);
+    const selected = nodes.slice(0, limit);
+    const items: NodeCapabilitySnapshotQueryV1[] = [];
+    for (let offset = 0; offset < selected.length; offset += FEDERATED_CAPABILITY_PROBE_CONCURRENCY) {
+      const batch = selected.slice(offset, offset + FEDERATED_CAPABILITY_PROBE_CONCURRENCY);
+      const results = await Promise.all(batch.map((node) => this.queryNodeCapabilitySnapshot(node.id)));
+      items.push(...results);
+    }
+    return {
+      schemaVersion: 1,
+      checkedAt,
+      totalEnabledNodes: nodes.length,
+      returnedNodes: items.length,
+      truncated: nodes.length > selected.length,
+      items,
     };
   }
 

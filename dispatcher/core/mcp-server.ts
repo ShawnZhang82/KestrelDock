@@ -674,6 +674,22 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'get_node_capability_snapshot',
+      description: 'Read the normalized, versioned capability snapshot for the local node (default) or one configured federation peer. Includes source node identity, compatibility status, evidence provenance and freshness; peer evidence is never upgraded to local verification.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+        node_id: { type: 'string', minLength: 1, maxLength: 128 },
+      } },
+    },
+    {
+      name: 'list_federated_node_capability_snapshots',
+      description: 'Read bounded capability snapshots from enabled federation peers. Older peers fall back to sanitized federation-info fields; unreachable peers are reported with explicit coverage status.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 25, default: 25 },
+      } },
+    },
+    {
       name: 'list_federated_metric_samples',
       description: 'List metric samples across enabled authenticated peers with a topology-bound per-node cursor and explicit partial coverage. Does not recursively fan out; local and peers are queried individually.',
       inputSchema: { type: 'object', additionalProperties: false, properties: {
@@ -1383,6 +1399,30 @@ export function createKestrelDockMcpServer(
           );
           if (!page) return errorResult('not_found', `Task not found: ${runId}`);
           return jsonText(page);
+        }
+
+        case 'get_node_capability_snapshot': {
+          const nodeId = args['node_id'];
+          if (nodeId !== undefined && (typeof nodeId !== 'string' || nodeId.trim().length === 0 || nodeId.length > 128)) {
+            return errorResult('invalid_capability_query', 'Invalid node_id');
+          }
+          try {
+            return jsonText(await dispatcher.queryNodeCapabilitySnapshot(nodeId as string | undefined));
+          } catch {
+            return errorResult('capability_snapshot_unavailable', 'Capability snapshot is unavailable');
+          }
+        }
+
+        case 'list_federated_node_capability_snapshots': {
+          const limit = typeof args['limit'] === 'number' ? args['limit'] : 25;
+          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 25) {
+            return errorResult('invalid_capability_query', 'Invalid limit');
+          }
+          try {
+            return jsonText(await dispatcher.listFederatedNodeCapabilitySnapshots(limit));
+          } catch {
+            return errorResult('federated_capability_query_unavailable', 'Federated capability query is unavailable');
+          }
         }
 
         case 'list_federated_metric_samples': {

@@ -177,6 +177,38 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/capabilities/snapshot') {
+        const rawNodeId = url.searchParams.get('node_id');
+        if (rawNodeId !== null && (!rawNodeId.trim() || rawNodeId.length > 128)) {
+          sendJson(res, 400, { error: { code: 'invalid_capability_query', message: 'Invalid node_id' } });
+          return;
+        }
+        try {
+          sendJson(res, 200, await this.dispatcher.queryNodeCapabilitySnapshot(rawNodeId ?? undefined));
+        } catch {
+          sendJson(res, 503, { error: { code: 'capability_snapshot_unavailable', message: 'Capability snapshot is unavailable' } });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/capabilities/federated') {
+        const rawLimit = url.searchParams.get('limit');
+        let limit = 25;
+        if (rawLimit !== null) {
+          if (!/^[1-9]\d*$/.test(rawLimit) || !Number.isSafeInteger(Number(rawLimit)) || Number(rawLimit) > 25) {
+            sendJson(res, 400, { error: { code: 'invalid_capability_query', message: 'Invalid limit' } });
+            return;
+          }
+          limit = Number(rawLimit);
+        }
+        try {
+          sendJson(res, 200, await this.dispatcher.listFederatedNodeCapabilitySnapshots(limit));
+        } catch {
+          sendJson(res, 503, { error: { code: 'federated_capability_query_unavailable', message: 'Federated capability query is unavailable' } });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/metrics/latest') {
         const query: Record<string, unknown> = {};
         for (const key of ['name', 'subject_kind', 'subject_id', 'since', 'until'] as const) {

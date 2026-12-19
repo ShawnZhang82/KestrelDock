@@ -1,5 +1,6 @@
 /** Canonical, versioned node capability contract. Capability evidence never grants permission. */
 export const NODE_CAPABILITY_SNAPSHOT_SCHEMA_VERSION = 1 as const;
+export const NODE_CAPABILITY_PROBE_VERSION = '1.0.0' as const;
 export const MAX_NODE_CAPABILITY_FACTS = 512;
 export const MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
 export const MIN_NODE_CAPABILITY_SNAPSHOT_TTL_MS = 1_000;
@@ -258,4 +259,63 @@ export function isNodeCapabilityFactFresh(value: unknown, key: string, now = Dat
   if (!isNodeCapabilitySnapshotFresh(value, now) || typeof key !== 'string') return false;
   const fact = value.capabilities.find((item) => item.key === key);
   return Boolean(fact && now >= Date.parse(fact.evidence.observedAt) && now < Date.parse(fact.evidence.expiresAt));
+}
+
+/**
+ * Validates a peer snapshot, binds it to the configured remote node ID, and
+ * downgrades every positive peer assertion to a local federation claim.
+ * A peer cannot confer local `probed` or `verified` evidence by serialization.
+ */
+export function sanitizeFederatedNodeCapabilitySnapshot(
+  value: unknown,
+  expectedNodeId: string,
+  expectedTrustZone?: 'private_lan' | 'public_cloud',
+): NodeCapabilitySnapshotV1 | null {
+  if (typeof expectedNodeId !== 'string' || !SAFE_NODE_ID.test(expectedNodeId)
+    || !validateNodeCapabilitySnapshotV1(value) || value.node.id !== expectedNodeId) return null;
+
+  const capabilities: NodeCapabilityFactV1[] = value.capabilities
+    .filter((fact) => !(expectedTrustZone && fact.key === 'node.trust_zone'))
+    .map((fact) => {
+    const peerState = fact.evidence.state;
+    const unknown = peerState === 'unknown' || peerState === 'unsupported';
+    const evidence: NodeCapabilityEvidenceV1 = {
+      state: unknown ? 'unknown' : 'declared',
+      source: unknown ? 'federation_peer' : 'federation_claim',
+      observedAt: fact.evidence.observedAt,
+      expiresAt: fact.evidence.expiresAt,
+      ...(unknown ? { reasonCode: peerState === 'unsupported'
+        ? 'peer_reports_unsupported'
+        : (fact.evidence.reasonCode ?? 'peer_evidence_unknown') } : {}),
+    };
+    return {
+      key: fact.key,
+      temporalClass: fact.temporalClass,
+      unit: fact.unit,
+      ...(fact.value !== undefined ? { value: Array.isArray(fact.value) ? [...fact.value] : fact.value } : {}),
+      evidence,
+    };
+  });
+
+  if (expectedTrustZone) capabilities.push({
+    key: 'node.trust_zone',
+    temporalClass: 'static',
+    unit: 'none',
+    value: expectedTrustZone,
+    evidence: {
+      state: 'declared', source: 'configuration',
+      observedAt: value.collectedAt, expiresAt: value.expiresAt,
+    },
+  });
+  capabilities.sort((left, right) => left.key.localeCompare(right.key));
+  const sanitized: NodeCapabilitySnapshotV1 = {
+    schemaVersion: NODE_CAPABILITY_SNAPSHOT_SCHEMA_VERSION,
+    node: { id: value.node.id, trustZone: expectedTrustZone ?? value.node.trustZone },
+    producer: { name: 'kestreldock', version: value.producer.version, probeVersion: value.producer.probeVersion },
+    collectedAt: value.collectedAt,
+    expiresAt: value.expiresAt,
+    freshnessTtlMs: value.freshnessTtlMs,
+    capabilities,
+  };
+  return validateNodeCapabilitySnapshotV1(sanitized) ? sanitized : null;
 }
