@@ -1,10 +1,10 @@
 # KestrelDock Unified Development Roadmap
 
 > - **Document status:** Proposed canonical roadmap
-> - **Baseline:** v0.4.7 / `afced8d0234f5c6036628e128d4a5db58c36cab6`
+> - **Baseline:** v0.4.11 / `5b63dd296f297c20c0fb4ddde89f83398f6ee25f`
 > - **Baseline branch:** `main`
-> - **Baseline node:** `mac-m5`
-> - **Baseline date:** 2026-12-18
+> - **Baseline node:** `kdk-hub`
+> - **Baseline date:** 2026-12-19
 > - **Consolidation:** carries forward unfinished P10.1/P12 work and completed P8–P12 baseline status from the previous optimization plan.
 > **Purpose:** Consolidate unfinished P10/P12 work and define the next product direction: a distributed Agent + Workflow execution platform.
 
@@ -916,6 +916,80 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Acceptance:** Agent routing, Workflow validation/placement and node scheduling consume the same typed, versioned capability snapshot; every hard match is backed by fresh evidence; unknown requirements fail closed; node claims cannot expand permissions; remote capability responses are bounded and secret-safe.
 
+### P13.8 — Generic Node Deployment Platform (mandatory P14 prerequisite)
+
+**Status:** Proposed / Not started. This phase is a mandatory gate before P14.
+
+**Goal:** provide one generic, secure deployment platform for any internal or customer node registered with KestrelDock Hub and explicitly authorized for deployment. Deployment is a platform capability, not a fixed-fleet utility or a four-host allowlist.
+
+**Core principles:**
+- `Registered`, `Connected` and `Deployable` are separate states. Registration, connectivity, node capability evidence or trust-zone membership never grants deployment permission by itself.
+- Resolve node identity from the existing Hub node registry/federation data and attach a separate versioned `DeploymentProfile`; do not create a duplicate node/resource registry.
+- A DeploymentProfile records owner/tenant, `deploy_enabled`, node purpose, OS/architecture/runtime, adapter, service/install metadata, release channel and secret references. Credentials/private keys are stored only in protected secret storage; profiles, manifests and audit logs contain references, never secret values.
+- Remove `NODE_IDS`/`targets()` and compiled host/service mappings as core architecture. Current four VPS entries become compatibility registration/profile data during migration, not code-level deployment limits.
+- Capability determines technical compatibility; authorization policy independently determines whether deployment is allowed. Fail closed for unknown, stale, unsupported or unauthorized evidence.
+- mac-m5 remains a development node with `deploy_enabled=false` and purpose `development`; do not upgrade it through kdk-hub. A generic macOS adapter may support other authorized macOS customer nodes but does not opt mac-m5 into deployment.
+
+#### Interim v0.4.11 restricted-deployer prototype baseline (not overall acceptance)
+
+The following records the current transitional implementation for Shanghai, Nanjing, Tokyo and Google Linux VPS only. It is a prototype baseline, not the target architecture; completing these items does not complete generic P13.8.
+- [x] **Prototype A — Restricted role contract:** bounded `ops/deployer` role, local-only policy, no arbitrary shell and fixed tool allowlist.
+- [x] **Prototype B — Fixed node/SSH trust configuration:** current four VPS host identities and strict host-key checks; this is compatibility data to be migrated, not the future node registry.
+- [x] **Prototype C — Safe operations tools:** bounded inventory, preflight, Google migration and confirmed release deployment.
+- [x] **Prototype D — Release pipeline:** immutable Linux artifact, manifest verification, preflight, atomic switch and health/rollback support.
+- [x] **Prototype E — Google legacy-layout migration profile:** preserves running service during migration planning/apply and backs up its unit.
+- [ ] **Prototype F — Prototype regression/runtime closeout:** verify role default-off/Hub-only enablement and bounded inventory/preflight behavior.
+- [ ] **Prototype G — Current four-VPS deployment closeout:** complete exact-version/commit rollout verification for current supported Linux VPS.
+- [ ] **Prototype H — Explicit node scope:** keep `mac-m5` excluded from Hub upgrade (`deploy_enabled=false`); keep Hub self-update separate from remote fleet rollout.
+
+#### P13.8.1 — Node enrollment and DeploymentProfile authorization
+- [ ] Define versioned DeploymentProfile bound to an existing registered node; include owner/tenant, `deploy_enabled`, purpose, adapter, channel and protected secret references.
+- [ ] Resolve nodes dynamically from Hub registry/federation; no duplicated resource inventory and no fixed node-ID allowlist.
+- [ ] Enforce Registered/Connected/Deployable separation and require explicit deploy authorization.
+**Acceptance:** any newly registered, compatible and explicitly authorized node can be added without code changes; merely connected, unregistered, unauthorized or `deploy_enabled=false` nodes fail closed; credentials never appear in profile/manifest/log.
+
+#### P13.8.2 — Transport/provider abstraction
+- [ ] Add authorized KDK Agent/control-channel and explicitly authorized SSH providers.
+- [ ] Resolve transport endpoint, host key and identity from trusted registration/secret references; do not accept caller-supplied arbitrary hostnames, shell fragments or SCP targets.
+**Acceptance:** same Deployment Core can operate over authorized providers; unknown/untrusted endpoints and transports fail before staging.
+
+#### P13.8.3 — Deployment Core lifecycle
+- [ ] Implement common lifecycle: resolve authorized target → preflight → prepare/stage → verify immutable Release + manifest/checksum → install → atomic switch → restart → exact health/version/commit check → rollback → audit.
+- [ ] Require automatic rollback on every post-switch health/version/commit failure and record secret-safe evidence.
+**Acceptance:** every platform and strategy follows the same lifecycle; failed activation restores the previous release and verifies the restored service; audit evidence is complete and secret-safe.
+
+#### P13.8.4 — Standard platform adapters
+- [ ] Implement reusable adapters by platform/service manager, initially Linux systemd and macOS launchd/LaunchAgent, plus Container Runtime where applicable.
+- [ ] Choose adapters from verified platform/runtime capability, never hard-coded hostnames.
+- [ ] Keep mac-m5 explicitly `deploy_enabled=false` / development purpose; generic macOS support must not make it a Hub upgrade target.
+**Acceptance:** any authorized compatible registered node uses a standard adapter without code changes; unsupported platforms fail closed; mac-m5 stays excluded.
+
+#### P13.8.5 — Generic Legacy npm/global migration
+- [ ] Generalize the Google-specific migration into a reusable npm/global legacy migration: discover global package path, Node executable, service user, systemd/launchd unit, working directory and external config/env paths.
+- [ ] Provide inspect/plan/apply, backup and rollback; express Google as a DeploymentProfile, not a core special case.
+- [ ] Keep identity, credentials, env, databases, logs and model caches outside Release artifacts.
+**Acceptance:** supported npm-global nodes migrate through the same generic workflow; plan is reviewable, apply reversible, and no sensitive/runtime state is embedded in Release.
+
+#### P13.8.6 — Tenant-scoped Custom Deployment Strategy
+- [ ] Let customers create a tenant-scoped, versioned strategy in KDK using standard Core/Adapter profile overrides and bounded lifecycle hooks.
+- [ ] Require validation/tests, sandboxing, declared permissions, secret references, audit and approval-to-enable.
+- [ ] Prevent custom strategies from bypassing node authorization, tenant isolation, artifact integrity, health gates, rollback or audit; do not expose arbitrary SSH/shell to the general deployer role.
+**Acceptance:** special environments derive from the standard deployment method; strategies are isolated per tenant and cannot weaken Core guarantees.
+
+#### P13.8.7 — Release channels and rollout control
+- [ ] Add Stable/Canary channels; support single-node canary then serial or bounded batch rollout.
+- [ ] Add health gates, automatic fail-stop, per-node deployment locks, safe stale-lock diagnosis/recovery and exact per-node version/commit reports.
+**Acceptance:** failed canary/batch pauses further rollout; same-node concurrent deployments serialize; stale locks are diagnosed/recovered safely; fleet state is auditable.
+
+#### P13.8.8 — Compatibility migration, security and integration acceptance
+- [ ] Migrate current four VPS hardcoded targets into registry/profile data and remove fixed-four-node code paths; keep Google as an ordinary profile using the generic npm migration.
+- [ ] Add integration/security tests for dynamic enrollment, auth, all providers/adapters, migration, custom strategies, rollback, tenant isolation and rollout failures.
+**Acceptance (overall P13.8):** (1) new registered+authorized compatible nodes need no code change; (2) unregistered/unauthorized/unsupported targets fail closed; (3) Connected never implies Deployable; (4) all special methods derive from standard Core/Adapters; (5) failures roll back; (6) tenant profiles/credentials are isolated; (7) mac-m5 is explicitly excluded; (8) no fixed four-node hardcoding remains.
+
+#### P14 entry gate
+
+P14 may not start until every P13.8.1–P13.8.8 task, acceptance criterion, regression/integration test and document is complete. P14 may consume deployed-node capability and placement evidence, but it must not build or backfill deployment-platform fundamentals.
+
 ---
 
 ## 6. P14 — Agent Execution Fabric
@@ -1176,30 +1250,14 @@ The recommended sequence is intentionally conservative:
 2. **P13.1 sandbox closeout — deferred.** At the user's direction, pause all P13.1 sandbox work until a Windows test environment is available. Keep the item and its Linux/security issues open; do not widen autonomous execution privileges while it is deferred.
 3. **P13.2–P13.6 observability closeout — proceed.** P13.2 log lifecycle is complete; continue with P13.3 tracing, then P13.4 metrics, P13.5 operations events and P13.6 guarded automation in order. In particular, finish trace propagation before enabling dynamic Agent delegation at scale.
 4. **P13.7 Node Capability Schema.** Establish the shared capability/evidence contract before Agent Task Contract and Workflow placement consume it.
-5. **P14 Agent Execution Fabric.** Start with Task Contract and bounded Runtime, then delegation, context and verification.
-6. **P15 Workflow Platform Core.** Extend the existing DAG engine with versioned definitions, artifacts and quality gates.
-7. **P16 Video Product Promotion MVP.** Use this real workload to validate Agent/Workflow integration and delivery quality.
-8. **P17 Workflow Catalog and authoring experience.** Productize the proven workflow format.
-9. **P18 governance and scale.** Expand only after evidence from real runs.
+5. **P13.8 Generic Node Deployment Platform.** Complete the full generic deployment platform (P13.8.1–P13.8.8, including the P14 entry gate) before any P14 work begins; the interim restricted-deployer prototype does not satisfy this gate.
+6. **P14 Agent Execution Fabric.** Start with Task Contract and bounded Runtime, then delegation, context and verification.
+7. **P15 Workflow Platform Core.** Extend the existing DAG engine with versioned definitions, artifacts and quality gates.
+8. **P16 Video Product Promotion MVP.** Use this real workload to validate Agent/Workflow integration and delivery quality.
+9. **P17 Workflow Catalog and authoring experience.** Productize the proven workflow format.
+10. **P18 governance and scale.** Expand only after evidence from real runs.
 
 A blocker in Windows or privileged Linux sandbox testing must remain visible. Where safe, independent read-only design and tests may proceed, but do not mark the blocked security item complete or enable a less-restricted execution profile as a workaround.
-
----
-
-### P13.8 — Restricted Network Operations and Fleet Deployer (P14 prerequisite)
-
-**Goal:** provide KDK with a bounded, auditable way to inspect and update its registered Linux VPS fleet from kdk-hub. This work is a prerequisite to P14 Agent Execution Fabric; do not start P14 until the P13.8 acceptance conditions below are met.
-
-- [x] **P13.8.1 — Restricted role contract:** add `ops/deployer` with `tool_worker`, `local_only`, `readonly_local_only`, `write_access: none`, deploy permission tier, no nested agents, one concurrent task and a fixed four-tool allowlist.
-- [x] **P13.8.2 — Fixed node and SSH trust registry:** register Shanghai, Nanjing, Tokyo and Google VPS; require BatchMode and strict host-key checking; use the existing GCE HostKeyAlias/known-hosts source for Google.
-- [x] **P13.8.3 — Safe operation tools:** add bounded node inventory, deployment preflight, explicit Google legacy-layout migration and confirmed release deployment tools. Do not expose arbitrary shell, SSH, SCP, user-selected services or filesystem writes.
-- [x] **P13.8.4 — Release pipeline support:** add Tokyo and Google to the official Linux release push script, add no-transfer preflight mode, run installer with non-interactive sudo and keep exact-version health/rollback behavior.
-- [x] **P13.8.5 — Google legacy-layout migration profile:** support the existing GCE OS Login service account and Node binary; preserve the currently running process during migration plan/apply and back up the old unit.
-- [ ] **P13.8.6 — Regression and runtime verification:** prove the role is disabled by default, can be enabled only by the kdk-hub user override, rejects arbitrary tools, and can perform a real read-only inventory/preflight.
-- [ ] **P13.8.7 — Deployment acceptance:** build, test, publish and install the release on kdk-hub; verify a canary and then the remaining registered Linux VPS nodes with exact health version/commit evidence.
-- [ ] **P13.8.8 — Fleet-scope boundary:** document and preserve separate deployment adapters for kdk-hub self-update and mac-m5 LaunchAgent updates; do not claim full six-node convergence until those adapters are tested and included.
-
-**Security boundary:** the initial role is hub-only by configuration, manages only the four registered Linux VPS nodes, and never receives arbitrary shell or OS-administration authority. The exact deployment confirmation is a safety guard; a proposal-scoped authenticated approval mechanism remains a future governance improvement.
 
 ---
 
@@ -1239,7 +1297,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P12.5 operations event center | Not started |
 | P12.6 guarded operations automation | Not started |
 | P13.7 Node Capability Schema and evidence model | Complete (2026-12-19) |
-| P13.8 Restricted Network Operations and Fleet Deployer | In progress (P14 prerequisite) |
+| P13.8 Generic Node Deployment Platform | In progress (P14 prerequisite) |
 | P14 Agent Execution Fabric | Not started |
 | P15 Workflow Platform Core | Not started |
 | P16 Video Product Promotion MVP | Not started |

@@ -2,6 +2,10 @@
 
 This document describes the restricted fleet-operations role introduced as the P13.8 prerequisite to P14.
 
+## Architecture status (v0.4.11)
+
+The current v0.4.11 `ops/deployer` role, its compiled-in `NODE_IDS`/`targets()` mappings and the Google legacy-layout migration are an **interim prototype for the fixed four Linux VPS nodes only** — not the target architecture. Do not extend this prototype by appending hard-coded hosts. P13.8 (Generic Node Deployment Platform) replaces it with a registry-driven Deployment Core, standard platform adapters and tenant-scoped custom deployment strategies, with node identity resolved from the Hub node registry via versioned DeploymentProfiles. Until that migration lands, the operational instructions below remain valid for the four current VPS nodes. Do not claim the planned P13.8 features (dynamic enrollment, transport abstraction, generic adapters, custom strategies, release channels) already exist.
+
 ## Scope
 
 The first release is a **kdk-hub-controlled Linux VPS operator**. It manages only these compiled-in nodes:
