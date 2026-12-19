@@ -769,7 +769,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 **Goal:** establish one canonical, versioned capability model used by Agent routing, Workflow placement, Worker readiness and fleet scheduling. Capability describes what a node can currently execute; it does not grant authorization.
 
 - [x] **P13.7.1 — Snapshot contract:** define the versioned `NodeCapabilitySnapshotV1` contract with node identity, schema version, producer/probe version, collection time, expiry/freshness, evidence source and per-capability verification state.
-- [ ] **P13.7.2 — Static and dynamic classes:** separate relatively static capabilities from dynamic observations. Static examples: OS, architecture, CPU model/count, installed runtimes, GPU devices, supported accelerator APIs, installed tools and versions, available Worker adapters, local model/backend declarations. Dynamic examples: available CPU/memory/GPU memory, queue/slot pressure, backend health, free storage, thermal/resource pressure and transient device availability.
+- [x] **P13.7.2 — Static and dynamic classes:** separate relatively static capabilities from dynamic observations. Static examples: OS, architecture, CPU model/count, installed runtimes, GPU devices, supported accelerator APIs, installed tools and versions, available Worker adapters, local model/backend declarations. Dynamic examples: available CPU/memory/GPU memory, queue/slot pressure, backend health, free storage, thermal/resource pressure and transient device availability.
 - [ ] **P13.7.3 — Namespaced typed keys and units:** use namespaced, typed capability keys and normalized units. Cover CPU/architecture, memory, GPU/accelerator, OS/runtime, model/backend, Worker/Role, executable/tool versions, storage, network policy, locality and trust-zone attributes.
 - [ ] **P13.7.4 — Evidence semantics:** represent evidence explicitly as `declared`, `probed`, `verified`, `unsupported` or `unknown`; include source, observed time and expiry. A declared capability must not be represented as runtime-verified.
 - [ ] **P13.7.5 — Requirement language:** define a query/requirement language with hard requirements and soft preferences. Hard requirements control eligibility; soft preferences rank only eligible candidates.
@@ -780,6 +780,16 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 - [ ] **P13.7.10 — Permission separation:** keep capability separate from permission: a GPU, tool, model or network capability does not grant an Agent permission to use it. Existing RoleRegistry, permission tiers, data policy and Sandbox enforcement remain authoritative.
 - [ ] **P13.7.11 — Deterministic matching:** add deterministic matching and explainability: eligible nodes, rejected candidates, hard requirement failures, unknown evidence, soft preference score and final selection reasons.
 - [ ] **P13.7.12 — Compatibility and security tests:** add schema compatibility, freshness, malformed telemetry, legacy peer, platform-specific probe and security regression tests across available nodes. Windows-specific evidence remains blocked until a Windows test node is available.
+
+#### P13.7.2 — Static inventory and dynamic observation separation
+
+**Implementation notes:** Added required `temporalClass: static | dynamic` to each capability fact. Static inventory facts can use up to the snapshot envelope maximum freshness (24 hours); dynamic observations have an independent maximum freshness of 5 minutes. The snapshot envelope and each fact are checked independently through `isNodeCapabilitySnapshotFresh` and `isNodeCapabilityFactFresh`: an expired queue-pressure, backend-health or free-memory observation no longer invalidates still-fresh static CPU/platform/runtime inventory, while consumers must reject the specific expired dynamic fact they intend to use. Both classes continue to carry evidence state/source/observation/expiry, and the validator rejects missing or invalid temporal classes and dynamic TTL overrun. Existing `NodeResourceProfile` and `NodeWorkerHealthProfile` were reviewed to align the distinction: platform/architecture, CPU model/core count, memory capacity, GPU presence and runtime/adapter declarations are static; load, free memory/storage, backend readiness/latency, worker slots/queues and role readiness are dynamic. This task adds classification semantics only; it does not create a duplicate resource inventory or add new probes.
+
+**Changed files:** `dispatcher/core/node-capabilities.ts`, `tests/unit/node-capabilities.test.ts`, and this roadmap.
+
+**Verification:** `npm run typecheck` passed; `npm run build` passed; focused NodeCapabilitySnapshot tests passed (9 tests); full `npm test` passed (458 aggregated cases: 456 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Distinguished slow-changing node inventory from short-lived runtime observations, with separate TTL enforcement and per-fact freshness checks.
 
 #### P13.7.1 — Versioned NodeCapabilitySnapshot contract
 

@@ -3,6 +3,7 @@ export const NODE_CAPABILITY_SNAPSHOT_SCHEMA_VERSION = 1 as const;
 export const MAX_NODE_CAPABILITY_FACTS = 512;
 export const MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
 export const MIN_NODE_CAPABILITY_SNAPSHOT_TTL_MS = 1_000;
+export const MAX_DYNAMIC_CAPABILITY_TTL_MS = 5 * 60 * 1000;
 
 export const NODE_CAPABILITY_EVIDENCE_STATES = ['declared', 'probed', 'verified', 'unsupported', 'unknown'] as const;
 export type NodeCapabilityEvidenceState = (typeof NODE_CAPABILITY_EVIDENCE_STATES)[number];
@@ -19,6 +20,7 @@ export const NODE_CAPABILITY_UNITS = [
 ] as const;
 export type NodeCapabilityUnit = (typeof NODE_CAPABILITY_UNITS)[number];
 
+export type NodeCapabilityTemporalClass = 'static' | 'dynamic';
 export type NodeCapabilityValue = string | number | boolean | string[];
 
 export interface NodeCapabilityEvidenceV1 {
@@ -32,6 +34,7 @@ export interface NodeCapabilityEvidenceV1 {
 export interface NodeCapabilityFactV1 {
   /** Namespaced key, for example `cpu.logical_cores` or `worker.adapter.pi_worker`. */
   key: string;
+  temporalClass: NodeCapabilityTemporalClass;
   value?: NodeCapabilityValue;
   unit?: NodeCapabilityUnit;
   evidence: NodeCapabilityEvidenceV1;
@@ -115,10 +118,11 @@ export function validateNodeCapabilitySnapshotV1(value: unknown): value is NodeC
   if (!Array.isArray(capabilities) || capabilities.length > MAX_NODE_CAPABILITY_FACTS) return false;
   const seen = new Set<string>();
   for (const factValue of capabilities) {
-    if (!isRecord(factValue) || !hasOnlyKeys(factValue, ['key', 'value', 'unit', 'evidence'])) return false;
+    if (!isRecord(factValue) || !hasOnlyKeys(factValue, ['key', 'temporalClass', 'value', 'unit', 'evidence'])) return false;
     const key = factValue['key'];
     if (typeof key !== 'string' || !SAFE_CAPABILITY_KEY.test(key) || seen.has(key)) return false;
     seen.add(key);
+    if (factValue['temporalClass'] !== 'static' && factValue['temporalClass'] !== 'dynamic') return false;
     if (factValue['unit'] !== undefined && (typeof factValue['unit'] !== 'string' || !UNIT_SET.has(factValue['unit']))) return false;
 
     const evidence = factValue['evidence'];
@@ -129,6 +133,9 @@ export function validateNodeCapabilitySnapshotV1(value: unknown): value is NodeC
     const observedMs = Date.parse(evidence['observedAt']);
     const evidenceExpiryMs = Date.parse(evidence['expiresAt']);
     if (observedMs > collectedMs || evidenceExpiryMs <= observedMs || evidenceExpiryMs > expiresMs) return false;
+    const maxFactTtl = factValue['temporalClass'] === 'dynamic'
+      ? MAX_DYNAMIC_CAPABILITY_TTL_MS : MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS;
+    if (evidenceExpiryMs - observedMs > maxFactTtl) return false;
     if (evidence['reasonCode'] !== undefined
       && (typeof evidence['reasonCode'] !== 'string' || !SAFE_REASON_CODE.test(evidence['reasonCode']))) return false;
 
@@ -142,9 +149,15 @@ export function validateNodeCapabilitySnapshotV1(value: unknown): value is NodeC
   return true;
 }
 
-/** Returns false for expired snapshots; malformed snapshots are never treated as fresh. */
+/** Checks the snapshot envelope only; individual capability facts have independent freshness windows. */
 export function isNodeCapabilitySnapshotFresh(value: unknown, now = Date.now()): value is NodeCapabilitySnapshotV1 {
   if (!Number.isFinite(now) || !validateNodeCapabilitySnapshotV1(value)) return false;
-  if (now < Date.parse(value.collectedAt) || now >= Date.parse(value.expiresAt)) return false;
-  return value.capabilities.every((fact) => now < Date.parse(fact.evidence.expiresAt));
+  return now >= Date.parse(value.collectedAt) && now < Date.parse(value.expiresAt);
+}
+
+/** A fresh snapshot may contain stale dynamic observations; consumers must check each fact they use. */
+export function isNodeCapabilityFactFresh(value: unknown, key: string, now = Date.now()): boolean {
+  if (!isNodeCapabilitySnapshotFresh(value, now) || typeof key !== 'string') return false;
+  const fact = value.capabilities.find((item) => item.key === key);
+  return Boolean(fact && now >= Date.parse(fact.evidence.observedAt) && now < Date.parse(fact.evidence.expiresAt));
 }
