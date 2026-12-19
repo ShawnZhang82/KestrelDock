@@ -9,6 +9,12 @@ import {
   createSystemOperationsEvent, normalizeTaskEvent, validateOperationsEventV1,
   type NewSystemOperationsEventInput, type OperationsEventQuery, type OperationsEventV1, type StoredOperationsEvent,
 } from './operations-events.js';
+import {
+  OPERATIONS_INCIDENT_RESOLUTION_CODES, OPERATIONS_INCIDENT_STATUSES,
+  classifyOperationsIncidentEvent, operationsIncidentSeverityMax, validateOperationsIncidentV1,
+  type OperationsIncidentEvidence, type OperationsIncidentQuery, type OperationsIncidentResolutionCode,
+  type OperationsIncidentV1, type StoredOperationsIncident,
+} from './operations-incidents.js';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -493,6 +499,42 @@ export class StateStore {
           UPDATE operations_event_state SET event_count = event_count - 1 WHERE id = 1;
         END;
 
+      CREATE TABLE IF NOT EXISTS operations_incidents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        incident_key TEXT NOT NULL,
+        title_code TEXT NOT NULL,
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        status TEXT NOT NULL,
+        resource_kind TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        run_id TEXT NOT NULL DEFAULT '',
+        node_id TEXT NOT NULL,
+        trace_id TEXT,
+        correlation_id TEXT,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        occurrence_count INTEGER NOT NULL CHECK (occurrence_count >= 1),
+        acknowledged_at TEXT,
+        acknowledged_by TEXT,
+        resolved_at TEXT,
+        resolved_by TEXT,
+        resolution_code TEXT,
+        first_event_key TEXT NOT NULL,
+        last_event_key TEXT NOT NULL,
+        evidence_json TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_incidents_active_key
+        ON operations_incidents(incident_key) WHERE status IN ('open', 'acknowledged');
+      CREATE INDEX IF NOT EXISTS idx_operations_incidents_status_id ON operations_incidents(status, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_incidents_category_status ON operations_incidents(category, status, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_incidents_severity_status ON operations_incidents(severity, status, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_incidents_resource ON operations_incidents(resource_kind, resource_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_incidents_run ON operations_incidents(run_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_operations_incidents_node ON operations_incidents(node_id, id DESC);
+      CREATE TABLE IF NOT EXISTS operations_incident_state (id INTEGER PRIMARY KEY CHECK (id = 1), backfill_complete INTEGER NOT NULL DEFAULT 0);
+      INSERT OR IGNORE INTO operations_incident_state (id, backfill_complete) VALUES (1, 0);
+
       CREATE TABLE IF NOT EXISTS metric_samples (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         schema_version INTEGER NOT NULL,
@@ -630,6 +672,7 @@ export class StateStore {
     );
     // Retention is enforced on startup and every metric write; legacy task metrics remain untouched.
     this.pruneMetricSamples(Date.now());
+    this.backfillOperationsIncidents();
     this.backfillOperationsEvents();
     this.pruneOperationsEvents(Date.now());
   }
@@ -1338,8 +1381,11 @@ export class StateStore {
       JSON.stringify(validated.relatedResources), JSON.stringify(validated.details), JSON.stringify(validated),
     );
     const inserted = Number(result.changes) > 0;
-    if (inserted) this.db.prepare('UPDATE operations_event_state SET next_source_event_id = MAX(next_source_event_id, ?) WHERE id = 1')
-      .run(validated.sourceEventId + 1);
+    if (inserted) {
+      this.db.prepare('UPDATE operations_event_state SET next_source_event_id = MAX(next_source_event_id, ?) WHERE id = 1')
+        .run(validated.sourceEventId + 1);
+      this.applyOperationsIncidentEvent(validated);
+    }
     return inserted;
   }
 
@@ -1410,6 +1456,26 @@ export class StateStore {
     }
   }
 
+  private backfillOperationsIncidents(): void {
+    const state = this.db.prepare('SELECT backfill_complete FROM operations_incident_state WHERE id = 1').get() as { backfill_complete: number } | undefined;
+    if (state?.backfill_complete === 1) return;
+    const rows = this.db.prepare('SELECT id, event_json FROM operations_events ORDER BY id ASC').all() as unknown as Array<{ id: number; event_json: string }>;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of rows) {
+        try {
+          const event = validateOperationsEventV1(JSON.parse(row.event_json));
+          if (event) this.applyOperationsIncidentEvent(event);
+        } catch { /* malformed legacy rows are skipped; event journal remains canonical */ }
+      }
+      this.db.prepare('UPDATE operations_incident_state SET backfill_complete = 1 WHERE id = 1').run();
+      this.db.exec('COMMIT');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
+      throw error;
+    }
+  }
+
   private backfillOperationsEvents(): void {
     const state = this.db.prepare('SELECT backfill_complete FROM operations_event_state WHERE id = 1').get() as { backfill_complete: number } | undefined;
     if (state?.backfill_complete === 1) return;
@@ -1452,6 +1518,210 @@ export class StateStore {
     const event = validateOperationsEventV1(JSON.parse(row.event_json));
     if (!event) throw new Error(`Stored operations event ${row.id} failed schema validation`);
     return { id: Number(row.id), event };
+  }
+
+  private incidentEvidence(event: OperationsEventV1): OperationsIncidentEvidence {
+    return {
+      eventKey: event.eventKey,
+      eventType: event.eventType,
+      summaryCode: event.summaryCode,
+      severity: event.severity,
+      occurredAt: event.occurredAt,
+      details: { ...event.details },
+    };
+  }
+
+  private appendIncidentEvidence(existingJson: string, event: OperationsEventV1): string {
+    let evidence: OperationsIncidentEvidence[] = [];
+    try {
+      const parsed = JSON.parse(existingJson) as unknown;
+      if (Array.isArray(parsed)) evidence = parsed as OperationsIncidentEvidence[];
+    } catch { /* corrupted evidence is replaced with the current validated snapshot */ }
+    return JSON.stringify([...evidence, this.incidentEvidence(event)].slice(-10));
+  }
+
+  private applyOperationsIncidentEvent(event: OperationsEventV1): void {
+    const action = classifyOperationsIncidentEvent(event);
+    if (!action) return;
+    const active = this.db.prepare(`
+      SELECT * FROM operations_incidents
+      WHERE incident_key = ? AND status IN ('open', 'acknowledged')
+      ORDER BY id DESC LIMIT 1
+    `).get(action.incidentKey) as Record<string, unknown> | undefined;
+    if (action.action === 'resolve') {
+      if (!active) return;
+      const evidenceJson = this.appendIncidentEvidence(String(active['evidence_json']), event);
+      const previousLastSeen = String(active['last_seen_at']);
+      const lastSeenAt = Date.parse(event.occurredAt) >= Date.parse(previousLastSeen) ? event.occurredAt : previousLastSeen;
+      this.db.prepare(`
+        UPDATE operations_incidents SET status = 'resolved', resolved_at = ?, resolved_by = 'system',
+          resolution_code = ?, last_seen_at = ?, occurrence_count = occurrence_count + 1,
+          last_event_key = ?, evidence_json = ?, trace_id = COALESCE(?, trace_id),
+          correlation_id = COALESCE(?, correlation_id)
+        WHERE id = ?
+      `).run(lastSeenAt, action.resolutionCode, lastSeenAt, event.eventKey, evidenceJson,
+        event.traceId ?? null, event.correlationId ?? null, Number(active['id']));
+      return;
+    }
+    if (active) {
+      const evidenceJson = this.appendIncidentEvidence(String(active['evidence_json']), event);
+      const previousLastSeen = String(active['last_seen_at']);
+      const lastSeenAt = Date.parse(event.occurredAt) >= Date.parse(previousLastSeen) ? event.occurredAt : previousLastSeen;
+      const severity = operationsIncidentSeverityMax(String(active['severity']) as OperationsEventV1['severity'], action.severity);
+      this.db.prepare(`
+        UPDATE operations_incidents SET severity = ?, last_seen_at = ?, occurrence_count = occurrence_count + 1,
+          last_event_key = ?, evidence_json = ?, trace_id = COALESCE(?, trace_id),
+          correlation_id = COALESCE(?, correlation_id)
+        WHERE id = ?
+      `).run(severity, lastSeenAt, event.eventKey, evidenceJson, event.traceId ?? null,
+        event.correlationId ?? null, Number(active['id']));
+      return;
+    }
+    const evidenceJson = JSON.stringify([this.incidentEvidence(event)]);
+    this.db.prepare(`
+      INSERT INTO operations_incidents (
+        incident_key, title_code, category, severity, status, resource_kind, resource_id,
+        run_id, node_id, trace_id, correlation_id, first_seen_at, last_seen_at,
+        occurrence_count, first_event_key, last_event_key, evidence_json
+      ) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+    `).run(
+      action.incidentKey, action.titleCode, action.category, action.severity,
+      action.resource.kind, action.resource.id, action.runId ?? '', action.nodeId,
+      action.traceId ?? null, action.correlationId ?? null, event.occurredAt, event.occurredAt,
+      event.eventKey, event.eventKey, evidenceJson,
+    );
+  }
+
+  private parseOperationsIncidentRow(row: Record<string, unknown>): OperationsIncidentV1 {
+    const value = {
+      schemaVersion: 1,
+      id: Number(row['id']),
+      incidentKey: row['incident_key'],
+      titleCode: row['title_code'],
+      category: row['category'],
+      severity: row['severity'],
+      status: row['status'],
+      resource: { kind: row['resource_kind'], id: row['resource_id'] },
+      ...(row['run_id'] ? { runId: row['run_id'] } : {}),
+      nodeId: row['node_id'],
+      ...(row['trace_id'] ? { traceId: row['trace_id'] } : {}),
+      ...(row['correlation_id'] ? { correlationId: row['correlation_id'] } : {}),
+      firstSeenAt: row['first_seen_at'],
+      lastSeenAt: row['last_seen_at'],
+      occurrenceCount: Number(row['occurrence_count']),
+      ...(row['acknowledged_at'] ? { acknowledgedAt: row['acknowledged_at'] } : {}),
+      ...(row['acknowledged_by'] ? { acknowledgedBy: row['acknowledged_by'] } : {}),
+      ...(row['resolved_at'] ? { resolvedAt: row['resolved_at'] } : {}),
+      ...(row['resolved_by'] ? { resolvedBy: row['resolved_by'] } : {}),
+      ...(row['resolution_code'] ? { resolutionCode: row['resolution_code'] } : {}),
+      firstEventKey: row['first_event_key'],
+      lastEventKey: row['last_event_key'],
+      evidence: JSON.parse(String(row['evidence_json'])) as unknown,
+    };
+    const incident = validateOperationsIncidentV1(value);
+    if (!incident) throw new Error(`Stored operations incident ${String(row['id'])} failed schema validation`);
+    return incident;
+  }
+
+  public getOperationsIncident(id: number): OperationsIncidentV1 | null {
+    if (!Number.isSafeInteger(id) || id < 1) throw new RangeError('Operations incident id must be a positive safe integer');
+    const row = this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? this.parseOperationsIncidentRow(row) : null;
+  }
+
+  public listOperationsIncidents(query: OperationsIncidentQuery = {}): { items: StoredOperationsIncident[]; nextAfterId: number; hasMore: boolean } {
+    const limit = query.limit ?? 100;
+    const afterId = query.afterId ?? 0;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('Operations incident limit must be from 1 to 500');
+    if (!Number.isSafeInteger(afterId) || afterId < 0) throw new RangeError('Operations incident afterId must be a non-negative safe integer');
+    const clauses = ['id > ?'];
+    const params: Array<string | number> = [afterId];
+    const enumFilters: Array<[keyof OperationsIncidentQuery, readonly string[], string]> = [
+      ['status', OPERATIONS_INCIDENT_STATUSES, 'status'],
+      ['category', OPERATIONS_EVENT_CATEGORIES, 'category'],
+      ['severity', OPERATIONS_EVENT_SEVERITIES, 'severity'],
+      ['resourceKind', OPERATIONS_RESOURCE_KINDS, 'resource_kind'],
+    ];
+    for (const [key, allowed, column] of enumFilters) {
+      const value = query[key];
+      if (value !== undefined) {
+        if (typeof value !== 'string' || !allowed.includes(value)) throw new RangeError(`Invalid operations incident ${key}`);
+        clauses.push(`${column} = ?`); params.push(value);
+      }
+    }
+    const idFilters: Array<[keyof OperationsIncidentQuery, string]> = [
+      ['resourceId', 'resource_id'], ['runId', 'run_id'], ['nodeId', 'node_id'],
+    ];
+    for (const [key, column] of idFilters) {
+      const value = query[key];
+      if (value !== undefined) {
+        if (typeof value !== 'string' || !OPERATIONS_EVENT_SAFE_ID.test(value)) throw new RangeError(`Invalid operations incident ${key}`);
+        clauses.push(`${column} = ?`); params.push(value);
+      }
+    }
+    const rows = this.db.prepare(`
+      SELECT * FROM operations_incidents WHERE ${clauses.join(' AND ')} ORDER BY id ASC LIMIT ?
+    `).all(...params, limit + 1) as unknown as Array<Record<string, unknown>>;
+    const hasMore = rows.length > limit;
+    const items = rows.slice(0, limit).map((row) => ({ id: Number(row['id']), incident: this.parseOperationsIncidentRow(row) }));
+    return { items, nextAfterId: items.at(-1)?.id ?? afterId, hasMore };
+  }
+
+  public acknowledgeOperationsIncident(id: number, actorId: string, at = new Date().toISOString()): OperationsIncidentV1 {
+    if (!Number.isSafeInteger(id) || id < 1 || !OPERATIONS_EVENT_SAFE_ID.test(actorId)
+      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(at) || !Number.isFinite(Date.parse(at))) {
+      throw new RangeError('Invalid operations incident acknowledgement');
+    }
+    this.db.exec('SAVEPOINT acknowledge_operations_incident');
+    try {
+      const row = this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+      if (!row) throw new Error('Operations incident not found');
+      if (row['status'] === 'resolved') throw new Error('Resolved operations incidents cannot be acknowledged');
+      if (row['status'] === 'open') {
+        this.db.prepare(`UPDATE operations_incidents SET status = 'acknowledged', acknowledged_at = ?, acknowledged_by = ? WHERE id = ?`)
+          .run(at, actorId, id);
+      }
+      this.db.exec('RELEASE SAVEPOINT acknowledge_operations_incident');
+      const incident = this.getOperationsIncident(id);
+      if (!incident) throw new Error('Operations incident disappeared after acknowledgement');
+      return incident;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK TO SAVEPOINT acknowledge_operations_incident'); } catch { /* savepoint may already be rolled back */ }
+      try { this.db.exec('RELEASE SAVEPOINT acknowledge_operations_incident'); } catch { /* savepoint may already be released */ }
+      throw error;
+    }
+  }
+
+  public resolveOperationsIncident(
+    id: number,
+    actorId: string,
+    resolutionCode: OperationsIncidentResolutionCode,
+    at = new Date().toISOString(),
+  ): OperationsIncidentV1 {
+    if (!Number.isSafeInteger(id) || id < 1 || !OPERATIONS_EVENT_SAFE_ID.test(actorId)
+      || !OPERATIONS_INCIDENT_RESOLUTION_CODES.includes(resolutionCode)
+      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(at) || !Number.isFinite(Date.parse(at))) {
+      throw new RangeError('Invalid operations incident resolution');
+    }
+    this.db.exec('SAVEPOINT resolve_operations_incident');
+    try {
+      const row = this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+      if (!row) throw new Error('Operations incident not found');
+      if (row['status'] === 'resolved') {
+        if (row['resolution_code'] !== resolutionCode) throw new Error('Operations incident is already resolved with a different resolution');
+      } else {
+        this.db.prepare(`UPDATE operations_incidents SET status = 'resolved', resolved_at = ?, resolved_by = ?, resolution_code = ? WHERE id = ?`)
+          .run(at, actorId, resolutionCode, id);
+      }
+      this.db.exec('RELEASE SAVEPOINT resolve_operations_incident');
+      const incident = this.getOperationsIncident(id);
+      if (!incident) throw new Error('Operations incident disappeared after resolution');
+      return incident;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK TO SAVEPOINT resolve_operations_incident'); } catch { /* savepoint may already be rolled back */ }
+      try { this.db.exec('RELEASE SAVEPOINT resolve_operations_incident'); } catch { /* savepoint may already be released */ }
+      throw error;
+    }
   }
 
   public getOperationsEventCount(): number {

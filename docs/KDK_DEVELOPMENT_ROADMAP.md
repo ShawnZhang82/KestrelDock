@@ -625,6 +625,24 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 **Changelog:** Added persistent, transition-based backend availability and recovery events with restart-aware deduplication.
 
+#### P13.5.6 — Incident deduplication and lifecycle
+
+- [x] Add a versioned incident contract with open/acknowledged/resolved states, severity, stable dedupe key, resource/run/trace links and bounded evidence snapshots.
+- [x] Convert selected task failure, validation, retry exhaustion, SSRF, node health and backend availability events into incidents; informational/admin events do not create incidents.
+- [x] Deduplicate active incidents by resource/rule key, increment occurrence counts, escalate severity and retain the latest ten allowlisted evidence snapshots.
+- [x] Auto-resolve task execution incidents on task success and node/backend health incidents on recovery; a later recurrence opens a new incident generation.
+- [x] Add idempotent acknowledge and strict manual resolve operations with actor IDs and enumerated resolution codes.
+- [x] Rebuild incident projections once from the durable operations-event journal when upgrading an existing database.
+- [x] Add bounded incident filters and ID-cursor pagination.
+
+**Implementation notes:** event-to-incident rules are explicit and conservative. Policy denials and administrative node toggles are not incidents by default; SSRF blocks are critical incidents. Evidence stores sanitized event snapshots rather than raw logs or exception text.
+
+**Changed files:** `dispatcher/core/operations-incidents.ts`, `dispatcher/core/state-store.ts`, `tests/unit/operations-incidents.test.ts`, `tests/unit/state-store-operations-incidents.test.ts`, and this roadmap.
+
+**Verification:** `npm run build` passed; `npm run typecheck` passed; focused incident policy and StateStore lifecycle suites passed (8 tests); full `npm test` passed (408 aggregated cases: 406 passed, 0 failed, 2 skipped); `git diff --check` passed.
+
+**Changelog:** Added deduplicated incident creation, severity escalation, evidence retention, automatic recovery, operator acknowledgement and resolution workflows.
+
 ### P13.6 — Complete P12.6 guarded operations automation
 
 - [ ] Add diagnostic bundle generation with secret redaction and bounded size.
