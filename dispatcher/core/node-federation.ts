@@ -645,6 +645,12 @@ export class NodeFederationManager {
     return this.getNodeCircuitState(nodeId, nowMs);
   }
 
+  public resetNodeCircuit(nodeId: string): NodeCircuitBreakerSnapshot {
+    this.circuits.delete(nodeId);
+    this.probeCache.delete(nodeId);
+    return this.getNodeCircuitState(nodeId);
+  }
+
   public setOperationsEventSink(sink?: (event: NewSystemOperationsEventInput) => void): void {
     this.operationsEventSink = sink;
   }

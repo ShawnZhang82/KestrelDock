@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { loadConfig } from '../../dispatcher/core/config.js';
+import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
+import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
+import { StateStore } from '../../dispatcher/core/state-store.js';
+import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
+import { ProAgentExecutionFabric } from '../../dispatcher/pro/agent-execution-fabric.js';
+import { ProWorkflowPlatformEngine } from '../../dispatcher/pro/workflow-platform-engine.js';
+import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
+
+const PROJECT_ROOT = path.resolve(process.cwd());
+
+describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workflow Studio, Node Ops, Session Hub)', () => {
+  let tmpDir = '';
+  let prevAgentsFile: string | undefined;
+  let dispatcher: KestrelDockDispatcher | null = null;
+  let web: KestrelDockWebServer | null = null;
+
+  afterEach(async () => {
+    await web?.close();
+    web = null;
+    dispatcher?.shutdown();
+    dispatcher = null;
+    if (prevAgentsFile === undefined) delete process.env['KESTRELDOCK_AGENTS_FILE'];
+    else process.env['KESTRELDOCK_AGENTS_FILE'] = prevAgentsFile;
+    if (tmpDir) {
+      await fsp.rm(tmpDir, { recursive: true, force: true });
+      tmpDir = '';
+    }
+  });
+
+  async function setup(allowRemote: boolean) {
+    tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-p18-cpv2-'));
+    prevAgentsFile = process.env['KESTRELDOCK_AGENTS_FILE'];
+    process.env['KESTRELDOCK_AGENTS_FILE'] = path.join(tmpDir, 'agents.yaml');
+
+    const baseConfig = loadConfig({ projectRoot: PROJECT_ROOT });
+    const paths = {
+      ...baseConfig.paths,
+      userDataDir: tmpDir,
+      runsDir: path.join(tmpDir, 'runs'),
+      workspacesDir: path.join(tmpDir, 'workspaces'),
+      outputsDir: path.join(tmpDir, 'outputs'),
+      conversationsDir: path.join(tmpDir, 'conversations'),
+      projectsDir: path.join(tmpDir, 'projects'),
+      projectsFile: path.join(tmpDir, 'projects.yaml'),
+      nodesFile: path.join(tmpDir, 'nodes.yaml'),
+      gatewayFile: path.join(tmpDir, 'gateway.yaml'),
+      backendsFile: path.join(tmpDir, 'backends.yaml'),
+      sqliteDb: path.join(tmpDir, 'state.sqlite'),
+    };
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseConfig,
+          paths,
+          security: {
+            ...baseConfig.security,
+            allowedWorkspaces: [PROJECT_ROOT, tmpDir],
+          },
+        },
+        stateStore: new StateStore(paths.sqliteDb, paths.runsDir, {
+          outputsDir: paths.outputsDir,
+          conversationsDir: paths.conversationsDir,
+        }),
+        platform: createGenericPlatformProvider(),
+        executionFabric: new ProAgentExecutionFabric(),
+        workflowPlatform: new ProWorkflowPlatformEngine(),
+      },
+    );
+    await dispatcher.init();
+    web = new KestrelDockWebServer(dispatcher, { host: '127.0.0.1', port: 0, allowRemote });
+    const baseUrl = (await web.start()).url;
+    return { paths, baseUrl };
+  }
+
+  it('serves modular Dashboard v2 HTML with valid JS, Agent/Workflow Studio APIs, Node Circuit Reset & Sync Plan, and Session Hub lifecycle', async () => {
+    const { baseUrl } = await setup(false);
+
+    // Phase 0: Modular Dashboard UI markup & syntax compilation
+    const htmlRes = await fetch(baseUrl);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    for (const marker of [
+      'id="navSessions"',
+      'id="navWorkflows"',
+      'id="sessionsView"',
+      'id="workflowsView"',
+      'id="agentsTabStudio"',
+      'id="agentsTabRoute"',
+      'id="nodesFleetOpsPanel"',
+    ]) {
+      assert.ok(html.includes(marker), `Dashboard HTML must contain ${marker}`);
+    }
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch?.[1]);
+    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
+
+    // Phase 1a: Agent Studio PUT /api/agents/:id + DELETE /api/agents/:id
+    const upsertRes = await fetch(`${baseUrl}/api/agents/custom_ops_helper`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role: 'general/tool_runner',
+        version: '1.0.0',
+        owner: 'local',
+        description: 'Custom ops helper',
+      }),
+    });
+    assert.equal(upsertRes.status, 200);
+    const upserted = (await upsertRes.json()) as { agent: { id: string; role: string } };
+    assert.equal(upserted.agent.id, 'custom_ops_helper');
+    assert.equal(upserted.agent.role, 'general/tool_runner');
+
+    const badDeleteBuiltin = await fetch(`${baseUrl}/api/agents/builtin%3Ageneral%2Ftool_runner`, {
+      method: 'DELETE',
+    });
+    assert.equal(badDeleteBuiltin.status, 400);
+
+    const delCustom = await fetch(`${baseUrl}/api/agents/custom_ops_helper`, { method: 'DELETE' });
+    assert.equal(delCustom.status, 200);
+
+    // Phase 1b: Workflow Studio templates + validate + draft + publish
+    const tplRes = await fetch(`${baseUrl}/api/workflows/templates`);
+    assert.equal(tplRes.status, 200);
+    const tplBody = (await tplRes.json()) as {
+      templates: Array<{ id: string; version: string; definition: Record<string, unknown> }>;
+    };
+    assert.ok(tplBody.templates.length >= 3);
+    const firstTpl = tplBody.templates[0]!;
+    const valRes = await fetch(`${baseUrl}/api/workflows/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ definition: firstTpl.definition }),
+    });
+    assert.equal(valRes.status, 200);
+    const valJson = (await valRes.json()) as { validation: { ok: boolean } };
+    assert.equal(valJson.validation.ok, true);
+
+    const draftRes = await fetch(`${baseUrl}/api/workflows/${encodeURIComponent(firstTpl.id)}/drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: firstTpl.version, definition: firstTpl.definition }),
+    });
+    assert.equal(draftRes.status, 201);
+    const valVerRes = await fetch(
+      `${baseUrl}/api/workflows/${encodeURIComponent(firstTpl.id)}/versions/${encodeURIComponent(firstTpl.version)}/validate`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    assert.equal(valVerRes.status, 200);
+    const pubRes = await fetch(
+      `${baseUrl}/api/workflows/${encodeURIComponent(firstTpl.id)}/versions/${encodeURIComponent(firstTpl.version)}/publish`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    assert.equal(pubRes.status, 200);
+
+    // Phase 2: Node circuit reset + dry-run fleet sync plan
+    await dispatcher!.nodeFederation.saveNode({
+      id: 'worker-a',
+      title: 'Worker A',
+      url: 'http://127.0.0.1:1',
+      trust_zone: 'private_lan',
+      allow_private_http: true,
+    });
+    await dispatcher!.nodeFederation.saveNode({
+      id: 'mac-m5',
+      title: 'Mac Dev',
+      url: 'http://127.0.0.1:2',
+      trust_zone: 'private_lan',
+      allow_private_http: true,
+      enabled: false,
+    });
+    dispatcher!.nodeFederation.recordNodeFailure('worker-a', 'econnrefused');
+    dispatcher!.nodeFederation.recordNodeFailure('worker-a', 'econnrefused');
+    dispatcher!.nodeFederation.recordNodeFailure('worker-a', 'econnrefused');
+    assert.equal(dispatcher!.nodeFederation.getNodeCircuitState('worker-a').state, 'open');
+
+    const resetRes = await fetch(`${baseUrl}/api/nodes/worker-a/circuit-reset`, { method: 'POST' });
+    assert.equal(resetRes.status, 200);
+    const resetBody = (await resetRes.json()) as { circuit: { state: string; consecutiveFailures: number } };
+    assert.equal(resetBody.circuit.state, 'closed');
+    assert.equal(resetBody.circuit.consecutiveFailures, 0);
+    assert.equal((await fetch(`${baseUrl}/api/nodes/unknown-node/circuit-reset`, { method: 'POST' })).status, 404);
+
+    const planRes = await fetch(`${baseUrl}/api/fleet/sync/plan`);
+    assert.equal(planRes.status, 200);
+    const planBody = (await planRes.json()) as {
+      mode: string;
+      plan: { targets: Array<{ node_id: string }>; skipped: Array<{ node_id: string }> };
+    };
+    assert.equal(planBody.mode, 'dry_run');
+    assert.ok(planBody.plan.targets.some((t) => t.node_id === 'worker-a'));
+    assert.ok(planBody.plan.skipped.some((s) => s.node_id === 'mac-m5'));
+
+    // Phase 3: Session Hub create -> patch -> dispatch -> timeline -> promote -> delete
+    const createSess = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Daily Research Chat', client_id: 'gemini-web', tags: ['daily'] }),
+    });
+    assert.equal(createSess.status, 201);
+    const created = (await createSess.json()) as { session: { sessionId: string; workMode: string } };
+    const sid = created.session.sessionId;
+    assert.equal(created.session.workMode, 'session');
+
+    const patchSess = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sid)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pinned: true, title: 'Daily Research Chat (Pinned)' }),
+    });
+    assert.equal(patchSess.status, 200);
+
+    const dispRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sid)}/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role: 'general/tool_runner',
+        task: 'Snapshot workspace repository',
+        inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+        wait_seconds: 5,
+      }),
+    });
+    assert.equal(dispRes.status, 202);
+    const dispBody = (await dispRes.json()) as { task: { run_id: string } };
+    assert.ok(dispBody.task.run_id);
+
+    const tlRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sid)}/timeline`);
+    assert.equal(tlRes.status, 200);
+    const tlBody = (await tlRes.json()) as {
+      session: { pinned: boolean; taskCount: number };
+      turns: Array<{ runId: string }>;
+    };
+    assert.equal(tlBody.session.pinned, true);
+    assert.equal(tlBody.session.taskCount, 1);
+    assert.equal(tlBody.turns.length, 1);
+    assert.equal(tlBody.turns[0]?.runId, dispBody.task.run_id);
+
+    const promoRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sid)}/promote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Research Project Alpha' }),
+    });
+    assert.equal(promoRes.status, 200);
+    const promoBody = (await promoRes.json()) as {
+      session: { workMode: string; projectId: string | null };
+      project: { id: string };
+    };
+    assert.equal(promoBody.session.workMode, 'project');
+    assert.equal(promoBody.session.projectId, promoBody.project.id);
+
+    const delSess = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' });
+    assert.equal(delSess.status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sid)}`)).status, 404);
+  });
+
+  it('enforces tenant isolation on /api/sessions and platform-operator ACL on agent/node ops when allowRemote=true', async () => {
+    const { paths, baseUrl } = await setup(true);
+    const authStore = new GatewayAuthStore(paths.gatewayFile);
+    const masterToken = authStore.rotateMasterToken().master_token;
+    const cA = authStore.createOAuthClient({ name: 'tenant-a', readOnly: false, tenantId: 'tenant-a' });
+    const cB = authStore.createOAuthClient({ name: 'tenant-b', readOnly: false, tenantId: 'tenant-b' });
+    const tokA = authStore.issueAccessToken({ clientId: cA.client_id, readOnly: false, tenantId: 'tenant-a' }).access_token;
+    const tokB = authStore.issueAccessToken({ clientId: cB.client_id, readOnly: false, tenantId: 'tenant-b' }).access_token;
+
+    // Unauthenticated rejected
+    assert.equal((await fetch(`${baseUrl}/api/sessions`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/fleet/sync/plan`)).status, 401);
+
+    // Tenant A creates a session; Tenant B cannot read or mutate it (404)
+    const createdRes = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokA}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Tenant A Private Session' }),
+    });
+    assert.equal(createdRes.status, 201);
+    const { session } = (await createdRes.json()) as { session: { sessionId: string } };
+    assert.equal(
+      (await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(session.sessionId)}`, {
+        headers: { Authorization: `Bearer ${tokA}` },
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(session.sessionId)}`, {
+        headers: { Authorization: `Bearer ${tokB}` },
+      })).status,
+      404,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(session.sessionId)}/timeline`, {
+        headers: { Authorization: `Bearer ${tokB}` },
+      })).status,
+      404,
+    );
+
+    // Platform-only Agent / Node Ops routes reject non-operator tenant tokens (403) and allow master (200)
+    assert.equal(
+      (await fetch(`${baseUrl}/api/fleet/sync/plan`, { headers: { Authorization: `Bearer ${tokA}` } })).status,
+      403,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/agents/custom.forbidden`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${tokA}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'general/tool_runner' }),
+      })).status,
+      403,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/fleet/sync/plan`, { headers: { Authorization: `Bearer ${masterToken}` } })).status,
+      200,
+    );
+  });
+});

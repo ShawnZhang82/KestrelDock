@@ -181,6 +181,18 @@ function isTenantScopedApiPath(method: string, pathname: string): boolean {
   if (/^\/api\/workflow-artifacts\/[^/]+\/lineage$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
+  if (pathname === '/api/sessions') {
+    return ['GET', 'HEAD', 'POST'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/sessions\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PATCH', 'DELETE'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/sessions\/[^/]+\/timeline$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/sessions\/[^/]+\/(?:dispatch|promote)$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
   return TENANT_SCOPED_API_PATHS.some((pattern) => pattern.test(pathname));
 }
 
@@ -572,6 +584,14 @@ export class KestrelDockWebServer {
         const forceRefresh = url.searchParams.get('refresh') !== '0';
         const report = await this.dispatcher.verifyFleetHealth({ forceRefresh });
         sendJson(res, 200, report);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/fleet/sync/plan') {
+        const ref = url.searchParams.get('ref') || 'HEAD';
+        const includeDev = url.searchParams.get('include_dev') === '1' || url.searchParams.get('include_dev') === 'true';
+        const plan = this.dispatcher.planFleetSync({ ref, includeDev });
+        sendJson(res, 200, { mode: 'dry_run', plan });
         return;
       }
 
@@ -1237,6 +1257,155 @@ export class KestrelDockWebServer {
         }
       }
 
+      if (method === 'GET' && pathname === '/api/sessions') {
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const workModeRaw = url.searchParams.get('work_mode');
+        const workMode = workModeRaw === 'session' || workModeRaw === 'project' ? workModeRaw : undefined;
+        const archivedRaw = url.searchParams.get('archived');
+        const archived = archivedRaw === 'true' || archivedRaw === '1' ? true : archivedRaw === 'false' || archivedRaw === '0' ? false : undefined;
+        const pinnedRaw = url.searchParams.get('pinned');
+        const pinned = pinnedRaw === 'true' || pinnedRaw === '1' ? true : undefined;
+        const sessions = this.dispatcher.listSessions({
+          workMode,
+          projectId: url.searchParams.get('project_id') || undefined,
+          clientId: url.searchParams.get('client_id') || undefined,
+          archived,
+          pinned,
+          query: url.searchParams.get('q') || undefined,
+          tenantId,
+          limit: Number(url.searchParams.get('limit') ?? 50),
+        });
+        sendJson(res, 200, { sessions });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/sessions') {
+        const body = await readJsonBody(req);
+        try {
+          const session = this.dispatcher.createSession({
+            sessionId: typeof body['session_id'] === 'string' ? body['session_id'] : undefined,
+            title: String(body['title'] ?? ''),
+            workMode: body['work_mode'] === 'project' ? 'project' : 'session',
+            projectId: typeof body['project_id'] === 'string' ? body['project_id'] : null,
+            clientId: typeof body['client_id'] === 'string' ? body['client_id'] : (apiPrincipal?.clientId ?? 'web'),
+            tenantId: apiPrincipal?.platformWide ? (typeof body['tenant_id'] === 'string' ? body['tenant_id'] : null) : (apiPrincipal?.tenantId ?? null),
+            defaultNodeId: typeof body['default_node_id'] === 'string' ? body['default_node_id'] : null,
+            tags: Array.isArray(body['tags']) ? body['tags'].map((x) => String(x)) : undefined,
+            summary: typeof body['summary'] === 'string' ? body['summary'] : null,
+            pinned: body['pinned'] === true,
+          });
+          sendJson(res, 201, { session });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: { code: 'invalid_session', message: err instanceof Error ? err.message : String(err) },
+          });
+        }
+        return;
+      }
+
+      const sessionTimelineMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/timeline$/);
+      if (method === 'GET' && sessionTimelineMatch?.[1]) {
+        const sessionId = decodeURIComponent(sessionTimelineMatch[1]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const timeline = this.dispatcher.getSessionTimeline(sessionId, tenantId);
+        if (!timeline) {
+          sendJson(res, 404, { error: { code: 'session_not_found', message: `Session not found: ${sessionId}` } });
+          return;
+        }
+        sendJson(res, 200, timeline);
+        return;
+      }
+
+      const sessionDispatchMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/dispatch$/);
+      if (method === 'POST' && sessionDispatchMatch?.[1]) {
+        const sessionId = decodeURIComponent(sessionDispatchMatch[1]);
+        const body = await readJsonBody(req);
+        try {
+          const out = await this.dispatcher.dispatchInSession(sessionId, body, {
+            initiator: 'web_api',
+            initiatorId: apiPrincipal?.clientId ?? 'local-dashboard',
+            tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+          });
+          sendJson(res, 202, out);
+        } catch (err) {
+          const code = err instanceof PolicyViolationError && err.code === 'session_not_found' ? 404 : 400;
+          sendJson(res, code, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'session_dispatch_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const sessionPromoteMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/promote$/);
+      if (method === 'POST' && sessionPromoteMatch?.[1]) {
+        const sessionId = decodeURIComponent(sessionPromoteMatch[1]);
+        const body = await readJsonBody(req);
+        try {
+          const out = await this.dispatcher.promoteSessionToProject(sessionId, {
+            title: typeof body['title'] === 'string' ? body['title'] : undefined,
+            description: typeof body['description'] === 'string' ? body['description'] : undefined,
+            path: typeof body['path'] === 'string' ? body['path'] : undefined,
+            tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+          });
+          sendJson(res, 200, out);
+        } catch (err) {
+          const code = err instanceof PolicyViolationError && err.code === 'session_not_found' ? 404 : 400;
+          sendJson(res, code, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'session_promote_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const sessionItemMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+      if (sessionItemMatch?.[1]) {
+        const sessionId = decodeURIComponent(sessionItemMatch[1]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        if (method === 'GET') {
+          const session = this.dispatcher.getSession(sessionId, tenantId);
+          if (!session) sendJson(res, 404, { error: { code: 'session_not_found', message: `Session not found: ${sessionId}` } });
+          else sendJson(res, 200, { session });
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          try {
+            const updated = this.dispatcher.updateSession(
+              sessionId,
+              {
+                title: typeof body['title'] === 'string' ? body['title'] : undefined,
+                workMode: body['work_mode'] === 'project' ? 'project' : body['work_mode'] === 'session' ? 'session' : undefined,
+                projectId: body['project_id'] === null ? null : typeof body['project_id'] === 'string' ? body['project_id'] : undefined,
+                defaultNodeId: body['default_node_id'] === null ? null : typeof body['default_node_id'] === 'string' ? body['default_node_id'] : undefined,
+                tags: Array.isArray(body['tags']) ? body['tags'].map((x) => String(x)) : undefined,
+                summary: body['summary'] === null ? null : typeof body['summary'] === 'string' ? body['summary'] : undefined,
+                pinned: typeof body['pinned'] === 'boolean' ? body['pinned'] : undefined,
+                archived: typeof body['archived'] === 'boolean' ? body['archived'] : undefined,
+              },
+              tenantId,
+            );
+            if (!updated) sendJson(res, 404, { error: { code: 'session_not_found', message: `Session not found: ${sessionId}` } });
+            else sendJson(res, 200, { session: updated });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'session_update_failed', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          const out = this.dispatcher.deleteSession(sessionId, tenantId);
+          sendJson(res, out.deleted ? 200 : 404, out);
+          return;
+        }
+      }
+
       if (method === 'GET' && pathname === '/api/nodes') {
         const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
         const data = await this.dispatcher.listNodes({ forceRefresh });
@@ -1244,6 +1413,19 @@ export class KestrelDockWebServer {
           config_path: this.dispatcher.nodeFederation.configPath,
           ...data,
         });
+        return;
+      }
+
+      const nodeCircuitResetMatch = pathname.match(/^\/api\/nodes\/([^/]+)\/circuit-reset$/);
+      if (method === 'POST' && nodeCircuitResetMatch?.[1]) {
+        const nodeId = decodeURIComponent(nodeCircuitResetMatch[1]);
+        const node = this.dispatcher.nodeFederation.getNode(nodeId);
+        if (!node) {
+          sendJson(res, 404, { error: { code: 'node_not_found', message: `Compute node not found: ${nodeId}` } });
+          return;
+        }
+        const circuit = this.dispatcher.nodeFederation.resetNodeCircuit(nodeId);
+        sendJson(res, 200, { node_id: nodeId, circuit });
         return;
       }
 
@@ -1444,6 +1626,98 @@ export class KestrelDockWebServer {
       if (method === 'GET' && pathname === '/api/workflows') {
         const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
         sendJson(res, 200, { workflows: this.dispatcher.listWorkflowCatalog(tenantId) });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/workflows/templates') {
+        sendJson(res, 200, {
+          templates: [
+            {
+              id: 'ops.workspace_check',
+              title: 'Workspace Diagnostic Check',
+              description: 'Single-stage deterministic diagnostic workflow using worker_tool.',
+              version: '1.0.0',
+              definition: {
+                schemaVersion: 1,
+                workflowId: 'ops.workspace_check',
+                name: 'Workspace Diagnostic Check',
+                owner: 'platform',
+                description: 'Deterministic workspace health and git status check.',
+                tags: ['ops', 'deterministic'],
+                inputSchema: { fields: { target: { type: 'string', required: false } } },
+                outputSchema: { fields: { summary: { type: 'string', required: false } } },
+                permissionRequirements: { maxTier: 'execute', allowedTools: ['shell_exec', 'fs_read'] },
+                compatibility: { minKdkVersion: '0.5.0' },
+                placement: { scope: 'fleet_portable', strategy: 'per_stage' },
+                maxParallel: 1,
+                failurePolicy: 'stop',
+                nodes: [
+                  {
+                    id: 'inspect_workspace',
+                    kind: 'worker_tool',
+                    dependsOn: [],
+                    toolName: 'shell_exec',
+                    toolArgs: { command: 'pwd' },
+                  },
+                ],
+                edges: [],
+              },
+            },
+            {
+              id: 'code.review_pipeline',
+              title: 'Two-Stage Code Scout & Review',
+              description: 'Scouts target files first, then runs a structured reviewer stage.',
+              version: '1.0.0',
+              definition: {
+                schemaVersion: 1,
+                workflowId: 'code.review_pipeline',
+                name: 'Two-Stage Code Scout & Review',
+                owner: 'platform',
+                description: 'Scout repository changes and run read-only code review.',
+                tags: ['coding', 'review'],
+                inputSchema: { fields: { brief: { type: 'string', required: true } } },
+                outputSchema: { fields: { report: { type: 'string', required: false } } },
+                permissionRequirements: { maxTier: 'read', allowedTools: ['fs_read', 'fs_search', 'git_diff'] },
+                compatibility: { minKdkVersion: '0.5.0' },
+                placement: { scope: 'fleet_portable', strategy: 'per_stage' },
+                maxParallel: 2,
+                failurePolicy: 'stop',
+                nodes: [
+                  { id: 'scout_code', kind: 'agent', dependsOn: [], role: 'coding/scout', taskTemplate: 'Map relevant files for: {{brief}}' },
+                  { id: 'review_code', kind: 'agent', dependsOn: ['scout_code'], role: 'coding/reviewer', taskTemplate: 'Review mapped files for: {{brief}}' },
+                ],
+                edges: [],
+              },
+            },
+            {
+              id: 'office.approval_pipeline',
+              title: 'Draft, Human Approval & Finalize',
+              description: 'Demonstrates an explicit human_approval gate between draft and release.',
+              version: '1.0.0',
+              definition: {
+                schemaVersion: 1,
+                workflowId: 'office.approval_pipeline',
+                name: 'Draft, Human Approval & Finalize',
+                owner: 'platform',
+                description: 'Draft content, pause at explicit operator approval gate, then finalize.',
+                tags: ['office', 'approval'],
+                inputSchema: { fields: { topic: { type: 'string', required: true } } },
+                outputSchema: { fields: { deliverable: { type: 'string', required: false } } },
+                permissionRequirements: { maxTier: 'write', allowedTools: ['fs_read', 'fs_write'] },
+                compatibility: { minKdkVersion: '0.5.0' },
+                placement: { scope: 'fleet_portable', strategy: 'per_stage' },
+                maxParallel: 1,
+                failurePolicy: 'stop',
+                nodes: [
+                  { id: 'draft_outline', kind: 'agent', dependsOn: [], role: 'copywriting/drafter', taskTemplate: 'Draft outline for: {{topic}}' },
+                  { id: 'operator_gate', kind: 'human_approval', dependsOn: ['draft_outline'], approvalPrompt: 'Review draft outline before finalization.' },
+                  { id: 'finalize_doc', kind: 'agent', dependsOn: ['operator_gate'], role: 'copywriting/copy_editor', taskTemplate: 'Polish final deliverable for: {{topic}}' },
+                ],
+                edges: [],
+              },
+            },
+          ],
+        });
         return;
       }
 
@@ -2002,6 +2276,46 @@ export class KestrelDockWebServer {
           });
         }
         return;
+      }
+
+      const agentItemMatch = pathname.match(/^\/api\/agents\/([^/]+)$/);
+      if (agentItemMatch?.[1]) {
+        const agentId = decodeURIComponent(agentItemMatch[1]);
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          try {
+            const compat =
+              body['compatibility'] && typeof body['compatibility'] === 'object' && !Array.isArray(body['compatibility'])
+                ? (body['compatibility'] as { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] })
+                : undefined;
+            const agent = this.dispatcher.upsertAgent({
+              id: agentId,
+              role: String(body['role'] ?? ''),
+              version: typeof body['version'] === 'string' && body['version'].trim() ? body['version'].trim() : undefined,
+              owner: typeof body['owner'] === 'string' && body['owner'].trim() ? body['owner'].trim() : undefined,
+              enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
+              description: typeof body['description'] === 'string' ? body['description'] : undefined,
+              compatibility: compat,
+            });
+            sendJson(res, 200, { agent });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'invalid_agent', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          try {
+            const out = this.dispatcher.deleteAgent(agentId);
+            sendJson(res, out.deleted ? 200 : 404, out);
+          } catch (err) {
+            sendJson(res, 400, {
+              error: { code: 'delete_agent_failed', message: err instanceof Error ? err.message : String(err) },
+            });
+          }
+          return;
+        }
       }
 
       if (method === 'POST' && pathname === '/api/dispatch') {

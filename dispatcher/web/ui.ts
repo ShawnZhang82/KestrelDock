@@ -17,6 +17,13 @@ export const KESTRELDOCK_FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" 
 </svg>
 `;
 
+import { renderControlPlaneStyles } from './ui/styles.js';
+import { renderSharedClientHelpers } from './ui/shared-client.js';
+import { renderAgentStudioClientScript } from './ui/views/agent-studio.js';
+import { renderNodeControlPlaneClientScript } from './ui/views/node-ops.js';
+import { renderSessionsClientScript, renderSessionsViewMarkup } from './ui/views/sessions.js';
+import { renderWorkflowsClientScript, renderWorkflowsViewMarkup } from './ui/views/workflows.js';
+
 export function renderDashboardHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -875,6 +882,7 @@ export function renderDashboardHtml(): string {
       main { grid-template-columns: 1fr; }
       .sidebar { max-block-size: 38vh; border-inline-end: none; border-bottom: 1px solid var(--border); }
     }
+    ${renderControlPlaneStyles()}
   </style>
 </head>
 <body class="auth-checking">
@@ -918,10 +926,20 @@ export function renderDashboardHtml(): string {
           <span class="nav-label" id="navTasksLabel">Tasks Monitor</span>
           <span class="nav-count" id="cntTasks">0</span>
         </button>
+        <button id="navSessions" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span class="nav-label" id="navSessionsLabel">Sessions</span>
+          <span class="nav-count" id="cntSessions">0</span>
+        </button>
         <button id="navAgents" class="nav-btn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/></svg>
           <span class="nav-label" id="navAgentsLabel">Agents</span>
           <span class="nav-count" id="cntAgents">0</span>
+        </button>
+        <button id="navWorkflows" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="15" width="6" height="6" rx="1"/><path d="M9 6h6M12 9v6"/></svg>
+          <span class="nav-label" id="navWorkflowsLabel">Workflows</span>
+          <span class="nav-count" id="cntWorkflows">0</span>
         </button>
         <button id="navProjects" class="nav-btn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -1104,6 +1122,7 @@ export function renderDashboardHtml(): string {
             </div>
             <div id="nodesDetailActions" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
           </div>
+          <div id="nodesFleetOpsPanel" style="padding:12px 14px 0 14px;"></div>
           <div class="detail-body" id="nodesDetailBody">
             <div class="empty">Select Gateway or any compute node on the left.</div>
           </div>
@@ -1258,6 +1277,8 @@ export function renderDashboardHtml(): string {
             </div>
             <div class="agents-subtabs">
               <button id="agentsTabCatalog" type="button" class="tab active">Agent Catalog</button>
+              <button id="agentsTabStudio" type="button" class="tab">Agent Studio</button>
+              <button id="agentsTabRoute" type="button" class="tab">Route Simulator</button>
               <button id="agentsTabRuns" type="button" class="tab">Agent Runs</button>
               <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);">
                 <input id="agentsVerifyToggle" type="checkbox" />
@@ -1269,6 +1290,8 @@ export function renderDashboardHtml(): string {
           <div class="detail-body" id="agentsBody"><div class="empty">Open Agents to load the Agent catalog and recent runs.</div></div>
         </section>
       </main>
+      ${renderWorkflowsViewMarkup()}
+      ${renderSessionsViewMarkup()}
     </div>
   </div>
 
@@ -1432,10 +1455,14 @@ export function renderDashboardHtml(): string {
       en: {
         pageTitle: 'KestrelDock — Multi-Agent Control Plane',
         navTasks: 'Tasks Monitor',
+        navSessions: 'Sessions',
         navAgents: 'Agents',
+        navWorkflows: 'Workflows',
         agentsTitleText: 'Agent Operations & Observability',
         agentsSubtitleText: 'Inspect Agent catalog (declared capabilities vs verified runtime readiness), run plans, tool calls, child runs, budgets, verification evidence, and P13 trace/quality links.',
         agentsTabCatalogText: 'Agent Catalog',
+        agentsTabStudioText: 'Agent Studio',
+        agentsTabRouteText: 'Route Simulator',
         agentsTabRunsText: 'Agent Runs',
         agentsVerifyLabelText: 'Live verify',
         agentsLoading: 'Loading Agent operations data...',
@@ -1834,10 +1861,14 @@ export function renderDashboardHtml(): string {
       zh: {
         pageTitle: 'KestrelDock — 多 Agent 控制平面与算力联邦看板',
         navTasks: '任务监控',
+        navSessions: '会话中心',
         navAgents: 'Agent 运维',
+        navWorkflows: '工作流中心',
         agentsTitleText: 'Agent 运维与可观测性',
         agentsSubtitleText: '查看 Agent 目录（声明能力与实时验证就绪状态严格分离）、运行计划、工具调用、子运行、预算消耗、验收证据及 P13 Trace/质量报告链接。',
         agentsTabCatalogText: 'Agent 目录',
+        agentsTabStudioText: 'Agent 配置台',
+        agentsTabRouteText: '路由演练',
         agentsTabRunsText: 'Agent 运行',
         agentsVerifyLabelText: '实时探测就绪',
         agentsLoading: '正在加载 Agent 运维数据...',
@@ -2248,6 +2279,8 @@ export function renderDashboardHtml(): string {
       return 'system';
     }
 
+      ${renderSharedClientHelpers()}
+
     const state = {
       lang: detectInitialLang(),
       theme: detectInitialTheme(),
@@ -2441,10 +2474,14 @@ export function renderDashboardHtml(): string {
       document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
       document.title = t('pageTitle');
       document.getElementById('navTasksLabel').textContent = t('navTasks');
+      document.getElementById('navSessionsLabel').textContent = t('navSessions');
       document.getElementById('navAgentsLabel').textContent = t('navAgents');
+      document.getElementById('navWorkflowsLabel').textContent = t('navWorkflows');
       document.getElementById('agentsTitle').textContent = t('agentsTitleText');
       document.getElementById('agentsSubtitle').textContent = t('agentsSubtitleText');
       document.getElementById('agentsTabCatalog').textContent = t('agentsTabCatalogText');
+      document.getElementById('agentsTabStudio').textContent = t('agentsTabStudioText');
+      document.getElementById('agentsTabRoute').textContent = t('agentsTabRouteText');
       document.getElementById('agentsTabRuns').textContent = t('agentsTabRunsText');
       document.getElementById('agentsVerifyLabel').textContent = t('agentsVerifyLabelText');
       document.getElementById('refreshAgentsBtn').textContent = t('refresh');
@@ -3018,7 +3055,9 @@ export function renderDashboardHtml(): string {
       state.viewMode = mode;
       const views = [
         ['tasks', 'tasksView', 'navTasks'],
+        ['sessions', 'sessionsView', 'navSessions'],
         ['agents', 'agentsView', 'navAgents'],
+        ['workflows', 'workflowsView', 'navWorkflows'],
         ['projects', 'projectsView', 'navProjects'],
         ['nodes', 'nodesView', 'navNodes'],
         ['roles', 'rolesView', 'navRoles'],
@@ -3036,13 +3075,18 @@ export function renderDashboardHtml(): string {
         if (mode === m) btn.setAttribute('aria-current', 'page');
         else btn.removeAttribute('aria-current');
       }
-      if (mode === 'agents') {
+      if (mode === 'sessions') {
+        fetchSessionsList();
+      } else if (mode === 'agents') {
         fetchAgentsCatalog();
         fetchAgentRuns();
+      } else if (mode === 'workflows') {
+        fetchWorkflowsAll();
       } else if (mode === 'projects') {
         fetchProjects();
       } else if (mode === 'nodes') {
         fetchNodesAndGateway(false);
+        refreshNodeOpsPanel(false);
       } else if (mode === 'roles') {
         fetchMcpServers();
         fetchWorkers();
@@ -4337,9 +4381,21 @@ export function renderDashboardHtml(): string {
       const body = document.getElementById('agentsBody');
       if (!body) return;
       const tabCat = document.getElementById('agentsTabCatalog');
+      const tabStudio = document.getElementById('agentsTabStudio');
+      const tabRoute = document.getElementById('agentsTabRoute');
       const tabRuns = document.getElementById('agentsTabRuns');
       if (tabCat) tabCat.classList.toggle('active', state.agentsSubView === 'catalog');
+      if (tabStudio) tabStudio.classList.toggle('active', state.agentsSubView === 'studio');
+      if (tabRoute) tabRoute.classList.toggle('active', state.agentsSubView === 'route');
       if (tabRuns) tabRuns.classList.toggle('active', state.agentsSubView === 'runs');
+      if (state.agentsSubView === 'studio') {
+        renderAgentStudioPanel();
+        return;
+      }
+      if (state.agentsSubView === 'route') {
+        renderAgentRouteSimulatorPanel();
+        return;
+      }
       body.replaceChildren();
 
       if (state.agentsSubView === 'catalog') {
@@ -6745,8 +6801,12 @@ export function renderDashboardHtml(): string {
     document.getElementById('themeLight').addEventListener('click', () => applyTheme('light'));
     document.getElementById('themeDark').addEventListener('click', () => applyTheme('dark'));
     document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
+    document.getElementById('navSessions').addEventListener('click', () => switchView('sessions'));
     document.getElementById('navAgents').addEventListener('click', () => switchView('agents'));
+    document.getElementById('navWorkflows').addEventListener('click', () => switchView('workflows'));
     document.getElementById('agentsTabCatalog').addEventListener('click', () => { state.agentsSubView = 'catalog'; renderAgentsView(); });
+    document.getElementById('agentsTabStudio').addEventListener('click', () => { state.agentsSubView = 'studio'; renderAgentsView(); });
+    document.getElementById('agentsTabRoute').addEventListener('click', () => { state.agentsSubView = 'route'; renderAgentsView(); });
     document.getElementById('agentsTabRuns').addEventListener('click', () => { state.agentsSubView = 'runs'; fetchAgentRuns(); });
     document.getElementById('agentsVerifyToggle').addEventListener('change', (ev) => { state.agentsVerifyLive = Boolean(ev.target && ev.target.checked); fetchAgentsCatalog(); });
     document.getElementById('refreshAgentsBtn').addEventListener('click', () => { fetchAgentsCatalog(); fetchAgentRuns(); });
@@ -7238,6 +7298,11 @@ export function renderDashboardHtml(): string {
       banner.appendChild(meta);
       banner.appendChild(el('span', { class: 'hub-node-banner-note' }, t('hubNodeAuthDisclaimer')));
     }
+
+    ${renderAgentStudioClientScript()}
+    ${renderWorkflowsClientScript()}
+    ${renderNodeControlPlaneClientScript()}
+    ${renderSessionsClientScript()}
 
     applyTheme(state.theme);
     applyStaticI18n();

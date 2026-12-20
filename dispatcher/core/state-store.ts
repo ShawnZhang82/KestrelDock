@@ -406,6 +406,24 @@ function mapAgentWorkflowRow(row: RawAgentWorkflowRow): AgentWorkflowRecord {
   };
 }
 
+export interface SessionRecord {
+  sessionId: string;
+  title: string;
+  workMode: 'session' | 'project';
+  projectId: string | null;
+  clientId: string | null;
+  tenantId: string | null;
+  defaultNodeId: string | null;
+  tags: string[];
+  summary: string | null;
+  pinned: boolean;
+  archived: boolean;
+  taskCount: number;
+  lastTaskAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class StateStore {
   private readonly db: DatabaseSync;
   private readonly nodeId: string | null;
@@ -871,6 +889,27 @@ export class StateStore {
         ON workflow_artifacts(run_id, created_at ASC);
       CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_tenant
         ON workflow_artifacts(tenant_id, workflow_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        work_mode TEXT NOT NULL DEFAULT 'session',
+        project_id TEXT NULL,
+        client_id TEXT NULL,
+        tenant_id TEXT NULL,
+        default_node_id TEXT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        summary TEXT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sessions_updated
+        ON sessions(archived, pinned DESC, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sessions_tenant
+        ON sessions(tenant_id, updated_at DESC);
     `);
 
     // Safe forward-compatible migration for existing normalized event state rows.
@@ -901,11 +940,13 @@ export class StateStore {
       ['agent_plan_json', 'TEXT'],
       ['verification_result_json', 'TEXT'],
       ['recovery_plan_json', 'TEXT'],
+      ['session_id', 'TEXT'],
     ] as const) {
       if (!colSet.has(col)) {
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
       }
     }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id, created_at ASC)');
     // Operations resources share the authenticated Gateway Tenant boundary. Older rows
     // remain platform/unowned unless a normalized event can be linked to a Task whose
     // persisted audit context contains an explicit Tenant ID. Never infer ownership
@@ -4009,5 +4050,271 @@ export class StateStore {
       .prepare(`SELECT * FROM workflow_artifacts ${where} ORDER BY created_at ASC, artifact_id ASC LIMIT ?`)
       .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapWorkflowArtifactRow(r));
+  }
+
+  // ---- Phase 3 (P18): First-Class Sessions & Conversation Management ----
+
+  private mapSessionRow(row: Record<string, unknown>): SessionRecord {
+    let tags: string[] = [];
+    try {
+      const parsed = JSON.parse(String(row['tags_json'] ?? '[]'));
+      if (Array.isArray(parsed)) tags = parsed.map((t) => String(t).trim()).filter(Boolean);
+    } catch {
+      tags = [];
+    }
+    return {
+      sessionId: String(row['session_id']),
+      title: String(row['title']),
+      workMode: row['work_mode'] === 'project' ? 'project' : 'session',
+      projectId: typeof row['project_id'] === 'string' && row['project_id'] ? row['project_id'] : null,
+      clientId: typeof row['client_id'] === 'string' && row['client_id'] ? row['client_id'] : null,
+      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
+      defaultNodeId: typeof row['default_node_id'] === 'string' && row['default_node_id'] ? row['default_node_id'] : null,
+      tags,
+      summary: typeof row['summary'] === 'string' && row['summary'] ? row['summary'] : null,
+      pinned: Number(row['pinned'] ?? 0) === 1,
+      archived: Number(row['archived'] ?? 0) === 1,
+      taskCount: Number(row['task_count'] ?? 0),
+      lastTaskAt: typeof row['last_task_at'] === 'string' && row['last_task_at'] ? row['last_task_at'] : null,
+      createdAt: String(row['created_at']),
+      updatedAt: String(row['updated_at']),
+    };
+  }
+
+  public createSession(input: {
+    sessionId?: string;
+    title: string;
+    workMode?: 'session' | 'project';
+    projectId?: string | null;
+    clientId?: string | null;
+    tenantId?: string | null;
+    defaultNodeId?: string | null;
+    tags?: string[];
+    summary?: string | null;
+    pinned?: boolean;
+  }): SessionRecord {
+    const title = redactSensitiveText(input.title.trim()).slice(0, 160);
+    if (!title) throw new Error('Session title is required');
+    const sessionId =
+      input.sessionId && /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,79}$/.test(input.sessionId.trim())
+        ? input.sessionId.trim()
+        : `sess_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const workMode: 'session' | 'project' = input.workMode === 'project' || input.projectId ? 'project' : 'session';
+    const tags = Array.isArray(input.tags)
+      ? Array.from(new Set(input.tags.map((t) => String(t).trim()).filter(Boolean))).slice(0, 20)
+      : [];
+    const summary = input.summary ? redactSensitiveText(input.summary.trim()).slice(0, 1000) : null;
+    this.db
+      .prepare(
+        `INSERT INTO sessions (
+          session_id, title, work_mode, project_id, client_id, tenant_id,
+          default_node_id, tags_json, summary, pinned, archived, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      )
+      .run(
+        sessionId,
+        title,
+        workMode,
+        input.projectId?.trim() || null,
+        input.clientId?.trim() || null,
+        input.tenantId?.trim() || null,
+        input.defaultNodeId?.trim() || null,
+        JSON.stringify(tags),
+        summary,
+        input.pinned ? 1 : 0,
+        now,
+        now,
+      );
+    return this.getSession(sessionId, input.tenantId ?? undefined)!;
+  }
+
+  public getSession(sessionId: string, tenantId?: string): SessionRecord | null {
+    const query = tenantId !== undefined
+      ? `SELECT s.*,
+           (SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.session_id) AS task_count,
+           (SELECT MAX(t.created_at) FROM tasks t WHERE t.session_id = s.session_id) AS last_task_at
+         FROM sessions s WHERE s.session_id = ? AND s.tenant_id = ?`
+      : `SELECT s.*,
+           (SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.session_id) AS task_count,
+           (SELECT MAX(t.created_at) FROM tasks t WHERE t.session_id = s.session_id) AS last_task_at
+         FROM sessions s WHERE s.session_id = ?`;
+    const row = (
+      tenantId !== undefined
+        ? this.db.prepare(query).get(sessionId, tenantId)
+        : this.db.prepare(query).get(sessionId)
+    ) as Record<string, unknown> | undefined;
+    return row ? this.mapSessionRow(row) : null;
+  }
+
+  public listSessions(
+    filter: {
+      workMode?: 'session' | 'project';
+      projectId?: string;
+      clientId?: string;
+      archived?: boolean;
+      pinned?: boolean;
+      query?: string;
+      tenantId?: string;
+      limit?: number;
+    } = {},
+  ): SessionRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.tenantId !== undefined) {
+      clauses.push('s.tenant_id = ?');
+      params.push(filter.tenantId);
+    }
+    if (filter.workMode) {
+      clauses.push('s.work_mode = ?');
+      params.push(filter.workMode);
+    }
+    if (filter.projectId) {
+      clauses.push('s.project_id = ?');
+      params.push(filter.projectId);
+    }
+    if (filter.clientId) {
+      clauses.push('s.client_id = ?');
+      params.push(filter.clientId);
+    }
+    if (typeof filter.archived === 'boolean') {
+      clauses.push('s.archived = ?');
+      params.push(filter.archived ? 1 : 0);
+    }
+    if (typeof filter.pinned === 'boolean') {
+      clauses.push('s.pinned = ?');
+      params.push(filter.pinned ? 1 : 0);
+    }
+    if (filter.query && filter.query.trim()) {
+      const like = `%${filter.query.trim()}%`;
+      clauses.push('(s.title LIKE ? OR COALESCE(s.summary, \'\') LIKE ? OR s.tags_json LIKE ?)');
+      params.push(like, like, like);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)));
+    const rows = this.db
+      .prepare(
+        `SELECT s.*,
+           (SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.session_id) AS task_count,
+           (SELECT MAX(t.created_at) FROM tasks t WHERE t.session_id = s.session_id) AS last_task_at
+         FROM sessions s ${where}
+         ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC, s.session_id DESC
+         LIMIT ?`,
+      )
+      .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapSessionRow(r));
+  }
+
+  public updateSession(
+    sessionId: string,
+    patch: {
+      title?: string;
+      workMode?: 'session' | 'project';
+      projectId?: string | null;
+      defaultNodeId?: string | null;
+      tags?: string[];
+      summary?: string | null;
+      pinned?: boolean;
+      archived?: boolean;
+    },
+    tenantId?: string,
+  ): SessionRecord | null {
+    const existing = this.getSession(sessionId, tenantId);
+    if (!existing) return null;
+    const sets: string[] = ['updated_at = ?'];
+    const params: Array<string | number | null> = [new Date().toISOString()];
+    if (typeof patch.title === 'string') {
+      const cleanTitle = redactSensitiveText(patch.title.trim()).slice(0, 160);
+      if (!cleanTitle) throw new Error('Session title cannot be empty');
+      sets.push('title = ?');
+      params.push(cleanTitle);
+    }
+    if (patch.workMode === 'session' || patch.workMode === 'project') {
+      sets.push('work_mode = ?');
+      params.push(patch.workMode);
+    }
+    if (patch.projectId !== undefined) {
+      sets.push('project_id = ?');
+      params.push(patch.projectId ? patch.projectId.trim() : null);
+    }
+    if (patch.defaultNodeId !== undefined) {
+      sets.push('default_node_id = ?');
+      params.push(patch.defaultNodeId ? patch.defaultNodeId.trim() : null);
+    }
+    if (Array.isArray(patch.tags)) {
+      const cleanTags = Array.from(new Set(patch.tags.map((t) => String(t).trim()).filter(Boolean))).slice(0, 20);
+      sets.push('tags_json = ?');
+      params.push(JSON.stringify(cleanTags));
+    }
+    if (patch.summary !== undefined) {
+      sets.push('summary = ?');
+      params.push(patch.summary ? redactSensitiveText(patch.summary.trim()).slice(0, 1000) : null);
+    }
+    if (typeof patch.pinned === 'boolean') {
+      sets.push('pinned = ?');
+      params.push(patch.pinned ? 1 : 0);
+    }
+    if (typeof patch.archived === 'boolean') {
+      sets.push('archived = ?');
+      params.push(patch.archived ? 1 : 0);
+    }
+    params.push(sessionId);
+    this.db.prepare(`UPDATE sessions SET ${sets.join(', ')} WHERE session_id = ?`).run(...params);
+    return this.getSession(sessionId, tenantId);
+  }
+
+  public deleteSession(sessionId: string, tenantId?: string): { deleted: boolean; sessionId: string } {
+    const existing = this.getSession(sessionId, tenantId);
+    if (!existing) return { deleted: false, sessionId };
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('UPDATE tasks SET session_id = NULL WHERE session_id = ?').run(sessionId);
+      this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+    return { deleted: true, sessionId };
+  }
+
+  public attachTaskToSession(runId: string, sessionId: string): void {
+    const now = new Date().toISOString();
+    this.db.prepare('UPDATE tasks SET session_id = ? WHERE run_id = ?').run(sessionId, runId);
+    this.db.prepare('UPDATE sessions SET updated_at = ? WHERE session_id = ?').run(now, sessionId);
+  }
+
+  public listTasksForSession(sessionId: string, tenantId?: string, limit = 100): TaskRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = (
+      tenantId !== undefined
+        ? this.db
+            .prepare(
+              `SELECT * FROM tasks
+               WHERE session_id = ?
+                 AND audit_context_json IS NOT NULL
+                 AND json_valid(audit_context_json)
+                 AND json_extract(audit_context_json, '$.tenantId') = ?
+               ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+            )
+            .all(sessionId, tenantId, safeLimit)
+        : this.db
+            .prepare('SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?')
+            .all(sessionId, safeLimit)
+    ) as unknown as RawTaskRow[];
+    return rows.map((r) => mapRow(r));
+  }
+
+  public readSessionTranscript(runId: string, createdAt?: string | null): string | null {
+    try {
+      const p = this.getConversationLogPath(runId, createdAt);
+      if (!fs.existsSync(p)) return null;
+      const st = fs.lstatSync(p);
+      if (!st.isFile() || st.isSymbolicLink()) return null;
+      const raw = fs.readFileSync(p, 'utf8').slice(0, 65536);
+      return redactSensitiveText(raw);
+    } catch {
+      return null;
+    }
   }
 }

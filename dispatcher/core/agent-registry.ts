@@ -512,6 +512,23 @@ export class AgentRegistry {
     return updated;
   }
 
+  public deleteAgent(id: string): { deleted: boolean; id: string } {
+    const trimmed = id.trim();
+    if (!trimmed) {
+      throw new Error('Agent ID is required');
+    }
+    if (trimmed.startsWith('builtin:') || trimmed.startsWith('role:')) {
+      throw new Error(`Cannot delete built-in or reserved Agent '${trimmed}'`);
+    }
+    if (!this.catalogs.has(trimmed)) {
+      return { deleted: false, id: trimmed };
+    }
+    const next = new Map(this.catalogs);
+    next.delete(trimmed);
+    this.commitCatalogs(next);
+    return { deleted: true, id: trimmed };
+  }
+
   /**
    * Restores the most recent automatic agents.yaml.bak backup and hot-reloads the registry.
    */

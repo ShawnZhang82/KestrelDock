@@ -143,7 +143,7 @@ import {
   ResultSchemaValidator,
   validateWorkspaceGroundedPaths,
 } from './schema-validator.js';
-import { StateStore, type ArtifactChunk, type ListTasksFilter } from './state-store.js';
+import { StateStore, type ArtifactChunk, type ListTasksFilter, type SessionRecord } from './state-store.js';
 import { isBackendUnavailableError, runZeroModelFallback } from './zero-model-fallback.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 import type {
@@ -910,6 +910,135 @@ export class KestrelDockDispatcher {
       localPressure: status.scheduler.pressureLevel,
       remoteProbes,
     });
+  }
+
+  // ---- Phase 3 (P18): First-Class Sessions & Conversation Hub ----
+
+  public createSession(input: Parameters<StateStore['createSession']>[0]): SessionRecord {
+    return this.stateStore.createSession(input);
+  }
+
+  public getSession(sessionId: string, tenantId?: string): SessionRecord | null {
+    return this.stateStore.getSession(sessionId, tenantId);
+  }
+
+  public listSessions(filter: Parameters<StateStore['listSessions']>[0] = {}): SessionRecord[] {
+    return this.stateStore.listSessions(filter);
+  }
+
+  public updateSession(
+    sessionId: string,
+    patch: Parameters<StateStore['updateSession']>[1],
+    tenantId?: string,
+  ): SessionRecord | null {
+    return this.stateStore.updateSession(sessionId, patch, tenantId);
+  }
+
+  public deleteSession(sessionId: string, tenantId?: string): { deleted: boolean; sessionId: string } {
+    return this.stateStore.deleteSession(sessionId, tenantId);
+  }
+
+  public getSessionTimeline(sessionId: string, tenantId?: string): {
+    session: SessionRecord;
+    turns: Array<{
+      runId: string;
+      role: string;
+      task: string;
+      status: string;
+      createdAt: string;
+      finishedAt: string | null;
+      artifacts: unknown[];
+      transcript: string | null;
+    }>;
+  } | null {
+    const session = this.stateStore.getSession(sessionId, tenantId);
+    if (!session) return null;
+    const tasks = this.stateStore.listTasksForSession(sessionId, tenantId, 100);
+    return {
+      session,
+      turns: tasks.map((t) => {
+        let artifacts: unknown[] = [];
+        try {
+          if (t.artifactsJson) artifacts = JSON.parse(t.artifactsJson) as unknown[];
+        } catch {
+          artifacts = [];
+        }
+        return {
+          runId: t.runId,
+          role: t.role,
+          task: t.task,
+          status: t.status,
+          createdAt: t.createdAt,
+          finishedAt: t.finishedAt,
+          artifacts,
+          transcript: this.stateStore.readSessionTranscript(t.runId, t.createdAt),
+        };
+      }),
+    };
+  }
+
+  public async dispatchInSession(
+    sessionId: string,
+    rawRequest: Record<string, unknown>,
+    options: {
+      initiator?: import('./types.js').TaskInitiator;
+      initiatorId?: string;
+      tenantId?: string;
+    } = {},
+  ) {
+    const session = this.stateStore.getSession(sessionId, options.tenantId);
+    if (!session) {
+      throw new PolicyViolationError('session_not_found', `Session not found: ${sessionId}`);
+    }
+    const { workspace: topWorkspace, ...restRequest } = rawRequest;
+    const rawInputs =
+      restRequest['inputs'] && typeof restRequest['inputs'] === 'object' && !Array.isArray(restRequest['inputs'])
+        ? { ...(restRequest['inputs'] as Record<string, unknown>) }
+        : {};
+    if (typeof topWorkspace === 'string' && topWorkspace.trim() && !rawInputs['workspace']) {
+      rawInputs['workspace'] = topWorkspace.trim();
+    }
+    const payload: Record<string, unknown> = {
+      ...restRequest,
+      ...(Object.keys(rawInputs).length > 0 ? { inputs: rawInputs } : {}),
+      ...(session.projectId && !restRequest['project'] ? { project: session.projectId } : {}),
+      ...(session.defaultNodeId && !restRequest['target_node'] ? { target_node: session.defaultNodeId } : {}),
+    };
+    const view = await this.dispatchTask(payload, {
+      auditContext: {
+        initiator: options.initiator ?? 'web_api',
+        initiatorId: options.initiatorId ?? 'local-dashboard',
+        ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+      },
+    });
+    if (view?.run_id) {
+      this.stateStore.attachTaskToSession(view.run_id, sessionId);
+    }
+    return { session: this.stateStore.getSession(sessionId, options.tenantId), task: view };
+  }
+
+  public async promoteSessionToProject(
+    sessionId: string,
+    options: { title?: string; description?: string; path?: string; tenantId?: string } = {},
+  ) {
+    const session = this.stateStore.getSession(sessionId, options.tenantId);
+    if (!session) {
+      throw new PolicyViolationError('session_not_found', `Session not found: ${sessionId}`);
+    }
+    const project = await this.projectManager.createProject({
+      title: options.title?.trim() || session.title,
+      description: options.description ?? session.summary ?? `Promoted from session ${session.sessionId}`,
+      path: options.path,
+      nodeId: session.defaultNodeId ?? undefined,
+      allowedWorkspaces: this.config.security.allowedWorkspaces,
+      tenantId: options.tenantId,
+    });
+    const updatedSession = this.stateStore.updateSession(
+      sessionId,
+      { workMode: 'project', projectId: project.id },
+      options.tenantId,
+    );
+    return { session: updatedSession, project };
   }
 
   // ============================================================================
@@ -2060,6 +2189,10 @@ export class KestrelDockDispatcher {
     compatibility?: { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] };
   }) {
     return this.agentRegistry.upsertAgent(input);
+  }
+
+  public deleteAgent(id: string): { deleted: boolean; id: string } {
+    return this.agentRegistry.deleteAgent(id);
   }
 
   public reloadAgents(): { agent_count: number } {

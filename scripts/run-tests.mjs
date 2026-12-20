@@ -83,6 +83,7 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/p19-stability-failover.test.js',
   'integration/p17-hub-node-switcher-and-fleet.test.js',
   'unit/user-backends.test.js',
+  'integration/p18-dashboard-control-plane-v2.test.js',
 ]);
 
 /**
