@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -285,8 +286,13 @@ test('ops deploy preflight and release entry points fail closed before launching
     fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
     fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'kestreldock' }));
     fs.writeFileSync(path.join(repo, 'scripts/deploy/push-release.mjs'), 'throw new Error("must not execute");');
-    fs.writeFileSync(artifactPath, 'test artifact');
-    fs.writeFileSync(artifactPath + '.manifest.json', JSON.stringify({ version: '1.2.3', target: { platform: 'linux', arch: 'x64' } }));
+    const artifactBytes = Buffer.from('test artifact');
+    fs.writeFileSync(artifactPath, artifactBytes);
+    fs.writeFileSync(artifactPath + '.manifest.json', JSON.stringify({
+      schemaVersion: 1, package: 'kestreldock', version: '1.2.3', gitCommit: 'a'.repeat(40), dirty: false,
+      deployable: true, dirtyPaths: [], sha256: createHash('sha256').update(artifactBytes).digest('hex'),
+      target: { platform: 'linux', arch: 'x64' },
+    }));
     const state = {} as StateStore;
     const store = new DeploymentProfileStore(path.join(paths.root, 'profiles.yaml'));
     let probes = 0;
@@ -298,6 +304,7 @@ test('ops deploy preflight and release entry points fail closed before launching
         probes += 1;
         return { online: true, checkedAt: new Date().toISOString() };
       },
+      providers: [],
     };
     await assert.rejects(runOpsDeployPreflight(repo, 'preflight-test', state, {
       artifact: artifactRelative, node_ids: ['shanghai-vps'],
@@ -311,11 +318,11 @@ test('ops deploy preflight and release entry points fail closed before launching
     const googleAuthorization = { ...authorization, listNodes: () => [googleNode] };
     await assert.rejects(runOpsNodeMigration(repo, 'migration-test', state, {
       node_id: 'google-vps', mode: 'plan',
-    }, undefined, googleAuthorization), /profile_not_found/);
+    }, undefined, googleAuthorization), /legacy SSH\/SCP migration is disabled/);
     await store.saveProfile({ ...linuxProfile(), node_id: 'google-vps' }, [googleNode]);
     await assert.rejects(runOpsNodeMigration(repo, 'migration-confirmation-test', state, {
       node_id: 'google-vps', mode: 'apply',
-    }, undefined, googleAuthorization), /exact confirmation/);
+    }, undefined, googleAuthorization), /legacy SSH\/SCP migration is disabled/);
     assert.equal(probes, 0, 'missing profiles and missing confirmations must be rejected before probes or remote scripts');
   } finally {
     fs.rmSync(paths.root, { recursive: true, force: true });

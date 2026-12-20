@@ -3583,6 +3583,8 @@ export class KestrelDockDispatcher {
               const probe = await this.nodeFederation.probeNode(nodeId, { forceRefresh: true, timeoutMs: 3_000 });
               return { online: probe.online, checkedAt: probe.checkedAt };
             },
+            // No production transport drivers are enabled until an audited driver is configured.
+            providers: [],
           },
           signal,
         });

@@ -520,7 +520,7 @@ export async function runDeterministicTool(
       );
 
     case 'ops_node_inventory':
-      return runOpsNodeInventory(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
+      return runOpsNodeInventory(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal, options.deploymentAuthorization);
 
     case 'ops_deploy_preflight':
       return runOpsDeployPreflight(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal, options.deploymentAuthorization);
