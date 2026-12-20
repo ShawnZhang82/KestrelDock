@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mergeNodeCapabilityRequirementSetsV1, type NodeCapabilityRequirementSetV1 } from '../../dispatcher/core/node-capability-requirements.js';
+import { evaluateNodeCapabilityHardRequirements, mergeNodeCapabilityRequirementSetsV1, type NodeCapabilityRequirementSetV1 } from '../../dispatcher/core/node-capability-requirements.js';
 import { AgentWorkflowSpecSchema } from '../../dispatcher/core/agent-workflow.js';
 
 function requirement(key: string, operator: 'greater_than_or_equal' | 'equals', value: number | boolean, unit: 'cores' | 'none', minimumEvidenceState: 'probed' | 'verified') {
@@ -28,6 +28,27 @@ describe('node capability requirement inheritance', () => {
   it('does not let a looser child condition replace the parent condition', () => {
     const merged = mergeNodeCapabilityRequirementSetsV1(set([parentCpu]), set([childCpuLooser]));
     assert.deepEqual(merged?.hardRequirements, [parentCpu, childCpuLooser]);
+  });
+
+  it('keeps the parent threshold authoritative when a child declares a looser threshold', () => {
+    const merged = mergeNodeCapabilityRequirementSetsV1(set([parentCpu]), set([childCpuLooser]));
+    const observedAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const evaluation = evaluateNodeCapabilityHardRequirements({
+      schemaVersion: 1,
+      node: { id: 'test-node', trustZone: 'private_lan' },
+      producer: { name: 'kestreldock', version: '0.4.11', probeVersion: '1.0.0' },
+      collectedAt: observedAt,
+      expiresAt,
+      freshnessTtlMs: 60_000,
+      capabilities: [{
+        key: 'cpu.logical_cores', temporalClass: 'static', unit: 'cores', value: 4,
+        evidence: { state: 'verified', source: 'verification_probe', observedAt, expiresAt },
+      }],
+    }, merged);
+    assert.equal(evaluation.eligible, false, 'four cores satisfy the child floor but cannot widen the parent floor of eight');
+    assert.equal(evaluation.satisfiedCount, 1);
+    assert.equal(evaluation.unsatisfiedCount, 1);
   });
 
   it('retains contradictory conditions so the combined set remains unsatisfiable rather than widened', () => {

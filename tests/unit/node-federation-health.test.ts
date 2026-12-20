@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { NodeFederationManager } from '../../dispatcher/core/node-federation.js';
+import { DEFAULT_FEDERATION_PROTOCOL_RANGE, negotiateProtocolVersion } from '../../dispatcher/core/edition-profile.js';
 import { evaluateNodeCapabilityHardRequirements } from '../../dispatcher/core/node-capability-requirements.js';
 import type { NodeCapabilitySnapshotV1 } from '../../dispatcher/core/node-capabilities.js';
 import type { NodeFederationInfo, NodeWorkerHealthProfile } from '../../dispatcher/core/types.js';
@@ -126,6 +127,11 @@ test('legacy peers remain online while worker readiness is explicitly unknown', 
     assert.equal(probe.health?.heartbeat_state, 'unknown');
     assert.equal(probe.health?.reason_code, 'health_telemetry_unavailable');
     assert.equal(probe.info?.protocol, undefined, 'legacy peers may omit the protocol range');
+    assert.equal(
+      negotiateProtocolVersion(DEFAULT_FEDERATION_PROTOCOL_RANGE, probe.info?.protocol ?? DEFAULT_FEDERATION_PROTOCOL_RANGE),
+      1,
+      'a peer without a protocol range must negotiate the documented legacy v1 fallback',
+    );
     assert.equal(probe.info?.edition_profile, undefined, 'legacy peers may omit EditionProfile');
     assert.equal(probe.info?.capability_snapshot, undefined, 'legacy peers do not provide canonical capability evidence');
 
@@ -144,6 +150,33 @@ test('legacy peers remain online while worker readiness is explicitly unknown', 
     assert.equal(hardRequirements.unknownCount, 1);
     assert.equal(hardRequirements.requirements[0]?.state, 'unknown');
     assert.equal(hardRequirements.requirements[0]?.reasonCode, 'snapshot_invalid');
+  });
+});
+
+test('accepts a valid partial capability snapshot but treats absent hard facts as unknown', async () => {
+  const partial = { ...capabilitySnapshot(), capabilities: [] };
+  await withFixture((res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(info(undefined, partial)));
+  }, async (manager) => {
+    const probe = await manager.probeNode('remote-health', { forceRefresh: true });
+    assert.equal(probe.online, true);
+    assert.equal(probe.capabilitySnapshotInvalid, undefined);
+    assert.ok(probe.info?.capability_snapshot, 'a schema-valid partial snapshot remains usable for known facts');
+    const evaluation = evaluateNodeCapabilityHardRequirements(probe.info.capability_snapshot, {
+      schemaVersion: 1,
+      hardRequirements: [{
+        key: 'cpu.logical_cores',
+        operator: 'greater_than_or_equal',
+        value: 8,
+        unit: 'cores',
+        minimumEvidenceState: 'probed',
+      }],
+      softPreferences: [],
+    });
+    assert.equal(evaluation.eligible, false);
+    assert.equal(evaluation.unknownCount, 1);
+    assert.equal(evaluation.requirements[0]?.reasonCode, 'capability_absent');
   });
 });
 

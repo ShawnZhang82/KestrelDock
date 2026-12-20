@@ -1050,12 +1050,12 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 #### P13.9.6 — Mixed-edition compatibility and security acceptance
 - [x] Exercise Lite/Standard/Pro nodes in one federation for discovery, capability queries, Role listing, Tenant-scoped task dispatch and artifact reference exchange; see `tests/integration/mixed-edition-federation.test.ts`.
-- [ ] Verify protocol/schema compatibility and explicit behavior for older or partial-capability peers.
+- [x] Verify protocol/schema compatibility and explicit behavior for older or partial-capability peers; legacy peers without protocol/EditionProfile/capability snapshots remain online under protocol v1 fallback, while absent or partial hard facts remain unknown and fail closed (see `tests/unit/node-federation-health.test.ts`).
 - [x] Verify the EditionProfile contract rejects permission/deployment fields and is not used as a runtime permission or deployment grant.
 - [x] Verify hard capability requirements fail closed on unknown/stale evidence (including absent, stale, partial, unsupported and missing hard facts).
-- [ ] Verify child work cannot widen parent hard capability constraints.
+- [x] Verify child work cannot widen parent hard capability constraints; additive parent/child merge and evaluator coverage proves a looser child threshold cannot relax the parent floor (see `tests/unit/node-capability-requirement-inheritance.test.ts`).
 - [x] Verify Tenant isolation, Role allowlists and read-only/platform-only tool restrictions across Lite/Standard/Pro boundaries, including cross-Tenant Artifact denial.
-- [ ] Verify actual Sandbox enforcement (not only Sandbox policy projection) across edition boundaries.
+- [x] Verify actual Sandbox enforcement (not only Sandbox policy projection) across edition boundaries; Lite/Standard/Pro remote `coding/writer` Pi Worker dispatch is rejected before SandboxProvider.wrapCommand when inherited hard requirements are unmet (see `tests/integration/mixed-edition-federation.test.ts` and `tests/integration/dispatcher.test.ts`).
 - [x] Persist Project tenant ownership and enforce tenant-filtered list/get/require plus tenant-checked create/attach/archive/delete/promote; reject cross-tenant project-ID collisions and exact/nested/symlink filesystem-path aliases, and enforce tenant scope when dispatch_task binds a Project workspace.
 - [x] Hide untenantized platform Operations MCP tools from tenant-scoped clients and reject direct calls; preserve the already tenant-filtered Assets and Trace tools.
 - [x] Require a verified Gateway principal for all remote Dashboard `/api/*` requests, accepting Bearer headers or opaque HttpOnly browser sessions whose Gateway credential is revalidated on every request; scope Projects CRUD and Assets list/duplicate/verify APIs to the authenticated Tenant, conceal global filesystem/config paths, reject cross-Tenant Project operations as not-found, enforce read-only token writes, and keep global Operations/other platform REST APIs platform-only.
