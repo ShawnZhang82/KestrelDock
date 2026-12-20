@@ -38,6 +38,8 @@ export interface NodeCapabilitySourceBundleV1 {
   mcpServers?: readonly unknown[];
   /** Existing remote NodeFederationInfo/NodeInfo object; treated as an unverified peer claim. */
   federationInfo?: unknown;
+  /** Optional P21 local runtime dependency probe facts (binaries, custom tools, python envs, fonts, egress). */
+  extraFacts?: readonly NodeCapabilityFactV1[];
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -481,6 +483,21 @@ export function buildNodeCapabilitySnapshotFromSources(input: NodeCapabilitySour
     const storage = asRecord(input.storageSnapshot);
     const filesystem = readRecord(storage, 'filesystem', 'filesystem_capacity', 'filesystemCapacity');
     if (filesystem) addStorageCapacity(collector, filesystem, 'storage_snapshot', typeof read(storage, 'captured_at', 'capturedAt') === 'string' ? String(read(storage, 'captured_at', 'capturedAt')) : '', MAX_DYNAMIC_CAPABILITY_TTL_MS, 50);
+    if (Array.isArray(input.extraFacts)) {
+      for (const fact of input.extraFacts) {
+        const ttlMs = Math.max(1_000, Date.parse(fact.evidence.expiresAt) - Date.parse(fact.evidence.observedAt));
+        collector.add({
+          key: fact.key,
+          ...(fact.value !== undefined ? { value: fact.value } : {}),
+          state: fact.evidence.state,
+          source: fact.evidence.source,
+          observedAt: fact.evidence.observedAt,
+          ...(fact.evidence.reasonCode ? { reasonCode: fact.evidence.reasonCode } : {}),
+          ttlMs,
+          priority: 40,
+        });
+      }
+    }
   } else {
     addFederationClaims(collector, input.federationInfo, input.nodeId, collectedAt);
   }

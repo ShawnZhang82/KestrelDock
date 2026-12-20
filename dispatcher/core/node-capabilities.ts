@@ -119,6 +119,14 @@ const CAPABILITY_KEY_REGISTRY: readonly RegistryEntry[] = [
   { pattern: new RegExp(`^tool\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
   { pattern: new RegExp(`^tool\\.${ID_SEGMENT}\\.version$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
   { pattern: new RegExp(`^tool\\.${ID_SEGMENT}\\.capabilities$`), definition: { valueType: 'string_list', unit: 'none', temporalClass: 'static' } },
+  // P21 portable workflow runtime dependency capabilities.
+  { pattern: new RegExp(`^binary\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^binary\\.${ID_SEGMENT}\\.version$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^tool\\.custom\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'dynamic' } },
+  { pattern: new RegExp(`^tool\\.custom\\.${ID_SEGMENT}\\.sha256$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
+  { pattern: new RegExp(`^runtime\\.python_env\\.${ID_SEGMENT}\\.ready$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'dynamic' } },
+  { pattern: /^font\.cjk\.available$/, definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^network\.egress\.internet$/, definition: { valueType: 'boolean', unit: 'none', temporalClass: 'dynamic' } },
   // Storage, network policy and transient system pressure.
   { pattern: /^storage\.total_bytes$/, definition: { valueType: 'number', unit: 'bytes', temporalClass: 'static' } },
   { pattern: /^storage\.available_bytes$/, definition: { valueType: 'number', unit: 'bytes', temporalClass: 'dynamic' } },

@@ -152,6 +152,17 @@ export interface WorkflowValidationOutcome {
   definitionHash?: string;
 }
 
+export interface WorkflowStageDependencyDiffRecord {
+  status: 'ready' | 'missing_dependencies';
+  missingBinaries: string[];
+  missingCustomTools: string[];
+  mismatchedCustomTools: string[];
+  missingPythonEnvs: string[];
+  missingFonts: boolean;
+  missingInternetEgress: boolean;
+  suggestedRecipe?: string;
+}
+
 export interface WorkflowStagePlacementEvidenceRecord {
   nodeId: string;
   eligibleNodeIds: string[];
@@ -160,6 +171,7 @@ export interface WorkflowStagePlacementEvidenceRecord {
   missingHardRequirements: string[];
   unknownHardRequirements: string[];
   unavailableSoftPreferences: string[];
+  dependencyDiff?: Record<string, WorkflowStageDependencyDiffRecord>;
 }
 
 export interface WorkflowPlacementResolutionRecord {
@@ -477,6 +489,82 @@ export interface WorkflowStageFailoverDecisionRecord {
   };
 }
 
+
+export interface WorkflowBundleFileEntryRecord {
+  path: string;
+  content: string;
+  kind?: 'file' | 'symlink';
+  sizeBytes?: number;
+}
+
+export interface WorkflowBundledToolEntryRecord {
+  name: string;
+  runtime: 'bash' | 'python' | 'node';
+  entry: string;
+  description?: string;
+  timeoutSeconds?: number;
+  sha256: string;
+}
+
+export interface WorkflowBundleManifestRecord {
+  schemaVersion: 1;
+  bundleId: string;
+  workflowId: string;
+  version: string;
+  minKdkVersion?: string;
+  workflowFile: string;
+  bundledTools?: WorkflowBundledToolEntryRecord[];
+  platformRecipes?: Record<string, unknown>;
+  pythonLockfile?: string;
+  sanitizedForSharing?: boolean;
+  integrity: {
+    algorithm: 'sha256';
+    workflowSha256: string;
+    bundleDigest: string;
+  };
+}
+
+export interface WorkflowBundleArchiveRecord {
+  manifest: WorkflowBundleManifestRecord;
+  files: WorkflowBundleFileEntryRecord[];
+}
+
+export interface WorkflowBundleSanitizeOptionsRecord {
+  stripNodePins?: boolean;
+  stripLocalPaths?: boolean;
+  blockOnSecrets?: boolean;
+}
+
+export interface WorkflowBundleBuildOutcome {
+  ok: boolean;
+  bundle?: WorkflowBundleArchiveRecord;
+  sanitizeReport: {
+    ok: boolean;
+    strippedNodePins: boolean;
+    strippedLocalPathCount: number;
+    secretFindings: Array<{ location: string; snippet: string }>;
+  };
+  issues: WorkflowValidationIssueRecord[];
+}
+
+export interface WorkflowBundleInspectionOutcome {
+  ok: boolean;
+  issues: WorkflowValidationIssueRecord[];
+  manifest?: WorkflowBundleManifestRecord;
+  workflowValidation?: WorkflowValidationOutcome;
+  bundledTools: Array<{
+    name: string;
+    runtime: 'bash' | 'python' | 'node';
+    entry: string;
+    sha256: string;
+    codePreview: string;
+    sizeBytes: number;
+  }>;
+  networkEgressHosts: Array<{ host: string; port: number; required: boolean; reason: string }>;
+  secretFindings: Array<{ location: string; snippet: string }>;
+  totalBytes: number;
+}
+
 export interface WorkflowPlatformHook {
   validateDefinition(rawDef: unknown): WorkflowValidationOutcome;
 
@@ -605,4 +693,24 @@ export interface WorkflowPlatformHook {
     reworkIterationsUsed: number;
     nowIso?: string;
   }): WorkflowQualityGateResultRecord;
+
+  buildWorkflowBundle(input: {
+    bundleId?: string;
+    version: string;
+    definition: WorkflowDefinitionRecord;
+    tools?: Array<{
+      name: string;
+      runtime: 'bash' | 'python' | 'node';
+      entry?: string;
+      description?: string;
+      timeoutSeconds?: number;
+      content: string;
+    }>;
+    extraFiles?: WorkflowBundleFileEntryRecord[];
+    platformRecipes?: Record<string, unknown>;
+    pythonLockfile?: string;
+    sanitize?: WorkflowBundleSanitizeOptionsRecord;
+  }): WorkflowBundleBuildOutcome;
+
+  inspectWorkflowBundle(bundle: WorkflowBundleArchiveRecord): WorkflowBundleInspectionOutcome;
 }

@@ -32,8 +32,19 @@ import type {
   WorkflowStageFailoverDecisionRecord,
   WorkflowStageReassignmentRecord,
   WorkflowStageRuntimeBindingRecord,
+  WorkflowBundleArchiveRecord,
+  WorkflowBundleBuildOutcome,
+  WorkflowBundleFileEntryRecord,
+  WorkflowBundleInspectionOutcome,
+  WorkflowBundleSanitizeOptionsRecord,
   WorkflowValidationOutcome,
 } from '../core/workflow-platform-hook.js';
+import {
+  buildWorkflowBundleV1,
+  inspectWorkflowBundleV1,
+  type WorkflowBundleArchiveV1,
+  type WorkflowPlatformRecipesV1,
+} from './workflow-bundle.js';
 import {
   ArtifactLineageCatalog,
   type ArtifactRecordV1,
@@ -220,6 +231,7 @@ export class ProWorkflowPlatformEngine implements WorkflowPlatformHook {
         missingHardRequirements: [...s.missingHardRequirements],
         unknownHardRequirements: [...s.unknownHardRequirements],
         unavailableSoftPreferences: [...s.unavailableSoftPreferences],
+        ...(s.dependencyDiff ? { dependencyDiff: structuredClone(s.dependencyDiff) } : {}),
       })),
       issues: res.issues.map((i) => ({ ...i })),
     };
@@ -508,5 +520,50 @@ export class ProWorkflowPlatformEngine implements WorkflowPlatformHook {
       evaluatedAt: result.evaluatedAt,
       gateDecisionHash: result.gateDecisionHash,
     };
+  }
+
+  public buildWorkflowBundle(input: {
+    bundleId?: string;
+    version: string;
+    definition: WorkflowDefinitionRecord;
+    tools?: Array<{
+      name: string;
+      runtime: 'bash' | 'python' | 'node';
+      entry?: string;
+      description?: string;
+      timeoutSeconds?: number;
+      content: string;
+    }>;
+    extraFiles?: WorkflowBundleFileEntryRecord[];
+    platformRecipes?: Record<string, unknown>;
+    pythonLockfile?: string;
+    sanitize?: WorkflowBundleSanitizeOptionsRecord;
+  }): WorkflowBundleBuildOutcome {
+    const built = buildWorkflowBundleV1({
+      bundleId: input.bundleId,
+      version: input.version,
+      definition: input.definition as unknown as WorkflowDefinitionV1,
+      tools: input.tools,
+      extraFiles: input.extraFiles,
+      platformRecipes: input.platformRecipes as WorkflowPlatformRecipesV1 | undefined,
+      pythonLockfile: input.pythonLockfile,
+      sanitize: input.sanitize,
+    });
+    return {
+      ok: built.ok,
+      ...(built.bundle ? { bundle: built.bundle as unknown as WorkflowBundleArchiveRecord } : {}),
+      sanitizeReport: {
+        ok: built.sanitizeReport.ok,
+        strippedNodePins: built.sanitizeReport.strippedNodePins,
+        strippedLocalPathCount: built.sanitizeReport.strippedLocalPathCount,
+        secretFindings: built.sanitizeReport.secretFindings,
+      },
+      issues: built.issues,
+    };
+  }
+
+  public inspectWorkflowBundle(bundle: WorkflowBundleArchiveRecord): WorkflowBundleInspectionOutcome {
+    const inspected = inspectWorkflowBundleV1(bundle as unknown as WorkflowBundleArchiveV1);
+    return inspected as unknown as WorkflowBundleInspectionOutcome;
   }
 }

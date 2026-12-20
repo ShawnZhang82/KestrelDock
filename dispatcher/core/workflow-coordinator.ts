@@ -18,6 +18,7 @@ import type {
 } from './execution-fabric-hook.js';
 import type { NodeCapabilityMatchCandidateV1 } from './node-capability-matching.js';
 import type { NodeFederationManager } from './node-federation.js';
+import { CustomToolRegistry } from './custom-tools.js';
 import { PolicyViolationError } from './policy.js';
 import type { RoleRegistry } from './registry.js';
 import type { StateStore } from './state-store.js';
@@ -54,6 +55,10 @@ import type {
   WorkflowStageAssignmentRecord,
   WorkflowStageExecutionStateRecord,
   WorkflowStageRuntimeBindingRecord,
+  WorkflowBundleArchiveRecord,
+  WorkflowBundleBuildOutcome,
+  WorkflowBundleInspectionOutcome,
+  WorkflowBundleSanitizeOptionsRecord,
   WorkflowValidationOutcome,
 } from './workflow-platform-hook.js';
 
@@ -136,6 +141,7 @@ export interface WorkflowCoordinatorDeps {
   }>;
   cancelTask: (runId: string) => Promise<unknown>;
   defaultWorkspace: () => string;
+  customToolsDir?: string;
 }
 
 export interface WorkflowCatalogSummaryView {
@@ -2001,5 +2007,290 @@ export class WorkflowPlatformCoordinator {
     nowIso?: string;
   }): WorkflowQualityGateResultRecord {
     return this.requirePlatform().evaluateQualityGate(input);
+  }
+
+  // ============================================================================
+  // P21 — Portable Workflow Bundles (Export, Quarantine Inspect, Install, Uninstall)
+  // ============================================================================
+
+  public exportWorkflowBundle(
+    workflowId: string,
+    version?: string,
+    options?: {
+      tenantId?: string;
+      sanitize?: WorkflowBundleSanitizeOptionsRecord;
+      includeCustomTools?: boolean;
+    },
+  ): WorkflowBundleBuildOutcome {
+    const platform = this.requirePlatform();
+    const versions = this.listWorkflowVersions(workflowId, options?.tenantId);
+    const targetRec = version
+      ? versions.find((v) => v.version === version)
+      : versions.find((v) => v.active) ?? versions[versions.length - 1];
+    if (!targetRec) {
+      throw new PolicyViolationError(
+        'workflow_version_not_found',
+        `Workflow '${workflowId}'${version ? `@${version}` : ''} not found.`,
+      );
+    }
+
+    const tools: Array<{
+      name: string;
+      runtime: 'bash' | 'python' | 'node';
+      description?: string;
+      timeoutSeconds?: number;
+      content: string;
+    }> = [];
+
+    if (options?.includeCustomTools !== false) {
+      const registry = new CustomToolRegistry(this.deps.customToolsDir);
+      const referencedNames = new Set<string>();
+      const def = targetRec.definition as unknown as {
+        runtimeDependencies?: { customTools?: Array<{ name: string }> };
+        nodes?: Array<{
+          toolName?: string;
+          toolArgs?: Record<string, unknown>;
+          runtimeDependencies?: { customTools?: Array<{ name: string }> };
+        }>;
+      };
+      for (const ct of def.runtimeDependencies?.customTools ?? []) referencedNames.add(ct.name);
+      for (const n of def.nodes ?? []) {
+        if (n.toolName === 'custom_tool_run' && typeof n.toolArgs?.['name'] === 'string') {
+          referencedNames.add(String(n.toolArgs['name']));
+        }
+        for (const ct of n.runtimeDependencies?.customTools ?? []) referencedNames.add(ct.name);
+      }
+      for (const toolName of referencedNames) {
+        try {
+          const loaded = registry.getTool(toolName);
+          if (loaded) {
+            tools.push({
+              name: loaded.name,
+              runtime: loaded.runtime,
+              description: loaded.description,
+              timeoutSeconds: loaded.timeout_seconds,
+              content: loaded.code,
+            });
+          }
+        } catch {
+          // Skip invalid/unreadable custom tool name
+        }
+      }
+    }
+
+    return platform.buildWorkflowBundle({
+      version: targetRec.version,
+      definition: targetRec.definition,
+      tools,
+      sanitize: options?.sanitize,
+    });
+  }
+
+  public async inspectWorkflowBundle(
+    bundle: WorkflowBundleArchiveRecord,
+    options?: { resolvePlacement?: boolean },
+  ): Promise<WorkflowBundleInspectionOutcome & { placement?: WorkflowPlacementResolutionRecord }> {
+    const platform = this.requirePlatform();
+    const inspection = platform.inspectWorkflowBundle(bundle);
+    if (!inspection.ok || !options?.resolvePlacement) {
+      return inspection;
+    }
+    const wfFile = bundle.files.find((f) => f.path === bundle.manifest.workflowFile);
+    if (!wfFile) return inspection;
+    try {
+      const parsed = JSON.parse(wfFile.content);
+      const valRes = await this.validateWorkflowDefinition(parsed, { resolvePlacement: true });
+      return {
+        ...inspection,
+        ...(valRes.placement ? { placement: valRes.placement } : {}),
+      };
+    } catch {
+      return inspection;
+    }
+  }
+
+  public async installWorkflowBundle(
+    bundle: WorkflowBundleArchiveRecord,
+    options?: {
+      dryRun?: boolean;
+      installTools?: boolean;
+      overwriteTools?: boolean;
+      conflictPolicy?: 'fail' | 'rename_id' | 'bump_version' | 'skip';
+      overrideWorkflowId?: string;
+      overrideVersion?: string;
+      tenantId?: string | null;
+      actor?: string;
+    },
+  ): Promise<{
+    ok: boolean;
+    dryRun: boolean;
+    inspection: WorkflowBundleInspectionOutcome;
+    placement?: WorkflowPlacementResolutionRecord;
+    installedTools: string[];
+    skippedTools: string[];
+    version?: PersistedWorkflowVersionRecord;
+    skipped?: boolean;
+    issues: Array<{ code: string; path: string; message: string }>;
+  }> {
+    const inspected = await this.inspectWorkflowBundle(bundle, { resolvePlacement: true });
+    if (!inspected.ok || !inspected.manifest) {
+      return {
+        ok: false,
+        dryRun: options?.dryRun === true,
+        inspection: inspected,
+        placement: inspected.placement,
+        installedTools: [],
+        skippedTools: [],
+        issues: inspected.issues,
+      };
+    }
+
+    if (options?.dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        inspection: inspected,
+        placement: inspected.placement,
+        installedTools: [],
+        skippedTools: [],
+        issues: [],
+      };
+    }
+
+    const wfFile = bundle.files.find((f) => f.path === inspected.manifest!.workflowFile);
+    if (!wfFile) {
+      return {
+        ok: false,
+        dryRun: false,
+        inspection: inspected,
+        installedTools: [],
+        skippedTools: [],
+        issues: [{ code: 'missing_workflow_file', path: 'workflowFile', message: 'Workflow file missing in bundle.' }],
+      };
+    }
+
+    const parsedDef = JSON.parse(wfFile.content) as Record<string, unknown>;
+    let targetWorkflowId = options?.overrideWorkflowId?.trim() || inspected.manifest.workflowId;
+    let targetVersion = options?.overrideVersion?.trim() || inspected.manifest.version;
+    const conflictPolicy = options?.conflictPolicy ?? 'fail';
+
+    const existing = this.getWorkflowVersion(targetWorkflowId, targetVersion, options?.tenantId ?? undefined);
+    if (existing) {
+      if (conflictPolicy === 'skip') {
+        return {
+          ok: true,
+          dryRun: false,
+          inspection: inspected,
+          placement: inspected.placement,
+          installedTools: [],
+          skippedTools: [],
+          version: existing,
+          skipped: true,
+          issues: [],
+        };
+      }
+      if (conflictPolicy === 'rename_id') {
+        targetWorkflowId = `${targetWorkflowId}_imported_${Date.now().toString(36).slice(-4)}`;
+      } else if (conflictPolicy === 'bump_version') {
+        const parts = targetVersion.split('.').map((n) => Number.parseInt(n, 10));
+        if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+          targetVersion = `${parts[0]}.${parts[1]}.${(parts[2] ?? 0) + 1}`;
+        } else {
+          targetVersion = `${targetVersion}-imported`;
+        }
+      } else {
+        throw new PolicyViolationError(
+          'workflow_version_conflict',
+          `Workflow '${targetWorkflowId}@${targetVersion}' already exists (specify conflictPolicy: rename_id | bump_version | skip).`,
+        );
+      }
+    }
+
+    const installedTools: string[] = [];
+    const skippedTools: string[] = [];
+    if (options?.installTools !== false && inspected.bundledTools.length > 0) {
+      const registry = new CustomToolRegistry(this.deps.customToolsDir);
+      for (const tool of inspected.bundledTools) {
+        const alreadyExists = registry.getTool(tool.name) !== null;
+        if (alreadyExists && !options?.overwriteTools) {
+          skippedTools.push(tool.name);
+          continue;
+        }
+        await registry.createTool({
+          name: tool.name,
+          description: `Bundled tool from ${targetWorkflowId}@${targetVersion}`,
+          runtime: tool.runtime,
+          code: tool.codePreview,
+          overwrite: true,
+        });
+        installedTools.push(tool.name);
+      }
+    }
+
+    const draft = this.createWorkflowDraft(
+      { ...parsedDef, workflowId: targetWorkflowId },
+      targetVersion,
+      {
+        tenantId: options?.tenantId ?? null,
+        actor: options?.actor ?? 'bundle_installer',
+      },
+    );
+
+    return {
+      ok: true,
+      dryRun: false,
+      inspection: inspected,
+      placement: inspected.placement,
+      installedTools,
+      skippedTools,
+      version: draft,
+      issues: [],
+    };
+  }
+
+  public async uninstallWorkflowBundle(
+    workflowId: string,
+    version: string,
+    options?: {
+      purgeTools?: boolean;
+      tenantId?: string;
+      actor?: string;
+    },
+  ): Promise<{
+    ok: boolean;
+    archivedVersion: PersistedWorkflowVersionRecord;
+    removedTools: string[];
+  }> {
+    const existing = this.getWorkflowVersion(workflowId, version, options?.tenantId);
+    if (!existing) {
+      throw new PolicyViolationError('workflow_version_not_found', `Workflow '${workflowId}@${version}' not found.`);
+    }
+    const archived = this.archiveWorkflowVersion(workflowId, version, {
+      tenantId: options?.tenantId,
+      actor: options?.actor ?? 'bundle_uninstaller',
+    });
+
+    const removedTools: string[] = [];
+    if (options?.purgeTools) {
+      const registry = new CustomToolRegistry(this.deps.customToolsDir);
+      const def = existing.definition as unknown as {
+        nodes?: Array<{ toolName?: string; toolArgs?: Record<string, unknown> }>;
+      };
+      const names = new Set<string>();
+      for (const n of def.nodes ?? []) {
+        if (n.toolName === 'custom_tool_run' && typeof n.toolArgs?.['name'] === 'string') {
+          names.add(String(n.toolArgs['name']));
+        }
+      }
+      for (const name of names) {
+        try {
+          if (await registry.deleteTool(name)) removedTools.push(name);
+        } catch {
+          // non-fatal
+        }
+      }
+    }
+
+    return { ok: true, archivedVersion: archived, removedTools };
   }
 }

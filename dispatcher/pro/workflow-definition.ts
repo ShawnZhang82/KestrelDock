@@ -27,6 +27,53 @@ export const MAX_WORKFLOW_EDGES = 128;
 export const MAX_WORKFLOW_DEPTH = 16;
 export const MAX_WORKFLOW_TAGS = 32;
 
+export const WORKFLOW_RUNTIME_DEPENDENCIES_SCHEMA_VERSION = 1 as const;
+export const MAX_RUNTIME_BINARIES = 32;
+export const MAX_RUNTIME_CUSTOM_TOOLS = 32;
+export const MAX_RUNTIME_PYTHON_PACKAGES = 64;
+export const MAX_RUNTIME_FONTS = 16;
+export const MAX_RUNTIME_NETWORK_EGRESS = 16;
+
+export interface WorkflowBinaryDependencyV1 {
+  name: string;
+  minVersion?: string;
+  optional?: boolean;
+}
+
+export interface WorkflowCustomToolDependencyV1 {
+  name: string;
+  runtime?: 'bash' | 'python' | 'node';
+  sha256?: string;
+}
+
+export interface WorkflowPythonEnvDependencyV1 {
+  envId: string;
+  manager?: 'uv' | 'venv';
+  minPython?: string;
+  packages: string[];
+}
+
+export interface WorkflowFontDependencyV1 {
+  family: string;
+  fallbackFamilies?: string[];
+}
+
+export interface WorkflowNetworkEgressDependencyV1 {
+  host: string;
+  port?: number;
+  required?: boolean;
+  reason: string;
+}
+
+export interface WorkflowRuntimeDependenciesV1 {
+  schemaVersion: typeof WORKFLOW_RUNTIME_DEPENDENCIES_SCHEMA_VERSION;
+  binaries?: WorkflowBinaryDependencyV1[];
+  customTools?: WorkflowCustomToolDependencyV1[];
+  pythonEnv?: WorkflowPythonEnvDependencyV1;
+  fonts?: WorkflowFontDependencyV1[];
+  networkEgress?: WorkflowNetworkEgressDependencyV1[];
+}
+
 export const WORKFLOW_NODE_KINDS = [
   'agent',
   'worker_tool',
@@ -90,6 +137,7 @@ export interface WorkflowNodeDefinitionV1 {
   requiredPermissionTier?: PermissionTier;
   allowedNodes?: string[];
   capabilityRequirements?: NodeCapabilityRequirementSetV1;
+  runtimeDependencies?: WorkflowRuntimeDependenciesV1;
   inputMappings?: Record<string, string>;
   outputFields?: string[];
   // Kind-specific configuration
@@ -125,6 +173,7 @@ export interface WorkflowDefinitionV1 {
   permissionRequirements: WorkflowPermissionRequirementsV1;
   compatibility: WorkflowCompatibilityV1;
   placement: WorkflowPlacementConfigV1;
+  runtimeDependencies?: WorkflowRuntimeDependenciesV1;
   maxParallel: number;
   failurePolicy: WorkflowFailurePolicy;
   nodes: WorkflowNodeDefinitionV1[];
@@ -145,6 +194,17 @@ export interface WorkflowValidationResultV1 {
   definitionHash?: string;
 }
 
+export interface WorkflowStageDependencyDiffV1 {
+  status: 'ready' | 'missing_dependencies';
+  missingBinaries: string[];
+  missingCustomTools: string[];
+  mismatchedCustomTools: string[];
+  missingPythonEnvs: string[];
+  missingFonts: boolean;
+  missingInternetEgress: boolean;
+  suggestedRecipe?: string;
+}
+
 export interface WorkflowStagePlacementEvidenceV1 {
   nodeId: string;
   eligibleNodeIds: string[];
@@ -153,6 +213,7 @@ export interface WorkflowStagePlacementEvidenceV1 {
   missingHardRequirements: string[];
   unknownHardRequirements: string[];
   unavailableSoftPreferences: string[];
+  dependencyDiff?: Record<string, WorkflowStageDependencyDiffV1>;
 }
 
 export interface WorkflowPlacementResolutionV1 {
@@ -240,6 +301,234 @@ function validateIOSchema(
   }
 }
 
+const SAFE_BINARY_NAME_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const SAFE_TOOL_NAME_RE = /^[a-z0-9_-]{1,64}$/;
+const SAFE_ENV_ID_RE = /^[a-z0-9_-]{1,48}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+export function validateWorkflowRuntimeDependenciesV1(
+  deps: unknown,
+  basePath: string,
+  issues: WorkflowValidationIssueV1[],
+): void {
+  if (deps === undefined) return;
+  if (typeof deps !== 'object' || deps === null || Array.isArray(deps)) {
+    issues.push({
+      code: 'invalid_runtime_dependencies',
+      path: basePath,
+      message: `${basePath} must be an object.`,
+    });
+    return;
+  }
+  const d = deps as WorkflowRuntimeDependenciesV1;
+  if (d.schemaVersion !== WORKFLOW_RUNTIME_DEPENDENCIES_SCHEMA_VERSION) {
+    issues.push({
+      code: 'unsupported_runtime_dependencies_schema_version',
+      path: `${basePath}.schemaVersion`,
+      message: `Expected runtimeDependencies.schemaVersion ${WORKFLOW_RUNTIME_DEPENDENCIES_SCHEMA_VERSION}.`,
+    });
+  }
+  if (d.binaries !== undefined) {
+    if (!Array.isArray(d.binaries) || d.binaries.length > MAX_RUNTIME_BINARIES) {
+      issues.push({
+        code: 'invalid_runtime_binaries',
+        path: `${basePath}.binaries`,
+        message: `binaries must be an array with at most ${MAX_RUNTIME_BINARIES} entries.`,
+      });
+    } else {
+      d.binaries.forEach((b, i) => {
+        if (!b || typeof b !== 'object' || !isNonEmptyString(b.name) || !SAFE_BINARY_NAME_RE.test(b.name)) {
+          issues.push({
+            code: 'invalid_runtime_binary_name',
+            path: `${basePath}.binaries[${i}].name`,
+            message: 'Binary dependency name must match safe pattern.',
+          });
+        }
+      });
+    }
+  }
+  if (d.customTools !== undefined) {
+    if (!Array.isArray(d.customTools) || d.customTools.length > MAX_RUNTIME_CUSTOM_TOOLS) {
+      issues.push({
+        code: 'invalid_runtime_custom_tools',
+        path: `${basePath}.customTools`,
+        message: `customTools must be an array with at most ${MAX_RUNTIME_CUSTOM_TOOLS} entries.`,
+      });
+    } else {
+      d.customTools.forEach((t, i) => {
+        if (!t || typeof t !== 'object' || !isNonEmptyString(t.name) || !SAFE_TOOL_NAME_RE.test(t.name)) {
+          issues.push({
+            code: 'invalid_runtime_custom_tool_name',
+            path: `${basePath}.customTools[${i}].name`,
+            message: 'Custom tool name must match safe lowercase slug pattern.',
+          });
+        }
+        if (t?.sha256 !== undefined && (!isNonEmptyString(t.sha256) || !SHA256_HEX_RE.test(t.sha256))) {
+          issues.push({
+            code: 'invalid_runtime_custom_tool_sha256',
+            path: `${basePath}.customTools[${i}].sha256`,
+            message: 'Custom tool sha256 must be a 64-character lowercase hex digest.',
+          });
+        }
+      });
+    }
+  }
+  if (d.pythonEnv !== undefined) {
+    const pe = d.pythonEnv;
+    if (!pe || typeof pe !== 'object' || Array.isArray(pe)) {
+      issues.push({
+        code: 'invalid_runtime_python_env',
+        path: `${basePath}.pythonEnv`,
+        message: 'pythonEnv must be an object.',
+      });
+    } else {
+      if (!isNonEmptyString(pe.envId) || !SAFE_ENV_ID_RE.test(pe.envId)) {
+        issues.push({
+          code: 'invalid_runtime_python_env_id',
+          path: `${basePath}.pythonEnv.envId`,
+          message: 'pythonEnv.envId must match safe lowercase slug pattern.',
+        });
+      }
+      if (pe.manager !== undefined && pe.manager !== 'uv' && pe.manager !== 'venv') {
+        issues.push({
+          code: 'invalid_runtime_python_manager',
+          path: `${basePath}.pythonEnv.manager`,
+          message: "pythonEnv.manager must be 'uv' or 'venv'.",
+        });
+      }
+      if (!Array.isArray(pe.packages) || pe.packages.length === 0 || pe.packages.length > MAX_RUNTIME_PYTHON_PACKAGES) {
+        issues.push({
+          code: 'invalid_runtime_python_packages',
+          path: `${basePath}.pythonEnv.packages`,
+          message: `pythonEnv.packages must contain 1..${MAX_RUNTIME_PYTHON_PACKAGES} entries.`,
+        });
+      }
+    }
+  }
+  if (d.fonts !== undefined) {
+    if (!Array.isArray(d.fonts) || d.fonts.length > MAX_RUNTIME_FONTS) {
+      issues.push({
+        code: 'invalid_runtime_fonts',
+        path: `${basePath}.fonts`,
+        message: `fonts must be an array with at most ${MAX_RUNTIME_FONTS} entries.`,
+      });
+    } else {
+      d.fonts.forEach((f, i) => {
+        if (!f || typeof f !== 'object' || !isNonEmptyString(f.family)) {
+          issues.push({
+            code: 'invalid_runtime_font_family',
+            path: `${basePath}.fonts[${i}].family`,
+            message: 'Font dependency requires a non-empty family name.',
+          });
+        }
+      });
+    }
+  }
+  if (d.networkEgress !== undefined) {
+    if (!Array.isArray(d.networkEgress) || d.networkEgress.length > MAX_RUNTIME_NETWORK_EGRESS) {
+      issues.push({
+        code: 'invalid_runtime_network_egress',
+        path: `${basePath}.networkEgress`,
+        message: `networkEgress must be an array with at most ${MAX_RUNTIME_NETWORK_EGRESS} entries.`,
+      });
+    } else {
+      d.networkEgress.forEach((e, i) => {
+        if (!e || typeof e !== 'object' || !isNonEmptyString(e.host)) {
+          issues.push({
+            code: 'invalid_runtime_egress_host',
+            path: `${basePath}.networkEgress[${i}].host`,
+            message: 'networkEgress entry requires a non-empty host.',
+          });
+        }
+        if (e?.port !== undefined && (!Number.isInteger(e.port) || e.port < 1 || e.port > 65535)) {
+          issues.push({
+            code: 'invalid_runtime_egress_port',
+            path: `${basePath}.networkEgress[${i}].port`,
+            message: 'networkEgress port must be an integer between 1 and 65535.',
+          });
+        }
+        if (!e || !isNonEmptyString(e.reason)) {
+          issues.push({
+            code: 'missing_runtime_egress_reason',
+            path: `${basePath}.networkEgress[${i}].reason`,
+            message: 'networkEgress entry requires a human-readable reason.',
+          });
+        }
+      });
+    }
+  }
+}
+
+/** Compiles declarative runtimeDependencies into P13.7 NodeCapabilityRequirementSetV1 hard requirements. */
+export function compileRuntimeDependenciesToCapabilityRequirementsV1(
+  deps?: WorkflowRuntimeDependenciesV1,
+): NodeCapabilityRequirementSetV1 {
+  const hardRequirements: NodeCapabilityRequirementSetV1['hardRequirements'] = [];
+  if (!deps) {
+    return { schemaVersion: 1, hardRequirements, softPreferences: [] };
+  }
+  for (const bin of deps.binaries ?? []) {
+    if (bin.optional) continue;
+    hardRequirements.push({
+      key: `binary.${bin.name}.available`,
+      operator: 'equals',
+      value: true,
+      unit: 'none',
+      minimumEvidenceState: 'declared',
+    });
+  }
+  for (const tool of deps.customTools ?? []) {
+    hardRequirements.push({
+      key: `tool.custom.${tool.name}.available`,
+      operator: 'equals',
+      value: true,
+      unit: 'none',
+      minimumEvidenceState: 'declared',
+    });
+    if (tool.sha256) {
+      hardRequirements.push({
+        key: `tool.custom.${tool.name}.sha256`,
+        operator: 'equals',
+        value: tool.sha256,
+        unit: 'none',
+        minimumEvidenceState: 'declared',
+      });
+    }
+  }
+  if (deps.pythonEnv) {
+    hardRequirements.push({
+      key: `runtime.python_env.${deps.pythonEnv.envId}.ready`,
+      operator: 'equals',
+      value: true,
+      unit: 'none',
+      minimumEvidenceState: 'declared',
+    });
+  }
+  if ((deps.fonts ?? []).length > 0) {
+    hardRequirements.push({
+      key: 'font.cjk.available',
+      operator: 'equals',
+      value: true,
+      unit: 'none',
+      minimumEvidenceState: 'declared',
+    });
+  }
+  if ((deps.networkEgress ?? []).some((e) => e.required !== false)) {
+    hardRequirements.push({
+      key: 'network.egress.internet',
+      operator: 'equals',
+      value: true,
+      unit: 'none',
+      minimumEvidenceState: 'declared',
+    });
+  }
+  return {
+    schemaVersion: 1,
+    hardRequirements,
+    softPreferences: [],
+  };
+}
+
 export function validateWorkflowDefinitionV1(
   def: WorkflowDefinitionV1,
 ): WorkflowValidationResultV1 {
@@ -320,6 +609,8 @@ export function validateWorkflowDefinitionV1(
       message: 'Workflow default capability requirements failed P13.7 schema validation.',
     });
   }
+
+  validateWorkflowRuntimeDependenciesV1(def.runtimeDependencies, 'runtimeDependencies', issues);
 
   if (!Number.isInteger(def.maxParallel) || def.maxParallel < 1 || def.maxParallel > 16) {
     issues.push({
@@ -432,6 +723,12 @@ export function validateWorkflowDefinitionV1(
         message: `Node '${node.id}' capabilityRequirements failed P13.7 schema validation.`,
       });
     }
+
+    validateWorkflowRuntimeDependenciesV1(
+      node.runtimeDependencies,
+      `${basePath}.runtimeDependencies`,
+      issues,
+    );
 
     // Kind-specific contract checks
     switch (node.kind) {
@@ -771,11 +1068,16 @@ export function resolveWorkflowPlacementV1(
       ? new Set(def.placement.allowedNodes)
       : null;
 
+  const workflowDepReqs = compileRuntimeDependenciesToCapabilityRequirementsV1(def.runtimeDependencies);
+
   for (const node of def.nodes) {
-    const effectiveReqs = mergeCapabilityRequirements(
+    const nodeDepReqs = compileRuntimeDependenciesToCapabilityRequirementsV1(node.runtimeDependencies);
+    const mergedDeps = mergeCapabilityRequirements(workflowDepReqs, nodeDepReqs);
+    const baseReqs = mergeCapabilityRequirements(
       def.placement.defaultCapabilityRequirements,
       node.capabilityRequirements,
     );
+    const effectiveReqs = mergeCapabilityRequirements(baseReqs, mergedDeps);
 
     const nodeAllowed =
       Array.isArray(node.allowedNodes) && node.allowedNodes.length > 0
@@ -797,6 +1099,67 @@ export function resolveWorkflowPlacementV1(
     }
 
     const stageEvidence = summarizeStageMatch(node.id, match);
+    if (mergedDeps.hardRequirements.length > 0) {
+      const diffByNode: Record<string, WorkflowStageDependencyDiffV1> = {};
+      for (const cand of match.candidates) {
+        const missingBinaries: string[] = [];
+        const missingCustomTools: string[] = [];
+        const mismatchedCustomTools: string[] = [];
+        const missingPythonEnvs: string[] = [];
+        let missingFonts = false;
+        let missingInternetEgress = false;
+
+        const failedKeys = [
+          ...cand.hardRequirementFailures.map((f) => f.key),
+          ...cand.unknownEvidence.map((u) => u.key),
+        ];
+        for (const k of failedKeys) {
+          const binM = /^binary\.([a-z0-9_-]+)\.available$/.exec(k);
+          if (binM && binM[1] && !missingBinaries.includes(binM[1])) missingBinaries.push(binM[1]);
+          const ctAvail = /^tool\.custom\.([a-z0-9_-]+)\.available$/.exec(k);
+          if (ctAvail && ctAvail[1] && !missingCustomTools.includes(ctAvail[1])) missingCustomTools.push(ctAvail[1]);
+          const ctSha = /^tool\.custom\.([a-z0-9_-]+)\.sha256$/.exec(k);
+          if (ctSha && ctSha[1] && !mismatchedCustomTools.includes(ctSha[1])) mismatchedCustomTools.push(ctSha[1]);
+          const pyM = /^runtime\.python_env\.([a-z0-9_-]+)\.ready$/.exec(k);
+          if (pyM && pyM[1] && !missingPythonEnvs.includes(pyM[1])) missingPythonEnvs.push(pyM[1]);
+          if (k === 'font.cjk.available') missingFonts = true;
+          if (k === 'network.egress.internet') missingInternetEgress = true;
+        }
+
+        const hasGap =
+          missingBinaries.length > 0 ||
+          missingCustomTools.length > 0 ||
+          mismatchedCustomTools.length > 0 ||
+          missingPythonEnvs.length > 0 ||
+          missingFonts ||
+          missingInternetEgress;
+
+        let suggestedRecipe: string | undefined;
+        if (hasGap) {
+          const hints: string[] = [];
+          if (missingBinaries.length > 0) hints.push(`install binaries: ${missingBinaries.join(', ')}`);
+          if (missingPythonEnvs.length > 0) hints.push(`provision uv env: ${missingPythonEnvs.join(', ')}`);
+          if (missingCustomTools.length > 0 || mismatchedCustomTools.length > 0) {
+            hints.push(`sync custom tools: ${[...new Set([...missingCustomTools, ...mismatchedCustomTools])].join(', ')}`);
+          }
+          if (missingFonts) hints.push('install CJK fonts (fonts-noto-cjk)');
+          if (missingInternetEgress) hints.push('enable outbound internet egress or use offline fallback');
+          suggestedRecipe = hints.join(' | ');
+        }
+
+        diffByNode[cand.nodeId] = {
+          status: hasGap ? 'missing_dependencies' : 'ready',
+          missingBinaries,
+          missingCustomTools,
+          mismatchedCustomTools,
+          missingPythonEnvs,
+          missingFonts,
+          missingInternetEgress,
+          ...(suggestedRecipe ? { suggestedRecipe } : {}),
+        };
+      }
+      stageEvidence.dependencyDiff = diffByNode;
+    }
     stages.push(stageEvidence);
 
     if (stageEvidence.eligibleNodeIds.length === 0) {

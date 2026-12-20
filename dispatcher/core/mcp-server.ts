@@ -526,6 +526,67 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'export_workflow_bundle',
+      description: 'Export a versioned P15 Workflow and its referenced custom tools as a sanitized, SHA-256 verified .kdkwf portable bundle for cross-user sharing.',
+      inputSchema: {
+        type: 'object',
+        required: ['workflow_id'],
+        additionalProperties: false,
+        properties: {
+          workflow_id: { type: 'string' },
+          version: { type: 'string' },
+          strip_node_pins: { type: 'boolean', default: true },
+          strip_local_paths: { type: 'boolean', default: true },
+          include_custom_tools: { type: 'boolean', default: true },
+        },
+      },
+    },
+    {
+      name: 'inspect_workflow_bundle',
+      description: 'Read-only quarantine inspection of a shared .kdkwf WorkflowBundle (verifies SHA-256, path safety, secret leaks, bundled tool source, egress hosts, and optional P13.7 placement dependencyDiff). Never executes code.',
+      inputSchema: {
+        type: 'object',
+        required: ['bundle'],
+        additionalProperties: false,
+        properties: {
+          bundle: { type: 'object', additionalProperties: true },
+          resolve_placement: { type: 'boolean', default: true },
+        },
+      },
+    },
+    {
+      name: 'install_workflow_bundle',
+      description: 'Install a verified .kdkwf WorkflowBundle into the catalog as a draft version, optionally registering bundled custom tools and handling ID/version conflicts.',
+      inputSchema: {
+        type: 'object',
+        required: ['bundle'],
+        additionalProperties: false,
+        properties: {
+          bundle: { type: 'object', additionalProperties: true },
+          dry_run: { type: 'boolean', default: false },
+          install_tools: { type: 'boolean', default: true },
+          overwrite_tools: { type: 'boolean', default: false },
+          conflict_policy: { type: 'string', enum: ['fail', 'rename_id', 'bump_version', 'skip'], default: 'fail' },
+          override_workflow_id: { type: 'string' },
+          override_version: { type: 'string' },
+        },
+      },
+    },
+    {
+      name: 'uninstall_workflow_bundle',
+      description: 'Archive an installed workflow version and optionally purge its bundled custom tools.',
+      inputSchema: {
+        type: 'object',
+        required: ['workflow_id', 'version'],
+        additionalProperties: false,
+        properties: {
+          workflow_id: { type: 'string' },
+          version: { type: 'string' },
+          purge_tools: { type: 'boolean', default: false },
+        },
+      },
+    },
+    {
       name: 'get_workflow_artifact_lineage',
       description: 'Trace first-class P15 Artifact provenance from source inputs through producing nodes, versions, and validation evidence.',
       inputSchema: {
@@ -1709,6 +1770,76 @@ export function createKestrelDockMcpServer(
             { tenantId },
           );
           return run ? jsonText({ run }) : errorResult('not_found', `Workflow run not found: ${runId}`);
+        }
+
+        case 'export_workflow_bundle': {
+          const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
+          const version = typeof args['version'] === 'string' ? args['version'] : undefined;
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const built = dispatcher.exportWorkflowBundle(workflowId, version, {
+            tenantId,
+            includeCustomTools: args['include_custom_tools'] !== false,
+            sanitize: {
+              stripNodePins: args['strip_node_pins'] !== false,
+              stripLocalPaths: args['strip_local_paths'] !== false,
+              blockOnSecrets: true,
+            },
+          });
+          return jsonText(built);
+        }
+
+        case 'inspect_workflow_bundle': {
+          const bundle = args['bundle'];
+          if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+            return errorResult('invalid_request', 'bundle object is required');
+          }
+          const inspected = await dispatcher.inspectWorkflowBundle(
+            bundle as Parameters<typeof dispatcher.inspectWorkflowBundle>[0],
+            { resolvePlacement: args['resolve_placement'] !== false },
+          );
+          return jsonText(inspected);
+        }
+
+        case 'install_workflow_bundle': {
+          if (options.readOnly) {
+            return errorResult('read_only_endpoint', 'Workflow bundle installation is blocked on read-only endpoints');
+          }
+          const bundle = args['bundle'];
+          if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+            return errorResult('invalid_request', 'bundle object is required');
+          }
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const actor = options.auditContext?.initiatorId ?? 'mcp_client';
+          const result = await dispatcher.installWorkflowBundle(
+            bundle as Parameters<typeof dispatcher.installWorkflowBundle>[0],
+            {
+              dryRun: args['dry_run'] === true,
+              installTools: args['install_tools'] !== false,
+              overwriteTools: args['overwrite_tools'] === true,
+              conflictPolicy: (typeof args['conflict_policy'] === 'string' ? args['conflict_policy'] : 'fail') as 'fail' | 'rename_id' | 'bump_version' | 'skip',
+              overrideWorkflowId: typeof args['override_workflow_id'] === 'string' ? args['override_workflow_id'] : undefined,
+              overrideVersion: typeof args['override_version'] === 'string' ? args['override_version'] : undefined,
+              tenantId: tenantId ?? null,
+              actor,
+            },
+          );
+          return jsonText(result);
+        }
+
+        case 'uninstall_workflow_bundle': {
+          if (options.readOnly) {
+            return errorResult('read_only_endpoint', 'Workflow bundle uninstallation is blocked on read-only endpoints');
+          }
+          const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
+          const version = typeof args['version'] === 'string' ? args['version'] : '';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const actor = options.auditContext?.initiatorId ?? 'mcp_client';
+          const result = await dispatcher.uninstallWorkflowBundle(workflowId, version, {
+            purgeTools: args['purge_tools'] === true,
+            tenantId,
+            actor,
+          });
+          return jsonText(result);
         }
 
         case 'get_workflow_artifact_lineage': {

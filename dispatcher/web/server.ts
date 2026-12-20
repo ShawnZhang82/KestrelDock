@@ -171,6 +171,12 @@ function isTenantScopedApiPath(method: string, pathname: string): boolean {
   if (/^\/api\/workflows\/[^/]+\/versions\/[^/]+\/(?:validate|publish|deprecate|archive)$/.test(pathname)) {
     return method.toUpperCase() === 'POST';
   }
+  if (/^\/api\/workflows\/[^/]+\/versions\/[^/]+\/bundle$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (pathname === '/api/workflows/bundles/inspect' || pathname === '/api/workflows/bundles/import') {
+    return method.toUpperCase() === 'POST';
+  }
   if (/^\/api\/workflow-runs\/[^/]+(?:\/(?:events|artifacts))?$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
@@ -1718,6 +1724,111 @@ export class KestrelDockWebServer {
             },
           ],
         });
+        return;
+      }
+
+      const wfBundleExportMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/versions\/([^/]+)\/bundle$/);
+      if (method === 'GET' && wfBundleExportMatch?.[1] && wfBundleExportMatch?.[2]) {
+        const workflowId = decodeURIComponent(wfBundleExportMatch[1]);
+        const version = decodeURIComponent(wfBundleExportMatch[2]);
+        const stripNodePins = url.searchParams.get('strip_node_pins') !== 'false' && url.searchParams.get('sanitize') !== 'false';
+        const stripLocalPaths = url.searchParams.get('strip_local_paths') !== 'false' && url.searchParams.get('sanitize') !== 'false';
+        const includeTools = url.searchParams.get('include_tools') !== 'false';
+        try {
+          const built = this.dispatcher.exportWorkflowBundle(workflowId, version, {
+            tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+            includeCustomTools: includeTools,
+            sanitize: {
+              stripNodePins,
+              stripLocalPaths,
+              blockOnSecrets: true,
+            },
+          });
+          if (!built.ok || !built.bundle) {
+            sendJson(res, 422, {
+              error: {
+                code: built.issues[0]?.code ?? 'workflow_bundle_export_blocked',
+                message: built.issues[0]?.message ?? 'Bundle export blocked by security sanitizer.',
+              },
+              issues: built.issues,
+              sanitizeReport: built.sanitizeReport,
+            });
+            return;
+          }
+          if (url.searchParams.get('download') === '1') {
+            const filename = `${workflowId.replace(/[^a-zA-Z0-9._-]+/g, '_')}_${version}.kdkwf.json`;
+            const bodyStr = JSON.stringify(built.bundle, null, 2);
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Content-Disposition': `attachment; filename="${filename}"`,
+              'X-Content-Type-Options': 'nosniff',
+            });
+            res.end(bodyStr);
+            return;
+          }
+          sendJson(res, 200, built);
+        } catch (err) {
+          sendJson(res, err instanceof PolicyViolationError && err.code === 'workflow_version_not_found' ? 404 : 400, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_bundle_export_error',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workflows/bundles/inspect') {
+        const body = await readJsonBody(req);
+        try {
+          const bundle = body['bundle'] !== undefined ? body['bundle'] : body;
+          const resolvePlacement = body['resolve_placement'] !== false;
+          const inspected = await this.dispatcher.inspectWorkflowBundle(
+            bundle as Parameters<KestrelDockDispatcher['inspectWorkflowBundle']>[0],
+            { resolvePlacement },
+          );
+          sendJson(res, inspected.ok ? 200 : 422, inspected);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_bundle_inspect_error',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workflows/bundles/import') {
+        const body = await readJsonBody(req);
+        try {
+          const bundle = body['bundle'];
+          if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+            throw new PolicyViolationError('invalid_workflow_bundle', 'bundle object is required');
+          }
+          const result = await this.dispatcher.installWorkflowBundle(
+            bundle as Parameters<KestrelDockDispatcher['installWorkflowBundle']>[0],
+            {
+              dryRun: body['dry_run'] === true,
+              installTools: body['install_tools'] !== false,
+              overwriteTools: body['overwrite_tools'] === true,
+              conflictPolicy: (typeof body['conflict_policy'] === 'string' ? body['conflict_policy'] : 'fail') as 'fail' | 'rename_id' | 'bump_version' | 'skip',
+              overrideWorkflowId: typeof body['override_workflow_id'] === 'string' ? body['override_workflow_id'] : undefined,
+              overrideVersion: typeof body['override_version'] === 'string' ? body['override_version'] : undefined,
+              tenantId: apiPrincipal?.platformWide ? null : (apiPrincipal?.tenantId ?? null),
+              actor: apiPrincipal?.clientId ?? 'web_api',
+            },
+          );
+          sendJson(res, result.ok ? 201 : 422, result);
+        } catch (err) {
+          const status = err instanceof PolicyViolationError && err.code === 'workflow_version_conflict' ? 409 : 400;
+          sendJson(res, status, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_bundle_import_error',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
         return;
       }
 

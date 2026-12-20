@@ -21,6 +21,7 @@ export function renderWorkflowsViewMarkup(): string {
             </div>
             <div class="cp-actions">
               <button id="wfNewDraftBtn" type="button" class="primary">+ New Workflow</button>
+              <button id="wfImportBundleBtn" type="button">Import Bundle (.kdkwf)</button>
               <button id="refreshWorkflowsBtn" type="button">Refresh</button>
             </div>
           </div>
@@ -52,6 +53,12 @@ export function renderWorkflowsClientScript(): string {
       draftJson: '',
       draftVersion: '1.0.0',
       draftWorkflowId: 'custom.pipeline',
+      bundleWizardOpen: false,
+      bundleRawJson: '',
+      bundleInspection: null,
+      bundleConflictPolicy: 'bump_version',
+      bundleInstallTools: true,
+      bundleSanitizeExport: true,
     };
 
     function makeDefaultWorkflowDef(workflowId) {
@@ -645,6 +652,31 @@ export function renderWorkflowsClientScript(): string {
                       }
                     },
                   }, 'Rollback'),
+              kdkEl('button', {
+                type: 'button',
+                onclick: async () => {
+                  try {
+                    const sanitize = wfState.bundleSanitizeExport !== false;
+                    const res = await kdkFetch('/api/workflows/' + encodeURIComponent(v.workflowId) + '/versions/' + encodeURIComponent(v.version) + '/bundle?sanitize=' + (sanitize ? 'true' : 'false'));
+                    if (!res || !res.ok || !res.bundle) {
+                      wfState.banner = { kind: 'err', text: (res && res.error && res.error.message) ? res.error.message : 'Export blocked by sanitizer.' };
+                      renderWorkflowsView();
+                      return;
+                    }
+                    const blob = new Blob([JSON.stringify(res.bundle, null, 2)], { type: 'application/json;charset=utf-8' });
+                    const a = document.createElement('a');
+                    a.href = URL.createObjectURL(blob);
+                    a.download = v.workflowId.replace(/[^a-zA-Z0-9._-]+/g, '_') + '_' + v.version + '.kdkwf.json';
+                    a.click();
+                    URL.revokeObjectURL(a.href);
+                    wfState.banner = { kind: 'ok', text: (state.lang === 'zh' ? '已导出脱敏工作流包：' : 'Exported sanitized bundle: ') + v.workflowId + '@' + v.version };
+                    renderWorkflowsView();
+                  } catch (err) {
+                    wfState.banner = { kind: 'err', text: String(err.message || err) };
+                    renderWorkflowsView();
+                  }
+                },
+              }, state.lang === 'zh' ? '导出包 (Bundle)' : 'Export Bundle'),
             ),
           ));
         }
@@ -747,6 +779,95 @@ export function renderWorkflowsClientScript(): string {
         rightCard.appendChild(kdkEl('pre', { class: 'session-transcript' }, JSON.stringify(wfState.validationResult, null, 2)));
       }
       grid.appendChild(rightCard);
+
+      if (wfState.bundleWizardOpen) {
+        const wiz = kdkEl('div', { class: 'cp-card', style: 'margin-bottom:14px;border:1px solid var(--accent);' });
+        wiz.appendChild(kdkEl('div', { class: 'cp-card-title' },
+          kdkEl('span', {}, state.lang === 'zh' ? '导入共享工作流包 (.kdkwf) — 3 步安全审查向导' : 'Import Shared Workflow Bundle (.kdkwf) — 3-Step Quarantine Wizard'),
+          kdkEl('button', { type: 'button', onclick: () => { wfState.bundleWizardOpen = false; renderWorkflowsView(); } }, state.lang === 'zh' ? '关闭' : 'Close'),
+        ));
+        const fileInp = kdkEl('input', { type: 'file', accept: '.json,.kdkwf,.kdkwf.json' });
+        fileInp.addEventListener('change', async () => {
+          const f = fileInp.files && fileInp.files[0];
+          if (!f) return;
+          wfState.bundleRawJson = await f.text();
+          wfState.bundleInspection = null;
+          renderWorkflowsView();
+        });
+        const rawArea = kdkEl('textarea', { class: 'mono', rows: 6, placeholder: 'Paste .kdkwf.json bundle or choose a file above...' }, wfState.bundleRawJson);
+        rawArea.addEventListener('change', () => { wfState.bundleRawJson = rawArea.value; });
+
+        const conflictSel = kdkEl('select', {},
+          kdkEl('option', { value: 'bump_version', ...(wfState.bundleConflictPolicy === 'bump_version' ? { selected: 'selected' } : {}) }, 'bump_version'),
+          kdkEl('option', { value: 'rename_id', ...(wfState.bundleConflictPolicy === 'rename_id' ? { selected: 'selected' } : {}) }, 'rename_id'),
+          kdkEl('option', { value: 'skip', ...(wfState.bundleConflictPolicy === 'skip' ? { selected: 'selected' } : {}) }, 'skip'),
+          kdkEl('option', { value: 'fail', ...(wfState.bundleConflictPolicy === 'fail' ? { selected: 'selected' } : {}) }, 'fail'),
+        );
+        conflictSel.addEventListener('change', () => { wfState.bundleConflictPolicy = conflictSel.value; });
+
+        wiz.appendChild(kdkEl('div', { class: 'cp-form-stack' },
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, state.lang === 'zh' ? '步骤 1：选择或粘贴 .kdkwf.json 工作流包' : 'Step 1: Choose or paste .kdkwf.json bundle'), fileInp, rawArea),
+          kdkEl('div', { class: 'cp-actions' },
+            kdkEl('button', {
+              type: 'button',
+              class: 'primary',
+              onclick: async () => {
+                wfState.bundleRawJson = rawArea.value;
+                try {
+                  const parsed = JSON.parse(wfState.bundleRawJson);
+                  wfState.bundleInspection = await kdkFetch('/api/workflows/bundles/inspect', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ bundle: parsed, resolve_placement: true }),
+                  });
+                  wfState.banner = { kind: wfState.bundleInspection.ok ? 'ok' : 'err', text: wfState.bundleInspection.ok ? 'Bundle verified (read-only quarantine).' : 'Bundle failed quarantine checks.' };
+                } catch (err) {
+                  wfState.banner = { kind: 'err', text: String(err.message || err) };
+                }
+                renderWorkflowsView();
+              },
+            }, state.lang === 'zh' ? '安全检视 & P13.7 预检 (Inspect)' : 'Quarantine Inspect & Preflight'),
+            conflictSel,
+            kdkEl('button', {
+              type: 'button',
+              onclick: async () => {
+                try {
+                  const parsed = JSON.parse(rawArea.value || wfState.bundleRawJson);
+                  const res = await kdkFetch('/api/workflows/bundles/import', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      bundle: parsed,
+                      conflict_policy: wfState.bundleConflictPolicy,
+                      install_tools: wfState.bundleInstallTools,
+                    }),
+                  });
+                  wfState.banner = { kind: res.ok ? 'ok' : 'err', text: res.ok ? ('Imported draft ' + (res.version ? res.version.workflowId + '@' + res.version.version : '')) : 'Bundle import rejected.' };
+                  if (res.ok) {
+                    wfState.bundleWizardOpen = false;
+                    await fetchWorkflowsAll();
+                  }
+                } catch (err) {
+                  wfState.banner = { kind: 'err', text: String(err.message || err) };
+                }
+                renderWorkflowsView();
+              },
+            }, state.lang === 'zh' ? '步骤 3：确认导入为草稿 (Import Draft)' : 'Step 3: Import as Draft'),
+          ),
+        ));
+
+        if (wfState.bundleInspection) {
+          wiz.appendChild(kdkEl('pre', { class: 'session-transcript' }, JSON.stringify({
+            ok: wfState.bundleInspection.ok,
+            manifest: wfState.bundleInspection.manifest,
+            bundledTools: (wfState.bundleInspection.bundledTools || []).map((bt) => ({ name: bt.name, runtime: bt.runtime, sha256: bt.sha256, codePreview: bt.codePreview })),
+            networkEgressHosts: wfState.bundleInspection.networkEgressHosts,
+            placement: wfState.bundleInspection.placement,
+            issues: wfState.bundleInspection.issues,
+          }, null, 2)));
+        }
+        body.appendChild(wiz);
+      }
       body.appendChild(grid);
     }
 
@@ -758,6 +879,11 @@ export function renderWorkflowsClientScript(): string {
       wfState.draftVersion = '1.0.0';
       wfState.draftJson = JSON.stringify(makeDefaultWorkflowDef(wfState.draftWorkflowId), null, 2);
       wfState.banner = { kind: 'info', text: 'Initialized new workflow draft.' };
+      renderWorkflowsView();
+    });
+    document.getElementById('wfImportBundleBtn').addEventListener('click', () => {
+      wfState.subTab = 'catalog';
+      wfState.bundleWizardOpen = !wfState.bundleWizardOpen;
       renderWorkflowsView();
     });
     document.getElementById('refreshWorkflowsBtn').addEventListener('click', fetchWorkflowsAll);

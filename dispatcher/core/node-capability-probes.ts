@@ -1,9 +1,15 @@
 /** Fixed, bounded, read-only capability probes. Callers cannot supply commands or shell fragments. */
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { CustomToolRegistry } from './custom-tools.js';
 import {
   getNodeCapabilityKeyDefinition,
   isNodeCapabilityValueSafe,
   validateNodeCapabilitySnapshotV1,
+  MAX_DYNAMIC_CAPABILITY_TTL_MS,
   MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS,
   type NodeCapabilityFactV1,
   type NodeCapabilitySnapshotV1,
@@ -323,4 +329,204 @@ export async function runNodeCapabilityProbes(
   };
   if (!validateNodeCapabilitySnapshotV1(validationSnapshot)) throw new Error('Normalized capability probe facts failed schema validation');
   return result;
+}
+
+
+export const DEFAULT_RUNTIME_BINARY_ALLOWLIST = [
+  'ffmpeg', 'ffprobe', 'soffice', 'pdftoppm', 'uv', 'node', 'python3', 'git',
+] as const;
+
+export interface LocalRuntimeDependencyProbeOptions {
+  readonly customToolsDir?: string;
+  readonly envsDir?: string;
+  readonly collectedAt?: string;
+  readonly allowlistedBinaries?: readonly string[];
+}
+
+function binaryExistsInPath(binaryName: string, pathDirs: readonly string[]): boolean {
+  for (const dir of pathDirs) {
+    if (!dir) continue;
+    const candidate = path.join(dir, binaryName);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      const stat = fs.statSync(candidate);
+      if (stat.isFile()) return true;
+    } catch {
+      // keep searching
+    }
+  }
+  return false;
+}
+
+function detectCjkFontAvailable(): boolean {
+  const candidates = [
+    '/usr/share/fonts/opentype/noto',
+    '/usr/share/fonts/truetype/wqy',
+    '/usr/share/fonts/noto-cjk',
+    '/System/Library/Fonts/STHeiti Medium.ttc',
+    '/System/Library/Fonts/STHeiti Light.ttc',
+    '/System/Library/Fonts/PingFang.ttc',
+    '/System/Library/Fonts/Supplemental/Songti.ttc',
+  ];
+  for (const fp of candidates) {
+    try {
+      if (fs.existsSync(fp)) return true;
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+/**
+ * Fast, bounded, zero-shell local probe for P21 workflow runtime dependencies:
+ * - Allowlisted binaries (`binary.<name>.available`)
+ * - Registered custom tools (`tool.custom.<name>.available` + `sha256`, capped at 64)
+ * - Persistent Python virtual environments (`runtime.python_env.<envId>.ready`, capped at 32)
+ * - CJK font availability (`font.cjk.available`)
+ * - Internet egress policy (`network.egress.internet`)
+ */
+export function probeLocalRuntimeDependencies(
+  options: LocalRuntimeDependencyProbeOptions = {},
+): NodeCapabilityFactV1[] {
+  const observedAt = options.collectedAt ?? new Date().toISOString();
+  const baseMs = Date.parse(observedAt);
+  const staticExpiresAt = new Date(baseMs + MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS).toISOString();
+  const dynamicExpiresAt = new Date(baseMs + MAX_DYNAMIC_CAPABILITY_TTL_MS).toISOString();
+  const facts: NodeCapabilityFactV1[] = [];
+
+  const envPath = process.env['PATH'] ?? '';
+  const pathDirs = [
+    ...envPath.split(path.delimiter),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+    path.join(os.homedir(), '.local', 'bin'),
+  ];
+
+  // 1. Allowlisted binaries
+  const binaries = (options.allowlistedBinaries ?? DEFAULT_RUNTIME_BINARY_ALLOWLIST).slice(0, 32);
+  for (const rawBin of binaries) {
+    const bin = rawBin.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(bin)) continue;
+    const available = binaryExistsInPath(rawBin, pathDirs);
+    facts.push({
+      key: `binary.${bin}.available`,
+      temporalClass: 'static',
+      unit: 'none',
+      value: available,
+      evidence: {
+        state: 'probed',
+        source: 'node_probe',
+        observedAt,
+        expiresAt: staticExpiresAt,
+      },
+    });
+  }
+
+  // 2. Registered custom tools (with SHA-256)
+  try {
+    const registry = new CustomToolRegistry(options.customToolsDir);
+    const tools = registry.listTools().slice(0, 64);
+    for (const tool of tools) {
+      const slug = tool.name.toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug)) continue;
+      facts.push({
+        key: `tool.custom.${slug}.available`,
+        temporalClass: 'dynamic',
+        unit: 'none',
+        value: true,
+        evidence: {
+          state: 'probed',
+          source: 'tool_discovery',
+          observedAt,
+          expiresAt: dynamicExpiresAt,
+        },
+      });
+      if (tool.script_path && fs.existsSync(tool.script_path)) {
+        const code = fs.readFileSync(tool.script_path);
+        const digest = crypto.createHash('sha256').update(code).digest('hex');
+        facts.push({
+          key: `tool.custom.${slug}.sha256`,
+          temporalClass: 'dynamic',
+          unit: 'none',
+          value: digest,
+          evidence: {
+            state: 'probed',
+            source: 'tool_discovery',
+            observedAt,
+            expiresAt: dynamicExpiresAt,
+          },
+        });
+      }
+    }
+  } catch {
+    // Non-fatal: custom tools directory may not exist yet
+  }
+
+  // 3. Persistent Python virtual environments (~/.kestreldock/envs/<envId>)
+  const envsDir = path.resolve(
+    options.envsDir ??
+      process.env['KESTRELDOCK_ENVS_DIR'] ??
+      path.join(os.homedir(), '.kestreldock', 'envs'),
+  );
+  try {
+    if (fs.existsSync(envsDir)) {
+      const entries = fs.readdirSync(envsDir, { withFileTypes: true }).slice(0, 32);
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const envId = ent.name.toLowerCase();
+        if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(envId)) continue;
+        const pyUnix = path.join(envsDir, ent.name, 'bin', 'python');
+        const pyWin = path.join(envsDir, ent.name, 'Scripts', 'python.exe');
+        const ready = fs.existsSync(pyUnix) || fs.existsSync(pyWin);
+        facts.push({
+          key: `runtime.python_env.${envId}.ready`,
+          temporalClass: 'dynamic',
+          unit: 'none',
+          value: ready,
+          evidence: {
+            state: 'probed',
+            source: 'node_probe',
+            observedAt,
+            expiresAt: dynamicExpiresAt,
+          },
+        });
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 4. CJK font availability
+  facts.push({
+    key: 'font.cjk.available',
+    temporalClass: 'static',
+    unit: 'none',
+    value: detectCjkFontAvailable(),
+    evidence: {
+      state: 'probed',
+      source: 'node_probe',
+      observedAt,
+      expiresAt: staticExpiresAt,
+    },
+  });
+
+  // 5. Internet egress availability (respects explicit offline flags)
+  const offline = process.env['KESTRELDOCK_OFFLINE'] === '1' || process.env['KESTRELDOCK_NO_EGRESS'] === '1';
+  facts.push({
+    key: 'network.egress.internet',
+    temporalClass: 'dynamic',
+    unit: 'none',
+    value: !offline,
+    evidence: {
+      state: 'declared',
+      source: 'configuration',
+      observedAt,
+      expiresAt: dynamicExpiresAt,
+    },
+  });
+
+  return facts;
 }

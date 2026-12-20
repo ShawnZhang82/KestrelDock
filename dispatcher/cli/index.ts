@@ -2338,8 +2338,65 @@ async function cmdWorkflow(
       console.log(JSON.stringify({ run }, null, 2));
       return;
     }
+    case 'export': {
+      const workflowId = positionals[1];
+      if (!workflowId) throw new Error('workflow export requires <workflowId> [--version <ver>] [--out <file.kdkwf.json>] [--no-sanitize]');
+      const version = strFlag(flags, 'version');
+      const outPath = strFlag(flags, 'out');
+      const sanitizeOff = boolFlag(flags, 'no-sanitize');
+      const built = dispatcher.exportWorkflowBundle(workflowId, version, {
+        sanitize: { stripNodePins: !sanitizeOff, stripLocalPaths: !sanitizeOff, blockOnSecrets: true },
+      });
+      if (!built.ok || !built.bundle) {
+        console.log(JSON.stringify(built, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+      if (outPath) {
+        fs.writeFileSync(outPath, JSON.stringify(built.bundle, null, 2), 'utf8');
+        console.log(JSON.stringify({ ok: true, output: outPath, bundleDigest: built.bundle.manifest.integrity.bundleDigest, sanitizeReport: built.sanitizeReport }, null, 2));
+      } else {
+        console.log(JSON.stringify(built.bundle, null, 2));
+      }
+      return;
+    }
+    case 'inspect-bundle': {
+      const file = positionals[1];
+      if (!file) throw new Error('workflow inspect-bundle requires <bundle.kdkwf.json>');
+      const bundle = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const inspected = await dispatcher.inspectWorkflowBundle(bundle, { resolvePlacement: true });
+      console.log(JSON.stringify(inspected, null, 2));
+      if (!inspected.ok) process.exitCode = 1;
+      return;
+    }
+    case 'install': {
+      const file = positionals[1];
+      if (!file) throw new Error('workflow install requires <bundle.kdkwf.json> [--dry-run] [--conflict rename_id|bump_version|skip] [--overwrite-tools]');
+      const bundle = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const res = await dispatcher.installWorkflowBundle(bundle, {
+        dryRun: boolFlag(flags, 'dry-run'),
+        installTools: !boolFlag(flags, 'no-tools'),
+        overwriteTools: boolFlag(flags, 'overwrite-tools'),
+        conflictPolicy: (strFlag(flags, 'conflict') ?? 'fail') as 'fail' | 'rename_id' | 'bump_version' | 'skip',
+        actor: 'cli_operator',
+      });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    case 'uninstall': {
+      const workflowId = positionals[1];
+      const version = positionals[2] ?? strFlag(flags, 'version');
+      if (!workflowId || !version) throw new Error('workflow uninstall requires <workflowId> <version> [--purge-tools]');
+      const res = await dispatcher.uninstallWorkflowBundle(workflowId, version, {
+        purgeTools: boolFlag(flags, 'purge-tools'),
+        actor: 'cli_operator',
+      });
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
     default:
-      throw new Error(`Unknown workflow subcommand '${sub}' (expected list|validate|draft|publish|deprecate|rollback|run|inspect|approve)`);
+      throw new Error(`Unknown workflow subcommand '${sub}' (expected list|validate|draft|publish|deprecate|rollback|run|inspect|approve|export|inspect-bundle|install|uninstall)`);
   }
 }
 

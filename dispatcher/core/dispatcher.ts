@@ -42,6 +42,7 @@ import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
 import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
+import { probeLocalRuntimeDependencies } from './node-capability-probes.js';
 import { NODE_CAPABILITY_PROBE_VERSION, type NodeCapabilitySnapshotV1 } from './node-capabilities.js';
 import { matchNodeCapabilityCandidates as buildNodeCapabilityMatchResult } from './node-capability-matching.js';
 import { evaluateNodeCapabilityHardRequirements, mergeNodeCapabilityRequirementSetsV1, validateNodeCapabilityRequirementSetV1, type NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
@@ -662,6 +663,7 @@ export class KestrelDockDispatcher {
       nodeFederation: this.nodeFederation,
       capabilityBindings: this.config.capabilityBindings,
       workflowPlatform: overrides.workflowPlatform,
+      customToolsDir: this.config.paths.customToolsDir,
       collectPlacementCandidates: async () => {
         const localNodeId = this.nodeFederation.localNodeId;
         const candidates: Array<{ nodeId: string; snapshot?: unknown; unavailableReasonCode?: string }> = [];
@@ -1143,6 +1145,36 @@ export class KestrelDockDispatcher {
     options?: Parameters<WorkflowPlatformCoordinator['deprecateWorkflowVersion']>[3],
   ) {
     return this.workflowCoordinator.deprecateWorkflowVersion(workflowId, version, reason, options);
+  }
+
+  public exportWorkflowBundle(
+    workflowId: string,
+    version?: string,
+    options?: Parameters<WorkflowPlatformCoordinator['exportWorkflowBundle']>[2],
+  ) {
+    return this.workflowCoordinator.exportWorkflowBundle(workflowId, version, options);
+  }
+
+  public inspectWorkflowBundle(
+    bundle: Parameters<WorkflowPlatformCoordinator['inspectWorkflowBundle']>[0],
+    options?: Parameters<WorkflowPlatformCoordinator['inspectWorkflowBundle']>[1],
+  ) {
+    return this.workflowCoordinator.inspectWorkflowBundle(bundle, options);
+  }
+
+  public installWorkflowBundle(
+    bundle: Parameters<WorkflowPlatformCoordinator['installWorkflowBundle']>[0],
+    options?: Parameters<WorkflowPlatformCoordinator['installWorkflowBundle']>[1],
+  ) {
+    return this.workflowCoordinator.installWorkflowBundle(bundle, options);
+  }
+
+  public uninstallWorkflowBundle(
+    workflowId: string,
+    version: string,
+    options?: Parameters<WorkflowPlatformCoordinator['uninstallWorkflowBundle']>[2],
+  ) {
+    return this.workflowCoordinator.uninstallWorkflowBundle(workflowId, version, options);
   }
 
   public archiveWorkflowVersion(
@@ -5305,17 +5337,22 @@ export class KestrelDockDispatcher {
     const current = status ?? await this.getStatus({ recordObservations: false });
     const nodeId = this.nodeFederation.localNodeId;
     const configuredLocalNode = this.nodeFederation.getNode(nodeId);
+    const collectedAt = new Date().toISOString();
     return buildNodeCapabilitySnapshotFromSources({
       sourceMode: 'local',
       nodeId,
       trustZone: configuredLocalNode?.trust_zone ?? 'private_lan',
       producerVersion: KESTRELDOCK_VERSION,
       probeVersion: NODE_CAPABILITY_PROBE_VERSION,
-      collectedAt: new Date().toISOString(),
+      collectedAt,
       resourceProfile: current.resource_profile,
       workerHealth: current.worker_health,
       backendHealth: current.backends,
       mcpServers: current.mcpServers,
+      extraFacts: probeLocalRuntimeDependencies({
+        customToolsDir: this.config.paths.customToolsDir,
+        collectedAt,
+      }),
     });
   }
 
