@@ -9,6 +9,11 @@ import { NodeFederationManager } from '../../dispatcher/core/node-federation.js'
 import { GatewayAuthStore, KestrelDockRemoteServer } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { isEditionProfile, type KdkEditionId } from '../../dispatcher/core/edition-profile.js';
+import {
+  DeploymentProfileStore,
+  evaluateRegisteredDeploymentEligibilityV1,
+  type DeploymentProfileV1,
+} from '../../dispatcher/core/deployment-profile.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 import type { TaskAuditContext } from '../../dispatcher/core/types.js';
 import type { NodeCapabilityRequirementSetV1 } from '../../dispatcher/core/node-capability-requirements.js';
@@ -355,5 +360,66 @@ describe('P13.9.6 Lite / Standard / Pro mixed-edition federation security matrix
         /dispatch_task|read.only|forbidden|not allowed/i,
       );
     }
+  });
+
+  it('keeps mac-m5 development-only and excluded from Hub deployment even when another macos_launchd node is deployable', async () => {
+    const store = new DeploymentProfileStore(path.join(tmpDir, 'deployment-profiles.yaml'));
+    const macDevNode = {
+      id: 'mac-m5', title: 'mac-m5', enabled: true, url: 'http://127.0.0.1:8790',
+      readonly_only: false, trust_zone: 'private_lan' as const, allow_private_http: true,
+      priority: 10, tags: ['development'], timeout_seconds: 300,
+    };
+    const macCustomerNode = {
+      id: 'mac-customer-prod', title: 'mac-customer-prod', enabled: true, url: 'http://127.0.0.1:8791',
+      readonly_only: false, trust_zone: 'private_lan' as const, allow_private_http: true,
+      priority: 10, tags: ['production'], timeout_seconds: 300,
+    };
+    const registeredNodes = [macDevNode, macCustomerNode];
+    const macDevProfile: DeploymentProfileV1 = {
+      schema_version: 1,
+      node_id: 'mac-m5',
+      owner: { scope: 'platform' },
+      deploy_enabled: false,
+      purpose: 'development',
+      platform: { os: 'macos', architecture: 'arm64', runtime: 'launchd' },
+      adapter: 'macos_launchd',
+      channel: 'development',
+      install: { service_name: 'not-configured', service_manager: 'launchd', install_root: '/not-configured' },
+      secret_refs: [],
+    };
+    const macCustomerProfile: DeploymentProfileV1 = {
+      schema_version: 1,
+      node_id: 'mac-customer-prod',
+      owner: { scope: 'platform' },
+      deploy_enabled: true,
+      purpose: 'production',
+      platform: { os: 'macos', architecture: 'arm64', runtime: 'launchd' },
+      adapter: 'macos_launchd',
+      channel: 'stable',
+      install: { service_name: 'com.kestreldock.serve', service_manager: 'launchd', install_root: '/opt/kestreldock' },
+      secret_refs: [{ purpose: 'ssh_identity', provider: 'os_keychain', ref: 'keychain://kestreldock/mac-customer-prod/deploy' }],
+    };
+
+    await store.saveProfile(macDevProfile, registeredNodes);
+    await store.saveProfile(macCustomerProfile, registeredNodes);
+
+    const nowMs = Date.now();
+    const freshConn = { online: true, checkedAt: new Date(nowMs).toISOString() };
+    assert.deepEqual(
+      evaluateRegisteredDeploymentEligibilityV1(store, 'mac-customer-prod', registeredNodes, {
+        connection: freshConn,
+        requester: { scope: 'platform' },
+        nowMs,
+      }),
+      { eligible: true },
+    );
+    assert.deepEqual(
+      evaluateRegisteredDeploymentEligibilityV1(store, 'mac-m5', registeredNodes, {
+        connection: freshConn,
+        requester: { scope: 'platform' },
+        nowMs,
+      }),
+      { eligible: false, reasonCode: 'deployment_not_enabled' },
+    );
   });
 });

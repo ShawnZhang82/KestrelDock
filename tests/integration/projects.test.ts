@@ -798,15 +798,22 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
       assert.equal(readOnlyCancel.status, 403);
       assert.equal(((await readOnlyCancel.json()) as { error: { code: string } }).error.code, 'read_only_token');
 
-      // Tenant-scoped clients cannot reach global Trace/SSE or workspace-changing review controls.
-      assert.equal((await callApi('/api/stream', { token: teamAToken })).status, 403);
-      assert.equal((await callApi('/api/traces/trace-web-task/timeline', { token: teamAToken })).status, 403);
-      assert.equal((await callApi(`/api/tasks/${teamARun}/review`, {
-        token: teamAToken, method: 'POST', body: {},
-      })).status, 403);
-      assert.equal((await callApi(`/api/tasks/${teamARun}/approve`, {
-        token: teamAToken, method: 'POST', body: {},
-      })).status, 403);
+      // Tenant-scoped clients cannot reach global Trace/SSE or workspace-changing review/approve/reject controls.
+      const deniedStream = await callApi('/api/stream', { token: teamAToken });
+      assert.equal(deniedStream.status, 403);
+      assert.equal(((await deniedStream.json()) as { error: { code: string } }).error.code, 'platform_operator_required');
+
+      const deniedTrace = await callApi('/api/traces/trace-web-task/timeline', { token: teamAToken });
+      assert.equal(deniedTrace.status, 403);
+      assert.equal(((await deniedTrace.json()) as { error: { code: string } }).error.code, 'platform_operator_required');
+
+      for (const action of ['review', 'approve', 'reject'] as const) {
+        const deniedMutation = await callApi(`/api/tasks/${teamARun}/${action}`, {
+          token: teamAToken, method: 'POST', body: {},
+        });
+        assert.equal(deniedMutation.status, 403, `tenant must not reach /api/tasks/:id/${action}`);
+        assert.equal(((await deniedMutation.json()) as { error: { code: string } }).error.code, 'platform_operator_required');
+      }
       assert.equal((await callApi(`/api/tasks/${teamARun}`, {
         token: teamAToken, method: 'DELETE',
       })).status, 403);

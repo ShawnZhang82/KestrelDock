@@ -52,6 +52,15 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/node-capability-hard-requirements.test.js',
   'unit/node-federation-health.test.js',
   'integration/node-capability-query-api.test.js',
+  'unit/module-boundaries.test.js',
+  'unit/edition-profile.test.js',
+  'unit/runtime-edition.test.js',
+  'unit/mcp-tool-groups.test.js',
+  'unit/role-layers.test.js',
+  'integration/artifact-stream.test.js',
+  'integration/dashboard-auth.test.js',
+  'integration/mixed-edition-federation.test.js',
+  'integration/projects.test.js',
 ]);
 
 /**
