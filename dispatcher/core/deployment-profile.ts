@@ -82,6 +82,7 @@ export const DeploymentProfileFileV1Schema = z.object({
   }
 });
 
+export type DeploymentSecretReference = z.infer<typeof DeploymentSecretReferenceSchema>;
 export type DeploymentProfileOwner = z.infer<typeof DeploymentProfileOwnerSchema>;
 export type DeploymentProfileV1 = z.infer<typeof DeploymentProfileV1Schema>;
 export type DeploymentProfileFileV1 = z.infer<typeof DeploymentProfileFileV1Schema>;
