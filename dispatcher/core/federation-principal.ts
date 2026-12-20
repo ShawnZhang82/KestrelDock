@@ -5,6 +5,7 @@ export interface FederationPrincipalClaims {
   origin_node_id: string;
   principal_id: string;
   tenant_id: string | null;
+  platform_operator?: boolean;
   exp: number;
 }
 
@@ -33,17 +34,25 @@ export function createFederationPrincipalAssertion(
   if (claims.tenant_id !== null && !TENANT_PATTERN.test(claims.tenant_id)) {
     throw new Error('Invalid federation principal tenant_id.');
   }
+  if (claims.platform_operator !== undefined && typeof claims.platform_operator !== 'boolean') {
+    throw new Error('Invalid federation principal platform_operator.');
+  }
+  if (claims.platform_operator === true && claims.tenant_id !== null) {
+    throw new Error('Invalid federation principal platform_operator.');
+  }
 
   const key = getSecret(secretValue);
   const ttl = Math.min(Math.max(Math.floor(options.ttlSeconds ?? 90), 1), 300);
   const now = Math.floor((options.nowMs ?? Date.now()) / 1000);
-  const payload = Buffer.from(JSON.stringify({
+  const claimsPayload: FederationPrincipalClaims = {
     version: 1,
     origin_node_id: claims.origin_node_id,
     principal_id: claims.principal_id,
     tenant_id: claims.tenant_id,
+    ...(claims.platform_operator === true ? { platform_operator: true } : {}),
     exp: now + ttl,
-  } satisfies FederationPrincipalClaims), 'utf8').toString('base64url');
+  };
+  const payload = Buffer.from(JSON.stringify(claimsPayload), 'utf8').toString('base64url');
   return payload + '.' + signature(payload, key).toString('base64url');
 }
 
@@ -69,14 +78,17 @@ export function verifyFederationPrincipalAssertion(
     throw new Error('Invalid federation principal assertion payload.');
   }
   const claims = value as Partial<FederationPrincipalClaims>;
-  const keys = Object.keys(value).sort();
-  if (keys.join(',') !== ['exp', 'origin_node_id', 'principal_id', 'tenant_id', 'version'].join(',')) {
+  const keys = Object.keys(value).sort().join(',');
+  const baseKeys = ['exp', 'origin_node_id', 'principal_id', 'tenant_id', 'version'].join(',');
+  const operatorKeys = ['exp', 'origin_node_id', 'platform_operator', 'principal_id', 'tenant_id', 'version'].join(',');
+  if (keys !== baseKeys && keys !== operatorKeys) {
     throw new Error('Invalid federation principal assertion fields.');
   }
   if (claims.version !== 1 || !Number.isInteger(claims.exp)
     || typeof claims.origin_node_id !== 'string' || !NODE_PATTERN.test(claims.origin_node_id)
     || typeof claims.principal_id !== 'string' || !PRINCIPAL_PATTERN.test(claims.principal_id)
-    || !(claims.tenant_id === null || (typeof claims.tenant_id === 'string' && TENANT_PATTERN.test(claims.tenant_id)))) {
+    || !(claims.tenant_id === null || (typeof claims.tenant_id === 'string' && TENANT_PATTERN.test(claims.tenant_id)))
+    || (claims.platform_operator !== undefined && (claims.platform_operator !== true || claims.tenant_id !== null))) {
     throw new Error('Invalid federation principal assertion claims.');
   }
   if ((claims.exp as number) <= Math.floor((options.nowMs ?? Date.now()) / 1000)) {

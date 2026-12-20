@@ -94,8 +94,13 @@ function makeContract(overrides: Record<string, unknown> = {}): Record<string, u
 describe('P14.1 + P14.2 Agent Execution Fabric runtime integration', () => {
   let tmpDir: string;
   let dispatcher: KestrelDockDispatcher | null = null;
+  let prevPiBin: string | undefined;
 
   beforeEach(async () => {
+    prevPiBin = process.env['KESTRELDOCK_PI_BIN'];
+    // Force PiWorkerAdapter fallback to in-process GenericAgentAdapter so mock
+    // backends are exercised deterministically even when `pi` is installed on PATH.
+    process.env['KESTRELDOCK_PI_BIN'] = '';
     tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-p14-fabric-'));
   });
 
@@ -103,6 +108,11 @@ describe('P14.1 + P14.2 Agent Execution Fabric runtime integration', () => {
     if (dispatcher) {
       dispatcher.shutdown();
       dispatcher = null;
+    }
+    if (prevPiBin === undefined) {
+      delete process.env['KESTRELDOCK_PI_BIN'];
+    } else {
+      process.env['KESTRELDOCK_PI_BIN'] = prevPiBin;
     }
     await fsp.rm(tmpDir, { recursive: true, force: true });
   });

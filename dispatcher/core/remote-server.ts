@@ -1599,7 +1599,11 @@ export class KestrelDockRemoteServer {
             initiator: 'remote_mcp',
             initiatorId: delegatedPrincipal?.principal_id ?? auth.clientId,
             tenantId: delegatedPrincipal ? delegatedPrincipal.tenant_id : auth.tenantId,
-            ...(!delegatedPrincipal && auth.platformOperator ? { platformOperator: true } : {}),
+            ...(delegatedPrincipal
+              ? (delegatedPrincipal.platform_operator === true && delegatedPrincipal.tenant_id === null
+                  ? { platformOperator: true }
+                  : {})
+              : (auth.platformOperator ? { platformOperator: true } : {})),
             // These forwarding headers are diagnostic metadata only. The receiving
             // gateway authenticates the client from its bearer token and never grants
             // authority based on caller-supplied trace, workflow, parent or Agent IDs.

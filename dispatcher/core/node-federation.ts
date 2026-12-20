@@ -1083,10 +1083,14 @@ export class NodeFederationManager {
     }
     if (auditContext?.initiatorId && node.token) {
       const workerCredential = interpolateEnvString(node.token);
+      const auditTenantId = getAuditTenantId(auditContext);
       headers['X-KestrelDock-Principal-Assertion'] = createFederationPrincipalAssertion({
         origin_node_id: this.localNodeId,
         principal_id: auditContext.initiatorId,
-        tenant_id: getAuditTenantId(auditContext),
+        tenant_id: auditTenantId,
+        ...(auditContext.platformOperator === true && auditTenantId === null
+          ? { platform_operator: true }
+          : {}),
       }, workerCredential);
       if (options.inheritedCapabilityRequirements !== undefined) {
         headers['X-KestrelDock-Capability-Envelope'] = createFederationCapabilityEnvelope({

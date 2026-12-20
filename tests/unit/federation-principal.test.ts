@@ -53,4 +53,23 @@ test('platform operator identity can be forwarded with explicit null tenant', ()
   const verified = verifyFederationPrincipalAssertion(assertion, secret);
   assert.equal(verified.principal_id, 'master');
   assert.equal(verified.tenant_id, null);
+  assert.equal(verified.platform_operator, undefined);
+});
+
+test('delegated OAuth platform operator flag is preserved only with null tenant', () => {
+  const assertion = createFederationPrincipalAssertion({
+    origin_node_id: 'hub-node',
+    principal_id: 'kdk_gemini-web_d85204ab5841',
+    tenant_id: null,
+    platform_operator: true,
+  }, secret);
+  const verified = verifyFederationPrincipalAssertion(assertion, secret);
+  assert.equal(verified.principal_id, 'kdk_gemini-web_d85204ab5841');
+  assert.equal(verified.tenant_id, null);
+  assert.equal(verified.platform_operator, true);
+
+  assert.throws(() => createFederationPrincipalAssertion({
+    ...claims,
+    platform_operator: true,
+  }, secret), /platform_operator/);
 });
