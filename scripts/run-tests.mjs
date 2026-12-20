@@ -79,6 +79,9 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/p15-artifact-lineage.test.js',
   'unit/p15-quality-gates.test.js',
   'integration/p15-workflow-platform.test.js',
+  'unit/p19-hygiene-and-backup.test.js',
+  'integration/p19-stability-failover.test.js',
+  'integration/p17-hub-node-switcher-and-fleet.test.js',
 ]);
 
 /**

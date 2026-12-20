@@ -227,6 +227,11 @@ export function renderDashboardHtml(): string {
     .agents-inline-preview { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--soft); border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
     .agents-table-region { width: 100%; overflow-x: auto; }
     .agents-table-region thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+    .hub-node-switcher { min-inline-size: 165px; max-inline-size: 240px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font-size: 12px; font-weight: 600; }
+    .hub-node-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--soft); font-size: 12px; }
+    .hub-node-banner[hidden] { display: none; }
+    .hub-node-banner-meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .hub-node-banner-note { color: var(--muted); font-size: 11px; }
     @media (max-width: 900px) { .incidents-layout, .agents-cap-grid { grid-template-columns: minmax(0, 1fr); } }
     .storage-stat-grid {
       display: grid;
@@ -982,6 +987,9 @@ export function renderDashboardHtml(): string {
     <div class="workspace-col">
       <header class="topbar">
         <div class="topbar-left">
+          <select id="hubNodeSwitcher" class="hub-node-switcher" aria-label="Hub Node Switcher">
+            <option value="all">All Fleet Nodes</option>
+          </select>
           <span id="profileBadge" class="badge accent">loading...</span>
           <span id="pressureBadge" class="badge">pressure: -</span>
           <div id="backendBadges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
@@ -992,6 +1000,8 @@ export function renderDashboardHtml(): string {
           <button id="openDispatchBtn" class="primary">+ Dispatch Task</button>
         </div>
       </header>
+
+      <div id="hubNodeContextBanner" class="hub-node-banner" hidden></div>
 
       <div class="metrics-bar" id="metricsBar">
         <span class="metric"><span id="lblModel">Model Workers</span>: <strong id="mModel">-</strong></span>
@@ -1437,6 +1447,9 @@ export function renderDashboardHtml(): string {
         agentsStopReason: 'Stop Reason',
         agentsPreviewTrace: 'Preview Trace',
         agentsPreviewQuality: 'Preview Quality',
+        hubNodeAll: 'All Fleet Nodes',
+        hubNodeContextPrefix: 'Node Context',
+        hubNodeAuthDisclaimer: 'Observability context only — node selection does not change authorization.',
         navProjects: 'Projects',
         navNodes: 'Nodes & Remote',
         navRoles: 'Roles & Groups',
@@ -1835,6 +1848,9 @@ export function renderDashboardHtml(): string {
         agentsStopReason: '停止原因',
         agentsPreviewTrace: '预览 Trace',
         agentsPreviewQuality: '预览质量报告',
+        hubNodeAll: '全集群节点',
+        hubNodeContextPrefix: '当前节点上下文',
+        hubNodeAuthDisclaimer: '仅用于观测视角切换，不改变授权或权限边界。',
         navProjects: '项目目录',
         navNodes: '跨网与节点',
         navRoles: '角色与分组',
@@ -2247,6 +2263,8 @@ export function renderDashboardHtml(): string {
       selectedAgentRunError: null,
       agentsInlinePreviewTitle: null,
       agentsInlinePreviewText: null,
+      selectedFleetNodeId: 'all',
+      fleetContext: null,
       storagePlan: null,
       storageAssets: null,
       storageDuplicateAudit: null,
@@ -2506,6 +2524,7 @@ export function renderDashboardHtml(): string {
       renderProjectsList();
       renderProjectEditor();
       renderAgentsView();
+      renderHubNodeSwitcher();
     }
 
     function statusClass(s) {
@@ -6823,9 +6842,77 @@ export function renderDashboardHtml(): string {
       });
     }
 
+    async function fetchFleetContext(nodeId = state.selectedFleetNodeId, forceRefresh = false) {
+      try {
+        const params = new URLSearchParams();
+        params.set('node_id', nodeId || 'all');
+        if (forceRefresh) params.set('refresh', '1');
+        const res = await fetch('/api/fleet/context?' + params.toString());
+        if (!res.ok) return;
+        state.fleetContext = await res.json();
+        state.selectedFleetNodeId = state.fleetContext.selected_node_id || 'all';
+        renderHubNodeSwitcher();
+      } catch {}
+    }
+
+    function renderHubNodeSwitcher() {
+      const sel = document.getElementById('hubNodeSwitcher');
+      const banner = document.getElementById('hubNodeContextBanner');
+      if (!sel || !banner) return;
+      const ctx = state.fleetContext;
+      sel.replaceChildren();
+      const allOpt = document.createElement('option');
+      allOpt.value = 'all';
+      allOpt.textContent = ctx
+        ? t('hubNodeAll') + ' (' + ctx.fleet_summary.online_nodes + '/' + ctx.fleet_summary.total_nodes + ')'
+        : t('hubNodeAll');
+      sel.appendChild(allOpt);
+      if (ctx && Array.isArray(ctx.nodes)) {
+        ctx.nodes.forEach((n) => {
+          const opt = document.createElement('option');
+          opt.value = n.id;
+          opt.textContent = (n.online ? '● ' : '○ ') + n.label + (n.edition ? ' [' + n.edition + ']' : '');
+          sel.appendChild(opt);
+        });
+      }
+      sel.value = state.selectedFleetNodeId || 'all';
+
+      banner.replaceChildren();
+      if (!ctx || state.selectedFleetNodeId === 'all') {
+        banner.hidden = true;
+        return;
+      }
+      banner.hidden = false;
+      const detail = ctx.selected_detail || {};
+      const meta = document.createElement('div');
+      meta.className = 'hub-node-banner-meta';
+      meta.appendChild(el('strong', {}, t('hubNodeContextPrefix') + ': ' + (detail.node_id || state.selectedFleetNodeId)));
+      meta.appendChild(el('span', { class: 'badge ' + (detail.online ? 'ok' : 'err') }, detail.online ? 'online' : 'offline'));
+      if (detail.edition) meta.appendChild(el('span', { class: 'badge accent' }, detail.edition));
+      if (detail.version) meta.appendChild(el('span', { class: 'run-id' }, 'v' + detail.version));
+      if (detail.pressure_level) meta.appendChild(el('span', { class: 'run-id' }, 'pressure=' + detail.pressure_level));
+      if (detail.circuit && detail.circuit.state) meta.appendChild(el('span', { class: 'run-id' }, 'circuit=' + detail.circuit.state));
+      if (detail.process_memory && detail.process_memory.rss_bytes) {
+        meta.appendChild(el('span', { class: 'run-id' }, 'rss=' + Math.round(detail.process_memory.rss_bytes / 1048576) + 'MB'));
+      }
+      banner.appendChild(meta);
+      banner.appendChild(el('span', { class: 'hub-node-banner-note' }, t('hubNodeAuthDisclaimer')));
+    }
+
     applyTheme(state.theme);
     applyStaticI18n();
+    const hubSwitcherEl = document.getElementById('hubNodeSwitcher');
+    if (hubSwitcherEl) {
+      hubSwitcherEl.addEventListener('change', (ev) => {
+        const nextId = ev.target && ev.target.value ? ev.target.value : 'all';
+        state.selectedFleetNodeId = nextId;
+        state.agentsRunsFilters.nodeId = nextId === 'all' ? '' : nextId;
+        fetchFleetContext(nextId, false);
+        if (state.viewMode === 'agents') fetchAgentRuns();
+      });
+    }
     fetchAll();
+    fetchFleetContext('all', false);
     connectGlobalStream();
   </script>
 </body>

@@ -71,6 +71,29 @@ import {
 import { GatewayAuthStore } from './remote-server.js';
 import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
 import {
+  buildFleetHealthVerification,
+  buildFleetSyncPlan,
+  buildHubFleetContextView,
+  type FleetHealthVerificationReport,
+  type FleetSyncPlan,
+  type HubFleetContextView,
+} from './fleet-ops.js';
+import { getRuntimeEditionProfile } from './edition-profile.js';
+import {
+  captureProcessMemorySnapshot,
+  cleanupStaleSandboxTempDirs,
+  type ProcessMemorySnapshot,
+  type SandboxHygieneReport,
+} from './runtime-hygiene.js';
+import {
+  createStateBackup,
+  restoreStateBackup,
+  verifyStateBackup,
+  type BackupManifestV1,
+  type BackupRestoreResult,
+  type BackupVerificationResult,
+} from './backup-manager.js';
+import {
   WorkflowPlatformCoordinator,
   type WorkflowCatalogSummaryView,
   type WorkflowRunStartOptions,
@@ -729,8 +752,151 @@ export class KestrelDockDispatcher {
     const recoveredWorkflows =
       this.stateStore.recoverInterruptedAgentWorkflows()
       + this.stateStore.recoverInterruptedWorkflowRuns();
+    // P19 Track A: best-effort stale sandbox/worktree cleanup on startup (never blocks init)
+    await this.runRuntimeHygiene({ dryRun: false }).catch(() => null);
     await this.scheduler.refreshResourcePressure(true);
     return { recoveredRunIds: this.recoveredRunIds, recoveredWorkflows, eventMirrors };
+  }
+
+  /**
+   * P19 Track A — Scans and cleans stale KestrelDock sandbox temp dirs and orphaned worktrees,
+   * preserving all active runs and pending-approval worktrees.
+   */
+  public async runRuntimeHygiene(options: {
+    dryRun?: boolean;
+    maxAgeMs?: number;
+    tmpDir?: string;
+    nowMs?: number;
+  } = {}): Promise<SandboxHygieneReport> {
+    const activeRunIds = new Set<string>();
+    for (const status of ['queued', 'preparing', 'running', 'validating', 'retry_wait'] as const) {
+      for (const t of this.stateStore.listTasks({ status, limit: 500 })) {
+        activeRunIds.add(t.runId);
+      }
+    }
+    for (const t of this.stateStore.listTasks({ status: 'succeeded', limit: 200 })) {
+      if (t.approvalStatus === 'pending_approval' && t.worktreePath) {
+        activeRunIds.add(t.runId);
+      }
+    }
+    return cleanupStaleSandboxTempDirs({
+      workspacesDir: this.config.paths.workspacesDir,
+      tmpDir: options.tmpDir,
+      maxAgeMs: options.maxAgeMs,
+      activeRunIds,
+      dryRun: options.dryRun,
+      nowMs: options.nowMs,
+    });
+  }
+
+  public createBackup(
+    outputDir: string,
+    options: { includeSecrets?: boolean } = {},
+  ): Promise<{ backupDir: string; manifest: BackupManifestV1 }> {
+    return createStateBackup({
+      stateStore: this.stateStore,
+      paths: {
+        sqliteDb: this.config.paths.sqliteDb,
+        userDataDir: this.config.paths.userDataDir,
+        gatewayFile: this.config.paths.gatewayFile,
+        nodesFile: this.config.paths.nodesFile,
+        projectsFile: this.config.paths.projectsFile,
+        mcpServersFile: this.config.paths.mcpServersFile,
+        workersFile: this.config.paths.workersFile,
+        agentsFile: process.env['KESTRELDOCK_AGENTS_FILE'] ?? path.join(this.config.paths.userDataDir, 'agents.yaml'),
+      },
+      outputDir,
+      nodeId: this.nodeFederation.localNodeId,
+      includeSecrets: options.includeSecrets,
+    });
+  }
+
+  public verifyBackup(backupDir: string): Promise<BackupVerificationResult> {
+    return verifyStateBackup(backupDir);
+  }
+
+  public restoreBackup(
+    backupDir: string,
+    options: { dryRun?: boolean } = {},
+  ): Promise<BackupRestoreResult> {
+    return restoreStateBackup({
+      backupDir,
+      targetPaths: {
+        sqliteDb: this.config.paths.sqliteDb,
+        userDataDir: this.config.paths.userDataDir,
+        gatewayFile: this.config.paths.gatewayFile,
+        nodesFile: this.config.paths.nodesFile,
+        projectsFile: this.config.paths.projectsFile,
+        mcpServersFile: this.config.paths.mcpServersFile,
+        workersFile: this.config.paths.workersFile,
+        agentsFile: process.env['KESTRELDOCK_AGENTS_FILE'] ?? path.join(this.config.paths.userDataDir, 'agents.yaml'),
+      },
+      dryRun: options.dryRun,
+    });
+  }
+
+  /**
+   * P17.5 — Hub star-topology fleet & single-node observability context.
+   * Node selection is purely explicit observability context and never alters authorization.
+   */
+  public async getHubFleetContext(options: {
+    nodeId?: string;
+    forceRefresh?: boolean;
+  } = {}): Promise<HubFleetContextView | null> {
+    const status = await this.getStatus({ recordObservations: false });
+    const localSnapshotQuery = await this.queryNodeCapabilitySnapshot().catch(() => null);
+    const remoteProbes = await this.nodeFederation.probeAllNodes({
+      forceRefresh: options.forceRefresh === true,
+      enabledOnly: false,
+    });
+    return buildHubFleetContextView({
+      selectedNodeId: options.nodeId ?? 'all',
+      localNodeId: this.nodeFederation.localNodeId,
+      localEdition: getRuntimeEditionProfile(),
+      localPressure: status.scheduler.pressureLevel,
+      localProcessMemory: status.process_memory,
+      localResourceProfile: status.resource_profile,
+      localWorkerHealth: status.worker_health,
+      localCapabilitySnapshot: localSnapshotQuery?.snapshot ?? null,
+      remoteProbes,
+    });
+  }
+
+  /**
+   * P19 Track A — Builds a safe, auditable fleet sync rollout plan excluding dev nodes (e.g. mac-m5) by default.
+   */
+  public planFleetSync(options: {
+    targetNodeId?: string;
+    includeDev?: boolean;
+    ref?: string;
+  } = {}): FleetSyncPlan {
+    return buildFleetSyncPlan({
+      hubNodeId: this.nodeFederation.localNodeId,
+      nodes: this.nodeFederation.listNodes(),
+      nodesFilePath: this.config.paths.nodesFile,
+      targetNodeId: options.targetNodeId,
+      includeDev: options.includeDev,
+      ref: options.ref,
+    });
+  }
+
+  /**
+   * P19 Track A — Live health and version alignment verification across Hub and all enabled fleet peers.
+   */
+  public async verifyFleetHealth(options: {
+    forceRefresh?: boolean;
+  } = {}): Promise<FleetHealthVerificationReport> {
+    const status = await this.getStatus({ recordObservations: false });
+    const remoteProbes = await this.nodeFederation.probeAllNodes({
+      forceRefresh: options.forceRefresh !== false,
+      enabledOnly: true,
+    });
+    return buildFleetHealthVerification({
+      hubNodeId: this.nodeFederation.localNodeId,
+      localEdition: getRuntimeEditionProfile(),
+      localPressure: status.scheduler.pressureLevel,
+      remoteProbes,
+    });
   }
 
   // ============================================================================
@@ -4565,6 +4731,7 @@ export class KestrelDockDispatcher {
     profile: string;
     platform: LoadedConfig['platform'];
     device: NodeDeviceInfo;
+    process_memory: ProcessMemorySnapshot;
     resource_profile: import('./types.js').NodeResourceProfile;
     worker_health: NodeWorkerHealthProfile;
     scheduler: ReturnType<TaskScheduler['getStats']>;
@@ -4685,6 +4852,7 @@ export class KestrelDockDispatcher {
       profile: this.config.profileName,
       platform: this.config.platform,
       device,
+      process_memory: captureProcessMemorySnapshot(),
       resource_profile: resourceProfile,
       worker_health: workerHealth,
       scheduler: schedulerStats,

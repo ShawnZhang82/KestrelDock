@@ -51,6 +51,8 @@ export const METRIC_DEFINITIONS = {
   'node.disk.total_bytes': { subjectKind: 'node', kind: 'gauge', unit: 'bytes', aggregation: 'last', description: 'Filesystem capacity.' },
   'node.disk.available_bytes': { subjectKind: 'node', kind: 'gauge', unit: 'bytes', aggregation: 'last', description: 'Filesystem available bytes.' },
   'node.disk.used_percent': { subjectKind: 'node', kind: 'gauge', unit: 'percent', aggregation: 'last', description: 'Filesystem use percentage.' },
+  'node.process.rss_bytes': { subjectKind: 'node', kind: 'gauge', unit: 'bytes', aggregation: 'last', description: 'Hub/Worker Node.js process resident set size (RSS).' },
+  'node.process.heap_used_bytes': { subjectKind: 'node', kind: 'gauge', unit: 'bytes', aggregation: 'last', description: 'Hub/Worker Node.js V8 heap used bytes.' },
   'queue.depth': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Current queue depth.' },
   'queue.limit': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Configured queue capacity.' },
   'queue.model_depth': { subjectKind: 'queue', kind: 'gauge', unit: 'count', aggregation: 'last', description: 'Current queued model jobs.' },
@@ -311,6 +313,10 @@ export function nodeResourceProfileToSamples(profile: NodeResourceProfile, nodeI
     add('node.disk.used_percent', profile.disk.used_percent, nodeSubject, 'node_probe',
       derivedSampleConfidence(profile.confidence.disk), 'derived');
   }
+
+  const procMem = process.memoryUsage();
+  add('node.process.rss_bytes', procMem.rss, nodeSubject, 'node_probe', 'measured');
+  add('node.process.heap_used_bytes', procMem.heapUsed, nodeSubject, 'node_probe', 'measured');
 
   const queueSubject: MetricSampleV1['subject'] = { kind: 'queue', id: `${nodeId}:scheduler` };
   const workerConfidence = sampleConfidence(profile.confidence.workers);

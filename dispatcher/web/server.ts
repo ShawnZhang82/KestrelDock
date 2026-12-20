@@ -542,6 +542,39 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/hygiene') {
+        const maxAgeMinRaw = url.searchParams.get('max_age_minutes');
+        const maxAgeMs =
+          maxAgeMinRaw !== null && Number.isFinite(Number(maxAgeMinRaw)) && Number(maxAgeMinRaw) >= 0
+            ? Math.round(Number(maxAgeMinRaw) * 60_000)
+            : undefined;
+        const report = await this.dispatcher.runRuntimeHygiene({ dryRun: true, maxAgeMs });
+        sendJson(res, 200, {
+          hygiene: report,
+          process_memory: (await this.dispatcher.getStatus({ recordObservations: false })).process_memory,
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/fleet/context') {
+        const nodeId = url.searchParams.get('node_id') ?? 'all';
+        const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+        const context = await this.dispatcher.getHubFleetContext({ nodeId, forceRefresh });
+        if (!context) {
+          sendJson(res, 404, { error: { code: 'unknown_node', message: `Unknown fleet node: ${nodeId}` } });
+          return;
+        }
+        sendJson(res, 200, context);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/fleet/verify') {
+        const forceRefresh = url.searchParams.get('refresh') !== '0';
+        const report = await this.dispatcher.verifyFleetHealth({ forceRefresh });
+        sendJson(res, 200, report);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/capabilities/snapshot') {
         const rawNodeId = url.searchParams.get('node_id');
         if (rawNodeId !== null && (!rawNodeId.trim() || rawNodeId.length > 128)) {

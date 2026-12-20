@@ -535,6 +535,14 @@ function evaluateRoleWorkerReadiness(
   return readiness.state === 'ready' ? 'ready' : 'not_ready';
 }
 
+export interface NodeCircuitBreakerSnapshot {
+  nodeId: string;
+  state: 'closed' | 'open' | 'half_open';
+  consecutiveFailures: number;
+  openUntil: string | null;
+  lastError: string | null;
+}
+
 export interface NodeProbeResult {
   node: ComputeNodeConfig;
   online: boolean;
@@ -545,6 +553,7 @@ export interface NodeProbeResult {
   health?: NodeHealthObservation;
   healthTelemetryInvalid?: boolean;
   capabilitySnapshotInvalid?: boolean;
+  circuit?: NodeCircuitBreakerSnapshot;
 }
 
 interface CachedProbe {
@@ -559,16 +568,81 @@ export class NodeFederationManager {
   private readonly healthObservations = new Map<string, NodeHealthObservation>();
   private operationsEventSink?: (event: NewSystemOperationsEventInput) => void;
   private readonly probeTtlMs: number;
+  private readonly circuitFailureThreshold: number;
+  private readonly circuitBaseCooldownMs: number;
+  private readonly circuitMaxCooldownMs: number;
+  private readonly circuits = new Map<string, {
+    consecutiveFailures: number;
+    openUntilMs: number;
+    lastError: string | null;
+  }>();
 
   constructor(
     configPath: string,
-    options: { localNodeId?: string; probeTtlMs?: number } = {},
+    options: {
+      localNodeId?: string;
+      probeTtlMs?: number;
+      circuitFailureThreshold?: number;
+      circuitBaseCooldownMs?: number;
+      circuitMaxCooldownMs?: number;
+    } = {},
   ) {
     this.configPath = path.resolve(configPath);
     this.localNodeId = options.localNodeId
       ? sanitizeNodeId(options.localNodeId)
       : buildDefaultNodeId();
     this.probeTtlMs = options.probeTtlMs ?? 5000;
+    this.circuitFailureThreshold = Math.max(1, options.circuitFailureThreshold ?? 3);
+    this.circuitBaseCooldownMs = Math.max(250, options.circuitBaseCooldownMs ?? 5_000);
+    this.circuitMaxCooldownMs = Math.max(this.circuitBaseCooldownMs, options.circuitMaxCooldownMs ?? 60_000);
+  }
+
+  public getNodeCircuitState(nodeId: string, nowMs = Date.now()): NodeCircuitBreakerSnapshot {
+    const entry = this.circuits.get(nodeId);
+    if (!entry || entry.consecutiveFailures === 0) {
+      return {
+        nodeId,
+        state: 'closed',
+        consecutiveFailures: 0,
+        openUntil: null,
+        lastError: null,
+      };
+    }
+    const isOpen = entry.consecutiveFailures >= this.circuitFailureThreshold && nowMs < entry.openUntilMs;
+    const state: NodeCircuitBreakerSnapshot['state'] =
+      isOpen
+        ? 'open'
+        : entry.consecutiveFailures >= this.circuitFailureThreshold
+          ? 'half_open'
+          : 'closed';
+    return {
+      nodeId,
+      state,
+      consecutiveFailures: entry.consecutiveFailures,
+      openUntil: entry.openUntilMs > 0 ? new Date(entry.openUntilMs).toISOString() : null,
+      lastError: entry.lastError,
+    };
+  }
+
+  public recordNodeSuccess(nodeId: string): void {
+    this.circuits.delete(nodeId);
+  }
+
+  public recordNodeFailure(nodeId: string, errorMessage: string, nowMs = Date.now()): NodeCircuitBreakerSnapshot {
+    const prev = this.circuits.get(nodeId);
+    const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+    let openUntilMs = 0;
+    if (consecutiveFailures >= this.circuitFailureThreshold) {
+      const exponent = Math.min(6, consecutiveFailures - this.circuitFailureThreshold);
+      const cooldownMs = Math.min(this.circuitMaxCooldownMs, this.circuitBaseCooldownMs * (2 ** exponent));
+      openUntilMs = nowMs + cooldownMs;
+    }
+    this.circuits.set(nodeId, {
+      consecutiveFailures,
+      openUntilMs,
+      lastError: errorMessage.slice(0, 200),
+    });
+    return this.getNodeCircuitState(nodeId, nowMs);
   }
 
   public setOperationsEventSink(sink?: (event: NewSystemOperationsEventInput) => void): void {
@@ -931,6 +1005,20 @@ export class NodeFederationManager {
     const node = this.getNode(id);
     if (!node) throw new Error(`Unknown compute node '${id}'`);
 
+    const circuitNow = this.getNodeCircuitState(id);
+    if (!options.forceRefresh && circuitNow.state === 'open') {
+      const checkedAt = new Date().toISOString();
+      return {
+        node,
+        online: false,
+        latencyMs: 0,
+        error: `circuit_open: ${circuitNow.lastError ?? 'repeated probe failures'}`,
+        checkedAt,
+        health: this.observeNodeHealth(id, { online: false, checkedAt }),
+        circuit: circuitNow,
+      };
+    }
+
     const cached = this.probeCache.get(id);
     if (!options.forceRefresh && cached && Date.now() < cached.expiresAt) {
       return cached.result;
@@ -952,13 +1040,16 @@ export class NodeFederationManager {
         const latencyMs = Date.now() - start;
         if (!res.ok) {
           const text = await res.text().catch(() => '');
+          const errText = `HTTP ${res.status}: ${text.slice(0, 200)}`;
+          const circuit = this.recordNodeFailure(id, errText);
           const result: NodeProbeResult = {
             node,
             online: false,
             latencyMs,
-            error: `HTTP ${res.status}: ${text.slice(0, 200)}`,
+            error: errText,
             checkedAt,
             health: this.observeNodeHealth(id, { online: false, checkedAt }),
+            circuit,
           };
           this.probeCache.set(id, { result, expiresAt: Date.now() + 2000 });
           return result;
@@ -1007,6 +1098,7 @@ export class NodeFederationManager {
         if (sanitizedProfile) safeInfo['worker_health'] = sanitizedProfile;
         if (sanitizedCapabilitySnapshot) safeInfo['capability_snapshot'] = sanitizedCapabilitySnapshot;
         const info = safeInfo as unknown as NodeFederationInfo;
+        this.recordNodeSuccess(id);
         const result: NodeProbeResult = {
           node,
           online: true,
@@ -1016,6 +1108,7 @@ export class NodeFederationManager {
           ...(healthTelemetryInvalid ? { healthTelemetryInvalid: true } : {}),
           ...(capabilitySnapshotInvalid ? { capabilitySnapshotInvalid: true } : {}),
           health: this.observeNodeHealth(id, { online: true, checkedAt, info, healthTelemetryInvalid }),
+          circuit: this.getNodeCircuitState(id),
         };
         this.probeCache.set(id, { result, expiresAt: Date.now() + this.probeTtlMs });
         return result;
@@ -1023,13 +1116,16 @@ export class NodeFederationManager {
         clearTimeout(timer);
       }
     } catch (err) {
+      const errText = err instanceof Error ? err.message : String(err);
+      const circuit = this.recordNodeFailure(id, errText);
       const result: NodeProbeResult = {
         node,
         online: false,
         latencyMs: Date.now() - start,
-        error: err instanceof Error ? err.message : String(err),
+        error: errText,
         checkedAt,
         health: this.observeNodeHealth(id, { online: false, checkedAt }),
+        circuit,
       };
       this.probeCache.set(id, { result, expiresAt: Date.now() + 2000 });
       return result;

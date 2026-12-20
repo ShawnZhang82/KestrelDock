@@ -989,6 +989,19 @@ export class StateStore {
     this.db.close();
   }
 
+  /**
+   * P19 Track A — Atomic online SQLite snapshot via VACUUM INTO (WAL-safe).
+   */
+  public backupDatabaseTo(destPath: string): void {
+    const resolved = path.resolve(destPath);
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    if (fs.existsSync(resolved)) {
+      fs.rmSync(resolved, { force: true });
+    }
+    const escaped = resolved.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
+  }
+
   public getRunDir(runId: string): string {
     return path.join(this.runsDir, runId);
   }

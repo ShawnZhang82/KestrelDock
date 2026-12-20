@@ -155,6 +155,9 @@ Commands:
     group delete <id>         Delete a user-defined custom group
   role <subcommand>           Manage individual roles (list | create | enable | disable | delete | validate)
   workflow <subcommand>       Manage versioned P15 Workflows (list | validate | draft | publish | deprecate | rollback | run | inspect | approve)
+  hygiene [--dry-run]         Clean stale sandbox temp dirs and orphaned worktrees (--max-age-minutes <n>)
+  backup <subcommand>         Lightweight SHA-256-verified SQLite + YAML backup & restore (create | verify | restore)
+  fleet <subcommand>          Hub star-topology fleet status, health verify, and sync plan (status | verify | sync)
     role list [--group <id>]  List roles with group, adapter, model, and source
     role create <group/name>  Scaffold a custom role in ~/.kestreldock/roles/<group>/<name>/
       --adapter <name>        pi_worker | cli_worker | generic_agent | tool_worker
@@ -1317,6 +1320,74 @@ async function main(): Promise<void> {
       case 'workflows':
         await cmdWorkflow(dispatcher, parsed.positionals, parsed.flags, asJson);
         break;
+      case 'hygiene': {
+        const dryRun = boolFlag(parsed.flags, 'dry-run');
+        const maxAgeMin = strFlag(parsed.flags, 'max-age-minutes');
+        const maxAgeMs =
+          maxAgeMin !== undefined && Number.isFinite(Number(maxAgeMin)) && Number(maxAgeMin) >= 0
+            ? Math.round(Number(maxAgeMin) * 60_000)
+            : undefined;
+        const report = await dispatcher.runRuntimeHygiene({ dryRun, maxAgeMs });
+        console.log(JSON.stringify(report, null, 2));
+        break;
+      }
+      case 'backup': {
+        const sub = parsed.positionals[0] ?? 'create';
+        if (sub === 'create') {
+          const defaultDir = path.join(
+            dispatcher.config.paths.userDataDir,
+            'backups',
+            `backup-${new Date().toISOString().replace(/[:.]/g, '-')}`,
+          );
+          const outDir = parsed.positionals[1] ?? defaultDir;
+          const res = await dispatcher.createBackup(outDir, {
+            includeSecrets: !boolFlag(parsed.flags, 'exclude-secrets'),
+          });
+          console.log(JSON.stringify(res, null, 2));
+        } else if (sub === 'verify') {
+          const dir = parsed.positionals[1];
+          if (!dir) throw new Error('backup verify requires <backup_dir>');
+          const res = await dispatcher.verifyBackup(dir);
+          console.log(JSON.stringify(res, null, 2));
+          if (!res.ok) process.exitCode = 1;
+        } else if (sub === 'restore') {
+          const dir = parsed.positionals[1];
+          if (!dir) throw new Error('backup restore requires <backup_dir>');
+          const res = await dispatcher.restoreBackup(dir, {
+            dryRun: boolFlag(parsed.flags, 'dry-run'),
+          });
+          console.log(JSON.stringify(res, null, 2));
+          if (!res.ok) process.exitCode = 1;
+        } else {
+          throw new Error(`Unknown backup subcommand '${sub}' (expected create | verify | restore)`);
+        }
+        break;
+      }
+      case 'fleet': {
+        const sub = parsed.positionals[0] ?? 'status';
+        const refresh = boolFlag(parsed.flags, 'refresh');
+        if (sub === 'status') {
+          const nodeId = strFlag(parsed.flags, 'node') ?? 'all';
+          const ctx = await dispatcher.getHubFleetContext({ nodeId, forceRefresh: refresh });
+          if (!ctx) throw new Error(`Unknown fleet node '${nodeId}'`);
+          console.log(JSON.stringify(ctx, null, 2));
+        } else if (sub === 'verify') {
+          const report = await dispatcher.verifyFleetHealth({ forceRefresh: !boolFlag(parsed.flags, 'cached') });
+          console.log(JSON.stringify(report, null, 2));
+          if (!report.ok) process.exitCode = 1;
+        } else if (sub === 'sync') {
+          const plan = dispatcher.planFleetSync({
+            targetNodeId: strFlag(parsed.flags, 'target'),
+            includeDev: boolFlag(parsed.flags, 'include-dev'),
+            ref: strFlag(parsed.flags, 'ref'),
+          });
+          const dryRun = boolFlag(parsed.flags, 'dry-run') || !boolFlag(parsed.flags, 'apply');
+          console.log(JSON.stringify({ mode: dryRun ? 'dry_run' : 'apply', plan }, null, 2));
+        } else {
+          throw new Error(`Unknown fleet subcommand '${sub}' (expected status | verify | sync)`);
+        }
+        break;
+      }
       case 'pair': {
         const authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
         const readOnly = boolFlag(parsed.flags, 'read-only') || boolFlag(parsed.flags, 'readonly');
