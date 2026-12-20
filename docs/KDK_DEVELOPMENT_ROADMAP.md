@@ -1456,6 +1456,54 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
+## 11b. P20 — Per-Role Multi-Worker Execution & Network-Scoped Routing
+
+**Status:** `Not started` (Design & code feasibility verified 2026-12-20).
+
+**Goal:** Allow a single Role (e.g. `coding/writer`, `coding/reviewer`, `copywriting/drafter`) to authorize multiple execution Workers — mixing `local_only` Workers (such as `pi` on local oMLX) and `allow_egress` external CLI Workers (such as `kimi_code`, `claude_code`, `codex`) — without duplicating `SOUL.md` / tool permissions across dozens of Roles, while strictly preserving `Role.data_policy` as the non-negotiable security ceiling.
+
+### Architecture & Security Invariants
+
+1. **Unified Role Worker Allowlist (`role.yaml` + `group.yaml` inheritance):**
+   - Extend `RoleEntrySchema` (`dispatcher/core/registry.ts`) with backward-compatible optional fields:
+     - `allowed_workers?: string[]` — allowlist of execution targets permitted for this Role, supporting both built-in targets (`builtin:pi_worker`, `builtin:generic_agent`) and registered external CLI Worker IDs from `~/.kestreldock/workers.yaml` (e.g. `kimi_code`, `claude_code`, `codex`).
+     - `default_worker?: string` — default target from `allowed_workers` (when omitted, falls back to existing `adapter` + `worker_id` for 100% backward compatibility).
+   - Extend `GroupManifestSchema` (`group.yaml`) with optional `default_allowed_workers?: string[]` and `default_worker?: string` so an entire Role group can inherit a shared multi-worker allowlist without editing every `role.yaml`.
+   - Deterministic roles (`tool_worker`, stage-1 `hybrid_two_stage`) are excluded from external CLI worker routing (only `on_failure_adapter` may opt in).
+
+2. **Tighten-Only Network & Data-Policy Boundary (Zero Privilege Escalation):**
+   - Every candidate worker has an `effective_network_policy` (`local_only` | `allow_egress`):
+     - External `cli_worker`: `worker.network_policy` from `workers.yaml`.
+     - Built-in `pi_worker` / `generic_agent`: `local_only` when the resolved backend has `is_local === true`, otherwise `allow_egress`.
+   - `Role.data_policy` remains the hard upper bound:
+     - If `role.data_policy === 'local_only'`, any `allowed_workers` entry with `effective_network_policy !== 'local_only'` is rejected at load/save/dispatch time (`PolicyViolationError: data_policy_violation`).
+     - If `role.data_policy === 'cloud_allowed'`, `allowed_workers` may include **both** `local_only` and `allow_egress` workers.
+   - `FORBIDDEN_OVERRIDE_KEYS` (`dispatcher/core/policy.ts`) continues to reject raw `adapter`, `worker_id`, and `data_policy` overrides in untrusted dispatch payloads.
+
+3. **Allowlist-Bounded Worker Selection (Agent, Task & Fallback):**
+   - **Agent preference (`agents.yaml`):** optional `preferred_worker?: string` and `network_scope?: 'local_only' | 'any'` on `AgentDefinitionSchema` (`dispatcher/core/agent-registry.ts`). Grants zero new permissions; must resolve within the referenced Role's `allowed_workers` and `data_policy`.
+   - **Task-level selector (`dispatch_task`):** optional `constraints.worker?: string` and `constraints.network_scope?: 'local_only' | 'any'` (validated in `policy.ts`):
+     - `constraints.worker` must be present in `role.allowed_workers` (else `PolicyViolationError: worker_not_allowed_for_role`).
+     - `constraints.network_scope: 'local_only'` can only **tighten** a `cloud_allowed` Role to `local_only` workers for sensitive runs; it can never loosen a `local_only` Role.
+   - **Network-safe fallback:** Runtime fallback (`fallback_on_error` / `fallback_to_builtin`) must stay within `role.allowed_workers` and honor the task's effective `network_scope` — a `local_only` task must never fail over to an `allow_egress` worker.
+
+4. **Pinned Runtime Snapshot, Audit & Fleet Placement:**
+   - `Dispatcher.resolveWorkerForRun()` resolves `{ adapter, workerId, effectiveNetworkPolicy, selectionReason }` before queueing, validates via `WorkerRegistry.assertRoleWorkerAllowed(role, resolved)`, and persists the pinned choice into the task record & audit context (`state-store.ts`).
+   - `CliWorkerAdapter.execute(ctx)` reads `ctx.resolvedWorkerId` instead of assuming a single static `ctx.role.worker_id`.
+   - `AgentCapabilityProfile` and P13.7 `NodeCapabilitySnapshot` advertise per-role available workers and their `network_policy` so Hub placement (`match_node_capability_candidates`) routes `kimi_code` runs only to nodes where `kimi_code` is installed and enabled.
+
+### Work Items
+
+- [ ] **P20.1 Schema & Policy Foundation:** add `allowed_workers` / `default_worker` to `RoleEntrySchema` & `GroupManifestSchema`, extend `WorkerRegistry.assertRoleWorkerAllowed()` to validate candidate workers against `Role.data_policy` and task `network_scope`, and add `constraints.worker` / `constraints.network_scope` allowlist validation in `policy.ts`.
+- [ ] **P20.2 Dispatcher, Adapter & Agent Integration:** implement `Dispatcher.resolveWorkerForRun()`, update `CliWorkerAdapter` and fallback logic to use `ctx.resolvedWorkerId` with tighten-only network-scope enforcement, persist resolved worker metadata in SQLite/audit logs, and add optional `preferred_worker` / `network_scope` to `AgentDefinitionSchema`.
+- [ ] **P20.3 Fleet Capability & Placement Wiring:** expose per-role eligible workers and `effective_network_policy` in `AgentCapabilityProfile` and P13.7 `NodeCapabilitySnapshot` so multi-node placement matches worker availability (e.g. routing `kimi_code` to `mac-m5`).
+- [ ] **P20.4 Bulk Binding CLI & Web Dashboard UX:** add `kdk worker bind <worker_id> --role <id> | --group <id> [--default]` CLI command, REST endpoints for batch worker-to-role/group binding, and Dashboard **Workers → Apply to Roles/Groups** + per-Role multi-worker allowlist editor + Quick Dispatch worker/network-scope selector.
+- [ ] **P20.5 Security & Regression Tests:** add unit & integration tests (promoted into `SECURITY_TEST_FILES`) covering local+egress coexistence on `cloud_allowed` roles, hard rejection of `allow_egress` workers on `local_only` roles, `constraints.network_scope: 'local_only'` tightening, non-allowlisted worker rejection, network-safe fallback, and legacy single-`adapter`/`worker_id` backward compatibility.
+
+**Acceptance:** a single `cloud_allowed` Role can execute on either a local Worker (`pi` + oMLX) or a network-enabled Worker (`kimi_code`) via Agent/Task selection or default policy, operators can batch-bind a Worker across an entire Role group in one step, and `local_only` boundaries can never be bypassed by selection or fallback.
+
+---
+
 ## 12. Dependency and delivery order
 
 The recommended sequence is intentionally conservative and now includes the multi-edition contract and release stages:
@@ -1503,6 +1551,7 @@ A blocker in Windows or privileged Linux sandbox testing must remain visible. Wh
 17. **MCP groups classify exposure, not authority.** core, workflow and ops decide which tools are mounted in an edition/profile; every invocation still requires independent authorization, tenant checks, audit and sandbox enforcement.
 18. **Artifacts move by reference with integrity and tenant isolation.** Prefer registered artifact references and authenticated streaming over copying large payloads into model context; verify ownership, checksums, expiry and lineage.
 19. **Personal-first ergonomics with opt-in team governance.** Default to `trust_mode: personal` (master operator access, relaxed everyday ops Shell policy with destructive-command denylist preserved, compact external MCP responses, lightweight `tool_runner` fast-path, direct `set_role_concurrency` and `upsert_agent`, runtime `modules.*` toggles) while preserving full `trust_mode: team` multi-tenant isolation and peer-to-peer `audit_context` propagation (`verbose: true` on internal federation RPCs).
+20. **Role owns the worker allowlist and network ceiling; task/Agent selection can only tighten.** A Role may authorize multiple local and network-enabled Workers via `allowed_workers` (or group inheritance) when `data_policy: cloud_allowed`, while `local_only` Roles reject any `allow_egress` Worker. Agent preferences, task-level `constraints.worker` / `constraints.network_scope`, and runtime fallback must remain strictly inside the Role's allowlist and never widen network egress.
 
 ## 14. Progress tracking
 
@@ -1531,6 +1580,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P19 Track A — System Optimization & Stability | Complete (2026-12-20; Sprints 1–3: P15 test DB isolation, automated sandbox temp-dir hygiene & process memory metrics, SHA-256 `VACUUM INTO` backup/verify/restore, per-node federation circuit breaker + soak/SIGKILL crash-recovery harness, `kdk fleet status\|verify\|sync`) |
 | P17 Hub Control Plane & Fleet Ops | Complete for active scope (2026-12-20; P17.1 & P17.4 via runtime `modules.*` & MCP filtering; P17.5 Hub Node Switcher & star-topology `/api/fleet/context` + `/api/fleet/verify`; P17.6 `mixed-edition-matrix` CI; P17.2–P17.3 static 3-package builds deferred) |
 | P18 Web Dashboard Control Plane v2 (Nodes, Sessions, Agent Studio & Workflow Studio) | Complete (2026-12-20; Phase 0–3 modular UI, Agent/Workflow Studio + SVG DAG, Node circuit-reset/sync-plan/matcher, SQLite Session Hub + tenant ACL) |
+| P20 Per-Role Multi-Worker Execution & Network-Scoped Routing | `Not started` (Design & code feasibility verified 2026-12-20; P20.1–P20.5) |
 | P16 Video Product Promotion MVP | **Next active priority** (Unblocked with full P14+P15+P18 visual control plane) |
 | P19 Track B — Multi-Tenant Governance & Scale | Deferred / Opt-in (`trust_mode: team` / Enterprise only) |
 
@@ -1538,6 +1588,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-20 | P20 Per-Role Multi-Worker Execution & Network-Scoped Routing — Added to Roadmap | Audited `registry.ts`, `policy.ts`, `worker-registry.ts`, `agent-registry.ts`, `dispatcher.ts`, and `cli-worker.ts`; verified feasibility and added Section 11b (P20.1–P20.5) plus Architecture Decision #20 covering Role/Group `allowed_workers` + `default_worker`, tighten-only `data_policy`/`network_scope` coexistence for `local_only` and `allow_egress` workers, allowlist-bounded Agent/Task worker selection, network-safe fallback, P13.7 placement wiring, and bulk-binding CLI/Dashboard UX. | Verified against `main` (`c12c27b`) source files on `kdk-hub`; `git diff --check` clean. | Implementation pending operator green-light (P20.1–P20.5). |
 | 2026-12-20 | P18 Web Dashboard Control Plane v2 (Phase 0–3) — Complete | Phase 0: modularized Dashboard v2 into `dispatcher/web/ui/{styles,shared-client}.ts` and `dispatcher/web/ui/views/{agent-studio,workflows,node-ops,sessions}.ts` with strict safe DOM/SVG helpers and ARIA tablists. Phase 1: added `AgentRegistry.deleteAgent()`, `PUT/DELETE /api/agents/:id`, `GET /api/workflows/templates`, Agent Studio (upsert/delete, P11.6 version lifecycle, Route Simulator), and Workflow Studio (catalog, templates, import/export, live `validate`, zero-dep layered SVG DAG viewer, draft->validate->publish/rollback, Run/Approval/Lineage console). Phase 2: added `NodeFederationManager.resetNodeCircuit()`, `POST /api/nodes/:id/circuit-reset`, `GET /api/fleet/sync/plan`, and 4-tab Node Control Plane panel (health/circuits, dry-run sync plan, federated capabilities, interactive placement matcher). Phase 3: added backward-compatible SQLite `sessions` table & `tasks.session_id`, tenant-isolated `/api/sessions` CRUD + `/timeline` + `/dispatch` + `/promote` REST APIs, and first-class `Sessions` Dashboard view. Promoted `tests/integration/p18-dashboard-control-plane-v2.test.ts` into `SECURITY_TEST_FILES` (76 files). | `npm run typecheck`, `npm run build`, `npm run deploy:test` (55/55), `npm run test:runner` (12/12), `node scripts/run-tests.mjs --security` (76 files: 489 passed, 1 macOS-only skipped, 0 failed), full `node scripts/run-tests.mjs` (112 files: 692 passed, 2 skipped, 0 failed), and `git diff --check` passed | P16 (`video.product_promo` MVP) is Next; P17.2–P17.3 & P19 Track B remain deferred |
 | 2026-12-20 | User-level model backends, cloud API keys & built-in role cloud policy — Complete (`58d3d0f`) | Added `dispatcher/core/backend-store.ts` (`~/.kestreldock/backends.yaml` with `0600` permissions, `api_key_env` / `${ENV}` resolution, and secret masking), merged user backends and capability bindings in standalone and federated `loadConfig()`, added `allow_cloud_for_builtin_roles` & `role_policy_overrides` in `RoleRegistry` (keeping `vision_inspect` roles `local_only` unless overridden), wired hot-reloadable `reloadBackends()` / `testBackendConfig()`, and added `/api/backends` routes + Dashboard **Models & API Keys** view | `npm run build` passed; new `tests/unit/user-backends.test.ts` passed (3/3); `personal-trust-mode`, `edition-profile`, `tool-permissions`, `mcp-tool-groups`, and `mixed-edition-federation` suites passed | Running `kdk-serve.service` on `kdk-hub` requires a manual restart to serve the newly built `dist/` Dashboard UI |
 | 2026-12-20 | Sprints 1–3: P19 Track A + P17.5 Hub Node Switcher + P17.6 Mixed-Edition CI — Complete | Sprint 1: added automated stale sandbox temp-dir cleanup (`runtime-hygiene.ts`, startup pass, `kdk hygiene`, `GET /api/hygiene`), Hub/Worker process memory (`rss_bytes`, `heap_used_bytes`) in `/api/status` and `metrics.ts`, and SHA-256-verified online SQLite (`VACUUM INTO`) + YAML backup/verify/restore (`backup-manager.ts`, `kdk backup create\|verify\|restore`). Sprint 2: added per-node federation circuit breaker & exponential cooldown in `NodeFederationManager` preserving `data_policy`/`trust_zone` boundaries, plus concurrent multi-workflow soak, fault-injection, and abrupt `SIGKILL` SQLite WAL + P15 workflow crash-recovery tests. Sprint 3: added star-topology Hub fleet context & verification (`fleet-ops.ts`, `GET /api/fleet/context`, `GET /api/fleet/verify`), bilingual Dashboard Node Switcher (`#hubNodeSwitcher` + `#hubNodeContextBanner` with explicit `node_selection_does_not_change_authorization` notice), `kdk fleet status\|verify\|sync` excluding `mac-m5`/development nodes by default, and P17.6 `mixed-edition-matrix` (`[lite, standard, pro]`) CI job in `.github/workflows/ci.yml`. Promoted all 3 new test suites into `SECURITY_TEST_FILES` (74 files). | `npm run typecheck`, `npm run build`, `node --test scripts/run-tests.test.mjs` (12/12), `node scripts/run-tests.mjs --security` (74 files: 483 passed, 1 macOS-only skipped, 0 failed), full `node scripts/run-tests.mjs` (110 files: 686 passed, 2 macOS-only skipped, 0 failed), and `git diff --check` passed | P17.2–P17.3 static 3-package builds and P19 Track B enterprise multi-tenant governance remain deferred; live VPS/`mac-m5` daemon rollout awaits explicit operator authorization; P16 (`video.product_promo` MVP) is Next |
