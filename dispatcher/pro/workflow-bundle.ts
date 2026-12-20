@@ -499,28 +499,50 @@ export function inspectWorkflowBundleV1(bundle: WorkflowBundleArchiveV1): Workfl
   }
 
   let totalBytes = 0;
+  let allEntriesStructurallyValid = true;
   const seenPaths = new Set<string>();
   const fileMap = new Map<string, WorkflowBundleFileEntryV1>();
 
   for (let i = 0; i < bundle.files.length; i++) {
-    const entry = bundle.files[i]!;
+    const entry = bundle.files[i];
+    if (!isPlainObject(entry)) {
+      allEntriesStructurallyValid = false;
+      issues.push({
+        code: 'invalid_bundle_file_entry',
+        path: `files[${i}]`,
+        message: 'Bundle file entry must be an object.',
+      });
+      continue;
+    }
     if (entry.kind === 'symlink') {
+      allEntriesStructurallyValid = false;
       issues.push({
         code: 'bundle_symlink_rejected',
         path: `files[${i}]`,
-        message: `Symlink entry '${entry.path}' is forbidden in workflow bundles.`,
+        message: `Symlink entry '${String(entry.path ?? '')}' is forbidden in workflow bundles.`,
       });
       continue;
     }
     if (!isSafeBundleRelativePath(entry.path)) {
+      allEntriesStructurallyValid = false;
       issues.push({
         code: 'bundle_unsafe_path',
         path: `files[${i}].path`,
-        message: `Unsafe archive entry path '${entry.path}' rejected (path traversal/absolute path).`,
+        message: `Unsafe archive entry path '${String(entry.path ?? '')}' rejected (path traversal/absolute path).`,
+      });
+      continue;
+    }
+    if (typeof entry.content !== 'string') {
+      allEntriesStructurallyValid = false;
+      issues.push({
+        code: 'invalid_bundle_file_content',
+        path: `files[${i}].content`,
+        message: `Bundle file '${entry.path}' content must be a UTF-8 string.`,
       });
       continue;
     }
     if (seenPaths.has(entry.path)) {
+      allEntriesStructurallyValid = false;
       issues.push({
         code: 'bundle_duplicate_path',
         path: `files[${i}].path`,
@@ -529,11 +551,18 @@ export function inspectWorkflowBundleV1(bundle: WorkflowBundleArchiveV1): Workfl
       continue;
     }
     seenPaths.add(entry.path);
-    const bytes = entry.sizeBytes ?? Buffer.byteLength(entry.content ?? '', 'utf8');
+    // Use max(actual UTF-8 bytes, positive declared sizeBytes) so neither
+    // spoofed negative/zero sizeBytes nor oversized archive headers can bypass the cap.
+    const actualBytes = Buffer.byteLength(entry.content, 'utf8');
+    const declaredBytes =
+      typeof entry.sizeBytes === 'number' && Number.isFinite(entry.sizeBytes) && entry.sizeBytes > 0
+        ? entry.sizeBytes
+        : 0;
+    const bytes = Math.max(actualBytes, declaredBytes);
     totalBytes += bytes;
     fileMap.set(entry.path, entry);
 
-    const secretHit = detectSecretsInText(entry.content ?? '');
+    const secretHit = detectSecretsInText(entry.content);
     if (secretHit) {
       secretFindings.push({ location: entry.path, snippet: secretHit });
     }
@@ -558,14 +587,16 @@ export function inspectWorkflowBundleV1(bundle: WorkflowBundleArchiveV1): Workfl
     };
   }
 
-  // Verify bundle-wide digest
-  const actualDigest = computeBundleDigest(bundle.files);
-  if (actualDigest !== bundle.manifest.integrity.bundleDigest) {
-    issues.push({
-      code: 'bundle_digest_mismatch',
-      path: 'manifest.integrity.bundleDigest',
-      message: 'Bundle integrity digest mismatch — archive may have been tampered with.',
-    });
+  // Verify bundle-wide digest only when every archive entry is structurally valid
+  if (allEntriesStructurallyValid) {
+    const actualDigest = computeBundleDigest(bundle.files);
+    if (actualDigest !== bundle.manifest.integrity.bundleDigest) {
+      issues.push({
+        code: 'bundle_digest_mismatch',
+        path: 'manifest.integrity.bundleDigest',
+        message: 'Bundle integrity digest mismatch — archive may have been tampered with.',
+      });
+    }
   }
 
   // Verify workflow.json presence, sha256, and P15 schema

@@ -93,6 +93,10 @@ export function resolveDynamicNodeTarget(nodeId, { registryPath, profilesPath })
   }
   const healthUrl = new URL('/health', node.url).toString();
   const nodeExecutable = validateSafeNodeExecutable(profile.install?.node_executable);
+  const sshPort = transport.port === undefined ? 22 : Number(transport.port);
+  if (!Number.isSafeInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
+    throw new Error(`Node '${nodeId}' has an invalid SSH port: ${String(transport.port)}`);
+  }
   return {
     id: nodeId,
     target: `${transport.username}@${transport.host}`,
@@ -101,7 +105,8 @@ export function resolveDynamicNodeTarget(nodeId, { registryPath, profilesPath })
     healthUrl,
     ...(nodeExecutable ? { nodeExecutable } : {}),
     installerAsRoot: true,
-    sshOptions: transport.port && transport.port !== 22 ? ['-p', String(transport.port)] : [],
+    // Use `-o Port=<N>` so the exact same option works identically for both `ssh` and `scp` (`scp` rejects `-p <port>`).
+    sshOptions: sshPort !== 22 ? ['-o', `Port=${sshPort}`] : [],
     platform: profile.platform ?? null,
   };
 }
@@ -337,10 +342,11 @@ export async function deployToTarget({ target, artifact, manifest, dryRun = fals
   console.log(`[deploy] ${target.id} -> ${target.target}`);
   const expectedWorkingDirectory = `${target.root}/current`;
   const expectedEntry = `${target.root}/current/dist/dispatcher/cli/index.js`;
+  const healthPort = new URL(target.healthUrl).port || '80';
   const preflightCommand = [
     'set -eu',
     `state=$(sudo -n systemctl show ${quote(target.service)} -p ActiveState --value)`,
-    `case "$state" in active) ;; inactive) test -z "$(ss -ltnpH ${quote(`sport = :${new URL(target.healthUrl).port}`)})" ;; *) exit 41 ;; esac`,
+    `case "$state" in active) ;; inactive) test -z "$(ss -ltnpH ${quote(`sport = :${healthPort}`)})" ;; *) exit 41 ;; esac`,
     `details=$(sudo -n systemctl show ${quote(target.service)} -p WorkingDirectory -p ExecStart)`,
     `printf '%s\\n' "$details" | grep -Fqx ${quote(`WorkingDirectory=${expectedWorkingDirectory}`)}`,
     `printf '%s\\n' "$details" | grep -Fq ${quote(expectedEntry)}`,

@@ -1810,12 +1810,14 @@ export function createKestrelDockMcpServer(
           }
           const tenantId = getMcpTenantFilter(options.auditContext);
           const actor = options.auditContext?.initiatorId ?? 'mcp_client';
+          const isPlatformCaller = !options.auditContext || isPrivilegedArtifactPrincipal(options.auditContext);
           const result = await dispatcher.installWorkflowBundle(
             bundle as Parameters<typeof dispatcher.installWorkflowBundle>[0],
             {
               dryRun: args['dry_run'] === true,
               installTools: args['install_tools'] !== false,
               overwriteTools: args['overwrite_tools'] === true,
+              allowToolInstall: isPlatformCaller,
               conflictPolicy: (typeof args['conflict_policy'] === 'string' ? args['conflict_policy'] : 'fail') as 'fail' | 'rename_id' | 'bump_version' | 'skip',
               overrideWorkflowId: typeof args['override_workflow_id'] === 'string' ? args['override_workflow_id'] : undefined,
               overrideVersion: typeof args['override_version'] === 'string' ? args['override_version'] : undefined,
@@ -1834,8 +1836,10 @@ export function createKestrelDockMcpServer(
           const version = typeof args['version'] === 'string' ? args['version'] : '';
           const tenantId = getMcpTenantFilter(options.auditContext);
           const actor = options.auditContext?.initiatorId ?? 'mcp_client';
+          const isPlatformCaller = !options.auditContext || isPrivilegedArtifactPrincipal(options.auditContext);
           const result = await dispatcher.uninstallWorkflowBundle(workflowId, version, {
             purgeTools: args['purge_tools'] === true,
+            allowPurgeTools: isPlatformCaller,
             tenantId,
             actor,
           });

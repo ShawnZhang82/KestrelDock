@@ -683,6 +683,8 @@ export class KestrelDockDispatcher {
   private readonly cancelledAgentWorkflows = new Set<string>();
   private readonly backendHealthStates = new Map<string, boolean>();
   private recoveredRunIds: string[] = [];
+  private pidFilePath: string | null = null;
+  private pidExitHandler: (() => void) | null = null;
   private closed = false;
 
   constructor(options: LoadConfigOptions = {}, overrides: DispatcherOverrides = {}) {
@@ -882,11 +884,30 @@ export class KestrelDockDispatcher {
     }
   }
 
+  private cleanupDispatcherPidFile(): void {
+    const pidPath = this.pidFilePath;
+    if (this.pidExitHandler) {
+      process.off('exit', this.pidExitHandler);
+      this.pidExitHandler = null;
+    }
+    this.pidFilePath = null;
+    if (!pidPath) return;
+    try {
+      if (fs.existsSync(pidPath) && fs.readFileSync(pidPath, 'utf8').trim() === String(process.pid)) {
+        fs.unlinkSync(pidPath);
+      }
+    } catch {
+      // best-effort cleanup
+    }
+  }
+
   private claimDispatcherPidFile(pidFilePath: string): void {
     try {
+      this.cleanupDispatcherPidFile();
       fs.mkdirSync(path.dirname(pidFilePath), { recursive: true });
       fs.writeFileSync(pidFilePath, `${process.pid}\n`, 'utf8');
-      process.once('exit', () => {
+      this.pidFilePath = pidFilePath;
+      const onExit = () => {
         try {
           if (fs.existsSync(pidFilePath) && fs.readFileSync(pidFilePath, 'utf8').trim() === String(process.pid)) {
             fs.unlinkSync(pidFilePath);
@@ -894,7 +915,9 @@ export class KestrelDockDispatcher {
         } catch {
           // best-effort cleanup
         }
-      });
+      };
+      this.pidExitHandler = onExit;
+      process.once('exit', onExit);
     } catch {
       // non-fatal
     }
@@ -2829,6 +2852,7 @@ export class KestrelDockDispatcher {
 
   public shutdown(): void {
     this.closed = true;
+    this.cleanupDispatcherPidFile();
     for (const timer of this.retryTimers.values()) {
       clearTimeout(timer);
     }

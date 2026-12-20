@@ -195,7 +195,8 @@ async function main() {
     ...options,
     preflight: async () => {
       const activeState = run('sudo', ['-n', 'systemctl', 'show', options.service, '-p', 'ActiveState', '--value']).trim();
-      const listenerOutput = run('ss', ['-ltnpH', `sport = :${healthUrl.port}`]);
+      const healthPort = healthUrl.port || '80';
+      const listenerOutput = run('ss', ['-ltnpH', `sport = :${healthPort}`]);
       assertServiceStateReady({ activeState, listenerOutput });
       const details = run('sudo', ['-n', 'systemctl', 'show', options.service, '-p', 'WorkingDirectory', '-p', 'ExecStart']);
       const previousRelease = currentTarget(currentRoot);

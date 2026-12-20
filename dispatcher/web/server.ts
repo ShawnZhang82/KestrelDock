@@ -211,20 +211,47 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
   res.end(body);
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+const MAX_WORKFLOW_BUNDLE_REQUEST_BYTES = 10 * 1024 * 1024 + 256 * 1024;
+const MAX_SSE_LOG_CHUNK_BYTES = 256 * 1024;
+
+class HttpRequestError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'HttpRequestError';
+  }
+}
+
+function safeDecodePathSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new HttpRequestError(400, 'invalid_path_encoding', 'Malformed URL path encoding');
+  }
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 65536): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.byteLength;
-    if (total > 65536) {
-      throw new Error('Request body too large');
+    if (total > maxBytes) {
+      throw new HttpRequestError(413, 'payload_too_large', `Request body exceeds ${maxBytes} byte limit`);
     }
     chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
-  const parsed = JSON.parse(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HttpRequestError(400, 'invalid_json', 'Request body must be valid JSON');
+  }
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
     ? (parsed as Record<string, unknown>)
     : {};
@@ -1781,8 +1808,8 @@ export class KestrelDockWebServer {
 
       const wfBundleExportMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/versions\/([^/]+)\/bundle$/);
       if (method === 'GET' && wfBundleExportMatch?.[1] && wfBundleExportMatch?.[2]) {
-        const workflowId = decodeURIComponent(wfBundleExportMatch[1]);
-        const version = decodeURIComponent(wfBundleExportMatch[2]);
+        const workflowId = safeDecodePathSegment(wfBundleExportMatch[1]);
+        const version = safeDecodePathSegment(wfBundleExportMatch[2]);
         const stripNodePins = url.searchParams.get('strip_node_pins') !== 'false' && url.searchParams.get('sanitize') !== 'false';
         const stripLocalPaths = url.searchParams.get('strip_local_paths') !== 'false' && url.searchParams.get('sanitize') !== 'false';
         const includeTools = url.searchParams.get('include_tools') !== 'false';
@@ -1808,7 +1835,9 @@ export class KestrelDockWebServer {
             return;
           }
           if (url.searchParams.get('download') === '1') {
-            const filename = `${workflowId.replace(/[^a-zA-Z0-9._-]+/g, '_')}_${version}.kdkwf.json`;
+            const safeWf = workflowId.replace(/[^a-zA-Z0-9._-]+/g, '_');
+            const safeVer = version.replace(/[^a-zA-Z0-9._-]+/g, '_');
+            const filename = `${safeWf}_${safeVer}.kdkwf.json`;
             const bodyStr = JSON.stringify(built.bundle, null, 2);
             res.writeHead(200, {
               'Content-Type': 'application/json; charset=utf-8',
@@ -1831,7 +1860,7 @@ export class KestrelDockWebServer {
       }
 
       if (method === 'POST' && pathname === '/api/workflows/bundles/inspect') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, MAX_WORKFLOW_BUNDLE_REQUEST_BYTES);
         try {
           const bundle = body['bundle'] !== undefined ? body['bundle'] : body;
           const resolvePlacement = body['resolve_placement'] !== false;
@@ -1852,7 +1881,7 @@ export class KestrelDockWebServer {
       }
 
       if (method === 'POST' && pathname === '/api/workflows/bundles/import') {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, MAX_WORKFLOW_BUNDLE_REQUEST_BYTES);
         try {
           const bundle = body['bundle'];
           if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
@@ -1864,6 +1893,7 @@ export class KestrelDockWebServer {
               dryRun: body['dry_run'] === true,
               installTools: body['install_tools'] !== false,
               overwriteTools: body['overwrite_tools'] === true,
+              allowToolInstall: apiPrincipal ? apiPrincipal.platformWide : true,
               conflictPolicy: (typeof body['conflict_policy'] === 'string' ? body['conflict_policy'] : 'fail') as 'fail' | 'rename_id' | 'bump_version' | 'skip',
               overrideWorkflowId: typeof body['override_workflow_id'] === 'string' ? body['override_workflow_id'] : undefined,
               overrideVersion: typeof body['override_version'] === 'string' ? body['override_version'] : undefined,
@@ -1873,7 +1903,11 @@ export class KestrelDockWebServer {
           );
           sendJson(res, result.ok ? 201 : 422, result);
         } catch (err) {
-          const status = err instanceof PolicyViolationError && err.code === 'workflow_version_conflict' ? 409 : 400;
+          const status = err instanceof PolicyViolationError && err.code === 'workflow_version_conflict'
+            ? 409
+            : err instanceof PolicyViolationError && err.code === 'platform_operator_required'
+              ? 403
+              : 400;
           sendJson(res, status, {
             error: {
               code: err instanceof PolicyViolationError ? err.code : 'workflow_bundle_import_error',
@@ -3475,6 +3509,14 @@ export class KestrelDockWebServer {
 
       sendJson(res, 404, { error: { code: 'not_found', message: `Route not found: ${method} ${pathname}` } });
     } catch (err) {
+      if (err instanceof HttpRequestError) {
+        sendJson(res, err.statusCode, { error: { code: err.code, message: err.message } });
+        return;
+      }
+      if (err instanceof URIError) {
+        sendJson(res, 400, { error: { code: 'invalid_uri', message: 'Malformed URI component' } });
+        return;
+      }
       sendJson(res, 500, {
         error: {
           code: 'internal_error',
@@ -3575,7 +3617,8 @@ export class KestrelDockWebServer {
         if (filePath === logPath) logIdentity = nextIdentity;
         const startOffset = identityChanged || size < currentOffset ? 0 : currentOffset;
         if (size <= startOffset) return { nextOffset: startOffset, text: '' };
-        const buf = Buffer.alloc(size - startOffset);
+        const readLen = Math.min(size - startOffset, MAX_SSE_LOG_CHUNK_BYTES);
+        const buf = Buffer.alloc(readLen);
         const bytesRead = fs.readSync(fd, buf, 0, buf.length, startOffset);
         return {
           nextOffset: startOffset + bytesRead,
@@ -3589,25 +3632,36 @@ export class KestrelDockWebServer {
     const timer = setInterval(() => {
       if (closed) return;
       try {
-        const events = this.dispatcher.stateStore.getEvents(runId, 500, eventCursor);
-        for (const event of events) {
-          const line = JSON.stringify({ ts: event.ts, event: event.eventType, ...event.payload });
-          res.write(`event: task_event\ndata: ${line}\n\n`);
-          eventCursor = event.id;
+        try {
+          const events = this.dispatcher.stateStore.getEvents(runId, 500, eventCursor);
+          for (const event of events) {
+            const line = JSON.stringify({ ts: event.ts, event: event.eventType, ...event.payload });
+            res.write(`event: task_event\ndata: ${line}\n\n`);
+            eventCursor = event.id;
+          }
+        } catch {
+          // The stream remains open; SQLite read failures are surfaced through
+          // the task's normal status/health endpoints without fabricating events.
         }
-      } catch {
-        // The stream remains open; SQLite read failures are surfaced through
-        // the task's normal status/health endpoints without fabricating events.
-      }
 
-      const logDelta = readDelta(logPath, logOffset);
-      logOffset = logDelta.nextOffset;
-      if (logDelta.text) {
-        for (const line of logDelta.text.split('\n')) {
-          if (line.length > 0) {
-            res.write(`event: worker_log\ndata: ${line}\n\n`);
+        let logDelta: { nextOffset: number; text: string } | null = null;
+        try {
+          logDelta = readDelta(logPath, logOffset);
+        } catch {
+          // Non-ENOENT filesystem errors must not crash the SSE interval loop.
+        }
+        if (logDelta) {
+          logOffset = logDelta.nextOffset;
+          if (logDelta.text) {
+            for (const line of logDelta.text.split('\n')) {
+              if (line.length > 0) {
+                res.write(`event: worker_log\ndata: ${line}\n\n`);
+              }
+            }
           }
         }
+      } catch {
+        cleanup();
       }
     }, 500);
     timer.unref();

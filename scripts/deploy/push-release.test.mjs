@@ -215,7 +215,7 @@ profiles:
     const resolved = resolveDynamicNodeTarget('customer-eu-01', { registryPath, profilesPath });
     assert.equal(resolved.target, 'kdkdeploy@100.88.1.10');
     assert.equal(resolved.nodeExecutable, '/usr/local/bin/node');
-    assert.deepEqual(resolved.sshOptions, ['-p', '2222']);
+    assert.deepEqual(resolved.sshOptions, ['-o', 'Port=2222']);
     assert.throws(() => resolveDynamicNodeTarget('dev-mac', { registryPath, profilesPath }), /not enabled/);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -306,6 +306,36 @@ profiles:
     assert.ok(res.skipped.some((s) => s.nodeId === 'node-current' && s.reasonCode === 'already_up_to_date'));
     assert.ok(res.skipped.some((s) => s.nodeId === 'node-offline' && s.reasonCode === 'node_offline'));
     assert.ok(res.skipped.some((s) => s.nodeId === 'node-dev' && s.reasonCode === 'deployment_disabled'));
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('resolveDynamicNodeTarget uses -o Port=<N> for non-22 SSH ports so scp and ssh both work', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-port-'));
+  try {
+    const registryPath = path.join(temp, 'nodes.yaml');
+    const profilesPath = path.join(temp, 'deployment-profiles.yaml');
+    fs.writeFileSync(registryPath, `
+nodes:
+  custom-port-node:
+    url: http://100.64.2.10:8790
+    enabled: true
+    readonly_only: false
+    deployment_transport: { provider: ssh, host: 100.64.2.10, port: 2222, username: ubuntu }
+`);
+    fs.writeFileSync(profilesPath, `
+schema_version: 1
+profiles:
+  custom-port-node:
+    node_id: custom-port-node
+    deploy_enabled: true
+    purpose: production
+    platform: { os: linux, architecture: x64, runtime: systemd }
+    install: { install_root: /opt/kestreldock, service_name: kdk.service }
+`);
+    const resolved = resolveDynamicNodeTarget('custom-port-node', { registryPath, profilesPath });
+    assert.deepEqual(resolved.sshOptions, ['-o', 'Port=2222']);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

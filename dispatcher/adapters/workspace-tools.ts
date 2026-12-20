@@ -79,24 +79,48 @@ function resolveConfinedPath(
     throw new Error(`Modifying git metadata is forbidden: ${relPath}`);
   }
 
-  if (fs.existsSync(candidate)) {
-    const realTarget = fs.realpathSync(candidate);
+  let lstat: fs.Stats | null = null;
+  try {
+    lstat = fs.lstatSync(candidate);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+
+  if (lstat !== null) {
+    let realTarget: string;
+    try {
+      realTarget = fs.realpathSync(candidate);
+    } catch {
+      throw new Error(`Dangling symlink escapes workspace boundary: ${relPath}`);
+    }
     if (realTarget !== workdirReal && !realTarget.startsWith(workdirReal + path.sep)) {
       throw new Error(`Symlink escapes workspace boundary: ${relPath}`);
     }
   } else if (options.forWrite) {
-    // Walk up to nearest existing ancestor to block symlinked parent escape
+    // Walk up via lstatSync to block symlinked or dangling-symlink parent escapes
     let ancestor = path.dirname(candidate);
-    while (!fs.existsSync(ancestor)) {
+    while (true) {
+      let aStat: fs.Stats | null = null;
+      try {
+        aStat = fs.lstatSync(ancestor);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      if (aStat !== null) {
+        let realAncestor: string;
+        try {
+          realAncestor = fs.realpathSync(ancestor);
+        } catch {
+          throw new Error(`Dangling parent symlink escapes workspace boundary: ${relPath}`);
+        }
+        if (realAncestor !== workdirReal && !realAncestor.startsWith(workdirReal + path.sep)) {
+          throw new Error(`Target parent symlink escapes workspace boundary: ${relPath}`);
+        }
+        break;
+      }
       const parent = path.dirname(ancestor);
       if (parent === ancestor) break;
       ancestor = parent;
-    }
-    if (fs.existsSync(ancestor)) {
-      const realAncestor = fs.realpathSync(ancestor);
-      if (realAncestor !== workdirReal && !realAncestor.startsWith(workdirReal + path.sep)) {
-        throw new Error(`Target parent symlink escapes workspace boundary: ${relPath}`);
-      }
     }
   }
 

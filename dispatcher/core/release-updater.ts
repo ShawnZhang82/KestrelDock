@@ -34,6 +34,21 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'release-assets.githubusercontent.com',
 ]);
 const RELEASE_CACHE_TTL_MS = 5 * 60_000;
+const ASSET_DOWNLOAD_TIMEOUT_MS = 60_000;
+
+function normalizeAssetPlatform(raw: string | null | undefined): 'linux' | 'macos' | null {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'linux') return 'linux';
+  if (v === 'macos' || v === 'darwin') return 'macos';
+  return null;
+}
+
+function normalizeAssetArch(raw: string | null | undefined): 'x64' | 'arm64' | null {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'x64' || v === 'amd64') return 'x64';
+  if (v === 'arm64' || v === 'aarch64') return 'arm64';
+  return null;
+}
 
 export interface ReleaseAssetInfo {
   name: string;
@@ -425,6 +440,7 @@ export function buildOnlineUpgradePlan(params: {
 
 export class ReleaseUpgradeManager {
   private cachedRelease: { result: GitHubReleaseCheckResult; expiresAt: number } | null = null;
+  private starting = false;
   private status: UpgradeJobStatus = {
     job_id: null,
     state: 'idle',
@@ -521,49 +537,54 @@ export class ReleaseUpgradeManager {
     if (options.confirm !== true) {
       throw new Error('Explicit confirm=true is required to start a manual upgrade');
     }
-    if (this.status.state === 'running') {
+    if (this.starting || this.status.state === 'running') {
       throw new Error('An upgrade job is already running');
     }
-    const plan = await this.previewUpgrade({
-      scope: options.scope ?? 'all',
-      targetTag: options.targetTag,
-      targetNodes: options.targetNodes,
-      force: options.force,
-      forceRefresh: true,
-    });
-    const scope = plan.scope;
-    const targetTag = plan.target_tag;
-    if (!targetTag || !RELEASE_TAG_RE.test(targetTag)) {
-      throw new Error(`Cannot start upgrade: invalid target release tag '${String(targetTag)}'`);
-    }
+    this.starting = true;
+    try {
+      const plan = await this.previewUpgrade({
+        scope: options.scope ?? 'all',
+        targetTag: options.targetTag,
+        targetNodes: options.targetNodes,
+        force: options.force,
+        forceRefresh: true,
+      });
+      const scope = plan.scope;
+      const targetTag = plan.target_tag;
+      if (!targetTag || !RELEASE_TAG_RE.test(targetTag)) {
+        throw new Error(`Cannot start upgrade: invalid target release tag '${String(targetTag)}'`);
+      }
 
-    const jobId = `upg_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
-    this.status = {
-      job_id: jobId,
-      state: 'running',
-      scope,
-      target_tag: targetTag,
-      started_at: new Date().toISOString(),
-      finished_at: null,
-      current_step: 'initializing',
-      hub_result: scope === 'hub' || scope === 'all' ? { status: 'running', message: 'Queued for Hub upgrade' } : null,
-      node_results: plan.nodes.map((n) => ({
-        node_id: n.node_id,
-        status: n.action === 'upgrade' ? 'pending' : 'skipped',
-        message: n.reason,
-        started_at: null,
+      const jobId = `upg_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+      this.status = {
+        job_id: jobId,
+        state: 'running',
+        scope,
+        target_tag: targetTag,
+        started_at: new Date().toISOString(),
         finished_at: null,
-      })),
-      logs: [],
-      error: null,
-    };
-    this.pushLog(`Started manual upgrade job ${jobId} (scope=${scope}, target=${targetTag})`);
+        current_step: 'initializing',
+        hub_result: scope === 'hub' || scope === 'all' ? { status: 'running', message: 'Queued for Hub upgrade' } : null,
+        node_results: plan.nodes.map((n) => ({
+          node_id: n.node_id,
+          status: n.action === 'upgrade' ? 'pending' : 'skipped',
+          message: n.reason,
+          started_at: null,
+          finished_at: null,
+        })),
+        logs: [],
+        error: null,
+      };
+      this.pushLog(`Started manual upgrade job ${jobId} (scope=${scope}, target=${targetTag})`);
 
-    void this.runUpgradeJob(plan, {
-      force: options.force === true,
-      restartHubServices: options.restartHubServices !== false,
-    });
-    return this.getStatus();
+      void this.runUpgradeJob(plan, {
+        force: options.force === true,
+        restartHubServices: options.restartHubServices !== false,
+      });
+      return this.getStatus();
+    } finally {
+      this.starting = false;
+    }
   }
 
   private async downloadReleaseAsset(url: string, destPath: string): Promise<void> {
@@ -572,12 +593,89 @@ export class ReleaseUpgradeManager {
       throw new Error(`Blocked untrusted release download URL: ${parsed.origin}`);
     }
     const fetchFn = this.deps.fetchImpl ?? globalThis.fetch;
-    const res = await fetchFn(parsed.toString(), {
-      headers: { 'User-Agent': `KestrelDock/${KESTRELDOCK_VERSION}` },
-    });
-    if (!res.ok) throw new Error(`Failed to download ${path.basename(destPath)} (HTTP ${res.status})`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    await fsp.writeFile(destPath, buf, { mode: 0o600 });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ASSET_DOWNLOAD_TIMEOUT_MS);
+    try {
+      const res = await fetchFn(parsed.toString(), {
+        headers: { 'User-Agent': `KestrelDock/${KESTRELDOCK_VERSION}` },
+        signal: controller.signal,
+      });
+      if (res.url) {
+        const finalUrl = new URL(res.url);
+        if (finalUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(finalUrl.hostname)) {
+          throw new Error(`Blocked untrusted redirect destination: ${finalUrl.origin}`);
+        }
+      }
+      if (!res.ok) throw new Error(`Failed to download ${path.basename(destPath)} (HTTP ${res.status})`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      await fsp.writeFile(destPath, buf, { mode: 0o600 });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async resolveArtifactForTarget(
+    plan: UpgradePlanPreview,
+    targetTag: string,
+    nodePlatform: 'linux' | 'macos',
+    nodeArch: 'x64' | 'arm64',
+    tempArtifactDir: string,
+    cache: Map<string, { artifactPath: string; manifestPath: string }>,
+  ): Promise<{ artifactPath: string; manifestPath: string }> {
+    const key = `${nodePlatform}-${nodeArch}`;
+    const cached = cache.get(key);
+    if (cached) return cached;
+
+    const targetDir = path.join(tempArtifactDir, key);
+    await fsp.mkdir(targetDir, { recursive: true, mode: 0o700 });
+
+    const archiveAsset = plan.release.latest_tag === targetTag
+      ? plan.release.assets.find(
+          (a) => a.kind === 'deploy_archive' && a.platform === nodePlatform && a.arch === nodeArch,
+        )
+      : undefined;
+    const manifestAsset = archiveAsset
+      ? plan.release.assets.find((a) => a.name === `${archiveAsset.name}.manifest.json`)
+      : undefined;
+
+    let artifactPath: string;
+    let manifestPath: string;
+    if (archiveAsset && manifestAsset) {
+      this.pushLog(`Downloading official release asset ${archiveAsset.name} (${key}) from GitHub Releases...`);
+      artifactPath = path.join(targetDir, archiveAsset.name);
+      manifestPath = path.join(targetDir, manifestAsset.name);
+      await this.downloadReleaseAsset(archiveAsset.download_url, artifactPath);
+      await this.downloadReleaseAsset(manifestAsset.download_url, manifestPath);
+    } else if (
+      nodePlatform === normalizeAssetPlatform(process.platform) &&
+      nodeArch === normalizeAssetArch(process.arch)
+    ) {
+      this.pushLog(`Building local deploy artifact (${key}) from ${this.deps.projectRoot}...`);
+      await execFileAsync(
+        process.execPath,
+        [path.join(this.deps.projectRoot, 'scripts/deploy/build-artifact.mjs'), '--out-dir', targetDir],
+        { cwd: this.deps.projectRoot, timeout: 120_000 },
+      );
+      const built = (await fsp.readdir(targetDir)).find((f) => f.endsWith('.tar.gz'));
+      if (!built) throw new Error(`Failed to locate built deployment archive for ${key}`);
+      artifactPath = path.join(targetDir, built);
+      manifestPath = `${artifactPath}.manifest.json`;
+    } else {
+      throw new Error(
+        `No matching ${targetTag} release artifact found for ${nodePlatform}/${nodeArch}`,
+      );
+    }
+
+    await execFileAsync(
+      process.execPath,
+      [path.join(this.deps.projectRoot, 'scripts/deploy/verify-artifact.mjs'), artifactPath, manifestPath],
+      { cwd: this.deps.projectRoot, timeout: 30_000 },
+    );
+    this.pushLog(`Verified release artifact ${path.basename(artifactPath)} (${key})`);
+
+    const resolved = { artifactPath, manifestPath };
+    cache.set(key, resolved);
+    return resolved;
   }
 
   private async runUpgradeJob(
@@ -596,42 +694,7 @@ export class ReleaseUpgradeManager {
         tempArtifactDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-upgrade-'));
         await fsp.chmod(tempArtifactDir, 0o700).catch(() => {});
 
-        let artifactPath: string | null = null;
-        let manifestPath: string | null = null;
-
-        const archiveAsset = plan.release.latest_tag === targetTag
-          ? plan.release.assets.find((a) => a.kind === 'deploy_archive' && a.platform === 'linux' && a.arch === 'x64')
-          : undefined;
-        const manifestAsset = archiveAsset
-          ? plan.release.assets.find((a) => a.name === `${archiveAsset.name}.manifest.json`)
-          : undefined;
-
-        if (archiveAsset && manifestAsset) {
-          this.pushLog(`Downloading official release asset ${archiveAsset.name} from GitHub Releases...`);
-          artifactPath = path.join(tempArtifactDir, archiveAsset.name);
-          manifestPath = path.join(tempArtifactDir, manifestAsset.name);
-          await this.downloadReleaseAsset(archiveAsset.download_url, artifactPath);
-          await this.downloadReleaseAsset(manifestAsset.download_url, manifestPath);
-        } else {
-          this.pushLog(`Building local deploy artifact from ${this.deps.projectRoot}...`);
-          await execFileAsync(
-            process.execPath,
-            [path.join(this.deps.projectRoot, 'scripts/deploy/build-artifact.mjs'), '--out-dir', tempArtifactDir],
-            { cwd: this.deps.projectRoot, timeout: 120_000 },
-          );
-          const built = (await fsp.readdir(tempArtifactDir)).find((f) => f.endsWith('.tar.gz'));
-          if (!built) throw new Error('Failed to locate built deployment archive');
-          artifactPath = path.join(tempArtifactDir, built);
-          manifestPath = `${artifactPath}.manifest.json`;
-        }
-
-        await execFileAsync(
-          process.execPath,
-          [path.join(this.deps.projectRoot, 'scripts/deploy/verify-artifact.mjs'), artifactPath, manifestPath],
-          { cwd: this.deps.projectRoot, timeout: 30_000 },
-        );
-        this.pushLog(`Verified release artifact ${path.basename(artifactPath)}`);
-
+        const artifactCache = new Map<string, { artifactPath: string; manifestPath: string }>();
         const profilesPath = path.join(path.dirname(this.deps.nodesFilePath), 'deployment-profiles.yaml');
         for (const node of eligibleNodes) {
           const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
@@ -643,6 +706,16 @@ export class ReleaseUpgradeManager {
           this.status.current_step = `upgrading_node:${node.node_id}`;
           this.pushLog(`Pushing ${targetTag} to online node '${node.node_id}'...`);
           try {
+            const nodePlatform = normalizeAssetPlatform(node.platform) ?? 'linux';
+            const nodeArch = normalizeAssetArch(node.arch) ?? 'x64';
+            const { artifactPath, manifestPath } = await this.resolveArtifactForTarget(
+              plan,
+              targetTag,
+              nodePlatform,
+              nodeArch,
+              tempArtifactDir,
+              artifactCache,
+            );
             const { stdout } = await execFileAsync(
               process.execPath,
               [
@@ -699,7 +772,17 @@ export class ReleaseUpgradeManager {
           }
           await execFileAsync('git', ['pull', '--ff-only', 'origin', 'main'], { cwd: this.deps.projectRoot, timeout: 60_000 });
           this.status.current_step = 'building_hub';
-          await execFileAsync('npm', ['run', 'build'], { cwd: this.deps.projectRoot, timeout: 120_000 });
+          const nodeBinDir = path.dirname(process.execPath);
+          const buildEnv = {
+            ...process.env,
+            PATH: `${nodeBinDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
+          };
+          const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+          await execFileAsync(npmBin, ['run', 'build'], {
+            cwd: this.deps.projectRoot,
+            env: buildEnv,
+            timeout: 120_000,
+          });
 
           this.status.hub_result = {
             status: 'succeeded',

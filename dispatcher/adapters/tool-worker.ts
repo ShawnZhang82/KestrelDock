@@ -884,6 +884,9 @@ async function runOfficeExtract(
 // ============================================================================
 
 function resolveConfinedPath(workdir: string, relOrAbs: string, allowNonExistent = false): string {
+  if (typeof relOrAbs !== 'string' || relOrAbs.includes('\0')) {
+    throw new PolicyViolationError('path_traversal_blocked', 'Invalid path argument');
+  }
   const rootReal = fs.existsSync(workdir) ? fs.realpathSync(workdir) : path.resolve(workdir);
   const candidate = path.isAbsolute(relOrAbs)
     ? path.resolve(relOrAbs)
@@ -899,23 +902,55 @@ function resolveConfinedPath(workdir: string, relOrAbs: string, allowNonExistent
     }
   };
 
-  if (fs.existsSync(candidate)) {
-    const real = fs.realpathSync(candidate);
+  let lstat: fs.Stats | null = null;
+  try {
+    lstat = fs.lstatSync(candidate);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+
+  if (lstat !== null) {
+    let real: string;
+    try {
+      real = fs.realpathSync(candidate);
+    } catch {
+      // Dangling symlink (target does not exist yet): refuse to follow so writes cannot escape workspace.
+      throw new PolicyViolationError(
+        'path_traversal_blocked',
+        `Dangling symlink '${relOrAbs}' is blocked for workspace confinement`,
+      );
+    }
     checkWithin(real);
     return real;
   }
+
   if (!allowNonExistent) {
     checkWithin(candidate);
     return candidate;
   }
-  // Walk up to nearest existing ancestor to prevent symlink escape on new file creation
+  // Walk up to nearest existing ancestor (via lstatSync to catch dangling directory symlinks)
   let ancestor = path.dirname(candidate);
-  while (ancestor !== path.dirname(ancestor) && !fs.existsSync(ancestor)) {
+  while (ancestor !== path.dirname(ancestor)) {
+    let aStat: fs.Stats | null = null;
+    try {
+      aStat = fs.lstatSync(ancestor);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    if (aStat !== null) {
+      let realAncestor: string;
+      try {
+        realAncestor = fs.realpathSync(ancestor);
+      } catch {
+        throw new PolicyViolationError(
+          'path_traversal_blocked',
+          `Dangling parent symlink for '${relOrAbs}' is blocked for workspace confinement`,
+        );
+      }
+      checkWithin(realAncestor);
+      break;
+    }
     ancestor = path.dirname(ancestor);
-  }
-  if (fs.existsSync(ancestor)) {
-    const realAncestor = fs.realpathSync(ancestor);
-    checkWithin(realAncestor);
   }
   checkWithin(candidate);
   return candidate;

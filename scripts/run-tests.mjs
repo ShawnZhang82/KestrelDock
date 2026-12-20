@@ -90,6 +90,7 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/p21-dashboard-bundle-share.test.js',
   'integration/release-updater.test.js',
   'integration/dispatch-batch-federation.test.js',
+  'integration/audit-fixes-v071.test.js',
 ]);
 
 /**

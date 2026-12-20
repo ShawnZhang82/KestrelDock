@@ -875,7 +875,7 @@ export function renderWorkflowsClientScript(): string {
       wfState.subTab = 'catalog';
       wfState.selectedWorkflowId = '';
       wfState.versions = [];
-      wfState.draftWorkflowId = 'custom.pipeline_' + String(Date.now()).slice(-4);
+      wfState.draftWorkflowId = 'custom.pipeline-' + String(Date.now()).slice(-4);
       wfState.draftVersion = '1.0.0';
       wfState.draftJson = JSON.stringify(makeDefaultWorkflowDef(wfState.draftWorkflowId), null, 2);
       wfState.banner = { kind: 'info', text: 'Initialized new workflow draft.' };

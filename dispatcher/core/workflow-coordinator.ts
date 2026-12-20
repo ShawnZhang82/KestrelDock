@@ -2115,6 +2115,7 @@ export class WorkflowPlatformCoordinator {
       dryRun?: boolean;
       installTools?: boolean;
       overwriteTools?: boolean;
+      allowToolInstall?: boolean;
       conflictPolicy?: 'fail' | 'rename_id' | 'bump_version' | 'skip';
       overrideWorkflowId?: string;
       overrideVersion?: string;
@@ -2143,6 +2144,17 @@ export class WorkflowPlatformCoordinator {
         skippedTools: [],
         issues: inspected.issues,
       };
+    }
+
+    if (
+      options?.allowToolInstall === false &&
+      inspected.bundledTools.length > 0 &&
+      (options?.installTools !== false || options?.overwriteTools === true)
+    ) {
+      throw new PolicyViolationError(
+        'platform_operator_required',
+        'Installing or overwriting host-global bundled custom tools requires platform operator privileges (pass install_tools=false to import only the workflow definition).',
+      );
     }
 
     if (options?.dryRun) {
@@ -2190,13 +2202,30 @@ export class WorkflowPlatformCoordinator {
         };
       }
       if (conflictPolicy === 'rename_id') {
-        targetWorkflowId = `${targetWorkflowId}_imported_${Date.now().toString(36).slice(-4)}`;
+        const suffix = Date.now().toString(36).slice(-4);
+        const safeBase = targetWorkflowId
+          .toLowerCase()
+          .replace(/[^a-z0-9._:-]+/g, '-')
+          .replace(/^[^a-z]+/, 'wf-')
+          .slice(0, 48);
+        let candidate = `${safeBase}-imported-${suffix}`;
+        let attempt = 1;
+        while (this.getWorkflowVersion(candidate, targetVersion, options?.tenantId ?? undefined) && attempt < 50) {
+          candidate = `${safeBase.slice(0, 44)}-imported-${suffix}-${attempt++}`;
+        }
+        targetWorkflowId = candidate;
       } else if (conflictPolicy === 'bump_version') {
         const parts = targetVersion.split('.').map((n) => Number.parseInt(n, 10));
         if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
-          targetVersion = `${parts[0]}.${parts[1]}.${(parts[2] ?? 0) + 1}`;
+          let patch = (parts[2] ?? 0) + 1;
+          let candidate = `${parts[0]}.${parts[1]}.${patch}`;
+          for (let tries = 0; tries < 200 && this.getWorkflowVersion(targetWorkflowId, candidate, options?.tenantId ?? undefined); tries++) {
+            patch += 1;
+            candidate = `${parts[0]}.${parts[1]}.${patch}`;
+          }
+          targetVersion = candidate;
         } else {
-          targetVersion = `${targetVersion}-imported`;
+          targetVersion = `${targetVersion}-imported-${Date.now().toString(36).slice(-4)}`;
         }
       } else {
         throw new PolicyViolationError(
@@ -2205,6 +2234,17 @@ export class WorkflowPlatformCoordinator {
         );
       }
     }
+
+    // Create/validate the workflow draft BEFORE mutating host-global customToolsDir
+    // so invalid override IDs/versions never leave orphaned scripts on disk.
+    const draft = this.createWorkflowDraft(
+      { ...parsedDef, workflowId: targetWorkflowId },
+      targetVersion,
+      {
+        tenantId: options?.tenantId ?? null,
+        actor: options?.actor ?? 'bundle_installer',
+      },
+    );
 
     const installedTools: string[] = [];
     const skippedTools: string[] = [];
@@ -2227,15 +2267,6 @@ export class WorkflowPlatformCoordinator {
       }
     }
 
-    const draft = this.createWorkflowDraft(
-      { ...parsedDef, workflowId: targetWorkflowId },
-      targetVersion,
-      {
-        tenantId: options?.tenantId ?? null,
-        actor: options?.actor ?? 'bundle_installer',
-      },
-    );
-
     return {
       ok: true,
       dryRun: false,
@@ -2253,6 +2284,7 @@ export class WorkflowPlatformCoordinator {
     version: string,
     options?: {
       purgeTools?: boolean;
+      allowPurgeTools?: boolean;
       tenantId?: string;
       actor?: string;
     },
@@ -2261,6 +2293,12 @@ export class WorkflowPlatformCoordinator {
     archivedVersion: PersistedWorkflowVersionRecord;
     removedTools: string[];
   }> {
+    if (options?.purgeTools && options?.allowPurgeTools === false) {
+      throw new PolicyViolationError(
+        'platform_operator_required',
+        'Purging host-global bundled custom tools requires platform operator privileges.',
+      );
+    }
     const existing = this.getWorkflowVersion(workflowId, version, options?.tenantId);
     if (!existing) {
       throw new PolicyViolationError('workflow_version_not_found', `Workflow '${workflowId}@${version}' not found.`);
