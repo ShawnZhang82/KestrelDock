@@ -3,12 +3,34 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ArtifactEntry } from '../core/types.js';
+import type { ArtifactEntry, ComputeNodeConfig } from '../core/types.js';
 import type { StateStore } from '../core/state-store.js';
+import { assertDeploymentTargetsEligibleV1, DeploymentProfileStore, type DeploymentProfileOwner } from '../core/deployment-profile.js';
 
 const execFileAsync = promisify(execFile);
 const NODE_IDS = ['shanghai-vps', 'nanjing-vps', 'tokyo-vps', 'google-vps'] as const;
 type NodeId = typeof NODE_IDS[number];
+
+export interface OpsDeploymentAuthorization {
+  profileStorePath: string;
+  requester: DeploymentProfileOwner;
+  listNodes: () => ComputeNodeConfig[];
+  probeNode: (nodeId: string) => Promise<{ online: boolean; checkedAt: string }>;
+}
+
+async function assertOpsDeploymentAuthorized(
+  nodeIds: readonly string[],
+  authorization: OpsDeploymentAuthorization | undefined,
+): Promise<void> {
+  if (!authorization) throw new Error('Deployment blocked: runtime authorization context unavailable');
+  await assertDeploymentTargetsEligibleV1({
+    store: new DeploymentProfileStore(authorization.profileStorePath),
+    nodeIds,
+    registeredNodes: authorization.listNodes(),
+    requester: authorization.requester,
+    probeNode: authorization.probeNode,
+  });
+}
 
 interface NodeTarget {
   id: NodeId;
@@ -120,10 +142,11 @@ export async function runOpsNodeInventory(workdir: string, runId: string, state:
   return output(state, runId, 'ops_node_inventory', 'Collected status for ' + ids.length + ' registered Linux nodes.', lines.join('\n'), { nodes: results, all_reachable: allReachable }, allReachable);
 }
 
-export async function runOpsDeployPreflight(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal) {
+export async function runOpsDeployPreflight(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal, authorization?: OpsDeploymentAuthorization) {
   const repo = findRepo(workdir);
   const artifact = resolveArtifact(repo, args);
   const ids = selectNodeIds(args.node_ids, false);
+  await assertOpsDeploymentAuthorized(ids, authorization);
   const script = path.join(repo, 'scripts/deploy/push-release.mjs');
   const lines = ['# KDK Deployment Preflight', '', '- Version: ' + artifact.version, '- Nodes: ' + ids.join(', '), ''];
   for (const id of ids) {
@@ -133,10 +156,11 @@ export async function runOpsDeployPreflight(workdir: string, runId: string, stat
   return output(state, runId, 'ops_deploy_preflight', 'Preflight passed for ' + ids.length + ' node(s) at ' + artifact.version + '.', lines.join('\n'), { version: artifact.version, nodes: ids, preflight: 'passed' });
 }
 
-export async function runOpsNodeMigration(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal) {
+export async function runOpsNodeMigration(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal, authorization?: OpsDeploymentAuthorization) {
   if (args.node_id !== 'google-vps') throw new Error('Only google-vps has a supported legacy layout migration');
   const mode = args.mode === 'apply' ? 'apply' : 'plan';
   if (mode === 'apply' && args.confirmation !== 'MIGRATE google-vps') throw new Error('Migration requires exact confirmation: MIGRATE google-vps');
+  await assertOpsDeploymentAuthorized(['google-vps'], authorization);
   const repo = findRepo(workdir);
   const node = targets()['google-vps'];
   const helper = path.join(repo, 'scripts/deploy/service-migration.mjs');
@@ -151,13 +175,14 @@ export async function runOpsNodeMigration(workdir: string, runId: string, state:
   return output(state, runId, 'ops_node_migrate_layout', 'Google VPS layout migration ' + mode + ' completed.', result.stdout.trim(), { node_id: 'google-vps', mode });
 }
 
-export async function runOpsDeployRelease(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal) {
+export async function runOpsDeployRelease(workdir: string, runId: string, state: StateStore, args: Record<string, unknown>, signal?: AbortSignal, authorization?: OpsDeploymentAuthorization) {
+  const ids = selectNodeIds(args.node_ids, false);
   const repo = findRepo(workdir);
   const artifact = resolveArtifact(repo, args);
-  const ids = selectNodeIds(args.node_ids, false);
   if (ids.length !== 1) throw new Error('Deploy one node at a time; verify the canary before starting another node');
   const confirm = 'DEPLOY ' + artifact.version + ' TO ' + ids.join(',');
   if (args.confirmation !== confirm) throw new Error('Deployment requires exact confirmation: ' + confirm);
+  await assertOpsDeploymentAuthorized(ids, authorization);
   const script = path.join(repo, 'scripts/deploy/push-release.mjs');
   const cliArgs = [script, '--artifact', artifact.artifact];
   for (const id of ids) cliArgs.push('--node', id);

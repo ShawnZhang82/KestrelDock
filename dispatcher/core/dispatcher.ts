@@ -1475,6 +1475,7 @@ export class KestrelDockDispatcher {
             capability,
             backend,
             timeoutMs: validated.effectiveTimeoutSeconds * 1000,
+            tenantId: auditContext.tenantId ?? null,
             signal,
           });
         },
@@ -3499,9 +3500,10 @@ export class KestrelDockDispatcher {
     capability?: CapabilityBinding;
     backend?: InferenceBackend;
     timeoutMs: number;
+    tenantId?: string | null;
     signal: AbortSignal;
   }): Promise<void> {
-    const { runId, role, adapter, request, workspacePath, capability, backend, timeoutMs, signal } =
+    const { runId, role, adapter, request, workspacePath, capability, backend, timeoutMs, tenantId, signal } =
       params;
     const taskStart = Date.now();
     const existingTask = this.stateStore.getTask(runId);
@@ -3571,6 +3573,17 @@ export class KestrelDockDispatcher {
           paths: request.inputs?.paths,
           toolArgs: { ...(step.args ?? {}), ...(request.inputs?.tool_args ?? {}) },
           permissionTier: role.permission_tier ?? 'read',
+          deploymentAuthorization: {
+            profileStorePath: path.join(path.dirname(this.config.paths.nodesFile), 'deployment-profiles.yaml'),
+            requester: tenantId
+              ? { scope: 'tenant', tenant_id: tenantId }
+              : { scope: 'platform' },
+            listNodes: () => this.nodeFederation.listNodes(),
+            probeNode: async (nodeId) => {
+              const probe = await this.nodeFederation.probeNode(nodeId, { forceRefresh: true, timeoutMs: 3_000 });
+              return { online: probe.online, checkedAt: probe.checkedAt };
+            },
+          },
           signal,
         });
         allArtifacts.push(...toolRes.artifacts);
@@ -3904,6 +3917,7 @@ export class KestrelDockDispatcher {
             capability,
             backend,
             timeoutMs,
+            tenantId,
             attempt: currentAttempt,
             errorCode: 'schema_validation_failed',
             errorMessage: errMsg,
@@ -4002,6 +4016,7 @@ export class KestrelDockDispatcher {
           capability,
           backend,
           timeoutMs,
+          tenantId,
           attempt: currentAttempt,
           errorCode,
           errorMessage,
@@ -4053,6 +4068,7 @@ export class KestrelDockDispatcher {
     capability?: CapabilityBinding;
     backend?: InferenceBackend;
     timeoutMs: number;
+    tenantId?: string | null;
     attempt: number;
     errorCode: string;
     errorMessage: string;
@@ -4122,6 +4138,7 @@ export class KestrelDockDispatcher {
               capability: params.capability,
               backend: params.backend,
               timeoutMs: params.timeoutMs,
+              tenantId: params.tenantId ?? null,
               signal,
             });
           },

@@ -122,6 +122,16 @@ export function evaluateDeploymentEligibilityV1(
   if (node.id !== profile.node_id) return { eligible: false, reasonCode: 'node_identity_mismatch' };
   if (!node.enabled) return { eligible: false, reasonCode: 'node_disabled' };
   if (node.readonly_only) return { eligible: false, reasonCode: 'node_readonly' };
+  // Authorization must be decided before connectivity checks: disabled or
+  // wrong-owner targets must never be probed as a side effect of a deploy call.
+  if (!profile.deploy_enabled) return { eligible: false, reasonCode: 'deployment_not_enabled' };
+  if (profile.owner.scope !== context.requester.scope) {
+    return { eligible: false, reasonCode: 'owner_scope_mismatch' };
+  }
+  if (profile.owner.scope === 'tenant' && context.requester.scope === 'tenant'
+    && profile.owner.tenant_id !== context.requester.tenant_id) {
+    return { eligible: false, reasonCode: 'owner_tenant_mismatch' };
+  }
   const connection = context.connection;
   if (!connection || typeof connection.online !== 'boolean' || typeof connection.checkedAt !== 'string') {
     return { eligible: false, reasonCode: 'connection_unknown' };
@@ -133,14 +143,6 @@ export function evaluateDeploymentEligibilityV1(
     return { eligible: false, reasonCode: 'connection_stale' };
   }
   if (!connection.online) return { eligible: false, reasonCode: 'node_offline' };
-  if (!profile.deploy_enabled) return { eligible: false, reasonCode: 'deployment_not_enabled' };
-  if (profile.owner.scope !== context.requester.scope) {
-    return { eligible: false, reasonCode: 'owner_scope_mismatch' };
-  }
-  if (profile.owner.scope === 'tenant' && context.requester.scope === 'tenant'
-    && profile.owner.tenant_id !== context.requester.tenant_id) {
-    return { eligible: false, reasonCode: 'owner_tenant_mismatch' };
-  }
   return { eligible: true };
 }
 
@@ -271,4 +273,46 @@ export function evaluateRegisteredDeploymentEligibilityV1(
   const resolution = store.resolveProfile(nodeId, registeredNodes);
   if (!resolution.profile) return { eligible: false, reasonCode: resolution.reasonCode ?? 'profile_not_found' };
   return evaluateDeploymentEligibilityV1(resolution.profile, { ...context, registeredNode });
+}
+
+
+/**
+ * Runtime deployment gate. It checks registration, profile validity, explicit
+ * authorization and owner scope before probing; only authorized targets are
+ * probed, and their fresh online evidence is then evaluated fail-closed.
+ */
+export async function assertDeploymentTargetsEligibleV1(args: {
+  store: DeploymentProfileStore;
+  nodeIds: readonly string[];
+  registeredNodes: readonly ComputeNodeConfig[];
+  requester: DeploymentProfileOwner;
+  probeNode: (nodeId: string) => Promise<{ online: boolean; checkedAt: string }>;
+  nowMs?: number;
+}): Promise<void> {
+  for (const nodeId of args.nodeIds) {
+    const node = args.registeredNodes.find((item) => item.id === nodeId);
+    const resolution = args.store.resolveProfile(nodeId, args.registeredNodes);
+    if (!resolution.profile) {
+      throw new Error(`Deployment blocked for '${nodeId}': ${resolution.reasonCode ?? 'profile_not_found'}`);
+    }
+    const baseContext = { registeredNode: node, requester: args.requester, nowMs: args.nowMs };
+    const authorization = evaluateDeploymentEligibilityV1(resolution.profile, {
+      ...baseContext, connection: null,
+    });
+    if (authorization.reasonCode !== 'connection_unknown') {
+      throw new Error(`Deployment blocked for '${nodeId}': ${authorization.reasonCode}`);
+    }
+    let connection: { online: boolean; checkedAt: string };
+    try {
+      connection = await args.probeNode(nodeId);
+    } catch {
+      throw new Error(`Deployment blocked for '${nodeId}': connection_unknown`);
+    }
+    const decision = evaluateDeploymentEligibilityV1(resolution.profile, {
+      ...baseContext, connection,
+    });
+    if (!decision.eligible) {
+      throw new Error(`Deployment blocked for '${nodeId}': ${decision.reasonCode ?? 'unknown'}`);
+    }
+  }
 }

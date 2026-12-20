@@ -7,11 +7,14 @@ import {
   DeploymentProfileFileV1Schema,
   DeploymentProfileV1Schema,
   DeploymentProfileStore,
+  assertDeploymentTargetsEligibleV1,
   evaluateDeploymentEligibilityV1,
   evaluateRegisteredDeploymentEligibilityV1,
   type DeploymentProfileV1,
 } from '../../dispatcher/core/deployment-profile.js';
 import type { ComputeNodeConfig } from '../../dispatcher/core/types.js';
+import type { StateStore } from '../../dispatcher/core/state-store.js';
+import { runOpsDeployPreflight, runOpsDeployRelease, runOpsNodeMigration } from '../../dispatcher/adapters/ops-deployment-tools.js';
 
 const profile = (overrides: Partial<DeploymentProfileV1> = {}): DeploymentProfileV1 => ({
   schema_version: 1,
@@ -182,6 +185,138 @@ test('registered eligibility consumes the current registry and keeps mac-m5 depl
     assert.deepEqual(evaluateRegisteredDeploymentEligibilityV1(store, 'mac-m5', [], args), {
       eligible: false, reasonCode: 'node_not_registered',
     });
+  } finally {
+    fs.rmSync(paths.root, { recursive: true, force: true });
+  }
+});
+
+
+test('runtime deployment gate rejects disabled mac-m5 before any connection probe', async () => {
+  const paths = tempStorePath();
+  try {
+    const store = new DeploymentProfileStore(paths.file);
+    await store.saveProfile(profile(), [node]);
+    let probes = 0;
+    await assert.rejects(assertDeploymentTargetsEligibleV1({
+      store,
+      nodeIds: ['mac-m5'],
+      registeredNodes: [node],
+      requester: { scope: 'platform' },
+      probeNode: async () => {
+        probes += 1;
+        return { online: true, checkedAt: new Date().toISOString() };
+      },
+    }), /deployment_not_enabled/);
+    assert.equal(probes, 0, 'disabled development node must not be network-probed by deploy authorization');
+  } finally {
+    fs.rmSync(paths.root, { recursive: true, force: true });
+  }
+});
+
+test('runtime deployment gate probes only authorized nodes and requires fresh online evidence', async () => {
+  const paths = tempStorePath();
+  try {
+    const store = new DeploymentProfileStore(paths.file);
+    await store.saveProfile(linuxProfile(), [linuxNode]);
+    let probes = 0;
+    await assertDeploymentTargetsEligibleV1({
+      store,
+      nodeIds: ['linux-build'],
+      registeredNodes: [linuxNode],
+      requester: { scope: 'platform' },
+      probeNode: async () => {
+        probes += 1;
+        return { online: true, checkedAt: new Date().toISOString() };
+      },
+    });
+    assert.equal(probes, 1);
+    await assert.rejects(assertDeploymentTargetsEligibleV1({
+      store,
+      nodeIds: ['linux-build'],
+      registeredNodes: [linuxNode],
+      requester: { scope: 'platform' },
+      probeNode: async () => ({ online: false, checkedAt: new Date().toISOString() }),
+    }), /node_offline/);
+    await assert.rejects(assertDeploymentTargetsEligibleV1({
+      store,
+      nodeIds: ['linux-build'],
+      registeredNodes: [linuxNode],
+      requester: { scope: 'platform' },
+      probeNode: async () => ({ online: true, checkedAt: new Date(1).toISOString() }),
+    }), /connection_stale/);
+  } finally {
+    fs.rmSync(paths.root, { recursive: true, force: true });
+  }
+});
+
+test('runtime deployment gate enforces tenant ownership before probing', async () => {
+  const paths = tempStorePath();
+  try {
+    const store = new DeploymentProfileStore(paths.file);
+    const tenantProfile = linuxProfile();
+    tenantProfile.owner = { scope: 'tenant', tenant_id: 'tenant-a' };
+    await store.saveProfile(tenantProfile, [linuxNode]);
+    let probes = 0;
+    await assert.rejects(assertDeploymentTargetsEligibleV1({
+      store,
+      nodeIds: ['linux-build'],
+      registeredNodes: [linuxNode],
+      requester: { scope: 'tenant', tenant_id: 'tenant-b' },
+      probeNode: async () => {
+        probes += 1;
+        return { online: true, checkedAt: new Date().toISOString() };
+      },
+    }), /owner_tenant_mismatch/);
+    assert.equal(probes, 0);
+  } finally {
+    fs.rmSync(paths.root, { recursive: true, force: true });
+  }
+});
+
+
+test('ops deploy preflight and release entry points fail closed before launching remote scripts', async () => {
+  const paths = tempStorePath();
+  const repo = path.join(paths.root, 'repo');
+  const artifactRelative = 'artifacts/deploy/kestreldock-v1.2.3-linux-x64.tar.gz';
+  const artifactPath = path.join(repo, artifactRelative);
+  const legacyNode: ComputeNodeConfig = { ...linuxNode, id: 'shanghai-vps' };
+  try {
+    fs.mkdirSync(path.join(repo, 'scripts/deploy'), { recursive: true });
+    fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'kestreldock' }));
+    fs.writeFileSync(path.join(repo, 'scripts/deploy/push-release.mjs'), 'throw new Error("must not execute");');
+    fs.writeFileSync(artifactPath, 'test artifact');
+    fs.writeFileSync(artifactPath + '.manifest.json', JSON.stringify({ version: '1.2.3', target: { platform: 'linux', arch: 'x64' } }));
+    const state = {} as StateStore;
+    const store = new DeploymentProfileStore(path.join(paths.root, 'profiles.yaml'));
+    let probes = 0;
+    const authorization = {
+      profileStorePath: store.filePath,
+      requester: { scope: 'platform' as const },
+      listNodes: () => [legacyNode],
+      probeNode: async () => {
+        probes += 1;
+        return { online: true, checkedAt: new Date().toISOString() };
+      },
+    };
+    await assert.rejects(runOpsDeployPreflight(repo, 'preflight-test', state, {
+      artifact: artifactRelative, node_ids: ['shanghai-vps'],
+    }, undefined, authorization), /profile_not_found/);
+    await assert.rejects(runOpsDeployRelease(repo, 'release-test', state, {
+      artifact: artifactRelative,
+      node_ids: ['shanghai-vps'],
+      confirmation: 'DEPLOY 1.2.3 TO shanghai-vps',
+    }, undefined, authorization), /profile_not_found/);
+    const googleNode: ComputeNodeConfig = { ...legacyNode, id: 'google-vps' };
+    const googleAuthorization = { ...authorization, listNodes: () => [googleNode] };
+    await assert.rejects(runOpsNodeMigration(repo, 'migration-test', state, {
+      node_id: 'google-vps', mode: 'plan',
+    }, undefined, googleAuthorization), /profile_not_found/);
+    await store.saveProfile({ ...linuxProfile(), node_id: 'google-vps' }, [googleNode]);
+    await assert.rejects(runOpsNodeMigration(repo, 'migration-confirmation-test', state, {
+      node_id: 'google-vps', mode: 'apply',
+    }, undefined, googleAuthorization), /exact confirmation/);
+    assert.equal(probes, 0, 'missing profiles and missing confirmations must be rejected before probes or remote scripts');
   } finally {
     fs.rmSync(paths.root, { recursive: true, force: true });
   }

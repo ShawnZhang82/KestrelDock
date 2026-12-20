@@ -15,7 +15,7 @@ import { detectDeviceInfo } from '../core/device-identity.js';
 import { assertShellCommandPermission, assertToolPermission, PolicyViolationError } from '../core/policy.js';
 import { redactSensitiveJson, redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
-import { runOpsDeployPreflight, runOpsDeployRelease, runOpsNodeInventory, runOpsNodeMigration } from './ops-deployment-tools.js';
+import { runOpsDeployPreflight, runOpsDeployRelease, runOpsNodeInventory, runOpsNodeMigration, type OpsDeploymentAuthorization } from './ops-deployment-tools.js';
 import type {
   ArtifactEntry,
   PermissionTier,
@@ -281,6 +281,7 @@ export async function runDeterministicTool(
     paths?: string[];
     toolArgs?: Record<string, unknown>;
     customToolsDir?: string;
+    deploymentAuthorization?: OpsDeploymentAuthorization;
     signal?: AbortSignal;
   },
 ): Promise<DeterministicToolRunResult> {
@@ -522,13 +523,13 @@ export async function runDeterministicTool(
       return runOpsNodeInventory(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
 
     case 'ops_deploy_preflight':
-      return runOpsDeployPreflight(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
+      return runOpsDeployPreflight(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal, options.deploymentAuthorization);
 
     case 'ops_node_migrate_layout':
-      return runOpsNodeMigration(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
+      return runOpsNodeMigration(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal, options.deploymentAuthorization);
 
     case 'ops_deploy_release':
-      return runOpsDeployRelease(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal);
+      return runOpsDeployRelease(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal, options.deploymentAuthorization);
 
     case 'custom_tool_list':
       return runCustomToolList(options.runId, options.stateStore, options.customToolsDir);
