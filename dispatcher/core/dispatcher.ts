@@ -11,6 +11,7 @@ import { PiWorkerAdapter } from '../adapters/pi-worker.js';
 import { runDeterministicTool } from '../adapters/tool-worker.js';
 import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
+import { UserBackendStore, normalizeBackendForRuntime, type SaveBackendInput } from './backend-store.js';
 import { AgentRegistry, type AgentRegistryEntry } from './agent-registry.js';
 import { buildDeclaredAgentCapabilityProfile, type AgentCapabilityProfile } from './agent-capability-profile.js';
 import {
@@ -244,6 +245,7 @@ export interface DispatcherOverrides {
   stateStore?: StateStore;
   platform?: PlatformProvider;
   backends?: Map<string, InferenceBackend>;
+  backendFactory?: (configs: Record<string, import('./types.js').BackendConfig>) => Map<string, InferenceBackend>;
   adapters?: Map<WorkerAdapterName, WorkerAdapter>;
   mcpPool?: McpClientPool;
   workerRegistry?: WorkerRegistry;
@@ -556,6 +558,8 @@ export class KestrelDockDispatcher {
   public readonly roleManager: RoleManager;
   public readonly mcpPool: McpClientPool;
   public readonly workerRegistry: WorkerRegistry;
+  public readonly backendStore: UserBackendStore;
+  private readonly backendFactory?: (configs: Record<string, import('./types.js').BackendConfig>) => Map<string, InferenceBackend>;
   public readonly nodeFederation: NodeFederationManager;
   public readonly projectManager: ProjectManager;
   public readonly stateStore: StateStore;
@@ -600,6 +604,7 @@ export class KestrelDockDispatcher {
       overrides.registry ??
       RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
         userRolesDir: this.config.paths.userRolesDir,
+        cloudRolePolicy: this.config.cloudRolePolicy,
       });
     this.agentRegistry = new AgentRegistry(
       this.registry,
@@ -622,6 +627,12 @@ export class KestrelDockDispatcher {
       try { this.stateStore.recordOperationsEvent(event); } catch { /* observability must not alter federation behavior */ }
     });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
+    this.backendFactory = overrides.backendFactory;
+    this.backendStore = new UserBackendStore({
+      configPath: this.config.paths.backendsFile ?? path.join(this.config.paths.userDataDir, 'backends.yaml'),
+      baseProfileBackends: this.config.baseProfileBackends ?? this.config.backends,
+      baseProfileBindings: this.config.baseProfileCapabilityBindings ?? this.config.capabilityBindings,
+    });
     this.backends = overrides.backends ?? new Map<string, InferenceBackend>();
     this.adapters =
       overrides.adapters ??
@@ -1069,6 +1080,110 @@ export class KestrelDockDispatcher {
     this.agentRegistry.reload(this.registry);
     this.validator.clearCache();
     return this.registry;
+  }
+
+  public reloadBackends(): {
+    backends: string[];
+    cloud_role_policy: import('./types.js').CloudRolePolicy;
+  } {
+    this.backendStore.reloadFromDisk();
+    const merged = this.backendStore.getMerged();
+
+    for (const k of Object.keys(this.config.backends)) {
+      delete this.config.backends[k];
+    }
+    Object.assign(this.config.backends, merged.backends);
+
+    for (const k of Object.keys(this.config.capabilityBindings)) {
+      delete this.config.capabilityBindings[k];
+    }
+    Object.assign(this.config.capabilityBindings, merged.capabilityBindings);
+    this.config.cloudRolePolicy = merged.cloudRolePolicy;
+
+    if (this.backendFactory) {
+      const rebuilt = this.backendFactory(merged.backends);
+      this.backends.clear();
+      for (const [k, v] of rebuilt.entries()) {
+        this.backends.set(k, v);
+      }
+    }
+
+    this.reloadRegistry();
+    return {
+      backends: Object.keys(merged.backends),
+      cloud_role_policy: merged.cloudRolePolicy,
+    };
+  }
+
+  public async testBackendConfig(
+    nameOrDraft: string | ({ name?: string } & SaveBackendInput),
+  ): Promise<import('./types.js').BackendHealth> {
+    if (typeof nameOrDraft === 'string') {
+      const existing = this.backends.get(nameOrDraft);
+      if (!existing) {
+        return {
+          ok: false,
+          backend: nameOrDraft,
+          driver: 'unknown',
+          baseUrl: '',
+          latencyMs: 0,
+          models: [],
+          error: `Backend '${nameOrDraft}' is not loaded on this node`,
+        };
+      }
+      return existing.healthCheck();
+    }
+
+    const name = (nameOrDraft.name ?? 'draft').trim() || 'draft';
+    if (!this.backendFactory) {
+      return {
+        ok: false,
+        backend: name,
+        driver: nameOrDraft.driver ?? 'openai_compat',
+        baseUrl: nameOrDraft.base_url,
+        latencyMs: 0,
+        models: [],
+        error: 'Model backend factory is disabled in current edition/runtime',
+      };
+    }
+
+    const existingMerged = this.backendStore.getMerged().backends[name];
+    const resolvedKey =
+      nameOrDraft.clear_api_key
+        ? ''
+        : typeof nameOrDraft.api_key === 'string' && nameOrDraft.api_key.trim().length > 0
+          ? nameOrDraft.api_key.trim()
+          : (existingMerged?.api_key ?? '');
+
+    const cfg = normalizeBackendForRuntime({
+      driver: nameOrDraft.driver ?? existingMerged?.driver ?? 'openai_compat',
+      base_url: nameOrDraft.base_url,
+      health_check: nameOrDraft.health_check ?? existingMerged?.health_check ?? '/v1/models',
+      api_key: resolvedKey,
+      api_key_env: nameOrDraft.api_key_env ?? existingMerged?.api_key_env,
+      is_local: nameOrDraft.is_local ?? existingMerged?.is_local ?? false,
+      capabilities: {
+        continuous_batching: true,
+        prefix_cache: 'none',
+        dynamic_lora: false,
+        native_grammar: false,
+        ...(existingMerged?.capabilities ?? {}),
+        ...(nameOrDraft.capabilities ?? {}),
+      },
+    });
+    const ephemeral = this.backendFactory({ [name]: cfg }).get(name);
+    if (!ephemeral) {
+      return {
+        ok: false,
+        backend: name,
+        driver: cfg.driver,
+        baseUrl: cfg.base_url,
+        latencyMs: 0,
+        models: [],
+        error: 'Model backends are disabled in current edition',
+      };
+    }
+    return ephemeral.healthCheck();
   }
 
   /**

@@ -2400,6 +2400,205 @@ export class KestrelDockWebServer {
         }
       }
 
+      if (method === 'GET' && pathname === '/api/backends') {
+        let healthMap: Map<string, import('../core/types.js').BackendHealth> | undefined;
+        if (url.searchParams.get('probe') === '1') {
+          const checks = await Promise.all(
+            Array.from(this.dispatcher.backends.values()).map((b) => b.healthCheck()),
+          );
+          healthMap = new Map(checks.map((c) => [c.backend, c]));
+        }
+        const snapshot = this.dispatcher.backendStore.getPublicSnapshot(healthMap);
+        const builtinRoles = this.dispatcher.registry
+          .listAll()
+          .filter((r) => r.source === 'builtin' && r.adapter !== 'tool_worker')
+          .map((r) => ({
+            id: r.id,
+            name: r.name,
+            capability: r.capability,
+            data_policy: r.data_policy,
+          }));
+        sendJson(res, 200, {
+          ...snapshot,
+          trust_mode: this.dispatcher.config.security.trustMode ?? 'personal',
+          builtin_roles: builtinRoles,
+          available_drivers: [
+            'openai_compat',
+            'llamacpp_openai',
+            'omlx_openai',
+            'vllm_openai',
+            'sglang_openai',
+          ],
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/backends/test') {
+        const body = await readJsonBody(req);
+        try {
+          const baseUrl = String(body['base_url'] ?? '').trim();
+          const name = typeof body['name'] === 'string' ? body['name'].trim() : 'draft';
+          if (!baseUrl) {
+            throw new Error('base_url is required');
+          }
+          const result = await this.dispatcher.testBackendConfig({
+            name,
+            driver: (body['driver'] as import('../core/types.js').BackendConfig['driver']) ?? 'openai_compat',
+            base_url: baseUrl,
+            health_check: typeof body['health_check'] === 'string' ? body['health_check'] : '/v1/models',
+            api_key: typeof body['api_key'] === 'string' ? body['api_key'] : undefined,
+            api_key_env: typeof body['api_key_env'] === 'string' ? body['api_key_env'] : undefined,
+            clear_api_key: body['clear_api_key'] === true,
+            is_local: typeof body['is_local'] === 'boolean' ? body['is_local'] : false,
+          });
+          sendJson(res, result.ok ? 200 : 400, result);
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            backend: 'draft',
+            driver: 'openai_compat',
+            baseUrl: '',
+            latencyMs: 0,
+            models: [],
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      if (method === 'PUT' && pathname === '/api/backends/config') {
+        const body = await readJsonBody(req);
+        try {
+          const snapshot = this.dispatcher.backendStore.saveBindingsAndPolicy({
+            allow_cloud_for_builtin_roles:
+              typeof body['allow_cloud_for_builtin_roles'] === 'boolean'
+                ? body['allow_cloud_for_builtin_roles']
+                : undefined,
+            role_policy_overrides:
+              body['role_policy_overrides'] &&
+              typeof body['role_policy_overrides'] === 'object' &&
+              !Array.isArray(body['role_policy_overrides'])
+                ? (body['role_policy_overrides'] as Record<string, import('../core/types.js').DataPolicy>)
+                : undefined,
+            capability_bindings:
+              body['capability_bindings'] &&
+              typeof body['capability_bindings'] === 'object' &&
+              !Array.isArray(body['capability_bindings'])
+                ? (body['capability_bindings'] as Record<
+                    string,
+                    {
+                      backend: string;
+                      model_id: string;
+                      reasoning_mode?: 'off' | 'low' | 'medium' | 'high';
+                      max_context_tokens?: number;
+                      max_output_tokens?: number;
+                    }
+                  >)
+                : undefined,
+          });
+          const reloaded = this.dispatcher.reloadBackends();
+          sendJson(res, 200, { snapshot, reloaded });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'invalid_backend_config',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const backendTestMatch = pathname.match(/^\/api\/backends\/([^/]+)\/test$/);
+      if (method === 'POST' && backendTestMatch?.[1]) {
+        const backendName = decodeURIComponent(backendTestMatch[1]);
+        try {
+          const result = await this.dispatcher.testBackendConfig(backendName);
+          sendJson(res, result.ok ? 200 : 400, result);
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            backend: backendName,
+            driver: 'unknown',
+            baseUrl: '',
+            latencyMs: 0,
+            models: [],
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/backends') {
+        const body = await readJsonBody(req);
+        try {
+          const backendName = String(body['name'] ?? '').trim();
+          const backend = this.dispatcher.backendStore.saveBackend(backendName, {
+            driver: (body['driver'] as import('../core/types.js').BackendConfig['driver']) ?? 'openai_compat',
+            base_url: String(body['base_url'] ?? ''),
+            health_check: typeof body['health_check'] === 'string' ? body['health_check'] : undefined,
+            api_key: typeof body['api_key'] === 'string' ? body['api_key'] : undefined,
+            api_key_env: typeof body['api_key_env'] === 'string' ? body['api_key_env'] : undefined,
+            clear_api_key: body['clear_api_key'] === true,
+            is_local: typeof body['is_local'] === 'boolean' ? body['is_local'] : false,
+          });
+          this.dispatcher.reloadBackends();
+          sendJson(res, 200, { backend, snapshot: this.dispatcher.backendStore.getPublicSnapshot() });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'invalid_backend',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const backendItemMatch = pathname.match(/^\/api\/backends\/([^/]+)$/);
+      if (backendItemMatch?.[1]) {
+        const backendName = decodeURIComponent(backendItemMatch[1]);
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          try {
+            const backend = this.dispatcher.backendStore.saveBackend(backendName, {
+              driver: (body['driver'] as import('../core/types.js').BackendConfig['driver']) ?? 'openai_compat',
+              base_url: String(body['base_url'] ?? ''),
+              health_check: typeof body['health_check'] === 'string' ? body['health_check'] : undefined,
+              api_key: typeof body['api_key'] === 'string' ? body['api_key'] : undefined,
+              api_key_env: typeof body['api_key_env'] === 'string' ? body['api_key_env'] : undefined,
+              clear_api_key: body['clear_api_key'] === true,
+              is_local: typeof body['is_local'] === 'boolean' ? body['is_local'] : false,
+            });
+            this.dispatcher.reloadBackends();
+            sendJson(res, 200, { backend, snapshot: this.dispatcher.backendStore.getPublicSnapshot() });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'invalid_backend',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          try {
+            const out = this.dispatcher.backendStore.deleteBackend(backendName);
+            this.dispatcher.reloadBackends();
+            sendJson(res, 200, { ...out, snapshot: this.dispatcher.backendStore.getPublicSnapshot() });
+          } catch (err) {
+            sendJson(res, 400, {
+              error: {
+                code: 'delete_backend_failed',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+      }
+
       if (method === 'GET' && pathname === '/api/mcp-servers') {
         sendJson(res, 200, {
           config_path: this.dispatcher.mcpPool.configPath,

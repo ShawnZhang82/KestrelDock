@@ -35,6 +35,11 @@ export function createRuntimeDispatcher(
 ): KestrelDockDispatcher {
   const config: LoadedConfig = overrides.config ?? loadConfig(options);
   const modules = resolveRuntimeModules(config.modules);
+  const backendFactory = (backendConfig: Record<string, BackendConfig>) =>
+    !modules.localModels
+      ? new Map<string, InferenceBackend>()
+      : createEditionBackendMap(backendConfig, modules.edition);
+
   const backends = !modules.localModels
     ? new Map<string, InferenceBackend>()
     : overrides.backends ?? createEditionBackendMap(config.backends, modules.edition);
@@ -53,6 +58,7 @@ export function createRuntimeDispatcher(
     ...overrides,
     config,
     backends,
+    backendFactory: overrides.backendFactory ?? backendFactory,
     ...(executionFabric ? { executionFabric } : {}),
     ...(workflowPlatform ? { workflowPlatform } : {}),
   });

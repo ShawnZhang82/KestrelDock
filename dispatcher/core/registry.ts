@@ -84,6 +84,10 @@ const OverridesFileSchema = z.object({
 
 export interface RoleRegistryLoadOptions {
   userRolesDir?: string;
+  cloudRolePolicy?: {
+    allow_cloud_for_builtin_roles: boolean;
+    role_policy_overrides: Record<string, 'local_only' | 'cloud_allowed'>;
+  };
 }
 
 function resolveFileInRoleOrProject(
@@ -475,6 +479,23 @@ export class RoleRegistry {
       }
     }
 
+    if (options.cloudRolePolicy) {
+      const { allow_cloud_for_builtin_roles, role_policy_overrides } = options.cloudRolePolicy;
+      for (const [cid, r] of roles.entries()) {
+        const explicitOverride = role_policy_overrides[cid] ?? role_policy_overrides[r.name];
+        if (explicitOverride) {
+          roles.set(cid, { ...r, data_policy: explicitOverride });
+        } else if (
+          allow_cloud_for_builtin_roles &&
+          r.source === 'builtin' &&
+          r.adapter !== 'tool_worker' &&
+          r.capability !== 'vision_inspect'
+        ) {
+          roles.set(cid, { ...r, data_policy: 'cloud_allowed' });
+        }
+      }
+    }
+
     const overallHasher = createHash('sha256').update(raw);
     for (const [cid, r] of Array.from(roles.entries()).sort((a, b) =>
       a[0].localeCompare(b[0]),
@@ -483,7 +504,8 @@ export class RoleRegistry {
         .update(cid)
         .update(r.configHash)
         .update(String(r.enabled))
-        .update(String(r.groupEnabled));
+        .update(String(r.groupEnabled))
+        .update(r.data_policy);
     }
 
     return new RoleRegistry(roles, schemas, overallHasher.digest('hex'), groups);

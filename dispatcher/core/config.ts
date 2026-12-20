@@ -6,7 +6,17 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { detectDeviceProfile } from './device-identity.js';
-import type { BackendConfig, CapabilityBinding, StructuredOutputMode } from './types.js';
+import {
+  loadUserBackendsFile,
+  mergeBackendsAndBindings,
+  normalizeBackendForRuntime,
+} from './backend-store.js';
+import type {
+  BackendConfig,
+  CapabilityBinding,
+  CloudRolePolicy,
+  StructuredOutputMode,
+} from './types.js';
 
 const BackendCapabilitiesSchema = z.object({
   continuous_batching: z.union([z.boolean(), z.literal('slot_based')]).default(true),
@@ -26,6 +36,7 @@ const BackendConfigSchema = z.object({
   base_url: z.string().url(),
   health_check: z.string().default('/v1/models'),
   api_key: z.string().default('local'),
+  api_key_env: z.string().optional(),
   is_local: z.boolean().default(true),
   capabilities: BackendCapabilitiesSchema.default({}),
 });
@@ -213,6 +224,7 @@ export interface LoadedConfig {
     userRolesDir: string;
     mcpServersFile: string;
     workersFile: string;
+    backendsFile?: string;
     nodesFile: string;
     gatewayFile: string;
     customToolsDir: string;
@@ -259,6 +271,9 @@ export interface LoadedConfig {
   concurrency: z.infer<typeof ConcurrencySchema>;
   backends: Record<string, BackendConfig>;
   capabilityBindings: Record<string, CapabilityBinding>;
+  baseProfileBackends?: Record<string, BackendConfig>;
+  baseProfileCapabilityBindings?: Record<string, CapabilityBinding>;
+  cloudRolePolicy?: CloudRolePolicy;
 }
 
 export interface LoadConfigOptions {
@@ -390,16 +405,32 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
     ...(profile.concurrency ?? {}),
   };
 
-  const profileConfigHash = createHash('sha256')
-    .update(baseRaw)
-    .update('\n---\n')
-    .update(profileRaw)
-    .digest('hex');
-
   const envDataDir = process.env['KESTRELDOCK_DATA_DIR']?.trim();
   const userDataDir = envDataDir
     ? resolveConfiguredPath(projectRoot, envDataDir)
     : resolveConfiguredPath(projectRoot, base.paths.user_data_dir);
+
+  const backendsFile = path.resolve(
+    process.env['KESTRELDOCK_BACKENDS_FILE'] ??
+      path.join(userDataDir, 'backends.yaml'),
+  );
+  const baseProfileBackends: Record<string, BackendConfig> = {};
+  for (const [bName, bCfg] of Object.entries(profile.backends)) {
+    baseProfileBackends[bName] = normalizeBackendForRuntime(bCfg);
+  }
+  const userBackends = loadUserBackendsFile(backendsFile);
+  const mergedBackends = mergeBackendsAndBindings({
+    baseProfileBackends,
+    baseProfileBindings: capabilityBindings,
+    userFile: userBackends.data,
+  });
+
+  const profileConfigHash = createHash('sha256')
+    .update(baseRaw)
+    .update('\n---\n')
+    .update(profileRaw)
+    .update(userBackends.exists ? `\n---\n${userBackends.raw}` : '')
+    .digest('hex');
 
   return {
     projectRoot,
@@ -443,6 +474,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
         process.env['KESTRELDOCK_WORKERS_FILE'] ??
           path.join(os.homedir(), '.kestreldock', 'workers.yaml'),
       ),
+      backendsFile,
       nodesFile: path.resolve(
         process.env['KESTRELDOCK_NODES_FILE'] ??
           path.join(os.homedir(), '.kestreldock', 'nodes.yaml'),
@@ -545,7 +577,10 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
     toolCommandProfiles: base.tool_command_profiles,
     platform: profile.platform,
     concurrency: mergedConcurrency,
-    backends: profile.backends,
-    capabilityBindings,
+    backends: mergedBackends.backends,
+    capabilityBindings: mergedBackends.capabilityBindings,
+    baseProfileBackends,
+    baseProfileCapabilityBindings: capabilityBindings,
+    cloudRolePolicy: mergedBackends.cloudRolePolicy,
   };
 }

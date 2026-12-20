@@ -96,6 +96,7 @@ export class RoleManager {
   public loadRegistry(): RoleRegistry {
     return RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
       userRolesDir: this.userRolesDir,
+      cloudRolePolicy: this.config.cloudRolePolicy,
     });
   }
 

@@ -948,6 +948,11 @@ export function renderDashboardHtml(): string {
           <span class="nav-label" id="navWorkersLabel">Workers</span>
           <span class="nav-count" id="cntWorkers">1</span>
         </button>
+        <button id="navBackends" class="nav-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          <span class="nav-label" id="navBackendsLabel">Models &amp; API Keys</span>
+          <span class="nav-count" id="cntBackends">0</span>
+        </button>
         <button id="navStorage" class="nav-btn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
           <span class="nav-label" id="navStorageLabel">Storage</span>
@@ -1173,6 +1178,30 @@ export function renderDashboardHtml(): string {
           </div>
           <div class="detail-body" id="workerEditorBody">
             <div class="empty">Select a worker on the left, click a quick preset, or click "+ Worker".</div>
+          </div>
+        </section>
+      </main>
+      <main id="backendsView" style="display:none;">
+        <section class="sidebar">
+          <div class="filters">
+            <button id="newBackendBtn" class="primary">+ Backend</button>
+            <button id="openBindingsBtn">Bindings &amp; Cloud</button>
+            <button id="refreshBackendsBtn">Refresh</button>
+          </div>
+          <div class="preset-bar" id="backendPresetBar"></div>
+          <div class="task-list" id="backendList"><div class="empty">Loading model backends...</div></div>
+        </section>
+
+        <section class="detail">
+          <div class="detail-header">
+            <div>
+              <strong id="backendEditorTitle">Model Backends &amp; Cloud API Keys</strong>
+              <div class="run-id" id="backendEditorSub">Configure local or cloud OpenAI-compatible model endpoints in ~/.kestreldock/backends.yaml without restarting.</div>
+            </div>
+            <div id="backendEditorActions" style="display:flex;gap:8px;"></div>
+          </div>
+          <div class="detail-body" id="backendEditorBody">
+            <div class="empty">Select a backend on the left, pick a preset, or configure Capability Bindings &amp; Cloud Role Policy.</div>
           </div>
         </section>
       </main>
@@ -1455,6 +1484,7 @@ export function renderDashboardHtml(): string {
         navRoles: 'Roles & Groups',
         navMcp: 'MCP Servers',
         navWorkers: 'Workers',
+        navBackends: 'Models & API Keys',
         navStorage: 'Storage & Retention',
         navMetrics: 'Metrics',
         navIncidents: 'Incidents',
@@ -1856,6 +1886,7 @@ export function renderDashboardHtml(): string {
         navRoles: '角色与分组',
         navMcp: 'MCP 服务',
         navWorkers: 'Worker 引擎',
+        navBackends: '模型与 API Key',
         navStorage: '存储与保留策略',
         navMetrics: '指标看板',
         navIncidents: '事件中心',
@@ -2417,6 +2448,7 @@ export function renderDashboardHtml(): string {
       document.getElementById('navRolesLabel').textContent = t('navRoles');
       document.getElementById('navMcpLabel').textContent = t('navMcp');
       document.getElementById('navWorkersLabel').textContent = t('navWorkers');
+      document.getElementById('navBackendsLabel').textContent = t('navBackends');
       document.getElementById('navStorageLabel').textContent = t('navStorage');
       document.getElementById('navMetricsLabel').textContent = t('navMetrics');
       document.getElementById('navIncidentsLabel').textContent = t('navIncidents');
@@ -2987,6 +3019,7 @@ export function renderDashboardHtml(): string {
         ['roles', 'rolesView', 'navRoles'],
         ['mcp', 'mcpView', 'navMcp'],
         ['workers', 'workersView', 'navWorkers'],
+        ['backends', 'backendsView', 'navBackends'],
         ['storage', 'storageView', 'navStorage'],
         ['metrics', 'metricsView', 'navMetrics'],
         ['incidents', 'incidentsView', 'navIncidents'],
@@ -3013,6 +3046,8 @@ export function renderDashboardHtml(): string {
         fetchMcpServers();
       } else if (mode === 'workers') {
         fetchWorkers();
+      } else if (mode === 'backends') {
+        fetchBackends(false);
       } else if (mode === 'storage') {
         fetchStorage();
       } else if (mode === 'metrics') {
@@ -6736,6 +6771,298 @@ export function renderDashboardHtml(): string {
     document.getElementById('navRoles').addEventListener('click', () => switchView('roles'));
     document.getElementById('navMcp').addEventListener('click', () => switchView('mcp'));
     document.getElementById('navWorkers').addEventListener('click', () => switchView('workers'));
+    document.getElementById('navBackends').addEventListener('click', () => switchView('backends'));
+
+    // ---- Model Backends & Cloud API Keys View ----
+    const BACKEND_PRESETS = [
+      { name: 'openai', label: 'OpenAI', driver: 'openai_compat', base_url: 'https://api.openai.com/v1', api_key_env: 'OPENAI_API_KEY', is_local: false },
+      { name: 'deepseek', label: 'DeepSeek', driver: 'openai_compat', base_url: 'https://api.deepseek.com/v1', api_key_env: 'DEEPSEEK_API_KEY', is_local: false },
+      { name: 'gemini_cloud', label: 'Gemini', driver: 'openai_compat', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', api_key_env: 'GEMINI_API_KEY', is_local: false },
+      { name: 'openrouter', label: 'OpenRouter', driver: 'openai_compat', base_url: 'https://openrouter.ai/api/v1', api_key_env: 'OPENROUTER_API_KEY', is_local: false },
+      { name: 'local_openai', label: 'Local / oMLX', driver: 'openai_compat', base_url: 'http://127.0.0.1:8080/v1', api_key_env: '', is_local: true },
+    ];
+    let backendsData = null;
+    let selectedBackendName = null;
+    let backendsSubMode = 'bindings';
+
+    async function fetchBackends(probe) {
+      try {
+        const res = await fetch('/api/backends' + (probe ? '?probe=1' : ''));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        backendsData = await res.json();
+        document.getElementById('cntBackends').textContent = String((backendsData.backends || []).length);
+        renderBackendPresets();
+        renderBackendsList();
+        if (backendsSubMode === 'editor' && selectedBackendName) {
+          const found = (backendsData.backends || []).find((b) => b.name === selectedBackendName);
+          if (found) renderBackendEditor(found, false);
+          else renderBindingsEditor();
+        } else {
+          renderBindingsEditor();
+        }
+      } catch (err) {
+        document.getElementById('backendList').innerHTML = '<div class="empty">Failed to load backends: ' + esc(String(err)) + '</div>';
+      }
+    }
+
+    function renderBackendPresets() {
+      const bar = document.getElementById('backendPresetBar');
+      bar.innerHTML = '';
+      for (const p of BACKEND_PRESETS) {
+        const btn = document.createElement('button');
+        btn.className = 'preset-chip';
+        btn.type = 'button';
+        btn.textContent = '+ ' + p.label;
+        btn.addEventListener('click', () => {
+          backendsSubMode = 'editor';
+          selectedBackendName = p.name;
+          renderBackendEditor({
+            name: p.name,
+            driver: p.driver,
+            base_url: p.base_url,
+            health_check: '/v1/models',
+            is_local: p.is_local,
+            api_key_env: p.api_key_env,
+            has_api_key: false,
+            api_key_masked: '',
+            source: 'user',
+          }, true);
+        });
+        bar.appendChild(btn);
+      }
+    }
+
+    function renderBackendsList() {
+      const list = document.getElementById('backendList');
+      const items = (backendsData && backendsData.backends) || [];
+      if (!items.length) {
+        list.innerHTML = '<div class="empty">No model backends configured yet.</div>';
+        return;
+      }
+      list.innerHTML = '';
+      for (const b of items) {
+        const card = document.createElement('div');
+        card.className = 'task-item' + (backendsSubMode === 'editor' && selectedBackendName === b.name ? ' active' : '');
+        const scopeBadge = b.is_local ? 'LOCAL' : 'CLOUD';
+        const keyInfo = b.api_key_env
+          ? ('ENV:' + b.api_key_env + (b.api_key_env_set ? ' (set)' : ' (unset)'))
+          : (b.has_api_key ? ('KEY:' + b.api_key_masked) : 'no key');
+        const healthBadge = b.health
+          ? (b.health.ok ? (' · OK ' + b.health.latencyMs + 'ms') : ' · OFFLINE')
+          : '';
+        card.innerHTML =
+          '<div class="task-row"><strong>' + esc(b.name) + '</strong><span class="badge">' + scopeBadge + '</span></div>' +
+          '<div class="task-meta">' + esc(b.driver) + ' · ' + esc(b.base_url) + '</div>' +
+          '<div class="task-meta">' + esc(keyInfo) + ' · ' + esc(b.source) + esc(healthBadge) + '</div>';
+        card.addEventListener('click', () => {
+          backendsSubMode = 'editor';
+          selectedBackendName = b.name;
+          renderBackendsList();
+          renderBackendEditor(b, false);
+        });
+        list.appendChild(card);
+      }
+    }
+
+    function renderBackendEditor(b, isNew) {
+      document.getElementById('backendEditorTitle').textContent = isNew
+        ? 'Add Model Backend'
+        : ('Backend: ' + b.name);
+      document.getElementById('backendEditorSub').textContent =
+        'Saved to ' + ((backendsData && backendsData.config_path) || '~/.kestreldock/backends.yaml') + ' (0600, hot-reloaded).';
+      const actions = document.getElementById('backendEditorActions');
+      actions.innerHTML = '';
+      if (!isNew && (b.source === 'user' || b.source === 'override')) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.textContent = b.source === 'override' ? 'Reset to Profile' : 'Delete';
+        delBtn.addEventListener('click', async () => {
+          const res = await fetch('/api/backends/' + encodeURIComponent(b.name), { method: 'DELETE' });
+          const data = await res.json();
+          if (!res.ok) {
+            alert((data.error && data.error.message) || 'Delete failed');
+            return;
+          }
+          backendsSubMode = 'bindings';
+          selectedBackendName = null;
+          await fetchBackends(false);
+        });
+        actions.appendChild(delBtn);
+      }
+
+      const drivers = (backendsData && backendsData.available_drivers) || [
+        'openai_compat', 'llamacpp_openai', 'omlx_openai', 'vllm_openai', 'sglang_openai'
+      ];
+      const driverOpts = drivers.map((d) =>
+        '<option value="' + esc(d) + '"' + (d === b.driver ? ' selected' : '') + '>' + esc(d) + '</option>'
+      ).join('');
+
+      const body = document.getElementById('backendEditorBody');
+      body.innerHTML =
+        '<div class="form-grid" style="display:grid;gap:12px;max-width:680px;">' +
+          '<label>Backend Name<input id="beName" value="' + esc(b.name || '') + '" ' + (isNew ? '' : 'readonly') + ' placeholder="e.g. cloud_primary" /></label>' +
+          '<label>Driver<select id="beDriver">' + driverOpts + '</select></label>' +
+          '<label>Base URL<input id="beBaseUrl" value="' + esc(b.base_url || '') + '" placeholder="https://api.openai.com/v1" /></label>' +
+          '<label>API Key (leave blank to keep existing: ' + esc(b.api_key_masked || 'none') + ')<input id="beApiKey" type="password" value="" placeholder="sk-..." autocomplete="off" /></label>' +
+          '<label>API Key Env Var (optional, preferred over literal key)<input id="beApiKeyEnv" value="' + esc(b.api_key_env || '') + '" placeholder="OPENAI_API_KEY" /></label>' +
+          '<label>Health Check Path<input id="beHealthCheck" value="' + esc(b.health_check || '/v1/models') + '" /></label>' +
+          '<label style="display:flex;align-items:center;gap:8px;"><input id="beIsLocal" type="checkbox" ' + (b.is_local ? 'checked' : '') + ' /> Local / Private LAN backend (is_local)</label>' +
+          '<div style="display:flex;gap:8px;align-items:center;margin-top:6px;">' +
+            '<button id="beTestBtn" type="button">Test Connection</button>' +
+            '<button id="beSaveBtn" type="button" class="primary">Save Backend</button>' +
+            '<span id="beStatusMsg" style="font-size:12px;opacity:0.85;"></span>' +
+          '</div>' +
+        '</div>';
+
+      document.getElementById('beTestBtn').addEventListener('click', async () => {
+        const msg = document.getElementById('beStatusMsg');
+        msg.textContent = 'Testing...';
+        const payload = {
+          name: document.getElementById('beName').value.trim(),
+          driver: document.getElementById('beDriver').value,
+          base_url: document.getElementById('beBaseUrl').value.trim(),
+          api_key: document.getElementById('beApiKey').value,
+          api_key_env: document.getElementById('beApiKeyEnv').value.trim() || undefined,
+          health_check: document.getElementById('beHealthCheck').value.trim() || '/v1/models',
+          is_local: document.getElementById('beIsLocal').checked,
+        };
+        const res = await fetch('/api/backends/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          const modelsPreview = (data.models || []).slice(0, 5).join(', ');
+          msg.textContent = 'OK (' + data.latencyMs + 'ms) · ' + (data.models || []).length + ' models' + (modelsPreview ? ': ' + modelsPreview : '');
+        } else {
+          msg.textContent = 'Failed: ' + (data.error || 'unreachable');
+        }
+      });
+
+      document.getElementById('beSaveBtn').addEventListener('click', async () => {
+        const msg = document.getElementById('beStatusMsg');
+        const name = document.getElementById('beName').value.trim();
+        if (!name) { msg.textContent = 'Backend name is required'; return; }
+        msg.textContent = 'Saving...';
+        const payload = {
+          driver: document.getElementById('beDriver').value,
+          base_url: document.getElementById('beBaseUrl').value.trim(),
+          api_key: document.getElementById('beApiKey').value,
+          api_key_env: document.getElementById('beApiKeyEnv').value.trim() || undefined,
+          health_check: document.getElementById('beHealthCheck').value.trim() || '/v1/models',
+          is_local: document.getElementById('beIsLocal').checked,
+        };
+        const res = await fetch('/api/backends/' + encodeURIComponent(name), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.textContent = 'Error: ' + ((data.error && data.error.message) || 'Save failed');
+          return;
+        }
+        selectedBackendName = name;
+        msg.textContent = 'Saved & hot-reloaded!';
+        await fetchBackends(false);
+      });
+    }
+
+    function renderBindingsEditor() {
+      backendsSubMode = 'bindings';
+      document.getElementById('backendEditorTitle').textContent = 'Capability Bindings & Cloud Role Policy';
+      document.getElementById('backendEditorSub').textContent =
+        'Map capability slots to local or cloud backends, and control whether built-in roles may use cloud APIs.';
+      document.getElementById('backendEditorActions').innerHTML = '';
+
+      const backends = (backendsData && backendsData.backends) || [];
+      const bindings = (backendsData && backendsData.capability_bindings) || {};
+      const allowCloud = Boolean(backendsData && backendsData.allow_cloud_for_builtin_roles);
+      const caps = Array.from(new Set(['coding_fast', 'coding_deep', 'general_research', 'vision_inspect', ...Object.keys(bindings)]));
+
+      const rowsHtml = caps.map((cap) => {
+        const cur = bindings[cap] || { backend: (backends[0] && backends[0].name) || '', model_id: '' };
+        const opts = backends.map((b) =>
+          '<option value="' + esc(b.name) + '"' + (b.name === cur.backend ? ' selected' : '') + '>' + esc(b.name) + (b.is_local ? ' (local)' : ' (cloud)') + '</option>'
+        ).join('');
+        return '<div style="display:grid;grid-template-columns:160px 1fr 1fr;gap:8px;align-items:center;">' +
+          '<code>' + esc(cap) + '</code>' +
+          '<select class="cap-backend-sel" data-cap="' + esc(cap) + '">' + opts + '</select>' +
+          '<input class="cap-model-inp" data-cap="' + esc(cap) + '" value="' + esc(cur.model_id || '') + '" placeholder="model_id (e.g. gpt-4o-mini)" />' +
+        '</div>';
+      }).join('');
+
+      const body = document.getElementById('backendEditorBody');
+      body.innerHTML =
+        '<div style="display:grid;gap:14px;max-width:740px;">' +
+          '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid var(--border);border-radius:8px;">' +
+            '<input id="allowCloudBuiltinChk" type="checkbox" ' + (allowCloud ? 'checked' : '') + ' style="margin-top:3px;" />' +
+            '<span><strong>Allow built-in roles to use cloud backends (cloud_allowed)</strong><br/><span style="font-size:12px;opacity:0.78;">Upgrades built-in coding, research, copywriting, office, and data-analysis roles to cloud_allowed so nodes without local GPUs can run agents. Screenshot inspection roles (vision_inspect) remain local_only unless explicitly overridden.</span></span>' +
+          '</label>' +
+          '<div style="display:grid;gap:8px;">' +
+            '<div style="font-weight:600;">Capability Slot Bindings</div>' +
+            rowsHtml +
+          '</div>' +
+          '<div style="display:flex;gap:8px;align-items:center;">' +
+            '<button id="saveBindingsBtn" type="button" class="primary">Save Bindings &amp; Policy</button>' +
+            '<button id="probeAllBackendsBtn" type="button">Probe All Backends</button>' +
+            '<span id="bindingsStatusMsg" style="font-size:12px;opacity:0.85;"></span>' +
+          '</div>' +
+        '</div>';
+
+      document.getElementById('saveBindingsBtn').addEventListener('click', async () => {
+        const msg = document.getElementById('bindingsStatusMsg');
+        msg.textContent = 'Saving...';
+        const capPayload = {};
+        document.querySelectorAll('.cap-backend-sel').forEach((sel) => {
+          const cap = sel.getAttribute('data-cap');
+          const inp = document.querySelector('.cap-model-inp[data-cap="' + cap + '"]');
+          const modelId = inp ? inp.value.trim() : '';
+          if (sel.value && modelId) {
+            capPayload[cap] = { backend: sel.value, model_id: modelId };
+          }
+        });
+        const res = await fetch('/api/backends/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            allow_cloud_for_builtin_roles: document.getElementById('allowCloudBuiltinChk').checked,
+            capability_bindings: capPayload,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msg.textContent = 'Error: ' + ((data.error && data.error.message) || 'Save failed');
+          return;
+        }
+        msg.textContent = 'Saved & hot-reloaded!';
+        await fetchBackends(false);
+      });
+
+      document.getElementById('probeAllBackendsBtn').addEventListener('click', () => fetchBackends(true));
+    }
+
+    document.getElementById('newBackendBtn').addEventListener('click', () => {
+      backendsSubMode = 'editor';
+      selectedBackendName = 'cloud_primary';
+      renderBackendEditor({
+        name: 'cloud_primary',
+        driver: 'openai_compat',
+        base_url: 'https://api.openai.com/v1',
+        health_check: '/v1/models',
+        is_local: false,
+        api_key_env: 'OPENAI_API_KEY',
+        has_api_key: false,
+        api_key_masked: '',
+        source: 'user',
+      }, true);
+    });
+    document.getElementById('openBindingsBtn').addEventListener('click', () => {
+      renderBindingsEditor();
+      renderBackendsList();
+    });
+    document.getElementById('refreshBackendsBtn').addEventListener('click', () => fetchBackends(true));
     document.getElementById('navStorage').addEventListener('click', () => switchView('storage'));
     document.getElementById('navMetrics').addEventListener('click', () => switchView('metrics'));
     document.getElementById('navIncidents').addEventListener('click', () => switchView('incidents'));

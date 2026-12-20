@@ -61,8 +61,14 @@ export interface BackendConfig {
   base_url: string;
   health_check: string;
   api_key: string;
+  api_key_env?: string;
   is_local: boolean;
   capabilities: BackendCapabilities;
+}
+
+export interface CloudRolePolicy {
+  allow_cloud_for_builtin_roles: boolean;
+  role_policy_overrides: Record<string, DataPolicy>;
 }
 
 export interface BackendHealth {
