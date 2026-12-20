@@ -70,6 +70,12 @@ import {
 } from './node-federation.js';
 import { GatewayAuthStore } from './remote-server.js';
 import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
+import type {
+  AgentExecutionCheckpointRecord,
+  AgentRuntimeSessionHook,
+  ExecutionFabricHook,
+  PersistedTaskContractRecord,
+} from './execution-fabric-hook.js';
 import {
   assertDataPolicyCompliance,
   assertNoForbiddenOverrides,
@@ -199,6 +205,7 @@ export interface DispatcherOverrides {
   nodeFederation?: NodeFederationManager;
   projectManager?: ProjectManager;
   deploymentProviders?: readonly DeploymentTransportProvider[];
+  executionFabric?: ExecutionFabricHook;
 }
 
 export interface DispatchRuntimeOptions {
@@ -284,6 +291,15 @@ export interface TaskSummaryView {
   agent_id?: string | null;
   agent_version?: string | null;
   agent_route_status?: 'exact' | 'partial' | 'pinned' | null;
+  task_contract?: {
+    contract_id: string;
+    contract_hash: string;
+    execution_mode: PersistedTaskContractRecord['executionMode'];
+    placement_scope: PersistedTaskContractRecord['placementScope'];
+    placement_strategy: PersistedTaskContractRecord['placementStrategy'];
+    frozen_at: string;
+  } | null;
+  agent_checkpoint?: AgentExecutionCheckpointRecord | null;
 }
 
 export interface PatchPreview {
@@ -379,6 +395,7 @@ export class KestrelDockDispatcher {
   public readonly scheduler: TaskScheduler;
   private readonly validator: ResultSchemaValidator;
   private readonly deploymentProviders: readonly DeploymentTransportProvider[];
+  private readonly executionFabric?: ExecutionFabricHook;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private readonly activeAgentWorkflowRuns = new Map<string, Promise<void>>();
   private readonly cancelledAgentWorkflows = new Set<string>();
@@ -448,6 +465,7 @@ export class KestrelDockDispatcher {
         ? [new SshDeploymentTransportProvider(new SubprocessSshDeploymentDriver(), new DefaultDeploymentSecretResolver())]
         : []
     );
+    this.executionFabric = overrides.executionFabric;
     this.scheduler = new TaskScheduler(
       {
         maxQueueSize: this.config.concurrency.max_queue_size,
@@ -929,6 +947,19 @@ export class KestrelDockDispatcher {
       agent_id: agentId,
       agent_version: agentVersion,
       agent_route_status: agentRouteStatus,
+      ...(task.taskContract
+        ? {
+            task_contract: {
+              contract_id: task.taskContract.contractId,
+              contract_hash: task.taskContract.contractHash,
+              execution_mode: task.taskContract.executionMode,
+              placement_scope: task.taskContract.placementScope,
+              placement_strategy: task.taskContract.placementStrategy,
+              frozen_at: task.taskContract.frozenAt,
+            },
+          }
+        : {}),
+      ...(task.agentCheckpoint ? { agent_checkpoint: task.agentCheckpoint } : {}),
     };
   }
 
@@ -1428,6 +1459,43 @@ export class KestrelDockDispatcher {
     const revKey = validated.request.inputs?.base_revision ?? 'live';
     const affinityKey = `${adapterId}:${role.name}:${revKey}`;
 
+    if (validated.request.task_contract !== undefined && !this.executionFabric) {
+      throw new PolicyViolationError(
+        'pro_feature_required',
+        'Explicit task_contract requires the Pro Agent Execution Fabric',
+      );
+    }
+    let persistedTaskContract: PersistedTaskContractRecord | null = null;
+    let effectiveTimeoutSeconds = validated.effectiveTimeoutSeconds;
+    let effectiveMaxRetries = role.idempotent ? role.max_retries : 0;
+    if (this.executionFabric) {
+      const parentContractJson = auditContext.parentRunId
+        ? this.stateStore.getTask(auditContext.parentRunId)?.taskContract?.contractJson ?? null
+        : null;
+      const contractRes = this.executionFabric.resolveAndFreezeContract({
+        rawContract: validated.request.task_contract,
+        legacyRequest: validated.request,
+        role,
+        defaultContractId: `ctr_${runId}`,
+        parentContractJson,
+      });
+      if (!contractRes.ok) {
+        throw new PolicyViolationError(
+          contractRes.code,
+          contractRes.message,
+          [...contractRes.violations],
+        );
+      }
+      persistedTaskContract = contractRes.record;
+      effectiveTimeoutSeconds = Math.min(
+        effectiveTimeoutSeconds,
+        Math.max(1, Math.ceil(contractRes.budget.maxWallTimeMs / 1000)),
+      );
+      effectiveMaxRetries = role.idempotent
+        ? Math.min(role.max_retries, contractRes.budget.maxRetries)
+        : 0;
+    }
+
     try {
       this.stateStore.createTask({
         runId,
@@ -1438,8 +1506,9 @@ export class KestrelDockDispatcher {
         affinityKey,
         priority: role.queue_priority ?? 0,
         auditContext,
-        maxRetries: role.idempotent ? role.max_retries : 0,
-        timeoutSeconds: validated.effectiveTimeoutSeconds,
+        taskContract: persistedTaskContract,
+        maxRetries: effectiveMaxRetries,
+        timeoutSeconds: effectiveTimeoutSeconds,
         sourceWorkspace: validated.workspacePath,
       });
     } catch (error) {
@@ -3560,6 +3629,8 @@ export class KestrelDockDispatcher {
     const allArtifacts: ArtifactEntry[] = [];
     let keepWorktreeForApproval = false;
     let finalTerminalStatus: TaskStatus | null = null;
+    let agentRuntimeSession: AgentRuntimeSessionHook | undefined;
+    let runStartedAtMs = taskStart;
 
     const cleanupWorktreeIfNeeded = async () => {
       if (workspace && workspace.isIsolatedWorktree && !keepWorktreeForApproval) {
@@ -3658,6 +3729,29 @@ export class KestrelDockDispatcher {
 
       // 2. RUNNING (Sandwich Stage 2: REASON or TOOL)
       this.stateStore.transitionStatus(runId, 'running');
+      runStartedAtMs = Date.now();
+      const taskRecordForSession = this.stateStore.getTask(runId);
+      agentRuntimeSession =
+        this.executionFabric && taskRecordForSession?.taskContract
+          ? this.executionFabric.createRuntimeSession({
+              runId,
+              contractRecord: taskRecordForSession.taskContract,
+              role,
+              timeoutSeconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
+              startedAtMs: runStartedAtMs,
+              previousCheckpoint: taskRecordForSession.agentCheckpoint ?? null,
+            })
+          : undefined;
+      if (agentRuntimeSession) {
+        agentRuntimeSession.transition('running');
+        this.stateStore.updateAgentCheckpoint(runId, agentRuntimeSession.getCheckpoint(0));
+        this.stateStore.appendEvent(
+          runId,
+          'agent_execution_event',
+          agentRuntimeSession.sanitizeExecutionEvent('run_state_changed', { role: role.id }, 'running'),
+          { source: request.agent_id ? 'agent' : 'worker' },
+        );
+      }
       const resultSchema = this.registry.getSchema(role.id);
       const extractor = this.resolveExtractor(role);
 
@@ -3680,6 +3774,8 @@ export class KestrelDockDispatcher {
         toolCommandProfiles: this.config.toolCommandProfiles,
         mcpPool: this.mcpPool,
         deploymentAuthorization,
+        taskContract: taskRecordForSession?.taskContract ?? null,
+        agentRuntimeSession,
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {
@@ -3986,6 +4082,13 @@ export class KestrelDockDispatcher {
           errorCode: 'schema_validation_failed',
           errorMessage: errMsg,
         });
+        if (agentRuntimeSession) {
+          agentRuntimeSession.transition('failed', 'unrecoverable_error');
+          this.stateStore.updateAgentCheckpoint(
+            runId,
+            agentRuntimeSession.getCheckpoint(Date.now() - runStartedAtMs),
+          );
+        }
         finalTerminalStatus = 'failed';
         return;
       }
@@ -4009,6 +4112,19 @@ export class KestrelDockDispatcher {
         metrics,
         artifacts: allArtifacts,
       });
+      if (agentRuntimeSession) {
+        agentRuntimeSession.transition('completed', 'objective_completed');
+        this.stateStore.updateAgentCheckpoint(
+          runId,
+          agentRuntimeSession.getCheckpoint(Date.now() - runStartedAtMs),
+        );
+        this.stateStore.appendEvent(
+          runId,
+          'agent_execution_event',
+          agentRuntimeSession.sanitizeExecutionEvent('run_state_changed', { role: role.id }, 'completed'),
+          { source: request.agent_id ? 'agent' : 'worker' },
+        );
+      }
       finalTerminalStatus = 'succeeded';
     } catch (err) {
       const timedOut = this.scheduler.wasTimedOut(runId);
@@ -4023,6 +4139,18 @@ export class KestrelDockDispatcher {
       const errorMessage = err instanceof Error ? err.message : String(err);
 
       const currentTask = this.stateStore.getTask(runId);
+      const activeSession =
+        agentRuntimeSession ??
+        (this.executionFabric && currentTask?.taskContract
+          ? this.executionFabric.createRuntimeSession({
+              runId,
+              contractRecord: currentTask.taskContract,
+              role,
+              timeoutSeconds: Math.max(1, Math.ceil(timeoutMs / 1000)),
+              startedAtMs: runStartedAtMs,
+              previousCheckpoint: currentTask.agentCheckpoint ?? null,
+            })
+          : undefined);
       if (err instanceof PolicyViolationError) {
         try {
           this.stateStore.recordOperationsEvent({
@@ -4058,7 +4186,20 @@ export class KestrelDockDispatcher {
         reasonCode: classification.reasonCode,
       });
 
-      if (classification.decision === 'retry') {
+      let replayBlocked = false;
+      if (classification.decision === 'retry' && this.executionFabric && currentTask?.agentCheckpoint) {
+        const resumeSafety = this.executionFabric.evaluateResumeSafety(currentTask.agentCheckpoint);
+        if (!resumeSafety.allowed) {
+          replayBlocked = true;
+          this.stateStore.appendEvent(runId, 'agent_replay_blocked', {
+            attempt: currentAttempt,
+            reasonCode: resumeSafety.reasonCode,
+            errorCode,
+          });
+        }
+      }
+
+      if (classification.decision === 'retry' && !replayBlocked) {
         if (this.tryScheduleRetry({
           runId,
           role,
@@ -4086,6 +4227,25 @@ export class KestrelDockDispatcher {
           maxRetries,
           errorCode,
         });
+      }
+
+      if (activeSession) {
+        const terminalAgentState = timedOut ? 'timed_out' : isCancelled ? 'cancelled' : 'failed';
+        const stopReason =
+          activeSession.getStopReason()
+          ?? currentTask?.agentCheckpoint?.stopReason
+          ?? (timedOut
+            ? 'wall_time_limit_reached'
+            : isCancelled
+              ? 'cancelled_by_caller'
+              : err instanceof PolicyViolationError
+                ? (err.code === 'budget_exhausted' ? 'token_limit_reached' : 'policy_violation')
+                : 'unrecoverable_error');
+        activeSession.transition(terminalAgentState, stopReason);
+        this.stateStore.updateAgentCheckpoint(
+          runId,
+          activeSession.getCheckpoint(Date.now() - runStartedAtMs),
+        );
       }
 
       this.stateStore.transitionStatus(runId, classification.terminalStatus, {

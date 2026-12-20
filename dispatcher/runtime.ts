@@ -14,6 +14,7 @@ import {
 } from './core/dispatcher.js';
 import { getRuntimeEditionProfile, type KdkEditionId } from './core/edition-profile.js';
 import type { BackendConfig, InferenceBackend } from './core/types.js';
+import { ProAgentExecutionFabric } from './pro/index.js';
 
 /**
  * Lite is a deterministic tool-execution edition and must not instantiate any
@@ -38,9 +39,15 @@ export function createRuntimeDispatcher(
     ? createEditionBackendMap(config.backends, edition)
     : overrides.backends ?? createEditionBackendMap(config.backends, edition);
 
+  const executionFabric =
+    edition === 'pro'
+      ? overrides.executionFabric ?? new ProAgentExecutionFabric()
+      : overrides.executionFabric;
+
   return new KestrelDockDispatcher(options, {
     ...overrides,
     config,
     backends,
+    ...(executionFabric ? { executionFabric } : {}),
   });
 }

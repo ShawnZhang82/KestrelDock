@@ -1,4 +1,9 @@
 import type { OpsDeploymentAuthorization } from '../adapters/ops-deployment-tools.js';
+import type {
+  AgentExecutionCheckpointRecord,
+  AgentRuntimeSessionHook,
+  PersistedTaskContractRecord,
+} from './execution-fabric-hook.js';
 
 export type TaskStatus =
   | 'queued'
@@ -442,6 +447,7 @@ export interface DispatchRequest {
   timeout_seconds?: number;
   wait_seconds?: number;
   batch_id?: string;
+  task_contract?: Record<string, unknown>;
 }
 
 // ============================================================================
@@ -702,6 +708,8 @@ export interface WorkerExecutionContext {
   >;
   mcpPool?: McpToolExecutor;
   deploymentAuthorization?: OpsDeploymentAuthorization;
+  taskContract?: PersistedTaskContractRecord | null;
+  agentRuntimeSession?: AgentRuntimeSessionHook;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;
@@ -861,4 +869,6 @@ export interface TaskRecord {
   approvalNote: string | null;
   approvedAt: string | null;
   reviewRunId: string | null;
+  taskContract?: PersistedTaskContractRecord | null;
+  agentCheckpoint?: AgentExecutionCheckpointRecord | null;
 }

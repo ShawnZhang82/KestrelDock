@@ -171,6 +171,7 @@ const ALLOWED_TOP_LEVEL_FIELDS = new Set([
   'timeout_seconds',
   'wait_seconds',
   'batch_id',
+  'task_contract',
 ]);
 
 const ALLOWED_INPUT_FIELDS = new Set([
@@ -400,15 +401,29 @@ export function validateDispatchRequest(
 
   const record = raw as Record<string, unknown>;
 
-  if (
-    options.readOnlyMode &&
-    (role.write_access === 'isolated_worktree' ||
-      (role.write_access === 'workspace_direct' && role.adapter !== 'tool_worker'))
-  ) {
+  if (options.readOnlyMode && role.write_access === 'isolated_worktree') {
     throw new PolicyViolationError(
       'readonly_endpoint_violation',
       `Role '${role.id}' requires write_access='${role.write_access}' and is blocked on read-only endpoints`,
     );
+  }
+  if (options.readOnlyMode && role.write_access === 'workspace_direct') {
+    const rawInputs = record['inputs'];
+    const requestedTool =
+      rawInputs && typeof rawInputs === 'object' && !Array.isArray(rawInputs)
+        ? (rawInputs as Record<string, unknown>)['tool']
+        : undefined;
+    const isExplicitReadOnlyTool =
+      role.adapter === 'tool_worker' &&
+      typeof requestedTool === 'string' &&
+      DETERMINISTIC_TOOL_PERMISSIONS[requestedTool] === 'read' &&
+      !MUTATING_DETERMINISTIC_TOOLS.has(requestedTool);
+    if (!isExplicitReadOnlyTool) {
+      throw new PolicyViolationError(
+        'readonly_endpoint_violation',
+        `Role '${role.id}' with write_access='workspace_direct' requires an explicit read-only tool on read-only endpoints`,
+      );
+    }
   }
 
   const unknownTop = Object.keys(record).filter((k) => !ALLOWED_TOP_LEVEL_FIELDS.has(k));
@@ -634,6 +649,18 @@ export function validateDispatchRequest(
     throw new PolicyViolationError('invalid_request', '"target_node" must be a string');
   }
 
+  let validatedTaskContract: Record<string, unknown> | undefined;
+  if (record['task_contract'] !== undefined) {
+    if (
+      !record['task_contract'] ||
+      typeof record['task_contract'] !== 'object' ||
+      Array.isArray(record['task_contract'])
+    ) {
+      throw new PolicyViolationError('invalid_task_contract', '"task_contract" must be a JSON object');
+    }
+    validatedTaskContract = record['task_contract'] as Record<string, unknown>;
+  }
+
   const workspacePath = path.resolve(validatedInputs?.workspace ?? options.defaultWorkspace);
   assertWorkspaceAllowed(workspacePath, options.allowedWorkspaces);
   if (!fs.existsSync(workspacePath) || !fs.statSync(workspacePath).isDirectory()) {
@@ -664,6 +691,7 @@ export function validateDispatchRequest(
     timeout_seconds: effectiveTimeoutSeconds,
     wait_seconds: effectiveWaitSeconds,
     batch_id: typeof record['batch_id'] === 'string' ? record['batch_id'] : undefined,
+    ...(validatedTaskContract ? { task_contract: validatedTaskContract } : {}),
   };
 
   return {

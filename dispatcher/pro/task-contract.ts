@@ -224,6 +224,26 @@ function validateUniqueSafeStringList(
 
 export function validateTaskContractV1(contract: TaskContractV1): TaskContractValidationResult {
   const issues: TaskContractValidationIssue[] = [];
+  if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
+    return {
+      ok: false,
+      issues: [{ code: 'invalid_contract', path: '', message: 'TaskContract must be a plain object' }],
+    };
+  }
+
+  for (const requiredObj of ['selector', 'placement', 'budget', 'permissionScope', 'constraintAuthorities'] as const) {
+    const val = (contract as unknown as Record<string, unknown>)[requiredObj];
+    if (!val || typeof val !== 'object' || Array.isArray(val)) {
+      issues.push({
+        code: 'missing_required_section',
+        path: requiredObj,
+        message: `${requiredObj} must be a non-null object`,
+      });
+    }
+  }
+  if (issues.length > 0) {
+    return { ok: false, issues };
+  }
 
   if (contract.schemaVersion !== TASK_CONTRACT_SCHEMA_VERSION) {
     issues.push({

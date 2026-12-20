@@ -252,7 +252,30 @@ export class GenericAgentAdapter implements WorkerAdapter {
     ];
 
     const extraArtifacts: ArtifactEntry[] = [];
-    const maxTurns = openAiTools ? Math.max(1, ctx.role.max_turns) : 1;
+    const session = ctx.agentRuntimeSession;
+    const effectiveRoleMaxTurns = session
+      ? Math.max(1, Math.min(ctx.role.max_turns, session.limits.maxTurns))
+      : Math.max(1, ctx.role.max_turns);
+    const maxTurns = openAiTools ? effectiveRoleMaxTurns : 1;
+    const persistCheckpoint = () => {
+      if (!session) return;
+      try {
+        this.stateStore.updateAgentCheckpoint(ctx.runId, session.getCheckpoint(Date.now() - start));
+      } catch {
+        // Best-effort checkpoint persistence must not swallow execution errors.
+      }
+    };
+    const emitSanitizedSessionEvent = (
+      eventType: string,
+      details: Record<string, unknown>,
+      state?: string,
+    ) => {
+      if (!session) return;
+      ctx.onEvent({
+        type: 'agent_execution_event',
+        ...session.sanitizeExecutionEvent(eventType, details, state),
+      });
+    };
     let totalPromptTokens = 0;
     let totalCompletionTokens = 0;
     let totalCachedTokens = 0;
@@ -301,6 +324,20 @@ export class GenericAgentAdapter implements WorkerAdapter {
     };
 
     for (let turn = 1; turn <= maxTurns; turn++) {
+      if (session) {
+        const preTurnBudget = session.checkBeforeTurn(Date.now() - start);
+        if (!preTurnBudget.allowed) {
+          emitSanitizedSessionEvent('budget_exceeded', {
+            turn,
+            stopReason: preTurnBudget.stopReason ?? 'turn_limit_reached',
+          });
+          persistCheckpoint();
+          throw new PolicyViolationError(
+            'budget_exhausted',
+            preTurnBudget.reason ?? `Agent execution budget exceeded (${preTurnBudget.stopReason ?? 'limit_reached'})`,
+          );
+        }
+      }
       turnsExecuted = turn;
       const isForcedFinalTurn = Boolean(openAiTools) && maxTurns >= 2 && turn === maxTurns;
       const turnTools = isForcedFinalTurn ? undefined : openAiTools;
@@ -348,6 +385,23 @@ export class GenericAgentAdapter implements WorkerAdapter {
       const logLine = `[generic_agent] turn=${turn}/${maxTurns} model=${resp.model} prompt=${resp.usage.promptTokens} cached=${resp.usage.cachedTokens} completion=${resp.usage.completionTokens} reasoning=${resp.usage.reasoningTokens} finish=${resp.finishReason ?? 'unknown'} tool_calls=${resp.toolCalls?.length ?? 0}${isForcedFinalTurn ? ' forced_synthesis=true' : ''}\n`;
       await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), logLine, 'utf8', {}, buildWorkerLogCallback(ctx));
 
+      if (session) {
+        const turnTokens = (resp.usage.promptTokens ?? 0) + (resp.usage.completionTokens ?? 0);
+        const postTurnBudget = session.recordTurnUsage(turnTokens, Date.now() - start);
+        persistCheckpoint();
+        if (!postTurnBudget.allowed) {
+          emitSanitizedSessionEvent('budget_exceeded', {
+            turn,
+            tokens: turnTokens,
+            stopReason: postTurnBudget.stopReason ?? 'token_limit_reached',
+          });
+          throw new PolicyViolationError(
+            'budget_exhausted',
+            postTurnBudget.reason ?? `Agent execution budget exceeded (${postTurnBudget.stopReason ?? 'token_limit_reached'})`,
+          );
+        }
+      }
+
       if (!resp.toolCalls || resp.toolCalls.length === 0 || !turnTools) {
         finalContent = resp.content;
         if (
@@ -373,10 +427,34 @@ export class GenericAgentAdapter implements WorkerAdapter {
 
       for (const tc of resp.toolCalls) {
         totalToolCalls += 1;
+        const callId = tc.id || `call_${turn}_${totalToolCalls}`;
+        if (session) {
+          const toolBudget = session.beginToolCall(callId, tc.function.name, Date.now() - start);
+          persistCheckpoint();
+          if (!toolBudget.allowed) {
+            emitSanitizedSessionEvent('budget_exceeded', {
+              turn,
+              tool: tc.function.name,
+              stopReason: toolBudget.stopReason ?? 'tool_call_limit_reached',
+            });
+            throw new PolicyViolationError(
+              'budget_exhausted',
+              toolBudget.reason ?? `Agent tool call budget exceeded (${toolBudget.stopReason ?? 'tool_call_limit_reached'})`,
+            );
+          }
+          emitSanitizedSessionEvent('tool_call_state_changed', {
+            turn,
+            callId,
+            tool: tc.function.name,
+            idempotency: toolBudget.idempotency,
+          }, 'waiting_tool');
+        }
         const isWorkspaceTool = workspaceToolSet.has(tc.function.name);
         const resolved = mcpToolMap.get(tc.function.name);
         if (!isWorkspaceTool && (!resolved || !ctx.mcpPool)) {
           const errText = `Unauthorized or unknown tool '${tc.function.name}'. Only call declared tools.`;
+          session?.finishToolCall(callId, 'denied', Buffer.byteLength(errText, 'utf8'), Date.now() - start);
+          persistCheckpoint();
           ctx.onEvent({
             type: 'mcp_tool_denied',
             turn,
@@ -406,6 +484,8 @@ export class GenericAgentAdapter implements WorkerAdapter {
         }
 
         if (argParseError) {
+          session?.finishToolCall(callId, 'failed', Buffer.byteLength(argParseError, 'utf8'), Date.now() - start);
+          persistCheckpoint();
           messages.push({
             role: 'tool',
             tool_call_id: tc.id,
@@ -428,6 +508,32 @@ export class GenericAgentAdapter implements WorkerAdapter {
             runId: ctx.runId,
             signal: ctx.signal,
           });
+          if (session) {
+            const wsBudget = session.finishToolCall(
+              callId,
+              wsRes.ok ? 'succeeded' : 'failed',
+              Buffer.byteLength(wsRes.text, 'utf8'),
+              Date.now() - start,
+            );
+            persistCheckpoint();
+            emitSanitizedSessionEvent('tool_call_state_changed', {
+              turn,
+              callId,
+              tool: tc.function.name,
+              ok: wsRes.ok,
+            }, 'running');
+            if (!wsBudget.allowed) {
+              emitSanitizedSessionEvent('budget_exceeded', {
+                turn,
+                tool: tc.function.name,
+                stopReason: wsBudget.stopReason ?? 'output_size_limit_reached',
+              });
+              throw new PolicyViolationError(
+                'budget_exhausted',
+                wsBudget.reason ?? 'Agent output size budget exceeded',
+              );
+            }
+          }
           this.recordExecutionMetric(
             ctx.runId, 'tool', stableMetricSubjectId('workspace_tool', tc.function.name),
             'tool.invocation_count', wsRes.durationMs, 'tool.execution_ms', 'tool_executor',
@@ -482,6 +588,8 @@ export class GenericAgentAdapter implements WorkerAdapter {
             ctx.runId, 'tool', mcpToolSubjectId,
             'tool.invocation_count', Date.now() - mcpCallStartedAt, 'tool.execution_ms', 'tool_executor',
           );
+          session?.finishToolCall(callId, 'unknown_outcome', 0, Date.now() - start);
+          persistCheckpoint();
           throw error;
         });
         this.recordExecutionMetric(
@@ -490,6 +598,32 @@ export class GenericAgentAdapter implements WorkerAdapter {
         );
 
         let toolOutputText = callRes.text;
+        if (session) {
+          const mcpBudget = session.finishToolCall(
+            callId,
+            callRes.ok ? 'succeeded' : 'failed',
+            Buffer.byteLength(toolOutputText, 'utf8'),
+            Date.now() - start,
+          );
+          persistCheckpoint();
+          emitSanitizedSessionEvent('tool_call_state_changed', {
+            turn,
+            callId,
+            tool: tc.function.name,
+            ok: callRes.ok,
+          }, 'running');
+          if (!mcpBudget.allowed) {
+            emitSanitizedSessionEvent('budget_exceeded', {
+              turn,
+              tool: tc.function.name,
+              stopReason: mcpBudget.stopReason ?? 'output_size_limit_reached',
+            });
+            throw new PolicyViolationError(
+              'budget_exhausted',
+              mcpBudget.reason ?? 'Agent output size budget exceeded',
+            );
+          }
+        }
         // Persist returned images (e.g. Blender viewport screenshots) as run artifacts
         if (callRes.images && callRes.images.length > 0) {
           const savedNames: string[] = [];
@@ -571,6 +705,23 @@ export class GenericAgentAdapter implements WorkerAdapter {
         finalContent = await runSynthesisCall(
           'max_turns_reached',
           'You have reached the maximum tool-call turns. Synthesize your final report now based on all gathered tool outputs.',
+        );
+      }
+    }
+
+    if (session && finalContent.trim()) {
+      const outBudget = session.recordOutputBytes(
+        Buffer.byteLength(finalContent, 'utf8'),
+        Date.now() - start,
+      );
+      persistCheckpoint();
+      if (!outBudget.allowed) {
+        emitSanitizedSessionEvent('budget_exceeded', {
+          stopReason: outBudget.stopReason ?? 'output_size_limit_reached',
+        });
+        throw new PolicyViolationError(
+          'budget_exhausted',
+          outBudget.reason ?? 'Agent final output size budget exceeded',
         );
       }
     }

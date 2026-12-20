@@ -22,6 +22,10 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  AgentExecutionCheckpointRecord,
+  PersistedTaskContractRecord,
+} from './execution-fabric-hook.js';
+import type {
   ApprovalStatus,
   AgentWorkflowEvent,
   AgentWorkflowRecord,
@@ -173,6 +177,7 @@ export interface CreateTaskInput {
   affinityKey: string;
   priority: number;
   auditContext?: TaskAuditContext | null;
+  taskContract?: PersistedTaskContractRecord | null;
   maxRetries: number;
   timeoutSeconds: number;
   sourceWorkspace: string;
@@ -287,6 +292,8 @@ interface RawTaskRow {
   approval_note: string | null;
   approved_at: string | null;
   review_run_id: string | null;
+  task_contract_json: string | null;
+  agent_checkpoint_json: string | null;
 }
 
 function getAuditDedupeKey(context: TaskAuditContext): string {
@@ -332,6 +339,12 @@ function mapRow(row: RawTaskRow): TaskRecord {
     approvalNote: row.approval_note ? redactSensitiveText(row.approval_note) : null,
     approvedAt: row.approved_at ?? null,
     reviewRunId: row.review_run_id ?? null,
+    taskContract: row.task_contract_json
+      ? (JSON.parse(redactSensitiveJson(row.task_contract_json)) as PersistedTaskContractRecord)
+      : null,
+    agentCheckpoint: row.agent_checkpoint_json
+      ? (JSON.parse(redactSensitiveJson(row.agent_checkpoint_json)) as AgentExecutionCheckpointRecord)
+      : null,
   };
 }
 
@@ -478,7 +491,9 @@ export class StateStore {
         approval_status TEXT,
         approval_note TEXT,
         approved_at TEXT,
-        review_run_id TEXT
+        review_run_id TEXT,
+        task_contract_json TEXT,
+        agent_checkpoint_json TEXT
       );
 
       CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
@@ -729,6 +744,8 @@ export class StateStore {
       ['review_run_id', 'TEXT'],
       ['audit_context_json', 'TEXT'],
       ['audit_dedupe_key', 'TEXT'],
+      ['task_contract_json', 'TEXT'],
+      ['agent_checkpoint_json', 'TEXT'],
     ] as const) {
       if (!colSet.has(col)) {
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -941,9 +958,9 @@ export class StateStore {
     const stmt = this.db.prepare(`
       INSERT INTO tasks (
         run_id, batch_id, role, status, task, request_json, audit_context_json, audit_dedupe_key, affinity_key,
-        priority, attempts, max_retries, timeout_seconds, source_workspace,
+        priority, attempts, max_retries, timeout_seconds, source_workspace, task_contract_json,
         created_at, updated_at
-      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
     `);
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -960,9 +977,20 @@ export class StateStore {
         input.maxRetries,
         input.timeoutSeconds,
         input.sourceWorkspace,
+        input.taskContract ? redactSensitiveJson(JSON.stringify(input.taskContract)) : null,
         now,
         now,
       );
+
+      if (input.taskContract) {
+        this.appendEvent(input.runId, 'task_contract_frozen', {
+          contractId: input.taskContract.contractId,
+          contractHash: input.taskContract.contractHash,
+          executionMode: input.taskContract.executionMode,
+          placementScope: input.taskContract.placementScope,
+          placementStrategy: input.taskContract.placementStrategy,
+        }, { mirror: false });
+      }
 
       if (input.auditContext) {
         this.appendEvent(input.runId, 'audit_context_established', {
@@ -1309,6 +1337,14 @@ export class StateStore {
     this.db
       .prepare('UPDATE tasks SET worktree_path = ?, updated_at = ? WHERE run_id = ?')
       .run(worktreePath, now, runId);
+  }
+
+  public updateAgentCheckpoint(runId: string, checkpoint: AgentExecutionCheckpointRecord): void {
+    const now = new Date().toISOString();
+    const safeJson = redactSensitiveJson(JSON.stringify(checkpoint));
+    this.db
+      .prepare('UPDATE tasks SET agent_checkpoint_json = ?, updated_at = ? WHERE run_id = ?')
+      .run(safeJson, now, runId);
   }
 
   public updateApproval(

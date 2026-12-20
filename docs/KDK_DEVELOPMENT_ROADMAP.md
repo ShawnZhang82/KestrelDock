@@ -1137,27 +1137,27 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ### P14.1 — Task Contract and execution-mode resolution
 
-- [ ] Define a versioned Task Contract shared by Cloud submission, Web, MCP, CLI and internal dispatch.
-- [ ] Include objective, input references, acceptance criteria, execution mode, required capabilities, constraints, deadline, budget, data policy and permission scope.
-- [ ] Include a placement policy separate from execution mode: allowed scope (`fleet_portable`, `pool_restricted`, `node_restricted`), placement strategy (`single_node`, `per_stage`, `multi_node`), node/pool allowlists, hard requirements, soft preferences and data-locality rules. Resolve these requirements against the P13.7 Node Capability Schema and freshness evidence.
-- [ ] Support `deterministic`, `agent`, `workflow` and `hybrid` modes.
-- [ ] Preserve existing dispatch requests through a backward-compatible adapter.
-- [ ] Reject ambiguous or conflicting selectors before task creation.
-- [ ] Persist the accepted contract snapshot and the source/authority of each constraint.
-- [ ] Ensure child Agent tasks inherit the parent's placement and data constraints; delegation cannot widen allowed nodes, trust zones or permissions.
+- [x] Define a versioned Task Contract shared by Cloud submission, Web, MCP, CLI and internal dispatch.
+- [x] Include objective, input references, acceptance criteria, execution mode, required capabilities, constraints, deadline, budget, data policy and permission scope.
+- [x] Include a placement policy separate from execution mode: allowed scope (`fleet_portable`, `pool_restricted`, `node_restricted`), placement strategy (`single_node`, `per_stage`, `multi_node`), node/pool allowlists, hard requirements, soft preferences and data-locality rules. Resolve these requirements against the P13.7 Node Capability Schema and freshness evidence.
+- [x] Support `deterministic`, `agent`, `workflow` and `hybrid` modes.
+- [x] Preserve existing dispatch requests through a backward-compatible adapter.
+- [x] Reject ambiguous or conflicting selectors before task creation.
+- [x] Persist the accepted contract snapshot and the source/authority of each constraint.
+- [x] Ensure child Agent tasks inherit the parent's placement and data constraints; delegation cannot widen allowed nodes, trust zones or permissions.
 
-**Acceptance:** the same validated contract is interpreted consistently by HTTP, MCP and CLI; old callers continue to work; business goal and acceptance criteria cannot be silently rewritten by an Agent; node-placement policy is explicit, validated and non-escalating.
+**Implementation notes (2026-12-20):** Core-owned hook (`dispatcher/core/execution-fabric-hook.ts`) and SQLite persistence (`tasks.task_contract_json`) keep shared Core free of Pro imports (`module-boundaries.test.ts`). `ProAgentExecutionFabric` (`dispatcher/pro/agent-execution-fabric.ts`, injected by `dispatcher/runtime.ts` on Pro edition) adapts legacy requests via `fromLegacyDispatchRequest`, validates explicit `task_contract` payloads via `validateTaskContractV1` (failing closed on non-Pro editions, missing sections, role-policy escalation, or child contract widening via `auditContext.parentRunId`), freezes immutable SHA-256 contract snapshots, and exposes `task_contract` metadata on `TaskSummaryView`.
 
 ### P14.2 — Agent Runtime lifecycle and execution state machine
 
-- [ ] Define Agent run states, turn states, tool-call states, stop reasons and terminal outcomes.
-- [ ] Reuse and harden `GenericAgentAdapter`'s existing bounded tool loop.
-- [ ] Add per-run limits for turns, tool calls, wall time, token usage, output size, concurrency and retry budget.
-- [ ] Support cancellation, timeout, checkpointed progress and explicit resumability rules.
-- [ ] Make tool calls idempotency-aware where possible; do not automatically replay unknown side-effect outcomes.
-- [ ] Expose structured execution events without leaking hidden reasoning or secrets.
+- [x] Define Agent run states, turn states, tool-call states, stop reasons and terminal outcomes.
+- [x] Reuse and harden `GenericAgentAdapter`'s existing bounded tool loop.
+- [x] Add per-run limits for turns, tool calls, wall time, token usage, output size, concurrency and retry budget.
+- [x] Support cancellation, timeout, checkpointed progress and explicit resumability rules.
+- [x] Make tool calls idempotency-aware where possible; do not automatically replay unknown side-effect outcomes.
+- [x] Expose structured execution events without leaking hidden reasoning or secrets.
 
-**Acceptance:** Agent execution is bounded, cancellable, restart-safe according to an explicit policy, and produces a structured result with evidence and stop reason.
+**Implementation notes (2026-12-20):** Wired `ProAgentRuntimeSession` (`AgentRunState`, `AgentBudgetTracker`, `classifyToolIdempotency`, `evaluateToolCallReplay`, `createAgentExecutionEvent`) into `Dispatcher.executeTaskLifecycle` and `GenericAgentAdapter`'s tool loop. Enforces per-run turn, tool-call, wall-time, token, output-byte, and retry limits; persists `tasks.agent_checkpoint_json` checkpoints on transitions and tool calls; blocks automatic retry replay when a checkpoint contains `unknown_outcome` or dispatched non-idempotent tool calls; and emits secret/reasoning-stripped `agent_execution_event` entries. Verified in `tests/integration/p14-execution-fabric.test.ts` and registered in `SECURITY_TEST_FILES`.
 
 ### P14.3 — Constrained autonomous planning and delegation
 
@@ -1510,7 +1510,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P13.7 Node Capability Schema and evidence model | Complete (2026-12-19) |
 | P13.8 Generic Node Deployment Platform | Complete (2026-12-20; platform & security gates verified; live remote VPS rollout requires explicit operator authorization per Rule 8) |
 | P13.9 Multi-Edition Core Contracts and Artifact Delivery | Complete (2026-12-20; P13.9.1–P13.9.6 and security regression gate verified; P17 handles final multi-edition packaging/MCP slimming/Node Switcher) |
-| P14 Agent Execution Fabric | Not started |
+| P14 Agent Execution Fabric | In progress — P14.1 Task Contract runtime + P14.2 Agent Runtime state machine, budgets, checkpoints, and replay guards wired and verified; P14.3–P14.5 pure Pro modules merged (runtime wiring pending); P14.6 UI pending |
 | P15 Workflow Platform Core | Not started |
 | P16 Video Product Promotion MVP | Not started |
 | P17 KDK Editions and Hub Control Plane | Not started (after P14–P16) |

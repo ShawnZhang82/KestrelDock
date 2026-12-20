@@ -611,6 +611,11 @@ export function buildMcpToolDefinitions(
             description:
               'Optional compute node target: "local" (default), "auto" (load-aware routing across healthy local/federated nodes), or an explicit registered node ID.',
           },
+          task_contract: {
+            type: 'object',
+            description:
+              'Optional versioned P14.1 TaskContractV1 (Pro edition) defining objective, executionMode, placement policy, acceptanceCriteria, budget limits, dataPolicy, and permissionScope.',
+          },
           inputs: {
             type: 'object',
             additionalProperties: false,

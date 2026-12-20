@@ -66,6 +66,12 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/node-federation-deployment-transport.test.js',
   'unit/ops-deployment-runtime.test.js',
   'unit/deployment-platform-p13-8.test.js',
+  'unit/p14-task-contract.test.js',
+  'unit/p14-agent-runtime-state.test.js',
+  'unit/p14-delegation-guard.test.js',
+  'unit/p14-context-assembler.test.js',
+  'unit/p14-result-verifier.test.js',
+  'integration/p14-execution-fabric.test.js',
 ]);
 
 /**
