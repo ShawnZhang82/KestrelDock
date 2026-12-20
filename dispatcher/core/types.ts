@@ -2,6 +2,7 @@ import type { OpsDeploymentAuthorization } from '../adapters/ops-deployment-tool
 import type {
   AgentExecutionCheckpointRecord,
   AgentRuntimeSessionHook,
+  PersistedAgentLocalPlanRecord,
   PersistedTaskContractRecord,
 } from './execution-fabric-hook.js';
 
@@ -710,6 +711,7 @@ export interface WorkerExecutionContext {
   deploymentAuthorization?: OpsDeploymentAuthorization;
   taskContract?: PersistedTaskContractRecord | null;
   agentRuntimeSession?: AgentRuntimeSessionHook;
+  assembledContextText?: string;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;
@@ -871,4 +873,5 @@ export interface TaskRecord {
   reviewRunId: string | null;
   taskContract?: PersistedTaskContractRecord | null;
   agentCheckpoint?: AgentExecutionCheckpointRecord | null;
+  agentPlan?: PersistedAgentLocalPlanRecord | null;
 }

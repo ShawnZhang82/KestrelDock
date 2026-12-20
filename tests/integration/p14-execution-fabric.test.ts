@@ -537,4 +537,284 @@ describe('P14.1 + P14.2 Agent Execution Fabric runtime integration', () => {
     assert.equal(safe.allowed, true);
     assert.equal(safe.reasonCode, 'safe_to_resume');
   });
+
+  it('supports P14.3 constrained local plan revisions and bounded child delegation through Dispatcher with trace/artifact propagation and anti-bypass guards', async () => {
+    const { dispatcher: d, store } = createProDispatcher();
+    await d.init();
+
+    const parent = await d.dispatchTask(
+      {
+        role: 'general/tool_runner',
+        task: 'Parent coordinator task for P14.3 delegation test',
+        wait_seconds: 10,
+        task_contract: makeContract({
+          contractId: 'ctr_p14_3_parent',
+          budget: {
+            maxTurns: 4,
+            maxToolCalls: 4,
+            maxWallTimeMs: 30_000,
+            maxTokens: 20_000,
+            maxOutputBytes: 131_072,
+            maxConcurrency: 2,
+            maxRetries: 0,
+          },
+        }),
+        inputs: { workspace: PROJECT_ROOT, tool: 'shell_exec', tool_args: { command: 'pwd' } },
+      },
+      {
+        auditContext: {
+          traceId: 'trace-p14-3-delegation-001',
+          tenantId: 'tenant-alpha',
+          initiator: 'remote_mcp',
+          initiatorId: 'client-alpha',
+        },
+      },
+    );
+    assert.equal(parent.status, 'succeeded');
+
+    // 1. Create and revise bounded local execution plan
+    const planV1 = d.updateTaskLocalPlan(
+      parent.run_id,
+      {
+        planId: 'plan_alpha_1',
+        steps: [
+          { stepId: 's1', title: 'Inspect workspace', kind: 'tool_call', status: 'completed', toolName: 'shell_exec' },
+          { stepId: 's2', title: 'Delegate child check', kind: 'delegate_agent', status: 'pending', targetAgentId: 'builtin:general/tool_runner' },
+        ],
+      },
+      'tenant-alpha',
+    );
+    assert.equal(planV1.revision, 1);
+    assert.match(planV1.planHash, /^[0-9a-f]{64}$/);
+
+    const planV2 = d.updateTaskLocalPlan(
+      parent.run_id,
+      {
+        revisionReason: 'Mark delegation step in progress after observation',
+        steps: [
+          { stepId: 's1', title: 'Inspect workspace', kind: 'tool_call', status: 'completed', toolName: 'shell_exec', observation: 'pwd verified' },
+          { stepId: 's2', title: 'Delegate child check', kind: 'delegate_agent', status: 'in_progress', targetAgentId: 'builtin:general/tool_runner' },
+          { stepId: 's3', title: 'Synthesize result', kind: 'synthesize', status: 'pending' },
+        ],
+      },
+      'tenant-alpha',
+    );
+    assert.equal(planV2.revision, 2);
+    assert.notEqual(planV2.planHash, planV1.planHash);
+
+    // Cross-tenant plan mutation is concealed as task_not_found
+    assert.throws(
+      () =>
+        d.updateTaskLocalPlan(
+          parent.run_id,
+          { steps: [{ stepId: 'x', title: 'Unauthorized', kind: 'verify', status: 'pending' }] },
+          'tenant-beta',
+        ),
+      (err: unknown) => err instanceof PolicyViolationError && err.code === 'task_not_found',
+    );
+
+    // 2. Direct Agent-to-Agent network bypass is hard-denied
+    const bypass = await d.delegateChildTask(
+      parent.run_id,
+      {
+        targetAgentId: 'builtin:general/tool_runner',
+        task: 'Attempt direct peer HTTP bypass',
+        transportChannel: 'direct_http',
+        directEndpointUrl: 'http://10.0.0.5:9000/agent',
+      },
+      { auditContext: { tenantId: 'tenant-alpha' } },
+    );
+    assert.equal(bypass.decision, 'denied');
+    assert.equal(bypass.child_task, null);
+    assert.ok(bypass.issues.some((i) => i.code === 'direct_agent_network_bypass_blocked'));
+
+    // 3. Unregistered target agent escalates cleanly
+    const unknownAgent = await d.delegateChildTask(
+      parent.run_id,
+      {
+        targetAgentId: 'custom:nonexistent_agent',
+        task: 'Delegate to unregistered agent',
+      },
+      { auditContext: { tenantId: 'tenant-alpha' } },
+    );
+    assert.equal(unknownAgent.decision, 'escalated');
+    assert.equal(unknownAgent.escalation_reason, 'no_compatible_agent');
+    assert.equal(unknownAgent.child_task, null);
+
+    // 4. Compliant child delegation succeeds through KDK Dispatcher with trace + artifact ref propagation
+    const sampleSha = 'a'.repeat(64);
+    const delegated = await d.delegateChildTask(
+      parent.run_id,
+      {
+        targetAgentId: 'builtin:general/tool_runner',
+        task: 'Run bounded child shell check via Dispatcher',
+        inputs: { workspace: PROJECT_ROOT, tool: 'shell_exec', tool_args: { command: 'pwd' } },
+        artifactReferences: [{ kind: 'artifact', ref: 'parent-report.md', sha256: sampleSha, readOnly: true }],
+        policy: { maxDepth: 2, maxTotalChildren: 1, maxConcurrentChildren: 1 },
+        wait_seconds: 10,
+      },
+      { auditContext: { tenantId: 'tenant-alpha' } },
+    );
+    assert.equal(delegated.decision, 'approved');
+    assert.equal(delegated.depth, 1);
+    assert.ok(delegated.envelope_hash);
+    assert.ok(delegated.child_task);
+    assert.equal(delegated.child_task.status, 'succeeded');
+    assert.equal(delegated.child_task.audit_context?.traceId, 'trace-p14-3-delegation-001');
+    assert.equal(delegated.child_task.audit_context?.parentRunId, parent.run_id);
+    assert.equal(delegated.child_task.audit_context?.tenantId, 'tenant-alpha');
+
+    // Propagated artifact ref is assembled into the child's scoped task context
+    const childCtx = d.assembleTaskContext(delegated.child_task.run_id);
+    assert.ok(
+      childCtx.entries.some(
+        (e) => e.payload.kind === 'artifact_ref' && e.payload.artifactName === 'parent-report.md' && e.payload.sha256 === sampleSha,
+      ),
+    );
+
+    // 5. Exceeding maxTotalChildren (policy=1) escalates instead of spawning a second child
+    const overLimit = await d.delegateChildTask(
+      parent.run_id,
+      {
+        targetAgentId: 'builtin:general/tool_runner',
+        task: 'Second child exceeding maxTotalChildren=1',
+        policy: { maxDepth: 2, maxTotalChildren: 1, maxConcurrentChildren: 1 },
+      },
+      { auditContext: { tenantId: 'tenant-alpha' } },
+    );
+    assert.equal(overLimit.decision, 'escalated');
+    assert.equal(overLimit.escalation_reason, 'delegation_limit_exceeded');
+    assert.equal(overLimit.child_task, null);
+
+    const parentEvents = store.getEvents(parent.run_id);
+    assert.ok(parentEvents.some((ev) => ev.eventType === 'agent_plan_updated'));
+    assert.ok(parentEvents.some((ev) => ev.eventType === 'agent_delegation_evaluated'));
+  });
+
+  it('enforces P14.4 tenant-isolated scoped context assembly, long-term opt-in governance, and bounded prompt injection into GenericAgentAdapter', async () => {
+    let capturedUserPrompt = '';
+    const captureBackend = createMockBackend(async (req) => {
+      const userMsg = req.messages.find((m) => m.role === 'user');
+      capturedUserPrompt = typeof userMsg?.content === 'string' ? userMsg.content : JSON.stringify(userMsg?.content ?? '');
+      return {
+        model: 'mock-p14-model',
+        content: JSON.stringify({
+          summary: 'Verified scoped context injection without cross-tenant leakage',
+          findings: [],
+          open_questions: [],
+        }),
+        finishReason: 'stop',
+        usage: {
+          promptTokens: 50,
+          completionTokens: 40,
+          totalTokens: 90,
+          cachedTokens: 0,
+          reasoningTokens: 0,
+          ttftMs: 2,
+          tokPerSec: 100,
+        },
+      };
+    });
+
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const backends = new Map<string, InferenceBackend>();
+    for (const key of Object.keys(baseCfg.backends)) {
+      backends.set(key, captureBackend);
+    }
+    const { dispatcher: d, store } = createProDispatcher(backends);
+    await d.init();
+
+    // Long-term memory without explicit expiry fails closed
+    assert.throws(
+      () =>
+        d.putScopedContext({
+          id: 'lt_no_exp',
+          scope: 'long_term',
+          tenantId: 'tenant-alpha',
+          provenance: { sourceKind: 'memory_store', producerId: 'user', createdAt: new Date().toISOString() },
+          payload: { kind: 'state_kv', key: 'pref', value: 'concise' },
+        }),
+      (err: unknown) => err instanceof PolicyViolationError && err.code === 'invalid_context_entry',
+    );
+
+    const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+    const nowIso = new Date().toISOString();
+
+    // Same-tenant workflow shared entry (should be injected)
+    d.putScopedContext({
+      id: 'wf_alpha_shared',
+      scope: 'workflow_shared',
+      tenantId: 'tenant-alpha',
+      workflowId: 'wf_p14_4_shared',
+      priority: 80,
+      provenance: { sourceKind: 'workflow_node', producerId: 'node_upstream', createdAt: nowIso },
+      payload: {
+        kind: 'structured_summary',
+        title: 'Alpha Upstream Finding',
+        summary: 'ALPHA_ONLY_WORKFLOW_CONTEXT_FACT',
+      },
+    });
+
+    // Cross-tenant workflow shared entry on same workflowId (MUST be rejected!)
+    d.putScopedContext({
+      id: 'wf_beta_secret',
+      scope: 'workflow_shared',
+      tenantId: 'tenant-beta',
+      workflowId: 'wf_p14_4_shared',
+      priority: 100,
+      provenance: { sourceKind: 'workflow_node', producerId: 'node_beta', createdAt: nowIso },
+      payload: {
+        kind: 'structured_summary',
+        title: 'Beta Secret',
+        summary: 'BETA_CROSS_TENANT_SECRET_MUST_NOT_LEAK',
+      },
+    });
+
+    // Opt-in long-term memory entry for tenant-alpha
+    d.putScopedContext({
+      id: 'lt_alpha_pref',
+      scope: 'long_term',
+      tenantId: 'tenant-alpha',
+      expiresAt: futureIso,
+      priority: 60,
+      provenance: { sourceKind: 'memory_store', producerId: 'mem_alpha', createdAt: nowIso },
+      payload: { kind: 'state_kv', key: 'style', value: 'strict_json' },
+    });
+
+    const view = await d.dispatchTask(
+      {
+        role: 'coding/scout',
+        task: 'Verify P14.4 scoped context injection',
+        wait_seconds: 15,
+        inputs: { workspace: PROJECT_ROOT },
+      },
+      {
+        auditContext: {
+          tenantId: 'tenant-alpha',
+          workflowId: 'wf_p14_4_shared',
+          initiator: 'remote_mcp',
+          initiatorId: 'client-alpha',
+        },
+      },
+    );
+
+    assert.equal(view.status, 'succeeded');
+    assert.ok(capturedUserPrompt.includes('ALPHA_ONLY_WORKFLOW_CONTEXT_FACT'));
+    assert.ok(!capturedUserPrompt.includes('BETA_CROSS_TENANT_SECRET_MUST_NOT_LEAK'));
+    // Default execution does not enable opt-in long-term memory unless explicitly opted in
+    assert.ok(!capturedUserPrompt.includes('strict_json'));
+
+    // Explicit opt-in assembly includes long-term memory for tenant-alpha and rejects tenant-beta
+    const optInBundle = d.assembleTaskContext(view.run_id, { allowLongTermMemory: true });
+    assert.ok(optInBundle.entries.some((e) => e.id === 'wf_alpha_shared'));
+    assert.ok(optInBundle.entries.some((e) => e.id === 'lt_alpha_pref'));
+    assert.ok(optInBundle.rejected.some((r) => r.id === 'wf_beta_secret' && r.reasonCode === 'tenant_mismatch'));
+
+    // Cross-tenant deletion cannot delete tenant-alpha's entry
+    assert.equal(d.deleteScopedContext('lt_alpha_pref', 'tenant-beta'), false);
+    assert.equal(d.deleteScopedContext('lt_alpha_pref', 'tenant-alpha'), true);
+
+    const events = store.getEvents(view.run_id);
+    assert.ok(events.some((ev) => ev.eventType === 'context_assembled'));
+  });
 });

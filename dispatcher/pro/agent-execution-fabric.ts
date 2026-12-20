@@ -5,16 +5,26 @@
  * ToolReplayGuard / ExecutionEvent (P14.2) modules into KestrelDock Core through
  * the Core-owned ExecutionFabricHook interface injected by dispatcher/runtime.ts.
  */
+import crypto from 'node:crypto';
 import type {
   AgentBudgetLimits,
   AgentExecutionCheckpointRecord,
+  AgentPlanStepRecord,
   AgentRuntimeSessionHook,
   AgentToolCallCheckpoint,
+  AssembledContextSummary,
   BudgetCheckOutcome,
+  DelegationArtifactRefInput,
+  DelegationCandidateInput,
+  DelegationEvaluationOutcome,
+  DelegationPolicyInput,
+  DelegationUsageInput,
   ExecutionFabricHook,
+  PersistedAgentLocalPlanRecord,
   PersistedTaskContractRecord,
   ReplaySafetyDecision,
   ResolveTaskContractResult,
+  ScopedContextEntryRecord,
 } from '../core/execution-fabric-hook.js';
 import type { DispatchRequest, PermissionTier, RoleDefinition, WriteAccess } from '../core/types.js';
 import {
@@ -32,12 +42,25 @@ import {
   type ToolIdempotencyClass,
 } from './agent-runtime-state.js';
 import {
+  assembleBoundedContext,
+  type ContextEntryInputV1,
+} from './context-assembler.js';
+import {
+  createAgentLocalPlan,
+  evaluateDelegationRequest,
+  reviseAgentLocalPlan,
+  type AgentLocalPlanV1,
+  type AgentPlanStepV1,
+} from './delegation-guard.js';
+import {
+  TASK_CONTRACT_SCHEMA_VERSION,
   freezeTaskContractSnapshot,
   fromLegacyDispatchRequest,
   validateChildContractInheritance,
   validateTaskContractV1,
   type TaskBudgetV1,
   type TaskContractV1,
+  type TaskInputReferenceV1,
 } from './task-contract.js';
 
 const PERMISSION_TIER_RANK: Readonly<Record<PermissionTier, number>> = {
@@ -617,5 +640,354 @@ export class ProAgentExecutionFabric implements ExecutionFabricHook {
 
   public evaluateResumeSafety(checkpoint: AgentExecutionCheckpointRecord): ReplaySafetyDecision {
     return evaluateCheckpointResumeSafety(checkpoint);
+  }
+
+  public createOrReviseLocalPlan(input: {
+    runId: string;
+    contractRecord: PersistedTaskContractRecord;
+    previousPlan?: PersistedAgentLocalPlanRecord | null;
+    planId?: string;
+    steps: readonly AgentPlanStepRecord[];
+    revisionReason?: string;
+    maxRevisions?: number;
+    nowIso?: string;
+  }): { ok: true; plan: PersistedAgentLocalPlanRecord } | { ok: false; code: string; message: string } {
+    const contract = parseContractFromJson(input.contractRecord.contractJson);
+    if (!contract) {
+      return {
+        ok: false,
+        code: 'invalid_task_contract',
+        message: 'Cannot create or revise local plan without a valid frozen TaskContractV1',
+      };
+    }
+    const mutableSteps: AgentPlanStepV1[] = input.steps.map((s) => ({
+      stepId: s.stepId,
+      title: s.title,
+      kind: s.kind,
+      status: s.status,
+      ...(s.targetAgentId ? { targetAgentId: s.targetAgentId } : {}),
+      ...(s.toolName ? { toolName: s.toolName } : {}),
+      ...(s.observation ? { observation: s.observation } : {}),
+    }));
+    try {
+      const plan: AgentLocalPlanV1 = input.previousPlan
+        ? reviseAgentLocalPlan(input.previousPlan as unknown as AgentLocalPlanV1, {
+            steps: mutableSteps,
+            revisionReason: input.revisionReason ?? 'Updated local execution plan',
+            maxRevisions: input.maxRevisions,
+            nowIso: input.nowIso,
+          })
+        : createAgentLocalPlan({
+            planId: input.planId ?? `plan_${crypto.randomBytes(6).toString('hex')}`,
+            runId: input.runId,
+            contract,
+            steps: mutableSteps,
+            nowIso: input.nowIso,
+          });
+      return {
+        ok: true,
+        plan: {
+          schemaVersion: 1,
+          planId: plan.planId,
+          runId: plan.runId,
+          contractId: plan.contractId,
+          revision: plan.revision,
+          steps: plan.steps.map((step) => ({ ...step })),
+          ...(plan.revisionReason ? { revisionReason: plan.revisionReason } : {}),
+          updatedAt: plan.updatedAt,
+          planHash: plan.planHash,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'invalid_local_plan',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public evaluateDelegation(input: {
+    parentContractRecord: PersistedTaskContractRecord;
+    childContractRaw?: unknown;
+    childObjective: string;
+    childRole: RoleDefinition;
+    targetAgent: DelegationCandidateInput | null;
+    traceContext: {
+      traceId: string;
+      parentRunId: string;
+      correlationId?: string;
+      workflowId?: string;
+      depth: number;
+    };
+    artifactReferences?: readonly DelegationArtifactRefInput[];
+    transportChannel?: 'kdk_dispatcher' | 'direct_http' | 'direct_socket' | 'peer_rpc';
+    directEndpointUrl?: string;
+    delegationAuthorized?: boolean;
+    requestedBoundaryChange?: boolean;
+    usage: DelegationUsageInput;
+    policy: DelegationPolicyInput;
+    nowIso?: string;
+  }): DelegationEvaluationOutcome {
+    const decidedAt = input.nowIso ?? new Date().toISOString();
+    const parentContract = parseContractFromJson(input.parentContractRecord.contractJson);
+    if (!parentContract) {
+      return {
+        decision: 'denied',
+        issues: [
+          {
+            code: 'invalid_parent_contract',
+            path: 'parentContract',
+            message: 'Parent task does not have a valid frozen TaskContractV1',
+          },
+        ],
+        decidedAt,
+      };
+    }
+
+    let childContract: TaskContractV1;
+    if (input.childContractRaw !== undefined) {
+      if (!input.childContractRaw || typeof input.childContractRaw !== 'object' || Array.isArray(input.childContractRaw)) {
+        return {
+          decision: 'denied',
+          issues: [
+            {
+              code: 'invalid_child_contract',
+              path: 'childContract',
+              message: 'Child task_contract must be a plain object',
+            },
+          ],
+          decidedAt,
+        };
+      }
+      childContract = input.childContractRaw as TaskContractV1;
+    } else {
+      const roleTier: PermissionTier = input.childRole.permission_tier ?? 'read';
+      const minTier: PermissionTier =
+        PERMISSION_TIER_RANK[roleTier] <= PERMISSION_TIER_RANK[parentContract.permissionScope.maxTier]
+          ? roleTier
+          : parentContract.permissionScope.maxTier;
+      const minWriteAccess: WriteAccess =
+        WRITE_ACCESS_RANK[input.childRole.write_access] <= WRITE_ACCESS_RANK[parentContract.permissionScope.writeAccess]
+          ? input.childRole.write_access
+          : parentContract.permissionScope.writeAccess;
+
+      let allowedTools: string[] | undefined;
+      if (parentContract.permissionScope.allowedTools && input.childRole.tools.length > 0) {
+        const roleSet = new Set(input.childRole.tools);
+        const intersection = parentContract.permissionScope.allowedTools.filter((t) => roleSet.has(t));
+        allowedTools = intersection.length > 0 ? intersection : undefined;
+      } else if (parentContract.permissionScope.allowedTools) {
+        allowedTools = [...parentContract.permissionScope.allowedTools];
+      } else if (input.childRole.tools.length > 0) {
+        allowedTools = [...input.childRole.tools];
+      }
+
+      const dataPolicy =
+        parentContract.dataPolicy === 'local_only' || input.childRole.data_policy === 'local_only'
+          ? 'local_only'
+          : 'cloud_allowed';
+
+      const inheritedBudget: TaskBudgetV1 = {
+        ...(parentContract.budget.maxTurns !== undefined
+          ? { maxTurns: Math.min(parentContract.budget.maxTurns, Math.max(1, input.childRole.max_turns)) }
+          : { maxTurns: Math.max(1, input.childRole.max_turns) }),
+        ...(parentContract.budget.maxToolCalls !== undefined
+          ? { maxToolCalls: parentContract.budget.maxToolCalls }
+          : {}),
+        ...(parentContract.budget.maxWallTimeMs !== undefined
+          ? { maxWallTimeMs: Math.min(parentContract.budget.maxWallTimeMs, input.childRole.timeout_seconds * 1000) }
+          : { maxWallTimeMs: input.childRole.timeout_seconds * 1000 }),
+        ...(parentContract.budget.maxTokens !== undefined ? { maxTokens: parentContract.budget.maxTokens } : {}),
+        ...(parentContract.budget.maxOutputBytes !== undefined
+          ? { maxOutputBytes: parentContract.budget.maxOutputBytes }
+          : {}),
+        ...(parentContract.budget.maxConcurrency !== undefined
+          ? { maxConcurrency: parentContract.budget.maxConcurrency }
+          : {}),
+        ...(parentContract.budget.maxRetries !== undefined
+          ? { maxRetries: Math.min(parentContract.budget.maxRetries, input.childRole.max_retries) }
+          : { maxRetries: input.childRole.max_retries }),
+      };
+
+      const isDeterministic =
+        input.childRole.adapter === 'tool_worker'
+        || input.childRole.id === 'general/tool_runner';
+
+      childContract = {
+        schemaVersion: TASK_CONTRACT_SCHEMA_VERSION,
+        contractId: `ctr_child_${crypto.randomBytes(6).toString('hex')}`,
+        parentContractId: parentContract.contractId,
+        objective: input.childObjective,
+        inputReferences: (input.artifactReferences ?? []).map((r) => ({ ...r })),
+        acceptanceCriteria: [...parentContract.acceptanceCriteria],
+        executionMode: isDeterministic ? 'deterministic' : 'agent',
+        selector: input.targetAgent
+          ? {
+              agentId: input.targetAgent.agentId,
+              ...(input.targetAgent.activeVersion ? { agentVersion: input.targetAgent.activeVersion } : {}),
+            }
+          : { role: input.childRole.id },
+        placement: {
+          ...parentContract.placement,
+          ...(parentContract.placement.allowedNodes ? { allowedNodes: [...parentContract.placement.allowedNodes] } : {}),
+          ...(parentContract.placement.allowedPools ? { allowedPools: [...parentContract.placement.allowedPools] } : {}),
+          ...(parentContract.placement.allowedTrustZones
+            ? { allowedTrustZones: [...parentContract.placement.allowedTrustZones] }
+            : {}),
+        },
+        budget: inheritedBudget,
+        dataPolicy,
+        permissionScope: {
+          maxTier: minTier,
+          writeAccess: minWriteAccess,
+          allowNetworkEgress: false,
+          ...(allowedTools ? { allowedTools } : {}),
+        },
+        ...(parentContract.deadlineAt ? { deadlineAt: parentContract.deadlineAt } : {}),
+        constraintAuthorities: {
+          objective: 'parent_contract',
+          acceptanceCriteria: 'parent_contract',
+          executionMode: 'platform_default',
+          placement: 'parent_contract',
+          budget: 'parent_contract',
+          dataPolicy: 'parent_contract',
+          permissionScope: 'parent_contract',
+        },
+      };
+    }
+
+    const decision = evaluateDelegationRequest(
+      {
+        parentContract,
+        childContract,
+        targetAgent: input.targetAgent ? { ...input.targetAgent } : null,
+        traceContext: { ...input.traceContext },
+        artifactReferences: input.artifactReferences?.map((r): TaskInputReferenceV1 => ({ ...r })),
+        transportChannel: input.transportChannel,
+        directEndpointUrl: input.directEndpointUrl,
+        delegationAuthorized: input.delegationAuthorized,
+        requestedBoundaryChange: input.requestedBoundaryChange,
+        nowIso: decidedAt,
+      },
+      { ...input.usage },
+      { ...input.policy, allowedTransportChannel: 'kdk_dispatcher' },
+    );
+
+    if (decision.decision !== 'approved' || !decision.envelope) {
+      return {
+        decision: decision.decision,
+        ...(decision.escalationReason ? { escalationReason: decision.escalationReason } : {}),
+        issues: decision.issues.map((i) => ({ ...i })),
+        decidedAt: decision.decidedAt,
+      };
+    }
+
+    const roleViolations = checkContractAgainstRolePolicy(childContract, input.childRole);
+    if (roleViolations.length > 0) {
+      return {
+        decision: 'denied',
+        issues: roleViolations.map((msg) => ({
+          code: 'contract_exceeds_role_policy',
+          path: 'childContract.permissionScope',
+          message: msg,
+        })),
+        decidedAt: decision.decidedAt,
+      };
+    }
+
+    const snap = decision.envelope.childContractSnapshot;
+    const childContractRecord: PersistedTaskContractRecord = {
+      schemaVersion: 1,
+      contractId: snap.contractId,
+      contractHash: snap.contractHash,
+      frozenAt: snap.frozenAt,
+      executionMode: snap.contract.executionMode,
+      placementScope: snap.contract.placement.scope,
+      placementStrategy: snap.contract.placement.strategy,
+      contractJson: JSON.stringify(snap.contract),
+    };
+
+    return {
+      decision: 'approved',
+      issues: [],
+      childContract: snap.contract as unknown as Record<string, unknown>,
+      childContractRecord,
+      envelopeHash: decision.envelope.envelopeHash,
+      targetAgentId: decision.envelope.targetAgentId,
+      ...(decision.envelope.targetAgentVersion ? { targetAgentVersion: decision.envelope.targetAgentVersion } : {}),
+      nextDepth: decision.envelope.propagatedTrace.depth,
+      propagatedArtifactRefs: decision.envelope.artifactReferences.map((r) => ({ ...r })),
+      decidedAt: decision.decidedAt,
+    };
+  }
+
+  public assembleContext(input: {
+    entries: readonly ScopedContextEntryRecord[];
+    tenantId: string | null;
+    runId: string;
+    agentId?: string;
+    workflowId?: string;
+    allowLongTermMemory?: boolean;
+    maxEntries?: number;
+    maxTotalBytes?: number;
+    maxEntryBytes?: number;
+    nowMs?: number;
+  }): AssembledContextSummary {
+    const contextInputs: ContextEntryInputV1[] = input.entries.map((entry) => ({
+      id: entry.id,
+      scope: entry.scope,
+      tenantId: entry.tenantId,
+      ...(entry.runId ? { runId: entry.runId } : {}),
+      ...(entry.agentId ? { agentId: entry.agentId } : {}),
+      ...(entry.workflowId ? { workflowId: entry.workflowId } : {}),
+      ...(entry.priority !== undefined ? { priority: entry.priority } : {}),
+      ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
+      provenance: { ...entry.provenance },
+      payload:
+        entry.payload.kind === 'structured_summary'
+          ? {
+              kind: 'structured_summary' as const,
+              title: entry.payload.title,
+              summary: entry.payload.summary,
+              ...(entry.payload.tags ? { tags: [...entry.payload.tags] } : {}),
+            }
+          : entry.payload.kind === 'artifact_ref'
+            ? { ...entry.payload }
+            : { ...entry.payload },
+    }));
+
+    const bundle = assembleBoundedContext(contextInputs, {
+      tenantId: input.tenantId,
+      runId: input.runId,
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      ...(input.workflowId ? { workflowId: input.workflowId } : {}),
+      allowLongTermMemory: input.allowLongTermMemory,
+      maxEntries: input.maxEntries,
+      maxTotalBytes: input.maxTotalBytes,
+      maxEntryBytes: input.maxEntryBytes,
+      nowMs: input.nowMs,
+    });
+
+    return {
+      schemaVersion: 1,
+      bundleHash: bundle.bundleHash,
+      entries: bundle.entries.map((item) => ({
+        id: item.id,
+        scope: item.scope,
+        kind: item.kind,
+        priority: item.priority,
+        byteLength: item.byteLength,
+        truncated: item.truncated,
+        provenance: { ...item.provenance },
+        payload: item.payload,
+      })),
+      rejected: bundle.rejected.map((r) => ({
+        id: r.id,
+        scope: r.scope,
+        reasonCode: r.reasonCode,
+      })),
+      stats: { ...bundle.stats },
+    };
   }
 }

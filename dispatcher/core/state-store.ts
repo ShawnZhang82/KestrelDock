@@ -23,7 +23,9 @@ import { gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   AgentExecutionCheckpointRecord,
+  PersistedAgentLocalPlanRecord,
   PersistedTaskContractRecord,
+  ScopedContextEntryRecord,
 } from './execution-fabric-hook.js';
 import type {
   ApprovalStatus,
@@ -294,6 +296,7 @@ interface RawTaskRow {
   review_run_id: string | null;
   task_contract_json: string | null;
   agent_checkpoint_json: string | null;
+  agent_plan_json: string | null;
 }
 
 function getAuditDedupeKey(context: TaskAuditContext): string {
@@ -344,6 +347,9 @@ function mapRow(row: RawTaskRow): TaskRecord {
       : null,
     agentCheckpoint: row.agent_checkpoint_json
       ? (JSON.parse(redactSensitiveJson(row.agent_checkpoint_json)) as AgentExecutionCheckpointRecord)
+      : null,
+    agentPlan: row.agent_plan_json
+      ? (JSON.parse(redactSensitiveJson(row.agent_plan_json)) as PersistedAgentLocalPlanRecord)
       : null,
   };
 }
@@ -493,8 +499,30 @@ export class StateStore {
         approved_at TEXT,
         review_run_id TEXT,
         task_contract_json TEXT,
-        agent_checkpoint_json TEXT
+        agent_checkpoint_json TEXT,
+        agent_plan_json TEXT
       );
+
+      CREATE TABLE IF NOT EXISTS agent_context_entries (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        tenant_id TEXT,
+        run_id TEXT,
+        agent_id TEXT,
+        workflow_id TEXT,
+        priority INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT,
+        provenance_json TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_context_run
+        ON agent_context_entries(scope, run_id, priority DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_context_workflow
+        ON agent_context_entries(scope, workflow_id, priority DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_context_tenant
+        ON agent_context_entries(tenant_id, scope);
 
       CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
       CREATE INDEX IF NOT EXISTS idx_tasks_batch ON tasks(batch_id);
@@ -746,6 +774,7 @@ export class StateStore {
       ['audit_dedupe_key', 'TEXT'],
       ['task_contract_json', 'TEXT'],
       ['agent_checkpoint_json', 'TEXT'],
+      ['agent_plan_json', 'TEXT'],
     ] as const) {
       if (!colSet.has(col)) {
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -1345,6 +1374,130 @@ export class StateStore {
     this.db
       .prepare('UPDATE tasks SET agent_checkpoint_json = ?, updated_at = ? WHERE run_id = ?')
       .run(safeJson, now, runId);
+  }
+
+  public updateAgentPlan(runId: string, plan: PersistedAgentLocalPlanRecord): void {
+    const now = new Date().toISOString();
+    const safeJson = redactSensitiveJson(JSON.stringify(plan));
+    this.db
+      .prepare('UPDATE tasks SET agent_plan_json = ?, updated_at = ? WHERE run_id = ?')
+      .run(safeJson, now, runId);
+  }
+
+  public listChildTasks(parentRunId: string): TaskRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM tasks
+         WHERE audit_context_json IS NOT NULL
+           AND json_valid(audit_context_json)
+           AND json_extract(audit_context_json, '$.parentRunId') = ?
+         ORDER BY created_at ASC, run_id ASC`,
+      )
+      .all(parentRunId) as unknown as RawTaskRow[];
+    return rows.map((row) => mapRow(row));
+  }
+
+  public putContextEntry(entry: ScopedContextEntryRecord): void {
+    const now = new Date().toISOString();
+    const safeProvenance = redactSensitiveJson(JSON.stringify(entry.provenance));
+    const safePayload = redactSensitiveJson(JSON.stringify(entry.payload));
+    this.db
+      .prepare(
+        `INSERT INTO agent_context_entries (
+          id, scope, tenant_id, run_id, agent_id, workflow_id,
+          priority, expires_at, provenance_json, payload_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          scope = excluded.scope,
+          tenant_id = excluded.tenant_id,
+          run_id = excluded.run_id,
+          agent_id = excluded.agent_id,
+          workflow_id = excluded.workflow_id,
+          priority = excluded.priority,
+          expires_at = excluded.expires_at,
+          provenance_json = excluded.provenance_json,
+          payload_json = excluded.payload_json,
+          created_at = excluded.created_at`,
+      )
+      .run(
+        entry.id,
+        entry.scope,
+        entry.tenantId ?? null,
+        entry.runId ?? null,
+        entry.agentId ?? null,
+        entry.workflowId ?? null,
+        Number.isFinite(entry.priority) ? Math.trunc(entry.priority!) : 0,
+        entry.expiresAt ?? null,
+        safeProvenance,
+        safePayload,
+        now,
+      );
+  }
+
+  public listContextEntries(filter: {
+    runId?: string;
+    workflowId?: string;
+    includeLongTerm?: boolean;
+    limit?: number;
+  }): ScopedContextEntryRecord[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter.runId) {
+      clauses.push("(scope IN ('task', 'agent_local') AND run_id = ?)");
+      params.push(filter.runId);
+    }
+    if (filter.workflowId) {
+      clauses.push("(scope = 'workflow_shared' AND workflow_id = ?)");
+      params.push(filter.workflowId);
+    }
+    if (filter.includeLongTerm) {
+      clauses.push("scope = 'long_term'");
+    }
+    if (clauses.length === 0) return [];
+    const limit = Math.max(1, Math.min(512, Math.trunc(filter.limit ?? 256)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM agent_context_entries
+         WHERE ${clauses.join(' OR ')}
+         ORDER BY priority DESC, created_at ASC
+         LIMIT ?`,
+      )
+      .all(...params, limit) as unknown as Array<{
+      id: string;
+      scope: ScopedContextEntryRecord['scope'];
+      tenant_id: string | null;
+      run_id: string | null;
+      agent_id: string | null;
+      workflow_id: string | null;
+      priority: number;
+      expires_at: string | null;
+      provenance_json: string;
+      payload_json: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      scope: row.scope,
+      tenantId: row.tenant_id,
+      ...(row.run_id ? { runId: row.run_id } : {}),
+      ...(row.agent_id ? { agentId: row.agent_id } : {}),
+      ...(row.workflow_id ? { workflowId: row.workflow_id } : {}),
+      priority: row.priority,
+      ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
+      provenance: JSON.parse(redactSensitiveJson(row.provenance_json)) as ScopedContextEntryRecord['provenance'],
+      payload: JSON.parse(redactSensitiveJson(row.payload_json)) as ScopedContextEntryRecord['payload'],
+    }));
+  }
+
+  public deleteContextEntry(id: string, tenantId: string | null): boolean {
+    const res =
+      tenantId === null
+        ? this.db
+            .prepare('DELETE FROM agent_context_entries WHERE id = ? AND tenant_id IS NULL')
+            .run(id)
+        : this.db
+            .prepare('DELETE FROM agent_context_entries WHERE id = ? AND tenant_id = ?')
+            .run(id, tenantId);
+    return Number(res.changes ?? 0) > 0;
   }
 
   public updateApproval(

@@ -1161,26 +1161,26 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ### P14.3 — Constrained autonomous planning and delegation
 
-- [ ] Allow an Agent to propose a local execution plan and revise it based on tool observations.
-- [ ] Allow delegation only to registered, enabled and compatible Agents resolved through existing capability profiles and routing.
-- [ ] Validate every child task against parent Task Contract, permissions, data policy and acceptance scope.
-- [ ] Enforce maximum delegation depth, child count, concurrency, total time and shared budget.
-- [ ] Propagate parent/child trace IDs and artifact references.
-- [ ] Define escalation when there is no compatible Agent, the task boundary would change, or authorization is missing.
-- [ ] Prevent arbitrary Agent-to-Agent network calls that bypass Dispatcher and audit.
+- [x] Allow an Agent to propose a local execution plan and revise it based on tool observations.
+- [x] Allow delegation only to registered, enabled and compatible Agents resolved through existing capability profiles and routing.
+- [x] Validate every child task against parent Task Contract, permissions, data policy and acceptance scope.
+- [x] Enforce maximum delegation depth, child count, concurrency, total time and shared budget.
+- [x] Propagate parent/child trace IDs and artifact references.
+- [x] Define escalation when there is no compatible Agent, the task boundary would change, or authorization is missing.
+- [x] Prevent arbitrary Agent-to-Agent network calls that bypass Dispatcher and audit.
 
-**Acceptance:** Agents can dynamically delegate bounded subtasks, but all child runs pass through KDK policy, routing, resource scheduling and audit.
+**Implementation notes (2026-12-20):** Wired `createAgentLocalPlan`, `reviseAgentLocalPlan`, and `evaluateDelegationRequest` (`dispatcher/pro/delegation-guard.ts`) into `ProAgentExecutionFabric` and `KestrelDockDispatcher` (`updateTaskLocalPlan`, `delegateChildTask`, `tasks.agent_plan_json`, `StateStore.listChildTasks`). Direct peer network bypasses (`direct_http`/`direct_socket`/`peer_rpc` or `directEndpointUrl`) are hard-denied; missing/disabled agents, limit breaches, and task-boundary changes return explicit `escalated` decisions; approved delegations dispatch strictly through `Dispatcher.dispatchTask` with inherited `traceId`, `parentRunId`, `workflowId`, `tenantId`, narrowed child `TaskContractV1`, and validated SHA-256 artifact references.
 
 ### P14.4 — Context and memory management
 
-- [ ] Define task context, Agent-local context and explicitly shared workflow context.
-- [ ] Use artifact references and structured summaries instead of copying large payloads between Agents.
-- [ ] Add bounded context assembly, truncation/compaction and provenance metadata.
-- [ ] Start with run-scoped memory and workflow-scoped shared state.
-- [ ] Treat cross-task long-term memory as a separate opt-in capability with tenant/user scope, retention, deletion, provenance and access policy.
-- [ ] Prevent one customer's context or artifacts from being visible to another customer or unrelated task.
+- [x] Define task context, Agent-local context and explicitly shared workflow context.
+- [x] Use artifact references and structured summaries instead of copying large payloads between Agents.
+- [x] Add bounded context assembly, truncation/compaction and provenance metadata.
+- [x] Start with run-scoped memory and workflow-scoped shared state.
+- [x] Treat cross-task long-term memory as a separate opt-in capability with tenant/user scope, retention, deletion, provenance and access policy.
+- [x] Prevent one customer's context or artifacts from being visible to another customer or unrelated task.
 
-**Acceptance:** context is bounded and attributable; shared state has explicit ownership and scope; no implicit cross-customer memory.
+**Implementation notes (2026-12-20):** Added SQLite `agent_context_entries` persistence (`putContextEntry`, `listContextEntries`, `deleteContextEntry`) and wired `assembleBoundedContext` (`dispatcher/pro/context-assembler.ts`) into `KestrelDockDispatcher` (`putScopedContext`, `deleteScopedContext`, `assembleTaskContext`) and `GenericAgentAdapter`. Automatically assembles bounded, tenant-isolated `task`/`agent_local`/`workflow_shared` entries and SHA-256 `artifact_ref` pointers before Agent execution, records `context_assembled` audit events, requires explicit opt-in and expiry for `long_term` memory, and enforces tenant-scoped deletion.
 
 ### P14.5 — Reflection, verification and recovery
 
@@ -1510,7 +1510,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P13.7 Node Capability Schema and evidence model | Complete (2026-12-19) |
 | P13.8 Generic Node Deployment Platform | Complete (2026-12-20; platform & security gates verified; live remote VPS rollout requires explicit operator authorization per Rule 8) |
 | P13.9 Multi-Edition Core Contracts and Artifact Delivery | Complete (2026-12-20; P13.9.1–P13.9.6 and security regression gate verified; P17 handles final multi-edition packaging/MCP slimming/Node Switcher) |
-| P14 Agent Execution Fabric | In progress — P14.1 Task Contract runtime + P14.2 Agent Runtime state machine, budgets, checkpoints, and replay guards wired and verified; P14.3–P14.5 pure Pro modules merged (runtime wiring pending); P14.6 UI pending |
+| P14 Agent Execution Fabric | In progress — P14.1–P14.4 runtime wired and verified (TaskContract, AgentRuntimeState/budgets/checkpoints/replay, constrained local plans & child delegation, tenant-isolated scoped context/memory); P14.5 result verifier pure module merged (runtime wiring pending); P14.6 UI pending |
 | P15 Workflow Platform Core | Not started |
 | P16 Video Product Promotion MVP | Not started |
 | P17 KDK Editions and Hub Control Plane | Not started (after P14–P16) |

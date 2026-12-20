@@ -72,9 +72,16 @@ import { GatewayAuthStore } from './remote-server.js';
 import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
 import type {
   AgentExecutionCheckpointRecord,
+  AgentPlanStepRecord,
   AgentRuntimeSessionHook,
+  AssembledContextSummary,
+  DelegationArtifactRefInput,
+  DelegationCandidateInput,
+  DelegationPolicyInput,
   ExecutionFabricHook,
+  PersistedAgentLocalPlanRecord,
   PersistedTaskContractRecord,
+  ScopedContextEntryRecord,
 } from './execution-fabric-hook.js';
 import {
   assertDataPolicyCompliance,
@@ -300,6 +307,7 @@ export interface TaskSummaryView {
     frozen_at: string;
   } | null;
   agent_checkpoint?: AgentExecutionCheckpointRecord | null;
+  agent_plan?: PersistedAgentLocalPlanRecord | null;
 }
 
 export interface PatchPreview {
@@ -500,6 +508,371 @@ export class KestrelDockDispatcher {
     this.agentRegistry.reload(this.registry);
     this.validator.clearCache();
     return this.registry;
+  }
+
+  /**
+   * P14.3 — Creates or revises a bounded, hashed local execution plan attached to a task.
+   */
+  public updateTaskLocalPlan(
+    runId: string,
+    input: {
+      planId?: string;
+      steps: readonly AgentPlanStepRecord[];
+      revisionReason?: string;
+      maxRevisions?: number;
+    },
+    callerTenantId?: string | null,
+  ): PersistedAgentLocalPlanRecord {
+    if (!this.executionFabric) {
+      throw new PolicyViolationError(
+        'pro_feature_required',
+        'Agent local planning requires the Pro Agent Execution Fabric',
+      );
+    }
+    const task = this.stateStore.getTask(runId);
+    if (!task) {
+      throw new PolicyViolationError('task_not_found', `Task '${runId}' not found`);
+    }
+    if (callerTenantId !== undefined && callerTenantId !== null && task.auditContext?.tenantId !== callerTenantId) {
+      throw new PolicyViolationError('task_not_found', `Task '${runId}' not found`);
+    }
+    if (!task.taskContract) {
+      throw new PolicyViolationError(
+        'invalid_task_contract',
+        `Task '${runId}' does not have a frozen TaskContractV1`,
+      );
+    }
+    const res = this.executionFabric.createOrReviseLocalPlan({
+      runId,
+      contractRecord: task.taskContract,
+      previousPlan: task.agentPlan ?? null,
+      planId: input.planId,
+      steps: input.steps,
+      revisionReason: input.revisionReason,
+      maxRevisions: input.maxRevisions,
+    });
+    if (!res.ok) {
+      throw new PolicyViolationError(res.code, res.message);
+    }
+    this.stateStore.updateAgentPlan(runId, res.plan);
+    this.stateStore.appendEvent(runId, 'agent_plan_updated', {
+      planId: res.plan.planId,
+      revision: res.plan.revision,
+      planHash: res.plan.planHash,
+      stepCount: res.plan.steps.length,
+      ...(res.plan.revisionReason ? { revisionReason: res.plan.revisionReason } : {}),
+    });
+    return res.plan;
+  }
+
+  /**
+   * P14.3 — Evaluates and dispatches a bounded child Agent delegation strictly through
+   * KestrelDock Dispatcher, enforcing parent TaskContract inheritance, depth/concurrency/budget
+   * limits, trace propagation, artifact reference passing, and anti-bypass network guards.
+   */
+  public async delegateChildTask(
+    parentRunId: string,
+    input: {
+      targetAgentId?: string;
+      role?: string;
+      task: string;
+      childContract?: Record<string, unknown>;
+      inputs?: DispatchRequest['inputs'];
+      artifactReferences?: readonly DelegationArtifactRefInput[];
+      transportChannel?: 'kdk_dispatcher' | 'direct_http' | 'direct_socket' | 'peer_rpc';
+      directEndpointUrl?: string;
+      delegationAuthorized?: boolean;
+      requestedBoundaryChange?: boolean;
+      policy?: Partial<DelegationPolicyInput>;
+      wait_seconds?: number;
+    },
+    dispatchOpts: DispatchRuntimeOptions = {},
+  ): Promise<{
+    decision: 'approved' | 'escalated' | 'denied';
+    escalation_reason?: string;
+    issues: ReadonlyArray<{ code: string; path: string; message: string }>;
+    envelope_hash?: string;
+    depth?: number;
+    child_task: TaskSummaryView | null;
+  }> {
+    if (!this.executionFabric) {
+      throw new PolicyViolationError(
+        'pro_feature_required',
+        'Agent delegation requires the Pro Agent Execution Fabric',
+      );
+    }
+    const parentTask = this.stateStore.getTask(parentRunId);
+    if (!parentTask) {
+      throw new PolicyViolationError('task_not_found', `Parent task '${parentRunId}' not found`);
+    }
+    const callerTenantId = dispatchOpts.auditContext?.tenantId;
+    if (callerTenantId !== undefined && callerTenantId !== null && parentTask.auditContext?.tenantId !== callerTenantId) {
+      throw new PolicyViolationError('task_not_found', `Parent task '${parentRunId}' not found`);
+    }
+    if (!parentTask.taskContract) {
+      throw new PolicyViolationError(
+        'invalid_task_contract',
+        `Parent task '${parentRunId}' does not have a frozen TaskContractV1`,
+      );
+    }
+
+    // Compute delegation depth by walking parentRunId ancestry in SQLite
+    let currentDepth = 0;
+    let cursorParent = parentTask.auditContext?.parentRunId ?? null;
+    const seenAncestors = new Set<string>([parentRunId]);
+    while (cursorParent && !seenAncestors.has(cursorParent) && currentDepth < 32) {
+      seenAncestors.add(cursorParent);
+      currentDepth += 1;
+      cursorParent = this.stateStore.getTask(cursorParent)?.auditContext?.parentRunId ?? null;
+    }
+
+    const existingChildren = this.stateStore.listChildTasks(parentRunId);
+    const activeChildrenCount = existingChildren.filter(
+      (c) => !TERMINAL_TASK_STATUSES.has(c.status),
+    ).length;
+    const elapsedWallTimeMs = Math.max(
+      0,
+      Date.now() - Date.parse(parentTask.startedAt ?? parentTask.createdAt),
+    );
+    const consumedTokens =
+      (parentTask.agentCheckpoint?.tokensUsed ?? 0) +
+      existingChildren.reduce((sum, c) => sum + (c.agentCheckpoint?.tokensUsed ?? 0), 0);
+    const consumedToolCalls =
+      (parentTask.agentCheckpoint?.toolCallsUsed ?? 0) +
+      existingChildren.reduce((sum, c) => sum + (c.agentCheckpoint?.toolCallsUsed ?? 0), 0);
+
+    // Resolve candidate Agent through AgentRegistry (never arbitrary unregistered agents)
+    let targetAgent: DelegationCandidateInput | null = null;
+    let childRole: RoleDefinition | undefined;
+    if (input.targetAgentId) {
+      const entry = this.agentRegistry.getAgent(input.targetAgentId);
+      if (!entry) {
+        targetAgent = {
+          agentId: input.targetAgentId,
+          registered: false,
+          enabled: false,
+          compatible: false,
+          incompatibilityReason: `Agent '${input.targetAgentId}' is not registered`,
+        };
+      } else {
+        const resolvedRole = this.registry.resolve(entry.role);
+        const compatible = Boolean(resolvedRole && resolvedRole.enabled && entry.compatible);
+        childRole = resolvedRole;
+        targetAgent = {
+          agentId: entry.id,
+          activeVersion: entry.version,
+          registered: true,
+          enabled: entry.effective_enabled,
+          compatible,
+          ...(!compatible
+            ? {
+                incompatibilityReason:
+                  entry.compatibility_reason ?? `Role '${entry.role}' is unavailable or disabled`,
+              }
+            : {}),
+        };
+      }
+    } else if (input.role) {
+      const resolvedRole = this.registry.resolve(input.role);
+      if (resolvedRole) {
+        childRole = resolvedRole;
+        const builtinId = `builtin:${resolvedRole.id}`;
+        const entry = this.agentRegistry.getAgent(builtinId);
+        targetAgent = {
+          agentId: entry?.id ?? builtinId,
+          activeVersion: entry?.version,
+          registered: Boolean(entry),
+          enabled: Boolean(entry?.effective_enabled && resolvedRole.enabled),
+          compatible: Boolean(resolvedRole.enabled && (entry ? entry.compatible : true)),
+        };
+      }
+    }
+
+    const fallbackRole = childRole ?? this.registry.resolve(parentTask.role) ?? this.registry.requireEnabled(parentTask.role);
+    const defaultPolicy: DelegationPolicyInput = {
+      maxDepth: Math.min(3, Math.max(1, input.policy?.maxDepth ?? 3)),
+      maxTotalChildren: Math.min(16, Math.max(1, input.policy?.maxTotalChildren ?? 8)),
+      maxConcurrentChildren: Math.min(8, Math.max(1, input.policy?.maxConcurrentChildren ?? 4)),
+      maxTotalDelegatedWallTimeMs: Math.min(
+        parentTask.timeoutSeconds * 1000,
+        Math.max(1000, input.policy?.maxTotalDelegatedWallTimeMs ?? parentTask.timeoutSeconds * 1000),
+      ),
+      ...(input.policy?.maxSharedTokens !== undefined ? { maxSharedTokens: input.policy.maxSharedTokens } : {}),
+      ...(input.policy?.maxSharedToolCalls !== undefined ? { maxSharedToolCalls: input.policy.maxSharedToolCalls } : {}),
+      requireExplicitDelegationAuthorization: input.policy?.requireExplicitDelegationAuthorization,
+    };
+
+    const evaluation = this.executionFabric.evaluateDelegation({
+      parentContractRecord: parentTask.taskContract,
+      childContractRaw: input.childContract,
+      childObjective: input.task,
+      childRole: fallbackRole,
+      targetAgent,
+      traceContext: {
+        traceId: parentTask.auditContext?.traceId ?? randomUUID(),
+        parentRunId,
+        correlationId: parentTask.auditContext?.correlationId,
+        workflowId: parentTask.auditContext?.workflowId ?? undefined,
+        depth: currentDepth,
+      },
+      artifactReferences: input.artifactReferences,
+      transportChannel: input.transportChannel,
+      directEndpointUrl: input.directEndpointUrl,
+      delegationAuthorized: input.delegationAuthorized,
+      requestedBoundaryChange: input.requestedBoundaryChange,
+      usage: {
+        currentDepth,
+        totalChildrenSpawned: existingChildren.length,
+        activeChildrenCount,
+        elapsedWallTimeMs,
+        consumedTokens,
+        consumedToolCalls,
+      },
+      policy: defaultPolicy,
+    });
+
+    this.stateStore.appendEvent(parentRunId, 'agent_delegation_evaluated', {
+      decision: evaluation.decision,
+      ...(evaluation.escalationReason ? { escalationReason: evaluation.escalationReason } : {}),
+      ...(evaluation.targetAgentId ? { targetAgentId: evaluation.targetAgentId } : {}),
+      ...(evaluation.envelopeHash ? { envelopeHash: evaluation.envelopeHash } : {}),
+      issueCodes: evaluation.issues.map((i) => i.code),
+    });
+
+    if (evaluation.decision !== 'approved' || !evaluation.childContract) {
+      return {
+        decision: evaluation.decision,
+        ...(evaluation.escalationReason ? { escalation_reason: evaluation.escalationReason } : {}),
+        issues: evaluation.issues,
+        child_task: null,
+      };
+    }
+
+    const childView = await this.dispatchTask(
+      {
+        role: fallbackRole.id,
+        ...(evaluation.targetAgentId ? { agent_id: evaluation.targetAgentId } : {}),
+        ...(evaluation.targetAgentVersion ? { agent_version: evaluation.targetAgentVersion } : {}),
+        task: input.task,
+        task_contract: evaluation.childContract,
+        ...(input.inputs ? { inputs: input.inputs } : { inputs: { workspace: parentTask.sourceWorkspace } }),
+        ...(input.wait_seconds !== undefined ? { wait_seconds: input.wait_seconds } : {}),
+      },
+      {
+        ...dispatchOpts,
+        auditContext: {
+          traceId: parentTask.auditContext?.traceId,
+          parentRunId,
+          workflowId: parentTask.auditContext?.workflowId ?? undefined,
+          tenantId: parentTask.auditContext?.tenantId ?? null,
+          initiator: parentTask.auditContext?.initiator ?? 'system',
+          initiatorId: parentTask.auditContext?.initiatorId ?? 'agent-delegation',
+          originNodeId: parentTask.auditContext?.originNodeId ?? this.nodeFederation.localNodeId,
+        },
+      },
+    );
+
+    // Propagate validated artifact references into child task context (reference-first, no raw payload copy)
+    const nowIso = new Date().toISOString();
+    for (let i = 0; i < (evaluation.propagatedArtifactRefs ?? []).length; i += 1) {
+      const ref = evaluation.propagatedArtifactRefs![i]!;
+      if (ref.kind === 'artifact' && ref.sha256) {
+        this.stateStore.putContextEntry({
+          id: `ctx_del_${childView.run_id}_${i}`,
+          scope: 'task',
+          tenantId: parentTask.auditContext?.tenantId ?? null,
+          runId: childView.run_id,
+          priority: 100,
+          provenance: {
+            sourceKind: 'artifact_registry',
+            producerId: parentRunId,
+            sourceRunId: parentRunId,
+            createdAt: nowIso,
+            sha256: ref.sha256,
+          },
+          payload: {
+            kind: 'artifact_ref',
+            runId: parentRunId,
+            artifactName: ref.ref,
+            sha256: ref.sha256,
+            summary: `Propagated artifact reference from parent run ${parentRunId}`,
+          },
+        });
+      }
+    }
+
+    return {
+      decision: 'approved',
+      issues: [],
+      envelope_hash: evaluation.envelopeHash,
+      depth: evaluation.nextDepth,
+      child_task: childView,
+    };
+  }
+
+  /**
+   * P14.4 — Persists a scoped context/memory entry (task, agent_local, workflow_shared, or opt-in long_term).
+   */
+  public putScopedContext(entry: ScopedContextEntryRecord): void {
+    if (entry.scope === 'long_term' && !entry.expiresAt) {
+      throw new PolicyViolationError(
+        'invalid_context_entry',
+        'Opt-in long_term memory entries must specify an explicit expiresAt timestamp',
+      );
+    }
+    this.stateStore.putContextEntry(entry);
+  }
+
+  /**
+   * P14.4 — Deletes a scoped context/memory entry within the caller's tenant boundary.
+   */
+  public deleteScopedContext(id: string, tenantId: string | null): boolean {
+    return this.stateStore.deleteContextEntry(id, tenantId);
+  }
+
+  /**
+   * P14.4 — Assembles a bounded, tenant-isolated, provenance-attributed context bundle for a task.
+   */
+  public assembleTaskContext(
+    runId: string,
+    options: {
+      allowLongTermMemory?: boolean;
+      maxEntries?: number;
+      maxTotalBytes?: number;
+      maxEntryBytes?: number;
+      extraEntries?: readonly ScopedContextEntryRecord[];
+      nowMs?: number;
+    } = {},
+  ): AssembledContextSummary {
+    if (!this.executionFabric) {
+      throw new PolicyViolationError(
+        'pro_feature_required',
+        'Bounded scoped context assembly requires the Pro Agent Execution Fabric',
+      );
+    }
+    const task = this.stateStore.getTask(runId);
+    if (!task) {
+      throw new PolicyViolationError('task_not_found', `Task '${runId}' not found`);
+    }
+    const workflowId = task.auditContext?.workflowId ?? undefined;
+    const stored = this.stateStore.listContextEntries({
+      runId,
+      workflowId,
+      includeLongTerm: options.allowLongTermMemory === true,
+    });
+    const combined = [...stored, ...(options.extraEntries ?? [])];
+    return this.executionFabric.assembleContext({
+      entries: combined,
+      tenantId: task.auditContext?.tenantId ?? null,
+      runId,
+      agentId: task.auditContext?.agentId ?? undefined,
+      workflowId,
+      allowLongTermMemory: options.allowLongTermMemory === true,
+      maxEntries: options.maxEntries,
+      maxTotalBytes: options.maxTotalBytes,
+      maxEntryBytes: options.maxEntryBytes,
+      nowMs: options.nowMs,
+    });
   }
 
   public listAgents(options: { enabledOnly?: boolean } = {}): AgentRegistryEntry[] {
@@ -960,6 +1333,7 @@ export class KestrelDockDispatcher {
           }
         : {}),
       ...(task.agentCheckpoint ? { agent_checkpoint: task.agentCheckpoint } : {}),
+      ...(task.agentPlan ? { agent_plan: task.agentPlan } : {}),
     };
   }
 
@@ -3755,6 +4129,63 @@ export class KestrelDockDispatcher {
       const resultSchema = this.registry.getSchema(role.id);
       const extractor = this.resolveExtractor(role);
 
+      // P14.4 — Assemble bounded, tenant-isolated task/agent/workflow context before execution
+      let assembledContextText: string | undefined;
+      if (this.executionFabric && taskRecordForSession) {
+        try {
+          const artifactEntries: ScopedContextEntryRecord[] = allArtifacts
+            .filter((art) => /^[a-f0-9]{64}$/.test(art.sha256))
+            .map((art, idx) => ({
+              id: `ctx_pre_art_${runId}_${idx}`,
+              scope: 'task',
+              tenantId: taskRecordForSession.auditContext?.tenantId ?? null,
+              runId,
+              priority: 50,
+              provenance: {
+                sourceKind: 'artifact_registry',
+                producerId: 'pre_pipeline',
+                sourceRunId: runId,
+                createdAt: new Date().toISOString(),
+                sha256: art.sha256,
+              },
+              payload: {
+                kind: 'artifact_ref',
+                runId,
+                artifactName: art.name,
+                mimeType: art.mimeType,
+                sizeBytes: art.sizeBytes,
+                sha256: art.sha256,
+                summary: `Pre-pipeline artifact '${art.name}' (${art.sizeBytes} bytes)`,
+              },
+            }));
+          const bundle = this.assembleTaskContext(runId, { extraEntries: artifactEntries });
+          if (bundle.entries.length > 0 || bundle.rejected.length > 0) {
+            this.stateStore.appendEvent(runId, 'context_assembled', {
+              bundleHash: bundle.bundleHash,
+              includedEntries: bundle.stats.includedEntries,
+              rejectedEntries: bundle.stats.rejectedEntries,
+              totalBytes: bundle.stats.totalBytes,
+              compacted: bundle.stats.compacted,
+            });
+          }
+          if (bundle.entries.length > 0) {
+            const lines = bundle.entries.map((entry) => {
+              const p = entry.payload;
+              if (p.kind === 'artifact_ref') {
+                return `- [${entry.scope}|artifact_ref] ${p.artifactName} (run=${p.runId}, sha256=${p.sha256.slice(0, 12)}): ${p.summary}`;
+              }
+              if (p.kind === 'structured_summary') {
+                return `- [${entry.scope}|summary] ${p.title}: ${p.summary}`;
+              }
+              return `- [${entry.scope}|state] ${p.key}=${JSON.stringify(p.value)}`;
+            });
+            assembledContextText = `Scoped Context Bundle (hash=${bundle.bundleHash.slice(0, 12)}, bytes=${bundle.stats.totalBytes}):\n${lines.join('\n')}`;
+          }
+        } catch {
+          // Best-effort context assembly must not prevent task execution if optional entries fail.
+        }
+      }
+
       const execCtx: WorkerExecutionContext = {
         runId,
         role,
@@ -3776,6 +4207,7 @@ export class KestrelDockDispatcher {
         deploymentAuthorization,
         taskContract: taskRecordForSession?.taskContract ?? null,
         agentRuntimeSession,
+        ...(assembledContextText ? { assembledContextText } : {}),
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {

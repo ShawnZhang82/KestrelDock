@@ -235,16 +235,19 @@ export class GenericAgentAdapter implements WorkerAdapter {
       ...(options.fallbackFrom ? { fallbackFrom: options.fallbackFrom } : {}),
     });
 
+    const baseUserPrompt = ctx.assembledContextText
+      ? `${frozen.userPrompt}\n\n${ctx.assembledContextText}`
+      : frozen.userPrompt;
     const userContent: string | ChatMessageContentPart[] =
       images.parts.length > 0
         ? [
             {
               type: 'text',
-              text: `${frozen.userPrompt}\n\nAttached local images: ${images.loadedPaths.join(', ')}`,
+              text: `${baseUserPrompt}\n\nAttached local images: ${images.loadedPaths.join(', ')}`,
             },
             ...images.parts,
           ]
-        : frozen.userPrompt;
+        : baseUserPrompt;
 
     const messages: ChatMessage[] = [
       { role: 'system', content: frozen.systemPrompt },
