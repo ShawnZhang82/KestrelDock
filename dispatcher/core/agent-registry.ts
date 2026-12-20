@@ -17,6 +17,9 @@ export const AgentCompatibilitySchema = z.object({
   architectures: z.array(z.string().regex(/^[a-z0-9_]{1,16}$/)).default([]),
 }).strict();
 
+const AGENT_WORKER_REF_RE =
+  /^(?:builtin:(?:pi|pi_worker|generic_agent|tool_worker|hybrid_two_stage)|[a-z][a-z0-9_-]{0,47})$/;
+
 /**
  * Agent metadata intentionally contains no execution grants. Tools, permission
  * tiers, data policy, backend selection and write access remain owned by RoleRegistry.
@@ -29,6 +32,10 @@ export const AgentDefinitionSchema = z.object({
   enabled: z.boolean().default(true),
   description: z.string().max(512).default(''),
   compatibility: AgentCompatibilitySchema.default({}),
+  /** Optional worker preference; must belong to the referenced role's allowed_workers allowlist. */
+  preferred_worker: z.string().regex(AGENT_WORKER_REF_RE).optional(),
+  /** Optional tighten-only network scope; never loosens a local_only role. */
+  network_scope: z.enum(['local_only', 'any']).optional(),
 }).strict();
 
 const AgentRegistryFileV1Schema = z.object({
@@ -467,6 +474,8 @@ export class AgentRegistry {
     enabled?: boolean;
     description?: string;
     compatibility?: { platforms?: ("linux" | "darwin" | "win32")[]; architectures?: string[] };
+    preferred_worker?: string;
+    network_scope?: "local_only" | "any";
   }): AgentRegistryEntry {
     if (input.id.startsWith("builtin:") || input.id.startsWith("role:")) {
       throw new Error(`Agent ID '${input.id}' uses a reserved namespace`);
@@ -475,6 +484,10 @@ export class AgentRegistry {
     const activeExisting = existing ? existing.releases[existing.active_version] : undefined;
     const version = input.version ?? existing?.active_version ?? "1.0.0";
     const owner = input.owner ?? activeExisting?.owner ?? "local";
+    const preferredWorker =
+      input.preferred_worker !== undefined ? input.preferred_worker : activeExisting?.preferred_worker;
+    const networkScope =
+      input.network_scope !== undefined ? input.network_scope : activeExisting?.network_scope;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -483,6 +496,8 @@ export class AgentRegistry {
       enabled: input.enabled ?? activeExisting?.enabled ?? true,
       description: input.description ?? activeExisting?.description ?? "",
       compatibility: input.compatibility ?? activeExisting?.compatibility ?? {},
+      ...(preferredWorker !== undefined ? { preferred_worker: preferredWorker } : {}),
+      ...(networkScope !== undefined ? { network_scope: networkScope } : {}),
     });
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {

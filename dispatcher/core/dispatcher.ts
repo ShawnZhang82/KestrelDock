@@ -161,6 +161,7 @@ import type {
   PlatformProvider,
   PreparedWorkspace,
   ProjectRecord,
+  ResolvedWorkerSelection,
   RoleDefinition,
   RunAuditRecord,
   TaskAuditContext,
@@ -2187,6 +2188,8 @@ export class KestrelDockDispatcher {
     enabled?: boolean;
     description?: string;
     compatibility?: { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] };
+    preferred_worker?: string;
+    network_scope?: 'local_only' | 'any';
   }) {
     return this.agentRegistry.upsertAgent(input);
   }
@@ -3108,17 +3111,29 @@ export class KestrelDockDispatcher {
     });
     validated.request.agent_route_status = agentRouteStatus ?? undefined;
 
-    const adapter = this.adapters.get(role.adapter);
+    const { capability, backend } = this.resolveCapability(role);
+    // Hard guards: verify MCP bindings and resolve allowed worker + tighten-only network policy before queueing
+    this.mcpPool.assertRoleBindingsAllowed(role);
+    const selectedAgent = selectedAgentId
+      ? (selectedAgentVersion
+          ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)
+          : this.agentRegistry.getAgent(selectedAgentId))
+      : undefined;
+    const resolvedWorker = this.workerRegistry.resolveWorkerForRole({
+      role,
+      taskWorker: validated.request.constraints?.worker,
+      taskNetworkScope: validated.request.constraints?.network_scope,
+      agentPreferredWorker: selectedAgent?.preferred_worker,
+      agentNetworkScope: selectedAgent?.network_scope,
+      backendIsLocal: backend?.isLocal,
+    });
+
+    const adapter = this.adapters.get(resolvedWorker.adapterName);
     if (!adapter) {
       throw new Error(
-        `Role '${role.name}' references adapter '${role.adapter}', which is not implemented in this phase`,
+        `Role '${role.name}' resolved adapter '${resolvedWorker.adapterName}', which is not implemented in this phase`,
       );
     }
-
-    const { capability, backend } = this.resolveCapability(role);
-    // Hard guards: verify MCP bindings and external CLI worker policy before queueing
-    this.mcpPool.assertRoleBindingsAllowed(role);
-    this.workerRegistry.assertRoleWorkerAllowed(role);
     const {
       role: canonicalRole,
       agent_route_status: _agentRouteStatus,
@@ -3264,7 +3279,11 @@ export class KestrelDockDispatcher {
       agentRouteStatus,
       decision: 'allowed',
       role: role.name,
-      adapter: role.adapter,
+      adapter: resolvedWorker.adapterName,
+      resolvedWorkerRef: resolvedWorker.workerRef,
+      resolvedWorkerId: resolvedWorker.workerId ?? null,
+      effectiveNetworkPolicy: resolvedWorker.effectiveNetworkPolicy,
+      workerSelectionReason: resolvedWorker.selectionReason,
       permissionTier: role.permission_tier ?? 'read',
       dataPolicy: role.data_policy,
       writeAccess: role.write_access,
@@ -3289,6 +3308,7 @@ export class KestrelDockDispatcher {
             runId,
             role,
             adapter,
+            resolvedWorker,
             request: validated.request,
             workspacePath: validated.workspacePath,
             capability,
@@ -5316,6 +5336,7 @@ export class KestrelDockDispatcher {
     runId: string;
     role: RoleDefinition;
     adapter: WorkerAdapter;
+    resolvedWorker?: ResolvedWorkerSelection;
     request: DispatchRequest;
     workspacePath: string;
     capability?: CapabilityBinding;
@@ -5324,8 +5345,9 @@ export class KestrelDockDispatcher {
     tenantId?: string | null;
     signal: AbortSignal;
   }): Promise<void> {
-    const { runId, role, adapter, request, workspacePath, capability, backend, timeoutMs, tenantId, signal } =
+    const { runId, role, adapter, resolvedWorker, request, workspacePath, capability, backend, timeoutMs, tenantId, signal } =
       params;
+    const effectiveAdapterName = resolvedWorker?.adapterName ?? role.adapter;
     const taskStart = Date.now();
     const existingTask = this.stateStore.getTask(runId);
     const createdMs = existingTask ? Date.parse(existingTask.createdAt) : taskStart;
@@ -5545,6 +5567,7 @@ export class KestrelDockDispatcher {
         taskContract: taskRecordForSession?.taskContract ?? null,
         agentRuntimeSession,
         ...(assembledContextText ? { assembledContextText } : {}),
+        ...(resolvedWorker ? { resolvedWorker } : {}),
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {
@@ -5569,7 +5592,7 @@ export class KestrelDockDispatcher {
         // Fast pre-flight for subprocess pi_worker on thin hubs: avoid spawning `pi` to hang
         // against a dead local inference server when zero-model fallback can respond immediately.
         if (
-          role.adapter === 'pi_worker' &&
+          effectiveAdapterName === 'pi_worker' &&
           role.write_access !== 'isolated_worktree' &&
           backend
         ) {
@@ -5592,7 +5615,7 @@ export class KestrelDockDispatcher {
         // zero-model OOXML synthesizer (for office roles) or deterministic local context handoff
         // (for read-only analysis roles) instead of dead-ending on `worker_error: fetch failed`.
         const canTryZeroModelFallback =
-          role.adapter !== 'tool_worker' &&
+          effectiveAdapterName !== 'tool_worker' &&
           role.write_access !== 'isolated_worktree' &&
           !signal.aborted &&
           !(execErr instanceof PolicyViolationError) &&
@@ -5611,9 +5634,10 @@ export class KestrelDockDispatcher {
           // 2. Optional opt-in runtime fallback (`fallback_on_error: true` on external cli_worker):
           // Triggered ONLY for idempotent non-worktree roles after primary worker retries are exhausted,
           // never for user cancellation, timeout-aborted signals, or PolicyViolationError.
+          const activeWorkerId = resolvedWorker?.workerId ?? role.worker_id;
           const extWorker =
-            role.adapter === 'cli_worker' && role.worker_id
-              ? this.workerRegistry.getWorker(role.worker_id)
+            effectiveAdapterName === 'cli_worker' && activeWorkerId
+              ? this.workerRegistry.getWorker(activeWorkerId)
               : undefined;
           const currentAttempt = this.stateStore.getTask(runId)?.attempts ?? 1;
           const hasRetriesLeft =
@@ -5644,7 +5668,11 @@ export class KestrelDockDispatcher {
             throw execErr;
           }
 
-          assertDataPolicyCompliance(role, fbBackend);
+          const effectiveFallbackRole =
+            resolvedWorker?.effectiveNetworkPolicy === 'local_only'
+              ? { ...role, data_policy: 'local_only' as const }
+              : role;
+          assertDataPolicyCompliance(effectiveFallbackRole, fbBackend);
           const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
           const dispatcherLogLine = `[dispatcher] External worker '${extWorker.id}' failed (${origMsg}); fallback_on_error=true -> falling back to built-in generic_agent.\n`;
           await appendRotatingLog(
@@ -5696,7 +5724,15 @@ export class KestrelDockDispatcher {
         roleConfigHash: role.configHash,
         profileName: this.config.profileName,
         profileConfigHash: this.config.profileConfigHash,
-        adapterName: role.adapter,
+        adapterName: effectiveAdapterName,
+        ...(resolvedWorker
+          ? {
+              resolvedWorkerRef: resolvedWorker.workerRef,
+              resolvedWorkerId: resolvedWorker.workerId ?? null,
+              effectiveNetworkPolicy: resolvedWorker.effectiveNetworkPolicy,
+              workerSelectionReason: resolvedWorker.selectionReason,
+            }
+          : {}),
         capability: role.capability,
         backendName: backend?.name ?? null,
         baseModelId: capability?.model_id ?? null,

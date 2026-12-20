@@ -5,6 +5,7 @@ import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import type { RoleDefinition, RoleGroupDefinition, RoleSource } from './types.js';
+import { normalizeWorkerRef, WORKER_REF_RE } from './worker-registry.js';
 
 const PipelineStepSchema = z.object({
   tool: z.string().min(1),
@@ -24,6 +25,8 @@ export const GroupManifestSchema = z.object({
   default_adapter: z
     .enum(['pi_worker', 'cli_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'])
     .optional(),
+  default_allowed_workers: z.array(z.string().regex(WORKER_REF_RE)).min(1).max(32).optional(),
+  default_worker: z.string().regex(WORKER_REF_RE).optional(),
   default_capability: z.string().min(1).nullable().optional(),
   default_sandbox_profile: z
     .enum(['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net'])
@@ -36,6 +39,8 @@ export const RoleEntrySchema = z.object({
   enabled: z.boolean().default(true),
   adapter: z.enum(['pi_worker', 'cli_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage']),
   worker_id: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional(),
+  allowed_workers: z.array(z.string().regex(WORKER_REF_RE)).min(1).max(32).optional(),
+  default_worker: z.string().regex(WORKER_REF_RE).optional(),
   capability: z.string().min(1).nullable().default(null),
   data_policy: z.enum(['local_only', 'cloud_allowed']).default('local_only'),
   pre_pipeline: z.array(PipelineStepSchema).default([]),
@@ -109,6 +114,7 @@ function buildRoleDefinition(params: {
   entry: z.infer<typeof RoleEntrySchema>;
   source: RoleSource;
   groupEnabled: boolean;
+  groupDef?: RoleGroupDefinition;
 }): { role: RoleDefinition; schema: Record<string, unknown> } {
   const {
     groupId,
@@ -119,9 +125,39 @@ function buildRoleDefinition(params: {
     entry,
     source,
     groupEnabled,
+    groupDef,
   } = params;
 
   const canonicalId = `${groupId}/${roleName}`;
+  const legacyWorkerRef =
+    entry.adapter === 'cli_worker' && entry.worker_id
+      ? entry.worker_id
+      : `builtin:${entry.adapter}`;
+  const inheritGroupWorkers =
+    !entry.allowed_workers &&
+    entry.adapter !== 'tool_worker' &&
+    Boolean(groupDef?.default_allowed_workers?.length);
+  const rawAllowedWorkers = entry.allowed_workers
+    ? entry.allowed_workers.map((w) => normalizeWorkerRef(w))
+    : inheritGroupWorkers
+      ? groupDef!.default_allowed_workers!.map((w) => normalizeWorkerRef(w))
+      : [legacyWorkerRef];
+  const allowedWorkers = Array.from(new Set(rawAllowedWorkers));
+  const defaultWorker = entry.default_worker
+    ? normalizeWorkerRef(entry.default_worker)
+    : inheritGroupWorkers && groupDef?.default_worker
+      ? normalizeWorkerRef(groupDef.default_worker)
+      : entry.allowed_workers
+        ? allowedWorkers[0]!
+        : legacyWorkerRef;
+  if (entry.default_worker && !allowedWorkers.includes(defaultWorker)) {
+    throw new Error(
+      `Role '${canonicalId}' default_worker '${defaultWorker}' must be included in allowed_workers (${allowedWorkers.join(', ')})`,
+    );
+  }
+  if (!allowedWorkers.includes(defaultWorker)) {
+    allowedWorkers.unshift(defaultWorker);
+  }
   const soulPath = resolveFileInRoleOrProject(roleDir, projectRoot, entry.soul);
   if (!fs.existsSync(soulPath)) {
     throw new Error(`Role '${canonicalId}' SOUL file not found: ${soulPath}`);
@@ -188,6 +224,8 @@ function buildRoleDefinition(params: {
     enabled: entry.enabled,
     adapter: entry.adapter,
     worker_id: entry.worker_id,
+    allowed_workers: allowedWorkers,
+    default_worker: defaultWorker,
     capability: entry.capability,
     data_policy: entry.data_policy,
     pre_pipeline: entry.pre_pipeline,
@@ -266,6 +304,8 @@ function scanGroupedRolesDir(params: {
         enabled: parsed.enabled,
         source,
         default_adapter: parsed.default_adapter,
+        default_allowed_workers: parsed.default_allowed_workers?.map((w) => normalizeWorkerRef(w)),
+        default_worker: parsed.default_worker ? normalizeWorkerRef(parsed.default_worker) : undefined,
         default_capability: parsed.default_capability,
         default_sandbox_profile: parsed.default_sandbox_profile,
       };
@@ -316,6 +356,7 @@ function scanGroupedRolesDir(params: {
         entry: parsedRole,
         source,
         groupEnabled: groupDef.enabled,
+        groupDef,
       });
 
       roles.set(canonicalId, role);

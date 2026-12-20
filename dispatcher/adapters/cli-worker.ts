@@ -123,15 +123,33 @@ export class CliWorkerAdapter implements WorkerAdapter {
   }
 
   public async execute(ctx: WorkerExecutionContext): Promise<WorkerExecutionOutput> {
-    this.workerRegistry.assertRoleWorkerAllowed(ctx.role);
-    const worker = this.workerRegistry.getWorker(ctx.role.worker_id!)!;
+    const targetWorkerId = ctx.resolvedWorker?.workerId ?? ctx.role.worker_id;
+    const effectiveNetworkScope =
+      ctx.resolvedWorker?.effectiveNetworkPolicy === 'local_only'
+        ? 'local_only'
+        : ctx.request.constraints?.network_scope;
+    this.workerRegistry.assertRoleWorkerAllowed(
+      ctx.role,
+      targetWorkerId
+        ? {
+            workerRef: targetWorkerId,
+            networkScope: effectiveNetworkScope,
+          }
+        : undefined,
+    );
+    const worker = this.workerRegistry.getWorker(targetWorkerId!)!;
 
     const resolvedBin = resolveExecutable(worker.command);
     if (!resolvedBin) {
       if (worker.fallback_to_builtin && this.fallbackAdapter) {
         const fallbackBackend = ctx.backend ?? ctx.extractorBackend;
         const fallbackCapability = ctx.capability ?? ctx.extractorCapability;
-        if (fallbackBackend && fallbackCapability) {
+        const mustStayLocal =
+          ctx.role.data_policy === 'local_only' ||
+          ctx.resolvedWorker?.effectiveNetworkPolicy === 'local_only' ||
+          ctx.request.constraints?.network_scope === 'local_only';
+        const fallbackNetworkSafe = !mustStayLocal || Boolean(fallbackBackend?.isLocal);
+        if (fallbackBackend && fallbackCapability && fallbackNetworkSafe) {
           const msg = `[cli_worker:${worker.id}] Binary '${worker.command}' not found on PATH; automatically falling back to built-in generic_agent.\n`;
           await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8', {}, buildWorkerLogCallback(ctx));
           ctx.onEvent({

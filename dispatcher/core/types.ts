@@ -271,6 +271,24 @@ export interface PipelineStep {
 
 export type McpTransportType = 'stdio' | 'streamable_http';
 export type McpNetworkPolicy = 'local_only' | 'allow_egress';
+export type WorkerNetworkScope = 'local_only' | 'any';
+export type WorkerSelectionReason =
+  | 'task_constraint'
+  | 'agent_preference'
+  | 'role_default'
+  | 'group_default'
+  | 'role_legacy'
+  | 'network_scope_fallback';
+
+export interface ResolvedWorkerSelection {
+  /** Canonical worker reference: 'builtin:<adapter>' or external worker ID (e.g. 'kimi_code'). */
+  workerRef: string;
+  adapterName: WorkerAdapterName;
+  /** External worker ID when adapterName === 'cli_worker', else undefined. */
+  workerId?: string;
+  effectiveNetworkPolicy: McpNetworkPolicy;
+  selectionReason: WorkerSelectionReason;
+}
 export type WorkerPromptMode = 'arg' | 'stdin';
 export type WorkerOutputMode = 'text' | 'claude_json' | 'codex_jsonl';
 
@@ -357,6 +375,8 @@ export interface RoleGroupDefinition {
   enabled: boolean;
   source: RoleSource;
   default_adapter?: WorkerAdapterName;
+  default_allowed_workers?: string[];
+  default_worker?: string;
   default_capability?: string | null;
   default_sandbox_profile?: SandboxProfile;
 }
@@ -371,6 +391,10 @@ export interface RoleDefinition {
   enabled: boolean;
   adapter: WorkerAdapterName;
   worker_id?: string;
+  /** P20: Explicit or normalized allowlist of worker refs permitted for this role. */
+  allowed_workers?: string[];
+  /** P20: Default worker ref from allowed_workers when no task/agent override is given. */
+  default_worker?: string;
   capability: string | null;
   data_policy: DataPolicy;
   pre_pipeline: PipelineStep[];
@@ -452,6 +476,8 @@ export interface DispatchRequest {
     max_findings?: number;
     focus?: string;
     notes?: string;
+    worker?: string;
+    network_scope?: WorkerNetworkScope;
   };
   timeout_seconds?: number;
   wait_seconds?: number;
@@ -720,6 +746,8 @@ export interface WorkerExecutionContext {
   taskContract?: PersistedTaskContractRecord | null;
   agentRuntimeSession?: AgentRuntimeSessionHook;
   assembledContextText?: string;
+  /** P20: Pre-queue resolved worker & network policy binding for this run. */
+  resolvedWorker?: ResolvedWorkerSelection;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;
@@ -827,6 +855,10 @@ export interface RunAuditRecord {
   profileName: string;
   profileConfigHash: string;
   adapterName: WorkerAdapterName;
+  resolvedWorkerRef?: string;
+  resolvedWorkerId?: string | null;
+  effectiveNetworkPolicy?: McpNetworkPolicy;
+  workerSelectionReason?: WorkerSelectionReason;
   capability: string | null;
   backendName: string | null;
   baseModelId: string | null;

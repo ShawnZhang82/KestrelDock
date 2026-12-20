@@ -1458,7 +1458,7 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ## 11b. P20 — Per-Role Multi-Worker Execution & Network-Scoped Routing
 
-**Status:** `Not started` (Design & code feasibility verified 2026-12-20).
+**Status:** `In progress` (P20.1, P20.2 & core P20.5 security/regression tests completed 2026-12-20; P20.3–P20.4 remaining).
 
 **Goal:** Allow a single Role (e.g. `coding/writer`, `coding/reviewer`, `copywriting/drafter`) to authorize multiple execution Workers — mixing `local_only` Workers (such as `pi` on local oMLX) and `allow_egress` external CLI Workers (such as `kimi_code`, `claude_code`, `codex`) — without duplicating `SOUL.md` / tool permissions across dozens of Roles, while strictly preserving `Role.data_policy` as the non-negotiable security ceiling.
 
@@ -1494,8 +1494,8 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ### Work Items
 
-- [ ] **P20.1 Schema & Policy Foundation:** add `allowed_workers` / `default_worker` to `RoleEntrySchema` & `GroupManifestSchema`, extend `WorkerRegistry.assertRoleWorkerAllowed()` to validate candidate workers against `Role.data_policy` and task `network_scope`, and add `constraints.worker` / `constraints.network_scope` allowlist validation in `policy.ts`.
-- [ ] **P20.2 Dispatcher, Adapter & Agent Integration:** implement `Dispatcher.resolveWorkerForRun()`, update `CliWorkerAdapter` and fallback logic to use `ctx.resolvedWorkerId` with tighten-only network-scope enforcement, persist resolved worker metadata in SQLite/audit logs, and add optional `preferred_worker` / `network_scope` to `AgentDefinitionSchema`.
+- [x] **P20.1 Schema & Policy Foundation:** add `allowed_workers` / `default_worker` to `RoleEntrySchema` & `GroupManifestSchema`, extend `WorkerRegistry.assertRoleWorkerAllowed()` to validate candidate workers against `Role.data_policy` and task `network_scope`, and add `constraints.worker` / `constraints.network_scope` allowlist validation in `policy.ts`.
+- [x] **P20.2 Dispatcher, Adapter & Agent Integration:** implement `Dispatcher.resolveWorkerForRun()`, update `CliWorkerAdapter` and fallback logic to use `ctx.resolvedWorkerId` with tighten-only network-scope enforcement, persist resolved worker metadata in SQLite/audit logs, and add optional `preferred_worker` / `network_scope` to `AgentDefinitionSchema`.
 - [ ] **P20.3 Fleet Capability & Placement Wiring:** expose per-role eligible workers and `effective_network_policy` in `AgentCapabilityProfile` and P13.7 `NodeCapabilitySnapshot` so multi-node placement matches worker availability (e.g. routing `kimi_code` to `mac-m5`).
 - [ ] **P20.4 Bulk Binding CLI & Web Dashboard UX:** add `kdk worker bind <worker_id> --role <id> | --group <id> [--default]` CLI command, REST endpoints for batch worker-to-role/group binding, and Dashboard **Workers → Apply to Roles/Groups** + per-Role multi-worker allowlist editor + Quick Dispatch worker/network-scope selector.
 - [ ] **P20.5 Security & Regression Tests:** add unit & integration tests (promoted into `SECURITY_TEST_FILES`) covering local+egress coexistence on `cloud_allowed` roles, hard rejection of `allow_egress` workers on `local_only` roles, `constraints.network_scope: 'local_only'` tightening, non-allowlisted worker rejection, network-safe fallback, and legacy single-`adapter`/`worker_id` backward compatibility.

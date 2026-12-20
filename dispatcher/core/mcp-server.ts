@@ -853,6 +853,17 @@ export function buildMcpToolDefinitions(
               max_findings: { type: 'integer', minimum: 1 },
               focus: { type: 'string' },
               notes: { type: 'string' },
+              worker: {
+                type: 'string',
+                description:
+                  'Optional worker reference from the role allowed_workers allowlist (e.g. "builtin:pi_worker" or "kimi_code").',
+              },
+              network_scope: {
+                type: 'string',
+                enum: ['local_only', 'any'],
+                description:
+                  'Optional tighten-only network scope ("local_only" forces a local-only worker; never loosens a local_only role).',
+              },
             },
           },
           timeout_seconds: {

@@ -11,13 +11,84 @@ import { PolicyViolationError } from './policy.js';
 import type {
   ExternalWorkerConfig,
   McpNetworkPolicy,
+  ResolvedWorkerSelection,
   RoleDefinition,
+  WorkerAdapterName,
+  WorkerNetworkScope,
   WorkerOutputMode,
   WorkerPromptMode,
+  WorkerSelectionReason,
 } from './types.js';
 
 const execFileAsync = promisify(execFile);
 const WORKER_ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+export const WORKER_REF_RE =
+  /^(?:builtin:(?:pi|pi_worker|generic_agent|tool_worker|hybrid_two_stage)|[a-z][a-z0-9_-]{0,47})$/;
+
+const BUILTIN_WORKER_ADAPTER_MAP: Readonly<Record<string, WorkerAdapterName>> = {
+  'builtin:pi': 'pi_worker',
+  'builtin:pi_worker': 'pi_worker',
+  'builtin:generic_agent': 'generic_agent',
+  'builtin:tool_worker': 'tool_worker',
+  'builtin:hybrid_two_stage': 'hybrid_two_stage',
+};
+
+export function normalizeWorkerRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (trimmed === 'builtin:pi') return 'builtin:pi_worker';
+  return trimmed;
+}
+
+export function parseWorkerRef(
+  ref: string,
+):
+  | { kind: 'builtin'; adapterName: WorkerAdapterName; canonicalRef: string }
+  | { kind: 'external'; adapterName: 'cli_worker'; workerId: string; canonicalRef: string } {
+  const canonical = normalizeWorkerRef(ref);
+  const builtinAdapter = BUILTIN_WORKER_ADAPTER_MAP[canonical];
+  if (builtinAdapter) {
+    return {
+      kind: 'builtin',
+      adapterName: builtinAdapter,
+      canonicalRef: `builtin:${builtinAdapter}`,
+    };
+  }
+  if (WORKER_ID_RE.test(canonical)) {
+    return {
+      kind: 'external',
+      adapterName: 'cli_worker',
+      workerId: canonical,
+      canonicalRef: canonical,
+    };
+  }
+  throw new PolicyViolationError(
+    'invalid_worker_ref',
+    `Invalid worker reference '${ref}'. Expected 'builtin:<adapter>' or an external worker ID.`,
+  );
+}
+
+export function getRoleAllowedWorkers(role: RoleDefinition): string[] {
+  if (role.allowed_workers && role.allowed_workers.length > 0) {
+    return Array.from(new Set(role.allowed_workers.map((w) => normalizeWorkerRef(w))));
+  }
+  if (role.adapter === 'cli_worker' && role.worker_id) {
+    return [role.worker_id];
+  }
+  return [`builtin:${role.adapter}`];
+}
+
+export function getRoleDefaultWorkerRef(role: RoleDefinition): string {
+  if (role.default_worker) {
+    return normalizeWorkerRef(role.default_worker);
+  }
+  if (role.adapter === 'cli_worker' && role.worker_id) {
+    return role.worker_id;
+  }
+  if (role.allowed_workers && role.allowed_workers.length > 0) {
+    return normalizeWorkerRef(role.allowed_workers[0]!);
+  }
+  return `builtin:${role.adapter}`;
+}
 
 export const ExternalWorkerConfigSchema = z.object({
   id: z.string().regex(WORKER_ID_RE).optional(),
@@ -372,7 +443,58 @@ export class WorkerRegistry {
     return { removed: true };
   }
 
-  public assertRoleWorkerAllowed(role: RoleDefinition): void {
+  public assertRoleWorkerAllowed(
+    role: RoleDefinition,
+    options?: {
+      workerRef?: string;
+      networkScope?: WorkerNetworkScope;
+      backendIsLocal?: boolean;
+    },
+  ): void {
+    const mustBeLocalOnly =
+      role.data_policy === 'local_only' || options?.networkScope === 'local_only';
+
+    if (options?.workerRef !== undefined) {
+      const parsed = parseWorkerRef(options.workerRef);
+      const allowlist = getRoleAllowedWorkers(role);
+      if (!allowlist.includes(parsed.canonicalRef)) {
+        throw new PolicyViolationError(
+          'worker_not_allowed',
+          `Worker '${parsed.canonicalRef}' is not in role '${role.id}' allowed_workers (${allowlist.join(', ')}).`,
+          ['constraints.worker'],
+        );
+      }
+      if (parsed.kind === 'builtin') {
+        if (mustBeLocalOnly && options.backendIsLocal === false) {
+          throw new PolicyViolationError(
+            'data_policy_violation',
+            `Role '${role.id}' requires local_only execution and cannot use non-local backend with '${parsed.canonicalRef}'.`,
+          );
+        }
+        return;
+      }
+      const worker = this.getWorker(parsed.workerId);
+      if (!worker) {
+        throw new PolicyViolationError(
+          'worker_not_found',
+          `Role '${role.id}' references unknown external worker '${parsed.workerId}'. Configure it via \`kdk worker add ${parsed.workerId}\` or the Web Dashboard.`,
+        );
+      }
+      if (!worker.enabled) {
+        throw new PolicyViolationError(
+          'worker_disabled',
+          `Role '${role.id}' references disabled external worker '${parsed.workerId}'. Enable it via \`kdk worker enable ${parsed.workerId}\`.`,
+        );
+      }
+      if (mustBeLocalOnly && worker.network_policy !== 'local_only') {
+        throw new PolicyViolationError(
+          'data_policy_violation',
+          `Role '${role.id}' enforces local_only execution and cannot run external worker '${worker.id}' (network_policy='${worker.network_policy}').`,
+        );
+      }
+      return;
+    }
+
     if (role.adapter !== 'cli_worker') return;
     if (!role.worker_id) {
       throw new PolicyViolationError(
@@ -393,12 +515,120 @@ export class WorkerRegistry {
         `Role '${role.id}' references disabled external worker '${role.worker_id}'. Enable it via \`kdk worker enable ${role.worker_id}\`.`,
       );
     }
-    if (role.data_policy === 'local_only' && worker.network_policy !== 'local_only') {
+    if (mustBeLocalOnly && worker.network_policy !== 'local_only') {
       throw new PolicyViolationError(
         'data_policy_violation',
         `Role '${role.id}' enforces data_policy='local_only' and cannot run external worker '${worker.id}' (network_policy='${worker.network_policy}'). Switch the role to data_policy='cloud_allowed' or configure a local_only worker.`,
       );
     }
+  }
+
+  public getWorkerEffectiveNetworkPolicy(
+    workerRef: string,
+    backendIsLocal?: boolean,
+  ): McpNetworkPolicy | null {
+    const parsed = parseWorkerRef(workerRef);
+    if (parsed.kind === 'builtin') {
+      return backendIsLocal === false ? 'allow_egress' : 'local_only';
+    }
+    const worker = this.getWorker(parsed.workerId);
+    if (!worker || !worker.enabled) return null;
+    return worker.network_policy;
+  }
+
+  public resolveWorkerForRole(params: {
+    role: RoleDefinition;
+    taskWorker?: string;
+    taskNetworkScope?: WorkerNetworkScope;
+    agentPreferredWorker?: string;
+    agentNetworkScope?: WorkerNetworkScope;
+    backendIsLocal?: boolean;
+  }): ResolvedWorkerSelection {
+    const {
+      role,
+      taskWorker,
+      taskNetworkScope,
+      agentPreferredWorker,
+      agentNetworkScope,
+      backendIsLocal,
+    } = params;
+
+    // Tighten-only network scope: role=local_only can never be loosened by task or agent.
+    const effectiveNetworkScope: WorkerNetworkScope =
+      role.data_policy === 'local_only' ||
+      agentNetworkScope === 'local_only' ||
+      taskNetworkScope === 'local_only'
+        ? 'local_only'
+        : 'any';
+
+    let candidateRef: string;
+    let selectionReason: WorkerSelectionReason;
+    let explicitPin = false;
+
+    if (taskWorker !== undefined) {
+      candidateRef = normalizeWorkerRef(taskWorker);
+      selectionReason = 'task_constraint';
+      explicitPin = true;
+    } else if (agentPreferredWorker !== undefined) {
+      candidateRef = normalizeWorkerRef(agentPreferredWorker);
+      selectionReason = 'agent_preference';
+      explicitPin = true;
+    } else if (role.default_worker !== undefined) {
+      candidateRef = normalizeWorkerRef(role.default_worker);
+      selectionReason = 'role_default';
+    } else {
+      candidateRef = getRoleDefaultWorkerRef(role);
+      selectionReason = 'role_legacy';
+    }
+
+    // Legacy single-worker check when role uses cli_worker without worker_id or allowed_workers
+    if (
+      !explicitPin &&
+      !role.allowed_workers?.length &&
+      role.adapter === 'cli_worker' &&
+      !role.worker_id
+    ) {
+      this.assertRoleWorkerAllowed(role);
+    }
+
+    // If caller/agent tightened network_scope to local_only without pinning a specific worker,
+    // and the role's default worker is allow_egress, auto-select the first compliant local_only
+    // worker from role.allowed_workers.
+    if (!explicitPin && effectiveNetworkScope === 'local_only') {
+      const defaultNet = this.getWorkerEffectiveNetworkPolicy(candidateRef, backendIsLocal);
+      if (defaultNet !== 'local_only') {
+        const allowlist = getRoleAllowedWorkers(role);
+        const compliant = allowlist.find(
+          (ref) => this.getWorkerEffectiveNetworkPolicy(ref, backendIsLocal) === 'local_only',
+        );
+        if (compliant) {
+          candidateRef = compliant;
+          selectionReason = 'network_scope_fallback';
+        }
+      }
+    }
+
+    this.assertRoleWorkerAllowed(role, {
+      workerRef: candidateRef,
+      networkScope: effectiveNetworkScope,
+      backendIsLocal,
+    });
+
+    const parsed = parseWorkerRef(candidateRef);
+    const effectiveNetworkPolicy: McpNetworkPolicy =
+      parsed.kind === 'builtin'
+        ? backendIsLocal === false
+          ? 'allow_egress'
+          : 'local_only'
+        : this.getWorker(parsed.workerId)!.network_policy;
+
+    return {
+      workerRef: parsed.canonicalRef,
+      adapterName: parsed.adapterName,
+      ...(parsed.kind === 'external' ? { workerId: parsed.workerId } : {}),
+      effectiveNetworkPolicy,
+      selectionReason,
+    };
   }
 
   public async testWorker(id: string): Promise<ExternalWorkerTestResult> {

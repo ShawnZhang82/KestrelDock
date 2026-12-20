@@ -228,7 +228,9 @@ const ALLOWED_INPUT_FIELDS = new Set([
   'extra',
 ]);
 
-const ALLOWED_CONSTRAINT_FIELDS = new Set(['max_findings', 'focus', 'notes']);
+const ALLOWED_CONSTRAINT_FIELDS = new Set(['max_findings', 'focus', 'notes', 'worker', 'network_scope']);
+const CONSTRAINT_WORKER_REF_RE =
+  /^(?:builtin:(?:pi|pi_worker|generic_agent|tool_worker|hybrid_two_stage)|[a-z][a-z0-9_-]{0,47})$/;
 
 const FORBIDDEN_OVERRIDE_KEYS = new Set([
   'systemprompt',
@@ -647,10 +649,31 @@ export function validateDispatchRequest(
         unknownConstraintFields,
       );
     }
+    if (c['worker'] !== undefined) {
+      if (typeof c['worker'] !== 'string' || !CONSTRAINT_WORKER_REF_RE.test(c['worker'].trim())) {
+        throw new PolicyViolationError(
+          'invalid_request',
+          'Field "constraints.worker" must be a valid worker reference (e.g. "builtin:pi_worker" or an external worker ID)',
+        );
+      }
+    }
+    if (c['network_scope'] !== undefined) {
+      if (c['network_scope'] !== 'local_only' && c['network_scope'] !== 'any') {
+        throw new PolicyViolationError(
+          'invalid_request',
+          'Field "constraints.network_scope" must be "local_only" or "any"',
+        );
+      }
+    }
     validatedConstraints = {
       max_findings: typeof c['max_findings'] === 'number' ? c['max_findings'] : undefined,
       focus: typeof c['focus'] === 'string' ? c['focus'] : undefined,
       notes: typeof c['notes'] === 'string' ? c['notes'] : undefined,
+      worker: typeof c['worker'] === 'string' ? c['worker'].trim() : undefined,
+      network_scope:
+        c['network_scope'] === 'local_only' || c['network_scope'] === 'any'
+          ? c['network_scope']
+          : undefined,
     };
   }
 
