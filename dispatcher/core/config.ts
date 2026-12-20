@@ -405,7 +405,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
     ...(profile.concurrency ?? {}),
   };
 
-  const envDataDir = process.env['KESTRELDOCK_DATA_DIR']?.trim();
+  const envDataDir = (process.env['KESTRELDOCK_DATA_DIR'] ?? process.env['KDK_HOME'])?.trim();
   const userDataDir = envDataDir
     ? resolveConfiguredPath(projectRoot, envDataDir)
     : resolveConfiguredPath(projectRoot, base.paths.user_data_dir);
@@ -464,28 +464,40 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
       rolesRegistry: resolveConfiguredPath(projectRoot, base.paths.roles_registry),
       userRolesDir: path.resolve(
         process.env['KESTRELDOCK_USER_ROLES_DIR'] ??
-          path.join(os.homedir(), '.kestreldock', 'roles'),
+          (envDataDir
+            ? path.join(userDataDir, 'roles')
+            : path.join(os.homedir(), '.kestreldock', 'roles')),
       ),
       mcpServersFile: path.resolve(
         process.env['KESTRELDOCK_MCP_SERVERS_FILE'] ??
-          path.join(os.homedir(), '.kestreldock', 'mcp_servers.yaml'),
+          (envDataDir
+            ? path.join(userDataDir, 'mcp_servers.yaml')
+            : path.join(os.homedir(), '.kestreldock', 'mcp_servers.yaml')),
       ),
       workersFile: path.resolve(
         process.env['KESTRELDOCK_WORKERS_FILE'] ??
-          path.join(os.homedir(), '.kestreldock', 'workers.yaml'),
+          (envDataDir
+            ? path.join(userDataDir, 'workers.yaml')
+            : path.join(os.homedir(), '.kestreldock', 'workers.yaml')),
       ),
       backendsFile,
       nodesFile: path.resolve(
         process.env['KESTRELDOCK_NODES_FILE'] ??
-          path.join(os.homedir(), '.kestreldock', 'nodes.yaml'),
+          (envDataDir
+            ? path.join(userDataDir, 'nodes.yaml')
+            : path.join(os.homedir(), '.kestreldock', 'nodes.yaml')),
       ),
       gatewayFile: path.resolve(
         process.env['KESTRELDOCK_GATEWAY_FILE'] ??
-          path.join(os.homedir(), '.kestreldock', 'gateway.yaml'),
+          (envDataDir
+            ? path.join(userDataDir, 'gateway.yaml')
+            : path.join(os.homedir(), '.kestreldock', 'gateway.yaml')),
       ),
       customToolsDir: path.resolve(
         process.env['KESTRELDOCK_TOOLS_DIR'] ??
-          path.join(os.homedir(), '.kestreldock', 'tools'),
+          (envDataDir
+            ? path.join(userDataDir, 'tools')
+            : path.join(os.homedir(), '.kestreldock', 'tools')),
       ),
       sqliteDb: envDataDir
         ? path.join(userDataDir, 'runs', 'state.sqlite')

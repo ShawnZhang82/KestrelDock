@@ -251,7 +251,7 @@ Global options:
 }
 
 async function cmdStatus(dispatcher: KestrelDockDispatcher, asJson: boolean): Promise<void> {
-  await dispatcher.init();
+  await dispatcher.init({ recoverOrphaned: false });
   const status = await dispatcher.getStatus();
   if (asJson) {
     console.log(JSON.stringify(status, null, 2));
@@ -859,7 +859,7 @@ async function cmdNode(
   const sub = positionals[0] ?? 'list';
   switch (sub) {
     case 'list': {
-      await dispatcher.init();
+      await dispatcher.init({ recoverOrphaned: false });
       const res = await dispatcher.listNodes({ forceRefresh: true });
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));

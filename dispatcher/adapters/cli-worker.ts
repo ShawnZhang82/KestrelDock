@@ -232,8 +232,11 @@ export class CliWorkerAdapter implements WorkerAdapter {
     }
 
     let logStream: ReturnType<typeof createRotatingLogStream> | undefined;
+    const MAX_CLI_OUTPUT_BUFFER_BYTES = 16 * 1024 * 1024;
     let stdoutBuf = '';
+    let stdoutBytes = 0;
     let stderrBuf = '';
+    let stderrBytes = 0;
 
     try {
       ctx.onEvent({
@@ -280,13 +283,21 @@ export class CliWorkerAdapter implements WorkerAdapter {
 
         child.stdout.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
-          stdoutBuf += text;
+          if (stdoutBytes < MAX_CLI_OUTPUT_BUFFER_BYTES) {
+            const remaining = MAX_CLI_OUTPUT_BUFFER_BYTES - stdoutBytes;
+            stdoutBuf += chunk.length <= remaining ? text : chunk.subarray(0, remaining).toString('utf8');
+            stdoutBytes += Math.min(chunk.length, remaining);
+          }
           writeLogChunkWithBackpressure(activeLogStream, child.stdout, text);
         });
 
         child.stderr.on('data', (chunk: Buffer) => {
           const text = chunk.toString('utf8');
-          stderrBuf += text;
+          if (stderrBytes < MAX_CLI_OUTPUT_BUFFER_BYTES) {
+            const remaining = MAX_CLI_OUTPUT_BUFFER_BYTES - stderrBytes;
+            stderrBuf += chunk.length <= remaining ? text : chunk.subarray(0, remaining).toString('utf8');
+            stderrBytes += Math.min(chunk.length, remaining);
+          }
           writeLogChunkWithBackpressure(activeLogStream, child.stderr, `[stderr] ${text}`);
         });
 

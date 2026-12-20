@@ -615,6 +615,7 @@ export interface NodeResourceProfile {
   memory: {
     total_bytes: number | null;
     free_bytes: number | null;
+    available_bytes?: number | null;
     used_bytes: number | null;
     used_percent: number | null;
   };

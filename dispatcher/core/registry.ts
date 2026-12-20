@@ -323,9 +323,25 @@ function scanGroupedRolesDir(params: {
             groupDef.default_allowed_workers &&
             groupDef.default_allowed_workers.length > 0
           ) {
-            const nextAllowed = Array.from(new Set(groupDef.default_allowed_workers));
-            const nextDefault =
-              groupDef.default_worker && nextAllowed.includes(groupDef.default_worker)
+            const roleBuiltinRef = `builtin:${existingRole.adapter}`;
+            const hasSpecializedAdapter = Boolean(
+              groupDef.default_adapter && existingRole.adapter !== groupDef.default_adapter,
+            );
+            const nextAllowed = hasSpecializedAdapter
+              ? Array.from(
+                  new Set([
+                    roleBuiltinRef,
+                    ...groupDef.default_allowed_workers.filter((w) => !w.startsWith('builtin:')),
+                  ]),
+                )
+              : Array.from(new Set(groupDef.default_allowed_workers));
+            const nextDefault = hasSpecializedAdapter
+              ? groupDef.default_worker &&
+                !groupDef.default_worker.startsWith('builtin:') &&
+                nextAllowed.includes(groupDef.default_worker)
+                ? groupDef.default_worker
+                : roleBuiltinRef
+              : groupDef.default_worker && nextAllowed.includes(groupDef.default_worker)
                 ? groupDef.default_worker
                 : nextAllowed[0]!;
             updatedRole = {

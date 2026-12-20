@@ -1450,10 +1450,16 @@ export class StateStore {
     if (patch.errorCode !== undefined) {
       sets.push('error_code = ?');
       params.push(patch.errorCode);
+    } else if (nextStatus === 'succeeded') {
+      sets.push('error_code = ?');
+      params.push(null);
     }
     if (patch.errorMessage !== undefined) {
       sets.push('error_message = ?');
       params.push(patch.errorMessage === null ? null : redactSensitiveText(patch.errorMessage));
+    } else if (nextStatus === 'succeeded') {
+      sets.push('error_message = ?');
+      params.push(null);
     }
     if (patch.audit !== undefined) {
       sets.push('audit_json = ?');

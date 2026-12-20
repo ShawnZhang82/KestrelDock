@@ -2465,6 +2465,13 @@ export class KestrelDockWebServer {
             enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : true,
             adapter,
             worker_id: workerId,
+            allowed_workers: Array.isArray(body['allowed_workers'])
+              ? body['allowed_workers'].map((w) => String(w).trim()).filter(Boolean)
+              : undefined,
+            default_worker:
+              typeof body['default_worker'] === 'string' && body['default_worker'].trim()
+                ? body['default_worker'].trim()
+                : undefined,
             capability:
               body['capability'] === null || body['capability'] === ''
                 ? null

@@ -44,6 +44,8 @@ export interface SaveRoleInput {
   enabled?: boolean;
   adapter: WorkerAdapterName;
   worker_id?: string;
+  allowed_workers?: string[];
+  default_worker?: string;
   capability: string | null;
   data_policy?: DataPolicy;
   pre_pipeline?: Array<{ tool: string; args?: Record<string, unknown> }>;
@@ -208,6 +210,20 @@ export class RoleManager {
       adapter: input.adapter,
       ...(input.adapter === 'cli_worker' && (input.worker_id ?? existingRole?.worker_id)
         ? { worker_id: input.worker_id ?? existingRole?.worker_id }
+        : {}),
+      ...((input.allowed_workers ?? existingRole?.allowed_workers)?.length
+        ? {
+            allowed_workers: Array.from(
+              new Set(
+                (input.allowed_workers ?? existingRole?.allowed_workers ?? []).map((w) =>
+                  normalizeWorkerRef(w),
+                ),
+              ),
+            ),
+          }
+        : {}),
+      ...(input.default_worker ?? existingRole?.default_worker
+        ? { default_worker: normalizeWorkerRef((input.default_worker ?? existingRole?.default_worker)!) }
         : {}),
       capability: input.capability,
       data_policy: input.data_policy ?? existingRole?.data_policy ?? 'local_only',

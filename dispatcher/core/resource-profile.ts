@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import type {
   NodeDeviceInfo,
@@ -26,6 +28,7 @@ export interface NodeResourceProfileSystem {
   hostname: string;
   totalMemoryBytes: number;
   freeMemoryBytes: number;
+  availableMemoryBytes?: number | null;
   loadAverage: number[] | null;
 }
 
@@ -50,15 +53,65 @@ function sanitizeCounter(value: number): number {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
+/**
+ * Parses macOS `vm_stat` output to compute reclaimable + free memory bytes.
+ * macOS `os.freemem()` excludes inactive/speculative/purgeable pages and
+ * routinely reports 98-99% used on idle Apple Silicon machines.
+ */
+export function parseMacOsVmStatAvailableBytes(stdout: string): number | null {
+  const pageSizeMatch = stdout.match(/page size of (\d+) bytes/i);
+  const pageSize = pageSizeMatch ? Number.parseInt(pageSizeMatch[1]!, 10) : 16384;
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return null;
+
+  const readPages = (label: string): number => {
+    const m = stdout.match(new RegExp(`${label}:\\s+(\\d+)\\.?`, 'i'));
+    return m ? Number.parseInt(m[1]!, 10) : 0;
+  };
+
+  const freePages = readPages('Pages free');
+  const inactivePages = readPages('Pages inactive');
+  const speculativePages = readPages('Pages speculative');
+  const purgeablePages = readPages('Pages purgeable');
+  const totalAvailablePages = freePages + inactivePages + speculativePages + purgeablePages;
+  if (totalAvailablePages <= 0) return null;
+  return totalAvailablePages * pageSize;
+}
+
+function readAvailableMemoryBytes(platform: NodeJS.Platform, fallbackFreeBytes: number): number {
+  if (platform === 'linux') {
+    try {
+      const meminfo = fs.readFileSync('/proc/meminfo', 'utf8');
+      const match = meminfo.match(/^MemAvailable:\s+(\d+)\s+kB/m);
+      if (match) {
+        const kb = Number.parseInt(match[1]!, 10);
+        if (Number.isFinite(kb) && kb >= 0) return kb * 1024;
+      }
+    } catch {
+      // fall through to os.freemem()
+    }
+  } else if (platform === 'darwin') {
+    try {
+      const stdout = execFileSync('vm_stat', [], { timeout: 1000, encoding: 'utf8' });
+      const parsed = parseMacOsVmStatAvailableBytes(stdout);
+      if (parsed !== null) return parsed;
+    } catch {
+      // fall through to os.freemem()
+    }
+  }
+  return fallbackFreeBytes;
+}
+
 function readSystem(): NodeResourceProfileSystem {
   const platform = process.platform;
+  const freeMemoryBytes = os.freemem();
   return {
     platform,
     arch: process.arch,
     release: os.release(),
     hostname: os.hostname(),
     totalMemoryBytes: os.totalmem(),
-    freeMemoryBytes: os.freemem(),
+    freeMemoryBytes,
+    availableMemoryBytes: readAvailableMemoryBytes(platform, freeMemoryBytes),
     // Windows reports [0, 0, 0], which is not a meaningful load average.
     loadAverage: platform === 'win32' ? null : os.loadavg(),
   };
@@ -79,8 +132,14 @@ export function buildNodeResourceProfile(
   const freeMemoryBytes = totalMemoryBytes !== null
     && finiteNonNegative(system.freeMemoryBytes)
     ? Math.min(totalMemoryBytes, Math.round(system.freeMemoryBytes)) : null;
-  const usedMemoryBytes = totalMemoryBytes !== null && freeMemoryBytes !== null
-    ? totalMemoryBytes - freeMemoryBytes : null;
+  const rawAvailable = system.availableMemoryBytes !== undefined && system.availableMemoryBytes !== null
+    ? system.availableMemoryBytes
+    : system.freeMemoryBytes;
+  const availableMemoryBytes = totalMemoryBytes !== null
+    && finiteNonNegative(rawAvailable)
+    ? Math.min(totalMemoryBytes, Math.round(rawAvailable)) : null;
+  const usedMemoryBytes = totalMemoryBytes !== null && availableMemoryBytes !== null
+    ? totalMemoryBytes - availableMemoryBytes : null;
   const usedMemoryPercent = totalMemoryBytes !== null && usedMemoryBytes !== null
     ? Math.round((usedMemoryBytes / totalMemoryBytes) * 1000) / 10 : null;
 
@@ -147,6 +206,7 @@ export function buildNodeResourceProfile(
     memory: {
       total_bytes: totalMemoryBytes,
       free_bytes: freeMemoryBytes,
+      available_bytes: availableMemoryBytes,
       used_bytes: usedMemoryBytes,
       used_percent: usedMemoryPercent,
     },

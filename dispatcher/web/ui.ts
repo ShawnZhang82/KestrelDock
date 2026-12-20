@@ -3238,6 +3238,7 @@ export function renderDashboardHtml(): string {
         fetchMcpServers();
       } else if (mode === 'workers') {
         fetchWorkers();
+        fetchGroups();
       } else if (mode === 'backends') {
         fetchBackends(false);
       } else if (mode === 'storage') {

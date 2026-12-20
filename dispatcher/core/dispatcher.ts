@@ -751,7 +751,40 @@ export class KestrelDockDispatcher {
     };
   }
 
-  public async init(): Promise<{
+  private isOtherLiveDispatcherRunning(pidFilePath: string): boolean {
+    try {
+      if (!fs.existsSync(pidFilePath)) return false;
+      const raw = fs.readFileSync(pidFilePath, 'utf8').trim();
+      const recordedPid = Number.parseInt(raw, 10);
+      if (!Number.isSafeInteger(recordedPid) || recordedPid <= 1 || recordedPid === process.pid) {
+        return false;
+      }
+      process.kill(recordedPid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private claimDispatcherPidFile(pidFilePath: string): void {
+    try {
+      fs.mkdirSync(path.dirname(pidFilePath), { recursive: true });
+      fs.writeFileSync(pidFilePath, `${process.pid}\n`, 'utf8');
+      process.once('exit', () => {
+        try {
+          if (fs.existsSync(pidFilePath) && fs.readFileSync(pidFilePath, 'utf8').trim() === String(process.pid)) {
+            fs.unlinkSync(pidFilePath);
+          }
+        } catch {
+          // best-effort cleanup
+        }
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  public async init(options: { recoverOrphaned?: boolean } = {}): Promise<{
     recoveredRunIds: string[];
     recoveredWorkflows: number;
     eventMirrors: ReturnType<StateStore['reconcileEventMirrors']>;
@@ -759,14 +792,23 @@ export class KestrelDockDispatcher {
     // SQLite is the authoritative event journal. Repair JSONL mirrors before
     // task recovery appends more records, so old crash/IO gaps cannot persist.
     const eventMirrors = this.stateStore.reconcileEventMirrors();
-    this.recoveredRunIds = await this.stateStore.recoverOrphanedTasks(
-      this.platform.workspace,
-    );
-    const recoveredWorkflows =
-      this.stateStore.recoverInterruptedAgentWorkflows()
-      + this.stateStore.recoverInterruptedWorkflowRuns();
-    // P19 Track A: best-effort stale sandbox/worktree cleanup on startup (never blocks init)
-    await this.runRuntimeHygiene({ dryRun: false }).catch(() => null);
+    const pidFilePath = path.join(this.config.paths.runsDir, '.dispatcher.pid');
+    const shouldRecover =
+      options.recoverOrphaned !== false && !this.isOtherLiveDispatcherRunning(pidFilePath);
+    let recoveredWorkflows = 0;
+    if (shouldRecover) {
+      this.recoveredRunIds = await this.stateStore.recoverOrphanedTasks(
+        this.platform.workspace,
+      );
+      recoveredWorkflows =
+        this.stateStore.recoverInterruptedAgentWorkflows()
+        + this.stateStore.recoverInterruptedWorkflowRuns();
+      this.claimDispatcherPidFile(pidFilePath);
+      // P19 Track A: best-effort stale sandbox/worktree cleanup on startup (never blocks init)
+      await this.runRuntimeHygiene({ dryRun: false }).catch(() => null);
+    } else {
+      this.recoveredRunIds = [];
+    }
     await this.scheduler.refreshResourcePressure(true);
     return { recoveredRunIds: this.recoveredRunIds, recoveredWorkflows, eventMirrors };
   }
