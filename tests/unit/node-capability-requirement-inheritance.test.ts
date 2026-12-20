@@ -32,8 +32,9 @@ describe('node capability requirement inheritance', () => {
 
   it('keeps the parent threshold authoritative when a child declares a looser threshold', () => {
     const merged = mergeNodeCapabilityRequirementSetsV1(set([parentCpu]), set([childCpuLooser]));
-    const observedAt = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const nowMs = Date.now();
+    const observedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + 60_000).toISOString();
     const evaluation = evaluateNodeCapabilityHardRequirements({
       schemaVersion: 1,
       node: { id: 'test-node', trustZone: 'private_lan' },
@@ -45,7 +46,7 @@ describe('node capability requirement inheritance', () => {
         key: 'cpu.logical_cores', temporalClass: 'static', unit: 'cores', value: 4,
         evidence: { state: 'verified', source: 'verification_probe', observedAt, expiresAt },
       }],
-    }, merged);
+    }, merged, nowMs);
     assert.equal(evaluation.eligible, false, 'four cores satisfy the child floor but cannot widen the parent floor of eight');
     assert.equal(evaluation.satisfiedCount, 1);
     assert.equal(evaluation.unsatisfiedCount, 1);

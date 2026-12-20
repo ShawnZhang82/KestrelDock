@@ -1,3 +1,8 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { ComputeNodeConfig } from './types.js';
 
@@ -48,6 +53,10 @@ export const DeploymentProfileV1Schema = z.object({
   if (new Set(profile.secret_refs.map((item) => item.purpose)).size !== profile.secret_refs.length) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['secret_refs'], message: 'Secret reference purposes must be unique.' });
   }
+  if (profile.node_id === 'mac-m5'
+    && (profile.deploy_enabled || profile.purpose !== 'development' || profile.channel !== 'development')) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['deploy_enabled'], message: 'mac-m5 is permanently restricted to development with deployment disabled.' });
+  }
   if (profile.adapter === 'linux_systemd' && profile.platform.os !== 'linux') {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['adapter'], message: 'Linux systemd adapter requires a Linux node.' });
   }
@@ -81,6 +90,7 @@ export type DeploymentEligibilityReason =
   | 'profile_invalid'
   | 'node_not_registered'
   | 'node_identity_mismatch'
+  | 'profile_not_found'
   | 'node_disabled'
   | 'node_readonly'
   | 'connection_unknown'
@@ -132,4 +142,133 @@ export function evaluateDeploymentEligibilityV1(
     return { eligible: false, reasonCode: 'owner_tenant_mismatch' };
   }
   return { eligible: true };
+}
+
+export interface DeploymentProfileRegistryNode {
+  id?: string;
+  enabled: boolean;
+  readonly_only: boolean;
+}
+
+export interface DeploymentProfileResolution {
+  profile: DeploymentProfileV1 | null;
+  reasonCode: 'profile_not_found' | 'node_not_registered' | 'profile_invalid' | null;
+}
+
+/**
+ * Separate, versioned profile storage. The caller must supply the current Hub
+ * registry snapshot (normally NodeFederationManager.listNodes()); this class
+ * never maintains or invents a second node inventory.
+ */
+const deploymentProfileWriteQueues = new Map<string, Promise<void>>();
+
+export class DeploymentProfileStore {
+  public readonly filePath: string;
+
+  constructor(filePath: string) {
+    this.filePath = path.resolve(filePath);
+  }
+
+  private readFile(): DeploymentProfileFileV1 {
+    if (!fs.existsSync(this.filePath)) {
+      return DeploymentProfileFileV1Schema.parse({ schema_version: 1, profiles: {} });
+    }
+    const raw = fs.readFileSync(this.filePath, 'utf8');
+    return DeploymentProfileFileV1Schema.parse(parseYaml(raw) ?? {});
+  }
+
+  private assertRegistered(profile: DeploymentProfileV1, registeredNodes: readonly DeploymentProfileRegistryNode[]): void {
+    if (!registeredNodes.some((node) => node.id === profile.node_id)) {
+      throw new Error(`Deployment profile node '${profile.node_id}' is not registered`);
+    }
+  }
+
+  public listProfiles(registeredNodes: readonly DeploymentProfileRegistryNode[]): DeploymentProfileV1[] {
+    const file = this.readFile();
+    const registeredIds = new Set(registeredNodes.map((node) => node.id).filter((id): id is string => Boolean(id)));
+    for (const profile of Object.values(file.profiles)) {
+      if (!registeredIds.has(profile.node_id)) {
+        throw new Error(`Deployment profile node '${profile.node_id}' is not registered`);
+      }
+    }
+    return Object.values(file.profiles).sort((a, b) => a.node_id.localeCompare(b.node_id));
+  }
+
+  public getProfile(nodeId: string, registeredNodes: readonly DeploymentProfileRegistryNode[]): DeploymentProfileV1 | undefined {
+    if (!registeredNodes.some((node) => node.id === nodeId)) return undefined;
+    return this.listProfiles(registeredNodes).find((profile) => profile.node_id === nodeId);
+  }
+
+  public resolveProfile(nodeId: string, registeredNodes: readonly DeploymentProfileRegistryNode[]): DeploymentProfileResolution {
+    if (!registeredNodes.some((node) => node.id === nodeId)) {
+      return { profile: null, reasonCode: 'node_not_registered' };
+    }
+    try {
+      const profile = this.listProfiles(registeredNodes).find((item) => item.node_id === nodeId);
+      return profile
+        ? { profile, reasonCode: null }
+        : { profile: null, reasonCode: 'profile_not_found' };
+    } catch {
+      return { profile: null, reasonCode: 'profile_invalid' };
+    }
+  }
+
+  public async saveProfile(profileValue: unknown, registeredNodes: readonly DeploymentProfileRegistryNode[]): Promise<DeploymentProfileV1> {
+    const profile = DeploymentProfileV1Schema.parse(profileValue);
+    this.assertRegistered(profile, registeredNodes);
+    const write = async (): Promise<void> => {
+      const currentProfiles = this.listProfiles(registeredNodes);
+      const profiles = { ...Object.fromEntries(currentProfiles.map((item) => [item.node_id, item])), [profile.node_id]: profile };
+      const validated = DeploymentProfileFileV1Schema.parse({ schema_version: 1, profiles });
+      await fsp.mkdir(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
+      await fsp.chmod(path.dirname(this.filePath), 0o700);
+      const tempPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
+      let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
+      try {
+        handle = await fsp.open(tempPath, 'wx', 0o600);
+        await handle.writeFile(stringifyYaml(validated), 'utf8');
+        await handle.sync();
+        await handle.close();
+        handle = undefined;
+        await fsp.rename(tempPath, this.filePath);
+        const dirHandle = await fsp.open(path.dirname(this.filePath), 'r');
+        try { await dirHandle.sync(); } finally { await dirHandle.close(); }
+      } catch (error) {
+        if (handle) await handle.close().catch(() => undefined);
+        await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    };
+    const previous = deploymentProfileWriteQueues.get(this.filePath) ?? Promise.resolve();
+    const queued = previous.then(write, write);
+    const tracked = queued.then(() => undefined, () => undefined);
+    deploymentProfileWriteQueues.set(this.filePath, tracked);
+    try {
+      await queued;
+    } finally {
+      if (deploymentProfileWriteQueues.get(this.filePath) === tracked) {
+        deploymentProfileWriteQueues.delete(this.filePath);
+      }
+    }
+    return profile;
+  }
+}
+
+
+/** Resolve from the current registry snapshot and evaluate all deployment gates. */
+export function evaluateRegisteredDeploymentEligibilityV1(
+  store: DeploymentProfileStore,
+  nodeId: string,
+  registeredNodes: readonly ComputeNodeConfig[],
+  context: {
+    connection: { online: boolean; checkedAt: string } | null | undefined;
+    requester: DeploymentProfileOwner;
+    nowMs?: number;
+  },
+): DeploymentEligibilityResult {
+  const registeredNode = registeredNodes.find((node) => node.id === nodeId);
+  if (!registeredNode) return { eligible: false, reasonCode: 'node_not_registered' };
+  const resolution = store.resolveProfile(nodeId, registeredNodes);
+  if (!resolution.profile) return { eligible: false, reasonCode: resolution.reasonCode ?? 'profile_not_found' };
+  return evaluateDeploymentEligibilityV1(resolution.profile, { ...context, registeredNode });
 }
