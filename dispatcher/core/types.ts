@@ -448,6 +448,10 @@ export interface DispatchRequest {
 
 export type NodeTrustZone = 'private_lan' | 'public_cloud';
 
+export type NodeDeploymentTransportConfig =
+  | { provider: 'kdk_agent'; control_channel_id: string }
+  | { provider: 'ssh'; host: string; port: number; username: string };
+
 export interface ComputeNodeConfig {
   id: string;
   title: string;
@@ -462,6 +466,8 @@ export interface ComputeNodeConfig {
   default_workspace?: string;
   timeout_seconds: number;
   description?: string;
+  /** Explicit Hub-administered deployment transport; absent means not deployable over a transport. */
+  deployment_transport?: NodeDeploymentTransportConfig;
 }
 
 export interface NodeDeviceInfo {

@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
 import type { DeploymentProfileV1, DeploymentSecretReference } from './deployment-profile.js';
+import type { ComputeNodeConfig } from './types.js';
 
 /**
  * Transport endpoints are resolved by trusted Hub registration/federation code.
@@ -20,6 +21,41 @@ export type TrustedDeploymentTransportBinding =
       port: number;
       username: string;
     };
+
+/**
+ * Resolves only an explicit deployment transport configured in the Hub's
+ * trusted nodes.yaml registry. Generic federation URL/token are deliberately
+ * not interpreted as SSH endpoints or Agent control-channel credentials.
+ */
+export function resolveTrustedDeploymentTransportBinding(
+  registeredNode: ComputeNodeConfig | undefined,
+  profile: DeploymentProfileV1,
+): TrustedDeploymentTransportBinding {
+  if (!registeredNode || registeredNode.id !== profile.node_id) {
+    throw new DeploymentTransportError('transport_node_mismatch');
+  }
+  if (!registeredNode.enabled || registeredNode.readonly_only || !profile.deploy_enabled) {
+    throw new DeploymentTransportError('deployment_disabled');
+  }
+  const transport = registeredNode.deployment_transport;
+  if (!transport) throw new DeploymentTransportError('provider_unavailable');
+  if (transport.provider === 'ssh') {
+    return {
+      source: 'hub_registry',
+      provider: 'ssh',
+      node_id: registeredNode.id,
+      host: transport.host,
+      port: transport.port,
+      username: transport.username,
+    };
+  }
+  return {
+    source: 'hub_registry',
+    provider: 'kdk_agent',
+    node_id: registeredNode.id,
+    control_channel_id: transport.control_channel_id,
+  };
+}
 
 export type DeploymentTransportOperation =
   | { kind: 'preflight'; release_id: string; manifest_sha256: string }

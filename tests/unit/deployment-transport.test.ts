@@ -5,11 +5,13 @@ import {
   KdkAgentDeploymentTransportProvider,
   SshDeploymentTransportProvider,
   selectDeploymentTransportProvider,
+  resolveTrustedDeploymentTransportBinding,
   type DeploymentSecretReferenceResolver,
   type DeploymentTransportOperation,
   type TrustedDeploymentTransportBinding,
 } from '../../dispatcher/core/deployment-transport.js';
 import type { DeploymentProfileV1 } from '../../dispatcher/core/deployment-profile.js';
+import type { ComputeNodeConfig } from '../../dispatcher/core/types.js';
 
 const profile: DeploymentProfileV1 = {
   schema_version: 1,
@@ -128,4 +130,56 @@ test('rejects malformed SSH endpoint values before invoking the transport driver
     );
   }
   assert.equal(invoked, false);
+});
+
+
+test('resolves SSH and KDK Agent bindings only from explicit Hub registry transport config', () => {
+  const registered: ComputeNodeConfig = {
+    id: 'test-node',
+    title: 'Test Node',
+    enabled: true,
+    url: 'https://node.example.internal',
+    readonly_only: false,
+    trust_zone: 'public_cloud',
+    allow_private_http: false,
+    priority: 0,
+    tags: [],
+    timeout_seconds: 30,
+    deployment_transport: {
+      provider: 'ssh',
+      host: 'deploy.example.internal',
+      port: 2222,
+      username: 'release',
+    },
+  };
+  assert.deepEqual(resolveTrustedDeploymentTransportBinding(registered, profile), {
+    source: 'hub_registry',
+    provider: 'ssh',
+    node_id: 'test-node',
+    host: 'deploy.example.internal',
+    port: 2222,
+    username: 'release',
+  });
+  const agentNode: ComputeNodeConfig = {
+    ...registered,
+    deployment_transport: { provider: 'kdk_agent', control_channel_id: 'hub-agent:test-node' },
+  };
+  assert.deepEqual(resolveTrustedDeploymentTransportBinding(agentNode, profile), {
+    source: 'hub_registry',
+    provider: 'kdk_agent',
+    node_id: 'test-node',
+    control_channel_id: 'hub-agent:test-node',
+  });
+  assert.throws(
+    () => resolveTrustedDeploymentTransportBinding({ ...registered, deployment_transport: undefined }, profile),
+    (error: unknown) => error instanceof DeploymentTransportError && error.code === 'provider_unavailable',
+  );
+  assert.throws(
+    () => resolveTrustedDeploymentTransportBinding({ ...registered, id: 'other-node' }, profile),
+    (error: unknown) => error instanceof DeploymentTransportError && error.code === 'transport_node_mismatch',
+  );
+  assert.throws(
+    () => resolveTrustedDeploymentTransportBinding({ ...registered, readonly_only: true }, profile),
+    (error: unknown) => error instanceof DeploymentTransportError && error.code === 'deployment_disabled',
+  );
 });

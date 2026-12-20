@@ -355,6 +355,19 @@ export function evaluateStorageCapacityEligibility(
 const NODE_ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 const FEDERATED_RUN_RE = /^node:([a-z][a-z0-9_-]{0,47})::(.+)$/;
 
+export const NodeDeploymentTransportConfigSchema = z.discriminatedUnion('provider', [
+  z.object({
+    provider: z.literal('kdk_agent'),
+    control_channel_id: z.string().min(1).max(160).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/),
+  }).strict(),
+  z.object({
+    provider: z.literal('ssh'),
+    host: z.string().min(1).max(253).regex(/^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*\.?$/),
+    port: z.number().int().min(1).max(65535),
+    username: z.string().min(1).max(64).regex(/^[A-Za-z_][A-Za-z0-9._-]*$/),
+  }).strict(),
+]);
+
 export const ComputeNodeConfigSchema = z.object({
   id: z.string().regex(NODE_ID_RE).optional(),
   title: z.string().min(1),
@@ -369,6 +382,7 @@ export const ComputeNodeConfigSchema = z.object({
   default_workspace: z.string().min(1).optional(),
   timeout_seconds: z.number().int().min(5).max(3600).default(300),
   description: z.string().default(''),
+  deployment_transport: NodeDeploymentTransportConfigSchema.optional(),
 });
 
 const NodesFileSchema = z.object({
@@ -506,6 +520,7 @@ export interface SaveNodeInput {
   default_workspace?: string;
   timeout_seconds?: number;
   description?: string;
+  deployment_transport?: ComputeNodeConfig['deployment_transport'];
 }
 
 function evaluateRoleWorkerReadiness(
@@ -590,6 +605,7 @@ export class NodeFederationManager {
         default_workspace: entry.default_workspace,
         timeout_seconds: entry.timeout_seconds,
         description: entry.description,
+        deployment_transport: entry.deployment_transport,
       });
     }
     return map;
@@ -612,6 +628,7 @@ export class NodeFederationManager {
         timeout_seconds: n.timeout_seconds,
         description: n.description ?? '',
       };
+      if (n.deployment_transport) item['deployment_transport'] = n.deployment_transport;
       if (n.token) item['token'] = n.token;
       if (n.default_workspace) item['default_workspace'] = n.default_workspace;
       serialized[id] = item;
@@ -660,6 +677,9 @@ export class NodeFederationManager {
           : existing?.default_workspace,
       timeout_seconds: input.timeout_seconds ?? existing?.timeout_seconds ?? 300,
       description: (input.description ?? existing?.description ?? '').trim(),
+      deployment_transport: input.deployment_transport !== undefined
+        ? input.deployment_transport
+        : existing?.deployment_transport,
     });
 
     const saved: ComputeNodeConfig = {
@@ -676,6 +696,7 @@ export class NodeFederationManager {
       default_workspace: parsed.default_workspace,
       timeout_seconds: parsed.timeout_seconds,
       description: parsed.description,
+      deployment_transport: parsed.deployment_transport,
     };
 
     nodes.set(input.id, saved);
