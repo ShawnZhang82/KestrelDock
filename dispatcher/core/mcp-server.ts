@@ -27,6 +27,7 @@ import { executeApprovedRoleConcurrencyChange, prepareRoleConcurrencyChangePropo
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskAuditContext, TaskStatus } from './types.js';
+import type { NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
 import {
   assertArtifactTenantAccess,
   getAuditTenantId,
@@ -145,6 +146,8 @@ export interface McpServerOptions {
   allowedWorkspaces?: string[];
   /** Trusted identity and correlation context supplied by the local MCP/HTTP gateway. */
   auditContext?: import('./types.js').TaskAuditContext | Partial<import('./types.js').TaskAuditContext>;
+  /** Verified Federation envelope; supplied only by the authenticated remote gateway. */
+  inheritedCapabilityRequirements?: NodeCapabilityRequirementSetV1;
 }
 
 function getTrustedApprovalActor(options: McpServerOptions): string | null {
@@ -1518,6 +1521,7 @@ export function createKestrelDockMcpServer(
             readOnlyMode: options.readOnly,
             allowedWorkspaces: options.allowedWorkspaces,
             auditContext: options.auditContext ?? { initiator: 'mcp_client' },
+            inheritedCapabilityRequirements: options.inheritedCapabilityRequirements,
           });
           return jsonText(view);
         }

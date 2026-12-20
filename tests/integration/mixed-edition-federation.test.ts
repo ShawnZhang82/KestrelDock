@@ -11,6 +11,7 @@ import { StateStore } from '../../dispatcher/core/state-store.js';
 import { isEditionProfile, type KdkEditionId } from '../../dispatcher/core/edition-profile.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 import type { TaskAuditContext } from '../../dispatcher/core/types.js';
+import type { NodeCapabilityRequirementSetV1 } from '../../dispatcher/core/node-capability-requirements.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -229,6 +230,54 @@ describe('P13.9.6 Lite / Standard / Pro mixed-edition federation security matrix
         originNodeId: hub.nodeFederation.localNodeId,
         tenantId: peer.tenantId,
       };
+      const impossibleInheritedRequirements: NodeCapabilityRequirementSetV1 = {
+        schemaVersion: 1,
+        hardRequirements: [{
+          key: 'cpu.logical_cores',
+          operator: 'greater_than_or_equal',
+          value: 1_000_000,
+          unit: 'cores',
+          minimumEvidenceState: 'probed',
+        }],
+        softPreferences: [],
+      };
+      await assert.rejects(
+        () => hub.dispatchTask({
+          role: 'tool_runner',
+          target_node: peer.id,
+          task: 'Tenant-scoped bearer must not assert a federated parent capability envelope',
+          wait_seconds: 0,
+        }, {
+          auditContext,
+          inheritedCapabilityRequirements: impossibleInheritedRequirements,
+        }),
+        /federation_capability_envelope_invalid/i,
+        peer.edition + ' peer must reject capability envelopes authenticated only by a tenant token',
+      );
+
+      const peerNode = hub.nodeFederation.getNode(peer.id);
+      assert.ok(peerNode);
+      const peerMasterToken = new GatewayAuthStore(path.join(tmpDir, peer.id, 'gateway.yaml'))
+        .ensureInitialized().master_token;
+      await hub.nodeFederation.saveNode({ ...peerNode, token: peerMasterToken });
+      try {
+        await assert.rejects(
+          () => hub.dispatchTask({
+            role: 'tool_runner',
+            target_node: peer.id,
+            task: 'This federated child must be rejected by inherited hard capability requirements',
+            wait_seconds: 0,
+          }, {
+            auditContext,
+            inheritedCapabilityRequirements: impossibleInheritedRequirements,
+          }),
+          /does not satisfy inherited hard capability requirements/i,
+          peer.edition + ' peer must enforce the authenticated inherited hard requirement before dispatch',
+        );
+      } finally {
+        await hub.nodeFederation.saveNode({ ...peerNode, token: peer.writerToken });
+      }
+
       const filename = peer.edition + '-federation-artifact.docx';
       const taskView = await hub.dispatchTask({
         role: 'tool_runner',

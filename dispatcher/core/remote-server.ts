@@ -16,6 +16,7 @@ import { createKestrelDockMcpServer } from './mcp-server.js';
 import type { NodeFederationInfo } from './types.js';
 import { RunAssetRegistry } from './run-asset-registry.js';
 import { verifyFederationPrincipalAssertion } from './federation-principal.js';
+import { verifyFederationCapabilityEnvelope } from './federation-capability-envelope.js';
 import {
   verifyArtifactDownloadToken,
 } from './artifact-download-token.js';
@@ -1435,6 +1436,37 @@ export class KestrelDockRemoteServer {
             : Promise.resolve(undefined);
 
         const bodyObj = await parsedBody;
+        let inheritedCapabilityRequirements: import('./node-capability-requirements.js').NodeCapabilityRequirementSetV1 | undefined;
+        const capabilityEnvelope = req.headers['x-kestreldock-capability-envelope'];
+        const bodyRecord = bodyObj && typeof bodyObj === 'object' && !Array.isArray(bodyObj)
+          ? bodyObj as Record<string, unknown> : null;
+        if (typeof capabilityEnvelope === 'string' && bodyRecord?.['method'] === 'tools/call') {
+          const params = bodyRecord['params'] && typeof bodyRecord['params'] === 'object'
+            && !Array.isArray(bodyRecord['params'])
+            ? bodyRecord['params'] as Record<string, unknown> : null;
+          if (auth.clientId !== 'master' || !delegatedPrincipal || params?.['name'] !== 'dispatch_task') {
+            sendJson(res, 403, { error: 'federation_capability_envelope_invalid' });
+            return;
+          }
+          try {
+            const verified = verifyFederationCapabilityEnvelope(
+              capabilityEnvelope,
+              extractBearer(req),
+              { toolName: String(params['name']), arguments: params['arguments'] ?? {} },
+            );
+            const viaNode = req.headers['x-kestreldock-via'];
+            const authenticatedTenantId = delegatedPrincipal.tenant_id;
+            if (typeof viaNode !== 'string' || verified.origin_node_id !== viaNode
+              || verified.principal_id !== 'node:' + verified.origin_node_id
+              || verified.tenant_id !== authenticatedTenantId) {
+              throw new Error('Federation capability envelope principal mismatch.');
+            }
+            inheritedCapabilityRequirements = verified.requirements;
+          } catch {
+            sendJson(res, 403, { error: 'federation_capability_envelope_invalid' });
+            return;
+          }
+        }
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
           enableJsonResponse: true,
@@ -1452,6 +1484,7 @@ export class KestrelDockRemoteServer {
           editionProfile: this.editionProfile,
           readOnly: isReadOnly,
           allowedWorkspaces: this.allowedWorkspaces,
+          inheritedCapabilityRequirements,
           // initiatorId comes from the authenticated gateway token, never from request JSON.
           // Correlation headers are diagnostic metadata and do not influence authorization.
           auditContext: {

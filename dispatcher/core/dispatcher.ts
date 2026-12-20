@@ -957,12 +957,6 @@ export class KestrelDockDispatcher {
     dispatchOpts?: DispatchRuntimeOptions,
     agentRouting?: { agentId: string | null; agentVersion: string | null; routeStatus: 'exact' | 'partial' | 'pinned' | null },
   ): Promise<TaskSummaryView> {
-    if (dispatchOpts?.inheritedCapabilityRequirements?.hardRequirements.length) {
-      throw new PolicyViolationError(
-        'inherited_capability_requirements_remote_unsupported',
-        'Federated dispatch cannot safely forward trusted inherited capability requirements yet',
-      );
-    }
     const node = this.nodeFederation.getNode(nodeId);
     if (!node) {
       throw new PolicyViolationError(
@@ -1008,7 +1002,10 @@ export class KestrelDockDispatcher {
       nodeId,
       'dispatch_task',
       remotePayload,
-      { auditContext: dispatchOpts?.auditContext },
+      {
+        auditContext: dispatchOpts?.auditContext,
+        inheritedCapabilityRequirements: dispatchOpts?.inheritedCapabilityRequirements,
+      },
     );
     return {
       ...remoteView,

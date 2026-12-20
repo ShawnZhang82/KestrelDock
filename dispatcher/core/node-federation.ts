@@ -13,6 +13,8 @@ import { interpolateEnvString } from './mcp-client-pool.js';
 import { registerSecretForRedaction } from './secret-hygiene.js';
 import { createArtifactDownloadToken } from './artifact-download-token.js';
 import { createFederationPrincipalAssertion } from './federation-principal.js';
+import { createFederationCapabilityEnvelope } from './federation-capability-envelope.js';
+import type { NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
 import { getAuditTenantId } from './tenant-scope.js';
 import {
   DEFAULT_FEDERATION_PROTOCOL_RANGE,
@@ -1025,7 +1027,7 @@ export class NodeFederationManager {
     nodeId: string,
     toolName: string,
     args: Record<string, unknown>,
-    options: { timeoutMs?: number; auditContext?: Partial<TaskAuditContext> } = {},
+    options: { timeoutMs?: number; auditContext?: Partial<TaskAuditContext>; inheritedCapabilityRequirements?: NodeCapabilityRequirementSetV1 } = {},
   ): Promise<T> {
     const node = this.getNode(nodeId);
     if (!node) throw new Error(`Unknown compute node '${nodeId}'`);
@@ -1050,6 +1052,10 @@ export class NodeFederationManager {
     // Correlation headers are diagnostic metadata only; the receiving node still
     // authenticates exclusively with the Bearer token and its own policy checks.
     const auditContext = options.auditContext;
+    if (options.inheritedCapabilityRequirements !== undefined
+      && (!auditContext?.initiatorId || !node.token)) {
+      throw new Error('Federated capability requirements require an authenticated delegated principal.');
+    }
     if (auditContext?.initiatorId && node.token) {
       const workerCredential = interpolateEnvString(node.token);
       headers['X-KestrelDock-Principal-Assertion'] = createFederationPrincipalAssertion({
@@ -1057,6 +1063,16 @@ export class NodeFederationManager {
         principal_id: auditContext.initiatorId,
         tenant_id: getAuditTenantId(auditContext),
       }, workerCredential);
+      if (options.inheritedCapabilityRequirements !== undefined) {
+        headers['X-KestrelDock-Capability-Envelope'] = createFederationCapabilityEnvelope({
+          origin_node_id: this.localNodeId,
+          principal_id: 'node:' + this.localNodeId,
+          tenant_id: getAuditTenantId(auditContext),
+          tool_name: 'dispatch_task',
+          arguments: args,
+          requirements: options.inheritedCapabilityRequirements,
+        }, workerCredential);
+      }
     }
     if (auditContext?.traceId) headers['X-KestrelDock-Trace-ID'] = auditContext.traceId;
     if (auditContext?.correlationId) {
