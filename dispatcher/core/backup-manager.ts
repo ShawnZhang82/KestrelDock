@@ -19,6 +19,7 @@ export const BACKUP_MANIFEST_SCHEMA_VERSION = 1 as const;
 export type BackupFileKind =
   | 'sqlite_db'
   | 'agents_yaml'
+  | 'backends_yaml'
   | 'gateway_yaml'
   | 'nodes_yaml'
   | 'projects_yaml'
@@ -52,6 +53,7 @@ export interface BackupTargetPaths {
   mcpServersFile: string;
   workersFile: string;
   agentsFile?: string;
+  backendsFile?: string;
   deploymentProfilesFile?: string;
 }
 
@@ -105,6 +107,8 @@ function resolveKindTargetPath(kind: BackupFileKind, paths: BackupTargetPaths): 
       return paths.sqliteDb;
     case 'agents_yaml':
       return paths.agentsFile ?? path.join(paths.userDataDir, 'agents.yaml');
+    case 'backends_yaml':
+      return paths.backendsFile ?? path.join(paths.userDataDir, 'backends.yaml');
     case 'gateway_yaml':
       return paths.gatewayFile;
     case 'nodes_yaml':
@@ -158,7 +162,12 @@ export async function createStateBackup(options: {
     { kind: 'mcp_servers_yaml', fileName: 'mcp_servers.yaml', secretSensitive: true },
     { kind: 'workers_yaml', fileName: 'workers.yaml' },
     { kind: 'deployment_profiles_yaml', fileName: 'deployment-profiles.yaml' },
-    ...(includeSecrets ? [{ kind: 'gateway_yaml' as const, fileName: 'gateway.yaml', secretSensitive: true }] : []),
+    ...(includeSecrets
+      ? [
+          { kind: 'backends_yaml' as const, fileName: 'backends.yaml', secretSensitive: true },
+          { kind: 'gateway_yaml' as const, fileName: 'gateway.yaml', secretSensitive: true },
+        ]
+      : []),
   ];
 
   for (const cfg of yamlConfigs) {

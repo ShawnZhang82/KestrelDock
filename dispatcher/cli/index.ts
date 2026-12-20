@@ -1339,7 +1339,11 @@ async function main(): Promise<void> {
             'backups',
             `backup-${new Date().toISOString().replace(/[:.]/g, '-')}`,
           );
-          const outDir = parsed.positionals[1] ?? defaultDir;
+          const outDir =
+            strFlag(parsed.flags, 'out') ??
+            strFlag(parsed.flags, 'output') ??
+            parsed.positionals[1] ??
+            defaultDir;
           const res = await dispatcher.createBackup(outDir, {
             includeSecrets: !boolFlag(parsed.flags, 'exclude-secrets'),
           });

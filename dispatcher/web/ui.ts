@@ -2430,6 +2430,11 @@ export function renderDashboardHtml(): string {
       setTxt('cntRoles', roleTotal);
       setTxt('cntMcp', (state.mcpData.servers || []).length);
       setTxt('cntWorkers', 1 + (state.workersData.workers || []).length);
+      const backendCount =
+        backendsData && Array.isArray(backendsData.backends)
+          ? backendsData.backends.length
+          : (state.status && Array.isArray(state.status.backends) ? state.status.backends.length : 0);
+      setTxt('cntBackends', backendCount);
     }
 
     function applyStaticI18n() {
@@ -6904,6 +6909,9 @@ export function renderDashboardHtml(): string {
           '<label>Driver<select id="beDriver">' + driverOpts + '</select></label>' +
           '<label>Base URL<input id="beBaseUrl" value="' + esc(b.base_url || '') + '" placeholder="https://api.openai.com/v1" /></label>' +
           '<label>API Key (leave blank to keep existing: ' + esc(b.api_key_masked || 'none') + ')<input id="beApiKey" type="password" value="" placeholder="sk-..." autocomplete="off" /></label>' +
+          (!isNew && b.has_api_key
+            ? '<label style="display:flex;align-items:center;gap:8px;"><input id="beClearApiKey" type="checkbox" /> Clear stored literal API key on save</label>'
+            : '') +
           '<label>API Key Env Var (optional, preferred over literal key)<input id="beApiKeyEnv" value="' + esc(b.api_key_env || '') + '" placeholder="OPENAI_API_KEY" /></label>' +
           '<label>Health Check Path<input id="beHealthCheck" value="' + esc(b.health_check || '/v1/models') + '" /></label>' +
           '<label style="display:flex;align-items:center;gap:8px;"><input id="beIsLocal" type="checkbox" ' + (b.is_local ? 'checked' : '') + ' /> Local / Private LAN backend (is_local)</label>' +
@@ -6917,12 +6925,14 @@ export function renderDashboardHtml(): string {
       document.getElementById('beTestBtn').addEventListener('click', async () => {
         const msg = document.getElementById('beStatusMsg');
         msg.textContent = 'Testing...';
+        const clearChk = document.getElementById('beClearApiKey');
         const payload = {
           name: document.getElementById('beName').value.trim(),
           driver: document.getElementById('beDriver').value,
           base_url: document.getElementById('beBaseUrl').value.trim(),
           api_key: document.getElementById('beApiKey').value,
           api_key_env: document.getElementById('beApiKeyEnv').value.trim() || undefined,
+          clear_api_key: Boolean(clearChk && clearChk.checked),
           health_check: document.getElementById('beHealthCheck').value.trim() || '/v1/models',
           is_local: document.getElementById('beIsLocal').checked,
         };
@@ -6945,11 +6955,13 @@ export function renderDashboardHtml(): string {
         const name = document.getElementById('beName').value.trim();
         if (!name) { msg.textContent = 'Backend name is required'; return; }
         msg.textContent = 'Saving...';
+        const clearChk = document.getElementById('beClearApiKey');
         const payload = {
           driver: document.getElementById('beDriver').value,
           base_url: document.getElementById('beBaseUrl').value.trim(),
           api_key: document.getElementById('beApiKey').value,
           api_key_env: document.getElementById('beApiKeyEnv').value.trim() || undefined,
+          clear_api_key: Boolean(clearChk && clearChk.checked),
           health_check: document.getElementById('beHealthCheck').value.trim() || '/v1/models',
           is_local: document.getElementById('beIsLocal').checked,
         };
@@ -7015,11 +7027,12 @@ export function renderDashboardHtml(): string {
         const msg = document.getElementById('bindingsStatusMsg');
         msg.textContent = 'Saving...';
         const capPayload = {};
+        const modelInputs = Array.from(document.querySelectorAll('.cap-model-inp'));
         document.querySelectorAll('.cap-backend-sel').forEach((sel) => {
           const cap = sel.getAttribute('data-cap');
-          const inp = document.querySelector('.cap-model-inp[data-cap="' + cap + '"]');
+          const inp = modelInputs.find((node) => node.getAttribute('data-cap') === cap);
           const modelId = inp ? inp.value.trim() : '';
-          if (sel.value && modelId) {
+          if (cap && sel.value && modelId) {
             capPayload[cap] = { backend: sel.value, model_id: modelId };
           }
         });

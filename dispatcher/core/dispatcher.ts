@@ -815,6 +815,7 @@ export class KestrelDockDispatcher {
         mcpServersFile: this.config.paths.mcpServersFile,
         workersFile: this.config.paths.workersFile,
         agentsFile: process.env['KESTRELDOCK_AGENTS_FILE'] ?? path.join(this.config.paths.userDataDir, 'agents.yaml'),
+        backendsFile: this.config.paths.backendsFile,
       },
       outputDir,
       nodeId: this.nodeFederation.localNodeId,
@@ -841,6 +842,7 @@ export class KestrelDockDispatcher {
         mcpServersFile: this.config.paths.mcpServersFile,
         workersFile: this.config.paths.workersFile,
         agentsFile: process.env['KESTRELDOCK_AGENTS_FILE'] ?? path.join(this.config.paths.userDataDir, 'agents.yaml'),
+        backendsFile: this.config.paths.backendsFile,
       },
       dryRun: options.dryRun,
     });

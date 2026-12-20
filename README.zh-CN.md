@@ -31,12 +31,12 @@
 
 | 模块 | 能力说明 |
 | --- | --- |
-| **角色包与 Agent 治理** | 按组组织角色、技能、工具白名单、执行策略和结构化任务结果；用户角色覆盖配置可独立于源码维护。 |
-| **MCP 接入** | 提供本地 stdio MCP 和远程 Streamable HTTP 网关，支持 OAuth 2.1、配对流程和注册客户端。 |
-| **多节点联邦** | Hub 可注册异构算力节点、探测健康状态、路由任务，并读取远程任务事件和工件。 |
-| **任务与工具执行** | 任务派发、等待、日志、取消、自定义本地工具、外部 CLI Worker 和隔离工作区。 |
-| **Office 自动化** | 通过内置 OOXML 流程读取和生成 DOCX、XLSX、PPTX、CSV，包括表格公式和演示文稿备注。 |
-| **可观测性与运维** | 基于 SQLite 的任务状态、运行事件、Worker 日志、生成工件、存储检查、保留策略和双语 Web 看板。 |
+| **角色包、Agent 执行层与工作流平台** | 分组角色与技能、冻结任务契约（P14）、可版本化多阶段工作流（P15）、质量门禁，以及独立于源码维护的用户角色覆盖配置。 |
+| **模型后端与云端 API Key 管理** | 用户级 `~/.kestreldock/backends.yaml`（`0600` 权限），支持本地/云端 OpenAI 兼容模型热重载、按需放开云端角色策略、能力槽绑定与 Web 看板可视配置。 |
+| **MCP 接入与精简暴露** | 本地 stdio MCP 与远程 Streamable HTTP 网关，支持 OAuth 2.1、配对码、`trust_mode: personal \| team` 与运行时 MCP 工具组过滤（`core` / `workflow` / `ops`）。 |
+| **多节点联邦与 Hub 控制平面** | 星型 Hub Dashboard 节点切换器、单节点熔断故障转移、`kdk fleet status\|verify\|sync` 运维工具、异构算力路由与认证工件流式下载。 |
+| **任务、工具与 Office 自动化** | 任务派发、等待、日志、取消、轻量 `tool_runner`、自定义本地工具、外部 CLI Worker、隔离工作区及内置 DOCX/XLSX/PPTX/CSV 读写能力。 |
+| **可观测性、磁盘清理与在线备份** | SQLite 状态库、全链路追踪、统一指标、进程内存观测、事件中心、自动化沙箱清理（`kdk hygiene`）与 SHA-256 在线备份/校验/恢复（`kdk backup`）。 |
 
 ## 信任与执行模型
 
@@ -54,9 +54,9 @@ KestrelDock 负责协调执行，但并不让所有主机能力相同。模型�
 
 ### 1. 安装 CLI
 
-从 [v0.4.8 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.4.8) 下载安装包 kestreldock-0.4.8.tgz，再从本地文件安装：
+从 [v0.5.0 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.5.0)（详见 [v0.5.0 发布说明](./docs/RELEASE_NOTES_v0.5.0.md)）下载安装包 kestreldock-0.5.0.tgz，再从本地文件安装：
 
-    npm install -g ./kestreldock-0.4.8.tgz
+    npm install -g ./kestreldock-0.5.0.tgz
 
 安装后可使用 kdk 和 kestreldock 两个命令别名。当前安装包通过 GitHub Releases 分发。
 

@@ -14,6 +14,7 @@ import {
 
 const ISOLATED_KEYS = [
   'KESTRELDOCK_AGENTS_FILE',
+  'KESTRELDOCK_BACKENDS_FILE',
   'KESTRELDOCK_MCP_SERVERS_FILE',
   'KESTRELDOCK_USER_ROLES_DIR',
 ];
@@ -119,6 +120,7 @@ test('runTestFiles gives each spawn unique per-file config paths and safeTmpBase
       assert.equal(env.TEMP, base, 'TEMP must equal safeTmpBase');
       // Each config path must live inside its own per-file root.
       const root = path.dirname(env.KESTRELDOCK_AGENTS_FILE);
+      assert.equal(env.KESTRELDOCK_BACKENDS_FILE, path.join(root, 'backends.yaml'));
       assert.equal(env.KESTRELDOCK_MCP_SERVERS_FILE, path.join(root, 'mcp_servers.yaml'));
       assert.equal(env.KESTRELDOCK_USER_ROLES_DIR, path.join(root, 'roles'));
       assert.ok(root.startsWith(`${base}${path.sep}`), `per-file root ${root} must live under safeTmpBase`);

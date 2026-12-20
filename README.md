@@ -31,12 +31,12 @@ The project has two parts:
 
 | Module | What it provides |
 | --- | --- |
-| **Role Packs and Agent Governance** | Grouped roles, skills, tool allowlists, execution policies, and structured task results. User role overlays can be maintained separately from the source tree. |
-| **MCP Connectivity** | Local stdio MCP for desktop clients and a native Streamable HTTP gateway for remote clients. Supports OAuth 2.1, pairing flows, and registered clients. |
-| **Multi-Node Federation** | A Hub can register heterogeneous compute nodes, check health, route tasks, and read remote task events and artifacts. |
-| **Task and Tool Execution** | Dispatch, wait, logs, cancellation, custom local tools, external CLI workers, and isolated workspaces. |
-| **Office Automation** | Read and generate DOCX, XLSX, PPTX, and CSV through the built-in OOXML workflow, including spreadsheet formulas and presentation notes. |
-| **Observability and Operations** | SQLite-backed task state, run events, worker logs, generated artifacts, storage inspection, retention controls, and a bilingual dashboard. |
+| **Role Packs, Agent Fabric & Workflows** | Grouped roles, skills, tool allowlists, frozen Task Contracts (P14), versioned DAG/multi-stage Workflows (P15), quality gates, and user role overlays maintained separately from source. |
+| **Model Backends & Cloud API Keys** | User-level `~/.kestreldock/backends.yaml` (`0600`) with hot-reloaded local/cloud OpenAI-compatible endpoints, opt-in cloud role policy, capability bindings, and a Dashboard Models & API Keys editor. |
+| **MCP Connectivity** | Local stdio MCP and native Streamable HTTP gateway with OAuth 2.1, pairing flows, `trust_mode: personal \| team`, and runtime MCP tool-group filtering (`core` / `workflow` / `ops`). |
+| **Multi-Node Federation & Hub Control Plane** | Star-topology Hub Dashboard Node Switcher, per-node failover circuit breaker, `kdk fleet status\|verify\|sync`, heterogeneous routing, and authenticated artifact streaming. |
+| **Task, Tool & Office Execution** | Dispatch, wait, logs, cancellation, lightweight `tool_runner`, custom local tools, external CLI workers, isolated workspaces, and built-in DOCX/XLSX/PPTX/CSV automation. |
+| **Observability, Hygiene & Backup** | SQLite state, tracing, unified metrics, process memory telemetry, incident center, automated sandbox temp-dir hygiene (`kdk hygiene`), and SHA-256 online `VACUUM INTO` backup/restore (`kdk backup`). |
 
 ## Trust and Execution Model
 
@@ -54,9 +54,9 @@ KestrelDock coordinates execution; it does not make every host equivalent. Model
 
 ### 1. Install the CLI
 
-Download the package tarball, **kestreldock-0.4.8.tgz**, from the [v0.4.8 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.4.8), then install it from the downloaded local file:
+Download the package tarball, **kestreldock-0.5.0.tgz**, from the [v0.5.0 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.5.0) (see [v0.5.0 Release Notes](./docs/RELEASE_NOTES_v0.5.0.md)), then install it from the downloaded local file:
 
-    npm install -g ./kestreldock-0.4.8.tgz
+    npm install -g ./kestreldock-0.5.0.tgz
 
 This installs the kdk and kestreldock command-line aliases. The release tarball is distributed through GitHub Releases.
 

@@ -13,6 +13,7 @@ import {
 import { loadConfig } from '../../dispatcher/core/config.js';
 import { assertDataPolicyCompliance } from '../../dispatcher/core/policy.js';
 import { RoleRegistry } from '../../dispatcher/core/registry.js';
+import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
 import { createRuntimeDispatcher } from '../../dispatcher/runtime.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
 
@@ -234,6 +235,25 @@ test('Dashboard /api/backends CRUD preserves keys, masks secrets, and hot-reload
     });
     const delOk = store.deleteBackend('cloud_api');
     assert.equal(delOk.removed, true);
+
+    // Reject non-http(s) base_url and protocol-relative health_check
+    assert.throws(
+      () =>
+        store.saveBackend('bad_proto', {
+          base_url: 'file:///etc/passwd',
+          is_local: false,
+        }),
+      /http:\/\/ or https:\/\//,
+    );
+    assert.throws(
+      () =>
+        store.saveBackend('bad_health', {
+          base_url: 'https://api.example.com/v1',
+          health_check: '//evil.example.com/models',
+          is_local: false,
+        }),
+      /relative path/,
+    );
   } finally {
     if (web) await web.close();
     if (dispatcher) await dispatcher.shutdown();
@@ -241,6 +261,72 @@ test('Dashboard /api/backends CRUD preserves keys, masks secrets, and hot-reload
     else process.env['KESTRELDOCK_DATA_DIR'] = prevDataDir;
     if (prevBackendsFile === undefined) delete process.env['KESTRELDOCK_BACKENDS_FILE'];
     else process.env['KESTRELDOCK_BACKENDS_FILE'] = prevBackendsFile;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Dashboard /api/backends enforces platform-operator authorization when allowRemote=true', async () => {
+  const tmpDir = makeTempDir('kdk-backends-remote-');
+  const prevDataDir = process.env['KESTRELDOCK_DATA_DIR'];
+  const prevBackendsFile = process.env['KESTRELDOCK_BACKENDS_FILE'];
+  const prevGatewayFile = process.env['KESTRELDOCK_GATEWAY_FILE'];
+
+  let web: KestrelDockWebServer | null = null;
+  let dispatcher: ReturnType<typeof createRuntimeDispatcher> | null = null;
+  try {
+    const gatewayFile = path.join(tmpDir, 'gateway.yaml');
+    process.env['KESTRELDOCK_DATA_DIR'] = tmpDir;
+    process.env['KESTRELDOCK_BACKENDS_FILE'] = path.join(tmpDir, 'backends.yaml');
+    process.env['KESTRELDOCK_GATEWAY_FILE'] = gatewayFile;
+
+    dispatcher = createRuntimeDispatcher({ profileName: 'cross-platform-llamacpp' });
+    web = new KestrelDockWebServer(dispatcher, { host: '127.0.0.1', port: 0, allowRemote: true });
+    const base = (await web.start()).url;
+
+    const authStore = new GatewayAuthStore(gatewayFile);
+    const masterToken = authStore.rotateMasterToken().master_token;
+    const tenantClient = authStore.createOAuthClient({
+      name: 'backends-non-operator',
+      readOnly: false,
+      tenantId: 'tenant-backends-1',
+    });
+    const tenantToken = authStore.issueAccessToken({
+      clientId: tenantClient.client_id,
+      readOnly: false,
+      tenantId: tenantClient.tenant_id,
+    }).access_token;
+
+    assert.equal((await fetch(`${base}/api/backends`)).status, 401);
+    assert.equal(
+      (await fetch(`${base}/api/backends`, { headers: { Authorization: `Bearer ${tenantToken}` } })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/api/backends/config`, {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${tenantToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ allow_cloud_for_builtin_roles: true }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (await fetch(`${base}/api/backends`, { headers: { Authorization: `Bearer ${masterToken}` } })).status,
+      200,
+    );
+  } finally {
+    if (web) await web.close();
+    if (dispatcher) await dispatcher.shutdown();
+    if (prevDataDir === undefined) delete process.env['KESTRELDOCK_DATA_DIR'];
+    else process.env['KESTRELDOCK_DATA_DIR'] = prevDataDir;
+    if (prevBackendsFile === undefined) delete process.env['KESTRELDOCK_BACKENDS_FILE'];
+    else process.env['KESTRELDOCK_BACKENDS_FILE'] = prevBackendsFile;
+    if (prevGatewayFile === undefined) delete process.env['KESTRELDOCK_GATEWAY_FILE'];
+    else process.env['KESTRELDOCK_GATEWAY_FILE'] = prevGatewayFile;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

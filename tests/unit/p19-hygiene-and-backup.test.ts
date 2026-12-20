@@ -160,8 +160,10 @@ describe('P19 Track A Sprint 1: runtime hygiene, memory metrics & verified backu
       mcpServersFile: path.join(srcDir, 'mcp_servers.yaml'),
       workersFile: path.join(srcDir, 'workers.yaml'),
       agentsFile: path.join(srcDir, 'agents.yaml'),
+      backendsFile: path.join(srcDir, 'backends.yaml'),
     };
     await fsp.writeFile(srcPaths.agentsFile, 'agents: []\n', 'utf8');
+    await fsp.writeFile(srcPaths.backendsFile, 'version: 1\nbackends: {}\n', 'utf8');
     await fsp.writeFile(srcPaths.gatewayFile, 'node_id: test-node\n', 'utf8');
 
     const store = new StateStore(srcPaths.sqliteDb, path.join(srcDir, 'runs'));
@@ -184,10 +186,21 @@ describe('P19 Track A Sprint 1: runtime hygiene, memory metrics & verified backu
       outputDir: backupDir,
       nodeId: 'hub-backup-test',
     });
+    const noSecretsDir = path.join(base, 'backup-no-secrets');
+    const createdNoSecrets = await createStateBackup({
+      stateStore: store,
+      paths: srcPaths,
+      outputDir: noSecretsDir,
+      nodeId: 'hub-backup-test',
+      includeSecrets: false,
+    });
     store.close();
     assert.ok(created.manifest.files.some((f) => f.kind === 'sqlite_db'));
     assert.ok(created.manifest.files.some((f) => f.kind === 'agents_yaml'));
+    assert.ok(created.manifest.files.some((f) => f.kind === 'backends_yaml' && f.secretSensitive));
     assert.ok(created.manifest.files.some((f) => f.kind === 'gateway_yaml'));
+    assert.equal(createdNoSecrets.manifest.files.some((f) => f.kind === 'backends_yaml'), false);
+    assert.equal(createdNoSecrets.manifest.files.some((f) => f.kind === 'gateway_yaml'), false);
 
     const verified = await verifyStateBackup(backupDir);
     assert.equal(verified.ok, true);
@@ -204,6 +217,7 @@ describe('P19 Track A Sprint 1: runtime hygiene, memory metrics & verified backu
       mcpServersFile: path.join(dstDir, 'mcp_servers.yaml'),
       workersFile: path.join(dstDir, 'workers.yaml'),
       agentsFile: path.join(dstDir, 'agents.yaml'),
+      backendsFile: path.join(dstDir, 'backends.yaml'),
     };
     const dryRes = await restoreStateBackup({ backupDir, targetPaths: dstPaths, dryRun: true });
     assert.equal(dryRes.ok, true);

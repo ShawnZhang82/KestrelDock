@@ -40,8 +40,24 @@ export const UserBackendEntrySchema = z.object({
       'openai_compat',
     ])
     .default('openai_compat'),
-  base_url: z.string().url(),
-  health_check: z.string().default('/v1/models'),
+  base_url: z
+    .string()
+    .url()
+    .refine((raw) => {
+      try {
+        const parsed = new URL(raw);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }, 'base_url must use http:// or https://'),
+  health_check: z
+    .string()
+    .default('/v1/models')
+    .refine(
+      (val) => val.startsWith('/') && !val.startsWith('//') && !/\s/.test(val),
+      'health_check must be a relative path starting with /',
+    ),
   api_key: z.string().default(''),
   api_key_env: z.string().optional(),
   is_local: z.boolean().default(false),
