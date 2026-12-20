@@ -2355,6 +2355,8 @@ export class KestrelDockWebServer {
             effectiveEnabled: r.enabled && r.groupEnabled,
             adapter: r.adapter,
             worker_id: r.worker_id ?? null,
+            allowed_workers: r.allowed_workers ?? null,
+            default_worker: r.default_worker ?? null,
             capability: r.capability,
             data_policy: r.data_policy,
             sandbox_profile: r.sandbox_profile,
@@ -2712,6 +2714,36 @@ export class KestrelDockWebServer {
           }
           return;
         }
+      }
+
+      const workerBindMatch = pathname.match(/^\/api\/workers\/([^/]+)\/bind$/);
+      if (workerBindMatch?.[1] && method === 'POST') {
+        const workerRef = decodeURIComponent(workerBindMatch[1]);
+        try {
+          const body = await readJsonBody(req);
+          const groups = Array.isArray(body['groups'])
+            ? body['groups'].map((g) => String(g).trim()).filter(Boolean)
+            : [];
+          const roles = Array.isArray(body['roles'])
+            ? body['roles'].map((r) => String(r).trim()).filter(Boolean)
+            : [];
+          const setDefault = Boolean(body['set_default']);
+          const unbind = Boolean(body['unbind']);
+          const result = await this.dispatcher.roleManager.bindWorkerToTargets(
+            { workerRef, groups, roles, setDefault, unbind },
+            this.dispatcher.workerRegistry,
+          );
+          this.dispatcher.reloadRegistry();
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'worker_bind_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
       }
 
       if (method === 'GET' && pathname === '/api/backends') {

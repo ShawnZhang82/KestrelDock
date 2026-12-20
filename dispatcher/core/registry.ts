@@ -310,6 +310,33 @@ function scanGroupedRolesDir(params: {
         default_sandbox_profile: parsed.default_sandbox_profile,
       };
       groups.set(groupId, groupDef);
+      if (isUserLayer) {
+        for (const [roleKey, existingRole] of roles.entries()) {
+          if (existingRole.group !== groupId) continue;
+          let updatedRole: RoleDefinition = {
+            ...existingRole,
+            groupEnabled: groupDef.enabled,
+          };
+          if (
+            existingRole.source === 'builtin' &&
+            existingRole.adapter !== 'tool_worker' &&
+            groupDef.default_allowed_workers &&
+            groupDef.default_allowed_workers.length > 0
+          ) {
+            const nextAllowed = Array.from(new Set(groupDef.default_allowed_workers));
+            const nextDefault =
+              groupDef.default_worker && nextAllowed.includes(groupDef.default_worker)
+                ? groupDef.default_worker
+                : nextAllowed[0]!;
+            updatedRole = {
+              ...updatedRole,
+              allowed_workers: nextAllowed,
+              default_worker: nextDefault,
+            };
+          }
+          roles.set(roleKey, updatedRole);
+        }
+      }
     } else if (existingGroup) {
       groupDef = existingGroup;
     } else if (isUserLayer) {

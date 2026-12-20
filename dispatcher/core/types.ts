@@ -672,6 +672,16 @@ export interface NodeWorkerHealthProfile {
     backend: string | null;
     state: 'ready' | 'busy' | 'disabled' | 'unavailable' | 'unknown';
     reason_code: string;
+    /** P20.3: Optional role worker allowlist & default worker reference. */
+    allowed_workers?: string[];
+    default_worker?: string;
+  }>;
+  /** P20.3: Optional registered external CLI workers & their network policies for fleet capability placement. */
+  external_workers?: Array<{
+    id: string;
+    enabled: boolean;
+    available: boolean;
+    network_policy: McpNetworkPolicy;
   }>;
 }
 

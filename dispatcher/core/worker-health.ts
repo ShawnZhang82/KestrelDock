@@ -25,6 +25,15 @@ export interface WorkerHealthRoleInput {
   enabled: boolean;
   adapter: string;
   capability: string | null;
+  allowed_workers?: string[];
+  default_worker?: string;
+}
+
+export interface WorkerHealthExternalWorkerInput {
+  id: string;
+  enabled: boolean;
+  available: boolean;
+  network_policy: 'local_only' | 'allow_egress';
 }
 
 export interface WorkerHealthSchedulerInput {
@@ -39,6 +48,7 @@ export interface WorkerHealthSchedulerInput {
 export interface BuildNodeWorkerHealthOptions {
   backends: BackendHealth[];
   roles: WorkerHealthRoleInput[];
+  externalWorkers?: WorkerHealthExternalWorkerInput[];
   capabilityBindings: Record<string, { backend: string }>;
   scheduler: WorkerHealthSchedulerInput;
   sampledAt?: string;
@@ -87,6 +97,8 @@ export function buildNodeWorkerHealthProfile(
       role_id: role.id,
       capability: role.capability,
       backend: null as string | null,
+      ...(role.allowed_workers && role.allowed_workers.length > 0 ? { allowed_workers: [...role.allowed_workers] } : {}),
+      ...(role.default_worker ? { default_worker: role.default_worker } : {}),
     };
     if (!role.enabled) return { ...base, state: 'disabled' as const, reason_code: 'role_disabled' };
 
@@ -137,6 +149,18 @@ export function buildNodeWorkerHealthProfile(
       queue: { queued, limit: queueLimit, available: queueAvailable, state: queueState },
     },
     role_readiness: roleReadiness,
+    ...(options.externalWorkers && options.externalWorkers.length > 0
+      ? {
+          external_workers: options.externalWorkers
+            .map((w) => ({
+              id: w.id,
+              enabled: w.enabled,
+              available: w.available,
+              network_policy: w.network_policy,
+            }))
+            .sort((a, b) => a.id.localeCompare(b.id)),
+        }
+      : {}),
   };
 }
 

@@ -1,5 +1,6 @@
 import type { AgentRegistryEntry } from './agent-registry.js';
-import type { CapabilityBinding, RoleDefinition } from './types.js';
+import type { CapabilityBinding, McpNetworkPolicy, RoleDefinition, WorkerAdapterName } from './types.js';
+import { getRoleAllowedWorkers, getRoleDefaultWorkerRef } from './worker-registry.js';
 
 export type CapabilityVerificationStatus =
   | 'verified'
@@ -33,6 +34,11 @@ export interface AgentCapabilityProfile {
       adapter: RoleDefinition['adapter'];
       worker_id: string | null;
       on_failure_adapter: RoleDefinition['on_failure_adapter'] | null;
+      /** P20.3: Effective role worker allowlist and default worker ref. */
+      allowed_workers?: string[];
+      default_worker?: string;
+      agent_preferred_worker?: string | null;
+      agent_network_scope?: 'local_only' | 'any' | null;
     };
     tools: {
       built_in: string[];
@@ -81,6 +87,16 @@ export interface AgentCapabilityProfile {
       status: CapabilityVerificationStatus;
       reason_code: string | null;
       evidence: 'executable_resolution' | null;
+      /** P20.3: Per-worker eligibility & effective network policy across the role allowlist. */
+      eligible_workers?: Array<{
+        worker_ref: string;
+        adapter: WorkerAdapterName;
+        worker_id: string | null;
+        available: boolean;
+        enabled: boolean;
+        effective_network_policy: McpNetworkPolicy | null;
+        reason_code: string | null;
+      }>;
     };
     backend: {
       status: CapabilityVerificationStatus;
@@ -126,6 +142,10 @@ export function buildDeclaredAgentCapabilityProfile(
       adapter: role.adapter,
       worker_id: role.worker_id ?? null,
       on_failure_adapter: role.on_failure_adapter ?? null,
+      allowed_workers: getRoleAllowedWorkers(role),
+      default_worker: getRoleDefaultWorkerRef(role),
+      agent_preferred_worker: agent.preferred_worker ?? null,
+      agent_network_scope: agent.network_scope ?? null,
     },
     tools: {
       built_in: [...role.tools],

@@ -315,6 +315,49 @@ function addWorkerHealth(
     } else {
       collector.add({ key: `worker.role.${roleId}.readiness`, value: readiness, state, source, observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority });
     }
+    const allowedWorkers = read(role, 'allowed_workers', 'allowedWorkers');
+    if (Array.isArray(allowedWorkers)) {
+      const normalized = allowedWorkers.filter((w): w is string => typeof w === 'string' && w.trim().length > 0 && w.length <= 128).slice(0, 32);
+      if (normalized.length > 0) {
+        collector.add({ key: `worker.role.${roleId}.allowed_workers`, value: normalized, state: 'declared', source: mode === 'local' ? 'configuration' : 'federation_claim', observedAt, ttlMs: MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS, priority });
+      }
+    }
+    const defaultWorker = stringValue(read(role, 'default_worker', 'defaultWorker'));
+    if (defaultWorker) {
+      collector.add({ key: `worker.role.${roleId}.default_worker`, value: defaultWorker, state: 'declared', source: mode === 'local' ? 'configuration' : 'federation_claim', observedAt, ttlMs: MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS, priority });
+    }
+  }
+
+  const externalWorkers = read(health, 'external_workers', 'externalWorkers');
+  if (Array.isArray(externalWorkers)) for (const item of externalWorkers) {
+    const worker = asRecord(item);
+    const workerId = safeIdentifier(read(worker, 'id', 'worker_id', 'workerId'));
+    if (!workerId) continue;
+    const enabled = read(worker, 'enabled');
+    const available = read(worker, 'available');
+    if (typeof enabled === 'boolean' && typeof available === 'boolean') {
+      collector.add({
+        key: `worker.external.${workerId}.available`,
+        value: enabled && available,
+        state,
+        source,
+        observedAt,
+        ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS,
+        priority,
+      });
+    }
+    const networkPolicy = stringValue(read(worker, 'network_policy', 'networkPolicy'));
+    if (networkPolicy === 'local_only' || networkPolicy === 'allow_egress') {
+      collector.add({
+        key: `worker.external.${workerId}.network_policy`,
+        value: networkPolicy,
+        state: 'declared',
+        source: mode === 'local' ? 'configuration' : 'federation_claim',
+        observedAt,
+        ttlMs: MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS,
+        priority,
+      });
+    }
   }
 }
 

@@ -186,6 +186,11 @@ Commands:
     worker enable <id>        Enable an external CLI worker
     worker disable <id>       Disable an external CLI worker
     worker remove <id>        Remove an external CLI worker from ~/.kestreldock/workers.yaml
+    worker bind <worker_ref>  Bind/unbind a worker across roles or role groups (~/.kestreldock/roles/)
+      --group <id[,id...]>    Target role group(s) (updates group.yaml default_allowed_workers)
+      --role <g/n[,g/n...]>   Target role(s) (updates role.yaml allowed_workers)
+      --default               Also set this worker as the target default_worker
+      --unbind                Remove this worker from the target allowlist(s)
   mcp-server <subcommand>     Manage global MCP server pool (~/.kestreldock/mcp_servers.yaml)
     mcp-server list           List configured MCP servers, transport, policy, and discovered tools
     mcp-server presets        Show built-in MCP server presets (google_workspace, office_word/excel/ppt, blender, etc.)
@@ -805,6 +810,39 @@ async function cmdWorker(
       if (!id) throw new Error(`worker ${sub} requires <id>`);
       const out = await dispatcher.workerRegistry.deleteWorker(id);
       console.log(JSON.stringify(out, null, 2));
+      break;
+    }
+    case 'bind': {
+      const workerRef = positionals[1];
+      if (!workerRef) {
+        throw new Error('worker bind requires <worker_id> --role <id> | --group <id> [--default] [--unbind]');
+      }
+      const rolesRaw = strFlag(flags, 'role') ?? strFlag(flags, 'roles');
+      const groupsRaw = strFlag(flags, 'group') ?? strFlag(flags, 'groups');
+      const roles = rolesRaw ? rolesRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+      const groups = groupsRaw ? groupsRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+      if (roles.length === 0 && groups.length === 0) {
+        throw new Error('worker bind requires at least one --role <group/name> or --group <group_id>');
+      }
+      const setDefault = boolFlag(flags, 'default');
+      const unbind = boolFlag(flags, 'unbind');
+      const result = await dispatcher.roleManager.bindWorkerToTargets(
+        { workerRef, roles, groups, setDefault, unbind },
+        dispatcher.workerRegistry,
+      );
+      dispatcher.reloadRegistry();
+      if (asJson) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        const verb = unbind ? 'Unbound' : 'Bound';
+        console.log(`${verb} worker '${result.worker_ref}'${setDefault && !unbind ? ' (set as default)' : ''}:`);
+        if (result.updated_groups.length > 0) {
+          console.log(`  Groups (${result.updated_groups.length}): ${result.updated_groups.map((g) => g.id).join(', ')}`);
+        }
+        if (result.updated_roles.length > 0) {
+          console.log(`  Roles (${result.updated_roles.length}): ${result.updated_roles.map((r) => r.id).join(', ')}`);
+        }
+      }
       break;
     }
     default:

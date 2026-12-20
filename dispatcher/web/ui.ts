@@ -1819,6 +1819,17 @@ export function renderDashboardHtml(): string {
         workerTestOk: 'Ready: {path} ({ver})',
         workerTestFail: 'Not ready: {err}',
         workerSaved: 'Saved CLI worker {id}!',
+        workerBindTitle: 'Apply to Roles / Groups',
+        workerBindHint: 'Bind this worker into group or role allowlists (writes to ~/.kestreldock/roles/ without modifying built-in files).',
+        workerBindGroups: 'Role Groups (group.yaml)',
+        workerBindRoles: 'Individual Roles (role.yaml)',
+        workerBindSetDefault: 'Set as default worker',
+        btnBindWorker: 'Bind Selected',
+        btnUnbindWorker: 'Unbind Selected',
+        workerBoundOk: 'Bound {id} to {count} target(s).',
+        workerUnboundOk: 'Unbound {id} from {count} target(s).',
+        workerBindSelectTarget: 'Select at least one group or role first.',
+        workerBindFailed: 'Bind failed: {err}',
         workerDeleted: 'Removed CLI worker {id}',
         confirmDeleteWorker: 'Delete external CLI worker {id} from workers.yaml?',
         workerBuiltinPiTitle: 'Built-in Default: pi (pi_worker)',
@@ -2229,6 +2240,17 @@ export function renderDashboardHtml(): string {
         workerTestOk: '已就绪：{path}（{ver}）',
         workerTestFail: '未就绪：{err}',
         workerSaved: '已保存 CLI Worker {id}！',
+        workerBindTitle: '批量绑定到角色 / 角色组',
+        workerBindHint: '将该 Worker 批量加入角色组或角色的 allowed_workers 白名单（仅写入 ~/.kestreldock/roles/，不修改内置角色文件）。',
+        workerBindGroups: '角色组（group.yaml）',
+        workerBindRoles: '单个角色（role.yaml）',
+        workerBindSetDefault: '同时设为默认 Worker',
+        btnBindWorker: '绑定所选',
+        btnUnbindWorker: '解绑所选',
+        workerBoundOk: '已将 {id} 绑定到 {count} 个目标。',
+        workerUnboundOk: '已将 {id} 从 {count} 个目标解绑。',
+        workerBindSelectTarget: '请至少选择一个角色组或角色。',
+        workerBindFailed: '绑定失败：{err}',
         workerDeleted: '已删除 CLI Worker {id}',
         confirmDeleteWorker: '确认从 workers.yaml 中删除外部 Worker {id}？',
         workerBuiltinPiTitle: '系统默认内置：pi (pi_worker)',
@@ -5945,6 +5967,93 @@ export function renderDashboardHtml(): string {
             },
           }, t('btnDeleteWorker'))
         );
+
+        // P20.4: Bulk bind/unbind worker to Role Groups or individual Roles
+        const bindCard = el('div', { style: 'margin-top:16px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface2,rgba(255,255,255,0.02))' });
+        bindCard.appendChild(el('div', { style: 'font-weight:600;margin-bottom:4px' }, t('workerBindTitle')));
+        bindCard.appendChild(el('div', { class: 'muted', style: 'font-size:12px;margin-bottom:10px' }, t('workerBindHint')));
+
+        const groupsList = (state.groupsData && state.groupsData.groups) ? state.groupsData.groups : [];
+        const groupChecks = [];
+        const roleChecks = [];
+
+        if (groupsList.length > 0) {
+          bindCard.appendChild(el('div', { style: 'font-size:12px;font-weight:600;margin:6px 0 4px' }, t('workerBindGroups')));
+          const grpWrap = el('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px' });
+          for (const g of groupsList) {
+            const cb = el('input', { type: 'checkbox', value: g.id });
+            const isBound = Array.isArray(g.default_allowed_workers) && g.default_allowed_workers.includes(existing.id);
+            const lbl = el('label', { style: 'display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:3px 8px;border:1px solid var(--border);border-radius:6px;cursor:pointer' });
+            lbl.appendChild(cb);
+            lbl.appendChild(document.createTextNode(g.id + (isBound ? ' ✓' : '')));
+            grpWrap.appendChild(lbl);
+            groupChecks.push(cb);
+          }
+          bindCard.appendChild(grpWrap);
+
+          bindCard.appendChild(el('div', { style: 'font-size:12px;font-weight:600;margin:6px 0 4px' }, t('workerBindRoles')));
+          const roleWrap = el('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;max-height:140px;overflow-y:auto;margin-bottom:8px' });
+          for (const g of groupsList) {
+            for (const r of g.roles || []) {
+              const cb = el('input', { type: 'checkbox', value: r.id });
+              const isBound = Array.isArray(r.allowed_workers) && r.allowed_workers.includes(existing.id);
+              const lbl = el('label', { style: 'display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:2px 7px;border:1px solid var(--border);border-radius:6px;cursor:pointer' });
+              lbl.appendChild(cb);
+              lbl.appendChild(document.createTextNode(r.id + (isBound ? ' ✓' : '')));
+              roleWrap.appendChild(lbl);
+              roleChecks.push(cb);
+            }
+          }
+          bindCard.appendChild(roleWrap);
+        }
+
+        const setDefaultCb = el('input', { type: 'checkbox' });
+        const setDefaultLbl = el('label', { style: 'display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-bottom:10px;cursor:pointer' });
+        setDefaultLbl.appendChild(setDefaultCb);
+        setDefaultLbl.appendChild(document.createTextNode(t('workerBindSetDefault')));
+        bindCard.appendChild(setDefaultLbl);
+
+        const runBulkBind = async (unbind) => {
+          const selectedGroups = groupChecks.filter((c) => c.checked).map((c) => c.value);
+          const selectedRoles = roleChecks.filter((c) => c.checked).map((c) => c.value);
+          if (selectedGroups.length === 0 && selectedRoles.length === 0) {
+            state.workerBanner = { ok: false, text: t('workerBindSelectTarget') };
+            renderWorkerEditor();
+            return;
+          }
+          const res = await fetch('/api/workers/' + encodeURIComponent(existing.id) + '/bind', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              groups: selectedGroups,
+              roles: selectedRoles,
+              set_default: !!setDefaultCb.checked,
+              unbind: !!unbind,
+            }),
+          });
+          const data = await res.json();
+          if (res.ok) {
+            const count = (data.updated_groups || []).length + (data.updated_roles || []).length;
+            state.workerBanner = {
+              ok: true,
+              text: t(unbind ? 'workerUnboundOk' : 'workerBoundOk', { id: existing.id, count: String(count) }),
+            };
+            await fetchGroups();
+            renderWorkerEditor();
+          } else {
+            state.workerBanner = {
+              ok: false,
+              text: t('workerBindFailed', { err: (data.error && data.error.message) || ('HTTP ' + res.status) }),
+            };
+            renderWorkerEditor();
+          }
+        };
+
+        const bindBtns = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' });
+        bindBtns.appendChild(el('button', { class: 'primary', onclick: () => runBulkBind(false) }, t('btnBindWorker')));
+        bindBtns.appendChild(el('button', { onclick: () => runBulkBind(true) }, t('btnUnbindWorker')));
+        bindCard.appendChild(bindBtns);
+        body.appendChild(bindCard);
       }
     }
 

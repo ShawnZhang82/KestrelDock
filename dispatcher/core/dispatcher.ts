@@ -40,6 +40,7 @@ import { LifecycleManager } from './lifecycle-manager.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
+import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
 import { NODE_CAPABILITY_PROBE_VERSION, type NodeCapabilitySnapshotV1 } from './node-capabilities.js';
 import { matchNodeCapabilityCandidates as buildNodeCapabilityMatchResult } from './node-capability-matching.js';
@@ -2353,10 +2354,90 @@ export class KestrelDockDispatcher {
       profile.verified.built_in_tools.status = 'unavailable';
     }
 
+    const registeredWorkers = (() => {
+      try {
+        return this.workerRegistry.listWorkers();
+      } catch {
+        return [];
+      }
+    })();
+    const workerById = new Map(registeredWorkers.map((entry) => [entry.id, entry]));
+    const allowedWorkerRefs = getRoleAllowedWorkers(role);
+    const eligibleWorkers: NonNullable<AgentCapabilityProfile['verified']['worker']['eligible_workers']> = allowedWorkerRefs.map((ref) => {
+      const parsed = parseWorkerRef(ref);
+      if (parsed.kind === 'builtin') {
+        return {
+          worker_ref: ref,
+          adapter: parsed.adapterName,
+          worker_id: null,
+          available: true,
+          enabled: true,
+          effective_network_policy: 'local_only',
+          reason_code: null,
+        };
+      }
+      const entry = workerById.get(parsed.workerId);
+      if (!entry) {
+        return {
+          worker_ref: ref,
+          adapter: 'cli_worker',
+          worker_id: parsed.workerId,
+          available: false,
+          enabled: false,
+          effective_network_policy: null,
+          reason_code: 'worker_not_registered',
+        };
+      }
+      const networkPolicy = entry.network_policy ?? 'allow_egress';
+      if (role.data_policy === 'local_only' && networkPolicy === 'allow_egress') {
+        return {
+          worker_ref: ref,
+          adapter: 'cli_worker',
+          worker_id: parsed.workerId,
+          available: entry.available,
+          enabled: entry.enabled,
+          effective_network_policy: networkPolicy,
+          reason_code: 'role_data_policy_forbids_egress',
+        };
+      }
+      if (!entry.enabled) {
+        return {
+          worker_ref: ref,
+          adapter: 'cli_worker',
+          worker_id: parsed.workerId,
+          available: entry.available,
+          enabled: false,
+          effective_network_policy: networkPolicy,
+          reason_code: 'worker_disabled',
+        };
+      }
+      if (!entry.available) {
+        return {
+          worker_ref: ref,
+          adapter: 'cli_worker',
+          worker_id: parsed.workerId,
+          available: false,
+          enabled: true,
+          effective_network_policy: networkPolicy,
+          reason_code: 'worker_executable_not_found',
+        };
+      }
+      return {
+        worker_ref: ref,
+        adapter: 'cli_worker',
+        worker_id: parsed.workerId,
+        available: true,
+        enabled: true,
+        effective_network_policy: networkPolicy,
+        reason_code: null,
+      };
+    });
+    profile.verified.worker.eligible_workers = eligibleWorkers;
+
     if (role.adapter === 'cli_worker') {
       try {
         const worker = role.worker_id
-          ? this.workerRegistry.listWorkers().find((entry) => entry.id === role.worker_id)
+          ? workerById.get(role.worker_id)
           : undefined;
         if (!role.worker_id) {
           profile.verified.worker.status = 'unavailable';
@@ -2988,6 +3069,14 @@ export class KestrelDockDispatcher {
             enabled: role.enabled && role.groupEnabled,
             adapter: role.adapter,
             capability: role.capability,
+            allowed_workers: getRoleAllowedWorkers(role),
+            default_worker: getRoleDefaultWorkerRef(role),
+          })),
+          externalWorkers: this.workerRegistry.listWorkers().map((w) => ({
+            id: w.id,
+            enabled: w.enabled,
+            available: w.available,
+            network_policy: w.network_policy ?? 'allow_egress',
           })),
           capabilityBindings: Object.fromEntries(
             Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
@@ -5101,6 +5190,14 @@ export class KestrelDockDispatcher {
         enabled: role.enabled && role.groupEnabled,
         adapter: role.adapter,
         capability: role.capability,
+        allowed_workers: getRoleAllowedWorkers(role),
+        default_worker: getRoleDefaultWorkerRef(role),
+      })),
+      externalWorkers: this.workerRegistry.listWorkers().map((w) => ({
+        id: w.id,
+        enabled: w.enabled,
+        available: w.available,
+        network_policy: w.network_policy ?? 'allow_egress',
       })),
       capabilityBindings: Object.fromEntries(
         Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [

@@ -112,13 +112,50 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
       || (raw['backend'] !== null && (typeof raw['backend'] !== 'string' || raw['backend'].length > 128))
       || !['ready', 'busy', 'disabled', 'unavailable', 'unknown'].includes(String(raw['state']))
       || !isSafeReasonCode(raw['reason_code'])) return null;
+    const safeAllowedWorkers = Array.isArray(raw['allowed_workers'])
+      ? raw['allowed_workers']
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0 && item.length <= 128)
+          .slice(0, 32)
+      : undefined;
+    const safeDefaultWorker =
+      typeof raw['default_worker'] === 'string' && raw['default_worker'].trim().length > 0 && raw['default_worker'].length <= 128
+        ? raw['default_worker']
+        : undefined;
     safeRoles.push({
       role_id: raw['role_id'],
       capability: raw['capability'] as string | null,
       backend: raw['backend'] as string | null,
       state: raw['state'] as NodeWorkerHealthProfile['role_readiness'][number]['state'],
       reason_code: raw['reason_code'],
+      ...(safeAllowedWorkers && safeAllowedWorkers.length > 0 ? { allowed_workers: safeAllowedWorkers } : {}),
+      ...(safeDefaultWorker ? { default_worker: safeDefaultWorker } : {}),
     });
+  }
+  const rawExternalWorkers = value['external_workers'];
+  let safeExternalWorkers: NodeWorkerHealthProfile['external_workers'] | undefined;
+  if (Array.isArray(rawExternalWorkers)) {
+    if (rawExternalWorkers.length > 64) return null;
+    const list: NonNullable<NodeWorkerHealthProfile['external_workers']> = [];
+    for (const raw of rawExternalWorkers) {
+      if (
+        !isPlainRecord(raw) ||
+        typeof raw['id'] !== 'string' ||
+        !raw['id'].trim() ||
+        raw['id'].length > 64 ||
+        typeof raw['enabled'] !== 'boolean' ||
+        typeof raw['available'] !== 'boolean' ||
+        (raw['network_policy'] !== 'local_only' && raw['network_policy'] !== 'allow_egress')
+      ) {
+        return null;
+      }
+      list.push({
+        id: raw['id'],
+        enabled: raw['enabled'],
+        available: raw['available'],
+        network_policy: raw['network_policy'],
+      });
+    }
+    safeExternalWorkers = list;
   }
   return {
     schema_version: 1,
@@ -133,6 +170,7 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
     backends: safeBackends,
     worker_slots: { model, tool, queue },
     role_readiness: safeRoles,
+    ...(safeExternalWorkers ? { external_workers: safeExternalWorkers } : {}),
   };
 }
 

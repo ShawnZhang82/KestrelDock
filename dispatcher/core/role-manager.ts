@@ -15,7 +15,7 @@ import type {
   PermissionTier,
 } from './types.js';
 import type { McpClientPool } from './mcp-client-pool.js';
-import type { WorkerRegistry } from './worker-registry.js';
+import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, normalizeWorkerRef, parseWorkerRef, type WorkerRegistry } from './worker-registry.js';
 
 const SLUG_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 
@@ -314,6 +314,264 @@ export class RoleManager {
     await this.writeOverrides(ov);
 
     return { action: hasBuiltin ? 'reverted' : 'deleted', id: canonicalId };
+  }
+
+  public async bindWorkerToGroup(
+    input: {
+      groupId: string;
+      workerRef: string;
+      setDefault?: boolean;
+      unbind?: boolean;
+    },
+    workerRegistry?: WorkerRegistry,
+  ): Promise<{ id: string; default_allowed_workers: string[]; default_worker: string | null; path: string }> {
+    const groupId = input.groupId.trim();
+    assertValidSlug('group id', groupId);
+    const normalizedRef = normalizeWorkerRef(input.workerRef);
+    const parsed = parseWorkerRef(normalizedRef);
+    if (!input.unbind && parsed.kind === 'external' && workerRegistry) {
+      const existing = workerRegistry.getWorker(parsed.workerId);
+      if (!existing) {
+        throw new Error(`External worker '${parsed.workerId}' is not registered in workers.yaml`);
+      }
+    }
+
+    const reg = this.loadRegistry();
+    const existingGroup = reg.getGroup(groupId);
+    if (!existingGroup) {
+      throw new Error(`Role group '${groupId}' not found`);
+    }
+
+    const userGroupDir = path.join(this.userRolesDir, groupId);
+    const userGroupYamlPath = path.join(userGroupDir, 'group.yaml');
+    let manifest: Record<string, unknown> = {};
+    if (fs.existsSync(userGroupYamlPath)) {
+      const raw = parseYaml(await fsp.readFile(userGroupYamlPath, 'utf-8'));
+      if (raw && typeof raw === 'object') {
+        manifest = { ...(raw as Record<string, unknown>) };
+      }
+    }
+    if (!manifest['id']) manifest['id'] = existingGroup.id;
+    if (!manifest['title']) manifest['title'] = existingGroup.title;
+    if (manifest['description'] === undefined && existingGroup.description) {
+      manifest['description'] = existingGroup.description;
+    }
+    if (manifest['enabled'] === undefined) manifest['enabled'] = existingGroup.enabled;
+    if (manifest['default_adapter'] === undefined && existingGroup.default_adapter) {
+      manifest['default_adapter'] = existingGroup.default_adapter;
+    }
+    if (manifest['default_capability'] === undefined && existingGroup.default_capability !== undefined) {
+      manifest['default_capability'] = existingGroup.default_capability;
+    }
+    if (manifest['default_sandbox_profile'] === undefined && existingGroup.default_sandbox_profile) {
+      manifest['default_sandbox_profile'] = existingGroup.default_sandbox_profile;
+    }
+
+    const currentAllowedRaw = Array.isArray(manifest['default_allowed_workers'])
+      ? (manifest['default_allowed_workers'] as string[]).map((w) => normalizeWorkerRef(String(w)))
+      : existingGroup.default_allowed_workers && existingGroup.default_allowed_workers.length > 0
+        ? existingGroup.default_allowed_workers.map((w) => normalizeWorkerRef(w))
+        : [
+            normalizeWorkerRef(
+              existingGroup.default_worker ??
+                (existingGroup.default_adapter ? `builtin:${existingGroup.default_adapter}` : 'builtin:generic_agent'),
+            ),
+          ];
+    let nextAllowed = [...new Set(currentAllowedRaw)];
+    let nextDefault: string | null =
+      typeof manifest['default_worker'] === 'string' && manifest['default_worker'].trim()
+        ? normalizeWorkerRef(manifest['default_worker'])
+        : existingGroup.default_worker
+          ? normalizeWorkerRef(existingGroup.default_worker)
+          : nextAllowed[0] ?? null;
+
+    if (input.unbind) {
+      nextAllowed = nextAllowed.filter((w) => w !== normalizedRef);
+      if (nextDefault === normalizedRef) {
+        nextDefault = nextAllowed[0] ?? null;
+      }
+    } else {
+      if (!nextAllowed.includes(normalizedRef)) {
+        nextAllowed.push(normalizedRef);
+      }
+      if (input.setDefault) {
+        nextDefault = normalizedRef;
+      } else if (!nextDefault) {
+        nextDefault = nextAllowed[0] ?? normalizedRef;
+      }
+    }
+
+    if (nextAllowed.length > 0) {
+      manifest['default_allowed_workers'] = nextAllowed;
+    } else {
+      delete manifest['default_allowed_workers'];
+    }
+    if (nextDefault) {
+      manifest['default_worker'] = nextDefault;
+    } else {
+      delete manifest['default_worker'];
+    }
+
+    GroupManifestSchema.parse(manifest);
+    await fsp.mkdir(userGroupDir, { recursive: true });
+    await fsp.writeFile(userGroupYamlPath, stringifyYaml(manifest), 'utf-8');
+    // Re-validate full registry after writing user overlay
+    this.loadRegistry();
+
+    return {
+      id: groupId,
+      default_allowed_workers: nextAllowed,
+      default_worker: nextDefault,
+      path: userGroupYamlPath,
+    };
+  }
+
+  public async bindWorkerToRole(
+    input: {
+      roleId: string;
+      workerRef: string;
+      setDefault?: boolean;
+      unbind?: boolean;
+    },
+    workerRegistry?: WorkerRegistry,
+  ): Promise<{ id: string; allowed_workers: string[]; default_worker: string; path: string }> {
+    const normalizedRef = normalizeWorkerRef(input.workerRef);
+    const parsed = parseWorkerRef(normalizedRef);
+    if (!input.unbind && parsed.kind === 'external' && workerRegistry) {
+      const existing = workerRegistry.getWorker(parsed.workerId);
+      if (!existing) {
+        throw new Error(`External worker '${parsed.workerId}' is not registered in workers.yaml`);
+      }
+    }
+
+    const reg = this.loadRegistry();
+    const role = reg.get(input.roleId.trim());
+    if (!role) {
+      throw new Error(`Role '${input.roleId}' not found`);
+    }
+
+    const currentAllowed = getRoleAllowedWorkers(role);
+    let nextAllowed = [...currentAllowed];
+    let nextDefault = getRoleDefaultWorkerRef(role);
+
+    if (input.unbind) {
+      nextAllowed = nextAllowed.filter((w) => w !== normalizedRef);
+      if (nextAllowed.length === 0) {
+        throw new Error(`Cannot unbind the last remaining worker '${normalizedRef}' from role '${role.id}'`);
+      }
+      if (nextDefault === normalizedRef) {
+        nextDefault = nextAllowed[0]!;
+      }
+    } else {
+      if (!nextAllowed.includes(normalizedRef)) {
+        nextAllowed.push(normalizedRef);
+      }
+      if (input.setDefault) {
+        nextDefault = normalizedRef;
+      }
+    }
+
+    const userRoleDir = path.join(this.userRolesDir, role.group, role.name);
+    const userRoleYamlPath = path.join(userRoleDir, 'role.yaml');
+    let rawYaml: Record<string, unknown> = {};
+    if (fs.existsSync(userRoleYamlPath)) {
+      const loaded = parseYaml(await fsp.readFile(userRoleYamlPath, 'utf-8'));
+      if (loaded && typeof loaded === 'object') {
+        rawYaml = { ...(loaded as Record<string, unknown>) };
+      }
+    } else {
+      rawYaml = {
+        description: role.description,
+        enabled: role.enabled,
+        adapter: role.adapter,
+        ...(role.worker_id ? { worker_id: role.worker_id } : {}),
+        capability: role.capability,
+        data_policy: role.data_policy,
+        sandbox_profile: role.sandbox_profile,
+        write_access: role.write_access,
+        permission_tier: role.permission_tier ?? 'read',
+        tools: [...role.tools],
+        ...(role.mcp_tools.length > 0 ? { mcp_tools: role.mcp_tools } : {}),
+        ...(role.skills.length > 0 ? { skills: [...role.skills] } : {}),
+        timeout_seconds: role.timeout_seconds,
+        max_turns: role.max_turns,
+        idempotent: role.idempotent,
+        max_retries: role.max_retries,
+        result_schema: role.result_schema,
+      };
+    }
+
+    rawYaml['allowed_workers'] = nextAllowed;
+    rawYaml['default_worker'] = nextDefault;
+
+    RoleEntrySchema.parse(rawYaml);
+    await fsp.mkdir(userRoleDir, { recursive: true });
+    await fsp.writeFile(userRoleYamlPath, stringifyYaml(rawYaml), 'utf-8');
+    // Preserve SOUL.md in user override dir if not present yet
+    const userSoulPath = path.join(userRoleDir, 'SOUL.md');
+    if (!fs.existsSync(userSoulPath) && role.soulContent) {
+      await fsp.writeFile(userSoulPath, role.soulContent, 'utf-8');
+    }
+    this.loadRegistry();
+
+    return {
+      id: role.id,
+      allowed_workers: nextAllowed,
+      default_worker: nextDefault,
+      path: userRoleYamlPath,
+    };
+  }
+
+  public async bindWorkerToTargets(
+    input: {
+      workerRef: string;
+      groups?: string[];
+      roles?: string[];
+      setDefault?: boolean;
+      unbind?: boolean;
+    },
+    workerRegistry?: WorkerRegistry,
+  ): Promise<{
+    worker_ref: string;
+    action: 'bind' | 'unbind';
+    set_default: boolean;
+    updated_groups: Array<{ id: string; default_allowed_workers: string[]; default_worker: string | null; path: string }>;
+    updated_roles: Array<{ id: string; allowed_workers: string[]; default_worker: string; path: string }>;
+  }> {
+    const normalizedRef = normalizeWorkerRef(input.workerRef);
+    const groups = [...new Set((input.groups ?? []).map((g) => g.trim()).filter(Boolean))];
+    const roles = [...new Set((input.roles ?? []).map((r) => r.trim()).filter(Boolean))];
+    if (groups.length === 0 && roles.length === 0) {
+      throw new Error('At least one group or role target must be specified');
+    }
+
+    const updated_groups: Array<{ id: string; default_allowed_workers: string[]; default_worker: string | null; path: string }> = [];
+    for (const groupId of groups) {
+      updated_groups.push(
+        await this.bindWorkerToGroup(
+          { groupId, workerRef: normalizedRef, setDefault: input.setDefault, unbind: input.unbind },
+          workerRegistry,
+        ),
+      );
+    }
+
+    const updated_roles: Array<{ id: string; allowed_workers: string[]; default_worker: string; path: string }> = [];
+    for (const roleId of roles) {
+      updated_roles.push(
+        await this.bindWorkerToRole(
+          { roleId, workerRef: normalizedRef, setDefault: input.setDefault, unbind: input.unbind },
+          workerRegistry,
+        ),
+      );
+    }
+
+    return {
+      worker_ref: normalizedRef,
+      action: input.unbind ? 'unbind' : 'bind',
+      set_default: Boolean(input.setDefault && !input.unbind),
+      updated_groups,
+      updated_roles,
+    };
   }
 
   public validateAll(mcpPool?: McpClientPool, workerRegistry?: WorkerRegistry): {
