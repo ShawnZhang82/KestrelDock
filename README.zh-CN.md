@@ -18,87 +18,111 @@
 
 ## KestrelDock 是什么？
 
-**KestrelDock（kdk）** 是一个跨平台多 Agent 控制平面和 MCP 任务调度器。它连接云端主 Agent 与本地算力资源：主 Agent 发起任务请求，KestrelDock 则依据本机配置的角色、权限、工作区边界和执行策略来处理任务。
+**KestrelDock（kdk）** 是一个跨平台多 Agent 控制平面和 MCP 任务调度器。它连接云端主 Agent 与本地及跨网算力资源：主 Agent 负责规划与发起任务，KestrelDock 则依据本机配置的角色、权限、工作区边界与执行策略受控地完成执行。
 
-云端 Agent 擅长规划，但并不会天然拥有对本地文件、GPU、Office 文档、开发工具和长时任务的安全访问能力。直接赋予远程 Agent 不受限制的 Shell 权限，也不是理想方案。KestrelDock 在规划者和实际执行任务的机器之间提供一层受控的执行系统。
+云端 Agent 擅长规划，但并不会天然拥有对本地文件、GPU、Office 文档、开发工具链和长时任务的安全访问能力；直接赋予远程 Agent 不受限制的 Shell 权限也不是安全方案。KestrelDock 在规划者与执行机器之间建立一层可审计、受边界约束的执行系统。
 
 项目由两个部分组成：
 
-- **Kestrel**：按照已配置的角色和工具执行限定任务的本地或远程 Worker。
-- **Dock**：统一控制平面，负责客户端、角色、项目、任务派发、节点联邦、凭据和可观测性。
+- **Kestrel**：按照已配置的角色、适配器与工具执行限定任务的本地或远程 Worker。
+- **Dock**：统一控制平面，负责客户端、角色、项目、任务派发、工作流编排、节点联邦、凭据与可观测性。
 
 ## 主要功能模块
 
 | 模块 | 能力说明 |
 | --- | --- |
-| **角色包、Agent 执行层与工作流平台** | 分组角色与技能、冻结任务契约（P14）、可版本化多阶段工作流（P15）、质量门禁，以及独立于源码维护的用户角色覆盖配置。 |
-| **模型后端与云端 API Key 管理** | 用户级 `~/.kestreldock/backends.yaml`（`0600` 权限），支持本地/云端 OpenAI 兼容模型热重载、按需放开云端角色策略、能力槽绑定与 Web 看板可视配置。 |
-| **MCP 接入与精简暴露** | 本地 stdio MCP 与远程 Streamable HTTP 网关，支持 OAuth 2.1、配对码、`trust_mode: personal \| team` 与运行时 MCP 工具组过滤（`core` / `workflow` / `ops`）。 |
-| **多节点联邦与 Hub 控制平面** | 星型 Hub Dashboard 节点切换器、单节点熔断故障转移、`kdk fleet status\|verify\|sync` 运维工具、异构算力路由与认证工件流式下载。 |
-| **任务、工具与 Office 自动化** | 任务派发、等待、日志、取消、轻量 `tool_runner`、自定义本地工具、外部 CLI Worker、隔离工作区及内置 DOCX/XLSX/PPTX/CSV 读写能力。 |
-| **可观测性、磁盘清理与在线备份** | SQLite 状态库、全链路追踪、统一指标、进程内存观测、事件中心、自动化沙箱清理（`kdk hygiene`）与 SHA-256 在线备份/校验/恢复（`kdk backup`）。 |
+| **角色包、多 Worker 执行与 Agent 执行层（P14 / P20）** | 内置 7 个领域分组（18 个角色：`coding`、`copywriting`、`data-analysis`、`general`、`office`、`ops`、`video`），支持角色级多 Worker 白名单（`pi_worker`、`generic_agent`、`hybrid_two_stage`、`tool_worker` 及外部 CLI Worker 如 Claude Code、Codex、Kimi、Hermes、Gemini CLI）、网络作用域路由（`local_only` / `any`）、冻结任务契约（P14）以及独立于源码维护的用户角色覆盖配置（`~/.kestreldock/roles/`）。 |
+| **工作流平台与便携工作流包（P15 / P21）** | 可版本化多阶段 DAG 工作流、工件血缘追踪、质量门禁与人工审批、P13.7 `runtimeDependencies` 全网依赖预检（`binary.*`、`tool.custom.*`、`font.cjk`、`network.egress`）、带 SHA-256 校验与防泄密脱敏的 `.kdkwf` 工作流包（`export` / `inspect-bundle` / `install` / `uninstall`）以及 Web 看板 3 步安全审查导入向导。 |
+| **Web Dashboard 控制平面 v2（P18）** | 模块化 5 域可折叠侧栏看板（`Agent Studio`、`Workflow Studio`、`Node Ops`、`Session Hub`），内置星型 Hub 节点切换器、模型与 API Key 编辑器以及 GitHub Release 在线升级界面。 |
+| **单代码库多版型与 MCP 接入** | 支持 `lite` / `standard` / `pro` 运行时版型，提供本地 stdio MCP 与远程 Streamable HTTP 网关（`/mcp` 与 `/mcp/ro`），支持 OAuth 2.1、配对码、`trust_mode: personal \| team` 与运行时 MCP 工具组过滤（`core` 15 / `workflow` 31 / `ops` 29）。 |
+| **多节点联邦与集群运维** | 跨 macOS、Linux 与 Windows 节点的星型 Hub 联邦，支持 `dispatch_batch` 并发扇出与 `wait_for_tasks` 并行等待、单节点熔断故障转移、`kdk fleet status\|verify\|sync`、动态 `--online` 升级以及带签名令牌的工件流式下载。 |
+| **模型后端与硬件配置画像** | 用户级 `~/.kestreldock/backends.yaml`（`0600` 权限），支持本地/云端 OpenAI 兼容端点热重载（`oMLX`、`vLLM`、`llama.cpp`、云端 API）与自动识别硬件画像（`mac-m5max-128g-omlx`、`linux-nvidia-vllm`、`cross-platform-llamacpp`）。 |
+| **工具、Office、数据资产与生命周期运维** | 零模型 `tool_runner`、可复用本地自定义工具（`kdk tool`）、内置 DOCX/XLSX/PPTX/CSV 自动化、SQLite WAL 状态与全链路追踪、统一 Run 数据资产索引（`kdk assets`）、保留策略与隔离恢复（`kdk retention`）、沙箱临时目录清理（`kdk hygiene`）以及 SHA-256 在线 `VACUUM INTO` 备份/校验/恢复（`kdk backup`）。 |
 
 ## 信任与执行模型
 
-- **本地策略具有最终决定权。** 主 Agent 可以请求执行工作，但角色权限和执行策略由本地 KestrelDock 安装实例定义。
+- **本地策略具有最终决定权。** 主 Agent 可以请求执行工作，但角色权限、工具白名单和执行策略严格由本地 KestrelDock 安装实例定义。
 - **工作区访问范围受限。** 为任务执行配置明确的工作区根目录；敏感系统目录和凭据目录应位于允许范围之外。
-- **只读访问独立控制。** 网关提供受限的只读 MCP 端点，供不应执行写工作流的客户端使用。
-- **代码变更需要审查。** Writer 任务在隔离 Git worktree 中工作；在批准改动进入源工作区前，先检查 Diff 并执行审查。
-- **凭据按运维机密管理。** 网关、节点、MCP Server 和 OAuth 客户端凭据不得进入源码仓库或任务提示词。
+- **只读访问独立控制。** 网关提供受限的只读 MCP 端点（`/mcp/ro`），供不应执行写工作流的客户端使用。
+- **代码变更需要审查。** Writer 任务在隔离 Git worktree 中运行；在批准改动（`kdk approve`）进入源工作区前，可先检查 Diff（`kdk diff`）并触发只读审查（`kdk review-patch`）。
+- **凭据按运维机密管理。** 网关、节点、MCP Server 和 OAuth 凭据不得进入源码仓库或任务提示词，导出的工作流包会自动执行防泄密扫描。
 
-KestrelDock 负责协调执行，但并不让所有主机能力相同。模型驱动任务取决于目标机器实际具备的模型运行时和 Worker 能力。即使主机没有本地模型后端，确定性本地工具和元数据操作仍然可以使用。
+KestrelDock 负责协调执行，但并不让所有主机能力相同。模型驱动任务取决于目标机器实际具备的模型运行时和 Worker 能力；即使主机没有本地模型后端，确定性本地工具和元数据操作仍可正常运行。
 
 ## 安装与使用
 
-**环境要求：** Node.js **22.5.0 或更高版本**，以及 npm。
+**环境要求：** Node.js **22.5.0 或更高版本**（依赖内置 `node:sqlite`），以及 npm。
 
-### 1. 安装 CLI
+### 1. 一键自动安装（推荐）
 
-从 [v0.5.0 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.5.0)（详见 [v0.5.0 发布说明](./docs/RELEASE_NOTES_v0.5.0.md)）下载安装包 kestreldock-0.5.0.tgz，再从本地文件安装：
+官方安装脚本会自动识别当前操作系统与 CPU 架构、检查或补齐 Node.js 22+、动态获取 GitHub 最新 Release、强制校验 SHA-256，并全局安装 `kdk` / `kestreldock`：
 
-    npm install -g ./kestreldock-0.5.0.tgz
+**Linux / macOS：**
 
-安装后可使用 kdk 和 kestreldock 两个命令别名。当前安装包通过 GitHub Releases 分发。
+```bash
+curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash
+```
 
-### 2. 检查本地安装
+**Windows（PowerShell 5.1 / 7+）：**
 
-    kdk status
+```powershell
+irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
+```
 
-该命令检查本地调度器，并报告当前运行环境和 Worker 状态。
+常用参数：传入 `--version vX.Y.Z` / `-Version vX.Y.Z` 锁定指定版本、`--force` / `-Force` 强制重装、`--restart`（Linux/macOS）在更新后自动重启活跃的 `systemd`/`LaunchAgent` 服务，或设置 `KDK_GH_PROXY` 环境变量走国内镜像加速。
 
-### 3. 接入本地 MCP 客户端
+### 2. 通过 GitHub Release 直接 npm 安装
 
-    kdk install mcp
+如果本机已安装 Node.js 22.5+，可直接从 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases) 一键安装预编译包：
 
-该命令会在受支持的客户端配置中注册 KestrelDock 本地 stdio MCP Server，不会启动网络网关。
+```bash
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.1/kestreldock-0.7.1.tgz
+```
 
-支持的客户端目标包括 antigravity、gemini、claude、cursor、kimi 和 mcp。
+### 3. 从源码安装
 
-### 4. 按需启动远程网关
+```bash
+git clone https://github.com/ShawnZhang82/KestrelDock.git
+cd KestrelDock
+npm install
+npm run build
+npm install -g . --omit=dev
+```
 
-    kdk serve
+### 4. 快速上手
 
-网关默认监听 127.0.0.1:8790。通过 HTTPS、Cloudflare Tunnel、Tailscale 或其他网络边缘入口对外提供服务前，请先阅读网关部署指南。
+```bash
+# 检查本地调度器、硬件画像与 Worker 状态
+kdk status
 
-### 从源码安装
+# 接入本地 stdio MCP 客户端（antigravity、gemini、claude、cursor、kimi、mcp）
+kdk install mcp
 
-    git clone https://github.com/ShawnZhang82/KestrelDock.git
-    cd KestrelDock
-    npm install
-    npm run build
-    npm link
+# 启动本地 Web Dashboard 控制平面（默认：http://127.0.0.1:8787）
+kdk web
+
+# 按需启动远程 Streamable HTTP MCP 网关（默认：127.0.0.1:8790）
+kdk serve
+
+# 检查联邦集群在线状态与版本一致性
+kdk fleet verify
+```
+
+在通过 HTTPS、Cloudflare Tunnel、Tailscale 或局域网反向代理对外暴露 `kdk serve` 前，请先阅读 [多节点联邦](./docs/MULTI_NODE_FEDERATION.zh-CN.md) 与 [Cloudflare / Tailscale Hub 部署指南](./docs/CLOUDFLARE_TAILSCALE_HUB.md)。
 
 ## 文档导航
 
-- [文档总目录](./docs/README.md) — 查看所有使用指南和功能文档。
-- [快速开始](./docs/GETTING_STARTED.zh-CN.md) — 安装、首次运行和常见问题。
-- [CLI 命令参考](./docs/CLI_REFERENCE.zh-CN.md) — 命令分组和常见工作流。
-- [配置说明](./docs/CONFIGURATION.zh-CN.md) — 配置路径、环境变量和凭据管理。
-- [多节点联邦](./docs/MULTI_NODE_FEDERATION.zh-CN.md) — Hub、算力节点、路由与恢复。
-- [系统架构](./docs/ARCHITECTURE.md) — 系统设计和任务生命周期。
-- [Agent 工作流](./docs/AGENT_WORKFLOWS.md) — 内置角色和工作流模式。
-- [开发指南](./docs/DEVELOPMENT.zh-CN.md) — 开发、测试和维护者发布流程。
+- [文档总目录](./docs/README.md) — 查看所有使用指南与功能文档。
+- [快速开始](./docs/GETTING_STARTED.zh-CN.md) — 安装、首次运行与常见问题排查。
+- [CLI 命令参考](./docs/CLI_REFERENCE.zh-CN.md) — 完整 `kdk` 命令分组与常用工作流。
+- [配置说明](./docs/CONFIGURATION.zh-CN.md) — 配置路径、环境变量与凭据管理。
+- [多节点联邦](./docs/MULTI_NODE_FEDERATION.zh-CN.md) — Hub、算力节点、路由与故障恢复。
+- [网络与集群运维](./docs/NETWORK_OPERATIONS.md) — 集群发布、运维手册与变更控制。
+- [系统架构](./docs/ARCHITECTURE.md) — 系统设计、版型架构与任务生命周期。
+- [Agent 工作流](./docs/AGENT_WORKFLOWS.md) — 内置角色、DAG 工作流与便携包模式。
+- [数据资产与生命周期](./docs/DATA_ASSETS.md) — 运行资产索引、保留策略与隔离清理（[生命周期说明](./docs/LIFECYCLE.md)）。
+- [开发指南与路线图](./docs/DEVELOPMENT.zh-CN.md) — 开发测试、发布流程与 [统一研发路线图](./docs/KDK_DEVELOPMENT_ROADMAP.md)。
 
 ## 项目边界
 
-KestrelDock 是 MCP 客户端、本地 Worker 和算力节点周围的编排与受控执行层。它不提供通用模型后端，也不保证每类任务都能在所有主机上运行。节点选择应依据其实际 Worker、模型、GPU、文件系统和网络能力。
+KestrelDock 是 MCP 客户端、本地 Worker 和联邦算力节点周围的编排与受控执行层。它不内置通用模型后端，也不保证每类任务都能在所有主机上运行。节点选择应依据其实际验证过的 Worker、模型、GPU、文件系统、运行时依赖与网络能力。

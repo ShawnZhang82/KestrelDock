@@ -1,63 +1,106 @@
 # KestrelDock — Getting Started
 
-KestrelDock is a Cloud-Steered, Local-Docked Multi-Agent Control Plane (MCP Dispatcher).
+[English](./GETTING_STARTED.md) | [简体中文](./GETTING_STARTED.zh-CN.md)
+
+KestrelDock is a Cloud-Steered, Local-Docked & Federated Multi-Agent Control Plane (MCP Dispatcher).
 
 - Package name: `kestreldock`
 - Binaries: `kdk` and `kestreldock` (both point to the same CLI entry point)
-- Version: `0.4.7`
+- Current version: `0.7.1`
 - Runtime dependencies: 5
-- Node.js requirement: **>= 22.5.0**
+- Node.js requirement: **>= 22.5.0** (required for built-in `node:sqlite`)
 
-Three distinct steps are covered below — do not confuse them:
+Four distinct steps are covered below — run only what you need:
 
-1. **Install the CLI** — get the `kdk` / `kestreldock` command on your machine.
-2. **Connect an MCP client** — wire a local stdio MCP client (e.g. an editor or agent host) to KestrelDock via `kdk install mcp`.
-3. **Run the hub** — start the remote HTTP gateway with `kdk serve` (default `127.0.0.1:8790`).
+1. **Install the CLI** — install `kdk` / `kestreldock` on Linux, macOS, or Windows.
+2. **Connect a local MCP client** — wire a local stdio MCP client (e.g. Antigravity, Gemini CLI, Claude, Cursor, Kimi) via `kdk install mcp`.
+3. **Open the Web Dashboard** — launch the local Control Plane v2 UI with `kdk web` (`http://127.0.0.1:8787`).
+4. **Run the remote gateway & federation (optional)** — start `kdk serve` (`127.0.0.1:8790`) to accept remote MCP clients or join a multi-node fleet.
 
 ## Prerequisites
 
-- Node.js **>= 22.5.0** (check with `node --version`).
-- npm (bundled with Node.js).
-- Git (only needed for the source-install path).
-- A local stdio MCP client if you plan to connect one (step 2).
+- **One-line auto-installer (recommended):** No manual Node.js setup required — the installer automatically checks and installs Node.js 22+ (`>= 22.5.0` with `node:sqlite`) if missing.
+- **Manual / source install:** Node.js **>= 22.5.0** (check with `node -v`), npm, and Git (only for source builds).
+- A local stdio MCP client if you plan to connect one in Step 2.
 
 ## Step 1 — Install the CLI
 
-### Option A: Install from the v0.4.8 release tarball
+### Option A: One-line auto-install (Recommended)
 
-Download the release artifact `kestreldock-0.4.8.tgz` from the v0.4.8 release, then install it globally from the local tarball path:
+The official installers automatically detect your OS and CPU architecture, verify or install Node.js 22+, resolve the latest GitHub Release, enforce SHA-256 checksum verification, and install `kdk` / `kestreldock` globally.
+
+**Linux / macOS:**
 
 ```bash
-npm install -g ./kestreldock-0.4.8.tgz
+curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash
 ```
 
-> Note: the package is distributed as a release tarball. It is **not** claimed to be published on the npm registry, so install it from the local tarball path (or from source, below).
+**Windows (PowerShell 5.1 / 7+):**
 
-### Option B: Install from source
+```powershell
+irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
+```
+
+Useful installer options:
+
+- Preview without changing anything: `--dry-run` (bash) / `-DryRun` (PowerShell)
+- Pin a specific release: `--version v0.7.1` / `-Version v0.7.1`
+- Force reinstall the same version: `--force` / `-Force`
+- Auto-restart active `systemd` / `LaunchAgent` services (Linux/macOS): `--restart`
+- Mirror / proxy acceleration: set `KDK_GH_PROXY` (for example `KDK_GH_PROXY=https://ghfast.top/`)
+
+> **Windows note:** If you plan to run shell-based `.sh` custom tools or workflows (such as `topic-to-narrated-video`), installing inside **WSL2 (Ubuntu)** using `install.sh` gives full Linux parity.
+
+### Option B: Direct npm install from GitHub Releases
+
+If Node.js 22.5+ is already installed, install any release tarball directly from [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases):
 
 ```bash
-git clone <repository-url> kestreldock
-cd kestreldock
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.1/kestreldock-0.7.1.tgz
+```
+
+### Option C: Install from source
+
+```bash
+git clone https://github.com/ShawnZhang82/KestrelDock.git
+cd KestrelDock
 npm install
 npm run build
-npm link
+npm install -g . --omit=dev
 ```
 
-`npm link` puts both `kdk` and `kestreldock` on your `PATH`.
+## Step 2 — Connect a local MCP client (stdio)
 
-## Step 2 — Connect an MCP client (local stdio)
-
-`kdk install mcp` registers KestrelDock as a local stdio MCP server in your MCP client configuration. Run it once per client/machine:
+`kdk install mcp` registers KestrelDock as a local stdio MCP server in your client configuration. Supported targets include `antigravity`, `gemini`, `claude`, `cursor`, `kimi`, and `mcp`:
 
 ```bash
+# Preview target config files without writing
+kdk install mcp --dry-run
+
+# Write local stdio MCP configuration
 kdk install mcp
 ```
 
-This step only touches the client-side MCP wiring; it does not start any network listener.
+This step only updates client-side MCP wiring; it does not open any network port.
 
-## Step 3 — Run the hub (remote HTTP gateway)
+## Step 3 — Launch the Web Dashboard Control Plane v2
 
-Start the remote HTTP gateway:
+Start the loopback-only Web Dashboard to manage roles, workers, model backends, workflows, and fleet nodes visually:
+
+```bash
+kdk web
+```
+
+- Default URL: `http://127.0.0.1:8787`
+- Key built-in views:
+  - **Agent Studio** — inspect 7 domain groups (18 built-in roles), user role overlays, and multi-worker bindings (`pi_worker`, `cli_worker`, external CLI presets like Claude Code, Codex, Kimi, Hermes, Gemini CLI).
+  - **Workflow Studio** — manage versioned P15 DAG workflows, export sanitized `.kdkwf` Workflow Bundles, and import shared bundles via the 3-step Quarantine Wizard with `runtimeDependencies` preflight.
+  - **Node Ops** — Hub Node Switcher, fleet health & circuit-breaker telemetry, and the GitHub Release Updater UI.
+  - **Session Hub & Backends** — inspect task runs, artifacts, logs, and edit `~/.kestreldock/backends.yaml` (oMLX, vLLM, llama.cpp, or cloud OpenAI-compatible APIs).
+
+## Step 4 — Run the remote HTTP gateway & federation (optional)
+
+Start the native Streamable HTTP MCP gateway (`/mcp` and `/mcp/ro`):
 
 ```bash
 kdk serve
@@ -65,62 +108,82 @@ kdk serve
 
 - Default bind address: `127.0.0.1`
 - Default port: `8790`
-- Reachable locally at `http://127.0.0.1:8790`
+- Health check: `http://127.0.0.1:8790/health`
 
-For remote/edge deployments (Cloudflare Tunnel, Tailscale), see [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md).
+To expose the gateway safely or connect multiple machines into a star-topology fleet:
+
+```bash
+# Generate a 2-minute one-time pairing code for OAuth 2.1 / remote login
+kdk pair
+
+# Register a remote compute node on your Hub
+kdk node add mac-m5 --url http://100.x.y.z:8790 --token <remote-token> --allow-private-http
+
+# Verify all fleet nodes are online and version-aligned
+kdk fleet verify
+```
+
+See [MULTI_NODE_FEDERATION.md](MULTI_NODE_FEDERATION.md) and [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md) before exposing `kdk serve` beyond loopback.
 
 ## Minimal verification
 
 ```bash
-# 1. CLI is installed and reports its version
-kdk --version
-
-# 2. Initial health/status check of the local dispatcher
+# 1. Confirm kdk is on PATH and inspect local dispatcher, profile, and worker status
 kdk status
 
-# 3. MCP client wiring was written
-kdk install mcp
+# 2. List built-in domain role groups (7 groups, 18 roles) and external worker presets
+kdk roles
+kdk worker presets
 
-# 4. Gateway responds on the default address
-kdk serve &
+# 3. Verify gateway health (when kdk serve is running)
 curl -fsS http://127.0.0.1:8790/health
-```
 
-`kdk status` is the recommended first check after installation: it verifies the local dispatcher configuration and reports what is running.
+# 4. Run safe read-only ops checks
+kdk hygiene --dry-run
+kdk workflow list
+```
 
 ## Authentication overview
 
-Authentication is covered in the configuration and hub docs; the mechanisms are:
+- **Gateway master credential** — Bearer token persisted in `~/.kestreldock/gateway.yaml` (`kdk token show | rotate`).
+- **OAuth 2.1 & Pairing code** — interactive client login via 2-minute one-time pairing codes (`kdk pair [--read-only]`).
+- **Client ID / Secret** — persistent OAuth credentials for web/cloud MCP clients (`kdk client create | list | revoke`).
+- **Read-only isolation** — `/mcp/ro` restricts clients to read-only operations and blocks write roles.
 
-- **Gateway master credential** — for the local/remote HTTP gateway.
-- **OAuth 2.1** — for client authorization flows.
-- **Pairing code** — for pairing new nodes/clients.
-- **Client ID / Secret** — for registered OAuth clients.
-
-See [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md) for hub networking and credential handling, and the planned [CONFIGURATION.md](CONFIGURATION.md) for full configuration details.
+See [CONFIGURATION.md](CONFIGURATION.md) and [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md) for full credential and network policy details.
 
 ## Troubleshooting / FAQ
 
-**`kdk: command not found`**
-The global bin directory is not on your `PATH`. Re-run `npm install -g ./kestreldock-0.4.8.tgz` (or `npm link` from source) and check `npm bin -g` / `npm prefix -g`.
+**`kdk: command not found` (Linux / macOS)**
+The npm global bin directory is not on your `PATH`. Run `npm prefix -g` and ensure `<prefix>/bin` (or `$HOME/.local/bin` if installed without root) is exported in your shell profile, then re-open your terminal.
 
-**Node version errors (`engines` mismatch)**
-KestrelDock requires Node.js >= 22.5.0. Run `node --version` and upgrade Node if needed (e.g. via `nvm install 22`).
+**PowerShell blocks running `kdk` on Windows**
+If Windows reports that running `kdk.ps1` is disabled by execution policy, run once in PowerShell:
 
-**Port 8790 already in use**
-Another process holds the default gateway port. Stop it, or check what is listening (`lsof -i :8790` on macOS/Linux) before starting `kdk serve` again.
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+**Node.js version errors or `node:sqlite` missing**
+KestrelDock requires Node.js **>= 22.5.0**. Check `node -v` and upgrade via the one-line installer, `brew install node@22`, `nvm install 22`, or `winget install OpenJS.NodeJS.LTS`.
+
+**Port 8790 or 8787 already in use**
+Another process holds the default gateway (`8790`) or dashboard (`8787`) port. Pass `--port <num>` or check listeners (`lsof -i :8790` on macOS/Linux, `netstat -ano | findstr 8790` on Windows).
 
 **MCP client does not see KestrelDock tools**
-Re-run `kdk install mcp`, then restart your MCP client so it reloads its server configuration.
+Re-run `kdk install mcp`, then fully restart your MCP client so it reloads its server configuration.
 
 **Gateway unreachable from another machine**
-The default bind is `127.0.0.1`, which is loopback-only. Use a tunnel/mesh (see [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)) or rebind the gateway as described in the planned [CONFIGURATION.md](CONFIGURATION.md).
+`kdk serve` binds to `127.0.0.1` by default. Use Tailscale, Cloudflare Tunnel, or a TLS reverse proxy — see [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md).
 
 ## Next steps
 
-- Full command reference: [CLI_REFERENCE.md](CLI_REFERENCE.md) *(planned)*
-- Configuration details: [CONFIGURATION.md](CONFIGURATION.md) *(planned)*
-- Multi-node federation: [MULTI_NODE_FEDERATION.md](MULTI_NODE_FEDERATION.md) *(planned)*
-- Development workflow: [DEVELOPMENT.md](DEVELOPMENT.md) *(planned)*
-- Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
+- Full CLI command reference: [CLI_REFERENCE.md](CLI_REFERENCE.md)
+- Configuration & credentials: [CONFIGURATION.md](CONFIGURATION.md)
+- Multi-node federation: [MULTI_NODE_FEDERATION.md](MULTI_NODE_FEDERATION.md)
+- Fleet operations & runbooks: [NETWORK_OPERATIONS.md](NETWORK_OPERATIONS.md)
+- Agent workflows & portable bundles: [AGENT_WORKFLOWS.md](AGENT_WORKFLOWS.md)
+- Data assets & lifecycle: [DATA_ASSETS.md](DATA_ASSETS.md) · [LIFECYCLE.md](LIFECYCLE.md)
+- System architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
+- Development & release workflow: [DEVELOPMENT.md](DEVELOPMENT.md)
 - Documentation index: [README.md](README.md)

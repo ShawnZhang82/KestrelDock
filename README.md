@@ -18,87 +18,111 @@
 
 ## What is KestrelDock?
 
-**KestrelDock (kdk)** is a cross-platform multi-agent control plane and MCP task dispatcher. It connects cloud-based primary agents and local compute resources, allowing an agent to request a task while KestrelDock applies locally configured roles, permissions, workspace boundaries, and execution policies.
+**KestrelDock (kdk)** is a cross-platform multi-agent control plane and MCP task dispatcher. It connects cloud-based primary agents to local and federated compute resources: the primary agent plans and dispatches tasks, while KestrelDock enforces locally configured roles, permissions, workspace boundaries, and execution policies.
 
-Cloud agents are effective planners, but they do not automatically have safe, reliable access to your local files, GPUs, Office documents, development tools, or long-running jobs. Giving a remote agent unrestricted shell access is not a good substitute. KestrelDock provides a controlled execution layer between the planner and the machines that do the work.
+Cloud agents are strong planners, but they do not automatically have safe, reliable access to local files, GPUs, Office documents, development toolchains, or long-running jobs. Giving a remote agent unrestricted shell access is not a safe substitute. KestrelDock provides a controlled execution layer between planners and the machines that do the work.
 
-The project has two parts:
+The system has two parts:
 
-- **Kestrel** — local or remote workers that execute scoped tasks using configured roles and tools.
-- **Dock** — the control plane that manages clients, roles, projects, task dispatch, node federation, credentials, and observability.
+- **Kestrel** — local or remote workers that execute scoped tasks using configured roles, adapters, and tools.
+- **Dock** — the unified control plane managing clients, roles, projects, task dispatch, workflows, node federation, credentials, and observability.
 
 ## Main Functional Modules
 
 | Module | What it provides |
 | --- | --- |
-| **Role Packs, Agent Fabric & Workflows** | Grouped roles, skills, tool allowlists, frozen Task Contracts (P14), versioned DAG/multi-stage Workflows (P15), quality gates, and user role overlays maintained separately from source. |
-| **Model Backends & Cloud API Keys** | User-level `~/.kestreldock/backends.yaml` (`0600`) with hot-reloaded local/cloud OpenAI-compatible endpoints, opt-in cloud role policy, capability bindings, and a Dashboard Models & API Keys editor. |
-| **MCP Connectivity** | Local stdio MCP and native Streamable HTTP gateway with OAuth 2.1, pairing flows, `trust_mode: personal \| team`, and runtime MCP tool-group filtering (`core` / `workflow` / `ops`). |
-| **Multi-Node Federation & Hub Control Plane** | Star-topology Hub Dashboard Node Switcher, per-node failover circuit breaker, `kdk fleet status\|verify\|sync`, heterogeneous routing, and authenticated artifact streaming. |
-| **Task, Tool & Office Execution** | Dispatch, wait, logs, cancellation, lightweight `tool_runner`, custom local tools, external CLI workers, isolated workspaces, and built-in DOCX/XLSX/PPTX/CSV automation. |
-| **Observability, Hygiene & Backup** | SQLite state, tracing, unified metrics, process memory telemetry, incident center, automated sandbox temp-dir hygiene (`kdk hygiene`), and SHA-256 online `VACUUM INTO` backup/restore (`kdk backup`). |
+| **Role Packs, Multi-Worker Execution & Agent Fabric (P14 / P20)** | 7 built-in domain groups (18 roles: `coding`, `copywriting`, `data-analysis`, `general`, `office`, `ops`, `video`), per-role multi-worker allowlists (`pi_worker`, `generic_agent`, `hybrid_two_stage`, `tool_worker`, and external CLI workers such as Claude Code, Codex, Kimi, Hermes, Gemini CLI), network-scoped routing (`local_only` / `any`), frozen Task Contracts (P14), and user role overlays (`~/.kestreldock/roles/`). |
+| **Workflow Platform & Portable Bundles (P15 / P21)** | Versioned multi-stage DAG workflows, artifact lineage, quality gates and human approvals, P13.7 `runtimeDependencies` fleet preflight (`binary.*`, `tool.custom.*`, `font.cjk`, `network.egress`), sanitized `.kdkwf` Workflow Bundles with SHA-256 verification (`export` / `inspect-bundle` / `install` / `uninstall`), and a 3-step Dashboard Quarantine Import Wizard. |
+| **Web Dashboard Control Plane v2 (P18)** | Modular 5-domain collapsible UI (`Agent Studio`, `Workflow Studio`, `Node Ops`, `Session Hub`), Hub Node Switcher, Models & API Keys editor, and built-in GitHub Release Updater UI for dynamic fleet upgrades. |
+| **Single-Codebase Editions & MCP Connectivity** | `lite` / `standard` / `pro` runtime editions, local stdio MCP and native Streamable HTTP gateway (`/mcp` & `/mcp/ro`) with OAuth 2.1, pairing codes, `trust_mode: personal \| team`, and runtime MCP tool-group filtering (`core` 15 / `workflow` 31 / `ops` 29). |
+| **Multi-Node Federation & Fleet Operations** | Star-topology Hub federation across macOS, Linux, and Windows nodes, coalesced concurrent `dispatch_batch` fan-out and parallel `wait_for_tasks`, per-node failover circuit breakers, `kdk fleet status\|verify\|sync`, dynamic `--online` rollouts, and signed artifact streaming. |
+| **Model Backends & Hardware Profiles** | User-level `~/.kestreldock/backends.yaml` (`0600`) with hot-reloaded local/cloud OpenAI-compatible endpoints (`oMLX`, `vLLM`, `llama.cpp`, cloud APIs) and auto-detected profiles (`mac-m5max-128g-omlx`, `linux-nvidia-vllm`, `cross-platform-llamacpp`). |
+| **Tools, Office, Assets & Lifecycle Ops** | Zero-model `tool_runner`, reusable custom local tools (`kdk tool`), built-in DOCX/XLSX/PPTX/CSV automation, SQLite WAL state & tracing, unified Run Data Asset index (`kdk assets`), retention & quarantine (`kdk retention`), sandbox temp-dir hygiene (`kdk hygiene`), and SHA-256 online `VACUUM INTO` backup/restore (`kdk backup`). |
 
 ## Trust and Execution Model
 
-- **Local policy remains authoritative.** A primary agent can request work, but role permissions and execution policy are defined by the local KestrelDock installation.
-- **Workspace access is bounded.** Configure explicit workspace roots for task execution; sensitive system and credential directories should remain outside those roots.
-- **Read-only access is separate.** The gateway provides a restricted read-only MCP endpoint for clients that should not run write workflows.
-- **Code changes require review.** Writer tasks work in an isolated Git worktree. Inspect the diff and request review before approving changes into the source workspace.
-- **Credentials are treated as operational secrets.** Keep gateway, node, MCP server, and OAuth client credentials out of source control and task prompts.
+- **Local policy remains authoritative.** A primary agent can request work, but role permissions, tool allowlists, and execution policy are defined strictly by the local KestrelDock installation.
+- **Workspace access is bounded.** Configure explicit workspace roots for task execution; sensitive system and credential directories remain outside those roots.
+- **Read-only access is separate.** The gateway exposes a dedicated read-only MCP endpoint (`/mcp/ro`) for clients that should not run write workflows.
+- **Code changes require review.** Writer tasks run in an isolated Git worktree. Inspect the diff (`kdk diff`) and run read-only review (`kdk review-patch`) before approving changes (`kdk approve`).
+- **Credentials are treated as operational secrets.** Gateway, node, MCP server, and OAuth credentials stay outside source control and task prompts, and exported Workflow Bundles are automatically scanned by secret-hygiene checks.
 
-KestrelDock coordinates execution; it does not make every host equivalent. Model-backed tasks depend on the model runtime and worker capabilities available on the selected machine. Deterministic local tools and metadata operations can still run without a local model backend.
+KestrelDock coordinates execution; it does not make every host equivalent. Model-backed tasks depend on the model runtime and worker capabilities available on the selected machine. Deterministic local tools and metadata operations run without a local model backend.
 
 ## Install and Use
 
-**Requirements:** Node.js **22.5.0 or newer** and npm.
+**Requirements:** Node.js **22.5.0 or newer** (required for built-in `node:sqlite`) and npm.
 
-### 1. Install the CLI
+### 1. One-Line Auto-Install (Recommended)
 
-Download the package tarball, **kestreldock-0.5.0.tgz**, from the [v0.5.0 GitHub Release](https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.5.0) (see [v0.5.0 Release Notes](./docs/RELEASE_NOTES_v0.5.0.md)), then install it from the downloaded local file:
+The official installers automatically detect your OS and architecture, check or install Node.js 22+, resolve the latest GitHub Release, verify the SHA-256 checksum, and install `kdk` / `kestreldock` globally:
 
-    npm install -g ./kestreldock-0.5.0.tgz
+**Linux / macOS:**
 
-This installs the kdk and kestreldock command-line aliases. The release tarball is distributed through GitHub Releases.
+```bash
+curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash
+```
 
-### 2. Check the local installation
+**Windows (PowerShell 5.1 / 7+):**
 
-    kdk status
+```powershell
+irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
+```
 
-This inspects the local dispatcher and reports the current runtime and worker status.
+Optional flags: pass `--version vX.Y.Z` / `-Version vX.Y.Z` to pin a release, `--force` / `-Force` to reinstall, `--restart` (Linux/macOS) to restart active `systemd`/`LaunchAgent` services, or set `KDK_GH_PROXY` for mirror acceleration.
 
-### 3. Connect a local MCP client
+### 2. Direct npm Install from GitHub Releases
 
-    kdk install mcp
+If Node.js 22.5+ is already installed, you can install any release tarball directly from [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases):
 
-This registers KestrelDock as a local stdio MCP server in the supported client configuration. It does not start a network gateway.
+```bash
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.1/kestreldock-0.7.1.tgz
+```
 
-Supported client targets include antigravity, gemini, claude, cursor, kimi, and mcp.
+### 3. Install from Source
 
-### 4. Start the remote gateway when needed
+```bash
+git clone https://github.com/ShawnZhang82/KestrelDock.git
+cd KestrelDock
+npm install
+npm run build
+npm install -g . --omit=dev
+```
 
-    kdk serve
+### 4. Quick Start
 
-The default gateway bind is 127.0.0.1:8790. Use the gateway guide before exposing it through HTTPS, Cloudflare Tunnel, Tailscale, or another network edge.
+```bash
+# Verify local dispatcher, hardware profile, and worker status
+kdk status
 
-### Install from source
+# Register local stdio MCP server (antigravity, gemini, claude, cursor, kimi, mcp)
+kdk install mcp
 
-    git clone https://github.com/ShawnZhang82/KestrelDock.git
-    cd KestrelDock
-    npm install
-    npm run build
-    npm link
+# Launch the local Web Dashboard Control Plane (default: http://127.0.0.1:8787)
+kdk web
+
+# Start the remote Streamable HTTP MCP gateway (default: 127.0.0.1:8790)
+kdk serve
+
+# Check federated fleet status and version alignment
+kdk fleet verify
+```
+
+Before exposing `kdk serve` over HTTPS, Cloudflare Tunnel, Tailscale, or a LAN reverse proxy, review the [Multi-Node Federation](./docs/MULTI_NODE_FEDERATION.md) and [Cloudflare / Tailscale Hub](./docs/CLOUDFLARE_TAILSCALE_HUB.md) guides.
 
 ## Documentation
 
-- [Documentation Map](./docs/README.md) — all guides and feature documentation.
+- [Documentation Index](./docs/README.md) — full catalog of guides and references.
 - [Getting Started](./docs/GETTING_STARTED.md) — installation, first run, and troubleshooting.
-- [CLI Reference](./docs/CLI_REFERENCE.md) — command groups and common workflows.
+- [CLI Reference](./docs/CLI_REFERENCE.md) — all `kdk` command groups and workflows.
 - [Configuration](./docs/CONFIGURATION.md) — paths, environment variables, and credential handling.
 - [Multi-Node Federation](./docs/MULTI_NODE_FEDERATION.md) — Hub, compute nodes, routing, and recovery.
-- [Architecture](./docs/ARCHITECTURE.md) — system design and task lifecycle.
-- [Agent Workflows](./docs/AGENT_WORKFLOWS.md) — built-in role and workflow patterns.
-- [Development](./docs/DEVELOPMENT.md) — development, testing, and maintainer release process.
+- [Network Operations](./docs/NETWORK_OPERATIONS.md) — fleet rollout, runbooks, and operational controls.
+- [Architecture](./docs/ARCHITECTURE.md) — system design, editions, and task lifecycle.
+- [Agent Workflows](./docs/AGENT_WORKFLOWS.md) — built-in roles, DAG workflows, and bundles.
+- [Data Assets & Lifecycle](./docs/DATA_ASSETS.md) — run asset index, retention, and quarantine ([Lifecycle](./docs/LIFECYCLE.md)).
+- [Development & Roadmap](./docs/DEVELOPMENT.md) — testing, release process, and [Unified Roadmap](./docs/KDK_DEVELOPMENT_ROADMAP.md).
 
 ## Project Scope
 
-KestrelDock is the orchestration and controlled-execution layer around MCP clients, local workers, and compute nodes. It does not provide a universal model backend or guarantee that every task can run on every host. Select nodes based on their actual worker, model, GPU, filesystem, and network capabilities.
+KestrelDock is the orchestration and controlled-execution layer around MCP clients, local workers, and federated compute nodes. It does not bundle a universal model backend or guarantee that every task can run on every host. Select nodes based on their verified worker, model, GPU, filesystem, runtime dependency, and network capabilities.

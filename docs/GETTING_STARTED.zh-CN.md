@@ -1,63 +1,106 @@
 # KestrelDock — 快速开始（Getting Started）
 
-KestrelDock 是一个 Cloud-Steered、Local-Docked 的多 Agent 控制平面（MCP Dispatcher）。
+[English](./GETTING_STARTED.md) | [简体中文](./GETTING_STARTED.zh-CN.md)
+
+KestrelDock 是一个 Cloud-Steered、Local-Docked 的跨节点多 Agent 控制平面（MCP Dispatcher）。
 
 - 包名：`kestreldock`
 - 二进制：`kdk` 与 `kestreldock`（指向同一 CLI 入口）
-- 版本：`0.4.7`
+- 当前版本：`0.7.1`
 - 运行时依赖：5 个
-- Node.js 要求：**>= 22.5.0**
+- Node.js 要求：**>= 22.5.0**（依赖内置 `node:sqlite`）
 
-本文覆盖三个彼此独立的步骤，请勿混淆：
+本文覆盖四个按需执行的步骤，请区分各自用途：
 
-1. **安装 CLI** — 把 `kdk` / `kestreldock` 命令装到本机。
-2. **接入 MCP 客户端** — 通过 `kdk install mcp` 把本地 stdio MCP 客户端（如编辑器或 Agent 宿主）接入 KestrelDock。
-3. **运行 Hub** — 用 `kdk serve` 启动 remote HTTP gateway（默认 `127.0.0.1:8790`）。
+1. **安装 CLI** — 在 Linux、macOS 或 Windows 上安装 `kdk` / `kestreldock`。
+2. **接入本地 MCP 客户端** — 通过 `kdk install mcp` 将本地 stdio MCP 客户端（如 Antigravity、Gemini CLI、Claude、Cursor、Kimi）接入 KestrelDock。
+3. **启动 Web Dashboard** — 用 `kdk web` 打开本地控制平面 v2 看板（`http://127.0.0.1:8787`）。
+4. **运行远程网关与多节点联邦（可选）** — 启动 `kdk serve`（`127.0.0.1:8790`）承接远程 MCP 客户端或加入多节点集群。
 
 ## 环境前置
 
-- Node.js **>= 22.5.0**（用 `node --version` 检查）。
-- npm（随 Node.js 一起安装）。
-- Git（仅源码安装方式需要）。
+- **一键自动安装（推荐）：** 无需预先手动安装 Node.js，脚本会自动检测并补齐 Node.js 22+（`>= 22.5.0` 且支持 `node:sqlite`）。
+- **手动 / 源码安装：** Node.js **>= 22.5.0**（用 `node -v` 检查）、npm，以及 Git（仅源码构建时需要）。
 - 一个本地 stdio MCP 客户端（如需执行步骤 2）。
 
 ## 步骤 1 — 安装 CLI
 
-### 方式 A：使用 v0.4.8 Release tarball 安装
+### 方式 A：一键自动安装（推荐）
 
-从 v0.4.8 Release 下载发布产物 `kestreldock-0.4.8.tgz`，然后用本地 tarball 路径全局安装：
+官方安装脚本会自动识别操作系统与 CPU 架构、检查或补齐 Node.js 22+、动态解析 GitHub 最新 Release、强制校验 SHA-256，并全局安装 `kdk` / `kestreldock`。
+
+**Linux / macOS：**
 
 ```bash
-npm install -g ./kestreldock-0.4.8.tgz
+curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash
 ```
 
-> 说明：本包以 Release tarball 形式分发，**并未发布到 npm registry**，因此请从本地 tarball 路径（或源码，见方式 B）安装。
+**Windows（PowerShell 5.1 / 7+）：**
 
-### 方式 B：源码安装
+```powershell
+irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
+```
+
+常用参数与环境变量：
+
+- 仅演练检测不改动系统：`--dry-run`（bash）/ `-DryRun`（PowerShell）
+- 锁定指定版本：`--version v0.7.1` / `-Version v0.7.1`
+- 强制重装当前版本：`--force` / `-Force`
+- 安装后自动重启活跃的 `systemd` / `LaunchAgent` 服务（Linux/macOS）：`--restart`
+- 国内网络镜像加速：设置 `KDK_GH_PROXY`（例如 `KDK_GH_PROXY=https://ghfast.top/`）
+
+> **Windows 提示：** 如果需要运行包含 `.sh` 脚本的自定义工具或工作流（例如 `topic-to-narrated-video`），建议在 **WSL2（Ubuntu）** 中直接使用 `install.sh`，可获得完整的 Linux 能力对齐。
+
+### 方式 B：通过 GitHub Release 直接 npm 安装
+
+如果本机已安装 Node.js 22.5+，可直接从 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases) 安装预编译包：
 
 ```bash
-git clone <repository-url> kestreldock
-cd kestreldock
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.1/kestreldock-0.7.1.tgz
+```
+
+### 方式 C：源码安装
+
+```bash
+git clone https://github.com/ShawnZhang82/KestrelDock.git
+cd KestrelDock
 npm install
 npm run build
-npm link
+npm install -g . --omit=dev
 ```
 
-`npm link` 会把 `kdk` 和 `kestreldock` 两个命令加入 `PATH`。
+## 步骤 2 — 接入本地 MCP 客户端（stdio）
 
-## 步骤 2 — 接入 MCP 客户端（local stdio）
-
-`kdk install mcp` 会把 KestrelDock 注册为本地 stdio MCP server，写入 MCP 客户端配置。每个客户端/机器执行一次即可：
+`kdk install mcp` 会把 KestrelDock 注册为本地 stdio MCP Server 并写入客户端配置。支持目标包括 `antigravity`、`gemini`、`claude`、`cursor`、`kimi` 和 `mcp`：
 
 ```bash
+# 先预览目标配置文件，不写入磁盘
+kdk install mcp --dry-run
+
+# 写入本地 stdio MCP 接线
 kdk install mcp
 ```
 
-此步骤只处理客户端侧的 MCP 接线，不会启动任何网络监听。
+此步骤只修改客户端配置，不会监听任何网络端口。
 
-## 步骤 3 — 运行 Hub（remote HTTP gateway）
+## 步骤 3 — 启动 Web Dashboard 控制平面 v2
 
-启动 remote HTTP gateway：
+启动仅监听本机回环的 Web 看板，可视化管理角色、Worker、模型后端、工作流与集群节点：
+
+```bash
+kdk web
+```
+
+- 默认访问地址：`http://127.0.0.1:8787`
+- 核心功能视图：
+  - **Agent Studio** — 管理 7 个领域分组（18 个内置角色）、用户覆盖配置与多 Worker 绑定（`pi_worker`、`cli_worker` 及 Claude Code、Codex、Kimi、Hermes、Gemini CLI 等外部预设）。
+  - **Workflow Studio** — 管理 P15 版本化 DAG 工作流，一键导出脱敏 `.kdkwf` 工作流包，或通过 3 步安全审查向导导入并执行 `runtimeDependencies` 依赖预检。
+  - **Node Ops** — 星型 Hub 节点切换器、集群健康与熔断遥测、以及内置 GitHub Release 在线升级界面。
+  - **Session Hub 与模型后端** — 查看任务记录、工件与日志，并直接编辑 `~/.kestreldock/backends.yaml`（oMLX、vLLM、llama.cpp 或云端 OpenAI 兼容 API）。
+
+## 步骤 4 — 运行远程 HTTP 网关与多节点联邦（可选）
+
+启动原生 Streamable HTTP MCP 网关（`/mcp` 与 `/mcp/ro`）：
 
 ```bash
 kdk serve
@@ -65,62 +108,82 @@ kdk serve
 
 - 默认绑定地址：`127.0.0.1`
 - 默认端口：`8790`
-- 本机访问地址：`http://127.0.0.1:8790`
+- 健康检查：`http://127.0.0.1:8790/health`
 
-远程/边缘部署（Cloudflare Tunnel、Tailscale）参见 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)。
+如需对外安全暴露或组建星型多节点联邦集群：
+
+```bash
+# 生成 2 分钟一次性配对码（用于 OAuth 2.1 / 远程客户端登录）
+kdk pair
+
+# 在 Hub 上注册一台远端算力节点
+kdk node add mac-m5 --url http://100.x.y.z:8790 --token <remote-token> --allow-private-http
+
+# 校验全网节点在线状态与版本一致性
+kdk fleet verify
+```
+
+在将 `kdk serve` 暴露到非回环网络前，请先阅读 [MULTI_NODE_FEDERATION.zh-CN.md](MULTI_NODE_FEDERATION.zh-CN.md) 与 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)。
 
 ## 最小验证
 
 ```bash
-# 1. CLI 已安装并能输出版本
-kdk --version
-
-# 2. 本地 dispatcher 初始状态检查
+# 1. 确认 kdk 可用，并检查本地调度器、硬件画像与 Worker 状态
 kdk status
 
-# 3. MCP 客户端接线已写入
-kdk install mcp
+# 2. 查看内置领域角色分组（7 组 18 角色）与外部 CLI Worker 预设
+kdk roles
+kdk worker presets
 
-# 4. Gateway 在默认地址上响应
-kdk serve &
+# 3. 验证网关健康接口（需先启动 kdk serve）
 curl -fsS http://127.0.0.1:8790/health
-```
 
-安装后推荐先跑 `kdk status` 做初始检查：它会校验本地 dispatcher 配置并报告当前运行状态。
+# 4. 执行只读运维与工作流检查
+kdk hygiene --dry-run
+kdk workflow list
+```
 
 ## 认证概览
 
-认证机制在配置与 Hub 文档中详述，包括：
+- **Gateway master credential** — 持久化在 `~/.kestreldock/gateway.yaml` 的主 Bearer 凭据（`kdk token show | rotate`）。
+- **OAuth 2.1 与配对码** — 通过 2 分钟一次性配对码完成交互式授权（`kdk pair [--read-only]`）。
+- **Client ID / Secret** — 为云端/Web MCP 客户端签发持久化 OAuth 凭据（`kdk client create | list | revoke`）。
+- **只读隔离端点** — `/mcp/ro` 将客户端限制为只读操作，阻止写角色与变更类任务。
 
-- **Gateway master credential** — 用于本地/远程 HTTP gateway。
-- **OAuth 2.1** — 客户端授权流程。
-- **Pairing code** — 用于配对新节点/客户端。
-- **Client ID / Secret** — 用于已注册的 OAuth 客户端。
-
-Hub 网络与凭据处理见 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)，完整配置细节见计划中的 [CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md)。
+完整凭据与网络策略见 [CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md) 与 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)。
 
 ## 常见问题（FAQ）
 
-**`kdk: command not found`**
-全局 bin 目录不在 `PATH` 中。重新执行 `npm install -g ./kestreldock-0.4.8.tgz`（或在源码目录 `npm link`），并用 `npm bin -g` / `npm prefix -g` 检查路径。
+**`kdk: command not found`（Linux / macOS）**
+全局 npm 可执行目录尚未加入 `PATH`。执行 `npm prefix -g` 确认路径，将 `<prefix>/bin`（或无 root 安装时的 `$HOME/.local/bin`）写入 Shell 配置文件后重开终端。
 
-**Node 版本报错（`engines` 不匹配）**
-KestrelDock 要求 Node.js >= 22.5.0。运行 `node --version` 检查，必要时升级（如 `nvm install 22`）。
+**Windows PowerShell 阻止运行 `kdk`**
+如果提示“无法加载文件 `kdk.ps1`，因为在此系统上禁止运行脚本”，在 PowerShell 中执行一次：
 
-**端口 8790 被占用**
-默认 gateway 端口被其他进程占用。停掉占用进程，或先检查监听情况（macOS/Linux 上 `lsof -i :8790`）再重新 `kdk serve`。
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+**Node.js 版本过低或缺少 `node:sqlite`**
+KestrelDock 需要 Node.js **>= 22.5.0**。用 `node -v` 检查，并通过一键安装脚本、`brew install node@22`、`nvm install 22` 或 `winget install OpenJS.NodeJS.LTS` 升级。
+
+**端口 8790 或 8787 被占用**
+默认网关（`8790`）或看板（`8787`）端口已被占用。可通过 `--port <num>` 指定端口，或排查占用进程（macOS/Linux：`lsof -i :8790`，Windows：`netstat -ano | findstr 8790`）。
 
 **MCP 客户端看不到 KestrelDock 工具**
-重新执行 `kdk install mcp`，然后重启 MCP 客户端以重新加载 server 配置。
+重新运行 `kdk install mcp`，然后完全重启 MCP 客户端以重新加载配置。
 
 **其他机器访问不到 Gateway**
-默认绑定 `127.0.0.1`，仅回环可达。请使用隧道/组网（见 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)），或按计划中的 [CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md) 调整 gateway 绑定。
+`kdk serve` 默认仅绑定 `127.0.0.1`。请配合 Tailscale、Cloudflare Tunnel 或 HTTPS 反向代理使用，详见 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)。
 
 ## 下一步
 
-- 完整命令参考：[CLI_REFERENCE.zh-CN.md](CLI_REFERENCE.zh-CN.md) *(计划中)*
-- 配置详情：[CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md) *(计划中)*
-- 多节点联邦：[MULTI_NODE_FEDERATION.zh-CN.md](MULTI_NODE_FEDERATION.zh-CN.md) *(计划中)*
-- 开发流程：[DEVELOPMENT.zh-CN.md](DEVELOPMENT.zh-CN.md) *(计划中)*
-- 架构：[ARCHITECTURE.md](ARCHITECTURE.md)
-- 文档索引：[README.md](README.md)
+- 完整命令参考：[CLI_REFERENCE.zh-CN.md](CLI_REFERENCE.zh-CN.md)
+- 配置与凭据说明：[CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md)
+- 多节点联邦：[MULTI_NODE_FEDERATION.zh-CN.md](MULTI_NODE_FEDERATION.zh-CN.md)
+- 集群运维与手册：[NETWORK_OPERATIONS.md](NETWORK_OPERATIONS.md)
+- Agent 工作流与便携包：[AGENT_WORKFLOWS.md](AGENT_WORKFLOWS.md)
+- 数据资产与生命周期：[DATA_ASSETS.md](DATA_ASSETS.md) · [LIFECYCLE.md](LIFECYCLE.md)
+- 系统架构：[ARCHITECTURE.md](ARCHITECTURE.md)
+- 开发与发布流程：[DEVELOPMENT.zh-CN.md](DEVELOPMENT.zh-CN.md)
+- 文档总目录：[README.md](README.md)
