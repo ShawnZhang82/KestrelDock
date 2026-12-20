@@ -2331,7 +2331,7 @@ export class KestrelDockDispatcher {
     const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
       nodeId,
       'dispatch_task',
-      remotePayload,
+      { ...remotePayload, verbose: true },
       {
         auditContext: dispatchOpts?.auditContext,
         inheritedCapabilityRequirements: dispatchOpts?.inheritedCapabilityRequirements,
@@ -3560,7 +3560,7 @@ export class KestrelDockDispatcher {
       const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
         fed.nodeId,
         'get_task',
-        { run_id: fed.remoteRunId },
+        { run_id: fed.remoteRunId, verbose: true },
         { auditContext },
       );
       return {
