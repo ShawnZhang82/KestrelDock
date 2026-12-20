@@ -47,6 +47,7 @@ export const DeploymentProfileV1Schema = z.object({
     service_name: z.string().min(1).max(128),
     service_manager: z.enum(['systemd', 'launchd', 'container_runtime', 'agent']),
     install_root: z.string().min(1).max(512),
+    node_executable: z.string().regex(/^\/[A-Za-z0-9_./-]{1,255}$/).optional(),
   }).strict(),
   secret_refs: z.array(DeploymentSecretReferenceSchema).max(16),
 }).strict().superRefine((profile, context) => {

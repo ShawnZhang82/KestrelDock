@@ -88,6 +88,7 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/p20-fleet-and-bulk-bind.test.js',
   'unit/p21-workflow-bundle.test.js',
   'integration/p21-dashboard-bundle-share.test.js',
+  'integration/release-updater.test.js',
 ]);
 
 /**

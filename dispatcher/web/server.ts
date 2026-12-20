@@ -601,6 +601,58 @@ export class KestrelDockWebServer {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/system/release/check') {
+        const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+        const release = await this.dispatcher.checkLatestRelease({ forceRefresh });
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/system/upgrade/status') {
+        sendJson(res, 200, { job: this.dispatcher.getReleaseUpgradeStatus() });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/system/upgrade') {
+        const body = await readJsonBody(req);
+        const rawScope = body['scope'];
+        const scope: 'nodes' | 'hub' | 'all' =
+          rawScope === 'nodes' || rawScope === 'hub' || rawScope === 'all' ? rawScope : 'all';
+        const targetTag = typeof body['target_tag'] === 'string' && body['target_tag'].trim() ? body['target_tag'].trim() : undefined;
+        const targetNodes = Array.isArray(body['target_nodes'])
+          ? body['target_nodes'].map((x) => String(x).trim()).filter(Boolean)
+          : undefined;
+        const force = body['force'] === true;
+        const dryRun = body['dry_run'] === true;
+        try {
+          if (dryRun) {
+            const plan = await this.dispatcher.previewReleaseUpgrade({
+              scope,
+              targetTag,
+              targetNodes,
+              force,
+              forceRefresh: true,
+            });
+            sendJson(res, 200, { dry_run: true, plan });
+            return;
+          }
+          const job = await this.dispatcher.startReleaseUpgrade({
+            scope,
+            targetTag,
+            targetNodes,
+            force,
+            confirm: body['confirm'] === true,
+            restartHubServices: body['restart_hub_services'] !== false,
+          });
+          sendJson(res, 202, { dry_run: false, job });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const code = msg.includes('already running') ? 409 : 400;
+          sendJson(res, code, { error: { code: code === 409 ? 'upgrade_in_progress' : 'upgrade_rejected', message: msg } });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/capabilities/snapshot') {
         const rawNodeId = url.searchParams.get('node_id');
         if (rawNodeId !== null && (!rawNodeId.trim() || rawNodeId.length > 128)) {

@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  MIGRATION_TARGETS,
   buildMigrationPlan,
+  loadMigrationProfile,
   renderServiceUnit,
   stageServiceMigration,
   rollbackServiceMigration,
@@ -14,36 +14,108 @@ import {
   seedLegacyRelease,
 } from './service-migration.mjs';
 
-test('Shanghai unit preserves identity and moves execution to versioned current', () => {
-  const unit = renderServiceUnit(MIGRATION_TARGETS['shanghai-vps']);
+const EXAMPLE_PRIMARY = Object.freeze({
+  nodeId: 'worker-alpha',
+  service: 'kdk.service',
+  description: 'KestrelDock Compute Node (worker-alpha)',
+  rootDir: '/opt/kestreldock',
+  legacyWorkspace: '/home/ubuntu/codeworks/KestrelDock',
+  nodeExecutable: '/usr/local/bin/node',
+  tailscaleExecutable: '/usr/bin/tailscale',
+  tailscaleIp: '100.64.0.10',
+  port: 8790,
+  allowWorkspace: '/home/ubuntu/codeworks',
+  pathEnv: '/usr/local/bin:/usr/bin:/bin',
+  nodeEnv: 'production',
+  restart: 'always',
+  restartSec: 5,
+  timeoutStartSec: 90,
+  extraHardening: [],
+});
+
+const EXAMPLE_HARDENED = Object.freeze({
+  nodeId: 'worker-beta',
+  service: 'kdk-beta.service',
+  description: 'KestrelDock Compute Node (worker-beta)',
+  rootDir: '/opt/kestreldock',
+  legacyWorkspace: '/home/ubuntu/codeworks/KestrelDock',
+  nodeExecutable: '/usr/bin/node',
+  tailscaleExecutable: '/usr/bin/tailscale',
+  tailscaleIp: '100.64.0.11',
+  port: 8790,
+  allowWorkspace: '/home/ubuntu/codeworks',
+  pathEnv: '/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin',
+  nodeEnv: 'production',
+  restart: 'on-failure',
+  restartSec: 3,
+  timeoutStartSec: 0,
+  extraHardening: ['NoNewPrivileges=true', 'PrivateTmp=true'],
+});
+
+const EXAMPLE_CUSTOM_USER = Object.freeze({
+  nodeId: 'worker-gamma',
+  service: 'kdk-gamma.service',
+  description: 'KestrelDock Compute Node (worker-gamma)',
+  rootDir: '/opt/kestreldock',
+  legacyWorkspace: '/home/deploy_user/.local/lib/node_modules/kestreldock',
+  nodeExecutable: '/home/deploy_user/.local/bin/node',
+  tailscaleExecutable: '/usr/bin/tailscale',
+  tailscaleIp: '100.64.0.12',
+  port: 8790,
+  allowWorkspace: '/home/deploy_user/codeworks',
+  pathEnv: '/home/deploy_user/.local/bin:/usr/local/bin:/usr/bin:/bin',
+  nodeEnv: 'production',
+  restart: 'on-failure',
+  restartSec: 3,
+  timeoutStartSec: 90,
+  serviceUser: 'deploy_user',
+  serviceGroup: 'deploy_user',
+  extraHardening: [],
+});
+
+test('primary unit preserves identity and moves execution to versioned current', () => {
+  const unit = renderServiceUnit(EXAMPLE_PRIMARY);
   assert.match(unit, /WorkingDirectory=\/opt\/kestreldock\/current/);
   assert.match(unit, /\/opt\/kestreldock\/current\/dist\/dispatcher\/cli\/index\.js/);
-  assert.match(unit, /--node-id shanghai-vps/);
+  assert.match(unit, /--node-id worker-alpha/);
   assert.match(unit, /--port 8790/);
   assert.match(unit, /--allow-workspace \/home\/ubuntu\/codeworks/);
   assert.match(unit, /Restart=always/);
   assert.ok(unit.includes('grep -q "^100[.]"'));
 });
 
-test('Nanjing unit preserves its runtime environment and hardening', () => {
-  const unit = renderServiceUnit(MIGRATION_TARGETS['nanjing-vps']);
+test('hardened unit preserves its runtime environment and hardening directives', () => {
+  const unit = renderServiceUnit(EXAMPLE_HARDENED);
   assert.match(unit, /Environment=PATH=\/home\/ubuntu\/\.local\/bin:/);
   assert.match(unit, /Environment=NODE_ENV=production/);
-  assert.match(unit, /--node-id nanjing-vps/);
+  assert.match(unit, /--node-id worker-beta/);
   assert.match(unit, /Restart=on-failure/);
   assert.match(unit, /NoNewPrivileges=true/);
   assert.match(unit, /PrivateTmp=true/);
 });
 
+test('loadMigrationProfile reads generic external JSON/YAML profile files without hardcoded hosts', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-mig-prof-'));
+  try {
+    const f = path.join(temp, 'profiles.json');
+    fs.writeFileSync(f, JSON.stringify({ profiles: { 'worker-alpha': EXAMPLE_PRIMARY } }));
+    const loaded = loadMigrationProfile(f, 'worker-alpha');
+    assert.equal(loaded.nodeId, 'worker-alpha');
+    assert.throws(() => loadMigrationProfile(f, 'missing-node'), /not found/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('profile validation rejects unit and shell injection', () => {
-  const bad = { ...MIGRATION_TARGETS['shanghai-vps'], rootDir: '/opt/kdk;touch /tmp/pwn' };
+  const bad = { ...EXAMPLE_PRIMARY, rootDir: '/opt/kdk;touch /tmp/pwn' };
   assert.throws(() => validateProfile(bad), /safe path/);
-  const badDescription = { ...MIGRATION_TARGETS['shanghai-vps'], description: 'KDK\nExecStart=/bin/false' };
+  const badDescription = { ...EXAMPLE_PRIMARY, description: 'KDK\nExecStart=/bin/false' };
   assert.throws(() => validateProfile(badDescription), /description/);
 });
 
 test('plan flags inactive unit with an occupied service port', () => {
-  const plan = buildMigrationPlan(MIGRATION_TARGETS['nanjing-vps'], {
+  const plan = buildMigrationPlan(EXAMPLE_HARDENED, {
     active: false,
     unitExists: true,
     listenerPids: [1585001],
@@ -55,7 +127,7 @@ test('plan flags inactive unit with an occupied service port', () => {
 });
 
 test('plan warns when no original service unit exists', () => {
-  const plan = buildMigrationPlan(MIGRATION_TARGETS['shanghai-vps'], { unitExists: false });
+  const plan = buildMigrationPlan(EXAMPLE_PRIMARY, { unitExists: false });
   assert.match(plan.blockers.join(' '), /No existing unit file/);
 });
 
@@ -68,8 +140,8 @@ test('stage backs up original unit and only daemon-reloads without restarting', 
     fs.writeFileSync(unitPath, original);
     const calls = [];
     const result = stageServiceMigration({
-      profile: MIGRATION_TARGETS['shanghai-vps'],
-      confirm: 'MIGRATE shanghai-vps',
+      profile: EXAMPLE_PRIMARY,
+      confirm: 'MIGRATE worker-alpha',
       seedLegacy: false,
       observed: { active: true, unitExists: true, fragmentPath: unitPath },
       now: new Date('2026-12-18T00:00:00.000Z'),
@@ -94,7 +166,7 @@ test('stage requires exact confirmation and leaves the unit untouched', () => {
     const unitPath = path.join(temp, 'kdk.service');
     fs.writeFileSync(unitPath, 'original');
     assert.throws(() => stageServiceMigration({
-      profile: MIGRATION_TARGETS['shanghai-vps'],
+      profile: EXAMPLE_PRIMARY,
       confirm: 'yes',
       observed: { unitExists: true },
       unitPathOverride: unitPath,
@@ -112,8 +184,8 @@ test('stage refuses unknown systemd drop-ins without changing the unit', () => {
     const unitPath = path.join(temp, 'kdk.service');
     fs.writeFileSync(unitPath, 'original');
     assert.throws(() => stageServiceMigration({
-      profile: MIGRATION_TARGETS['shanghai-vps'],
-      confirm: 'MIGRATE shanghai-vps',
+      profile: EXAMPLE_PRIMARY,
+      confirm: 'MIGRATE worker-alpha',
       seedLegacy: false,
       observed: { unitExists: true, dropInPaths: ['/etc/systemd/system/kdk.service.d/custom.conf'] },
       unitPathOverride: unitPath,
@@ -131,8 +203,8 @@ test('failed daemon-reload restores original unit bytes', () => {
     const unitPath = path.join(temp, 'kdk.service');
     fs.writeFileSync(unitPath, 'original unit');
     assert.throws(() => stageServiceMigration({
-      profile: MIGRATION_TARGETS['shanghai-vps'],
-      confirm: 'MIGRATE shanghai-vps',
+      profile: EXAMPLE_PRIMARY,
+      confirm: 'MIGRATE worker-alpha',
       seedLegacy: false,
       observed: { unitExists: true },
       unitPathOverride: unitPath,
@@ -153,8 +225,8 @@ test('rollback restores backed-up unit and daemon-reloads without restart', () =
     const original = 'original service unit';
     fs.writeFileSync(unitPath, original);
     const result = stageServiceMigration({
-      profile: MIGRATION_TARGETS['shanghai-vps'],
-      confirm: 'MIGRATE shanghai-vps',
+      profile: EXAMPLE_PRIMARY,
+      confirm: 'MIGRATE worker-alpha',
       seedLegacy: false,
       observed: { unitExists: true },
       now: new Date('2026-12-18T00:00:00.000Z'),
@@ -178,9 +250,8 @@ test('rollback restores backed-up unit and daemon-reloads without restart', () =
   }
 });
 
-
 test('plan blocks unknown systemd drop-ins', () => {
-  const plan = buildMigrationPlan(MIGRATION_TARGETS['shanghai-vps'], {
+  const plan = buildMigrationPlan(EXAMPLE_PRIMARY, {
     unitExists: true, dropInPaths: ['/etc/systemd/system/kdk.service.d/custom.conf'],
   });
   assert.match(plan.blockers.join(' '), /drop-ins require manual review/);
@@ -192,7 +263,7 @@ test('rollback rejects metadata that targets a non-KestrelDock unit', () => {
     const backup = path.join(temp, 'backup');
     fs.mkdirSync(backup);
     fs.writeFileSync(path.join(backup, 'migration.json'), JSON.stringify({
-      nodeId: 'shanghai-vps', service: 'kdk.service', unitPath: '/etc/passwd',
+      nodeId: 'worker-alpha', service: 'kdk.service', unitPath: '/etc/passwd',
       backupUnit: path.join(backup, 'kdk.service'),
     }));
     fs.writeFileSync(path.join(backup, 'kdk.service'), 'payload');
@@ -201,7 +272,6 @@ test('rollback rejects metadata that targets a non-KestrelDock unit', () => {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
-
 
 test('systemd properties parser preserves and splits DropInPaths', () => {
   const properties = parseSystemdProperties('ActiveState=active\nDropInPaths=/etc/systemd/system/kdk.service.d/a.conf /etc/systemd/system/kdk.service.d/b.conf\n');
@@ -220,8 +290,8 @@ test('stage refuses symlink unit files instead of losing link semantics', () => 
     fs.writeFileSync(real, 'original');
     fs.symlinkSync(real, link);
     assert.throws(() => stageServiceMigration({
-      profile: MIGRATION_TARGETS['shanghai-vps'],
-      confirm: 'MIGRATE shanghai-vps',
+      profile: EXAMPLE_PRIMARY,
+      confirm: 'MIGRATE worker-alpha',
       seedLegacy: false,
       observed: { unitExists: true },
       unitPathOverride: link,
@@ -232,7 +302,6 @@ test('stage refuses symlink unit files instead of losing link semantics', () => 
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
-
 
 test('legacy seed creates immutable release and current while excluding credentials and caches', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-legacy-seed-'));
@@ -249,7 +318,7 @@ test('legacy seed creates immutable release and current while excluding credenti
     fs.writeFileSync(path.join(workspace, '.env'), 'SECRET=must-not-copy');
     fs.writeFileSync(path.join(workspace, '.git', 'config'), 'git internals');
     fs.writeFileSync(path.join(workspace, 'node-compile-cache', 'cache.bin'), 'cache');
-    const profile = { ...MIGRATION_TARGETS['shanghai-vps'], rootDir, legacyWorkspace: workspace };
+    const profile = { ...EXAMPLE_PRIMARY, rootDir, legacyWorkspace: workspace };
     const result = seedLegacyRelease({ profile, fsApi: fs, command: () => 'a'.repeat(40) });
     assert.equal(result.seeded, true);
     assert.equal(fs.readlinkSync(path.join(rootDir, 'current')), `releases/${result.releaseName}`);
@@ -276,14 +345,13 @@ test('legacy seed refuses symlinks and does not create current', () => {
     fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'kestreldock', version: '0.4.0' }));
     fs.writeFileSync(path.join(workspace, 'dist', 'dispatcher', 'cli', 'index.js'), 'runtime');
     fs.symlinkSync('/etc/passwd', path.join(workspace, 'external-link'));
-    const profile = { ...MIGRATION_TARGETS['shanghai-vps'], rootDir, legacyWorkspace: workspace };
+    const profile = { ...EXAMPLE_PRIMARY, rootDir, legacyWorkspace: workspace };
     assert.throws(() => seedLegacyRelease({ profile, fsApi: fs, command: () => 'a'.repeat(40) }), /Refusing to seed legacy symlink/);
     assert.equal(fs.existsSync(path.join(rootDir, 'current')), false);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
-
 
 test('legacy seed removes partial release when source contains a symlink', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-legacy-seed-cleanup-'));
@@ -295,7 +363,7 @@ test('legacy seed removes partial release when source contains a symlink', () =>
     fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'kestreldock', version: '0.4.0' }));
     fs.writeFileSync(path.join(workspace, 'dist', 'dispatcher', 'cli', 'index.js'), 'runtime');
     fs.symlinkSync('/etc/passwd', path.join(workspace, 'unsafe-link'));
-    const profile = { ...MIGRATION_TARGETS['shanghai-vps'], rootDir, legacyWorkspace: workspace };
+    const profile = { ...EXAMPLE_PRIMARY, rootDir, legacyWorkspace: workspace };
     assert.throws(() => seedLegacyRelease({ profile, fsApi: fs, command: () => 'b'.repeat(40) }), /Refusing to seed legacy symlink/);
     assert.deepEqual(fs.readdirSync(path.join(rootDir, 'releases')), []);
   } finally {
@@ -303,21 +371,17 @@ test('legacy seed removes partial release when source contains a symlink', () =>
   }
 });
 
-test('Google VPS migration profile preserves OS Login account and fixed Node binary', () => {
-  const profile = MIGRATION_TARGETS['google-vps'];
-  assert.equal(profile.service, 'kdk-google-vps.service');
-  assert.equal(profile.serviceUser, 'xiaotianzh82_gmail_com');
-  assert.equal(profile.serviceGroup, 'xiaotianzh82_gmail_com');
-  const unit = renderServiceUnit(profile);
-  assert.match(unit, /User=xiaotianzh82_gmail_com/);
-  assert.match(unit, /Group=xiaotianzh82_gmail_com/);
+test('custom service user migration profile preserves account and fixed Node binary', () => {
+  const unit = renderServiceUnit(EXAMPLE_CUSTOM_USER);
+  assert.match(unit, /User=deploy_user/);
+  assert.match(unit, /Group=deploy_user/);
   assert.ok(unit.includes('WorkingDirectory=/opt/kestreldock/current'));
-  assert.ok(unit.includes('/home/xiaotianzh82_gmail_com/.local/bin/node'));
-  assert.match(unit, /--node-id google-vps/);
-  assert.ok(unit.includes('--allow-workspace /home/xiaotianzh82_gmail_com/codeworks'));
+  assert.ok(unit.includes('/home/deploy_user/.local/bin/node'));
+  assert.match(unit, /--node-id worker-gamma/);
+  assert.ok(unit.includes('--allow-workspace /home/deploy_user/codeworks'));
 });
 
 test('profile validation rejects invalid service user or group', () => {
-  assert.throws(() => validateProfile({ ...MIGRATION_TARGETS['google-vps'], serviceUser: 'bad user' }), /Invalid serviceUser/);
-  assert.throws(() => validateProfile({ ...MIGRATION_TARGETS['google-vps'], serviceGroup: 'bad;group' }), /Invalid serviceGroup/);
+  assert.throws(() => validateProfile({ ...EXAMPLE_CUSTOM_USER, serviceUser: 'bad user' }), /Invalid serviceUser/);
+  assert.throws(() => validateProfile({ ...EXAMPLE_CUSTOM_USER, serviceGroup: 'bad;group' }), /Invalid serviceGroup/);
 });

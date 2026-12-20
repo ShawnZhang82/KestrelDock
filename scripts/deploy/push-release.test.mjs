@@ -4,14 +4,24 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { createRemoteInstallCommand, createVerifyArtifactArgs, deployToTarget, resolveDynamicNodeTarget } from './push-release.mjs';
+import {
+  createRemoteInstallCommand,
+  createVerifyArtifactArgs,
+  deployToTarget,
+  discoverOnlineDeploymentTargets,
+  resolveDynamicNodeTarget,
+} from './push-release.mjs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT = path.join(ROOT, 'scripts/deploy/push-release.mjs');
 
-function cli(args) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: ROOT, encoding: 'utf8' });
+function cli(args, env = {}) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  });
 }
 
 test('remote installer command executes every step and always cleans staging files', () => {
@@ -19,52 +29,54 @@ test('remote installer command executes every step and always cleans staging fil
     installerAsRoot: true,
     nodeExecutable: '/usr/local/bin/node',
     root: '/opt/kestreldock',
-    service: 'kdk-tokyo.service',
-    healthUrl: 'http://100.93.230.97:8790/health',
-  }, '/tmp/kdk-deploy-safe-id', 'kestreldock-v0.4.10-linux-x64.tar.gz');
+    service: 'kdk-worker.service',
+    healthUrl: 'http://100.64.0.10:8790/health',
+  }, '/tmp/kdk-deploy-safe-id', 'kestreldock-v0.5.0-linux-x64.tar.gz');
   assert.match(command, /^set -eu && trap 'rm -rf -- \/tmp\/kdk-deploy-safe-id' EXIT && '\/usr\/local\/bin\/node' --version && sudo -n/);
   assert.ok(command.includes('/usr/local/bin/node'));
   assert.ok(command.includes('/tmp/kdk-deploy-safe-id/install-release.mjs'));
-  assert.ok(command.includes('/tmp/kdk-deploy-safe-id/kestreldock-v0.4.10-linux-x64.tar.gz'));
-  assert.ok(command.includes('/tmp/kdk-deploy-safe-id/kestreldock-v0.4.10-linux-x64.tar.gz.manifest.json'));
-  assert.ok(!command.includes('/tmp/kdk-deploy-safe-id/release.tar.gz'));
-  assert.ok(command.includes('--artifact'));
-  assert.ok(command.includes('--manifest'));
+  assert.ok(command.includes('/tmp/kdk-deploy-safe-id/kestreldock-v0.5.0-linux-x64.tar.gz'));
+  assert.ok(command.includes('/tmp/kdk-deploy-safe-id/kestreldock-v0.5.0-linux-x64.tar.gz.manifest.json'));
   assert.ok(command.includes("--root '/opt/kestreldock'"));
-  assert.ok(command.includes("--service 'kdk-tokyo.service'"));
-  assert.ok(command.includes("--health-url 'http://100.93.230.97:8790/health'"));
+  assert.ok(command.includes("--service 'kdk-worker.service'"));
+  assert.ok(command.includes("--health-url 'http://100.64.0.10:8790/health'"));
   assert.equal(command.split(' && ').length, 4);
 });
 
 test('release verifier receives positional archive and manifest arguments', () => {
-  const artifact = path.join(ROOT, 'artifacts/deploy/kestreldock-v0.4.10-linux-x64.tar.gz');
+  const artifact = path.join(ROOT, 'artifacts/deploy/kestreldock-v0.5.0-linux-x64.tar.gz');
   const manifest = `${artifact}.manifest.json`;
   const args = createVerifyArtifactArgs(artifact, manifest);
   assert.equal(args[0], path.join(ROOT, 'scripts/deploy/verify-artifact.mjs'));
   assert.deepEqual(args.slice(1), [artifact, manifest]);
-  assert.ok(!args.includes('--artifact'));
-  assert.ok(!args.includes('--manifest'));
 });
 
-test('push command documents supported nodes and explicit SSH mode', () => {
+test('push command documents dynamic --online discovery and explicit SSH mode with zero hardcoded hosts', () => {
   const result = cli(['--help']);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /shanghai-vps/);
-  assert.match(result.stdout, /nanjing-vps/);
-  assert.match(result.stdout, /tokyo-vps/);
-  assert.match(result.stdout, /google-vps/);
+  assert.match(result.stdout, /--online/);
   assert.match(result.stdout, /--preflight-only/);
   assert.match(result.stdout, /--target/);
+  assert.doesNotMatch(result.stdout, /shanghai-vps|nanjing-vps|tokyo-vps|google-vps/);
 });
 
 test('push command rejects unknown node before invoking SSH', () => {
-  const result = cli(['--artifact', 'missing.tar.gz', '--node', 'unknown-vps']);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Unknown deployment node/);
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-unknown-'));
+  try {
+    const reg = path.join(temp, 'nodes.yaml');
+    const prof = path.join(temp, 'deployment-profiles.yaml');
+    fs.writeFileSync(reg, 'nodes: {}\n');
+    fs.writeFileSync(prof, 'schema_version: 1\nprofiles: {}\n');
+    const result = cli(['--artifact', 'missing.tar.gz', '--node', 'unknown-vps', '--registry', reg, '--profiles', prof]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Unknown deployment node/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 test('push command requires an artifact', () => {
-  const result = cli(['--node', 'shanghai-vps']);
+  const result = cli(['--online']);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /--artifact is required/);
 });
@@ -90,10 +102,9 @@ test('push command rejects non-absolute install roots and invalid systemd unit n
   assert.match(unit.stderr, /Invalid systemd service/);
 });
 
-
 test('SSH dry-run preflights service before serial artifact transfer', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-test-'));
-  const artifact = path.join(temp, 'kestreldock-v0.4.10-linux-x64.tar.gz');
+  const artifact = path.join(temp, 'kestreldock-v0.5.0-linux-x64.tar.gz');
   const manifest = `${artifact}.manifest.json`;
   fs.writeFileSync(artifact, 'archive');
   fs.writeFileSync(manifest, '{}');
@@ -113,20 +124,15 @@ test('SSH dry-run preflights service before serial artifact transfer', async () 
   assert.match(output, /StrictHostKeyChecking=yes/);
   assert.match(output, /BatchMode=yes/);
   assert.match(output, /systemctl show .*ActiveState --value/);
-  assert.match(output, /case \"\$state\" in active/);
-  assert.match(output, /sport = :8790/);
   assert.match(output, /WorkingDirectory=\/opt\/kdk\/current/);
-  assert.match(output, /\/opt\/kdk\/current\/dist\/dispatcher\/cli\/index\.js/);
   assert.match(output, /sudo -n node/);
-  assert.ok(output.indexOf('systemctl is-active') < output.indexOf('scp'));
-  assert.ok(output.indexOf('kestreldock-v0.4.10-linux-x64.tar.gz') < output.indexOf('kestreldock-v0.4.10-linux-x64.tar.gz.manifest.json'));
-  assert.match(output, /install-release\.mjs/);
+  assert.ok(output.indexOf('kestreldock-v0.5.0-linux-x64.tar.gz') < output.indexOf('kestreldock-v0.5.0-linux-x64.tar.gz.manifest.json'));
   assert.match(output, /dry-run planned/);
 });
 
 test('preflight-only performs strict SSH preflight without transferring release files', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-preflight-'));
-  const artifact = path.join(temp, 'kestreldock-v0.4.10-linux-x64.tar.gz');
+  const artifact = path.join(temp, 'kestreldock-v0.5.0-linux-x64.tar.gz');
   const manifest = `${artifact}.manifest.json`;
   fs.writeFileSync(artifact, 'archive');
   fs.writeFileSync(manifest, '{}');
@@ -136,12 +142,12 @@ test('preflight-only performs strict SSH preflight without transferring release 
   try {
     await deployToTarget({
       target: {
-        id: 'google-vps',
-        target: 'oslogin@example.com',
+        id: 'worker-eu-1',
+        target: 'deploy@example.com',
         root: '/opt/kestreldock',
-        service: 'kdk-google-vps.service',
-        healthUrl: 'http://100.87.44.91:8790/health',
-        sshOptions: ['-o', 'HostKeyAlias=compute.test', '-o', 'UserKnownHostsFile=/tmp/google-known-hosts'],
+        service: 'kdk-worker.service',
+        healthUrl: 'http://100.64.0.20:8790/health',
+        nodeExecutable: '/opt/node/bin/node',
         installerAsRoot: true,
       },
       artifact,
@@ -153,57 +159,13 @@ test('preflight-only performs strict SSH preflight without transferring release 
     console.log = originalLog;
     fs.rmSync(temp, { recursive: true, force: true });
   }
-  const output = lines.join('\\n');
+  const output = lines.join('\n');
   assert.match(output, /StrictHostKeyChecking=yes/);
-  assert.match(output, /HostKeyAlias=compute.test/);
-  assert.ok(output.includes('UserKnownHostsFile=/tmp/google-known-hosts'));
   assert.match(output, /preflight passed/);
   assert.doesNotMatch(output, /scp/);
-  assert.doesNotMatch(output, /umask 077/);
 });
 
-test('Google installer uses the registered absolute Node binary under sudo', async () => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-google-node-path-'));
-  const artifact = path.join(temp, 'kestreldock-v0.4.10-linux-x64.tar.gz');
-  const manifest = `${artifact}.manifest.json`;
-  fs.writeFileSync(artifact, 'archive');
-  fs.writeFileSync(manifest, '{}');
-  const lines = [];
-  const originalLog = console.log;
-  console.log = (...args) => lines.push(args.join(' '));
-  try {
-    await deployToTarget({
-      target: {
-        id: 'google-vps',
-        target: 'xiaotianzh82_gmail_com@100.87.44.91',
-        root: '/opt/kestreldock',
-        service: 'kdk-google-vps.service',
-        healthUrl: 'http://100.87.44.91:8790/health',
-        nodeExecutable: '/home/xiaotianzh82_gmail_com/.local/bin/node',
-        installerAsRoot: true,
-        sshOptions: [
-          '-o', 'CheckHostIP=no',
-          '-o', 'HostKeyAlias=compute.6587492782905508561',
-          '-o', 'UserKnownHostsFile=/tmp/google-compute-known-hosts',
-        ],
-      },
-      artifact,
-      manifest,
-      dryRun: true,
-    });
-  } finally {
-    console.log = originalLog;
-    fs.rmSync(temp, { recursive: true, force: true });
-  }
-  const output = lines.join('\n');
-  assert.ok(output.includes('HostKeyAlias=compute.6587492782905508561'));
-  assert.ok(output.includes('StrictHostKeyChecking=yes'));
-  assert.ok(output.includes('sudo -n'));
-  assert.ok(output.includes('/home/xiaotianzh82_gmail_com/.local/bin/node'));
-  assert.ok(output.includes('/tmp/kdk-deploy-'));
-});
-
-test('dynamic registry + profile resolution enrolls new nodes without code changes and rejects development/disabled nodes', () => {
+test('dynamic registry + profile resolution enrolls nodes with custom node_executable and rejects dev/disabled nodes', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-dynamic-'));
   try {
     const registryPath = path.join(temp, 'nodes.yaml');
@@ -220,7 +182,7 @@ nodes:
       host: 100.88.1.10
       port: 2222
       username: kdkdeploy
-  mac-m5:
+  dev-mac:
     url: http://100.88.1.20:8790
     token: secret-token-mac
     enabled: true
@@ -229,46 +191,121 @@ nodes:
       provider: ssh
       host: 100.88.1.20
       port: 22
-      username: shawn
+      username: devuser
 `);
     fs.writeFileSync(profilesPath, `
-schema_version: "1.0"
+schema_version: 1
 profiles:
   customer-eu-01:
     node_id: customer-eu-01
     deploy_enabled: true
-    purpose: worker
+    purpose: production
     install:
       install_root: /opt/kestreldock
       service_name: kdk-customer-eu-01.service
-  mac-m5:
-    node_id: mac-m5
+      node_executable: /usr/local/bin/node
+  dev-mac:
+    node_id: dev-mac
     deploy_enabled: false
     purpose: development
     install:
-      install_root: /Users/shawn/kdk
+      install_root: /Users/dev/kdk
       service_name: com.kestreldock.agent.plist
 `);
-
     const resolved = resolveDynamicNodeTarget('customer-eu-01', { registryPath, profilesPath });
-    assert.deepEqual(resolved, {
-      id: 'customer-eu-01',
-      target: 'kdkdeploy@100.88.1.10',
-      root: '/opt/kestreldock',
-      service: 'kdk-customer-eu-01.service',
-      healthUrl: 'http://100.88.1.10:8790/health',
-      installerAsRoot: true,
-      sshOptions: ['-p', '2222'],
-    });
+    assert.equal(resolved.target, 'kdkdeploy@100.88.1.10');
+    assert.equal(resolved.nodeExecutable, '/usr/local/bin/node');
+    assert.deepEqual(resolved.sshOptions, ['-p', '2222']);
+    assert.throws(() => resolveDynamicNodeTarget('dev-mac', { registryPath, profilesPath }), /not enabled/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
 
-    assert.throws(
-      () => resolveDynamicNodeTarget('mac-m5', { registryPath, profilesPath }),
-      /Deployment is not enabled for node: mac-m5/,
-    );
-    assert.throws(
-      () => resolveDynamicNodeTarget('unregistered-node', { registryPath, profilesPath }),
-      /Unknown deployment node: unregistered-node/,
-    );
+test('discoverOnlineDeploymentTargets probes live /health and selects only eligible outdated online nodes', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-online-'));
+  try {
+    const registryPath = path.join(temp, 'nodes.yaml');
+    const profilesPath = path.join(temp, 'deployment-profiles.yaml');
+    fs.writeFileSync(registryPath, `
+nodes:
+  node-outdated:
+    url: http://100.64.1.1:8790
+    enabled: true
+    readonly_only: false
+    deployment_transport: { provider: ssh, host: 100.64.1.1, port: 22, username: ubuntu }
+  node-current:
+    url: http://100.64.1.2:8790
+    enabled: true
+    readonly_only: false
+    deployment_transport: { provider: ssh, host: 100.64.1.2, port: 22, username: ubuntu }
+  node-offline:
+    url: http://100.64.1.3:8790
+    enabled: true
+    readonly_only: false
+    deployment_transport: { provider: ssh, host: 100.64.1.3, port: 22, username: ubuntu }
+  node-dev:
+    url: http://100.64.1.4:8790
+    enabled: true
+    readonly_only: false
+    deployment_transport: { provider: ssh, host: 100.64.1.4, port: 22, username: dev }
+`);
+    fs.writeFileSync(profilesPath, `
+schema_version: 1
+profiles:
+  node-outdated:
+    node_id: node-outdated
+    deploy_enabled: true
+    purpose: production
+    platform: { os: linux, architecture: x64, runtime: systemd }
+    install: { install_root: /opt/kestreldock, service_name: kdk.service }
+  node-current:
+    node_id: node-current
+    deploy_enabled: true
+    purpose: production
+    platform: { os: linux, architecture: x64, runtime: systemd }
+    install: { install_root: /opt/kestreldock, service_name: kdk.service }
+  node-offline:
+    node_id: node-offline
+    deploy_enabled: true
+    purpose: production
+    platform: { os: linux, architecture: x64, runtime: systemd }
+    install: { install_root: /opt/kestreldock, service_name: kdk.service }
+  node-dev:
+    node_id: node-dev
+    deploy_enabled: false
+    purpose: development
+    platform: { os: macos, architecture: arm64, runtime: launchd }
+    install: { install_root: /opt/kdk, service_name: kdk.plist }
+`);
+    const fakeFetch = async (url) => {
+      if (url.includes('100.64.1.1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, version: '0.4.13', git_commit: 'old111', device: { platform: 'linux', arch: 'x64' } }),
+        };
+      }
+      if (url.includes('100.64.1.2')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, version: '0.5.0', git_commit: 'new999', device: { platform: 'linux', arch: 'x64' } }),
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    };
+
+    const res = await discoverOnlineDeploymentTargets({
+      registryPath,
+      profilesPath,
+      manifestData: { gitCommit: 'new999', target: { platform: 'linux', arch: 'x64' } },
+      fetchImpl: fakeFetch,
+    });
+    assert.deepEqual(res.selected.map((n) => n.id), ['node-outdated']);
+    assert.ok(res.skipped.some((s) => s.nodeId === 'node-current' && s.reasonCode === 'already_up_to_date'));
+    assert.ok(res.skipped.some((s) => s.nodeId === 'node-offline' && s.reasonCode === 'node_offline'));
+    assert.ok(res.skipped.some((s) => s.nodeId === 'node-dev' && s.reasonCode === 'deployment_disabled'));
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

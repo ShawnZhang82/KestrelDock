@@ -1418,13 +1418,36 @@ async function main(): Promise<void> {
           console.log(JSON.stringify(report, null, 2));
           if (!report.ok) process.exitCode = 1;
         } else if (sub === 'sync') {
-          const plan = dispatcher.planFleetSync({
-            targetNodeId: strFlag(parsed.flags, 'target'),
-            includeDev: boolFlag(parsed.flags, 'include-dev'),
-            ref: strFlag(parsed.flags, 'ref'),
-          });
+          const targetNode = strFlag(parsed.flags, 'target');
+          const targetTag = strFlag(parsed.flags, 'tag');
+          const force = boolFlag(parsed.flags, 'force');
           const dryRun = boolFlag(parsed.flags, 'dry-run') || !boolFlag(parsed.flags, 'apply');
-          console.log(JSON.stringify({ mode: dryRun ? 'dry_run' : 'apply', plan }, null, 2));
+          if (dryRun) {
+            const plan = await dispatcher.previewReleaseUpgrade({
+              scope: 'nodes',
+              targetTag,
+              targetNodes: targetNode ? [targetNode] : undefined,
+              force,
+              forceRefresh: true,
+            });
+            console.log(JSON.stringify({ mode: 'dry_run', plan }, null, 2));
+          } else {
+            await dispatcher.startReleaseUpgrade({
+              scope: 'nodes',
+              targetTag,
+              targetNodes: targetNode ? [targetNode] : undefined,
+              force,
+              confirm: true,
+              restartHubServices: false,
+            });
+            // Poll until completion for CLI ergonomics
+            while (dispatcher.getReleaseUpgradeStatus().state === 'running') {
+              await new Promise((r) => setTimeout(r, 1000));
+            }
+            const finalJob = dispatcher.getReleaseUpgradeStatus();
+            console.log(JSON.stringify({ mode: 'apply', job: finalJob }, null, 2));
+            if (finalJob.state !== 'succeeded') process.exitCode = 1;
+          }
         } else {
           throw new Error(`Unknown fleet subcommand '${sub}' (expected status | verify | sync)`);
         }

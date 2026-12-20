@@ -986,6 +986,7 @@ export function renderDashboardHtml(): string {
           <div id="backendBadges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
         </div>
         <div class="topbar-right">
+          <button id="releaseUpdateBadge" type="button" class="badge accent" hidden title="Open Release & Upgrade panel" style="cursor:pointer;"></button>
           <span id="dashboardSessionBadge" class="session-badge" hidden></span>
           <button id="dashboardSignOutBtn" type="button" hidden>Sign out</button>
           <button id="openDispatchBtn" class="primary">+ Dispatch Task</button>
@@ -7575,6 +7576,7 @@ export function renderDashboardHtml(): string {
     }
     fetchAll();
     fetchFleetContext('all', false);
+    if (typeof checkGitHubReleaseBadge === 'function') checkGitHubReleaseBadge(false);
     connectGlobalStream();
     try {
       const initialHash = (location.hash || '').replace(/^#/, '');

@@ -81,6 +81,12 @@ import {
   type FleetSyncPlan,
   type HubFleetContextView,
 } from './fleet-ops.js';
+import {
+  ReleaseUpgradeManager,
+  type GitHubReleaseCheckResult,
+  type UpgradeJobStatus,
+  type UpgradePlanPreview,
+} from './release-updater.js';
 import { getRuntimeEditionProfile } from './edition-profile.js';
 import {
   captureProcessMemorySnapshot,
@@ -257,6 +263,8 @@ export interface DispatcherOverrides {
   deploymentProviders?: readonly DeploymentTransportProvider[];
   executionFabric?: ExecutionFabricHook;
   workflowPlatform?: WorkflowPlatformHook;
+  releaseFetchImpl?: typeof globalThis.fetch;
+  githubRepo?: string;
 }
 
 export interface DispatchRuntimeOptions {
@@ -564,6 +572,7 @@ export class KestrelDockDispatcher {
   public readonly backendStore: UserBackendStore;
   private readonly backendFactory?: (configs: Record<string, import('./types.js').BackendConfig>) => Map<string, InferenceBackend>;
   public readonly nodeFederation: NodeFederationManager;
+  public readonly releaseUpgrader: ReleaseUpgradeManager;
   public readonly projectManager: ProjectManager;
   public readonly stateStore: StateStore;
   public readonly platform: PlatformProvider;
@@ -598,6 +607,16 @@ export class KestrelDockDispatcher {
       new NodeFederationManager(this.config.paths.nodesFile, {
         localNodeId: new GatewayAuthStore(this.config.paths.gatewayFile).peekNodeId(),
       });
+    this.releaseUpgrader = new ReleaseUpgradeManager({
+      projectRoot: this.config.projectRoot,
+      nodesFilePath: this.config.paths.nodesFile,
+      userDataDir: this.config.paths.userDataDir,
+      listRegisteredNodes: () => this.nodeFederation.listNodes(),
+      probeAllNodes: (opts) => this.nodeFederation.probeAllNodes(opts),
+      createBackup: (outDir) => this.createBackup(outDir),
+      fetchImpl: overrides.releaseFetchImpl,
+      githubRepo: overrides.githubRepo,
+    });
     this.projectManager =
       overrides.projectManager ??
       new ProjectManager(this.config.paths.projectsFile, this.config.paths.projectsDir, {
@@ -942,6 +961,35 @@ export class KestrelDockDispatcher {
   /**
    * P19 Track A — Live health and version alignment verification across Hub and all enabled fleet peers.
    */
+  public checkLatestRelease(options: { forceRefresh?: boolean } = {}): Promise<GitHubReleaseCheckResult> {
+    return this.releaseUpgrader.checkLatestRelease(options);
+  }
+
+  public previewReleaseUpgrade(options: {
+    scope?: 'nodes' | 'hub' | 'all';
+    targetTag?: string;
+    targetNodes?: string[];
+    force?: boolean;
+    forceRefresh?: boolean;
+  } = {}): Promise<UpgradePlanPreview> {
+    return this.releaseUpgrader.previewUpgrade(options);
+  }
+
+  public startReleaseUpgrade(options: {
+    scope?: 'nodes' | 'hub' | 'all';
+    targetTag?: string;
+    targetNodes?: string[];
+    force?: boolean;
+    confirm?: boolean;
+    restartHubServices?: boolean;
+  }): Promise<UpgradeJobStatus> {
+    return this.releaseUpgrader.startUpgrade(options);
+  }
+
+  public getReleaseUpgradeStatus(): UpgradeJobStatus {
+    return this.releaseUpgrader.getStatus();
+  }
+
   public async verifyFleetHealth(options: {
     forceRefresh?: boolean;
   } = {}): Promise<FleetHealthVerificationReport> {

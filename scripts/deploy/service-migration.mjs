@@ -3,66 +3,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { parse as parseYaml } from 'yaml';
 import { fileURLToPath } from 'node:url';
 
-export const MIGRATION_TARGETS = Object.freeze({
-  'shanghai-vps': {
-    nodeId: 'shanghai-vps',
-    service: 'kdk.service',
-    description: 'KestrelDock Compute Node (shanghai-vps)',
-    rootDir: '/opt/kestreldock',
-    legacyWorkspace: '/home/ubuntu/codeworks/KestrelDock',
-    nodeExecutable: '/usr/local/bin/node',
-    tailscaleExecutable: '/usr/bin/tailscale',
-    tailscaleIp: '100.106.33.87',
-    port: 8790,
-    allowWorkspace: '/home/ubuntu/codeworks',
-    pathEnv: '/usr/local/bin:/usr/bin:/bin',
-    nodeEnv: 'production',
-    restart: 'always',
-    restartSec: 5,
-    timeoutStartSec: 90,
-    extraHardening: [],
-  },
-  'nanjing-vps': {
-    nodeId: 'nanjing-vps',
-    service: 'kdk-nanjing.service',
-    description: 'KestrelDock Nanjing Compute Node',
-    rootDir: '/opt/kestreldock',
-    legacyWorkspace: '/home/ubuntu/codeworks/KestrelDock',
-    nodeExecutable: '/usr/bin/node',
-    tailscaleExecutable: '/usr/bin/tailscale',
-    tailscaleIp: '100.67.30.12',
-    port: 8790,
-    allowWorkspace: '/home/ubuntu/codeworks',
-    pathEnv: '/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin',
-    nodeEnv: 'production',
-    restart: 'on-failure',
-    restartSec: 3,
-    timeoutStartSec: 0,
-    extraHardening: ['NoNewPrivileges=true', 'PrivateTmp=true'],
-  },
-  'google-vps': {
-    nodeId: 'google-vps',
-    service: 'kdk-google-vps.service',
-    description: 'KestrelDock Google VPS Compute Node',
-    rootDir: '/opt/kestreldock',
-    legacyWorkspace: '/home/xiaotianzh82_gmail_com/.local/lib/node_modules/kestreldock',
-    nodeExecutable: '/home/xiaotianzh82_gmail_com/.local/bin/node',
-    tailscaleExecutable: '/usr/bin/tailscale',
-    tailscaleIp: '100.87.44.91',
-    port: 8790,
-    allowWorkspace: '/home/xiaotianzh82_gmail_com/codeworks',
-    pathEnv: '/home/xiaotianzh82_gmail_com/.local/bin:/usr/local/bin:/usr/bin:/bin',
-    nodeEnv: 'production',
-    restart: 'on-failure',
-    restartSec: 3,
-    timeoutStartSec: 90,
-    serviceUser: 'xiaotianzh82_gmail_com',
-    serviceGroup: 'xiaotianzh82_gmail_com',
-    extraHardening: [],
-  },
-});
+export function loadMigrationProfile(profileFile, nodeId) {
+  if (!profileFile || !fs.existsSync(profileFile)) {
+    throw new Error(`Migration profile file not found: ${profileFile ?? '(unspecified)'}`);
+  }
+  const raw = fs.readFileSync(profileFile, 'utf8');
+  const parsed = profileFile.endsWith('.json') ? JSON.parse(raw) : (parseYaml(raw) ?? {});
+  const target = parsed?.profiles?.[nodeId] ?? parsed?.[nodeId] ?? (parsed?.nodeId === nodeId ? parsed : null);
+  if (!target) {
+    throw new Error(`Migration profile for node '${nodeId}' not found in ${profileFile}`);
+  }
+  validateProfile(target);
+  return target;
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -173,6 +129,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--node') options.node = argv[++i];
+    else if (arg === '--profile-file') options.profileFile = argv[++i];
     else if (arg === '--mode') options.mode = argv[++i];
     else if (arg === '--confirm') options.confirm = argv[++i];
     else if (arg === '--backup-dir') options.backupDir = argv[++i];
@@ -348,9 +305,10 @@ export function rollbackServiceMigration({ backupDir, fsApi = fs, command = run,
   if (!backupDir || !path.isAbsolute(backupDir)) throw new Error('An absolute --backup-dir is required');
   const metadataPath = path.join(backupDir, 'migration.json');
   const metadata = JSON.parse(fsApi.readFileSync(metadataPath, 'utf8'));
-  const expected = MIGRATION_TARGETS[metadata.nodeId];
-  const expectedUnitPath = expected ? `/etc/systemd/system/${expected.service}` : null;
-  if (!expected || metadata.service !== expected.service ||
+  const validNodeId = typeof metadata.nodeId === 'string' && /^[a-z0-9-]+$/.test(metadata.nodeId);
+  const validService = typeof metadata.service === 'string' && /^kdk[A-Za-z0-9_.-]*[.]service$/.test(metadata.service);
+  const expectedUnitPath = validService ? `/etc/systemd/system/${metadata.service}` : null;
+  if (!validNodeId || !validService ||
       (metadata.unitPath !== expectedUnitPath && !allowedUnitPaths.includes(metadata.unitPath)) ||
       !metadata.backupUnit || path.resolve(path.dirname(metadata.backupUnit)) !== path.resolve(backupDir) ||
       !fsApi.existsSync(metadata.backupUnit)) {
@@ -364,27 +322,27 @@ export function rollbackServiceMigration({ backupDir, fsApi = fs, command = run,
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log('Usage: sudo node scripts/deploy/service-migration.mjs --node <shanghai-vps|nanjing-vps|google-vps> [--mode plan|apply|rollback] [--confirm "MIGRATE <node>"] [--backup-dir <absolute-path>]');
+    console.log('Usage: sudo node scripts/deploy/service-migration.mjs --profile-file <path.yaml|json> --node <node-id> [--mode plan|apply|rollback] [--confirm "MIGRATE <node>"] [--backup-dir <absolute-path>]');
     return;
   }
-  const profile = MIGRATION_TARGETS[options.node];
-  if (!profile) throw new Error('Specify a supported --node');
   if (!['plan', 'apply', 'rollback'].includes(options.mode)) throw new Error('Invalid --mode');
+  if (options.mode === 'rollback') {
+    if (!options.node) throw new Error('Specify --node for rollback confirmation');
+    if (options.confirm !== `ROLLBACK ${options.node}`) throw new Error(`Confirmation must be exactly: ROLLBACK ${options.node}`);
+    const result = rollbackServiceMigration({ backupDir: options.backupDir });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  const profile = loadMigrationProfile(options.profileFile, options.node);
   if (options.mode === 'plan') {
     const observed = readObserved(profile);
     console.log(JSON.stringify(buildMigrationPlan(profile, observed), null, 2));
     return;
   }
   ensureRoot();
-  if (options.mode === 'apply') {
-    const observed = readObserved(profile);
-    const result = stageServiceMigration({ profile, confirm: options.confirm, observed });
-    console.log(JSON.stringify({ ...result, renderedUnit: undefined }, null, 2));
-    return;
-  }
-  if (options.confirm !== `ROLLBACK ${profile.nodeId}`) throw new Error(`Confirmation must be exactly: ROLLBACK ${profile.nodeId}`);
-  const result = rollbackServiceMigration({ backupDir: options.backupDir });
-  console.log(JSON.stringify(result, null, 2));
+  const observed = readObserved(profile);
+  const result = stageServiceMigration({ profile, confirm: options.confirm, observed });
+  console.log(JSON.stringify({ ...result, renderedUnit: undefined }, null, 2));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

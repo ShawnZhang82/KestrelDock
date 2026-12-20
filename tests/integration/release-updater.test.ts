@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { stringify as stringifyYaml } from 'yaml';
+import { loadConfig } from '../../dispatcher/core/config.js';
+import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
+import { getDefaultEditionProfile } from '../../dispatcher/core/edition-profile.js';
+import {
+  classifyReleaseAsset,
+  compareSemver,
+} from '../../dispatcher/core/release-updater.js';
+import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
+import { StateStore } from '../../dispatcher/core/state-store.js';
+import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
+import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
+
+const PROJECT_ROOT = path.resolve(process.cwd());
+
+describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', () => {
+  let tmpDir = '';
+  let dispatcher: KestrelDockDispatcher | null = null;
+  let web: KestrelDockWebServer | null = null;
+  const mockServers: http.Server[] = [];
+
+  afterEach(async () => {
+    await web?.close();
+    web = null;
+    dispatcher?.shutdown();
+    dispatcher = null;
+    for (const s of mockServers.splice(0)) {
+      await new Promise<void>((resolve) => s.close(() => resolve()));
+    }
+    if (tmpDir) {
+      await fsp.rm(tmpDir, { recursive: true, force: true });
+      tmpDir = '';
+    }
+  });
+
+  function makeMockGitHubFetch(latestTag: string): typeof globalThis.fetch {
+    return (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      assert.ok(url.includes('/releases/latest'));
+      return new Response(
+        JSON.stringify({
+          tag_name: latestTag,
+          name: `KestrelDock ${latestTag}`,
+          html_url: `https://github.com/ShawnZhang82/KestrelDock/releases/tag/${latestTag}`,
+          published_at: '2026-12-20T15:00:00Z',
+          body: 'Release highlights for manual upgrade testing.',
+          assets: [
+            {
+              name: `kestreldock-${latestTag}-linux-x64.tar.gz`,
+              size: 4_800_000,
+              browser_download_url: `https://github.com/ShawnZhang82/KestrelDock/releases/download/${latestTag}/kestreldock-${latestTag}-linux-x64.tar.gz`,
+            },
+            {
+              name: `kestreldock-${latestTag}-linux-x64.tar.gz.manifest.json`,
+              size: 512,
+              browser_download_url: `https://github.com/ShawnZhang82/KestrelDock/releases/download/${latestTag}/kestreldock-${latestTag}-linux-x64.tar.gz.manifest.json`,
+            },
+            {
+              name: 'evil-asset.tar.gz',
+              size: 100,
+              browser_download_url: 'https://evil.example.com/payload.tar.gz',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof globalThis.fetch;
+  }
+
+  async function setup(allowRemote: boolean, latestTag = 'v9.9.9') {
+    tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-release-updater-'));
+    const baseConfig = loadConfig({ projectRoot: PROJECT_ROOT });
+    const paths = {
+      ...baseConfig.paths,
+      userDataDir: tmpDir,
+      runsDir: path.join(tmpDir, 'runs'),
+      workspacesDir: path.join(tmpDir, 'workspaces'),
+      nodesFile: path.join(tmpDir, 'nodes.yaml'),
+      gatewayFile: path.join(tmpDir, 'gateway.yaml'),
+      sqliteDb: path.join(tmpDir, 'state.sqlite'),
+    };
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: { ...baseConfig, paths },
+        stateStore: new StateStore(paths.sqliteDb, paths.runsDir),
+        platform: createGenericPlatformProvider(),
+        releaseFetchImpl: makeMockGitHubFetch(latestTag),
+      },
+    );
+    await dispatcher.init();
+    web = new KestrelDockWebServer(dispatcher, { host: '127.0.0.1', port: 0, allowRemote });
+    const baseUrl = (await web.start()).url;
+    return { paths, baseUrl };
+  }
+
+  it('compares SemVer cleanly and filters untrusted download asset origins', () => {
+    assert.ok(compareSemver('0.8.0', '0.7.0') > 0);
+    assert.equal(compareSemver('v0.7.0', '0.7.0'), 0);
+    assert.ok(compareSemver('0.7.0-rc.1', '0.7.0') < 0);
+    assert.equal(
+      classifyReleaseAsset({
+        name: 'kestreldock-v9.9.9-linux-x64.tar.gz',
+        size: 1000,
+        browser_download_url: 'http://github.com/insecure.tar.gz',
+      }),
+      null,
+    );
+    assert.equal(
+      classifyReleaseAsset({
+        name: 'kestreldock-v9.9.9-linux-x64.tar.gz',
+        size: 1000,
+        browser_download_url: 'https://evil.example.com/kestreldock-v9.9.9-linux-x64.tar.gz',
+      }),
+      null,
+    );
+    const ok = classifyReleaseAsset({
+      name: 'kestreldock-v9.9.9-linux-x64.tar.gz',
+      size: 1000,
+      browser_download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v9.9.9/kestreldock-v9.9.9-linux-x64.tar.gz',
+    });
+    assert.equal(ok?.kind, 'deploy_archive');
+    assert.equal(ok?.platform, 'linux');
+    assert.equal(ok?.arch, 'x64');
+  });
+
+  it('checks GitHub latest release, previews dynamic online-node upgrade plan, requires confirm=true, and renders Dashboard update UI', async () => {
+    const { paths, baseUrl } = await setup(false, 'v9.9.9');
+
+    // Start one mock online node running an older version (0.5.0)
+    const mockPeer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          node_id: 'worker-online',
+          profile: 'cross-platform-llamacpp',
+          version: '0.5.0',
+          edition_profile: getDefaultEditionProfile('pro'),
+          pressure_level: 'normal',
+          active_model_workers: 0,
+          effective_model_limit: 0,
+          active_tool_workers: 0,
+          max_tool_workers: 4,
+          queued_jobs: 0,
+          max_queue_size: 32,
+          backends_ok: true,
+          capabilities: [],
+          enabled_roles: ['general/tool_runner'],
+          readonly_roles: ['general/tool_runner'],
+          timestamp: new Date().toISOString(),
+        }),
+      );
+    });
+    mockServers.push(mockPeer);
+    await new Promise<void>((resolve) => mockPeer.listen(0, '127.0.0.1', resolve));
+    const peerAddr = mockPeer.address();
+    assert.ok(peerAddr && typeof peerAddr === 'object');
+
+    // Register 3 dynamic nodes: 1 online deployable, 1 offline deployable, 1 development-protected
+    await dispatcher!.nodeFederation.saveNode({
+      id: 'worker-online',
+      title: 'Online Worker',
+      url: `http://127.0.0.1:${peerAddr.port}`,
+      trust_zone: 'private_lan',
+      allow_private_http: true,
+      deployment_transport: { provider: 'ssh', host: '100.64.0.10', port: 22, username: 'ubuntu' },
+    });
+    await dispatcher!.nodeFederation.saveNode({
+      id: 'worker-offline',
+      title: 'Offline Worker',
+      url: 'http://127.0.0.1:1',
+      trust_zone: 'private_lan',
+      allow_private_http: true,
+      deployment_transport: { provider: 'ssh', host: '100.64.0.11', port: 22, username: 'ubuntu' },
+    });
+    await dispatcher!.nodeFederation.saveNode({
+      id: 'mac-m5',
+      title: 'Dev Mac',
+      url: 'http://127.0.0.1:2',
+      trust_zone: 'private_lan',
+      allow_private_http: true,
+      deployment_transport: { provider: 'ssh', host: '100.64.0.12', port: 22, username: 'dev' },
+    });
+
+    await fsp.writeFile(
+      path.join(path.dirname(paths.nodesFile), 'deployment-profiles.yaml'),
+      stringifyYaml({
+        schema_version: 1,
+        profiles: {
+          'worker-online': {
+            schema_version: 1,
+            node_id: 'worker-online',
+            owner: { scope: 'platform' },
+            deploy_enabled: true,
+            purpose: 'production',
+            platform: { os: 'linux', architecture: 'x64', runtime: 'systemd' },
+            adapter: 'linux_systemd',
+            channel: 'stable',
+            install: { service_name: 'kdk.service', service_manager: 'systemd', install_root: '/opt/kestreldock' },
+            secret_refs: [],
+          },
+          'worker-offline': {
+            schema_version: 1,
+            node_id: 'worker-offline',
+            owner: { scope: 'platform' },
+            deploy_enabled: true,
+            purpose: 'production',
+            platform: { os: 'linux', architecture: 'x64', runtime: 'systemd' },
+            adapter: 'linux_systemd',
+            channel: 'stable',
+            install: { service_name: 'kdk.service', service_manager: 'systemd', install_root: '/opt/kestreldock' },
+            secret_refs: [],
+          },
+          'mac-m5': {
+            schema_version: 1,
+            node_id: 'mac-m5',
+            owner: { scope: 'platform' },
+            deploy_enabled: false,
+            purpose: 'development',
+            platform: { os: 'macos', architecture: 'arm64', runtime: 'launchd' },
+            adapter: 'macos_launchd',
+            channel: 'development',
+            install: { service_name: 'not-configured', service_manager: 'launchd', install_root: '/not-configured' },
+            secret_refs: [],
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    // 1. Dashboard HTML includes #releaseUpdateBadge and valid JS
+    const html = await (await fetch(baseUrl)).text();
+    assert.ok(html.includes('id="releaseUpdateBadge"'));
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch?.[1]);
+    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
+
+    // 2. GET /api/system/release/check detects v9.9.9 and filters evil asset URL
+    const relRes = await fetch(`${baseUrl}/api/system/release/check?refresh=1`);
+    assert.equal(relRes.status, 200);
+    const relBody = (await relRes.json()) as {
+      release: { update_available: boolean; latest_tag: string; assets: Array<{ name: string }> };
+    };
+    assert.equal(relBody.release.update_available, true);
+    assert.equal(relBody.release.latest_tag, 'v9.9.9');
+    assert.equal(relBody.release.assets.some((a) => a.name === 'evil-asset.tar.gz'), false);
+    assert.equal(relBody.release.assets.length, 2);
+
+    // 3. POST /api/system/upgrade dry_run discovers only worker-online as eligible
+    const dryRes = await fetch(`${baseUrl}/api/system/upgrade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope: 'all', dry_run: true }),
+    });
+    assert.equal(dryRes.status, 200);
+    const dryBody = (await dryRes.json()) as {
+      plan: {
+        eligible_node_count: number;
+        nodes: Array<{ node_id: string; action: string; reason_code: string }>;
+      };
+    };
+    assert.equal(dryBody.plan.eligible_node_count, 1);
+    assert.ok(dryBody.plan.nodes.some((n) => n.node_id === 'worker-online' && n.action === 'upgrade'));
+    assert.ok(dryBody.plan.nodes.some((n) => n.node_id === 'worker-offline' && n.reason_code === 'node_offline'));
+    assert.ok(dryBody.plan.nodes.some((n) => n.node_id === 'mac-m5' && n.reason_code === 'deployment_disabled'));
+
+    // 4. POST /api/system/upgrade without confirm=true fails closed (400)
+    const unconfirmed = await fetch(`${baseUrl}/api/system/upgrade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope: 'nodes', confirm: false }),
+    });
+    assert.equal(unconfirmed.status, 400);
+
+    // 5. GET /api/system/upgrade/status returns idle initially
+    const stRes = await fetch(`${baseUrl}/api/system/upgrade/status`);
+    assert.equal(stRes.status, 200);
+    const stBody = (await stRes.json()) as { job: { state: string } };
+    assert.equal(stBody.job.state, 'idle');
+  });
+
+  it('enforces platform-operator authorization on release check and upgrade routes when allowRemote=true', async () => {
+    const { paths, baseUrl } = await setup(true, 'v9.9.9');
+    const authStore = new GatewayAuthStore(paths.gatewayFile);
+    const masterToken = authStore.rotateMasterToken().master_token;
+    const tenantClient = authStore.createOAuthClient({
+      name: 'upgrade-non-operator',
+      readOnly: false,
+      tenantId: 'tenant-upg-1',
+    });
+    const tenantToken = authStore.issueAccessToken({
+      clientId: tenantClient.client_id,
+      readOnly: false,
+      tenantId: tenantClient.tenant_id,
+    }).access_token;
+
+    assert.equal((await fetch(`${baseUrl}/api/system/release/check`)).status, 401);
+    assert.equal(
+      (await fetch(`${baseUrl}/api/system/release/check`, { headers: { Authorization: `Bearer ${tenantToken}` } })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/system/upgrade`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tenantToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope: 'nodes', dry_run: true }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/system/release/check`, { headers: { Authorization: `Bearer ${masterToken}` } })).status,
+      200,
+    );
+    assert.equal(
+      (await fetch(`${baseUrl}/api/system/upgrade/status`, { headers: { Authorization: `Bearer ${masterToken}` } })).status,
+      200,
+    );
+  });
+});
