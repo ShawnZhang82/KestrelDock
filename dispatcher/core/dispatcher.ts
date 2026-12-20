@@ -74,6 +74,7 @@ import {
   assertDataPolicyCompliance,
   assertNoForbiddenOverrides,
   assertToolPermission,
+  assertWorkspaceAllowed,
   PolicyViolationError,
   validateDispatchRequest,
 } from './policy.js';
@@ -1344,8 +1345,33 @@ export class KestrelDockDispatcher {
       delete sanitizedInputs['resource_requirements'];
       localRequest['inputs'] = sanitizedInputs;
     }
+    const resolveDefaultWorkspace = (): string => {
+      if (activeProject?.root_path) return activeProject.root_path;
+      if (effectiveAllowedWorkspaces.length === 0) return this.config.projectRoot;
+      try {
+        assertWorkspaceAllowed(this.config.projectRoot, effectiveAllowedWorkspaces);
+        return this.config.projectRoot;
+      } catch {
+        // When a remote node runs from an immutable release directory (e.g. /opt/kestreldock/current)
+        // outside allowedWorkspaces, fall back to the first existing permitted workspace directory.
+        for (const candidate of effectiveAllowedWorkspaces) {
+          try {
+            assertWorkspaceAllowed(candidate, effectiveAllowedWorkspaces);
+            if (!fs.existsSync(candidate) && (candidate === this.config.paths.projectsDir || candidate === this.config.paths.outputsDir)) {
+              fs.mkdirSync(candidate, { recursive: true });
+            }
+            if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+              return candidate;
+            }
+          } catch {
+            // Skip disallowed or missing candidates.
+          }
+        }
+        return this.config.projectRoot;
+      }
+    };
     const validated = validateDispatchRequest(localRequest, role, {
-      defaultWorkspace: activeProject?.root_path ?? this.config.projectRoot,
+      defaultWorkspace: resolveDefaultWorkspace(),
       maxWaitSeconds: this.config.dispatcher.maxWaitSeconds,
       allowedWorkspaces: effectiveAllowedWorkspaces,
       readOnlyMode: dispatchOpts.readOnlyMode,

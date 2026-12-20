@@ -22,7 +22,7 @@ test('remote installer command executes every step and always cleans staging fil
     service: 'kdk-tokyo.service',
     healthUrl: 'http://100.93.230.97:8790/health',
   }, '/tmp/kdk-deploy-safe-id', 'kestreldock-v0.4.10-linux-x64.tar.gz');
-  assert.match(command, /^set -eu && trap 'rm -rf -- \/tmp\/kdk-deploy-safe-id' EXIT && node --version && sudo -n/);
+  assert.match(command, /^set -eu && trap 'rm -rf -- \/tmp\/kdk-deploy-safe-id' EXIT && '\/usr\/local\/bin\/node' --version && sudo -n/);
   assert.ok(command.includes('/usr/local/bin/node'));
   assert.ok(command.includes('/tmp/kdk-deploy-safe-id/install-release.mjs'));
   assert.ok(command.includes('/tmp/kdk-deploy-safe-id/kestreldock-v0.4.10-linux-x64.tar.gz'));

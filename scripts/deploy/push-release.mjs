@@ -170,8 +170,9 @@ export function createRemoteInstallCommand(target, stage, artifactName = 'releas
   }
   const manifestName = `${artifactName}.manifest.json`;
   const quote = shellQuote;
+  const nodeBin = target.nodeExecutable ? quote(target.nodeExecutable) : 'node';
   const installer = [
-    `${target.installerAsRoot ? 'sudo -n ' : ''}${target.nodeExecutable ? quote(target.nodeExecutable) : 'node'} ${quote(`${stage}/install-release.mjs`)}`,
+    `${target.installerAsRoot ? 'sudo -n ' : ''}${nodeBin} ${quote(`${stage}/install-release.mjs`)}`,
     `--artifact ${quote(`${stage}/${artifactName}`)}`,
     `--manifest ${quote(`${stage}/${manifestName}`)}`,
     `--root ${quote(target.root)}`,
@@ -181,7 +182,7 @@ export function createRemoteInstallCommand(target, stage, artifactName = 'releas
   return [
     'set -eu',
     `trap ${quote(`rm -rf -- ${stage}`)} EXIT`,
-    'node --version',
+    `${nodeBin} --version`,
     installer,
   ].join(' && ');
 }

@@ -935,4 +935,66 @@ describe('KestrelDockDispatcher integration', () => {
     await assert.rejects(() => execFileAsync(wrapped.command, wrapped.args, { env: wrapped.env }));
     await assert.rejects(() => fsp.access(targetFile));
   });
+
+  it('falls back to an allowed workspace when daemon projectRoot is an immutable release directory outside allowedWorkspaces', async () => {
+    const allowedDir = path.join(tmpDir, 'allowed-workspace');
+    const forbiddenDir = path.join(tmpDir, 'forbidden-workspace');
+    await fsp.mkdir(allowedDir, { recursive: true });
+    await fsp.mkdir(forbiddenDir, { recursive: true });
+
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state-fallback.sqlite'), path.join(tmpDir, 'runs-fallback'));
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            userDataDir: tmpDir,
+            runsDir: path.join(tmpDir, 'runs-fallback'),
+            workspacesDir: path.join(tmpDir, 'workspaces-fallback'),
+            projectsDir: path.join(tmpDir, 'projects-fallback'),
+            outputsDir: path.join(tmpDir, 'outputs-fallback'),
+            sqliteDb: path.join(tmpDir, 'state-fallback.sqlite'),
+          },
+        },
+        stateStore: store,
+      },
+    );
+    await dispatcher.init();
+
+    // Omitting inputs.workspace falls back to allowedDir instead of rejecting releaseDir
+    const okView = await dispatcher.dispatchTask(
+      {
+        role: 'general/tool_runner',
+        task: 'Verify default workspace fallback on immutable release node',
+        wait_seconds: 10,
+        inputs: {
+          tool: 'shell_exec',
+          tool_args: { command: 'pwd' },
+        },
+      },
+      { allowedWorkspaces: [allowedDir] },
+    );
+    assert.equal(okView.status, 'succeeded');
+
+    // Explicit caller-supplied workspace outside allowedWorkspaces still fails closed
+    await assert.rejects(
+      () =>
+        dispatcher!.dispatchTask(
+          {
+            role: 'general/tool_runner',
+            task: 'Should be blocked outside allowedWorkspaces',
+            inputs: {
+              workspace: forbiddenDir,
+              tool: 'shell_exec',
+              tool_args: { command: 'pwd' },
+            },
+          },
+          { allowedWorkspaces: [allowedDir] },
+        ),
+      (err: unknown) => err instanceof PolicyViolationError && err.code === 'workspace_not_allowed',
+    );
+  });
 });
