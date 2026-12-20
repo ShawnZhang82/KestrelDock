@@ -109,6 +109,7 @@ export function compactTaskView(view: Record<string, unknown>): Record<string, u
   return {
     run_id: view['run_id'],
     node_id: view['node_id'],
+    ...(view['work_mode'] !== undefined ? { work_mode: view['work_mode'] } : {}),
     ...(view['project_id'] ? { project_id: view['project_id'] } : {}),
     ...(view['batch_id'] ? { batch_id: view['batch_id'] } : {}),
     role: view['role'],

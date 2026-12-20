@@ -168,15 +168,24 @@ describe('Universal Zero-Model Local Tools & Cloud-Guided Custom Tool Developmen
     assert.ok(shStats.stdout_preview?.includes('KDK_OK:'));
     assert.ok(sh.artifacts.some((a) => a.name === 'shell-output.log'));
 
-    // Catastrophic shell command MUST be hard-blocked
-    const badSh = await dispatcher!.dispatchTask({
-      role: 'tool_runner',
-      task: 'Dangerous command',
-      inputs: { workspace: wsDir, tool: 'shell_exec', tool_args: { command: 'rm -rf /' } },
-      wait_seconds: 10,
-    });
-    assert.equal(badSh.status, 'failed');
-    assert.equal(badSh.error?.code, 'shell_command_blocked');
+    // Catastrophic shell command MUST be hard-blocked (either fail-closed at dispatch admission or at execution)
+    await assert.rejects(
+      async () => {
+        const badSh = await dispatcher!.dispatchTask({
+          role: 'tool_runner',
+          task: 'Dangerous command',
+          inputs: { workspace: wsDir, tool: 'shell_exec', tool_args: { command: 'rm -rf /' } },
+          wait_seconds: 10,
+        });
+        if (badSh.status === 'failed' && badSh.error?.code === 'shell_command_blocked') {
+          throw Object.assign(new Error(badSh.error.message), { code: badSh.error.code });
+        }
+      },
+      (err: unknown) =>
+        err instanceof Error
+        && ((err as { code?: string }).code === 'permission_denied'
+          || (err as { code?: string }).code === 'shell_command_blocked'),
+    );
 
     // Read-only mode MUST block shell_exec and fs_write, while still allowing sys_info
     await assert.rejects(
