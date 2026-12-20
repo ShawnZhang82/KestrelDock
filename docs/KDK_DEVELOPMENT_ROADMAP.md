@@ -6,7 +6,7 @@
 > - **Baseline node:** `kdk-hub` (synced with `mac-m5` at `4b58508`)
 > - **Baseline date:** 2026-12-20
 > - **Positioning:** Personal and small-team distributed Agent + Workflow control plane — personal-first defaults (`trust_mode: personal`) with opt-in team governance (`trust_mode: team`).
-> - **Purpose:** Track completed P8–P15 + Personal Simplification foundations and guide pragmatic next-phase delivery (P16 real-world workflow validation, P17 Hub UX & fleet ergonomics, lightweight P18/P19).
+> - **Purpose:** Track completed P8–P15 + Personal Simplification foundations and prioritize **system optimization, stability, and Hub multi-node operations** (P17 Hub UX + P19 Track A stability) ahead of business workflow verticalization (P16).
 
 ---
 
@@ -1291,7 +1291,9 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ## 8. P16 — First production Workflow: Video Product Promotion
 
-**Goal:** validate the Agent + Workflow model with a real, multi-stage production use case. The first template is `video.product_promo`.
+**Status:** Deprioritized / Queued after system optimization, stability, and Hub control-plane milestones (P17 Hub UX & P19 Track A Stability).
+
+**Goal:** validate the Agent + Workflow model with a real, multi-stage production use case once the multi-node control plane, failover, and stability baseline are hardened. The first template is `video.product_promo`.
 
 ### 8.1 Initial scope
 
@@ -1338,7 +1340,7 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ## 9. P17 — KDK Editions and Hub Control Plane
 
-**Status:** Partially delivered via runtime modularization (2026-12-20); remaining work refocused on Hub UX and fleet operations.
+**Status:** Current Active Milestone (prioritized ahead of P16 per user direction on 2026-12-20; P17.1 & P17.4 already delivered via runtime modularization).
 
 **Goal:** deliver a Hub-centered control plane and lean node profiles without premature multi-package build overhead. Runtime modular feature toggles (`modules: { local_models, autonomous_agents, workflow_engine, federation }`, `KESTRELDOCK_MODULE_*`) and runtime MCP tool-group filtering (`security.mcp_tool_groups` / `KESTRELDOCK_MCP_TOOL_GROUPS`, compact default responses) already satisfy the personal/small-team goals of P17.1 and P17.4. Static three-package build splitting (P17.2–P17.3) is **deferred** until external distribution requires separate npm artifacts; **P17.5 (Hub Node Switcher)** and **one-command fleet sync/restart** are the primary active deliverables.
 
@@ -1428,9 +1430,21 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
-## 11. P19 — Productization, governance and scale
+## 11. P19 — System Optimization, Stability & Opt-In Governance
 
-**Goal:** harden long-running multi-node operation while keeping personal-mode ergonomics zero-friction. Multi-tenant quotas, org-level compliance SLOs, and enterprise disaster-recovery procedures are scoped as **opt-in (`trust_mode: team` / Enterprise)**; personal/small-team priorities are one-command fleet upgrades/restarts, test-state isolation, and lightweight backup/restore.
+**Status:** Split into **Track A (Elevated — Active alongside P17, ahead of P16)** and **Track B (Deferred / Opt-in `trust_mode: team`)**.
+
+**Goal:** harden long-running multi-node stability, performance, and operational reliability before building vertical business workflows (P16).
+
+### Track A — System Optimization & Stability (Elevated Priority — Active Next)
+- [ ] **Full-repo test isolation & green gate:** isolate `p15-workflow-platform.test.ts` (`cli.demo@1.0.0`) from host `~/.kestreldock` SQLite state so `npm test` passes 100% cleanly on any node.
+- [ ] **One-command fleet sync, restart & health verification:** streamline pulling, building, restarting, and verifying `kdk-hub` + federated VPS nodes (keeping `mac-m5` opt-in).
+- [ ] **Provider/node failover & resilience:** harden multi-node backend health checks, graceful failover, and retry/timeout handling without bypassing data-policy boundaries.
+- [ ] **Long-running stability & crash recovery:** add soak, fault-injection, and abrupt-restart recovery tests for queued tasks, workflows, and SQLite WAL integrity.
+- [ ] **Runtime performance & disk hygiene:** automate stale sandbox temp-dir cleanup, tune SQLite/log/artifact retention bounds, and monitor Hub/Worker memory footprint.
+- [ ] **Lightweight backup & restore:** provide simple export/backup and verified restore for SQLite state, workflow definitions, and key YAML configs (`agents.yaml`, `gateway.yaml`).
+
+### Track B — Multi-Tenant Governance & Enterprise Scale (Deferred / Opt-in `trust_mode: team`)
 
 - [ ] Define per-task and per-workflow budgets for time, model tokens, tool calls, retries, storage and parallelism.
 - [ ] Add quotas and fairness policies across customers, teams, Agents and workflows.
@@ -1459,9 +1473,9 @@ The recommended sequence is intentionally conservative and now includes the mult
 7. **P14 Agent Execution Fabric — complete.** P14.1–P14.6 runtime wiring, security gates, and bilingual Agent Operations UI completed and verified on 2026-12-20.
 8. **P15 Workflow Platform Core — complete.** P15.1–P15.6 runtime, REST/MCP/CLI, and harness completed, committed (`c5451e9`), and verified across `kdk-hub` and `mac-m5`. (Minor follow-up: isolate `cli.demo@1.0.0` fixture in `p15-workflow-platform.test.ts` from host `~/.kestreldock` state.)
 9. **Personal & Small-Team Ergonomics & Simplification (P0–P2) — complete.** `trust_mode: personal | team`, configurable Shell policy, MCP tool-group filtering + compact external responses (with `verbose: true` peer-to-peer federation preservation in `4b58508`), direct `set_role_concurrency`, lightweight `tool_runner` fast-path, in-place `upsert_agent` with `agents.yaml.bak` rollback, and runtime `modules.*` feature toggles are committed and verified on both Linux and macOS.
-10. **Next Active Priority — P16 First Production Workflow (`video.product_promo`) & Live Fleet Activation.** Activate `4b58508` across running daemons (`kdk-hub`, `mac-m5`, VPS nodes), clean up P15 test DB isolation, and validate P14+P15 end-to-end on a real multi-node workload combining `mac-m5` (oMLX) and deterministic VPS nodes.
-11. **P17 Hub Control Plane (refocused).** Prioritize **P17.5 (Hub Dashboard Node Switcher)**, **one-command fleet rolling sync/restart**, and **P17.6 (mixed-edition compatibility CI)**; keep static three-package build splitting (P17.2–P17.3) deferred until external distribution is needed.
-12. **P18 (lightweight) & P19 (opt-in team/enterprise).** Build simple YAML/JSON workflow import/export and a read-only run viewer in P18; keep heavy multi-tenant quotas, org SLOs, and enterprise DR in P19 gated behind `trust_mode: team`.
+10. **Current Active Priority — System Optimization, Stability & Hub Control Plane (P19 Track A + P17 Hub UX).** Execute in order: (a) live daemon activation & P15 test DB isolation (`npm test` 100% green); (b) **P19 Track A** stability & hygiene (sandbox temp-dir auto-cleanup, provider/node failover hardening, crash/restart recovery soak tests, lightweight SQLite/config backup & restore); (c) **P17.5** Hub Dashboard Node Switcher, one-command fleet sync/restart, and **P17.6** mixed-edition compatibility CI. Keep static three-package builds (P17.2–P17.3) deferred.
+11. **Queued Next — P16 First Production Workflow (`video.product_promo` MVP).** Start after the stability & Hub operations baseline is solid, validating P14+P15 end-to-end on a real multi-node workload combining `mac-m5` (oMLX) and deterministic VPS nodes.
+12. **Later — P18 (Lightweight Workflow Catalog/UI) & P19 Track B (Opt-in `trust_mode: team` Governance).** Build lightweight YAML/JSON workflow import/export and a read-only run viewer in P18; keep heavy multi-tenant quotas, org SLOs, and enterprise DR in P19 Track B gated behind `trust_mode: team`.
 
 P13.8 and P13.9 are both mandatory prerequisites for P14. P13.9 must not be interpreted as a requirement to finish the final multi-edition build, MCP tool reduction or Node Switcher before P14.
 
@@ -1518,15 +1532,17 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P14 Agent Execution Fabric | Complete (2026-12-20; P14.1–P14.6 runtime wired, security-gated, and verified across Core/Pro boundary, TaskContract, budgets/checkpoints/replay, constrained planning/delegation, tenant-isolated context/memory, deterministic verification/recovery, and bilingual Agent Operations & Observability UI) |
 | P15 Workflow Platform Core | Complete (2026-12-20; committed & pushed at `c5451e9` / `4b58508`; P15.1–P15.6 runtime, REST/MCP/CLI, harness verified; minor follow-up: isolate `cli.demo@1.0.0` test fixture from host `~/.kestreldock`) |
 | Personal & Small-Team Simplification (P0–P2) | Complete (2026-12-20; `c5451e9` / `4b58508`; `trust_mode: personal`, configurable Shell policy, MCP tool-group filtering + compact external responses, `set_role_concurrency`, lightweight `tool_runner`, in-place `upsert_agent` with `.bak` rollback, runtime `modules.*` toggles; verified on `kdk-hub` & `mac-m5`) |
-| P16 Video Product Promotion MVP | Not started (Next active milestone) |
-| P17 KDK Editions and Hub Control Plane | Partially complete / Refocused (P17.1 & P17.4 delivered via runtime `modules.*` toggles & MCP filtering; P17.2–P17.3 static 3-package builds deferred; P17.5 Hub Node Switcher & fleet restart ergonomics next) |
-| P18 Workflow Catalog and authoring | Not started (Refocused on lightweight YAML/JSON import/export & read-only run viewer) |
-| P19 productization, governance and scale | Not started (Enterprise governance opt-in via `trust_mode: team`; prioritize personal/small-team fleet ops ergonomics) |
+| P19 Track A — System Optimization & Stability | **Next active priority** (P15 test DB isolation, sandbox/disk hygiene, failover & crash-recovery soak tests, lightweight SQLite/config backup & restore) |
+| P17 Hub Control Plane & Fleet Ops | **Active alongside P19 Track A** (P17.1 & P17.4 done via runtime `modules.*` & MCP filtering; P17.5 Hub Node Switcher, one-command fleet sync/restart & P17.6 CI next; P17.2–P17.3 static 3-package builds deferred) |
+| P16 Video Product Promotion MVP | Queued / Deprioritized (Starts after P19 Track A + P17 stability/ops baseline) |
+| P18 Workflow Catalog and authoring | Queued (Lightweight YAML/JSON import/export & read-only run viewer after P16) |
+| P19 Track B — Multi-Tenant Governance & Scale | Deferred / Opt-in (`trust_mode: team` / Enterprise only) |
 
 ### Change log
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-20 | Roadmap Reprioritization (Stability First) | Per user direction, deprioritized P16 (`video.product_promo` MVP) behind system optimization, stability, and Hub multi-node operations; split P19 into elevated Track A (test isolation, disk/sandbox hygiene, failover/recovery soak tests, lightweight backup/restore) and deferred Track B (multi-tenant enterprise governance); elevated P17.5 (Hub Node Switcher) & one-command fleet ops as active milestones. | Verified updated Section 8, 9, 11, 12, and 14 consistency on `kdk-hub`. | P16 queued after stability gate; P17.2–P17.3 & P19 Track B remain deferred. |
 | 2026-12-20 | Roadmap Audit & Revision (`4b58508`) | Reconciled roadmap against actual `main` codebase: updated baseline to `v0.4.13 / 4b58508`; corrected P12.3–P12.6 / P13.3–P13.6 status from `Not started` to `Complete`; marked P15 `Complete`; added completed Personal & Small-Team Simplification (P0–P2) workstream and Architecture Decision #19; refocused P17 on Hub Node Switcher (P17.5) & fleet restart ergonomics while deferring static 3-package builds (P17.2–P17.3); calibrated P18/P19 for personal-first defaults with opt-in `trust_mode: team` governance. | Cross-checked against `dispatcher/`, `git log`, and dual-node test runs on `kdk-hub` & `mac-m5` (11/11 personal-trust-mode, 36/36 core, 13/13 federation integration tests passing). | P13.1 Windows sandbox remains deferred; P15 `cli.demo@1.0.0` host-DB test isolation cleanup; live daemon restart on `kdk-hub` / `mac-m5` / VPS nodes. |
 | 2026-12-20 | P14 Agent Execution Fabric (P14.1–P14.6) — Complete | Completed full Pro Agent Execution Fabric runtime wiring across Core/Pro boundary (`ExecutionFabricHook`, `ProAgentExecutionFabric`, `dispatcher/runtime.ts`): P14.1 frozen `TaskContractV1` admission, legacy adaptation, role-policy & child non-escalation; P14.2 explicit runtime state/stop-reason tracking, hard turn/tool-call/token/wall-time/output-byte budgets, SQLite checkpoints, tool idempotency & replay safety guards, sanitized execution events; P14.3 constrained local plan revisions and bounded Dispatcher-mediated child delegation blocking direct peer bypass; P14.4 tenant-isolated bounded context assembly (`agent_context_entries`), SHA-256 `artifact_ref` propagation, opt-in `long_term` governance, and prompt injection into `GenericAgentAdapter`; P14.5 mandatory deterministic pre-success result verification, independent evaluator support blocking self-evaluation, 8-category failure classification, bounded retry/alternate-Agent/human-escalation recovery planning, and strict isolation from historical quality metrics; P14.6 read-only Agent Catalog & Runs REST APIs (`/api/agents/catalog`, `/api/agents/runs`, `/api/agents/runs/:runId`) with remote Gateway tenant ACL and bilingual (EN/ZH) Dashboard Agents observability view linking to P13 Trace Timelines and Quality Reports. Promoted all 7 P14 test suites into `SECURITY_TEST_FILES` (65 files) | `npm run typecheck`, `npm run build`, `node --test scripts/run-tests.test.mjs` (12/12), `node scripts/run-tests.mjs --security` (65 files: 458 passed, 1 macOS-only skipped, 0 failed), full `node scripts/run-tests.mjs` (105 files: 661 passed, 2 macOS-only skipped, 0 failed), and `git diff --check` passed | No live VPS or `mac-m5` deployment performed; P15 Workflow Platform Core remains Next |
 | 2026-12-20 | P13.8 Generic Node Deployment Platform (P13.8.2–P13.8.8) — Complete | Implemented callback-scoped secret resolver (`DefaultDeploymentSecretResolver`), strict non-shell SSH driver (`SubprocessSshDeploymentDriver`), authenticated KDK Agent channel (`FederationKdkAgentDeploymentChannel`), unified `DeploymentCore` lifecycle with exact-commit verification, automatic rollback and secret-safe audit records, standard `linux_systemd`/`macos_launchd`/`container_runtime` adapters excluding `purpose: development`/`mac-m5`, generic `GenericLegacyMigrationManager` (`inspect`/`plan`/`apply`/`rollback`), tenant-scoped versioned `DeploymentStrategyStore` with approval fingerprints and non-shell hook allowlist, `DeploymentLockManager` with stale-lock recovery and `DeploymentRolloutController` with `stable`/`canary` channels and fail-stop, dynamic `--registry`/`--profiles` resolution in `scripts/deploy/push-release.mjs`, and promoted all 5 P13.8 test suites into `SECURITY_TEST_FILES` | `npm run typecheck`, `npm run build`, `scripts/deploy/*.test.mjs` + `scripts/run-tests.test.mjs` (67/67 passed), `npm run test:security` (58 files: 429 passed, 1 skipped, 0 failed), full `npm test` (93 files: 620 passed, 2 skipped, 0 failed), and `git diff --check` passed | Live four-VPS rollout (Prototype G) intentionally not executed without separate operator authorization (Rule 8); Windows deployment adapter/testing remains deferred with P13.1 |
