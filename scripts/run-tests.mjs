@@ -72,6 +72,7 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/p14-context-assembler.test.js',
   'unit/p14-result-verifier.test.js',
   'integration/p14-execution-fabric.test.js',
+  'integration/p14-agent-ops-ui.test.js',
 ]);
 
 /**

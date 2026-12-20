@@ -14,14 +14,22 @@ import type {
   AgentToolCallCheckpoint,
   AssembledContextSummary,
   BudgetCheckOutcome,
+  ClassifiedFailureRecord,
   DelegationArtifactRefInput,
   DelegationCandidateInput,
   DelegationEvaluationOutcome,
   DelegationPolicyInput,
   DelegationUsageInput,
+  DeterministicValidatorInput,
+  EvaluatorAgentVerdictInput,
   ExecutionFabricHook,
+  ExecutionFailureSignalInput,
   PersistedAgentLocalPlanRecord,
+  PersistedRecoveryPlanRecord,
   PersistedTaskContractRecord,
+  PersistedVerificationResultRecord,
+  RecoveryAttemptStateInput,
+  RecoveryPolicyInput,
   ReplaySafetyDecision,
   ResolveTaskContractResult,
   ScopedContextEntryRecord,
@@ -52,6 +60,13 @@ import {
   type AgentLocalPlanV1,
   type AgentPlanStepV1,
 } from './delegation-guard.js';
+import {
+  classifyExecutionFailure,
+  planRecoveryAction,
+  verifyTaskResultAgainstContract,
+  type DeterministicValidatorSpecV1,
+  type RunAcceptanceDecisionV1,
+} from './result-verifier.js';
 import {
   TASK_CONTRACT_SCHEMA_VERSION,
   freezeTaskContractSnapshot,
@@ -988,6 +1003,206 @@ export class ProAgentExecutionFabric implements ExecutionFabricHook {
         reasonCode: r.reasonCode,
       })),
       stats: { ...bundle.stats },
+    };
+  }
+
+  public classifyFailure(signal: ExecutionFailureSignalInput): ClassifiedFailureRecord {
+    const classified = classifyExecutionFailure({ ...signal });
+    return { ...classified };
+  }
+
+  public verifyResult(input: {
+    contractRecord: PersistedTaskContractRecord;
+    runId: string;
+    producerAgentId?: string;
+    agentDeclaredSuccess: boolean;
+    summary?: string;
+    structuredOutput?: Record<string, unknown>;
+    artifacts?: ReadonlyArray<{ name: string; mimeType?: string; sizeBytes?: number; sha256?: string }>;
+    outputBytes?: number;
+    hasUncertainSideEffect?: boolean;
+    sideEffectDetails?: string;
+    errorSignal?: ExecutionFailureSignalInput;
+    validators: readonly DeterministicValidatorInput[];
+    evaluatorVerdicts?: readonly EvaluatorAgentVerdictInput[];
+    requireAllCriteriaCovered?: boolean;
+    allowSelfEvaluation?: boolean;
+    nowIso?: string;
+  }): PersistedVerificationResultRecord {
+    const contract = parseContractFromJson(input.contractRecord.contractJson);
+    if (!contract) {
+      const decidedAt = input.nowIso ?? new Date().toISOString();
+      const classified = classifyExecutionFailure({
+        source: 'verifier',
+        code: 'invalid_task_contract',
+        message: 'Cannot verify result without a valid frozen TaskContractV1',
+        retryableHint: false,
+      });
+      const fallback = {
+        schemaVersion: 1 as const,
+        decisionScope: 'per_run_acceptance' as const,
+        contractId: input.contractRecord.contractId,
+        runId: input.runId,
+        accepted: false,
+        outcome: 'rejected' as const,
+        agentDeclaredSuccess: input.agentDeclaredSuccess,
+        selfDeclarationOverridden: input.agentDeclaredSuccess,
+        evidence: [
+          {
+            evidenceId: 'ev_1_invalid_task_contract',
+            kind: 'policy_guard' as const,
+            checkId: 'invalid_task_contract',
+            required: true,
+            passed: false,
+            summary: 'Frozen task contract could not be parsed for verification.',
+            recordedAt: decidedAt,
+          },
+        ],
+        failedChecks: ['invalid_task_contract'],
+        uncoveredCriteria: [],
+        classifiedError: classified,
+        qualityMetricsIsolation: {
+          separatedFromHistoricalQualityMetrics: true as const,
+          mutatesHistoricalMetrics: false as const,
+          historicalMetricsUsedForAcceptance: false as const,
+        },
+        decidedAt,
+      };
+      const decisionHash = crypto
+        .createHash('sha256')
+        .update(JSON.stringify(fallback))
+        .digest('hex');
+      return { ...fallback, decisionHash };
+    }
+
+    const validators: DeterministicValidatorSpecV1[] = input.validators.map((v) => {
+      if (v.kind === 'required_fields') {
+        return {
+          id: v.id,
+          kind: 'required_fields',
+          fields: [...v.fields],
+          ...(v.criterion ? { criterion: v.criterion } : {}),
+          ...(v.required !== undefined ? { required: v.required } : {}),
+        };
+      }
+      if (v.kind === 'required_artifacts') {
+        return {
+          id: v.id,
+          kind: 'required_artifacts',
+          artifactNames: [...v.artifactNames],
+          ...(v.requireSha256 !== undefined ? { requireSha256: v.requireSha256 } : {}),
+          ...(v.criterion ? { criterion: v.criterion } : {}),
+          ...(v.required !== undefined ? { required: v.required } : {}),
+        };
+      }
+      return { ...v };
+    });
+
+    const decision = verifyTaskResultAgainstContract(
+      contract,
+      {
+        runId: input.runId,
+        ...(input.producerAgentId ? { producerAgentId: input.producerAgentId } : {}),
+        agentDeclaredSuccess: input.agentDeclaredSuccess,
+        ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        ...(input.structuredOutput !== undefined ? { structuredOutput: input.structuredOutput } : {}),
+        ...(input.artifacts ? { artifacts: input.artifacts.map((a) => ({ ...a })) } : {}),
+        ...(input.outputBytes !== undefined ? { outputBytes: input.outputBytes } : {}),
+        ...(input.hasUncertainSideEffect !== undefined
+          ? { hasUncertainSideEffect: input.hasUncertainSideEffect }
+          : {}),
+        ...(input.sideEffectDetails !== undefined ? { sideEffectDetails: input.sideEffectDetails } : {}),
+        ...(input.errorSignal ? { errorSignal: { ...input.errorSignal } } : {}),
+      },
+      {
+        validators,
+        ...(input.evaluatorVerdicts
+          ? { evaluatorVerdicts: input.evaluatorVerdicts.map((ev) => ({ ...ev })) }
+          : {}),
+        ...(input.requireAllCriteriaCovered !== undefined
+          ? { requireAllCriteriaCovered: input.requireAllCriteriaCovered }
+          : {}),
+        ...(input.allowSelfEvaluation !== undefined
+          ? { allowSelfEvaluation: input.allowSelfEvaluation }
+          : {}),
+        ...(input.nowIso ? { nowIso: input.nowIso } : {}),
+      },
+    );
+
+    return {
+      schemaVersion: 1,
+      decisionScope: decision.decisionScope,
+      contractId: decision.contractId,
+      runId: decision.runId,
+      accepted: decision.accepted,
+      outcome: decision.outcome,
+      agentDeclaredSuccess: decision.agentDeclaredSuccess,
+      selfDeclarationOverridden: decision.selfDeclarationOverridden,
+      evidence: decision.evidence.map((e) => ({ ...e })),
+      failedChecks: [...decision.failedChecks],
+      uncoveredCriteria: [...decision.uncoveredCriteria],
+      ...(decision.classifiedError ? { classifiedError: { ...decision.classifiedError } } : {}),
+      qualityMetricsIsolation: { ...decision.qualityMetricsIsolation },
+      decidedAt: decision.decidedAt,
+      decisionHash: decision.decisionHash,
+    };
+  }
+
+  public planRecovery(input: {
+    contractRecord: PersistedTaskContractRecord;
+    decision: PersistedVerificationResultRecord;
+    state: RecoveryAttemptStateInput;
+    policy: RecoveryPolicyInput;
+    nowIso?: string;
+  }): PersistedRecoveryPlanRecord {
+    const nowIso = input.nowIso ?? new Date().toISOString();
+    const contract = parseContractFromJson(input.contractRecord.contractJson);
+    if (!contract) {
+      return {
+        action: 'fail_closed',
+        policyPermitted: false,
+        attemptNumber: input.state.retriesUsed,
+        remainingRetries: 0,
+        effectiveRetryCap: 0,
+        reasonCode: 'invalid_task_contract',
+        rationale: 'Cannot plan recovery without a valid frozen TaskContractV1.',
+        recordedAt: nowIso,
+      };
+    }
+
+    const plan = planRecoveryAction(
+      input.decision as unknown as RunAcceptanceDecisionV1,
+      {
+        ...(input.state.currentAgentId ? { currentAgentId: input.state.currentAgentId } : {}),
+        retriesUsed: input.state.retriesUsed,
+        alternateAttemptsUsed: input.state.alternateAttemptsUsed,
+        ...(input.state.attemptedAgentIds ? { attemptedAgentIds: [...input.state.attemptedAgentIds] } : {}),
+      },
+      {
+        maxRetries: input.policy.maxRetries,
+        allowRetryOnCategories: [...input.policy.allowRetryOnCategories],
+        allowAlternateAgentRouting: input.policy.allowAlternateAgentRouting,
+        ...(input.policy.alternateAgentIds ? { alternateAgentIds: [...input.policy.alternateAgentIds] } : {}),
+        ...(input.policy.maxAlternateAttempts !== undefined
+          ? { maxAlternateAttempts: input.policy.maxAlternateAttempts }
+          : {}),
+        allowHumanEscalation: input.policy.allowHumanEscalation,
+      },
+      contract,
+      nowIso,
+    );
+
+    return {
+      action: plan.action,
+      policyPermitted: plan.policyPermitted,
+      ...(plan.targetAgentId ? { targetAgentId: plan.targetAgentId } : {}),
+      attemptNumber: plan.attemptNumber,
+      remainingRetries: plan.remainingRetries,
+      effectiveRetryCap: plan.effectiveRetryCap,
+      reasonCode: plan.reasonCode,
+      rationale: plan.rationale,
+      ...(plan.category ? { category: plan.category } : {}),
+      recordedAt: plan.recordedAt,
     };
   }
 }

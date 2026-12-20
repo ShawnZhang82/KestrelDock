@@ -145,6 +145,8 @@ function isTenantScopedApiPath(method: string, pathname: string): boolean {
   }
   if ((pathname === '/api/incidents' || /^\/api\/incidents\/[0-9]+$/.test(pathname))
       && ['GET', 'HEAD'].includes(method.toUpperCase())) return true;
+  if ((pathname === '/api/agents/runs' || /^\/api\/agents\/runs\/[^/]+$/.test(pathname))
+      && ['GET', 'HEAD'].includes(method.toUpperCase())) return true;
   if (pathname === '/api/agent-workflows') {
     return ['GET', 'HEAD', 'POST'].includes(method.toUpperCase());
   }
@@ -1369,6 +1371,90 @@ export class KestrelDockWebServer {
         );
         if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
         else sendJson(res, 200, { workflow });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/agents/catalog') {
+        const agents = await this.dispatcher.listAgentCatalogView({
+          enabledOnly: url.searchParams.get('enabled_only') === 'true',
+          verify: url.searchParams.get('verify') === 'true',
+        });
+        sendJson(res, 200, {
+          agents,
+          generated_at: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const agentRunDetailMatch = pathname.match(/^\/api\/agents\/runs\/([^/]+)$/);
+      if (method === 'GET' && agentRunDetailMatch?.[1]) {
+        const runId = decodeURIComponent(agentRunDetailMatch[1]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const detail = this.dispatcher.getAgentRunDetail(runId, tenantId);
+        if (!detail) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Agent run not found: ${runId}` } });
+          return;
+        }
+        sendJson(res, 200, { detail });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/agents/runs') {
+        const validStatuses = new Set<TaskStatus>([
+          'queued', 'preparing', 'running', 'validating', 'retry_wait',
+          'succeeded', 'failed', 'cancelled', 'timed_out',
+        ]);
+        const rawStatus = url.searchParams.get('status') ?? undefined;
+        if (rawStatus && !validStatuses.has(rawStatus as TaskStatus)) {
+          sendJson(res, 400, { error: { code: 'invalid_agent_runs_query', message: `Invalid status filter: ${rawStatus}` } });
+          return;
+        }
+        const since = url.searchParams.get('since') ?? undefined;
+        if (since && Number.isNaN(Date.parse(since))) {
+          sendJson(res, 400, { error: { code: 'invalid_agent_runs_query', message: 'Invalid since ISO timestamp' } });
+          return;
+        }
+        const until = url.searchParams.get('until') ?? undefined;
+        if (until && Number.isNaN(Date.parse(until))) {
+          sendJson(res, 400, { error: { code: 'invalid_agent_runs_query', message: 'Invalid until ISO timestamp' } });
+          return;
+        }
+        const rawLimit = url.searchParams.get('limit');
+        let limit = 50;
+        if (rawLimit !== null && rawLimit !== '') {
+          const parsedLimit = Number(rawLimit);
+          if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+            sendJson(res, 400, { error: { code: 'invalid_agent_runs_query', message: 'limit must be an integer between 1 and 200' } });
+            return;
+          }
+          limit = parsedLimit;
+        }
+        const agentId = url.searchParams.get('agent_id') || undefined;
+        const agentVersion = url.searchParams.get('agent_version') || undefined;
+        const nodeId = url.searchParams.get('node_id') || undefined;
+        const runs = this.dispatcher.listAgentRuns({
+          agentId,
+          agentVersion,
+          status: (rawStatus as TaskStatus | undefined) || undefined,
+          nodeId,
+          since,
+          until,
+          tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+          limit,
+        });
+        sendJson(res, 200, {
+          runs,
+          total: runs.length,
+          filters: {
+            agent_id: agentId ?? null,
+            agent_version: agentVersion ?? null,
+            status: rawStatus ?? null,
+            node_id: nodeId ?? null,
+            since: since ?? null,
+            until: until ?? null,
+            limit,
+          },
+        });
         return;
       }
 

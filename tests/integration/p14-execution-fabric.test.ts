@@ -817,4 +817,169 @@ describe('P14.1 + P14.2 Agent Execution Fabric runtime integration', () => {
     const events = store.getEvents(view.run_id);
     assert.ok(events.some((ev) => ev.eventType === 'context_assembled'));
   });
+
+  it('enforces P14.5 deterministic result verification, blocks self-evaluation, isolates quality metrics, and plans bounded recovery', async () => {
+    const { dispatcher: d, store } = createProDispatcher();
+    await d.init();
+
+    // Register two compatible Agents sharing general/tool_runner so alternate-Agent recovery can be verified
+    d.registerAgent({
+      id: 'p14_primary_agent',
+      version: '1.0.0',
+      owner: 'platform',
+      role: 'general/tool_runner',
+      description: 'Primary tool runner agent for P14.5 test',
+    });
+    d.registerAgent({
+      id: 'p14_backup_agent',
+      version: '1.0.0',
+      owner: 'platform',
+      role: 'general/tool_runner',
+      description: 'Alternate tool runner agent for P14.5 recovery routing',
+    });
+
+    const view = await d.dispatchTask({
+      role: 'general/tool_runner',
+      agent_id: 'p14_primary_agent',
+      task: 'Run deterministic pwd check under TaskContract acceptance criteria',
+      wait_seconds: 10,
+      task_contract: makeContract({
+        contractId: 'ctr_p14_5_verify',
+        selector: { agentId: 'p14_primary_agent', agentVersion: '1.0.0' },
+        acceptanceCriteria: ['Must produce non-empty output', 'Independent evaluator approval'],
+        budget: {
+          maxTurns: 2,
+          maxToolCalls: 4,
+          maxWallTimeMs: 30_000,
+          maxTokens: 20_000,
+          maxOutputBytes: 131_072,
+          maxConcurrency: 1,
+          maxRetries: 2,
+        },
+      }),
+      inputs: { workspace: PROJECT_ROOT, tool: 'shell_exec', tool_args: { command: 'pwd' } },
+    });
+
+    assert.equal(view.status, 'succeeded');
+    // Automatic pre-success deterministic verification ran and recorded evidence
+    assert.ok(view.verification_result, 'Expected persisted verification_result on succeeded Pro run');
+    assert.equal(view.verification_result.accepted, true);
+    assert.equal(view.verification_result.qualityMetricsIsolation.separatedFromHistoricalQualityMetrics, true);
+    assert.equal(view.verification_result.qualityMetricsIsolation.mutatesHistoricalMetrics, false);
+
+    // 1. Self-declared success without any deterministic validators must be overridden and rejected
+    const noValidatorDecision = d.verifyTaskResult(view.run_id, {
+      validators: [],
+      agentDeclaredSuccess: true,
+    });
+    assert.equal(noValidatorDecision.accepted, false);
+    assert.equal(noValidatorDecision.selfDeclarationOverridden, true);
+    assert.ok(noValidatorDecision.failedChecks.includes('deterministic_check_required'));
+
+    // 2. Self-evaluation by producer agent must be blocked
+    const selfEvalDecision = d.verifyTaskResult(view.run_id, {
+      validators: [
+        { id: 'non_empty', kind: 'non_empty_output', criterion: 'Must produce non-empty output', required: true },
+      ],
+      evaluatorVerdicts: [
+        {
+          evaluatorAgentId: 'p14_primary_agent',
+          evaluatorRunId: 'eval_self_1',
+          criterion: 'Independent evaluator approval',
+          verdict: 'pass',
+          rationale: 'Looks good to myself',
+          evaluatedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    assert.equal(selfEvalDecision.accepted, false);
+    assert.ok(
+      selfEvalDecision.failedChecks.some((c) => c.startsWith('evaluator_self_eval_blocked:')),
+      'Expected self-evaluation to be blocked',
+    );
+
+    // 3. Deterministic validator + independent evaluator Agent passes all criteria
+    const independentPass = d.verifyTaskResult(view.run_id, {
+      validators: [
+        { id: 'non_empty', kind: 'non_empty_output', criterion: 'Must produce non-empty output', required: true },
+      ],
+      evaluatorVerdicts: [
+        {
+          evaluatorAgentId: 'p14_backup_agent',
+          evaluatorRunId: 'eval_ind_1',
+          criterion: 'Independent evaluator approval',
+          verdict: 'pass',
+          rationale: 'Verified independently against contract.',
+          evaluatedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    assert.equal(independentPass.accepted, true);
+    assert.equal(independentPass.outcome, 'accepted');
+    assert.equal(independentPass.uncoveredCriteria.length, 0);
+
+    // 4. Recovery planning: model timeout retries within cap -> routes to alternate Agent -> escalates human
+    const timeoutReject = d.verifyTaskResult(view.run_id, {
+      validators: [{ id: 'non_empty', kind: 'non_empty_output', required: true }],
+      requireAllCriteriaCovered: false,
+      errorSignal: { code: 'execution_timeout', timedOut: true, message: 'Timed out waiting for model' },
+    });
+    assert.equal(timeoutReject.accepted, false);
+    assert.equal(timeoutReject.classifiedError?.category, 'timeout');
+
+    const retryPlan = d.planTaskRecovery(view.run_id, {
+      decision: timeoutReject,
+      policy: {
+        maxRetries: 2,
+        allowRetryOnCategories: ['timeout'],
+        allowAlternateAgentRouting: true,
+        allowHumanEscalation: true,
+      },
+    });
+    assert.equal(retryPlan.action, 'retry_same_agent');
+    assert.equal(retryPlan.targetAgentId, 'p14_primary_agent');
+    assert.equal(retryPlan.remainingRetries, 1);
+
+    // When retries are capped to 0, routes to discovered alternate compatible Agent
+    const alternatePlan = d.planTaskRecovery(view.run_id, {
+      decision: timeoutReject,
+      policy: {
+        maxRetries: 0,
+        allowRetryOnCategories: ['timeout'],
+        allowAlternateAgentRouting: true,
+        allowHumanEscalation: true,
+      },
+    });
+    assert.equal(alternatePlan.action, 'route_alternate_agent');
+    assert.equal(alternatePlan.targetAgentId, 'p14_backup_agent');
+
+    // Uncertain side effects NEVER auto-retry or reroute -> must escalate to human
+    const uncertainDecision = d.verifyTaskResult(view.run_id, {
+      validators: [{ id: 'non_empty', kind: 'non_empty_output', required: true }],
+      requireAllCriteriaCovered: false,
+      hasUncertainSideEffect: true,
+      sideEffectDetails: 'Non-idempotent shell_exec timed out mid-flight',
+    });
+    assert.equal(uncertainDecision.outcome, 'escalated');
+    assert.equal(uncertainDecision.classifiedError?.category, 'uncertain_side_effect');
+
+    const escalatePlan = d.planTaskRecovery(view.run_id, {
+      decision: uncertainDecision,
+      policy: {
+        maxRetries: 3,
+        allowRetryOnCategories: ['tool_error', 'timeout', 'uncertain_side_effect'],
+        allowAlternateAgentRouting: true,
+        allowHumanEscalation: true,
+      },
+    });
+    assert.equal(escalatePlan.action, 'escalate_human');
+    assert.equal(escalatePlan.category, 'uncertain_side_effect');
+
+    // Persisted recovery_plan and audit events are observable
+    const refreshed = d.getTask(view.run_id);
+    assert.equal(refreshed?.recovery_plan?.action, 'escalate_human');
+    const events = store.getEvents(view.run_id);
+    assert.ok(events.some((ev) => ev.eventType === 'task_result_verified'));
+    assert.ok(events.some((ev) => ev.eventType === 'task_recovery_planned'));
+  });
 });

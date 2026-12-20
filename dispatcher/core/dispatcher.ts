@@ -78,9 +78,16 @@ import type {
   DelegationArtifactRefInput,
   DelegationCandidateInput,
   DelegationPolicyInput,
+  DeterministicValidatorInput,
+  EvaluatorAgentVerdictInput,
+  ExecutionErrorCategoryCode,
   ExecutionFabricHook,
+  ExecutionFailureSignalInput,
   PersistedAgentLocalPlanRecord,
+  PersistedRecoveryPlanRecord,
   PersistedTaskContractRecord,
+  PersistedVerificationResultRecord,
+  RecoveryPolicyInput,
   ScopedContextEntryRecord,
 } from './execution-fabric-hook.js';
 import {
@@ -308,6 +315,129 @@ export interface TaskSummaryView {
   } | null;
   agent_checkpoint?: AgentExecutionCheckpointRecord | null;
   agent_plan?: PersistedAgentLocalPlanRecord | null;
+  verification_result?: PersistedVerificationResultRecord | null;
+  recovery_plan?: PersistedRecoveryPlanRecord | null;
+}
+
+export interface AgentCatalogEntryView {
+  id: string;
+  version: string;
+  active_version: string;
+  role: string;
+  description: string;
+  source: AgentRegistryEntry['source'];
+  enabled: boolean;
+  effective_enabled: boolean;
+  compatible: boolean;
+  compatibility_reason: string | null;
+  deprecated: boolean;
+  rollout_candidate: boolean;
+  versions_count: number;
+  declared_capability: {
+    role: string;
+    adapter: string | null;
+    capability: string | null;
+    backend: string | null;
+    model_id: string | null;
+    permission_tier: string;
+    write_access: string;
+    data_policy: string;
+    sandbox_profile: string;
+    built_in_tools: string[];
+    mcp_tools: Array<{ server: string; allow: string[] }>;
+    max_turns: number | null;
+    max_retries: number | null;
+    timeout_seconds: number | null;
+  };
+  verified_runtime_readiness: {
+    overall_status: AgentCapabilityProfile['overall_status'];
+    verification_requested: boolean;
+    role: AgentCapabilityProfile['verified']['role'] | null;
+    built_in_tools: AgentCapabilityProfile['verified']['built_in_tools'] | null;
+    mcp_tools: AgentCapabilityProfile['verified']['mcp_tools'] | null;
+    worker: AgentCapabilityProfile['verified']['worker'] | null;
+    backend: AgentCapabilityProfile['verified']['backend'] | null;
+    context_limits: AgentCapabilityProfile['verified']['context_limits'] | null;
+  };
+  links: {
+    capabilities: string;
+    quality_report: string;
+    versions: string;
+    runs: string;
+  };
+}
+
+export interface AgentRunSummaryView {
+  run_id: string;
+  agent_id: string | null;
+  agent_version: string | null;
+  role: string;
+  status: TaskStatus;
+  node_id: string;
+  trace_id: string | null;
+  parent_run_id: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  summary: string | null;
+  error: { code: string; message: string } | null;
+  stop_reason: string | null;
+  turns_used: number | null;
+  tool_calls_used: number | null;
+  tokens_used: number | null;
+  child_runs_count: number;
+  artifacts_count: number;
+  verification_outcome: PersistedVerificationResultRecord['outcome'] | null;
+  recovery_action: PersistedRecoveryPlanRecord['action'] | null;
+  links: {
+    detail: string;
+    trace_timeline: string | null;
+    quality_report: string;
+  };
+}
+
+export interface AgentRunDetailView {
+  run: TaskSummaryView;
+  agent_id: string | null;
+  agent_version: string | null;
+  role: string;
+  status: TaskStatus;
+  node_id: string;
+  trace_id: string | null;
+  parent_run_id: string | null;
+  stop_reason: string | null;
+  contract_summary: {
+    contract_id: string;
+    contract_hash: string;
+    execution_mode: string;
+    placement_scope: string;
+    placement_strategy: string;
+    objective: string | null;
+    acceptance_criteria: string[];
+    budget: Record<string, unknown> | null;
+    permission_scope: Record<string, unknown> | null;
+    frozen_at: string;
+  } | null;
+  plan_summary: PersistedAgentLocalPlanRecord | null;
+  checkpoint: AgentExecutionCheckpointRecord | null;
+  child_runs: Array<{
+    run_id: string;
+    agent_id: string | null;
+    agent_version: string | null;
+    role: string;
+    status: TaskStatus;
+    created_at: string;
+    finished_at: string | null;
+    stop_reason: string | null;
+  }>;
+  artifacts: ArtifactEntry[];
+  verification_result: PersistedVerificationResultRecord | null;
+  recovery_plan: PersistedRecoveryPlanRecord | null;
+  links: {
+    trace_timeline: string | null;
+    quality_report: string;
+    task_events: string;
+  };
 }
 
 export interface PatchPreview {
@@ -875,6 +1005,491 @@ export class KestrelDockDispatcher {
     });
   }
 
+  /**
+   * P14.5 — Verifies a task run's result against its frozen TaskContract acceptance criteria.
+   * Deterministic checks are mandatory; optional independent Evaluator Agent verdicts are supported
+   * while blocking self-evaluation. Per-run acceptance is strictly isolated from historical quality metrics.
+   */
+  public verifyTaskResult(
+    runId: string,
+    options: {
+      validators: readonly DeterministicValidatorInput[];
+      evaluatorVerdicts?: readonly EvaluatorAgentVerdictInput[];
+      agentDeclaredSuccess?: boolean;
+      hasUncertainSideEffect?: boolean;
+      sideEffectDetails?: string;
+      errorSignal?: ExecutionFailureSignalInput;
+      requireAllCriteriaCovered?: boolean;
+      allowSelfEvaluation?: boolean;
+      nowIso?: string;
+    },
+  ): PersistedVerificationResultRecord {
+    if (!this.executionFabric) {
+      throw new PolicyViolationError(
+        'pro_feature_required',
+        'Result verification requires the Pro Agent Execution Fabric',
+      );
+    }
+    const task = this.stateStore.getTask(runId);
+    if (!task) {
+      throw new PolicyViolationError('task_not_found', `Task '${runId}' not found`);
+    }
+    if (!task.taskContract) {
+      throw new PolicyViolationError(
+        'missing_task_contract',
+        `Task '${runId}' does not have a frozen TaskContract for verification`,
+      );
+    }
+
+    const view = this.formatTaskView(task);
+    const hasUncertainToolCall =
+      task.agentCheckpoint?.toolCalls.some((tc) => tc.state === 'unknown_outcome') ?? false;
+    const hasUncertainSideEffect = options.hasUncertainSideEffect ?? hasUncertainToolCall;
+    const structuredOutput = view.result ?? undefined;
+    const summary = task.summary ?? undefined;
+    const artifacts = view.artifacts.map((a) => ({
+      name: a.name,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      sha256: a.sha256,
+    }));
+
+    const decision = this.executionFabric.verifyResult({
+      contractRecord: task.taskContract,
+      runId,
+      ...(view.agent_id ? { producerAgentId: view.agent_id } : {}),
+      agentDeclaredSuccess: options.agentDeclaredSuccess ?? task.status === 'succeeded',
+      ...(summary !== undefined ? { summary } : {}),
+      ...(structuredOutput !== undefined ? { structuredOutput } : {}),
+      artifacts,
+      ...(task.agentCheckpoint ? { outputBytes: task.agentCheckpoint.outputBytesUsed } : {}),
+      hasUncertainSideEffect,
+      ...(options.sideEffectDetails
+        ? { sideEffectDetails: options.sideEffectDetails }
+        : hasUncertainToolCall
+          ? { sideEffectDetails: 'One or more tool calls ended in unknown_outcome state.' }
+          : {}),
+      ...(options.errorSignal ? { errorSignal: options.errorSignal } : {}),
+      validators: options.validators,
+      ...(options.evaluatorVerdicts ? { evaluatorVerdicts: options.evaluatorVerdicts } : {}),
+      ...(options.requireAllCriteriaCovered !== undefined
+        ? { requireAllCriteriaCovered: options.requireAllCriteriaCovered }
+        : {}),
+      ...(options.allowSelfEvaluation !== undefined
+        ? { allowSelfEvaluation: options.allowSelfEvaluation }
+        : {}),
+      ...(options.nowIso ? { nowIso: options.nowIso } : {}),
+    });
+
+    this.stateStore.updateVerificationResult(runId, decision);
+    this.stateStore.appendEvent(runId, 'task_result_verified', {
+      contractId: decision.contractId,
+      accepted: decision.accepted,
+      outcome: decision.outcome,
+      selfDeclarationOverridden: decision.selfDeclarationOverridden,
+      failedChecks: [...decision.failedChecks],
+      uncoveredCriteria: [...decision.uncoveredCriteria],
+      decisionHash: decision.decisionHash,
+      evidenceCount: decision.evidence.length,
+    });
+    return decision;
+  }
+
+  /**
+   * P14.5 — Plans a bounded, policy-constrained recovery action (retry, alternate-Agent routing,
+   * human escalation, or fail_closed) for a rejected or failed task run.
+   */
+  public planTaskRecovery(
+    runId: string,
+    options: {
+      decision?: PersistedVerificationResultRecord;
+      errorSignal?: ExecutionFailureSignalInput;
+      policy?: Partial<RecoveryPolicyInput>;
+      alternateAttemptsUsed?: number;
+      attemptedAgentIds?: readonly string[];
+      nowIso?: string;
+    } = {},
+  ): PersistedRecoveryPlanRecord {
+    if (!this.executionFabric) {
+      throw new PolicyViolationError(
+        'pro_feature_required',
+        'Recovery planning requires the Pro Agent Execution Fabric',
+      );
+    }
+    const task = this.stateStore.getTask(runId);
+    if (!task) {
+      throw new PolicyViolationError('task_not_found', `Task '${runId}' not found`);
+    }
+    if (!task.taskContract) {
+      throw new PolicyViolationError(
+        'missing_task_contract',
+        `Task '${runId}' does not have a frozen TaskContract for recovery planning`,
+      );
+    }
+
+    const view = this.formatTaskView(task);
+    const role = this.registry.resolve(task.role) ?? this.registry.get(task.role);
+    const defaultRetryCategories: ExecutionErrorCategoryCode[] = role?.idempotent
+      ? ['tool_error', 'model_error', 'timeout', 'incomplete_output', 'verification_failed']
+      : [];
+
+    let decision = options.decision ?? task.verificationResult ?? null;
+    if (!decision) {
+      const hasUncertainToolCall =
+        task.agentCheckpoint?.toolCalls.some((tc) => tc.state === 'unknown_outcome') ?? false;
+      decision = this.executionFabric.verifyResult({
+        contractRecord: task.taskContract,
+        runId,
+        ...(view.agent_id ? { producerAgentId: view.agent_id } : {}),
+        agentDeclaredSuccess: false,
+        hasUncertainSideEffect: options.errorSignal?.uncertainSideEffect ?? hasUncertainToolCall,
+        errorSignal: options.errorSignal ?? {
+          code: task.errorCode ?? 'worker_error',
+          message: task.errorMessage ?? 'Task execution failed',
+          timedOut: task.status === 'timed_out' || task.errorCode === 'execution_timeout',
+          budgetExhausted: task.errorCode === 'budget_exhausted',
+          uncertainSideEffect: hasUncertainToolCall,
+        },
+        validators: [{ id: 'non_empty_output', kind: 'non_empty_output', required: true }],
+        requireAllCriteriaCovered: false,
+        nowIso: options.nowIso,
+      });
+    }
+
+    const allowAlternate = options.policy?.allowAlternateAgentRouting ?? false;
+    const discoveredAlternates =
+      allowAlternate && options.policy?.alternateAgentIds === undefined
+        ? this.agentRegistry
+            .listAgents({ enabledOnly: true })
+            .filter(
+              (a) =>
+                a.compatible
+                && a.id !== view.agent_id
+                && (a.role === task.role || (role !== undefined && (a.role === role.id || a.role === role.name))),
+            )
+            .sort((a, b) => Number(a.source !== 'local_registry') - Number(b.source !== 'local_registry') || a.id.localeCompare(b.id))
+            .map((a) => a.id)
+        : options.policy?.alternateAgentIds;
+
+    const effectivePolicy: RecoveryPolicyInput = {
+      maxRetries: options.policy?.maxRetries ?? task.maxRetries,
+      allowRetryOnCategories: options.policy?.allowRetryOnCategories ?? defaultRetryCategories,
+      allowAlternateAgentRouting: allowAlternate,
+      ...(discoveredAlternates ? { alternateAgentIds: discoveredAlternates } : {}),
+      ...(options.policy?.maxAlternateAttempts !== undefined
+        ? { maxAlternateAttempts: options.policy.maxAlternateAttempts }
+        : {}),
+      allowHumanEscalation: options.policy?.allowHumanEscalation ?? true,
+    };
+
+    const retriesUsed = Math.max(0, (task.attempts || 1) - 1, task.agentCheckpoint?.retriesUsed ?? 0);
+    const plan = this.executionFabric.planRecovery({
+      contractRecord: task.taskContract,
+      decision,
+      state: {
+        ...(view.agent_id ? { currentAgentId: view.agent_id } : {}),
+        retriesUsed,
+        alternateAttemptsUsed: options.alternateAttemptsUsed ?? 0,
+        ...(options.attemptedAgentIds ? { attemptedAgentIds: options.attemptedAgentIds } : {}),
+      },
+      policy: effectivePolicy,
+      nowIso: options.nowIso,
+    });
+
+    this.stateStore.updateRecoveryPlan(runId, plan);
+    this.stateStore.appendEvent(runId, 'task_recovery_planned', {
+      action: plan.action,
+      policyPermitted: plan.policyPermitted,
+      ...(plan.targetAgentId ? { targetAgentId: plan.targetAgentId } : {}),
+      attemptNumber: plan.attemptNumber,
+      remainingRetries: plan.remainingRetries,
+      effectiveRetryCap: plan.effectiveRetryCap,
+      reasonCode: plan.reasonCode,
+      ...(plan.category ? { category: plan.category } : {}),
+    });
+    return plan;
+  }
+
+  /**
+   * P14.6 — Read-only Agent catalog view separating declared capabilities from verified runtime readiness.
+   */
+  public async listAgentCatalogView(
+    options: { enabledOnly?: boolean; verify?: boolean } = {},
+  ): Promise<AgentCatalogEntryView[]> {
+    const agents = this.agentRegistry.listAgents({ enabledOnly: options.enabledOnly });
+    const entries: AgentCatalogEntryView[] = [];
+    for (const agent of agents) {
+      const role = this.registry.get(agent.role);
+      const binding = role?.capability ? this.config.capabilityBindings[role.capability] ?? null : null;
+      const profile = await this.getAgentCapabilityProfile(agent.id, {
+        verify: options.verify === true,
+        version: agent.version,
+      });
+      const versions = this.agentRegistry.listAgentVersions(agent.id);
+      entries.push({
+        id: agent.id,
+        version: agent.version,
+        active_version: agent.version,
+        role: agent.role,
+        description: agent.description,
+        source: agent.source,
+        enabled: agent.enabled,
+        effective_enabled: agent.effective_enabled,
+        compatible: agent.compatible,
+        compatibility_reason: agent.compatibility_reason ?? null,
+        deprecated: Boolean(agent.deprecated),
+        rollout_candidate: Boolean(agent.rollout_candidate),
+        versions_count: versions.length,
+        declared_capability: {
+          role: agent.role,
+          adapter: role?.adapter ?? null,
+          capability: role?.capability ?? null,
+          backend: binding?.backend ?? null,
+          model_id: binding?.model_id ?? null,
+          permission_tier: role?.permission_tier ?? 'read',
+          write_access: role?.write_access ?? 'none',
+          data_policy: role?.data_policy ?? 'local_only',
+          sandbox_profile: role?.sandbox_profile ?? 'readonly_local_only',
+          built_in_tools: role ? [...role.tools] : [],
+          mcp_tools: role ? role.mcp_tools.map((m) => ({ server: m.server, allow: [...m.allow] })) : [],
+          max_turns: role?.max_turns ?? null,
+          max_retries: role?.max_retries ?? null,
+          timeout_seconds: role?.timeout_seconds ?? null,
+        },
+        verified_runtime_readiness: profile
+          ? {
+              overall_status: profile.overall_status,
+              verification_requested: profile.verification_requested,
+              role: profile.verified.role,
+              built_in_tools: profile.verified.built_in_tools,
+              mcp_tools: profile.verified.mcp_tools,
+              worker: profile.verified.worker,
+              backend: profile.verified.backend,
+              context_limits: profile.verified.context_limits,
+            }
+          : {
+              overall_status: 'unavailable',
+              verification_requested: options.verify === true,
+              role: null,
+              built_in_tools: null,
+              mcp_tools: null,
+              worker: null,
+              backend: null,
+              context_limits: null,
+            },
+        links: {
+          capabilities: `/api/agents/${encodeURIComponent(agent.id)}/capabilities?verify=true`,
+          quality_report: `/api/agents/quality?agent_id=${encodeURIComponent(agent.id)}`,
+          versions: `/api/agents/${encodeURIComponent(agent.id)}/versions`,
+          runs: `/api/agents/runs?agent_id=${encodeURIComponent(agent.id)}`,
+        },
+      });
+    }
+    return entries;
+  }
+
+  /**
+   * P14.6 — Filtered list of Agent runs with plan/checkpoint/verification/recovery summaries and trace/quality links.
+   */
+  public listAgentRuns(
+    filter: {
+      agentId?: string;
+      agentVersion?: string;
+      status?: TaskStatus;
+      nodeId?: string;
+      since?: string;
+      until?: string;
+      tenantId?: string;
+      limit?: number;
+    } = {},
+  ): AgentRunSummaryView[] {
+    const requestedLimit = Number.isFinite(filter.limit) ? Math.min(200, Math.max(1, Math.floor(filter.limit!))) : 50;
+    const scanLimit = Math.min(500, Math.max(requestedLimit * 4, 200));
+    const sinceMs = filter.since ? Date.parse(filter.since) : NaN;
+    const untilMs = filter.until ? Date.parse(filter.until) : NaN;
+
+    const tasks = this.stateStore.listTasks({
+      status: filter.status,
+      tenantId: filter.tenantId,
+      limit: scanLimit,
+    });
+
+    const results: AgentRunSummaryView[] = [];
+    for (const task of tasks) {
+      const createdMs = Date.parse(task.createdAt);
+      if (Number.isFinite(sinceMs) && Number.isFinite(createdMs) && createdMs < sinceMs) continue;
+      if (Number.isFinite(untilMs) && Number.isFinite(createdMs) && createdMs > untilMs) continue;
+
+      const view = this.formatTaskView(task);
+      const nodeId = task.auditContext?.originNodeId ?? view.node_id ?? 'local';
+      let resolvedAgentId = view.agent_id ?? task.auditContext?.agentId ?? null;
+      let resolvedAgentVersion = view.agent_version ?? null;
+      if (!resolvedAgentId && task.taskContract) {
+        try {
+          const parsed = JSON.parse(task.taskContract.contractJson) as {
+            selector?: { agentId?: unknown; agentVersion?: unknown };
+          };
+          if (typeof parsed.selector?.agentId === 'string') resolvedAgentId = parsed.selector.agentId;
+          if (!resolvedAgentVersion && typeof parsed.selector?.agentVersion === 'string') {
+            resolvedAgentVersion = parsed.selector.agentVersion;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (filter.agentId && resolvedAgentId !== filter.agentId) continue;
+      if (filter.agentVersion && resolvedAgentVersion !== filter.agentVersion) continue;
+      if (filter.nodeId && nodeId !== filter.nodeId) continue;
+
+      const traceId = task.auditContext?.traceId ?? null;
+      const children = this.stateStore.listChildTasks(task.runId);
+      const stopReason =
+        task.agentCheckpoint?.stopReason
+        ?? task.errorCode
+        ?? (task.status === 'succeeded' ? 'objective_completed' : null);
+
+      results.push({
+        run_id: task.runId,
+        agent_id: resolvedAgentId,
+        agent_version: resolvedAgentVersion,
+        role: task.role,
+        status: task.status,
+        node_id: nodeId,
+        trace_id: traceId,
+        parent_run_id: task.auditContext?.parentRunId ?? null,
+        created_at: task.createdAt,
+        started_at: task.startedAt,
+        finished_at: task.finishedAt,
+        summary: task.summary,
+        error: view.error,
+        stop_reason: stopReason,
+        turns_used: task.agentCheckpoint?.turnsUsed ?? view.metrics?.turns ?? null,
+        tool_calls_used: task.agentCheckpoint?.toolCallsUsed ?? view.metrics?.toolCalls ?? null,
+        tokens_used: task.agentCheckpoint?.tokensUsed ?? null,
+        child_runs_count: children.length,
+        artifacts_count: view.artifacts.length,
+        verification_outcome: task.verificationResult?.outcome ?? null,
+        recovery_action: task.recoveryPlan?.action ?? null,
+        links: {
+          detail: `/api/agents/runs/${encodeURIComponent(task.runId)}`,
+          trace_timeline: traceId ? `/api/traces/${encodeURIComponent(traceId)}/timeline` : null,
+          quality_report: resolvedAgentId
+            ? `/api/agents/quality?agent_id=${encodeURIComponent(resolvedAgentId)}`
+            : '/api/agents/quality',
+        },
+      });
+
+      if (results.length >= requestedLimit) break;
+    }
+
+    return results;
+  }
+
+  /**
+   * P14.6 — Detailed observability view for a single Agent run (plan, turns, tool calls,
+   * child runs, artifacts, budgets, verification evidence, recovery plan, stop reason, links).
+   */
+  public getAgentRunDetail(runId: string, tenantId?: string): AgentRunDetailView | null {
+    const task = this.stateStore.getTask(runId);
+    if (!task) return null;
+    if (tenantId !== undefined && task.auditContext?.tenantId !== tenantId) {
+      return null;
+    }
+    const view = this.formatTaskView(task);
+    const nodeId = task.auditContext?.originNodeId ?? view.node_id ?? 'local';
+    let resolvedAgentId = view.agent_id ?? task.auditContext?.agentId ?? null;
+    let resolvedAgentVersion = view.agent_version ?? null;
+    let contractSummary: AgentRunDetailView['contract_summary'] = null;
+    if (task.taskContract) {
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = JSON.parse(task.taskContract.contractJson) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+      const selector = parsed?.['selector'] as Record<string, unknown> | undefined;
+      if (!resolvedAgentId && typeof selector?.['agentId'] === 'string') {
+        resolvedAgentId = selector['agentId'];
+      }
+      if (!resolvedAgentVersion && typeof selector?.['agentVersion'] === 'string') {
+        resolvedAgentVersion = selector['agentVersion'];
+      }
+      contractSummary = {
+        contract_id: task.taskContract.contractId,
+        contract_hash: task.taskContract.contractHash,
+        execution_mode: task.taskContract.executionMode,
+        placement_scope: task.taskContract.placementScope,
+        placement_strategy: task.taskContract.placementStrategy,
+        objective: typeof parsed?.['objective'] === 'string' ? parsed['objective'] : null,
+        acceptance_criteria: Array.isArray(parsed?.['acceptanceCriteria'])
+          ? (parsed!['acceptanceCriteria'] as unknown[]).filter((c): c is string => typeof c === 'string')
+          : [],
+        budget:
+          parsed?.['budget'] && typeof parsed['budget'] === 'object' && !Array.isArray(parsed['budget'])
+            ? (parsed['budget'] as Record<string, unknown>)
+            : null,
+        permission_scope:
+          parsed?.['permissionScope'] && typeof parsed['permissionScope'] === 'object' && !Array.isArray(parsed['permissionScope'])
+            ? (parsed['permissionScope'] as Record<string, unknown>)
+            : null,
+        frozen_at: task.taskContract.frozenAt,
+      };
+    }
+
+    const childRows = this.stateStore
+      .listChildTasks(runId)
+      .filter((child) => tenantId === undefined || child.auditContext?.tenantId === tenantId);
+    const childRuns = childRows.map((child) => {
+      const childView = this.formatTaskView(child);
+      return {
+        run_id: child.runId,
+        agent_id: childView.agent_id ?? child.auditContext?.agentId ?? null,
+        agent_version: childView.agent_version ?? null,
+        role: child.role,
+        status: child.status,
+        created_at: child.createdAt,
+        finished_at: child.finishedAt,
+        stop_reason:
+          child.agentCheckpoint?.stopReason
+          ?? child.errorCode
+          ?? (child.status === 'succeeded' ? 'objective_completed' : null),
+      };
+    });
+
+    const traceId = task.auditContext?.traceId ?? null;
+    const stopReason =
+      task.agentCheckpoint?.stopReason
+      ?? task.errorCode
+      ?? (task.status === 'succeeded' ? 'objective_completed' : null);
+
+    return {
+      run: view,
+      agent_id: resolvedAgentId,
+      agent_version: resolvedAgentVersion,
+      role: task.role,
+      status: task.status,
+      node_id: nodeId,
+      trace_id: traceId,
+      parent_run_id: task.auditContext?.parentRunId ?? null,
+      stop_reason: stopReason,
+      contract_summary: contractSummary,
+      plan_summary: task.agentPlan ?? null,
+      checkpoint: task.agentCheckpoint ?? null,
+      child_runs: childRuns,
+      artifacts: view.artifacts,
+      verification_result: task.verificationResult ?? null,
+      recovery_plan: task.recoveryPlan ?? null,
+      links: {
+        trace_timeline: traceId ? `/api/traces/${encodeURIComponent(traceId)}/timeline` : null,
+        quality_report: resolvedAgentId
+          ? `/api/agents/quality?agent_id=${encodeURIComponent(resolvedAgentId)}`
+          : '/api/agents/quality',
+        task_events: `/api/tasks/${encodeURIComponent(runId)}/events`,
+      },
+    };
+  }
+
   public listAgents(options: { enabledOnly?: boolean } = {}): AgentRegistryEntry[] {
     return this.agentRegistry.listAgents(options);
   }
@@ -1334,6 +1949,8 @@ export class KestrelDockDispatcher {
         : {}),
       ...(task.agentCheckpoint ? { agent_checkpoint: task.agentCheckpoint } : {}),
       ...(task.agentPlan ? { agent_plan: task.agentPlan } : {}),
+      ...(task.verificationResult ? { verification_result: task.verificationResult } : {}),
+      ...(task.recoveryPlan ? { recovery_plan: task.recoveryPlan } : {}),
     };
   }
 
@@ -4530,6 +5147,104 @@ export class KestrelDockDispatcher {
           ? validation.data['summary']
           : `Completed ${role.name} task`;
 
+      // P14.5 — Mandatory deterministic verification gate before transitioning to 'succeeded'
+      if (this.executionFabric && taskRecordForSession?.taskContract) {
+        const preCompletionCheckpoint = agentRuntimeSession
+          ? agentRuntimeSession.getCheckpoint(Date.now() - runStartedAtMs)
+          : taskRecordForSession.agentCheckpoint ?? null;
+        const hasUncertainToolCall =
+          preCompletionCheckpoint?.toolCalls.some((tc) => tc.state === 'unknown_outcome') ?? false;
+        const autoValidators: DeterministicValidatorInput[] = [
+          { id: 'non_empty_output', kind: 'non_empty_output', required: true },
+        ];
+        if (agentRuntimeSession && Number.isFinite(agentRuntimeSession.limits.maxOutputBytes)) {
+          autoValidators.push({
+            id: 'max_output_bytes',
+            kind: 'max_output_bytes',
+            maxBytes: agentRuntimeSession.limits.maxOutputBytes,
+            required: true,
+          });
+        }
+        const verification = this.executionFabric.verifyResult({
+          contractRecord: taskRecordForSession.taskContract,
+          runId,
+          ...(request.agent_id ? { producerAgentId: request.agent_id } : {}),
+          agentDeclaredSuccess: true,
+          summary,
+          structuredOutput: validation.data,
+          artifacts: allArtifacts.map((a) => ({
+            name: a.name,
+            mimeType: a.mimeType,
+            sizeBytes: a.sizeBytes,
+            sha256: a.sha256,
+          })),
+          ...(preCompletionCheckpoint ? { outputBytes: preCompletionCheckpoint.outputBytesUsed } : {}),
+          hasUncertainSideEffect: hasUncertainToolCall,
+          ...(hasUncertainToolCall
+            ? { sideEffectDetails: 'One or more tool calls ended with unknown_outcome; auto-acceptance blocked.' }
+            : {}),
+          validators: autoValidators,
+          requireAllCriteriaCovered: false,
+        });
+        this.stateStore.updateVerificationResult(runId, verification);
+        this.stateStore.appendEvent(runId, 'task_result_verified', {
+          contractId: verification.contractId,
+          accepted: verification.accepted,
+          outcome: verification.outcome,
+          selfDeclarationOverridden: verification.selfDeclarationOverridden,
+          failedChecks: [...verification.failedChecks],
+          decisionHash: verification.decisionHash,
+          evidenceCount: verification.evidence.length,
+        });
+
+        if (!verification.accepted) {
+          const recoveryPlan = this.executionFabric.planRecovery({
+            contractRecord: taskRecordForSession.taskContract,
+            decision: verification,
+            state: {
+              ...(request.agent_id ? { currentAgentId: request.agent_id } : {}),
+              retriesUsed: Math.max(0, (taskRecordForSession.attempts || 1) - 1),
+              alternateAttemptsUsed: 0,
+            },
+            policy: {
+              maxRetries: taskRecordForSession.maxRetries,
+              allowRetryOnCategories: role.idempotent ? ['incomplete_output', 'verification_failed'] : [],
+              allowAlternateAgentRouting: false,
+              allowHumanEscalation: true,
+            },
+          });
+          this.stateStore.updateRecoveryPlan(runId, recoveryPlan);
+          this.stateStore.appendEvent(runId, 'task_recovery_planned', {
+            action: recoveryPlan.action,
+            policyPermitted: recoveryPlan.policyPermitted,
+            reasonCode: recoveryPlan.reasonCode,
+            ...(recoveryPlan.category ? { category: recoveryPlan.category } : {}),
+          });
+          const failCode = verification.classifiedError?.reasonCode ?? 'verification_failed';
+          const failMsg =
+            verification.classifiedError?.summary
+            ?? `Result verification rejected self-declared success (${verification.failedChecks.join(', ')})`;
+          this.stateStore.transitionStatus(runId, 'failed', {
+            pid: null,
+            pgid: null,
+            audit,
+            metrics,
+            artifacts: allArtifacts,
+            errorCode: failCode,
+            errorMessage: failMsg,
+          });
+          if (agentRuntimeSession) {
+            agentRuntimeSession.transition('failed', 'unrecoverable_error');
+            this.stateStore.updateAgentCheckpoint(
+              runId,
+              agentRuntimeSession.getCheckpoint(Date.now() - runStartedAtMs),
+            );
+          }
+          finalTerminalStatus = 'failed';
+          return;
+        }
+      }
+
       if (role.write_access === 'isolated_worktree') {
         keepWorktreeForApproval = true;
         this.stateStore.updateApproval(runId, 'pending_approval');
@@ -4678,6 +5393,60 @@ export class KestrelDockDispatcher {
           runId,
           activeSession.getCheckpoint(Date.now() - runStartedAtMs),
         );
+      }
+
+      if (this.executionFabric && currentTask?.taskContract && !isCancelled) {
+        const latestCheckpoint = activeSession
+          ? activeSession.getCheckpoint(Date.now() - runStartedAtMs)
+          : currentTask.agentCheckpoint ?? null;
+        const hasUncertainToolCall =
+          replayBlocked
+          || (latestCheckpoint?.toolCalls.some((tc) => tc.state === 'unknown_outcome') ?? false);
+        const failureDecision = this.executionFabric.verifyResult({
+          contractRecord: currentTask.taskContract,
+          runId,
+          ...(request.agent_id ? { producerAgentId: request.agent_id } : {}),
+          agentDeclaredSuccess: false,
+          hasUncertainSideEffect: hasUncertainToolCall,
+          errorSignal: {
+            code: errorCode,
+            message: errorMessage,
+            source: err instanceof PolicyViolationError ? 'policy' : 'runtime',
+            timedOut,
+            policyDenied: err instanceof PolicyViolationError && errorCode !== 'budget_exhausted',
+            budgetExhausted: errorCode === 'budget_exhausted',
+            uncertainSideEffect: hasUncertainToolCall,
+          },
+          validators: [{ id: 'non_empty_output', kind: 'non_empty_output', required: true }],
+          requireAllCriteriaCovered: false,
+        });
+        const recoveryPlan = this.executionFabric.planRecovery({
+          contractRecord: currentTask.taskContract,
+          decision: failureDecision,
+          state: {
+            ...(request.agent_id ? { currentAgentId: request.agent_id } : {}),
+            retriesUsed: Math.max(0, currentAttempt - 1),
+            alternateAttemptsUsed: 0,
+          },
+          policy: {
+            maxRetries,
+            allowRetryOnCategories: role.idempotent
+              ? ['tool_error', 'model_error', 'timeout', 'incomplete_output', 'verification_failed']
+              : [],
+            allowAlternateAgentRouting: false,
+            allowHumanEscalation: true,
+          },
+        });
+        this.stateStore.updateRecoveryPlan(runId, recoveryPlan);
+        this.stateStore.appendEvent(runId, 'task_recovery_planned', {
+          action: recoveryPlan.action,
+          policyPermitted: recoveryPlan.policyPermitted,
+          attemptNumber: recoveryPlan.attemptNumber,
+          remainingRetries: recoveryPlan.remainingRetries,
+          effectiveRetryCap: recoveryPlan.effectiveRetryCap,
+          reasonCode: recoveryPlan.reasonCode,
+          ...(recoveryPlan.category ? { category: recoveryPlan.category } : {}),
+        });
       }
 
       this.stateStore.transitionStatus(runId, classification.terminalStatus, {

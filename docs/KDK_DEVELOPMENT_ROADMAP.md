@@ -1184,24 +1184,28 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ### P14.5 — Reflection, verification and recovery
 
-- [ ] Define result verification against Task Contract acceptance criteria.
-- [ ] Combine deterministic validators with optional evaluator Agents.
-- [ ] Classify tool errors, model errors, policy denials, timeouts, incomplete outputs and uncertain side effects.
-- [ ] Support bounded retry, alternate-Agent routing and human escalation only where policy permits.
-- [ ] Record evidence for every pass/fail decision.
-- [ ] Keep historical Agent Quality Metrics separate from per-run acceptance decisions.
+- [x] Define result verification against Task Contract acceptance criteria.
+- [x] Combine deterministic validators with optional evaluator Agents.
+- [x] Classify tool errors, model errors, policy denials, timeouts, incomplete outputs and uncertain side effects.
+- [x] Support bounded retry, alternate-Agent routing and human escalation only where policy permits.
+- [x] Record evidence for every pass/fail decision.
+- [x] Keep historical Agent Quality Metrics separate from per-run acceptance decisions.
 
 **Acceptance:** an Agent cannot self-declare success without required output checks; retries and repair actions are bounded and auditable.
 
+**Implementation notes (2026-12-20):** Wired `verifyTaskResultAgainstContract`, `classifyExecutionFailure`, and `planRecoveryAction` (`dispatcher/pro/result-verifier.ts`) into `ExecutionFabricHook`, `ProAgentExecutionFabric`, `StateStore` (`tasks.verification_result_json`, `tasks.recovery_plan_json`), and `KestrelDockDispatcher` (`verifyTaskResult`, `planTaskRecovery`, plus automatic pre-success deterministic verification and failure recovery planning inside `executeTaskLifecycle`). Enforces mandatory deterministic checks before transitioning Pro tasks to `'succeeded'`, blocks producer self-evaluation when independent evaluator verdicts are supplied, blocks auto-retry/rerouting for `policy_denial`/`uncertain_side_effect`/`budget_exhausted`, discovers compatible registered alternate Agents when policy permits, persists auditable `task_result_verified` and `task_recovery_planned` events, and keeps per-run acceptance strictly isolated from historical Agent Quality Metrics.
+
 ### P14.6 — Agent operations and observability UI
 
-- [ ] Add an Agent catalog view for identity, version, Role, capability, readiness and enablement.
-- [ ] Add Agent run details: plan summary, turns, tool calls, child runs, artifacts, budgets and stop reason.
-- [ ] Display declared capability separately from verified runtime readiness.
-- [ ] Add filtering by Agent, version, status, node and time.
-- [ ] Link each run to P13 task traces and quality reports.
+- [x] Add an Agent catalog view for identity, version, Role, capability, readiness and enablement.
+- [x] Add Agent run details: plan summary, turns, tool calls, child runs, artifacts, budgets and stop reason.
+- [x] Display declared capability separately from verified runtime readiness.
+- [x] Add filtering by Agent, version, status, node and time.
+- [x] Link each run to P13 task traces and quality reports.
 
 **Acceptance:** operators can understand what an Agent did, which authorized tools it used, which child Agents it invoked and why it stopped.
+
+**Implementation notes (2026-12-20):** Added read-only Agent operations queries (`listAgentCatalogView`, `listAgentRuns`, `getAgentRunDetail`) in `dispatcher/core/dispatcher.ts`, Web REST endpoints (`GET /api/agents/catalog`, `GET /api/agents/runs`, `GET /api/agents/runs/:runId`) in `dispatcher/web/server.ts` with remote Gateway authentication and strict tenant isolation (`401`/`403`/`404` enforcement), and an independent bilingual (EN/ZH) Agents Operations & Observability view (`#navAgents`, `#agentsView`) in `dispatcher/web/ui.ts` using safe DOM APIs only. Displays Agent catalog with Declared Capability strictly separated from Verified Runtime Readiness, filterable Agent runs (Agent, version, status, node, time window), full run details (local plan summary, turns, tool calls, child runs, artifacts, budgets, verification evidence, recovery plan, stop reason), and inline/direct links to P13 Trace Timelines (`/api/traces/:traceId/timeline`) and Agent Quality Reports (`/api/agents/quality`).
 
 ---
 
@@ -1510,7 +1514,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P13.7 Node Capability Schema and evidence model | Complete (2026-12-19) |
 | P13.8 Generic Node Deployment Platform | Complete (2026-12-20; platform & security gates verified; live remote VPS rollout requires explicit operator authorization per Rule 8) |
 | P13.9 Multi-Edition Core Contracts and Artifact Delivery | Complete (2026-12-20; P13.9.1–P13.9.6 and security regression gate verified; P17 handles final multi-edition packaging/MCP slimming/Node Switcher) |
-| P14 Agent Execution Fabric | In progress — P14.1–P14.4 runtime wired and verified (TaskContract, AgentRuntimeState/budgets/checkpoints/replay, constrained local plans & child delegation, tenant-isolated scoped context/memory); P14.5 result verifier pure module merged (runtime wiring pending); P14.6 UI pending |
+| P14 Agent Execution Fabric | Complete (2026-12-20; P14.1–P14.6 runtime wired, security-gated, and verified across Core/Pro boundary, TaskContract, budgets/checkpoints/replay, constrained planning/delegation, tenant-isolated context/memory, deterministic verification/recovery, and bilingual Agent Operations & Observability UI) |
 | P15 Workflow Platform Core | Not started |
 | P16 Video Product Promotion MVP | Not started |
 | P17 KDK Editions and Hub Control Plane | Not started (after P14–P16) |
@@ -1521,6 +1525,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-20 | P14 Agent Execution Fabric (P14.1–P14.6) — Complete | Completed full Pro Agent Execution Fabric runtime wiring across Core/Pro boundary (`ExecutionFabricHook`, `ProAgentExecutionFabric`, `dispatcher/runtime.ts`): P14.1 frozen `TaskContractV1` admission, legacy adaptation, role-policy & child non-escalation; P14.2 explicit runtime state/stop-reason tracking, hard turn/tool-call/token/wall-time/output-byte budgets, SQLite checkpoints, tool idempotency & replay safety guards, sanitized execution events; P14.3 constrained local plan revisions and bounded Dispatcher-mediated child delegation blocking direct peer bypass; P14.4 tenant-isolated bounded context assembly (`agent_context_entries`), SHA-256 `artifact_ref` propagation, opt-in `long_term` governance, and prompt injection into `GenericAgentAdapter`; P14.5 mandatory deterministic pre-success result verification, independent evaluator support blocking self-evaluation, 8-category failure classification, bounded retry/alternate-Agent/human-escalation recovery planning, and strict isolation from historical quality metrics; P14.6 read-only Agent Catalog & Runs REST APIs (`/api/agents/catalog`, `/api/agents/runs`, `/api/agents/runs/:runId`) with remote Gateway tenant ACL and bilingual (EN/ZH) Dashboard Agents observability view linking to P13 Trace Timelines and Quality Reports. Promoted all 7 P14 test suites into `SECURITY_TEST_FILES` (65 files) | `npm run typecheck`, `npm run build`, `node --test scripts/run-tests.test.mjs` (12/12), `node scripts/run-tests.mjs --security` (65 files: 458 passed, 1 macOS-only skipped, 0 failed), full `node scripts/run-tests.mjs` (105 files: 661 passed, 2 macOS-only skipped, 0 failed), and `git diff --check` passed | No live VPS or `mac-m5` deployment performed; P15 Workflow Platform Core remains Next |
 | 2026-12-20 | P13.8 Generic Node Deployment Platform (P13.8.2–P13.8.8) — Complete | Implemented callback-scoped secret resolver (`DefaultDeploymentSecretResolver`), strict non-shell SSH driver (`SubprocessSshDeploymentDriver`), authenticated KDK Agent channel (`FederationKdkAgentDeploymentChannel`), unified `DeploymentCore` lifecycle with exact-commit verification, automatic rollback and secret-safe audit records, standard `linux_systemd`/`macos_launchd`/`container_runtime` adapters excluding `purpose: development`/`mac-m5`, generic `GenericLegacyMigrationManager` (`inspect`/`plan`/`apply`/`rollback`), tenant-scoped versioned `DeploymentStrategyStore` with approval fingerprints and non-shell hook allowlist, `DeploymentLockManager` with stale-lock recovery and `DeploymentRolloutController` with `stable`/`canary` channels and fail-stop, dynamic `--registry`/`--profiles` resolution in `scripts/deploy/push-release.mjs`, and promoted all 5 P13.8 test suites into `SECURITY_TEST_FILES` | `npm run typecheck`, `npm run build`, `scripts/deploy/*.test.mjs` + `scripts/run-tests.test.mjs` (67/67 passed), `npm run test:security` (58 files: 429 passed, 1 skipped, 0 failed), full `npm test` (93 files: 620 passed, 2 skipped, 0 failed), and `git diff --check` passed | Live four-VPS rollout (Prototype G) intentionally not executed without separate operator authorization (Rule 8); Windows deployment adapter/testing remains deferred with P13.1 |
 | 2026-12-20 | P13.9 Multi-Edition Core Contracts and Artifact Delivery — Complete | Completed P13.9.1–P13.9.6 acceptance coverage (`POST /api/tasks/:id/reject` platform-operator enforcement, `mac-m5` vs deployable `macos_launchd` isolation), promoted all 9 P13.9 security/architecture/federation test suites into `SECURITY_TEST_FILES` (53 allowlisted files) | `npm run typecheck`, `npm run build`, `scripts/run-tests.test.mjs`, `npm run test:security` (53 files), full `npm test`, and `git diff --check` passed | Final three-edition multi-entry builds, dependency pruning, MCP tool-set slimming and Hub Dashboard Node Switcher intentionally belong to P17 |
 | 2026-12-19 | P13.9 Agent Workflow Tenant ownership and REST/MCP ACL — Complete (subtask) | Persisted authenticated Gateway Tenant ownership on Agent Workflow records with backward-compatible SQLite migration; propagated Tenant ID verbatim to child task auditContext including explicit null for platform/legacy workflows; enforced owner-scoped Workflow REST and MCP list/detail/events/wait/resume/cancel with SQL-filtered listing and cross-Tenant/legacy-unowned not-found behavior; kept global Agent Registry platform-wide; corrected null-owner inheritance to prevent synthetic tenant derivation; executed via deterministic zero-model tooling on kdk-hub | `npm run typecheck`; focused dispatcher test 8 passed, 1 skipped, 0 failed; full `npm test`: 452 tests, 450 passed, 2 skipped, 0 failed; `npm run test:security`: 363 tests, 362 passed, 1 skipped, 0 failed; `git diff --check` passed | Browser token/session UX, Operations resource ownership, full three-edition matrix, Pro module migration and full P13.8/P13.9 gates remain open; P14 stays blocked |

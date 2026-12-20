@@ -3,7 +3,9 @@ import type {
   AgentExecutionCheckpointRecord,
   AgentRuntimeSessionHook,
   PersistedAgentLocalPlanRecord,
+  PersistedRecoveryPlanRecord,
   PersistedTaskContractRecord,
+  PersistedVerificationResultRecord,
 } from './execution-fabric-hook.js';
 
 export type TaskStatus =
@@ -874,4 +876,6 @@ export interface TaskRecord {
   taskContract?: PersistedTaskContractRecord | null;
   agentCheckpoint?: AgentExecutionCheckpointRecord | null;
   agentPlan?: PersistedAgentLocalPlanRecord | null;
+  verificationResult?: PersistedVerificationResultRecord | null;
+  recoveryPlan?: PersistedRecoveryPlanRecord | null;
 }

@@ -218,6 +218,154 @@ export interface AssembledContextSummary {
   };
 }
 
+export type ExecutionErrorCategoryCode =
+  | 'tool_error'
+  | 'model_error'
+  | 'policy_denial'
+  | 'timeout'
+  | 'incomplete_output'
+  | 'uncertain_side_effect'
+  | 'verification_failed'
+  | 'budget_exhausted';
+
+export type RecoveryActionKind =
+  | 'none'
+  | 'retry_same_agent'
+  | 'route_alternate_agent'
+  | 'escalate_human'
+  | 'fail_closed';
+
+export type DeterministicValidatorInput =
+  | {
+      readonly id: string;
+      readonly kind: 'non_empty_output';
+      readonly criterion?: string;
+      readonly required?: boolean;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'required_fields';
+      readonly fields: readonly string[];
+      readonly criterion?: string;
+      readonly required?: boolean;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'required_artifacts';
+      readonly artifactNames: readonly string[];
+      readonly requireSha256?: boolean;
+      readonly criterion?: string;
+      readonly required?: boolean;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'pattern_match';
+      readonly pattern: string;
+      readonly flags?: string;
+      readonly criterion?: string;
+      readonly required?: boolean;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'max_output_bytes';
+      readonly maxBytes: number;
+      readonly criterion?: string;
+      readonly required?: boolean;
+    };
+
+export interface EvaluatorAgentVerdictInput {
+  readonly evaluatorAgentId: string;
+  readonly evaluatorRunId: string;
+  readonly criterion: string;
+  readonly verdict: 'pass' | 'fail' | 'uncertain';
+  readonly rationale: string;
+  readonly evaluatedAt: string;
+}
+
+export interface ExecutionFailureSignalInput {
+  readonly code?: string;
+  readonly message?: string;
+  readonly source?: 'tool' | 'model' | 'policy' | 'runtime' | 'verifier';
+  readonly timedOut?: boolean;
+  readonly policyDenied?: boolean;
+  readonly incompleteOutput?: boolean;
+  readonly budgetExhausted?: boolean;
+  readonly uncertainSideEffect?: boolean;
+  readonly retryableHint?: boolean;
+}
+
+export interface ClassifiedFailureRecord {
+  readonly category: ExecutionErrorCategoryCode;
+  readonly reasonCode: string;
+  readonly summary: string;
+  readonly retryable: boolean;
+  readonly alternateAgentEligible: boolean;
+  readonly requiresHumanEscalation: boolean;
+}
+
+export interface VerificationEvidenceItemRecord {
+  readonly evidenceId: string;
+  readonly kind: 'deterministic' | 'evaluator_agent' | 'policy_guard';
+  readonly checkId: string;
+  readonly criterion?: string;
+  readonly required: boolean;
+  readonly passed: boolean;
+  readonly summary: string;
+  readonly recordedAt: string;
+  readonly details?: Record<string, unknown>;
+}
+
+export interface PersistedVerificationResultRecord {
+  readonly schemaVersion: 1;
+  readonly decisionScope: 'per_run_acceptance';
+  readonly contractId: string;
+  readonly runId: string;
+  readonly accepted: boolean;
+  readonly outcome: 'accepted' | 'rejected' | 'escalated';
+  readonly agentDeclaredSuccess: boolean;
+  readonly selfDeclarationOverridden: boolean;
+  readonly evidence: readonly VerificationEvidenceItemRecord[];
+  readonly failedChecks: readonly string[];
+  readonly uncoveredCriteria: readonly string[];
+  readonly classifiedError?: ClassifiedFailureRecord;
+  readonly qualityMetricsIsolation: {
+    readonly separatedFromHistoricalQualityMetrics: true;
+    readonly mutatesHistoricalMetrics: false;
+    readonly historicalMetricsUsedForAcceptance: false;
+  };
+  readonly decidedAt: string;
+  readonly decisionHash: string;
+}
+
+export interface RecoveryPolicyInput {
+  readonly maxRetries: number;
+  readonly allowRetryOnCategories: readonly ExecutionErrorCategoryCode[];
+  readonly allowAlternateAgentRouting: boolean;
+  readonly alternateAgentIds?: readonly string[];
+  readonly maxAlternateAttempts?: number;
+  readonly allowHumanEscalation: boolean;
+}
+
+export interface RecoveryAttemptStateInput {
+  readonly currentAgentId?: string;
+  readonly retriesUsed: number;
+  readonly alternateAttemptsUsed: number;
+  readonly attemptedAgentIds?: readonly string[];
+}
+
+export interface PersistedRecoveryPlanRecord {
+  readonly action: RecoveryActionKind;
+  readonly policyPermitted: boolean;
+  readonly targetAgentId?: string;
+  readonly attemptNumber: number;
+  readonly remainingRetries: number;
+  readonly effectiveRetryCap: number;
+  readonly reasonCode: string;
+  readonly rationale: string;
+  readonly category?: ExecutionErrorCategoryCode;
+  readonly recordedAt: string;
+}
+
 export interface AgentRuntimeSessionHook {
   readonly runId: string;
   readonly contractId: string;
@@ -329,4 +477,33 @@ export interface ExecutionFabricHook {
     maxEntryBytes?: number;
     nowMs?: number;
   }): AssembledContextSummary;
+
+  classifyFailure(signal: ExecutionFailureSignalInput): ClassifiedFailureRecord;
+
+  verifyResult(input: {
+    contractRecord: PersistedTaskContractRecord;
+    runId: string;
+    producerAgentId?: string;
+    agentDeclaredSuccess: boolean;
+    summary?: string;
+    structuredOutput?: Record<string, unknown>;
+    artifacts?: ReadonlyArray<{ name: string; mimeType?: string; sizeBytes?: number; sha256?: string }>;
+    outputBytes?: number;
+    hasUncertainSideEffect?: boolean;
+    sideEffectDetails?: string;
+    errorSignal?: ExecutionFailureSignalInput;
+    validators: readonly DeterministicValidatorInput[];
+    evaluatorVerdicts?: readonly EvaluatorAgentVerdictInput[];
+    requireAllCriteriaCovered?: boolean;
+    allowSelfEvaluation?: boolean;
+    nowIso?: string;
+  }): PersistedVerificationResultRecord;
+
+  planRecovery(input: {
+    contractRecord: PersistedTaskContractRecord;
+    decision: PersistedVerificationResultRecord;
+    state: RecoveryAttemptStateInput;
+    policy: RecoveryPolicyInput;
+    nowIso?: string;
+  }): PersistedRecoveryPlanRecord;
 }

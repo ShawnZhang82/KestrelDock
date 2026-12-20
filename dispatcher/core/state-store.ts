@@ -24,7 +24,9 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   AgentExecutionCheckpointRecord,
   PersistedAgentLocalPlanRecord,
+  PersistedRecoveryPlanRecord,
   PersistedTaskContractRecord,
+  PersistedVerificationResultRecord,
   ScopedContextEntryRecord,
 } from './execution-fabric-hook.js';
 import type {
@@ -297,6 +299,8 @@ interface RawTaskRow {
   task_contract_json: string | null;
   agent_checkpoint_json: string | null;
   agent_plan_json: string | null;
+  verification_result_json: string | null;
+  recovery_plan_json: string | null;
 }
 
 function getAuditDedupeKey(context: TaskAuditContext): string {
@@ -350,6 +354,12 @@ function mapRow(row: RawTaskRow): TaskRecord {
       : null,
     agentPlan: row.agent_plan_json
       ? (JSON.parse(redactSensitiveJson(row.agent_plan_json)) as PersistedAgentLocalPlanRecord)
+      : null,
+    verificationResult: row.verification_result_json
+      ? (JSON.parse(redactSensitiveJson(row.verification_result_json)) as PersistedVerificationResultRecord)
+      : null,
+    recoveryPlan: row.recovery_plan_json
+      ? (JSON.parse(redactSensitiveJson(row.recovery_plan_json)) as PersistedRecoveryPlanRecord)
       : null,
   };
 }
@@ -500,7 +510,9 @@ export class StateStore {
         review_run_id TEXT,
         task_contract_json TEXT,
         agent_checkpoint_json TEXT,
-        agent_plan_json TEXT
+        agent_plan_json TEXT,
+        verification_result_json TEXT,
+        recovery_plan_json TEXT
       );
 
       CREATE TABLE IF NOT EXISTS agent_context_entries (
@@ -775,6 +787,8 @@ export class StateStore {
       ['task_contract_json', 'TEXT'],
       ['agent_checkpoint_json', 'TEXT'],
       ['agent_plan_json', 'TEXT'],
+      ['verification_result_json', 'TEXT'],
+      ['recovery_plan_json', 'TEXT'],
     ] as const) {
       if (!colSet.has(col)) {
         this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
@@ -1381,6 +1395,25 @@ export class StateStore {
     const safeJson = redactSensitiveJson(JSON.stringify(plan));
     this.db
       .prepare('UPDATE tasks SET agent_plan_json = ?, updated_at = ? WHERE run_id = ?')
+      .run(safeJson, now, runId);
+  }
+
+  public updateVerificationResult(
+    runId: string,
+    verification: PersistedVerificationResultRecord,
+  ): void {
+    const now = new Date().toISOString();
+    const safeJson = redactSensitiveJson(JSON.stringify(verification));
+    this.db
+      .prepare('UPDATE tasks SET verification_result_json = ?, updated_at = ? WHERE run_id = ?')
+      .run(safeJson, now, runId);
+  }
+
+  public updateRecoveryPlan(runId: string, recovery: PersistedRecoveryPlanRecord): void {
+    const now = new Date().toISOString();
+    const safeJson = redactSensitiveJson(JSON.stringify(recovery));
+    this.db
+      .prepare('UPDATE tasks SET recovery_plan_json = ?, updated_at = ? WHERE run_id = ?')
       .run(safeJson, now, runId);
   }
 
