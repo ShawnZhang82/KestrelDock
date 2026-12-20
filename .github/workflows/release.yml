@@ -236,6 +236,23 @@ jobs:
               --generate-notes
           fi
 
+      - name: Prune old GitHub Releases (keep latest 3, preserve Git tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          KEEP_COUNT=3
+          mapfile -t OLD_RELEASES < <(
+            gh release list --exclude-drafts --limit 100 --json tagName,publishedAt \
+              --jq "sort_by(.publishedAt) | reverse | .[$KEEP_COUNT:] | .[].tagName"
+          )
+          for tag in "${OLD_RELEASES[@]}"; do
+            if [ -n "$tag" ] && [ "$tag" != "$GITHUB_REF_NAME" ]; then
+              echo "Deleting old GitHub Release (preserving Git tag): $tag"
+              gh release delete "$tag" --yes
+            fi
+          done
+
       - name: Publish to npm registry (optional when NPM_TOKEN secret is set)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
