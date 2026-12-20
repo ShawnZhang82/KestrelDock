@@ -208,6 +208,10 @@ describe('P13.9.6 Lite / Standard / Pro mixed-edition federation security matrix
       assert.ok(toolRunner.execution_policy?.sandbox_profile, 'Role policy must retain an explicit sandbox profile');
       assert.ok(toolRunner.execution_policy?.tool_allowlist?.includes('office_create_docx'));
 
+      const sandboxBackedRole = roles.find((role) => role.id === 'coding/writer');
+      assert.ok(sandboxBackedRole, peer.edition + ' must expose the shared Pi Worker sandbox-backed Role');
+      assert.equal(sandboxBackedRole.execution_policy?.sandbox_profile, 'worktree_rw_no_net');
+
       const inferenceRole = roles.find((role) => role.id === 'copywriting/drafter');
       assert.ok(inferenceRole, peer.edition + ' should expose the shared Role policy catalog');
       if (peer.edition === 'lite') {
@@ -260,21 +264,32 @@ describe('P13.9.6 Lite / Standard / Pro mixed-edition federation security matrix
       const peerMasterToken = new GatewayAuthStore(path.join(tmpDir, peer.id, 'gateway.yaml'))
         .ensureInitialized().master_token;
       await hub.nodeFederation.saveNode({ ...peerNode, token: peerMasterToken });
+      const peerDispatcher = dispatchers.find((candidate) => candidate.nodeFederation.localNodeId === peer.id);
+      assert.ok(peerDispatcher, peer.edition + ' peer Dispatcher must be available for the sandbox spy');
+      const sandboxProvider = peerDispatcher.platform.sandbox;
+      const originalWrapCommand = sandboxProvider.wrapCommand.bind(sandboxProvider);
+      let sandboxInvocations = 0;
+      sandboxProvider.wrapCommand = async () => {
+        sandboxInvocations += 1;
+        throw new Error('Sandbox must not start when inherited hard requirements are unmet');
+      };
       try {
         await assert.rejects(
           () => hub.dispatchTask({
-            role: 'tool_runner',
+            role: 'coding/writer',
             target_node: peer.id,
-            task: 'This federated child must be rejected by inherited hard capability requirements',
+            task: 'This federated Pi Worker child must be rejected before sandbox startup',
             wait_seconds: 0,
           }, {
             auditContext,
             inheritedCapabilityRequirements: impossibleInheritedRequirements,
           }),
           /does not satisfy inherited hard capability requirements/i,
-          peer.edition + ' peer must enforce the authenticated inherited hard requirement before dispatch',
+          peer.edition + ' peer must enforce the authenticated inherited hard requirement before Pi Worker sandbox startup',
         );
+        assert.equal(sandboxInvocations, 0, peer.edition + ' peer must not invoke SandboxProvider.wrapCommand');
       } finally {
+        sandboxProvider.wrapCommand = originalWrapCommand;
         await hub.nodeFederation.saveNode({ ...peerNode, token: peer.writerToken });
       }
 

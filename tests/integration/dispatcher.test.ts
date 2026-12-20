@@ -122,6 +122,69 @@ describe('KestrelDockDispatcher integration', () => {
     );
   });
 
+  it('blocks inherited hard capability failures before a sandbox-backed adapter can start', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    const basePlatform = createGenericPlatformProvider();
+    let sandboxInvocations = 0;
+    const platform = {
+      ...basePlatform,
+      sandbox: {
+        name: 'sandbox-invocation-spy',
+        isAvailable: async () => true,
+        wrapCommand: async (command: string, args: string[]) => {
+          sandboxInvocations += 1;
+          return {
+            command,
+            args,
+            env: {},
+            sandboxed: true,
+            sandboxType: 'sandbox-invocation-spy',
+          };
+        },
+      },
+    };
+    dispatcher = new KestrelDockDispatcher(
+      { projectRoot: PROJECT_ROOT },
+      {
+        config: {
+          ...baseCfg,
+          paths: {
+            ...baseCfg.paths,
+            runsDir: path.join(tmpDir, 'runs'),
+            workspacesDir: path.join(tmpDir, 'workspaces'),
+            sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          },
+        },
+        stateStore: store,
+        platform,
+      },
+    );
+    await dispatcher.init();
+
+    await assert.rejects(
+      dispatcher.dispatchTask(
+        { role: 'coding/writer', task: 'must be rejected before the Pi worker sandbox starts' },
+        {
+          inheritedCapabilityRequirements: {
+            schemaVersion: 1,
+            hardRequirements: [{
+              key: 'cpu.logical_cores',
+              operator: 'greater_than_or_equal',
+              value: 1_000_000,
+              unit: 'cores',
+              minimumEvidenceState: 'probed',
+            }],
+            softPreferences: [],
+          },
+        },
+      ),
+      (error: unknown) => error instanceof PolicyViolationError
+        && error.code === 'node_capability_requirements_not_met',
+    );
+    assert.equal(sandboxInvocations, 0, 'SandboxProvider.wrapCommand must not run for an ineligible node');
+  });
+
   it('executes deterministic tool_runner with zero model calls', async () => {
     const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
     const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
