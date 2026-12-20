@@ -899,7 +899,7 @@ export function renderDashboardHtml(): string {
       </form>
     </section>
   </div>
-  <div class="app-shell">
+  <div class="app-shell" id="appShell">
     <aside class="rail" aria-label="Primary Navigation">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -918,73 +918,41 @@ export function renderDashboardHtml(): string {
             <span id="mSse">connecting</span>
           </div>
         </div>
+        <button id="railCollapseBtn" class="rail-collapse-btn" type="button" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+        </button>
       </div>
 
-      <nav class="nav-tabs">
-        <button id="navTasks" class="nav-btn active" aria-current="page">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-          <span class="nav-label" id="navTasksLabel">Tasks Monitor</span>
-          <span class="nav-count" id="cntTasks">0</span>
-        </button>
-        <button id="navSessions" class="nav-btn">
+      <nav class="nav-tabs" aria-label="Primary Domains">
+        <div class="rail-section-label" id="railSecWork">Work</div>
+        <button id="navDomainWorkspace" class="nav-btn active" aria-current="page" title="Workspace">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          <span class="nav-label" id="navSessionsLabel">Sessions</span>
-          <span class="nav-count" id="cntSessions">0</span>
+          <span class="nav-label" id="navDomainWorkspaceLabel">Workspace</span>
+          <span class="nav-count" id="cntDomainWorkspace">0</span>
         </button>
-        <button id="navAgents" class="nav-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/></svg>
-          <span class="nav-label" id="navAgentsLabel">Agents</span>
-          <span class="nav-count" id="cntAgents">0</span>
-        </button>
-        <button id="navWorkflows" class="nav-btn">
+
+        <div class="rail-section-label" id="railSecBuild">Orchestrate &amp; Compute</div>
+        <button id="navDomainStudio" class="nav-btn" title="Studio">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="15" width="6" height="6" rx="1"/><path d="M9 6h6M12 9v6"/></svg>
-          <span class="nav-label" id="navWorkflowsLabel">Workflows</span>
-          <span class="nav-count" id="cntWorkflows">0</span>
+          <span class="nav-label" id="navDomainStudioLabel">Studio</span>
+          <span class="nav-count" id="cntDomainStudio">0</span>
         </button>
-        <button id="navProjects" class="nav-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span class="nav-label" id="navProjectsLabel">Projects</span>
-          <span class="nav-count" id="cntProjects">0</span>
-        </button>
-        <button id="navNodes" class="nav-btn">
+        <button id="navNodes" class="nav-btn" title="Nodes &amp; Gateway">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M10.5 7.5L6.5 16.5M13.5 7.5l4 9"/></svg>
-          <span class="nav-label" id="navNodesLabel">Nodes &amp; Remote</span>
+          <span class="nav-label" id="navNodesLabel">Nodes &amp; Gateway</span>
           <span class="nav-count" id="cntNodes">1</span>
         </button>
-        <button id="navRoles" class="nav-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          <span class="nav-label" id="navRolesLabel">Roles &amp; Groups</span>
-          <span class="nav-count" id="cntRoles">0</span>
-        </button>
-        <button id="navMcp" class="nav-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v6m0 8v6M4.93 4.93l4.24 4.24m5.66 5.66l4.24 4.24M2 12h6m8 0h6M4.93 19.07l4.24-4.24m5.66-5.66l4.24-4.24"/></svg>
-          <span class="nav-label" id="navMcpLabel">MCP Servers</span>
-          <span class="nav-count" id="cntMcp">0</span>
-        </button>
-        <button id="navWorkers" class="nav-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg>
-          <span class="nav-label" id="navWorkersLabel">Workers</span>
-          <span class="nav-count" id="cntWorkers">1</span>
-        </button>
-        <button id="navBackends" class="nav-btn">
+        <button id="navDomainProviders" class="nav-btn" title="Models &amp; Tools">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-          <span class="nav-label" id="navBackendsLabel">Models &amp; API Keys</span>
-          <span class="nav-count" id="cntBackends">0</span>
+          <span class="nav-label" id="navDomainProvidersLabel">Models &amp; Tools</span>
+          <span class="nav-count" id="cntDomainProviders">0</span>
         </button>
-        <button id="navStorage" class="nav-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
-          <span class="nav-label" id="navStorageLabel">Storage</span>
-          <span class="nav-count" id="cntStorage">RO</span>
-        </button>
-        <button id="navMetrics" class="nav-btn">
+
+        <div class="rail-section-label" id="railSecOperate">Observe</div>
+        <button id="navDomainObservability" class="nav-btn" title="Observability">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 6-7"/><path d="M17 6h3v3"/></svg>
-          <span class="nav-label" id="navMetricsLabel">Metrics</span>
-          <span class="nav-count">RO</span>
-        </button>
-        <button id="navIncidents" class="nav-btn">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>
-          <span class="nav-label" id="navIncidentsLabel">Incidents</span>
-          <span class="nav-count">RO</span>
+          <span class="nav-label" id="navDomainObservabilityLabel">Observability</span>
+          <span class="nav-count" id="cntDomainObservability">RO</span>
         </button>
       </nav>
 
@@ -1033,6 +1001,76 @@ export function renderDashboardHtml(): string {
         <span class="metric"><span id="lblSandbox">Sandbox</span>: <strong id="mSandbox">-</strong></span>
         <span class="metric"><span id="lblWorkerCli">Worker CLI</span>: <strong id="mWorkerCli">-</strong></span>
         <span class="metric"><span id="lblSse">SSE</span>: <strong id="mSseBar">connecting</strong></span>
+      </div>
+
+      <div id="domainSubTabs" class="domain-subtabs" role="tablist" aria-label="Section Views">
+        <!-- Workspace domain -->
+        <button id="navTasks" type="button" class="domain-subtab-btn" data-domain="workspace" role="tab" aria-selected="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          <span id="navTasksLabel">Tasks Monitor</span>
+          <span class="nav-count" id="cntTasks">0</span>
+        </button>
+        <button id="navSessions" type="button" class="domain-subtab-btn" data-domain="workspace" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span id="navSessionsLabel">Sessions</span>
+          <span class="nav-count" id="cntSessions">0</span>
+        </button>
+        <button id="navProjects" type="button" class="domain-subtab-btn" data-domain="workspace" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span id="navProjectsLabel">Projects</span>
+          <span class="nav-count" id="cntProjects">0</span>
+        </button>
+
+        <!-- Studio domain -->
+        <button id="navWorkflows" type="button" class="domain-subtab-btn" data-domain="studio" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="15" width="6" height="6" rx="1"/><path d="M9 6h6M12 9v6"/></svg>
+          <span id="navWorkflowsLabel">Workflows</span>
+          <span class="nav-count" id="cntWorkflows">0</span>
+        </button>
+        <button id="navAgents" type="button" class="domain-subtab-btn" data-domain="studio" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/></svg>
+          <span id="navAgentsLabel">Agents</span>
+          <span class="nav-count" id="cntAgents">0</span>
+        </button>
+        <button id="navRoles" type="button" class="domain-subtab-btn" data-domain="studio" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span id="navRolesLabel">Roles &amp; Groups</span>
+          <span class="nav-count" id="cntRoles">0</span>
+        </button>
+
+        <!-- Models & Tools domain -->
+        <button id="navBackends" type="button" class="domain-subtab-btn" data-domain="providers" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          <span id="navBackendsLabel">Models &amp; API Keys</span>
+          <span class="nav-count" id="cntBackends">0</span>
+        </button>
+        <button id="navWorkers" type="button" class="domain-subtab-btn" data-domain="providers" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 5h3M1 9h3m-3 5h3"/></svg>
+          <span id="navWorkersLabel">Workers</span>
+          <span class="nav-count" id="cntWorkers">1</span>
+        </button>
+        <button id="navMcp" type="button" class="domain-subtab-btn" data-domain="providers" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v6m0 8v6M4.93 4.93l4.24 4.24m5.66 5.66l4.24 4.24M2 12h6m8 0h6M4.93 19.07l4.24-4.24m5.66-5.66l4.24-4.24"/></svg>
+          <span id="navMcpLabel">MCP Servers</span>
+          <span class="nav-count" id="cntMcp">0</span>
+        </button>
+
+        <!-- Observability domain -->
+        <button id="navIncidents" type="button" class="domain-subtab-btn" data-domain="observability" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2.8 20h18.4L12 3Z"/><path d="M12 9v5m0 3h.01"/></svg>
+          <span id="navIncidentsLabel">Incidents</span>
+          <span class="nav-count">RO</span>
+        </button>
+        <button id="navMetrics" type="button" class="domain-subtab-btn" data-domain="observability" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 6-7"/><path d="M17 6h3v3"/></svg>
+          <span id="navMetricsLabel">Metrics</span>
+          <span class="nav-count">RO</span>
+        </button>
+        <button id="navStorage" type="button" class="domain-subtab-btn" data-domain="observability" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
+          <span id="navStorageLabel">Storage</span>
+          <span class="nav-count" id="cntStorage">RO</span>
+        </button>
       </div>
 
       <main id="tasksView">
@@ -1454,6 +1492,13 @@ export function renderDashboardHtml(): string {
     const I18N = {
       en: {
         pageTitle: 'KestrelDock — Multi-Agent Control Plane',
+        railSecWork: 'Work',
+        railSecBuild: 'Orchestrate & Compute',
+        railSecOperate: 'Observe',
+        navDomainWorkspace: 'Workspace',
+        navDomainStudio: 'Studio',
+        navDomainProviders: 'Models & Tools',
+        navDomainObservability: 'Observability',
         navTasks: 'Tasks Monitor',
         navSessions: 'Sessions',
         navAgents: 'Agents',
@@ -1860,6 +1905,13 @@ export function renderDashboardHtml(): string {
       },
       zh: {
         pageTitle: 'KestrelDock — 多 Agent 控制平面与算力联邦看板',
+        railSecWork: '日常工作',
+        railSecBuild: '编排与算力',
+        railSecOperate: '运维观测',
+        navDomainWorkspace: '工作台',
+        navDomainStudio: '编排台',
+        navDomainProviders: '模型与工具',
+        navDomainObservability: '运维观测',
         navTasks: '任务监控',
         navSessions: '会话中心',
         navAgents: 'Agent 运维',
@@ -2468,11 +2520,22 @@ export function renderDashboardHtml(): string {
           ? backendsData.backends.length
           : (state.status && Array.isArray(state.status.backends) ? state.status.backends.length : 0);
       setTxt('cntBackends', backendCount);
+      setTxt('cntDomainWorkspace', (state.tasks || []).length);
+      setTxt('cntDomainStudio', (state.agentsCatalog || []).length + ((typeof wfState !== 'undefined' && wfState.catalog) ? wfState.catalog.length : 0));
+      setTxt('cntDomainProviders', backendCount + (state.mcpData.servers || []).length);
     }
 
     function applyStaticI18n() {
       document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
       document.title = t('pageTitle');
+      const setLbl = (id, key) => { const n = document.getElementById(id); if (n) n.textContent = t(key); };
+      setLbl('railSecWork', 'railSecWork');
+      setLbl('railSecBuild', 'railSecBuild');
+      setLbl('railSecOperate', 'railSecOperate');
+      setLbl('navDomainWorkspaceLabel', 'navDomainWorkspace');
+      setLbl('navDomainStudioLabel', 'navDomainStudio');
+      setLbl('navDomainProvidersLabel', 'navDomainProviders');
+      setLbl('navDomainObservabilityLabel', 'navDomainObservability');
       document.getElementById('navTasksLabel').textContent = t('navTasks');
       document.getElementById('navSessionsLabel').textContent = t('navSessions');
       document.getElementById('navAgentsLabel').textContent = t('navAgents');
@@ -3051,8 +3114,42 @@ export function renderDashboardHtml(): string {
       if (dispRole && prevDisp) dispRole.value = prevDisp;
     }
 
+    const DOMAIN_BY_VIEW = {
+      tasks: 'workspace',
+      sessions: 'workspace',
+      projects: 'workspace',
+      workflows: 'studio',
+      agents: 'studio',
+      roles: 'studio',
+      nodes: 'nodes',
+      backends: 'providers',
+      workers: 'providers',
+      mcp: 'providers',
+      incidents: 'observability',
+      metrics: 'observability',
+      storage: 'observability',
+    };
+    const DOMAIN_NAV_BTN = {
+      workspace: 'navDomainWorkspace',
+      studio: 'navDomainStudio',
+      nodes: 'navNodes',
+      providers: 'navDomainProviders',
+      observability: 'navDomainObservability',
+    };
+    const domainLastView = {
+      workspace: 'tasks',
+      studio: 'workflows',
+      nodes: 'nodes',
+      providers: 'backends',
+      observability: 'incidents',
+    };
+
     function switchView(mode) {
+      if (!DOMAIN_BY_VIEW[mode]) mode = 'tasks';
       state.viewMode = mode;
+      const activeDomain = DOMAIN_BY_VIEW[mode];
+      domainLastView[activeDomain] = mode;
+
       const views = [
         ['tasks', 'tasksView', 'navTasks'],
         ['sessions', 'sessionsView', 'navSessions'],
@@ -3069,12 +3166,36 @@ export function renderDashboardHtml(): string {
         ['incidents', 'incidentsView', 'navIncidents'],
       ];
       for (const [m, vid, nid] of views) {
-        document.getElementById(vid).style.display = mode === m ? 'grid' : 'none';
+        const viewEl = document.getElementById(vid);
+        if (viewEl) viewEl.style.display = mode === m ? 'grid' : 'none';
         const btn = document.getElementById(nid);
-        btn.classList.toggle('active', mode === m);
-        if (mode === m) btn.setAttribute('aria-current', 'page');
+        if (btn && btn.classList.contains('domain-subtab-btn')) {
+          const sameDomain = btn.getAttribute('data-domain') === activeDomain;
+          btn.hidden = !sameDomain;
+          btn.setAttribute('aria-selected', mode === m ? 'true' : 'false');
+          btn.classList.toggle('active', mode === m);
+        }
+      }
+
+      for (const [dom, btnId] of Object.entries(DOMAIN_NAV_BTN)) {
+        const btn = document.getElementById(btnId);
+        if (!btn) continue;
+        const isAct = dom === activeDomain;
+        btn.classList.toggle('active', isAct);
+        if (isAct) btn.setAttribute('aria-current', 'page');
         else btn.removeAttribute('aria-current');
       }
+
+      const subTabStrip = document.getElementById('domainSubTabs');
+      if (subTabStrip) {
+        subTabStrip.hidden = activeDomain === 'nodes';
+      }
+
+      try {
+        if (location.hash !== '#' + mode) {
+          history.replaceState(null, '', '#' + mode);
+        }
+      } catch {}
       if (mode === 'sessions') {
         fetchSessionsList();
       } else if (mode === 'agents') {
@@ -6800,6 +6921,23 @@ export function renderDashboardHtml(): string {
     document.getElementById('themeAuto').addEventListener('click', () => applyTheme('system'));
     document.getElementById('themeLight').addEventListener('click', () => applyTheme('light'));
     document.getElementById('themeDark').addEventListener('click', () => applyTheme('dark'));
+    document.getElementById('navDomainWorkspace').addEventListener('click', () => switchView(domainLastView.workspace));
+    document.getElementById('navDomainStudio').addEventListener('click', () => switchView(domainLastView.studio));
+    document.getElementById('navDomainProviders').addEventListener('click', () => switchView(domainLastView.providers));
+    document.getElementById('navDomainObservability').addEventListener('click', () => switchView(domainLastView.observability));
+    const railCollapseBtn = document.getElementById('railCollapseBtn');
+    const appShellEl = document.getElementById('appShell');
+    if (railCollapseBtn && appShellEl) {
+      try {
+        if (localStorage.getItem('kdk_rail_collapsed') === '1') {
+          appShellEl.classList.add('rail-collapsed');
+        }
+      } catch {}
+      railCollapseBtn.addEventListener('click', () => {
+        const collapsed = appShellEl.classList.toggle('rail-collapsed');
+        try { localStorage.setItem('kdk_rail_collapsed', collapsed ? '1' : '0'); } catch {}
+      });
+    }
     document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
     document.getElementById('navSessions').addEventListener('click', () => switchView('sessions'));
     document.getElementById('navAgents').addEventListener('click', () => switchView('agents'));
@@ -7319,6 +7457,12 @@ export function renderDashboardHtml(): string {
     fetchAll();
     fetchFleetContext('all', false);
     connectGlobalStream();
+    try {
+      const initialHash = (location.hash || '').replace(/^#/, '');
+      if (initialHash && DOMAIN_BY_VIEW[initialHash]) {
+        switchView(initialHash);
+      }
+    } catch {}
   </script>
 </body>
 </html>

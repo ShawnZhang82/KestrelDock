@@ -87,6 +87,13 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     for (const marker of [
+      'id="navDomainWorkspace"',
+      'id="navDomainStudio"',
+      'id="navNodes"',
+      'id="navDomainProviders"',
+      'id="navDomainObservability"',
+      'id="domainSubTabs"',
+      'id="railCollapseBtn"',
       'id="navSessions"',
       'id="navWorkflows"',
       'id="sessionsView"',

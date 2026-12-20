@@ -209,5 +209,106 @@ export function renderControlPlaneStyles(): string {
       color: var(--fg);
       text-decoration: none;
     }
+
+    /* ---- Plan A: 5-Domain Collapsible Rail + Contextual Sub-Tab Strip ---- */
+    .rail-section-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      padding: 10px 8px 4px;
+      opacity: 0.78;
+    }
+    .rail-section-label:first-child { padding-top: 2px; }
+    .rail-collapse-btn {
+      margin-left: auto;
+      inline-size: 24px;
+      block-size: 24px;
+      padding: 0;
+      display: grid;
+      place-items: center;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .rail-collapse-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .app-shell.rail-collapsed {
+      grid-template-columns: 60px minmax(0, 1fr);
+    }
+    .app-shell.rail-collapsed .brand {
+      flex-direction: column;
+      gap: 8px;
+      padding: 4px 0 10px;
+    }
+    .app-shell.rail-collapsed .brand-meta,
+    .app-shell.rail-collapsed .rail-section-label,
+    .app-shell.rail-collapsed .nav-label,
+    .app-shell.rail-collapsed .nav-count,
+    .app-shell.rail-collapsed .rail-foot {
+      display: none;
+    }
+    .app-shell.rail-collapsed .rail-collapse-btn { margin-left: 0; }
+    .app-shell.rail-collapsed .nav-btn {
+      justify-content: center;
+      padding: 10px 0;
+    }
+
+    .domain-subtabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      scrollbar-width: none;
+      flex-shrink: 0;
+    }
+    .domain-subtabs::-webkit-scrollbar { display: none; }
+    .domain-subtabs[hidden] { display: none; }
+    .domain-subtab-btn {
+      position: relative;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 12px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .domain-subtab-btn svg {
+      inline-size: 14px;
+      block-size: 14px;
+      flex-shrink: 0;
+    }
+    .domain-subtab-btn:hover { color: var(--text); }
+    .domain-subtab-btn[aria-selected="true"] {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .domain-subtab-btn[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 6px 0 6px;
+      border-block-end: 2.5px solid var(--accent);
+    }
+    .domain-subtab-btn[hidden] { display: none; }
+    .domain-subtab-btn .nav-count {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
   `;
 }
