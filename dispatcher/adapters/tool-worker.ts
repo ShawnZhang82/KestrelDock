@@ -1596,6 +1596,16 @@ export class ToolWorkerAdapter implements WorkerAdapter {
       });
       throw error;
     }
+    if (ctx.signal.aborted) {
+      ctx.onEvent({
+        type: 'tool_action_failed',
+        tool: requestedTool,
+        permissionTier,
+        errorClass: 'AbortError',
+        durationMs: Date.now() - actionStartedAt,
+      });
+      throw new Error('Tool execution aborted');
+    }
     ctx.onEvent({
       type: 'tool_action_completed',
       tool: res.tool,

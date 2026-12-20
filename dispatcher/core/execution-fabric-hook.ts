@@ -387,6 +387,7 @@ export interface AgentRuntimeSessionHook {
     elapsedMs: number,
   ): BudgetCheckOutcome;
   recordOutputBytes(bytesDelta: number, elapsedMs: number): BudgetCheckOutcome;
+  syncExternalUsage?(usage: { turns?: number; toolCalls?: number; tokens?: number; outputBytes?: number }, elapsedMs: number): void;
   recordRetry(elapsedMs: number): BudgetCheckOutcome;
   evaluateToolReplay(callId: string): ReplaySafetyDecision;
   sanitizeExecutionEvent(

@@ -405,6 +405,32 @@ class ProAgentRuntimeSession implements AgentRuntimeSessionHook {
     return { allowed: true };
   }
 
+  public syncExternalUsage(
+    usage: { turns?: number; toolCalls?: number; tokens?: number; outputBytes?: number },
+    elapsedMs: number,
+  ): void {
+    const nowMs = this.startedAtMs + Math.max(0, elapsedMs);
+    const current = this.tracker.getUsage(nowMs);
+    if (current.turns === 0 && typeof usage.turns === 'number' && usage.turns > 0) {
+      const turns = Math.floor(usage.turns);
+      for (let i = 0; i < turns; i += 1) {
+        this.tracker.recordTurn(nowMs);
+      }
+    }
+    if (current.toolCalls === 0 && typeof usage.toolCalls === 'number' && usage.toolCalls > 0) {
+      const calls = Math.floor(usage.toolCalls);
+      for (let i = 0; i < calls; i += 1) {
+        this.tracker.recordToolCall(nowMs);
+      }
+    }
+    if (current.tokens === 0 && typeof usage.tokens === 'number' && usage.tokens > 0) {
+      this.tracker.recordTokens(Math.floor(usage.tokens), nowMs);
+    }
+    if (current.outputBytes === 0 && typeof usage.outputBytes === 'number' && usage.outputBytes > 0) {
+      this.tracker.recordOutputBytes(Math.floor(usage.outputBytes), nowMs);
+    }
+  }
+
   public recordRetry(elapsedMs: number): BudgetCheckOutcome {
     const nowMs = this.startedAtMs + Math.max(0, elapsedMs);
     const check = this.tracker.recordRetry(nowMs);

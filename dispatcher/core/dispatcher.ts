@@ -5843,6 +5843,11 @@ export class KestrelDockDispatcher {
         }
       }
 
+      if (signal.aborted) {
+        const timedOut = this.scheduler.wasTimedOut(runId);
+        throw new Error(timedOut ? 'Task execution timed out' : 'Task cancelled by user');
+      }
+
       allArtifacts.push(...workerOutput.artifacts);
 
       // 3. VALIDATING (Sandwich Stage 3: VERIFY — deterministic post_pipeline + Schema check)
@@ -5995,6 +6000,20 @@ export class KestrelDockDispatcher {
         modelCalls:
           (workerOutput.metrics.modelCalls ?? 0) + (validation.usedExtractor ? 1 : 0),
       };
+
+      if (agentRuntimeSession?.syncExternalUsage) {
+        const totalTokens = (metrics.promptTokens ?? 0) + (metrics.completionTokens ?? 0);
+        const outputBytes = Buffer.byteLength(workerOutput.rawText ?? '', 'utf8');
+        agentRuntimeSession.syncExternalUsage(
+          {
+            turns: metrics.turns,
+            toolCalls: metrics.toolCalls,
+            tokens: totalTokens > 0 ? totalTokens : undefined,
+            outputBytes: outputBytes > 0 ? outputBytes : undefined,
+          },
+          Date.now() - runStartedAtMs,
+        );
+      }
 
       if (!validation.valid || !validation.data) {
         const errMsg = (validation.errors ?? ['Invalid structured output']).join('; ');

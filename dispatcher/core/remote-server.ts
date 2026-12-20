@@ -829,6 +829,7 @@ export class KestrelDockRemoteServer {
   private readonly registeredClients = new Map<string, { redirectUris: string[]; name: string }>();
   private readonly pendingAuthCodes = new Map<string, PendingAuthCode>();
   private boundPort: number;
+  private inFlightFederationInfo: Promise<NodeFederationInfo> | null = null;
 
   constructor(dispatcher: KestrelDockDispatcher, options: RemoteServerOptions = {}) {
     this.dispatcher = dispatcher;
@@ -983,6 +984,10 @@ export class KestrelDockRemoteServer {
   }
 
   private async buildFederationInfo(): Promise<NodeFederationInfo> {
+    if (this.inFlightFederationInfo) {
+      return this.inFlightFederationInfo;
+    }
+    const compute = async (): Promise<NodeFederationInfo> => {
     const status = await this.dispatcher.getStatus();
     const enabledRoles = this.dispatcher.registry.listAll({ enabledOnly: true });
     const capacity = status.resource_profile.disk;
@@ -1020,6 +1025,14 @@ export class KestrelDockRemoteServer {
         sampled_at: capacity?.sampled_at ?? null,
       },
     };
+    };
+    const promise = compute().finally(() => {
+      if (this.inFlightFederationInfo === promise) {
+        this.inFlightFederationInfo = null;
+      }
+    });
+    this.inFlightFederationInfo = promise;
+    return promise;
   }
 
   private renderAuthorizePage(params: {

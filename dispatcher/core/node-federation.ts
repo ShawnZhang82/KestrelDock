@@ -603,6 +603,7 @@ export class NodeFederationManager {
   public readonly configPath: string;
   public readonly localNodeId: string;
   private readonly probeCache = new Map<string, CachedProbe>();
+  private readonly inFlightProbes = new Map<string, Promise<NodeProbeResult>>();
   private readonly healthObservations = new Map<string, NodeHealthObservation>();
   private operationsEventSink?: (event: NewSystemOperationsEventInput) => void;
   private readonly probeTtlMs: number;
@@ -1068,13 +1069,21 @@ export class NodeFederationManager {
       return cached.result;
     }
 
+    if (!options.forceRefresh) {
+      const existing = this.inFlightProbes.get(id);
+      if (existing) {
+        return existing;
+      }
+    }
+
+    const runProbe = async (): Promise<NodeProbeResult> => {
     const start = Date.now();
     const checkedAt = new Date().toISOString();
     try {
       const url = this.buildInfoEndpointUrl(node);
       const headers = this.resolveAuthHeaders(node, 1);
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 3000);
+      const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 5000);
       try {
         const res = await fetch(url, {
           method: 'GET',
@@ -1174,6 +1183,15 @@ export class NodeFederationManager {
       this.probeCache.set(id, { result, expiresAt: Date.now() + 2000 });
       return result;
     }
+    };
+
+    const probePromise = runProbe().finally(() => {
+      if (this.inFlightProbes.get(id) === probePromise) {
+        this.inFlightProbes.delete(id);
+      }
+    });
+    this.inFlightProbes.set(id, probePromise);
+    return probePromise;
   }
 
   public async probeAllNodes(
@@ -1200,9 +1218,13 @@ export class NodeFederationManager {
       throw new PolicyViolationError('node_disabled', `Compute node '${nodeId}' is disabled`);
     }
 
-    const handshake = await this.probeNode(nodeId);
+    let handshake = await this.probeNode(nodeId);
+    if ((!handshake.online || !handshake.info) && handshake.circuit?.state !== 'open') {
+      handshake = await this.probeNode(nodeId, { forceRefresh: true, timeoutMs: 5000 });
+    }
     if (!handshake.online || !handshake.info) {
-      throw new Error('Federated node did not provide a valid authenticated protocol handshake: ' + nodeId);
+      const detail = handshake.error ? ` (${handshake.error})` : '';
+      throw new Error(`Federated node did not provide a valid authenticated protocol handshake: ${nodeId}${detail}`);
     }
     const peerProtocol = handshake.info.protocol ?? DEFAULT_FEDERATION_PROTOCOL_RANGE;
     if (negotiateProtocolVersion(DEFAULT_FEDERATION_PROTOCOL_RANGE, peerProtocol) === null) {
