@@ -918,7 +918,7 @@ Actual lifecycle changes remain opt-in: `kdk retention run --apply` moves eligib
 
 ### P13.8 — Generic Node Deployment Platform (mandatory P14 prerequisite)
 
-**Status:** Proposed / Not started. This phase is a mandatory gate before P14.
+**Status:** In progress. P13.8.1 has started with a versioned DeploymentProfile contract and fail-closed eligibility evaluator; profile persistence, dynamic registry resolution, deployment transports and lifecycle remain unimplemented. This phase is a mandatory gate before P14.
 
 **Goal:** provide one generic, secure deployment platform for any internal or customer node registered with KestrelDock Hub and explicitly authorized for deployment. Deployment is a platform capability, not a fixed-fleet utility or a four-host allowlist.
 
@@ -947,6 +947,8 @@ The following records the current transitional implementation for Shanghai, Nanj
 - [ ] Resolve nodes dynamically from Hub registry/federation; no duplicated resource inventory and no fixed node-ID allowlist.
 - [ ] Enforce Registered/Connected/Deployable separation and require explicit deploy authorization.
 **Acceptance:** any newly registered, compatible and explicitly authorized node can be added without code changes; merely connected, unregistered, unauthorized or `deploy_enabled=false` nodes fail closed; credentials never appear in profile/manifest/log.
+
+**P13.8.1 implementation progress:** Added `dispatcher/core/deployment-profile.ts` with a strict versioned DeploymentProfile and file schema bound to node IDs, platform/tenant ownership, explicit `deploy_enabled`, development purpose, platform/runtime/adapter, service/install metadata, release channel and protected secret references. `evaluateDeploymentEligibilityV1` separates registration, administrative enablement, read-only state, fresh connectivity, explicit deployment authorization and owner/Tenant scope; unknown or stale connection state fails closed. Unit coverage includes an explicit `mac-m5` development profile with `deploy_enabled=false`, which is valid metadata but never deployable. The current Hub `nodes.yaml` record for mac-m5 still has no DeploymentProfile or explicit deploy_enabled field; no node configuration was changed and no remote node was contacted. Persistence and dynamic resolution against the Hub node registry remain open.
 
 #### P13.8.2 — Transport/provider abstraction
 - [ ] Add authorized KDK Agent/control-channel and explicitly authorized SSH providers.
