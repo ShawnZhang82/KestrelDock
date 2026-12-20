@@ -1,12 +1,12 @@
 # KestrelDock Unified Development Roadmap
 
-> - **Document status:** Proposed canonical roadmap
-> - **Baseline:** v0.4.11 / `5b63dd296f297c20c0fb4ddde89f83398f6ee25f`
+> - **Document status:** Active canonical roadmap (revised 2026-12-20 for personal & small-team ergonomics)
+> - **Baseline:** v0.4.13 / `4b58508`
 > - **Baseline branch:** `main`
-> - **Baseline node:** `kdk-hub`
-> - **Baseline date:** 2026-12-19
-> - **Consolidation:** carries forward unfinished P10.1/P12 work and completed P8–P12 baseline status from the previous optimization plan.
-> **Purpose:** Consolidate unfinished P10/P12 work and define the next product direction: a distributed Agent + Workflow execution platform.
+> - **Baseline node:** `kdk-hub` (synced with `mac-m5` at `4b58508`)
+> - **Baseline date:** 2026-12-20
+> - **Positioning:** Personal and small-team distributed Agent + Workflow control plane — personal-first defaults (`trust_mode: personal`) with opt-in team governance (`trust_mode: team`).
+> - **Purpose:** Track completed P8–P15 + Personal Simplification foundations and guide pragmatic next-phase delivery (P16 real-world workflow validation, P17 Hub UX & fleet ergonomics, lightweight P18/P19).
 
 ---
 
@@ -133,13 +133,11 @@ P11 provides important primitives, but it does not mean the full target Agent pl
 
 ### 2.3 Repository baseline and multi-node hygiene
 
-At the inspection baseline:
+Reconciled baseline (2026-12-20):
 
-- `mac-m5` was on `main`, HEAD `afced8d0`, package version `0.4.7`, synchronized with its `origin/main`.
-- `kdk-hub` was behind at `a03a85b4` / package version `0.4.6`.
-- `mac-m5` contained an untracked file: `.p12-centralized-task-logs-fix-review.patch`.
-
-Before implementation begins, reconcile node versions and designate one canonical development checkout. Inspect the untracked patch and decide whether to retain, apply, archive or discard it through a separate explicit review. **Do not silently delete it, apply it, or overwrite it.** Do not assume an online node is on the same commit as the development baseline.
+- `kdk-hub` (Linux x64) is the canonical development node on `main`, HEAD `4b58508`, package version `0.4.13`, synchronized with `origin/main`.
+- `mac-m5` (Apple M5 Max 128 GB, oMLX ready) is synchronized and built at `4b58508` (`v0.4.13`) and remains a development/inference node excluded from automated Hub production deployment unless explicitly authorized.
+- Federated VPS nodes (`google-vps`, `tokyo-vps`, `nanjing-vps`, `shanghai-vps`) are online on `v0.4.13` over Tailscale; rolling daemon restarts remain explicit operator actions.
 
 ---
 
@@ -1340,9 +1338,9 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ## 9. P17 — KDK Editions and Hub Control Plane
 
-**Status:** Proposed / Not started. This phase starts only after P14, P15 and P16 have passed their respective acceptance gates.
+**Status:** Partially delivered via runtime modularization (2026-12-20); remaining work refocused on Hub UX and fleet operations.
 
-**Goal:** turn the stable KDK execution platform into three interoperable product editions and a Hub-centered control plane. This is the release/build and product-exposure phase; it is intentionally not a prerequisite for P14.
+**Goal:** deliver a Hub-centered control plane and lean node profiles without premature multi-package build overhead. Runtime modular feature toggles (`modules: { local_models, autonomous_agents, workflow_engine, federation }`, `KESTRELDOCK_MODULE_*`) and runtime MCP tool-group filtering (`security.mcp_tool_groups` / `KESTRELDOCK_MCP_TOOL_GROUPS`, compact default responses) already satisfy the personal/small-team goals of P17.1 and P17.4. Static three-package build splitting (P17.2–P17.3) is **deferred** until external distribution requires separate npm artifacts; **P17.5 (Hub Node Switcher)** and **one-command fleet sync/restart** are the primary active deliverables.
 
 #### P17.1 — Edition feature matrix and release contract
 - [ ] Publish the supported feature matrix and compatibility contract for kdk lite, kdk standard and kdk pro.
@@ -1401,7 +1399,7 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ## 10. P18 — Workflow Catalog, packaging and authoring experience
 
-**Goal:** make successful Workflows reusable and distributable without prematurely building a complex visual editor.
+**Goal:** make successful Workflows reusable and easy to inspect for personal and small-team use without prematurely building a complex visual editor or marketplace. Prioritize lightweight YAML/JSON import/export and a read-only run viewer; defer cryptographic package signing, multi-org registries, and public marketplaces.
 
 ### P18.1 — Workflow package format
 
@@ -1432,7 +1430,7 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ## 11. P19 — Productization, governance and scale
 
-**Goal:** make Agent and Workflow execution suitable for sustained multi-user and multi-node operation.
+**Goal:** harden long-running multi-node operation while keeping personal-mode ergonomics zero-friction. Multi-tenant quotas, org-level compliance SLOs, and enterprise disaster-recovery procedures are scoped as **opt-in (`trust_mode: team` / Enterprise)**; personal/small-team priorities are one-command fleet upgrades/restarts, test-state isolation, and lightweight backup/restore.
 
 - [ ] Define per-task and per-workflow budgets for time, model tokens, tool calls, retries, storage and parallelism.
 - [ ] Add quotas and fairness policies across customers, teams, Agents and workflows.
@@ -1454,16 +1452,16 @@ The recommended sequence is intentionally conservative and now includes the mult
 
 1. **Repository and node baseline hygiene — complete.** kdk-hub is the canonical development node and sole worktree for implementation; mac-m5 is not used for future development tasks.
 2. **P13.1 sandbox closeout — deferred.** At the user's direction, pause all P13.1 sandbox work until a Windows test environment is available. Keep the item and its Linux/security issues open; do not widen autonomous execution privileges while it is deferred.
-3. **P13.2–P13.6 observability closeout — proceed.** P13.2 log lifecycle is complete; continue with P13.3 tracing, then P13.4 metrics, P13.5 operations events and P13.6 guarded automation in order. In particular, finish trace propagation before enabling dynamic Agent delegation at scale.
+3. **P13.2–P13.6 observability & guarded ops — complete.** Log lifecycle (P13.2), end-to-end tracing (P13.3), unified metrics (P13.4), operations event/incident center (P13.5), and guarded operations automation (P13.6) are all implemented and verified.
 4. **P13.7 Node Capability Schema — complete.** Preserve its versioned evidence model as the common capability contract for Agent routing, Workflow placement, dispatch and fleet scheduling.
 5. **P13.8 Generic Node Deployment Platform — complete (platform & security gates).** P13.8.1–P13.8.8 completed and verified on 2026-12-20 (live multi-VPS rollout remains an explicit operator-authorized action per Rule 8).
-6. **P13.9 Multi-Edition Core Contracts and Artifact Delivery — complete.** P13.9.1–P13.9.6 and all acceptance/security regression gates passed on 2026-12-20. Final three-edition packaging, MCP slimming, and Dashboard Node Switcher remain in P17.
-7. **P14 Agent Execution Fabric.** Start with the Task Contract and bounded Runtime, then delegation, context, verification and operations visibility. New Agent runtime capability belongs behind the agreed Pro boundary.
-8. **P15 Workflow Platform Core.** Extend the existing DAG engine with typed/versioned definitions, immutable run snapshots, workflow runtime, artifact lineage and quality/approval gates, reusing the P13.9 delivery foundation.
-9. **P16 Video Product Promotion MVP.** Validate Agent, Workflow, heterogeneous-node placement and artifact delivery with a real production workload and end-to-end acceptance.
-10. **P17 KDK Editions and Hub Control Plane.** Only after P14, P15 and P16 are accepted, implement Lite/Standard/Pro multi-entry builds, dependency pruning, filtered MCP exposure, Hub-centered Dashboard/Node Switcher and the mixed-edition release/upgrade matrix.
-11. **P18 Workflow Catalog and authoring experience.** Productize the proven Workflow package format, import/export and management UX after the runtime and edition boundaries are stable.
-12. **P19 Productization, governance and scale.** Expand governance and fleet scale only after evidence from real runs and supported editions.
+6. **P13.9 Multi-Edition Core Contracts and Artifact Delivery — complete.** P13.9.1–P13.9.6 and all acceptance/security regression gates passed on 2026-12-20.
+7. **P14 Agent Execution Fabric — complete.** P14.1–P14.6 runtime wiring, security gates, and bilingual Agent Operations UI completed and verified on 2026-12-20.
+8. **P15 Workflow Platform Core — complete.** P15.1–P15.6 runtime, REST/MCP/CLI, and harness completed, committed (`c5451e9`), and verified across `kdk-hub` and `mac-m5`. (Minor follow-up: isolate `cli.demo@1.0.0` fixture in `p15-workflow-platform.test.ts` from host `~/.kestreldock` state.)
+9. **Personal & Small-Team Ergonomics & Simplification (P0–P2) — complete.** `trust_mode: personal | team`, configurable Shell policy, MCP tool-group filtering + compact external responses (with `verbose: true` peer-to-peer federation preservation in `4b58508`), direct `set_role_concurrency`, lightweight `tool_runner` fast-path, in-place `upsert_agent` with `agents.yaml.bak` rollback, and runtime `modules.*` feature toggles are committed and verified on both Linux and macOS.
+10. **Next Active Priority — P16 First Production Workflow (`video.product_promo`) & Live Fleet Activation.** Activate `4b58508` across running daemons (`kdk-hub`, `mac-m5`, VPS nodes), clean up P15 test DB isolation, and validate P14+P15 end-to-end on a real multi-node workload combining `mac-m5` (oMLX) and deterministic VPS nodes.
+11. **P17 Hub Control Plane (refocused).** Prioritize **P17.5 (Hub Dashboard Node Switcher)**, **one-command fleet rolling sync/restart**, and **P17.6 (mixed-edition compatibility CI)**; keep static three-package build splitting (P17.2–P17.3) deferred until external distribution is needed.
+12. **P18 (lightweight) & P19 (opt-in team/enterprise).** Build simple YAML/JSON workflow import/export and a read-only run viewer in P18; keep heavy multi-tenant quotas, org SLOs, and enterprise DR in P19 gated behind `trust_mode: team`.
 
 P13.8 and P13.9 are both mandatory prerequisites for P14. P13.9 must not be interpreted as a requirement to finish the final multi-edition build, MCP tool reduction or Node Switcher before P14.
 
@@ -1494,6 +1492,7 @@ A blocker in Windows or privileged Linux sandbox testing must remain visible. Wh
 16. **Hub is the normal control plane; Workers stay minimal.** Prefer authenticated star-oriented federation and keep local diagnostics available without exposing every Worker Dashboard or proxy.
 17. **MCP groups classify exposure, not authority.** core, workflow and ops decide which tools are mounted in an edition/profile; every invocation still requires independent authorization, tenant checks, audit and sandbox enforcement.
 18. **Artifacts move by reference with integrity and tenant isolation.** Prefer registered artifact references and authenticated streaming over copying large payloads into model context; verify ownership, checksums, expiry and lineage.
+19. **Personal-first ergonomics with opt-in team governance.** Default to `trust_mode: personal` (master operator access, relaxed everyday ops Shell policy with destructive-command denylist preserved, compact external MCP responses, lightweight `tool_runner` fast-path, direct `set_role_concurrency` and `upsert_agent`, runtime `modules.*` toggles) while preserving full `trust_mode: team` multi-tenant isolation and peer-to-peer `audit_context` propagation (`verbose: true` on internal federation RPCs).
 
 ## 14. Progress tracking
 
@@ -1509,24 +1508,26 @@ Update the checkbox and status after each accepted work item. Suggested status v
 |---|---|
 | P10.1 / P13.1 sandbox standardization | Deferred by user — no Windows test environment; unresolved |
 | P12.2 / P13.2 log lifecycle | Complete (2026-12-18) |
-| P12.3 end-to-end tracing | Not started |
-| P12.4 unified metrics | Not started |
-| P12.5 operations event center | Not started |
-| P12.6 guarded operations automation | Not started |
+| P12.3 / P13.3 end-to-end tracing | Complete (verified in Section 5 P13.3.1–P13.3.8; trace propagation, cursor retrieval, restart-safe timeline, federated aggregation) |
+| P12.4 / P13.4 unified metrics | Complete (verified in Section 5 P13.4.1–P13.4.8; versioned metric contracts, SQLite retention, Web/MCP/federated queries) |
+| P12.5 / P13.5 operations event center | Complete (verified in Section 5 P13.5.1–P13.5.8; durable event journal, incident dedup/lifecycle, bilingual operator UI) |
+| P12.6 / P13.6 guarded operations automation | Complete (verified in Section 5 P13.6.1–P13.6.5; diagnostics, advisory proposals, policy/approval gates, runbooks & rollback) |
 | P13.7 Node Capability Schema and evidence model | Complete (2026-12-19) |
 | P13.8 Generic Node Deployment Platform | Complete (2026-12-20; platform & security gates verified; live remote VPS rollout requires explicit operator authorization per Rule 8) |
-| P13.9 Multi-Edition Core Contracts and Artifact Delivery | Complete (2026-12-20; P13.9.1–P13.9.6 and security regression gate verified; P17 handles final multi-edition packaging/MCP slimming/Node Switcher) |
+| P13.9 Multi-Edition Core Contracts and Artifact Delivery | Complete (2026-12-20; P13.9.1–P13.9.6 and security regression gate verified) |
 | P14 Agent Execution Fabric | Complete (2026-12-20; P14.1–P14.6 runtime wired, security-gated, and verified across Core/Pro boundary, TaskContract, budgets/checkpoints/replay, constrained planning/delegation, tenant-isolated context/memory, deterministic verification/recovery, and bilingual Agent Operations & Observability UI) |
-| P15 Workflow Platform Core | Implemented locally (2026-12-20; P15.1–P15.6 runtime, REST/MCP/CLI, reusable harness and all P15/boundary/MCP-group/role-groups tests passing; clean commit/full-repo gate pending coordination with concurrent uncommitted `personal-trust-mode` edits in working tree) |
-| P16 Video Product Promotion MVP | Not started |
-| P17 KDK Editions and Hub Control Plane | Not started (after P14–P16) |
-| P18 Workflow Catalog and authoring | Not started |
-| P19 productization, governance and scale | Not started |
+| P15 Workflow Platform Core | Complete (2026-12-20; committed & pushed at `c5451e9` / `4b58508`; P15.1–P15.6 runtime, REST/MCP/CLI, harness verified; minor follow-up: isolate `cli.demo@1.0.0` test fixture from host `~/.kestreldock`) |
+| Personal & Small-Team Simplification (P0–P2) | Complete (2026-12-20; `c5451e9` / `4b58508`; `trust_mode: personal`, configurable Shell policy, MCP tool-group filtering + compact external responses, `set_role_concurrency`, lightweight `tool_runner`, in-place `upsert_agent` with `.bak` rollback, runtime `modules.*` toggles; verified on `kdk-hub` & `mac-m5`) |
+| P16 Video Product Promotion MVP | Not started (Next active milestone) |
+| P17 KDK Editions and Hub Control Plane | Partially complete / Refocused (P17.1 & P17.4 delivered via runtime `modules.*` toggles & MCP filtering; P17.2–P17.3 static 3-package builds deferred; P17.5 Hub Node Switcher & fleet restart ergonomics next) |
+| P18 Workflow Catalog and authoring | Not started (Refocused on lightweight YAML/JSON import/export & read-only run viewer) |
+| P19 productization, governance and scale | Not started (Enterprise governance opt-in via `trust_mode: team`; prioritize personal/small-team fleet ops ergonomics) |
 
 ### Change log
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-20 | Roadmap Audit & Revision (`4b58508`) | Reconciled roadmap against actual `main` codebase: updated baseline to `v0.4.13 / 4b58508`; corrected P12.3–P12.6 / P13.3–P13.6 status from `Not started` to `Complete`; marked P15 `Complete`; added completed Personal & Small-Team Simplification (P0–P2) workstream and Architecture Decision #19; refocused P17 on Hub Node Switcher (P17.5) & fleet restart ergonomics while deferring static 3-package builds (P17.2–P17.3); calibrated P18/P19 for personal-first defaults with opt-in `trust_mode: team` governance. | Cross-checked against `dispatcher/`, `git log`, and dual-node test runs on `kdk-hub` & `mac-m5` (11/11 personal-trust-mode, 36/36 core, 13/13 federation integration tests passing). | P13.1 Windows sandbox remains deferred; P15 `cli.demo@1.0.0` host-DB test isolation cleanup; live daemon restart on `kdk-hub` / `mac-m5` / VPS nodes. |
 | 2026-12-20 | P14 Agent Execution Fabric (P14.1–P14.6) — Complete | Completed full Pro Agent Execution Fabric runtime wiring across Core/Pro boundary (`ExecutionFabricHook`, `ProAgentExecutionFabric`, `dispatcher/runtime.ts`): P14.1 frozen `TaskContractV1` admission, legacy adaptation, role-policy & child non-escalation; P14.2 explicit runtime state/stop-reason tracking, hard turn/tool-call/token/wall-time/output-byte budgets, SQLite checkpoints, tool idempotency & replay safety guards, sanitized execution events; P14.3 constrained local plan revisions and bounded Dispatcher-mediated child delegation blocking direct peer bypass; P14.4 tenant-isolated bounded context assembly (`agent_context_entries`), SHA-256 `artifact_ref` propagation, opt-in `long_term` governance, and prompt injection into `GenericAgentAdapter`; P14.5 mandatory deterministic pre-success result verification, independent evaluator support blocking self-evaluation, 8-category failure classification, bounded retry/alternate-Agent/human-escalation recovery planning, and strict isolation from historical quality metrics; P14.6 read-only Agent Catalog & Runs REST APIs (`/api/agents/catalog`, `/api/agents/runs`, `/api/agents/runs/:runId`) with remote Gateway tenant ACL and bilingual (EN/ZH) Dashboard Agents observability view linking to P13 Trace Timelines and Quality Reports. Promoted all 7 P14 test suites into `SECURITY_TEST_FILES` (65 files) | `npm run typecheck`, `npm run build`, `node --test scripts/run-tests.test.mjs` (12/12), `node scripts/run-tests.mjs --security` (65 files: 458 passed, 1 macOS-only skipped, 0 failed), full `node scripts/run-tests.mjs` (105 files: 661 passed, 2 macOS-only skipped, 0 failed), and `git diff --check` passed | No live VPS or `mac-m5` deployment performed; P15 Workflow Platform Core remains Next |
 | 2026-12-20 | P13.8 Generic Node Deployment Platform (P13.8.2–P13.8.8) — Complete | Implemented callback-scoped secret resolver (`DefaultDeploymentSecretResolver`), strict non-shell SSH driver (`SubprocessSshDeploymentDriver`), authenticated KDK Agent channel (`FederationKdkAgentDeploymentChannel`), unified `DeploymentCore` lifecycle with exact-commit verification, automatic rollback and secret-safe audit records, standard `linux_systemd`/`macos_launchd`/`container_runtime` adapters excluding `purpose: development`/`mac-m5`, generic `GenericLegacyMigrationManager` (`inspect`/`plan`/`apply`/`rollback`), tenant-scoped versioned `DeploymentStrategyStore` with approval fingerprints and non-shell hook allowlist, `DeploymentLockManager` with stale-lock recovery and `DeploymentRolloutController` with `stable`/`canary` channels and fail-stop, dynamic `--registry`/`--profiles` resolution in `scripts/deploy/push-release.mjs`, and promoted all 5 P13.8 test suites into `SECURITY_TEST_FILES` | `npm run typecheck`, `npm run build`, `scripts/deploy/*.test.mjs` + `scripts/run-tests.test.mjs` (67/67 passed), `npm run test:security` (58 files: 429 passed, 1 skipped, 0 failed), full `npm test` (93 files: 620 passed, 2 skipped, 0 failed), and `git diff --check` passed | Live four-VPS rollout (Prototype G) intentionally not executed without separate operator authorization (Rule 8); Windows deployment adapter/testing remains deferred with P13.1 |
 | 2026-12-20 | P13.9 Multi-Edition Core Contracts and Artifact Delivery — Complete | Completed P13.9.1–P13.9.6 acceptance coverage (`POST /api/tasks/:id/reject` platform-operator enforcement, `mac-m5` vs deployable `macos_launchd` isolation), promoted all 9 P13.9 security/architecture/federation test suites into `SECURITY_TEST_FILES` (53 allowlisted files) | `npm run typecheck`, `npm run build`, `scripts/run-tests.test.mjs`, `npm run test:security` (53 files), full `npm test`, and `git diff --check` passed | Final three-edition multi-entry builds, dependency pruning, MCP tool-set slimming and Hub Dashboard Node Switcher intentionally belong to P17 |
