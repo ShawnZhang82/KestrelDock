@@ -52,7 +52,7 @@ const EXTENDED_WORKSPACE_TOOLS = new Set([
 ]);
 
 export function hasExtendedWorkspaceTools(role: RoleDefinition): boolean {
-  return role.tools.some((t) => EXTENDED_WORKSPACE_TOOLS.has(t));
+  return role.tools.some((t) => WORKSPACE_TOOL_NAMES.has(t));
 }
 
 function resolveConfinedPath(
@@ -126,9 +126,12 @@ export function buildWorkspaceToolDefinitions(
 ): ChatToolDefinition[] {
   const allowed = new Set(role.tools);
   const canWrite =
-    role.write_access === 'isolated_worktree' && workspace.isIsolatedWorktree;
+    (role.write_access === 'isolated_worktree' && workspace.isIsolatedWorktree) ||
+    role.write_access === 'workspace_direct';
   const canWriteArtifacts =
-    role.write_access === 'artifacts_only' || role.write_access === 'isolated_worktree';
+    role.write_access === 'artifacts_only' ||
+    role.write_access === 'workspace_direct' ||
+    role.write_access === 'isolated_worktree';
   const defs: ChatToolDefinition[] = [];
 
   if (allowed.has('read')) {
@@ -660,9 +663,12 @@ export async function executeWorkspaceTool(
 ): Promise<{ ok: boolean; text: string; durationMs: number; artifact?: ArtifactEntry }> {
   const start = Date.now();
   const canWrite =
-    ctx.role.write_access === 'isolated_worktree' && ctx.workspace.isIsolatedWorktree;
+    (ctx.role.write_access === 'isolated_worktree' && ctx.workspace.isIsolatedWorktree) ||
+    ctx.role.write_access === 'workspace_direct';
   const canWriteArtifacts =
-    ctx.role.write_access === 'artifacts_only' || ctx.role.write_access === 'isolated_worktree';
+    ctx.role.write_access === 'artifacts_only' ||
+    ctx.role.write_access === 'workspace_direct' ||
+    ctx.role.write_access === 'isolated_worktree';
 
   try {
     if (!ctx.role.tools.includes(toolName)) {

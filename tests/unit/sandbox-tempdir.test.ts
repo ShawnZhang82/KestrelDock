@@ -95,6 +95,13 @@ describe('Worker sandbox temporary directories', () => {
       assert.equal(wrapped.env.TEMP, '/tmp');
       assert.ok(wrapped.sandboxType.includes('network_none'));
       assert.ok(wrapped.args.some((arg, index) => arg === '--tmpfs' && wrapped.args[index + 1] === '/tmp'));
+
+      const wrappedLoopback = await provider.wrapCommand('node', ['--version'], {
+        ...options(workdir, runDir),
+        allowLoopbackPort: 8080,
+      });
+      assert.ok(wrappedLoopback.sandboxType.includes('loopback_local_backend'));
+      assert.equal(wrappedLoopback.args.includes('--unshare-net'), false);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

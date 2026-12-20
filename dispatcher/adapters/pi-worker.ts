@@ -273,10 +273,25 @@ export class PiWorkerAdapter implements WorkerAdapter {
 
     piArgs.push('--system-prompt', frozen.systemPrompt, '-p', frozen.userPrompt);
 
+    let allowLoopbackPort: number | undefined;
+    if (ctx.backend.isLocal) {
+      try {
+        const parsed = new URL(ctx.backend.baseUrl);
+        if (parsed.port) {
+          allowLoopbackPort = Number.parseInt(parsed.port, 10);
+        } else {
+          allowLoopbackPort = parsed.protocol === 'https:' ? 443 : 80;
+        }
+      } catch {
+        allowLoopbackPort = undefined;
+      }
+    }
+
     const wrapped = await ctx.platform.sandbox.wrapCommand(this.piBinary, piArgs, {
       profile: ctx.role.sandbox_profile,
       workdir: ctx.workspace.workdir,
       runDir: ctx.runDir,
+      ...(allowLoopbackPort ? { allowLoopbackPort } : {}),
       env: {
         PI_OFFLINE: '1',
         PI_CODING_AGENT_DIR: agentDir,

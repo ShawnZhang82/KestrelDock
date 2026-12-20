@@ -9,6 +9,7 @@ import {
   prepareAuthorizedDeploymentTargets,
   runOpsDeployPreflight,
   runOpsDeployRelease,
+  runOpsNodeHealth,
   runOpsNodeMigration,
   type OpsDeploymentAuthorization,
 } from '../../dispatcher/adapters/ops-deployment-tools.js';
@@ -160,5 +161,16 @@ test('legacy node migration is disabled and performs no remote transport operati
     await assert.rejects(runOpsNodeMigration(f.repo, 'migration', f.state, { node_id: 'test-node', mode: 'plan' }, undefined, f.authorization), /migration is disabled/);
     assert.equal(f.provider?.calls.length, 0);
     assert.equal(f.probes, 0);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('ops_node_health probes registered nodes and reports online status without shell execution', async () => {
+  const f = fixture();
+  try {
+    const res = await runOpsNodeHealth(f.repo, 'health-check', f.state, {}, undefined, f.authorization);
+    assert.equal(res.ok, true);
+    assert.equal(f.probes, 1);
+    assert.equal((res.stats as { online_count?: number }).online_count, 1);
+    assert.equal((res.stats as { total_count?: number }).total_count, 1);
   } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });

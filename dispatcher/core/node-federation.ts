@@ -755,7 +755,11 @@ export class NodeFederationManager {
         `Role '${role.id}' enforces data_policy='local_only' and cannot be dispatched to node '${node.id}' (trust_zone='${node.trust_zone}').`,
       );
     }
-    if (node.readonly_only && role.write_access === 'isolated_worktree') {
+    if (
+      node.readonly_only &&
+      (role.write_access === 'isolated_worktree' ||
+        (role.write_access === 'workspace_direct' && role.adapter !== 'tool_worker'))
+    ) {
       throw new PolicyViolationError(
         'readonly_node_violation',
         `Compute node '${node.id}' is configured as readonly_only and cannot run write role '${role.id}'.`,

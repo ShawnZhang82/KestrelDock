@@ -9,12 +9,12 @@ pre_pipeline:
 soul: SOUL.md
 skill_mode: explicit_only
 skills: []
-tools: [read]
+tools: [read, ls, find, grep, office_read, office_create_xlsx]
 sandbox_profile: readonly_local_only
 write_access: artifacts_only
-permission_tier: read
+permission_tier: write
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1
-timeout_seconds: 300
-max_turns: 4
+timeout_seconds: 600
+max_turns: 10

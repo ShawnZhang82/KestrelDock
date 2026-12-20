@@ -15,7 +15,7 @@ import { detectDeviceInfo } from '../core/device-identity.js';
 import { assertShellCommandPermission, assertToolPermission, PolicyViolationError } from '../core/policy.js';
 import { redactSensitiveJson, redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
-import { runOpsDeployPreflight, runOpsDeployRelease, runOpsNodeInventory, runOpsNodeMigration, type OpsDeploymentAuthorization } from './ops-deployment-tools.js';
+import { runOpsDeployPreflight, runOpsDeployRelease, runOpsNodeHealth, runOpsNodeInventory, runOpsNodeMigration, type OpsDeploymentAuthorization } from './ops-deployment-tools.js';
 import type {
   ArtifactEntry,
   PermissionTier,
@@ -518,6 +518,9 @@ export async function runDeterministicTool(
         options.stateStore,
         options.customToolsDir,
       );
+
+    case 'ops_node_health':
+      return runOpsNodeHealth(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal, options.deploymentAuthorization);
 
     case 'ops_node_inventory':
       return runOpsNodeInventory(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal, options.deploymentAuthorization);
@@ -1573,6 +1576,7 @@ export class ToolWorkerAdapter implements WorkerAdapter {
         task: ctx.request.task,
         permissionTier,
         customToolsDir: this.customToolsDir,
+        deploymentAuthorization: ctx.deploymentAuthorization,
         signal: ctx.signal,
       });
     } catch (error) {

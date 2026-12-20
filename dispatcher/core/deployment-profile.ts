@@ -53,9 +53,8 @@ export const DeploymentProfileV1Schema = z.object({
   if (new Set(profile.secret_refs.map((item) => item.purpose)).size !== profile.secret_refs.length) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['secret_refs'], message: 'Secret reference purposes must be unique.' });
   }
-  if (profile.node_id === 'mac-m5'
-    && (profile.deploy_enabled || profile.purpose !== 'development' || profile.channel !== 'development')) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['deploy_enabled'], message: 'mac-m5 is permanently restricted to development with deployment disabled.' });
+  if (profile.purpose === 'development' && profile.deploy_enabled) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['deploy_enabled'], message: 'Development-purpose nodes must keep deployment disabled.' });
   }
   if (profile.adapter === 'linux_systemd' && profile.platform.os !== 'linux') {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['adapter'], message: 'Linux systemd adapter requires a Linux node.' });

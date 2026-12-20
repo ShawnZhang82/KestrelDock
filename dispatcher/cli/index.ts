@@ -1314,13 +1314,41 @@ async function main(): Promise<void> {
       case 'pair': {
         const authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
         const readOnly = boolFlag(parsed.flags, 'read-only') || boolFlag(parsed.flags, 'readonly');
+        const platformOperator = boolFlag(parsed.flags, 'operator') || boolFlag(parsed.flags, 'platform-operator');
         const ttl = strFlag(parsed.flags, 'ttl') ? Number(strFlag(parsed.flags, 'ttl')) : 120;
-        const issued = authStore.createPairingCode({ readOnly, ttlSeconds: ttl });
+        const issued = authStore.createPairingCode({ readOnly, platformOperator, ttlSeconds: ttl });
         if (asJson) {
           console.log(JSON.stringify(issued, null, 2));
         } else {
-          console.log(`Pairing Code (${issued.read_only ? 'READ-ONLY' : 'FULL'}): ${issued.code}`);
+          const scopeLabel = issued.read_only
+            ? 'READ-ONLY'
+            : issued.platform_operator
+              ? 'FULL / PLATFORM-OPERATOR'
+              : 'FULL';
+          console.log(`Pairing Code (${scopeLabel}): ${issued.code}`);
           console.log(`Expires at: ${issued.expires_at} (${issued.ttl_seconds}s)`);
+        }
+        break;
+      }
+      case 'gateway': {
+        const authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
+        const sub = parsed.positionals[0] ?? 'status';
+        if (sub === 'tenancy') {
+          const target = parsed.positionals[1]?.trim().toLowerCase().replace(/-/g, '_');
+          if (target === 'single_owner' || target === 'multi_tenant') {
+            const mode = authStore.setTenancyMode(target);
+            console.log(asJson ? JSON.stringify({ tenancy_mode: mode }, null, 2) : `Gateway tenancy mode set to: ${mode}`);
+          } else {
+            const mode = authStore.getTenancyMode();
+            console.log(asJson ? JSON.stringify({ tenancy_mode: mode }, null, 2) : `Gateway tenancy mode: ${mode}`);
+          }
+        } else {
+          const info = {
+            node_id: authStore.getNodeId(),
+            tenancy_mode: authStore.getTenancyMode(),
+            oauth_clients: authStore.listOAuthClients().length,
+          };
+          console.log(asJson ? JSON.stringify(info, null, 2) : `Node: ${info.node_id}\nTenancy Mode: ${info.tenancy_mode}\nOAuth Clients: ${info.oauth_clients}`);
         }
         break;
       }
@@ -1351,14 +1379,22 @@ async function main(): Promise<void> {
         if (action === 'create' || action === 'add') {
           const name = strFlag(parsed.flags, 'name') ?? parsed.positionals[1] ?? 'gemini-web';
           const readOnly = boolFlag(parsed.flags, 'read-only') || boolFlag(parsed.flags, 'readonly');
-          const created = authStore.createOAuthClient({ name, readOnly });
+          const platformOperator = boolFlag(parsed.flags, 'platform-operator') || boolFlag(parsed.flags, 'operator');
+          const tenantId = strFlag(parsed.flags, 'tenant');
+          const created = authStore.createOAuthClient({ name, readOnly, tenantId, platformOperator });
           if (asJson) {
             console.log(JSON.stringify(created, null, 2));
           } else {
-            console.log(`OAuth Client Created (${created.read_only ? 'READ-ONLY' : 'FULL'}):`);
+            const modeLabel = created.read_only
+              ? 'READ-ONLY'
+              : created.platform_operator
+                ? 'FULL / PLATFORM-OPERATOR'
+                : 'FULL';
+            console.log(`OAuth Client Created (${modeLabel}):`);
             console.log(`  Name:          ${created.name}`);
             console.log(`  Client ID:     ${created.client_id}`);
             console.log(`  Client Secret: ${created.client_secret}`);
+            console.log(`  Tenant Scope:  ${created.tenant_id ?? 'platform-wide (operator)'}`);
             console.log(`  (Save Client Secret now — only its SHA-256 hash is persisted.)`);
           }
         } else if (action === 'revoke' || action === 'remove' || action === 'rm') {

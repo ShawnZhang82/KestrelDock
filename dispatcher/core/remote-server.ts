@@ -44,9 +44,12 @@ function getBuildGitCommit(): string | null {
   }
 }
 
+export type GatewayTenancyMode = 'single_owner' | 'multi_tenant';
+
 export interface StoredPairingCode {
   code_hash: string;
   read_only: boolean;
+  platform_operator?: boolean;
   created_at: string;
   expires_at: string;
   used: boolean;
@@ -57,6 +60,7 @@ export interface StoredAccessToken {
   refresh_hash?: string;
   client_id: string;
   tenant_id?: string | null;
+  platform_operator?: boolean;
   read_only: boolean;
   created_at: string;
   expires_at: string;
@@ -67,7 +71,8 @@ export interface StoredOAuthClient {
   client_id: string;
   client_secret_hash: string;
   name: string;
-  tenant_id?: string;
+  tenant_id?: string | null;
+  platform_operator?: boolean;
   read_only: boolean;
   created_at: string;
 }
@@ -77,6 +82,7 @@ interface GatewayYamlFile {
   node_id: string;
   device_fingerprint?: string;
   master_token: string;
+  tenancy_mode?: GatewayTenancyMode;
   public_url?: string;
   allowed_workspaces?: string[];
   pairing_codes?: StoredPairingCode[];
@@ -206,6 +212,10 @@ export class GatewayAuthStore {
             typeof parsed.master_token === 'string' && parsed.master_token.length >= 16
               ? parsed.master_token
               : generateMasterToken(),
+          tenancy_mode:
+            parsed.tenancy_mode === 'single_owner' || parsed.tenancy_mode === 'multi_tenant'
+              ? parsed.tenancy_mode
+              : undefined,
           public_url: typeof parsed.public_url === 'string' ? parsed.public_url : undefined,
           allowed_workspaces: Array.isArray(parsed.allowed_workspaces)
             ? parsed.allowed_workspaces.filter((x): x is string => typeof x === 'string')
@@ -271,6 +281,7 @@ export class GatewayAuthStore {
       node_id: data.node_id,
       ...(data.device_fingerprint ? { device_fingerprint: data.device_fingerprint } : {}),
       master_token: data.master_token,
+      ...(data.tenancy_mode ? { tenancy_mode: data.tenancy_mode } : {}),
       ...(data.public_url ? { public_url: data.public_url } : {}),
       ...(data.allowed_workspaces && data.allowed_workspaces.length > 0
         ? { allowed_workspaces: data.allowed_workspaces }
@@ -306,6 +317,20 @@ export class GatewayAuthStore {
     return this.ensureInitialized().node_id;
   }
 
+  public getTenancyMode(): GatewayTenancyMode {
+    const envMode = process.env['KESTRELDOCK_TENANCY_MODE']?.trim().toLowerCase();
+    if (envMode === 'single_owner' || envMode === 'multi_tenant') return envMode;
+    const configured = this.ensureInitialized().tenancy_mode;
+    return configured === 'single_owner' ? 'single_owner' : 'multi_tenant';
+  }
+
+  public setTenancyMode(mode: GatewayTenancyMode): GatewayTenancyMode {
+    const data = this.ensureInitialized();
+    data.tenancy_mode = mode;
+    this.writeSync(data);
+    return mode;
+  }
+
   public rotateMasterToken(): { master_token: string; node_id: string } {
     const data = this.ensureInitialized();
     data.master_token = generateMasterToken();
@@ -317,38 +342,48 @@ export class GatewayAuthStore {
 
   public createPairingCode(options: {
     readOnly?: boolean;
+    platformOperator?: boolean;
     ttlSeconds?: number;
-  } = {}): { code: string; read_only: boolean; expires_at: string; ttl_seconds: number } {
+  } = {}): { code: string; read_only: boolean; platform_operator: boolean; expires_at: string; ttl_seconds: number } {
     const data = this.ensureInitialized();
     const ttl = Math.min(Math.max(options.ttlSeconds ?? DEFAULT_PAIRING_TTL_SEC, 30), 600);
     const code = generatePairingCode();
     const now = Date.now();
     const expiresAt = new Date(now + ttl * 1000).toISOString();
+    const platformOperator = Boolean(options.platformOperator);
     data.pairing_codes = [
       ...(data.pairing_codes ?? []),
       {
         code_hash: sha256Hex(code),
         read_only: Boolean(options.readOnly),
+        ...(platformOperator ? { platform_operator: true } : {}),
         created_at: new Date(now).toISOString(),
         expires_at: expiresAt,
         used: false,
       },
     ];
     this.writeSync(data);
-    return { code, read_only: Boolean(options.readOnly), expires_at: expiresAt, ttl_seconds: ttl };
+    return {
+      code,
+      read_only: Boolean(options.readOnly),
+      platform_operator: platformOperator,
+      expires_at: expiresAt,
+      ttl_seconds: ttl,
+    };
   }
 
   public consumePairingCodeOrMaster(secret: string): {
     ok: boolean;
     readOnly: boolean;
+    platformOperator: boolean;
     method: 'master' | 'pairing_code' | 'none';
   } {
     const trimmed = secret.trim();
-    if (!trimmed) return { ok: false, readOnly: false, method: 'none' };
+    if (!trimmed) return { ok: false, readOnly: false, platformOperator: false, method: 'none' };
 
     const master = this.getEffectiveMasterToken();
     if (safeEqual(trimmed, master)) {
-      return { ok: true, readOnly: false, method: 'master' };
+      return { ok: true, readOnly: false, platformOperator: false, method: 'master' };
     }
 
     const normalized = normalizePairingCode(trimmed);
@@ -359,19 +394,37 @@ export class GatewayAuthStore {
       (p) => !p.used && Date.parse(p.expires_at) > now && safeEqual(p.code_hash, hash),
     );
     if (idx < 0) {
-      return { ok: false, readOnly: false, method: 'none' };
+      return { ok: false, readOnly: false, platformOperator: false, method: 'none' };
     }
     const entry = data.pairing_codes![idx]!;
     entry.used = true;
     this.writeSync(data);
-    return { ok: true, readOnly: entry.read_only, method: 'pairing_code' };
+    return {
+      ok: true,
+      readOnly: entry.read_only,
+      platformOperator: Boolean(entry.platform_operator),
+      method: 'pairing_code',
+    };
+  }
+
+  public isPlatformOperatorClient(clientId: string): boolean {
+    const id = clientId.trim();
+    if (!id || id === 'master' || id === 'explicit') return true;
+    const client = this.getOAuthClient(id);
+    if (client?.platform_operator) return true;
+    if (this.getTenancyMode() === 'single_owner' && !client?.tenant_id) {
+      return true;
+    }
+    return false;
   }
 
   public getTenantIdForClient(clientId: string): string | null {
     const id = clientId.trim();
     if (!id || id === 'master' || id === 'explicit') return null;
-    const configured = this.getOAuthClient(id)?.tenant_id;
-    if (configured) return configured;
+    const client = this.getOAuthClient(id);
+    if (client?.platform_operator) return null;
+    if (client?.tenant_id) return client.tenant_id;
+    if (this.getTenancyMode() === 'single_owner') return null;
     return 'tenant:' + id;
   }
 
@@ -379,6 +432,7 @@ export class GatewayAuthStore {
     clientId: string;
     readOnly: boolean;
     tenantId?: string | null;
+    platformOperator?: boolean;
   }): {
     access_token: string;
     refresh_token: string;
@@ -394,13 +448,21 @@ export class GatewayAuthStore {
     const now = Date.now();
     const expiresAt = new Date(now + ACCESS_TOKEN_TTL_SEC * 1000).toISOString();
     const refreshExpiresAt = new Date(now + REFRESH_TOKEN_TTL_SEC * 1000).toISOString();
+    const platformOperator =
+      params.platformOperator !== undefined
+        ? params.platformOperator
+        : this.isPlatformOperatorClient(params.clientId);
+    const resolvedTenantId = platformOperator
+      ? null
+      : (params.tenantId !== undefined ? params.tenantId : this.getTenantIdForClient(params.clientId));
     data.issued_tokens = [
       ...(data.issued_tokens ?? []),
       {
         token_hash: sha256Hex(accessToken),
         refresh_hash: sha256Hex(refreshToken),
         client_id: params.clientId,
-        tenant_id: params.tenantId !== undefined ? params.tenantId : this.getTenantIdForClient(params.clientId),
+        tenant_id: resolvedTenantId,
+        ...(platformOperator ? { platform_operator: true } : {}),
         read_only: params.readOnly,
         created_at: new Date(now).toISOString(),
         expires_at: expiresAt,
@@ -437,16 +499,28 @@ export class GatewayAuthStore {
     const old = data.issued_tokens![idx]!;
     data.issued_tokens!.splice(idx, 1);
     this.writeSync(data);
-    return this.issueAccessToken({ clientId: old.client_id, readOnly: old.read_only, tenantId: old.tenant_id ?? this.getTenantIdForClient(old.client_id) });
+    const platformOperator = Boolean(old.platform_operator) || this.isPlatformOperatorClient(old.client_id);
+    return this.issueAccessToken({
+      clientId: old.client_id,
+      readOnly: old.read_only,
+      platformOperator,
+      tenantId: platformOperator ? null : (old.tenant_id ?? this.getTenantIdForClient(old.client_id)),
+    });
   }
 
-  public verifyBearerToken(token: string): { valid: boolean; readOnly: boolean; clientId: string; tenantId: string | null } {
+  public verifyBearerToken(token: string): {
+    valid: boolean;
+    readOnly: boolean;
+    clientId: string;
+    tenantId: string | null;
+    platformOperator: boolean;
+  } {
     const trimmed = token.trim();
-    if (!trimmed) return { valid: false, readOnly: false, clientId: '', tenantId: null };
+    if (!trimmed) return { valid: false, readOnly: false, clientId: '', tenantId: null, platformOperator: false };
 
     const master = this.getEffectiveMasterToken();
     if (safeEqual(trimmed, master)) {
-      return { valid: true, readOnly: false, clientId: 'master', tenantId: null };
+      return { valid: true, readOnly: false, clientId: 'master', tenantId: null, platformOperator: true };
     }
 
     const hash = sha256Hex(trimmed);
@@ -455,19 +529,37 @@ export class GatewayAuthStore {
     const match = (data.issued_tokens ?? []).find(
       (t) => Date.parse(t.expires_at) > now && safeEqual(t.token_hash, hash),
     );
-    if (!match) return { valid: false, readOnly: false, clientId: '', tenantId: null };
-    return { valid: true, readOnly: match.read_only, clientId: match.client_id, tenantId: match.tenant_id ?? this.getTenantIdForClient(match.client_id) };
+    if (!match) return { valid: false, readOnly: false, clientId: '', tenantId: null, platformOperator: false };
+    const singleOwner = this.getTenancyMode() === 'single_owner';
+    const client = this.getOAuthClient(match.client_id);
+    const explicitlyPinnedTenant = Boolean(client?.tenant_id && !client.platform_operator);
+    const platformOperator =
+      Boolean(match.platform_operator) ||
+      Boolean(client?.platform_operator) ||
+      (singleOwner && !explicitlyPinnedTenant);
+    const tenantId = platformOperator
+      ? null
+      : (match.tenant_id ?? this.getTenantIdForClient(match.client_id));
+    return {
+      valid: true,
+      readOnly: match.read_only,
+      clientId: match.client_id,
+      tenantId,
+      platformOperator,
+    };
   }
 
   public createOAuthClient(options: {
     name?: string;
     readOnly?: boolean;
     tenantId?: string;
+    platformOperator?: boolean;
   } = {}): {
     client_id: string;
     client_secret: string;
     name: string;
-    tenant_id: string;
+    tenant_id: string | null;
+    platform_operator: boolean;
     read_only: boolean;
     created_at: string;
   } {
@@ -483,7 +575,10 @@ export class GatewayAuthStore {
     registerSecretForRedaction(clientSecret);
     const createdAt = new Date().toISOString();
     const readOnly = Boolean(options.readOnly);
-    const tenantId = options.tenantId ? normalizeTenantId(options.tenantId) : 'tenant:' + clientId;
+    const platformOperator = Boolean(options.platformOperator);
+    const tenantId = platformOperator
+      ? null
+      : (options.tenantId ? normalizeTenantId(options.tenantId) : 'tenant:' + clientId);
     data.oauth_clients = [
       ...(data.oauth_clients ?? []),
       {
@@ -491,6 +586,7 @@ export class GatewayAuthStore {
         client_secret_hash: sha256Hex(clientSecret),
         name: rawName,
         tenant_id: tenantId,
+        ...(platformOperator ? { platform_operator: true } : {}),
         read_only: readOnly,
         created_at: createdAt,
       },
@@ -501,6 +597,7 @@ export class GatewayAuthStore {
       client_secret: clientSecret,
       name: rawName,
       tenant_id: tenantId,
+      platform_operator: platformOperator,
       read_only: readOnly,
       created_at: createdAt,
     };
@@ -509,7 +606,8 @@ export class GatewayAuthStore {
   public listOAuthClients(): Array<{
     client_id: string;
     name: string;
-    tenant_id: string;
+    tenant_id: string | null;
+    platform_operator: boolean;
     read_only: boolean;
     created_at: string;
   }> {
@@ -517,7 +615,8 @@ export class GatewayAuthStore {
     return (data.oauth_clients ?? []).map((c) => ({
       client_id: c.client_id,
       name: c.name,
-      tenant_id: c.tenant_id ?? 'tenant:' + c.client_id,
+      tenant_id: c.platform_operator ? null : (c.tenant_id ?? 'tenant:' + c.client_id),
+      platform_operator: Boolean(c.platform_operator),
       read_only: c.read_only,
       created_at: c.created_at,
     }));
@@ -563,6 +662,7 @@ interface PendingAuthCode {
   redirectUri: string;
   codeChallenge: string;
   readOnly: boolean;
+  platformOperator?: boolean;
   expiresAt: number;
 }
 
@@ -821,19 +921,21 @@ export class KestrelDockRemoteServer {
     readOnly: boolean;
     clientId: string;
     tenantId: string | null;
+    platformOperator: boolean;
   } {
     const token = extractBearer(req);
-    if (!token) return { ok: false, readOnly: false, clientId: '', tenantId: null };
+    if (!token) return { ok: false, readOnly: false, clientId: '', tenantId: null, platformOperator: false };
     if (this.explicitToken && safeEqual(token, this.explicitToken)) {
-      return { ok: true, readOnly: this.readOnlyOnly, clientId: 'explicit', tenantId: null };
+      return { ok: true, readOnly: this.readOnlyOnly, clientId: 'explicit', tenantId: null, platformOperator: true };
     }
     const check = this.authStore.verifyBearerToken(token);
-    if (!check.valid) return { ok: false, readOnly: false, clientId: '', tenantId: null };
+    if (!check.valid) return { ok: false, readOnly: false, clientId: '', tenantId: null, platformOperator: false };
     return {
       ok: true,
       readOnly: this.readOnlyOnly || check.readOnly,
       clientId: check.clientId,
       tenantId: check.tenantId,
+      platformOperator: check.platformOperator,
     };
   }
 
@@ -900,7 +1002,7 @@ export class KestrelDockRemoteServer {
       capabilities: Object.keys(this.dispatcher.config.capabilityBindings),
       enabled_roles: enabledRoles.map((r) => r.id),
       readonly_roles: enabledRoles
-        .filter((r) => r.write_access !== 'isolated_worktree')
+        .filter((r) => r.write_access !== 'isolated_worktree' && (r.write_access !== 'workspace_direct' || r.adapter === 'tool_worker'))
         .map((r) => r.id),
       timestamp: new Date().toISOString(),
       storage_capacity: {
@@ -1128,6 +1230,9 @@ export class KestrelDockRemoteServer {
         }
 
         const code = randomBytes(24).toString('hex');
+        const grantOperator =
+          (authCheck.method === 'pairing_code' && authCheck.platformOperator) ||
+          Boolean(registeredOAuthClient?.platform_operator);
         this.pendingAuthCodes.set(code, {
           code,
           clientId,
@@ -1138,6 +1243,7 @@ export class KestrelDockRemoteServer {
             authCheck.readOnly ||
             clientSecretCheck.readOnly ||
             Boolean(registeredOAuthClient?.read_only),
+          ...(grantOperator ? { platformOperator: true } : {}),
           expiresAt: Date.now() + AUTH_CODE_TTL_SEC * 1000,
         });
 
@@ -1215,6 +1321,7 @@ export class KestrelDockRemoteServer {
           const issued = this.authStore.issueAccessToken({
             clientId: pending.clientId,
             readOnly: pending.readOnly,
+            ...(pending.platformOperator ? { platformOperator: true } : {}),
           });
           sendJson(res, 200, {
             access_token: issued.access_token,
@@ -1297,6 +1404,7 @@ export class KestrelDockRemoteServer {
         const issued = this.authStore.issueAccessToken({
           clientId: clientName,
           readOnly: this.readOnlyOnly || resCheck.readOnly,
+          ...(resCheck.platformOperator ? { platformOperator: true } : {}),
         });
         sendJson(res, 200, {
           node_id: this.nodeId,
@@ -1491,6 +1599,7 @@ export class KestrelDockRemoteServer {
             initiator: 'remote_mcp',
             initiatorId: delegatedPrincipal?.principal_id ?? auth.clientId,
             tenantId: delegatedPrincipal ? delegatedPrincipal.tenant_id : auth.tenantId,
+            ...(!delegatedPrincipal && auth.platformOperator ? { platformOperator: true } : {}),
             // These forwarding headers are diagnostic metadata only. The receiving
             // gateway authenticates the client from its bearer token and never grants
             // authority based on caller-supplied trace, workflow, parent or Agent IDs.

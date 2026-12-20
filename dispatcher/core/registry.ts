@@ -52,7 +52,7 @@ export const RoleEntrySchema = z.object({
   sandbox_profile: z
     .enum(['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net'])
     .default('readonly_local_only'),
-  write_access: z.enum(['none', 'artifacts_only', 'isolated_worktree']).default('none'),
+  write_access: z.enum(['none', 'artifacts_only', 'workspace_direct', 'isolated_worktree']).default('none'),
   permission_tier: z.enum(['read', 'write', 'execute', 'deploy', 'admin']).default('read'),
   allow_nested_subagents: z.boolean().default(false),
   idempotent: z.boolean().default(true),

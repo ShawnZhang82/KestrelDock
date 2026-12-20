@@ -308,7 +308,7 @@ export class KestrelDockWebServer {
       return null;
     }
     const platformWide = verified.tenantId === null
-      && (verified.clientId === 'master' || verified.clientId === 'explicit');
+      && (verified.platformOperator || verified.clientId === 'master' || verified.clientId === 'explicit');
     const tenantId = platformWide
       ? undefined
       : (verified.tenantId ?? this.authStore.getTenantIdForClient(verified.clientId) ?? undefined);
@@ -1667,7 +1667,7 @@ export class KestrelDockWebServer {
               (body['sandbox_profile'] as 'readonly_local_only' | 'workspace_test_no_net' | 'worktree_rw_no_net') ??
               'readonly_local_only',
             write_access:
-              (body['write_access'] as 'none' | 'artifacts_only' | 'isolated_worktree') ?? 'artifacts_only',
+              (body['write_access'] as 'none' | 'artifacts_only' | 'workspace_direct' | 'isolated_worktree') ?? 'artifacts_only',
             permission_tier:
               (body['permission_tier'] as 'read' | 'write' | 'execute' | 'deploy' | 'admin') ?? 'read',
             tools: Array.isArray(body['tools'])

@@ -10,12 +10,12 @@ soul: SOUL.md
 skill_mode: explicit_only
 skills:
   - roles/office/slide_designer/skills/presentation-design
-tools: [read, ls, find, office_read, office_create_pptx]
+tools: [read, ls, find, grep, office_read, office_create_pptx]
 sandbox_profile: readonly_local_only
 write_access: artifacts_only
 permission_tier: write
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1
-timeout_seconds: 300
+timeout_seconds: 600
 max_turns: 8

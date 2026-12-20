@@ -250,7 +250,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
     };
     assert.equal(capabilityProfile.verification_requested, true);
     assert.ok(capabilityProfile.declared.task_classes.some((item) => item.id === 'general/tool_runner' && item.source === 'role_registry'));
-    assert.equal(capabilityProfile.declared.data_access.permission_tier, 'admin');
+    assert.equal(capabilityProfile.declared.data_access.permission_tier, 'execute');
     assert.ok(capabilityProfile.declared.limits.max_turns > 0);
     assert.equal(capabilityProfile.verified.role.status, 'verified');
     assert.equal(capabilityProfile.verified.context_limits.status, 'not_required');

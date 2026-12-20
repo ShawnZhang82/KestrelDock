@@ -4,15 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { runDeterministicTool } from '../../dispatcher/adapters/tool-worker.js';
+import { hasExtendedWorkspaceTools } from '../../dispatcher/adapters/workspace-tools.js';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import {
   assertShellCommandPermission,
   assertToolPermission,
+  assertWorkspaceAllowed,
   DETERMINISTIC_TOOL_PERMISSIONS,
   PolicyViolationError,
   TOOL_PERMISSION_LEVELS,
   validateDispatchRequest,
 } from '../../dispatcher/core/policy.js';
+import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
 import { RoleEntrySchema, RoleRegistry } from '../../dispatcher/core/registry.js';
 import type { StateStore } from '../../dispatcher/core/state-store.js';
 import type { PermissionTier } from '../../dispatcher/core/types.js';
@@ -45,8 +48,9 @@ describe('P10.2 permission tiers', () => {
     assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.fs_read, 'read');
     assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.fs_write, 'write');
     assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.shell_exec, 'execute');
-    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.custom_tool_run, 'deploy');
-    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.custom_tool_delete, 'admin');
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.custom_tool_run, 'execute');
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.custom_tool_delete, 'execute');
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.ops_node_health, 'read');
     assert.equal(DETERMINISTIC_TOOL_PERMISSIONS.office_create_docx, 'write');
   });
 
@@ -122,6 +126,11 @@ describe('P10.2 permission tiers', () => {
     );
     assert.equal(assertShellCommandPermission('git push origin main', 'execute', 'execution'), 'execute');
     assert.equal(assertShellCommandPermission('npm run build', 'execute', 'execution'), 'execute');
+    // Local dev commands must NOT be falsely escalated to deploy/admin
+    assert.equal(assertShellCommandPermission('curl -X POST http://127.0.0.1:8790/health', 'execute', 'execution'), 'execute');
+    assert.equal(assertShellCommandPermission('docker compose up -d', 'execute', 'execution'), 'execute');
+    assert.equal(assertShellCommandPermission('node scripts/check-release-notes.mjs', 'execute', 'execution'), 'execute');
+    assert.equal(assertShellCommandPermission('systemctl --user restart kdk-serve.service', 'execute', 'execution'), 'execute');
   });
 
   it('requires admin for host/service/package management and permits it only to admin', () => {
@@ -142,7 +151,7 @@ describe('P10.2 permission tiers', () => {
         workdir: PROJECT_ROOT,
         runId: 'permission-custom-script-test',
         stateStore: {} as StateStore,
-        permissionTier: 'execute',
+        permissionTier: 'write',
         customToolsDir: path.join(PROJECT_ROOT, '.kestreldock', 'custom-tools'),
         toolArgs: { name: 'arbitrary_script' },
       }),
@@ -209,11 +218,11 @@ const BUILTIN_ROLE_PERMISSION_MATRIX = [
   { file: 'roles/coding/scout/role.yaml', name: 'scout', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
   { file: 'roles/coding/tester/role.yaml', name: 'tester', permission_tier: 'execute', sandbox_profile: 'workspace_test_no_net', write_access: 'artifacts_only', data_policy: 'local_only' },
   { file: 'roles/coding/writer/role.yaml', name: 'writer', permission_tier: 'execute', sandbox_profile: 'worktree_rw_no_net', write_access: 'isolated_worktree', data_policy: 'local_only' },
-  { file: 'roles/copywriting/copy_editor/role.yaml', name: 'copy_editor', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
-  { file: 'roles/copywriting/drafter/role.yaml', name: 'drafter', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
-  { file: 'roles/data-analysis/analyst/role.yaml', name: 'analyst', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/copywriting/copy_editor/role.yaml', name: 'copy_editor', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/copywriting/drafter/role.yaml', name: 'drafter', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/data-analysis/analyst/role.yaml', name: 'analyst', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
   { file: 'roles/general/researcher/role.yaml', name: 'researcher', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
-  { file: 'roles/general/tool_runner/role.yaml', name: 'tool_runner', permission_tier: 'execute', sandbox_profile: 'worktree_rw_no_net', write_access: 'isolated_worktree', data_policy: 'local_only' },
+  { file: 'roles/general/tool_runner/role.yaml', name: 'tool_runner', permission_tier: 'execute', sandbox_profile: 'worktree_rw_no_net', write_access: 'workspace_direct', data_policy: 'local_only' },
   { file: 'roles/general/ui_inspector/role.yaml', name: 'ui_inspector', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
   { file: 'roles/office/doc_assistant/role.yaml', name: 'doc_assistant', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
   { file: 'roles/office/gworkspace_assistant/role.yaml', name: 'gworkspace_assistant', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'cloud_allowed' },
@@ -267,28 +276,111 @@ describe('built-in role permission governance', () => {
     }
   });
 
-  it('keeps the general tool runner execute-only and withholds deploy/admin custom-tool actions', () => {
+  it('keeps the general tool runner execute-tier with direct workspace confinement and full custom-tool lifecycle', () => {
     const role = registry.get('general/tool_runner');
     assert.ok(role);
     assert.equal(role.permission_tier, 'execute');
     assert.equal(role.sandbox_profile, 'worktree_rw_no_net');
-    assert.equal(role.write_access, 'isolated_worktree');
+    assert.equal(role.write_access, 'workspace_direct');
     assert.equal(role.data_policy, 'local_only');
     assert.ok(role.tools.includes('custom_tool_list'));
     assert.ok(role.tools.includes('custom_tool_create'));
-    assert.ok(!role.tools.includes('custom_tool_run'));
-    assert.ok(!role.tools.includes('custom_tool_delete'));
-    assert.throws(() => assertToolPermission('custom_tool_run', 'execute', 'dispatch_admission'), expectPolicyCode('permission_denied'));
-    assert.throws(() => assertToolPermission('custom_tool_delete', 'execute', 'dispatch_admission'), expectPolicyCode('permission_denied'));
+    assert.ok(role.tools.includes('custom_tool_run'));
+    assert.ok(role.tools.includes('custom_tool_delete'));
+    assert.equal(assertToolPermission('custom_tool_run', 'execute', 'dispatch_admission'), 'execute');
+    assert.equal(assertToolPermission('custom_tool_delete', 'execute', 'dispatch_admission'), 'execute');
+    assert.throws(() => assertToolPermission('custom_tool_run', 'write', 'dispatch_admission'), expectPolicyCode('permission_denied'));
+    assert.throws(() => assertToolPermission('ops_deploy_release', 'execute', 'dispatch_admission'), expectPolicyCode('permission_denied'));
   });
 
-  it('keeps all fixed-purpose fleet operations at the deploy tier', () => {
+  it('keeps fixed-purpose fleet deployment operations at deploy tier and health probes at read tier', () => {
     const role = registry.get('ops/deployer');
     assert.ok(role);
     assert.equal(role.permission_tier, 'deploy');
-    for (const toolName of ['ops_node_inventory', 'ops_deploy_preflight', 'ops_node_migrate_layout', 'ops_deploy_release']) {
+    assert.equal(DETERMINISTIC_TOOL_PERMISSIONS['ops_node_health'], 'read');
+    assert.equal(assertToolPermission('ops_node_health', role.permission_tier, 'dispatch_admission'), 'read');
+    for (const toolName of ['ops_node_inventory', 'ops_deploy_preflight', 'ops_deploy_release']) {
       assert.equal(DETERMINISTIC_TOOL_PERMISSIONS[toolName], 'deploy');
       assert.equal(assertToolPermission(toolName, role.permission_tier, 'dispatch_admission'), 'deploy');
+    }
+  });
+
+  it('permits business-data keys like model/base_url inside inputs.tool_args while blocking role overrides', () => {
+    const accepted = validateDispatchRequest(
+      {
+        role: 'tool_runner',
+        task: 'Create custom tool with model and base_url schema properties',
+        inputs: {
+          tool: 'custom_tool_create',
+          tool_args: {
+            name: 'api_checker',
+            description: 'Checks local API',
+            runtime: 'node',
+            code: 'console.log("ok");',
+            input_schema: {
+              type: 'object',
+              properties: {
+                model: { type: 'string' },
+                base_url: { type: 'string' },
+                tools: { type: 'array' },
+              },
+            },
+          },
+        },
+      },
+      toolRunner,
+      { defaultWorkspace: PROJECT_ROOT, maxWaitSeconds: 25 },
+    );
+    assert.equal(accepted.request.inputs?.tool, 'custom_tool_create');
+  });
+
+  it('exposes workspace tools for read-capable generic_agent roles and permits ~/.kestreldock/outputs when whitelisted', () => {
+    const researcher = registry.requireEnabled('researcher');
+    assert.equal(hasExtendedWorkspaceTools(researcher), true);
+    assert.equal(hasExtendedWorkspaceTools({ ...researcher, tools: ['read'] }), true);
+
+    const outputsDir = path.join(os.homedir(), '.kestreldock', 'outputs');
+    const gatewayFile = path.join(os.homedir(), '.kestreldock', 'gateway.yaml');
+    assert.doesNotThrow(() => assertWorkspaceAllowed(outputsDir, [outputsDir]));
+    assert.throws(
+      () => assertWorkspaceAllowed(gatewayFile, [path.join(os.homedir(), '.kestreldock')]),
+      expectPolicyCode('workspace_not_allowed'),
+    );
+  });
+
+  it('supports single_owner tenancy mode and platform_operator OAuth clients while preserving multi_tenant isolation', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-tenancy-mode-'));
+    try {
+      const store = new GatewayAuthStore(path.join(tmpDir, 'gateway.yaml'));
+      assert.equal(store.getTenancyMode(), 'multi_tenant');
+
+      const tenantClient = store.createOAuthClient({ name: 'team-x', tenantId: 'team-x' });
+      const opClient = store.createOAuthClient({ name: 'my-gemini', platformOperator: true });
+      assert.equal(tenantClient.tenant_id, 'tenant:team-x');
+      assert.equal(tenantClient.platform_operator, false);
+      assert.equal(opClient.tenant_id, null);
+      assert.equal(opClient.platform_operator, true);
+
+      const tenantTok = store.issueAccessToken({ clientId: tenantClient.client_id, readOnly: false });
+      const opTok = store.issueAccessToken({ clientId: opClient.client_id, readOnly: false });
+      const vTenant = store.verifyBearerToken(tenantTok.access_token);
+      const vOp = store.verifyBearerToken(opTok.access_token);
+      assert.equal(vTenant.tenantId, 'tenant:team-x');
+      assert.equal(vTenant.platformOperator, false);
+      assert.equal(vOp.tenantId, null);
+      assert.equal(vOp.platformOperator, true);
+
+      // Switching gateway to single_owner grants platform operator scope to non-tenant-pinned clients
+      store.setTenancyMode('single_owner');
+      assert.equal(store.getTenancyMode(), 'single_owner');
+      const dcrTok = store.issueAccessToken({ clientId: 'kdk_client_dcr_test', readOnly: false });
+      const vDcr = store.verifyBearerToken(dcrTok.access_token);
+      assert.equal(vDcr.tenantId, null);
+      assert.equal(vDcr.platformOperator, true);
+      // Explicitly tenant-pinned client stays isolated even in single_owner mode
+      assert.equal(store.verifyBearerToken(tenantTok.access_token).tenantId, 'tenant:team-x');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

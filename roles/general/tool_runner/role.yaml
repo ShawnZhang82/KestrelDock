@@ -1,5 +1,5 @@
 name: tool_runner
-description: "Universal zero-model local execution worker: filesystem (fs_list/read/find/write/edit/mkdir), terminal shell (shell_exec), environment probe (sys_info), repo/search/RAG, OOXML office, and isolated reusable local custom tools (custom_tool_list/create); custom tool execution and deletion are intentionally excluded from this execute-tier role."
+description: "Universal zero-model local execution worker: filesystem (fs_list/read/find/write/edit/mkdir), terminal shell (shell_exec), environment probe (sys_info), repo/search/RAG, OOXML office, and reusable local custom tools (custom_tool_list/create/run/delete) directly confined to allowed workspaces."
 enabled: true
 adapter: tool_worker
 capability: null
@@ -26,12 +26,14 @@ tools:
   - sys_info
   - custom_tool_list
   - custom_tool_create
+  - custom_tool_run
+  - custom_tool_delete
 sandbox_profile: worktree_rw_no_net
-write_access: isolated_worktree
+write_access: workspace_direct
 permission_tier: execute
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1
-timeout_seconds: 120
+timeout_seconds: 600
 max_turns: 1
 result_schema: schemas/tool-runner-result.json

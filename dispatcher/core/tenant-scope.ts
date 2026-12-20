@@ -26,7 +26,10 @@ export function getAuditTenantId(context: Partial<TaskAuditContext> | null | und
 
 export function isPrivilegedArtifactPrincipal(context: Partial<TaskAuditContext> | null | undefined): boolean {
   if (!context) return true;
-  if (context.tenantId === null && (!context.initiatorId || PRIVILEGED_PRINCIPALS.has(context.initiatorId))) {
+  if (
+    context.tenantId === null &&
+    (context.platformOperator === true || !context.initiatorId || PRIVILEGED_PRINCIPALS.has(context.initiatorId))
+  ) {
     return true;
   }
   return false;

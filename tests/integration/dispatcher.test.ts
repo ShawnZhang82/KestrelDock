@@ -287,7 +287,7 @@ describe('KestrelDockDispatcher integration', () => {
     assert.equal(toolActionStarted?.payload['tool'], 'repo_snapshot');
     assert.equal(toolActionCompleted?.payload['tool'], 'repo_snapshot');
     assert.equal(toolActionCompleted?.payload['ok'], true);
-    assert.equal(toolActionCompleted?.payload['permissionTier'], 'admin');
+    assert.equal(toolActionCompleted?.payload['permissionTier'], 'execute');
     assert.ok(!JSON.stringify(toolActionStarted?.payload).includes('tool_args'));
     assert.equal(new Set(auditEvents.map((event) => event.id)).size, auditEvents.length);
     assert.ok(auditEvents.every((event, index) => index === 0 || event.id > auditEvents[index - 1]!.id));

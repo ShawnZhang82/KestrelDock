@@ -5668,7 +5668,7 @@ export function renderDashboardHtml(): string {
         mkField(t('lblSandboxProfile'), sbSel);
 
         const waSel = el('select', {});
-        for (const w of ['none', 'artifacts_only', 'isolated_worktree']) {
+        for (const w of ['none', 'artifacts_only', 'workspace_direct', 'isolated_worktree']) {
           waSel.appendChild(el('option', { value: w }, w));
         }
         waSel.value = role ? role.write_access : 'artifacts_only';

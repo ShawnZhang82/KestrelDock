@@ -569,8 +569,10 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     };
     const teamARunId = 'run_web_rest_team_a_assets';
     const teamBRunId = 'run_web_rest_team_b_assets';
-    await seedTenantAssetRun(teamARunId, teamA.tenant_id);
-    await seedTenantAssetRun(teamBRunId, teamB.tenant_id);
+    assert.ok(teamA.tenant_id);
+    assert.ok(teamB.tenant_id);
+    await seedTenantAssetRun(teamARunId, teamA.tenant_id!);
+    await seedTenantAssetRun(teamBRunId, teamB.tenant_id!);
 
     const web = new KestrelDockWebServer(dispatcher!, {
       host: '127.0.0.1', port: 0, allowRemote: true,

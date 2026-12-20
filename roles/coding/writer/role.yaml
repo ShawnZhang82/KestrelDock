@@ -8,7 +8,7 @@ data_policy: local_only
 soul: SOUL.md
 skill_mode: explicit_only
 skills: []
-tools: [read, grep, find, edit, write, bash]
+tools: [read, grep, find, ls, edit, write, bash]
 post_pipeline:
   - tool: patch_scope_check
   - tool: project_lint_and_test
@@ -18,6 +18,6 @@ permission_tier: execute
 allow_nested_subagents: false
 idempotent: false
 max_retries: 0
-timeout_seconds: 600
+timeout_seconds: 900
 max_turns: 18
 result_schema: schemas/writer-result.json

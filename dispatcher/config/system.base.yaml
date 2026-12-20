@@ -27,10 +27,14 @@ tool_command_profiles:
     allow_auto_detect: true
     commands:
       node_npm_test: ["npm", "test"]
+      node_pnpm_test: ["pnpm", "test"]
       node_test_runner: ["node", "--test"]
+      node_vitest: ["npx", "vitest", "run"]
+      node_jest: ["npx", "jest"]
       python_pytest: ["pytest", "-q"]
       go_test: ["go", "test", "./..."]
       rust_cargo_test: ["cargo", "test"]
+      make_test: ["make", "test"]
 
 concurrency:
   max_queue_size: 32

@@ -169,7 +169,7 @@ export function buildMcpToolDefinitions(
     .map((g) => {
       const roles = dispatcher.registry
         .listAll({ group: g.id, enabledOnly: true })
-        .filter((r) => !options.readOnly || r.write_access !== 'isolated_worktree')
+        .filter((r) => !options.readOnly || (r.write_access !== 'isolated_worktree' && (r.write_access !== 'workspace_direct' || r.adapter === 'tool_worker')))
         .map((r) => r.name);
       return `${g.id}:[${roles.join(',')}]`;
     })
@@ -1105,7 +1105,7 @@ export function createKestrelDockMcpServer(
               source: g.source,
               roles: dispatcher.registry
                 .listAll({ group: g.id, enabledOnly: !includeDisabled })
-                .filter((r) => !options.readOnly || r.write_access !== 'isolated_worktree')
+                .filter((r) => !options.readOnly || (r.write_access !== 'isolated_worktree' && (r.write_access !== 'workspace_direct' || r.adapter === 'tool_worker')))
                 .map((r) => {
                   const layers = splitRoleDefinition(r, dispatcher.config.capabilityBindings, editionProfile);
                   return {

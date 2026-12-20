@@ -31,11 +31,12 @@ export const DETERMINISTIC_TOOL_PERMISSIONS: Readonly<Record<string, PermissionT
   fs_mkdir: 'write',
   custom_tool_create: 'write',
   shell_exec: 'execute',
-  // Custom scripts are opaque executable code; require deploy-level trust because their
-  // side effects cannot be inferred from the tool name or safely inspected here.
-  custom_tool_run: 'deploy',
-  custom_tool_delete: 'admin',
+  // Custom scripts are syntax-checked, output-redacted, and bounded like shell_exec;
+  // execute-tier roles manage the full create -> run -> delete lifecycle consistently.
+  custom_tool_run: 'execute',
+  custom_tool_delete: 'execute',
   // Network operations are fixed-purpose tools; no arbitrary shell or SSH command is exposed.
+  ops_node_health: 'read',
   ops_node_inventory: 'deploy',
   ops_deploy_preflight: 'deploy',
   ops_node_migrate_layout: 'deploy',
@@ -70,7 +71,8 @@ export function assertToolPermission(
 const ADMIN_SHELL_PATTERNS: RegExp[] = [
   /\b(?:sudo|su)(?:\s|$)/i,
   /\b(?:apt|apt-get)\s+(?:install|remove|purge|upgrade|full-upgrade)\b/i,
-  /\bsystemctl\s+(?:start|stop|restart|reload|enable|disable|mask|unmask)\b/i,
+  // Block system-wide service control at execute/deploy tiers while permitting user-level `systemctl --user`.
+  /\bsystemctl\s+(?!--user\b)(?:-[^\s]+\s+)*(?:start|stop|restart|reload|enable|disable|mask|unmask)\b/i,
   /\b(?:useradd|usermod|userdel|passwd)\b/i,
   /\b(?:mount|umount)\b/i,
   /\b(?:ufw|iptables|ip6tables|nft)\b/i,
@@ -81,19 +83,29 @@ const DEPLOY_SHELL_PATTERNS: RegExp[] = [
   /\b(?:npm|pnpm|yarn)\b[^;&|]*\b(?:deploy|release|publish|ship)\b/i,
   /\bvercel(?:\s|$)/i,
   /\b(?:netlify|wrangler|fly|railway)\b[^;&|]*\b(?:deploy|publish|release|up)\b/i,
-  /\b(?:bash|sh|zsh|node|python(?:3)?|ruby|perl)\b[^;&|]*\b(?:deploy|release|publish|production)\b/i,
+  /\b(?:bash|sh|zsh|node|python(?:3)?|ruby|perl)\s+(?:-[^\s]+\s+)*(?:[^\s;&|]*\/)?(?:deploy|release|publish)(?:[-_.][^\s;&|]*)?(?:\s|$)/i,
   /\b(?:make|just|task)\s+(?:deploy|release|publish)\b/i,
   /\bkubectl\b[^;&|]*\b(?:create|apply|replace|delete|rollout)\b/i,
   /\bhelm\b[^;&|]*\b(?:upgrade|install|uninstall)\b/i,
   /\bterraform\b[^;&|]*\b(?:apply|destroy)\b/i,
   /\bpulumi\b[^;&|]*\b(?:up|destroy)\b/i,
-  /\bdocker\b[^;&|]*\b(?:push|compose\s+up)\b/i,
+  /\bdocker\b[^;&|]*\bpush\b/i,
   /\bgh\s+release\s+(?:create|upload)\b/i,
   /\bansible-playbook\b/i,
   /\bgcloud\s+run\s+deploy\b/i,
   /\baws\s+(?:cloudformation\s+deploy|ecs\s+update-service|lambda\s+update-function-code)\b/i,
-  /\bcurl\b[^;&|]*\s-X\s*(?:POST|PUT|PATCH|DELETE)\b/i,
 ];
+
+const EXTERNAL_MUTATING_CURL_PATTERN = /\bcurl\b[^;&|]*\s(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b/i;
+const LOOPBACK_URL_PATTERN = /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|\s|$|["'])/i;
+const ANY_HTTP_URL_PATTERN = /https?:\/\/[^\s"'`]+/gi;
+
+function isExternalMutatingCurl(command: string): boolean {
+  if (!EXTERNAL_MUTATING_CURL_PATTERN.test(command)) return false;
+  const urls = command.match(ANY_HTTP_URL_PATTERN);
+  if (!urls || urls.length === 0) return true;
+  return urls.some((url) => !LOOPBACK_URL_PATTERN.test(url));
+}
 
 /** Applies command-level escalation in addition to the shell_exec execute grant. */
 export function assertShellCommandPermission(
@@ -105,7 +117,7 @@ export function assertShellCommandPermission(
   const grantedLevel = TOOL_PERMISSION_LEVELS[effectiveGrant];
   const requiredTier = ADMIN_SHELL_PATTERNS.some((pattern) => pattern.test(command))
     ? 'admin'
-    : DEPLOY_SHELL_PATTERNS.some((pattern) => pattern.test(command))
+    : DEPLOY_SHELL_PATTERNS.some((pattern) => pattern.test(command)) || isExternalMutatingCurl(command)
       ? 'deploy'
       : 'execute';
   if (grantedLevel === undefined || grantedLevel < TOOL_PERMISSION_LEVELS[requiredTier]) {
@@ -210,6 +222,11 @@ function scanForbiddenKeys(obj: unknown, prefix: string, hits: string[]): void {
   for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
     const normalized = key.toLowerCase();
     const fullPath = prefix ? `${prefix}.${key}` : key;
+    // inputs.tool_args carries deterministic tool business arguments (e.g. file payloads,
+    // custom tool input_schema properties like "model"/"base_url"); never treat them as role overrides.
+    if (fullPath === 'inputs.tool_args') {
+      continue;
+    }
     if (FORBIDDEN_OVERRIDE_KEYS.has(normalized)) {
       hits.push(fullPath);
     }
@@ -294,23 +311,32 @@ export function assertWorkspaceAllowed(
   const managedProjectsReal = fs.existsSync(managedProjectsDir)
     ? fs.realpathSync(managedProjectsDir)
     : managedProjectsDir;
-  // Isolated Git worktrees are app-managed writable sandboxes, not credential stores.
-  // Permit this exact subtree only; the caller must still whitelist it below.
+  // Isolated Git worktrees, managed projects, outputs, and conversation archives are
+  // app-managed user data directories, not credential stores. Permit only these exact subtrees;
+  // callers must still whitelist them below, and ~/.kestreldock config/secrets stay blocked.
   const managedWorkspacesDir = path.resolve(home, '.kestreldock', 'workspaces');
   const managedWorkspacesReal = fs.existsSync(managedWorkspacesDir)
     ? fs.realpathSync(managedWorkspacesDir)
     : managedWorkspacesDir;
+  const managedOutputsDir = path.resolve(home, '.kestreldock', 'outputs');
+  const managedOutputsReal = fs.existsSync(managedOutputsDir)
+    ? fs.realpathSync(managedOutputsDir)
+    : managedOutputsDir;
+  const managedConversationsDir = path.resolve(home, '.kestreldock', 'conversations');
+  const managedConversationsReal = fs.existsSync(managedConversationsDir)
+    ? fs.realpathSync(managedConversationsDir)
+    : managedConversationsDir;
 
   for (const sub of SENSITIVE_HOME_SUBDIRS) {
     const sens = path.resolve(home, sub);
     const sensReal = fs.existsSync(sens) ? fs.realpathSync(sens) : sens;
     if (isPathWithinRoot(targetReal, sensReal)) {
-      // Allow managed projects and isolated worktrees under their exact app-managed
-      // subdirectories. Keep ~/.kestreldock itself and all other config/runtime paths blocked.
       if (
         sub === '.kestreldock' &&
         (isPathWithinRoot(targetReal, managedProjectsReal) ||
-          isPathWithinRoot(targetReal, managedWorkspacesReal))
+          isPathWithinRoot(targetReal, managedWorkspacesReal) ||
+          isPathWithinRoot(targetReal, managedOutputsReal) ||
+          isPathWithinRoot(targetReal, managedConversationsReal))
       ) {
         continue;
       }
@@ -374,7 +400,11 @@ export function validateDispatchRequest(
 
   const record = raw as Record<string, unknown>;
 
-  if (options.readOnlyMode && role.write_access === 'isolated_worktree') {
+  if (
+    options.readOnlyMode &&
+    (role.write_access === 'isolated_worktree' ||
+      (role.write_access === 'workspace_direct' && role.adapter !== 'tool_worker'))
+  ) {
     throw new PolicyViolationError(
       'readonly_endpoint_violation',
       `Role '${role.id}' requires write_access='${role.write_access}' and is blocked on read-only endpoints`,

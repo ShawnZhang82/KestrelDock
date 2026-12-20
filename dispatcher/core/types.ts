@@ -1,3 +1,5 @@
+import type { OpsDeploymentAuthorization } from '../adapters/ops-deployment-tools.js';
+
 export type TaskStatus =
   | 'queued'
   | 'preparing'
@@ -19,7 +21,7 @@ export const TERMINAL_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatu
 export type PressureLevel = 'normal' | 'warn' | 'critical';
 export type ReasoningMode = 'off' | 'low' | 'medium' | 'high';
 export type DataPolicy = 'local_only' | 'cloud_allowed';
-export type WriteAccess = 'none' | 'artifacts_only' | 'isolated_worktree';
+export type WriteAccess = 'none' | 'artifacts_only' | 'workspace_direct' | 'isolated_worktree';
 export type PermissionTier = 'read' | 'write' | 'execute' | 'deploy' | 'admin';
 export type SandboxProfile =
   | 'readonly_local_only'
@@ -699,6 +701,7 @@ export interface WorkerExecutionContext {
     { allow_auto_detect: boolean; commands: Record<string, string[]> }
   >;
   mcpPool?: McpToolExecutor;
+  deploymentAuthorization?: OpsDeploymentAuthorization;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;
@@ -766,6 +769,8 @@ export interface TaskAuditContext {
   initiatorId: string | null;
   /** Stable tenant scope assigned by the authenticated Gateway; absent on legacy task records. */
   tenantId?: string | null;
+  /** Trusted server-side flag set only by gateway auth for single-owner/operator OAuth principals. */
+  platformOperator?: boolean;
   originNodeId: string | null;
   parentRunId: string | null;
   workflowId?: string | null;

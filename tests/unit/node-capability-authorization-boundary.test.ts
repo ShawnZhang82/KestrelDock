@@ -120,7 +120,8 @@ describe('node capability and authorization boundary', () => {
     assert.equal(eligible, true);
     assert.throws(() => assertToolPermission('shell_exec', 'read', 'dispatch_admission'), PolicyViolationError);
     assert.throws(() => assertToolPermission('shell_exec', 'read', 'execution'), PolicyViolationError);
-    assert.throws(() => assertToolPermission('custom_tool_run', 'execute', 'execution'), PolicyViolationError);
+    assert.throws(() => assertToolPermission('custom_tool_run', 'write', 'execution'), PolicyViolationError);
+    assert.throws(() => assertToolPermission('ops_deploy_release', 'execute', 'execution'), PolicyViolationError);
     assert.equal(assertToolPermission('fs_read', 'read', 'execution'), 'read');
   });
 

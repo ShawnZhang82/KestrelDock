@@ -158,6 +158,88 @@ function assertAccepted(result: DeploymentTransportResult, releaseId: string, op
   }
 }
 
+export async function runOpsNodeHealth(
+  _workdir: string,
+  runId: string,
+  state: StateStore,
+  args: Record<string, unknown>,
+  _signal?: AbortSignal,
+  authorization?: OpsDeploymentAuthorization,
+) {
+  if (!authorization) throw new Error('Node health check unavailable: Hub registry context missing');
+  const allNodes = authorization.listNodes();
+  const requestedIds = Array.isArray(args.node_ids) && args.node_ids.length > 0
+    ? selectNodeIds(args.node_ids, allNodes)
+    : allNodes.map((n) => n.id);
+  const selectedNodes = requestedIds
+    .map((id) => allNodes.find((n) => n.id === id))
+    .filter((n): n is ComputeNodeConfig => Boolean(n));
+
+  const results = await Promise.all(
+    selectedNodes.map(async (node) => {
+      if (!node.enabled) {
+        return {
+          node_id: node.id,
+          enabled: false,
+          online: false,
+          checked_at: new Date().toISOString(),
+          readonly_only: node.readonly_only,
+          deployment_transport: node.deployment_transport?.provider ?? null,
+        };
+      }
+      try {
+        const probe = await authorization.probeNode(node.id);
+        return {
+          node_id: node.id,
+          enabled: true,
+          online: probe.online,
+          checked_at: probe.checkedAt,
+          readonly_only: node.readonly_only,
+          deployment_transport: node.deployment_transport?.provider ?? null,
+        };
+      } catch {
+        return {
+          node_id: node.id,
+          enabled: true,
+          online: false,
+          checked_at: new Date().toISOString(),
+          readonly_only: node.readonly_only,
+          deployment_transport: node.deployment_transport?.provider ?? null,
+        };
+      }
+    }),
+  );
+
+  const onlineCount = results.filter((r) => r.online).length;
+  const lines = [
+    '# KDK Hub Node Health Probe',
+    '',
+    `- Checked at: ${new Date().toISOString()}`,
+    `- Online: ${onlineCount}/${results.length}`,
+    '',
+  ];
+  for (const r of results) {
+    lines.push(
+      `## ${r.node_id}`,
+      '',
+      `- Online: ${r.online}`,
+      `- Enabled: ${r.enabled}`,
+      `- Read-only: ${r.readonly_only}`,
+      `- Deployment transport: ${r.deployment_transport ?? 'not configured'}`,
+      `- Checked at: ${r.checked_at}`,
+      '',
+    );
+  }
+  return output(
+    state,
+    runId,
+    'ops_node_health',
+    `Probed ${results.length} registered node(s): ${onlineCount} online.`,
+    lines.join('\n'),
+    { nodes: results, online_count: onlineCount, total_count: results.length },
+  );
+}
+
 export async function runOpsNodeInventory(
   _workdir: string,
   runId: string,

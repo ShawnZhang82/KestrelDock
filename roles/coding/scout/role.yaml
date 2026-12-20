@@ -14,6 +14,6 @@ permission_tier: read
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1
-timeout_seconds: 180
+timeout_seconds: 300
 max_turns: 14
 result_schema: schemas/scout-result.json

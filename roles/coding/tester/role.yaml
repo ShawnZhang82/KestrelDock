@@ -9,13 +9,13 @@ data_policy: local_only
 soul: SOUL.md
 skill_mode: explicit_only
 skills: []
-tools: [read, grep, find]
+tools: [read, grep, find, ls]
 sandbox_profile: workspace_test_no_net
 write_access: artifacts_only
 permission_tier: execute
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1
-timeout_seconds: 600
+timeout_seconds: 900
 max_turns: 10
 result_schema: schemas/tester-result.json

@@ -1,5 +1,5 @@
 name: deployer
-description: Restricted KestrelDock fleet operator for registered Linux VPS health checks, deployment preflight, approved layout migration, and confirmed release rollout.
+description: Restricted KestrelDock fleet operator for registered node health probes, inventory checks, deployment preflight, and confirmed release rollout.
 enabled: true
 adapter: tool_worker
 capability: null
@@ -10,9 +10,9 @@ soul: SOUL.md
 skill_mode: explicit_only
 skills: []
 tools:
+  - ops_node_health
   - ops_node_inventory
   - ops_deploy_preflight
-  - ops_node_migrate_layout
   - ops_deploy_release
 mcp_tools: []
 sandbox_profile: readonly_local_only

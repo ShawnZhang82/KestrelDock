@@ -24,10 +24,18 @@ export function buildBwrapArgs(
   options: SandboxWrapOptions,
 ): string[] {
   const { workdir, runDir } = canonicalizeSandboxPaths(options.workdir, options.runDir);
-  const noNetwork =
+  const writableWorkdir =
     options.profile === 'worktree_rw_no_net' ||
     options.profile === 'workspace_test_no_net';
-  const writableWorkdir = noNetwork;
+  // Keep full network-namespace isolation (--unshare-net) for test/post-pipeline runs,
+  // but permit local loopback inference when a local model worker explicitly declares allowLoopbackPort.
+  const needsLocalInferenceLoopback =
+    options.profile === 'worktree_rw_no_net' &&
+    typeof options.allowLoopbackPort === 'number' &&
+    Number.isInteger(options.allowLoopbackPort) &&
+    options.allowLoopbackPort > 0 &&
+    options.allowLoopbackPort <= 65535;
+  const noNetwork = writableWorkdir && !needsLocalInferenceLoopback;
 
   const bwrapArgs: string[] = [
     ...(noNetwork ? ['--unshare-net'] : []),
@@ -142,7 +150,13 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
       // broker is available; it must not be described as outbound-isolated.
       sandboxType: `${
         options.profile === 'worktree_rw_no_net' || options.profile === 'workspace_test_no_net'
-          ? 'linux_bwrap_network_none'
+          ? (options.profile === 'worktree_rw_no_net' &&
+              typeof options.allowLoopbackPort === 'number' &&
+              Number.isInteger(options.allowLoopbackPort) &&
+              options.allowLoopbackPort > 0 &&
+              options.allowLoopbackPort <= 65535
+              ? 'linux_bwrap_loopback_local_backend'
+              : 'linux_bwrap_network_none')
           : 'linux_bwrap_host_network'
       }:${options.profile}`,
     };

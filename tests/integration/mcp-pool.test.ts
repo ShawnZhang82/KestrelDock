@@ -458,10 +458,10 @@ describe('Global MCP Client Pool, Tool Allowlists, Multi-Turn Calling & Web UI',
 
     assert.equal(view.status, 'succeeded');
     assert.equal(seenRequests.length, 2);
-    // Only the 2 allowlisted tools (sorted deterministically) were sent to the model
+    // Only the 2 allowlisted MCP tools + declared read workspace tool (sorted deterministically) were sent to the model
     assert.deepEqual(
       seenRequests[0]!.tools?.map((t) => t.function.name),
-      ['mcp__blender__get_scene_info', 'mcp__blender__render_preview'],
+      ['mcp__blender__get_scene_info', 'mcp__blender__render_preview', 'read'],
     );
 
     // Turn 2 messages contain tool outputs: 2 succeeded, 1 unauthorized denied

@@ -49,11 +49,11 @@ function context(overrides: Partial<Parameters<typeof evaluateDeploymentEligibil
   };
 }
 
-test('accepts a versioned development-only mac-m5 profile with deployment explicitly disabled', () => {
+test('enforces deploy_enabled=false for development-purpose profiles without hardcoding node hostnames', () => {
   const candidate = profile();
   assert.equal(DeploymentProfileV1Schema.safeParse(candidate).success, true);
   assert.equal(DeploymentProfileV1Schema.safeParse(profile({ deploy_enabled: true })).success, false);
-  assert.equal(DeploymentProfileV1Schema.safeParse(profile({ purpose: 'production' })).success, false);
+  assert.equal(DeploymentProfileV1Schema.safeParse(profile({ purpose: 'production', deploy_enabled: false })).success, true);
   assert.deepEqual(evaluateDeploymentEligibilityV1(candidate, context({ registeredNode: node })), {
     eligible: false,
     reasonCode: 'deployment_not_enabled',

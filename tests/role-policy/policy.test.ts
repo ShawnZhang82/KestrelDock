@@ -6,6 +6,7 @@ import { after, describe, it } from 'node:test';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import {
   assertDataPolicyCompliance,
+  assertShellCommandPermission,
   assertToolPermission,
   PolicyViolationError,
   validateDispatchRequest,
@@ -216,21 +217,22 @@ describe('Restricted ops/deployer role', () => {
     assert.deepEqual([...ops.tools].sort(), [
       'ops_deploy_preflight',
       'ops_deploy_release',
+      'ops_node_health',
       'ops_node_inventory',
-      'ops_node_migrate_layout',
     ]);
     assert.ok(!ops.tools.includes('shell_exec'));
     assert.ok(!ops.tools.includes('custom_tool_run'));
     assert.ok(!ops.tools.includes('custom_tool_delete'));
   });
 
-  it('requires deploy permission for the fixed deployment operations', () => {
+  it('requires deploy permission for deployment operations and read for node health probes', () => {
     const ops = opsRegistry.requireEnabled('ops/deployer');
-    for (const tool of ops.tools) {
+    assert.equal(assertToolPermission('ops_node_health', ops.permission_tier, 'execution'), 'read');
+    for (const tool of ['ops_node_inventory', 'ops_deploy_preflight', 'ops_deploy_release']) {
       assert.equal(assertToolPermission(tool, ops.permission_tier, 'execution'), 'deploy');
     }
     assert.throws(
-      () => assertToolPermission('custom_tool_delete', ops.permission_tier, 'execution'),
+      () => assertShellCommandPermission('sudo systemctl restart kestreldock', ops.permission_tier, 'execution'),
       (err: unknown) => err instanceof PolicyViolationError && err.code === 'permission_denied',
     );
   });

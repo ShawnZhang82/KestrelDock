@@ -193,6 +193,30 @@ export function resolveAllowlistedTestCommand(
     }
   }
 
+  const rawFilter =
+    typeof ctx.request.inputs?.tool_args?.['test_filter'] === 'string'
+      ? ctx.request.inputs.tool_args['test_filter'].trim()
+      : '';
+  if (rawFilter) {
+    if (!/^[A-Za-z0-9._:/ -]{1,128}$/.test(rawFilter) || rawFilter.startsWith('-')) {
+      throw new PolicyViolationError(
+        'invalid_test_filter',
+        `Rejected unsafe test_filter argument: ${rawFilter}`,
+      );
+    }
+    if (chosenKey === 'node_test_runner') {
+      finalArgs.push('--test-name-pattern', rawFilter);
+    } else if (chosenKey === 'python_pytest') {
+      finalArgs.push('-k', rawFilter);
+    } else if (chosenKey === 'go_test') {
+      finalArgs.push('-run', rawFilter);
+    } else if (chosenKey === 'node_vitest' || chosenKey === 'node_jest') {
+      finalArgs.push('-t', rawFilter);
+    } else if (chosenKey === 'rust_cargo_test') {
+      finalArgs.push(rawFilter);
+    }
+  }
+
   const command = argv[0]!;
   return {
     command,

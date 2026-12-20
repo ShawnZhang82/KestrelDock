@@ -234,6 +234,7 @@ function normalizeTaskAuditContext(
     initiator,
     initiatorId,
     tenantId,
+    ...(input?.platformOperator === true && tenantId === null ? { platformOperator: true } : {}),
     originNodeId: safeAuditValue(input?.originNodeId, 64, /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/) ?? localNodeId,
     parentRunId: safeAuditValue(input?.parentRunId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     workflowId: safeAuditValue(input?.workflowId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
@@ -964,7 +965,11 @@ export class KestrelDockDispatcher {
         `Unknown compute node '${nodeId}'. Use list_nodes or \`kdk node list\` to see registered nodes.`,
       );
     }
-    if (dispatchOpts?.readOnlyMode && role?.write_access === 'isolated_worktree') {
+    if (
+      dispatchOpts?.readOnlyMode &&
+      (role?.write_access === 'isolated_worktree' ||
+        (role?.write_access === 'workspace_direct' && role.adapter !== 'tool_worker'))
+    ) {
       throw new PolicyViolationError(
         'readonly_endpoint_violation',
         `Role '${role.id}' requires write_access='${role.write_access}' and is blocked on read-only endpoints`,
@@ -1313,7 +1318,7 @@ export class KestrelDockDispatcher {
     const baseAllowed = dispatchOpts.allowedWorkspaces ?? this.config.security.allowedWorkspaces;
     const effectiveAllowedWorkspaces =
       baseAllowed.length > 0
-        ? Array.from(new Set([...baseAllowed, this.config.paths.projectsDir]))
+        ? Array.from(new Set([...baseAllowed, this.config.paths.projectsDir, this.config.paths.outputsDir]))
         : baseAllowed;
     const localRequest: Record<string, unknown> = { ...rawRecord };
     const localInputs = rawRecord['inputs'];
@@ -3560,6 +3565,20 @@ export class KestrelDockDispatcher {
         this.stateStore.updateWorktreePath(runId, workspace.worktreePath);
       }
 
+      const deploymentAuthorization = {
+        profileStorePath: path.join(path.dirname(this.config.paths.nodesFile), 'deployment-profiles.yaml'),
+        requester: tenantId
+          ? { scope: 'tenant' as const, tenant_id: tenantId }
+          : { scope: 'platform' as const },
+        listNodes: () => this.nodeFederation.listNodes(),
+        probeNode: async (nodeId: string) => {
+          const probe = await this.nodeFederation.probeNode(nodeId, { forceRefresh: true, timeoutMs: 3_000 });
+          return { online: probe.online, checkedAt: probe.checkedAt };
+        },
+        // No production transport drivers are enabled until an audited driver is configured.
+        providers: [] as const,
+      };
+
       // Sandwich Stage 1: GATHER (pre_pipeline deterministic tools)
       const preSummaries: string[] = [];
       for (const step of role.pre_pipeline) {
@@ -3573,19 +3592,7 @@ export class KestrelDockDispatcher {
           paths: request.inputs?.paths,
           toolArgs: { ...(step.args ?? {}), ...(request.inputs?.tool_args ?? {}) },
           permissionTier: role.permission_tier ?? 'read',
-          deploymentAuthorization: {
-            profileStorePath: path.join(path.dirname(this.config.paths.nodesFile), 'deployment-profiles.yaml'),
-            requester: tenantId
-              ? { scope: 'tenant', tenant_id: tenantId }
-              : { scope: 'platform' },
-            listNodes: () => this.nodeFederation.listNodes(),
-            probeNode: async (nodeId) => {
-              const probe = await this.nodeFederation.probeNode(nodeId, { forceRefresh: true, timeoutMs: 3_000 });
-              return { online: probe.online, checkedAt: probe.checkedAt };
-            },
-            // No production transport drivers are enabled until an audited driver is configured.
-            providers: [],
-          },
+          deploymentAuthorization,
           signal,
         });
         allArtifacts.push(...toolRes.artifacts);
@@ -3630,6 +3637,7 @@ export class KestrelDockDispatcher {
         resultSchema,
         toolCommandProfiles: this.config.toolCommandProfiles,
         mcpPool: this.mcpPool,
+        deploymentAuthorization,
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {
