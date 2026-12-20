@@ -54,49 +54,6 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  macos-intel-deploy:
-    name: Build macOS Intel deploy artifact
-    runs-on: macos-15-intel
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-
-      - name: Install GNU tar for reproducible packaging
-        run: |
-          brew install gnu-tar
-          echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
-
-      - name: Install dependencies, typecheck & build
-        run: |
-          npm ci
-          npm run typecheck
-          npm run build
-
-      - name: Build and verify macOS x64 deploy artifact
-        run: |
-          npm run deploy:build
-          ARTIFACT=$(find artifacts/deploy -maxdepth 1 -name 'kestreldock-v*-macos-x64.tar.gz' -print -quit)
-          test -n "$ARTIFACT"
-          npm run deploy:verify -- "$ARTIFACT" "$ARTIFACT.manifest.json"
-          shasum -a 256 "$ARTIFACT" "$ARTIFACT.manifest.json" > MACOS-X64-DEPLOY-SHA256SUMS.txt
-          mkdir -p release-assets/macos-x64
-          cp "$ARTIFACT" "$ARTIFACT.manifest.json" MACOS-X64-DEPLOY-SHA256SUMS.txt release-assets/macos-x64/
-
-      - name: Upload macOS Intel deploy assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: kestreldock-macos-x64-release
-          path: release-assets/macos-x64/*
-          if-no-files-found: error
-          retention-days: 3
-
   linux-arm64-deploy:
     name: Build Linux ARM64 deploy artifact
     runs-on: ubuntu-24.04-arm
@@ -138,7 +95,7 @@ jobs:
   release:
     name: Build, Pack & Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [macos-deploy, macos-intel-deploy, linux-arm64-deploy]
+    needs: [macos-deploy, linux-arm64-deploy]
 
     steps:
       - name: Checkout repository
@@ -183,12 +140,6 @@ jobs:
           name: kestreldock-macos-arm64-release
           path: artifacts/macos
 
-      - name: Download macOS Intel deploy assets
-        uses: actions/download-artifact@v4
-        with:
-          name: kestreldock-macos-x64-release
-          path: artifacts/macos-x64
-
       - name: Download Linux ARM64 deploy assets
         uses: actions/download-artifact@v4
         with:
@@ -219,13 +170,11 @@ jobs:
           DEPLOY_MANIFEST="$DEPLOY_ARTIFACT.manifest.json"
 
           MACOS_ARM64=$(find artifacts/macos -maxdepth 1 -name 'kestreldock-v*-macos-arm64.tar.gz' -print -quit)
-          MACOS_X64=$(find artifacts/macos-x64 -maxdepth 1 -name 'kestreldock-v*-macos-x64.tar.gz' -print -quit)
           LINUX_ARM64=$(find artifacts/linux-arm64 -maxdepth 1 -name 'kestreldock-v*-linux-arm64.tar.gz' -print -quit)
-          test -n "$MACOS_ARM64" && test -n "$MACOS_X64" && test -n "$LINUX_ARM64"
+          test -n "$MACOS_ARM64" && test -n "$LINUX_ARM64"
 
           ASSETS=("$TARBALL" SHA256SUMS.txt "$DEPLOY_ARTIFACT" "$DEPLOY_MANIFEST" DEPLOY-SHA256SUMS.txt)
           ASSETS+=("$MACOS_ARM64" "$MACOS_ARM64.manifest.json" artifacts/macos/MACOS-DEPLOY-SHA256SUMS.txt)
-          ASSETS+=("$MACOS_X64" "$MACOS_X64.manifest.json" artifacts/macos-x64/MACOS-X64-DEPLOY-SHA256SUMS.txt)
           ASSETS+=("$LINUX_ARM64" "$LINUX_ARM64.manifest.json" artifacts/linux-arm64/LINUX-ARM64-DEPLOY-SHA256SUMS.txt)
 
           if gh release view "$TAG" >/dev/null 2>&1; then

@@ -91,4 +91,4 @@ After staging, build a clean artifact from a committed tree and deploy it with `
 
 ### Published platform names
 
-Deploy archives use `linux-x64`, `linux-arm64`, `macos-x64`, and `macos-arm64` in their filenames. Node.js reports macOS as `darwin`; the manifest therefore keeps `builder.platform` and `target.platform` as `darwin` and records the public-facing `artifactPlatform` as `macos`. The installer verifies the supplied artifact and manifest by their bound filename and digest, so previously published `darwin-*` archives (including v0.4.5) remain installable; no runtime platform identifier is renamed.
+Deploy archives published by GitHub Release CI use `linux-x64`, `linux-arm64`, and `macos-arm64` in their filenames. Node.js reports macOS as `darwin`; the manifest therefore keeps `builder.platform` and `target.platform` as `darwin` and records the public-facing `artifactPlatform` as `macos`. The installer verifies the supplied artifact and manifest by their bound filename and digest, so previously published `darwin-*` archives (including v0.4.5) remain installable; no runtime platform identifier is renamed.

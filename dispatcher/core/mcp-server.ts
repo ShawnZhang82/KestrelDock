@@ -2085,6 +2085,7 @@ export function createKestrelDockMcpServer(
             readOnlyMode: options.readOnly,
             allowedWorkspaces: options.allowedWorkspaces,
             auditContext: options.auditContext ?? { initiator: 'mcp_client' },
+            inheritedCapabilityRequirements: options.inheritedCapabilityRequirements,
           });
           return jsonText(res);
         }
@@ -2100,11 +2101,32 @@ export function createKestrelDockMcpServer(
           const timeoutSeconds =
             typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : 25;
           for (const runId of runIds) {
-            const task = await dispatcher.getTaskAsync(runId, options.auditContext);
+            if (!parseFederatedRunId(runId)) {
+              const task = dispatcher.getTask(runId);
+              try { assertMcpTaskAccess(task, options.auditContext); }
+              catch { return errorResult('not_found', 'One or more tasks were not found'); }
+            }
+          }
+          let res: Awaited<ReturnType<KestrelDockDispatcher['waitForTasks']>>;
+          try {
+            res = await dispatcher.waitForTasks(runIds, mode, timeoutSeconds, options.auditContext);
+          } catch (err) {
+            if (err instanceof PolicyViolationError && err.code === 'not_found') {
+              return errorResult('not_found', 'One or more tasks were not found');
+            }
+            throw err;
+          }
+          const seenIds = new Set<string>();
+          for (const task of res.tasks) {
             try { assertMcpTaskAccess(task, options.auditContext); }
             catch { return errorResult('not_found', 'One or more tasks were not found'); }
+            seenIds.add(task.run_id);
           }
-          const res = await dispatcher.waitForTasks(runIds, mode, timeoutSeconds, options.auditContext);
+          for (const runId of runIds) {
+            if (!seenIds.has(runId)) {
+              return errorResult('not_found', 'One or more tasks were not found');
+            }
+          }
           return jsonText(res);
         }
 

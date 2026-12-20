@@ -70,6 +70,7 @@ import {
   NodeFederationManager,
   parseFederatedRunId,
   type NodeProbeResult,
+  type NodeVirtualLoadDelta,
 } from './node-federation.js';
 import { GatewayAuthStore } from './remote-server.js';
 import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
@@ -274,6 +275,100 @@ export interface DispatchRuntimeOptions {
   auditContext?: Partial<TaskAuditContext>;
   /** Trusted internal parent constraints; never populated from a task payload. */
   inheritedCapabilityRequirements?: NodeCapabilityRequirementSetV1;
+}
+
+const MAX_REMOTE_BATCH_NODE_FANOUT = 8;
+const MAX_REMOTE_PER_NODE_TASK_FANOUT = 4;
+
+interface AgentRoutingDecision {
+  agentId: string | null;
+  agentVersion: string | null;
+  routeStatus: 'exact' | 'partial' | 'pinned' | null;
+}
+
+interface BatchRoutingState {
+  virtualLoadByNode: Map<string, NodeVirtualLoadDelta>;
+  backendChecksPromise?: Promise<BackendHealth[]>;
+  localCapacityPromise?: Promise<Awaited<ReturnType<LifecycleManager['readFilesystemCapacity']>>>;
+}
+
+interface PlannedRemoteDispatchItem {
+  kind: 'remote';
+  targetNodeId: string;
+  remotePayload: Record<string, unknown>;
+  agentRouting: AgentRoutingDecision;
+  activeProject: ProjectRecord | null;
+  auditContext: TaskAuditContext;
+  inheritedCapabilityRequirements?: NodeCapabilityRequirementSetV1;
+}
+
+interface PlannedLocalDispatchItem {
+  kind: 'local';
+  role: RoleDefinition;
+  rawRecord: Record<string, unknown>;
+  callerProvidedRole: boolean;
+  requestedAgentId: unknown;
+  requestedAgentVersion: unknown;
+  agentRequirements: unknown;
+  selectedAgentId: string | null;
+  selectedAgentVersion: string | null;
+  agentRoutePlan: AgentRoutePlan | null;
+  agentRouteStatus: 'exact' | 'partial' | 'pinned' | null;
+  activeProject: ProjectRecord | null;
+  requestedNode: string | undefined;
+  auditContext: TaskAuditContext;
+  dispatchOpts: DispatchRuntimeOptions;
+}
+
+type PlannedDispatchItem = PlannedRemoteDispatchItem | PlannedLocalDispatchItem;
+
+function recordBatchVirtualLoad(
+  state: BatchRoutingState,
+  targetNodeId: string,
+  role?: RoleDefinition,
+): void {
+  const prev = state.virtualLoadByNode.get(targetNodeId) ?? {};
+  if (!role) {
+    state.virtualLoadByNode.set(targetNodeId, {
+      ...prev,
+      queued: (prev.queued ?? 0) + 1,
+    });
+  } else if (role.adapter === 'tool_worker') {
+    state.virtualLoadByNode.set(targetNodeId, {
+      ...prev,
+      activeTool: (prev.activeTool ?? 0) + 1,
+    });
+  } else {
+    state.virtualLoadByNode.set(targetNodeId, {
+      ...prev,
+      activeModel: (prev.activeModel ?? 0) + 1,
+    });
+  }
+}
+
+async function runWithBoundedConcurrency<T>(
+  items: readonly T[],
+  maxConcurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.max(1, Math.min(maxConcurrency, items.length));
+  let cursor = 0;
+  let firstError: unknown = null;
+  const runWorker = async (): Promise<void> => {
+    while (firstError === null) {
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      try {
+        await worker(items[idx]!, idx);
+      } catch (err) {
+        if (firstError === null) firstError = err;
+        break;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  if (firstError !== null) throw firstError;
 }
 
 const TASK_INITIATORS = new Set<TaskInitiator>([
@@ -2898,13 +2993,32 @@ export class KestrelDockDispatcher {
     return { capability: cap, backend };
   }
 
-  private async dispatchToRemoteNode(
+  private recordPolicyViolationAudit(
+    error: unknown,
+    auditContext?: Partial<TaskAuditContext>,
+  ): void {
+    if (!(error instanceof PolicyViolationError)) return;
+    try {
+      const correlationId = auditContext && typeof auditContext.correlationId === 'string'
+        ? auditContext.correlationId : undefined;
+      this.stateStore.recordOperationsEvent({
+        sourceEventType: error.code === 'ssrf_blocked' ? 'ssrf_blocked' : 'policy_denied',
+        nodeId: this.nodeFederation.localNodeId,
+        resource: { kind: 'system', id: 'dispatcher' },
+        ...(correlationId ? { correlationId } : {}),
+        details: { policyCode: error.code },
+      });
+    } catch {
+      // Recording is best-effort and must never mask the original policy decision.
+    }
+  }
+
+  private prepareRemoteDispatch(
     nodeId: string,
     rawRecord: Record<string, unknown>,
     role: RoleDefinition | undefined,
     dispatchOpts?: DispatchRuntimeOptions,
-    agentRouting?: { agentId: string | null; agentVersion: string | null; routeStatus: 'exact' | 'partial' | 'pinned' | null },
-  ): Promise<TaskSummaryView> {
+  ): { remotePayload: Record<string, unknown> } {
     const node = this.nodeFederation.getNode(nodeId);
     if (!node) {
       throw new PolicyViolationError(
@@ -2950,16 +3064,16 @@ export class KestrelDockDispatcher {
       remotePayload['inputs'] = inp;
     }
 
-    const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
-      nodeId,
-      'dispatch_task',
-      { ...remotePayload, verbose: true },
-      {
-        auditContext: dispatchOpts?.auditContext,
-        inheritedCapabilityRequirements: dispatchOpts?.inheritedCapabilityRequirements,
-      },
-    );
-    return {
+    return { remotePayload };
+  }
+
+  private decorateRemoteTaskView(
+    nodeId: string,
+    remoteView: TaskSummaryView,
+    agentRouting?: AgentRoutingDecision,
+    activeProject?: ProjectRecord | null,
+  ): TaskSummaryView {
+    const baseView: TaskSummaryView = {
       ...remoteView,
       run_id: encodeFederatedRunId(nodeId, remoteView.run_id),
       node_id: nodeId,
@@ -2967,6 +3081,34 @@ export class KestrelDockDispatcher {
       agent_version: agentRouting?.agentVersion ?? null,
       agent_route_status: agentRouting?.routeStatus ?? null,
     };
+    return activeProject
+      ? {
+          ...baseView,
+          work_mode: 'project',
+          project_id: activeProject.id,
+          project_dir: activeProject.root_path,
+        }
+      : baseView;
+  }
+
+  private async dispatchRemotePlannedItem(
+    plan: PlannedRemoteDispatchItem,
+  ): Promise<TaskSummaryView> {
+    const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
+      plan.targetNodeId,
+      'dispatch_task',
+      { ...plan.remotePayload, verbose: true },
+      {
+        auditContext: plan.auditContext,
+        inheritedCapabilityRequirements: plan.inheritedCapabilityRequirements,
+      },
+    );
+    return this.decorateRemoteTaskView(
+      plan.targetNodeId,
+      remoteView,
+      plan.agentRouting,
+      plan.activeProject,
+    );
   }
 
   public async dispatchTask(
@@ -2976,22 +3118,7 @@ export class KestrelDockDispatcher {
     try {
       return await this.dispatchTaskInternal(rawRequest, dispatchOpts);
     } catch (error) {
-      if (error instanceof PolicyViolationError) {
-        try {
-          const auditContext = dispatchOpts.auditContext;
-          const correlationId = auditContext && typeof auditContext.correlationId === 'string'
-            ? auditContext.correlationId : undefined;
-          this.stateStore.recordOperationsEvent({
-            sourceEventType: error.code === 'ssrf_blocked' ? 'ssrf_blocked' : 'policy_denied',
-            nodeId: this.nodeFederation.localNodeId,
-            resource: { kind: 'system', id: 'dispatcher' },
-            ...(correlationId ? { correlationId } : {}),
-            details: { policyCode: error.code },
-          });
-        } catch {
-          // Recording is best-effort and must never mask the original policy decision.
-        }
-      }
+      this.recordPolicyViolationAudit(error, dispatchOpts.auditContext);
       throw error;
     }
   }
@@ -3000,6 +3127,18 @@ export class KestrelDockDispatcher {
     rawRequest: unknown,
     dispatchOpts: DispatchRuntimeOptions = {},
   ): Promise<TaskSummaryView> {
+    const plan = await this.planDispatchItem(rawRequest, dispatchOpts);
+    if (plan.kind === 'remote') {
+      return this.dispatchRemotePlannedItem(plan);
+    }
+    return this.executeLocalPlannedDispatch(plan);
+  }
+
+  private async planDispatchItem(
+    rawRequest: unknown,
+    dispatchOpts: DispatchRuntimeOptions = {},
+    batchRoutingState?: BatchRoutingState,
+  ): Promise<PlannedDispatchItem> {
     // Correlation and initiator metadata are generated/validated out-of-band;
     // callers cannot grant themselves an identity through the task payload.
     const auditContext = normalizeTaskAuditContext(
@@ -3013,6 +3152,9 @@ export class KestrelDockDispatcher {
         'invalid_inherited_capability_requirements',
         'Trusted inherited capability requirements failed validation',
       );
+    }
+    if (!rawRequest || typeof rawRequest !== 'object' || Array.isArray(rawRequest)) {
+      throw new PolicyViolationError('invalid_request', 'Task request must be an object');
     }
     const rawRecord: Record<string, unknown> = { ...(rawRequest as Record<string, unknown>) };
     const callerProvidedRole = rawRecord['role'] !== undefined;
@@ -3127,21 +3269,33 @@ export class KestrelDockDispatcher {
       requestedNode = activeProject.node_id;
     }
 
+    const agentRouting: AgentRoutingDecision = {
+      agentId: selectedAgentId,
+      agentVersion: selectedAgentVersion,
+      routeStatus: agentRouteStatus,
+    };
+
     // Explicit remote node routing (or automatic routing for remote-bound project)
     if (requestedNode && requestedNode !== 'local' && requestedNode !== 'auto') {
       const maybeRole = this.registry.get(roleName.trim());
-      const remoteView = await this.dispatchToRemoteNode(
-        requestedNode, rawRecord, maybeRole, dispatchOpts,
-        { agentId: selectedAgentId, agentVersion: selectedAgentVersion, routeStatus: agentRouteStatus },
+      const { remotePayload } = this.prepareRemoteDispatch(
+        requestedNode,
+        rawRecord,
+        maybeRole,
+        dispatchOpts,
       );
-      return activeProject
-        ? {
-            ...remoteView,
-            work_mode: 'project',
-            project_id: activeProject.id,
-            project_dir: activeProject.root_path,
-          }
-        : remoteView;
+      if (batchRoutingState) {
+        recordBatchVirtualLoad(batchRoutingState, requestedNode, maybeRole);
+      }
+      return {
+        kind: 'remote',
+        targetNodeId: requestedNode,
+        remotePayload,
+        agentRouting,
+        activeProject,
+        auditContext,
+        inheritedCapabilityRequirements: dispatchOpts.inheritedCapabilityRequirements,
+      };
     }
 
     const role = this.registry.requireEnabled(roleName.trim());
@@ -3158,16 +3312,26 @@ export class KestrelDockDispatcher {
       || (requestedNode === undefined
         && (role.adapter !== 'tool_worker' || hasStorageRequirement || hasResourceRequirements))) {
       const stats = this.scheduler.getStats();
-      const backendChecks = await Promise.all(
-        Array.from(this.backends.values()).map((b) => b.healthCheck()),
-      );
+      const backendChecksPromise = batchRoutingState
+        ? (batchRoutingState.backendChecksPromise ??= Promise.all(
+            Array.from(this.backends.values()).map((b) => b.healthCheck()),
+          ))
+        : Promise.all(Array.from(this.backends.values()).map((b) => b.healthCheck()));
+      const backendChecks = await backendChecksPromise;
       const backendsOk = backendChecks.length === 0 || backendChecks.some((b) => b.ok);
       if (requestedNode === 'auto' || !backendsOk || hasStorageRequirement || hasResourceRequirements) {
-        const localCapacitySample = await new LifecycleManager({
-          config: this.config,
-          stateStore: this.stateStore,
-          projectManager: this.projectManager,
-        }).readFilesystemCapacity();
+        const localCapacityPromise = batchRoutingState
+          ? (batchRoutingState.localCapacityPromise ??= new LifecycleManager({
+              config: this.config,
+              stateStore: this.stateStore,
+              projectManager: this.projectManager,
+            }).readFilesystemCapacity())
+          : new LifecycleManager({
+              config: this.config,
+              stateStore: this.stateStore,
+              projectManager: this.projectManager,
+            }).readFilesystemCapacity();
+        const localCapacitySample = await localCapacityPromise;
         const localStorageCapacity = toNodeStorageCapacity(localCapacitySample);
         const localResourceProfile = collectNodeResourceProfile({
           device: detectDeviceInfo(),
@@ -3186,13 +3350,13 @@ export class KestrelDockDispatcher {
         });
         const localWorkerHealth = buildNodeWorkerHealthProfile({
           backends: backendChecks,
-          roles: this.registry.listAll().map((role) => ({
-            id: role.id,
-            enabled: role.enabled && role.groupEnabled,
-            adapter: role.adapter,
-            capability: role.capability,
-            allowed_workers: getRoleAllowedWorkers(role),
-            default_worker: getRoleDefaultWorkerRef(role),
+          roles: this.registry.listAll().map((r) => ({
+            id: r.id,
+            enabled: r.enabled && r.groupEnabled,
+            adapter: r.adapter,
+            capability: r.capability,
+            allowed_workers: getRoleAllowedWorkers(r),
+            default_worker: getRoleDefaultWorkerRef(r),
           })),
           externalWorkers: this.workerRegistry.listWorkers().map((w) => ({
             id: w.id,
@@ -3220,6 +3384,7 @@ export class KestrelDockDispatcher {
           role,
           requiredAvailableBytes,
           resourceRequirements,
+          virtualLoadByNode: batchRoutingState?.virtualLoadByNode,
           localStats: {
             pressureLevel: stats.pressureLevel,
             activeModelWorkers: stats.activeModel,
@@ -3242,21 +3407,70 @@ export class KestrelDockDispatcher {
             throw new PolicyViolationError(errorCode, decision.reason);
           }
         } else if (decision.target !== 'local') {
-          const remoteView = await this.dispatchToRemoteNode(
-            decision.target, rawRecord, role, dispatchOpts,
-            { agentId: selectedAgentId, agentVersion: selectedAgentVersion, routeStatus: agentRouteStatus },
+          const { remotePayload } = this.prepareRemoteDispatch(
+            decision.target,
+            rawRecord,
+            role,
+            dispatchOpts,
           );
-          return activeProject
-            ? {
-                ...remoteView,
-                work_mode: 'project',
-                project_id: activeProject.id,
-                project_dir: activeProject.root_path,
-              }
-            : remoteView;
+          if (batchRoutingState) {
+            recordBatchVirtualLoad(batchRoutingState, decision.target, role);
+          }
+          return {
+            kind: 'remote',
+            targetNodeId: decision.target,
+            remotePayload,
+            agentRouting,
+            activeProject,
+            auditContext,
+            inheritedCapabilityRequirements: dispatchOpts.inheritedCapabilityRequirements,
+          };
         }
       }
     }
+
+    if (batchRoutingState) {
+      recordBatchVirtualLoad(batchRoutingState, 'local', role);
+    }
+
+    return {
+      kind: 'local',
+      role,
+      rawRecord,
+      callerProvidedRole,
+      requestedAgentId,
+      requestedAgentVersion,
+      agentRequirements,
+      selectedAgentId,
+      selectedAgentVersion,
+      agentRoutePlan,
+      agentRouteStatus,
+      activeProject,
+      requestedNode,
+      auditContext,
+      dispatchOpts,
+    };
+  }
+
+  private async executeLocalPlannedDispatch(
+    plan: PlannedLocalDispatchItem,
+  ): Promise<TaskSummaryView> {
+    const {
+      role,
+      rawRecord,
+      callerProvidedRole,
+      requestedAgentId,
+      requestedAgentVersion,
+      agentRequirements,
+      selectedAgentId,
+      selectedAgentVersion,
+      agentRoutePlan,
+      agentRouteStatus,
+      activeProject,
+      requestedNode,
+      auditContext,
+      dispatchOpts,
+    } = plan;
 
     const inheritedHardRequirements = dispatchOpts.inheritedCapabilityRequirements;
     if (inheritedHardRequirements?.hardRequirements.length) {
@@ -3567,8 +3781,18 @@ export class KestrelDockDispatcher {
     }
     const effectiveBatchId =
       batchId ?? `batch_${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
-    const results: TaskSummaryView[] = [];
-    for (const raw of tasks) {
+
+    // Phase 1: Validate, resolve agents/projects, and decide local vs remote routing
+    // upfront using per-batch virtual load accounting so `auto` tasks spread cleanly
+    // across peers and policy errors fail closed before sending any remote requests.
+    const batchRoutingState: BatchRoutingState = {
+      virtualLoadByNode: new Map<string, NodeVirtualLoadDelta>(),
+    };
+    const localEntries: Array<{ index: number; plan: PlannedLocalDispatchItem }> = [];
+    const remoteGroups = new Map<string, Array<{ index: number; plan: PlannedRemoteDispatchItem }>>();
+
+    for (let index = 0; index < tasks.length; index++) {
+      const raw = tasks[index];
       const item =
         raw && typeof raw === 'object' && !Array.isArray(raw)
           ? { ...(raw as Record<string, unknown>), batch_id: effectiveBatchId, wait_seconds: 0 }
@@ -3580,11 +3804,101 @@ export class KestrelDockDispatcher {
             parentRunId: dispatchOpts.auditContext.parentRunId ?? null,
           }
         : undefined;
-      results.push(await this.dispatchTask(item, {
+      const itemOpts: DispatchRuntimeOptions = {
         ...dispatchOpts,
         ...(childAuditContext ? { auditContext: childAuditContext } : {}),
-      }));
+      };
+      try {
+        const plan = await this.planDispatchItem(item, itemOpts, batchRoutingState);
+        if (plan.kind === 'local') {
+          localEntries.push({ index, plan });
+        } else {
+          const group = remoteGroups.get(plan.targetNodeId) ?? [];
+          group.push({ index, plan });
+          remoteGroups.set(plan.targetNodeId, group);
+        }
+      } catch (error) {
+        this.recordPolicyViolationAudit(error, itemOpts.auditContext);
+        throw error;
+      }
     }
+
+    // Phase 2: Enqueue local tasks in original order, then fan out remote node groups
+    // concurrently (bounded across nodes) and coalesce multi-task groups per node into
+    // a single remote `dispatch_batch` call unless capability envelopes require per-task calls.
+    const results = new Array<TaskSummaryView>(tasks.length);
+
+    for (const entry of localEntries) {
+      try {
+        results[entry.index] = await this.executeLocalPlannedDispatch(entry.plan);
+      } catch (error) {
+        this.recordPolicyViolationAudit(error, entry.plan.auditContext);
+        throw error;
+      }
+    }
+
+    const remoteGroupEntries = Array.from(remoteGroups.entries());
+    await runWithBoundedConcurrency(
+      remoteGroupEntries,
+      MAX_REMOTE_BATCH_NODE_FANOUT,
+      async ([nodeId, entries]) => {
+        const hasInheritedCapability = entries.some(
+          (entry) => entry.plan.inheritedCapabilityRequirements !== undefined,
+        );
+        if (entries.length > 1 && !hasInheritedCapability) {
+          const groupAuditContext: TaskAuditContext = {
+            ...entries[0]!.plan.auditContext,
+            correlationId: randomUUID(),
+          };
+          try {
+            const remoteBatch = await this.nodeFederation.callRemoteMcpTool<{
+              batch_id?: string;
+              tasks?: TaskSummaryView[];
+            }>(
+              nodeId,
+              'dispatch_batch',
+              {
+                batch_id: effectiveBatchId,
+                tasks: entries.map((entry) => entry.plan.remotePayload),
+              },
+              { auditContext: groupAuditContext },
+            );
+            if (!Array.isArray(remoteBatch?.tasks) || remoteBatch.tasks.length !== entries.length) {
+              throw new Error(
+                `Remote node '${nodeId}' returned malformed dispatch_batch response (expected ${entries.length} tasks, got ${Array.isArray(remoteBatch?.tasks) ? remoteBatch.tasks.length : 'invalid'})`,
+              );
+            }
+            for (let i = 0; i < entries.length; i++) {
+              const entry = entries[i]!;
+              results[entry.index] = this.decorateRemoteTaskView(
+                nodeId,
+                remoteBatch.tasks[i]!,
+                entry.plan.agentRouting,
+                entry.plan.activeProject,
+              );
+            }
+          } catch (error) {
+            this.recordPolicyViolationAudit(error, groupAuditContext);
+            throw error;
+          }
+          return;
+        }
+
+        await runWithBoundedConcurrency(
+          entries,
+          MAX_REMOTE_PER_NODE_TASK_FANOUT,
+          async (entry) => {
+            try {
+              results[entry.index] = await this.dispatchRemotePlannedItem(entry.plan);
+            } catch (error) {
+              this.recordPolicyViolationAudit(error, entry.plan.auditContext);
+              throw error;
+            }
+          },
+        );
+      },
+    );
+
     return { batch_id: effectiveBatchId, tasks: results };
   }
 

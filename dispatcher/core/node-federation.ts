@@ -594,6 +594,12 @@ export interface NodeProbeResult {
   circuit?: NodeCircuitBreakerSnapshot;
 }
 
+export interface NodeVirtualLoadDelta {
+  activeModel?: number;
+  activeTool?: number;
+  queued?: number;
+}
+
 interface CachedProbe {
   result: NodeProbeResult;
   expiresAt: number;
@@ -1359,6 +1365,7 @@ export class NodeFederationManager {
     };
     requiredAvailableBytes?: number | null;
     resourceRequirements?: ResourceSchedulingRequirements | null;
+    virtualLoadByNode?: ReadonlyMap<string, NodeVirtualLoadDelta>;
   }): Promise<{ target: 'local' | string | null; reason: string; reasonCode: string }> {
     const { role, localStats } = params;
     const isTool = role.adapter === 'tool_worker';
@@ -1369,9 +1376,13 @@ export class NodeFederationManager {
       throw new Error('requiredAvailableBytes must be a non-negative safe integer');
     }
 
+    const localVirtual = params.virtualLoadByNode?.get('local');
+    const effectiveLocalActiveModel = localStats.activeModelWorkers + (localVirtual?.activeModel ?? 0);
+    const effectiveLocalActiveTool = localStats.activeToolWorkers + (localVirtual?.activeTool ?? 0);
+    const effectiveLocalQueued = localStats.queuedJobs + (localVirtual?.queued ?? 0);
     const localHeadroom = isTool
-      ? localStats.maxToolWorkers - localStats.activeToolWorkers
-      : localStats.effectiveModelLimit - localStats.activeModelWorkers;
+      ? localStats.maxToolWorkers - effectiveLocalActiveTool
+      : localStats.effectiveModelLimit - effectiveLocalActiveModel;
     const localStorage = evaluateStorageCapacityEligibility(
       localStats.storageCapacity,
       requiredAvailableBytes,
@@ -1388,7 +1399,7 @@ export class NodeFederationManager {
     const localScore = localEligible
       ? localHeadroom * 15 +
         (localStats.pressureLevel === 'normal' ? 30 : -20) -
-        localStats.queuedJobs * 5 +
+        effectiveLocalQueued * 5 +
         10 +
         localStorage.scoreAdjustment +
         localResource.scoreAdjustment
@@ -1442,13 +1453,17 @@ export class NodeFederationManager {
       );
       if (!resource.eligible) continue;
 
+      const peerVirtual = params.virtualLoadByNode?.get(p.node.id);
+      const effectivePeerActiveModel = info.active_model_workers + (peerVirtual?.activeModel ?? 0);
+      const effectivePeerActiveTool = info.active_tool_workers + (peerVirtual?.activeTool ?? 0);
+      const effectivePeerQueued = info.queued_jobs + (peerVirtual?.queued ?? 0);
       const headroom = isTool
-        ? info.max_tool_workers - info.active_tool_workers
-        : info.effective_model_limit - info.active_model_workers;
+        ? info.max_tool_workers - effectivePeerActiveTool
+        : info.effective_model_limit - effectivePeerActiveModel;
       const score =
         headroom * 15 +
         (info.pressure_level === 'normal' ? 30 : -20) -
-        info.queued_jobs * 5 +
+        effectivePeerQueued * 5 +
         p.node.priority * 2 +
         storage.scoreAdjustment +
         resource.scoreAdjustment;
