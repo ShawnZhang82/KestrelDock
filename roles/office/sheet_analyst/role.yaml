@@ -13,6 +13,7 @@ skills:
 tools: [read, ls, find, office_read, office_create_xlsx]
 sandbox_profile: readonly_local_only
 write_access: artifacts_only
+permission_tier: write
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1

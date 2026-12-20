@@ -12,6 +12,7 @@ skills: []
 tools: [read, grep, find]
 sandbox_profile: workspace_test_no_net
 write_access: artifacts_only
+permission_tier: execute
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1

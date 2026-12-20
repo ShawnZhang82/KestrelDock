@@ -14,6 +14,7 @@ post_pipeline:
   - tool: project_lint_and_test
 sandbox_profile: worktree_rw_no_net
 write_access: isolated_worktree
+permission_tier: execute
 allow_nested_subagents: false
 idempotent: false
 max_retries: 0

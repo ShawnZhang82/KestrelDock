@@ -202,3 +202,93 @@ describe('P10.2 permission tiers', () => {
     );
   });
 });
+
+
+const BUILTIN_ROLE_PERMISSION_MATRIX = [
+  { file: 'roles/coding/reviewer/role.yaml', name: 'reviewer', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
+  { file: 'roles/coding/scout/role.yaml', name: 'scout', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
+  { file: 'roles/coding/tester/role.yaml', name: 'tester', permission_tier: 'execute', sandbox_profile: 'workspace_test_no_net', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/coding/writer/role.yaml', name: 'writer', permission_tier: 'execute', sandbox_profile: 'worktree_rw_no_net', write_access: 'isolated_worktree', data_policy: 'local_only' },
+  { file: 'roles/copywriting/copy_editor/role.yaml', name: 'copy_editor', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/copywriting/drafter/role.yaml', name: 'drafter', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/data-analysis/analyst/role.yaml', name: 'analyst', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/general/researcher/role.yaml', name: 'researcher', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/general/tool_runner/role.yaml', name: 'tool_runner', permission_tier: 'execute', sandbox_profile: 'worktree_rw_no_net', write_access: 'isolated_worktree', data_policy: 'local_only' },
+  { file: 'roles/general/ui_inspector/role.yaml', name: 'ui_inspector', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
+  { file: 'roles/office/doc_assistant/role.yaml', name: 'doc_assistant', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/office/gworkspace_assistant/role.yaml', name: 'gworkspace_assistant', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'cloud_allowed' },
+  { file: 'roles/office/sheet_analyst/role.yaml', name: 'sheet_analyst', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/office/slide_designer/role.yaml', name: 'slide_designer', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/office/slide_reviewer/role.yaml', name: 'slide_reviewer', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
+  { file: 'roles/ops/deployer/role.yaml', name: 'ops/deployer', permission_tier: 'deploy', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
+  { file: 'roles/video/frame_reviewer/role.yaml', name: 'frame_reviewer', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
+  { file: 'roles/video/storyboarder/role.yaml', name: 'storyboarder', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+] as const;
+
+describe('built-in role permission governance', () => {
+  it('ships an explicit least-privilege policy for every built-in role', async () => {
+    const discovered: string[] = [];
+    const walk = async (dir: string): Promise<void> => {
+      for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) await walk(fullPath);
+        else if (entry.isFile() && entry.name === 'role.yaml') {
+          discovered.push(path.relative(PROJECT_ROOT, fullPath).split(path.sep).join('/'));
+        }
+      }
+    };
+    await walk(path.join(PROJECT_ROOT, 'roles'));
+    const expectedPaths = BUILTIN_ROLE_PERMISSION_MATRIX.map((entry) => entry.file).sort();
+    assert.deepEqual(discovered.sort(), expectedPaths);
+    assert.equal(BUILTIN_ROLE_PERMISSION_MATRIX.length, 18);
+
+    for (const expected of BUILTIN_ROLE_PERMISSION_MATRIX) {
+      const yaml = await fs.readFile(path.join(PROJECT_ROOT, expected.file), 'utf8');
+      for (const key of ['permission_tier', 'sandbox_profile', 'write_access', 'data_policy'] as const) {
+        assert.match(yaml, new RegExp('^' + key + ':\\s*' + expected[key] + '\\s*$', 'm'));
+      }
+      const role = registry.get(expected.name);
+      assert.ok(role, 'role must be registered even when its group is disabled: ' + expected.name);
+      assert.equal(role.permission_tier, expected.permission_tier);
+      assert.equal(role.sandbox_profile, expected.sandbox_profile);
+      assert.equal(role.write_access, expected.write_access);
+      assert.equal(role.data_policy, expected.data_policy);
+      assert.notEqual(role.permission_tier, 'admin');
+      for (const toolName of role.tools) {
+        const required = DETERMINISTIC_TOOL_PERMISSIONS[toolName];
+        if (required) {
+          assert.ok(TOOL_PERMISSION_LEVELS[role.permission_tier] >= TOOL_PERMISSION_LEVELS[required],
+            role.id + ' exposes ' + toolName + ' above its grant');
+        }
+      }
+      if (role.write_access === 'isolated_worktree') {
+        assert.equal(role.sandbox_profile, 'worktree_rw_no_net');
+      }
+    }
+  });
+
+  it('keeps the general tool runner execute-only and withholds deploy/admin custom-tool actions', () => {
+    const role = registry.get('general/tool_runner');
+    assert.ok(role);
+    assert.equal(role.permission_tier, 'execute');
+    assert.equal(role.sandbox_profile, 'worktree_rw_no_net');
+    assert.equal(role.write_access, 'isolated_worktree');
+    assert.equal(role.data_policy, 'local_only');
+    assert.ok(role.tools.includes('custom_tool_list'));
+    assert.ok(role.tools.includes('custom_tool_create'));
+    assert.ok(!role.tools.includes('custom_tool_run'));
+    assert.ok(!role.tools.includes('custom_tool_delete'));
+    assert.throws(() => assertToolPermission('custom_tool_run', 'execute', 'dispatch_admission'), expectPolicyCode('permission_denied'));
+    assert.throws(() => assertToolPermission('custom_tool_delete', 'execute', 'dispatch_admission'), expectPolicyCode('permission_denied'));
+  });
+
+  it('keeps all fixed-purpose fleet operations at the deploy tier', () => {
+    const role = registry.get('ops/deployer');
+    assert.ok(role);
+    assert.equal(role.permission_tier, 'deploy');
+    for (const toolName of ['ops_node_inventory', 'ops_deploy_preflight', 'ops_node_migrate_layout', 'ops_deploy_release']) {
+      assert.equal(DETERMINISTIC_TOOL_PERMISSIONS[toolName], 'deploy');
+      assert.equal(assertToolPermission(toolName, role.permission_tier, 'dispatch_admission'), 'deploy');
+    }
+  });
+});

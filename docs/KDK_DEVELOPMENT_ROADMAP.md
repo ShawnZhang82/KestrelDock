@@ -143,6 +143,16 @@ Before implementation begins, reconcile node versions and designate one canonica
 
 ---
 
+## 2.4 Built-in role permission governance (normative)
+
+Built-in role permission configuration is a product security contract, not an operator-side deployment tweak. The canonical source of truth is each built-in roles/**/role.yaml file in the repository. Safe defaults must ship with the product; a fresh install or upgrade must never require a manual post-deployment permission edit to become safe or usable. User-level role overrides continue to take precedence for intentional customization, but they must not be used to conceal unsafe built-in defaults.
+
+Every built-in role must explicitly declare permission_tier, sandbox_profile, write_access, and data_policy. Apply least privilege using the monotonic tier hierarchy read < write < execute < deploy < admin: inspection roles receive read; artifact/file creation roles receive only write; local code/test execution is constrained to execute and an isolated no-network workspace; fixed-purpose fleet operations receive deploy; no built-in role receives admin. Higher tiers must never be assigned merely to make a tool appear available.
+
+The role tool allowlist, permission tier, sandbox profile, workspace write mode, and data policy must agree. Every deterministic tool must have an explicit registered minimum permission tier; unknown tools fail closed. A role must not advertise deterministic operations above its grant. write_access: none means no workspace writes; artifacts_only permits only run artifact output and not project-workspace mutation; isolated_worktree is allowed only with sandbox_profile: worktree_rw_no_net. local_only is the default data boundary. cloud_allowed is an explicit exception reserved for documented integrations that need remote service access (currently the Google Workspace assistant).
+
+Any addition or modification of a built-in role, tool allowlist, permission tier, sandbox profile, write mode, or data policy must update the complete built-in role permission matrix and regression tests, pass the role-policy and type/build test suites, and receive review before release. Tests must load the built-in registry with an empty user-override directory so local overrides cannot mask the shipped defaults.
+
 ## 3. Carry-over work from the previous roadmap
 
 The following items were still open in the previous P8–P12 optimization roadmap and are carried into this unified roadmap so they remain tracked.

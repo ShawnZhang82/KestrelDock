@@ -12,6 +12,7 @@ skills: []
 tools: [read]
 sandbox_profile: readonly_local_only
 write_access: artifacts_only
+permission_tier: read
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1

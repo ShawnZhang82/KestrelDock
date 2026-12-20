@@ -10,6 +10,7 @@ skills: []
 tools: [read, grep, find, ls]
 sandbox_profile: readonly_local_only
 write_access: none
+permission_tier: read
 allow_nested_subagents: false
 idempotent: true
 max_retries: 1
