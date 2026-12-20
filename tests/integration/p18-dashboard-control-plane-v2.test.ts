@@ -94,6 +94,7 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
       'id="navDomainObservability"',
       'id="domainSubTabs"',
       'id="railCollapseBtn"',
+      'function esc(str)',
       'id="navSessions"',
       'id="navWorkflows"',
       'id="sessionsView"',

@@ -6977,6 +6977,15 @@ export function renderDashboardHtml(): string {
     document.getElementById('navBackends').addEventListener('click', () => switchView('backends'));
 
     // ---- Model Backends & Cloud API Keys View ----
+    function esc(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     const BACKEND_PRESETS = [
       { name: 'openai', label: 'OpenAI', driver: 'openai_compat', base_url: 'https://api.openai.com/v1', api_key_env: 'OPENAI_API_KEY', is_local: false },
       { name: 'deepseek', label: 'DeepSeek', driver: 'openai_compat', base_url: 'https://api.deepseek.com/v1', api_key_env: 'DEEPSEEK_API_KEY', is_local: false },
