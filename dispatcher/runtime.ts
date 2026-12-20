@@ -12,9 +12,9 @@ import {
   KestrelDockDispatcher,
   type DispatcherOverrides,
 } from './core/dispatcher.js';
-import { getRuntimeEditionProfile, type KdkEditionId } from './core/edition-profile.js';
+import { resolveRuntimeModules, type KdkEditionId } from './core/edition-profile.js';
 import type { BackendConfig, InferenceBackend } from './core/types.js';
-import { ProAgentExecutionFabric } from './pro/index.js';
+import { ProAgentExecutionFabric, ProWorkflowPlatformEngine } from './pro/index.js';
 
 /**
  * Lite is a deterministic tool-execution edition and must not instantiate any
@@ -34,20 +34,26 @@ export function createRuntimeDispatcher(
   overrides: DispatcherOverrides = {},
 ): KestrelDockDispatcher {
   const config: LoadedConfig = overrides.config ?? loadConfig(options);
-  const edition = getRuntimeEditionProfile().edition;
-  const backends = edition === 'lite'
-    ? createEditionBackendMap(config.backends, edition)
-    : overrides.backends ?? createEditionBackendMap(config.backends, edition);
+  const modules = resolveRuntimeModules(config.modules);
+  const backends = !modules.localModels
+    ? new Map<string, InferenceBackend>()
+    : overrides.backends ?? createEditionBackendMap(config.backends, modules.edition);
 
   const executionFabric =
-    edition === 'pro'
+    modules.autonomousAgents
       ? overrides.executionFabric ?? new ProAgentExecutionFabric()
       : overrides.executionFabric;
+
+  const workflowPlatform =
+    modules.workflowEngine
+      ? overrides.workflowPlatform ?? new ProWorkflowPlatformEngine()
+      : overrides.workflowPlatform;
 
   return new KestrelDockDispatcher(options, {
     ...overrides,
     config,
     backends,
     ...(executionFabric ? { executionFabric } : {}),
+    ...(workflowPlatform ? { workflowPlatform } : {}),
   });
 }

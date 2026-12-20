@@ -36,7 +36,7 @@ describe('P14.6 Agent Operations and Observability API + Dashboard UI', () => {
     dispatcher = new KestrelDockDispatcher(
       { projectRoot: PROJECT_ROOT },
       {
-        config: { ...baseConfig, paths },
+        config: { ...baseConfig, paths, security: { ...baseConfig.security, lightweightToolRunner: false } },
         stateStore: new StateStore(paths.sqliteDb, paths.runsDir),
         platform: createGenericPlatformProvider(),
         executionFabric: new ProAgentExecutionFabric(),

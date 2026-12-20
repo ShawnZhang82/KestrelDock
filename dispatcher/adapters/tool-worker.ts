@@ -12,7 +12,7 @@ import {
   type CustomToolRuntime,
 } from '../core/custom-tools.js';
 import { detectDeviceInfo } from '../core/device-identity.js';
-import { assertShellCommandPermission, assertToolPermission, PolicyViolationError } from '../core/policy.js';
+import { assertShellCommandPermission, assertToolPermission, PolicyViolationError, type ShellPolicyOptions } from '../core/policy.js';
 import { redactSensitiveJson, redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
 import { runOpsDeployPreflight, runOpsDeployRelease, runOpsNodeHealth, runOpsNodeInventory, runOpsNodeMigration, type OpsDeploymentAuthorization } from './ops-deployment-tools.js';
@@ -282,6 +282,7 @@ export async function runDeterministicTool(
     toolArgs?: Record<string, unknown>;
     customToolsDir?: string;
     deploymentAuthorization?: OpsDeploymentAuthorization;
+    shellPolicy?: ShellPolicyOptions;
     signal?: AbortSignal;
   },
 ): Promise<DeterministicToolRunResult> {
@@ -291,6 +292,7 @@ export async function runDeterministicTool(
       options.toolArgs['command'] as string,
       options.permissionTier,
       'execution',
+      options.shellPolicy,
     );
   }
   switch (toolName) {
@@ -1534,10 +1536,12 @@ export class ToolWorkerAdapter implements WorkerAdapter {
   public readonly kind = 'tool' as const;
   private readonly stateStore: StateStore;
   private readonly customToolsDir?: string;
+  private readonly shellPolicy?: ShellPolicyOptions;
 
-  constructor(stateStore: StateStore, options: { customToolsDir?: string } = {}) {
+  constructor(stateStore: StateStore, options: { customToolsDir?: string; shellPolicy?: ShellPolicyOptions } = {}) {
     this.stateStore = stateStore;
     this.customToolsDir = options.customToolsDir;
+    this.shellPolicy = options.shellPolicy;
   }
 
   public async execute(ctx: WorkerExecutionContext): Promise<WorkerExecutionOutput> {
@@ -1576,6 +1580,7 @@ export class ToolWorkerAdapter implements WorkerAdapter {
         task: ctx.request.task,
         permissionTier,
         customToolsDir: this.customToolsDir,
+        shellPolicy: this.shellPolicy,
         deploymentAuthorization: ctx.deploymentAuthorization,
         signal: ctx.signal,
       });

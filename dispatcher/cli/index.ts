@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import {
   renderBenchmarkMarkdown,
   runPhase0Benchmark,
@@ -153,6 +154,7 @@ Commands:
     group create <id>         Create a custom user group (--title "..." --description "...")
     group delete <id>         Delete a user-defined custom group
   role <subcommand>           Manage individual roles (list | create | enable | disable | delete | validate)
+  workflow <subcommand>       Manage versioned P15 Workflows (list | validate | draft | publish | deprecate | rollback | run | inspect | approve)
     role list [--group <id>]  List roles with group, adapter, model, and source
     role create <group/name>  Scaffold a custom role in ~/.kestreldock/roles/<group>/<name>/
       --adapter <name>        pi_worker | cli_worker | generic_agent | tool_worker
@@ -1311,6 +1313,10 @@ async function main(): Promise<void> {
       case 'nodes':
         await cmdNode(dispatcher, parsed.positionals, parsed.flags, asJson);
         break;
+      case 'workflow':
+      case 'workflows':
+        await cmdWorkflow(dispatcher, parsed.positionals, parsed.flags, asJson);
+        break;
       case 'pair': {
         const authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
         const readOnly = boolFlag(parsed.flags, 'read-only') || boolFlag(parsed.flags, 'readonly');
@@ -2090,6 +2096,137 @@ async function main(): Promise<void> {
     }
   } finally {
     dispatcher.shutdown();
+  }
+}
+
+function loadWorkflowDefinitionFile(filePath: string): unknown {
+  const raw = fs.readFileSync(path.resolve(filePath), 'utf8');
+  if (filePath.endsWith('.json')) return JSON.parse(raw);
+  return parseYaml(raw);
+}
+
+async function cmdWorkflow(
+  dispatcher: KestrelDockDispatcher,
+  positionals: string[],
+  flags: Record<string, string | boolean>,
+  asJson: boolean,
+): Promise<void> {
+  const sub = positionals[0] ?? 'list';
+  switch (sub) {
+    case 'list': {
+      const workflows = dispatcher.listWorkflowCatalog();
+      if (asJson) {
+        console.log(JSON.stringify({ workflows }, null, 2));
+      } else if (workflows.length === 0) {
+        console.log('No workflows registered in catalog.');
+      } else {
+        for (const wf of workflows) {
+          console.log(`${wf.workflowId}  active=${wf.activeVersion ?? '-'}  latest=${wf.latestVersion}  versions=${wf.versionsCount}  owner=${wf.owner}`);
+        }
+      }
+      return;
+    }
+    case 'validate': {
+      const file = positionals[1];
+      if (!file) throw new Error('workflow validate requires <file.yaml|file.json>');
+      const def = loadWorkflowDefinitionFile(file);
+      const res = await dispatcher.validateWorkflowDefinition(def, {
+        resolvePlacement: boolFlag(flags, 'resolve-placement'),
+      });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.validation.ok || (res.placement && !res.placement.ok)) {
+        process.exitCode = 1;
+      }
+      return;
+    }
+    case 'draft': {
+      const file = positionals[1];
+      const version = positionals[2];
+      if (!file || !version) throw new Error('workflow draft requires <file> <semver>');
+      const def = loadWorkflowDefinitionFile(file);
+      const rec = dispatcher.createWorkflowDraft(def, version, { actor: 'cli' });
+      console.log(JSON.stringify({ version: rec }, null, 2));
+      return;
+    }
+    case 'publish': {
+      const workflowId = positionals[1];
+      const version = positionals[2];
+      if (!workflowId || !version) throw new Error('workflow publish requires <workflowId> <version>');
+      const existing = dispatcher.getWorkflowVersion(workflowId, version);
+      if (existing?.state === 'draft') {
+        dispatcher.validateWorkflowVersion(workflowId, version, { actor: 'cli' });
+      }
+      const res = dispatcher.publishWorkflowVersion(workflowId, version, {
+        allowBreakingUpgrade: boolFlag(flags, 'allow-breaking'),
+        actor: 'cli',
+      });
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    case 'deprecate': {
+      const workflowId = positionals[1];
+      const version = positionals[2];
+      const reason = strFlag(flags, 'reason') ?? '';
+      if (!workflowId || !version || !reason) {
+        throw new Error('workflow deprecate requires <workflowId> <version> --reason "..."');
+      }
+      const rec = dispatcher.deprecateWorkflowVersion(workflowId, version, reason, { actor: 'cli' });
+      console.log(JSON.stringify({ version: rec }, null, 2));
+      return;
+    }
+    case 'rollback': {
+      const workflowId = positionals[1];
+      const version = positionals[2];
+      const reason = strFlag(flags, 'reason') ?? '';
+      if (!workflowId || !version || !reason) {
+        throw new Error('workflow rollback requires <workflowId> <version> --reason "..."');
+      }
+      const rec = dispatcher.rollbackWorkflowVersion(workflowId, version, reason, { actor: 'cli' });
+      console.log(JSON.stringify({ version: rec }, null, 2));
+      return;
+    }
+    case 'run': {
+      const workflowId = positionals[1];
+      if (!workflowId) throw new Error('workflow run requires <workflowId>');
+      const version = strFlag(flags, 'version');
+      const inputsArg = strFlag(flags, 'inputs');
+      let inputs: Record<string, unknown> = {};
+      if (inputsArg) {
+        const raw = fs.existsSync(inputsArg) ? fs.readFileSync(inputsArg, 'utf8') : inputsArg;
+        const parsed = inputsArg.endsWith('.yaml') || inputsArg.endsWith('.yml') ? parseYaml(raw) : JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          inputs = parsed as Record<string, unknown>;
+        }
+      }
+      const waitSec = strFlag(flags, 'wait') ? Number(strFlag(flags, 'wait')) : 0;
+      const started = await dispatcher.startWorkflowRun(workflowId, { version, inputs });
+      const run = waitSec > 0 ? (await dispatcher.waitForWorkflowRun(started.runId, waitSec)) ?? started : started;
+      console.log(JSON.stringify({ run }, null, 2));
+      return;
+    }
+    case 'inspect': {
+      const runId = positionals[1];
+      if (!runId) throw new Error('workflow inspect requires <runId>');
+      const run = dispatcher.getWorkflowRun(runId);
+      if (!run) throw new Error(`Workflow run not found: ${runId}`);
+      const events = dispatcher.getWorkflowRunEvents(runId, 100, 0)?.events ?? [];
+      const artifacts = dispatcher.listWorkflowRunArtifacts(runId);
+      console.log(JSON.stringify({ run, events, artifacts }, null, 2));
+      return;
+    }
+    case 'approve': {
+      const runId = positionals[1];
+      const stageId = positionals[2];
+      if (!runId || !stageId) throw new Error('workflow approve requires <runId> <stageId>');
+      const status = boolFlag(flags, 'reject') ? 'rejected' : 'approved';
+      const approverId = strFlag(flags, 'approver') ?? 'cli_operator';
+      const note = strFlag(flags, 'note');
+      const run = dispatcher.approveWorkflowStage(runId, stageId, { status, approverId, note });
+      console.log(JSON.stringify({ run }, null, 2));
+      return;
+    }
+    default:
+      throw new Error(`Unknown workflow subcommand '${sub}' (expected list|validate|draft|publish|deprecate|rollback|run|inspect|approve)`);
   }
 }
 

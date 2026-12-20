@@ -166,3 +166,40 @@ export function negotiateProtocolVersion(local: ProtocolVersionRange, remote: Pr
   const lowestCommon = Math.max(local.min, remote.min);
   return highestCommon >= lowestCommon ? highestCommon : null;
 }
+
+export interface ModuleFeatureOverrides {
+  localModels?: boolean;
+  autonomousAgents?: boolean;
+  workflowEngine?: boolean;
+  federation?: boolean;
+}
+
+export interface ResolvedRuntimeModules {
+  edition: KdkEditionId;
+  localModels: boolean;
+  autonomousAgents: boolean;
+  workflowEngine: boolean;
+  federation: boolean;
+}
+
+/**
+ * Resolves effective runtime modules from modular config toggles while remaining
+ * compatible with explicit KESTRELDOCK_EDITION ("lite" | "standard" | "pro") caps.
+ */
+export function resolveRuntimeModules(
+  modules: ModuleFeatureOverrides = {},
+  explicitEdition?: KdkEditionId,
+): ResolvedRuntimeModules {
+  const envRaw = process.env['KESTRELDOCK_EDITION']?.trim().toLowerCase();
+  const envEdition: KdkEditionId | undefined =
+    envRaw === 'lite' || envRaw === 'standard' || envRaw === 'pro' ? envRaw : undefined;
+  const edition: KdkEditionId = explicitEdition ?? envEdition ?? 'pro';
+  const base = DEFAULT_EDITION_PROFILES[edition].features;
+  return {
+    edition,
+    localModels: base.modelBackends && (modules.localModels ?? true),
+    autonomousAgents: base.autonomousAgents && (modules.autonomousAgents ?? true),
+    workflowEngine: base.workflowEngine && (modules.workflowEngine ?? true),
+    federation: base.federation && (modules.federation ?? true),
+  };
+}

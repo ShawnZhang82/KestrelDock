@@ -1215,77 +1215,79 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ### P15.1 — Workflow Catalog and typed definition
 
-- [ ] Define Workflow identity, owner, description, tags, input schema, output schema, permission requirements and compatibility.
-- [ ] Define Workflow execution scope (`fleet_portable`, `pool_restricted`, `node_restricted`) and placement strategy (`single_node`, `per_stage`, `multi_node`).
-- [ ] Define versioned node capability requirements, separating hard eligibility constraints from soft placement preferences; support Workflow-wide defaults and per-node overrides.
-- [ ] Define typed node kinds: `agent`, `worker/tool`, `condition`, `quality_gate`, `approval`, `artifact`, and approved `subworkflow`.
-- [ ] Define edges, dependencies, input/output mappings, timeout and failure policy.
-- [ ] Validate graph size, depth, node count, schema compatibility, permissions, node requirements and placement-scope consistency.
-- [ ] Resolve Workflow hard/soft capability requirements against the P13.7 Node Capability Schema; report eligible nodes, missing/unknown hard requirements and unavailable optional preferences without exposing secrets or private configuration.
-- [ ] Preserve the existing DAG schema through a versioned migration/adapter.
+- [x] Define Workflow identity, owner, description, tags, input schema, output schema, permission requirements and compatibility.
+- [x] Define Workflow execution scope (`fleet_portable`, `pool_restricted`, `node_restricted`) and placement strategy (`single_node`, `per_stage`, `multi_node`).
+- [x] Define versioned node capability requirements, separating hard eligibility constraints from soft placement preferences; support Workflow-wide defaults and per-node overrides.
+- [x] Define typed node kinds: `agent`, `worker/tool`, `condition`, `quality_gate`, `approval`, `artifact`, and approved `subworkflow`.
+- [x] Define edges, dependencies, input/output mappings, timeout and failure policy.
+- [x] Validate graph size, depth, node count, schema compatibility, permissions, node requirements and placement-scope consistency.
+- [x] Resolve Workflow hard/soft capability requirements against the P13.7 Node Capability Schema; report eligible nodes, missing/unknown hard requirements and unavailable optional preferences without exposing secrets or private configuration.
+- [x] Preserve the existing DAG schema through a versioned migration/adapter.
 
 **Acceptance:** a Workflow definition can be validated without executing it; invalid graphs, missing dependencies, unauthorized node capabilities and unresolvable hard placement constraints fail closed.
 
 ### P15.2 — Workflow versioning and immutable run snapshots
 
-- [ ] Add draft, validated, published, deprecated and archived lifecycle states.
-- [ ] Pin Workflow version at run creation.
-- [ ] Snapshot Agent IDs/versions, Role bindings, Worker/tool versions, prompt/skill references, model/backend configuration and relevant parameters.
-- [ ] Snapshot the Workflow placement scope, hard/soft requirements, eligible-node evidence and the node assignment/reason for every stage; preserve reassignment history.
-- [ ] Define compatibility rules and explicit upgrade behavior.
-- [ ] Prevent published versions from being mutated in place.
-- [ ] Support rollback to a previous published version.
+- [x] Add draft, validated, published, deprecated and archived lifecycle states.
+- [x] Pin Workflow version at run creation.
+- [x] Snapshot Agent IDs/versions, Role bindings, Worker/tool versions, prompt/skill references, model/backend configuration and relevant parameters.
+- [x] Snapshot the Workflow placement scope, hard/soft requirements, eligible-node evidence and the node assignment/reason for every stage; preserve reassignment history.
+- [x] Define compatibility rules and explicit upgrade behavior.
+- [x] Prevent published versions from being mutated in place.
+- [x] Support rollback to a previous published version.
 
 **Acceptance:** a running task always uses its original Workflow snapshot; publishing a new version does not silently change in-flight runs.
 
 ### P15.3 — Workflow Runtime extensions
 
-- [ ] Reuse current DAG scheduling, SQLite persistence, event stream, cancellation and explicit resume behavior.
-- [ ] Add typed node executors for Agent, deterministic Worker/tool, condition, quality gate, approval and subworkflow.
-- [ ] Add bounded node-level retry and explicit rework paths with maximum attempts/iterations; arbitrary unbounded graph cycles remain prohibited.
-- [ ] Define parallel fan-out/fan-in, concurrency limits and deterministic dependency handoff.
-- [ ] Add timeout, cancellation, partial completion and unknown-dispatch-outcome semantics.
-- [ ] Integrate stage-level scheduling with Node ResourceProfile, WorkerHealth, backend/tool readiness, storage capacity, queue pressure and capability evidence.
-- [ ] Support fleet-portable placement, allowed-pool placement, explicit node allowlists and per-stage placement across heterogeneous nodes.
-- [ ] Define bounded node failover: retry only on an eligible node within the original scope, and only when the node operation is safe to retry; strict pins and data-locality constraints must not silently drift.
-- [ ] Define idempotency and side-effect handling per node kind.
-- [ ] Record placement decisions, candidate rejection reasons, selected node, execution evidence and reassignment as trace events.
+- [x] Reuse current DAG scheduling, SQLite persistence, event stream, cancellation and explicit resume behavior.
+- [x] Add typed node executors for Agent, deterministic Worker/tool, condition, quality gate, approval and subworkflow.
+- [x] Add bounded node-level retry and explicit rework paths with maximum attempts/iterations; arbitrary unbounded graph cycles remain prohibited.
+- [x] Define parallel fan-out/fan-in, concurrency limits and deterministic dependency handoff.
+- [x] Add timeout, cancellation, partial completion and unknown-dispatch-outcome semantics.
+- [x] Integrate stage-level scheduling with Node ResourceProfile, WorkerHealth, backend/tool readiness, storage capacity, queue pressure and capability evidence.
+- [x] Support fleet-portable placement, allowed-pool placement, explicit node allowlists and per-stage placement across heterogeneous nodes.
+- [x] Define bounded node failover: retry only on an eligible node within the original scope, and only when the node operation is safe to retry; strict pins and data-locality constraints must not silently drift.
+- [x] Define idempotency and side-effect handling per node kind.
+- [x] Record placement decisions, candidate rejection reasons, selected node, execution evidence and reassignment as trace events.
 
 **Acceptance:** mixed Agent/Worker workflows can execute, pause, cancel and resume safely across heterogeneous nodes; all selected nodes satisfy hard requirements and scope; placement is explainable; no automatic duplicate dispatch or out-of-scope failover occurs after an uncertain outcome.
 
 ### P15.4 — Artifact management and lineage
 
-- [ ] Define a first-class Artifact record: ID, type, URI/location, checksum, size, MIME type, producer, Workflow/run/node, version and retention class.
-- [ ] Support input artifacts, intermediate outputs and final deliverables.
-- [ ] Pass artifact references between nodes rather than embedding large files in task messages.
-- [ ] Enforce access control, data policy, trust-zone boundaries and tenant/workspace isolation for every cross-node artifact transfer.
-- [ ] Support secure artifact handoff when producer and consumer stages execute on different nodes; verify identity, checksum and authorization at retrieval.
-- [ ] Add retention and cleanup only under the approved P13.2 policy.
-- [ ] Record provenance from source inputs to final outputs.
+- [x] Define a first-class Artifact record: ID, type, URI/location, checksum, size, MIME type, producer, Workflow/run/node, version and retention class.
+- [x] Support input artifacts, intermediate outputs and final deliverables.
+- [x] Pass artifact references between nodes rather than embedding large files in task messages.
+- [x] Enforce access control, data policy, trust-zone boundaries and tenant/workspace isolation for every cross-node artifact transfer.
+- [x] Support secure artifact handoff when producer and consumer stages execute on different nodes; verify identity, checksum and authorization at retrieval.
+- [x] Add retention and cleanup only under the approved P13.2 policy.
+- [x] Record provenance from source inputs to final outputs.
 
 **Acceptance:** every deliverable can be traced to its input materials, producing nodes, Agent/Worker versions and validation evidence.
 
 ### P15.5 — Quality Gates and human approval
 
-- [ ] Support deterministic validators and Agent-based semantic evaluation.
-- [ ] Define required checks, thresholds, evidence schema and pass/fail/needs-review outcomes.
-- [ ] Support approval checkpoints for customer-visible, paid, irreversible or high-impact steps.
-- [ ] Define bounded repair/rework paths and escalation thresholds.
-- [ ] Prevent final delivery when mandatory gates fail or are unknown.
-- [ ] Distinguish technical validity, content quality and human approval.
+- [x] Support deterministic validators and Agent-based semantic evaluation.
+- [x] Define required checks, thresholds, evidence schema and pass/fail/needs-review outcomes.
+- [x] Support approval checkpoints for customer-visible, paid, irreversible or high-impact steps.
+- [x] Define bounded repair/rework paths and escalation thresholds.
+- [x] Prevent final delivery when mandatory gates fail or are unknown.
+- [x] Distinguish technical validity, content quality and human approval.
 
 **Acceptance:** a Workflow cannot reach an approved/succeeded terminal state while mandatory quality checks remain failed or unknown.
 
 ### P15.6 — Workflow APIs, MCP, CLI and test harness
 
-- [ ] Provide versioned APIs to list, validate, publish, run, inspect and deprecate Workflows.
-- [ ] Add equivalent MCP and CLI operations with consistent contracts.
-- [ ] Add a reusable Workflow test harness with fixtures, mocked tools/models and golden structural assertions.
-- [ ] Add integration tests for restart, partial failures, parallel nodes, artifacts, approval, retry exhaustion and heterogeneous-node placement.
-- [ ] Test fleet-portable, pool-restricted, node-restricted and distributed per-stage workflows, including stale/unknown capability telemetry, offline nodes and constrained failover.
-- [ ] Keep workflow authoring initially code/YAML/JSON based; do not make a visual editor a prerequisite for the runtime.
+- [x] Provide versioned APIs to list, validate, publish, run, inspect and deprecate Workflows.
+- [x] Add equivalent MCP and CLI operations with consistent contracts.
+- [x] Add a reusable Workflow test harness with fixtures, mocked tools/models and golden structural assertions.
+- [x] Add integration tests for restart, partial failures, parallel nodes, artifacts, approval, retry exhaustion and heterogeneous-node placement.
+- [x] Test fleet-portable, pool-restricted, node-restricted and distributed per-stage workflows, including stale/unknown capability telemetry, offline nodes and constrained failover.
+- [x] Keep workflow authoring initially code/YAML/JSON based; do not make a visual editor a prerequisite for the runtime.
 
 **Acceptance:** developers can define, validate, test, publish and execute a Workflow without hand-editing database state.
+
+**Implementation notes (2026-12-20):** Added Core-owned `WorkflowPlatformHook` (`dispatcher/core/workflow-platform-hook.ts`), Pro bridge `ProWorkflowPlatformEngine` (`dispatcher/pro/workflow-platform-engine.ts`, injected by `dispatcher/runtime.ts`), SQLite durable persistence (`workflow_catalog_versions`, `workflow_catalog_events`, `workflow_runs`, `workflow_run_events`, `workflow_artifacts` in `dispatcher/core/state-store.ts`), Core runtime orchestrator `WorkflowPlatformCoordinator` (`dispatcher/core/workflow-coordinator.ts`) and Dispatcher facade (`dispatcher/core/dispatcher.ts`), full tenant-isolated REST APIs (`/api/workflows*`, `/api/workflow-runs*`, `/api/workflow-artifacts/:id/lineage` in `dispatcher/web/server.ts`), 8 MCP tools in `MCP_TOOL_GROUPS.workflow` (`dispatcher/core/mcp-server.ts`, `dispatcher/core/mcp-tool-groups.ts`), `kdk workflow` CLI subcommands (`dispatcher/cli/index.ts`), reusable test harness (`tests/helpers/workflow-harness.ts`), and end-to-end integration tests (`tests/integration/p15-workflow-platform.test.ts`), promoted alongside all 5 P15 unit suites into `SECURITY_TEST_FILES`.
 
 ---
 
@@ -1515,7 +1517,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P13.8 Generic Node Deployment Platform | Complete (2026-12-20; platform & security gates verified; live remote VPS rollout requires explicit operator authorization per Rule 8) |
 | P13.9 Multi-Edition Core Contracts and Artifact Delivery | Complete (2026-12-20; P13.9.1–P13.9.6 and security regression gate verified; P17 handles final multi-edition packaging/MCP slimming/Node Switcher) |
 | P14 Agent Execution Fabric | Complete (2026-12-20; P14.1–P14.6 runtime wired, security-gated, and verified across Core/Pro boundary, TaskContract, budgets/checkpoints/replay, constrained planning/delegation, tenant-isolated context/memory, deterministic verification/recovery, and bilingual Agent Operations & Observability UI) |
-| P15 Workflow Platform Core | Not started |
+| P15 Workflow Platform Core | Implemented locally (2026-12-20; P15.1–P15.6 runtime, REST/MCP/CLI, reusable harness and all P15/boundary/MCP-group/role-groups tests passing; clean commit/full-repo gate pending coordination with concurrent uncommitted `personal-trust-mode` edits in working tree) |
 | P16 Video Product Promotion MVP | Not started |
 | P17 KDK Editions and Hub Control Plane | Not started (after P14–P16) |
 | P18 Workflow Catalog and authoring | Not started |

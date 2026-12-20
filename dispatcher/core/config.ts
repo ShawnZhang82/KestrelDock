@@ -154,7 +154,23 @@ const SystemBaseSchema = z.object({
     .default({}),
   security: z
     .object({
+      trust_mode: z.enum(['personal', 'team']).default('personal'),
+      allow_master_operator: z.boolean().default(true),
+      enforce_tenant_isolation: z.boolean().default(false),
       allowed_workspaces: z.array(z.string().min(1)).default([]),
+      shell_extra_allow_patterns: z.array(z.string().min(1)).default([]),
+      shell_extra_deny_patterns: z.array(z.string().min(1)).default([]),
+      mcp_tool_groups: z.array(z.string().min(1)).optional(),
+      mcp_verbose_default: z.boolean().default(false),
+      lightweight_tool_runner: z.boolean().default(true),
+    })
+    .default({}),
+  modules: z
+    .object({
+      local_models: z.boolean().default(true),
+      autonomous_agents: z.boolean().default(true),
+      workflow_engine: z.boolean().default(true),
+      federation: z.boolean().default(true),
     })
     .default({}),
   concurrency: ConcurrencySchema,
@@ -179,6 +195,8 @@ const ProfileSchema = z.object({
   capability_bindings: z.record(z.string(), CapabilityBindingSchema),
 });
 
+export type TrustMode = 'personal' | 'team';
+
 export interface LoadedConfig {
   projectRoot: string;
   profileName: string;
@@ -202,7 +220,21 @@ export interface LoadedConfig {
   };
   lifecycle: LifecycleConfig;
   security: {
+    trustMode?: TrustMode;
+    allowMasterOperator?: boolean;
+    enforceTenantIsolation?: boolean;
     allowedWorkspaces: string[];
+    shellExtraAllowPatterns?: string[];
+    shellExtraDenyPatterns?: string[];
+    mcpToolGroups?: string[];
+    mcpVerboseDefault?: boolean;
+    lightweightToolRunner?: boolean;
+  };
+  modules?: {
+    localModels: boolean;
+    autonomousAgents: boolean;
+    workflowEngine: boolean;
+    federation: boolean;
   };
   dispatcher: {
     defaultProfile: string;
@@ -428,20 +460,76 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
         : resolveConfiguredPath(projectRoot, base.paths.sqlite_db),
     },
     lifecycle: base.lifecycle,
-    security: {
-      allowedWorkspaces: (() => {
-        const envRaw = process.env['KESTRELDOCK_ALLOWED_WORKSPACES'] ?? '';
-        const fromEnv = envRaw
-          .split(/[;,]/)
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .map((p) => path.resolve(p));
-        const fromBase = base.security.allowed_workspaces.map((p) =>
-          path.resolve(projectRoot, p),
-        );
-        return Array.from(new Set([...fromBase, ...fromEnv]));
-      })(),
-    },
+    security: (() => {
+      const envTrustMode = process.env['KESTRELDOCK_TRUST_MODE']?.trim().toLowerCase();
+      const trustMode: TrustMode =
+        envTrustMode === 'team' ? 'team' : envTrustMode === 'personal' ? 'personal' : base.security.trust_mode;
+      const envEnforceTenant = process.env['KESTRELDOCK_ENFORCE_TENANT_ISOLATION']?.trim().toLowerCase();
+      const enforceTenantIsolation =
+        envEnforceTenant === 'true' || envEnforceTenant === '1'
+          ? true
+          : envEnforceTenant === 'false' || envEnforceTenant === '0'
+            ? false
+            : trustMode === 'team'
+              ? true
+              : base.security.enforce_tenant_isolation;
+      const envGroupsRaw = process.env['KESTRELDOCK_MCP_TOOL_GROUPS']?.trim();
+      const mcpToolGroups = envGroupsRaw
+        ? envGroupsRaw.split(/[;,]/).map((s) => s.trim()).filter(Boolean)
+        : base.security.mcp_tool_groups;
+      const envVerbose = process.env['KESTRELDOCK_MCP_VERBOSE']?.trim().toLowerCase();
+      const mcpVerboseDefault =
+        envVerbose === 'true' || envVerbose === '1'
+          ? true
+          : envVerbose === 'false' || envVerbose === '0'
+            ? false
+            : base.security.mcp_verbose_default;
+      const envLightweight = process.env['KESTRELDOCK_LIGHTWEIGHT_TOOL_RUNNER']?.trim().toLowerCase();
+      const lightweightToolRunner =
+        envLightweight === 'true' || envLightweight === '1'
+          ? true
+          : envLightweight === 'false' || envLightweight === '0'
+            ? false
+            : trustMode === 'team'
+              ? false
+              : base.security.lightweight_tool_runner;
+      return {
+        trustMode,
+        allowMasterOperator: base.security.allow_master_operator,
+        enforceTenantIsolation,
+        allowedWorkspaces: (() => {
+          const envRaw = process.env['KESTRELDOCK_ALLOWED_WORKSPACES'] ?? '';
+          const fromEnv = envRaw
+            .split(/[;,]/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((p) => path.resolve(p));
+          const fromBase = base.security.allowed_workspaces.map((p) =>
+            path.resolve(projectRoot, p),
+          );
+          return Array.from(new Set([...fromBase, ...fromEnv]));
+        })(),
+        shellExtraAllowPatterns: base.security.shell_extra_allow_patterns,
+        shellExtraDenyPatterns: base.security.shell_extra_deny_patterns,
+        mcpToolGroups,
+        mcpVerboseDefault,
+        lightweightToolRunner,
+      };
+    })(),
+    modules: (() => {
+      const parseBoolEnv = (name: string, fallback: boolean): boolean => {
+        const raw = process.env[name]?.trim().toLowerCase();
+        if (raw === "true" || raw === "1" || raw === "yes" || raw === "on") return true;
+        if (raw === "false" || raw === "0" || raw === "no" || raw === "off") return false;
+        return fallback;
+      };
+      return {
+        localModels: parseBoolEnv("KESTRELDOCK_MODULE_LOCAL_MODELS", base.modules.local_models),
+        autonomousAgents: parseBoolEnv("KESTRELDOCK_MODULE_AUTONOMOUS_AGENTS", base.modules.autonomous_agents),
+        workflowEngine: parseBoolEnv("KESTRELDOCK_MODULE_WORKFLOW_ENGINE", base.modules.workflow_engine),
+        federation: parseBoolEnv("KESTRELDOCK_MODULE_FEDERATION", base.modules.federation),
+      };
+    })(),
     dispatcher: {
       defaultProfile: base.dispatcher.default_profile,
       defaultQueueTimeoutSeconds: base.dispatcher.default_queue_timeout_seconds,

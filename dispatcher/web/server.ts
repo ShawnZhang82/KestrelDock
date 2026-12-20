@@ -156,6 +156,31 @@ function isTenantScopedApiPath(method: string, pathname: string): boolean {
   if (/^\/api\/agent-workflows\/[^/]+\/(?:wait|resume|cancel)$/.test(pathname)) {
     return method.toUpperCase() === 'POST';
   }
+  if (pathname === '/api/workflows' || pathname === '/api/workflow-runs') {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (pathname === '/api/workflows/validate' || /^\/api\/workflows\/[^/]+\/(?:drafts|rollback|runs)$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
+  if (/^\/api\/workflows\/[^/]+\/versions$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/workflows\/[^/]+\/versions\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PUT'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/workflows\/[^/]+\/versions\/[^/]+\/(?:validate|publish|deprecate|archive)$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
+  if (/^\/api\/workflow-runs\/[^/]+(?:\/(?:events|artifacts))?$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/workflow-runs\/[^/]+\/(?:wait|resume|cancel)$/.test(pathname)
+      || /^\/api\/workflow-runs\/[^/]+\/stages\/[^/]+\/approve$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
+  if (/^\/api\/workflow-artifacts\/[^/]+\/lineage$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
   return TENANT_SCOPED_API_PATHS.some((pattern) => pattern.test(pathname));
 }
 
@@ -315,6 +340,12 @@ export class KestrelDockWebServer {
       ? undefined
       : (verified.tenantId ?? this.authStore.getTenantIdForClient(verified.clientId) ?? undefined);
     if (!platformWide && !tenantId) {
+      const enforceTenantIsolation =
+        this.authStore.getTenancyMode() === 'multi_tenant' ||
+        Boolean(this.dispatcher.config.security.enforceTenantIsolation);
+      if (!enforceTenantIsolation) {
+        return { clientId: verified.clientId, tenantId: undefined, platformWide: true, readOnly: verified.readOnly };
+      }
       sendJson(res, 401, { error: { code: 'tenant_scope_unavailable', message: 'The authenticated principal has no valid Tenant scope.' } });
       return null;
     }
@@ -1371,6 +1402,347 @@ export class KestrelDockWebServer {
         );
         if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
         else sendJson(res, 200, { workflow });
+        return;
+      }
+
+      // ======================================================================
+      // P15.6 Versioned Workflow Platform REST APIs
+      // ======================================================================
+      if (method === 'GET' && pathname === '/api/workflows') {
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        sendJson(res, 200, { workflows: this.dispatcher.listWorkflowCatalog(tenantId) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workflows/validate') {
+        const body = await readJsonBody(req);
+        try {
+          const def = body['definition'] !== undefined ? body['definition'] : body;
+          const result = await this.dispatcher.validateWorkflowDefinition(def, {
+            resolvePlacement: body['resolve_placement'] === true || url.searchParams.get('resolve_placement') === 'true',
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_validation_error',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const wfDraftsMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/drafts$/);
+      if (method === 'POST' && wfDraftsMatch?.[1]) {
+        const body = await readJsonBody(req);
+        const workflowId = decodeURIComponent(wfDraftsMatch[1]);
+        const version = typeof body['version'] === 'string' ? body['version'] : '';
+        const definition = body['definition'];
+        try {
+          if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
+            throw new PolicyViolationError('invalid_workflow_definition', 'definition object is required');
+          }
+          const rec = this.dispatcher.createWorkflowDraft(
+            { ...(definition as Record<string, unknown>), workflowId },
+            version,
+            {
+              tenantId: apiPrincipal?.platformWide ? null : (apiPrincipal?.tenantId ?? null),
+              actor: apiPrincipal?.clientId ?? 'web_api',
+            },
+          );
+          sendJson(res, 201, { version: rec });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'invalid_workflow_draft',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const wfRollbackMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/rollback$/);
+      if (method === 'POST' && wfRollbackMatch?.[1]) {
+        const body = await readJsonBody(req);
+        const workflowId = decodeURIComponent(wfRollbackMatch[1]);
+        const version = typeof body['version'] === 'string' ? body['version'] : '';
+        const reason = typeof body['reason'] === 'string' ? body['reason'] : '';
+        try {
+          const rec = this.dispatcher.rollbackWorkflowVersion(workflowId, version, reason, {
+            tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+            actor: apiPrincipal?.clientId ?? 'web_api',
+          });
+          sendJson(res, 200, { version: rec });
+        } catch (err) {
+          sendJson(res, 409, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_rollback_rejected',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const wfRunsCreateMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/runs$/);
+      if (method === 'POST' && wfRunsCreateMatch?.[1]) {
+        const body = await readJsonBody(req);
+        const workflowId = decodeURIComponent(wfRunsCreateMatch[1]);
+        try {
+          const run = await this.dispatcher.startWorkflowRun(workflowId, {
+            version: typeof body['version'] === 'string' ? body['version'] : undefined,
+            inputs:
+              body['inputs'] && typeof body['inputs'] === 'object' && !Array.isArray(body['inputs'])
+                ? (body['inputs'] as Record<string, unknown>)
+                : {},
+            tenantId: apiPrincipal?.platformWide ? null : (apiPrincipal?.tenantId ?? null),
+            workspace: typeof body['workspace'] === 'string' ? body['workspace'] : undefined,
+          });
+          sendJson(res, 202, { run });
+        } catch (err) {
+          const statusCode =
+            err instanceof PolicyViolationError && err.code === 'workflow_not_found' ? 404 : 400;
+          sendJson(res, statusCode, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_run_start_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const wfVersionsMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/versions$/);
+      if (method === 'GET' && wfVersionsMatch?.[1]) {
+        const workflowId = decodeURIComponent(wfVersionsMatch[1]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const versions = this.dispatcher.listWorkflowVersions(workflowId, tenantId);
+        if (versions.length === 0) {
+          sendJson(res, 404, { error: { code: 'workflow_not_found', message: `Workflow not found: ${workflowId}` } });
+          return;
+        }
+        sendJson(res, 200, {
+          versions,
+          events: this.dispatcher.getWorkflowCatalogEvents(workflowId, 100, 0),
+        });
+        return;
+      }
+
+      const wfVersionActionMatch = pathname.match(
+        /^\/api\/workflows\/([^/]+)\/versions\/([^/]+)\/(validate|publish|deprecate|archive)$/,
+      );
+      if (method === 'POST' && wfVersionActionMatch?.[1] && wfVersionActionMatch[2] && wfVersionActionMatch[3]) {
+        const workflowId = decodeURIComponent(wfVersionActionMatch[1]);
+        const version = decodeURIComponent(wfVersionActionMatch[2]);
+        const action = wfVersionActionMatch[3];
+        const body = await readJsonBody(req);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const actor = apiPrincipal?.clientId ?? 'web_api';
+        try {
+          if (action === 'validate') {
+            sendJson(res, 200, this.dispatcher.validateWorkflowVersion(workflowId, version, { tenantId, actor }));
+          } else if (action === 'publish') {
+            sendJson(
+              res,
+              200,
+              this.dispatcher.publishWorkflowVersion(workflowId, version, {
+                allowBreakingUpgrade: body['allow_breaking_upgrade'] === true,
+                tenantId,
+                actor,
+              }),
+            );
+          } else if (action === 'deprecate') {
+            const reason = typeof body['reason'] === 'string' ? body['reason'] : '';
+            sendJson(res, 200, {
+              version: this.dispatcher.deprecateWorkflowVersion(workflowId, version, reason, { tenantId, actor }),
+            });
+          } else {
+            sendJson(res, 200, {
+              version: this.dispatcher.archiveWorkflowVersion(workflowId, version, { tenantId, actor }),
+            });
+          }
+        } catch (err) {
+          const statusCode =
+            err instanceof PolicyViolationError && err.code === 'workflow_not_found' ? 404 : 409;
+          sendJson(res, statusCode, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_version_action_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const wfVersionItemMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/versions\/([^/]+)$/);
+      if (wfVersionItemMatch?.[1] && wfVersionItemMatch[2]) {
+        const workflowId = decodeURIComponent(wfVersionItemMatch[1]);
+        const version = decodeURIComponent(wfVersionItemMatch[2]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        if (method === 'GET') {
+          const rec = this.dispatcher.getWorkflowVersion(workflowId, version, tenantId);
+          if (!rec) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Workflow version not found' } });
+          else sendJson(res, 200, { version: rec });
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          try {
+            const def = body['definition'] !== undefined ? body['definition'] : body;
+            const updated = this.dispatcher.updateWorkflowDraft(workflowId, version, def, {
+              tenantId,
+              actor: apiPrincipal?.clientId ?? 'web_api',
+            });
+            sendJson(res, 200, { version: updated });
+          } catch (err) {
+            const statusCode =
+              err instanceof PolicyViolationError && err.code === 'workflow_not_found' ? 404 : 409;
+            sendJson(res, statusCode, {
+              error: {
+                code: err instanceof PolicyViolationError ? err.code : 'workflow_draft_update_failed',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/workflow-runs') {
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const workflowId = url.searchParams.get('workflow_id') || undefined;
+        const status = url.searchParams.get('status') || undefined;
+        const limit = Number(url.searchParams.get('limit') ?? 50);
+        sendJson(res, 200, {
+          runs: this.dispatcher.listWorkflowRuns({
+            workflowId,
+            status: status as Parameters<KestrelDockDispatcher['listWorkflowRuns']>[0] extends infer F
+              ? F extends { status?: infer S } ? S : never
+              : never,
+            tenantId,
+            limit: Number.isFinite(limit) ? limit : 50,
+          }),
+        });
+        return;
+      }
+
+      const wfRunEventsMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/events$/);
+      if (method === 'GET' && wfRunEventsMatch?.[1]) {
+        const runId = decodeURIComponent(wfRunEventsMatch[1]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const page = this.dispatcher.getWorkflowRunEvents(
+          runId,
+          Number(url.searchParams.get('limit') ?? 100),
+          Number(url.searchParams.get('after_id') ?? 0),
+          tenantId,
+        );
+        if (!page) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
+        else sendJson(res, 200, page);
+        return;
+      }
+
+      const wfRunArtifactsMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/artifacts$/);
+      if (method === 'GET' && wfRunArtifactsMatch?.[1]) {
+        const runId = decodeURIComponent(wfRunArtifactsMatch[1]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        if (!this.dispatcher.getWorkflowRun(runId, tenantId)) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
+          return;
+        }
+        sendJson(res, 200, { artifacts: this.dispatcher.listWorkflowRunArtifacts(runId, tenantId) });
+        return;
+      }
+
+      const wfStageApproveMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/stages\/([^/]+)\/approve$/);
+      if (method === 'POST' && wfStageApproveMatch?.[1] && wfStageApproveMatch[2]) {
+        const runId = decodeURIComponent(wfStageApproveMatch[1]);
+        const stageId = decodeURIComponent(wfStageApproveMatch[2]);
+        const body = await readJsonBody(req);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        try {
+          const decisionStatus = body['status'] === 'rejected' ? 'rejected' : 'approved';
+          const approverId =
+            typeof body['approver_id'] === 'string' && body['approver_id'].trim()
+              ? body['approver_id'].trim()
+              : (apiPrincipal?.clientId ?? 'operator');
+          const run = this.dispatcher.approveWorkflowStage(
+            runId,
+            stageId,
+            {
+              status: decisionStatus,
+              approverId,
+              ...(typeof body['note'] === 'string' ? { note: body['note'] } : {}),
+            },
+            { tenantId },
+          );
+          if (!run) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
+          else sendJson(res, 200, { run });
+        } catch (err) {
+          sendJson(res, 409, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'approval_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const wfRunActionMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/(wait|resume|cancel)$/);
+      if (method === 'POST' && wfRunActionMatch?.[1] && wfRunActionMatch[2]) {
+        const runId = decodeURIComponent(wfRunActionMatch[1]);
+        const action = wfRunActionMatch[2];
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        if (action === 'wait') {
+          const run = await this.dispatcher.waitForWorkflowRun(
+            runId,
+            Number(url.searchParams.get('timeout_seconds') ?? 25),
+            tenantId,
+          );
+          if (!run) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
+          else sendJson(res, 200, { run });
+          return;
+        }
+        if (action === 'resume') {
+          try {
+            const run = this.dispatcher.resumeWorkflowRun(runId, { tenantId });
+            if (!run) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
+            else sendJson(res, 202, { run });
+          } catch (err) {
+            sendJson(res, 409, {
+              error: {
+                code: err instanceof PolicyViolationError ? err.code : 'workflow_not_resumable',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            });
+          }
+          return;
+        }
+        const run = await this.dispatcher.cancelWorkflowRun(runId, tenantId);
+        if (!run) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
+        else sendJson(res, 200, { run });
+        return;
+      }
+
+      const wfRunMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)$/);
+      if (method === 'GET' && wfRunMatch?.[1]) {
+        const runId = decodeURIComponent(wfRunMatch[1]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const run = this.dispatcher.getWorkflowRun(runId, tenantId);
+        if (!run) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
+        else sendJson(res, 200, { run });
+        return;
+      }
+
+      const wfArtifactLineageMatch = pathname.match(/^\/api\/workflow-artifacts\/([^/]+)\/lineage$/);
+      if (method === 'GET' && wfArtifactLineageMatch?.[1]) {
+        const artifactId = decodeURIComponent(wfArtifactLineageMatch[1]);
+        const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const lineage = this.dispatcher.traceWorkflowArtifactLineage(artifactId, tenantId);
+        if (!lineage) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow artifact not found: ${artifactId}` } });
+        else sendJson(res, 200, { lineage });
         return;
       }
 

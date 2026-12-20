@@ -131,9 +131,12 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     assert.equal(storyboarder.adapter, 'generic_agent');
     assert.equal(storyboarder.result_schema, 'schemas/generic-report.json');
 
-    // Includes lifecycle controls and the read-only unified asset index tools.
+    // Includes lifecycle controls, read-only unified asset index tools, and P15 workflow tools.
     const mcpTools = buildMcpToolDefinitions(dispatcher!);
-    assert.equal(mcpTools.length, 57);
+    assert.equal(mcpTools.length, 65);
+    assert.ok(mcpTools.some((tool) => tool.name === 'list_workflows'));
+    assert.ok(mcpTools.some((tool) => tool.name === 'validate_workflow'));
+    assert.ok(mcpTools.some((tool) => tool.name === 'start_workflow_run'));
     assert.ok(mcpTools.some((tool) => tool.name === 'list_operation_audit_events'));
     assert.ok(mcpTools.some((tool) => tool.name === 'get_node_capability_snapshot'));
     assert.ok(mcpTools.some((tool) => tool.name === 'list_federated_node_capability_snapshots'));

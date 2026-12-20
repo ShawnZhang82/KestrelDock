@@ -107,19 +107,63 @@ function isExternalMutatingCurl(command: string): boolean {
   return urls.some((url) => !LOOPBACK_URL_PATTERN.test(url));
 }
 
+/** Truly destructive commands that remain blocked even in personal trust_mode. */
+const DESTRUCTIVE_SHELL_PATTERNS: RegExp[] = [
+  /\brm\s+(?:-[a-z]*[rf][a-z]*\s+)+(?:\/(?:\*|\s|$)|~(?:\/|\s|$)|\$HOME(?:\/|\s|$))/i,
+  /\bmkfs(?:\.[a-z0-9]+)?\b/i,
+  /\bdd\b[^;&|]*\bof=\/dev\//i,
+  /\b(?:shutdown|reboot|poweroff|halt)\b/i,
+  /\binit\s+[06]\b/i,
+  /\b(?:userdel|usermod|passwd)\b/i,
+  /:\(\)\s*\{/,
+];
+
+export interface ShellPolicyOptions {
+  trustMode?: 'personal' | 'team';
+  extraAllowPatterns?: string[];
+  extraDenyPatterns?: string[];
+}
+
+function compileUserPatterns(patterns?: string[]): RegExp[] {
+  if (!patterns || patterns.length === 0) return [];
+  const compiled: RegExp[] = [];
+  for (const raw of patterns) {
+    try {
+      compiled.push(new RegExp(raw, 'i'));
+    } catch {
+      // Ignore malformed user regex patterns rather than crashing dispatch
+    }
+  }
+  return compiled;
+}
+
 /** Applies command-level escalation in addition to the shell_exec execute grant. */
 export function assertShellCommandPermission(
   command: string,
   grantedTier: PermissionTier | undefined,
   stage: 'dispatch_admission' | 'execution',
+  shellPolicy?: ShellPolicyOptions,
 ): PermissionTier {
   const effectiveGrant = grantedTier ?? 'read';
   const grantedLevel = TOOL_PERMISSION_LEVELS[effectiveGrant];
-  const requiredTier = ADMIN_SHELL_PATTERNS.some((pattern) => pattern.test(command))
-    ? 'admin'
-    : DEPLOY_SHELL_PATTERNS.some((pattern) => pattern.test(command)) || isExternalMutatingCurl(command)
-      ? 'deploy'
-      : 'execute';
+  const extraDeny = compileUserPatterns(shellPolicy?.extraDenyPatterns);
+  const extraAllow = compileUserPatterns(shellPolicy?.extraAllowPatterns);
+
+  let requiredTier: PermissionTier;
+  if (extraDeny.some((p) => p.test(command)) || DESTRUCTIVE_SHELL_PATTERNS.some((p) => p.test(command))) {
+    requiredTier = 'admin';
+  } else if (shellPolicy?.trustMode === 'personal') {
+    requiredTier = 'execute';
+  } else if (extraAllow.some((p) => p.test(command))) {
+    requiredTier = 'execute';
+  } else {
+    requiredTier = ADMIN_SHELL_PATTERNS.some((pattern) => pattern.test(command))
+      ? 'admin'
+      : DEPLOY_SHELL_PATTERNS.some((pattern) => pattern.test(command)) || isExternalMutatingCurl(command)
+        ? 'deploy'
+        : 'execute';
+  }
+
   if (grantedLevel === undefined || grantedLevel < TOOL_PERMISSION_LEVELS[requiredTier]) {
     throw new PolicyViolationError(
       'permission_denied',
@@ -169,6 +213,7 @@ const ALLOWED_TOP_LEVEL_FIELDS = new Set([
   'inputs',
   'constraints',
   'timeout_seconds',
+  'max_turns',
   'wait_seconds',
   'batch_id',
   'task_contract',
@@ -395,6 +440,7 @@ export function validateDispatchRequest(
     maxWaitSeconds: number;
     allowedWorkspaces?: string[];
     readOnlyMode?: boolean;
+    shellPolicy?: ShellPolicyOptions;
   },
 ): ValidatedDispatch {
   assertNoForbiddenOverrides(raw);
@@ -560,6 +606,7 @@ export function validateDispatchRequest(
           (inp['tool_args'] as Record<string, unknown>)['command'] as string,
           role.permission_tier ?? 'read',
           'dispatch_admission',
+          options.shellPolicy,
         );
       }
       if (options.readOnlyMode && MUTATING_DETERMINISTIC_TOOLS.has(inp['tool'])) {
@@ -620,13 +667,39 @@ export function validateDispatchRequest(
         '"timeout_seconds" must be a positive number',
       );
     }
-    if (record['timeout_seconds'] > role.timeout_seconds) {
+    const timeoutCeiling =
+      options.shellPolicy?.trustMode === 'personal'
+        ? Math.max(role.timeout_seconds, 1800)
+        : role.timeout_seconds;
+    if (record['timeout_seconds'] > timeoutCeiling) {
       throw new PolicyViolationError(
         'timeout_exceeds_policy',
-        `Requested timeout_seconds (${record['timeout_seconds']}) exceeds role '${role.name}' ceiling (${role.timeout_seconds})`,
+        `Requested timeout_seconds (${record['timeout_seconds']}) exceeds role '${role.name}' ceiling (${timeoutCeiling})`,
       );
     }
     effectiveTimeoutSeconds = Math.floor(record['timeout_seconds']);
+  }
+
+  // Optional max_turns override (permitted only in personal trust_mode, capped at global ceiling)
+  if (record['max_turns'] !== undefined) {
+    if (options.shellPolicy?.trustMode !== 'personal') {
+      throw new PolicyViolationError(
+        'forbidden_override',
+        'Field "max_turns" override is only permitted in personal trust_mode',
+        ['max_turns'],
+      );
+    }
+    if (
+      typeof record['max_turns'] !== 'number' ||
+      !Number.isInteger(record['max_turns']) ||
+      record['max_turns'] < 1 ||
+      record['max_turns'] > 200
+    ) {
+      throw new PolicyViolationError(
+        'invalid_request',
+        '"max_turns" must be an integer between 1 and 200',
+      );
+    }
   }
 
   // Clamp wait_seconds

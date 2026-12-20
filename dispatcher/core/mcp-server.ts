@@ -17,7 +17,7 @@ import {
 import { RunAssetRegistry, type RunAssetKind } from './run-asset-registry.js';
 import { createArtifactDownloadToken } from './artifact-download-token.js';
 import { parseFederatedRunId } from './node-federation.js';
-import { getMcpToolGroup } from './mcp-tool-groups.js';
+import { filterMcpToolDefinitions, getMcpToolGroup } from './mcp-tool-groups.js';
 import { splitRoleDefinition } from './role-layers.js';
 import { getRuntimeEditionProfile, type EditionProfile } from './edition-profile.js';
 import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from './lifecycle-policy.js';
@@ -50,7 +50,7 @@ const PLATFORM_OPERATIONS_ONLY_TOOLS = new Set([
   'list_operation_runbooks', 'run_readonly_operation_runbook',
 
 
-  'approve_operation_proposal', 'prepare_role_concurrency_change',
+  'approve_operation_proposal', 'prepare_role_concurrency_change', 'set_role_concurrency',
   'execute_approved_operation_runbook', 'rollback_approved_operation_runbook',
 
   'acknowledge_operations_incident', 'resolve_operations_incident',
@@ -61,7 +61,7 @@ const PLATFORM_OPERATIONS_ONLY_TOOLS = new Set([
 // registry entries gain an explicit Tenant ownership contract.
 const PLATFORM_AGENT_REGISTRY_ONLY_TOOLS = new Set([
   'list_agents', 'get_agent_capability_profile', 'list_agent_versions',
-  'register_agent_version', 'activate_agent_version', 'rollback_agent_version',
+  'upsert_agent', 'register_agent_version', 'activate_agent_version', 'rollback_agent_version',
   'set_agent_rollout_policy', 'deprecate_agent_version',
   'get_agent_registry_events', 'plan_agent_route', 'get_agent_quality_report',
 ]);
@@ -98,6 +98,65 @@ function assertMcpTraceAccess(
 function jsonText(payload: unknown): { content: Array<{ type: 'text'; text: string }> } {
   return {
     content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+  };
+}
+
+/** Compact TaskView serializer for default (verbose=false) MCP responses. */
+export function compactTaskView(view: Record<string, unknown>): Record<string, unknown> {
+  const metrics = view['metrics'] && typeof view['metrics'] === 'object'
+    ? view['metrics'] as Record<string, unknown>
+    : undefined;
+  return {
+    run_id: view['run_id'],
+    node_id: view['node_id'],
+    ...(view['project_id'] ? { project_id: view['project_id'] } : {}),
+    ...(view['batch_id'] ? { batch_id: view['batch_id'] } : {}),
+    role: view['role'],
+    status: view['status'],
+    ...(view['queue_position'] != null ? { queue_position: view['queue_position'] } : {}),
+    ...(view['poll_after_ms'] != null ? { poll_after_ms: view['poll_after_ms'] } : {}),
+    summary: view['summary'],
+    ...(view['result'] !== undefined ? { result: view['result'] } : {}),
+    ...(view['error'] != null ? { error: view['error'] } : {}),
+    ...(Array.isArray(view['artifacts']) && view['artifacts'].length > 0 ? { artifacts: view['artifacts'] } : {}),
+    ...(Array.isArray(view['output_files']) && view['output_files'].length > 0 ? { output_files: view['output_files'] } : {}),
+    ...(metrics ? {
+      metrics: {
+        ...(metrics['runtimeMs'] !== undefined ? { runtimeMs: metrics['runtimeMs'] } : {}),
+        ...(metrics['turns'] !== undefined ? { turns: metrics['turns'] } : {}),
+        ...(metrics['toolCalls'] !== undefined ? { toolCalls: metrics['toolCalls'] } : {}),
+        ...(metrics['modelCalls'] !== undefined ? { modelCalls: metrics['modelCalls'] } : {}),
+        ...(metrics['totalMs'] !== undefined ? { totalMs: metrics['totalMs'] } : {}),
+      },
+    } : {}),
+  };
+}
+
+/** Compact list_nodes serializer for default (verbose=false) MCP responses. */
+export function compactListNodesResult(res: Record<string, unknown>): Record<string, unknown> {
+  const nodes = Array.isArray(res['nodes']) ? res['nodes'] : [];
+  return {
+    ...(res['local_node_id'] !== undefined ? { local_node_id: res['local_node_id'] } : {}),
+    ...(res['checked_at'] !== undefined ? { checked_at: res['checked_at'] } : {}),
+    nodes: nodes.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const node = item as Record<string, unknown>;
+      const enabledRoles = Array.isArray(node['enabled_roles']) ? node['enabled_roles'] : undefined;
+      return {
+        id: node['id'],
+        ...(node['name'] !== undefined ? { name: node['name'] } : {}),
+        ...(node['local'] !== undefined ? { local: node['local'] } : {}),
+        online: node['online'],
+        ...(node['latency_ms'] !== undefined ? { latency_ms: node['latency_ms'] } : {}),
+        ...(node['version'] !== undefined ? { version: node['version'] } : {}),
+        ...(node['pressure_level'] !== undefined ? { pressure_level: node['pressure_level'] } : {}),
+        ...(node['backends_ok'] !== undefined ? { backends_ok: node['backends_ok'] } : {}),
+        ...(node['device'] !== undefined ? { device: node['device'] } : {}),
+        ...(node['worker_slots'] !== undefined ? { worker_slots: node['worker_slots'] } : {}),
+        ...(enabledRoles ? { enabled_roles_count: enabledRoles.length, enabled_roles: enabledRoles } : {}),
+        ...(node['error'] != null ? { error: node['error'] } : {}),
+      };
+    }),
   };
 }
 
@@ -244,6 +303,24 @@ export function buildMcpToolDefinitions(
       inputSchema: { type: 'object', required: ['agent_id'], additionalProperties: false, properties: { agent_id: { type: 'string' } } },
     },
     {
+      name: 'upsert_agent',
+      description: 'Directly create or update a custom Agent in-place with hot reload and automatic backup (no SemVer bump or separate activation required).',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: {
+        type: 'object' as const,
+        required: ['id', 'role'],
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string', minLength: 1, maxLength: 48 },
+          role: { type: 'string', minLength: 3, maxLength: 97 },
+          version: { type: 'string', minLength: 5, maxLength: 64 },
+          owner: { type: 'string', minLength: 1, maxLength: 128 },
+          enabled: { type: 'boolean' },
+          description: { type: 'string', maxLength: 512 },
+        },
+      },
+    },
+    {
       name: 'register_agent_version',
       description: 'Append a new immutable Agent release. Registration does not activate it. Existing release versions cannot be overwritten.',
       inputSchema: {
@@ -353,6 +430,113 @@ export function buildMcpToolDefinitions(
       inputSchema: { type: 'object', required: ['workflow_id'], additionalProperties: false, properties: { workflow_id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 }, after_id: { type: 'integer', minimum: 0, default: 0 } } },
     },
     {
+      name: 'list_workflows',
+      description: 'List versioned P15 Workflows in the catalog with active/latest version and lifecycle states.',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    },
+    {
+      name: 'validate_workflow',
+      description: 'Validate a typed P15 WorkflowDefinitionV1 (graph, schemas, permissions, node requirements) and optionally resolve P13.7 placement without executing.',
+      inputSchema: {
+        type: 'object',
+        required: ['definition'],
+        additionalProperties: false,
+        properties: {
+          definition: { type: 'object', additionalProperties: true },
+          resolve_placement: { type: 'boolean', default: false },
+        },
+      },
+    },
+    {
+      name: 'manage_workflow_version',
+      description: 'Manage versioned P15 Workflow lifecycle: create_draft, update_draft, validate, publish, deprecate, archive, rollback, or list_versions.',
+      inputSchema: {
+        type: 'object',
+        required: ['action', 'workflow_id'],
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['create_draft', 'update_draft', 'validate', 'publish', 'deprecate', 'archive', 'rollback', 'list_versions'],
+          },
+          workflow_id: { type: 'string' },
+          version: { type: 'string' },
+          definition: { type: 'object', additionalProperties: true },
+          reason: { type: 'string' },
+          allow_breaking_upgrade: { type: 'boolean', default: false },
+        },
+      },
+    },
+    {
+      name: 'start_workflow_run',
+      description: 'Start a version-pinned P15 Workflow run using an immutable snapshot of definitions, bindings, and P13.7 placement evidence.',
+      inputSchema: {
+        type: 'object',
+        required: ['workflow_id'],
+        additionalProperties: false,
+        properties: {
+          workflow_id: { type: 'string' },
+          version: { type: 'string' },
+          inputs: { type: 'object', additionalProperties: true },
+          wait_seconds: { type: 'integer', minimum: 0, maximum: 300, default: 0 },
+        },
+      },
+    },
+    {
+      name: 'get_workflow_run',
+      description: 'Inspect a P15 Workflow run including pinned snapshot, per-stage states, quality gates, artifacts, and optional events.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+          include_events: { type: 'boolean', default: false },
+        },
+      },
+    },
+    {
+      name: 'list_workflow_runs',
+      description: 'List recent P15 Workflow runs filtered by workflow_id or status within the caller tenant scope.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          workflow_id: { type: 'string' },
+          status: { type: 'string', enum: ['queued', 'running', 'awaiting_approval', 'succeeded', 'failed', 'cancelled', 'partial'] },
+          limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+        },
+      },
+    },
+    {
+      name: 'approve_workflow_stage',
+      description: 'Approve or reject a paused approval or quality_gate stage on a P15 Workflow run.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id', 'stage_id', 'status'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+          stage_id: { type: 'string' },
+          status: { type: 'string', enum: ['approved', 'rejected'] },
+          approver_id: { type: 'string' },
+          note: { type: 'string' },
+        },
+      },
+    },
+    {
+      name: 'get_workflow_artifact_lineage',
+      description: 'Trace first-class P15 Artifact provenance from source inputs through producing nodes, versions, and validation evidence.',
+      inputSchema: {
+        type: 'object',
+        required: ['artifact_id'],
+        additionalProperties: false,
+        properties: {
+          artifact_id: { type: 'string' },
+        },
+      },
+    },
+    {
       name: 'list_nodes',
       description:
         'List local compute node status and all federated remote KestrelDock compute nodes (online health, pressure_level, active slots, capabilities, and enabled roles).',
@@ -364,6 +548,11 @@ export function buildMcpToolDefinitions(
             type: 'boolean',
             default: false,
             description: 'Bypass 5s telemetry cache and force a fresh live probe of all peer nodes.',
+          },
+          verbose: {
+            type: 'boolean',
+            default: false,
+            description: 'Include full capability_snapshot and role_readiness details for each node.',
           },
         },
       },
@@ -668,7 +857,13 @@ export function buildMcpToolDefinitions(
           timeout_seconds: {
             type: 'integer',
             minimum: 5,
-            description: 'Optional timeout cap (cannot exceed role registry ceiling).',
+            description: 'Optional timeout cap (cannot exceed role registry ceiling in team mode).',
+          },
+          max_turns: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 200,
+            description: 'Optional turn limit override (permitted in personal trust_mode).',
           },
           wait_seconds: {
             type: 'number',
@@ -679,6 +874,11 @@ export function buildMcpToolDefinitions(
           batch_id: {
             type: 'string',
             description: 'Optional batch identifier for grouping related tasks.',
+          },
+          verbose: {
+            type: 'boolean',
+            default: false,
+            description: 'Include full audit, task_contract, agent_checkpoint, and verification_result metadata.',
           },
         },
       },
@@ -739,6 +939,11 @@ export function buildMcpToolDefinitions(
         additionalProperties: false,
         properties: {
           run_id: { type: 'string' },
+          verbose: {
+            type: 'boolean',
+            default: false,
+            description: 'Include full audit, task_contract, agent_checkpoint, and verification_result metadata.',
+          },
         },
       },
     },
@@ -874,6 +1079,15 @@ export function buildMcpToolDefinitions(
       } },
     }] : []),
     ...(getTrustedApprovalActor(options) ? [
+      {
+        name: 'set_role_concurrency',
+        description: 'Directly set or reset (limit=null) a role runtime concurrency limit (1-64) without the 5-step operation proposal flow.',
+        annotations: { readOnlyHint: false, destructiveHint: false },
+        inputSchema: { type: 'object' as const, required: ['role_key', 'limit'], additionalProperties: false, properties: {
+            role_key: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$' },
+          limit: { type: ['integer', 'null'], minimum: 1, maximum: 64 },
+        } },
+      },
       {
         name: 'prepare_role_concurrency_change',
         description: 'Prepare a proposal for a single +1 role concurrency override only when the local queue is saturated and resource pressure is normal. This stores a proposal but does not change scheduler settings; explicit approval is required before execution.',
@@ -1068,8 +1282,12 @@ export function createKestrelDockMcpServer(
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const allTools = buildMcpToolDefinitions(dispatcher, options);
+    const configuredGroups =
+      (options as { toolGroups?: readonly string[] | 'all' }).toolGroups ??
+      dispatcher.config.security.mcpToolGroups;
     return {
-      tools: buildMcpToolDefinitions(dispatcher, options),
+      tools: filterMcpToolDefinitions(allTools, configuredGroups),
     };
   });
 
@@ -1180,6 +1398,21 @@ export function createKestrelDockMcpServer(
           const versions = agentId ? dispatcher.listAgentVersions(agentId) : [];
           return versions.length ? jsonText({ versions }) : errorResult('not_found', 'Agent not found');
         }
+        case 'upsert_agent': {
+          const id = typeof args['id'] === 'string' ? args['id'].trim() : '';
+          const role = typeof args['role'] === 'string' ? args['role'].trim() : '';
+          if (!id || !role) return errorResult('invalid_request', 'Missing id or role');
+          const entry = dispatcher.upsertAgent({
+            id,
+            role,
+            ...(typeof args['version'] === 'string' ? { version: args['version'] } : {}),
+            ...(typeof args['owner'] === 'string' ? { owner: args['owner'] } : {}),
+            ...(typeof args['enabled'] === 'boolean' ? { enabled: args['enabled'] } : {}),
+            ...(typeof args['description'] === 'string' ? { description: args['description'] } : {}),
+          });
+          return jsonText({ agent: entry });
+        }
+
         case 'register_agent_version': {
           const agentId = typeof args['agent_id'] === 'string' ? args['agent_id'] : '';
           if (!agentId) return errorResult('invalid_request', 'Missing agent_id');
@@ -1313,10 +1546,174 @@ export function createKestrelDockMcpServer(
           return page ? jsonText(page) : errorResult('not_found', 'Agent workflow not found');
         }
 
+        case 'list_workflows': {
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          return jsonText({ workflows: dispatcher.listWorkflowCatalog(tenantId) });
+        }
+
+        case 'validate_workflow': {
+          const result = await dispatcher.validateWorkflowDefinition(args['definition'], {
+            resolvePlacement: args['resolve_placement'] === true,
+          });
+          return jsonText(result);
+        }
+
+        case 'manage_workflow_version': {
+          if (options.readOnly && args['action'] !== 'list_versions') {
+            return errorResult('read_only_endpoint', 'Workflow version mutation is blocked on read-only endpoints');
+          }
+          const action = String(args['action'] ?? '');
+          const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
+          const version = typeof args['version'] === 'string' ? args['version'] : '';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const actor = options.auditContext?.initiatorId ?? 'mcp_client';
+          if (action === 'list_versions') {
+            return jsonText({
+              versions: dispatcher.listWorkflowVersions(workflowId, tenantId),
+              events: dispatcher.getWorkflowCatalogEvents(workflowId, 100, 0),
+            });
+          }
+          if (action === 'create_draft') {
+            const def = args['definition'];
+            if (!def || typeof def !== 'object' || Array.isArray(def)) {
+              return errorResult('invalid_request', 'definition object is required for create_draft');
+            }
+            return jsonText({
+              version: dispatcher.createWorkflowDraft(
+                { ...(def as Record<string, unknown>), workflowId },
+                version,
+                { tenantId: tenantId ?? null, actor },
+              ),
+            });
+          }
+          if (action === 'update_draft') {
+            return jsonText({
+              version: dispatcher.updateWorkflowDraft(workflowId, version, args['definition'], { tenantId, actor }),
+            });
+          }
+          if (action === 'validate') {
+            return jsonText(dispatcher.validateWorkflowVersion(workflowId, version, { tenantId, actor }));
+          }
+          if (action === 'publish') {
+            return jsonText(
+              dispatcher.publishWorkflowVersion(workflowId, version, {
+                allowBreakingUpgrade: args['allow_breaking_upgrade'] === true,
+                tenantId,
+                actor,
+              }),
+            );
+          }
+          if (action === 'deprecate') {
+            return jsonText({
+              version: dispatcher.deprecateWorkflowVersion(
+                workflowId,
+                version,
+                typeof args['reason'] === 'string' ? args['reason'] : '',
+                { tenantId, actor },
+              ),
+            });
+          }
+          if (action === 'archive') {
+            return jsonText({
+              version: dispatcher.archiveWorkflowVersion(workflowId, version, { tenantId, actor }),
+            });
+          }
+          if (action === 'rollback') {
+            return jsonText({
+              version: dispatcher.rollbackWorkflowVersion(
+                workflowId,
+                version,
+                typeof args['reason'] === 'string' ? args['reason'] : '',
+                { tenantId, actor },
+              ),
+            });
+          }
+          return errorResult('invalid_request', `Unsupported workflow action: ${action}`);
+        }
+
+        case 'start_workflow_run': {
+          if (options.readOnly) {
+            return errorResult('read_only_endpoint', 'Starting workflow runs is blocked on read-only endpoints');
+          }
+          const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const started = await dispatcher.startWorkflowRun(workflowId, {
+            version: typeof args['version'] === 'string' ? args['version'] : undefined,
+            inputs:
+              args['inputs'] && typeof args['inputs'] === 'object' && !Array.isArray(args['inputs'])
+                ? (args['inputs'] as Record<string, unknown>)
+                : {},
+            tenantId: tenantId ?? null,
+          });
+          const waitSec = typeof args['wait_seconds'] === 'number' ? args['wait_seconds'] : 0;
+          const run = waitSec > 0
+            ? (await dispatcher.waitForWorkflowRun(started.runId, waitSec, tenantId)) ?? started
+            : started;
+          return jsonText({ run });
+        }
+
+        case 'get_workflow_run': {
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const run = runId ? dispatcher.getWorkflowRun(runId, tenantId) : null;
+          if (!run) return errorResult('not_found', `Workflow run not found: ${runId}`);
+          const events = args['include_events'] === true
+            ? dispatcher.getWorkflowRunEvents(runId, 100, 0, tenantId)?.events ?? []
+            : undefined;
+          return jsonText({ run, ...(events ? { events } : {}) });
+        }
+
+        case 'list_workflow_runs': {
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          return jsonText({
+            runs: dispatcher.listWorkflowRuns({
+              workflowId: typeof args['workflow_id'] === 'string' ? args['workflow_id'] : undefined,
+              status: typeof args['status'] === 'string' ? (args['status'] as 'queued' | 'running' | 'awaiting_approval' | 'succeeded' | 'failed' | 'cancelled' | 'partial') : undefined,
+              tenantId,
+              limit: typeof args['limit'] === 'number' ? args['limit'] : 50,
+            }),
+          });
+        }
+
+        case 'approve_workflow_stage': {
+          if (options.readOnly) {
+            return errorResult('read_only_endpoint', 'Approving workflow stages is blocked on read-only endpoints');
+          }
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+          const stageId = typeof args['stage_id'] === 'string' ? args['stage_id'] : '';
+          const status = args['status'] === 'rejected' ? 'rejected' : 'approved';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const run = dispatcher.approveWorkflowStage(
+            runId,
+            stageId,
+            {
+              status,
+              approverId:
+                typeof args['approver_id'] === 'string' && args['approver_id'].trim()
+                  ? args['approver_id'].trim()
+                  : (options.auditContext?.initiatorId ?? 'mcp_operator'),
+              ...(typeof args['note'] === 'string' ? { note: args['note'] } : {}),
+            },
+            { tenantId },
+          );
+          return run ? jsonText({ run }) : errorResult('not_found', `Workflow run not found: ${runId}`);
+        }
+
+        case 'get_workflow_artifact_lineage': {
+          const artifactId = typeof args['artifact_id'] === 'string' ? args['artifact_id'] : '';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const lineage = artifactId ? dispatcher.traceWorkflowArtifactLineage(artifactId, tenantId) : null;
+          return lineage ? jsonText({ lineage }) : errorResult('not_found', `Workflow artifact not found: ${artifactId}`);
+        }
+
         case 'list_nodes': {
           const forceRefresh = args['refresh'] === true;
+          const verbose =
+            typeof args['verbose'] === 'boolean'
+              ? args['verbose']
+              : Boolean(dispatcher.config.security.mcpVerboseDefault);
           const res = await dispatcher.listNodes({ forceRefresh });
-          return jsonText(res);
+          return jsonText(verbose ? res : compactListNodesResult(res as unknown as Record<string, unknown>));
         }
 
         case 'storage_growth': {
@@ -1522,13 +1919,19 @@ export function createKestrelDockMcpServer(
         }
 
         case 'dispatch_task': {
-          const view = await dispatcher.dispatchTask(args, {
+          const verbose =
+            typeof args['verbose'] === 'boolean'
+              ? args['verbose']
+              : Boolean(dispatcher.config.security.mcpVerboseDefault);
+          const dispatchArgs = { ...args };
+          delete dispatchArgs['verbose'];
+          const view = await dispatcher.dispatchTask(dispatchArgs, {
             readOnlyMode: options.readOnly,
             allowedWorkspaces: options.allowedWorkspaces,
             auditContext: options.auditContext ?? { initiator: 'mcp_client' },
             inheritedCapabilityRequirements: options.inheritedCapabilityRequirements,
           });
-          return jsonText(view);
+          return jsonText(verbose ? view : compactTaskView(view as unknown as Record<string, unknown>));
         }
 
         case 'dispatch_batch': {
@@ -1565,11 +1968,15 @@ export function createKestrelDockMcpServer(
         case 'get_task': {
           const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
           if (!runId) return errorResult('invalid_request', 'Missing run_id');
+          const verbose =
+            typeof args['verbose'] === 'boolean'
+              ? args['verbose']
+              : Boolean(dispatcher.config.security.mcpVerboseDefault);
           const task = await dispatcher.getTaskAsync(runId, options.auditContext);
           if (!task) return errorResult('not_found', 'Task not found: ' + runId);
           try { assertMcpTaskAccess(task, options.auditContext); }
           catch { return errorResult('not_found', 'Task not found: ' + runId); }
-          return jsonText(task);
+          return jsonText(verbose ? task : compactTaskView(task as unknown as Record<string, unknown>));
         }
 
         case 'get_task_events': {

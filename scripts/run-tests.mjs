@@ -73,6 +73,12 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/p14-result-verifier.test.js',
   'integration/p14-execution-fabric.test.js',
   'integration/p14-agent-ops-ui.test.js',
+  'unit/p15-workflow-definition.test.js',
+  'unit/p15-workflow-versioning.test.js',
+  'unit/p15-workflow-runtime-policy.test.js',
+  'unit/p15-artifact-lineage.test.js',
+  'unit/p15-quality-gates.test.js',
+  'integration/p15-workflow-platform.test.js',
 ]);
 
 /**

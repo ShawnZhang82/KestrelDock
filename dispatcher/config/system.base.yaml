@@ -42,3 +42,19 @@ concurrency:
   active_tool_workers: 4
   degrade_on_warn_to: 1
   degrade_on_critical_to: 1
+
+security:
+  trust_mode: personal # "personal" | "team"
+  allow_master_operator: true
+  enforce_tenant_isolation: false # personal 模式下默认关闭
+  allowed_workspaces: []
+  shell_extra_allow_patterns: []
+  shell_extra_deny_patterns: []
+  mcp_verbose_default: false
+  lightweight_tool_runner: true # personal 模式下 tool_runner 跳过重型 Pro 契约与校验
+
+modules:
+  local_models: true
+  autonomous_agents: true
+  workflow_engine: true
+  federation: true

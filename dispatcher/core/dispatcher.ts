@@ -70,6 +70,14 @@ import {
 } from './node-federation.js';
 import { GatewayAuthStore } from './remote-server.js';
 import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
+import {
+  WorkflowPlatformCoordinator,
+  type WorkflowCatalogSummaryView,
+  type WorkflowRunStartOptions,
+} from './workflow-coordinator.js';
+import type {
+  WorkflowPlatformHook,
+} from './workflow-platform-hook.js';
 import type {
   AgentExecutionCheckpointRecord,
   AgentPlanStepRecord,
@@ -220,6 +228,7 @@ export interface DispatcherOverrides {
   projectManager?: ProjectManager;
   deploymentProviders?: readonly DeploymentTransportProvider[];
   executionFabric?: ExecutionFabricHook;
+  workflowPlatform?: WorkflowPlatformHook;
 }
 
 export interface DispatchRuntimeOptions {
@@ -534,6 +543,7 @@ export class KestrelDockDispatcher {
   private readonly validator: ResultSchemaValidator;
   private readonly deploymentProviders: readonly DeploymentTransportProvider[];
   private readonly executionFabric?: ExecutionFabricHook;
+  public readonly workflowCoordinator: WorkflowPlatformCoordinator;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private readonly activeAgentWorkflowRuns = new Map<string, Promise<void>>();
   private readonly cancelledAgentWorkflows = new Set<string>();
@@ -596,6 +606,11 @@ export class KestrelDockDispatcher {
         gracefulKillMs: this.config.dispatcher.gracefulKillTimeoutMs,
         workerRegistry: this.workerRegistry,
         customToolsDir: this.config.paths.customToolsDir,
+        shellPolicy: {
+          trustMode: this.config.security.trustMode,
+          extraAllowPatterns: this.config.security.shellExtraAllowPatterns,
+          extraDenyPatterns: this.config.security.shellExtraDenyPatterns,
+        },
       });
     this.validator = new ResultSchemaValidator();
     this.deploymentProviders = overrides.deploymentProviders ?? (
@@ -604,6 +619,53 @@ export class KestrelDockDispatcher {
         : []
     );
     this.executionFabric = overrides.executionFabric;
+    this.workflowCoordinator = new WorkflowPlatformCoordinator({
+      stateStore: this.stateStore,
+      roleRegistry: this.registry,
+      agentRegistry: this.agentRegistry,
+      nodeFederation: this.nodeFederation,
+      capabilityBindings: this.config.capabilityBindings,
+      workflowPlatform: overrides.workflowPlatform,
+      collectPlacementCandidates: async () => {
+        const localNodeId = this.nodeFederation.localNodeId;
+        const candidates: Array<{ nodeId: string; snapshot?: unknown; unavailableReasonCode?: string }> = [];
+        const nodePoolsByNodeId: Record<string, string[]> = {
+          [localNodeId]: ['local', 'default'],
+        };
+        try {
+          const local = await this.queryNodeCapabilitySnapshot();
+          candidates.push(
+            local.snapshot
+              ? { nodeId: localNodeId, snapshot: local.snapshot }
+              : { nodeId: localNodeId, unavailableReasonCode: local.reasonCode ?? 'local_snapshot_unavailable' },
+          );
+        } catch {
+          candidates.push({ nodeId: localNodeId, unavailableReasonCode: 'local_snapshot_unavailable' });
+        }
+        const peers = await this.listFederatedNodeCapabilitySnapshots();
+        const configuredById = new Map(this.nodeFederation.listNodes().map((n) => [n.id, n]));
+        for (const peer of peers.items) {
+          const cfg = configuredById.get(peer.sourceNodeId);
+          nodePoolsByNodeId[peer.sourceNodeId] = cfg ? [...cfg.tags] : [];
+          const safeReason =
+            typeof peer.reasonCode === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(peer.reasonCode)
+              ? peer.reasonCode
+              : 'snapshot_unavailable';
+          candidates.push(
+            peer.snapshot
+              ? { nodeId: peer.sourceNodeId, snapshot: peer.snapshot }
+              : { nodeId: peer.sourceNodeId, unavailableReasonCode: safeReason },
+          );
+        }
+        return { candidates, nodePoolsByNodeId };
+      },
+      dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
+      cancelTask: (runId) => this.cancelTask(runId),
+      defaultWorkspace: () =>
+        this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
+        ?? this.config.security.allowedWorkspaces[0]
+        ?? process.cwd(),
+    });
     this.scheduler = new TaskScheduler(
       {
         maxQueueSize: this.config.concurrency.max_queue_size,
@@ -617,6 +679,42 @@ export class KestrelDockDispatcher {
     );
   }
 
+  /**
+   * P1-1: Direct role concurrency override for personal/small-team operators,
+   * bypassing the 5-step operation proposal/approval ceremony.
+   */
+  public setRoleConcurrency(
+    roleKey: string,
+    limit: number | null,
+  ): {
+    role_key: string;
+    previous_override: number | null;
+    current_override: number | null;
+    default_limit: number | null;
+    effective_limit: number | null;
+  } {
+    const trimmed = roleKey.trim();
+    if (!trimmed) {
+      throw new RangeError('role_key must be a non-empty string');
+    }
+    const role = this.registry.resolve(trimmed) ?? this.registry.get(trimmed);
+    if (!role) {
+      throw new Error(`Unknown role '${trimmed}'`);
+    }
+    if (limit !== null && (!Number.isSafeInteger(limit) || limit < 1 || limit > 64)) {
+      throw new RangeError('limit must be null (reset to role default) or an integer between 1 and 64');
+    }
+    const previousOverride = this.scheduler.setRoleConcurrencyOverride(role.id, limit);
+    const defaultLimit = role.max_concurrent_tasks ?? null;
+    return {
+      role_key: role.id,
+      previous_override: previousOverride,
+      current_override: limit,
+      default_limit: defaultLimit,
+      effective_limit: limit ?? defaultLimit,
+    };
+  }
+
   public async init(): Promise<{
     recoveredRunIds: string[];
     recoveredWorkflows: number;
@@ -628,9 +726,176 @@ export class KestrelDockDispatcher {
     this.recoveredRunIds = await this.stateStore.recoverOrphanedTasks(
       this.platform.workspace,
     );
-    const recoveredWorkflows = this.stateStore.recoverInterruptedAgentWorkflows();
+    const recoveredWorkflows =
+      this.stateStore.recoverInterruptedAgentWorkflows()
+      + this.stateStore.recoverInterruptedWorkflowRuns();
     await this.scheduler.refreshResourcePressure(true);
     return { recoveredRunIds: this.recoveredRunIds, recoveredWorkflows, eventMirrors };
+  }
+
+  // ============================================================================
+  // P15 Workflow Platform Facade (P15.1–P15.5)
+  // ============================================================================
+
+  public validateWorkflowDefinition(
+    rawDef: unknown,
+    options?: Parameters<WorkflowPlatformCoordinator['validateWorkflowDefinition']>[1],
+  ) {
+    return this.workflowCoordinator.validateWorkflowDefinition(rawDef, options);
+  }
+
+  public migrateLegacyWorkflowSpec(
+    legacy: AgentWorkflowSpec,
+    options: Parameters<WorkflowPlatformCoordinator['migrateLegacyWorkflowSpec']>[1],
+  ) {
+    return this.workflowCoordinator.migrateLegacyWorkflowSpec(legacy, options);
+  }
+
+  public createWorkflowDraft(
+    rawDef: unknown,
+    version: string,
+    options?: Parameters<WorkflowPlatformCoordinator['createWorkflowDraft']>[2],
+  ) {
+    return this.workflowCoordinator.createWorkflowDraft(rawDef, version, options);
+  }
+
+  public updateWorkflowDraft(
+    workflowId: string,
+    version: string,
+    rawDef: unknown,
+    options?: Parameters<WorkflowPlatformCoordinator['updateWorkflowDraft']>[3],
+  ) {
+    return this.workflowCoordinator.updateWorkflowDraft(workflowId, version, rawDef, options);
+  }
+
+  public validateWorkflowVersion(
+    workflowId: string,
+    version: string,
+    options?: Parameters<WorkflowPlatformCoordinator['validateWorkflowVersion']>[2],
+  ) {
+    return this.workflowCoordinator.validateWorkflowVersion(workflowId, version, options);
+  }
+
+  public publishWorkflowVersion(
+    workflowId: string,
+    version: string,
+    options?: Parameters<WorkflowPlatformCoordinator['publishWorkflowVersion']>[2],
+  ) {
+    return this.workflowCoordinator.publishWorkflowVersion(workflowId, version, options);
+  }
+
+  public deprecateWorkflowVersion(
+    workflowId: string,
+    version: string,
+    reason: string,
+    options?: Parameters<WorkflowPlatformCoordinator['deprecateWorkflowVersion']>[3],
+  ) {
+    return this.workflowCoordinator.deprecateWorkflowVersion(workflowId, version, reason, options);
+  }
+
+  public archiveWorkflowVersion(
+    workflowId: string,
+    version: string,
+    options?: Parameters<WorkflowPlatformCoordinator['archiveWorkflowVersion']>[2],
+  ) {
+    return this.workflowCoordinator.archiveWorkflowVersion(workflowId, version, options);
+  }
+
+  public rollbackWorkflowVersion(
+    workflowId: string,
+    targetVersion: string,
+    reason: string,
+    options?: Parameters<WorkflowPlatformCoordinator['rollbackWorkflowVersion']>[3],
+  ) {
+    return this.workflowCoordinator.rollbackWorkflowVersion(workflowId, targetVersion, reason, options);
+  }
+
+  public listWorkflowCatalog(tenantId?: string): WorkflowCatalogSummaryView[] {
+    return this.workflowCoordinator.listWorkflowCatalog(tenantId);
+  }
+
+  public listWorkflowVersions(workflowId: string, tenantId?: string) {
+    return this.workflowCoordinator.listWorkflowVersions(workflowId, tenantId);
+  }
+
+  public getWorkflowVersion(workflowId: string, version: string, tenantId?: string) {
+    return this.workflowCoordinator.getWorkflowVersion(workflowId, version, tenantId);
+  }
+
+  public getWorkflowCatalogEvents(workflowId: string, limit = 100, afterId = 0) {
+    return this.workflowCoordinator.getWorkflowCatalogEvents(workflowId, limit, afterId);
+  }
+
+  public startWorkflowRun(workflowId: string, options?: WorkflowRunStartOptions) {
+    return this.workflowCoordinator.startWorkflowRun(workflowId, options);
+  }
+
+  public getWorkflowRun(runId: string, tenantId?: string) {
+    return this.workflowCoordinator.getWorkflowRun(runId, tenantId);
+  }
+
+  public listWorkflowRuns(filter?: Parameters<WorkflowPlatformCoordinator['listWorkflowRuns']>[0]) {
+    return this.workflowCoordinator.listWorkflowRuns(filter);
+  }
+
+  public getWorkflowRunEvents(runId: string, limit = 100, afterId = 0, tenantId?: string) {
+    return this.workflowCoordinator.getWorkflowRunEvents(runId, limit, afterId, tenantId);
+  }
+
+  public waitForWorkflowRun(runId: string, timeoutSeconds = 25, tenantId?: string) {
+    return this.workflowCoordinator.waitForWorkflowRun(runId, timeoutSeconds, tenantId);
+  }
+
+  public cancelWorkflowRun(runId: string, tenantId?: string) {
+    return this.workflowCoordinator.cancelWorkflowRun(runId, tenantId);
+  }
+
+  public resumeWorkflowRun(
+    runId: string,
+    options?: Parameters<WorkflowPlatformCoordinator['resumeWorkflowRun']>[1],
+  ) {
+    return this.workflowCoordinator.resumeWorkflowRun(runId, options);
+  }
+
+  public approveWorkflowStage(
+    runId: string,
+    stageId: string,
+    decision: { status: 'approved' | 'rejected'; approverId: string; note?: string },
+    options?: { tenantId?: string },
+  ) {
+    return this.workflowCoordinator.approveWorkflowStage(runId, stageId, decision, options);
+  }
+
+  public registerWorkflowArtifact(
+    artifact: Parameters<WorkflowPlatformCoordinator['registerWorkflowArtifact']>[0],
+  ) {
+    return this.workflowCoordinator.registerWorkflowArtifact(artifact);
+  }
+
+  public getWorkflowArtifact(artifactId: string, tenantId?: string) {
+    return this.workflowCoordinator.getWorkflowArtifact(artifactId, tenantId);
+  }
+
+  public listWorkflowRunArtifacts(runId: string, tenantId?: string) {
+    return this.workflowCoordinator.listWorkflowRunArtifacts(runId, tenantId);
+  }
+
+  public authorizeWorkflowArtifactTransfer(
+    input: Parameters<WorkflowPlatformCoordinator['authorizeWorkflowArtifactTransfer']>[0],
+  ) {
+    return this.workflowCoordinator.authorizeWorkflowArtifactTransfer(input);
+  }
+
+  public traceWorkflowArtifactLineage(artifactId: string, tenantId?: string) {
+    return this.workflowCoordinator.traceWorkflowArtifactLineage(artifactId, tenantId);
+  }
+
+  public evaluateWorkflowArtifactRetention(
+    artifactId: string,
+    policy: Parameters<WorkflowPlatformCoordinator['evaluateWorkflowArtifactRetention']>[1],
+    options?: { tenantId?: string; nowMs?: number },
+  ) {
+    return this.workflowCoordinator.evaluateWorkflowArtifactRetention(artifactId, policy, options);
   }
 
   public reloadRegistry(): RoleRegistry {
@@ -1500,6 +1765,28 @@ export class KestrelDockDispatcher {
 
   public listAgentVersions(agentId: string) {
     return this.agentRegistry.listAgentVersions(agentId);
+  }
+
+  public upsertAgent(input: {
+    id: string;
+    role: string;
+    version?: string;
+    owner?: string;
+    enabled?: boolean;
+    description?: string;
+    compatibility?: { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] };
+  }) {
+    return this.agentRegistry.upsertAgent(input);
+  }
+
+  public reloadAgents(): { agent_count: number } {
+    this.agentRegistry.reload(this.registry);
+    return { agent_count: this.agentRegistry.listAgents().length };
+  }
+
+  public restoreLastAgentBackup(): { restored: boolean; agent_count: number } {
+    const result = this.agentRegistry.restoreLastBackup();
+    return { restored: result.restored, agent_count: result.agentCount };
   }
 
   public registerAgentVersion(
@@ -2397,6 +2684,11 @@ export class KestrelDockDispatcher {
       maxWaitSeconds: this.config.dispatcher.maxWaitSeconds,
       allowedWorkspaces: effectiveAllowedWorkspaces,
       readOnlyMode: dispatchOpts.readOnlyMode,
+      shellPolicy: {
+        trustMode: this.config.security.trustMode,
+        extraAllowPatterns: this.config.security.shellExtraAllowPatterns,
+        extraDenyPatterns: this.config.security.shellExtraDenyPatterns,
+      },
     });
     validated.request.agent_route_status = agentRouteStatus ?? undefined;
 
@@ -2459,7 +2751,12 @@ export class KestrelDockDispatcher {
     let persistedTaskContract: PersistedTaskContractRecord | null = null;
     let effectiveTimeoutSeconds = validated.effectiveTimeoutSeconds;
     let effectiveMaxRetries = role.idempotent ? role.max_retries : 0;
-    if (this.executionFabric) {
+    const skipLightweightToolFabric =
+      role.adapter === 'tool_worker'
+      && validated.request.task_contract === undefined
+      && !auditContext.workflowId
+      && (this.config.security.lightweightToolRunner ?? this.config.security.trustMode !== 'team');
+    if (this.executionFabric && !skipLightweightToolFabric) {
       const parentContractJson = auditContext.parentRunId
         ? this.stateStore.getTask(auditContext.parentRunId)?.taskContract?.contractJson ?? null
         : null;
@@ -4697,6 +4994,11 @@ export class KestrelDockDispatcher {
           toolArgs: { ...(step.args ?? {}), ...(request.inputs?.tool_args ?? {}) },
           permissionTier: role.permission_tier ?? 'read',
           deploymentAuthorization,
+          shellPolicy: {
+            trustMode: this.config.security.trustMode,
+            extraAllowPatterns: this.config.security.shellExtraAllowPatterns,
+            extraDenyPatterns: this.config.security.shellExtraDenyPatterns,
+          },
           signal,
         });
         allArtifacts.push(...toolRes.artifacts);

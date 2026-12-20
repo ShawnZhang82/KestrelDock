@@ -38,10 +38,14 @@ export function isPrivilegedArtifactPrincipal(context: Partial<TaskAuditContext>
 /** Return undefined for platform-wide principals, otherwise the authenticated tenant. */
 export function getTenantFilterForPrincipal(
   context: Partial<TaskAuditContext> | null | undefined,
+  options?: { enforceTenantIsolation?: boolean },
 ): string | undefined {
   if (isPrivilegedArtifactPrincipal(context)) return undefined;
   const tenantId = getAuditTenantId(context);
-  if (!tenantId) throw new Error('tenant_scope_unavailable');
+  if (!tenantId) {
+    if (options?.enforceTenantIsolation === false) return undefined;
+    throw new Error('tenant_scope_unavailable');
+  }
   return tenantId;
 }
 

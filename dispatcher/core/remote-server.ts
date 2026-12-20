@@ -383,7 +383,13 @@ export class GatewayAuthStore {
 
     const master = this.getEffectiveMasterToken();
     if (safeEqual(trimmed, master)) {
-      return { ok: true, readOnly: false, platformOperator: false, method: 'master' };
+      const trustMode = process.env['KESTRELDOCK_TRUST_MODE']?.trim().toLowerCase();
+      const envTenancy = process.env['KESTRELDOCK_TENANCY_MODE']?.trim().toLowerCase();
+      const configuredTenancy = this.ensureInitialized().tenancy_mode;
+      const explicitMultiTenant =
+        envTenancy === 'multi_tenant' || configuredTenancy === 'multi_tenant';
+      const allowMasterOperator = !explicitMultiTenant && trustMode !== 'team';
+      return { ok: true, readOnly: false, platformOperator: allowMasterOperator, method: 'master' };
     }
 
     const normalized = normalizePairingCode(trimmed);

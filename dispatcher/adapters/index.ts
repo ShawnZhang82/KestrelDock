@@ -1,3 +1,4 @@
+import type { ShellPolicyOptions } from '../core/policy.js';
 import type { StateStore } from '../core/state-store.js';
 import type { WorkerAdapter, WorkerAdapterName } from '../core/types.js';
 import type { WorkerRegistry } from '../core/worker-registry.js';
@@ -14,6 +15,7 @@ export function createDefaultAdapters(
     gracefulKillMs?: number;
     workerRegistry?: WorkerRegistry;
     customToolsDir?: string;
+    shellPolicy?: ShellPolicyOptions;
   } = {},
 ): Map<WorkerAdapterName, WorkerAdapter> {
   const genericAdapter = new GenericAgentAdapter(stateStore);
@@ -22,7 +24,7 @@ export function createDefaultAdapters(
     fallbackAdapter: genericAdapter,
   });
   const map = new Map<WorkerAdapterName, WorkerAdapter>();
-  map.set('tool_worker', new ToolWorkerAdapter(stateStore, { customToolsDir: options.customToolsDir }));
+  map.set('tool_worker', new ToolWorkerAdapter(stateStore, { customToolsDir: options.customToolsDir, shellPolicy: options.shellPolicy }));
   map.set('pi_worker', piAdapter);
   map.set('generic_agent', genericAdapter);
   map.set('hybrid_two_stage', new HybridTwoStageAdapter(stateStore, piAdapter, options));

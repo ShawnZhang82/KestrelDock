@@ -14,11 +14,14 @@ export const MCP_TOOL_GROUPS: McpToolGroupCatalog = Object.freeze({
   ]),
   workflow: Object.freeze([
     'list_agents', 'get_agent_capability_profile', 'get_agent_quality_report',
-    'list_agent_versions', 'register_agent_version', 'activate_agent_version',
+    'upsert_agent', 'list_agent_versions', 'register_agent_version', 'activate_agent_version',
     'rollback_agent_version', 'set_agent_rollout_policy', 'deprecate_agent_version',
     'get_agent_registry_events', 'plan_agent_route', 'create_agent_workflow',
     'get_agent_workflow', 'list_agent_workflows', 'wait_for_agent_workflow',
     'resume_agent_workflow', 'cancel_agent_workflow', 'get_agent_workflow_events',
+    'list_workflows', 'validate_workflow', 'manage_workflow_version',
+    'start_workflow_run', 'get_workflow_run', 'list_workflow_runs',
+    'approve_workflow_stage', 'get_workflow_artifact_lineage',
   ]),
   ops: Object.freeze([
     'storage_growth', 'retention_status', 'retention_plan', 'assets_list', 'assets_verify',
@@ -26,7 +29,7 @@ export const MCP_TOOL_GROUPS: McpToolGroupCatalog = Object.freeze({
     'list_federated_metric_samples', 'get_metric_definitions', 'list_metric_samples',
     'list_operation_runbooks', 'run_readonly_operation_runbook', 'list_operation_runbook_executions',
     'list_operation_audit_events', 'list_operation_proposals', 'evaluate_operation_proposal',
-    'approve_operation_proposal', 'prepare_role_concurrency_change', 'execute_approved_operation_runbook',
+    'approve_operation_proposal', 'prepare_role_concurrency_change', 'set_role_concurrency', 'execute_approved_operation_runbook',
     'rollback_approved_operation_runbook', 'list_operations_incidents', 'get_operations_incident',
     'acknowledge_operations_incident', 'resolve_operations_incident', 'get_trace_events',
     'get_trace_timeline',
@@ -43,6 +46,23 @@ const MCP_TOOL_GROUP_BY_NAME: Readonly<Record<string, McpToolGroup>> = Object.fr
 
 export function getMcpToolGroup(toolName: string): McpToolGroup | null {
   return MCP_TOOL_GROUP_BY_NAME[toolName] ?? null;
+}
+
+export function filterMcpToolDefinitions<T extends { name: string }>(
+  tools: readonly T[],
+  enabledGroups?: readonly string[] | 'all',
+): T[] {
+  if (!enabledGroups || enabledGroups === 'all' || enabledGroups.length === 0) {
+    return [...tools];
+  }
+  const normalized = new Set(enabledGroups.map((g) => g.trim().toLowerCase()).filter(Boolean));
+  if (normalized.size === 0 || normalized.has('all') || normalized.has('*')) {
+    return [...tools];
+  }
+  return tools.filter((tool) => {
+    const group = getMcpToolGroup(tool.name);
+    return group !== null && normalized.has(group);
+  });
 }
 
 export function assertMcpToolGroupCoverage(

@@ -47,3 +47,4 @@ export * from './workflow-runtime-policy.js';
 export * from './artifact-lineage.js';
 export * from './quality-gates.js';
 export * from './agent-execution-fabric.js';
+export * from './workflow-platform-engine.js';

@@ -137,6 +137,10 @@ describe('P14.1 + P14.2 Agent Execution Fabric runtime integration', () => {
             outputsDir: path.join(tmpDir, 'outputs'),
             sqliteDb: path.join(tmpDir, 'state.sqlite'),
           },
+          security: {
+            ...baseCfg.security,
+            lightweightToolRunner: false,
+          },
         },
         stateStore: store,
         ...(extraBackends ? { backends: extraBackends } : {}),

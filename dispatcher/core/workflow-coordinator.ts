@@ -1,0 +1,2005 @@
+/**
+ * Core-owned P15 Workflow Platform Coordinator (P15.1–P15.5).
+ *
+ * Orchestrates typed workflow catalog management, semantic versioning,
+ * P13.7 capability-aware placement preflight, immutable run snapshots,
+ * mixed-node DAG execution (agent, worker_tool, condition, quality_gate,
+ * approval, artifact, subworkflow), bounded retry/rework/failover,
+ * first-class artifact lineage, and multi-dimensional quality gates.
+ *
+ * Depends strictly on dispatcher/core/* and delegates Pro policy/validation
+ * logic through the injected WorkflowPlatformHook interface.
+ */
+import crypto, { randomUUID } from 'node:crypto';
+import type { AgentRegistry } from './agent-registry.js';
+import type { AgentWorkflowSpec } from './agent-workflow.js';
+import type {
+  PersistedVerificationResultRecord,
+} from './execution-fabric-hook.js';
+import type { NodeCapabilityMatchCandidateV1 } from './node-capability-matching.js';
+import type { NodeFederationManager } from './node-federation.js';
+import { PolicyViolationError } from './policy.js';
+import type { RoleRegistry } from './registry.js';
+import type { StateStore } from './state-store.js';
+import type {
+  CapabilityBinding,
+  DispatchRequest,
+  NodeTrustZone,
+  PermissionTier,
+  TaskAuditContext,
+} from './types.js';
+import type {
+  PersistedWorkflowArtifactRecord,
+  PersistedWorkflowRunRecord,
+  PersistedWorkflowRunSnapshotRecord,
+  PersistedWorkflowVersionRecord,
+  WorkflowArtifactLineageTraceRecord,
+  WorkflowArtifactRetentionDecision,
+  WorkflowArtifactRetentionPolicyInput,
+  WorkflowArtifactTransferDecision,
+  WorkflowCatalogAuditEventRecord,
+  WorkflowCompatibilityOutcome,
+  WorkflowDefinitionRecord,
+  WorkflowHumanApprovalInput,
+  WorkflowNodeDefinitionRecord,
+  WorkflowPlacementResolutionRecord,
+  WorkflowPlacementScopeRecord,
+  WorkflowPlacementStrategyRecord,
+  WorkflowPlatformHook,
+  WorkflowQualityGatePolicyInput,
+  WorkflowQualityGateResultRecord,
+  WorkflowRunEventRecord,
+  WorkflowRunStatusRecord,
+  WorkflowSemanticQualityInput,
+  WorkflowStageAssignmentRecord,
+  WorkflowStageExecutionStateRecord,
+  WorkflowStageRuntimeBindingRecord,
+  WorkflowValidationOutcome,
+} from './workflow-platform-hook.js';
+
+const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/;
+const MAX_SUBWORKFLOW_DEPTH = 3;
+
+export interface WorkflowStageRuntimeOverrideResult {
+  status: 'succeeded' | 'failed' | 'timed_out' | 'cancelled' | 'unknown_dispatch_outcome';
+  output?: Record<string, unknown>;
+  summary?: string;
+  taskRunId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  verificationResult?: PersistedVerificationResultRecord | null;
+  semanticEvaluation?: WorkflowSemanticQualityInput | null;
+  artifacts?: Array<{
+    name: string;
+    uri?: string;
+    sha256: string;
+    sizeBytes: number;
+    mimeType: string;
+  }>;
+  dispatchedToWorker?: boolean;
+}
+
+export type WorkflowStageExecutorOverride = (ctx: {
+  run: PersistedWorkflowRunRecord;
+  node: WorkflowNodeDefinitionRecord;
+  assignedNodeId: string;
+  mappedInputs: Record<string, unknown>;
+  upstreamOutputs: Record<string, Record<string, unknown>>;
+  attempt: number;
+}) => Promise<WorkflowStageRuntimeOverrideResult | null>;
+
+export interface WorkflowRunStartOptions {
+  version?: string;
+  inputs?: Record<string, unknown>;
+  tenantId?: string | null;
+  traceId?: string;
+  parentRunId?: string | null;
+  depth?: number;
+  workspace?: string;
+  placementCandidates?: readonly NodeCapabilityMatchCandidateV1[];
+  nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
+  unavailableNodeIds?: readonly string[];
+  maxStageAttempts?: number;
+  qualityGatePolicies?: Readonly<Record<string, WorkflowQualityGatePolicyInput>>;
+  stageExecutorOverride?: WorkflowStageExecutorOverride;
+  stageIdempotencyOverrides?: Readonly<Record<string, 'idempotent' | 'non_idempotent' | 'unknown'>>;
+  dataLocality?: 'strict_local' | 'prefer_local' | 'any';
+  strictPinnedNodes?: readonly string[];
+  nowMs?: number;
+}
+
+export interface WorkflowCoordinatorDeps {
+  stateStore: StateStore;
+  roleRegistry: RoleRegistry;
+  agentRegistry: AgentRegistry;
+  nodeFederation: NodeFederationManager;
+  capabilityBindings: Record<string, CapabilityBinding>;
+  workflowPlatform?: WorkflowPlatformHook;
+  collectPlacementCandidates: () => Promise<{
+    candidates: NodeCapabilityMatchCandidateV1[];
+    nodePoolsByNodeId: Record<string, string[]>;
+  }>;
+  dispatchTask: (
+    rawRequest: DispatchRequest | Record<string, unknown>,
+    options?: {
+      auditContext?: Partial<TaskAuditContext>;
+      readOnlyMode?: boolean;
+    },
+  ) => Promise<{
+    run_id: string;
+    status: string;
+    summary: string | null;
+    result: Record<string, unknown> | null;
+    error: { code: string; message: string } | null;
+    artifacts: Array<{ name: string; relativePath: string; mimeType: string; sizeBytes: number; sha256: string }>;
+    verification_result?: PersistedVerificationResultRecord | null;
+  }>;
+  cancelTask: (runId: string) => Promise<unknown>;
+  defaultWorkspace: () => string;
+}
+
+export interface WorkflowCatalogSummaryView {
+  workflowId: string;
+  name: string;
+  owner: string;
+  description: string;
+  tags: string[];
+  activeVersion: string | null;
+  latestVersion: string;
+  states: Record<string, string>;
+  versionsCount: number;
+  updatedAt: string;
+}
+
+interface ActiveRunContext {
+  promise: Promise<void>;
+  options: WorkflowRunStartOptions;
+}
+
+export class WorkflowPlatformCoordinator {
+  private readonly deps: WorkflowCoordinatorDeps;
+  private readonly activeRuns = new Map<string, ActiveRunContext>();
+  private readonly runOptionsByRunId = new Map<string, WorkflowRunStartOptions>();
+  private readonly cancelledRuns = new Set<string>();
+
+  constructor(deps: WorkflowCoordinatorDeps) {
+    this.deps = deps;
+  }
+
+  private requirePlatform(): WorkflowPlatformHook {
+    if (!this.deps.workflowPlatform) {
+      throw new PolicyViolationError(
+        'pro_feature_required',
+        'P15 Workflow Platform requires the Pro edition WorkflowPlatformEngine',
+      );
+    }
+    return this.deps.workflowPlatform;
+  }
+
+  // ============================================================================
+  // P15.1 — Definition Validation, Placement Preflight & Legacy Migration
+  // ============================================================================
+
+  public async validateWorkflowDefinition(
+    rawDef: unknown,
+    options: {
+      resolvePlacement?: boolean;
+      placementCandidates?: readonly NodeCapabilityMatchCandidateV1[];
+      nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
+      nowMs?: number;
+    } = {},
+  ): Promise<{
+    validation: WorkflowValidationOutcome;
+    placement?: WorkflowPlacementResolutionRecord;
+  }> {
+    const platform = this.requirePlatform();
+    const validation = platform.validateDefinition(rawDef);
+    if (!validation.ok || !options.resolvePlacement) {
+      return { validation };
+    }
+
+    const def = rawDef as WorkflowDefinitionRecord;
+    let candidates: readonly NodeCapabilityMatchCandidateV1[];
+    let nodePoolsByNodeId: Readonly<Record<string, readonly string[]>> | undefined;
+    if (options.placementCandidates) {
+      candidates = options.placementCandidates;
+      nodePoolsByNodeId = options.nodePoolsByNodeId;
+    } else {
+      const live = await this.deps.collectPlacementCandidates();
+      candidates = live.candidates;
+      nodePoolsByNodeId = live.nodePoolsByNodeId;
+    }
+
+    const placement = platform.resolvePlacement({
+      definition: def,
+      candidates,
+      nodePoolsByNodeId,
+      nowMs: options.nowMs,
+    });
+    return { validation, placement };
+  }
+
+  public migrateLegacyWorkflowSpec(
+    legacy: AgentWorkflowSpec,
+    options: {
+      workflowId: string;
+      owner: string;
+      description?: string;
+      tags?: string[];
+      placementScope?: WorkflowPlacementScopeRecord;
+      placementStrategy?: WorkflowPlacementStrategyRecord;
+      allowedNodes?: string[];
+      allowedPools?: string[];
+      maxTier?: PermissionTier;
+    },
+  ): WorkflowDefinitionRecord {
+    return this.requirePlatform().migrateLegacySpec(legacy, options);
+  }
+
+  // ============================================================================
+  // P15.2 — Version Lifecycle & Catalog Management
+  // ============================================================================
+
+  public createWorkflowDraft(
+    rawDef: unknown,
+    version: string,
+    options: { tenantId?: string | null; actor?: string } = {},
+  ): PersistedWorkflowVersionRecord {
+    const platform = this.requirePlatform();
+    if (!SEMVER_RE.test(version)) {
+      throw new PolicyViolationError('invalid_workflow_version', `Workflow version '${version}' must follow semver (e.g. 1.0.0)`);
+    }
+    if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) {
+      throw new PolicyViolationError('invalid_workflow_definition', 'Workflow definition must be a JSON object');
+    }
+    const def = rawDef as WorkflowDefinitionRecord;
+    if (typeof def.workflowId !== 'string' || !/^[a-z][a-z0-9._:-]{0,63}$/.test(def.workflowId)) {
+      throw new PolicyViolationError('invalid_workflow_id', 'workflowId must match safe identifier pattern');
+    }
+    const existing = this.deps.stateStore.getWorkflowCatalogVersion(def.workflowId, version);
+    if (existing) {
+      throw new PolicyViolationError(
+        'workflow_version_exists',
+        `Workflow '${def.workflowId}@${version}' already exists; create a new version instead`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const validation = platform.validateDefinition(def);
+    const definitionHash =
+      validation.definitionHash
+      ?? crypto.createHash('sha256').update(JSON.stringify(def)).digest('hex');
+
+    const record: PersistedWorkflowVersionRecord = {
+      schemaVersion: 1,
+      workflowId: def.workflowId,
+      version,
+      state: 'draft',
+      active: false,
+      tenantId: options.tenantId ?? null,
+      definition: JSON.parse(JSON.stringify(def)) as WorkflowDefinitionRecord,
+      definitionHash,
+      createdAt: now,
+      updatedAt: now,
+      validatedAt: null,
+      publishedAt: null,
+      deprecatedAt: null,
+      deprecationReason: null,
+      archivedAt: null,
+    };
+    this.deps.stateStore.upsertWorkflowCatalogVersion(record);
+    this.deps.stateStore.appendWorkflowCatalogEvent({
+      workflowId: record.workflowId,
+      version: record.version,
+      action: 'draft_created',
+      fromState: null,
+      toState: 'draft',
+      actor: options.actor ?? 'local',
+      reason: null,
+      recordedAt: now,
+    });
+    return record;
+  }
+
+  public updateWorkflowDraft(
+    workflowId: string,
+    version: string,
+    rawDef: unknown,
+    options: { tenantId?: string; actor?: string } = {},
+  ): PersistedWorkflowVersionRecord {
+    const platform = this.requirePlatform();
+    const existing = this.requireCatalogVersion(workflowId, version, options.tenantId);
+    if (existing.state !== 'draft') {
+      throw new PolicyViolationError(
+        'workflow_version_immutable',
+        `Cannot mutate '${workflowId}@${version}' in state '${existing.state}'; create a new draft version instead`,
+      );
+    }
+    if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) {
+      throw new PolicyViolationError('invalid_workflow_definition', 'Workflow definition must be a JSON object');
+    }
+    const def = rawDef as WorkflowDefinitionRecord;
+    if (def.workflowId !== workflowId) {
+      throw new PolicyViolationError(
+        'workflow_id_mismatch',
+        `Updated definition workflowId '${def.workflowId}' does not match '${workflowId}'`,
+      );
+    }
+    const now = new Date().toISOString();
+    const validation = platform.validateDefinition(def);
+    const definitionHash =
+      validation.definitionHash
+      ?? crypto.createHash('sha256').update(JSON.stringify(def)).digest('hex');
+    const updated: PersistedWorkflowVersionRecord = {
+      ...existing,
+      definition: JSON.parse(JSON.stringify(def)) as WorkflowDefinitionRecord,
+      definitionHash,
+      updatedAt: now,
+    };
+    this.deps.stateStore.upsertWorkflowCatalogVersion(updated);
+    this.deps.stateStore.appendWorkflowCatalogEvent({
+      workflowId,
+      version,
+      action: 'draft_updated',
+      fromState: 'draft',
+      toState: 'draft',
+      actor: options.actor ?? 'local',
+      reason: null,
+      recordedAt: now,
+    });
+    return updated;
+  }
+
+  public validateWorkflowVersion(
+    workflowId: string,
+    version: string,
+    options: { tenantId?: string; actor?: string } = {},
+  ): { record: PersistedWorkflowVersionRecord; validation: WorkflowValidationOutcome } {
+    const platform = this.requirePlatform();
+    const existing = this.requireCatalogVersion(workflowId, version, options.tenantId);
+    if (existing.state !== 'draft') {
+      throw new PolicyViolationError(
+        'invalid_workflow_state_transition',
+        `Only 'draft' versions can be validated (current state: '${existing.state}')`,
+      );
+    }
+    const validation = platform.validateDefinition(existing.definition);
+    if (!validation.ok) {
+      throw new PolicyViolationError(
+        'workflow_validation_failed',
+        `Workflow '${workflowId}@${version}' failed validation: ${validation.issues.map((i) => i.code).join(', ')}`,
+      );
+    }
+    const now = new Date().toISOString();
+    const validated: PersistedWorkflowVersionRecord = {
+      ...existing,
+      state: 'validated',
+      definitionHash: validation.definitionHash ?? existing.definitionHash,
+      validatedAt: now,
+      updatedAt: now,
+    };
+    this.deps.stateStore.upsertWorkflowCatalogVersion(validated);
+    this.deps.stateStore.appendWorkflowCatalogEvent({
+      workflowId,
+      version,
+      action: 'validated',
+      fromState: 'draft',
+      toState: 'validated',
+      actor: options.actor ?? 'local',
+      reason: null,
+      recordedAt: now,
+    });
+    return { record: validated, validation };
+  }
+
+  public publishWorkflowVersion(
+    workflowId: string,
+    version: string,
+    options: { allowBreakingUpgrade?: boolean; tenantId?: string; actor?: string } = {},
+  ): { record: PersistedWorkflowVersionRecord; compatibility?: WorkflowCompatibilityOutcome } {
+    const platform = this.requirePlatform();
+    const existing = this.requireCatalogVersion(workflowId, version, options.tenantId);
+    if (existing.state !== 'validated') {
+      throw new PolicyViolationError(
+        'invalid_workflow_state_transition',
+        `Only 'validated' versions can be published (current state: '${existing.state}')`,
+      );
+    }
+    let compatibility: WorkflowCompatibilityOutcome | undefined;
+    const currentActive = this.deps.stateStore.getActiveWorkflowCatalogVersion(workflowId);
+    if (currentActive) {
+      compatibility = platform.checkVersionCompatibility(currentActive.definition, existing.definition);
+      if (compatibility.requiresExplicitUpgrade && options.allowBreakingUpgrade !== true) {
+        throw new PolicyViolationError(
+          'workflow_breaking_upgrade_requires_opt_in',
+          `Publishing '${workflowId}@${version}' introduces breaking changes (${compatibility.issues
+            .filter((i) => i.severity === 'breaking')
+            .map((i) => i.code)
+            .join(', ')}); pass allowBreakingUpgrade=true for explicit upgrade`,
+        );
+      }
+    }
+
+    const now = new Date().toISOString();
+    const published: PersistedWorkflowVersionRecord = {
+      ...existing,
+      state: 'published',
+      active: true,
+      publishedAt: now,
+      updatedAt: now,
+    };
+    this.deps.stateStore.upsertWorkflowCatalogVersion(published);
+    this.deps.stateStore.setActiveWorkflowCatalogVersion(workflowId, version);
+    this.deps.stateStore.appendWorkflowCatalogEvent({
+      workflowId,
+      version,
+      action: 'published',
+      fromState: 'validated',
+      toState: 'published',
+      actor: options.actor ?? 'local',
+      reason: null,
+      recordedAt: now,
+    });
+    return { record: this.deps.stateStore.getWorkflowCatalogVersion(workflowId, version)!, compatibility };
+  }
+
+  public deprecateWorkflowVersion(
+    workflowId: string,
+    version: string,
+    reason: string,
+    options: { tenantId?: string; actor?: string } = {},
+  ): PersistedWorkflowVersionRecord {
+    this.requirePlatform();
+    if (!reason || !reason.trim()) {
+      throw new PolicyViolationError('invalid_request', 'Deprecation requires a non-empty reason');
+    }
+    const existing = this.requireCatalogVersion(workflowId, version, options.tenantId);
+    if (existing.state !== 'published') {
+      throw new PolicyViolationError(
+        'invalid_workflow_state_transition',
+        `Only 'published' versions can be deprecated (current state: '${existing.state}')`,
+      );
+    }
+    if (existing.active) {
+      throw new PolicyViolationError(
+        'cannot_deprecate_active_workflow',
+        `Cannot deprecate currently active version '${workflowId}@${version}'; publish or rollback to another version first`,
+      );
+    }
+    const now = new Date().toISOString();
+    const deprecated: PersistedWorkflowVersionRecord = {
+      ...existing,
+      state: 'deprecated',
+      deprecatedAt: now,
+      deprecationReason: reason.trim(),
+      updatedAt: now,
+    };
+    this.deps.stateStore.upsertWorkflowCatalogVersion(deprecated);
+    this.deps.stateStore.appendWorkflowCatalogEvent({
+      workflowId,
+      version,
+      action: 'deprecated',
+      fromState: 'published',
+      toState: 'deprecated',
+      actor: options.actor ?? 'local',
+      reason: reason.trim(),
+      recordedAt: now,
+    });
+    return deprecated;
+  }
+
+  public archiveWorkflowVersion(
+    workflowId: string,
+    version: string,
+    options: { tenantId?: string; actor?: string } = {},
+  ): PersistedWorkflowVersionRecord {
+    this.requirePlatform();
+    const existing = this.requireCatalogVersion(workflowId, version, options.tenantId);
+    if (existing.active) {
+      throw new PolicyViolationError(
+        'cannot_archive_active_workflow',
+        `Cannot archive currently active version '${workflowId}@${version}'`,
+      );
+    }
+    if (existing.state === 'published') {
+      throw new PolicyViolationError(
+        'invalid_workflow_state_transition',
+        `Published version '${workflowId}@${version}' must be deprecated before archiving`,
+      );
+    }
+    if (existing.state === 'archived') return existing;
+    const now = new Date().toISOString();
+    const archived: PersistedWorkflowVersionRecord = {
+      ...existing,
+      state: 'archived',
+      archivedAt: now,
+      updatedAt: now,
+    };
+    this.deps.stateStore.upsertWorkflowCatalogVersion(archived);
+    this.deps.stateStore.appendWorkflowCatalogEvent({
+      workflowId,
+      version,
+      action: 'archived',
+      fromState: existing.state,
+      toState: 'archived',
+      actor: options.actor ?? 'local',
+      reason: null,
+      recordedAt: now,
+    });
+    return archived;
+  }
+
+  public rollbackWorkflowVersion(
+    workflowId: string,
+    targetVersion: string,
+    reason: string,
+    options: { tenantId?: string; actor?: string } = {},
+  ): PersistedWorkflowVersionRecord {
+    this.requirePlatform();
+    if (!reason || !reason.trim()) {
+      throw new PolicyViolationError('invalid_request', 'Rollback requires a non-empty reason');
+    }
+    const target = this.requireCatalogVersion(workflowId, targetVersion, options.tenantId);
+    if (!target.publishedAt || (target.state !== 'published' && target.state !== 'deprecated')) {
+      throw new PolicyViolationError(
+        'workflow_rollback_rejected',
+        `Cannot rollback to '${workflowId}@${targetVersion}': target must be a previously published version (state: '${target.state}')`,
+      );
+    }
+    const now = new Date().toISOString();
+    const restored: PersistedWorkflowVersionRecord = {
+      ...target,
+      state: 'published',
+      active: true,
+      updatedAt: now,
+    };
+    this.deps.stateStore.upsertWorkflowCatalogVersion(restored);
+    this.deps.stateStore.setActiveWorkflowCatalogVersion(workflowId, targetVersion);
+    this.deps.stateStore.appendWorkflowCatalogEvent({
+      workflowId,
+      version: targetVersion,
+      action: 'rolled_back',
+      fromState: target.state,
+      toState: 'published',
+      actor: options.actor ?? 'local',
+      reason: reason.trim(),
+      recordedAt: now,
+    });
+    return this.deps.stateStore.getWorkflowCatalogVersion(workflowId, targetVersion)!;
+  }
+
+  public listWorkflowCatalog(tenantId?: string): WorkflowCatalogSummaryView[] {
+    const all = this.deps.stateStore.listAllWorkflowCatalogVersions(tenantId);
+    const byId = new Map<string, PersistedWorkflowVersionRecord[]>();
+    for (const rec of all) {
+      const list = byId.get(rec.workflowId) ?? [];
+      list.push(rec);
+      byId.set(rec.workflowId, list);
+    }
+    const summaries: WorkflowCatalogSummaryView[] = [];
+    for (const [workflowId, versions] of byId.entries()) {
+      const active = versions.find((v) => v.active) ?? null;
+      const latest = versions[versions.length - 1]!;
+      const ref = active ?? latest;
+      const states: Record<string, string> = {};
+      for (const v of versions) states[v.version] = v.state;
+      summaries.push({
+        workflowId,
+        name: ref.definition.name,
+        owner: ref.definition.owner,
+        description: ref.definition.description,
+        tags: [...ref.definition.tags],
+        activeVersion: active?.version ?? null,
+        latestVersion: latest.version,
+        states,
+        versionsCount: versions.length,
+        updatedAt: versions.reduce((max, v) => (v.updatedAt > max ? v.updatedAt : max), latest.updatedAt),
+      });
+    }
+    return summaries;
+  }
+
+  public listWorkflowVersions(workflowId: string, tenantId?: string): PersistedWorkflowVersionRecord[] {
+    return this.deps.stateStore.listWorkflowCatalogVersions(workflowId, tenantId);
+  }
+
+  public getWorkflowVersion(
+    workflowId: string,
+    version: string,
+    tenantId?: string,
+  ): PersistedWorkflowVersionRecord | null {
+    const rec = this.deps.stateStore.getWorkflowCatalogVersion(workflowId, version);
+    if (!rec) return null;
+    if (tenantId !== undefined && rec.tenantId !== tenantId) return null;
+    return rec;
+  }
+
+  public getWorkflowCatalogEvents(
+    workflowId: string,
+    limit = 100,
+    afterId = 0,
+  ): WorkflowCatalogAuditEventRecord[] {
+    return this.deps.stateStore.getWorkflowCatalogEvents(workflowId, limit, afterId);
+  }
+
+  private requireCatalogVersion(
+    workflowId: string,
+    version: string,
+    tenantId?: string,
+  ): PersistedWorkflowVersionRecord {
+    const rec = this.getWorkflowVersion(workflowId, version, tenantId);
+    if (!rec) {
+      throw new PolicyViolationError('workflow_not_found', `Workflow '${workflowId}@${version}' not found`);
+    }
+    return rec;
+  }
+
+  // ============================================================================
+  // P15.3 — Typed Workflow Runtime, Placement & Bounded Failover
+  // ============================================================================
+
+  public async startWorkflowRun(
+    workflowId: string,
+    options: WorkflowRunStartOptions = {},
+  ): Promise<PersistedWorkflowRunRecord> {
+    const platform = this.requirePlatform();
+    const depth = options.depth ?? 0;
+    if (depth > MAX_SUBWORKFLOW_DEPTH) {
+      throw new PolicyViolationError(
+        'subworkflow_depth_exceeded',
+        `Subworkflow nesting depth (${depth}) exceeds maximum (${MAX_SUBWORKFLOW_DEPTH})`,
+      );
+    }
+
+    const versionRecord = options.version
+      ? this.getWorkflowVersion(workflowId, options.version, options.tenantId ?? undefined)
+      : (() => {
+          const active = this.deps.stateStore.getActiveWorkflowCatalogVersion(workflowId);
+          if (!active) return null;
+          if (options.tenantId !== undefined && options.tenantId !== null && active.tenantId !== options.tenantId) {
+            return null;
+          }
+          return active;
+        })();
+
+    if (!versionRecord) {
+      throw new PolicyViolationError(
+        'workflow_not_found',
+        `Published workflow '${workflowId}${options.version ? `@${options.version}` : ''}' not found`,
+      );
+    }
+    if (versionRecord.state !== 'published') {
+      throw new PolicyViolationError(
+        'workflow_not_published',
+        `Cannot execute '${workflowId}@${versionRecord.version}' in state '${versionRecord.state}'; only published versions may run`,
+      );
+    }
+
+    // Validate required inputSchema fields
+    const inputs = options.inputs ?? {};
+    for (const [fieldName, schema] of Object.entries(versionRecord.definition.inputSchema.fields)) {
+      if (schema.required && (inputs[fieldName] === undefined || inputs[fieldName] === null)) {
+        throw new PolicyViolationError(
+          'invalid_workflow_inputs',
+          `Missing required workflow input '${fieldName}'`,
+        );
+      }
+    }
+
+    // Resolve P13.7 placement candidates (live or test-injected)
+    let candidates: readonly NodeCapabilityMatchCandidateV1[];
+    let nodePoolsByNodeId: Readonly<Record<string, readonly string[]>> | undefined;
+    if (options.placementCandidates) {
+      candidates = options.placementCandidates;
+      nodePoolsByNodeId = options.nodePoolsByNodeId;
+    } else {
+      const live = await this.deps.collectPlacementCandidates();
+      candidates = live.candidates;
+      nodePoolsByNodeId = live.nodePoolsByNodeId;
+    }
+
+    const placementResolution = platform.resolvePlacement({
+      definition: versionRecord.definition,
+      candidates,
+      nodePoolsByNodeId,
+      nowMs: options.nowMs,
+    });
+    if (!placementResolution.ok) {
+      throw new PolicyViolationError(
+        'workflow_placement_unresolvable',
+        `Workflow placement failed closed: ${placementResolution.issues.map((i) => i.code).join(', ')}`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const runId = `wfr_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const traceId = options.traceId ?? `tr_wf_${randomUUID().slice(0, 12)}`;
+
+    // Build stage runtime bindings snapshot (Agent IDs/versions, Role, Worker/tool, model/backend)
+    const stageBindings: WorkflowStageRuntimeBindingRecord[] = versionRecord.definition.nodes.map((node) => {
+      if (node.kind === 'agent') {
+        const agent = node.agentId ? this.deps.agentRegistry.getAgent(node.agentId) : null;
+        const role = agent ? this.deps.roleRegistry.get(agent.role) : null;
+        const cap = role?.capability ? this.deps.capabilityBindings[role.capability] : undefined;
+        return {
+          nodeId: node.id,
+          ...(agent ? { agentId: agent.id, agentVersion: agent.version, roleBinding: agent.role } : { agentId: node.agentId }),
+          ...(cap ? { modelId: cap.model_id, backendName: cap.backend } : {}),
+          ...(node.timeoutSeconds ? { parameters: { timeoutSeconds: node.timeoutSeconds } } : {}),
+        };
+      }
+      if (node.kind === 'worker_tool') {
+        return {
+          nodeId: node.id,
+          workerToolName: node.toolName,
+          workerToolVersion: '1',
+          ...(node.toolArgs ? { parameters: { ...node.toolArgs } } : {}),
+        };
+      }
+      return { nodeId: node.id };
+    });
+
+    // Build initial stage assignments from placement resolution
+    const stageAssignments: WorkflowStageAssignmentRecord[] = versionRecord.definition.nodes.map((node) => {
+      const stageEv = placementResolution.stages.find((s) => s.nodeId === node.id);
+      const assigned =
+        placementResolution.strategy === 'single_node'
+          ? (placementResolution.selectedSingleNodeId ?? stageEv?.selectedNodeId ?? this.deps.nodeFederation.localNodeId)
+          : (stageEv?.selectedNodeId ?? this.deps.nodeFederation.localNodeId);
+      return {
+        nodeId: node.id,
+        assignedNodeId: assigned,
+        reason: `Initial ${placementResolution.strategy} placement (${placementResolution.scope})`,
+        assignedAt: now,
+      };
+    });
+
+    const snapshot = platform.createRunSnapshot({
+      runId,
+      versionRecord,
+      stageBindings,
+      placementResolution,
+      stageAssignments,
+      nowIso: now,
+    });
+
+    const initialStages: Record<string, WorkflowStageExecutionStateRecord> = {};
+    for (const node of versionRecord.definition.nodes) {
+      const assigned = stageAssignments.find((a) => a.nodeId === node.id)?.assignedNodeId ?? null;
+      initialStages[node.id] = {
+        nodeId: node.id,
+        kind: node.kind,
+        status: 'pending',
+        assignedNodeId: assigned,
+        taskRunId: null,
+        childWorkflowRunId: null,
+        attempts: 0,
+        reworkCount: 0,
+        dispatchedToWorker: false,
+        output: null,
+        summary: null,
+        errorCode: null,
+        errorMessage: null,
+        artifactIds: [],
+        qualityGateResult: null,
+        approvalDecision: null,
+        startedAt: null,
+        finishedAt: null,
+      };
+    }
+
+    const runRecord: PersistedWorkflowRunRecord = {
+      runId,
+      workflowId,
+      pinnedVersion: versionRecord.version,
+      tenantId: options.tenantId ?? versionRecord.tenantId ?? null,
+      traceId,
+      parentRunId: options.parentRunId ?? null,
+      status: 'queued',
+      inputs: JSON.parse(JSON.stringify(inputs)) as Record<string, unknown>,
+      snapshot,
+      stages: initialStages,
+      outputs: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: now,
+      updatedAt: now,
+      finishedAt: null,
+    };
+
+    this.deps.stateStore.createWorkflowRun(runRecord);
+    this.deps.stateStore.appendWorkflowRunEvent(runId, workflowId, 'workflow_run_created', {
+      pinnedVersion: versionRecord.version,
+      definitionHash: versionRecord.definitionHash,
+      snapshotHash: snapshot.snapshotHash,
+      placementScope: snapshot.placementSnapshot.scope,
+      placementStrategy: snapshot.placementSnapshot.strategy,
+      traceId,
+    });
+    for (const stageEv of placementResolution.stages) {
+      const assigned = stageAssignments.find((a) => a.nodeId === stageEv.nodeId)?.assignedNodeId ?? null;
+      this.deps.stateStore.appendWorkflowRunEvent(runId, workflowId, 'stage_placement_resolved', {
+        stageId: stageEv.nodeId,
+        selectedNodeId: assigned,
+        eligibleNodeIds: stageEv.eligibleNodeIds,
+        rejectedNodeIds: stageEv.rejectedNodeIds,
+        missingHardRequirements: stageEv.missingHardRequirements,
+        unknownHardRequirements: stageEv.unknownHardRequirements,
+        unavailableSoftPreferences: stageEv.unavailableSoftPreferences,
+      });
+    }
+
+    this.runOptionsByRunId.set(runId, options);
+    this.launchWorkflowRun(runId, options);
+    return this.deps.stateStore.getWorkflowRun(runId)!;
+  }
+
+  public getWorkflowRun(runId: string, tenantId?: string): PersistedWorkflowRunRecord | null {
+    const run = this.deps.stateStore.getWorkflowRun(runId);
+    if (!run) return null;
+    if (tenantId !== undefined && run.tenantId !== tenantId) return null;
+    return run;
+  }
+
+  public listWorkflowRuns(
+    filter: {
+      workflowId?: string;
+      status?: WorkflowRunStatusRecord;
+      tenantId?: string;
+      limit?: number;
+    } = {},
+  ): PersistedWorkflowRunRecord[] {
+    return this.deps.stateStore.listWorkflowRuns(filter);
+  }
+
+  public getWorkflowRunEvents(
+    runId: string,
+    limit = 100,
+    afterId = 0,
+    tenantId?: string,
+  ): { run_id: string; events: WorkflowRunEventRecord[]; next_after_id: number; has_more: boolean } | null {
+    if (!this.getWorkflowRun(runId, tenantId)) return null;
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const fetched = this.deps.stateStore.getWorkflowRunEvents(runId, safeLimit + 1, afterId);
+    const events = fetched.slice(0, safeLimit);
+    return {
+      run_id: runId,
+      events,
+      next_after_id: events.at(-1)?.id ?? afterId,
+      has_more: fetched.length > safeLimit,
+    };
+  }
+
+  public async waitForWorkflowRun(
+    runId: string,
+    timeoutSeconds = 25,
+    tenantId?: string,
+  ): Promise<PersistedWorkflowRunRecord | null> {
+    if (!this.getWorkflowRun(runId, tenantId)) return null;
+    const active = this.activeRuns.get(runId);
+    const bounded = Math.max(0, Math.min(300, Number.isFinite(timeoutSeconds) ? timeoutSeconds : 25));
+    if (active && bounded > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          active.promise,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, bounded * 1000);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return this.getWorkflowRun(runId, tenantId);
+  }
+
+  public async cancelWorkflowRun(
+    runId: string,
+    tenantId?: string,
+  ): Promise<PersistedWorkflowRunRecord | null> {
+    const run = this.getWorkflowRun(runId, tenantId);
+    if (!run) return null;
+    if (['succeeded', 'failed', 'cancelled'].includes(run.status)) return run;
+    this.cancelledRuns.add(runId);
+    const stages = { ...run.stages };
+    const now = new Date().toISOString();
+    const cancelPromises: Promise<unknown>[] = [];
+    for (const [nodeId, st] of Object.entries(stages)) {
+      if (st.taskRunId && st.status === 'running') {
+        cancelPromises.push(this.deps.cancelTask(st.taskRunId).catch(() => null));
+      }
+      if (st.childWorkflowRunId && st.status === 'running') {
+        cancelPromises.push(this.cancelWorkflowRun(st.childWorkflowRunId, tenantId).catch(() => null));
+      }
+      if (['pending', 'running', 'awaiting_approval'].includes(st.status)) {
+        stages[nodeId] = {
+          ...st,
+          status: 'cancelled',
+          errorCode: 'workflow_cancelled',
+          finishedAt: now,
+        };
+      }
+    }
+    await Promise.all(cancelPromises);
+    const updated = this.deps.stateStore.updateWorkflowRun(runId, {
+      status: 'cancelled',
+      stages,
+      errorCode: 'workflow_cancelled',
+      errorMessage: 'Workflow run cancelled by caller.',
+    });
+    this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_run_cancelled', {});
+    return updated;
+  }
+
+  public resumeWorkflowRun(
+    runId: string,
+    options: { tenantId?: string; stageExecutorOverride?: WorkflowStageExecutorOverride } = {},
+  ): PersistedWorkflowRunRecord | null {
+    const run = this.getWorkflowRun(runId, options.tenantId);
+    if (!run) return null;
+    if (run.status !== 'partial' && run.status !== 'awaiting_approval') {
+      throw new PolicyViolationError(
+        'workflow_not_resumable',
+        `Only 'partial' or 'awaiting_approval' workflow runs can be resumed (current: '${run.status}')`,
+      );
+    }
+    this.cancelledRuns.delete(runId);
+    const prevOpts = this.runOptionsByRunId.get(runId) ?? {};
+    const mergedOpts: WorkflowRunStartOptions = {
+      ...prevOpts,
+      ...(options.stageExecutorOverride ? { stageExecutorOverride: options.stageExecutorOverride } : {}),
+    };
+    this.runOptionsByRunId.set(runId, mergedOpts);
+    this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_run_resumed', {
+      previousStatus: run.status,
+      replayUnknownDispatches: false,
+    });
+    this.launchWorkflowRun(runId, mergedOpts);
+    return this.deps.stateStore.getWorkflowRun(runId);
+  }
+
+  /**
+   * P15.5 — Records an explicit human approval or rejection for a paused approval or quality_gate stage,
+   * and resumes workflow execution when appropriate.
+   */
+  public approveWorkflowStage(
+    runId: string,
+    stageId: string,
+    decision: { status: 'approved' | 'rejected'; approverId: string; note?: string },
+    options: { tenantId?: string } = {},
+  ): PersistedWorkflowRunRecord | null {
+    const run = this.getWorkflowRun(runId, options.tenantId);
+    if (!run) return null;
+    const stage = run.stages[stageId];
+    if (!stage) {
+      throw new PolicyViolationError('stage_not_found', `Workflow stage '${stageId}' not found`);
+    }
+    if (stage.status !== 'awaiting_approval') {
+      throw new PolicyViolationError(
+        'stage_not_awaiting_approval',
+        `Workflow stage '${stageId}' is in state '${stage.status}', not 'awaiting_approval'`,
+      );
+    }
+    if (!decision.approverId || !decision.approverId.trim()) {
+      throw new PolicyViolationError('invalid_request', 'approverId is required');
+    }
+
+    const now = new Date().toISOString();
+    const nextStages = { ...run.stages };
+    nextStages[stageId] = {
+      ...stage,
+      status: 'pending',
+      approvalDecision: {
+        status: decision.status,
+        approverId: decision.approverId.trim(),
+        ...(decision.note ? { note: decision.note } : {}),
+        decidedAt: now,
+      },
+    };
+    this.deps.stateStore.updateWorkflowRun(runId, {
+      status: 'running',
+      stages: nextStages,
+    });
+    this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_stage_approval_recorded', {
+      stageId,
+      status: decision.status,
+      approverId: decision.approverId.trim(),
+      ...(decision.note ? { note: decision.note } : {}),
+    });
+
+    const opts = this.runOptionsByRunId.get(runId) ?? {};
+    this.launchWorkflowRun(runId, opts);
+    return this.deps.stateStore.getWorkflowRun(runId);
+  }
+
+  private launchWorkflowRun(runId: string, options: WorkflowRunStartOptions): void {
+    if (this.activeRuns.has(runId)) return;
+    const promise = this.executeWorkflowRun(runId, options).catch((err) => {
+      const latest = this.deps.stateStore.getWorkflowRun(runId);
+      if (latest && !['succeeded', 'failed', 'cancelled', 'awaiting_approval'].includes(latest.status)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.deps.stateStore.updateWorkflowRun(runId, {
+          status: 'failed',
+          errorCode: 'workflow_execution_error',
+          errorMessage: msg,
+        });
+        this.deps.stateStore.appendWorkflowRunEvent(runId, latest.workflowId, 'workflow_run_failed', {
+          errorCode: 'workflow_execution_error',
+          errorMessage: msg,
+        });
+      }
+    });
+    this.activeRuns.set(runId, { promise, options });
+    void promise.finally(() => {
+      if (this.activeRuns.get(runId)?.promise === promise) {
+        this.activeRuns.delete(runId);
+      }
+    });
+  }
+
+  private async executeWorkflowRun(
+    runId: string,
+    options: WorkflowRunStartOptions,
+  ): Promise<void> {
+    const platform = this.requirePlatform();
+    let run = this.deps.stateStore.getWorkflowRun(runId);
+    if (!run) return;
+    if (this.cancelledRuns.has(runId) || run.status === 'cancelled') return;
+
+    run = this.deps.stateStore.updateWorkflowRun(runId, { status: 'running' })!;
+    this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_run_started', {
+      pinnedVersion: run.pinnedVersion,
+    });
+
+    const def = run.snapshot.definition;
+    const nodeById = new Map(def.nodes.map((n) => [n.id, n]));
+    const incomingEdgesByNode = new Map<string, Array<{ from: string; condition?: string }>>();
+    for (const edge of def.edges) {
+      const list = incomingEdgesByNode.get(edge.to) ?? [];
+      list.push({ from: edge.from, ...(edge.condition ? { condition: edge.condition } : {}) });
+      incomingEdgesByNode.set(edge.to, list);
+    }
+
+    const collectUpstreamOutputs = (
+      stages: Record<string, WorkflowStageExecutionStateRecord>,
+    ): Record<string, Record<string, unknown>> => {
+      const out: Record<string, Record<string, unknown>> = {};
+      for (const [nid, st] of Object.entries(stages)) {
+        if (st.output) out[nid] = st.output;
+      }
+      return out;
+    };
+
+    const getDependencies = (node: WorkflowNodeDefinitionRecord): string[] => {
+      const set = new Set<string>(node.dependsOn);
+      for (const edge of incomingEdgesByNode.get(node.id) ?? []) {
+        set.add(edge.from);
+      }
+      return [...set];
+    };
+
+    const evaluateIncomingEdgeSkip = (
+      node: WorkflowNodeDefinitionRecord,
+      stages: Record<string, WorkflowStageExecutionStateRecord>,
+      workflowInputs: Record<string, unknown>,
+    ): boolean => {
+      const deps = getDependencies(node);
+      for (const depId of deps) {
+        const depState = stages[depId];
+        if (!depState) continue;
+        if (depState.status === 'skipped') return true;
+        if (['failed', 'timed_out', 'cancelled', 'unknown_dispatch_outcome'].includes(depState.status)) {
+          const depNode = nodeById.get(depId);
+          const depPolicy = depNode?.failurePolicy ?? def.failurePolicy;
+          if (depPolicy === 'stop') return true;
+        }
+      }
+      const edges = incomingEdgesByNode.get(node.id) ?? [];
+      const upstreamOutputs = collectUpstreamOutputs(stages);
+      for (const edge of edges) {
+        if (!edge.condition) continue;
+        const cond = edge.condition.trim();
+        const fromState = stages[edge.from];
+        if (cond === 'true' || cond === 'false') {
+          const matched = Boolean(fromState?.output?.['matched']);
+          if ((cond === 'true' && !matched) || (cond === 'false' && matched)) {
+            return true;
+          }
+        } else {
+          const evalRes = platform.evaluateConditionExpression(cond, workflowInputs, upstreamOutputs);
+          if (!evalRes.ok || !evalRes.matched) return true;
+        }
+      }
+      return false;
+    };
+
+    // Bounded scheduling loop with parallel fan-out/fan-in up to def.maxParallel
+    const maxLoopIterations = Math.max(64, def.nodes.length * 16);
+    for (let iter = 0; iter < maxLoopIterations; iter += 1) {
+      run = this.deps.stateStore.getWorkflowRun(runId);
+      if (!run || this.cancelledRuns.has(runId) || run.status === 'cancelled') return;
+
+      const stages = { ...run.stages };
+      let skippedAny = false;
+      const readyNodes: WorkflowNodeDefinitionRecord[] = [];
+      let anyAwaitingApproval = false;
+      let anyFailedStopping = false;
+
+      for (const node of def.nodes) {
+        const st = stages[node.id]!;
+        if (st.status === 'awaiting_approval') {
+          anyAwaitingApproval = true;
+          continue;
+        }
+        if (st.status !== 'pending') continue;
+
+        const deps = getDependencies(node);
+        const allDepsDone = deps.every((depId) => {
+          const ds = stages[depId]?.status;
+          return (
+            ds === 'succeeded'
+            || ds === 'skipped'
+            || ds === 'failed'
+            || ds === 'timed_out'
+            || ds === 'cancelled'
+            || ds === 'unknown_dispatch_outcome'
+          );
+        });
+        if (!allDepsDone) continue;
+
+        if (evaluateIncomingEdgeSkip(node, stages, run.inputs)) {
+          stages[node.id] = {
+            ...st,
+            status: 'skipped',
+            summary: 'Skipped because upstream dependency failed or branch condition was false.',
+            finishedAt: new Date().toISOString(),
+          };
+          skippedAny = true;
+          continue;
+        }
+        readyNodes.push(node);
+      }
+
+      if (skippedAny) {
+        run = this.deps.stateStore.updateWorkflowRun(runId, { stages })!;
+        continue;
+      }
+
+      if (readyNodes.length === 0) {
+        if (anyAwaitingApproval) {
+          this.deps.stateStore.updateWorkflowRun(runId, { status: 'awaiting_approval' });
+          return;
+        }
+        break;
+      }
+
+      // Execute up to def.maxParallel ready nodes concurrently
+      const batch = readyNodes.slice(0, def.maxParallel);
+      const batchResults = await Promise.all(
+        batch.map((node) => this.executeSingleStage(run!, node, options)),
+      );
+
+      // Re-read and merge batch stage results cleanly
+      const latestRun = this.deps.stateStore.getWorkflowRun(runId);
+      if (!latestRun || this.cancelledRuns.has(runId) || latestRun.status === 'cancelled') return;
+      let nextSnapshot = latestRun.snapshot;
+      const mergedStages = { ...latestRun.stages };
+      let pauseForApproval = false;
+
+      for (const res of batchResults) {
+        mergedStages[res.nodeId] = res.stageState;
+        if (res.updatedSnapshot) {
+          nextSnapshot = res.updatedSnapshot;
+        }
+        if (res.reworkResetNodeIds && res.reworkResetNodeIds.length > 0) {
+          for (const targetId of res.reworkResetNodeIds) {
+            const targetSt = mergedStages[targetId];
+            if (targetSt) {
+              mergedStages[targetId] = {
+                ...targetSt,
+                status: 'pending',
+                errorCode: null,
+                errorMessage: null,
+                finishedAt: null,
+              };
+            }
+          }
+          // Reset this quality_gate stage back to pending so it re-evaluates after rework completes
+          mergedStages[res.nodeId] = {
+            ...res.stageState,
+            status: 'pending',
+            finishedAt: null,
+          };
+          continue;
+        }
+        if (res.stageState.status === 'awaiting_approval') {
+          pauseForApproval = true;
+        }
+        if (
+          ['failed', 'timed_out', 'cancelled', 'unknown_dispatch_outcome'].includes(res.stageState.status)
+        ) {
+          const nodePolicy = nodeById.get(res.nodeId)?.failurePolicy ?? def.failurePolicy;
+          if (nodePolicy === 'stop') {
+            anyFailedStopping = true;
+          }
+        }
+      }
+
+      run = this.deps.stateStore.updateWorkflowRun(runId, {
+        snapshot: nextSnapshot,
+        stages: mergedStages,
+        ...(pauseForApproval ? { status: 'awaiting_approval' } : {}),
+      })!;
+
+      if (pauseForApproval) {
+        return;
+      }
+      if (anyFailedStopping) {
+        break;
+      }
+    }
+
+    // Finalization: enforce P15.5 fail-closed gate check (no terminal succeeded if any mandatory gate/approval failed or unknown)
+    const finalRun = this.deps.stateStore.getWorkflowRun(runId);
+    if (!finalRun || finalRun.status === 'cancelled' || finalRun.status === 'awaiting_approval') return;
+
+    const allStageStates = Object.values(finalRun.stages);
+    const blockedMandatoryGate = allStageStates.find(
+      (st) =>
+        (st.kind === 'quality_gate' && st.status !== 'skipped' && (!st.qualityGateResult || !st.qualityGateResult.canDeliverFinalOutput))
+        || (st.kind === 'approval' && st.status !== 'skipped' && st.approvalDecision?.status !== 'approved'),
+    );
+    const anyFailed = allStageStates.some((st) =>
+      ['failed', 'timed_out', 'cancelled', 'unknown_dispatch_outcome'].includes(st.status),
+    );
+    const anyPending = allStageStates.some((st) => st.status === 'pending' || st.status === 'running');
+
+    if (blockedMandatoryGate) {
+      this.deps.stateStore.updateWorkflowRun(runId, {
+        status: 'failed',
+        errorCode: 'mandatory_gate_not_passed',
+        errorMessage: `Final delivery blocked because mandatory stage '${blockedMandatoryGate.nodeId}' did not pass.`,
+      });
+      this.deps.stateStore.appendWorkflowRunEvent(runId, finalRun.workflowId, 'workflow_run_failed', {
+        errorCode: 'mandatory_gate_not_passed',
+        blockingStageId: blockedMandatoryGate.nodeId,
+      });
+      return;
+    }
+
+    if (anyFailed) {
+      const failedStage = allStageStates.find((st) =>
+        ['failed', 'timed_out', 'cancelled', 'unknown_dispatch_outcome'].includes(st.status),
+      );
+      this.deps.stateStore.updateWorkflowRun(runId, {
+        status: 'failed',
+        errorCode: failedStage?.errorCode ?? 'workflow_stage_failed',
+        errorMessage: failedStage?.errorMessage ?? `Workflow failed at stage '${failedStage?.nodeId ?? 'unknown'}'.`,
+      });
+      this.deps.stateStore.appendWorkflowRunEvent(runId, finalRun.workflowId, 'workflow_run_failed', {
+        errorCode: failedStage?.errorCode ?? 'workflow_stage_failed',
+        failedStageId: failedStage?.nodeId ?? null,
+      });
+      return;
+    }
+
+    if (anyPending) {
+      this.deps.stateStore.updateWorkflowRun(runId, {
+        status: 'partial',
+        errorCode: 'workflow_incomplete',
+        errorMessage: 'Workflow stopped with pending stages remaining.',
+      });
+      return;
+    }
+
+    // Assemble workflow outputs from stage outputs
+    const outputs: Record<string, unknown> = {};
+    for (const [nodeId, st] of Object.entries(finalRun.stages)) {
+      if (st.output) {
+        outputs[nodeId] = st.output;
+      }
+    }
+    this.deps.stateStore.updateWorkflowRun(runId, {
+      status: 'succeeded',
+      outputs,
+      errorCode: null,
+      errorMessage: null,
+    });
+    this.deps.stateStore.appendWorkflowRunEvent(runId, finalRun.workflowId, 'workflow_run_succeeded', {
+      completedStages: allStageStates.filter((s) => s.status === 'succeeded').length,
+      skippedStages: allStageStates.filter((s) => s.status === 'skipped').length,
+    });
+  }
+
+  private async executeSingleStage(
+    run: PersistedWorkflowRunRecord,
+    node: WorkflowNodeDefinitionRecord,
+    options: WorkflowRunStartOptions,
+  ): Promise<{
+    nodeId: string;
+    stageState: WorkflowStageExecutionStateRecord;
+    updatedSnapshot?: PersistedWorkflowRunSnapshotRecord;
+    reworkResetNodeIds?: string[];
+  }> {
+    const platform = this.requirePlatform();
+    let stageState: WorkflowStageExecutionStateRecord = {
+      ...run.stages[node.id]!,
+      status: 'running',
+      startedAt: run.stages[node.id]?.startedAt ?? new Date().toISOString(),
+    };
+    let currentSnapshot = run.snapshot;
+
+    const upstreamOutputs: Record<string, Record<string, unknown>> = {};
+    for (const [nid, st] of Object.entries(run.stages)) {
+      if (st.output) upstreamOutputs[nid] = st.output;
+    }
+
+    // Pure deterministic nodes: condition, approval, artifact
+    if (node.kind === 'condition' || node.kind === 'approval' || node.kind === 'artifact') {
+      const approvalDecision =
+        node.kind === 'approval' && stageState.approvalDecision && stageState.approvalDecision.status !== 'pending'
+          ? {
+              status: stageState.approvalDecision.status,
+              approverId: stageState.approvalDecision.approverId ?? 'operator',
+              note: stageState.approvalDecision.note,
+            }
+          : undefined;
+      const pureRes = platform.executePureNode(node, run.inputs, upstreamOutputs, approvalDecision);
+      const now = new Date().toISOString();
+
+      if (node.kind === 'approval' && pureRes.status === 'awaiting_approval') {
+        stageState = {
+          ...stageState,
+          status: 'awaiting_approval',
+          summary: pureRes.summary,
+          approvalDecision: { status: 'pending' },
+        };
+        this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_awaiting_approval', {
+          stageId: node.id,
+          approverPolicy: node.approverPolicy ?? 'default',
+        });
+        return { nodeId: node.id, stageState };
+      }
+
+      if (node.kind === 'artifact' && pureRes.status === 'succeeded') {
+        const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs).resolved;
+        const sha256 =
+          typeof mapped['sha256'] === 'string' && /^[a-f0-9]{64}$/i.test(mapped['sha256'])
+            ? mapped['sha256']
+            : crypto.createHash('sha256').update(JSON.stringify(mapped)).digest('hex');
+        const artifactId = `art_${run.runId}_${node.id}_${stageState.attempts + 1}`;
+        const parentArtifactIds = node.dependsOn.flatMap((depId) => run.stages[depId]?.artifactIds ?? []);
+        const tenantId = run.tenantId ?? 'default';
+        const artRecord: PersistedWorkflowArtifactRecord = {
+          schemaVersion: 1,
+          artifactId,
+          role: 'deliverable',
+          uri: typeof mapped['uri'] === 'string' ? mapped['uri'] : `kdk://workflow/${run.runId}/${node.artifactName ?? node.id}`,
+          sha256,
+          sizeBytes: typeof mapped['sizeBytes'] === 'number' && Number.isInteger(mapped['sizeBytes']) ? mapped['sizeBytes'] : Buffer.byteLength(JSON.stringify(mapped), 'utf8'),
+          mimeType: typeof mapped['mimeType'] === 'string' ? mapped['mimeType'] : 'application/json',
+          producer: {
+            nodeId: stageState.assignedNodeId ?? this.deps.nodeFederation.localNodeId,
+            workerToolName: 'workflow_artifact',
+            workerToolVersion: '1',
+          },
+          workflowId: run.workflowId,
+          runId: run.runId,
+          stageId: node.id,
+          version: 1,
+          retentionClass: 'deliverable',
+          tenantId,
+          dataPolicy: 'local_only',
+          trustZone: 'private_lan',
+          parentArtifactIds,
+          validationEvidenceIds: node.dependsOn
+            .map((depId) => run.stages[depId]?.qualityGateResult?.gateDecisionHash)
+            .filter((h): h is string => typeof h === 'string'),
+          createdAt: now,
+        };
+        this.deps.stateStore.putWorkflowArtifact(artRecord);
+        stageState = {
+          ...stageState,
+          attempts: stageState.attempts + 1,
+          status: 'succeeded',
+          output: { ...(pureRes.output ?? {}), artifactId, sha256 },
+          artifactIds: [...stageState.artifactIds, artifactId],
+          summary: pureRes.summary,
+          finishedAt: now,
+        };
+        this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_artifact_registered', {
+          stageId: node.id,
+          artifactId,
+          sha256,
+          parentArtifactIds,
+        });
+        return { nodeId: node.id, stageState };
+      }
+
+      stageState = {
+        ...stageState,
+        attempts: stageState.attempts + 1,
+        status: pureRes.status,
+        output: pureRes.output ?? null,
+        summary: pureRes.summary,
+        errorCode: pureRes.status === 'failed' ? pureRes.reasonCode : null,
+        errorMessage: pureRes.status === 'failed' ? pureRes.summary : null,
+        finishedAt: now,
+      };
+      this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_completed', {
+        stageId: node.id,
+        kind: node.kind,
+        status: stageState.status,
+        reasonCode: pureRes.reasonCode,
+      });
+      return { nodeId: node.id, stageState };
+    }
+
+    // P15.5 Quality Gate node
+    if (node.kind === 'quality_gate') {
+      const now = new Date().toISOString();
+      const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs);
+      const customPolicy = options.qualityGatePolicies?.[node.id];
+      const policy: WorkflowQualityGatePolicyInput = customPolicy ?? {
+        gateId: `gate_${node.id}`,
+        requireTechnicalValidity: true,
+        requireContentQuality: false,
+        impactFlags: [],
+        requireHumanApproval: Boolean(node.approverPolicy),
+        maxReworkIterations: 1,
+        escalateOnReworkExhausted: true,
+      };
+
+      // Find technical verification decision from upstream dependency or stage override
+      let technicalDecision: PersistedVerificationResultRecord | null = null;
+      let semanticEvaluation: WorkflowSemanticQualityInput | null = null;
+      if (options.stageExecutorOverride) {
+        const over = await options.stageExecutorOverride({
+          run,
+          node,
+          assignedNodeId: stageState.assignedNodeId ?? this.deps.nodeFederation.localNodeId,
+          mappedInputs: mapped.resolved,
+          upstreamOutputs,
+          attempt: stageState.attempts + 1,
+        });
+        if (over) {
+          technicalDecision = over.verificationResult ?? null;
+          semanticEvaluation = over.semanticEvaluation ?? null;
+        }
+      }
+      if (!technicalDecision) {
+        for (const depId of node.dependsOn) {
+          const depOut = run.stages[depId]?.output;
+          const candidate = depOut?.['verificationResult'] as PersistedVerificationResultRecord | undefined;
+          if (candidate && typeof candidate === 'object' && typeof candidate.accepted === 'boolean') {
+            technicalDecision = candidate;
+            break;
+          }
+        }
+      }
+
+      const humanApproval: WorkflowHumanApprovalInput | null = stageState.approvalDecision
+        ? {
+            status: stageState.approvalDecision.status,
+            approverId: stageState.approvalDecision.approverId,
+            policyId: node.approverPolicy ?? 'default',
+            note: stageState.approvalDecision.note,
+            decidedAt: stageState.approvalDecision.decidedAt,
+          }
+        : null;
+
+      const gateResult = platform.evaluateQualityGate({
+        workflowId: run.workflowId,
+        runId: run.runId,
+        stageId: node.id,
+        policy,
+        technicalDecision,
+        semanticEvaluation,
+        humanApproval,
+        reworkIterationsUsed: stageState.reworkCount,
+        nowIso: now,
+      });
+
+      this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_quality_gate_evaluated', {
+        stageId: node.id,
+        gateId: gateResult.gateId,
+        outcome: gateResult.outcome,
+        canDeliverFinalOutput: gateResult.canDeliverFinalOutput,
+        nextAction: gateResult.nextAction,
+        dimensions: gateResult.dimensions,
+        blockingReasons: [...gateResult.blockingReasons],
+        gateDecisionHash: gateResult.gateDecisionHash,
+      });
+
+      if (gateResult.canDeliverFinalOutput) {
+        stageState = {
+          ...stageState,
+          attempts: stageState.attempts + 1,
+          status: 'succeeded',
+          qualityGateResult: gateResult,
+          output: { gatePassed: true, gateDecisionHash: gateResult.gateDecisionHash, dimensions: gateResult.dimensions },
+          summary: `Quality gate '${gateResult.gateId}' passed.`,
+          finishedAt: now,
+        };
+        return { nodeId: node.id, stageState };
+      }
+
+      if (gateResult.nextAction === 'await_approval') {
+        stageState = {
+          ...stageState,
+          status: 'awaiting_approval',
+          qualityGateResult: gateResult,
+          approvalDecision: { status: 'pending' },
+          summary: `Quality gate '${gateResult.gateId}' awaiting human approval.`,
+        };
+        this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_awaiting_approval', {
+          stageId: node.id,
+          gateId: gateResult.gateId,
+          blockingReasons: [...gateResult.blockingReasons],
+        });
+        return { nodeId: node.id, stageState };
+      }
+
+      if (gateResult.nextAction === 'rework' && node.dependsOn.length > 0) {
+        stageState = {
+          ...stageState,
+          attempts: stageState.attempts + 1,
+          reworkCount: stageState.reworkCount + 1,
+          qualityGateResult: gateResult,
+          summary: `Quality gate '${gateResult.gateId}' triggered bounded rework (${stageState.reworkCount + 1}/${policy.maxReworkIterations}).`,
+        };
+        this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_rework_scheduled', {
+          stageId: node.id,
+          reworkCount: stageState.reworkCount,
+          maxReworkIterations: policy.maxReworkIterations,
+          resetStageIds: [...node.dependsOn],
+        });
+        return { nodeId: node.id, stageState, reworkResetNodeIds: [...node.dependsOn] };
+      }
+
+      stageState = {
+        ...stageState,
+        attempts: stageState.attempts + 1,
+        status: 'failed',
+        qualityGateResult: gateResult,
+        errorCode: gateResult.nextAction === 'escalate_human' ? 'quality_gate_escalated' : 'quality_gate_blocked',
+        errorMessage: `Quality gate '${gateResult.gateId}' blocked delivery: ${gateResult.blockingReasons.join('; ')}`,
+        finishedAt: now,
+      };
+      return { nodeId: node.id, stageState };
+    }
+
+    // Subworkflow node
+    if (node.kind === 'subworkflow') {
+      const now = new Date().toISOString();
+      if (node.approvedSubworkflow !== true || !node.subworkflowId) {
+        stageState = {
+          ...stageState,
+          attempts: stageState.attempts + 1,
+          status: 'failed',
+          errorCode: 'unapproved_subworkflow',
+          errorMessage: `Subworkflow stage '${node.id}' is not explicitly approved.`,
+          finishedAt: now,
+        };
+        return { nodeId: node.id, stageState };
+      }
+      const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs);
+      const childRun = await this.startWorkflowRun(node.subworkflowId, {
+        version: node.subworkflowVersion,
+        inputs: mapped.resolved,
+        tenantId: run.tenantId,
+        traceId: run.traceId,
+        parentRunId: run.runId,
+        depth: (options.depth ?? 0) + 1,
+        placementCandidates: options.placementCandidates,
+        nodePoolsByNodeId: options.nodePoolsByNodeId,
+        stageExecutorOverride: options.stageExecutorOverride,
+      });
+      const completedChild = await this.waitForWorkflowRun(childRun.runId, node.timeoutSeconds ?? 60, run.tenantId ?? undefined);
+      stageState = {
+        ...stageState,
+        attempts: stageState.attempts + 1,
+        childWorkflowRunId: childRun.runId,
+        status: completedChild?.status === 'succeeded' ? 'succeeded' : 'failed',
+        output: completedChild?.outputs ?? null,
+        summary: `Subworkflow '${node.subworkflowId}' (${childRun.runId}) finished with status '${completedChild?.status ?? 'unknown'}'.`,
+        errorCode: completedChild?.status === 'succeeded' ? null : (completedChild?.errorCode ?? 'subworkflow_failed'),
+        errorMessage: completedChild?.status === 'succeeded' ? null : (completedChild?.errorMessage ?? 'Subworkflow failed'),
+        finishedAt: new Date().toISOString(),
+      };
+      return { nodeId: node.id, stageState };
+    }
+
+    // Agent or worker_tool node — with bounded retry & in-scope failover (P15.3)
+    const maxAttempts = Math.max(1, options.maxStageAttempts ?? 2);
+    const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs);
+    if (!mapped.ok) {
+      stageState = {
+        ...stageState,
+        attempts: stageState.attempts + 1,
+        status: 'failed',
+        errorCode: 'missing_mapped_inputs',
+        errorMessage: `Missing mapped inputs: ${mapped.missingReferences.join(', ')}`,
+        finishedAt: new Date().toISOString(),
+      };
+      return { nodeId: node.id, stageState };
+    }
+
+    const unavailableNodes = new Set<string>(options.unavailableNodeIds ?? []);
+    let assignedNodeId = stageState.assignedNodeId ?? this.deps.nodeFederation.localNodeId;
+
+    while (true) {
+      const attempt = stageState.attempts + 1;
+      stageState = {
+        ...stageState,
+        attempts: attempt,
+        assignedNodeId,
+        status: 'running',
+      };
+
+      const outcome = await this.invokeStageExecutor(run, node, assignedNodeId, mapped.resolved, upstreamOutputs, attempt, options);
+
+      if (outcome.status === 'succeeded') {
+        const now = new Date().toISOString();
+        const registeredArtifactIds: string[] = [...stageState.artifactIds];
+        const parentArtifactIds = node.dependsOn.flatMap((depId) => run.stages[depId]?.artifactIds ?? []);
+        const tenantId = run.tenantId ?? 'default';
+
+        for (let idx = 0; idx < (outcome.artifacts ?? []).length; idx += 1) {
+          const art = outcome.artifacts![idx]!;
+          if (!/^[a-f0-9]{64}$/i.test(art.sha256)) continue;
+          const artifactId = `art_${run.runId}_${node.id}_${attempt}_${idx}`;
+          const binding = currentSnapshot.stageBindings.find((b) => b.nodeId === node.id);
+          this.deps.stateStore.putWorkflowArtifact({
+            schemaVersion: 1,
+            artifactId,
+            role: 'intermediate',
+            uri: art.uri ?? `kdk://tasks/${outcome.taskRunId ?? run.runId}/artifacts/${art.name}`,
+            sha256: art.sha256,
+            sizeBytes: art.sizeBytes,
+            mimeType: art.mimeType,
+            producer: {
+              nodeId: assignedNodeId,
+              ...(binding?.agentId ? { agentId: binding.agentId, agentVersion: binding.agentVersion } : {}),
+              ...(binding?.workerToolName ? { workerToolName: binding.workerToolName, workerToolVersion: binding.workerToolVersion } : {}),
+            },
+            workflowId: run.workflowId,
+            runId: run.runId,
+            stageId: node.id,
+            version: attempt,
+            retentionClass: 'standard',
+            tenantId,
+            dataPolicy: 'local_only',
+            trustZone: 'private_lan',
+            parentArtifactIds,
+            validationEvidenceIds: outcome.verificationResult ? [outcome.verificationResult.decisionHash] : [],
+            createdAt: now,
+          });
+          registeredArtifactIds.push(artifactId);
+        }
+
+        stageState = {
+          ...stageState,
+          status: 'succeeded',
+          taskRunId: outcome.taskRunId ?? stageState.taskRunId,
+          dispatchedToWorker: outcome.dispatchedToWorker ?? true,
+          output: {
+            ...(outcome.output ?? {}),
+            ...(outcome.verificationResult ? { verificationResult: outcome.verificationResult } : {}),
+            ...(registeredArtifactIds.length > 0 ? { artifactIds: registeredArtifactIds } : {}),
+          },
+          summary: outcome.summary ?? `Stage '${node.id}' succeeded on '${assignedNodeId}'.`,
+          artifactIds: registeredArtifactIds,
+          errorCode: null,
+          errorMessage: null,
+          finishedAt: now,
+        };
+        this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_completed', {
+          stageId: node.id,
+          kind: node.kind,
+          assignedNodeId,
+          attempt,
+          status: 'succeeded',
+          taskRunId: stageState.taskRunId,
+          artifactCount: registeredArtifactIds.length,
+        });
+        return { nodeId: node.id, stageState, updatedSnapshot: currentSnapshot };
+      }
+
+      // Stage did not succeed -> evaluate bounded retry / in-scope failover via P15.3 policy
+      const idempotencyClass = options.stageIdempotencyOverrides?.[node.id];
+      const strictPinned =
+        Boolean(options.strictPinnedNodes?.includes(node.id))
+        || options.dataLocality === 'strict_local';
+      const failover = platform.planStageFailover({
+        snapshot: currentSnapshot,
+        node,
+        failedNodeId: assignedNodeId,
+        outcomeStatus: outcome.status,
+        attemptCount: attempt,
+        maxAttempts,
+        reworkCount: stageState.reworkCount,
+        idempotencyClass,
+        dispatchedToWorker: outcome.dispatchedToWorker ?? false,
+        dataLocality: options.dataLocality,
+        strictPinnedNode: strictPinned,
+        unavailableNodeIds: [...unavailableNodes],
+      });
+
+      this.deps.stateStore.appendWorkflowRunEvent(
+        run.runId,
+        run.workflowId,
+        failover.traceEvent.eventType,
+        failover.traceEvent as unknown as Record<string, unknown>,
+      );
+
+      if (
+        (failover.action === 'failover_eligible_node' || failover.action === 'retry_same_node')
+        && failover.targetNodeId
+      ) {
+        if (failover.targetNodeId !== assignedNodeId) {
+          unavailableNodes.add(assignedNodeId);
+          const reassignedAt = new Date().toISOString();
+          currentSnapshot = platform.recordStageReassignment(currentSnapshot, {
+            nodeId: node.id,
+            fromNodeId: assignedNodeId,
+            toNodeId: failover.targetNodeId,
+            reason: failover.rationale,
+            reassignedAt,
+          });
+          this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'stage_reassigned', {
+            stageId: node.id,
+            fromNodeId: assignedNodeId,
+            toNodeId: failover.targetNodeId,
+            reasonCode: failover.reasonCode,
+            rationale: failover.rationale,
+            snapshotHash: currentSnapshot.snapshotHash,
+          });
+          assignedNodeId = failover.targetNodeId;
+        }
+        continue;
+      }
+
+      stageState = {
+        ...stageState,
+        status: outcome.status,
+        taskRunId: outcome.taskRunId ?? stageState.taskRunId,
+        dispatchedToWorker: outcome.dispatchedToWorker ?? false,
+        errorCode: outcome.errorCode ?? failover.reasonCode,
+        errorMessage: outcome.errorMessage ?? failover.rationale,
+        finishedAt: new Date().toISOString(),
+      };
+      this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_failed', {
+        stageId: node.id,
+        assignedNodeId,
+        attempt,
+        status: stageState.status,
+        errorCode: stageState.errorCode,
+        failoverAction: failover.action,
+        failoverReasonCode: failover.reasonCode,
+      });
+      return { nodeId: node.id, stageState, updatedSnapshot: currentSnapshot };
+    }
+  }
+
+  private async invokeStageExecutor(
+    run: PersistedWorkflowRunRecord,
+    node: WorkflowNodeDefinitionRecord,
+    assignedNodeId: string,
+    mappedInputs: Record<string, unknown>,
+    upstreamOutputs: Record<string, Record<string, unknown>>,
+    attempt: number,
+    options: WorkflowRunStartOptions,
+  ): Promise<WorkflowStageRuntimeOverrideResult> {
+    if (options.stageExecutorOverride) {
+      const overridden = await options.stageExecutorOverride({
+        run,
+        node,
+        assignedNodeId,
+        mappedInputs,
+        upstreamOutputs,
+        attempt,
+      });
+      if (overridden) return overridden;
+    }
+
+    const isLocal = assignedNodeId === this.deps.nodeFederation.localNodeId || assignedNodeId === 'local';
+    const workspace = options.workspace ?? this.deps.defaultWorkspace();
+    const auditContext: Partial<TaskAuditContext> = {
+      traceId: run.traceId,
+      parentRunId: run.runId,
+      workflowId: run.workflowId,
+      workflowNodeId: node.id,
+      tenantId: run.tenantId,
+      initiator: 'system',
+      initiatorId: `workflow:${run.workflowId}`,
+      originNodeId: assignedNodeId,
+    };
+
+    try {
+      if (node.kind === 'worker_tool') {
+        const res = await this.deps.dispatchTask(
+          {
+            role: 'general/tool_runner',
+            ...(isLocal ? {} : { node: assignedNodeId }),
+            task: node.description ?? `Execute workflow tool stage '${node.id}' (${node.toolName})`,
+            wait_seconds: Math.min(120, node.timeoutSeconds ?? 30),
+            inputs: {
+              workspace,
+              tool: node.toolName,
+              tool_args: { ...(node.toolArgs ?? {}), ...mappedInputs },
+            },
+          },
+          { auditContext },
+        );
+        return {
+          status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
+          output: res.result ?? { summary: res.summary },
+          summary: res.summary ?? undefined,
+          taskRunId: res.run_id,
+          errorCode: res.error?.code,
+          errorMessage: res.error?.message,
+          verificationResult: res.verification_result ?? null,
+          artifacts: res.artifacts.map((a) => ({
+            name: a.name,
+            sha256: a.sha256,
+            sizeBytes: a.sizeBytes,
+            mimeType: a.mimeType,
+          })),
+          dispatchedToWorker: true,
+        };
+      }
+
+      // Agent node
+      const binding = run.snapshot.stageBindings.find((b) => b.nodeId === node.id);
+      const roleId = binding?.roleBinding ?? 'general/tool_runner';
+      const promptSuffix =
+        Object.keys(mappedInputs).length > 0
+          ? `\n\nMapped inputs: ${JSON.stringify(mappedInputs)}`
+          : '';
+      const res = await this.deps.dispatchTask(
+        {
+          role: roleId,
+          ...(node.agentId ? { agent_id: node.agentId } : {}),
+          ...(binding?.agentVersion ? { agent_version: binding.agentVersion } : {}),
+          ...(node.agentRequirements ? { agent_requirements: node.agentRequirements } : {}),
+          ...(isLocal ? {} : { node: assignedNodeId }),
+          task: `${node.taskPrompt ?? node.description ?? node.id}${promptSuffix}`,
+          wait_seconds: Math.min(120, node.timeoutSeconds ?? 30),
+          inputs: { workspace },
+        },
+        { auditContext },
+      );
+      return {
+        status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
+        output: res.result ?? { summary: res.summary },
+        summary: res.summary ?? undefined,
+        taskRunId: res.run_id,
+        errorCode: res.error?.code,
+        errorMessage: res.error?.message,
+        verificationResult: res.verification_result ?? null,
+        artifacts: res.artifacts.map((a) => ({
+          name: a.name,
+          sha256: a.sha256,
+          sizeBytes: a.sizeBytes,
+          mimeType: a.mimeType,
+        })),
+        dispatchedToWorker: true,
+      };
+    } catch (err) {
+      return {
+        status: 'failed',
+        errorCode: err instanceof PolicyViolationError ? err.code : 'stage_dispatch_failed',
+        errorMessage: err instanceof Error ? err.message : String(err),
+        dispatchedToWorker: false,
+      };
+    }
+  }
+
+  // ============================================================================
+  // P15.4 — First-Class Artifact Management, Transfer & Lineage
+  // ============================================================================
+
+  public registerWorkflowArtifact(
+    artifact: Omit<PersistedWorkflowArtifactRecord, 'schemaVersion' | 'createdAt'> & { createdAt?: string },
+  ): PersistedWorkflowArtifactRecord {
+    this.requirePlatform();
+    const record: PersistedWorkflowArtifactRecord = {
+      schemaVersion: 1,
+      ...artifact,
+      createdAt: artifact.createdAt ?? new Date().toISOString(),
+    };
+    // Validate parent references and tenant consistency before storing
+    for (const parentId of record.parentArtifactIds) {
+      const parent = this.deps.stateStore.getWorkflowArtifact(parentId);
+      if (!parent) {
+        throw new PolicyViolationError(
+          'unknown_parent_artifact',
+          `Artifact '${record.artifactId}' references unknown parent '${parentId}'`,
+        );
+      }
+      if (parent.tenantId !== record.tenantId) {
+        throw new PolicyViolationError(
+          'cross_tenant_lineage_blocked',
+          `Cross-tenant artifact lineage blocked between '${parentId}' and '${record.artifactId}'`,
+        );
+      }
+    }
+    this.deps.stateStore.putWorkflowArtifact(record);
+    return record;
+  }
+
+  public getWorkflowArtifact(artifactId: string, tenantId?: string): PersistedWorkflowArtifactRecord | null {
+    const rec = this.deps.stateStore.getWorkflowArtifact(artifactId);
+    if (!rec) return null;
+    if (tenantId !== undefined && rec.tenantId !== tenantId) return null;
+    return rec;
+  }
+
+  public listWorkflowRunArtifacts(runId: string, tenantId?: string): PersistedWorkflowArtifactRecord[] {
+    if (!this.getWorkflowRun(runId, tenantId)) return [];
+    return this.deps.stateStore.listWorkflowArtifacts({ runId, tenantId });
+  }
+
+  public authorizeWorkflowArtifactTransfer(input: {
+    artifactId: string;
+    consumerNodeId: string;
+    consumerTrustZone: NodeTrustZone;
+    consumerTenantId: string;
+    consumerWorkspaceId?: string;
+    consumerAuthorized: boolean;
+    expectedSha256?: string;
+    nowIso?: string;
+  }): WorkflowArtifactTransferDecision {
+    const platform = this.requirePlatform();
+    const target = this.deps.stateStore.getWorkflowArtifact(input.artifactId);
+    const artifacts = target
+      ? this.deps.stateStore.listWorkflowArtifacts({ workflowId: target.workflowId })
+      : [];
+    return platform.authorizeArtifactTransfer({
+      artifacts,
+      ...input,
+    });
+  }
+
+  public traceWorkflowArtifactLineage(
+    artifactId: string,
+    tenantId?: string,
+  ): WorkflowArtifactLineageTraceRecord | null {
+    const platform = this.requirePlatform();
+    const target = this.getWorkflowArtifact(artifactId, tenantId);
+    if (!target) return null;
+    const artifacts = this.deps.stateStore.listWorkflowArtifacts({
+      workflowId: target.workflowId,
+      tenantId: target.tenantId,
+    });
+    return platform.traceArtifactLineage(artifacts, artifactId);
+  }
+
+  public evaluateWorkflowArtifactRetention(
+    artifactId: string,
+    policy: WorkflowArtifactRetentionPolicyInput,
+    options: { tenantId?: string; nowMs?: number } = {},
+  ): WorkflowArtifactRetentionDecision {
+    const platform = this.requirePlatform();
+    const target = this.getWorkflowArtifact(artifactId, options.tenantId);
+    const artifacts = target ? [target] : [];
+    return platform.evaluateArtifactRetention(artifacts, artifactId, policy, options.nowMs);
+  }
+
+  public evaluateWorkflowQualityGateDirect(input: {
+    workflowId: string;
+    runId: string;
+    stageId: string;
+    policy: WorkflowQualityGatePolicyInput;
+    technicalDecision?: PersistedVerificationResultRecord | null;
+    semanticEvaluation?: WorkflowSemanticQualityInput | null;
+    humanApproval?: WorkflowHumanApprovalInput | null;
+    reworkIterationsUsed: number;
+    nowIso?: string;
+  }): WorkflowQualityGateResultRecord {
+    return this.requirePlatform().evaluateQualityGate(input);
+  }
+}

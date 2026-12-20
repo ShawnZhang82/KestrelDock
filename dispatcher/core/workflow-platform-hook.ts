@@ -1,0 +1,608 @@
+/**
+ * Core-owned P15 Workflow Platform hook contracts.
+ *
+ * Shared Core defines these interfaces so KestrelDockDispatcher, StateStore,
+ * WebServer, MCP, and CLI never import Pro-only modules directly (enforced by
+ * tests/unit/module-boundaries.test.ts). The Pro composition root injects
+ * ProWorkflowPlatformEngine via DispatcherOverrides.workflowPlatform.
+ */
+import type { AgentWorkflowSpec } from './agent-workflow.js';
+import type { NodeCapabilityMatchCandidateV1 } from './node-capability-matching.js';
+import type { NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
+import type { PersistedVerificationResultRecord } from './execution-fabric-hook.js';
+import type {
+  AgentRoutingRequirementsRequest,
+  DataPolicy,
+  NodeTrustZone,
+  PermissionTier,
+} from './types.js';
+
+export type WorkflowPlacementScopeRecord =
+  | 'fleet_portable'
+  | 'pool_restricted'
+  | 'node_restricted';
+
+export type WorkflowPlacementStrategyRecord =
+  | 'single_node'
+  | 'per_stage'
+  | 'multi_node';
+
+export type WorkflowNodeKindRecord =
+  | 'agent'
+  | 'worker_tool'
+  | 'condition'
+  | 'quality_gate'
+  | 'approval'
+  | 'artifact'
+  | 'subworkflow';
+
+export type WorkflowFailurePolicyRecord = 'stop' | 'continue' | 'fallback';
+
+export type WorkflowLifecycleStateRecord =
+  | 'draft'
+  | 'validated'
+  | 'published'
+  | 'deprecated'
+  | 'archived';
+
+export type WorkflowRunStatusRecord =
+  | 'queued'
+  | 'running'
+  | 'awaiting_approval'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'partial';
+
+export type WorkflowStageStatusRecord =
+  | 'pending'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'timed_out'
+  | 'cancelled'
+  | 'skipped'
+  | 'awaiting_approval'
+  | 'unknown_dispatch_outcome';
+
+export interface WorkflowFieldSchemaRecord {
+  type: 'string' | 'number' | 'boolean' | 'object' | 'array' | 'artifact_ref';
+  required?: boolean;
+  description?: string;
+}
+
+export interface WorkflowIOSchemaRecord {
+  fields: Record<string, WorkflowFieldSchemaRecord>;
+}
+
+export interface WorkflowNodeDefinitionRecord {
+  id: string;
+  kind: WorkflowNodeKindRecord;
+  description?: string;
+  dependsOn: string[];
+  timeoutSeconds?: number;
+  failurePolicy?: WorkflowFailurePolicyRecord;
+  requiredPermissionTier?: PermissionTier;
+  allowedNodes?: string[];
+  capabilityRequirements?: NodeCapabilityRequirementSetV1;
+  inputMappings?: Record<string, string>;
+  outputFields?: string[];
+  agentId?: string;
+  agentRequirements?: AgentRoutingRequirementsRequest;
+  taskPrompt?: string;
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  conditionExpression?: string;
+  qualityGateValidatorIds?: string[];
+  approverPolicy?: string;
+  artifactName?: string;
+  subworkflowId?: string;
+  subworkflowVersion?: string;
+  approvedSubworkflow?: boolean;
+}
+
+export interface WorkflowEdgeDefinitionRecord {
+  from: string;
+  to: string;
+  condition?: string;
+}
+
+export interface WorkflowDefinitionRecord {
+  schemaVersion: 1;
+  workflowId: string;
+  name: string;
+  owner: string;
+  description: string;
+  tags: string[];
+  inputSchema: WorkflowIOSchemaRecord;
+  outputSchema: WorkflowIOSchemaRecord;
+  permissionRequirements: {
+    maxTier: PermissionTier;
+    allowedTools?: string[];
+    requireHumanApprovalForWrites?: boolean;
+  };
+  compatibility: {
+    minKdkVersion?: string;
+    migratedFromLegacySchemaVersion?: 1;
+  };
+  placement: {
+    scope: WorkflowPlacementScopeRecord;
+    strategy: WorkflowPlacementStrategyRecord;
+    allowedNodes?: string[];
+    allowedPools?: string[];
+    defaultCapabilityRequirements?: NodeCapabilityRequirementSetV1;
+  };
+  maxParallel: number;
+  failurePolicy: WorkflowFailurePolicyRecord;
+  nodes: WorkflowNodeDefinitionRecord[];
+  edges: WorkflowEdgeDefinitionRecord[];
+}
+
+export interface WorkflowValidationIssueRecord {
+  code: string;
+  path: string;
+  message: string;
+}
+
+export interface WorkflowValidationOutcome {
+  ok: boolean;
+  issues: WorkflowValidationIssueRecord[];
+  topologicalOrder: string[];
+  graphDepth: number;
+  definitionHash?: string;
+}
+
+export interface WorkflowStagePlacementEvidenceRecord {
+  nodeId: string;
+  eligibleNodeIds: string[];
+  rejectedNodeIds: string[];
+  selectedNodeId: string | null;
+  missingHardRequirements: string[];
+  unknownHardRequirements: string[];
+  unavailableSoftPreferences: string[];
+}
+
+export interface WorkflowPlacementResolutionRecord {
+  ok: boolean;
+  strategy: WorkflowPlacementStrategyRecord;
+  scope: WorkflowPlacementScopeRecord;
+  evaluatedAt: string;
+  sharedEligibleNodeIds?: string[];
+  selectedSingleNodeId?: string | null;
+  stages: WorkflowStagePlacementEvidenceRecord[];
+  issues: WorkflowValidationIssueRecord[];
+}
+
+export interface WorkflowCompatibilityIssueRecord {
+  code: string;
+  path: string;
+  severity: 'breaking' | 'warning';
+  message: string;
+}
+
+export interface WorkflowCompatibilityOutcome {
+  compatible: boolean;
+  requiresExplicitUpgrade: boolean;
+  issues: WorkflowCompatibilityIssueRecord[];
+}
+
+export interface PersistedWorkflowVersionRecord {
+  schemaVersion: 1;
+  workflowId: string;
+  version: string;
+  state: WorkflowLifecycleStateRecord;
+  active: boolean;
+  tenantId: string | null;
+  definition: WorkflowDefinitionRecord;
+  definitionHash: string;
+  createdAt: string;
+  updatedAt: string;
+  validatedAt?: string | null;
+  publishedAt?: string | null;
+  deprecatedAt?: string | null;
+  deprecationReason?: string | null;
+  archivedAt?: string | null;
+}
+
+export interface WorkflowCatalogAuditEventRecord {
+  id: number;
+  workflowId: string;
+  version: string;
+  action:
+    | 'draft_created'
+    | 'draft_updated'
+    | 'validated'
+    | 'published'
+    | 'deprecated'
+    | 'archived'
+    | 'rolled_back';
+  fromState: WorkflowLifecycleStateRecord | null;
+  toState: WorkflowLifecycleStateRecord;
+  actor: string;
+  reason: string | null;
+  recordedAt: string;
+}
+
+export interface WorkflowStageRuntimeBindingRecord {
+  nodeId: string;
+  agentId?: string;
+  agentVersion?: string;
+  roleBinding?: string;
+  workerToolName?: string;
+  workerToolVersion?: string;
+  promptRef?: string;
+  skillRefs?: readonly string[];
+  modelId?: string;
+  backendName?: string;
+  parameters?: Record<string, unknown>;
+}
+
+export interface WorkflowStageAssignmentRecord {
+  nodeId: string;
+  assignedNodeId: string;
+  reason: string;
+  assignedAt: string;
+}
+
+export interface WorkflowStageReassignmentRecord {
+  nodeId: string;
+  fromNodeId: string;
+  toNodeId: string;
+  reason: string;
+  reassignedAt: string;
+}
+
+export interface PersistedWorkflowRunSnapshotRecord {
+  schemaVersion: 1;
+  runId: string;
+  workflowId: string;
+  pinnedVersion: string;
+  definitionHash: string;
+  definition: WorkflowDefinitionRecord;
+  stageBindings: readonly WorkflowStageRuntimeBindingRecord[];
+  placementSnapshot: {
+    scope: WorkflowPlacementScopeRecord;
+    strategy: WorkflowPlacementStrategyRecord;
+    defaultCapabilityRequirements?: NodeCapabilityRequirementSetV1;
+    resolution: WorkflowPlacementResolutionRecord;
+    stageAssignments: readonly WorkflowStageAssignmentRecord[];
+    reassignmentHistory: readonly WorkflowStageReassignmentRecord[];
+  };
+  createdAt: string;
+  snapshotHash: string;
+}
+
+export interface WorkflowStageExecutionStateRecord {
+  nodeId: string;
+  kind: WorkflowNodeKindRecord;
+  status: WorkflowStageStatusRecord;
+  assignedNodeId: string | null;
+  taskRunId: string | null;
+  childWorkflowRunId: string | null;
+  attempts: number;
+  reworkCount: number;
+  dispatchedToWorker: boolean;
+  output: Record<string, unknown> | null;
+  summary: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  artifactIds: string[];
+  qualityGateResult?: WorkflowQualityGateResultRecord | null;
+  approvalDecision?: {
+    status: 'approved' | 'rejected' | 'pending';
+    approverId?: string;
+    note?: string;
+    decidedAt?: string;
+  } | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface PersistedWorkflowRunRecord {
+  runId: string;
+  workflowId: string;
+  pinnedVersion: string;
+  tenantId: string | null;
+  traceId: string;
+  parentRunId: string | null;
+  status: WorkflowRunStatusRecord;
+  inputs: Record<string, unknown>;
+  snapshot: PersistedWorkflowRunSnapshotRecord;
+  stages: Record<string, WorkflowStageExecutionStateRecord>;
+  outputs: Record<string, unknown> | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+export interface WorkflowRunEventRecord {
+  id: number;
+  runId: string;
+  workflowId: string;
+  ts: string;
+  eventType: string;
+  payload: Record<string, unknown>;
+}
+
+export type WorkflowArtifactRoleRecord = 'input' | 'intermediate' | 'deliverable';
+export type WorkflowArtifactRetentionClassRecord =
+  | 'ephemeral'
+  | 'standard'
+  | 'deliverable'
+  | 'compliance';
+
+export interface PersistedWorkflowArtifactRecord {
+  schemaVersion: 1;
+  artifactId: string;
+  role: WorkflowArtifactRoleRecord;
+  uri: string;
+  sha256: string;
+  sizeBytes: number;
+  mimeType: string;
+  producer: {
+    nodeId: string;
+    agentId?: string;
+    agentVersion?: string;
+    workerToolName?: string;
+    workerToolVersion?: string;
+  };
+  workflowId: string;
+  runId: string;
+  stageId: string;
+  version: number;
+  retentionClass: WorkflowArtifactRetentionClassRecord;
+  tenantId: string;
+  workspaceId?: string;
+  dataPolicy: DataPolicy;
+  trustZone: NodeTrustZone;
+  strictLocalOnly?: boolean;
+  parentArtifactIds: readonly string[];
+  validationEvidenceIds: readonly string[];
+  createdAt: string;
+}
+
+export interface WorkflowArtifactTransferDecision {
+  allowed: boolean;
+  reasonCode: string;
+  message: string;
+  crossNode: boolean;
+  handoffRef?: {
+    artifactId: string;
+    uri: string;
+    sha256: string;
+    sizeBytes: number;
+    mimeType: string;
+    producerNodeId: string;
+    version: number;
+  };
+  evaluatedAt: string;
+}
+
+export interface WorkflowArtifactLineageTraceRecord {
+  targetArtifactId: string;
+  rootInputArtifactIds: readonly string[];
+  orderedChain: readonly PersistedWorkflowArtifactRecord[];
+  producingNodes: readonly string[];
+  producerVersions: readonly string[];
+  validationEvidenceIds: readonly string[];
+}
+
+export interface WorkflowArtifactRetentionPolicyInput {
+  approvedPolicyId: string;
+  ttlMsByClass: Readonly<Record<WorkflowArtifactRetentionClassRecord, number>>;
+  allowComplianceCleanup?: boolean;
+}
+
+export interface WorkflowArtifactRetentionDecision {
+  artifactId: string;
+  eligibleForCleanup: boolean;
+  reasonCode: string;
+  expiresAt?: string;
+}
+
+export type WorkflowHighImpactFlag =
+  | 'customer_visible'
+  | 'paid'
+  | 'irreversible'
+  | 'high_impact';
+
+export interface WorkflowQualityGatePolicyInput {
+  gateId: string;
+  requireTechnicalValidity: boolean;
+  requireContentQuality: boolean;
+  minContentQualityScore?: number;
+  impactFlags: readonly WorkflowHighImpactFlag[];
+  requireHumanApproval?: boolean;
+  maxReworkIterations: number;
+  escalateOnReworkExhausted: boolean;
+}
+
+export interface WorkflowSemanticQualityInput {
+  evaluatorAgentId: string;
+  evaluatorRunId: string;
+  score: number;
+  status: 'passed' | 'failed' | 'unknown';
+  rationale: string;
+  evaluatedAt: string;
+}
+
+export interface WorkflowHumanApprovalInput {
+  status: 'approved' | 'rejected' | 'pending';
+  approverId?: string;
+  policyId: string;
+  note?: string;
+  decidedAt?: string;
+}
+
+export interface WorkflowQualityGateResultRecord {
+  schemaVersion: 1;
+  gateId: string;
+  workflowId: string;
+  runId: string;
+  stageId: string;
+  outcome: 'passed' | 'failed' | 'needs_review';
+  canDeliverFinalOutput: boolean;
+  nextAction: 'deliver' | 'rework' | 'await_approval' | 'escalate_human' | 'block_delivery';
+  dimensions: {
+    technicalValidity: 'passed' | 'failed' | 'unknown' | 'pending' | 'not_required';
+    contentQuality: 'passed' | 'failed' | 'unknown' | 'pending' | 'not_required';
+    humanApproval: 'passed' | 'failed' | 'unknown' | 'pending' | 'not_required';
+  };
+  blockingReasons: readonly string[];
+  reworkIterationsUsed: number;
+  maxReworkIterations: number;
+  evaluatedAt: string;
+  gateDecisionHash: string;
+}
+
+export interface WorkflowStageFailoverDecisionRecord {
+  action: 'retry_same_node' | 'failover_eligible_node' | 'block_and_escalate' | 'fail_closed';
+  targetNodeId: string | null;
+  nextAttemptNumber: number;
+  safeToRetry: boolean;
+  reasonCode: string;
+  rationale: string;
+  traceEvent: {
+    eventType: 'stage_failover_evaluated' | 'stage_failover_selected' | 'stage_failover_blocked';
+    runId: string;
+    workflowId: string;
+    stageId: string;
+    fromNodeId: string;
+    selectedNodeId: string | null;
+    rejectedCandidates: readonly { nodeId: string; reasonCode: string }[];
+    reasonCode: string;
+    recordedAt: string;
+  };
+}
+
+export interface WorkflowPlatformHook {
+  validateDefinition(rawDef: unknown): WorkflowValidationOutcome;
+
+  resolvePlacement(input: {
+    definition: WorkflowDefinitionRecord;
+    candidates: readonly NodeCapabilityMatchCandidateV1[];
+    nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
+    nowMs?: number;
+  }): WorkflowPlacementResolutionRecord;
+
+  migrateLegacySpec(
+    legacy: AgentWorkflowSpec,
+    options: {
+      workflowId: string;
+      owner: string;
+      description?: string;
+      tags?: string[];
+      placementScope?: WorkflowPlacementScopeRecord;
+      placementStrategy?: WorkflowPlacementStrategyRecord;
+      allowedNodes?: string[];
+      allowedPools?: string[];
+      maxTier?: PermissionTier;
+    },
+  ): WorkflowDefinitionRecord;
+
+  checkVersionCompatibility(
+    previous: WorkflowDefinitionRecord,
+    next: WorkflowDefinitionRecord,
+  ): WorkflowCompatibilityOutcome;
+
+  createRunSnapshot(input: {
+    runId: string;
+    versionRecord: PersistedWorkflowVersionRecord;
+    stageBindings: readonly WorkflowStageRuntimeBindingRecord[];
+    placementResolution: WorkflowPlacementResolutionRecord;
+    stageAssignments: readonly WorkflowStageAssignmentRecord[];
+    nowIso?: string;
+  }): PersistedWorkflowRunSnapshotRecord;
+
+  recordStageReassignment(
+    snapshot: PersistedWorkflowRunSnapshotRecord,
+    reassignment: WorkflowStageReassignmentRecord,
+  ): PersistedWorkflowRunSnapshotRecord;
+
+  resolveNodeInputs(
+    node: WorkflowNodeDefinitionRecord,
+    workflowInputs: Record<string, unknown>,
+    upstreamOutputs: Record<string, Record<string, unknown>>,
+  ): { ok: boolean; resolved: Record<string, unknown>; missingReferences: string[] };
+
+  evaluateConditionExpression(
+    expression: string,
+    workflowInputs: Record<string, unknown>,
+    upstreamOutputs: Record<string, Record<string, unknown>>,
+  ): { ok: boolean; matched: boolean; errorCode?: string; message?: string };
+
+  executePureNode(
+    node: WorkflowNodeDefinitionRecord,
+    workflowInputs: Record<string, unknown>,
+    upstreamOutputs: Record<string, Record<string, unknown>>,
+    approvalDecision?: { status: 'approved' | 'rejected'; approverId: string; note?: string },
+  ): {
+    nodeId: string;
+    kind: WorkflowNodeKindRecord;
+    status: WorkflowStageStatusRecord;
+    output?: Record<string, unknown>;
+    reasonCode: string;
+    summary: string;
+  };
+
+  planStageFailover(input: {
+    snapshot: PersistedWorkflowRunSnapshotRecord;
+    node: WorkflowNodeDefinitionRecord;
+    failedNodeId: string;
+    outcomeStatus:
+      | 'succeeded'
+      | 'failed'
+      | 'timed_out'
+      | 'cancelled'
+      | 'awaiting_approval'
+      | 'unknown_dispatch_outcome';
+    attemptCount: number;
+    maxAttempts: number;
+    reworkCount?: number;
+    maxReworkIterations?: number;
+    idempotencyClass?: 'idempotent' | 'non_idempotent' | 'unknown';
+    dispatchedToWorker?: boolean;
+    dataLocality?: 'strict_local' | 'prefer_local' | 'any';
+    strictPinnedNode?: boolean;
+    unavailableNodeIds?: readonly string[];
+    nowIso?: string;
+  }): WorkflowStageFailoverDecisionRecord;
+
+  authorizeArtifactTransfer(input: {
+    artifacts: readonly PersistedWorkflowArtifactRecord[];
+    artifactId: string;
+    consumerNodeId: string;
+    consumerTrustZone: NodeTrustZone;
+    consumerTenantId: string;
+    consumerWorkspaceId?: string;
+    consumerAuthorized: boolean;
+    expectedSha256?: string;
+    nowIso?: string;
+  }): WorkflowArtifactTransferDecision;
+
+  traceArtifactLineage(
+    artifacts: readonly PersistedWorkflowArtifactRecord[],
+    artifactId: string,
+  ): WorkflowArtifactLineageTraceRecord;
+
+  evaluateArtifactRetention(
+    artifacts: readonly PersistedWorkflowArtifactRecord[],
+    artifactId: string,
+    policy: WorkflowArtifactRetentionPolicyInput,
+    nowMs?: number,
+  ): WorkflowArtifactRetentionDecision;
+
+  evaluateQualityGate(input: {
+    workflowId: string;
+    runId: string;
+    stageId: string;
+    policy: WorkflowQualityGatePolicyInput;
+    technicalDecision?: PersistedVerificationResultRecord | null;
+    semanticEvaluation?: WorkflowSemanticQualityInput | null;
+    humanApproval?: WorkflowHumanApprovalInput | null;
+    reworkIterationsUsed: number;
+    nowIso?: string;
+  }): WorkflowQualityGateResultRecord;
+}

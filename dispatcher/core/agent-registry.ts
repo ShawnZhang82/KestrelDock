@@ -238,6 +238,13 @@ export class AgentRegistry {
       fs.closeSync(fd);
     }
     try {
+      if (fs.existsSync(this.configPath)) {
+        const existingStat = fs.lstatSync(this.configPath);
+        if (existingStat.isFile() && !existingStat.isSymbolicLink()) {
+          const bakPath = `${this.configPath}.bak`;
+          fs.writeFileSync(bakPath, fs.readFileSync(this.configPath, "utf8"), { mode: 0o600 });
+        }
+      }
       fs.renameSync(temporaryPath, this.configPath);
     } catch (error) {
       try { fs.unlinkSync(temporaryPath); } catch { /* best-effort temporary file cleanup */ }
@@ -446,6 +453,84 @@ export class AgentRegistry {
     const registered = this.getAgent(definition.id);
     if (!registered) throw new Error(`Agent '${definition.id}' was not visible after registry reload`);
     return registered;
+  }
+
+  /**
+   * Direct create-or-update for personal/small-team workflows without requiring
+   * immutable SemVer bumps or separate activation calls.
+   */
+  public upsertAgent(input: {
+    id: string;
+    role: string;
+    version?: string;
+    owner?: string;
+    enabled?: boolean;
+    description?: string;
+    compatibility?: { platforms?: ("linux" | "darwin" | "win32")[]; architectures?: string[] };
+  }): AgentRegistryEntry {
+    if (input.id.startsWith("builtin:") || input.id.startsWith("role:")) {
+      throw new Error(`Agent ID '${input.id}' uses a reserved namespace`);
+    }
+    const existing = this.catalogs.get(input.id);
+    const activeExisting = existing ? existing.releases[existing.active_version] : undefined;
+    const version = input.version ?? existing?.active_version ?? "1.0.0";
+    const owner = input.owner ?? activeExisting?.owner ?? "local";
+    const definition = AgentDefinitionSchema.parse({
+      id: input.id,
+      version,
+      owner,
+      role: input.role,
+      enabled: input.enabled ?? activeExisting?.enabled ?? true,
+      description: input.description ?? activeExisting?.description ?? "",
+      compatibility: input.compatibility ?? activeExisting?.compatibility ?? {},
+    });
+    const role = this.roleRegistry.get(definition.role);
+    if (!role || role.id !== definition.role) {
+      throw new Error(`Agent '${definition.id}' references unknown canonical role '${definition.role}'`);
+    }
+    const next = new Map(this.catalogs);
+    const existingReleases = existing ? { ...existing.releases } : {};
+    // Keep owner consistent across existing releases when updated in-place
+    for (const key of Object.keys(existingReleases)) {
+      if (existingReleases[key] && existingReleases[key].owner !== definition.owner) {
+        existingReleases[key] = { ...existingReleases[key], owner: definition.owner };
+      }
+    }
+    existingReleases[definition.version] = AgentReleaseSchema.parse({
+      ...definition,
+      deprecated: false,
+      deprecation_note: null,
+    });
+    next.set(definition.id, {
+      active_version: definition.version,
+      releases: existingReleases,
+      rollout: null,
+    });
+    this.commitCatalogs(next);
+    const updated = this.getAgent(definition.id);
+    if (!updated) throw new Error(`Agent '${definition.id}' was not visible after registry reload`);
+    return updated;
+  }
+
+  /**
+   * Restores the most recent automatic agents.yaml.bak backup and hot-reloads the registry.
+   */
+  public restoreLastBackup(): { restored: boolean; agentCount: number } {
+    const bakPath = `${this.configPath}.bak`;
+    if (!fs.existsSync(bakPath)) {
+      return { restored: false, agentCount: this.catalogs.size };
+    }
+    const stat = fs.lstatSync(bakPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error(`Agent backup must be a regular non-symlink file: ${bakPath}`);
+    }
+    const content = fs.readFileSync(bakPath, "utf8");
+    const parent = path.dirname(this.configPath);
+    const temporaryPath = path.join(parent, `.agents.yaml.restore.${randomUUID()}.tmp`);
+    fs.writeFileSync(temporaryPath, content, { mode: 0o600 });
+    fs.renameSync(temporaryPath, this.configPath);
+    this.reload();
+    return { restored: true, agentCount: this.catalogs.size };
   }
 
   public registerAgentVersion(id: string, input: unknown): AgentRegistryEntry {
