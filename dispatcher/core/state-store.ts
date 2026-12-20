@@ -1549,7 +1549,7 @@ export class StateStore {
          WHERE audit_context_json IS NOT NULL
            AND json_valid(audit_context_json)
            AND json_extract(audit_context_json, '$.parentRunId') = ?
-         ORDER BY created_at ASC, run_id ASC`,
+         ORDER BY created_at ASC, rowid ASC, run_id ASC`,
       )
       .all(parentRunId) as unknown as RawTaskRow[];
     return rows.map((row) => mapRow(row));
@@ -2899,7 +2899,7 @@ export class StateStore {
         json_extract(audit_context_json, '$.originNodeId') AS origin_node_id
       FROM tasks
       WHERE json_extract(audit_context_json, '$.traceId') = ?
-      ORDER BY created_at ASC, run_id ASC LIMIT ?
+      ORDER BY created_at ASC, rowid ASC, run_id ASC LIMIT ?
     `).all(traceId, safeLimit) as unknown as Array<{
       run_id: string; role: string; status: string; created_at: string; started_at: string | null; finished_at: string | null;
       parent_run_id: string | null; workflow_id: string | null; workflow_node_id: string | null; agent_id: string | null; origin_node_id: string | null;
