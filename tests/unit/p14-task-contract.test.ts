@@ -211,4 +211,18 @@ test('validateChildContractInheritance enforces strict non-escalation across pla
   assert.ok(codes.has('allowed_tools_widened'));
   assert.ok(codes.has('budget_widened'));
   assert.ok(codes.has('deadline_widened'));
+
+  // Child cannot escalate writeAccess from isolated_worktree to workspace_direct
+  const directEscalated = makeValidContract({
+    contractId: 'ctr_child_direct',
+    permissionScope: {
+      maxTier: 'write',
+      writeAccess: 'workspace_direct',
+      allowNetworkEgress: false,
+      allowedTools: ['fs_read', 'fs_write'],
+    },
+  });
+  const directCheck = validateChildContractInheritance(parent, directEscalated);
+  assert.equal(directCheck.ok, false);
+  assert.ok(directCheck.violations.some((v) => v.code === 'write_access_escalated'));
 });

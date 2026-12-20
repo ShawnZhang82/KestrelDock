@@ -148,6 +148,7 @@ const WRITE_ACCESS_RANK: Readonly<Record<WriteAccess, number>> = {
   none: 0,
   artifacts_only: 1,
   isolated_worktree: 2,
+  workspace_direct: 3,
 };
 
 const PLACEMENT_SCOPE_RANK: Readonly<Record<TaskPlacementScope, number>> = {
