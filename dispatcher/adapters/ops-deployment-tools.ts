@@ -14,9 +14,10 @@ import {
   resolveTrustedDeploymentTransportBinding,
   selectDeploymentTransportProvider,
   type DeploymentTransportProvider,
-  type DeploymentTransportResult,
   type TrustedDeploymentTransportBinding,
 } from '../core/deployment-transport.js';
+import { DeploymentCore, type DeploymentAuditRecord } from '../core/deployment-core.js';
+import { DeploymentLockManager } from '../core/deployment-rollout.js';
 
 export interface OpsDeploymentAuthorization {
   profileStorePath: string;
@@ -25,6 +26,8 @@ export interface OpsDeploymentAuthorization {
   probeNode: (nodeId: string) => Promise<{ online: boolean; checkedAt: string }>;
   /** Production remains fail-closed until audited transport drivers are wired. */
   providers: readonly DeploymentTransportProvider[];
+  locksDir?: string;
+  onAudit?: (record: DeploymentAuditRecord) => void;
 }
 
 export interface AuthorizedDeploymentTarget {
@@ -68,6 +71,9 @@ export async function prepareAuthorizedDeploymentTargets(
 interface ResolvedArtifact {
   artifact: string;
   version: string;
+  platform: 'linux' | 'macos' | 'windows';
+  arch: string;
+  artifactSha256: string;
   manifestSha256: string;
   expectedCommit: string;
 }
@@ -119,6 +125,9 @@ function resolveArtifact(repo: string, args: Record<string, unknown>): ResolvedA
   return {
     artifact: file,
     version: String(manifest.version),
+    platform: 'linux',
+    arch: 'x64',
+    artifactSha256,
     manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
     expectedCommit: manifest.gitCommit,
   };
@@ -150,12 +159,6 @@ async function output(
 ) {
   const artifact = await state.writeArtifact(runId, tool + '.md', markdown, 'text/markdown; charset=utf-8');
   return { tool, ok, summary, contextMarkdown: markdown, stats, artifacts: [artifact as ArtifactEntry] };
-}
-
-function assertAccepted(result: DeploymentTransportResult, releaseId: string, operation: string): void {
-  if (!result.accepted || result.release_id !== releaseId) {
-    throw new Error(`Deployment ${operation} was not accepted for release '${releaseId}'`);
-  }
 }
 
 export async function runOpsNodeHealth(
@@ -279,12 +282,22 @@ export async function runOpsDeployPreflight(
   const ids = selectNodeIds(args.node_ids, authorization.listNodes());
   const targets = await prepareAuthorizedDeploymentTargets(ids, authorization);
   const releaseId = `${artifact.version}-${artifact.manifestSha256.slice(0, 16)}`;
+  const core = new DeploymentCore({ onAudit: authorization.onAudit });
+  const releaseSpec = {
+    releaseId,
+    artifactRef: pathToFileURL(artifact.artifact).href,
+    manifestSha256: artifact.manifestSha256,
+    artifact: {
+      version: artifact.version,
+      gitCommit: artifact.expectedCommit,
+      platform: artifact.platform,
+      arch: artifact.arch,
+      sha256: artifact.artifactSha256,
+    },
+  };
   const lines = ['# KDK Deployment Preflight', '', `- Version: ${artifact.version}`, `- Release: ${releaseId}`, `- Nodes: ${ids.join(', ')}`, ''];
   for (const target of targets) {
-    const result = await target.provider.execute(target.binding, target.profile, {
-      kind: 'preflight', release_id: releaseId, manifest_sha256: artifact.manifestSha256,
-    });
-    assertAccepted(result, releaseId, 'preflight');
+    await core.preflight(target, releaseSpec);
     lines.push(`## ${target.node.id}`, '', '- Preflight: accepted by authorized transport provider', '');
   }
   return output(state, runId, 'ops_deploy_preflight', `Preflight accepted for ${ids.length} node(s) at ${artifact.version}.`,
@@ -321,38 +334,49 @@ export async function runOpsDeployRelease(
   const target = targets[0];
   if (!target) throw new Error('Deployment blocked: authorized target resolution failed');
   const releaseId = `${artifact.version}-${artifact.manifestSha256.slice(0, 16)}`;
-  const common = { release_id: releaseId, expected_commit: artifact.expectedCommit };
-  let stageAttempted = false;
-  const lines = ['# KDK Release Deployment', '', `- Version: ${artifact.version}`, `- Release: ${releaseId}`,
-    `- Node: ${target.node.id}`, '- Transport: injected trusted provider', ''];
-  try {
-    stageAttempted = true;
-    const stage = await target.provider.execute(target.binding, target.profile, {
-      kind: 'stage_release', release_id: releaseId, artifact_ref: pathToFileURL(artifact.artifact).href,
-      manifest_sha256: artifact.manifestSha256,
-    });
-    assertAccepted(stage, releaseId, 'stage_release');
-    const activate = await target.provider.execute(target.binding, target.profile, { kind: 'activate_release', ...common });
-    assertAccepted(activate, releaseId, 'activate_release');
-    const health = await target.provider.execute(target.binding, target.profile, { kind: 'health_check', ...common });
-    assertAccepted(health, releaseId, 'health_check');
-    if (health.evidence?.health !== 'healthy' || health.evidence.observed_commit !== artifact.expectedCommit) {
-      throw new Error('Deployment health check did not confirm the expected commit');
-    }
-    lines.push('- Stage: accepted', '- Activation: accepted', '- Health: healthy', `- Commit: ${artifact.expectedCommit}`);
-  } catch (error) {
-    if (stageAttempted) {
-      try {
-        const rollback = await target.provider.execute(target.binding, target.profile, { kind: 'rollback', release_id: releaseId });
-        if (rollback.accepted && rollback.release_id === releaseId) lines.push('- Rollback: accepted');
-        else lines.push('- Rollback: not accepted');
-      } catch {
-        lines.push('- Rollback: failed');
-      }
-    }
-    const detail = error instanceof Error ? error.message : 'unknown transport failure';
-    throw new Error(`Deployment lifecycle failed for '${target.node.id}': ${detail}${lines.includes('- Rollback: accepted') ? ' (rollback accepted)' : stageAttempted ? ' (rollback attempted)' : ''}`);
+  const core = new DeploymentCore({
+    lockManager: authorization.locksDir ? new DeploymentLockManager(authorization.locksDir) : undefined,
+    onAudit: authorization.onAudit,
+  });
+  const outcome = await core.deployRelease(
+    target,
+    {
+      releaseId,
+      artifactRef: pathToFileURL(artifact.artifact).href,
+      manifestSha256: artifact.manifestSha256,
+      artifact: {
+        version: artifact.version,
+        gitCommit: artifact.expectedCommit,
+        platform: artifact.platform,
+        arch: artifact.arch,
+        sha256: artifact.artifactSha256,
+      },
+    },
+    { runId, skipPreflight: true },
+  );
+  if (!outcome.ok) {
+    const rollbackNote = outcome.rollback_verified
+      ? ' (rollback accepted)'
+      : outcome.rollback_attempted
+        ? ' (rollback attempted)'
+        : '';
+    throw new Error(
+      `Deployment lifecycle failed for '${target.node.id}': ${outcome.error_code ?? 'unknown transport failure'}${rollbackNote}`,
+    );
   }
+  const lines = [
+    '# KDK Release Deployment',
+    '',
+    `- Version: ${artifact.version}`,
+    `- Release: ${releaseId}`,
+    `- Node: ${target.node.id}`,
+    `- Adapter: ${outcome.adapter}`,
+    '- Transport: injected trusted provider',
+    '- Stage: accepted',
+    '- Activation: accepted',
+    '- Health: healthy',
+    `- Commit: ${artifact.expectedCommit}`,
+  ];
   return output(state, runId, 'ops_deploy_release', `Deployed KestrelDock ${artifact.version} to ${target.node.id} with healthy commit evidence.`,
-    lines.join('\n'), { version: artifact.version, release_id: releaseId, nodes: ids, health: 'healthy', commit: artifact.expectedCommit });
+    lines.join('\n'), { version: artifact.version, release_id: releaseId, nodes: ids, health: 'healthy', commit: artifact.expectedCommit, audit_count: outcome.audit.length });
 }

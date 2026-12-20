@@ -62,7 +62,14 @@ export type DeploymentTransportOperation =
   | { kind: 'stage_release'; release_id: string; artifact_ref: string; manifest_sha256: string }
   | { kind: 'activate_release'; release_id: string; expected_commit: string }
   | { kind: 'health_check'; release_id: string; expected_commit: string }
-  | { kind: 'rollback'; release_id: string };
+  | { kind: 'rollback'; release_id: string }
+  | {
+      kind: 'migrate_legacy';
+      release_id: string;
+      mode: 'inspect' | 'plan' | 'apply' | 'rollback';
+      plan_sha256?: string;
+      backup_dir?: string;
+    };
 
 export interface DeploymentTransportResult {
   accepted: boolean;

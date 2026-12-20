@@ -1,0 +1,411 @@
+import path from 'node:path';
+import type { DeploymentProfileV1 } from './deployment-profile.js';
+import type { NodeCapabilitySnapshotV1 } from './node-capabilities.js';
+
+export interface PlatformArtifactMetadata {
+  version: string;
+  gitCommit: string;
+  platform: 'linux' | 'macos' | 'windows';
+  arch: string;
+  sha256: string;
+}
+
+export interface PlatformInstallPlan {
+  adapter: DeploymentProfileV1['adapter'];
+  serviceManager: DeploymentProfileV1['install']['service_manager'];
+  serviceName: string;
+  installRoot: string;
+  releaseDirName: string;
+  currentSymlinkPath: string;
+  entrypointRelativePath: string;
+  serviceUnitPath: string;
+  restartMechanism: string;
+}
+
+export interface PlatformCompatibilityResult {
+  compatible: boolean;
+  reasonCode?:
+    | 'adapter_mismatch'
+    | 'platform_os_mismatch'
+    | 'platform_arch_mismatch'
+    | 'service_manager_mismatch'
+    | 'development_deployment_disabled'
+    | 'artifact_platform_mismatch'
+    | 'artifact_arch_mismatch'
+    | 'capability_os_mismatch'
+    | 'capability_arch_mismatch';
+}
+
+export interface DeploymentPlatformAdapter {
+  readonly id: DeploymentProfileV1['adapter'];
+  readonly supportedOs: readonly DeploymentProfileV1['platform']['os'][];
+  readonly serviceManager: DeploymentProfileV1['install']['service_manager'];
+  validateCompatibility(
+    profile: DeploymentProfileV1,
+    options?: {
+      artifact?: PlatformArtifactMetadata;
+      capabilitySnapshot?: NodeCapabilitySnapshotV1 | null;
+    },
+  ): PlatformCompatibilityResult;
+  buildInstallPlan(
+    profile: DeploymentProfileV1,
+    artifact: PlatformArtifactMetadata,
+  ): PlatformInstallPlan;
+  renderServiceDefinition(
+    profile: DeploymentProfileV1,
+    options: {
+      nodeExecutable: string;
+      host: string;
+      port: number;
+      allowWorkspace: string;
+      serviceUser?: string;
+    },
+  ): string;
+}
+
+const SAFE_PATH_RE = /^[A-Za-z0-9_./:-]+$/;
+const SAFE_SERVICE_RE = /^[A-Za-z0-9_.@-]{1,128}$/;
+
+function assertSafePath(label: string, value: string): void {
+  if (!path.posix.isAbsolute(value) || !SAFE_PATH_RE.test(value) || value.includes('..')) {
+    throw new Error(`Unsafe ${label} path`);
+  }
+}
+
+function validateCapabilitySnapshotMatch(
+  profile: DeploymentProfileV1,
+  snapshot?: NodeCapabilitySnapshotV1 | null,
+): PlatformCompatibilityResult | null {
+  if (!snapshot) return null;
+  const osFact = snapshot.capabilities.find((fact) => fact.key === 'platform.os');
+  if (osFact && osFact.evidence.state !== 'unknown' && osFact.evidence.state !== 'unsupported') {
+    const observedOs = String(osFact.value ?? '').toLowerCase();
+    const expectedOs = profile.platform.os === 'macos' ? 'darwin' : profile.platform.os;
+    if (observedOs && observedOs !== expectedOs && observedOs !== profile.platform.os) {
+      return { compatible: false, reasonCode: 'capability_os_mismatch' };
+    }
+  }
+  const archFact = snapshot.capabilities.find((fact) => fact.key === 'platform.arch');
+  if (archFact && archFact.evidence.state !== 'unknown' && archFact.evidence.state !== 'unsupported') {
+    const observedArch = String(archFact.value ?? '').toLowerCase();
+    if (observedArch && observedArch !== profile.platform.architecture.toLowerCase()) {
+      return { compatible: false, reasonCode: 'capability_arch_mismatch' };
+    }
+  }
+  return null;
+}
+
+function validateArtifactMatch(
+  profile: DeploymentProfileV1,
+  artifact?: PlatformArtifactMetadata,
+): PlatformCompatibilityResult | null {
+  if (!artifact) return null;
+  if (artifact.platform !== profile.platform.os) {
+    return { compatible: false, reasonCode: 'artifact_platform_mismatch' };
+  }
+  if (artifact.arch.toLowerCase() !== profile.platform.architecture.toLowerCase()) {
+    return { compatible: false, reasonCode: 'artifact_arch_mismatch' };
+  }
+  return null;
+}
+
+/** Standard Linux systemd deployment adapter selected strictly from verified platform/service capability. */
+export class LinuxSystemdDeploymentAdapter implements DeploymentPlatformAdapter {
+  public readonly id = 'linux_systemd' as const;
+  public readonly supportedOs = ['linux'] as const;
+  public readonly serviceManager = 'systemd' as const;
+
+  public validateCompatibility(
+    profile: DeploymentProfileV1,
+    options?: {
+      artifact?: PlatformArtifactMetadata;
+      capabilitySnapshot?: NodeCapabilitySnapshotV1 | null;
+    },
+  ): PlatformCompatibilityResult {
+    if (profile.adapter !== this.id) return { compatible: false, reasonCode: 'adapter_mismatch' };
+    if (profile.platform.os !== 'linux') return { compatible: false, reasonCode: 'platform_os_mismatch' };
+    if (profile.install.service_manager !== 'systemd') {
+      return { compatible: false, reasonCode: 'service_manager_mismatch' };
+    }
+    if (profile.purpose === 'development' || !profile.deploy_enabled) {
+      return { compatible: false, reasonCode: 'development_deployment_disabled' };
+    }
+    const capCheck = validateCapabilitySnapshotMatch(profile, options?.capabilitySnapshot);
+    if (capCheck) return capCheck;
+    const artCheck = validateArtifactMatch(profile, options?.artifact);
+    if (artCheck) return artCheck;
+    return { compatible: true };
+  }
+
+  public buildInstallPlan(
+    profile: DeploymentProfileV1,
+    artifact: PlatformArtifactMetadata,
+  ): PlatformInstallPlan {
+    assertSafePath('install_root', profile.install.install_root);
+    if (!SAFE_SERVICE_RE.test(profile.install.service_name)) {
+      throw new Error('Unsafe systemd service name');
+    }
+    const releaseDirName = `v${artifact.version}-${artifact.gitCommit.slice(0, 12)}`;
+    return {
+      adapter: this.id,
+      serviceManager: this.serviceManager,
+      serviceName: profile.install.service_name,
+      installRoot: profile.install.install_root,
+      releaseDirName,
+      currentSymlinkPath: path.posix.join(profile.install.install_root, 'current'),
+      entrypointRelativePath: 'dist/dispatcher/cli/index.js',
+      serviceUnitPath: `/etc/systemd/system/${profile.install.service_name}`,
+      restartMechanism: `systemctl restart ${profile.install.service_name}`,
+    };
+  }
+
+  public renderServiceDefinition(
+    profile: DeploymentProfileV1,
+    options: {
+      nodeExecutable: string;
+      host: string;
+      port: number;
+      allowWorkspace: string;
+      serviceUser?: string;
+    },
+  ): string {
+    assertSafePath('install_root', profile.install.install_root);
+    assertSafePath('nodeExecutable', options.nodeExecutable);
+    assertSafePath('allowWorkspace', options.allowWorkspace);
+    const user = options.serviceUser ?? 'ubuntu';
+    const currentDir = path.posix.join(profile.install.install_root, 'current');
+    const cli = path.posix.join(currentDir, 'dist/dispatcher/cli/index.js');
+    return [
+      '[Unit]',
+      `Description=KestrelDock Compute Node (${profile.node_id})`,
+      'After=network-online.target',
+      'Wants=network-online.target',
+      '',
+      '[Service]',
+      'Type=simple',
+      `User=${user}`,
+      `WorkingDirectory=${currentDir}`,
+      `ExecStart=${options.nodeExecutable} ${cli} serve --host ${options.host} --port ${options.port} --node-id ${profile.node_id} --allow-workspace ${options.allowWorkspace}`,
+      'Restart=on-failure',
+      'RestartSec=3',
+      'KillMode=control-group',
+      '',
+      '[Install]',
+      'WantedBy=multi-user.target',
+      '',
+    ].join('\n');
+  }
+}
+
+/**
+ * Standard macOS launchd (LaunchAgent / LaunchDaemon) adapter.
+ * Generic for any explicitly authorized macOS node; development-purpose nodes
+ * (including mac-m5 with deploy_enabled=false) always fail closed.
+ */
+export class MacosLaunchdDeploymentAdapter implements DeploymentPlatformAdapter {
+  public readonly id = 'macos_launchd' as const;
+  public readonly supportedOs = ['macos'] as const;
+  public readonly serviceManager = 'launchd' as const;
+
+  public validateCompatibility(
+    profile: DeploymentProfileV1,
+    options?: {
+      artifact?: PlatformArtifactMetadata;
+      capabilitySnapshot?: NodeCapabilitySnapshotV1 | null;
+    },
+  ): PlatformCompatibilityResult {
+    if (profile.adapter !== this.id) return { compatible: false, reasonCode: 'adapter_mismatch' };
+    if (profile.platform.os !== 'macos') return { compatible: false, reasonCode: 'platform_os_mismatch' };
+    if (profile.install.service_manager !== 'launchd') {
+      return { compatible: false, reasonCode: 'service_manager_mismatch' };
+    }
+    if (profile.purpose === 'development' || !profile.deploy_enabled) {
+      return { compatible: false, reasonCode: 'development_deployment_disabled' };
+    }
+    const capCheck = validateCapabilitySnapshotMatch(profile, options?.capabilitySnapshot);
+    if (capCheck) return capCheck;
+    const artCheck = validateArtifactMatch(profile, options?.artifact);
+    if (artCheck) return artCheck;
+    return { compatible: true };
+  }
+
+  public buildInstallPlan(
+    profile: DeploymentProfileV1,
+    artifact: PlatformArtifactMetadata,
+  ): PlatformInstallPlan {
+    assertSafePath('install_root', profile.install.install_root);
+    if (!SAFE_SERVICE_RE.test(profile.install.service_name)) {
+      throw new Error('Unsafe launchd service label');
+    }
+    const releaseDirName = `v${artifact.version}-${artifact.gitCommit.slice(0, 12)}`;
+    return {
+      adapter: this.id,
+      serviceManager: this.serviceManager,
+      serviceName: profile.install.service_name,
+      installRoot: profile.install.install_root,
+      releaseDirName,
+      currentSymlinkPath: path.posix.join(profile.install.install_root, 'current'),
+      entrypointRelativePath: 'dist/dispatcher/cli/index.js',
+      serviceUnitPath: `~/Library/LaunchAgents/${profile.install.service_name}.plist`,
+      restartMechanism: `launchctl kickstart -k gui/$(id -u)/${profile.install.service_name}`,
+    };
+  }
+
+  public renderServiceDefinition(
+    profile: DeploymentProfileV1,
+    options: {
+      nodeExecutable: string;
+      host: string;
+      port: number;
+      allowWorkspace: string;
+    },
+  ): string {
+    assertSafePath('install_root', profile.install.install_root);
+    assertSafePath('nodeExecutable', options.nodeExecutable);
+    assertSafePath('allowWorkspace', options.allowWorkspace);
+    const currentDir = path.posix.join(profile.install.install_root, 'current');
+    const cli = path.posix.join(currentDir, 'dist/dispatcher/cli/index.js');
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+      '<plist version="1.0">',
+      '<dict>',
+      '  <key>Label</key>',
+      `  <string>${profile.install.service_name}</string>`,
+      '  <key>WorkingDirectory</key>',
+      `  <string>${currentDir}</string>`,
+      '  <key>ProgramArguments</key>',
+      '  <array>',
+      `    <string>${options.nodeExecutable}</string>`,
+      `    <string>${cli}</string>`,
+      '    <string>serve</string>',
+      '    <string>--host</string>',
+      `    <string>${options.host}</string>`,
+      '    <string>--port</string>',
+      `    <string>${options.port}</string>`,
+      '    <string>--node-id</string>',
+      `    <string>${profile.node_id}</string>`,
+      '    <string>--allow-workspace</string>',
+      `    <string>${options.allowWorkspace}</string>`,
+      '  </array>',
+      '  <key>RunAtLoad</key>',
+      '  <true/>',
+      '  <key>KeepAlive</key>',
+      '  <true/>',
+      '</dict>',
+      '</plist>',
+      '',
+    ].join('\n');
+  }
+}
+
+/** Standard container runtime adapter for immutable image/release deployments. */
+export class ContainerRuntimeDeploymentAdapter implements DeploymentPlatformAdapter {
+  public readonly id = 'container_runtime' as const;
+  public readonly supportedOs = ['linux', 'macos'] as const;
+  public readonly serviceManager = 'container_runtime' as const;
+
+  public validateCompatibility(
+    profile: DeploymentProfileV1,
+    options?: {
+      artifact?: PlatformArtifactMetadata;
+      capabilitySnapshot?: NodeCapabilitySnapshotV1 | null;
+    },
+  ): PlatformCompatibilityResult {
+    if (profile.adapter !== this.id) return { compatible: false, reasonCode: 'adapter_mismatch' };
+    if (!this.supportedOs.includes(profile.platform.os as 'linux' | 'macos')) {
+      return { compatible: false, reasonCode: 'platform_os_mismatch' };
+    }
+    if (profile.install.service_manager !== 'container_runtime') {
+      return { compatible: false, reasonCode: 'service_manager_mismatch' };
+    }
+    if (profile.purpose === 'development' || !profile.deploy_enabled) {
+      return { compatible: false, reasonCode: 'development_deployment_disabled' };
+    }
+    const capCheck = validateCapabilitySnapshotMatch(profile, options?.capabilitySnapshot);
+    if (capCheck) return capCheck;
+    const artCheck = validateArtifactMatch(profile, options?.artifact);
+    if (artCheck) return artCheck;
+    return { compatible: true };
+  }
+
+  public buildInstallPlan(
+    profile: DeploymentProfileV1,
+    artifact: PlatformArtifactMetadata,
+  ): PlatformInstallPlan {
+    assertSafePath('install_root', profile.install.install_root);
+    const releaseDirName = `v${artifact.version}-${artifact.gitCommit.slice(0, 12)}`;
+    return {
+      adapter: this.id,
+      serviceManager: this.serviceManager,
+      serviceName: profile.install.service_name,
+      installRoot: profile.install.install_root,
+      releaseDirName,
+      currentSymlinkPath: path.posix.join(profile.install.install_root, 'current'),
+      entrypointRelativePath: 'dist/dispatcher/cli/index.js',
+      serviceUnitPath: path.posix.join(profile.install.install_root, `${profile.install.service_name}.container.json`),
+      restartMechanism: `container replace ${profile.install.service_name}`,
+    };
+  }
+
+  public renderServiceDefinition(
+    profile: DeploymentProfileV1,
+    options: {
+      nodeExecutable: string;
+      host: string;
+      port: number;
+      allowWorkspace: string;
+    },
+  ): string {
+    return JSON.stringify({
+      schema_version: 1,
+      service_name: profile.install.service_name,
+      node_id: profile.node_id,
+      install_root: profile.install.install_root,
+      command: [
+        options.nodeExecutable,
+        'dist/dispatcher/cli/index.js',
+        'serve',
+        '--host',
+        options.host,
+        '--port',
+        String(options.port),
+        '--node-id',
+        profile.node_id,
+        '--allow-workspace',
+        options.allowWorkspace,
+      ],
+    }, null, 2) + '\n';
+  }
+}
+
+const STANDARD_ADAPTERS: readonly DeploymentPlatformAdapter[] = Object.freeze([
+  new LinuxSystemdDeploymentAdapter(),
+  new MacosLaunchdDeploymentAdapter(),
+  new ContainerRuntimeDeploymentAdapter(),
+]);
+
+export function selectDeploymentPlatformAdapter(
+  profile: DeploymentProfileV1,
+  options?: {
+    artifact?: PlatformArtifactMetadata;
+    capabilitySnapshot?: NodeCapabilitySnapshotV1 | null;
+    adapters?: readonly DeploymentPlatformAdapter[];
+  },
+): DeploymentPlatformAdapter {
+  const catalog = options?.adapters ?? STANDARD_ADAPTERS;
+  const adapter = catalog.find((item) => item.id === profile.adapter);
+  if (!adapter) {
+    throw new Error(`Unsupported deployment platform adapter: '${profile.adapter}'`);
+  }
+  const compatibility = adapter.validateCompatibility(profile, {
+    artifact: options?.artifact,
+    capabilitySnapshot: options?.capabilitySnapshot,
+  });
+  if (!compatibility.compatible) {
+    throw new Error(
+      `Platform adapter '${adapter.id}' rejected node '${profile.node_id}': ${compatibility.reasonCode ?? 'incompatible'}`,
+    );
+  }
+  return adapter;
+}

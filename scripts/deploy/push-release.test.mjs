@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { createRemoteInstallCommand, createVerifyArtifactArgs, deployToTarget } from './push-release.mjs';
+import { createRemoteInstallCommand, createVerifyArtifactArgs, deployToTarget, resolveDynamicNodeTarget } from './push-release.mjs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -201,4 +201,75 @@ test('Google installer uses the registered absolute Node binary under sudo', asy
   assert.ok(output.includes('sudo -n'));
   assert.ok(output.includes('/home/xiaotianzh82_gmail_com/.local/bin/node'));
   assert.ok(output.includes('/tmp/kdk-deploy-'));
+});
+
+test('dynamic registry + profile resolution enrolls new nodes without code changes and rejects development/disabled nodes', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-dynamic-'));
+  try {
+    const registryPath = path.join(temp, 'nodes.yaml');
+    const profilesPath = path.join(temp, 'deployment-profiles.yaml');
+    fs.writeFileSync(registryPath, `
+nodes:
+  customer-eu-01:
+    url: http://100.88.1.10:8790
+    token: secret-token
+    enabled: true
+    readonly_only: false
+    deployment_transport:
+      provider: ssh
+      host: 100.88.1.10
+      port: 2222
+      username: kdkdeploy
+  mac-m5:
+    url: http://100.88.1.20:8790
+    token: secret-token-mac
+    enabled: true
+    readonly_only: false
+    deployment_transport:
+      provider: ssh
+      host: 100.88.1.20
+      port: 22
+      username: shawn
+`);
+    fs.writeFileSync(profilesPath, `
+schema_version: "1.0"
+profiles:
+  customer-eu-01:
+    node_id: customer-eu-01
+    deploy_enabled: true
+    purpose: worker
+    install:
+      install_root: /opt/kestreldock
+      service_name: kdk-customer-eu-01.service
+  mac-m5:
+    node_id: mac-m5
+    deploy_enabled: false
+    purpose: development
+    install:
+      install_root: /Users/shawn/kdk
+      service_name: com.kestreldock.agent.plist
+`);
+
+    const resolved = resolveDynamicNodeTarget('customer-eu-01', { registryPath, profilesPath });
+    assert.deepEqual(resolved, {
+      id: 'customer-eu-01',
+      target: 'kdkdeploy@100.88.1.10',
+      root: '/opt/kestreldock',
+      service: 'kdk-customer-eu-01.service',
+      healthUrl: 'http://100.88.1.10:8790/health',
+      installerAsRoot: true,
+      sshOptions: ['-p', '2222'],
+    });
+
+    assert.throws(
+      () => resolveDynamicNodeTarget('mac-m5', { registryPath, profilesPath }),
+      /Deployment is not enabled for node: mac-m5/,
+    );
+    assert.throws(
+      () => resolveDynamicNodeTarget('unregistered-node', { registryPath, profilesPath }),
+      /Unknown deployment node: unregistered-node/,
+    );
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });

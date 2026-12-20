@@ -53,6 +53,14 @@ import {
 } from './node-capability-query.js';
 import { buildDiagnosticBundle, type DiagnosticBundleV1 } from './diagnostics.js';
 import { detectDeviceInfo } from './device-identity.js';
+import {
+  DefaultDeploymentSecretResolver,
+  SubprocessSshDeploymentDriver,
+} from './deployment-drivers.js';
+import {
+  SshDeploymentTransportProvider,
+  type DeploymentTransportProvider,
+} from './deployment-transport.js';
 import { McpClientPool, type McpServerStatusView } from './mcp-client-pool.js';
 import {
   encodeFederatedRunId,
@@ -189,6 +197,7 @@ export interface DispatcherOverrides {
   workerRegistry?: WorkerRegistry;
   nodeFederation?: NodeFederationManager;
   projectManager?: ProjectManager;
+  deploymentProviders?: readonly DeploymentTransportProvider[];
 }
 
 export interface DispatchRuntimeOptions {
@@ -368,6 +377,7 @@ export class KestrelDockDispatcher {
   public readonly adapters: Map<WorkerAdapterName, WorkerAdapter>;
   public readonly scheduler: TaskScheduler;
   private readonly validator: ResultSchemaValidator;
+  private readonly deploymentProviders: readonly DeploymentTransportProvider[];
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private readonly activeAgentWorkflowRuns = new Map<string, Promise<void>>();
   private readonly cancelledAgentWorkflows = new Set<string>();
@@ -432,6 +442,11 @@ export class KestrelDockDispatcher {
         customToolsDir: this.config.paths.customToolsDir,
       });
     this.validator = new ResultSchemaValidator();
+    this.deploymentProviders = overrides.deploymentProviders ?? (
+      process.env['KESTRELDOCK_ENABLE_SSH_DEPLOY'] === '1'
+        ? [new SshDeploymentTransportProvider(new SubprocessSshDeploymentDriver(), new DefaultDeploymentSecretResolver())]
+        : []
+    );
     this.scheduler = new TaskScheduler(
       {
         maxQueueSize: this.config.concurrency.max_queue_size,
@@ -3575,8 +3590,9 @@ export class KestrelDockDispatcher {
           const probe = await this.nodeFederation.probeNode(nodeId, { forceRefresh: true, timeoutMs: 3_000 });
           return { online: probe.online, checkedAt: probe.checkedAt };
         },
-        // No production transport drivers are enabled until an audited driver is configured.
-        providers: [] as const,
+        // Production remains fail-closed by default unless explicitly opted in or injected.
+        providers: this.deploymentProviders,
+        locksDir: path.join(this.config.paths.userDataDir, 'deploy-locks'),
       };
 
       // Sandwich Stage 1: GATHER (pre_pipeline deterministic tools)

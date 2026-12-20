@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { parse as parseYaml } from 'yaml';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -55,6 +56,8 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--node') options.nodes.push(argv[++i]);
+    else if (arg === '--registry') options.registryPath = argv[++i];
+    else if (arg === '--profiles') options.profilesPath = argv[++i];
     else if (arg === '--target') options.target = argv[++i];
     else if (arg === '--artifact') options.artifact = argv[++i];
     else if (arg === '--manifest') options.manifest = argv[++i];
@@ -86,6 +89,39 @@ function run(command, args, { dryRun = false } = {}) {
   return result.stdout ?? '';
 }
 
+export function resolveDynamicNodeTarget(nodeId, { registryPath, profilesPath }) {
+  if (!registryPath || !profilesPath) return null;
+  if (!fs.existsSync(registryPath) || !fs.existsSync(profilesPath)) {
+    throw new Error('Both --registry and --profiles files must exist for dynamic node resolution');
+  }
+  const nodesDoc = parseYaml(fs.readFileSync(registryPath, 'utf8')) ?? {};
+  const profilesDoc = parseYaml(fs.readFileSync(profilesPath, 'utf8')) ?? {};
+  const node = nodesDoc?.nodes?.[nodeId];
+  const profile = profilesDoc?.profiles?.[nodeId];
+  if (!node) throw new Error(`Unknown deployment node: ${nodeId}`);
+  if (!profile) throw new Error(`Missing deployment profile for node: ${nodeId}`);
+  if (!node.enabled || node.readonly_only || !profile.deploy_enabled || profile.purpose === 'development') {
+    throw new Error(`Deployment is not enabled for node: ${nodeId}`);
+  }
+  const transport = node.deployment_transport;
+  if (!transport || transport.provider !== 'ssh') {
+    throw new Error(`Node '${nodeId}' does not declare an SSH deployment_transport in registry`);
+  }
+  if (!/^[A-Za-z0-9_.-]+$/.test(String(transport.username ?? '')) || !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(String(transport.host ?? ''))) {
+    throw new Error(`Node '${nodeId}' has an invalid SSH deployment_transport host or username`);
+  }
+  const healthUrl = new URL('/health', node.url).toString();
+  return {
+    id: nodeId,
+    target: `${transport.username}@${transport.host}`,
+    root: profile.install.install_root,
+    service: profile.install.service_name,
+    healthUrl,
+    installerAsRoot: true,
+    sshOptions: transport.port && transport.port !== 22 ? ['-p', String(transport.port)] : [],
+  };
+}
+
 function validateOptions(options) {
   if (options.help) return;
   if (!options.artifact) throw new Error('--artifact is required');
@@ -102,6 +138,9 @@ function validateOptions(options) {
     throw new Error('--target requires --root, --service and --health-url');
   }
   const targets = options.nodes.length ? options.nodes.map((id) => {
+    if (options.registryPath || options.profilesPath) {
+      return resolveDynamicNodeTarget(id, options);
+    }
     const target = TARGETS[id];
     if (!target) throw new Error(`Unknown deployment node: ${id}`);
     return { id, ...target };
@@ -198,8 +237,9 @@ export async function deployToTarget({ target, artifact, manifest, dryRun = fals
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log('Usage: npm run deploy:push -- --artifact <archive> (--node <node-id>... | --target <user@host> --root <absolute-path> --service <unit.service> --health-url <url>) [--dry-run]');
-    console.log('Known nodes: ' + Object.keys(TARGETS).join(', '));
+    console.log('Usage: npm run deploy:push -- --artifact <archive> (--node <node-id>... [--registry <nodes.yaml> --profiles <deployment-profiles.yaml>] | --target <user@host> --root <absolute-path> --service <unit.service> --health-url <url>) [--dry-run]');
+    console.log('Known legacy compatibility nodes: ' + Object.keys(TARGETS).join(', '));
+    console.log('Use --registry and --profiles to resolve any registered Hub node dynamically without code changes.');
     console.log('Use --preflight-only to validate SSH, service state and canonical deployment paths without transferring files.');
     return;
   }

@@ -61,6 +61,11 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/dashboard-auth.test.js',
   'integration/mixed-edition-federation.test.js',
   'integration/projects.test.js',
+  'unit/deployment-profile.test.js',
+  'unit/deployment-transport.test.js',
+  'unit/node-federation-deployment-transport.test.js',
+  'unit/ops-deployment-runtime.test.js',
+  'unit/deployment-platform-p13-8.test.js',
 ]);
 
 /**
