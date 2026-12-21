@@ -7,7 +7,8 @@ import {
   OpenAICompatBackend,
   ResilientBackendRouter,
 } from '../../dispatcher/backends/index.js';
-import { normalizeBackendForRuntime } from '../../dispatcher/core/backend-store.js';
+import { normalizeBackendForRuntime, UserCapabilityBindingSchema } from '../../dispatcher/core/backend-store.js';
+import { loadConfig } from '../../dispatcher/core/config.js';
 import type {
   BackendConfig,
   BackendFailoverEvent,
@@ -449,5 +450,118 @@ describe('P22.1–P22.2 ResilientBackendRouter: multi-key pools, fallback chains
       (err: unknown) => err instanceof BackendHttpError && err.kind === 'bad_request',
     );
     assert.deepEqual(tried, ['cloud:bad-400']);
+  });
+
+  it('uses upgraded tiered max_output_tokens defaults and clamps requests to model max_output_tokens ceiling', async () => {
+    // 1. Schema default upgraded to 8192
+    const parsedBinding = UserCapabilityBindingSchema.parse({
+      backend: 'local_primary',
+      model_id: 'test-model',
+    });
+    assert.equal(parsedBinding.max_output_tokens, 8192);
+
+    // 2. Built-in profile tiered defaults
+    const macCfg = loadConfig({ profileName: 'mac-m5max-128g-omlx' });
+    assert.equal(macCfg.capabilityBindings['coding_fast']?.max_output_tokens, 4096);
+    assert.equal(macCfg.capabilityBindings['coding_deep']?.max_output_tokens, 16384);
+    assert.equal(macCfg.capabilityBindings['coding_deep']?.thinking_budget, 4096);
+    assert.equal(macCfg.capabilityBindings['general_research']?.max_output_tokens, 8192);
+    assert.equal(macCfg.capabilityBindings['vision_inspect']?.max_output_tokens, 4096);
+
+    const vllmCfg = loadConfig({ profileName: 'linux-nvidia-vllm' });
+    assert.equal(vllmCfg.capabilityBindings['coding_deep']?.max_output_tokens, 16384);
+    assert.equal(vllmCfg.capabilityBindings['general_research']?.max_output_tokens, 8192);
+
+    const llamaCfg = loadConfig({ profileName: 'cross-platform-llamacpp' });
+    assert.equal(llamaCfg.capabilityBindings['coding_fast']?.max_output_tokens, 4096);
+    assert.equal(llamaCfg.capabilityBindings['coding_deep']?.max_output_tokens, 8192);
+    assert.equal(llamaCfg.capabilityBindings['general_research']?.max_output_tokens, 6144);
+    assert.equal(llamaCfg.capabilityBindings['vision_inspect']?.max_output_tokens, 4096);
+
+    // 3. ResilientBackendRouter clamps capability max_output_tokens to model-level ceiling
+    const seenRouterMaxTokens: number[] = [];
+    const fakeCloud = makeFakeBackend('cloud', false, async (req) => {
+      seenRouterMaxTokens.push(req.maxTokens ?? -1);
+      return {
+        content: 'ok',
+        finishReason: 'stop',
+        model: req.model,
+        usage: { promptTokens: 10, completionTokens: 5, cachedTokens: 0, reasoningTokens: 0, totalTokens: 15 },
+      };
+    });
+    const cloudCfg: BackendConfig = {
+      driver: 'openai_compat',
+      base_url: 'https://api.example.com/v1',
+      health_check: '/v1/models',
+      api_key: 'sk-test',
+      is_local: false,
+      capabilities: { continuous_batching: true, prefix_cache: 'none', dynamic_lora: false, native_grammar: false },
+      models: [{ id: 'capped-8k-model', enabled: true, priority: 0, max_output_tokens: 8192 }],
+    };
+    const router = new ResilientBackendRouter();
+    router.syncConfiguration({
+      backends: new Map([['cloud', fakeCloud]]),
+      backendConfigs: { cloud: cloudCfg },
+      capabilityBindings: {
+        coding_deep: {
+          capability: 'coding_deep',
+          backend: 'cloud',
+          model_id: 'capped-8k-model',
+          adapter: null,
+          reasoning_mode: 'medium',
+          thinking_budget: 4096,
+          max_context_tokens: 65536,
+          max_output_tokens: 16384,
+        },
+      },
+    });
+    await router.chatCompletionWithFailover({
+      capabilityName: 'coding_deep',
+      dataPolicy: 'cloud_allowed',
+      request: { model: 'capped-8k-model', messages: [{ role: 'user', content: 'write code' }], maxTokens: 16384 },
+    });
+    assert.deepEqual(seenRouterMaxTokens, [8192]);
+
+    // 4. OpenAICompatBackend defaults to 4096 when omitted and clamps to models[].max_output_tokens
+    const receivedBodies: Array<Record<string, unknown>> = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          model: 'test',
+          choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+          usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+        }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address() as AddressInfo;
+      const backend = new OpenAICompatBackend('test_compat', {
+        driver: 'openai_compat',
+        base_url: `http://127.0.0.1:${addr.port}/v1`,
+        health_check: '/v1/models',
+        api_key: 'sk-test',
+        is_local: false,
+        capabilities: { continuous_batching: true, prefix_cache: 'none', dynamic_lora: false, native_grammar: false },
+        models: [{ id: 'capped-6k', enabled: true, priority: 0, max_output_tokens: 6144 }],
+      });
+      await backend.chatCompletion({
+        model: 'uncapped-default',
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      await backend.chatCompletion({
+        model: 'capped-6k',
+        messages: [{ role: 'user', content: 'hi' }],
+        maxTokens: 16384,
+      });
+      assert.equal(receivedBodies[0]?.['max_tokens'], 4096);
+      assert.equal(receivedBodies[1]?.['max_tokens'], 6144);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

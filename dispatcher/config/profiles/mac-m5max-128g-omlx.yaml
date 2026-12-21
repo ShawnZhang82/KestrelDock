@@ -33,7 +33,7 @@ capability_bindings:
     adapter: null
     reasoning_mode: "off"
     max_context_tokens: 32768
-    max_output_tokens: 2048
+    max_output_tokens: 4096
 
   coding_deep:
     backend: local_primary
@@ -42,7 +42,7 @@ capability_bindings:
     reasoning_mode: "medium"
     thinking_budget: 4096
     max_context_tokens: 65536
-    max_output_tokens: 8192
+    max_output_tokens: 16384
 
   general_research:
     backend: local_primary
@@ -50,7 +50,7 @@ capability_bindings:
     adapter: null
     reasoning_mode: "off"
     max_context_tokens: 65536
-    max_output_tokens: 4096
+    max_output_tokens: 8192
 
   vision_inspect:
     backend: local_primary
@@ -58,4 +58,4 @@ capability_bindings:
     adapter: null
     reasoning_mode: "off"
     max_context_tokens: 32768
-    max_output_tokens: 2048
+    max_output_tokens: 4096

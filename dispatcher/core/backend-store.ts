@@ -141,7 +141,7 @@ export const UserCapabilityBindingSchema = z.object({
   reasoning_mode: z.enum(['off', 'low', 'medium', 'high']).default('off'),
   thinking_budget: z.number().int().positive().optional(),
   max_context_tokens: z.number().int().positive().default(32768),
-  max_output_tokens: z.number().int().positive().default(4096),
+  max_output_tokens: z.number().int().positive().default(8192),
   fallbacks: z.array(UserCapabilityFallbackSchema).max(16).optional(),
 });
 
@@ -457,7 +457,7 @@ export function mergeBackendsAndBindings(params: {
       reasoning_mode: binding.reasoning_mode ?? base?.reasoning_mode ?? 'off',
       thinking_budget: binding.thinking_budget ?? base?.thinking_budget,
       max_context_tokens: binding.max_context_tokens ?? base?.max_context_tokens ?? 32768,
-      max_output_tokens: binding.max_output_tokens ?? base?.max_output_tokens ?? 4096,
+      max_output_tokens: binding.max_output_tokens ?? base?.max_output_tokens ?? 8192,
       ...(fallbacks ? { fallbacks } : {}),
     };
   }
@@ -848,7 +848,7 @@ export class UserBackendStore {
           reasoning_mode: entry.reasoning_mode ?? existing?.reasoning_mode ?? 'off',
           thinking_budget: existing?.thinking_budget,
           max_context_tokens: entry.max_context_tokens ?? existing?.max_context_tokens ?? 32768,
-          max_output_tokens: entry.max_output_tokens ?? existing?.max_output_tokens ?? 4096,
+          max_output_tokens: entry.max_output_tokens ?? existing?.max_output_tokens ?? 8192,
           ...(validatedFallbacks !== undefined
             ? (validatedFallbacks.length > 0 ? { fallbacks: validatedFallbacks } : {})
             : (existing?.fallbacks && existing.fallbacks.length > 0 ? { fallbacks: existing.fallbacks } : {})),

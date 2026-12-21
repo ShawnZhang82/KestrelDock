@@ -329,7 +329,7 @@ export class ResultSchemaValidator {
             { role: 'user', content: userPrompt },
           ],
           reasoningMode: 'off',
-          maxTokens: Math.min(extractorCapability.max_output_tokens, 2048),
+          maxTokens: Math.min(extractorCapability.max_output_tokens, 4096),
           temperature: 0.0,
           jsonSchema: schema,
         },

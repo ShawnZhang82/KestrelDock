@@ -154,6 +154,7 @@ export class OpenAICompatBackend implements InferenceBackend {
   public readonly capabilities: BackendCapabilities;
   public readonly compat: BackendCompatOptions;
   protected readonly healthPath: string;
+  private readonly modelMaxOutputTokens: Map<string, number>;
 
   constructor(name: string, config: BackendConfig) {
     registerSecretForRedaction(config.api_key);
@@ -172,6 +173,12 @@ export class OpenAICompatBackend implements InferenceBackend {
       send_response_format: config.compat?.send_response_format ?? true,
     };
     this.healthPath = config.health_check;
+    this.modelMaxOutputTokens = new Map<string, number>();
+    for (const m of config.models ?? []) {
+      if (typeof m.max_output_tokens === 'number' && Number.isFinite(m.max_output_tokens) && m.max_output_tokens > 0) {
+        this.modelMaxOutputTokens.set(m.id, Math.floor(m.max_output_tokens));
+      }
+    }
   }
 
   protected buildUrl(endpointPath: string): string {
@@ -275,10 +282,17 @@ export class OpenAICompatBackend implements InferenceBackend {
     const sendResponseFormat =
       request.compatOverride?.send_response_format ?? this.compat.send_response_format ?? true;
 
+    const requestedMaxTokens = request.maxTokens ?? 4096;
+    const modelMaxOutputLimit = this.modelMaxOutputTokens.get(request.model);
+    const effectiveMaxTokens =
+      modelMaxOutputLimit !== undefined && modelMaxOutputLimit > 0
+        ? Math.min(requestedMaxTokens, modelMaxOutputLimit)
+        : requestedMaxTokens;
+
     const body: Record<string, unknown> = {
       model: request.model,
       messages: request.messages,
-      max_tokens: request.maxTokens ?? 2048,
+      max_tokens: effectiveMaxTokens,
       temperature: request.temperature ?? 0.1,
       ...this.translateReasoningParams(
         request.reasoningMode,

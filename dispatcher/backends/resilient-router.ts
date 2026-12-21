@@ -624,6 +624,15 @@ export class ResilientBackendRouter {
           ? sanitizeMessagesForProviderSwitch(params.request.messages)
           : params.request.messages;
 
+        const modelEntryMaxOutput = backendCfg?.models?.find((m) => m.id === cand.model_id)?.max_output_tokens;
+        const candidateMaxOutput =
+          typeof modelEntryMaxOutput === 'number' && Number.isFinite(modelEntryMaxOutput) && modelEntryMaxOutput > 0
+            ? Math.min(cand.max_output_tokens, Math.floor(modelEntryMaxOutput))
+            : cand.max_output_tokens;
+        const effectiveMaxTokens = params.request.maxTokens
+          ? Math.min(params.request.maxTokens, candidateMaxOutput)
+          : candidateMaxOutput;
+
         try {
           const response = await backendInst.chatCompletion(
             {
@@ -632,9 +641,7 @@ export class ResilientBackendRouter {
               messages: effectiveMessages,
               reasoningMode: params.request.reasoningMode ?? cand.reasoning_mode,
               thinkingBudget: params.request.thinkingBudget ?? cand.thinking_budget,
-              maxTokens: params.request.maxTokens
-                ? Math.min(params.request.maxTokens, cand.max_output_tokens)
-                : cand.max_output_tokens,
+              maxTokens: effectiveMaxTokens,
               apiKeyOverride: key.api_key,
               compatOverride: backendCfg?.compat,
             },

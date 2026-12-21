@@ -33,7 +33,7 @@ capability_bindings:
     adapter: null
     reasoning_mode: "off"
     max_context_tokens: 32768
-    max_output_tokens: 2048
+    max_output_tokens: 4096
 
   coding_deep:
     backend: local_primary
@@ -49,7 +49,7 @@ capability_bindings:
     adapter: null
     reasoning_mode: "off"
     max_context_tokens: 32768
-    max_output_tokens: 4096
+    max_output_tokens: 6144
 
   vision_inspect:
     backend: local_primary
@@ -57,4 +57,4 @@ capability_bindings:
     adapter: null
     reasoning_mode: "off"
     max_context_tokens: 32768
-    max_output_tokens: 2048
+    max_output_tokens: 4096
