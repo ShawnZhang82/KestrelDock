@@ -41,13 +41,13 @@ export const DeploymentProfileV1Schema = z.object({
     architecture: z.string().regex(/^[A-Za-z0-9._-]{1,32}$/),
     runtime: z.string().regex(/^[A-Za-z0-9._-]{1,48}$/),
   }).strict(),
-  adapter: z.enum(['linux_systemd', 'macos_launchd', 'container_runtime', 'generic_agent']),
+  adapter: z.enum(['linux_systemd', 'macos_launchd', 'windows_scheduled_task', 'container_runtime', 'generic_agent']),
   channel: z.enum(['stable', 'beta', 'canary', 'development']),
   install: z.object({
     service_name: z.string().min(1).max(128),
-    service_manager: z.enum(['systemd', 'launchd', 'container_runtime', 'agent']),
+    service_manager: z.enum(['systemd', 'launchd', 'scheduled_task', 'container_runtime', 'agent']),
     install_root: z.string().min(1).max(512),
-    node_executable: z.string().regex(/^\/[A-Za-z0-9_./-]{1,255}$/).optional(),
+    node_executable: z.string().regex(/^(?:\/[A-Za-z0-9_./-]{1,255}|[A-Za-z]:\\[A-Za-z0-9_. \\/-]{1,255})$/).optional(),
   }).strict(),
   secret_refs: z.array(DeploymentSecretReferenceSchema).max(16),
 }).strict().superRefine((profile, context) => {
@@ -63,9 +63,16 @@ export const DeploymentProfileV1Schema = z.object({
   if (profile.adapter === 'macos_launchd' && profile.platform.os !== 'macos') {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['adapter'], message: 'macOS launchd adapter requires a macOS node.' });
   }
+  if (profile.adapter === 'windows_scheduled_task' && profile.platform.os !== 'windows') {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['adapter'], message: 'Windows scheduled task adapter requires a Windows node.' });
+  }
+  if (profile.install.node_executable && profile.install.node_executable.includes('..')) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['install', 'node_executable'], message: 'Node executable path must not contain traversal segments.' });
+  }
   const expectedServiceManager = profile.adapter === 'linux_systemd' ? 'systemd'
     : profile.adapter === 'macos_launchd' ? 'launchd'
-      : profile.adapter === 'container_runtime' ? 'container_runtime' : 'agent';
+      : profile.adapter === 'windows_scheduled_task' ? 'scheduled_task'
+        : profile.adapter === 'container_runtime' ? 'container_runtime' : 'agent';
   if (profile.install.service_manager !== expectedServiceManager) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['install', 'service_manager'], message: 'Service manager must match the selected platform adapter.' });
   }

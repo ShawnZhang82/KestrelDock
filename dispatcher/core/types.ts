@@ -295,6 +295,8 @@ export interface SandboxWrapOptions {
   workdir: string;
   runDir: string;
   allowLoopbackPort?: number;
+  /** Optional host Unix domain socket path for a constrained local-inference broker (Linux bwrap --unshare-net). */
+  inferenceBrokerSocketPath?: string;
   env?: Record<string, string>;
 }
 

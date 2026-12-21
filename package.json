@@ -24,7 +24,9 @@
     "docs/RELEASE_NOTES_v0.5.0.md",
     "docs/CLOUDFLARE_TAILSCALE_HUB.md",
     "README.md",
-    "scripts/deploy"
+    "scripts/deploy",
+    "scripts/linux",
+    "scripts/windows"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

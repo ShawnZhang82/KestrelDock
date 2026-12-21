@@ -14,9 +14,19 @@ import type {
   SandboxWrappedCommand,
 } from '../core/types.js';
 import { GitWorktreeWorkspaceProvider, sanitizeWorkerEnv } from './generic.js';
+import { assertCanonicalBrokerSocket } from './linux-inference-broker.js';
 import { canonicalizeSandboxPaths } from './sandbox-paths.js';
 
 const execFileAsync = promisify(execFile);
+
+export const LINUX_INFERENCE_BROKER_MOUNT_PATH = '/tmp/.kdk-broker/inference.sock';
+
+export interface LinuxBwrapDiagnostics {
+  available: boolean;
+  reasonCode: 'ok' | 'unsupported_os' | 'bwrap_missing' | 'apparmor_userns_restricted' | 'probe_failed';
+  detail: string;
+  remediation?: string;
+}
 
 export function buildBwrapArgs(
   command: string,
@@ -27,15 +37,23 @@ export function buildBwrapArgs(
   const writableWorkdir =
     options.profile === 'worktree_rw_no_net' ||
     options.profile === 'workspace_test_no_net';
-  // Keep full network-namespace isolation (--unshare-net) for test/post-pipeline runs,
-  // but permit local loopback inference when a local model worker explicitly declares allowLoopbackPort.
+  const brokerSocket =
+    options.profile === 'readonly_local_only' &&
+    typeof options.inferenceBrokerSocketPath === 'string' &&
+    options.inferenceBrokerSocketPath.trim().length > 0
+      ? assertCanonicalBrokerSocket(options.inferenceBrokerSocketPath)
+      : null;
+  // Keep full network-namespace isolation (--unshare-net) for test/post-pipeline runs
+  // AND for readonly_local_only when backed by the constrained Unix-socket inference broker.
+  // Permit host loopback only when a writable local model worker explicitly declares allowLoopbackPort.
   const needsLocalInferenceLoopback =
     options.profile === 'worktree_rw_no_net' &&
     typeof options.allowLoopbackPort === 'number' &&
     Number.isInteger(options.allowLoopbackPort) &&
     options.allowLoopbackPort > 0 &&
     options.allowLoopbackPort <= 65535;
-  const noNetwork = writableWorkdir && !needsLocalInferenceLoopback;
+  const noNetwork =
+    (writableWorkdir && !needsLocalInferenceLoopback) || brokerSocket !== null;
 
   const bwrapArgs: string[] = [
     ...(noNetwork ? ['--unshare-net'] : []),
@@ -60,6 +78,16 @@ export function buildBwrapArgs(
     runDir,
   ];
 
+  if (brokerSocket) {
+    bwrapArgs.push(
+      '--dir',
+      path.posix.dirname(LINUX_INFERENCE_BROKER_MOUNT_PATH),
+      '--bind',
+      brokerSocket,
+      LINUX_INFERENCE_BROKER_MOUNT_PATH,
+    );
+  }
+
   if (writableWorkdir) {
     bwrapArgs.push('--bind', workdir, workdir);
   } else {
@@ -68,6 +96,70 @@ export function buildBwrapArgs(
 
   bwrapArgs.push('--chdir', workdir, '--', command, ...args);
   return bwrapArgs;
+}
+
+export async function diagnoseLinuxBwrapAvailability(
+  bwrapBin = 'bwrap',
+): Promise<LinuxBwrapDiagnostics> {
+  if (process.platform !== 'linux') {
+    return {
+      available: false,
+      reasonCode: 'unsupported_os',
+      detail: `Linux bubblewrap requires linux, current platform is ${process.platform}`,
+    };
+  }
+  try {
+    await execFileAsync(
+      bwrapBin,
+      [
+        '--unshare-net',
+        '--unshare-pid',
+        '--unshare-ipc',
+        '--unshare-uts',
+        '--die-with-parent',
+        '--ro-bind',
+        '/',
+        '/',
+        '--dev',
+        '/dev',
+        '--proc',
+        '/proc',
+        '--tmpfs',
+        '/tmp',
+        '--chmod',
+        '1777',
+        '/tmp',
+        '--',
+        '/usr/bin/true',
+      ],
+      { timeout: 4000 },
+    );
+    return { available: true, reasonCode: 'ok', detail: 'Bubblewrap user/mount/pid/net namespaces verified' };
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { stderr?: string };
+    const stderr = (e.stderr ?? e.message ?? '').trim();
+    if (e.code === 'ENOENT') {
+      return {
+        available: false,
+        reasonCode: 'bwrap_missing',
+        detail: `Bubblewrap binary '${bwrapBin}' was not found on PATH`,
+        remediation: 'Install bubblewrap (e.g. sudo apt-get install -y bubblewrap)',
+      };
+    }
+    if (/uid map|RTM_NEWADDR|Operation not permitted|Permission denied/i.test(stderr)) {
+      return {
+        available: false,
+        reasonCode: 'apparmor_userns_restricted',
+        detail: stderr || 'Unprivileged user namespaces blocked by host AppArmor policy',
+        remediation: 'Run scripts/linux/setup-bwrap-apparmor.sh --apply to install the narrowly scoped /etc/apparmor.d/bwrap profile without running KDK as root',
+      };
+    }
+    return {
+      available: false,
+      reasonCode: 'probe_failed',
+      detail: stderr || 'Bubblewrap namespace probe failed',
+    };
+  }
 }
 
 /**
@@ -84,40 +176,8 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
   }
 
   public async isAvailable(): Promise<boolean> {
-    if (process.platform !== 'linux') return false;
-    try {
-      // A version check is insufficient: unprivileged containers may have the
-      // binary installed while user namespaces or required mounts are blocked.
-      // Probe the same namespace and mount primitives used by buildBwrapArgs.
-      await execFileAsync(
-        this.bwrapBin,
-        [
-          '--unshare-net',
-          '--unshare-pid',
-          '--unshare-ipc',
-          '--unshare-uts',
-          '--die-with-parent',
-          '--ro-bind',
-          '/',
-          '/',
-          '--dev',
-          '/dev',
-          '--proc',
-          '/proc',
-          '--tmpfs',
-          '/tmp',
-          '--chmod',
-          '1777',
-          '/tmp',
-          '--',
-          '/usr/bin/true',
-        ],
-        { timeout: 4000 },
-      );
-      return true;
-    } catch {
-      return false;
-    }
+    const diag = await diagnoseLinuxBwrapAvailability(this.bwrapBin);
+    return diag.available;
   }
 
   public async wrapCommand(
@@ -125,15 +185,20 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
     args: string[],
     options: SandboxWrapOptions,
   ): Promise<SandboxWrappedCommand> {
-    if (!(await this.isAvailable())) {
+    const diag = await diagnoseLinuxBwrapAvailability(this.bwrapBin);
+    if (!diag.available) {
       throw new Error(
-        `Linux bubblewrap ('${this.bwrapBin}') is unavailable; refusing to silently downgrade sandbox`,
+        `Linux bubblewrap ('${this.bwrapBin}') is unavailable (${diag.reasonCode}): refusing to silently downgrade sandbox${diag.remediation ? `. Remediation: ${diag.remediation}` : ''}`,
       );
     }
 
     // buildBwrapArgs mounts a fresh tmpfs at /tmp for each worker. Use that
     // namespace-local directory instead of the host ~/.kestreldock/runs tree.
     const sandboxTmp = '/tmp';
+    const hasBroker =
+      options.profile === 'readonly_local_only' &&
+      typeof options.inferenceBrokerSocketPath === 'string' &&
+      options.inferenceBrokerSocketPath.trim().length > 0;
 
     return {
       command: this.bwrapBin,
@@ -143,11 +208,13 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
         TMPDIR: sandboxTmp,
         TMP: sandboxTmp,
         TEMP: sandboxTmp,
+        ...(hasBroker ? { KDK_INFERENCE_BROKER_SOCKET: LINUX_INFERENCE_BROKER_MOUNT_PATH } : {}),
       }),
       sandboxed: true,
-      // Only profiles explicitly named *_no_net receive a private network namespace.
-      // readonly_local_only still retains host networking until a restricted local-inference
-      // broker is available; it must not be described as outbound-isolated.
+      // Explicitly report actual network isolation mode:
+      // - worktree/test without loopback port: full --unshare-net
+      // - readonly_local_only with mounted inference broker: full --unshare-net + Unix-socket broker
+      // - readonly_local_only without broker: honestly reports host networking
       sandboxType: `${
         options.profile === 'worktree_rw_no_net' || options.profile === 'workspace_test_no_net'
           ? (options.profile === 'worktree_rw_no_net' &&
@@ -157,7 +224,9 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
               options.allowLoopbackPort <= 65535
               ? 'linux_bwrap_loopback_local_backend'
               : 'linux_bwrap_network_none')
-          : 'linux_bwrap_host_network'
+          : hasBroker
+            ? 'linux_bwrap_network_none_broker'
+            : 'linux_bwrap_host_network'
       }:${options.profile}`,
     };
   }

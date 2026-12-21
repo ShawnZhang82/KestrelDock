@@ -64,11 +64,18 @@ export interface DeploymentPlatformAdapter {
 }
 
 const SAFE_PATH_RE = /^[A-Za-z0-9_./:-]+$/;
+const SAFE_WINDOWS_PATH_RE = /^[A-Za-z]:\\[A-Za-z0-9_. \\/-]+$/;
 const SAFE_SERVICE_RE = /^[A-Za-z0-9_.@-]{1,128}$/;
 
 function assertSafePath(label: string, value: string): void {
   if (!path.posix.isAbsolute(value) || !SAFE_PATH_RE.test(value) || value.includes('..')) {
     throw new Error(`Unsafe ${label} path`);
+  }
+}
+
+function assertSafeWindowsPath(label: string, value: string): void {
+  if (!SAFE_WINDOWS_PATH_RE.test(value) || value.includes('..')) {
+    throw new Error(`Unsafe Windows ${label} path`);
   }
 }
 
@@ -80,7 +87,12 @@ function validateCapabilitySnapshotMatch(
   const osFact = snapshot.capabilities.find((fact) => fact.key === 'platform.os');
   if (osFact && osFact.evidence.state !== 'unknown' && osFact.evidence.state !== 'unsupported') {
     const observedOs = String(osFact.value ?? '').toLowerCase();
-    const expectedOs = profile.platform.os === 'macos' ? 'darwin' : profile.platform.os;
+    const expectedOs =
+      profile.platform.os === 'macos'
+        ? 'darwin'
+        : profile.platform.os === 'windows'
+          ? 'win32'
+          : profile.platform.os;
     if (observedOs && observedOs !== expectedOs && observedOs !== profile.platform.os) {
       return { compatible: false, reasonCode: 'capability_os_mismatch' };
     }
@@ -379,9 +391,99 @@ export class ContainerRuntimeDeploymentAdapter implements DeploymentPlatformAdap
   }
 }
 
+/**
+ * Standard Windows Scheduled Task deployment adapter for non-admin, logon-persistent
+ * background compute nodes (matches `scripts/windows/install-service.ps1`).
+ */
+export class WindowsScheduledTaskDeploymentAdapter implements DeploymentPlatformAdapter {
+  public readonly id = 'windows_scheduled_task' as const;
+  public readonly supportedOs = ['windows'] as const;
+  public readonly serviceManager = 'scheduled_task' as const;
+
+  public validateCompatibility(
+    profile: DeploymentProfileV1,
+    options?: {
+      artifact?: PlatformArtifactMetadata;
+      capabilitySnapshot?: NodeCapabilitySnapshotV1 | null;
+    },
+  ): PlatformCompatibilityResult {
+    if (profile.adapter !== this.id) return { compatible: false, reasonCode: 'adapter_mismatch' };
+    if (profile.platform.os !== 'windows') return { compatible: false, reasonCode: 'platform_os_mismatch' };
+    if (profile.install.service_manager !== 'scheduled_task') {
+      return { compatible: false, reasonCode: 'service_manager_mismatch' };
+    }
+    if (profile.purpose === 'development' || !profile.deploy_enabled) {
+      return { compatible: false, reasonCode: 'development_deployment_disabled' };
+    }
+    const capCheck = validateCapabilitySnapshotMatch(profile, options?.capabilitySnapshot);
+    if (capCheck) return capCheck;
+    const artCheck = validateArtifactMatch(profile, options?.artifact);
+    if (artCheck) return artCheck;
+    return { compatible: true };
+  }
+
+  public buildInstallPlan(
+    profile: DeploymentProfileV1,
+    artifact: PlatformArtifactMetadata,
+  ): PlatformInstallPlan {
+    assertSafeWindowsPath('install_root', profile.install.install_root);
+    if (!SAFE_SERVICE_RE.test(profile.install.service_name)) {
+      throw new Error('Unsafe Windows Scheduled Task name');
+    }
+    const releaseDirName = `v${artifact.version}-${artifact.gitCommit.slice(0, 12)}`;
+    return {
+      adapter: this.id,
+      serviceManager: this.serviceManager,
+      serviceName: profile.install.service_name,
+      installRoot: profile.install.install_root,
+      releaseDirName,
+      currentSymlinkPath: path.win32.join(profile.install.install_root, 'current'),
+      entrypointRelativePath: 'dist/dispatcher/cli/index.js',
+      serviceUnitPath: path.win32.join(profile.install.install_root, 'run-kdk-serve.ps1'),
+      restartMechanism: `powershell -NoProfile -ExecutionPolicy Bypass -Command "Stop-ScheduledTask -TaskName '${profile.install.service_name}' -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName '${profile.install.service_name}'"`,
+    };
+  }
+
+  public renderServiceDefinition(
+    profile: DeploymentProfileV1,
+    options: {
+      nodeExecutable: string;
+      host: string;
+      port: number;
+      allowWorkspace: string;
+    },
+  ): string {
+    assertSafeWindowsPath('install_root', profile.install.install_root);
+    assertSafeWindowsPath('nodeExecutable', options.nodeExecutable);
+    assertSafeWindowsPath('allowWorkspace', options.allowWorkspace);
+    if (!SAFE_SERVICE_RE.test(profile.install.service_name)) {
+      throw new Error('Unsafe Windows Scheduled Task name');
+    }
+    const currentDir = path.win32.join(profile.install.install_root, 'current');
+    const cli = path.win32.join(currentDir, 'dist', 'dispatcher', 'cli', 'index.js');
+    const logsDir = path.win32.join(profile.install.install_root, 'logs');
+    const stdoutLog = path.win32.join(logsDir, 'kdk-serve.log');
+    const stderrLog = path.win32.join(logsDir, 'kdk-serve.err.log');
+    return [
+      '# KestrelDock Windows Scheduled Task Launcher',
+      `# TaskName: ${profile.install.service_name}`,
+      `# NodeId: ${profile.node_id}`,
+      "$ErrorActionPreference = 'Continue'",
+      `New-Item -ItemType Directory -Force -Path '${logsDir}' | Out-Null`,
+      "$env:PYTHONUTF8 = '1'",
+      "$env:PYTHONIOENCODING = 'utf-8'",
+      `Set-Location -LiteralPath '${currentDir}'`,
+      `$cmdArgs = @('${cli}', 'serve', '--host', '${options.host}', '--port', '${options.port}', '--node-id', '${profile.node_id}', '--allow-workspace', '${options.allowWorkspace}')`,
+      `& '${options.nodeExecutable}' @cmdArgs 1>> '${stdoutLog}' 2>> '${stderrLog}'`,
+      '',
+    ].join('\n');
+  }
+}
+
 const STANDARD_ADAPTERS: readonly DeploymentPlatformAdapter[] = Object.freeze([
   new LinuxSystemdDeploymentAdapter(),
   new MacosLaunchdDeploymentAdapter(),
+  new WindowsScheduledTaskDeploymentAdapter(),
   new ContainerRuntimeDeploymentAdapter(),
 ]);
 

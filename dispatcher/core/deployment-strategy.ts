@@ -33,7 +33,7 @@ export const CustomDeploymentStrategyV1Schema = z.object({
   id: z.string().regex(STRATEGY_ID_RE),
   version: z.string().regex(SEMVER_RE),
   owner: DeploymentProfileOwnerSchema,
-  base_adapter: z.enum(['linux_systemd', 'macos_launchd', 'container_runtime']),
+  base_adapter: z.enum(['linux_systemd', 'macos_launchd', 'windows_scheduled_task', 'container_runtime']),
   description: z.string().min(1).max(300),
   status: z.enum(['draft', 'validated', 'approved', 'deprecated']),
   declared_permissions: z.array(z.enum(['deploy', 'read_health', 'verify_artifact'])).min(1).max(8),
