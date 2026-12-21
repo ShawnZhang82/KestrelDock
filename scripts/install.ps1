@@ -11,6 +11,7 @@
 param(
   [string]$Version = $env:KDK_VERSION,
   [switch]$Force,
+  [switch]$Restart,
   [switch]$NoAutoNode,
   [switch]$DryRun,
   [string]$Repo = $(if ($env:KDK_REPO) { $env:KDK_REPO } else { "ShawnZhang82/KestrelDock" }),
@@ -256,12 +257,35 @@ try {
   Write-Log "SHA-256 verified: $actualHash"
 
   # -------------------------------------------------------------------------
-  # 5. Install Global Package & Verify
+  # 5. Install Global Package & Verify (with optional -Restart stop/start)
   # -------------------------------------------------------------------------
+  $restartedTasks = @()
+  if ($Restart) {
+    foreach ($taskName in @("KestrelDockServe", "KestrelDock Tailscale Gateway")) {
+      $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+      if ($null -ne $task) {
+        Write-Log "Stopping Scheduled Task '$taskName' before upgrade..."
+        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        $restartedTasks += $taskName
+      }
+    }
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -eq "node.exe" -and $_.CommandLine -match "kestreldock.*serve" } |
+      ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    if ($restartedTasks.Count -gt 0) { Start-Sleep -Seconds 2 }
+  }
+
   Write-Log "Installing $tarballName globally via npm..."
   $installCode = Invoke-Native "npm" @("install", "-g", $tarballPath)
   if ($installCode -ne 0) {
     throw "npm install -g failed with exit code $installCode"
+  }
+
+  if ($Restart -and $restartedTasks.Count -gt 0) {
+    foreach ($taskName in $restartedTasks) {
+      Write-Log "Starting Scheduled Task '$taskName'..."
+      Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    }
   }
 
   Refresh-SessionPath
@@ -270,7 +294,8 @@ try {
     $npmPrefix = (Invoke-NativeQuiet "npm" @("prefix", "-g")).Output
     Write-Warn "kdk was installed to $npmPrefix, which may not be in PATH yet. Restart PowerShell or add '$npmPrefix' to PATH."
   } else {
-    Write-Log "Installed KestrelDock $Tag at $($kdkCmd.Source)"
+    $verOut = (Invoke-NativeQuiet $kdkCmd.Source @("--version")).Output
+    Write-Log "Installed KestrelDock $Tag ($verOut) at $($kdkCmd.Source)"
     Write-Log "Running post-install self-check (kdk status)..."
     $statusRes = Invoke-NativeQuiet "kdk" @("status")
     if ($statusRes.ExitCode -eq 0) {

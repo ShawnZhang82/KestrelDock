@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { validateArchiveEntries, verifyArtifact } from './verify-artifact.mjs';
 
 function fixture(t, { deployable = true, symlink = false } = {}) {
@@ -105,6 +106,19 @@ test('rejects artifacts requiring a newer Node.js runtime', (t) => {
   manifest.target.node = '>=99.0.0';
   fs.writeFileSync(manifestPath, JSON.stringify(manifest));
   assert.throws(() => verifyArtifact(artifactPath, manifestPath), /requires Node.js/);
+});
+
+test('runs verify-artifact CLI cleanly when invoked through a symlink path (e.g. macOS /tmp)', (t) => {
+  const { artifactPath, manifestPath } = fixture(t);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-verify-cli-link-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const actualScript = fileURLToPath(new URL('./verify-artifact.mjs', import.meta.url));
+  const linkedScript = path.join(base, 'verify-artifact.mjs');
+  fs.symlinkSync(actualScript, linkedScript);
+  const res = spawnSync(process.execPath, [linkedScript, artifactPath, manifestPath], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.ok, true);
 });
 
 test('rejects a manifest whose Git commit differs from embedded build identity', (t) => {

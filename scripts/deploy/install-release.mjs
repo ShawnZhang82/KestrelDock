@@ -25,9 +25,18 @@ function currentTarget(currentPath) {
   try {
     const stat = fs.lstatSync(currentPath);
     if (!stat.isSymbolicLink()) throw new Error('Deployment current path exists but is not a symlink');
-    const target = fs.readlinkSync(currentPath);
-    const parts = target.split('/');
-    if (path.isAbsolute(target) || parts.length !== 2 || parts[0] !== 'releases' ||
+    const rawTarget = fs.readlinkSync(currentPath);
+    if (process.platform === 'win32') {
+      const releasesDir = path.resolve(path.dirname(currentPath), 'releases');
+      const resolved = path.resolve(path.dirname(currentPath), rawTarget);
+      const rel = path.relative(releasesDir, resolved);
+      if (!rel || rel.includes(path.sep) || rel.includes('/') || !/^[A-Za-z0-9][A-Za-z0-9.+_-]{0,95}$/.test(rel)) {
+        throw new Error('Current symlink target is unsafe');
+      }
+      return rel;
+    }
+    const parts = rawTarget.split('/');
+    if (path.isAbsolute(rawTarget) || parts.length !== 2 || parts[0] !== 'releases' ||
         !/^[A-Za-z0-9][A-Za-z0-9.+_-]{0,95}$/.test(parts[1])) {
       throw new Error('Current symlink target is unsafe');
     }
@@ -42,7 +51,20 @@ function atomicSwitch(rootDir, target) {
   const currentPath = path.join(rootDir, 'current');
   const temporary = path.join(rootDir, `.current-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
   if (target === null) {
-    fs.rmSync(currentPath, { force: true });
+    fs.rmSync(currentPath, { recursive: true, force: true });
+    return;
+  }
+  if (process.platform === 'win32') {
+    const absTarget = path.resolve(rootDir, 'releases', target);
+    fs.symlinkSync(absTarget, temporary, 'junction');
+    try {
+      if (fs.existsSync(currentPath)) {
+        fs.rmSync(currentPath, { recursive: true, force: true });
+      }
+      fs.renameSync(temporary, currentPath);
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
     return;
   }
   fs.symlinkSync(path.join('releases', target), temporary, 'dir');
@@ -122,7 +144,10 @@ export async function installRelease({
 
     const extractionDir = path.join(tempRoot, 'extract');
     fs.mkdirSync(extractionDir, { mode: 0o700 });
-    run('tar', ['-xzf', snapshotArtifact, '-C', extractionDir, '--no-same-owner', '--no-same-permissions']);
+    const tarExtractArgs = process.platform === 'win32'
+      ? ['-xzf', snapshotArtifact, '-C', extractionDir]
+      : ['-xzf', snapshotArtifact, '-C', extractionDir, '--no-same-owner', '--no-same-permissions'];
+    run('tar', tarExtractArgs);
     const packageDir = path.join(extractionDir, 'package');
     const packageStat = fs.lstatSync(packageDir);
     if (!packageStat.isDirectory() || packageStat.isSymbolicLink()) throw new Error('Extracted package root is not a regular directory');

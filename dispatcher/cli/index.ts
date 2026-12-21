@@ -21,6 +21,7 @@ import {
 } from '../core/installer.js';
 import { runMcpStdioServer } from '../core/mcp-server.js';
 import { GatewayAuthStore, KestrelDockRemoteServer } from '../core/remote-server.js';
+import { KESTRELDOCK_VERSION } from '../core/version.js';
 import type {
   DataPolicy,
   McpNetworkPolicy,
@@ -1236,6 +1237,19 @@ async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.command === 'help' || parsed.command === '--help' || parsed.command === '-h') {
     printHelp();
+    return;
+  }
+  if (
+    parsed.command === 'version' ||
+    parsed.command === '--version' ||
+    parsed.command === '-v' ||
+    parsed.command === '-V'
+  ) {
+    if (boolFlag(parsed.flags, 'json')) {
+      console.log(JSON.stringify({ name: 'kestreldock', version: KESTRELDOCK_VERSION }));
+    } else {
+      console.log(`v${KESTRELDOCK_VERSION}`);
+    }
     return;
   }
 

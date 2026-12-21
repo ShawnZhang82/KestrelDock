@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 function sha256(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
@@ -64,11 +65,14 @@ export function verifyArtifact(artifactPath, manifestPath = `${artifactPath}.man
     }
   }
 
-  const gzip = spawnSync('gzip', ['-t', artifactPath], { encoding: 'utf8' });
-  if (gzip.error || gzip.status !== 0) throw new Error(`Artifact gzip integrity check failed: ${gzip.stderr || gzip.error?.message}`);
+  try {
+    zlib.gunzipSync(archive);
+  } catch (err) {
+    throw new Error(`Artifact gzip integrity check failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
   const listing = spawnSync('tar', ['-tzf', artifactPath], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (listing.error || listing.status !== 0) throw new Error(`Artifact tar listing failed: ${listing.stderr || listing.error?.message}`);
-  const entries = listing.stdout.split('\n').filter(Boolean);
+  const entries = listing.stdout.split(/\r?\n/).filter(Boolean);
   validateArchiveEntries(entries);
   if (universalTarget) {
     const nativeEntry = entries.find((entry) =>
@@ -80,7 +84,7 @@ export function verifyArtifact(artifactPath, manifestPath = `${artifactPath}.man
   }
   const verbose = spawnSync('tar', ['-tvzf', artifactPath], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (verbose.error || verbose.status !== 0) throw new Error(`Artifact tar metadata inspection failed: ${verbose.stderr || verbose.error?.message}`);
-  for (const line of verbose.stdout.split('\n').filter(Boolean)) {
+  for (const line of verbose.stdout.split(/\r?\n/).filter(Boolean)) {
     if (line[0] !== '-' && line[0] !== 'd') {
       throw new Error(`Artifact contains a symlink, hard link, or special file: ${line}`);
     }
@@ -98,7 +102,16 @@ export function verifyArtifact(artifactPath, manifestPath = `${artifactPath}.man
   return { ok: true, artifact: path.resolve(artifactPath), version: manifest.version, gitCommit: manifest.gitCommit, sha256: actualHash, entries: entries.length };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isDirectExecution(metaUrl) {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(metaUrl);
+  }
+}
+
+if (isDirectExecution(import.meta.url)) {
   try {
     const artifactPath = process.argv[2];
     if (!artifactPath || process.argv.includes('--help') || process.argv.includes('-h')) {

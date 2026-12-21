@@ -351,7 +351,9 @@ install_kdk_package() {
   [[ -n "${KDK_BIN:-}" && -x "$KDK_BIN" ]] || KDK_BIN="$(command -v kdk || true)"
   [[ -n "${KDK_BIN:-}" ]] || die "kdk binary not found in PATH after installation."
 
-  log "Installed KestrelDock ${TAG} at ${KDK_BIN}"
+  local cli_ver
+  cli_ver="$("$KDK_BIN" --version 2>/dev/null || true)"
+  log "Installed KestrelDock ${TAG}${cli_ver:+ (${cli_ver})} at ${KDK_BIN}"
   log "Running post-install self-check (kdk status)..."
   "$KDK_BIN" status >/dev/null 2>&1 && log "Self-check passed: kdk status OK" || warn "kdk status returned non-zero (may be first-time config init)."
 }
