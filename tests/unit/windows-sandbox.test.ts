@@ -212,7 +212,10 @@ describe('P23 Windows platform provider and windows_restricted sandbox', () => {
         });
       });
       assert.equal(okRes.code, 0, `stderr=${okRes.stderr}`);
-      assert.ok(okRes.stdout.includes(`WIN_JOB_OK:${observedTmpDir}`));
+      assert.ok(
+        okRes.stdout.includes(`WIN_JOB_OK:${observedTmpDir}`),
+        `expected stdout to include WIN_JOB_OK:${observedTmpDir}, got stdout=${JSON.stringify(okRes.stdout)} stderr=${JSON.stringify(okRes.stderr)}`,
+      );
       assert.equal(fs.existsSync(observedTmpDir), false, 'sandboxTmpDir must be removed after cleanup');
 
       // 2. Readonly workdir mutation detection (must exit 126)

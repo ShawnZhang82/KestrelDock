@@ -116,6 +116,10 @@ using System.Text;
 public static class KdkWin32JobRunner {
   private const uint CREATE_SUSPENDED = 0x00000004;
   private const uint CREATE_NO_WINDOW = 0x08000000;
+  private const int STARTF_USESTDHANDLES = 0x00000100;
+  private const int STD_INPUT_HANDLE = -10;
+  private const int STD_OUTPUT_HANDLE = -11;
+  private const int STD_ERROR_HANDLE = -12;
   private const uint INFINITE = 0xFFFFFFFF;
   private const int JobObjectExtendedLimitInformation = 9;
   private const uint JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008;
@@ -224,6 +228,9 @@ public static class KdkWin32JobRunner {
   private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
 
   [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern IntPtr GetStdHandle(int nStdHandle);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
   private static extern bool CloseHandle(IntPtr hObject);
 
   public static string QuoteArg(string arg) {
@@ -313,6 +320,10 @@ public static class KdkWin32JobRunner {
 
       STARTUPINFO si = new STARTUPINFO();
       si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+      si.dwFlags = STARTF_USESTDHANDLES;
+      si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+      si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+      si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
 
       processCreated = CreateProcessW(
         null,
