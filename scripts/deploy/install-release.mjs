@@ -127,6 +127,9 @@ export async function installRelease({
     if (!packageStat.isDirectory() || packageStat.isSymbolicLink()) throw new Error('Extracted package root is not a regular directory');
     const entrypoint = path.join(packageDir, 'dist', 'dispatcher', 'cli', 'index.js');
     if (!fs.existsSync(entrypoint) || !fs.lstatSync(entrypoint).isFile()) throw new Error('Extracted runtime entrypoint is missing');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(entrypoint, 0o755);
+    }
 
     fs.renameSync(packageDir, releasePath);
     atomicSwitch(absoluteRoot, releaseName);

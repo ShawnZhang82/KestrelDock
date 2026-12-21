@@ -108,6 +108,9 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false }
       throw new Error(`Could not prune development dependencies from staged runtime: ${prune.stderr || prune.error?.message || prune.status}`);
     }
     fs.rmSync(path.join(packageRoot, 'node_modules', '.bin'), { recursive: true, force: true });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(path.join(packageRoot, 'dist', 'dispatcher', 'cli', 'index.js'), 0o755);
+    }
     assertSafeTree(packageRoot);
 
     const tar = spawnSync('tar', [

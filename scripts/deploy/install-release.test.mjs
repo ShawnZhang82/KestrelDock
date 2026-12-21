@@ -48,7 +48,11 @@ test('installs a verified release and atomically switches current', async (t) =>
   assert.equal(result.ok, true);
   assert.equal(restarted, 1);
   assert.equal(symlinkTarget(root), `releases/${result.releaseName}`);
-  assert.equal(fs.existsSync(path.join(root, 'releases', result.releaseName, 'dist/dispatcher/cli/index.js')), true);
+  const installedEntrypoint = path.join(root, 'releases', result.releaseName, 'dist/dispatcher/cli/index.js');
+  assert.equal(fs.existsSync(installedEntrypoint), true);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(installedEntrypoint).mode & 0o777, 0o755);
+  }
 });
 
 test('installs a release when the artifact uses its published release filename', async (t) => {
