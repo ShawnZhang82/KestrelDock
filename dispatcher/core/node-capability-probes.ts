@@ -83,6 +83,24 @@ const SEMVER = /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/;
 const SAFE_GPU_NAME = /^[A-Za-z0-9][A-Za-z0-9 .()_+-]{0,95}$/;
 const MAX_GPU_MEMORY_MIB = 2_000_000;
 
+function buildFixedProbeEnv(platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  if (platform === 'win32') {
+    const winDir = process.env['WINDIR'] ?? process.env['SystemRoot'] ?? 'C:\\Windows';
+    return {
+      PATH: process.env['PATH'] ?? `${winDir}\\System32;${winDir}`,
+      SystemRoot: process.env['SystemRoot'] ?? winDir,
+      WINDIR: winDir,
+      PATHEXT: process.env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD',
+      ComSpec: process.env['ComSpec'] ?? `${winDir}\\System32\\cmd.exe`,
+    };
+  }
+  return {
+    PATH: '/usr/local/cuda/bin:/opt/intel/oneapi/bin:/usr/local/bin:/usr/bin:/bin',
+    LANG: 'C',
+    LC_ALL: 'C',
+  };
+}
+
 function executeFixedProbe(
   command: string,
   args: readonly string[],
@@ -96,11 +114,7 @@ function executeFixedProbe(
       timeout: options.timeoutMs,
       killSignal: 'SIGKILL',
       maxBuffer: options.maxOutputBytes,
-      env: {
-        PATH: '/usr/local/cuda/bin:/opt/intel/oneapi/bin:/usr/local/bin:/usr/bin:/bin',
-        LANG: 'C',
-        LC_ALL: 'C',
-      },
+      env: buildFixedProbeEnv(),
     }, (error, stdout, stderr) => {
       if (!error) {
         resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), exitCode: 0 });
@@ -277,11 +291,31 @@ export async function runNodeCapabilityProbes(
     const batch = definitions.slice(offset, offset + NODE_CAPABILITY_PROBE_CONCURRENCY);
     const results = await Promise.all(batch.map(async (definition) => {
       try {
-        const execution = await commandExecutor(definition.command, definition.args, {
+        let execution = await commandExecutor(definition.command, definition.args, {
           timeoutMs: NODE_CAPABILITY_PROBE_TIMEOUT_MS,
           maxOutputBytes: NODE_CAPABILITY_PROBE_MAX_OUTPUT_BYTES,
           shell: false,
         });
+        // On Windows, `python3` is frequently missing or a 0-byte WindowsApps Store stub,
+        // while the real Python 3 runtime is installed as `python.exe`.
+        if (
+          process.platform === 'win32' &&
+          definition.id === 'python_runtime' &&
+          (execution.errorCode || execution.exitCode !== 0 || !parseSuccessfulProbe('python_runtime', `${execution.stdout}\n${execution.stderr ?? ''}`, startedAt))
+        ) {
+          const pyFallback = await commandExecutor('python', definition.args, {
+            timeoutMs: NODE_CAPABILITY_PROBE_TIMEOUT_MS,
+            maxOutputBytes: NODE_CAPABILITY_PROBE_MAX_OUTPUT_BYTES,
+            shell: false,
+          });
+          if (!pyFallback.errorCode && pyFallback.exitCode === 0) {
+            const parsedFallback = parseSuccessfulProbe('python_runtime', `${pyFallback.stdout}\n${pyFallback.stderr ?? ''}`, startedAt);
+            const pyVer = parsedFallback?.[0]?.value;
+            if (typeof pyVer === 'string' && pyVer.startsWith('3.')) {
+              execution = pyFallback;
+            }
+          }
+        }
         const stdout = typeof execution.stdout === 'string' ? execution.stdout : '';
         const stderr = typeof execution.stderr === 'string' ? execution.stderr : '';
         if (Buffer.byteLength(stdout, 'utf8') + Buffer.byteLength(stderr, 'utf8') > NODE_CAPABILITY_PROBE_MAX_OUTPUT_BYTES) {
@@ -341,36 +375,138 @@ export interface LocalRuntimeDependencyProbeOptions {
   readonly envsDir?: string;
   readonly collectedAt?: string;
   readonly allowlistedBinaries?: readonly string[];
+  readonly platform?: NodeJS.Platform;
+  readonly pathEnv?: string;
+  readonly pathextEnv?: string;
+  readonly windir?: string;
 }
 
-function binaryExistsInPath(binaryName: string, pathDirs: readonly string[]): boolean {
-  for (const dir of pathDirs) {
+const DEFAULT_WINDOWS_PATHEXT = ['.exe', '.cmd', '.bat', '.com'] as const;
+
+export function resolveWindowsPathExts(pathextEnv?: string): string[] {
+  const raw = (pathextEnv ?? process.env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => item.startsWith('.') && item.length > 1);
+  const merged = new Set<string>([...raw, ...DEFAULT_WINDOWS_PATHEXT]);
+  return [...merged];
+}
+
+/**
+ * Detects 0-byte Microsoft Store App Execution Alias stubs under
+ * `%LOCALAPPDATA%\Microsoft\WindowsApps\` (most commonly `python.exe` and
+ * `python3.exe`) which fail or open the Microsoft Store instead of running a real tool.
+ */
+export function isWindowsAppsStub(
+  filePath: string,
+  stat?: Pick<fs.Stats, 'size' | 'isSymbolicLink'> | null,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') return false;
+  const normalized = filePath.replace(/\//g, '\\').toLowerCase();
+  if (!normalized.includes('\\microsoft\\windowsapps\\')) return false;
+  if (!stat) return true;
+  if (stat.size === 0) return true;
+  if (typeof stat.isSymbolicLink === 'function' && stat.isSymbolicLink()) return true;
+  return false;
+}
+
+export interface BinaryProbeOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly pathext?: string;
+}
+
+function isRealExecutableFile(candidate: string, platform: NodeJS.Platform): boolean {
+  try {
+    if (platform === 'win32') {
+      fs.accessSync(candidate, fs.constants.F_OK);
+      const lstat = fs.lstatSync(candidate);
+      if (isWindowsAppsStub(candidate, lstat, 'win32')) return false;
+      const stat = lstat.isSymbolicLink() ? fs.statSync(candidate) : lstat;
+      if (isWindowsAppsStub(candidate, stat, 'win32')) return false;
+      return stat.isFile() && stat.size > 0;
+    }
+    fs.accessSync(candidate, fs.constants.X_OK);
+    const stat = fs.statSync(candidate);
+    return stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function binaryExistsInPath(
+  binaryName: string,
+  pathDirs: readonly string[],
+  options: BinaryProbeOptions = {},
+): boolean {
+  const platform = options.platform ?? process.platform;
+  const exts = platform === 'win32' ? resolveWindowsPathExts(options.pathext) : [];
+  const lowerBin = binaryName.toLowerCase();
+  const hasKnownWinExt = platform === 'win32' && exts.some((ext) => lowerBin.endsWith(ext));
+
+  for (const rawDir of pathDirs) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, '$1');
     if (!dir) continue;
-    const candidate = path.join(dir, binaryName);
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      const stat = fs.statSync(candidate);
-      if (stat.isFile()) return true;
-    } catch {
-      // keep searching
+    if (platform === 'win32') {
+      const names = hasKnownWinExt
+        ? [binaryName]
+        : [
+            ...exts.map((ext) => `${binaryName}${ext}`),
+            ...exts.map((ext) => `${binaryName}${ext.toUpperCase()}`),
+            binaryName,
+          ];
+      const seen = new Set<string>();
+      for (const name of names) {
+        if (seen.has(name)) continue;
+        seen.add(name);
+        const candidate = path.join(dir, name);
+        if (isRealExecutableFile(candidate, 'win32')) return true;
+      }
+    } else {
+      const candidate = path.join(dir, binaryName);
+      if (isRealExecutableFile(candidate, platform)) return true;
     }
   }
   return false;
 }
 
-function detectCjkFontAvailable(): boolean {
-  const candidates = [
-    '/usr/share/fonts/opentype/noto',
-    '/usr/share/fonts/truetype/wqy',
-    '/usr/share/fonts/noto-cjk',
-    '/System/Library/Fonts/STHeiti Medium.ttc',
-    '/System/Library/Fonts/STHeiti Light.ttc',
-    '/System/Library/Fonts/PingFang.ttc',
-    '/System/Library/Fonts/Supplemental/Songti.ttc',
-  ];
+export function detectCjkFontAvailable(options: {
+  readonly platform?: NodeJS.Platform;
+  readonly windir?: string;
+  readonly existsSync?: (candidate: string) => boolean;
+} = {}): boolean {
+  const platform = options.platform ?? process.platform;
+  const exists = options.existsSync ?? fs.existsSync;
+
+  const candidates = platform === 'win32'
+    ? (() => {
+        const winDir = options.windir ?? process.env['WINDIR'] ?? process.env['SystemRoot'] ?? 'C:\\Windows';
+        const fontsDir = path.win32.join(winDir, 'Fonts');
+        return [
+          'msyh.ttc',
+          'msyhbd.ttc',
+          'simsun.ttc',
+          'simhei.ttf',
+          'Deng.ttf',
+          'Dengb.ttf',
+          'malgun.ttf',
+          'meiryo.ttc',
+          'yugothm.ttc',
+          'msgothic.ttc',
+        ].map((font) => path.win32.join(fontsDir, font));
+      })()
+    : [
+        '/usr/share/fonts/opentype/noto',
+        '/usr/share/fonts/truetype/wqy',
+        '/usr/share/fonts/noto-cjk',
+        '/System/Library/Fonts/STHeiti Medium.ttc',
+        '/System/Library/Fonts/STHeiti Light.ttc',
+        '/System/Library/Fonts/PingFang.ttc',
+        '/System/Library/Fonts/Supplemental/Songti.ttc',
+      ];
   for (const fp of candidates) {
     try {
-      if (fs.existsSync(fp)) return true;
+      if (exists(fp)) return true;
     } catch {
       // ignore
     }
@@ -394,23 +530,33 @@ export function probeLocalRuntimeDependencies(
   const staticExpiresAt = new Date(baseMs + MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS).toISOString();
   const dynamicExpiresAt = new Date(baseMs + MAX_DYNAMIC_CAPABILITY_TTL_MS).toISOString();
   const facts: NodeCapabilityFactV1[] = [];
+  const platform = options.platform ?? process.platform;
+  const pathDelimiter = platform === 'win32' ? ';' : ':';
 
-  const envPath = process.env['PATH'] ?? '';
-  const pathDirs = [
-    ...envPath.split(path.delimiter),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-    path.join(os.homedir(), '.local', 'bin'),
-  ];
+  const envPath = options.pathEnv ?? process.env['PATH'] ?? '';
+  const pathDirs = platform === 'win32'
+    ? [
+        ...envPath.split(pathDelimiter),
+        path.win32.join(options.windir ?? process.env['WINDIR'] ?? 'C:\\Windows', 'System32'),
+      ]
+    : [
+        ...envPath.split(pathDelimiter),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/usr/bin',
+        '/bin',
+        path.join(os.homedir(), '.local', 'bin'),
+      ];
 
   // 1. Allowlisted binaries
   const binaries = (options.allowlistedBinaries ?? DEFAULT_RUNTIME_BINARY_ALLOWLIST).slice(0, 32);
   for (const rawBin of binaries) {
     const bin = rawBin.trim().toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(bin)) continue;
-    const available = binaryExistsInPath(rawBin, pathDirs);
+    const available = binaryExistsInPath(rawBin, pathDirs, {
+      platform,
+      pathext: options.pathextEnv,
+    });
     facts.push({
       key: `binary.${bin}.available`,
       temporalClass: 'static',
@@ -504,7 +650,7 @@ export function probeLocalRuntimeDependencies(
     key: 'font.cjk.available',
     temporalClass: 'static',
     unit: 'none',
-    value: detectCjkFontAvailable(),
+    value: detectCjkFontAvailable({ platform, windir: options.windir }),
     evidence: {
       state: 'probed',
       source: 'node_probe',

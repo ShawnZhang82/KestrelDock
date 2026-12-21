@@ -763,7 +763,7 @@ describe('Native Remote Streamable HTTP MCP Gateway, OAuth 2.1 & Multi-Node Comp
     );
     assert.equal(
       detectDeviceProfile({ platform: 'win32', arch: 'x64', hasNvidiaGpu: false }),
-      'cross-platform-llamacpp',
+      'windows-generic',
     );
 
     // 2. Identical generic hostnames on two distinct machines MUST generate distinct node IDs

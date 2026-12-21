@@ -1,0 +1,290 @@
+<#
+.SYNOPSIS
+  Install, start, stop, inspect, or uninstall KestrelDock (`kdk serve`) as a
+  background Windows Scheduled Task with optional Tailscale-scoped Windows
+  Firewall rule management.
+
+.DESCRIPTION
+  Runs `kdk serve` headlessly at user logon with stdout/stderr redirected to
+  `~/.kestreldock/logs/kdk-serve.log` and `kdk-serve.err.log` (no persistent
+  console window, no Administrator elevation required for per-user task setup).
+
+  Pass `-ConfigureFirewall` (from an elevated PowerShell prompt) to create or
+  update an inbound Windows Firewall rule restricted strictly to the Tailscale
+  CGNAT range (`100.64.0.0/10`) for `-Port`.
+
+.EXAMPLE
+  # Install and start using auto-detected Tailscale IPv4 address
+  .\scripts\windows\install-service.ps1 -Action install -NodeId allen-winpad -AllowWorkspace C:\Users\allen\workspace
+
+.EXAMPLE
+  # Configure Tailscale-scoped inbound firewall rule (run as Administrator)
+  .\scripts\windows\install-service.ps1 -Action install -Port 8790 -ConfigureFirewall
+
+.EXAMPLE
+  # Check status / stop / uninstall
+  .\scripts\windows\install-service.ps1 -Action status
+  .\scripts\windows\install-service.ps1 -Action stop
+  .\scripts\windows\install-service.ps1 -Action uninstall
+#>
+
+[CmdletBinding()]
+param(
+  [ValidateSet('install', 'start', 'stop', 'status', 'uninstall')]
+  [string]$Action = 'install',
+
+  [string]$BindHost = '',
+
+  [ValidateRange(1, 65535)]
+  [int]$Port = 8790,
+
+  [string]$NodeId = '',
+
+  [string[]]$AllowWorkspace = @(),
+
+  [string]$Profile = '',
+
+  [string]$TaskName = 'KestrelDockServe',
+
+  [string]$FirewallRuleName = 'KestrelDock Gateway (Tailscale Only)',
+
+  [switch]$ConfigureFirewall,
+
+  [switch]$RemoveFirewall,
+
+  [switch]$DryRun
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Test-IsAdministrator {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+  return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-TailscaleIPv4 {
+  $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($null -ne $tsCmd) {
+    try {
+      $ip = (& $tsCmd.Source ip -4 2>$null | Select-Object -First 1)
+      if ($ip -and $ip.Trim() -match '^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.\d{1,3}\.\d{1,3}$') {
+        return $ip.Trim()
+      }
+    } catch {
+      # fall back to adapter scan
+    }
+  }
+  try {
+    $addrs = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+      Where-Object { $_.IPAddress -match '^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.' }
+    $first = $addrs | Select-Object -First 1
+    if ($null -ne $first) { return $first.IPAddress }
+  } catch {
+    # ignore
+  }
+  return $null
+}
+
+function Resolve-KdkCommand {
+  foreach ($name in @('kdk', 'kestreldock')) {
+    $cmd = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $cmd -and $cmd.Source) {
+      return $cmd.Source
+    }
+  }
+  throw "Neither 'kdk' nor 'kestreldock' was found on PATH. Install KestrelDock first (irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex)."
+}
+
+function Set-TailscaleFirewallRule {
+  param([string]$RuleName, [int]$ListenPort)
+  if (-not (Test-IsAdministrator)) {
+    Write-Warning "Skipping firewall rule '$RuleName': Administrator privileges are required to modify Windows Firewall. Re-run this command from an elevated PowerShell prompt with -ConfigureFirewall."
+    return
+  }
+  if ($DryRun) {
+    Write-Host "[dry-run] Would configure inbound firewall rule '$RuleName' on TCP port $ListenPort restricted to RemoteAddress 100.64.0.0/10"
+    return
+  }
+  $existing = Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
+  if ($null -ne $existing) {
+    Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
+  }
+  New-NetFirewallRule `
+    -DisplayName $RuleName `
+    -Direction Inbound `
+    -Action Allow `
+    -Protocol TCP `
+    -LocalPort $ListenPort `
+    -RemoteAddress '100.64.0.0/10' `
+    -Profile Any `
+    -Description 'Allow KestrelDock federation gateway traffic exclusively from Tailscale CGNAT (100.64.0.0/10).' | Out-Null
+  Write-Host "[ok] Configured Tailscale-only firewall rule '$RuleName' (TCP $ListenPort, remote 100.64.0.0/10)."
+}
+
+function Remove-TailscaleFirewallRule {
+  param([string]$RuleName)
+  if (-not (Test-IsAdministrator)) {
+    Write-Warning "Cannot remove firewall rule '$RuleName' without Administrator privileges."
+    return
+  }
+  if ($DryRun) {
+    Write-Host "[dry-run] Would remove firewall rule '$RuleName'"
+    return
+  }
+  Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
+  Write-Host "[ok] Removed firewall rule '$RuleName' (if present)."
+}
+
+$dataDir = if ($env:KESTRELDOCK_DATA_DIR) { $env:KESTRELDOCK_DATA_DIR } else { Join-Path $env:USERPROFILE '.kestreldock' }
+$logsDir = Join-Path $dataDir 'logs'
+$launcherPath = Join-Path $dataDir 'run-kdk-serve.ps1'
+$stdoutLog = Join-Path $logsDir 'kdk-serve.log'
+$stderrLog = Join-Path $logsDir 'kdk-serve.err.log'
+
+if ([string]::IsNullOrWhiteSpace($BindHost)) {
+  $tsIp = Get-TailscaleIPv4
+  if ($tsIp) {
+    $BindHost = $tsIp
+  } else {
+    $BindHost = '127.0.0.1'
+  }
+}
+
+switch ($Action) {
+  'install' {
+    $kdkBin = Resolve-KdkCommand
+
+    $serveArgs = @('serve', '--host', $BindHost, '--port', "$Port")
+    if (-not [string]::IsNullOrWhiteSpace($NodeId)) {
+      $serveArgs += @('--node-id', $NodeId.Trim())
+    }
+    if (-not [string]::IsNullOrWhiteSpace($Profile)) {
+      $serveArgs += @('--profile', $Profile.Trim())
+    }
+    foreach ($ws in $AllowWorkspace) {
+      if (-not [string]::IsNullOrWhiteSpace($ws)) {
+        $serveArgs += @('--allow-workspace', $ws.Trim())
+      }
+    }
+
+    $quotedArgs = ($serveArgs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+    $launcherContent = @"
+`$ErrorActionPreference = 'Continue'
+New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out-Null
+`$env:PYTHONUTF8 = '1'
+`$env:PYTHONIOENCODING = 'utf-8'
+`$cmdArgs = @($quotedArgs)
+& '$($kdkBin -replace "'", "''")' @cmdArgs 1>> '$($stdoutLog -replace "'", "''")' 2>> '$($stderrLog -replace "'", "''")'
+"@
+
+    if ($DryRun) {
+      Write-Host "[dry-run] KestrelDock binary: $kdkBin"
+      Write-Host "[dry-run] Launcher script:    $launcherPath"
+      Write-Host "[dry-run] Arguments:          $($serveArgs -join ' ')"
+      Write-Host "[dry-run] Scheduled Task:     $TaskName (AtLogOn, hidden window, restart-on-failure)"
+      Write-Host "[dry-run] Logs:               $stdoutLog | $stderrLog"
+    } else {
+      New-Item -ItemType Directory -Force -Path $dataDir, $logsDir | Out-Null
+      Set-Content -LiteralPath $launcherPath -Value $launcherContent -Encoding UTF8
+
+      $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+      if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
+
+      $taskAction = New-ScheduledTaskAction `
+        -Execute $psExe `
+        -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcherPath`""
+      $taskTrigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+      $taskSettings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -RestartCount 3 `
+        -RestartInterval (New-TimeSpan -Minutes 1)
+
+      $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+      if ($null -ne $existingTask) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+      }
+
+      Register-ScheduledTask `
+        -TaskName $TaskName `
+        -Action $taskAction `
+        -Trigger $taskTrigger `
+        -Settings $taskSettings `
+        -Description 'KestrelDock background compute node gateway (kdk serve)' | Out-Null
+
+      Start-ScheduledTask -TaskName $TaskName
+      Write-Host "[ok] Installed and started Scheduled Task '$TaskName' bound to http://${BindHost}:${Port}"
+      Write-Host "[ok] Logs: $stdoutLog"
+    }
+
+    if ($ConfigureFirewall) {
+      Set-TailscaleFirewallRule -RuleName $FirewallRuleName -ListenPort $Port
+    }
+  }
+
+  'start' {
+    if ($DryRun) {
+      Write-Host "[dry-run] Would start Scheduled Task '$TaskName'"
+    } else {
+      Start-ScheduledTask -TaskName $TaskName
+      Write-Host "[ok] Started Scheduled Task '$TaskName'."
+    }
+  }
+
+  'stop' {
+    if ($DryRun) {
+      Write-Host "[dry-run] Would stop Scheduled Task '$TaskName'"
+    } else {
+      Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+      Write-Host "[ok] Stopped Scheduled Task '$TaskName'."
+    }
+  }
+
+  'status' {
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($null -eq $task) {
+      Write-Host "Scheduled Task '$TaskName': NOT INSTALLED"
+    } else {
+      $info = Get-ScheduledTaskInfo -TaskName $TaskName
+      Write-Host "Scheduled Task '$TaskName': $($task.State) (LastRun=$($info.LastRunTime), LastResult=$($info.LastTaskResult))"
+    }
+    try {
+      $healthUrl = "http://${BindHost}:${Port}/health"
+      $resp = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 3
+      Write-Host "Gateway Health ($healthUrl): OK (status=$($resp.status), version=$($resp.version), node_id=$($resp.node_id))"
+    } catch {
+      Write-Host "Gateway Health (http://${BindHost}:${Port}/health): UNREACHABLE ($($_.Exception.Message))"
+    }
+    $fw = Get-NetFirewallRule -DisplayName $FirewallRuleName -ErrorAction SilentlyContinue
+    if ($null -ne $fw) {
+      Write-Host "Firewall Rule '$FirewallRuleName': Enabled=$($fw.Enabled)"
+    }
+  }
+
+  'uninstall' {
+    if ($DryRun) {
+      Write-Host "[dry-run] Would stop and unregister Scheduled Task '$TaskName' and remove $launcherPath"
+    } else {
+      $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+      if ($null -ne $task) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        Write-Host "[ok] Unregistered Scheduled Task '$TaskName'."
+      } else {
+        Write-Host "[info] Scheduled Task '$TaskName' was not installed."
+      }
+      if (Test-Path -LiteralPath $launcherPath) {
+        Remove-Item -LiteralPath $launcherPath -Force
+      }
+    }
+    if ($RemoveFirewall) {
+      Remove-TailscaleFirewallRule -RuleName $FirewallRuleName
+    }
+  }
+}

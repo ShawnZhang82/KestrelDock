@@ -93,6 +93,8 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/audit-fixes-v071.test.js',
   'unit/p22-resilient-router.test.js',
   'integration/p22-probing-and-pi-proxy.test.js',
+  'unit/windows-sandbox.test.js',
+  'unit/windows-probes.test.js',
 ]);
 
 /**

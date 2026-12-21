@@ -51,6 +51,25 @@ Use the actual Tailscale address and workspace path for that device. The node ID
 
 The Hub and compute node keep independent local state. Avoid copying a live state directory from one machine to another.
 
+### Windows Compute Node (Background Service & Tailscale Firewall)
+
+On Windows 10/11, KestrelDock automatically selects the `windows-generic` profile with the native `windows_restricted` Job Object sandbox (no Docker or Administrator elevation required for normal execution). To run `kdk serve` persistently in the background without leaving a console window open:
+
+```powershell
+# Install and start as a per-user Windows Scheduled Task (auto-detects Tailscale IPv4)
+.\scripts\windows\install-service.ps1 -Action install -NodeId allen-winpad -AllowWorkspace C:\Users\allen\workspace
+
+# Optional (run in elevated PowerShell): allow TCP 8790 strictly from Tailscale CGNAT (100.64.0.0/10)
+.\scripts\windows\install-service.ps1 -Action install -Port 8790 -ConfigureFirewall
+
+# Lifecycle management
+.\scripts\windows\install-service.ps1 -Action status
+.\scripts\windows\install-service.ps1 -Action stop
+.\scripts\windows\install-service.ps1 -Action uninstall
+```
+
+Logs are written under `%USERPROFILE%\.kestreldock\logs\kdk-serve.log` and `kdk-serve.err.log`. Never open TCP 8790 to `0.0.0.0/0`; restrict inbound rules to `100.64.0.0/10` (Tailscale) or your private LAN subnet.
+
 ## 5. Register and Verify Nodes
 
 Register the compute node from the Hub with its node ID, private endpoint, trust zone, priority, and tags. The deployment may require a node credential; supply it through the secure mechanism supported by the installed CLI and keep it out of source-controlled YAML and shell history.

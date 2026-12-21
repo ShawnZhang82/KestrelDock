@@ -140,6 +140,7 @@ export async function runBoundedSubprocess(params: {
   timeoutMs: number;
   maxOutputBytes?: number;
   signal?: AbortSignal;
+  windowsVerbatimArguments?: boolean;
 }): Promise<ProcessRunResult> {
   const start = Date.now();
   const maxBytes = params.maxOutputBytes ?? 128 * 1024;
@@ -148,6 +149,8 @@ export async function runBoundedSubprocess(params: {
       cwd: params.cwd,
       env: buildSafeSubprocessEnv(params.env ?? {}),
       detached: process.platform !== 'win32',
+      windowsHide: true,
+      ...(params.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -160,7 +163,12 @@ export async function runBoundedSubprocess(params: {
 
     const killTree = () => {
       try {
-        if (child.pid && process.platform !== 'win32') {
+        if (child.pid && process.platform === 'win32') {
+          execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
+            // best-effort process-tree kill on Windows
+          });
+          child.kill();
+        } else if (child.pid && process.platform !== 'win32') {
           process.kill(-child.pid, 'SIGKILL');
         } else {
           child.kill('SIGKILL');

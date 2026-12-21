@@ -190,9 +190,9 @@ const SystemBaseSchema = z.object({
 const ProfileSchema = z.object({
   profile: z.string().min(1),
   platform: z.object({
-    os: z.enum(['macos', 'linux', 'generic']).default('generic'),
+    os: z.enum(['macos', 'linux', 'windows', 'generic']).default('generic'),
     sandbox_provider: z
-      .enum(['macos_seatbelt', 'linux_bwrap', 'docker', 'none'])
+      .enum(['macos_seatbelt', 'linux_bwrap', 'windows_restricted', 'docker', 'none'])
       .default('none'),
     workspace_provider: z
       .enum(['git_worktree_apfs', 'git_worktree_reflink', 'git_worktree_generic'])

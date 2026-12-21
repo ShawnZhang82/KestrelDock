@@ -49,7 +49,7 @@ Useful installer options:
 - Auto-restart active `systemd` / `LaunchAgent` services (Linux/macOS): `--restart`
 - Mirror / proxy acceleration: set `KDK_GH_PROXY` (for example `KDK_GH_PROXY=https://ghfast.top/`)
 
-> **Windows note:** If you plan to run shell-based `.sh` custom tools or workflows (such as `topic-to-narrated-video`), installing inside **WSL2 (Ubuntu)** using `install.sh` gives full Linux parity.
+> **Windows note:** Native Windows hosts automatically select the `windows-generic` profile with the zero-dependency `windows_restricted` sandbox (Win32 Job Object process-tree cleanup, NTFS junction/symlink confinement, per-run isolated temp dir, and read-only workdir guard). To run `kdk serve` as a background Windows Scheduled Task with a Tailscale-scoped (`100.64.0.0/10`) firewall rule, use `scripts/windows/install-service.ps1`. If you plan to run Linux `.sh` custom tools or workflows (such as `topic-to-narrated-video`), installing inside **WSL2 (Ubuntu)** using `install.sh` gives full Linux parity.
 
 ### Option B: Direct npm install from GitHub Releases
 

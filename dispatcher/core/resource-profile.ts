@@ -30,6 +30,62 @@ export interface NodeResourceProfileSystem {
   freeMemoryBytes: number;
   availableMemoryBytes?: number | null;
   loadAverage: number[] | null;
+  cpuUtilizationPercent?: number | null;
+}
+
+interface CpuTickSnapshot {
+  idle: number;
+  total: number;
+}
+
+let lastCpuTickSnapshot: CpuTickSnapshot | null = null;
+
+export function aggregateCpuTicks(cpus: readonly os.CpuInfo[]): CpuTickSnapshot | null {
+  if (!Array.isArray(cpus) || cpus.length === 0) return null;
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    const t = cpu.times;
+    if (!t) continue;
+    const sum = t.user + t.nice + t.sys + t.idle + t.irq;
+    if (!Number.isFinite(sum) || sum < 0) continue;
+    idle += t.idle;
+    total += sum;
+  }
+  return total > 0 ? { idle, total } : null;
+}
+
+/**
+ * Non-blocking CPU utilization percentage derived from `os.cpus()` tick deltas.
+ * Works across Windows, Linux, and macOS in <1ms without spawning subprocesses.
+ */
+export function computeCpuUtilizationPercent(
+  current: CpuTickSnapshot | null,
+  previous: CpuTickSnapshot | null,
+): number | null {
+  if (!current) return null;
+  if (previous) {
+    const deltaTotal = current.total - previous.total;
+    const deltaIdle = current.idle - previous.idle;
+    if (deltaTotal > 0 && deltaIdle >= 0) {
+      const busy = Math.max(0, Math.min(deltaTotal, deltaTotal - deltaIdle));
+      return Math.round((busy / deltaTotal) * 1000) / 10;
+    }
+  }
+  const busy = Math.max(0, Math.min(current.total, current.total - current.idle));
+  return Math.round((busy / current.total) * 1000) / 10;
+}
+
+function sampleCpuUtilizationPercent(): number | null {
+  try {
+    const current = aggregateCpuTicks(os.cpus());
+    if (!current) return null;
+    const pct = computeCpuUtilizationPercent(current, lastCpuTickSnapshot);
+    lastCpuTickSnapshot = current;
+    return pct;
+  } catch {
+    return null;
+  }
 }
 
 export interface NodeResourceProfileInput {
@@ -114,6 +170,7 @@ function readSystem(): NodeResourceProfileSystem {
     availableMemoryBytes: readAvailableMemoryBytes(platform, freeMemoryBytes),
     // Windows reports [0, 0, 0], which is not a meaningful load average.
     loadAverage: platform === 'win32' ? null : os.loadavg(),
+    cpuUtilizationPercent: sampleCpuUtilizationPercent(),
   };
 }
 
@@ -153,6 +210,13 @@ export function buildNodeResourceProfile(
     ? loadAverage[2]! : null;
   const logicalCores = finitePositive(input.device.cpu_cores)
     ? Math.floor(input.device.cpu_cores) : null;
+  const cpuUtilizationPercent =
+    typeof system.cpuUtilizationPercent === 'number' &&
+    Number.isFinite(system.cpuUtilizationPercent) &&
+    system.cpuUtilizationPercent >= 0 &&
+    system.cpuUtilizationPercent <= 100
+      ? Math.round(system.cpuUtilizationPercent * 10) / 10
+      : null;
 
   const gpuHint = input.device.gpu_hint?.trim() || null;
   const normalizedGpuHint = gpuHint?.toLowerCase() ?? '';
@@ -169,7 +233,7 @@ export function buildNodeResourceProfile(
 
   const confidence: NodeResourceProfile['confidence'] = {
     platform: system.platform && system.arch ? 'measured' : 'partial',
-    cpu: input.device.cpu_model && logicalCores !== null && load1 !== null
+    cpu: input.device.cpu_model && logicalCores !== null && (load1 !== null || cpuUtilizationPercent !== null)
       ? 'measured' : 'partial',
     memory: totalMemoryBytes !== null && freeMemoryBytes !== null
       ? 'measured' : 'unavailable',
@@ -202,6 +266,7 @@ export function buildNodeResourceProfile(
       load_average_15m: load15,
       load_average_1m_per_core: load1 !== null && logicalCores !== null
         ? Math.round((load1 / logicalCores) * 1000) / 1000 : null,
+      ...(cpuUtilizationPercent !== null ? { utilization_percent: cpuUtilizationPercent } : {}),
     },
     memory: {
       total_bytes: totalMemoryBytes,

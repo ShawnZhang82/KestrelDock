@@ -1239,6 +1239,42 @@ async function runFsMkdir(
   };
 }
 
+export interface ShellExecInvocation {
+  command: string;
+  args: string[];
+  windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * Builds the platform-safe shell command invocation for `shell_exec`.
+ *
+ * On Windows, Node's default argument escaping inserts `\"` escapes that
+ * `cmd.exe /c` does not unescape, corrupting quoted commands such as
+ * `node -e "console.log('hi')"`. Passing `/d /s /c` with
+ * `windowsVerbatimArguments: true` makes `cmd.exe` strip only the single
+ * outermost quote pair while `chcp 65001>nul 2>nul &` forces UTF-8 console
+ * output on non-UTF-8 locales (e.g. CP936/GBK Chinese Windows).
+ */
+export function buildShellExecInvocation(
+  userCommand: string,
+  platform: NodeJS.Platform = process.platform,
+  comspec?: string,
+): ShellExecInvocation {
+  if (platform === 'win32') {
+    const shellBin = comspec?.trim() || process.env['ComSpec']?.trim() || 'cmd.exe';
+    const singleLine = userCommand.replace(/\r?\n/g, ' & ').trim();
+    return {
+      command: shellBin,
+      args: ['/d', '/s', '/c', `"chcp 65001>nul 2>nul & ${singleLine}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return {
+    command: 'bash',
+    args: ['--noprofile', '--norc', '-c', userCommand],
+  };
+}
+
 async function runShellExec(
   workdir: string,
   runId: string,
@@ -1256,16 +1292,15 @@ async function runShellExec(
   const stdin = typeof args['stdin'] === 'string' ? args['stdin'] : undefined;
   const extraEnv = sanitizeUserEnv(args['env'] as Record<string, unknown> | undefined);
 
-  const shellBin = process.platform === 'win32' ? 'cmd.exe' : 'bash';
-  const shellArgs = process.platform === 'win32'
-    ? ['/c', command]
-    : ['--noprofile', '--norc', '-c', command];
+  const invocation = buildShellExecInvocation(command);
 
   const res = await runBoundedSubprocess({
-    command: shellBin,
-    args: shellArgs,
+    command: invocation.command,
+    args: invocation.args,
     cwd,
     env: {
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
       KDK_WORKSPACE: workdir,
       KDK_ARTIFACTS_DIR: stateStore.getArtifactsDir(runId),
       ...extraEnv,
@@ -1273,6 +1308,7 @@ async function runShellExec(
     stdin,
     timeoutMs: timeoutSec * 1000,
     signal,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
 
   const combinedLog = [
@@ -1325,6 +1361,7 @@ async function runSysInfo(
   const candidates = [
     'node',
     'npm',
+    ...(process.platform === 'win32' ? ['python'] : []),
     'python3',
     'pip3',
     'git',
@@ -1343,7 +1380,25 @@ async function runSysInfo(
   await Promise.all(
     candidates.map(async (bin) => {
       const check = await execSafe(process.platform === 'win32' ? 'where' : 'which', [bin], workdir, undefined, 3000);
-      runtimes[bin] = check.ok ? check.stdout.split(/\r?\n/)[0]?.trim() || bin : null;
+      if (!check.ok) {
+        runtimes[bin] = null;
+        return;
+      }
+      const lines = check.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const validLine = lines.find((line) => {
+        if (process.platform !== 'win32') return true;
+        if (!line.toLowerCase().includes('\\microsoft\\windowsapps\\')) return true;
+        try {
+          const st = fs.lstatSync(line);
+          return st.size > 0 && !st.isSymbolicLink();
+        } catch {
+          return false;
+        }
+      });
+      runtimes[bin] = validLine ?? null;
     }),
   );
   const availableBins = Object.entries(runtimes)

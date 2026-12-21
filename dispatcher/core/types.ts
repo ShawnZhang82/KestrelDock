@@ -717,6 +717,7 @@ export interface NodeResourceProfile {
     load_average_5m: number | null;
     load_average_15m: number | null;
     load_average_1m_per_core: number | null;
+    utilization_percent?: number | null;
   };
   memory: {
     total_bytes: number | null;

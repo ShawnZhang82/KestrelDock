@@ -117,6 +117,9 @@ export function detectDeviceProfile(input: {
   if (platform === 'linux' && hasNvidia) {
     return 'linux-nvidia-vllm';
   }
+  if (platform === 'win32') {
+    return 'windows-generic';
+  }
   return 'cross-platform-llamacpp';
 }
 
