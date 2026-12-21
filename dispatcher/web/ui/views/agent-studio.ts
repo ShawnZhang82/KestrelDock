@@ -85,6 +85,7 @@ export function renderAgentStudioClientScript(): string {
       const container = document.getElementById('agentsBody');
       if (!container) return;
       container.replaceChildren();
+      const zh = state.lang === 'zh';
 
       const customAgents = (state.agentsCatalog || []).filter((a) => !String(a.id || '').startsWith('builtin:') && !String(a.id || '').startsWith('role:'));
       const allRoles = collectCanonicalRolesForAgentStudio();
@@ -100,18 +101,18 @@ export function renderAgentStudioClientScript(): string {
       // Left column: Custom Agent selector + Create/Edit form
       const leftCard = kdkEl('div', { class: 'cp-card' });
       const head = kdkEl('div', { class: 'cp-card-title' },
-        kdkEl('span', {}, state.lang === 'zh' ? '自定义 Agent 配置（热重载 + .bak 保护）' : 'Custom Agent Editor (Hot-Reload + .bak Safety)'),
+        kdkEl('span', {}, zh ? '自定义 Agent 配置（热重载 + .bak 保护）' : 'Custom Agent Editor (Hot-Reload + .bak Safety)'),
         kdkEl('button', {
           type: 'button',
           class: 'primary',
           onclick: () => selectAgentForStudio(null),
-        }, state.lang === 'zh' ? '+ 新建 Agent' : '+ New Agent'),
+        }, zh ? '+ 新建 Agent' : '+ New Agent'),
       );
       leftCard.appendChild(head);
 
-      const chipRow = kdkEl('div', { class: 'cp-chip-row', style: 'margin-bottom:10px;' });
+      const chipRow = kdkEl('div', { class: 'cp-chip-row', style: 'margin-bottom:12px;' });
       if (customAgents.length === 0) {
-        chipRow.appendChild(kdkEl('span', { class: 'run-id' }, state.lang === 'zh' ? '暂无自定义 Agent，填写下方表单即可创建。' : 'No custom agents yet — create one below.'));
+        chipRow.appendChild(kdkEl('span', { class: 'run-id' }, zh ? '暂无自定义 Agent，填写下方表单即可创建。' : 'No custom agents yet — create one below.'));
       } else {
         for (const a of customAgents) {
           chipRow.appendChild(kdkEl('button', {
@@ -133,9 +134,9 @@ export function renderAgentStudioClientScript(): string {
       }
       const verInp = kdkEl('input', { id: 'agEdVersion', type: 'text', value: draft.version, placeholder: '1.0.0' });
       const ownerInp = kdkEl('input', { id: 'agEdOwner', type: 'text', value: draft.owner, placeholder: 'local' });
-      const descInp = kdkEl('textarea', { id: 'agEdDesc', rows: 2, placeholder: 'Agent purpose and specialization...' }, draft.description);
-      const platInp = kdkEl('input', { id: 'agEdPlatforms', type: 'text', value: draft.platforms, placeholder: 'linux,darwin (optional)' });
-      const archInp = kdkEl('input', { id: 'agEdArch', type: 'text', value: draft.architectures, placeholder: 'x64,arm64 (optional)' });
+      const descInp = kdkEl('textarea', { id: 'agEdDesc', rows: 2, placeholder: zh ? '说明该 Agent 的职责与专长...' : 'Agent purpose and specialization...' }, draft.description);
+      const platInp = kdkEl('input', { id: 'agEdPlatforms', type: 'text', value: draft.platforms, placeholder: zh ? 'linux,darwin（可选）' : 'linux,darwin (optional)' });
+      const archInp = kdkEl('input', { id: 'agEdArch', type: 'text', value: draft.architectures, placeholder: zh ? 'x64,arm64（可选）' : 'x64,arm64 (optional)' });
       const enabledChk = kdkEl('input', { id: 'agEdEnabled', type: 'checkbox', checked: draft.enabled });
 
       const buildPayload = () => {
@@ -155,18 +156,20 @@ export function renderAgentStudioClientScript(): string {
       };
 
       const form = kdkEl('div', { class: 'cp-form-stack' },
-        kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdId' }, 'Agent ID'), idInp),
-        kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdRole' }, 'Canonical Role'), roleSel),
         kdkEl('div', { class: 'cp-grid-2' },
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdVersion' }, 'Version (SemVer)'), verInp),
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdOwner' }, 'Owner'), ownerInp),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdId' }, 'Agent ID'), idInp),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdRole' }, zh ? '绑定角色' : 'Canonical Role'), roleSel),
         ),
-        kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdDesc' }, 'Description'), descInp),
         kdkEl('div', { class: 'cp-grid-2' },
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdPlatforms' }, 'Platforms'), platInp),
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdArch' }, 'Architectures'), archInp),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdVersion' }, zh ? '版本号 (SemVer)' : 'Version (SemVer)'), verInp),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdOwner' }, zh ? '负责人' : 'Owner'), ownerInp),
         ),
-        kdkEl('label', { style: 'display:flex;align-items:center;gap:8px;font-size:12px;' }, enabledChk, 'Enabled'),
+        kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdDesc' }, zh ? '职责描述' : 'Description'), descInp),
+        kdkEl('div', { class: 'cp-grid-2' },
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdPlatforms' }, zh ? '适用平台' : 'Platforms'), platInp),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdArch' }, zh ? 'CPU 架构' : 'Architectures'), archInp),
+        ),
+        kdkEl('label', { class: 'tool-check', style: 'width:fit-content;' }, enabledChk, zh ? '启用此 Agent' : 'Enabled'),
         kdkEl('div', { class: 'cp-actions' },
           kdkEl('button', {
             type: 'button',
@@ -175,7 +178,7 @@ export function renderAgentStudioClientScript(): string {
             onclick: async () => {
               const targetId = idInp.value.trim();
               if (!targetId) {
-                agentStudioState.banner = { kind: 'err', text: 'Agent ID is required.' };
+                agentStudioState.banner = { kind: 'err', text: zh ? 'Agent ID 不能为空。' : 'Agent ID is required.' };
                 renderAgentStudioPanel();
                 return;
               }
@@ -186,7 +189,7 @@ export function renderAgentStudioClientScript(): string {
                   body: JSON.stringify(buildPayload()),
                 });
                 agentStudioState.selectedId = targetId;
-                agentStudioState.banner = { kind: 'ok', text: 'Saved agent ' + targetId + '@' + (res.agent && res.agent.version) };
+                agentStudioState.banner = { kind: 'ok', text: (zh ? '已保存 Agent：' : 'Saved agent ') + targetId + '@' + (res.agent && res.agent.version) };
                 await fetchAgentsCatalog();
                 await loadAgentVersionsForStudio(targetId);
                 renderAgentStudioPanel();
@@ -195,16 +198,16 @@ export function renderAgentStudioClientScript(): string {
                 renderAgentStudioPanel();
               }
             },
-          }, state.lang === 'zh' ? '保存 / 原地更新 (PUT)' : 'Save / Upsert Agent'),
+          }, zh ? '保存配置' : 'Save Agent'),
           agentStudioState.selectedId && !isBuiltin
             ? kdkEl('button', {
                 type: 'button',
                 class: 'danger',
                 onclick: async () => {
-                  if (!confirm('Delete custom agent ' + agentStudioState.selectedId + '?')) return;
+                  if (!confirm(zh ? ('确认删除自定义 Agent「' + agentStudioState.selectedId + '」？') : ('Delete custom agent ' + agentStudioState.selectedId + '?'))) return;
                   try {
                     await kdkFetch('/api/agents/' + encodeURIComponent(agentStudioState.selectedId), { method: 'DELETE' });
-                    agentStudioState.banner = { kind: 'ok', text: 'Deleted agent ' + agentStudioState.selectedId };
+                    agentStudioState.banner = { kind: 'ok', text: (zh ? '已删除 Agent：' : 'Deleted agent ') + agentStudioState.selectedId };
                     agentStudioState.selectedId = '';
                     await fetchAgentsCatalog();
                     renderAgentStudioPanel();
@@ -213,7 +216,7 @@ export function renderAgentStudioClientScript(): string {
                     renderAgentStudioPanel();
                   }
                 },
-              }, state.lang === 'zh' ? '删除 Agent' : 'Delete Agent')
+              }, zh ? '删除 Agent' : 'Delete Agent')
             : null,
         ),
       );
@@ -223,30 +226,33 @@ export function renderAgentStudioClientScript(): string {
       // Right column: P11.6 Version Lifecycle & Canary Rollout
       const rightCard = kdkEl('div', { class: 'cp-card' });
       rightCard.appendChild(kdkEl('div', { class: 'cp-card-title' },
-        kdkEl('span', {}, state.lang === 'zh' ? '版本生命周期与灰度发布 (P11.6)' : 'Version Lifecycle & Canary Rollout (P11.6)'),
+        kdkEl('span', {}, zh ? '版本生命周期与灰度发布' : 'Version Lifecycle & Canary Rollout'),
       ));
       if (!agentStudioState.selectedId || isBuiltin) {
-        rightCard.appendChild(kdkEl('div', { class: 'empty' }, state.lang === 'zh' ? '选择一个自定义 Agent 查看历史版本、发布新版本、灰度或回滚。' : 'Select a custom Agent to manage immutable versions, canary rollout, and rollback.'));
+        rightCard.appendChild(kdkEl('div', { class: 'empty' }, zh ? '选择一个自定义 Agent 查看历史版本、发布新版本、灰度或回滚。' : 'Select a custom Agent to manage immutable versions, canary rollout, and rollback.'));
       } else {
         const verList = kdkEl('div', { style: 'display:grid;gap:8px;margin-bottom:12px;' });
         for (const v of agentStudioState.versions) {
+          const stateLabel = v.deprecated
+            ? (zh ? '已弃用' : 'deprecated')
+            : (v.enabled ? (zh ? '已启用' : 'enabled') : (zh ? '已停用' : 'disabled'));
           const row = kdkEl('div', { class: 'wf-stage-card' },
             kdkEl('div', { class: 'cp-card-title', style: 'margin-bottom:0;' },
               kdkEl('span', {}, v.version + ' · ' + v.role),
-              kdkEl('span', { class: 'badge ' + (v.deprecated ? 'warn' : 'ok') }, v.deprecated ? 'deprecated' : (v.enabled ? 'enabled' : 'disabled')),
+              kdkEl('span', { class: 'badge ' + (v.deprecated ? 'warn' : (v.enabled ? 'ok' : 'err')) }, stateLabel),
             ),
             kdkEl('div', { class: 'cp-actions' },
               kdkEl('button', {
                 type: 'button',
                 onclick: async () => {
-                  const reason = prompt('Activation reason:', 'dashboard-activate') || 'dashboard-activate';
+                  const reason = prompt(zh ? '请输入激活原因：' : 'Activation reason:', 'dashboard-activate') || 'dashboard-activate';
                   try {
                     await kdkFetch('/api/agents/' + encodeURIComponent(agentStudioState.selectedId) + '/activate', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ version: v.version, reason }),
                     });
-                    agentStudioState.banner = { kind: 'ok', text: 'Activated ' + agentStudioState.selectedId + '@' + v.version };
+                    agentStudioState.banner = { kind: 'ok', text: (zh ? '已激活 ' : 'Activated ') + agentStudioState.selectedId + '@' + v.version };
                     await fetchAgentsCatalog();
                     await loadAgentVersionsForStudio(agentStudioState.selectedId);
                     renderAgentStudioPanel();
@@ -255,18 +261,18 @@ export function renderAgentStudioClientScript(): string {
                     renderAgentStudioPanel();
                   }
                 },
-              }, 'Activate'),
+              }, zh ? '激活版本' : 'Activate'),
               kdkEl('button', {
                 type: 'button',
                 onclick: async () => {
-                  const reason = prompt('Rollback reason:', 'dashboard-rollback') || 'dashboard-rollback';
+                  const reason = prompt(zh ? '请输入回滚原因：' : 'Rollback reason:', 'dashboard-rollback') || 'dashboard-rollback';
                   try {
                     await kdkFetch('/api/agents/' + encodeURIComponent(agentStudioState.selectedId) + '/rollback', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ version: v.version, reason }),
                     });
-                    agentStudioState.banner = { kind: 'ok', text: 'Rolled back to ' + v.version };
+                    agentStudioState.banner = { kind: 'ok', text: (zh ? '已回滚至版本 ' : 'Rolled back to ') + v.version };
                     await fetchAgentsCatalog();
                     await loadAgentVersionsForStudio(agentStudioState.selectedId);
                     renderAgentStudioPanel();
@@ -275,7 +281,7 @@ export function renderAgentStudioClientScript(): string {
                     renderAgentStudioPanel();
                   }
                 },
-              }, 'Rollback'),
+              }, zh ? '回滚到此版' : 'Rollback'),
             ),
           );
           verList.appendChild(row);
@@ -283,11 +289,12 @@ export function renderAgentStudioClientScript(): string {
         rightCard.appendChild(verList);
 
         // Register new immutable SemVer release
-        const nextVerInp = kdkEl('input', { type: 'text', placeholder: 'e.g. 1.1.0' });
+        const nextVerInp = kdkEl('input', { type: 'text', class: 'cp-inline-input', placeholder: zh ? '新版本号，如 1.1.0' : 'e.g. 1.1.0' });
         rightCard.appendChild(kdkEl('div', { class: 'cp-actions' },
           nextVerInp,
           kdkEl('button', {
             type: 'button',
+            class: 'primary',
             onclick: async () => {
               const nv = nextVerInp.value.trim();
               if (!nv) return;
@@ -297,7 +304,7 @@ export function renderAgentStudioClientScript(): string {
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ ...buildPayload(), id: agentStudioState.selectedId, version: nv }),
                 });
-                agentStudioState.banner = { kind: 'ok', text: 'Registered immutable release ' + nv };
+                agentStudioState.banner = { kind: 'ok', text: (zh ? '已注册新版本 ' : 'Registered immutable release ') + nv };
                 await loadAgentVersionsForStudio(agentStudioState.selectedId);
                 renderAgentStudioPanel();
               } catch (err) {
@@ -305,7 +312,7 @@ export function renderAgentStudioClientScript(): string {
                 renderAgentStudioPanel();
               }
             },
-          }, state.lang === 'zh' ? '注册新版本' : 'Register Release'),
+          }, zh ? '注册新版本' : 'Register Release'),
         ));
       }
       layout.appendChild(rightCard);
@@ -316,31 +323,73 @@ export function renderAgentStudioClientScript(): string {
       const container = document.getElementById('agentsBody');
       if (!container) return;
       container.replaceChildren();
+      const zh = state.lang === 'zh';
 
       const card = kdkEl('div', { class: 'cp-card' });
       card.appendChild(kdkEl('div', { class: 'cp-card-title' },
-        kdkEl('span', {}, state.lang === 'zh' ? 'Agent 路由演练沙盒 (POST /api/agents/route)' : 'Agent Route Simulator (POST /api/agents/route)'),
+        kdkEl('span', {}, zh ? 'Agent 路由演练沙盒' : 'Agent Route Simulator'),
+        kdkEl('span', { class: 'run-id' }, 'POST /api/agents/route'),
       ));
 
-      const roleInp = kdkEl('input', { id: 'simRole', type: 'text', placeholder: 'e.g. coding/reviewer (optional)' });
-      const toolsInp = kdkEl('input', { id: 'simTools', type: 'text', placeholder: 'required tools: fs_read,git_diff (optional)' });
+      const roleInp = kdkEl('input', { id: 'simRole', type: 'text', placeholder: zh ? '例如 coding/reviewer（可选）' : 'e.g. coding/reviewer (optional)' });
+      const toolsInp = kdkEl('input', { id: 'simTools', type: 'text', placeholder: zh ? '所需工具：fs_read, git_diff（可选）' : 'required tools: fs_read, git_diff (optional)' });
       const tierSel = kdkEl('select', { id: 'simTier' },
-        kdkEl('option', { value: '' }, '(any max permission tier)'),
+        kdkEl('option', { value: '' }, zh ? '（不限最高权限等级）' : '(any max permission tier)'),
         kdkEl('option', { value: 'read' }, 'read'),
         kdkEl('option', { value: 'write' }, 'write'),
         kdkEl('option', { value: 'execute' }, 'execute'),
         kdkEl('option', { value: 'deploy' }, 'deploy'),
       );
-      const outBox = kdkEl('pre', { class: 'session-transcript', style: 'min-height:120px;' },
-        agentStudioState.routeResult ? JSON.stringify(agentStudioState.routeResult, null, 2) : 'Run a route simulation to inspect selected Agent, score breakdown, and rejected candidates.',
+
+      const backendList = (typeof backendsData !== 'undefined' && backendsData && Array.isArray(backendsData.backends))
+        ? backendsData.backends
+        : [];
+      const backendSel = kdkEl('select', { id: 'simBackend' },
+        kdkEl('option', { value: '' }, zh ? '（不限后端）' : '(any backend)'),
+        ...backendList.map((b) => kdkEl('option', { value: b.name }, b.name + (b.is_local ? ' (local)' : ' (cloud)'))),
+      );
+      const modelSet = new Set();
+      if (typeof backendModelsCache !== 'undefined') {
+        for (const list of Object.values(backendModelsCache)) {
+          for (const m of (list || [])) modelSet.add(m);
+        }
+      }
+      if (typeof backendsData !== 'undefined' && backendsData && backendsData.capability_bindings) {
+        for (const cb of Object.values(backendsData.capability_bindings)) {
+          if (cb && cb.model_id) modelSet.add(cb.model_id);
+        }
+      }
+      const modelSel = kdkEl('select', { id: 'simModel' },
+        kdkEl('option', { value: '' }, zh ? '（不限模型）' : '(any model)'),
+        ...Array.from(modelSet).sort().map((m) => kdkEl('option', { value: m }, m)),
+      );
+      backendSel.addEventListener('change', () => {
+        const chosen = backendSel.value;
+        const pool = chosen && typeof backendModelsCache !== 'undefined' && backendModelsCache[chosen]
+          ? backendModelsCache[chosen]
+          : Array.from(modelSet).sort();
+        const prev = modelSel.value;
+        modelSel.replaceChildren(
+          kdkEl('option', { value: '' }, zh ? '（不限模型）' : '(any model)'),
+          ...pool.map((m) => kdkEl('option', { value: m }, m)),
+        );
+        if (pool.includes(prev)) modelSel.value = prev;
+      });
+
+      const outBox = kdkEl('pre', { class: 'session-transcript', style: 'min-height:140px;' },
+        agentStudioState.routeResult
+          ? JSON.stringify(agentStudioState.routeResult, null, 2)
+          : (zh ? '点击「执行路由演练」查看选中的 Agent、评分拆解以及被排除的候选列表。' : 'Run a route simulation to inspect selected Agent, score breakdown, and rejected candidates.'),
       );
 
       card.appendChild(kdkEl('div', { class: 'cp-form-stack' },
         kdkEl('div', { class: 'cp-grid-2' },
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'simRole' }, 'Target Role'), roleInp),
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'simTier' }, 'Max Permission Tier'), tierSel),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'simRole' }, zh ? '目标角色' : 'Target Role'), roleInp),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'simTier' }, zh ? '最高权限等级' : 'Max Permission Tier'), tierSel),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'simBackend' }, zh ? '目标模型后端（可选）' : 'Backend (optional)'), backendSel),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'simModel' }, zh ? '目标模型（可选）' : 'Model ID (optional)'), modelSel),
         ),
-        kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'simTools' }, 'Required Tools (comma-separated)'), toolsInp),
+        kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'simTools' }, zh ? '必需工具（逗号分隔）' : 'Required Tools (comma-separated)'), toolsInp),
         kdkEl('div', { class: 'cp-actions' },
           kdkEl('button', {
             type: 'button',
@@ -350,6 +399,8 @@ export function renderAgentStudioClientScript(): string {
               const payload = {
                 ...(roleInp.value.trim() ? { role: roleInp.value.trim() } : {}),
                 ...(tierSel.value ? { maxPermissionTier: tierSel.value } : {}),
+                ...(backendSel.value ? { backend: backendSel.value } : {}),
+                ...(modelSel.value ? { model_id: modelSel.value } : {}),
                 ...(reqTools.length ? { requiredTools: reqTools } : {}),
               };
               try {
@@ -363,7 +414,7 @@ export function renderAgentStudioClientScript(): string {
               }
               outBox.textContent = JSON.stringify(agentStudioState.routeResult, null, 2);
             },
-          }, state.lang === 'zh' ? '执行路由演练' : 'Simulate Route'),
+          }, zh ? '执行路由演练' : 'Simulate Route'),
         ),
         outBox,
       ));

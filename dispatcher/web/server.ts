@@ -1768,8 +1768,8 @@ export class KestrelDockWebServer {
                 maxParallel: 2,
                 failurePolicy: 'stop',
                 nodes: [
-                  { id: 'scout_code', kind: 'agent', dependsOn: [], role: 'coding/scout', taskTemplate: 'Map relevant files for: {{brief}}' },
-                  { id: 'review_code', kind: 'agent', dependsOn: ['scout_code'], role: 'coding/reviewer', taskTemplate: 'Review mapped files for: {{brief}}' },
+                  { id: 'scout_code', kind: 'agent', dependsOn: [], agentId: 'coding/scout', taskPrompt: 'Map relevant files for: {{brief}}' },
+                  { id: 'review_code', kind: 'agent', dependsOn: ['scout_code'], agentId: 'coding/reviewer', taskPrompt: 'Review mapped files for: {{brief}}' },
                 ],
                 edges: [],
               },
@@ -1777,7 +1777,7 @@ export class KestrelDockWebServer {
             {
               id: 'office.approval_pipeline',
               title: 'Draft, Human Approval & Finalize',
-              description: 'Demonstrates an explicit human_approval gate between draft and release.',
+              description: 'Demonstrates an explicit approval gate between draft and release.',
               version: '1.0.0',
               definition: {
                 schemaVersion: 1,
@@ -1794,9 +1794,9 @@ export class KestrelDockWebServer {
                 maxParallel: 1,
                 failurePolicy: 'stop',
                 nodes: [
-                  { id: 'draft_outline', kind: 'agent', dependsOn: [], role: 'copywriting/drafter', taskTemplate: 'Draft outline for: {{topic}}' },
-                  { id: 'operator_gate', kind: 'human_approval', dependsOn: ['draft_outline'], approvalPrompt: 'Review draft outline before finalization.' },
-                  { id: 'finalize_doc', kind: 'agent', dependsOn: ['operator_gate'], role: 'copywriting/copy_editor', taskTemplate: 'Polish final deliverable for: {{topic}}' },
+                  { id: 'draft_outline', kind: 'agent', dependsOn: [], agentId: 'copywriting/drafter', taskPrompt: 'Draft outline for: {{topic}}' },
+                  { id: 'operator_gate', kind: 'approval', dependsOn: ['draft_outline'], approverPolicy: 'operator_manual', description: 'Review draft outline before finalization.' },
+                  { id: 'finalize_doc', kind: 'agent', dependsOn: ['operator_gate'], agentId: 'copywriting/copy_editor', taskPrompt: 'Polish final deliverable for: {{topic}}' },
                 ],
                 edges: [],
               },

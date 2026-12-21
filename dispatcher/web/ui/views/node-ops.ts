@@ -91,10 +91,13 @@ export function renderNodeControlPlaneClientScript(): string {
     }
 
     async function triggerManualUpgrade(scope) {
+      const zh = state.lang === 'zh';
       const targetTag = (nodeOpsState.releaseInfo && nodeOpsState.releaseInfo.latest_tag) || '';
-      const scopeLabel = scope === 'all' ? 'Hub + Online Nodes' : (scope === 'hub' ? 'Hub Only' : 'Online Nodes');
-      const promptText = state.lang === 'zh'
-        ? ('确认执行手动升级？\\n范围：' + scopeLabel + '\\n目标版本：' + (targetTag || '最新') + '\\n（开发节点如 mac-m5 将保持排除，Hub 升级前会自动备份 SQLite 与配置）')
+      const scopeLabel = zh
+        ? (scope === 'all' ? 'Hub + 全部在线节点' : (scope === 'hub' ? '仅本机 Hub' : '全部在线节点'))
+        : (scope === 'all' ? 'Hub + Online Nodes' : (scope === 'hub' ? 'Hub Only' : 'Online Nodes'));
+      const promptText = zh
+        ? ('确认执行手动升级？\\n范围：' + scopeLabel + '\\n目标版本：' + (targetTag || '最新') + '\\n（开发节点将保持排除，Hub 升级前会自动备份 SQLite 与配置）')
         : ('Confirm manual upgrade?\\nScope: ' + scopeLabel + '\\nTarget: ' + (targetTag || 'latest') + '\\n(Development nodes remain excluded; Hub creates an automatic pre-upgrade backup.)');
       if (!confirm(promptText)) return;
       try {
@@ -109,7 +112,7 @@ export function renderNodeControlPlaneClientScript(): string {
           }),
         });
         nodeOpsState.upgradeJob = res && res.job ? res.job : null;
-        nodeOpsState.banner = { kind: 'info', text: 'Upgrade job started: ' + (nodeOpsState.upgradeJob && nodeOpsState.upgradeJob.job_id) };
+        nodeOpsState.banner = { kind: 'info', text: (zh ? '已启动升级任务：' : 'Upgrade job started: ') + (nodeOpsState.upgradeJob && nodeOpsState.upgradeJob.job_id) };
         scheduleUpgradePollIfRunning();
         renderNodeOpsPanel();
       } catch (err) {
@@ -150,52 +153,47 @@ export function renderNodeControlPlaneClientScript(): string {
       const host = document.getElementById('nodesFleetOpsPanel');
       if (!host) return;
       host.replaceChildren();
+      const zh = state.lang === 'zh';
 
       const rep = nodeOpsState.verifyReport;
       const rel = nodeOpsState.releaseInfo;
       const strip = kdkEl('div', { class: 'fleet-summary-strip' },
-        kdkEl('strong', {}, state.lang === 'zh' ? '集群控制面' : 'Fleet Control Plane'),
+        kdkEl('strong', {}, zh ? '集群控制面' : 'Fleet Control Plane'),
         rep
           ? kdkEl('span', { class: 'badge ' + (rep.ok ? 'ok' : 'warn') },
-              'Healthy ' + rep.healthy_count + '/' + (rep.healthy_count + rep.unhealthy_count))
-          : kdkEl('span', { class: 'badge' }, 'Loading...'),
+              (zh ? '健康 ' : 'Healthy ') + rep.healthy_count + '/' + (rep.healthy_count + rep.unhealthy_count))
+          : kdkEl('span', { class: 'badge' }, zh ? '加载中...' : 'Loading...'),
         rep && rep.version_mismatches && rep.version_mismatches.length
-          ? kdkEl('span', { class: 'badge warn' }, 'Version drift: ' + rep.version_mismatches.map((m) => m.node_id + '(' + m.actual + ')').join(', '))
+          ? kdkEl('span', { class: 'badge warn' }, (zh ? '版本不一致：' : 'Version drift: ') + rep.version_mismatches.map((m) => m.node_id + '(' + m.actual + ')').join(', '))
           : (rep ? kdkEl('span', { class: 'badge ok' }, 'Hub v' + rep.hub_version) : null),
         rel && rel.update_available && rel.latest_tag
           ? kdkEl('span', { class: 'badge accent' }, 'GitHub: ' + rel.latest_tag + ' ⬆')
           : null,
         kdkEl('div', { class: 'cp-actions', style: 'margin-left:auto;' },
-          kdkEl('button', { type: 'button', onclick: () => refreshNodeOpsPanel(true) }, state.lang === 'zh' ? '全网健康巡检' : 'Verify Fleet'),
-          kdkEl('button', {
-            type: 'button',
-            class: rel && rel.update_available ? 'primary' : '',
-            onclick: () => { nodeOpsState.subTab = 'upgrade'; loadReleaseUpgradeData(true); },
-          }, state.lang === 'zh' ? '检查版本与升级' : 'Check Release & Upgrade'),
-          kdkEl('button', {
-            type: 'button',
-            onclick: () => { nodeOpsState.subTab = 'capabilities'; loadFederatedCapabilitiesForNodeOps(); },
-          }, state.lang === 'zh' ? '能力画像' : 'Capabilities'),
-          kdkEl('button', {
-            type: 'button',
-            onclick: () => { nodeOpsState.subTab = 'matcher'; renderNodeOpsPanel(); },
-          }, state.lang === 'zh' ? '路由匹配诊断' : 'Placement Matcher'),
+          kdkEl('button', { type: 'button', onclick: () => refreshNodeOpsPanel(true) }, zh ? '全网健康巡检' : 'Verify Fleet'),
+          rel && rel.update_available
+            ? kdkEl('button', {
+                type: 'button',
+                class: 'primary',
+                onclick: () => { nodeOpsState.subTab = 'upgrade'; loadReleaseUpgradeData(true); },
+              }, zh ? '升级新版本' : 'Upgrade Release')
+            : null,
         ),
       );
       host.appendChild(strip);
 
       host.appendChild(kdkRenderTabs([
-        { id: 'health', label: state.lang === 'zh' ? '健康与熔断器' : 'Health & Circuits' },
-        { id: 'upgrade', label: (state.lang === 'zh' ? '版本检查与升级' : 'Release & Upgrade') + (rel && rel.update_available ? ' ●' : '') },
-        { id: 'sync', label: state.lang === 'zh' ? 'Fleet 同步计划' : 'Fleet Sync Plan' },
-        { id: 'capabilities', label: state.lang === 'zh' ? '算力能力快照' : 'Capability Snapshots' },
-        { id: 'matcher', label: state.lang === 'zh' ? '能力匹配诊断' : 'Placement Matcher' },
+        { id: 'health', label: zh ? '健康与熔断器' : 'Health & Circuits' },
+        { id: 'upgrade', label: (zh ? '版本检查与升级' : 'Release & Upgrade') + (rel && rel.update_available ? ' ●' : '') },
+        { id: 'sync', label: zh ? '集群同步计划' : 'Fleet Sync Plan' },
+        { id: 'capabilities', label: zh ? '算力能力快照' : 'Capability Snapshots' },
+        { id: 'matcher', label: zh ? '路由匹配诊断' : 'Placement Matcher' },
       ], nodeOpsState.subTab, (next) => {
         nodeOpsState.subTab = next;
         if (next === 'upgrade') loadReleaseUpgradeData(false);
         else if (next === 'capabilities' && !nodeOpsState.federatedCaps) loadFederatedCapabilitiesForNodeOps();
         else renderNodeOpsPanel();
-      }, 'Node Control Plane Tabs'));
+      }, zh ? '节点控制面选项卡' : 'Node Control Plane Tabs'));
 
       if (nodeOpsState.banner) {
         host.appendChild(kdkBanner(nodeOpsState.banner.kind, nodeOpsState.banner.text));
@@ -203,19 +201,23 @@ export function renderNodeControlPlaneClientScript(): string {
 
       if (nodeOpsState.subTab === 'upgrade') {
         const relCard = kdkEl('div', { class: 'cp-card', style: 'margin-bottom:12px;' });
+        const relBadgeText = !rel
+          ? (zh ? '未检查' : 'Not checked')
+          : (rel.error
+              ? (zh ? '检查失败' : 'Check Failed')
+              : (rel.update_available
+                  ? ((zh ? '发现新版本：' : 'Update Available: ') + rel.latest_tag)
+                  : ((zh ? '已是最新 (v' : 'Up to Date (v') + rel.current_version + ')')));
         relCard.appendChild(kdkEl('div', { class: 'cp-card-title' },
-          kdkEl('span', {}, state.lang === 'zh' ? 'GitHub 最新版本检查与手动升级' : 'GitHub Release Checker & Manual Upgrade'),
-          rel
-            ? kdkEl('span', { class: 'badge ' + (rel.error ? 'err' : (rel.update_available ? 'accent' : 'ok')) },
-                rel.error ? 'Check Failed' : (rel.update_available ? ('Update Available: ' + rel.latest_tag) : ('Up to Date (v' + rel.current_version + ')')))
-            : kdkEl('span', { class: 'badge' }, 'Not checked'),
+          kdkEl('span', {}, zh ? 'GitHub 最新版本检查与手动升级' : 'GitHub Release Checker & Manual Upgrade'),
+          kdkEl('span', { class: 'badge ' + (!rel ? '' : (rel.error ? 'err' : (rel.update_available ? 'accent' : 'ok'))) }, relBadgeText),
         ));
 
         if (rel) {
           const kv = kdkEl('dl', { class: 'cp-kv', style: 'margin-bottom:10px;' },
-            kdkEl('dt', {}, 'Repository'), kdkEl('dd', {}, rel.repo),
-            kdkEl('dt', {}, 'Current Hub'), kdkEl('dd', {}, 'v' + rel.current_version),
-            kdkEl('dt', {}, 'Latest GitHub'), kdkEl('dd', {},
+            kdkEl('dt', {}, zh ? '代码仓库' : 'Repository'), kdkEl('dd', {}, rel.repo),
+            kdkEl('dt', {}, zh ? '当前 Hub' : 'Current Hub'), kdkEl('dd', {}, 'v' + rel.current_version),
+            kdkEl('dt', {}, zh ? 'GitHub 最新版' : 'Latest GitHub'), kdkEl('dd', {},
               rel.release_url && rel.latest_tag
                 ? kdkEl('a', { href: rel.release_url, target: '_blank', rel: 'noopener', style: 'color:var(--accent);' }, rel.latest_tag + (rel.published_at ? ' (' + rel.published_at.slice(0, 10) + ')' : ''))
                 : (rel.latest_tag || rel.error || '-'),
@@ -224,7 +226,7 @@ export function renderNodeControlPlaneClientScript(): string {
           relCard.appendChild(kv);
           if (rel.release_notes) {
             relCard.appendChild(kdkEl('details', { style: 'margin-bottom:10px;' },
-              kdkEl('summary', { style: 'cursor:pointer;font-size:12px;color:var(--muted);' }, state.lang === 'zh' ? '查看发布说明 (Release Notes)' : 'View Release Notes'),
+              kdkEl('summary', { style: 'cursor:pointer;font-size:12px;color:var(--muted);' }, zh ? '查看发布说明' : 'View Release Notes'),
               kdkEl('pre', { class: 'session-transcript' }, rel.release_notes),
             ));
           }
@@ -241,27 +243,27 @@ export function renderNodeControlPlaneClientScript(): string {
         });
         const isRunning = Boolean(nodeOpsState.upgradeJob && nodeOpsState.upgradeJob.state === 'running');
         relCard.appendChild(kdkEl('div', { class: 'cp-actions', style: 'margin-bottom:8px;' },
-          kdkEl('button', { type: 'button', onclick: () => loadReleaseUpgradeData(true) }, state.lang === 'zh' ? '刷新 GitHub 与在线节点' : 'Check GitHub & Probe Nodes'),
+          kdkEl('button', { type: 'button', onclick: () => loadReleaseUpgradeData(true) }, zh ? '刷新版本与在线节点' : 'Check GitHub & Probe Nodes'),
           kdkEl('button', {
             type: 'button',
             class: 'primary',
             disabled: isRunning,
             onclick: () => triggerManualUpgrade('nodes'),
-          }, state.lang === 'zh' ? '⬆ 升级所有在线可部署节点' : '⬆ Upgrade Online Nodes'),
+          }, zh ? '⬆ 升级所有在线节点' : '⬆ Upgrade Online Nodes'),
           kdkEl('button', {
             type: 'button',
             disabled: isRunning,
             onclick: () => triggerManualUpgrade('hub'),
-          }, state.lang === 'zh' ? '升级本机 Hub' : 'Upgrade Hub Only'),
+          }, zh ? '仅升级本机 Hub' : 'Upgrade Hub Only'),
           kdkEl('button', {
             type: 'button',
             disabled: isRunning,
             onclick: () => triggerManualUpgrade('all'),
-          }, state.lang === 'zh' ? '升级 Hub + 全网在线节点' : 'Upgrade Hub + Online Nodes'),
+          }, zh ? '升级 Hub + 全网在线节点' : 'Upgrade Hub + Online Nodes'),
         ));
-        relCard.appendChild(kdkEl('label', { style: 'display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);' },
+        relCard.appendChild(kdkEl('label', { style: 'display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;' },
           forceChk,
-          state.lang === 'zh' ? '强制重装（即使版本号一致）' : 'Force reinstall even when version already matches',
+          zh ? '强制重装（即使版本号一致）' : 'Force reinstall even when version already matches',
         ));
         host.appendChild(relCard);
 
@@ -270,17 +272,17 @@ export function renderNodeControlPlaneClientScript(): string {
           const p = nodeOpsState.upgradePlan;
           const planCard = kdkEl('div', { class: 'cp-card', style: 'margin-bottom:12px;' });
           planCard.appendChild(kdkEl('div', { class: 'cp-card-title' },
-            kdkEl('span', {}, state.lang === 'zh'
+            kdkEl('span', {}, zh
               ? ('动态在线节点探测计划（待升级 ' + p.eligible_node_count + ' / 跳过 ' + p.skipped_node_count + '）')
               : ('Dynamic Online Node Plan (' + p.eligible_node_count + ' eligible / ' + p.skipped_node_count + ' skipped)')),
-            kdkEl('span', { class: 'badge accent' }, 'Target: ' + (p.target_tag || '-')),
+            kdkEl('span', { class: 'badge accent' }, (zh ? '目标：' : 'Target: ') + (p.target_tag || '-')),
           ));
           const list = kdkEl('div', { style: 'display:grid;gap:6px;' });
           for (const n of p.nodes) {
             list.appendChild(kdkEl('div', { class: 'wf-stage-card' },
               kdkEl('div', { class: 'cp-card-title', style: 'margin-bottom:0;' },
-                kdkEl('span', {}, n.node_id + ' · ' + (n.online ? 'online' : 'offline') + ' · v' + (n.current_version || '?')),
-                kdkEl('span', { class: 'badge ' + (n.action === 'upgrade' ? 'ok' : 'warn') }, n.action === 'upgrade' ? 'UPGRADE' : ('SKIP: ' + n.reason_code)),
+                kdkEl('span', {}, n.node_id + ' · ' + (n.online ? (zh ? '在线' : 'online') : (zh ? '离线' : 'offline')) + ' · v' + (n.current_version || '?')),
+                kdkEl('span', { class: 'badge ' + (n.action === 'upgrade' ? 'ok' : 'warn') }, n.action === 'upgrade' ? (zh ? '需升级' : 'UPGRADE') : ((zh ? '跳过：' : 'SKIP: ') + n.reason_code)),
               ),
               kdkEl('div', { style: 'font-size:11.5px;color:var(--muted);' }, n.reason),
             ));
@@ -294,7 +296,7 @@ export function renderNodeControlPlaneClientScript(): string {
           const j = nodeOpsState.upgradeJob;
           const jobCard = kdkEl('div', { class: 'cp-card' });
           jobCard.appendChild(kdkEl('div', { class: 'cp-card-title' },
-            kdkEl('span', {}, 'Upgrade Job: ' + j.job_id + ' (' + (j.target_tag || '-') + ')'),
+            kdkEl('span', {}, (zh ? '升级任务：' : 'Upgrade Job: ') + j.job_id + ' (' + (j.target_tag || '-') + ')'),
             kdkEl('span', { class: 'badge ' + (j.state === 'succeeded' ? 'ok' : (j.state === 'failed' ? 'err' : 'accent')) }, j.state + (j.current_step ? ' · ' + j.current_step : '')),
           ));
           if (j.hub_result) {
@@ -318,7 +320,7 @@ export function renderNodeControlPlaneClientScript(): string {
       if (nodeOpsState.subTab === 'health') {
         const nodes = (rep && rep.nodes) || [];
         if (!nodes.length) {
-          host.appendChild(kdkEl('div', { class: 'empty' }, 'Click Verify Fleet to probe all registered nodes.'));
+          host.appendChild(kdkEl('div', { class: 'empty' }, zh ? '点击「全网健康巡检」探测所有已注册节点。' : 'Click Verify Fleet to probe all registered nodes.'));
           return;
         }
         const grid = kdkEl('div', { class: 'cp-grid-2' });
@@ -326,31 +328,31 @@ export function renderNodeControlPlaneClientScript(): string {
           grid.appendChild(kdkEl('div', { class: 'cp-card' },
             kdkEl('div', { class: 'cp-card-title' },
               kdkEl('span', {}, n.id + (n.edition ? ' [' + n.edition + ']' : '')),
-              kdkEl('span', { class: 'badge ' + (n.online ? 'ok' : 'err') }, n.online ? 'online' : 'offline'),
+              kdkEl('span', { class: 'badge ' + (n.online ? 'ok' : 'err') }, n.online ? (zh ? '在线' : 'online') : (zh ? '离线' : 'offline')),
             ),
             kdkEl('dl', { class: 'cp-kv' },
-              kdkEl('dt', {}, 'Version'), kdkEl('dd', {}, n.version || 'unknown'),
-              kdkEl('dt', {}, 'Latency'), kdkEl('dd', {}, n.latency_ms !== null && n.latency_ms !== undefined ? (n.latency_ms + ' ms') : '-'),
-              kdkEl('dt', {}, 'Trust Zone'), kdkEl('dd', {}, n.trust_zone + (n.readonly_only ? ' (readonly)' : '')),
-              kdkEl('dt', {}, 'Circuit'), kdkEl('dd', {}, n.circuit_state || 'closed'),
-              n.error ? kdkEl('dt', {}, 'Error') : null,
+              kdkEl('dt', {}, zh ? '版本' : 'Version'), kdkEl('dd', {}, n.version || (zh ? '未知' : 'unknown')),
+              kdkEl('dt', {}, zh ? '延迟' : 'Latency'), kdkEl('dd', {}, n.latency_ms !== null && n.latency_ms !== undefined ? (n.latency_ms + ' ms') : '-'),
+              kdkEl('dt', {}, zh ? '信任区' : 'Trust Zone'), kdkEl('dd', {}, n.trust_zone + (n.readonly_only ? (zh ? '（只读）' : ' (readonly)') : '')),
+              kdkEl('dt', {}, zh ? '熔断器' : 'Circuit'), kdkEl('dd', {}, n.circuit_state || 'closed'),
+              n.error ? kdkEl('dt', {}, zh ? '错误' : 'Error') : null,
               n.error ? kdkEl('dd', {}, n.error) : null,
             ),
             n.kind === 'remote'
-              ? kdkEl('div', { class: 'cp-actions', style: 'margin-top:8px;' },
+              ? kdkEl('div', { class: 'cp-actions', style: 'margin-top:10px;' },
                   kdkEl('button', {
                     type: 'button',
                     onclick: async () => {
                       try {
                         await kdkFetch('/api/nodes/' + encodeURIComponent(n.id) + '/circuit-reset', { method: 'POST' });
-                        nodeOpsState.banner = { kind: 'ok', text: 'Circuit reset to closed for ' + n.id };
+                        nodeOpsState.banner = { kind: 'ok', text: (zh ? '已复位节点熔断器：' : 'Circuit reset to closed for ') + n.id };
                         await refreshNodeOpsPanel(true);
                       } catch (err) {
                         nodeOpsState.banner = { kind: 'err', text: String(err.message || err) };
                         renderNodeOpsPanel();
                       }
                     },
-                  }, state.lang === 'zh' ? '复位熔断器并重测' : 'Reset Circuit & Re-probe'),
+                  }, zh ? '复位熔断器并重测' : 'Reset Circuit & Re-probe'),
                 )
               : null,
           ));
@@ -362,19 +364,19 @@ export function renderNodeControlPlaneClientScript(): string {
       if (nodeOpsState.subTab === 'sync') {
         const plan = nodeOpsState.syncPlan;
         if (!plan) {
-          host.appendChild(kdkEl('div', { class: 'empty' }, 'No sync plan loaded yet.'));
+          host.appendChild(kdkEl('div', { class: 'empty' }, zh ? '暂未加载同步计划。' : 'No sync plan loaded yet.'));
           return;
         }
         const card = kdkEl('div', { class: 'cp-card' },
           kdkEl('div', { class: 'cp-card-title' },
-            kdkEl('span', {}, state.lang === 'zh' ? 'Dry-Run 同步目标（默认保护开发节点）' : 'Dry-Run Rollout Plan (development nodes protected by default)'),
+            kdkEl('span', {}, zh ? '演练同步目标（默认保护开发节点）' : 'Dry-Run Rollout Plan (development nodes protected by default)'),
             kdkEl('span', { class: 'badge accent' }, 'ref: ' + plan.ref),
           ),
           kdkEl('div', { style: 'font-size:12px;margin-bottom:8px;' },
-            'Eligible targets (' + plan.targets.length + '): ' + (plan.targets.map((t) => t.node_id).join(', ') || 'none'),
+            (zh ? '可同步节点 (' : 'Eligible targets (') + plan.targets.length + '): ' + (plan.targets.map((t) => t.node_id).join(', ') || (zh ? '无' : 'none')),
           ),
           kdkEl('div', { style: 'font-size:12px;color:var(--muted);' },
-            'Skipped (' + plan.skipped.length + '): ' + (plan.skipped.map((s) => s.node_id + ' [' + s.reason_code + ']').join(', ') || 'none'),
+            (zh ? '已跳过 (' : 'Skipped (') + plan.skipped.length + '): ' + (plan.skipped.map((s) => s.node_id + ' [' + s.reason_code + ']').join(', ') || (zh ? '无' : 'none')),
           ),
         );
         host.appendChild(card);
@@ -383,30 +385,32 @@ export function renderNodeControlPlaneClientScript(): string {
 
       if (nodeOpsState.subTab === 'capabilities') {
         host.appendChild(kdkEl('pre', { class: 'session-transcript', style: 'max-height:360px;' },
-          nodeOpsState.federatedCaps ? JSON.stringify(nodeOpsState.federatedCaps, null, 2) : 'Loading federated capability snapshots...',
+          nodeOpsState.federatedCaps ? JSON.stringify(nodeOpsState.federatedCaps, null, 2) : (zh ? '正在加载集群算力能力快照...' : 'Loading federated capability snapshots...'),
         ));
         return;
       }
 
-      const keyInp = kdkEl('input', { id: 'nodeMatchKey', type: 'text', value: 'platform.os', placeholder: 'e.g. gpu.present or platform.os' });
+      const keyInp = kdkEl('input', { id: 'nodeMatchKey', type: 'text', value: 'platform.os', placeholder: zh ? '例如 gpu.present 或 platform.os' : 'e.g. gpu.present or platform.os' });
       const opSel = kdkEl('select', { id: 'nodeMatchOp' },
         kdkEl('option', { value: 'equals' }, 'equals'),
         kdkEl('option', { value: 'exists' }, 'exists'),
         kdkEl('option', { value: 'gte' }, 'gte'),
         kdkEl('option', { value: 'in' }, 'in'),
       );
-      const valInp = kdkEl('input', { id: 'nodeMatchVal', type: 'text', value: 'linux', placeholder: 'e.g. linux or true' });
+      const valInp = kdkEl('input', { id: 'nodeMatchVal', type: 'text', value: 'linux', placeholder: zh ? '例如 linux 或 true' : 'e.g. linux or true' });
       const outPre = kdkEl('pre', { class: 'session-transcript', style: 'min-height:120px;' },
-        nodeOpsState.matchResult ? JSON.stringify(nodeOpsState.matchResult, null, 2) : 'Enter a hard capability requirement and run placement match.',
+        nodeOpsState.matchResult
+          ? JSON.stringify(nodeOpsState.matchResult, null, 2)
+          : (zh ? '输入硬性能力约束条件并点击「执行节点匹配诊断」。' : 'Enter a hard capability requirement and run placement match.'),
       );
 
       host.appendChild(kdkEl('div', { class: 'cp-card' },
         kdkEl('div', { class: 'cp-form-stack' },
           kdkEl('div', { class: 'cp-grid-2' },
-            kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'nodeMatchKey' }, 'Capability Key'), keyInp),
-            kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'nodeMatchOp' }, 'Operator'), opSel),
+            kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'nodeMatchKey' }, zh ? '能力键名' : 'Capability Key'), keyInp),
+            kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'nodeMatchOp' }, zh ? '匹配运算符' : 'Operator'), opSel),
           ),
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'nodeMatchVal' }, 'Expected Value'), valInp),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'nodeMatchVal' }, zh ? '期望值' : 'Expected Value'), valInp),
           kdkEl('div', { class: 'cp-actions' },
             kdkEl('button', {
               type: 'button',
@@ -441,7 +445,7 @@ export function renderNodeControlPlaneClientScript(): string {
                 }
                 outPre.textContent = JSON.stringify(nodeOpsState.matchResult, null, 2);
               },
-            }, state.lang === 'zh' ? '执行节点匹配诊断' : 'Run Placement Match'),
+            }, zh ? '执行节点匹配诊断' : 'Run Placement Match'),
           ),
           outPre,
         ),

@@ -79,6 +79,16 @@ export function renderDashboardHtml(): string {
       --radius-lg: 12px;
       --rail-w: 232px;
       --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      /* Semantic aliases for modular views and legacy tokens */
+      --fg: var(--text);
+      --soft: var(--panel-alt);
+      --panel-bg: var(--panel-alt);
+      --surface: var(--panel);
+      --surface-2: var(--panel-alt);
+      --surface2: var(--panel-alt);
+      --success: var(--ok);
+      --warning: var(--warn);
+      --danger: var(--err);
     }
     :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
     :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
@@ -454,23 +464,38 @@ export function renderDashboardHtml(): string {
     .filters {
       display: flex;
       gap: 6px;
-      padding: 10px 12px;
+      padding: 9px 10px;
       border-bottom: 1px solid var(--border);
       flex-wrap: wrap;
       align-items: center;
+    }
+    .filters select, .filters input[type="search"] {
+      flex: 1 1 115px;
+      min-width: 0;
+      min-block-size: 30px;
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    .filters button {
+      flex: 0 0 auto;
+      min-block-size: 30px;
+      padding: 4px 10px;
+      white-space: nowrap;
     }
     select, button {
       background: var(--panel-alt);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
-      padding: 5px 10px;
+      padding: 6px 11px;
+      min-block-size: 30px;
       font-size: 12px;
       font-family: inherit;
       cursor: pointer;
       transition: border-color 120ms var(--ease), background-color 120ms var(--ease);
     }
     button:hover { border-color: var(--border-strong); background: var(--hover-bg); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
     button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 1px;
@@ -482,14 +507,52 @@ export function renderDashboardHtml(): string {
     button.ok-btn { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-border); font-weight: 600; }
     button.ok-btn:hover { filter: brightness(0.96); }
 
-    .queue-fairness-panel {
-      padding: 10px 12px;
+    .queue-fairness-panel,
+    .scaling-recommendations-panel {
       border-bottom: 1px solid var(--border);
-      background: var(--panel-bg);
+      background: var(--panel-alt);
+      font-size: 11px;
+    }
+    .sidebar-disclosure {
+      margin: 0;
+    }
+    .sidebar-disclosure > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 7px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      user-select: none;
+    }
+    .sidebar-disclosure > summary::-webkit-details-marker { display: none; }
+    .sidebar-disclosure > summary:hover { background: var(--hover-bg); }
+    .sidebar-disclosure-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 650;
+      color: var(--text);
+      min-width: 0;
+    }
+    .sidebar-disclosure-title::before {
+      content: "▸";
+      font-size: 10px;
+      color: var(--muted);
+      transition: transform 120ms var(--ease);
+    }
+    .sidebar-disclosure[open] > summary .sidebar-disclosure-title::before {
+      transform: rotate(90deg);
+    }
+    .sidebar-disclosure-body {
+      padding: 2px 12px 10px;
       display: flex;
       flex-direction: column;
-      gap: 7px;
-      font-size: 11px;
+      gap: 6px;
+      max-height: 220px;
+      overflow-y: auto;
     }
     .queue-fairness-title { font-size: 12px; font-weight: 700; color: var(--text); }
     .queue-fairness-meta { color: var(--muted); line-height: 1.35; }
@@ -498,17 +561,6 @@ export function renderDashboardHtml(): string {
     .queue-fairness-role { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
     .queue-fairness-counts { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
 
-    .scaling-recommendations-panel {
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel-bg);
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      font-size: 11px;
-      max-height: 300px;
-      overflow-y: auto;
-    }
     .scaling-recommendations-title { font-size: 12px; font-weight: 700; color: var(--text); }
     .scaling-recommendations-meta { color: var(--muted); line-height: 1.4; }
     .scaling-recommendation { border-top: 1px solid var(--border); padding-top: 7px; display: flex; flex-direction: column; gap: 4px; }
@@ -534,10 +586,18 @@ export function renderDashboardHtml(): string {
     }
     .task-item:hover { border-color: var(--border-strong); background: var(--panel-alt); }
     .task-item.active { border-color: var(--accent); background: var(--active-bg); }
-    .task-head {
+    .task-head, .task-row {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px;
     }
-    .run-id { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11px; color: var(--muted); }
+    .task-head strong, .task-row strong {
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px;
+    }
+    .run-id, .task-meta {
+      font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11px; color: var(--muted);
+    }
+    .task-meta {
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;
+    }
     .task-summary {
       font-size: 12px; color: var(--text-2);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px;
@@ -558,8 +618,40 @@ export function renderDashboardHtml(): string {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 12px;
+      gap: 12px 16px;
       flex-wrap: wrap;
+    }
+    .detail-header > div:first-child {
+      min-width: 0;
+      flex: 1 1 260px;
+    }
+    .detail-header strong {
+      display: block;
+      font-size: 14px;
+      font-weight: 650;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .detail-header .run-id {
+      margin-top: 2px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .nodes-detail-scroll {
+      flex: 1;
+      min-block-size: 0;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .nodes-detail-scroll #nodesDetailBody {
+      flex: none;
+      overflow: visible;
+      padding: 0;
     }
     .tabs {
       display: flex;
@@ -676,23 +768,100 @@ export function renderDashboardHtml(): string {
 
     .form-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-      gap: 10px;
-      margin-bottom: 12px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px 14px;
+      max-width: 920px;
+      margin-bottom: 14px;
     }
-    .field { display: flex; flex-direction: column; gap: 4px; }
-    .field label { font-size: 11px; color: var(--muted); font-weight: 500; }
-    input[type="text"], input[type="number"], input[type="password"], textarea {
+    @media (max-width: 720px) {
+      .form-grid { grid-template-columns: 1fr; }
+    }
+    .form-section {
+      max-width: 920px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      box-shadow: var(--shadow-xs);
+    }
+    .form-section .form-grid {
+      max-width: none;
+      margin-bottom: 0;
+    }
+    .form-section-title {
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--text);
+      margin: 0 0 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .form-check-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 14px;
+      align-items: center;
+      margin: 6px 0 14px;
+      max-width: 920px;
+    }
+    .cap-binding-row {
+      display: grid;
+      grid-template-columns: minmax(125px, 150px) minmax(140px, 0.85fr) minmax(220px, 1.5fr) minmax(92px, 0.52fr);
+      gap: 10px;
+      align-items: start;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .cap-binding-row:last-child { border-bottom: none; }
+    @media (max-width: 860px) {
+      .cap-binding-row { grid-template-columns: 1fr; }
+    }
+    .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .field-full { grid-column: 1 / -1; }
+    .field label { font-size: 11.5px; color: var(--text-2); font-weight: 500; line-height: 1.3; }
+    input[type="text"], input[type="number"], input[type="password"], input[type="search"], input[type="url"], input:not([type]), .field select, .form-grid select, textarea {
+      width: 100%;
       background: var(--panel);
       color: var(--text);
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-sm);
-      padding: 7px 9px;
+      padding: 6px 10px;
+      min-block-size: 34px;
       font-size: 12px;
       font-family: var(--sans);
     }
+    input[type="file"] {
+      width: 100%;
+      padding: 6px 9px;
+      background: var(--panel);
+      color: var(--text-2);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    input[type="checkbox"], input[type="radio"] {
+      width: auto;
+      min-block-size: auto;
+      accent-color: var(--accent);
+      margin: 0;
+      cursor: pointer;
+    }
+    input:disabled, input[readonly], select:disabled, textarea:disabled {
+      opacity: 0.72;
+      background: var(--panel-alt);
+      cursor: not-allowed;
+    }
+    textarea { min-block-size: 72px; resize: vertical; line-height: 1.48; }
     textarea.soul-editor {
       inline-size: 100%;
+      max-width: 920px;
       min-block-size: 240px;
       font-family: var(--mono);
       line-height: 1.5;
@@ -705,6 +874,7 @@ export function renderDashboardHtml(): string {
       font-size: 12px;
       border: 1px solid var(--border);
       background: var(--panel);
+      max-width: 920px;
     }
     .banner.ok { border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok); }
     .banner.err { border-color: var(--err-border); background: var(--err-bg); color: var(--err); }
@@ -724,18 +894,21 @@ export function renderDashboardHtml(): string {
     }
     .kv-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-      gap: 8px;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
       margin-bottom: 16px;
+      max-width: 980px;
     }
     .kv {
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      padding: 9px 11px;
+      padding: 10px 12px;
+      min-width: 0;
+      box-shadow: var(--shadow-xs);
     }
     .kv-label { font-size: 11px; color: var(--muted); }
-    .kv-val { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; margin-top: 3px; word-break: break-all; font-weight: 500; }
+    .kv-val { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; word-break: normal; font-weight: 500; }
 
     .artifact-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
     .artifact-pill {
@@ -762,8 +935,8 @@ export function renderDashboardHtml(): string {
       background: var(--panel); border: 1px solid var(--border-strong); color: var(--accent); cursor: pointer;
     }
     .preset-chip:hover { border-color: var(--accent); background: var(--active-bg); }
-    .mcp-bind-box { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; margin: 12px 0; }
-    .mcp-bind-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; margin-top: 8px; background: var(--panel-alt); }
+    .mcp-bind-box { max-width: 920px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 14px 16px; margin: 14px 0; box-shadow: var(--shadow-xs); }
+    .mcp-bind-card { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; margin-top: 10px; background: var(--panel-alt); }
     .mcp-bind-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
     .tool-checks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
     .tool-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-family: var(--mono); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
@@ -889,11 +1062,11 @@ export function renderDashboardHtml(): string {
   <div id="dashboardAuthGate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="dashboardAuthTitle">
     <section class="auth-card">
       <h1 id="dashboardAuthTitle">Sign in to KestrelDock</h1>
-      <p>This Dashboard is configured for remote access. Enter a Gateway-issued Bearer token to create a short-lived browser session.</p>
+      <p id="dashboardAuthLead">This Dashboard is configured for remote access. Enter a Gateway-issued Bearer token to create a short-lived browser session.</p>
       <form id="dashboardAuthForm">
-        <label for="dashboardGatewayToken">Gateway Bearer Token</label>
+        <label id="dashboardAuthTokenLabel" for="dashboardGatewayToken">Gateway Bearer Token</label>
         <input id="dashboardGatewayToken" name="token" type="password" autocomplete="current-password" maxlength="4096" required />
-        <p>The token is sent to the Gateway for verification and is not stored in browser storage. The session expires after 8 hours or immediately when its Gateway token is revoked.</p>
+        <p id="dashboardAuthNote">The token is sent to the Gateway for verification and is not stored in browser storage. The session expires after 8 hours or immediately when its Gateway token is revoked.</p>
         <button id="dashboardAuthSubmit" class="primary" type="submit">Connect</button>
         <p id="dashboardAuthError" role="alert" aria-live="polite"></p>
       </form>
@@ -1161,9 +1334,11 @@ export function renderDashboardHtml(): string {
             </div>
             <div id="nodesDetailActions" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
           </div>
-          <div id="nodesFleetOpsPanel" style="padding:12px 14px 0 14px;"></div>
-          <div class="detail-body" id="nodesDetailBody">
-            <div class="empty">Select Gateway or any compute node on the left.</div>
+          <div class="nodes-detail-scroll">
+            <div id="nodesFleetOpsPanel"></div>
+            <div class="detail-body" id="nodesDetailBody">
+              <div class="empty">Select Gateway or any compute node on the left.</div>
+            </div>
           </div>
         </section>
       </main>
@@ -1888,6 +2063,118 @@ export function renderDashboardHtml(): string {
         projRemovedFilesMsg: 'Deleted project {id} and its managed directory files',
         confirmUnregisterProj: 'Unregister project "{id}" from KestrelDock? (Local disk files will NOT be deleted.)',
         confirmDeleteProjFiles: 'PERMANENTLY delete project "{id}" AND remove its managed directory ({path}) from disk?',
+        authTitle: 'Sign in to KestrelDock',
+        authLead: 'This Dashboard is configured for remote access. Enter a Gateway-issued Bearer token to create a short-lived browser session.',
+        authTokenLabel: 'Gateway Bearer Token',
+        authNote: 'The token is sent to the Gateway for verification and is not stored in browser storage. The session expires after 8 hours or immediately when its Gateway token is revoked.',
+        authSubmit: 'Connect',
+        signOut: 'Sign out',
+        railToggleTitle: 'Toggle sidebar',
+        boolYes: 'Yes (true)',
+        boolNo: 'No (false)',
+        statusOnline: 'online',
+        statusOffline: 'offline',
+        statusEnabled: 'enabled',
+        statusDisabled: 'disabled',
+        secBasicInfo: 'Basic Information',
+        secExecutionRuntime: 'Execution & Runtime',
+        secSecurityPolicy: 'Security & Permissions',
+        secSchedulingLimits: 'Limits & Queue Scheduling',
+        secStdioTransport: 'Local Command (stdio)',
+        secHttpTransport: 'Remote Endpoint (Streamable HTTP)',
+        secConnectionAuth: 'Connection & Authentication',
+        secNetworkPolicies: 'Scheduling & Network Policies',
+        dispLocalNode: 'local (this node)',
+        dispAutoNode: 'auto (load-aware federation)',
+        dispTaskPlaceholder: 'Describe the task for the local or federated sub-agent...',
+        dispWsPlaceholder: 'Defaults to active repo / node default',
+        dispPathsPlaceholder: 'e.g. docs/brief.docx, sales.xlsx',
+        dispRequiredErr: 'Role and task description are required.',
+        gwPublicUrl: 'Public URL',
+        gwLocalProxyHint: '(local / behind Tailscale Serve or reverse proxy)',
+        gwDevice: 'Device',
+        gwHardwareProfile: 'Hardware & Profile',
+        gwAuthCardTitle: 'OAuth 2.1 & Bearer Authentication',
+        gwOAuthCardTitle: 'OAuth Clients (Client ID & Secret · Gemini Web)',
+        gwCreateClientFull: '+ Create Client (Full)',
+        gwCreateClientRo: '+ Create Client (RO)',
+        gwClientSecretHint: 'Save Client Secret now — only its SHA-256 hash is stored on disk:',
+        gwNoOAuthClients: 'No OAuth clients yet. Create one above or run "kdk client create --name gemini-web".',
+        gwCopy: 'Copy',
+        gwCopyId: 'Copy ID',
+        gwCopySecret: 'Copy Secret',
+        gwRevoke: 'Revoke',
+        gwConfirmRevoke: 'Revoke OAuth client {id}?',
+        gwRevokedToast: 'Revoked {id}',
+        gwMasterRotated: 'Master token rotated!',
+        gwClientNamePrompt: 'OAuth Client Name (e.g. gemini-web):',
+        gwClientCreated: 'OAuth Client created: {id}',
+        gwClientRoCreated: 'Read-Only OAuth Client created',
+        nodeIdUrlRequired: 'Node ID and URL are required.',
+        nodeLiveTelemetry: 'Live Telemetry',
+        nodeProfile: 'Profile',
+        nodePressure: 'Pressure',
+        nodeModelSlots: 'Model Slots',
+        nodeQueued: 'Queued',
+        nodeCapabilities: 'Capabilities',
+        nodeEnabledRoles: 'Enabled Roles',
+        nodeTzPrivate: 'private_lan (local_only allowed)',
+        nodeTzPublic: 'public_cloud (cloud_allowed only)',
+        newBackendBtn: '+ Backend',
+        openBindingsBtn: 'Bindings & Cloud',
+        backendsManagerTitle: 'Model Backends & Cloud API Keys',
+        backendsManagerSub: 'Configure local or cloud OpenAI-compatible model endpoints in ~/.kestreldock/backends.yaml without restarting.',
+        backendsEmptyList: 'No model backends configured yet.',
+        backendsEmptyEditor: 'Select a backend on the left, pick a preset, or configure Capability Bindings & Cloud Role Policy.',
+        backendLoadFailed: 'Failed to load backends: ',
+        backendAddTitle: 'Add Model Backend',
+        backendEditTitle: 'Backend: {name}',
+        backendSavedSub: 'Saved to {path} (0600, hot-reloaded).',
+        btnResetProfile: 'Reset to Profile',
+        btnDelete: 'Delete',
+        lblBackendName: 'Backend Name',
+        lblBackendDriver: 'Driver',
+        lblBackendUrl: 'Base URL',
+        lblBackendApiKey: 'API Key (blank keeps existing: {masked})',
+        lblBackendClearKey: 'Clear stored literal API key on save',
+        lblBackendApiKeyEnv: 'API Key Env Var (optional, preferred over literal key)',
+        lblBackendHealthPath: 'Health Check Path',
+        lblBackendIsLocal: 'Local / Private LAN backend (is_local)',
+        btnTestConn: 'Test Connection',
+        btnSaveBackend: 'Save Backend',
+        bindingsTitle: 'Capability Bindings & Cloud Role Policy',
+        bindingsSub: 'Map capability slots to local or cloud backends, and control whether built-in roles may use cloud APIs.',
+        bindingsAllowCloudTitle: 'Allow built-in roles to use cloud backends (cloud_allowed)',
+        bindingsAllowCloudDesc: 'Upgrades built-in coding, research, copywriting, office, and data-analysis roles to cloud_allowed so nodes without local GPUs can run agents. Screenshot inspection roles (vision_inspect) remain local_only unless explicitly overridden.',
+        bindingsSlotsTitle: 'Capability Slot Bindings',
+        btnSaveBindings: 'Save Bindings & Policy',
+        btnProbeAll: 'Probe All Backends',
+        backendLocal: 'LOCAL',
+        backendCloud: 'CLOUD',
+        backendNoKey: 'no key',
+        backendEnvSet: 'set',
+        backendEnvUnset: 'unset',
+        backendTesting: 'Testing...',
+        backendSaving: 'Saving...',
+        backendSavedOk: 'Saved & hot-reloaded!',
+        backendNameRequired: 'Backend name is required.',
+        backendModelsCount: '{count} models',
+        backendFailedPrefix: 'Failed: ',
+        btnFetchModels: 'Fetch Models',
+        fetchingModels: 'Fetching...',
+        modelsDiscoveredTitle: 'Discovered Models ({count})',
+        modelsFilterPlaceholder: 'Filter models by name...',
+        modelsQuickBind: 'Bind',
+        modelsBindOk: 'Bound {cap} -> {backend} / {model}',
+        modelsCustomOption: 'Custom model ID...',
+        modelsSelectPlaceholder: '-- Select model --',
+        modelsEmptyHint: 'No models fetched yet. Click "Test Connection" to load available models from this API key.',
+        lblReasoningMode: 'Reasoning',
+        roleOpenBindingsBtn: 'Configure Model Bindings ↗',
+        projLocalTag: 'local',
+        projTitlePlaceholderNew: 'Spring Product Launch',
+        projTitlePlaceholderAttach: '(optional, defaults to folder name)',
+        projDescPlaceholder: 'Notes, goals, or scope for this project',
         statusLabels: {
           queued: 'queued',
           preparing: 'preparing',
@@ -2335,6 +2622,118 @@ export function renderDashboardHtml(): string {
         projRemovedFilesMsg: '已删除项目 {id} 并清空托管目录文件',
         confirmUnregisterProj: '确认从 KestrelDock 移除项目「{id}」？（不会删除你磁盘上的原始文件）',
         confirmDeleteProjFiles: '确认永久删除托管项目「{id}」并清空其磁盘目录（{path}）？此操作不可撤销！',
+        authTitle: '登录 KestrelDock',
+        authLead: '当前 Dashboard 已启用远程访问。请输入 Gateway 签发的 Bearer 令牌以建立短期浏览器会话。',
+        authTokenLabel: 'Gateway Bearer 令牌',
+        authNote: '令牌仅发送到 Gateway 进行校验，不会保存在浏览器本地存储中。会话在 8 小时后过期，或在对应令牌被吊销时立即失效。',
+        authSubmit: '连接',
+        signOut: '退出登录',
+        railToggleTitle: '折叠或展开侧边栏',
+        boolYes: '是 (true)',
+        boolNo: '否 (false)',
+        statusOnline: '在线',
+        statusOffline: '离线',
+        statusEnabled: '已启用',
+        statusDisabled: '已停用',
+        secBasicInfo: '基础信息',
+        secExecutionRuntime: '执行与运行环境',
+        secSecurityPolicy: '安全与权限策略',
+        secSchedulingLimits: '限额与队列调度',
+        secStdioTransport: '本地命令传输 (stdio)',
+        secHttpTransport: '远端接口传输 (Streamable HTTP)',
+        secConnectionAuth: '连接与鉴权配置',
+        secNetworkPolicies: '调度与网络策略',
+        dispLocalNode: 'local（本机节点）',
+        dispAutoNode: 'auto（按负载自动调度）',
+        dispTaskPlaceholder: '描述需要本地或集群子智能体执行的任务目标...',
+        dispWsPlaceholder: '留空则使用当前激活仓库或节点默认工作区',
+        dispPathsPlaceholder: '例如 docs/brief.docx, sales.xlsx',
+        dispRequiredErr: '请选择执行角色并填写任务目标。',
+        gwPublicUrl: '公网 / 访问地址',
+        gwLocalProxyHint: '（本机 / 经由 Tailscale Serve 或反向代理）',
+        gwDevice: '设备信息',
+        gwHardwareProfile: '硬件与配置档位',
+        gwAuthCardTitle: 'OAuth 2.1 与 Bearer 鉴权',
+        gwOAuthCardTitle: 'OAuth 客户端（Client ID & Secret · 适配 Gemini Web）',
+        gwCreateClientFull: '+ 创建完整权限客户端',
+        gwCreateClientRo: '+ 创建只读客户端',
+        gwClientSecretHint: '请立即保存 Client Secret —— 磁盘仅保存其 SHA-256 哈希：',
+        gwNoOAuthClients: '尚无 OAuth 客户端。可点击上方创建，或运行 "kdk client create --name gemini-web"。',
+        gwCopy: '复制',
+        gwCopyId: '复制 ID',
+        gwCopySecret: '复制密钥',
+        gwRevoke: '吊销',
+        gwConfirmRevoke: '确认吊销 OAuth 客户端 {id}？',
+        gwRevokedToast: '已吊销 {id}',
+        gwMasterRotated: '主令牌已轮换！',
+        gwClientNamePrompt: 'OAuth 客户端名称（如 gemini-web）：',
+        gwClientCreated: '已创建 OAuth 客户端：{id}',
+        gwClientRoCreated: '已创建只读 OAuth 客户端',
+        nodeIdUrlRequired: '节点 ID 与访问地址均为必填项。',
+        nodeLiveTelemetry: '实时遥测状态',
+        nodeProfile: '运行档位',
+        nodePressure: '资源压力',
+        nodeModelSlots: '模型槽位',
+        nodeQueued: '排队任务',
+        nodeCapabilities: '可用能力',
+        nodeEnabledRoles: '已启用角色数',
+        nodeTzPrivate: 'private_lan（允许 local_only）',
+        nodeTzPublic: 'public_cloud（仅限 cloud_allowed）',
+        newBackendBtn: '+ 添加后端',
+        openBindingsBtn: '能力绑定与云端策略',
+        backendsManagerTitle: '模型后端与云端 API Keys',
+        backendsManagerSub: '在 ~/.kestreldock/backends.yaml 中热配置本地或云端 OpenAI 兼容模型接口，无需重启服务。',
+        backendsEmptyList: '尚未配置任何模型后端。',
+        backendsEmptyEditor: '请在左侧选择模型后端、点击快速预设，或进入「能力绑定与云端策略」。',
+        backendLoadFailed: '加载模型后端失败：',
+        backendAddTitle: '添加模型后端',
+        backendEditTitle: '模型后端：{name}',
+        backendSavedSub: '已保存至 {path}（权限 0600，自动热重载）。',
+        btnResetProfile: '还原默认配置',
+        btnDelete: '删除',
+        lblBackendName: '后端名称',
+        lblBackendDriver: '驱动类型 (Driver)',
+        lblBackendUrl: '接口地址 (Base URL)',
+        lblBackendApiKey: 'API Key（留空保留现有：{masked}）',
+        lblBackendClearKey: '保存时清除已存储的明文 API Key',
+        lblBackendApiKeyEnv: 'API Key 环境变量（可选，优先于明文 Key）',
+        lblBackendHealthPath: '健康检查路径',
+        lblBackendIsLocal: '本地 / 内网私有后端 (is_local)',
+        btnTestConn: '测试连通性',
+        btnSaveBackend: '保存后端',
+        bindingsTitle: '能力槽位绑定与云端角色策略',
+        bindingsSub: '将逻辑能力槽位映射到指定本地或云端后端，并控制内置角色是否允许调用云端 API。',
+        bindingsAllowCloudTitle: '允许内置角色使用云端模型后端 (cloud_allowed)',
+        bindingsAllowCloudDesc: '将内置编程、研究、文案、办公与数据分析角色升级为 cloud_allowed，使无本地 GPU 的节点也能运行智能体。截图审查角色 (vision_inspect) 仍默认保持 local_only。',
+        bindingsSlotsTitle: '能力槽位映射',
+        btnSaveBindings: '保存绑定与策略',
+        btnProbeAll: '探测全部后端',
+        backendLocal: '本地',
+        backendCloud: '云端',
+        backendNoKey: '未配置密钥',
+        backendEnvSet: '已设置',
+        backendEnvUnset: '未设置',
+        backendTesting: '正在测试连接...',
+        backendSaving: '正在保存...',
+        backendSavedOk: '已保存并热重载！',
+        backendNameRequired: '后端名称不能为空。',
+        backendModelsCount: '{count} 个模型',
+        backendFailedPrefix: '失败：',
+        btnFetchModels: '拉取模型',
+        fetchingModels: '拉取中...',
+        modelsDiscoveredTitle: '已拉取的可用模型（{count}）',
+        modelsFilterPlaceholder: '输入关键词筛选模型...',
+        modelsQuickBind: '绑定',
+        modelsBindOk: '已绑定 {cap} -> {backend} / {model}',
+        modelsCustomOption: '自定义模型 ID...',
+        modelsSelectPlaceholder: '-- 请选择模型 --',
+        modelsEmptyHint: '尚未拉取模型列表，点击「测试连通性」即可通过当前 API Key 自动拉取可选模型。',
+        lblReasoningMode: '推理强度',
+        roleOpenBindingsBtn: '去模型页配置绑定 ↗',
+        projLocalTag: '本机',
+        projTitlePlaceholderNew: '春季产品发布',
+        projTitlePlaceholderAttach: '（可选，默认使用目录名）',
+        projDescPlaceholder: '该项目的备注、目标或工作范围说明',
       },
     };
 
@@ -2362,6 +2761,8 @@ export function renderDashboardHtml(): string {
       sseStatus: 'connecting',
       status: null,
       scalingRecommendations: null,
+      queuePanelOpen: null,
+      scalingPanelOpen: null,
       tasks: [],
       selectedRunId: null,
       selectedDetail: null,
@@ -2559,6 +2960,17 @@ export function renderDashboardHtml(): string {
       setLbl('navDomainStudioLabel', 'navDomainStudio');
       setLbl('navDomainProvidersLabel', 'navDomainProviders');
       setLbl('navDomainObservabilityLabel', 'navDomainObservability');
+      setLbl('dashboardAuthTitle', 'authTitle');
+      setLbl('dashboardAuthLead', 'authLead');
+      setLbl('dashboardAuthTokenLabel', 'authTokenLabel');
+      setLbl('dashboardAuthNote', 'authNote');
+      setLbl('dashboardAuthSubmit', 'authSubmit');
+      setLbl('dashboardSignOutBtn', 'signOut');
+      const railBtn = document.getElementById('railCollapseBtn');
+      if (railBtn) {
+        railBtn.title = t('railToggleTitle');
+        railBtn.setAttribute('aria-label', t('railToggleTitle'));
+      }
       document.getElementById('navTasksLabel').textContent = t('navTasks');
       document.getElementById('navSessionsLabel').textContent = t('navSessions');
       document.getElementById('navAgentsLabel').textContent = t('navAgents');
@@ -2582,12 +2994,21 @@ export function renderDashboardHtml(): string {
       document.getElementById('navIncidentsLabel').textContent = t('navIncidents');
       document.getElementById('incidentsTitle').textContent = t('incidentsTitleText');
       document.getElementById('incidentsSubtitle').textContent = t('incidentsSubtitleText');
+      setLbl('refreshIncidentsBtn', 'refresh');
       document.getElementById('metricsTitle').textContent = t('metricsTitleText');
       document.getElementById('metricsSubtitle').textContent = t('metricsSubtitleText');
       document.getElementById('metricsScopeBadge').textContent = t('metricsScopeLocal');
       document.getElementById('refreshMetricsBtn').textContent = t('metricsRefreshText');
       document.getElementById('storageTitle').textContent = t('storageTitleText');
       document.getElementById('storageSubtitle').textContent = t('storageSubtitleText');
+      setLbl('refreshStorageBtn', 'refresh');
+      setLbl('newBackendBtn', 'newBackendBtn');
+      setLbl('openBindingsBtn', 'openBindingsBtn');
+      setLbl('refreshBackendsBtn', 'refresh');
+      if (!backendsData) {
+        setLbl('backendEditorTitle', 'backendsManagerTitle');
+        setLbl('backendEditorSub', 'backendsManagerSub');
+      }
       document.getElementById('lblTheme').textContent = t('lblTheme');
       document.getElementById('lblLang').textContent = t('lblLang');
       document.getElementById('themeAuto').textContent = t('themeAuto');
@@ -2601,6 +3022,12 @@ export function renderDashboardHtml(): string {
       document.getElementById('lblDispProject').textContent = t('lblDispProject');
       document.getElementById('lblDispWorkspace').textContent = t('lblDispWorkspace');
       document.getElementById('lblDispPaths').textContent = t('lblDispPaths');
+      const dispTaskEl = document.getElementById('dispTask');
+      if (dispTaskEl) dispTaskEl.placeholder = t('dispTaskPlaceholder');
+      const dispWsEl = document.getElementById('dispWorkspace');
+      if (dispWsEl) dispWsEl.placeholder = t('dispWsPlaceholder');
+      const dispPathsEl = document.getElementById('dispPaths');
+      if (dispPathsEl) dispPathsEl.placeholder = t('dispPathsPlaceholder');
       document.getElementById('cancelDispatchBtn').textContent = t('btnCancel');
       document.getElementById('submitDispatchBtn').textContent = t('btnRunTask');
       document.getElementById('openGatewayBtn').textContent = t('openGatewayBtn');
@@ -2659,6 +3086,8 @@ export function renderDashboardHtml(): string {
         document.getElementById('detailTitle').textContent = t('selectTaskTitle');
         document.getElementById('detailSub').textContent = t('selectTaskSub');
       }
+      if (typeof applySessionsStaticI18n === 'function') applySessionsStaticI18n();
+      if (typeof applyWorkflowsStaticI18n === 'function') applyWorkflowsStaticI18n();
     }
 
     function setLanguage(lang) {
@@ -2685,6 +3114,23 @@ export function renderDashboardHtml(): string {
       renderProjectEditor();
       renderAgentsView();
       renderHubNodeSwitcher();
+      if (typeof renderSessionsList === 'function') renderSessionsList();
+      if (typeof renderSessionDetail === 'function') renderSessionDetail();
+      if (typeof renderWorkflowsView === 'function') renderWorkflowsView();
+      if (typeof renderNodeOpsPanel === 'function') renderNodeOpsPanel();
+      if (typeof renderBackendsList === 'function' && backendsData) {
+        renderBackendsList();
+        if (backendsSubMode === 'editor' && selectedBackendName) {
+          const found = (backendsData.backends || []).find((b) => b.name === selectedBackendName);
+          if (found) renderBackendEditor(found, false);
+          else renderBindingsEditor();
+        } else {
+          renderBindingsEditor();
+        }
+      }
+      if (state.viewMode === 'storage') renderStorage();
+      if (state.viewMode === 'metrics') renderMetricsView();
+      if (state.viewMode === 'incidents') renderIncidentsView();
     }
 
     function statusClass(s) {
@@ -2731,14 +3177,25 @@ export function renderDashboardHtml(): string {
       if (queuePanel) {
         queuePanel.replaceChildren();
         const isZh = state.lang === 'zh';
-        queuePanel.appendChild(el('div', { class: 'queue-fairness-title' },
+        const roleQueues = Array.isArray(st.scheduler.roleQueues) ? st.scheduler.roleQueues : [];
+        const activeBuckets = roleQueues.length;
+        const shouldOpen = state.queuePanelOpen !== null ? state.queuePanelOpen : activeBuckets > 0;
+        const det = el('details', { class: 'sidebar-disclosure', ...(shouldOpen ? { open: '' } : {}) });
+        det.addEventListener('toggle', () => { state.queuePanelOpen = det.open; });
+        const sum = el('summary', {});
+        sum.appendChild(el('span', { class: 'sidebar-disclosure-title queue-fairness-title' },
           isZh ? '队列公平调度' : 'Queue fairness'));
-        queuePanel.appendChild(el('div', { class: 'queue-fairness-meta' },
+        sum.appendChild(el('span', { class: 'badge ' + (activeBuckets > 0 ? 'accent' : '') },
+          activeBuckets > 0
+            ? (isZh ? (activeBuckets + ' 个活跃队列') : (activeBuckets + ' active'))
+            : (isZh ? '空闲' : 'idle')));
+        det.appendChild(sum);
+        const bodyWrap = el('div', { class: 'sidebar-disclosure-body' });
+        bodyWrap.appendChild(el('div', { class: 'queue-fairness-meta' },
           (isZh ? '策略：角色优先级 + 角色轮转 · 饥饿阈值：' : 'Policy: role priority + round-robin · Starvation threshold: ')
           + (Number.isFinite(st.scheduler.maxStarvationMs) ? Math.round(st.scheduler.maxStarvationMs / 1000) + (isZh ? ' 秒' : 's') : '—')));
-        const roleQueues = Array.isArray(st.scheduler.roleQueues) ? st.scheduler.roleQueues : [];
         if (roleQueues.length === 0) {
-          queuePanel.appendChild(el('div', { class: 'queue-fairness-meta' },
+          bodyWrap.appendChild(el('div', { class: 'queue-fairness-meta' },
             isZh ? '当前没有角色级排队或执行任务' : 'No active or queued role buckets'));
         } else {
           const roleList = el('div', { class: 'queue-fairness-list' });
@@ -2755,36 +3212,48 @@ export function renderDashboardHtml(): string {
             row.appendChild(counts);
             roleList.appendChild(row);
           }
-          queuePanel.appendChild(roleList);
+          bodyWrap.appendChild(roleList);
         }
+        det.appendChild(bodyWrap);
+        queuePanel.appendChild(det);
       }
       const scalingPanel = document.getElementById('scalingRecommendationsPanel');
       if (scalingPanel) {
         scalingPanel.replaceChildren();
         const isZh = state.lang === 'zh';
         const scaling = state.scalingRecommendations;
-        scalingPanel.appendChild(el('div', { class: 'scaling-recommendations-title' },
+        const recommendations = scaling && Array.isArray(scaling.recommendations) ? scaling.recommendations : [];
+        const shouldOpen = state.scalingPanelOpen !== null ? state.scalingPanelOpen : recommendations.length > 0;
+        const det = el('details', { class: 'sidebar-disclosure', ...(shouldOpen ? { open: '' } : {}) });
+        det.addEventListener('toggle', () => { state.scalingPanelOpen = det.open; });
+        const sum = el('summary', {});
+        sum.appendChild(el('span', { class: 'sidebar-disclosure-title scaling-recommendations-title' },
           isZh ? 'Worker 扩容建议' : 'Worker scaling recommendations'));
-        scalingPanel.appendChild(el('div', { class: 'scaling-recommendations-meta' },
+        sum.appendChild(el('span', { class: 'badge ' + (recommendations.length > 0 ? 'warn' : '') },
+          recommendations.length > 0
+            ? (isZh ? (recommendations.length + ' 条建议') : (recommendations.length + ' advice'))
+            : (isZh ? '仅建议' : 'advisory')));
+        det.appendChild(sum);
+        const bodyWrap = el('div', { class: 'sidebar-disclosure-body' });
+        bodyWrap.appendChild(el('div', { class: 'scaling-recommendations-meta' },
           isZh ? '仅提供建议 · 任何扩缩容或节点变更均需人工审批' : 'Advisory only · all scaling and node changes require manual approval'));
         if (!scaling) {
-          scalingPanel.appendChild(el('div', { class: 'scaling-recommendations-meta' },
+          bodyWrap.appendChild(el('div', { class: 'scaling-recommendations-meta' },
             isZh ? '等待集群遥测' : 'Waiting for fleet telemetry'));
         } else {
           const policy = scaling.policy || {};
           const coverage = Array.isArray(scaling.coverage?.nodes) ? scaling.coverage.nodes : [];
-          const totalSamples = coverage.reduce((sum, node) => sum + (Number(node.sample_count) || 0), 0);
+          const totalSamples = coverage.reduce((sumVal, node) => sumVal + (Number(node.sample_count) || 0), 0);
           const maxWindow = coverage.reduce((max, node) => Math.max(max, Number(node.window_ms) || 0), 0);
-          scalingPanel.appendChild(el('div', { class: 'scaling-recommendations-meta' },
+          bodyWrap.appendChild(el('div', { class: 'scaling-recommendations-meta' },
             (isZh ? '证据：' : 'Evidence: ') + totalSamples + (isZh ? ' 个样本 · 观察窗口 ' : ' samples · observation window ')
             + Math.round(maxWindow / 1000) + 's · '
             + (isZh ? '至少需要 ' : 'minimum ')
             + policy.minimum_samples + (isZh ? ' 个样本 / ' : ' samples / ')
             + Math.round((policy.minimum_window_ms || 0) / 1000) + 's'));
-          const recommendations = Array.isArray(scaling.recommendations) ? scaling.recommendations : [];
           if (recommendations.length === 0) {
             const enough = coverage.some((node) => node.quality === 'sufficient' || node.quality === 'partial');
-            scalingPanel.appendChild(el('div', { class: 'scaling-recommendations-meta' }, enough
+            bodyWrap.appendChild(el('div', { class: 'scaling-recommendations-meta' }, enough
               ? (isZh ? '当前没有达到建议阈值的持续性扩容信号' : 'No sustained scaling signals meet the recommendation threshold')
               : (isZh ? '正在收集持续性证据；样本不足时不会给出扩容建议' : 'Collecting sustained evidence; no scaling advice is issued from insufficient samples')));
           } else {
@@ -2809,10 +3278,12 @@ export function renderDashboardHtml(): string {
                 (isZh ? '预期影响：' : 'Expected impact: ') + String(recommendation.expected_impact || '—')));
               card.appendChild(el('div', { class: 'scaling-recommendation-detail' },
                 (isZh ? '建议行动：' : 'Suggested action: ') + String(recommendation.recommended_action || '—')));
-              scalingPanel.appendChild(card);
+              bodyWrap.appendChild(card);
             }
           }
         }
+        det.appendChild(bodyWrap);
+        scalingPanel.appendChild(det);
       }
 
       document.getElementById('mSandbox').textContent = st.platform.sandbox_provider;
@@ -3224,6 +3695,7 @@ export function renderDashboardHtml(): string {
       } else if (mode === 'agents') {
         fetchAgentsCatalog();
         fetchAgentRuns();
+        if (!backendsData) fetchBackends(false);
       } else if (mode === 'workflows') {
         fetchWorkflowsAll();
       } else if (mode === 'projects') {
@@ -3235,13 +3707,14 @@ export function renderDashboardHtml(): string {
         fetchMcpServers();
         fetchWorkers();
         fetchGroups();
+        if (!backendsData) fetchBackends(false);
       } else if (mode === 'mcp') {
         fetchMcpServers();
       } else if (mode === 'workers') {
         fetchWorkers();
         fetchGroups();
       } else if (mode === 'backends') {
-        fetchBackends(false);
+        fetchBackends(Object.keys(backendModelsCache).length === 0);
       } else if (mode === 'storage') {
         fetchStorage();
       } else if (mode === 'metrics') {
@@ -3317,7 +3790,7 @@ export function renderDashboardHtml(): string {
         }
         head.appendChild(badges);
         card.appendChild(head);
-        card.appendChild(el('div', { class: 'run-id' }, p.id + ' · node=' + p.node_id));
+        card.appendChild(el('div', { class: 'run-id' }, p.id + ' · ' + t('projKvNode') + ': ' + p.node_id));
         card.appendChild(el('div', { class: 'task-summary' }, p.root_path));
         list.appendChild(card);
       }
@@ -3325,10 +3798,10 @@ export function renderDashboardHtml(): string {
 
     function buildProjectNodeOptions(sel, selectedVal) {
       const localId = state.projectsData.local_node_id || 'local';
-      sel.appendChild(el('option', { value: localId }, localId + ' (local)'));
+      sel.appendChild(el('option', { value: localId }, localId + ' (' + t('projLocalTag') + ')'));
       for (const n of state.nodesData.nodes || []) {
         if (n.enabled && n.id !== localId) {
-          sel.appendChild(el('option', { value: n.id }, n.id + ' (' + (n.online ? 'online' : 'offline') + ')'));
+          sel.appendChild(el('option', { value: n.id }, n.id + ' (' + (n.online ? t('statusOnline') : t('statusOffline')) + ')'));
         }
       }
       if (selectedVal) sel.value = selectedVal;
@@ -3362,9 +3835,11 @@ export function renderDashboardHtml(): string {
         titleEl.textContent = isAttach ? t('projectAttachTitle') : t('projectCreateTitle');
         subEl.textContent = t('projectsManagerSub', { dir: defaultDir });
 
+        const sec = el('div', { class: 'form-section' });
+        sec.appendChild(el('div', { class: 'form-section-title' }, t('secBasicInfo')));
         const grid = el('div', { class: 'form-grid' });
         const mkField = (label, node, fullWidth = false) => {
-          const d = el('div', { class: 'field', ...(fullWidth ? { style: 'grid-column:1 / -1;' } : {}) });
+          const d = el('div', { class: 'field' + (fullWidth ? ' field-full' : '') });
           d.appendChild(el('label', {}, label));
           d.appendChild(node);
           grid.appendChild(d);
@@ -3381,7 +3856,7 @@ export function renderDashboardHtml(): string {
         );
         const titleInp = mkField(
           t('lblProjTitle'),
-          el('input', { type: 'text', placeholder: isAttach ? '(optional, defaults to folder name)' : 'Spring Product Launch' })
+          el('input', { type: 'text', placeholder: isAttach ? t('projTitlePlaceholderAttach') : t('projTitlePlaceholderNew') })
         );
         const idInp = mkField(
           t('lblProjId'),
@@ -3391,21 +3866,22 @@ export function renderDashboardHtml(): string {
         buildProjectNodeOptions(nodeSel);
         mkField(t('lblProjNode'), nodeSel);
 
-        const descInp = mkField(
-          t('lblDescription'),
-          el('input', { type: 'text', placeholder: 'Notes, goals, or scope for this project' }),
-          true
-        );
-
         let gitSel = null;
         if (!isAttach) {
           gitSel = el('select', {});
-          gitSel.appendChild(el('option', { value: 'false' }, 'false'));
-          gitSel.appendChild(el('option', { value: 'true' }, 'true'));
+          gitSel.appendChild(el('option', { value: 'false' }, t('boolNo')));
+          gitSel.appendChild(el('option', { value: 'true' }, t('boolYes')));
           mkField(t('lblProjGitInit'), gitSel);
         }
 
-        body.appendChild(grid);
+        const descInp = mkField(
+          t('lblDescription'),
+          el('input', { type: 'text', placeholder: t('projDescPlaceholder') }),
+          true
+        );
+
+        sec.appendChild(grid);
+        body.appendChild(sec);
 
         actionsEl.appendChild(
           el('button', {
@@ -4593,10 +5069,10 @@ export function renderDashboardHtml(): string {
           tr.appendChild(roleTd);
 
           const enTd = document.createElement('td');
-          const enPill = el('span', { class: 'incident-pill ' + (agent.effective_enabled ? 'resolved' : 'error') }, agent.effective_enabled ? 'enabled' : 'disabled');
+          const enPill = el('span', { class: 'incident-pill ' + (agent.effective_enabled ? 'resolved' : 'error') }, agent.effective_enabled ? t('statusEnabled') : t('statusDisabled'));
           enTd.appendChild(enPill);
           if (!agent.compatible) {
-            enTd.appendChild(el('div', { class: 'run-id' }, 'incompatible: ' + (agent.compatibility_reason || 'unknown')));
+            enTd.appendChild(el('div', { class: 'run-id' }, (state.lang === 'zh' ? '不兼容：' : 'incompatible: ') + (agent.compatibility_reason || 'unknown')));
           }
           tr.appendChild(enTd);
 
@@ -4611,7 +5087,10 @@ export function renderDashboardHtml(): string {
           const ver = agent.verified_runtime_readiness || {};
           verTd.appendChild(el('div', { class: 'incident-meta-label' }, t('agentsVerifiedTitle')));
           const vCls = ver.overall_status === 'verified' ? 'resolved' : ver.overall_status === 'partial' ? 'warning' : 'error';
-          verTd.appendChild(el('span', { class: 'incident-pill ' + vCls }, (ver.overall_status || 'unavailable') + (ver.verification_requested ? ' (live)' : ' (static)')));
+          const verModeLabel = ver.verification_requested
+            ? (state.lang === 'zh' ? '（实时）' : ' (live)')
+            : (state.lang === 'zh' ? '（静态）' : ' (static)');
+          verTd.appendChild(el('span', { class: 'incident-pill ' + vCls }, (ver.overall_status || 'unavailable') + verModeLabel));
           const subParts = [];
           if (ver.backend) subParts.push('backend=' + ver.backend.status);
           if (ver.worker) subParts.push('worker=' + ver.worker.status);
@@ -4679,7 +5158,7 @@ export function renderDashboardHtml(): string {
       };
       addSelectFilter('agentRunFilterStatus', t('agentsFilterStatus'), [
         { value: 'all', label: t('incidentsAll') },
-        ...['queued', 'preparing', 'running', 'validating', 'succeeded', 'failed', 'cancelled', 'timed_out'].map((s) => ({ value: s, label: s })),
+        ...['queued', 'preparing', 'running', 'validating', 'succeeded', 'failed', 'cancelled', 'timed_out'].map((s) => ({ value: s, label: tMap('statusLabels', s) })),
       ], state.agentsRunsFilters.status, (v) => { state.agentsRunsFilters.status = v; });
       addSelectFilter('agentRunFilterWindow', t('agentsFilterSince'), [
         { value: 'all', label: t('agentsSinceAll') },
@@ -4715,7 +5194,7 @@ export function renderDashboardHtml(): string {
       table.className = 'incidents-table';
       const thead = document.createElement('thead');
       const hr = document.createElement('tr');
-      ['Run', t('agentsColAgent'), t('agentsFilterStatus'), t('agentsFilterNode'), 'Turns/Tools', t('agentsStopReason')].forEach((lbl) => {
+      [state.lang === 'zh' ? '运行 ID' : 'Run', t('agentsColAgent'), t('agentsFilterStatus'), t('agentsFilterNode'), state.lang === 'zh' ? '轮次/工具' : 'Turns/Tools', t('agentsStopReason')].forEach((lbl) => {
         const th = document.createElement('th'); th.setAttribute('scope', 'col'); th.textContent = lbl; hr.appendChild(th);
       });
       thead.appendChild(hr); table.appendChild(thead);
@@ -4737,7 +5216,7 @@ export function renderDashboardHtml(): string {
         tr.appendChild(agTd);
 
         const stTd = document.createElement('td');
-        stTd.appendChild(el('span', { class: 'badge ' + statusClass(run.status) }, run.status));
+        stTd.appendChild(el('span', { class: 'badge ' + statusClass(run.status) }, tMap('statusLabels', run.status)));
         if (run.verification_outcome) {
           stTd.appendChild(el('div', { class: 'run-id' }, 'verify=' + run.verification_outcome));
         }
@@ -5226,11 +5705,11 @@ export function renderDashboardHtml(): string {
             [t('gwNodeId'), gw.node_id],
             [t('gwSessions'), String(gw.active_sessions || 0)],
             [t('gwWorkspaces'), (gw.allowed_workspaces || []).join(', ')],
-            ['Public URL', gw.public_url || '(local / behind Tailscale Serve or reverse proxy)'],
+            [t('gwPublicUrl'), gw.public_url || t('gwLocalProxyHint')],
             ...(dev
               ? [
-                  ['Device', dev.hostname + ' · ' + dev.platform + '/' + dev.arch + ' · ' + dev.cpu_cores + 'c/' + dev.memory_total_gb + 'GB'],
-                  ['Hardware & Profile', dev.gpu_hint + ' · ' + dev.detected_profile + ' (fp=' + dev.device_fingerprint + ')'],
+                  [t('gwDevice'), dev.hostname + ' · ' + dev.platform + '/' + dev.arch + ' · ' + dev.cpu_cores + 'c/' + dev.memory_total_gb + 'GB'],
+                  [t('gwHardwareProfile'), dev.gpu_hint + ' · ' + dev.detected_profile + ' (fp=' + dev.device_fingerprint + ')'],
                 ]
               : []),
           ];
@@ -5244,7 +5723,7 @@ export function renderDashboardHtml(): string {
 
           const pairCard = el('div', { class: 'card' });
           const pHead = el('div', { class: 'card-head' });
-          pHead.appendChild(el('span', { class: 'card-title' }, 'OAuth 2.1 & Bearer Auth'));
+          pHead.appendChild(el('span', { class: 'card-title' }, t('gwAuthCardTitle')));
           const btnRow = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' });
           btnRow.appendChild(
             el('button', {
@@ -5289,7 +5768,7 @@ export function renderDashboardHtml(): string {
                 if (res.ok) {
                   state.rotatedToken = await res.json();
                   renderNodesDetail();
-                  showToast('Master token rotated!', 'ok');
+                  showToast(t('gwMasterRotated'), 'ok');
                 }
               },
             }, t('gwRotateToken'))
@@ -5302,10 +5781,10 @@ export function renderDashboardHtml(): string {
             const left = el('div');
             left.appendChild(el('div', { class: 'pairing-code' }, state.activePairing.code));
             left.appendChild(
-              el('div', { class: 'run-id' }, (state.activePairing.read_only ? '[READ-ONLY] ' : '[FULL] ') + t('gwPairingHint', { at: state.activePairing.expires_at }))
+              el('div', { class: 'run-id' }, (state.activePairing.read_only ? '[RO] ' : '[FULL] ') + t('gwPairingHint', { at: state.activePairing.expires_at }))
             );
             pb.appendChild(left);
-            pb.appendChild(el('button', { onclick: () => copyText(state.activePairing.code) }, 'Copy'));
+            pb.appendChild(el('button', { onclick: () => copyText(state.activePairing.code) }, t('gwCopy')));
             pairCard.appendChild(pb);
           }
 
@@ -5315,20 +5794,20 @@ export function renderDashboardHtml(): string {
             left.appendChild(el('div', { class: 'run-id' }, t('gwNewTokenHint')));
             left.appendChild(el('div', { class: 'kv-val', style: 'margin-top:4px;' }, state.rotatedToken.master_token));
             tb.appendChild(left);
-            tb.appendChild(el('button', { onclick: () => copyText(state.rotatedToken.master_token) }, 'Copy'));
+            tb.appendChild(el('button', { onclick: () => copyText(state.rotatedToken.master_token) }, t('gwCopy')));
             pairCard.appendChild(tb);
           }
           body.appendChild(pairCard);
 
           const oauthCard = el('div', { class: 'card' });
           const oHead = el('div', { class: 'card-head' });
-          oHead.appendChild(el('span', { class: 'card-title' }, 'OAuth Clients (Client ID & Secret · Gemini Web)'));
+          oHead.appendChild(el('span', { class: 'card-title' }, t('gwOAuthCardTitle')));
           const oBtns = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' });
           oBtns.appendChild(
             el('button', {
               class: 'primary',
               onclick: async () => {
-                const name = prompt('OAuth Client Name (e.g. gemini-web):', 'gemini-web');
+                const name = prompt(t('gwClientNamePrompt'), 'gemini-web');
                 if (name === null) return;
                 const res = await fetch('/api/gateway/clients', {
                   method: 'POST',
@@ -5338,10 +5817,10 @@ export function renderDashboardHtml(): string {
                 if (res.ok) {
                   state.newOAuthClient = await res.json();
                   await fetchNodesAndGateway(false);
-                  showToast('OAuth Client created: ' + state.newOAuthClient.client_id, 'ok');
+                  showToast(t('gwClientCreated', { id: state.newOAuthClient.client_id }), 'ok');
                 }
               },
-            }, '+ Create Client (Full)')
+            }, t('gwCreateClientFull'))
           );
           oBtns.appendChild(
             el('button', {
@@ -5355,10 +5834,10 @@ export function renderDashboardHtml(): string {
                 if (res.ok) {
                   state.newOAuthClient = await res.json();
                   await fetchNodesAndGateway(false);
-                  showToast('Read-Only OAuth Client created', 'ok');
+                  showToast(t('gwClientRoCreated'), 'ok');
                 }
               },
-            }, '+ Create Client (RO)')
+            }, t('gwCreateClientRo'))
           );
           oHead.appendChild(oBtns);
           oauthCard.appendChild(oHead);
@@ -5366,13 +5845,13 @@ export function renderDashboardHtml(): string {
           if (state.newOAuthClient) {
             const nc = state.newOAuthClient;
             const box = el('div', { class: 'pairing-box', style: 'flex-direction:column;align-items:stretch;gap:6px;margin-bottom:10px;' });
-            box.appendChild(el('div', { class: 'run-id' }, 'Save Client Secret now — only its SHA-256 hash is stored on disk:'));
+            box.appendChild(el('div', { class: 'run-id' }, t('gwClientSecretHint')));
             const r1 = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;' });
             r1.appendChild(el('div', { class: 'kv-val' }, 'Client ID: ' + nc.client_id));
-            r1.appendChild(el('button', { onclick: () => copyText(nc.client_id) }, 'Copy ID'));
+            r1.appendChild(el('button', { onclick: () => copyText(nc.client_id) }, t('gwCopyId')));
             const r2 = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;' });
             r2.appendChild(el('div', { class: 'kv-val' }, 'Client Secret: ' + nc.client_secret));
-            r2.appendChild(el('button', { onclick: () => copyText(nc.client_secret) }, 'Copy Secret'));
+            r2.appendChild(el('button', { onclick: () => copyText(nc.client_secret) }, t('gwCopySecret')));
             box.appendChild(r1);
             box.appendChild(r2);
             oauthCard.appendChild(box);
@@ -5380,7 +5859,7 @@ export function renderDashboardHtml(): string {
 
           const clients = gw.oauth_clients || [];
           if (clients.length === 0) {
-            oauthCard.appendChild(el('div', { class: 'run-id' }, 'No OAuth clients yet. Create one above or run "kdk client create --name gemini-web".'));
+            oauthCard.appendChild(el('div', { class: 'run-id' }, t('gwNoOAuthClients')));
           } else {
             for (const c of clients) {
               const row = el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border);' });
@@ -5392,15 +5871,15 @@ export function renderDashboardHtml(): string {
                 el('button', {
                   class: 'danger',
                   onclick: async () => {
-                    if (!confirm('Revoke OAuth client ' + c.client_id + '?')) return;
+                    if (!confirm(t('gwConfirmRevoke', { id: c.client_id }))) return;
                     const res = await fetch('/api/gateway/clients/' + encodeURIComponent(c.client_id), { method: 'DELETE' });
                     if (res.ok) {
                       if (state.newOAuthClient && state.newOAuthClient.client_id === c.client_id) state.newOAuthClient = null;
                       await fetchNodesAndGateway(false);
-                      showToast('Revoked ' + c.client_id, 'ok');
+                      showToast(t('gwRevokedToast', { id: c.client_id }), 'ok');
                     }
                   },
-                }, 'Revoke')
+                }, t('gwRevoke'))
               );
               oauthCard.appendChild(row);
             }
@@ -5485,30 +5964,38 @@ export function renderDashboardHtml(): string {
         );
       }
 
+      const secConn = el('div', { class: 'form-section' });
+      secConn.appendChild(el('div', { class: 'form-section-title' }, t('secConnectionAuth')));
       const grid = el('div', { class: 'form-grid' });
-      const mkF = (labelText, inputEl) => {
-        const f = el('div', { class: 'field' });
+      const mkF = (parentGrid, labelText, inputEl, fullWidth = false) => {
+        const f = el('div', { class: 'field' + (fullWidth ? ' field-full' : '') });
         f.appendChild(el('label', {}, labelText));
         f.appendChild(inputEl);
-        grid.appendChild(f);
+        parentGrid.appendChild(f);
         return inputEl;
       };
-      const idInp = mkF(t('lblNodeId'), el('input', { type: 'text', value: existing ? existing.id : '', placeholder: 'gpu-vllm' }));
+      const idInp = mkF(grid, t('lblNodeId'), el('input', { type: 'text', value: existing ? existing.id : '', placeholder: 'gpu-vllm' }));
       if (!isNew) idInp.disabled = true;
-      const titleInp = mkF(t('lblNodeTitle'), el('input', { type: 'text', value: existing ? existing.title : '', placeholder: 'Linux NVIDIA GPU Box' }));
-      const urlInp = mkF(t('lblNodeUrl'), el('input', { type: 'text', value: existing ? existing.url : '', placeholder: 'https://gpu-box.tailxxxx.ts.net' }));
-      const tokenInp = mkF(t('lblNodeToken'), el('input', { type: 'text', value: '', placeholder: '\${GPU_NODE_TOKEN}' }));
-      const tzSel = el('select');
-      tzSel.appendChild(el('option', { value: 'private_lan' }, 'private_lan (local_only allowed)'));
-      tzSel.appendChild(el('option', { value: 'public_cloud' }, 'public_cloud (cloud_allowed only)'));
-      tzSel.value = existing ? existing.trust_zone : 'private_lan';
-      mkF(t('lblNodeTrustZone'), tzSel);
-      const prioInp = mkF(t('lblNodePriority'), el('input', { type: 'number', value: String(existing ? existing.priority : 10) }));
-      const wsInp = mkF(t('lblNodeWorkspace'), el('input', { type: 'text', value: existing && existing.default_workspace ? existing.default_workspace : '', placeholder: '/home/ubuntu/repos' }));
-      const tagsInp = mkF(t('lblNodeTags'), el('input', { type: 'text', value: existing && existing.tags ? existing.tags.join(', ') : '', placeholder: 'nvidia, vllm, linux' }));
-      body.appendChild(grid);
+      const titleInp = mkF(grid, t('lblNodeTitle'), el('input', { type: 'text', value: existing ? existing.title : '', placeholder: 'Linux NVIDIA GPU Box' }));
+      const urlInp = mkF(grid, t('lblNodeUrl'), el('input', { type: 'text', value: existing ? existing.url : '', placeholder: 'https://gpu-box.tailxxxx.ts.net' }), true);
+      const tokenInp = mkF(grid, t('lblNodeToken'), el('input', { type: 'text', value: '', placeholder: '\${GPU_NODE_TOKEN}' }), true);
+      secConn.appendChild(grid);
+      body.appendChild(secConn);
 
-      const chkRow = el('div', { style: 'display:flex;gap:18px;flex-wrap:wrap;margin:10px 0 14px;' });
+      const secPol = el('div', { class: 'form-section' });
+      secPol.appendChild(el('div', { class: 'form-section-title' }, t('secNetworkPolicies')));
+      const polGrid = el('div', { class: 'form-grid' });
+      const tzSel = el('select');
+      tzSel.appendChild(el('option', { value: 'private_lan' }, t('nodeTzPrivate')));
+      tzSel.appendChild(el('option', { value: 'public_cloud' }, t('nodeTzPublic')));
+      tzSel.value = existing ? existing.trust_zone : 'private_lan';
+      mkF(polGrid, t('lblNodeTrustZone'), tzSel);
+      const prioInp = mkF(polGrid, t('lblNodePriority'), el('input', { type: 'number', value: String(existing ? existing.priority : 10) }));
+      const wsInp = mkF(polGrid, t('lblNodeWorkspace'), el('input', { type: 'text', value: existing && existing.default_workspace ? existing.default_workspace : '', placeholder: '/home/ubuntu/repos' }));
+      const tagsInp = mkF(polGrid, t('lblNodeTags'), el('input', { type: 'text', value: existing && existing.tags ? existing.tags.join(', ') : '', placeholder: 'nvidia, vllm, linux' }));
+      secPol.appendChild(polGrid);
+
+      const chkRow = el('div', { class: 'form-check-row', style: 'margin-top:12px;margin-bottom:0;' });
       const roChk = el('input', { type: 'checkbox' });
       roChk.checked = Boolean(existing && existing.readonly_only);
       const roLbl = el('label', { class: 'tool-check' });
@@ -5522,7 +6009,8 @@ export function renderDashboardHtml(): string {
       lanLbl.appendChild(lanChk);
       lanLbl.appendChild(el('span', {}, t('lblNodePrivateHttp')));
       chkRow.appendChild(lanLbl);
-      body.appendChild(chkRow);
+      secPol.appendChild(chkRow);
+      body.appendChild(secPol);
 
       body.appendChild(
         el('button', {
@@ -5530,7 +6018,7 @@ export function renderDashboardHtml(): string {
           onclick: async () => {
             const nid = idInp.value.trim();
             if (!nid || !urlInp.value.trim()) {
-              state.nodesBanner = { type: 'err', text: 'Node ID and URL are required.' };
+              state.nodesBanner = { type: 'err', text: t('nodeIdUrlRequired') };
               renderNodesDetail();
               return;
             }
@@ -5567,15 +6055,15 @@ export function renderDashboardHtml(): string {
 
       if (existing && existing.info) {
         const infoCard = el('div', { class: 'card', style: 'margin-top:16px;' });
-        infoCard.appendChild(el('div', { class: 'card-title', style: 'margin-bottom:8px;' }, 'Live Telemetry'));
+        infoCard.appendChild(el('div', { class: 'card-title', style: 'margin-bottom:8px;' }, t('nodeLiveTelemetry')));
         const kv = el('div', { class: 'kv-grid', style: 'margin-bottom:0;' });
         const pairs = [
-          ['Profile', existing.info.profile],
-          ['Pressure', existing.info.pressure_level],
-          ['Model Slots', existing.info.active_model_workers + ' / ' + existing.info.effective_model_limit],
-          ['Queued', existing.info.queued_jobs + ' / ' + existing.info.max_queue_size],
-          ['Capabilities', (existing.info.capabilities || []).join(', ') || '-'],
-          ['Enabled Roles', String((existing.info.enabled_roles || []).length)],
+          [t('nodeProfile'), existing.info.profile],
+          [t('nodePressure'), tMap('pressureLabels', existing.info.pressure_level)],
+          [t('nodeModelSlots'), existing.info.active_model_workers + ' / ' + existing.info.effective_model_limit],
+          [t('nodeQueued'), existing.info.queued_jobs + ' / ' + existing.info.max_queue_size],
+          [t('nodeCapabilities'), (existing.info.capabilities || []).join(', ') || '-'],
+          [t('nodeEnabledRoles'), String((existing.info.enabled_roles || []).length)],
         ];
         for (const [k, v] of pairs) {
           const b = el('div', { class: 'kv' });
@@ -5592,13 +6080,13 @@ export function renderDashboardHtml(): string {
       const dlg = document.getElementById('dispatchDialog');
       const nodeSel = document.getElementById('dispNode');
       nodeSel.replaceChildren(
-        el('option', { value: 'local' }, 'local'),
-        el('option', { value: 'auto' }, 'auto (load-aware federation)')
+        el('option', { value: 'local' }, t('dispLocalNode')),
+        el('option', { value: 'auto' }, t('dispAutoNode'))
       );
       for (const n of state.nodesData.nodes || []) {
         if (n.enabled) {
           nodeSel.appendChild(
-            el('option', { value: n.id }, n.id + ' (' + (n.online ? 'online' : 'offline') + ')')
+            el('option', { value: n.id }, n.id + ' (' + (n.online ? t('statusOnline') : t('statusOffline')) + ')')
           );
         }
       }
@@ -5624,7 +6112,7 @@ export function renderDashboardHtml(): string {
       const workspace = document.getElementById('dispWorkspace').value.trim();
       const pathsRaw = document.getElementById('dispPaths').value.trim();
       if (!role || !task) {
-        showToast('Role and task description are required.', 'err');
+        showToast(t('dispRequiredErr'), 'err');
         return;
       }
       const btn = document.getElementById('submitDispatchBtn');
@@ -5813,72 +6301,75 @@ export function renderDashboardHtml(): string {
       titleEl.textContent = isNew ? t('workerCreateTitle') : t('workerEditTitle', { id: existing.id });
       subEl.textContent = t('mcpConfigFile') + ': ' + (state.workersData.config_path || '~/.kestreldock/workers.yaml');
 
-      const grid = el('div', { class: 'form-grid' });
-      const mkField = (label, node) => {
-        const d = el('div', { class: 'field' });
+      const mkSectionField = (parentGrid, label, node, fullWidth = false) => {
+        const d = el('div', { class: 'field' + (fullWidth ? ' field-full' : '') });
         d.appendChild(el('label', {}, label));
         d.appendChild(node);
-        grid.appendChild(d);
+        parentGrid.appendChild(d);
         return node;
       };
 
+      const secBasic = el('div', { class: 'form-section' });
+      secBasic.appendChild(el('div', { class: 'form-section-title' }, t('secBasicInfo')));
+      const basicGrid = el('div', { class: 'form-grid' });
       const idInp = el('input', { type: 'text', value: initial.id || '', placeholder: 'claude_code' });
       if (!isNew) idInp.disabled = true;
-      mkField(t('lblWorkerId'), idInp);
+      mkSectionField(basicGrid, t('lblWorkerId'), idInp);
+      const titleInp = mkSectionField(basicGrid, t('lblWorkerTitle'), el('input', { type: 'text', value: initial.title || '', placeholder: 'Claude Code' }));
+      const cmdInp = mkSectionField(basicGrid, t('lblWorkerCmd'), el('input', { type: 'text', value: initial.command || '', placeholder: 'claude' }));
+      const timeoutInp = mkSectionField(basicGrid, t('lblTimeout'), el('input', { type: 'number', min: '10', max: '3600', value: String(initial.timeout_seconds || 300) }));
+      const argsInp = mkSectionField(basicGrid, t('lblWorkerArgs'), el('input', { type: 'text', value: (initial.args || []).join(', '), placeholder: '-p, --output-format, json, {prompt}' }), true);
+      const descInp = mkSectionField(basicGrid, t('lblDescription'), el('input', { type: 'text', value: initial.description || '' }), true);
+      secBasic.appendChild(basicGrid);
+      body.appendChild(secBasic);
 
-      const titleInp = mkField(t('lblWorkerTitle'), el('input', { type: 'text', value: initial.title || '', placeholder: 'Claude Code' }));
-      const cmdInp = mkField(t('lblWorkerCmd'), el('input', { type: 'text', value: initial.command || '', placeholder: 'claude' }));
-      const argsInp = mkField(t('lblWorkerArgs'), el('input', { type: 'text', value: (initial.args || []).join(', '), placeholder: '-p, --output-format, json, {prompt}' }));
+      const secExec = el('div', { class: 'form-section' });
+      secExec.appendChild(el('div', { class: 'form-section-title' }, t('secExecutionRuntime')));
+      const execGrid = el('div', { class: 'form-grid' });
 
       const promptModeSel = el('select', {});
       promptModeSel.appendChild(el('option', { value: 'arg' }, 'arg ({prompt})'));
       promptModeSel.appendChild(el('option', { value: 'stdin' }, 'stdin'));
       promptModeSel.value = initial.prompt_mode || 'arg';
-      mkField(t('lblWorkerPromptMode'), promptModeSel);
+      mkSectionField(execGrid, t('lblWorkerPromptMode'), promptModeSel);
 
       const outputModeSel = el('select', {});
       outputModeSel.appendChild(el('option', { value: 'text' }, 'text'));
       outputModeSel.appendChild(el('option', { value: 'claude_json' }, 'claude_json'));
       outputModeSel.appendChild(el('option', { value: 'codex_jsonl' }, 'codex_jsonl'));
       outputModeSel.value = initial.output_mode || 'text';
-      mkField(t('lblWorkerOutputMode'), outputModeSel);
+      mkSectionField(execGrid, t('lblWorkerOutputMode'), outputModeSel);
 
       const netSel = el('select', {});
       netSel.appendChild(el('option', { value: 'allow_egress' }, 'allow_egress'));
       netSel.appendChild(el('option', { value: 'local_only' }, 'local_only'));
       netSel.value = initial.network_policy || 'allow_egress';
-      mkField(t('lblMcpNetwork'), netSel);
-
-      const timeoutInp = mkField(t('lblTimeout'), el('input', { type: 'number', min: '10', max: '3600', value: String(initial.timeout_seconds || 300) }));
+      mkSectionField(execGrid, t('lblMcpNetwork'), netSel);
 
       const sbSel = el('select', {});
-      sbSel.appendChild(el('option', { value: 'false' }, 'false'));
-      sbSel.appendChild(el('option', { value: 'true' }, 'true'));
+      sbSel.appendChild(el('option', { value: 'false' }, t('boolNo')));
+      sbSel.appendChild(el('option', { value: 'true' }, t('boolYes')));
       sbSel.value = String(Boolean(initial.use_os_sandbox));
-      mkField(t('lblWorkerSandbox'), sbSel);
+      mkSectionField(execGrid, t('lblWorkerSandbox'), sbSel);
 
       const fbSel = el('select', {});
-      fbSel.appendChild(el('option', { value: 'true' }, 'true'));
-      fbSel.appendChild(el('option', { value: 'false' }, 'false'));
+      fbSel.appendChild(el('option', { value: 'true' }, t('boolYes')));
+      fbSel.appendChild(el('option', { value: 'false' }, t('boolNo')));
       fbSel.value = String(initial.fallback_to_builtin !== false);
-      mkField(t('lblWorkerFallback'), fbSel);
+      mkSectionField(execGrid, t('lblWorkerFallback'), fbSel);
 
       const fbErrSel = el('select', {});
-      fbErrSel.appendChild(el('option', { value: 'false' }, 'false'));
-      fbErrSel.appendChild(el('option', { value: 'true' }, 'true'));
+      fbErrSel.appendChild(el('option', { value: 'false' }, t('boolNo')));
+      fbErrSel.appendChild(el('option', { value: 'true' }, t('boolYes')));
       fbErrSel.value = String(Boolean(initial.fallback_on_error));
-      mkField(t('lblWorkerFallbackOnError'), fbErrSel);
-
-      const descInp = mkField(t('lblDescription'), el('input', { type: 'text', value: initial.description || '' }));
+      mkSectionField(execGrid, t('lblWorkerFallbackOnError'), fbErrSel);
 
       const envTa = el('textarea', { style: 'min-height:76px;font-family:var(--mono);font-size:12px;' });
       envTa.value = formatKvLines(initial.env, '=');
-      const envWrap = el('div', { class: 'field', style: 'grid-column:1 / -1;' });
-      envWrap.appendChild(el('label', {}, t('lblMcpEnv')));
-      envWrap.appendChild(envTa);
-      grid.appendChild(envWrap);
+      mkSectionField(execGrid, t('lblMcpEnv'), envTa, true);
 
-      body.appendChild(grid);
+      secExec.appendChild(execGrid);
+      body.appendChild(secExec);
 
       actionsEl.appendChild(
         el('button', {
@@ -5971,9 +6462,9 @@ export function renderDashboardHtml(): string {
         );
 
         // P20.4: Bulk bind/unbind worker to Role Groups or individual Roles
-        const bindCard = el('div', { style: 'margin-top:16px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface2,rgba(255,255,255,0.02))' });
-        bindCard.appendChild(el('div', { style: 'font-weight:600;margin-bottom:4px' }, t('workerBindTitle')));
-        bindCard.appendChild(el('div', { class: 'muted', style: 'font-size:12px;margin-bottom:10px' }, t('workerBindHint')));
+        const bindCard = el('div', { class: 'form-section' });
+        bindCard.appendChild(el('div', { class: 'form-section-title' }, t('workerBindTitle')));
+        bindCard.appendChild(el('div', { class: 'run-id', style: 'margin-bottom:10px;' }, t('workerBindHint')));
 
         const groupsList = (state.groupsData && state.groupsData.groups) ? state.groupsData.groups : [];
         const groupChecks = [];
@@ -6197,82 +6688,75 @@ export function renderDashboardHtml(): string {
       titleEl.textContent = isNew ? t('mcpCreateTitle') : t('mcpEditTitle', { id: existing.id });
       subEl.textContent = t('mcpConfigFile') + ': ' + (state.mcpData.config_path || '~/.kestreldock/mcp_servers.yaml');
 
-      const grid = el('div', { class: 'form-grid' });
-      const mkField = (label, node) => {
-        const d = el('div', { class: 'field' });
+      const mkMcpField = (parentGrid, label, node, fullWidth = false) => {
+        const d = el('div', { class: 'field' + (fullWidth ? ' field-full' : '') });
         d.appendChild(el('label', {}, label));
         d.appendChild(node);
-        grid.appendChild(d);
+        parentGrid.appendChild(d);
         return node;
       };
 
+      const secMain = el('div', { class: 'form-section' });
+      secMain.appendChild(el('div', { class: 'form-section-title' }, t('secBasicInfo')));
+      const grid = el('div', { class: 'form-grid' });
+
       const idInp = el('input', { type: 'text', value: initial.id || '', placeholder: 'blender' });
       if (!isNew) idInp.disabled = true;
-      mkField(t('lblMcpId'), idInp);
+      mkMcpField(grid, t('lblMcpId'), idInp);
 
       const transportSel = el('select', {});
-      transportSel.appendChild(el('option', { value: 'stdio' }, 'stdio (local command)'));
-      transportSel.appendChild(el('option', { value: 'streamable_http' }, 'streamable_http (remote URL)'));
+      transportSel.appendChild(el('option', { value: 'stdio' }, state.lang === 'zh' ? 'stdio（本地命令）' : 'stdio (local command)'));
+      transportSel.appendChild(el('option', { value: 'streamable_http' }, state.lang === 'zh' ? 'streamable_http（远端 URL）' : 'streamable_http (remote URL)'));
       transportSel.value = initial.transport || 'stdio';
-      mkField(t('lblMcpTransport'), transportSel);
+      mkMcpField(grid, t('lblMcpTransport'), transportSel);
 
       const descInp = el('input', { type: 'text', value: initial.description || '' });
-      mkField(t('lblDescription'), descInp);
+      mkMcpField(grid, t('lblDescription'), descInp, true);
 
       const netSel = el('select', {});
       netSel.appendChild(el('option', { value: 'local_only' }, 'local_only'));
       netSel.appendChild(el('option', { value: 'allow_egress' }, 'allow_egress'));
       netSel.value = initial.network_policy || 'local_only';
-      mkField(t('lblMcpNetwork'), netSel);
+      mkMcpField(grid, t('lblMcpNetwork'), netSel);
 
       const concInp = el('input', { type: 'number', min: '1', max: '32', value: String(initial.max_concurrency || 2) });
-      mkField(t('lblMcpConcurrency'), concInp);
+      mkMcpField(grid, t('lblMcpConcurrency'), concInp);
 
       const timeoutInp = el('input', { type: 'number', min: '5', max: '3600', value: String(initial.tool_timeout_seconds || 180) });
-      mkField(t('lblMcpTimeout'), timeoutInp);
+      mkMcpField(grid, t('lblMcpTimeout'), timeoutInp);
 
       const ttlInp = el('input', { type: 'number', min: '10', max: '86400', value: String(initial.idle_ttl_seconds || 600) });
-      mkField(t('lblMcpIdleTtl'), ttlInp);
+      mkMcpField(grid, t('lblMcpIdleTtl'), ttlInp);
 
-      body.appendChild(grid);
+      secMain.appendChild(grid);
+      body.appendChild(secMain);
 
+      const stdioCard = el('div', { class: 'form-section' });
+      stdioCard.appendChild(el('div', { class: 'form-section-title' }, t('secStdioTransport')));
       const stdioSection = el('div', { class: 'form-grid' });
-      const mkStdio = (label, node) => {
-        const d = el('div', { class: 'field' });
-        d.appendChild(el('label', {}, label));
-        d.appendChild(node);
-        stdioSection.appendChild(d);
-        return node;
-      };
-      const cmdInp = mkStdio(t('lblMcpCommand'), el('input', { type: 'text', value: initial.command || '', placeholder: 'uvx' }));
-      const argsInp = mkStdio(t('lblMcpArgs'), el('input', { type: 'text', value: (initial.args || []).join(', '), placeholder: 'blender-mcp' }));
-      const cwdInp = mkStdio(t('lblMcpCwd'), el('input', { type: 'text', value: initial.cwd || '' }));
+      const cmdInp = mkMcpField(stdioSection, t('lblMcpCommand'), el('input', { type: 'text', value: initial.command || '', placeholder: 'uvx' }));
+      const argsInp = mkMcpField(stdioSection, t('lblMcpArgs'), el('input', { type: 'text', value: (initial.args || []).join(', '), placeholder: 'blender-mcp' }));
+      const cwdInp = mkMcpField(stdioSection, t('lblMcpCwd'), el('input', { type: 'text', value: initial.cwd || '' }), true);
       const envTa = el('textarea', { style: 'min-height:76px;font-family:var(--mono);font-size:12px;' });
       envTa.value = formatKvLines(initial.env, '=');
-      const envWrap = el('div', { class: 'field', style: 'grid-column:1 / -1;' });
-      envWrap.appendChild(el('label', {}, t('lblMcpEnv')));
-      envWrap.appendChild(envTa);
-      stdioSection.appendChild(envWrap);
-      body.appendChild(stdioSection);
+      mkMcpField(stdioSection, t('lblMcpEnv'), envTa, true);
+      stdioCard.appendChild(stdioSection);
+      body.appendChild(stdioCard);
 
+      const httpCard = el('div', { class: 'form-section' });
+      httpCard.appendChild(el('div', { class: 'form-section-title' }, t('secHttpTransport')));
       const httpSection = el('div', { class: 'form-grid' });
-      const urlWrap = el('div', { class: 'field', style: 'grid-column:1 / -1;' });
-      urlWrap.appendChild(el('label', {}, t('lblMcpUrl')));
-      const urlInp = el('input', { type: 'text', value: initial.url || '', placeholder: 'https://your-mcp-endpoint/mcp' });
-      urlWrap.appendChild(urlInp);
-      httpSection.appendChild(urlWrap);
-      const hdrWrap = el('div', { class: 'field', style: 'grid-column:1 / -1;' });
-      hdrWrap.appendChild(el('label', {}, t('lblMcpHeaders')));
+      const urlInp = mkMcpField(httpSection, t('lblMcpUrl'), el('input', { type: 'text', value: initial.url || '', placeholder: 'https://your-mcp-endpoint/mcp' }), true);
       const hdrTa = el('textarea', { style: 'min-height:76px;font-family:var(--mono);font-size:12px;' });
       hdrTa.value = formatKvLines(initial.headers, ': ');
-      hdrWrap.appendChild(hdrTa);
-      httpSection.appendChild(hdrWrap);
-      body.appendChild(httpSection);
+      mkMcpField(httpSection, t('lblMcpHeaders'), hdrTa, true);
+      httpCard.appendChild(httpSection);
+      body.appendChild(httpCard);
 
       const syncTransportVis = () => {
         const isStdio = transportSel.value === 'stdio';
-        stdioSection.style.display = isStdio ? 'grid' : 'none';
-        httpSection.style.display = isStdio ? 'none' : 'grid';
+        stdioCard.style.display = isStdio ? 'block' : 'none';
+        httpCard.style.display = isStdio ? 'none' : 'block';
       };
       transportSel.addEventListener('change', syncTransportVis);
       syncTransportVis();
@@ -6487,6 +6971,8 @@ export function renderDashboardHtml(): string {
       if (state.roleFormMode === 'new_group') {
         titleEl.textContent = t('createGroupTitle');
         subEl.textContent = t('savedIn') + ': ' + (state.groupsData.user_roles_dir || '~/.kestreldock/roles');
+        const sec = el('div', { class: 'form-section' });
+        sec.appendChild(el('div', { class: 'form-section-title' }, t('secBasicInfo')));
         const grid = el('div', { class: 'form-grid' });
 
         const fId = el('div', { class: 'field' });
@@ -6496,18 +6982,19 @@ export function renderDashboardHtml(): string {
 
         const fTitle = el('div', { class: 'field' });
         fTitle.appendChild(el('label', {}, t('lblDisplayTitle')));
-        const inpTitle = el('input', { type: 'text', id: 'ngTitle', placeholder: '市场营销 (Marketing)' });
+        const inpTitle = el('input', { type: 'text', id: 'ngTitle', placeholder: state.lang === 'zh' ? '市场营销 (Marketing)' : 'Marketing' });
         fTitle.appendChild(inpTitle);
 
-        const fDesc = el('div', { class: 'field' });
+        const fDesc = el('div', { class: 'field field-full' });
         fDesc.appendChild(el('label', {}, t('lblDescription')));
-        const inpDesc = el('input', { type: 'text', id: 'ngDesc', placeholder: 'Campaign ideas, positioning & messaging' });
+        const inpDesc = el('input', { type: 'text', id: 'ngDesc', placeholder: state.lang === 'zh' ? '描述该分组的业务范围与用途' : 'Campaign ideas, positioning & messaging' });
         fDesc.appendChild(inpDesc);
 
         grid.appendChild(fId);
         grid.appendChild(fTitle);
         grid.appendChild(fDesc);
-        body.appendChild(grid);
+        sec.appendChild(grid);
+        body.appendChild(sec);
 
         actionsEl.appendChild(
           el('button', {
@@ -6549,15 +7036,17 @@ export function renderDashboardHtml(): string {
         titleEl.textContent = isNew ? t('createRoleTitle') : role.id + ' (' + tMap('sourceLabels', role.source) + ')';
         subEl.textContent = isNew ? t('newRoleSub', { dir }) : t('editRoleSub', { dir });
 
-        const grid = el('div', { class: 'form-grid' });
-
-        const mkField = (label, inputNode) => {
-          const d = el('div', { class: 'field' });
+        const mkRoleField = (parentGrid, label, inputNode, fullWidth = false) => {
+          const d = el('div', { class: 'field' + (fullWidth ? ' field-full' : '') });
           d.appendChild(el('label', {}, label));
           d.appendChild(inputNode);
-          grid.appendChild(d);
+          parentGrid.appendChild(d);
           return inputNode;
         };
+
+        const secBasic = el('div', { class: 'form-section' });
+        secBasic.appendChild(el('div', { class: 'form-section-title' }, t('secBasicInfo')));
+        const basicGrid = el('div', { class: 'form-grid' });
 
         const groupSel = el('select', {});
         for (const g of state.groupsData.groups || []) {
@@ -6567,21 +7056,27 @@ export function renderDashboardHtml(): string {
           groupSel.value = role.group;
           groupSel.disabled = true;
         }
-        mkField(t('lblGroup'), groupSel);
+        mkRoleField(basicGrid, t('lblGroup'), groupSel);
 
         const nameInp = el('input', { type: 'text', value: role ? role.name : '', placeholder: 'script_writer' });
         if (role) nameInp.disabled = true;
-        mkField(t('lblRoleName'), nameInp);
+        mkRoleField(basicGrid, t('lblRoleName'), nameInp);
 
-        const descInp = el('input', { type: 'text', value: role ? role.description : '', placeholder: 'What this role does' });
-        mkField(t('lblDescription'), descInp);
+        const descInp = el('input', { type: 'text', value: role ? role.description : '', placeholder: state.lang === 'zh' ? '描述该角色的核心职责' : 'What this role does' });
+        mkRoleField(basicGrid, t('lblDescription'), descInp, true);
+        secBasic.appendChild(basicGrid);
+        body.appendChild(secBasic);
+
+        const secExec = el('div', { class: 'form-section' });
+        secExec.appendChild(el('div', { class: 'form-section-title' }, t('secExecutionRuntime')));
+        const execGrid = el('div', { class: 'form-grid' });
 
         const adapterSel = el('select', {});
         for (const a of ['pi_worker', 'cli_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage']) {
           adapterSel.appendChild(el('option', { value: a }, a));
         }
         adapterSel.value = role ? role.adapter : 'pi_worker';
-        mkField(t('lblAdapter'), adapterSel);
+        mkRoleField(execGrid, t('lblAdapter'), adapterSel);
 
         const workerIdSel = el('select', {});
         const extWorkers = state.workersData.workers || [];
@@ -6598,7 +7093,7 @@ export function renderDashboardHtml(): string {
         const workerIdField = el('div', { class: 'field' });
         workerIdField.appendChild(el('label', {}, t('lblRoleWorkerId')));
         workerIdField.appendChild(workerIdSel);
-        grid.appendChild(workerIdField);
+        execGrid.appendChild(workerIdField);
         const syncWorkerFieldVis = () => {
           workerIdField.style.display = adapterSel.value === 'cli_worker' ? 'flex' : 'none';
         };
@@ -6607,62 +7102,86 @@ export function renderDashboardHtml(): string {
 
         const capSel = el('select', {});
         capSel.appendChild(el('option', { value: '' }, t('capNone')));
+        const capBindings = (backendsData && backendsData.capability_bindings) || {};
         for (const c of state.groupsData.capabilities || ['general_research', 'coding_fast', 'coding_deep', 'vision_inspect']) {
-          capSel.appendChild(el('option', { value: c }, c));
+          const bnd = capBindings[c];
+          const suffix = bnd && bnd.backend && bnd.model_id ? ('  [' + bnd.backend + ' · ' + bnd.model_id + ']') : '';
+          capSel.appendChild(el('option', { value: c }, c + suffix));
         }
         capSel.value = role && role.capability ? role.capability : (isNew ? 'general_research' : '');
-        mkField(t('lblCapability'), capSel);
-
-        const policySel = el('select', {});
-        policySel.appendChild(el('option', { value: 'local_only' }, 'local_only'));
-        policySel.appendChild(el('option', { value: 'cloud_allowed' }, 'cloud_allowed'));
-        policySel.value = role ? role.data_policy : 'local_only';
-        mkField(t('lblDataPolicy'), policySel);
-
-        const sbSel = el('select', {});
-        for (const s of ['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net']) {
-          sbSel.appendChild(el('option', { value: s }, s));
-        }
-        sbSel.value = role ? role.sandbox_profile : 'readonly_local_only';
-        mkField(t('lblSandboxProfile'), sbSel);
-
-        const waSel = el('select', {});
-        for (const w of ['none', 'artifacts_only', 'workspace_direct', 'isolated_worktree']) {
-          waSel.appendChild(el('option', { value: w }, w));
-        }
-        waSel.value = role ? role.write_access : 'artifacts_only';
-        mkField(t('lblWriteAccess'), waSel);
-
-        const permissionSel = el('select', {});
-        for (const p of ['read', 'write', 'execute', 'deploy', 'admin']) {
-          permissionSel.appendChild(el('option', { value: p }, p));
-        }
-        permissionSel.value = role ? (role.permission_tier || 'read') : 'read';
-        mkField(t('lblPermissionTier'), permissionSel);
-
-        const toolsInp = el('input', { type: 'text', value: role ? (role.tools || []).join(', ') : 'read' });
-        mkField(t('lblTools'), toolsInp);
+        const capField = el('div', { class: 'field' });
+        const capLabelRow = el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px;' });
+        capLabelRow.appendChild(el('label', {}, t('lblCapability')));
+        capLabelRow.appendChild(
+          el('button', {
+            type: 'button',
+            class: 'wf-mini-btn',
+            onclick: () => {
+              backendsSubMode = 'bindings';
+              switchView('backends');
+            },
+          }, t('roleOpenBindingsBtn'))
+        );
+        capField.appendChild(capLabelRow);
+        capField.appendChild(capSel);
+        execGrid.appendChild(capField);
 
         const timeoutInp = el('input', { type: 'number', value: String(role ? role.timeout_seconds : 240) });
-        mkField(t('lblTimeout'), timeoutInp);
+        mkRoleField(execGrid, t('lblTimeout'), timeoutInp);
 
         const turnsInp = el('input', { type: 'number', value: String(role ? role.max_turns : 4) });
-        mkField(t('lblMaxTurns'), turnsInp);
+        mkRoleField(execGrid, t('lblMaxTurns'), turnsInp);
 
         const queuePriorityInp = el('input', {
           type: 'number', min: '-10', max: '10', step: '1',
           value: String(role ? (role.queue_priority ?? 0) : 0),
         });
-        mkField(t('lblQueuePriority'), queuePriorityInp);
+        mkRoleField(execGrid, t('lblQueuePriority'), queuePriorityInp);
 
         const maxConcurrentInp = el('input', {
           type: 'number', min: '1', max: '64', step: '1',
           value: role && role.max_concurrent_tasks != null ? String(role.max_concurrent_tasks) : '',
           placeholder: '—',
         });
-        mkField(t('lblMaxConcurrentTasks'), maxConcurrentInp);
+        mkRoleField(execGrid, t('lblMaxConcurrentTasks'), maxConcurrentInp);
+        secExec.appendChild(execGrid);
+        body.appendChild(secExec);
 
-        body.appendChild(grid);
+        const secSec = el('div', { class: 'form-section' });
+        secSec.appendChild(el('div', { class: 'form-section-title' }, t('secSecurityPolicy')));
+        const secGrid = el('div', { class: 'form-grid' });
+
+        const policySel = el('select', {});
+        policySel.appendChild(el('option', { value: 'local_only' }, 'local_only'));
+        policySel.appendChild(el('option', { value: 'cloud_allowed' }, 'cloud_allowed'));
+        policySel.value = role ? role.data_policy : 'local_only';
+        mkRoleField(secGrid, t('lblDataPolicy'), policySel);
+
+        const sbSel = el('select', {});
+        for (const s of ['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net']) {
+          sbSel.appendChild(el('option', { value: s }, s));
+        }
+        sbSel.value = role ? role.sandbox_profile : 'readonly_local_only';
+        mkRoleField(secGrid, t('lblSandboxProfile'), sbSel);
+
+        const waSel = el('select', {});
+        for (const w of ['none', 'artifacts_only', 'workspace_direct', 'isolated_worktree']) {
+          waSel.appendChild(el('option', { value: w }, w));
+        }
+        waSel.value = role ? role.write_access : 'artifacts_only';
+        mkRoleField(secGrid, t('lblWriteAccess'), waSel);
+
+        const permissionSel = el('select', {});
+        for (const p of ['read', 'write', 'execute', 'deploy', 'admin']) {
+          permissionSel.appendChild(el('option', { value: p }, p));
+        }
+        permissionSel.value = role ? (role.permission_tier || 'read') : 'read';
+        mkRoleField(secGrid, t('lblPermissionTier'), permissionSel);
+
+        const toolsInp = el('input', { type: 'text', value: role ? (role.tools || []).join(', ') : 'read' });
+        mkRoleField(secGrid, t('lblTools'), toolsInp, true);
+        secSec.appendChild(secGrid);
+        body.appendChild(secSec);
 
         // External MCP Tool Allowlist Picker
         const mcpBox = el('div', { class: 'mcp-bind-box' });
@@ -6739,14 +7258,14 @@ export function renderDashboardHtml(): string {
         syncMcpPolicyWarnings();
         body.appendChild(mcpBox);
 
-        const soulWrap = el('div', { class: 'field' });
-        soulWrap.appendChild(el('label', {}, t('lblSoul')));
+        const soulSec = el('div', { class: 'form-section' });
+        soulSec.appendChild(el('div', { class: 'form-section-title' }, t('lblSoul')));
         const soulTa = el('textarea', { class: 'soul-editor' });
         soulTa.value = role
           ? role.soulContent
           : '# Role: Custom Worker\\n\\nYou are a focused local sub-agent inside KestrelDock.\\n\\n## Responsibilities\\n- Complete the requested task concisely and accurately.\\n\\n## Output Expectations\\nProvide a clear Markdown report with Summary, Sections, and Notes.';
-        soulWrap.appendChild(soulTa);
-        body.appendChild(soulWrap);
+        soulSec.appendChild(soulTa);
+        body.appendChild(soulSec);
 
         actionsEl.appendChild(
           el('button', {
@@ -7107,15 +7626,50 @@ export function renderDashboardHtml(): string {
     let backendsData = null;
     let selectedBackendName = null;
     let backendsSubMode = 'bindings';
+    const backendModelsCache = {};
+    const backendModelsLoading = {};
+
+    function mergeDiscoveredModels(backendName, models) {
+      if (!backendName || !Array.isArray(models) || models.length === 0) return;
+      backendModelsCache[backendName] = Array.from(new Set(models.map((m) => String(m).trim()).filter(Boolean))).sort();
+    }
+
+    async function fetchModelsForBackend(backendName) {
+      if (!backendName || backendModelsLoading[backendName]) return backendModelsCache[backendName] || [];
+      backendModelsLoading[backendName] = true;
+      try {
+        const res = await fetch('/api/backends/' + encodeURIComponent(backendName) + '/test', { method: 'POST' });
+        const data = await res.json();
+        if (data && data.ok && Array.isArray(data.models)) {
+          mergeDiscoveredModels(backendName, data.models);
+        }
+        return backendModelsCache[backendName] || [];
+      } catch {
+        return backendModelsCache[backendName] || [];
+      } finally {
+        backendModelsLoading[backendName] = false;
+      }
+    }
 
     async function fetchBackends(probe) {
       try {
         const res = await fetch('/api/backends' + (probe ? '?probe=1' : ''));
         if (!res.ok) throw new Error('HTTP ' + res.status);
         backendsData = await res.json();
+        for (const b of (backendsData.backends || [])) {
+          if (b.health && b.health.ok && Array.isArray(b.health.models) && b.health.models.length > 0) {
+            mergeDiscoveredModels(b.name, b.health.models);
+          }
+        }
         document.getElementById('cntBackends').textContent = String((backendsData.backends || []).length);
         renderBackendPresets();
         renderBackendsList();
+        if (state.viewMode === 'roles' && state.roleFormMode === 'edit_role') {
+          renderRoleEditor();
+        }
+        if (state.viewMode === 'agents' && state.agentsSubView === 'route') {
+          renderAgentsView();
+        }
         if (backendsSubMode === 'editor' && selectedBackendName) {
           const found = (backendsData.backends || []).find((b) => b.name === selectedBackendName);
           if (found) renderBackendEditor(found, false);
@@ -7124,13 +7678,14 @@ export function renderDashboardHtml(): string {
           renderBindingsEditor();
         }
       } catch (err) {
-        document.getElementById('backendList').innerHTML = '<div class="empty">Failed to load backends: ' + esc(String(err)) + '</div>';
+        const list = document.getElementById('backendList');
+        if (list) list.replaceChildren(el('div', { class: 'empty' }, t('backendLoadFailed') + String(err)));
       }
     }
 
     function renderBackendPresets() {
       const bar = document.getElementById('backendPresetBar');
-      bar.innerHTML = '';
+      bar.replaceChildren();
       for (const p of BACKEND_PRESETS) {
         const btn = document.createElement('button');
         btn.className = 'preset-chip';
@@ -7158,220 +7713,496 @@ export function renderDashboardHtml(): string {
     function renderBackendsList() {
       const list = document.getElementById('backendList');
       const items = (backendsData && backendsData.backends) || [];
+      list.replaceChildren();
       if (!items.length) {
-        list.innerHTML = '<div class="empty">No model backends configured yet.</div>';
+        list.appendChild(el('div', { class: 'empty' }, t('backendsEmptyList')));
         return;
       }
-      list.innerHTML = '';
       for (const b of items) {
-        const card = document.createElement('div');
-        card.className = 'task-item' + (backendsSubMode === 'editor' && selectedBackendName === b.name ? ' active' : '');
-        const scopeBadge = b.is_local ? 'LOCAL' : 'CLOUD';
-        const keyInfo = b.api_key_env
-          ? ('ENV:' + b.api_key_env + (b.api_key_env_set ? ' (set)' : ' (unset)'))
-          : (b.has_api_key ? ('KEY:' + b.api_key_masked) : 'no key');
-        const healthBadge = b.health
-          ? (b.health.ok ? (' · OK ' + b.health.latencyMs + 'ms') : ' · OFFLINE')
-          : '';
-        card.innerHTML =
-          '<div class="task-row"><strong>' + esc(b.name) + '</strong><span class="badge">' + scopeBadge + '</span></div>' +
-          '<div class="task-meta">' + esc(b.driver) + ' · ' + esc(b.base_url) + '</div>' +
-          '<div class="task-meta">' + esc(keyInfo) + ' · ' + esc(b.source) + esc(healthBadge) + '</div>';
-        card.addEventListener('click', () => {
-          backendsSubMode = 'editor';
-          selectedBackendName = b.name;
-          renderBackendsList();
-          renderBackendEditor(b, false);
+        const card = el('div', {
+          class: 'task-item' + (backendsSubMode === 'editor' && selectedBackendName === b.name ? ' active' : ''),
+          onclick: () => {
+            backendsSubMode = 'editor';
+            selectedBackendName = b.name;
+            renderBackendsList();
+            renderBackendEditor(b, false);
+          },
         });
+        const scopeBadge = b.is_local ? t('backendLocal') : t('backendCloud');
+        const keyInfo = b.api_key_env
+          ? ('ENV:' + b.api_key_env + ' (' + (b.api_key_env_set ? t('backendEnvSet') : t('backendEnvUnset')) + ')')
+          : (b.has_api_key ? ('KEY:' + b.api_key_masked) : t('backendNoKey'));
+        const healthBadge = b.health
+          ? (b.health.ok ? (' · OK ' + b.health.latencyMs + 'ms') : (' · ' + t('nodeOffline')))
+          : '';
+        const head = el('div', { class: 'task-head' });
+        head.appendChild(el('strong', {}, b.name));
+        head.appendChild(el('span', { class: 'badge ' + (b.is_local ? 'ok' : 'accent') }, scopeBadge));
+        card.appendChild(head);
+        card.appendChild(el('div', { class: 'task-meta' }, b.driver + ' · ' + b.base_url));
+        card.appendChild(el('div', { class: 'task-meta' }, keyInfo + ' · ' + b.source + healthBadge));
         list.appendChild(card);
       }
     }
 
     function renderBackendEditor(b, isNew) {
       document.getElementById('backendEditorTitle').textContent = isNew
-        ? 'Add Model Backend'
-        : ('Backend: ' + b.name);
-      document.getElementById('backendEditorSub').textContent =
-        'Saved to ' + ((backendsData && backendsData.config_path) || '~/.kestreldock/backends.yaml') + ' (0600, hot-reloaded).';
+        ? t('backendAddTitle')
+        : t('backendEditTitle', { name: b.name });
+      document.getElementById('backendEditorSub').textContent = t('backendSavedSub', {
+        path: (backendsData && backendsData.config_path) || '~/.kestreldock/backends.yaml',
+      });
       const actions = document.getElementById('backendEditorActions');
-      actions.innerHTML = '';
+      actions.replaceChildren();
       if (!isNew && (b.source === 'user' || b.source === 'override')) {
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.textContent = b.source === 'override' ? 'Reset to Profile' : 'Delete';
-        delBtn.addEventListener('click', async () => {
-          const res = await fetch('/api/backends/' + encodeURIComponent(b.name), { method: 'DELETE' });
-          const data = await res.json();
-          if (!res.ok) {
-            alert((data.error && data.error.message) || 'Delete failed');
-            return;
-          }
-          backendsSubMode = 'bindings';
-          selectedBackendName = null;
-          await fetchBackends(false);
-        });
-        actions.appendChild(delBtn);
+        actions.appendChild(
+          el('button', {
+            type: 'button',
+            class: 'danger',
+            onclick: async () => {
+              const res = await fetch('/api/backends/' + encodeURIComponent(b.name), { method: 'DELETE' });
+              const data = await res.json();
+              if (!res.ok) {
+                showToast((data.error && data.error.message) || t('msgFailed'), 'err');
+                return;
+              }
+              backendsSubMode = 'bindings';
+              selectedBackendName = null;
+              await fetchBackends(false);
+            },
+          }, b.source === 'override' ? t('btnResetProfile') : t('btnDelete'))
+        );
       }
 
       const drivers = (backendsData && backendsData.available_drivers) || [
         'openai_compat', 'llamacpp_openai', 'omlx_openai', 'vllm_openai', 'sglang_openai'
       ];
-      const driverOpts = drivers.map((d) =>
-        '<option value="' + esc(d) + '"' + (d === b.driver ? ' selected' : '') + '>' + esc(d) + '</option>'
-      ).join('');
 
       const body = document.getElementById('backendEditorBody');
-      body.innerHTML =
-        '<div class="form-grid" style="display:grid;gap:12px;max-width:680px;">' +
-          '<label>Backend Name<input id="beName" value="' + esc(b.name || '') + '" ' + (isNew ? '' : 'readonly') + ' placeholder="e.g. cloud_primary" /></label>' +
-          '<label>Driver<select id="beDriver">' + driverOpts + '</select></label>' +
-          '<label>Base URL<input id="beBaseUrl" value="' + esc(b.base_url || '') + '" placeholder="https://api.openai.com/v1" /></label>' +
-          '<label>API Key (leave blank to keep existing: ' + esc(b.api_key_masked || 'none') + ')<input id="beApiKey" type="password" value="" placeholder="sk-..." autocomplete="off" /></label>' +
-          (!isNew && b.has_api_key
-            ? '<label style="display:flex;align-items:center;gap:8px;"><input id="beClearApiKey" type="checkbox" /> Clear stored literal API key on save</label>'
-            : '') +
-          '<label>API Key Env Var (optional, preferred over literal key)<input id="beApiKeyEnv" value="' + esc(b.api_key_env || '') + '" placeholder="OPENAI_API_KEY" /></label>' +
-          '<label>Health Check Path<input id="beHealthCheck" value="' + esc(b.health_check || '/v1/models') + '" /></label>' +
-          '<label style="display:flex;align-items:center;gap:8px;"><input id="beIsLocal" type="checkbox" ' + (b.is_local ? 'checked' : '') + ' /> Local / Private LAN backend (is_local)</label>' +
-          '<div style="display:flex;gap:8px;align-items:center;margin-top:6px;">' +
-            '<button id="beTestBtn" type="button">Test Connection</button>' +
-            '<button id="beSaveBtn" type="button" class="primary">Save Backend</button>' +
-            '<span id="beStatusMsg" style="font-size:12px;opacity:0.85;"></span>' +
-          '</div>' +
-        '</div>';
+      body.replaceChildren();
 
-      document.getElementById('beTestBtn').addEventListener('click', async () => {
-        const msg = document.getElementById('beStatusMsg');
-        msg.textContent = 'Testing...';
-        const clearChk = document.getElementById('beClearApiKey');
-        const payload = {
-          name: document.getElementById('beName').value.trim(),
-          driver: document.getElementById('beDriver').value,
-          base_url: document.getElementById('beBaseUrl').value.trim(),
-          api_key: document.getElementById('beApiKey').value,
-          api_key_env: document.getElementById('beApiKeyEnv').value.trim() || undefined,
-          clear_api_key: Boolean(clearChk && clearChk.checked),
-          health_check: document.getElementById('beHealthCheck').value.trim() || '/v1/models',
-          is_local: document.getElementById('beIsLocal').checked,
-        };
-        const res = await fetch('/api/backends/test', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (data.ok) {
-          const modelsPreview = (data.models || []).slice(0, 5).join(', ');
-          msg.textContent = 'OK (' + data.latencyMs + 'ms) · ' + (data.models || []).length + ' models' + (modelsPreview ? ': ' + modelsPreview : '');
-        } else {
-          msg.textContent = 'Failed: ' + (data.error || 'unreachable');
-        }
+      const sec = el('div', { class: 'form-section' });
+      sec.appendChild(el('div', { class: 'form-section-title' }, t('secConnectionAuth')));
+      const grid = el('div', { class: 'form-grid' });
+      const mkBe = (label, node, fullWidth = false) => {
+        const d = el('div', { class: 'field' + (fullWidth ? ' field-full' : '') });
+        d.appendChild(el('label', {}, label));
+        d.appendChild(node);
+        grid.appendChild(d);
+        return node;
+      };
+
+      const nameInp = el('input', { id: 'beName', type: 'text', value: b.name || '', placeholder: 'e.g. cloud_primary' });
+      if (!isNew) nameInp.readOnly = true;
+      mkBe(t('lblBackendName'), nameInp);
+
+      const driverSel = el('select', { id: 'beDriver' });
+      for (const d of drivers) {
+        const opt = el('option', { value: d }, d);
+        if (d === b.driver) opt.selected = true;
+        driverSel.appendChild(opt);
+      }
+      mkBe(t('lblBackendDriver'), driverSel);
+
+      const urlInp = mkBe(t('lblBackendUrl'), el('input', { id: 'beBaseUrl', type: 'text', value: b.base_url || '', placeholder: 'https://api.openai.com/v1' }), true);
+      const apiKeyInp = mkBe(t('lblBackendApiKey', { masked: b.api_key_masked || t('backendNoKey') }), el('input', { id: 'beApiKey', type: 'password', value: '', placeholder: 'sk-...', autocomplete: 'off' }));
+      const apiKeyEnvInp = mkBe(t('lblBackendApiKeyEnv'), el('input', { id: 'beApiKeyEnv', type: 'text', value: b.api_key_env || '', placeholder: 'OPENAI_API_KEY' }));
+      const healthInp = mkBe(t('lblBackendHealthPath'), el('input', { id: 'beHealthCheck', type: 'text', value: b.health_check || '/v1/models' }), true);
+      sec.appendChild(grid);
+
+      const checks = el('div', { class: 'form-check-row', style: 'margin-top:12px;' });
+      const isLocalChk = el('input', { id: 'beIsLocal', type: 'checkbox' });
+      isLocalChk.checked = Boolean(b.is_local);
+      const isLocalLbl = el('label', { class: 'tool-check' });
+      isLocalLbl.appendChild(isLocalChk);
+      isLocalLbl.appendChild(el('span', {}, t('lblBackendIsLocal')));
+      checks.appendChild(isLocalLbl);
+
+      let clearChk = null;
+      if (!isNew && b.has_api_key) {
+        clearChk = el('input', { id: 'beClearApiKey', type: 'checkbox' });
+        const clearLbl = el('label', { class: 'tool-check' });
+        clearLbl.appendChild(clearChk);
+        clearLbl.appendChild(el('span', {}, t('lblBackendClearKey')));
+        checks.appendChild(clearLbl);
+      }
+      sec.appendChild(checks);
+
+      const btnBar = el('div', { class: 'cp-actions', style: 'margin-top:6px;' });
+      const statusMsg = el('span', { id: 'beStatusMsg', class: 'run-id' });
+      const collectPayload = () => ({
+        driver: driverSel.value,
+        base_url: urlInp.value.trim(),
+        api_key: apiKeyInp.value,
+        api_key_env: apiKeyEnvInp.value.trim() || undefined,
+        clear_api_key: Boolean(clearChk && clearChk.checked),
+        health_check: healthInp.value.trim() || '/v1/models',
+        is_local: isLocalChk.checked,
       });
 
-      document.getElementById('beSaveBtn').addEventListener('click', async () => {
-        const msg = document.getElementById('beStatusMsg');
-        const name = document.getElementById('beName').value.trim();
-        if (!name) { msg.textContent = 'Backend name is required'; return; }
-        msg.textContent = 'Saving...';
-        const clearChk = document.getElementById('beClearApiKey');
-        const payload = {
-          driver: document.getElementById('beDriver').value,
-          base_url: document.getElementById('beBaseUrl').value.trim(),
-          api_key: document.getElementById('beApiKey').value,
-          api_key_env: document.getElementById('beApiKeyEnv').value.trim() || undefined,
-          clear_api_key: Boolean(clearChk && clearChk.checked),
-          health_check: document.getElementById('beHealthCheck').value.trim() || '/v1/models',
-          is_local: document.getElementById('beIsLocal').checked,
-        };
-        const res = await fetch('/api/backends/' + encodeURIComponent(name), {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          msg.textContent = 'Error: ' + ((data.error && data.error.message) || 'Save failed');
+      const modelsSec = el('div', { class: 'form-section' });
+      const modelsHeadTitle = el('span', {}, '');
+      const modelsFilterInp = el('input', {
+        type: 'search',
+        class: 'model-filter-inp',
+        style: 'max-width:240px;',
+        placeholder: t('modelsFilterPlaceholder'),
+      });
+      const modelsHead = el('div', { class: 'form-section-title' });
+      modelsHead.appendChild(modelsHeadTitle);
+      modelsHead.appendChild(modelsFilterInp);
+      modelsSec.appendChild(modelsHead);
+      const modelsListWrap = el('div', { class: 'model-catalog-list' });
+      modelsSec.appendChild(modelsListWrap);
+
+      const capSlotOptions = Array.from(
+        new Set(['coding_fast', 'coding_deep', 'general_research', 'vision_inspect', ...Object.keys((backendsData && backendsData.capability_bindings) || {})])
+      );
+
+      let currentDiscoveredModels = (b.health && Array.isArray(b.health.models) && b.health.models.length > 0)
+        ? b.health.models.slice()
+        : (backendModelsCache[b.name] || []).slice();
+
+      const renderDiscoveredModelsList = () => {
+        modelsHeadTitle.textContent = t('modelsDiscoveredTitle', { count: currentDiscoveredModels.length });
+        modelsListWrap.replaceChildren();
+        const q = modelsFilterInp.value.trim().toLowerCase();
+        const filtered = q
+          ? currentDiscoveredModels.filter((m) => m.toLowerCase().includes(q))
+          : currentDiscoveredModels;
+        if (currentDiscoveredModels.length === 0) {
+          modelsListWrap.appendChild(el('div', { class: 'run-id' }, t('modelsEmptyHint')));
           return;
         }
-        selectedBackendName = name;
-        msg.textContent = 'Saved & hot-reloaded!';
-        await fetchBackends(false);
-      });
+        if (filtered.length === 0) {
+          modelsListWrap.appendChild(el('div', { class: 'run-id' }, '-'));
+          return;
+        }
+        for (const modelId of filtered) {
+          const row = el('div', { class: 'model-catalog-row' });
+          row.appendChild(el('span', { class: 'model-catalog-id' }, modelId));
+          const slotSel = el('select', { class: 'cp-inline-select', style: 'min-block-size:26px;padding:2px 6px;font-size:11.5px;' });
+          for (const cap of capSlotOptions) {
+            slotSel.appendChild(el('option', { value: cap }, cap));
+          }
+          const bindBtn = el('button', {
+            type: 'button',
+            class: 'wf-mini-btn primary',
+            disabled: isNew,
+            onclick: async () => {
+              const targetBackend = nameInp.value.trim();
+              if (!targetBackend) return;
+              const existingBindings = (backendsData && backendsData.capability_bindings) || {};
+              const nextPayload = {};
+              for (const [ck, cv] of Object.entries(existingBindings)) {
+                if (cv && cv.backend && cv.model_id) {
+                  nextPayload[ck] = { backend: cv.backend, model_id: cv.model_id, ...(cv.reasoning_mode ? { reasoning_mode: cv.reasoning_mode } : {}) };
+                }
+              }
+              nextPayload[slotSel.value] = { backend: targetBackend, model_id: modelId };
+              const res = await fetch('/api/backends/config', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ capability_bindings: nextPayload }),
+              });
+              if (res.ok) {
+                showToast(t('modelsBindOk', { cap: slotSel.value, backend: targetBackend, model: modelId }), 'ok');
+                await fetchBackends(false);
+              } else {
+                const errData = await res.json().catch(() => ({}));
+                showToast((errData.error && errData.error.message) || t('msgSaveFailed'), 'err');
+              }
+            },
+          }, t('modelsQuickBind'));
+          const right = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
+          right.appendChild(slotSel);
+          right.appendChild(bindBtn);
+          row.appendChild(right);
+          modelsListWrap.appendChild(row);
+        }
+      };
+      modelsFilterInp.addEventListener('input', renderDiscoveredModelsList);
+
+      btnBar.appendChild(
+        el('button', {
+          id: 'beTestBtn',
+          type: 'button',
+          onclick: async () => {
+            statusMsg.textContent = t('backendTesting');
+            const targetName = nameInp.value.trim();
+            const res = await fetch('/api/backends/test', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: targetName, ...collectPayload() }),
+            });
+            const data = await res.json();
+            if (data.ok) {
+              const foundModels = Array.isArray(data.models) ? data.models : [];
+              if (targetName) mergeDiscoveredModels(targetName, foundModels);
+              currentDiscoveredModels = foundModels.slice().sort();
+              renderDiscoveredModelsList();
+              statusMsg.textContent = 'OK (' + data.latencyMs + 'ms) · ' + t('backendModelsCount', { count: foundModels.length });
+            } else {
+              statusMsg.textContent = t('backendFailedPrefix') + (data.error || 'unreachable');
+            }
+          },
+        }, t('btnTestConn') + ' / ' + t('btnFetchModels'))
+      );
+
+      btnBar.appendChild(
+        el('button', {
+          id: 'beSaveBtn',
+          type: 'button',
+          class: 'primary',
+          onclick: async () => {
+            const name = nameInp.value.trim();
+            if (!name) { statusMsg.textContent = t('backendNameRequired'); return; }
+            statusMsg.textContent = t('backendSaving');
+            const res = await fetch('/api/backends/' + encodeURIComponent(name), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(collectPayload()),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              statusMsg.textContent = ((data.error && data.error.message) || t('msgSaveFailed'));
+              return;
+            }
+            selectedBackendName = name;
+            statusMsg.textContent = t('backendSavedOk');
+            showToast(t('backendSavedOk'), 'ok');
+            await fetchBackends(false);
+          },
+        }, t('btnSaveBackend'))
+      );
+      btnBar.appendChild(statusMsg);
+      sec.appendChild(btnBar);
+      body.appendChild(sec);
+      renderDiscoveredModelsList();
+      body.appendChild(modelsSec);
     }
 
     function renderBindingsEditor() {
       backendsSubMode = 'bindings';
-      document.getElementById('backendEditorTitle').textContent = 'Capability Bindings & Cloud Role Policy';
-      document.getElementById('backendEditorSub').textContent =
-        'Map capability slots to local or cloud backends, and control whether built-in roles may use cloud APIs.';
-      document.getElementById('backendEditorActions').innerHTML = '';
+      document.getElementById('backendEditorTitle').textContent = t('bindingsTitle');
+      document.getElementById('backendEditorSub').textContent = t('bindingsSub');
+      document.getElementById('backendEditorActions').replaceChildren();
 
       const backends = (backendsData && backendsData.backends) || [];
       const bindings = (backendsData && backendsData.capability_bindings) || {};
       const allowCloud = Boolean(backendsData && backendsData.allow_cloud_for_builtin_roles);
       const caps = Array.from(new Set(['coding_fast', 'coding_deep', 'general_research', 'vision_inspect', ...Object.keys(bindings)]));
 
-      const rowsHtml = caps.map((cap) => {
-        const cur = bindings[cap] || { backend: (backends[0] && backends[0].name) || '', model_id: '' };
-        const opts = backends.map((b) =>
-          '<option value="' + esc(b.name) + '"' + (b.name === cur.backend ? ' selected' : '') + '>' + esc(b.name) + (b.is_local ? ' (local)' : ' (cloud)') + '</option>'
-        ).join('');
-        return '<div style="display:grid;grid-template-columns:160px 1fr 1fr;gap:8px;align-items:center;">' +
-          '<code>' + esc(cap) + '</code>' +
-          '<select class="cap-backend-sel" data-cap="' + esc(cap) + '">' + opts + '</select>' +
-          '<input class="cap-model-inp" data-cap="' + esc(cap) + '" value="' + esc(cur.model_id || '') + '" placeholder="model_id (e.g. gpt-4o-mini)" />' +
-        '</div>';
-      }).join('');
-
       const body = document.getElementById('backendEditorBody');
-      body.innerHTML =
-        '<div style="display:grid;gap:14px;max-width:740px;">' +
-          '<label style="display:flex;align-items:flex-start;gap:10px;padding:10px;border:1px solid var(--border);border-radius:8px;">' +
-            '<input id="allowCloudBuiltinChk" type="checkbox" ' + (allowCloud ? 'checked' : '') + ' style="margin-top:3px;" />' +
-            '<span><strong>Allow built-in roles to use cloud backends (cloud_allowed)</strong><br/><span style="font-size:12px;opacity:0.78;">Upgrades built-in coding, research, copywriting, office, and data-analysis roles to cloud_allowed so nodes without local GPUs can run agents. Screenshot inspection roles (vision_inspect) remain local_only unless explicitly overridden.</span></span>' +
-          '</label>' +
-          '<div style="display:grid;gap:8px;">' +
-            '<div style="font-weight:600;">Capability Slot Bindings</div>' +
-            rowsHtml +
-          '</div>' +
-          '<div style="display:flex;gap:8px;align-items:center;">' +
-            '<button id="saveBindingsBtn" type="button" class="primary">Save Bindings &amp; Policy</button>' +
-            '<button id="probeAllBackendsBtn" type="button">Probe All Backends</button>' +
-            '<span id="bindingsStatusMsg" style="font-size:12px;opacity:0.85;"></span>' +
-          '</div>' +
-        '</div>';
+      body.replaceChildren();
 
-      document.getElementById('saveBindingsBtn').addEventListener('click', async () => {
-        const msg = document.getElementById('bindingsStatusMsg');
-        msg.textContent = 'Saving...';
-        const capPayload = {};
-        const modelInputs = Array.from(document.querySelectorAll('.cap-model-inp'));
-        document.querySelectorAll('.cap-backend-sel').forEach((sel) => {
-          const cap = sel.getAttribute('data-cap');
-          const inp = modelInputs.find((node) => node.getAttribute('data-cap') === cap);
-          const modelId = inp ? inp.value.trim() : '';
-          if (cap && sel.value && modelId) {
-            capPayload[cap] = { backend: sel.value, model_id: modelId };
+      const policySec = el('div', { class: 'form-section' });
+      const allowLbl = el('label', { style: 'display:flex;align-items:flex-start;gap:10px;cursor:pointer;' });
+      const allowChk = el('input', { id: 'allowCloudBuiltinChk', type: 'checkbox', style: 'margin-top:3px;' });
+      allowChk.checked = allowCloud;
+      const allowText = el('span', {});
+      allowText.appendChild(el('strong', {}, t('bindingsAllowCloudTitle')));
+      allowText.appendChild(el('div', { class: 'run-id', style: 'margin-top:4px;line-height:1.45;font-family:var(--sans);' }, t('bindingsAllowCloudDesc')));
+      allowLbl.appendChild(allowChk);
+      allowLbl.appendChild(allowText);
+      policySec.appendChild(allowLbl);
+      body.appendChild(policySec);
+
+      const slotsSec = el('div', { class: 'form-section' });
+      const slotsTitleRow = el('div', { class: 'form-section-title' });
+      slotsTitleRow.appendChild(el('span', {}, t('bindingsSlotsTitle')));
+      slotsTitleRow.appendChild(
+        el('button', {
+          type: 'button',
+          class: 'wf-mini-btn',
+          onclick: () => fetchBackends(true),
+        }, '↻ ' + t('btnProbeAll'))
+      );
+      slotsSec.appendChild(slotsTitleRow);
+
+      const rowsWrap = el('div', { style: 'display:grid;gap:4px;margin-bottom:14px;' });
+      const slotControls = [];
+      for (const cap of caps) {
+        const cur = bindings[cap] || { backend: (backends[0] && backends[0].name) || '', model_id: '', reasoning_mode: 'off' };
+        const row = el('div', { class: 'cap-binding-row' });
+        row.appendChild(el('code', { style: 'font-family:var(--mono);font-size:12px;color:var(--accent);font-weight:600;padding-top:8px;' }, cap));
+
+        const bSel = el('select', { class: 'cap-backend-sel', 'data-cap': cap });
+        for (const b of backends) {
+          const cnt = (backendModelsCache[b.name] || []).length;
+          const cntStr = cnt > 0 ? (' · ' + cnt) : '';
+          const opt = el('option', { value: b.name }, b.name + ' (' + (b.is_local ? t('backendLocal') : t('backendCloud')) + cntStr + ')');
+          if (b.name === cur.backend) opt.selected = true;
+          bSel.appendChild(opt);
+        }
+
+        const pickerCell = el('div', { class: 'model-picker-cell' });
+        const filterInp = el('input', {
+          type: 'search',
+          class: 'model-filter-inp',
+          placeholder: t('modelsFilterPlaceholder'),
+          style: 'display:none;',
+        });
+        const pickerRow = el('div', { class: 'model-picker-row' });
+        const mSel = el('select', { class: 'cap-model-sel', 'data-cap': cap });
+        const mInp = el('input', {
+          type: 'text',
+          class: 'cap-model-inp',
+          'data-cap': cap,
+          value: cur.model_id || '',
+          placeholder: 'model_id (e.g. gpt-4o-mini)',
+        });
+        const fetchBtn = el('button', {
+          type: 'button',
+          class: 'wf-mini-btn',
+          title: t('btnFetchModels'),
+          style: 'min-block-size:34px;padding:0 9px;flex-shrink:0;',
+        }, '↻');
+
+        let forceCustom = false;
+        const syncModelOptions = () => {
+          const bName = bSel.value;
+          const allModels = backendModelsCache[bName] || [];
+          const q = filterInp.value.trim().toLowerCase();
+          const filtered = q ? allModels.filter((m) => m.toLowerCase().includes(q)) : allModels;
+          const curVal = mInp.value.trim();
+
+          if (allModels.length > 0 && !forceCustom) {
+            filterInp.style.display = allModels.length > 10 ? 'block' : 'none';
+            mSel.style.display = 'block';
+            mInp.style.display = 'none';
+            mSel.replaceChildren();
+            if (!curVal) {
+              mSel.appendChild(el('option', { value: '' }, t('modelsSelectPlaceholder')));
+            }
+            const hasCurInList = curVal && filtered.includes(curVal);
+            if (curVal && !hasCurInList) {
+              mSel.appendChild(el('option', { value: curVal }, curVal + ' (current)'));
+            }
+            for (const m of filtered) {
+              mSel.appendChild(el('option', { value: m }, m));
+            }
+            mSel.appendChild(el('option', { value: '__custom__' }, '✎ ' + t('modelsCustomOption')));
+            mSel.value = curVal || (filtered[0] || '');
+            if (mSel.value && mSel.value !== '__custom__') {
+              mInp.value = mSel.value;
+            }
+          } else {
+            filterInp.style.display = 'none';
+            mSel.style.display = 'none';
+            mInp.style.display = 'block';
+          }
+        };
+
+        mSel.addEventListener('change', () => {
+          if (mSel.value === '__custom__') {
+            forceCustom = true;
+            syncModelOptions();
+            mInp.focus();
+          } else {
+            mInp.value = mSel.value;
           }
         });
-        const res = await fetch('/api/backends/config', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            allow_cloud_for_builtin_roles: document.getElementById('allowCloudBuiltinChk').checked,
-            capability_bindings: capPayload,
-          }),
+        filterInp.addEventListener('input', syncModelOptions);
+        fetchBtn.addEventListener('click', async () => {
+          const bName = bSel.value;
+          if (!bName) return;
+          fetchBtn.disabled = true;
+          fetchBtn.textContent = '...';
+          forceCustom = false;
+          const fetched = await fetchModelsForBackend(bName);
+          fetchBtn.disabled = false;
+          fetchBtn.textContent = '↻';
+          if (fetched.length > 0) {
+            showToast(bName + ': ' + t('backendModelsCount', { count: fetched.length }), 'ok');
+          }
+          syncModelOptions();
         });
-        const data = await res.json();
-        if (!res.ok) {
-          msg.textContent = 'Error: ' + ((data.error && data.error.message) || 'Save failed');
-          return;
-        }
-        msg.textContent = 'Saved & hot-reloaded!';
-        await fetchBackends(false);
-      });
+        bSel.addEventListener('change', async () => {
+          forceCustom = false;
+          filterInp.value = '';
+          const bName = bSel.value;
+          if (bName && !(backendModelsCache[bName] && backendModelsCache[bName].length > 0)) {
+            fetchBtn.disabled = true;
+            fetchBtn.textContent = '...';
+            await fetchModelsForBackend(bName);
+            fetchBtn.disabled = false;
+            fetchBtn.textContent = '↻';
+          }
+          syncModelOptions();
+        });
 
-      document.getElementById('probeAllBackendsBtn').addEventListener('click', () => fetchBackends(true));
+        pickerRow.appendChild(mSel);
+        pickerRow.appendChild(mInp);
+        pickerRow.appendChild(fetchBtn);
+        pickerCell.appendChild(filterInp);
+        pickerCell.appendChild(pickerRow);
+        syncModelOptions();
+
+        const reasonSel = el('select', { class: 'cap-reasoning-sel', 'data-cap': cap, title: t('lblReasoningMode') });
+        for (const rm of ['off', 'low', 'medium', 'high']) {
+          const opt = el('option', { value: rm }, rm);
+          if ((cur.reasoning_mode || 'off') === rm) opt.selected = true;
+          reasonSel.appendChild(opt);
+        }
+
+        row.appendChild(bSel);
+        row.appendChild(pickerCell);
+        row.appendChild(reasonSel);
+        rowsWrap.appendChild(row);
+        slotControls.push({ cap, bSel, mInp, reasonSel });
+      }
+      slotsSec.appendChild(rowsWrap);
+
+      const actionsRow = el('div', { class: 'cp-actions' });
+      const msgEl = el('span', { id: 'bindingsStatusMsg', class: 'run-id' });
+      actionsRow.appendChild(
+        el('button', {
+          id: 'saveBindingsBtn',
+          type: 'button',
+          class: 'primary',
+          onclick: async () => {
+            msgEl.textContent = t('backendSaving');
+            const capPayload = {};
+            for (const sc of slotControls) {
+              const modelId = sc.mInp.value.trim();
+              if (sc.cap && sc.bSel.value && modelId) {
+                capPayload[sc.cap] = {
+                  backend: sc.bSel.value,
+                  model_id: modelId,
+                  reasoning_mode: sc.reasonSel.value || 'off',
+                };
+              }
+            }
+            const res = await fetch('/api/backends/config', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                allow_cloud_for_builtin_roles: allowChk.checked,
+                capability_bindings: capPayload,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              msgEl.textContent = (data.error && data.error.message) || t('msgSaveFailed');
+              return;
+            }
+            msgEl.textContent = t('backendSavedOk');
+            showToast(t('backendSavedOk'), 'ok');
+            await fetchBackends(false);
+          },
+        }, t('btnSaveBindings'))
+      );
+      actionsRow.appendChild(
+        el('button', {
+          id: 'probeAllBackendsBtn',
+          type: 'button',
+          onclick: () => fetchBackends(true),
+        }, t('btnProbeAll'))
+      );
+      actionsRow.appendChild(msgEl);
+      slotsSec.appendChild(actionsRow);
+      body.appendChild(slotsSec);
     }
 
     document.getElementById('newBackendBtn').addEventListener('click', () => {
@@ -7545,7 +8376,7 @@ export function renderDashboardHtml(): string {
       const meta = document.createElement('div');
       meta.className = 'hub-node-banner-meta';
       meta.appendChild(el('strong', {}, t('hubNodeContextPrefix') + ': ' + (detail.node_id || state.selectedFleetNodeId)));
-      meta.appendChild(el('span', { class: 'badge ' + (detail.online ? 'ok' : 'err') }, detail.online ? 'online' : 'offline'));
+      meta.appendChild(el('span', { class: 'badge ' + (detail.online ? 'ok' : 'err') }, detail.online ? t('statusOnline') : t('statusOffline')));
       if (detail.edition) meta.appendChild(el('span', { class: 'badge accent' }, detail.edition));
       if (detail.version) meta.appendChild(el('span', { class: 'run-id' }, 'v' + detail.version));
       if (detail.pressure_level) meta.appendChild(el('span', { class: 'run-id' }, 'pressure=' + detail.pressure_level));

@@ -98,25 +98,51 @@ export function renderSessionsClientScript(): string {
       renderSessionDetail();
     }
 
+    function applySessionsStaticI18n() {
+      const zh = state.lang === 'zh';
+      const setT = (id, text) => { const n = document.getElementById(id); if (n) n.textContent = text; };
+      setT('newSessionBtn', zh ? '+ 新建会话' : '+ Session');
+      setT('refreshSessionsBtn', t('refresh'));
+      const searchInp = document.getElementById('sessionSearchInput');
+      if (searchInp) searchInp.placeholder = zh ? '搜索会话标题或 ID...' : 'Search sessions...';
+      const filterSel = document.getElementById('sessionFilterMode');
+      if (filterSel) {
+        const prev = filterSel.value || sessState.filterMode;
+        const labels = zh
+          ? { active: '活跃会话', pinned: '已置顶', session: '日常会话', project: '项目会话', archived: '已归档' }
+          : { active: 'Active', pinned: 'Pinned', session: 'Daily Sessions', project: 'Project Sessions', archived: 'Archived' };
+        filterSel.replaceChildren(
+          ...Object.entries(labels).map(([v, l]) => kdkEl('option', { value: v }, l))
+        );
+        filterSel.value = prev;
+      }
+      if (!sessState.timeline || !sessState.timeline.session) {
+        setT('sessionDetailTitle', zh ? '会话与对话中心' : 'Session & Conversation Hub');
+        setT('sessionDetailSub', zh ? '管理日常会话与项目对话，查看脱敏记录、产出物，并在会话内直接续跑或一键升级为项目。' : 'Manage daily sessions and project conversations, inspect transcripts & outputs, continue tasks, or promote to a Project.');
+      }
+    }
+
     function renderSessionsList() {
       const list = document.getElementById('sessionsList');
       if (!list) return;
+      const zh = state.lang === 'zh';
       list.replaceChildren();
       if (!sessState.sessions.length) {
-        list.appendChild(kdkEl('div', { class: 'empty' }, state.lang === 'zh' ? '暂无匹配会话，点击 + Session 新建。' : 'No matching sessions. Click + Session to start one.'));
+        list.appendChild(kdkEl('div', { class: 'empty' }, zh ? '暂无匹配会话，点击「+ 新建会话」开始。' : 'No matching sessions. Click + Session to start one.'));
         return;
       }
       for (const s of sessState.sessions) {
+        const modeLabel = s.workMode === 'project' ? (zh ? '项目' : 'project') : (zh ? '日常' : 'session');
         const card = kdkEl('div', {
           class: 'task-item' + (sessState.selectedId === s.sessionId ? ' active' : ''),
           onclick: () => fetchSessionTimeline(s.sessionId),
         },
           kdkEl('div', { class: 'task-row' },
             kdkEl('strong', {}, (s.pinned ? '★ ' : '') + s.title),
-            kdkEl('span', { class: 'badge ' + (s.workMode === 'project' ? 'accent' : '') }, s.workMode),
+            kdkEl('span', { class: 'badge ' + (s.workMode === 'project' ? 'accent' : '') }, modeLabel),
           ),
           kdkEl('div', { class: 'task-meta' },
-            (s.clientId || 'web') + ' · turns: ' + s.taskCount + (s.projectId ? ' · project:' + s.projectId : ''),
+            (s.clientId || 'web') + (zh ? ' · 轮次 ' : ' · turns: ') + s.taskCount + (s.projectId ? (zh ? ' · 项目 ' : ' · project: ') + s.projectId : ''),
           ),
         );
         list.appendChild(card);
@@ -129,6 +155,7 @@ export function renderSessionsClientScript(): string {
       const actionsEl = document.getElementById('sessionDetailActions');
       const bodyEl = document.getElementById('sessionDetailBody');
       if (!bodyEl || !actionsEl) return;
+      const zh = state.lang === 'zh';
       actionsEl.replaceChildren();
       bodyEl.replaceChildren();
 
@@ -137,33 +164,37 @@ export function renderSessionsClientScript(): string {
       }
 
       if (!sessState.timeline || !sessState.timeline.session) {
-        if (titleEl) titleEl.textContent = state.lang === 'zh' ? '会话与对话中心' : 'Session & Conversation Hub';
-        if (subEl) subEl.textContent = state.lang === 'zh' ? '管理日常会话与项目对话，查看脱敏记录、产出物，并在会话内直接续跑或一键升级为项目。' : 'Manage daily sessions and project conversations, inspect transcripts & outputs, continue tasks, or promote to a Project.';
-        bodyEl.appendChild(kdkEl('div', { class: 'empty' }, state.lang === 'zh' ? '请从左侧选择一个会话，或点击 + Session 创建新会话。' : 'Select a session on the left or create a new session.'));
+        if (titleEl) titleEl.textContent = zh ? '会话与对话中心' : 'Session & Conversation Hub';
+        if (subEl) subEl.textContent = zh ? '管理日常会话与项目对话，查看脱敏记录、产出物，并在会话内直接续跑或一键升级为项目。' : 'Manage daily sessions and project conversations, inspect transcripts & outputs, continue tasks, or promote to a Project.';
+        bodyEl.appendChild(kdkEl('div', { class: 'empty' }, zh ? '请从左侧选择一个会话，或点击「+ 新建会话」创建。' : 'Select a session on the left or create a new session.'));
         return;
       }
 
       const s = sessState.timeline.session;
       const turns = sessState.timeline.turns || [];
+      const modeLabel = s.workMode === 'project' ? (zh ? '项目' : 'project') : (zh ? '日常' : 'session');
       if (titleEl) titleEl.textContent = (s.pinned ? '★ ' : '') + s.title;
       if (subEl) {
-        subEl.textContent = s.sessionId + ' · mode=' + s.workMode + (s.projectId ? ' · project=' + s.projectId : '') + (s.defaultNodeId ? ' · node=' + s.defaultNodeId : '');
+        subEl.textContent = s.sessionId
+          + (zh ? ' · 模式：' : ' · mode=') + modeLabel
+          + (s.projectId ? (zh ? ' · 项目：' : ' · project=') + s.projectId : '')
+          + (s.defaultNodeId ? (zh ? ' · 节点：' : ' · node=') + s.defaultNodeId : '');
       }
 
       actionsEl.appendChild(kdkEl('button', {
         type: 'button',
         onclick: async () => {
-          const nextTitle = prompt('Rename session:', s.title);
+          const nextTitle = prompt(zh ? '重命名会话：' : 'Rename session:', s.title);
           if (!nextTitle || !nextTitle.trim()) return;
           await kdkFetch('/api/sessions/' + encodeURIComponent(s.sessionId), {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ title: nextTitle.trim() }),
           });
-          sessState.banner = { kind: 'ok', text: 'Renamed session.' };
+          sessState.banner = { kind: 'ok', text: zh ? '已重命名会话。' : 'Renamed session.' };
           await fetchSessionsList();
         },
-      }, state.lang === 'zh' ? '重命名' : 'Rename'));
+      }, zh ? '重命名' : 'Rename'));
 
       actionsEl.appendChild(kdkEl('button', {
         type: 'button',
@@ -175,14 +206,14 @@ export function renderSessionsClientScript(): string {
           });
           await fetchSessionsList();
         },
-      }, s.pinned ? (state.lang === 'zh' ? '取消置顶' : 'Unpin') : (state.lang === 'zh' ? '置顶' : 'Pin')));
+      }, s.pinned ? (zh ? '取消置顶' : 'Unpin') : (zh ? '置顶' : 'Pin')));
 
       if (s.workMode !== 'project') {
         actionsEl.appendChild(kdkEl('button', {
           type: 'button',
           class: 'primary',
           onclick: async () => {
-            const projTitle = prompt('Promote to Project — title:', s.title);
+            const projTitle = prompt(zh ? '升级为项目 — 请输入项目标题：' : 'Promote to Project — title:', s.title);
             if (!projTitle || !projTitle.trim()) return;
             try {
               const out = await kdkFetch('/api/sessions/' + encodeURIComponent(s.sessionId) + '/promote', {
@@ -190,14 +221,14 @@ export function renderSessionsClientScript(): string {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ title: projTitle.trim() }),
               });
-              sessState.banner = { kind: 'ok', text: 'Promoted to project ' + (out.project && out.project.id) };
+              sessState.banner = { kind: 'ok', text: (zh ? '已升级为项目：' : 'Promoted to project ') + (out.project && out.project.id) };
               await fetchSessionsList();
             } catch (err) {
               sessState.banner = { kind: 'err', text: String(err.message || err) };
               renderSessionDetail();
             }
           },
-        }, state.lang === 'zh' ? '升级为项目' : 'Promote to Project'));
+        }, zh ? '升级为项目' : 'Promote to Project'));
       }
 
       actionsEl.appendChild(kdkEl('button', {
@@ -208,34 +239,37 @@ export function renderSessionsClientScript(): string {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ archived: !s.archived }),
           });
-          sessState.banner = { kind: 'info', text: s.archived ? 'Restored session.' : 'Archived session.' };
+          sessState.banner = { kind: 'info', text: s.archived ? (zh ? '已恢复会话。' : 'Restored session.') : (zh ? '已归档会话。' : 'Archived session.') };
           await fetchSessionsList();
         },
-      }, s.archived ? (state.lang === 'zh' ? '恢复' : 'Unarchive') : (state.lang === 'zh' ? '归档' : 'Archive')));
+      }, s.archived ? (zh ? '恢复' : 'Unarchive') : (zh ? '归档' : 'Archive')));
 
       actionsEl.appendChild(kdkEl('button', {
         type: 'button',
         class: 'danger',
         onclick: async () => {
-          if (!confirm('Delete session index "' + s.title + '"? (Task audit history is preserved.)')) return;
+          const msg = zh
+            ? ('确认删除会话索引「' + s.title + '」？（任务审计历史仍会保留）')
+            : ('Delete session index "' + s.title + '"? (Task audit history is preserved.)');
+          if (!confirm(msg)) return;
           await kdkFetch('/api/sessions/' + encodeURIComponent(s.sessionId), { method: 'DELETE' });
           sessState.selectedId = '';
           sessState.timeline = null;
-          sessState.banner = { kind: 'ok', text: 'Deleted session.' };
+          sessState.banner = { kind: 'ok', text: zh ? '已删除会话。' : 'Deleted session.' };
           await fetchSessionsList();
         },
-      }, state.lang === 'zh' ? '删除' : 'Delete'));
+      }, zh ? '删除' : 'Delete'));
 
       if (!turns.length) {
-        bodyEl.appendChild(kdkEl('div', { class: 'empty', style: 'margin-bottom:12px;' }, state.lang === 'zh' ? '此会话尚无任务轮次，可在下方直接派发第一条任务。' : 'No task turns in this session yet. Dispatch one below.'));
+        bodyEl.appendChild(kdkEl('div', { class: 'empty', style: 'margin-bottom:12px;' }, zh ? '此会话尚无任务轮次，可在下方直接派发第一条任务。' : 'No task turns in this session yet. Dispatch one below.'));
       } else {
         for (const turn of turns) {
           const msg = kdkEl('div', { class: 'session-msg' },
             kdkEl('div', { class: 'session-msg-head' },
               kdkEl('strong', {}, turn.role + ' · ' + turn.runId),
-              kdkEl('span', { class: 'badge ' + (turn.status === 'succeeded' ? 'ok' : (turn.status === 'failed' ? 'err' : 'warn')) }, turn.status),
+              kdkEl('span', { class: 'badge ' + (turn.status === 'succeeded' ? 'ok' : (turn.status === 'failed' ? 'err' : 'warn')) }, tMap('statusLabels', turn.status)),
             ),
-            kdkEl('div', { style: 'font-size:13px;' }, turn.task),
+            kdkEl('div', { style: 'font-size:13px;line-height:1.5;' }, turn.task),
           );
           if (Array.isArray(turn.artifacts) && turn.artifacts.length) {
             const chips = kdkEl('div', { class: 'cp-chip-row' });
@@ -252,7 +286,7 @@ export function renderSessionsClientScript(): string {
           }
           if (turn.transcript) {
             const det = kdkEl('details', { style: 'margin-top:8px;' },
-              kdkEl('summary', { style: 'cursor:pointer;font-size:12px;color:var(--muted);' }, state.lang === 'zh' ? '查看脱敏对话记录 (Markdown)' : 'View sanitized transcript (Markdown)'),
+              kdkEl('summary', { style: 'cursor:pointer;font-size:12px;color:var(--muted);' }, zh ? '查看脱敏对话记录 (Markdown)' : 'View sanitized transcript (Markdown)'),
               kdkEl('pre', { class: 'session-transcript' }, turn.transcript),
             );
             msg.appendChild(det);
@@ -267,13 +301,13 @@ export function renderSessionsClientScript(): string {
         roleSel.appendChild(kdkEl('option', { value: r }, r));
       }
       const nodeInp = kdkEl('input', { id: 'sessDispNode', type: 'text', value: s.defaultNodeId || 'local', placeholder: 'local / auto / node_id' });
-      const taskInp = kdkEl('textarea', { id: 'sessDispTask', rows: 2, placeholder: state.lang === 'zh' ? '在此会话中继续派发新任务...' : 'Continue with a follow-up task in this session...' });
+      const taskInp = kdkEl('textarea', { id: 'sessDispTask', rows: 3, placeholder: zh ? '在此会话中继续派发新任务...' : 'Continue with a follow-up task in this session...' });
       bodyEl.appendChild(kdkEl('div', { class: 'session-compose' },
         kdkEl('div', { class: 'cp-grid-2' },
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'sessDispRole' }, 'Role'), roleSel),
-          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'sessDispNode' }, 'Target Node'), nodeInp),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'sessDispRole' }, zh ? '执行角色' : 'Role'), roleSel),
+          kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'sessDispNode' }, zh ? '目标算力节点' : 'Target Node'), nodeInp),
         ),
-        kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'sessDispTask' }, state.lang === 'zh' ? '续跑指令' : 'Follow-up Task'), taskInp),
+        kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'sessDispTask' }, zh ? '续跑任务指令' : 'Follow-up Task'), taskInp),
         kdkEl('div', { class: 'cp-actions' },
           kdkEl('button', {
             type: 'button',
@@ -291,20 +325,22 @@ export function renderSessionsClientScript(): string {
                     target_node: nodeInp.value.trim() || 'local',
                   }),
                 });
-                sessState.banner = { kind: 'ok', text: 'Dispatched ' + (out.task && out.task.run_id) + ' inside session.' };
+                sessState.banner = { kind: 'ok', text: (zh ? '已在会话内派发任务：' : 'Dispatched inside session: ') + (out.task && out.task.run_id) };
                 await fetchSessionTimeline(s.sessionId);
               } catch (err) {
                 sessState.banner = { kind: 'err', text: String(err.message || err) };
                 renderSessionDetail();
               }
             },
-          }, state.lang === 'zh' ? '▶ 在会话内派发任务' : '▶ Dispatch in Session'),
+          }, zh ? '▶ 在会话内派发任务' : '▶ Dispatch in Session'),
         ),
       ));
     }
 
     document.getElementById('newSessionBtn').addEventListener('click', async () => {
-      const title = prompt(state.lang === 'zh' ? '新建会话标题：' : 'New session title:', 'Daily Session ' + new Date().toISOString().slice(0, 10));
+      const zh = state.lang === 'zh';
+      const defaultTitle = (zh ? '日常会话 ' : 'Daily Session ') + new Date().toISOString().slice(0, 10);
+      const title = prompt(zh ? '新建会话标题：' : 'New session title:', defaultTitle);
       if (!title || !title.trim()) return;
       try {
         const res = await kdkFetch('/api/sessions', {
@@ -312,7 +348,7 @@ export function renderSessionsClientScript(): string {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title: title.trim(), work_mode: 'session', client_id: 'web' }),
         });
-        sessState.banner = { kind: 'ok', text: 'Created session ' + res.session.sessionId };
+        sessState.banner = { kind: 'ok', text: (zh ? '已创建会话：' : 'Created session ') + res.session.sessionId };
         await fetchSessionsList();
         await fetchSessionTimeline(res.session.sessionId);
       } catch (err) {
