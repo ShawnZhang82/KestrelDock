@@ -18,12 +18,53 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($PSVersionTable.PSVersion.Major -ge 7) {
+  $PSNativeCommandUseErrorActionPreference = $false
+}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $MinNodeVersion = [Version]"22.5.0"
 
 function Write-Log  { param([string]$Msg) Write-Host "[kdk-install] $Msg" }
 function Write-Warn { param([string]$Msg) Write-Warning "[kdk-install] $Msg" }
+
+# In Windows PowerShell 5.1, $ErrorActionPreference = "Stop" turns any stderr
+# output from native commands (e.g. Node ExperimentalWarning or npm warn) into
+# a terminating NativeCommandError. Scope native calls to "Continue" and inspect
+# $LASTEXITCODE explicitly instead.
+function Invoke-NativeQuiet {
+  param(
+    [string]$FilePath,
+    [string[]]$Arguments = @()
+  )
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    $out = & $FilePath @Arguments 2>$null
+    $code = $LASTEXITCODE
+    return @{
+      ExitCode = $code
+      Output   = ($out | Out-String).Trim()
+    }
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+}
+
+function Invoke-Native {
+  param(
+    [string]$FilePath,
+    [string[]]$Arguments = @()
+  )
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & $FilePath @Arguments
+    return $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+}
 
 function Refresh-SessionPath {
   $machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
@@ -59,9 +100,9 @@ function Test-NodeReady {
   $npmCmd  = Get-Command npm  -ErrorAction SilentlyContinue
   if (-not $nodeCmd -or -not $npmCmd) { return $false }
 
-  $verRaw = (& node -v 2>$null)
-  if (-not $verRaw) { return $false }
-  $verClean = ($verRaw.Trim().TrimStart("v") -split "-")[0]
+  $verRes = Invoke-NativeQuiet "node" @("-v")
+  if ($verRes.ExitCode -ne 0 -or -not $verRes.Output) { return $false }
+  $verClean = ($verRes.Output.TrimStart("v") -split "-")[0]
   try {
     $parsed = [Version]$verClean
   } catch {
@@ -69,16 +110,16 @@ function Test-NodeReady {
   }
   if ($parsed -lt $MinNodeVersion) { return $false }
 
-  & node -e "import('node:sqlite').then(() => process.exit(0)).catch(() => process.exit(1))" 2>$null
-  return ($LASTEXITCODE -eq 0)
+  $sqliteRes = Invoke-NativeQuiet "node" @("--no-warnings", "-e", "import('node:sqlite').then(() => process.exit(0)).catch(() => process.exit(1))")
+  return ($sqliteRes.ExitCode -eq 0)
 }
 
 if (Test-NodeReady) {
-  $nodeVer = (& node -v).Trim()
-  $npmVer  = (& npm -v).Trim()
+  $nodeVer = (Invoke-NativeQuiet "node" @("-v")).Output
+  $npmVer  = (Invoke-NativeQuiet "npm" @("-v")).Output
   Write-Log "Node.js dependency OK: $nodeVer (npm $npmVer, node:sqlite verified)"
 } else {
-  $curNode = if (Get-Command node -ErrorAction SilentlyContinue) { (& node -v 2>$null).Trim() } else { "not installed" }
+  $curNode = if (Get-Command node -ErrorAction SilentlyContinue) { (Invoke-NativeQuiet "node" @("-v")).Output } else { "not installed" }
   if ($DryRun) {
     Write-Log "[dry-run] Node.js check: $curNode (requires >= v$MinNodeVersion; auto-install=$(-not $NoAutoNode))"
   } elseif ($NoAutoNode) {
@@ -89,17 +130,19 @@ if (Test-NodeReady) {
     if (-not $winget) {
       throw "winget is not available. Please install Node.js 22+ manually from https://nodejs.org/ and re-run this script."
     }
-    & winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements
+    [void](Invoke-Native "winget" @("install", "-e", "--id", "OpenJS.NodeJS.LTS", "--accept-package-agreements", "--accept-source-agreements"))
     Refresh-SessionPath
     if (-not (Test-NodeReady)) {
       Write-Warn "OpenJS.NodeJS.LTS did not satisfy >= v$MinNodeVersion; trying OpenJS.NodeJS..."
-      & winget install -e --id OpenJS.NodeJS --accept-package-agreements --accept-source-agreements
+      [void](Invoke-Native "winget" @("install", "-e", "--id", "OpenJS.NodeJS", "--accept-package-agreements", "--accept-source-agreements"))
       Refresh-SessionPath
     }
     if (-not (Test-NodeReady)) {
       throw "Node.js installation finished, but node >= v$MinNodeVersion with node:sqlite is still not detected. Open a new PowerShell window and re-run."
     }
-    Write-Log "Node.js ready: $((& node -v).Trim()) (npm $((& npm -v).Trim()))"
+    $nodeVer = (Invoke-NativeQuiet "node" @("-v")).Output
+    $npmVer  = (Invoke-NativeQuiet "npm" @("-v")).Output
+    Write-Log "Node.js ready: $nodeVer (npm $npmVer)"
   }
 }
 
@@ -144,9 +187,9 @@ if ($Version) {
 
 $InstalledVer = $null
 if (Get-Command npm -ErrorAction SilentlyContinue) {
-  $globalRoot = (& npm root -g 2>$null)
-  if ($globalRoot) {
-    $pkgPath = Join-Path $globalRoot.Trim() "kestreldock\package.json"
+  $rootRes = Invoke-NativeQuiet "npm" @("root", "-g")
+  if ($rootRes.ExitCode -eq 0 -and $rootRes.Output) {
+    $pkgPath = Join-Path $rootRes.Output "kestreldock\package.json"
     if (Test-Path $pkgPath) {
       try {
         $pkgObj = Get-Content -Raw -Path $pkgPath | ConvertFrom-Json
@@ -216,24 +259,24 @@ try {
   # 5. Install Global Package & Verify
   # -------------------------------------------------------------------------
   Write-Log "Installing $tarballName globally via npm..."
-  & npm install -g $tarballPath
-  if ($LASTEXITCODE -ne 0) {
-    throw "npm install -g failed with exit code $LASTEXITCODE"
+  $installCode = Invoke-Native "npm" @("install", "-g", $tarballPath)
+  if ($installCode -ne 0) {
+    throw "npm install -g failed with exit code $installCode"
   }
 
   Refresh-SessionPath
   $kdkCmd = Get-Command kdk -ErrorAction SilentlyContinue
   if (-not $kdkCmd) {
-    $npmPrefix = (& npm prefix -g).Trim()
+    $npmPrefix = (Invoke-NativeQuiet "npm" @("prefix", "-g")).Output
     Write-Warn "kdk was installed to $npmPrefix, which may not be in PATH yet. Restart PowerShell or add '$npmPrefix' to PATH."
   } else {
     Write-Log "Installed KestrelDock $Tag at $($kdkCmd.Source)"
     Write-Log "Running post-install self-check (kdk status)..."
-    & kdk status *> $null
-    if ($LASTEXITCODE -eq 0) {
+    $statusRes = Invoke-NativeQuiet "kdk" @("status")
+    if ($statusRes.ExitCode -eq 0) {
       Write-Log "Self-check passed: kdk status OK"
     } else {
-      Write-Warn "kdk status exited with code $LASTEXITCODE (may need first-time initialization)."
+      Write-Warn "kdk status exited with code $($statusRes.ExitCode) (may need first-time initialization)."
     }
   }
 
