@@ -152,11 +152,23 @@ Dispatcher 核心代码不包含任何硬编码的操作系统命令、特定推
 #### 3. 操作系统抽象：`PlatformProvider`
 隔离沙箱、工作区克隆和资源监控按宿主 OS 自动装配：
 
-| 抽象接口 | macOS（首发环境） | Linux（服务器扩展） | Windows / 通用兜底 |
+| 抽象接口 | macOS（首发环境） | Linux（服务器扩展） | Windows（原生支持） |
 | :--- | :--- | :--- | :--- |
-| **`SandboxProvider`** | `sandbox-exec`（Seatbelt）或 OrbStack 容器 | **`bubblewrap` (`bwrap`)** 或 Docker/Podman | Docker / WSL2 容器 |
-| **`WorkspaceProvider`** | `git worktree` + APFS `cp -c`（CoW 秒级克隆依赖） | `git worktree` + `cp --reflink=auto` / OverlayFS | `git worktree` + 按需链接/复制 |
-| **`ResourceMonitor`** | `memory_pressure` + `vm_stat` + 引擎指标 | NVML（`nvidia-smi`）+ `/proc/meminfo` + 引擎指标 | `psutil` + GPU SDK + 引擎指标 |
+| **`SandboxProvider`** | `macos_seatbelt`（`/usr/bin/sandbox-exec`）或 `docker` | `linux_bwrap`（`bubblewrap`）或 `docker` | **`windows_restricted`**（Win32 Job Object + NTFS Junction 拦截 + 独立临时目录 + 只读守卫）或 `docker` |
+| **`WorkspaceProvider`** | `git worktree` + APFS `cp -c`（CoW 秒级克隆依赖） | `git worktree` + `cp --reflink=auto` | `git worktree`（`git_worktree_generic`） |
+| **`ResourceMonitor`** | `macos_unified_mem`（`memory_pressure` + `vm_stat`） | `nvidia_nvml`（`nvidia-smi`）+ `/proc/meminfo` | `generic_os`（非阻塞 `os.cpus()` 利用率 + `os.freemem()`） |
+
+#### 3.1 跨平台沙箱能力矩阵（基于实机探针验证）
+
+所有沙箱能力声明均与运行时探针和真实设备验证严格对齐；当指定沙箱不可用时（例如无 Docker daemon 却配置 `docker`），一律 **fail-closed** 拒绝静默降级：
+
+| Sandbox Provider | 默认 Profile / 平台 | 文件系统与路径边界 | 进程树回收 | 网络隔离（真实 `sandboxType` 声明） | 外部依赖与实机验证 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`macos_seatbelt`** | `mac-m5max-128g-omlx`（macOS） | 内核 Seatbelt（只读根 + `runDir`/独立临时目录白名单 + 符号链接拦截） | 进程组终止 | 仅 loopback（`macos_seatbelt_loopback_only:<profile>`） | 系统内置 `/usr/bin/sandbox-exec`（已在 `mac-m5` 实机验证） |
+| **`linux_bwrap`** | `linux-nvidia-vllm`（Linux） | Mount namespace（RO/RW bind + 私有 tmpfs `/tmp` + 路径规范化） | PID namespace + `--die-with-parent` | `worktree`/`test` 启用 `--unshare-net`；`readonly_local_only` 保留宿主机网络（`linux_bwrap_host_network:<profile>`，P13.1 待补推理 Broker） | `bwrap` + 非特权 userns（受容器/服务账号策略约束，P13.1 待收口） |
+| **`windows_restricted`** | `windows-generic`（Windows 10/11） | 规范路径防重叠（盘符大小写归一化）+ 终段/祖先 NTFS Junction 拦截 + 每任务独立 `TEMP` 清理 + `readonly_local_only` 变更检测（exit 126） | Win32 Job Object（`CREATE_SUSPENDED` 先绑定后恢复 + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + 进程数/内存上限） | 宿主机网络（如实上报 `windows_job_restricted_host_net:<profile>`，不虚报断网） | 零外部依赖（原生 Win32/PowerShell，无需管理员权限；已在 `allen-winpad` Win11 `10.0.26300` 实机验证） |
+| **`docker`** | 任意（显式配置） | 容器 `--read-only` + `--cap-drop=ALL` + RO/RW bind + 有界 `tmpfs` | `--rm --init` | `--network none`（`docker_network_none:<profile>`） | 运行中的 Docker daemon（无 daemon 时 fail-closed，已在 `allen-winpad` 验证拒绝降级） |
+| **`none`** | `cross-platform-llamacpp` / 显式 opt-in | 无沙箱（`sandboxed: false`） | 进程终止 | 宿主机网络（`sandboxType: none`） | 无 |
 
 > `ResourceMonitor` 向上统一输出归一化压力信号 **`pressure_level: normal | warn | critical`**，同一套动态降档限流逻辑在 Mac 统一内存与 NVIDIA 显存上完全通用。
 

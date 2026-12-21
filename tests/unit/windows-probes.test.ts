@@ -12,6 +12,7 @@ import {
   isWindowsAppsStub,
   probeLocalRuntimeDependencies,
   resolveWindowsPathExts,
+  runNodeCapabilityProbes,
 } from '../../dispatcher/core/node-capability-probes.js';
 import {
   aggregateCpuTicks,
@@ -187,6 +188,26 @@ describe('P23 Windows runtime, shell quoting, capability probes & resource sampl
     assert.equal(profile.cpu.load_average_1m, null);
     assert.equal(profile.cpu.utilization_percent, 30);
     assert.equal(profile.confidence.cpu, 'measured');
+  });
+
+  it('parses Git for Windows and Apple Git version strings into canonical semver', async () => {
+    const collectedAt = new Date().toISOString();
+    const winGitRun = await runNodeCapabilityProbes(
+      { probeIds: ['git_version'], collectedAt },
+      async () => ({ stdout: 'git version 2.53.0.windows.1\n', exitCode: 0 }),
+    );
+    assert.equal(
+      winGitRun.facts.find((f) => f.key === 'tool.git.version')?.value,
+      '2.53.0',
+    );
+    const macGitRun = await runNodeCapabilityProbes(
+      { probeIds: ['git_version'], collectedAt },
+      async () => ({ stdout: 'git version 2.39.5 (Apple Git-154)\n', exitCode: 0 }),
+    );
+    assert.equal(
+      macGitRun.facts.find((f) => f.key === 'tool.git.version')?.value,
+      '2.39.5',
+    );
   });
 
   it(

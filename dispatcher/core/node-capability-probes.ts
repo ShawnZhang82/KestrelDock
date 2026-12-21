@@ -225,7 +225,7 @@ function parseSuccessfulProbe(
       ? [createFact('runtime.python.version', match[1]!, 'probed', undefined, observedAt)!] : null;
   }
   if (id === 'git_version') {
-    const match = output.match(/^\s*git version\s+(\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*))\s*$/im);
+    const match = output.match(/^\s*git version\s+(\d+\.\d+\.\d+)(?:[A-Za-z0-9.+-]*)(?:\s*\([^)]*\))?\s*$/im);
     return match && SEMVER.test(match[1]!)
       ? [createFact('tool.git.version', match[1]!, 'probed', undefined, observedAt)!] : null;
   }
