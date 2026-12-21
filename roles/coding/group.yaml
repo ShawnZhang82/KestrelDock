@@ -1,5 +1,5 @@
 id: coding
-title: 编程开发 (Software Engineering)
+title: Software Engineering
 description: Read-only codebase scouting, diff auditing, two-stage test diagnosis, and isolated worktree implementation.
 enabled: true
 default_adapter: pi_worker

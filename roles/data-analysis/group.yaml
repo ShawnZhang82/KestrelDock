@@ -1,5 +1,5 @@
 id: data-analysis
-title: 数据分析 (Data Analysis)
+title: Data Analysis
 description: Local-first exploration, metric summarization, and anomaly diagnosis over CSV, JSON, logs, and structured datasets.
 enabled: true
 default_adapter: generic_agent

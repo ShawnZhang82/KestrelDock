@@ -1,5 +1,5 @@
 id: copywriting
-title: 文案编写 (Copywriting & Editorial)
+title: Copywriting & Editorial
 description: Article drafting, product copywriting, tone adaptation, and editorial proofreading on clean base models.
 enabled: true
 default_adapter: generic_agent

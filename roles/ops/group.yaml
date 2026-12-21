@@ -1,5 +1,5 @@
 id: ops
-title: 网络运维与部署 (Network Operations)
+title: Network Operations
 description: Fixed-purpose, auditable operations for registered KestrelDock Linux VPS nodes.
 enabled: false
 default_adapter: tool_worker

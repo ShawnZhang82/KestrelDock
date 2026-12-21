@@ -1,5 +1,5 @@
 id: video
-title: 视频制作 (Video Production)
+title: Video Production
 description: Storyboard planning, narration scriptwriting, pacing design, and local VLM keyframe/thumbnail visual review.
 enabled: true
 default_adapter: generic_agent
