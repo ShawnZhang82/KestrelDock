@@ -12,6 +12,15 @@ const execFileAsync = promisify(execFile);
 
 export type CustomToolRuntime = 'node' | 'python' | 'bash';
 
+export const DEFAULT_MAX_CUSTOM_TOOL_TIMEOUT_SECONDS = 600;
+
+function resolveCustomToolTimeoutCap(maxTimeoutSeconds?: number): number {
+  if (typeof maxTimeoutSeconds === 'number' && Number.isFinite(maxTimeoutSeconds) && maxTimeoutSeconds > 0) {
+    return Math.max(5, Math.round(maxTimeoutSeconds));
+  }
+  return DEFAULT_MAX_CUSTOM_TOOL_TIMEOUT_SECONDS;
+}
+
 export interface CustomToolManifest {
   name: string;
   description: string;
@@ -353,6 +362,7 @@ export class CustomToolRegistry {
     code: string;
     input_schema?: Record<string, unknown>;
     timeout_seconds?: number;
+    max_timeout_seconds?: number;
     overwrite?: boolean;
   }): Promise<CustomToolSummary> {
     const clean = this.assertValidName(params.name);
@@ -403,7 +413,8 @@ export class CustomToolRegistry {
       }
     }
 
-    const timeoutSeconds = Math.min(Math.max(Math.round(params.timeout_seconds ?? 60), 5), 180);
+    const maxTimeoutSec = resolveCustomToolTimeoutCap(params.max_timeout_seconds);
+    const timeoutSeconds = Math.min(Math.max(Math.round(params.timeout_seconds ?? 60), 5), maxTimeoutSec);
     const manifest: CustomToolManifest = {
       name: clean,
       description: params.description.trim() || `Custom ${params.runtime} tool '${clean}'`,
@@ -437,6 +448,7 @@ export class CustomToolRegistry {
       artifactsDir: string;
       args?: Record<string, unknown>;
       timeoutSeconds?: number;
+      maxTimeoutSeconds?: number;
       signal?: AbortSignal;
     },
   ): Promise<{
@@ -453,9 +465,10 @@ export class CustomToolRegistry {
 
     const { bin, prefixArgs } = interpreterForRuntime(found.runtime);
     const argsJson = JSON.stringify(options.args ?? {});
+    const maxTimeoutSec = resolveCustomToolTimeoutCap(options.maxTimeoutSeconds);
     const timeoutSec = Math.min(
       Math.max(Math.round(options.timeoutSeconds ?? found.timeout_seconds), 5),
-      180,
+      maxTimeoutSec,
     );
 
     const exec = await runBoundedSubprocess({

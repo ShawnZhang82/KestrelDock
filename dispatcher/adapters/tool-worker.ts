@@ -269,6 +269,24 @@ async function runRepoSnapshot(
   };
 }
 
+export const DEFAULT_SHELL_EXEC_TIMEOUT_SECONDS = 30;
+export const DEFAULT_MAX_SHELL_EXEC_TIMEOUT_SECONDS = 600;
+
+export function resolveShellExecTimeoutSeconds(
+  requested?: unknown,
+  maxTimeoutSeconds?: number,
+): number {
+  const cap =
+    typeof maxTimeoutSeconds === 'number' && Number.isFinite(maxTimeoutSeconds) && maxTimeoutSeconds > 0
+      ? Math.max(1, Math.round(maxTimeoutSeconds))
+      : DEFAULT_MAX_SHELL_EXEC_TIMEOUT_SECONDS;
+  const raw =
+    typeof requested === 'number' && Number.isFinite(requested)
+      ? Math.round(requested)
+      : DEFAULT_SHELL_EXEC_TIMEOUT_SECONDS;
+  return Math.min(Math.max(raw, 1), cap);
+}
+
 export async function runDeterministicTool(
   toolName: string,
   options: {
@@ -283,6 +301,7 @@ export async function runDeterministicTool(
     customToolsDir?: string;
     deploymentAuthorization?: OpsDeploymentAuthorization;
     shellPolicy?: ShellPolicyOptions;
+    maxTimeoutSeconds?: number;
     signal?: AbortSignal;
   },
 ): Promise<DeterministicToolRunResult> {
@@ -511,6 +530,7 @@ export async function runDeterministicTool(
         options.stateStore,
         options.toolArgs ?? {},
         options.signal,
+        options.maxTimeoutSeconds,
       );
 
     case 'sys_info':
@@ -545,6 +565,7 @@ export async function runDeterministicTool(
         options.stateStore,
         options.toolArgs ?? {},
         options.customToolsDir,
+        options.maxTimeoutSeconds,
       );
 
     case 'custom_tool_run':
@@ -555,6 +576,7 @@ export async function runDeterministicTool(
         options.toolArgs ?? {},
         options.customToolsDir,
         options.signal,
+        options.maxTimeoutSeconds,
       );
 
     case 'custom_tool_delete':
@@ -1223,16 +1245,14 @@ async function runShellExec(
   stateStore: StateStore,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  maxTimeoutSeconds?: number,
 ): Promise<DeterministicToolRunResult> {
   const command = typeof args['command'] === 'string' ? args['command'].trim() : '';
   assertSafeShellCommand(command);
 
   const subdir = typeof args['subdir'] === 'string' && args['subdir'].trim() ? args['subdir'].trim() : '.';
   const cwd = resolveConfinedPath(workdir, subdir);
-  const timeoutSec = Math.min(
-    Math.max(typeof args['timeout_seconds'] === 'number' ? Math.round(args['timeout_seconds']) : 30, 1),
-    120,
-  );
+  const timeoutSec = resolveShellExecTimeoutSeconds(args['timeout_seconds'], maxTimeoutSeconds);
   const stdin = typeof args['stdin'] === 'string' ? args['stdin'] : undefined;
   const extraEnv = sanitizeUserEnv(args['env'] as Record<string, unknown> | undefined);
 
@@ -1399,6 +1419,7 @@ async function runCustomToolCreate(
   stateStore: StateStore,
   args: Record<string, unknown>,
   customToolsDir?: string,
+  maxTimeoutSeconds?: number,
 ): Promise<DeterministicToolRunResult> {
   const name = typeof args['name'] === 'string' ? args['name'] : '';
   const description = typeof args['description'] === 'string' ? args['description'] : '';
@@ -1419,6 +1440,7 @@ async function runCustomToolCreate(
     code,
     input_schema: inputSchema,
     timeout_seconds: timeoutSeconds,
+    max_timeout_seconds: maxTimeoutSeconds,
     overwrite,
   });
 
@@ -1450,6 +1472,7 @@ async function runCustomToolRun(
   args: Record<string, unknown>,
   customToolsDir?: string,
   signal?: AbortSignal,
+  maxTimeoutSeconds?: number,
 ): Promise<DeterministicToolRunResult> {
   const name = typeof args['name'] === 'string' ? args['name'].trim() : '';
   if (!name) throw new Error('custom_tool_run requires tool_args.name');
@@ -1466,6 +1489,7 @@ async function runCustomToolRun(
     artifactsDir,
     args: toolInput,
     timeoutSeconds,
+    maxTimeoutSeconds,
     signal,
   });
 
@@ -1617,6 +1641,7 @@ export class ToolWorkerAdapter implements WorkerAdapter {
         customToolsDir: this.customToolsDir,
         shellPolicy: this.shellPolicy,
         deploymentAuthorization: ctx.deploymentAuthorization,
+        maxTimeoutSeconds: ctx.role.timeout_seconds,
         signal: ctx.signal,
       });
     } catch (error) {

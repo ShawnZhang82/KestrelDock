@@ -6001,6 +6001,7 @@ export class KestrelDockDispatcher {
             extraAllowPatterns: this.config.security.shellExtraAllowPatterns,
             extraDenyPatterns: this.config.security.shellExtraDenyPatterns,
           },
+          maxTimeoutSeconds: role.timeout_seconds,
           signal,
         });
         allArtifacts.push(...toolRes.artifacts);
