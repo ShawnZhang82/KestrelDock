@@ -6,7 +6,12 @@
  * entrypoints use this factory to assemble only the providers permitted by the
  * selected EditionProfile.
  */
-import { createBackendMap } from './backends/index.js';
+import {
+  createBackendMap,
+  LoopbackModelProxy,
+  ModelProber,
+  ResilientBackendRouter,
+} from './backends/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './core/config.js';
 import {
   KestrelDockDispatcher,
@@ -35,14 +40,25 @@ export function createRuntimeDispatcher(
 ): KestrelDockDispatcher {
   const config: LoadedConfig = overrides.config ?? loadConfig(options);
   const modules = resolveRuntimeModules(config.modules);
+  const modelsEnabled = modules.localModels && modules.edition !== 'lite';
   const backendFactory = (backendConfig: Record<string, BackendConfig>) =>
-    !modules.localModels
+    !modelsEnabled
       ? new Map<string, InferenceBackend>()
       : createEditionBackendMap(backendConfig, modules.edition);
 
-  const backends = !modules.localModels
+  const backends = !modelsEnabled
     ? new Map<string, InferenceBackend>()
     : overrides.backends ?? createEditionBackendMap(config.backends, modules.edition);
+
+  const backendRouter = modelsEnabled
+    ? (overrides.backendRouter ?? new ResilientBackendRouter())
+    : overrides.backendRouter;
+  const modelProber = modelsEnabled && backendRouter
+    ? (overrides.modelProber ?? (backendRouter instanceof ResilientBackendRouter ? new ModelProber(backendRouter) : undefined))
+    : overrides.modelProber;
+  const loopbackProxy = modelsEnabled
+    ? (overrides.loopbackProxy ?? new LoopbackModelProxy())
+    : overrides.loopbackProxy;
 
   const executionFabric =
     modules.autonomousAgents
@@ -59,6 +75,9 @@ export function createRuntimeDispatcher(
     config,
     backends,
     backendFactory: overrides.backendFactory ?? backendFactory,
+    ...(backendRouter ? { backendRouter } : {}),
+    ...(modelProber ? { modelProber } : {}),
+    ...(loopbackProxy ? { loopbackProxy } : {}),
     ...(executionFabric ? { executionFabric } : {}),
     ...(workflowPlatform ? { workflowPlatform } : {}),
   });

@@ -56,6 +56,42 @@ export interface BackendCapabilities {
   native_grammar: boolean;
 }
 
+export type BackendKeyStrategy = 'round_robin' | 'failover';
+
+export interface BackendApiKeyEntry {
+  id: string;
+  label?: string;
+  api_key: string;
+  api_key_env?: string;
+  enabled: boolean;
+  rpm_limit?: number;
+}
+
+export interface BackendCompatOptions {
+  /** Whether to send `chat_template_kwargs` (defaults to false for remote openai_compat). */
+  send_chat_template_kwargs?: boolean;
+  /** Whether to send `response_format` when jsonSchema is requested (defaults to true). */
+  send_response_format?: boolean;
+}
+
+export interface BackendModelEntry {
+  id: string;
+  label?: string;
+  enabled: boolean;
+  priority: number;
+  supports_tools?: boolean;
+  max_context_tokens?: number;
+  max_output_tokens?: number;
+}
+
+export interface BackendProbeConfig {
+  enabled: boolean;
+  interval_seconds: number;
+  skip_if_recently_used_sec: number;
+  check_tool_calling: boolean;
+  timeout_ms: number;
+}
+
 export interface BackendConfig {
   driver: 'omlx_openai' | 'vllm_openai' | 'sglang_openai' | 'llamacpp_openai' | 'openai_compat';
   base_url: string;
@@ -64,6 +100,60 @@ export interface BackendConfig {
   api_key_env?: string;
   is_local: boolean;
   capabilities: BackendCapabilities;
+  api_keys?: BackendApiKeyEntry[];
+  key_strategy?: BackendKeyStrategy;
+  compat?: BackendCompatOptions;
+  models?: BackendModelEntry[];
+  probe?: BackendProbeConfig;
+}
+
+export type ModelProbeStatus =
+  | 'healthy'
+  | 'rate_limited'
+  | 'auth_error'
+  | 'quota_exhausted'
+  | 'unavailable'
+  | 'timeout'
+  | 'disabled'
+  | 'untested';
+
+export interface ModelHealthSnapshot {
+  backend: string;
+  model_id: string;
+  enabled: boolean;
+  status: ModelProbeStatus;
+  latency_ms: number | null;
+  supports_tools: boolean | null;
+  last_checked_at: string | null;
+  last_success_at: string | null;
+  consecutive_failures: number;
+  cooldown_until: string | null;
+  circuit_state: 'closed' | 'open' | 'half_open';
+  error: string | null;
+}
+
+export interface KeyHealthSnapshot {
+  backend: string;
+  key_id: string;
+  label: string;
+  enabled: boolean;
+  status: 'healthy' | 'cooldown' | 'auth_failed' | 'disabled';
+  cooldown_until: string | null;
+  consecutive_failures: number;
+  last_used_at: string | null;
+  last_error: string | null;
+}
+
+export interface BackendFailoverEvent {
+  from_backend: string;
+  from_model: string;
+  from_key_id?: string;
+  to_backend: string;
+  to_model: string;
+  to_key_id?: string;
+  reason: string;
+  http_status?: number;
+  elapsed_ms: number;
 }
 
 export interface CloudRolePolicy {
@@ -122,6 +212,12 @@ export interface ChatCompletionRequest {
   temperature?: number;
   jsonSchema?: Record<string, unknown>;
   adapterId?: string | null;
+  /** Internal override supplied by ResilientBackendRouter when rotating keys in a pool. */
+  apiKeyOverride?: string;
+  /** Internal compatibility flags supplied by backend config or router. */
+  compatOverride?: BackendCompatOptions;
+  /** Optional hook invoked whenever the router fails over to another key or model. */
+  onFailover?: (event: BackendFailoverEvent) => void;
 }
 
 export interface InferenceUsage {
@@ -168,6 +264,15 @@ export interface AdapterSpec {
   sha256?: string;
 }
 
+export interface CapabilityFallbackTarget {
+  backend: string;
+  model_id: string;
+  reasoning_mode?: ReasoningMode;
+  thinking_budget?: number;
+  max_context_tokens?: number;
+  max_output_tokens?: number;
+}
+
 export interface CapabilityBinding {
   capability: string;
   backend: string;
@@ -178,6 +283,7 @@ export interface CapabilityBinding {
   thinking_budget?: number;
   max_context_tokens: number;
   max_output_tokens: number;
+  fallbacks?: CapabilityFallbackTarget[];
 }
 
 // ============================================================================
@@ -732,6 +838,61 @@ export interface FrozenPrefixPrompt {
 // Layer 4: WorkerAdapter
 // ============================================================================
 
+export interface BackendRouterHook {
+  syncConfiguration(params: {
+    backends: Map<string, InferenceBackend>;
+    backendConfigs: Record<string, BackendConfig>;
+    capabilityBindings: Record<string, CapabilityBinding>;
+  }): void;
+  getKeyHealthSnapshots(backendFilter?: string): KeyHealthSnapshot[];
+  getModelHealthSnapshots(backendFilter?: string): ModelHealthSnapshot[];
+  isCapabilityPoolReady(capabilityName: string, dataPolicy: DataPolicy): boolean;
+  createRoutedBackend(params: {
+    capabilityName: string;
+    dataPolicy: DataPolicy;
+    networkScope?: 'local_only' | 'any';
+    onFailover?: (event: BackendFailoverEvent) => void;
+  }): InferenceBackend;
+}
+
+export interface ModelProberHook {
+  probeModel(
+    backendName: string,
+    modelId: string,
+    options?: { checkTools?: boolean; timeoutMs?: number; force?: boolean },
+  ): Promise<ModelHealthSnapshot>;
+  probeBackendModels(
+    backendName: string,
+    options?: { modelIds?: string[]; force?: boolean; checkTools?: boolean; concurrency?: number },
+  ): Promise<{
+    backend: string;
+    probed: number;
+    skipped_recent: number;
+    skipped_disabled: number;
+    results: ModelHealthSnapshot[];
+  }>;
+  startBackgroundLoop(tickMs?: number): void;
+  stop(): void;
+}
+
+export interface LoopbackModelProxyHook {
+  registerRunSession(params: {
+    runId: string;
+    routedBackend: InferenceBackend;
+    defaultModelId: string;
+    defaultReasoningMode?: ReasoningMode;
+    defaultMaxOutputTokens?: number;
+    signal?: AbortSignal;
+    onFailover?: (event: BackendFailoverEvent) => void;
+  }): Promise<{
+    baseUrl: string;
+    apiKey: string;
+    port: number;
+    release: () => void;
+  }>;
+  close(): Promise<void>;
+}
+
 export interface WorkerExecutionContext {
   runId: string;
   role: RoleDefinition;
@@ -745,6 +906,8 @@ export interface WorkerExecutionContext {
   capability?: CapabilityBinding;
   extractorBackend?: InferenceBackend;
   extractorCapability?: CapabilityBinding;
+  /** P22.4: Optional run-authenticated 127.0.0.1 loopback proxy for sandboxed CLI workers (pi_worker). */
+  loopbackProxy?: LoopbackModelProxyHook;
   platform: PlatformProvider;
   structuredOutputMode: StructuredOutputMode;
   resultSchema: Record<string, unknown>;

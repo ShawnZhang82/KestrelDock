@@ -306,6 +306,9 @@ export class GenericAgentAdapter implements WorkerAdapter {
           reasoningMode: 'off',
           maxTokens: ctx.capability!.max_output_tokens,
           temperature: 0.1,
+          onFailover: (ev) => {
+            ctx.onEvent({ type: 'backend_failover', ...ev });
+          },
         },
         ctx.signal,
       );
@@ -357,6 +360,9 @@ export class GenericAgentAdapter implements WorkerAdapter {
           thinkingBudget: turnReasoningMode === 'off' ? undefined : ctx.capability.thinking_budget,
           maxTokens: ctx.capability.max_output_tokens,
           temperature: 0.1,
+          onFailover: (ev) => {
+            ctx.onEvent({ type: 'backend_failover', ...ev });
+          },
         },
         ctx.signal,
       ).then(

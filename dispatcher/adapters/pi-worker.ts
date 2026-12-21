@@ -213,17 +213,35 @@ export class PiWorkerAdapter implements WorkerAdapter {
       prePipelineSummaryText: ctx.prePipelineSummaryText,
     });
 
-    // Write isolated ephemeral pi agent config pointing strictly to the resolved backend
+    // Write isolated ephemeral pi agent config pointing strictly to the resolved backend.
+    // When loopbackProxy is attached, route through 127.0.0.1:<ephemeralPort> with a per-run
+    // random token so real cloud API keys never touch disk, no_net OS sandboxing stays intact,
+    // and mid-run 429/5xx key/model failover happens transparently without restarting `pi`.
     const agentDir = path.join(ctx.runDir, 'pi-agent');
     await fsp.mkdir(agentDir, { recursive: true });
-    // The generated provider config is run-scoped and may contain a backend credential.
-    // Restrict it to the service owner before handing it to the local Pi subprocess.
+    let proxySession: Awaited<ReturnType<NonNullable<WorkerExecutionContext['loopbackProxy']>['registerRunSession']>> | null = null;
+    if (ctx.loopbackProxy) {
+      proxySession = await ctx.loopbackProxy.registerRunSession({
+        runId: ctx.runId,
+        routedBackend: ctx.backend,
+        defaultModelId: ctx.capability.model_id,
+        defaultReasoningMode: ctx.capability.reasoning_mode,
+        defaultMaxOutputTokens: ctx.capability.max_output_tokens,
+        signal: ctx.signal,
+        onFailover: (ev) => {
+          ctx.onEvent({ type: 'backend_failover', ...ev });
+        },
+      });
+    }
+    try {
+    const effectiveBaseUrl = proxySession ? proxySession.baseUrl : ctx.backend.baseUrl;
+    const effectiveApiKey = proxySession ? proxySession.apiKey : (ctx.backend.apiKey || 'kestreldock-local');
     const modelsJson = {
       providers: {
         kestreldock: {
-          baseUrl: ctx.backend.baseUrl,
+          baseUrl: effectiveBaseUrl,
           api: 'openai-completions',
-          apiKey: ctx.backend.apiKey || 'kestreldock-local',
+          apiKey: effectiveApiKey,
           models: [
             {
               id: ctx.capability.model_id,
@@ -274,7 +292,9 @@ export class PiWorkerAdapter implements WorkerAdapter {
     piArgs.push('--system-prompt', frozen.systemPrompt, '-p', frozen.userPrompt);
 
     let allowLoopbackPort: number | undefined;
-    if (ctx.backend.isLocal) {
+    if (proxySession) {
+      allowLoopbackPort = proxySession.port;
+    } else if (ctx.backend.isLocal) {
       try {
         const parsed = new URL(ctx.backend.baseUrl);
         if (parsed.port) {
@@ -543,5 +563,8 @@ export class PiWorkerAdapter implements WorkerAdapter {
       sandboxed: wrapped.sandboxed,
       sandboxType: wrapped.sandboxType,
     };
+    } finally {
+      proxySession?.release();
+    }
   }
 }

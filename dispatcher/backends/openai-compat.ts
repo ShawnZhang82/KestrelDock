@@ -1,6 +1,7 @@
 import { registerSecretForRedaction } from '../core/secret-hygiene.js';
 import type {
   BackendCapabilities,
+  BackendCompatOptions,
   BackendConfig,
   BackendHealth,
   ChatCompletionRequest,
@@ -9,6 +10,105 @@ import type {
   InferenceBackend,
   ReasoningMode,
 } from '../core/types.js';
+
+export type BackendFailureKind =
+  | 'rate_limited'
+  | 'auth_error'
+  | 'quota_exhausted'
+  | 'model_unavailable'
+  | 'server_error'
+  | 'timeout'
+  | 'network_error'
+  | 'context_overflow'
+  | 'bad_request';
+
+export class BackendHttpError extends Error {
+  public readonly backendName: string;
+  public readonly statusCode?: number;
+  public readonly kind: BackendFailureKind;
+  public readonly retryAfterMs?: number;
+  public readonly retryable: boolean;
+  public readonly shouldCooldownKey: boolean;
+  public readonly shouldCooldownModel: boolean;
+
+  constructor(params: {
+    backendName: string;
+    message: string;
+    statusCode?: number;
+    kind: BackendFailureKind;
+    retryAfterMs?: number;
+  }) {
+    super(params.message);
+    this.name = 'BackendHttpError';
+    this.backendName = params.backendName;
+    this.statusCode = params.statusCode;
+    this.kind = params.kind;
+    this.retryAfterMs = params.retryAfterMs;
+    this.shouldCooldownKey =
+      params.kind === 'rate_limited' ||
+      params.kind === 'auth_error' ||
+      params.kind === 'quota_exhausted';
+    this.shouldCooldownModel =
+      params.kind === 'model_unavailable' ||
+      params.kind === 'server_error' ||
+      params.kind === 'timeout' ||
+      params.kind === 'network_error';
+    this.retryable =
+      this.shouldCooldownKey ||
+      this.shouldCooldownModel ||
+      params.kind === 'context_overflow';
+  }
+}
+
+export function parseRetryAfterMs(headerValue: string | null | undefined): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(Math.round(secs * 1000), 600_000);
+    }
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    return delta > 0 ? Math.min(delta, 600_000) : 1000;
+  }
+  return undefined;
+}
+
+export function classifyHttpFailure(status: number, message: string): BackendFailureKind {
+  const lower = message.toLowerCase();
+  if (status === 429) return 'rate_limited';
+  if (status === 402) return 'quota_exhausted';
+  if (status === 401 || status === 403) {
+    if (lower.includes('quota') || lower.includes('credit') || lower.includes('balance') || lower.includes('billing')) {
+      return 'quota_exhausted';
+    }
+    return 'auth_error';
+  }
+  if (status === 404 || status === 410) return 'model_unavailable';
+  if (status === 408 || status >= 500) return 'server_error';
+  if (status === 400 || status === 422) {
+    if (
+      lower.includes('context_length') ||
+      lower.includes('context length') ||
+      lower.includes('maximum context') ||
+      lower.includes('too many tokens') ||
+      lower.includes('token limit')
+    ) {
+      return 'context_overflow';
+    }
+    if (lower.includes('quota') || lower.includes('insufficient_quota')) {
+      return 'quota_exhausted';
+    }
+    if (lower.includes('model') && (lower.includes('not found') || lower.includes('does not exist') || lower.includes('decommissioned'))) {
+      return 'model_unavailable';
+    }
+  }
+  return 'bad_request';
+}
 
 interface OpenAIUsageWire {
   prompt_tokens?: number;
@@ -52,16 +152,25 @@ export class OpenAICompatBackend implements InferenceBackend {
   public readonly apiKey: string;
   public readonly isLocal: boolean;
   public readonly capabilities: BackendCapabilities;
+  public readonly compat: BackendCompatOptions;
   protected readonly healthPath: string;
 
   constructor(name: string, config: BackendConfig) {
     registerSecretForRedaction(config.api_key);
+    for (const k of config.api_keys ?? []) {
+      if (k.api_key) registerSecretForRedaction(k.api_key);
+    }
     this.name = name;
     this.driver = config.driver;
     this.baseUrl = config.base_url.replace(/\/+$/, '');
     this.apiKey = config.api_key;
     this.isLocal = config.is_local;
     this.capabilities = config.capabilities;
+    this.compat = {
+      send_chat_template_kwargs:
+        config.compat?.send_chat_template_kwargs ?? (config.is_local || config.driver !== 'openai_compat'),
+      send_response_format: config.compat?.send_response_format ?? true,
+    };
     this.healthPath = config.health_check;
   }
 
@@ -79,16 +188,18 @@ export class OpenAICompatBackend implements InferenceBackend {
   protected translateReasoningParams(
     reasoningMode?: ReasoningMode,
     thinkingBudget?: number,
+    compatOverride?: BackendCompatOptions,
   ): Record<string, unknown> {
     if (!reasoningMode) return {};
+    const sendTemplateKwargs =
+      compatOverride?.send_chat_template_kwargs ?? this.compat.send_chat_template_kwargs ?? true;
     if (reasoningMode === 'off') {
-      return {
-        chat_template_kwargs: { enable_thinking: false },
-      };
+      return sendTemplateKwargs ? { chat_template_kwargs: { enable_thinking: false } } : {};
     }
-    const extra: Record<string, unknown> = {
-      chat_template_kwargs: { enable_thinking: true },
-    };
+    const extra: Record<string, unknown> = {};
+    if (sendTemplateKwargs) {
+      extra['chat_template_kwargs'] = { enable_thinking: true };
+    }
     if (this.driver === 'vllm_openai' || this.driver === 'sglang_openai') {
       extra['reasoning_effort'] = reasoningMode;
     }
@@ -159,12 +270,21 @@ export class OpenAICompatBackend implements InferenceBackend {
     signal?: AbortSignal,
   ): Promise<ChatCompletionResponse> {
     const url = this.buildUrl('/v1/chat/completions');
+    const effectiveApiKey =
+      request.apiKeyOverride !== undefined ? request.apiKeyOverride : this.apiKey;
+    const sendResponseFormat =
+      request.compatOverride?.send_response_format ?? this.compat.send_response_format ?? true;
+
     const body: Record<string, unknown> = {
       model: request.model,
       messages: request.messages,
       max_tokens: request.maxTokens ?? 2048,
       temperature: request.temperature ?? 0.1,
-      ...this.translateReasoningParams(request.reasoningMode, request.thinkingBudget),
+      ...this.translateReasoningParams(
+        request.reasoningMode,
+        request.thinkingBudget,
+        request.compatOverride,
+      ),
     };
 
     if (request.tools && request.tools.length > 0) {
@@ -172,7 +292,7 @@ export class OpenAICompatBackend implements InferenceBackend {
       body['tool_choice'] = request.toolChoice ?? 'auto';
     }
 
-    if (request.jsonSchema) {
+    if (request.jsonSchema && sendResponseFormat) {
       if (this.capabilities.native_grammar) {
         body['response_format'] = {
           type: 'json_schema',
@@ -187,20 +307,63 @@ export class OpenAICompatBackend implements InferenceBackend {
       }
     }
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(effectiveApiKey ? { Authorization: `Bearer ${effectiveApiKey}` } : {}),
+        },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError' || /timeout/i.test(msg));
+      throw new BackendHttpError({
+        backendName: this.name,
+        kind: isTimeout ? 'timeout' : 'network_error',
+        message: `InferenceBackend '${this.name}' ${isTimeout ? 'timeout' : 'network error'}: ${msg}`,
+      });
+    }
 
-    const data = (await res.json()) as OpenAIChatWireResponse;
+    const rawText = await res.text();
+    let data: OpenAIChatWireResponse = {};
+    try {
+      data = rawText ? (JSON.parse(rawText) as OpenAIChatWireResponse) : {};
+    } catch {
+      if (!res.ok) {
+        const snippet = rawText.trim().slice(0, 200);
+        const msg = snippet || `HTTP ${res.status} ${res.statusText}`;
+        throw new BackendHttpError({
+          backendName: this.name,
+          statusCode: res.status,
+          kind: classifyHttpFailure(res.status, msg),
+          retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+          message: `InferenceBackend '${this.name}' error (HTTP ${res.status}): ${msg}`,
+        });
+      }
+      throw new BackendHttpError({
+        backendName: this.name,
+        statusCode: res.status,
+        kind: 'server_error',
+        message: `InferenceBackend '${this.name}' returned malformed JSON response`,
+      });
+    }
+
     if (!res.ok) {
       const msg = data.error?.message ?? `HTTP ${res.status} ${res.statusText}`;
-      throw new Error(`InferenceBackend '${this.name}' error: ${msg}`);
+      throw new BackendHttpError({
+        backendName: this.name,
+        statusCode: res.status,
+        kind: classifyHttpFailure(res.status, msg),
+        retryAfterMs: parseRetryAfterMs(res.headers.get('retry-after')),
+        message: `InferenceBackend '${this.name}' error: ${msg}`,
+      });
     }
 
     const choice = data.choices?.[0];

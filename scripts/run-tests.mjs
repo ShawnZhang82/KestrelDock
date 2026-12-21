@@ -91,6 +91,8 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/release-updater.test.js',
   'integration/dispatch-batch-federation.test.js',
   'integration/audit-fixes-v071.test.js',
+  'unit/p22-resilient-router.test.js',
+  'integration/p22-probing-and-pi-proxy.test.js',
 ]);
 
 /**

@@ -1350,6 +1350,39 @@ async function main(): Promise<void> {
       case 'workers':
         await cmdWorker(dispatcher, parsed.positionals, parsed.flags, asJson);
         break;
+      case 'backend':
+      case 'backends': {
+        const sub = (parsed.positionals[1] ?? 'list').trim().toLowerCase();
+        if (sub === 'list' || sub === 'health') {
+          const snap = dispatcher.backendStore.getPublicSnapshot();
+          const pool = dispatcher.getBackendPoolHealth(strFlag(parsed.flags, 'backend'));
+          console.log(JSON.stringify({ ...snap, pool_health: pool }, null, 2));
+        } else if (sub === 'probe') {
+          const backendName = parsed.positionals[2]?.trim();
+          if (!backendName) {
+            throw new Error('Usage: kdk backends probe <backend_name> [--model <model_id>] [--force]');
+          }
+          const singleModel = strFlag(parsed.flags, 'model');
+          const summary = await dispatcher.probeBackendModels(backendName, {
+            modelIds: singleModel ? [singleModel] : undefined,
+            force: boolFlag(parsed.flags, 'force') || Boolean(singleModel),
+            checkTools: !boolFlag(parsed.flags, 'no-tools-check'),
+          });
+          console.log(JSON.stringify(summary, null, 2));
+        } else if (sub === 'model') {
+          const action = (parsed.positionals[2] ?? '').trim().toLowerCase();
+          const backendName = parsed.positionals[3]?.trim();
+          const modelId = parsed.positionals[4]?.trim();
+          if (!['enable', 'disable'].includes(action) || !backendName || !modelId) {
+            throw new Error('Usage: kdk backends model enable|disable <backend_name> <model_id>');
+          }
+          const updated = dispatcher.setBackendModelEnabled(backendName, modelId, action === 'enable');
+          console.log(JSON.stringify({ ok: true, backend: updated.name, model_id: modelId, enabled: action === 'enable' }, null, 2));
+        } else {
+          throw new Error(`Unknown backends subcommand '${sub}'. Use: list | health | probe | model enable|disable`);
+        }
+        break;
+      }
       case 'node':
       case 'nodes':
         await cmdNode(dispatcher, parsed.positionals, parsed.flags, asJson);

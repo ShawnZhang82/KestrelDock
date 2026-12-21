@@ -256,6 +256,9 @@ export interface DispatcherOverrides {
   platform?: PlatformProvider;
   backends?: Map<string, InferenceBackend>;
   backendFactory?: (configs: Record<string, import('./types.js').BackendConfig>) => Map<string, InferenceBackend>;
+  backendRouter?: import('./types.js').BackendRouterHook;
+  modelProber?: import('./types.js').ModelProberHook;
+  loopbackProxy?: import('./types.js').LoopbackModelProxyHook;
   adapters?: Map<WorkerAdapterName, WorkerAdapter>;
   mcpPool?: McpClientPool;
   workerRegistry?: WorkerRegistry;
@@ -666,6 +669,9 @@ export class KestrelDockDispatcher {
   public readonly workerRegistry: WorkerRegistry;
   public readonly backendStore: UserBackendStore;
   private readonly backendFactory?: (configs: Record<string, import('./types.js').BackendConfig>) => Map<string, InferenceBackend>;
+  public readonly backendRouter?: import('./types.js').BackendRouterHook;
+  public readonly modelProber?: import('./types.js').ModelProberHook;
+  public readonly loopbackProxy?: import('./types.js').LoopbackModelProxyHook;
   public readonly nodeFederation: NodeFederationManager;
   public readonly releaseUpgrader: ReleaseUpgradeManager;
   public readonly projectManager: ProjectManager;
@@ -753,6 +759,10 @@ export class KestrelDockDispatcher {
       baseProfileBindings: this.config.baseProfileCapabilityBindings ?? this.config.capabilityBindings,
     });
     this.backends = overrides.backends ?? new Map<string, InferenceBackend>();
+    this.backendRouter = overrides.backendRouter;
+    this.modelProber = overrides.modelProber;
+    this.loopbackProxy = overrides.loopbackProxy;
+    this.syncBackendRouterState();
     this.adapters =
       overrides.adapters ??
       createDefaultAdapters(this.stateStore, {
@@ -949,6 +959,7 @@ export class KestrelDockDispatcher {
       this.recoveredRunIds = [];
     }
     await this.scheduler.refreshResourcePressure(true);
+    this.modelProber?.startBackgroundLoop();
     return { recoveredRunIds: this.recoveredRunIds, recoveredWorkflows, eventMirrors };
   }
 
@@ -1455,6 +1466,70 @@ export class KestrelDockDispatcher {
     return this.registry;
   }
 
+  private syncBackendRouterState(): void {
+    if (!this.backendRouter) return;
+    const effectiveConfigs: Record<string, import('./types.js').BackendConfig> = {
+      ...this.config.backends,
+    };
+    for (const [name, inst] of this.backends.entries()) {
+      if (!effectiveConfigs[name]) {
+        effectiveConfigs[name] = {
+          driver: (inst.driver as import('./types.js').BackendConfig['driver']) || 'openai_compat',
+          base_url: inst.baseUrl || 'http://127.0.0.1:8800/v1',
+          health_check: '/v1/models',
+          api_key: inst.apiKey || '',
+          is_local: inst.isLocal,
+          capabilities: inst.capabilities,
+        };
+      }
+    }
+    this.backendRouter.syncConfiguration({
+      backends: this.backends,
+      backendConfigs: effectiveConfigs,
+      capabilityBindings: this.config.capabilityBindings,
+    });
+  }
+
+  public getBackendPoolHealth(backendName?: string): {
+    keys: import('./types.js').KeyHealthSnapshot[];
+    models: import('./types.js').ModelHealthSnapshot[];
+  } {
+    if (!this.backendRouter) {
+      return { keys: [], models: [] };
+    }
+    return {
+      keys: this.backendRouter.getKeyHealthSnapshots(backendName),
+      models: this.backendRouter.getModelHealthSnapshots(backendName),
+    };
+  }
+
+  public async probeBackendModels(
+    backendName: string,
+    options?: { modelIds?: string[]; force?: boolean; checkTools?: boolean; concurrency?: number },
+  ) {
+    if (!this.modelProber) {
+      throw new Error('Model prober is unavailable in the current edition/runtime');
+    }
+    return this.modelProber.probeBackendModels(backendName, options);
+  }
+
+  public setBackendModelEnabled(
+    backendName: string,
+    modelId: string,
+    enabled: boolean,
+    extra?: Partial<Omit<import('./types.js').BackendModelEntry, 'id' | 'enabled'>>,
+  ) {
+    const updated = this.backendStore.setModelEnabled(backendName, modelId, enabled, extra);
+    this.reloadBackends();
+    return updated;
+  }
+
+  public setBackendKeyEnabled(backendName: string, keyId: string, enabled: boolean) {
+    const updated = this.backendStore.setKeyEnabled(backendName, keyId, enabled);
+    this.reloadBackends();
+    return updated;
+  }
+
   public reloadBackends(): {
     backends: string[];
     cloud_role_policy: import('./types.js').CloudRolePolicy;
@@ -1481,6 +1556,7 @@ export class KestrelDockDispatcher {
       }
     }
 
+    this.syncBackendRouterState();
     this.reloadRegistry();
     return {
       backends: Object.keys(merged.backends),
@@ -2853,6 +2929,10 @@ export class KestrelDockDispatcher {
   public shutdown(): void {
     this.closed = true;
     this.cleanupDispatcherPidFile();
+    this.modelProber?.stop();
+    if (this.loopbackProxy) {
+      void this.loopbackProxy.close().catch(() => {});
+    }
     for (const timer of this.retryTimers.values()) {
       clearTimeout(timer);
     }
@@ -2982,7 +3062,10 @@ export class KestrelDockDispatcher {
     };
   }
 
-  private resolveCapability(role: RoleDefinition): {
+  private resolveCapability(
+    role: RoleDefinition,
+    networkScope?: 'local_only' | 'any',
+  ): {
     capability?: CapabilityBinding;
     backend?: InferenceBackend;
   } {
@@ -2993,14 +3076,22 @@ export class KestrelDockDispatcher {
         `Role '${role.name}' requires capability '${role.capability}', which is not bound in profile '${this.config.profileName}'`,
       );
     }
-    const backend = this.backends.get(binding.backend);
-    if (!backend) {
+    const primaryBackend = this.backends.get(binding.backend);
+    if (!primaryBackend) {
       throw new Error(
         `Capability '${role.capability}' points to unknown backend '${binding.backend}'`,
       );
     }
-    assertDataPolicyCompliance(role, backend);
-    return { capability: binding, backend };
+    assertDataPolicyCompliance(role, primaryBackend);
+    if (this.backendRouter) {
+      const routed = this.backendRouter.createRoutedBackend({
+        capabilityName: role.capability,
+        dataPolicy: role.data_policy,
+        networkScope,
+      });
+      return { capability: binding, backend: routed };
+    }
+    return { capability: binding, backend: primaryBackend };
   }
 
   private resolveExtractor(role: RoleDefinition): {
@@ -3560,7 +3651,10 @@ export class KestrelDockDispatcher {
     });
     validated.request.agent_route_status = agentRouteStatus ?? undefined;
 
-    const { capability, backend } = this.resolveCapability(role);
+    const { capability, backend } = this.resolveCapability(
+      role,
+      validated.request.constraints?.network_scope,
+    );
     // Hard guards: verify MCP bindings and resolve allowed worker + tighten-only network policy before queueing
     this.mcpPool.assertRoleBindingsAllowed(role);
     const selectedAgent = selectedAgentId
@@ -6121,6 +6215,7 @@ export class KestrelDockDispatcher {
         capability,
         extractorBackend: extractor.backend,
         extractorCapability: extractor.capability,
+        ...(this.loopbackProxy ? { loopbackProxy: this.loopbackProxy } : {}),
         platform: this.platform,
         structuredOutputMode: this.config.dispatcher.structuredOutputMode,
         resultSchema,

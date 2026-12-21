@@ -7617,6 +7617,8 @@ export function renderDashboardHtml(): string {
     }
 
     const BACKEND_PRESETS = [
+      { name: 'nvidia_nim', label: 'NVIDIA NIM', driver: 'openai_compat', base_url: 'https://integrate.api.nvidia.com/v1', api_key_env: 'NVIDIA_API_KEY', is_local: false },
+      { name: 'groq', label: 'Groq', driver: 'openai_compat', base_url: 'https://api.groq.com/openai/v1', api_key_env: 'GROQ_API_KEY', is_local: false },
       { name: 'openai', label: 'OpenAI', driver: 'openai_compat', base_url: 'https://api.openai.com/v1', api_key_env: 'OPENAI_API_KEY', is_local: false },
       { name: 'deepseek', label: 'DeepSeek', driver: 'openai_compat', base_url: 'https://api.deepseek.com/v1', api_key_env: 'DEEPSEEK_API_KEY', is_local: false },
       { name: 'gemini_cloud', label: 'Gemini', driver: 'openai_compat', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', api_key_env: 'GEMINI_API_KEY', is_local: false },
@@ -7818,6 +7820,20 @@ export function renderDashboardHtml(): string {
       isLocalLbl.appendChild(el('span', {}, t('lblBackendIsLocal')));
       checks.appendChild(isLocalLbl);
 
+      const compatTemplateChk = el('input', { id: 'beCompatTemplate', type: 'checkbox' });
+      compatTemplateChk.checked = Boolean(b.compat ? b.compat.send_chat_template_kwargs : b.is_local);
+      const compatLbl = el('label', { class: 'tool-check' });
+      compatLbl.appendChild(compatTemplateChk);
+      compatLbl.appendChild(el('span', {}, state.lang === 'zh' ? '发送 chat_template_kwargs' : 'Send chat_template_kwargs'));
+      checks.appendChild(compatLbl);
+
+      const probeEnabledChk = el('input', { id: 'beProbeEnabled', type: 'checkbox' });
+      probeEnabledChk.checked = Boolean(b.probe && b.probe.enabled);
+      const probeLbl = el('label', { class: 'tool-check' });
+      probeLbl.appendChild(probeEnabledChk);
+      probeLbl.appendChild(el('span', {}, state.lang === 'zh' ? '启用定时探活(仅已启用模型)' : 'Background probe (enabled models only)'));
+      checks.appendChild(probeLbl);
+
       let clearChk = null;
       if (!isNew && b.has_api_key) {
         clearChk = el('input', { id: 'beClearApiKey', type: 'checkbox' });
@@ -7828,6 +7844,90 @@ export function renderDashboardHtml(): string {
       }
       sec.appendChild(checks);
 
+      // P22.5: Multi-API-Key Pool editor
+      const keyPoolSec = el('div', { class: 'form-section' });
+      const keyStrategySel = el('select', { id: 'beKeyStrategy', style: 'max-width:160px;' },
+        el('option', { value: 'round_robin', ...(b.key_strategy !== 'failover' ? { selected: 'selected' } : {}) }, 'round_robin'),
+        el('option', { value: 'failover', ...(b.key_strategy === 'failover' ? { selected: 'selected' } : {}) }, 'failover'),
+      );
+      const keyPoolEntries = Array.isArray(b.api_keys)
+        ? b.api_keys.map((k) => ({
+            id: k.id || 'key',
+            label: k.label || k.id || '',
+            api_key: '',
+            api_key_masked: k.api_key_masked || '',
+            api_key_env: k.api_key_env || '',
+            enabled: k.enabled !== false,
+          }))
+        : [];
+      const keyHealthById = new Map(
+        (((backendsData && backendsData.pool_health && backendsData.pool_health.keys) || []).filter((k) => k.backend === b.name))
+          .map((k) => [k.key_id, k]),
+      );
+      const keyRowsHost = el('div', { style: 'display:grid;gap:6px;margin-top:8px;' });
+      const renderKeyPoolRows = () => {
+        keyRowsHost.replaceChildren();
+        if (keyPoolEntries.length === 0) {
+          keyRowsHost.appendChild(el('div', { class: 'run-id' }, state.lang === 'zh'
+            ? '未配置多 Key 池（当前使用上方单个 API Key）。点击「+ 添加 Key」可配置多 Key 轮询与 429 自动冷却。'
+            : 'No multi-key pool configured (using single key above). Click "+ Add Key" for rotation and 429 cooldown.'));
+          return;
+        }
+        keyPoolEntries.forEach((entry, idx) => {
+          const kh = keyHealthById.get(entry.id);
+          const row = el('div', { style: 'display:grid;grid-template-columns:110px 1fr 1fr auto auto auto;gap:6px;align-items:center;' });
+          const idInp = el('input', { type: 'text', value: entry.id, placeholder: 'key-1' });
+          idInp.addEventListener('input', () => { entry.id = idInp.value.trim(); });
+          const secInp = el('input', { type: 'password', value: entry.api_key, placeholder: entry.api_key_masked || 'nvapi-... / sk-...', autocomplete: 'off' });
+          secInp.addEventListener('input', () => { entry.api_key = secInp.value; });
+          const envInp = el('input', { type: 'text', value: entry.api_key_env, placeholder: 'ENV_VAR (optional)' });
+          envInp.addEventListener('input', () => { entry.api_key_env = envInp.value.trim(); });
+          const enChk = el('input', { type: 'checkbox', title: 'Enabled' });
+          enChk.checked = entry.enabled !== false;
+          enChk.addEventListener('change', () => { entry.enabled = enChk.checked; });
+          const badge = el('span', { class: 'badge ' + (kh && kh.status === 'healthy' ? 'ok' : (kh && kh.status !== 'disabled' ? 'warn' : '')) },
+            kh ? kh.status : (entry.enabled ? 'ready' : 'disabled'));
+          const rmBtn = el('button', {
+            type: 'button',
+            class: 'wf-mini-btn danger',
+            onclick: () => {
+              keyPoolEntries.splice(idx, 1);
+              renderKeyPoolRows();
+            },
+          }, '✕');
+          row.appendChild(idInp);
+          row.appendChild(secInp);
+          row.appendChild(envInp);
+          row.appendChild(enChk);
+          row.appendChild(badge);
+          row.appendChild(rmBtn);
+          keyRowsHost.appendChild(row);
+        });
+      };
+      const keyPoolHead = el('div', { class: 'form-section-title' });
+      keyPoolHead.appendChild(el('span', {}, state.lang === 'zh' ? '多 API Key 池与轮询策略' : 'Multi-API-Key Pool & Rotation'));
+      const keyPoolActions = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
+      keyPoolActions.appendChild(keyStrategySel);
+      keyPoolActions.appendChild(el('button', {
+        type: 'button',
+        class: 'wf-mini-btn',
+        onclick: () => {
+          keyPoolEntries.push({
+            id: 'key-' + (keyPoolEntries.length + 1),
+            label: 'key-' + (keyPoolEntries.length + 1),
+            api_key: '',
+            api_key_masked: '',
+            api_key_env: '',
+            enabled: true,
+          });
+          renderKeyPoolRows();
+        },
+      }, state.lang === 'zh' ? '+ 添加 Key' : '+ Add Key'));
+      keyPoolHead.appendChild(keyPoolActions);
+      keyPoolSec.appendChild(keyPoolHead);
+      keyPoolSec.appendChild(keyRowsHost);
+      renderKeyPoolRows();
+
       const btnBar = el('div', { class: 'cp-actions', style: 'margin-top:6px;' });
       const statusMsg = el('span', { id: 'beStatusMsg', class: 'run-id' });
       const collectPayload = () => ({
@@ -7836,6 +7936,31 @@ export function renderDashboardHtml(): string {
         api_key: apiKeyInp.value,
         api_key_env: apiKeyEnvInp.value.trim() || undefined,
         clear_api_key: Boolean(clearChk && clearChk.checked),
+        key_strategy: keyStrategySel.value,
+        ...(keyPoolEntries.length > 0
+          ? {
+              api_keys: keyPoolEntries
+                .filter((k) => k.id && k.id.trim())
+                .map((k) => ({
+                  id: k.id.trim(),
+                  label: k.label || k.id.trim(),
+                  ...(k.api_key ? { api_key: k.api_key } : {}),
+                  ...(k.api_key_env ? { api_key_env: k.api_key_env } : {}),
+                  enabled: k.enabled !== false,
+                })),
+            }
+          : { api_keys: [] }),
+        compat: {
+          send_chat_template_kwargs: compatTemplateChk.checked,
+          send_response_format: true,
+        },
+        probe: {
+          enabled: probeEnabledChk.checked,
+          interval_seconds: (b.probe && b.probe.interval_seconds) || 600,
+          skip_if_recently_used_sec: (b.probe && b.probe.skip_if_recently_used_sec) || 300,
+          check_tool_calling: true,
+          timeout_ms: (b.probe && b.probe.timeout_ms) || 10000,
+        },
         health_check: healthInp.value.trim() || '/v1/models',
         is_local: isLocalChk.checked,
       });
@@ -7845,12 +7970,41 @@ export function renderDashboardHtml(): string {
       const modelsFilterInp = el('input', {
         type: 'search',
         class: 'model-filter-inp',
-        style: 'max-width:240px;',
+        style: 'max-width:200px;',
         placeholder: t('modelsFilterPlaceholder'),
       });
+      const probeEnabledModelsBtn = el('button', {
+        type: 'button',
+        class: 'wf-mini-btn',
+        disabled: isNew,
+        onclick: async () => {
+          const targetBackend = nameInp.value.trim();
+          if (!targetBackend) return;
+          probeEnabledModelsBtn.disabled = true;
+          try {
+            const res = await fetch('/api/backends/' + encodeURIComponent(targetBackend) + '/models/probe', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ force: true, check_tools: true }),
+            });
+            const data = await res.json();
+            if (res.ok && data.summary) {
+              showToast((state.lang === 'zh' ? '已探活模型数：' : 'Probed models: ') + data.summary.probed, 'ok');
+              await fetchBackends(false);
+            } else {
+              showToast((data.error && data.error.message) || t('msgFailed'), 'err');
+            }
+          } finally {
+            probeEnabledModelsBtn.disabled = false;
+          }
+        },
+      }, state.lang === 'zh' ? '⚡ 探活已启用模型' : '⚡ Probe Enabled');
       const modelsHead = el('div', { class: 'form-section-title' });
       modelsHead.appendChild(modelsHeadTitle);
-      modelsHead.appendChild(modelsFilterInp);
+      const modelsHeadRight = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
+      modelsHeadRight.appendChild(modelsFilterInp);
+      modelsHeadRight.appendChild(probeEnabledModelsBtn);
+      modelsHead.appendChild(modelsHeadRight);
       modelsSec.appendChild(modelsHead);
       const modelsListWrap = el('div', { class: 'model-catalog-list' });
       modelsSec.appendChild(modelsListWrap);
@@ -7859,9 +8013,18 @@ export function renderDashboardHtml(): string {
         new Set(['coding_fast', 'coding_deep', 'general_research', 'vision_inspect', ...Object.keys((backendsData && backendsData.capability_bindings) || {})])
       );
 
-      let currentDiscoveredModels = (b.health && Array.isArray(b.health.models) && b.health.models.length > 0)
-        ? b.health.models.slice()
-        : (backendModelsCache[b.name] || []).slice();
+      const configuredModelMap = new Map(((b.models || [])).map((m) => [m.id, m]));
+      const modelHealthMap = new Map(
+        (((backendsData && backendsData.pool_health && backendsData.pool_health.models) || []).filter((m) => m.backend === b.name))
+          .map((m) => [m.model_id, m]),
+      );
+
+      let currentDiscoveredModels = Array.from(new Set([
+        ...((b.health && Array.isArray(b.health.models)) ? b.health.models : []),
+        ...(backendModelsCache[b.name] || []),
+        ...((b.models || []).map((m) => m.id)),
+        ...Array.from(modelHealthMap.keys()),
+      ])).sort();
 
       const renderDiscoveredModelsList = () => {
         modelsHeadTitle.textContent = t('modelsDiscoveredTitle', { count: currentDiscoveredModels.length });
@@ -7879,8 +8042,70 @@ export function renderDashboardHtml(): string {
           return;
         }
         for (const modelId of filtered) {
+          const cfgModel = configuredModelMap.get(modelId);
+          const mh = modelHealthMap.get(modelId);
+          const isEnabled = cfgModel ? cfgModel.enabled !== false : true;
           const row = el('div', { class: 'model-catalog-row' });
-          row.appendChild(el('span', { class: 'model-catalog-id' }, modelId));
+
+          const left = el('div', { style: 'display:flex;gap:8px;align-items:center;min-width:0;' });
+          const toggleChk = el('input', { type: 'checkbox', title: state.lang === 'zh' ? '启用/关闭该模型' : 'Enable/disable model' });
+          toggleChk.checked = isEnabled;
+          toggleChk.disabled = isNew;
+          toggleChk.addEventListener('change', async () => {
+            const targetBackend = nameInp.value.trim();
+            if (!targetBackend) return;
+            const res = await fetch('/api/backends/' + encodeURIComponent(targetBackend) + '/models/' + encodeURIComponent(modelId), {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: toggleChk.checked }),
+            });
+            if (res.ok) {
+              showToast(modelId + ': ' + (toggleChk.checked ? 'enabled' : 'disabled'), 'ok');
+              await fetchBackends(false);
+            } else {
+              toggleChk.checked = !toggleChk.checked;
+              const errData = await res.json().catch(() => ({}));
+              showToast((errData.error && errData.error.message) || t('msgFailed'), 'err');
+            }
+          });
+          left.appendChild(toggleChk);
+          left.appendChild(el('span', { class: 'model-catalog-id' }, modelId));
+          if (mh) {
+            const stText = mh.status + (mh.latency_ms !== null ? (' ' + mh.latency_ms + 'ms') : '') +
+              (mh.supports_tools === true ? ' · tools✓' : (mh.supports_tools === false ? ' · tools✗' : ''));
+            const badgeCls = mh.status === 'healthy' ? 'ok' : (mh.status === 'disabled' ? '' : (mh.status === 'untested' ? '' : 'warn'));
+            left.appendChild(el('span', { class: 'badge ' + badgeCls }, stText));
+          }
+          row.appendChild(left);
+
+          const probeOneBtn = el('button', {
+            type: 'button',
+            class: 'wf-mini-btn',
+            disabled: isNew || !isEnabled,
+            onclick: async () => {
+              const targetBackend = nameInp.value.trim();
+              if (!targetBackend) return;
+              probeOneBtn.disabled = true;
+              try {
+                const res = await fetch('/api/backends/' + encodeURIComponent(targetBackend) + '/models/probe', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ model_id: modelId, force: true, check_tools: true }),
+                });
+                const data = await res.json();
+                if (res.ok) {
+                  const hit = data.summary && data.summary.results && data.summary.results[0];
+                  showToast(modelId + ': ' + (hit ? (hit.status + (hit.latency_ms !== null ? ' ' + hit.latency_ms + 'ms' : '')) : 'probed'), hit && hit.status === 'healthy' ? 'ok' : 'warn');
+                  await fetchBackends(false);
+                } else {
+                  showToast((data.error && data.error.message) || t('msgFailed'), 'err');
+                }
+              } finally {
+                probeOneBtn.disabled = false;
+              }
+            },
+          }, state.lang === 'zh' ? '探活' : 'Probe');
+
           const slotSel = el('select', { class: 'cp-inline-select', style: 'min-block-size:26px;padding:2px 6px;font-size:11.5px;' });
           for (const cap of capSlotOptions) {
             slotSel.appendChild(el('option', { value: cap }, cap));
@@ -7896,10 +8121,20 @@ export function renderDashboardHtml(): string {
               const nextPayload = {};
               for (const [ck, cv] of Object.entries(existingBindings)) {
                 if (cv && cv.backend && cv.model_id) {
-                  nextPayload[ck] = { backend: cv.backend, model_id: cv.model_id, ...(cv.reasoning_mode ? { reasoning_mode: cv.reasoning_mode } : {}) };
+                  nextPayload[ck] = {
+                    backend: cv.backend,
+                    model_id: cv.model_id,
+                    ...(cv.reasoning_mode ? { reasoning_mode: cv.reasoning_mode } : {}),
+                    ...(Array.isArray(cv.fallbacks) && cv.fallbacks.length ? { fallbacks: cv.fallbacks } : {}),
+                  };
                 }
               }
-              nextPayload[slotSel.value] = { backend: targetBackend, model_id: modelId };
+              const prevSlot = existingBindings[slotSel.value];
+              nextPayload[slotSel.value] = {
+                backend: targetBackend,
+                model_id: modelId,
+                ...(prevSlot && Array.isArray(prevSlot.fallbacks) && prevSlot.fallbacks.length ? { fallbacks: prevSlot.fallbacks } : {}),
+              };
               const res = await fetch('/api/backends/config', {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
@@ -7915,6 +8150,7 @@ export function renderDashboardHtml(): string {
             },
           }, t('modelsQuickBind'));
           const right = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
+          right.appendChild(probeOneBtn);
           right.appendChild(slotSel);
           right.appendChild(bindBtn);
           row.appendChild(right);
@@ -7939,7 +8175,7 @@ export function renderDashboardHtml(): string {
             if (data.ok) {
               const foundModels = Array.isArray(data.models) ? data.models : [];
               if (targetName) mergeDiscoveredModels(targetName, foundModels);
-              currentDiscoveredModels = foundModels.slice().sort();
+              currentDiscoveredModels = Array.from(new Set([...currentDiscoveredModels, ...foundModels])).sort();
               renderDiscoveredModelsList();
               statusMsg.textContent = 'OK (' + data.latencyMs + 'ms) · ' + t('backendModelsCount', { count: foundModels.length });
             } else {
@@ -7978,6 +8214,7 @@ export function renderDashboardHtml(): string {
       btnBar.appendChild(statusMsg);
       sec.appendChild(btnBar);
       body.appendChild(sec);
+      body.appendChild(keyPoolSec);
       renderDiscoveredModelsList();
       body.appendChild(modelsSec);
     }
@@ -8149,8 +8386,20 @@ export function renderDashboardHtml(): string {
         row.appendChild(bSel);
         row.appendChild(pickerCell);
         row.appendChild(reasonSel);
+        const fbInit = Array.isArray(cur.fallbacks)
+          ? cur.fallbacks.map((f) => f.backend + ' :: ' + f.model_id).join('\\n')
+          : '';
+        const fbArea = el('textarea', {
+          class: 'mono',
+          rows: 2,
+          style: 'grid-column:1 / -1;font-size:11.5px;margin-top:4px;',
+          placeholder: state.lang === 'zh'
+            ? '可选兜底模型链（每行一个，格式：backend :: model_id，例如 groq :: llama-3.3-70b-versatile）'
+            : 'Optional fallback chain (one per line: backend :: model_id, e.g. groq :: llama-3.3-70b-versatile)',
+        }, fbInit);
+        row.appendChild(fbArea);
         rowsWrap.appendChild(row);
-        slotControls.push({ cap, bSel, mInp, reasonSel });
+        slotControls.push({ cap, bSel, mInp, reasonSel, fbArea });
       }
       slotsSec.appendChild(rowsWrap);
 
@@ -8167,10 +8416,22 @@ export function renderDashboardHtml(): string {
             for (const sc of slotControls) {
               const modelId = sc.mInp.value.trim();
               if (sc.cap && sc.bSel.value && modelId) {
+                const fallbacks = (sc.fbArea.value || '')
+                  .split(/\\r?\\n/)
+                  .map((line) => line.trim())
+                  .filter(Boolean)
+                  .map((line) => {
+                    const parts = line.split('::');
+                    return parts.length >= 2
+                      ? { backend: parts[0].trim(), model_id: parts.slice(1).join('::').trim() }
+                      : null;
+                  })
+                  .filter((x) => x && x.backend && x.model_id);
                 capPayload[sc.cap] = {
                   backend: sc.bSel.value,
                   model_id: modelId,
                   reasoning_mode: sc.reasonSel.value || 'off',
+                  fallbacks,
                 };
               }
             }

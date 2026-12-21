@@ -2,6 +2,11 @@ import type { BackendConfig, InferenceBackend } from '../core/types.js';
 import { OmlxBackend } from './omlx.js';
 import { OpenAICompatBackend } from './openai-compat.js';
 
+export { BackendHttpError, classifyHttpFailure, parseRetryAfterMs, OpenAICompatBackend } from './openai-compat.js';
+export { ResilientBackendRouter, type ResilientRouterCallResult, type RoutedModelCandidate } from './resilient-router.js';
+export { ModelProber, type BatchProbeSummary, type ModelProbeOptions } from './model-prober.js';
+export { LoopbackModelProxy, type LoopbackProxySessionHandle, type LoopbackProxySessionRegistration } from './loopback-proxy.js';
+
 export function createInferenceBackend(
   name: string,
   config: BackendConfig,

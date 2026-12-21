@@ -2959,6 +2959,7 @@ export class KestrelDockWebServer {
           healthMap = new Map(checks.map((c) => [c.backend, c]));
         }
         const snapshot = this.dispatcher.backendStore.getPublicSnapshot(healthMap);
+        const poolHealth = this.dispatcher.getBackendPoolHealth();
         const builtinRoles = this.dispatcher.registry
           .listAll()
           .filter((r) => r.source === 'builtin' && r.adapter !== 'tool_worker')
@@ -2970,6 +2971,7 @@ export class KestrelDockWebServer {
           }));
         sendJson(res, 200, {
           ...snapshot,
+          pool_health: poolHealth,
           trust_mode: this.dispatcher.config.security.trustMode ?? 'personal',
           builtin_roles: builtinRoles,
           available_drivers: [
@@ -2980,6 +2982,12 @@ export class KestrelDockWebServer {
             'sglang_openai',
           ],
         });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/backends/health') {
+        const backendFilter = url.searchParams.get('backend')?.trim() || undefined;
+        sendJson(res, 200, this.dispatcher.getBackendPoolHealth(backendFilter));
         return;
       }
 
@@ -3042,12 +3050,13 @@ export class KestrelDockWebServer {
                       reasoning_mode?: 'off' | 'low' | 'medium' | 'high';
                       max_context_tokens?: number;
                       max_output_tokens?: number;
+                      fallbacks?: import('../core/types.js').CapabilityFallbackTarget[];
                     }
                   >)
                 : undefined,
           });
           const reloaded = this.dispatcher.reloadBackends();
-          sendJson(res, 200, { snapshot, reloaded });
+          sendJson(res, 200, { snapshot, reloaded, pool_health: this.dispatcher.getBackendPoolHealth() });
         } catch (err) {
           sendJson(res, 400, {
             error: {
@@ -3059,9 +3068,93 @@ export class KestrelDockWebServer {
         return;
       }
 
+      const backendModelsProbeMatch = pathname.match(/^\/api\/backends\/([^/]+)\/models\/probe$/);
+      if (method === 'POST' && backendModelsProbeMatch?.[1]) {
+        const backendName = safeDecodePathSegment(backendModelsProbeMatch[1]);
+        const body = await readJsonBody(req);
+        try {
+          const modelIds = Array.isArray(body['model_ids'])
+            ? body['model_ids'].filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            : (typeof body['model_id'] === 'string' && body['model_id'].trim() ? [body['model_id'].trim()] : undefined);
+          const summary = await this.dispatcher.probeBackendModels(backendName, {
+            modelIds,
+            force: body['force'] !== false,
+            checkTools: body['check_tools'] !== false,
+          });
+          sendJson(res, 200, {
+            summary,
+            pool_health: this.dispatcher.getBackendPoolHealth(backendName),
+          });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'model_probe_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const backendModelToggleMatch = pathname.match(/^\/api\/backends\/([^/]+)\/models\/(.+)$/);
+      if (method === 'PATCH' && backendModelToggleMatch?.[1] && backendModelToggleMatch?.[2]) {
+        const backendName = safeDecodePathSegment(backendModelToggleMatch[1]);
+        const modelId = safeDecodePathSegment(backendModelToggleMatch[2]);
+        const body = await readJsonBody(req);
+        try {
+          if (typeof body['enabled'] !== 'boolean') {
+            throw new Error('enabled boolean is required');
+          }
+          const backend = this.dispatcher.setBackendModelEnabled(backendName, modelId, body['enabled'], {
+            ...(typeof body['priority'] === 'number' ? { priority: body['priority'] } : {}),
+            ...(typeof body['label'] === 'string' ? { label: body['label'] } : {}),
+            ...(typeof body['supports_tools'] === 'boolean' ? { supports_tools: body['supports_tools'] } : {}),
+          });
+          sendJson(res, 200, {
+            backend,
+            snapshot: this.dispatcher.backendStore.getPublicSnapshot(),
+            pool_health: this.dispatcher.getBackendPoolHealth(backendName),
+          });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'model_toggle_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      const backendKeyToggleMatch = pathname.match(/^\/api\/backends\/([^/]+)\/keys\/([^/]+)$/);
+      if (method === 'PATCH' && backendKeyToggleMatch?.[1] && backendKeyToggleMatch?.[2]) {
+        const backendName = safeDecodePathSegment(backendKeyToggleMatch[1]);
+        const keyId = safeDecodePathSegment(backendKeyToggleMatch[2]);
+        const body = await readJsonBody(req);
+        try {
+          if (typeof body['enabled'] !== 'boolean') {
+            throw new Error('enabled boolean is required');
+          }
+          const backend = this.dispatcher.setBackendKeyEnabled(backendName, keyId, body['enabled']);
+          sendJson(res, 200, {
+            backend,
+            snapshot: this.dispatcher.backendStore.getPublicSnapshot(),
+            pool_health: this.dispatcher.getBackendPoolHealth(backendName),
+          });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: {
+              code: 'key_toggle_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
       const backendTestMatch = pathname.match(/^\/api\/backends\/([^/]+)\/test$/);
       if (method === 'POST' && backendTestMatch?.[1]) {
-        const backendName = decodeURIComponent(backendTestMatch[1]);
+        const backendName = safeDecodePathSegment(backendTestMatch[1]);
         try {
           const result = await this.dispatcher.testBackendConfig(backendName);
           sendJson(res, result.ok ? 200 : 400, result);
@@ -3079,21 +3172,40 @@ export class KestrelDockWebServer {
         return;
       }
 
+      const buildSaveBackendInput = (body: Record<string, unknown>): import('../core/backend-store.js').SaveBackendInput => ({
+        driver: (body['driver'] as import('../core/types.js').BackendConfig['driver']) ?? 'openai_compat',
+        base_url: String(body['base_url'] ?? ''),
+        health_check: typeof body['health_check'] === 'string' ? body['health_check'] : undefined,
+        api_key: typeof body['api_key'] === 'string' ? body['api_key'] : undefined,
+        api_key_env: typeof body['api_key_env'] === 'string' ? body['api_key_env'] : undefined,
+        clear_api_key: body['clear_api_key'] === true,
+        ...(Array.isArray(body['api_keys']) ? { api_keys: body['api_keys'] as import('../core/backend-store.js').SaveBackendApiKeyInput[] } : {}),
+        ...(body['key_strategy'] === 'round_robin' || body['key_strategy'] === 'failover'
+          ? { key_strategy: body['key_strategy'] }
+          : {}),
+        ...(body['compat'] && typeof body['compat'] === 'object' && !Array.isArray(body['compat'])
+          ? { compat: body['compat'] as import('../core/types.js').BackendCompatOptions }
+          : {}),
+        ...(Array.isArray(body['models'])
+          ? { models: body['models'] as NonNullable<import('../core/backend-store.js').SaveBackendInput['models']> }
+          : {}),
+        ...(body['probe'] && typeof body['probe'] === 'object' && !Array.isArray(body['probe'])
+          ? { probe: body['probe'] as Partial<import('../core/types.js').BackendProbeConfig> }
+          : {}),
+        is_local: typeof body['is_local'] === 'boolean' ? body['is_local'] : false,
+      });
+
       if (method === 'POST' && pathname === '/api/backends') {
         const body = await readJsonBody(req);
         try {
           const backendName = String(body['name'] ?? '').trim();
-          const backend = this.dispatcher.backendStore.saveBackend(backendName, {
-            driver: (body['driver'] as import('../core/types.js').BackendConfig['driver']) ?? 'openai_compat',
-            base_url: String(body['base_url'] ?? ''),
-            health_check: typeof body['health_check'] === 'string' ? body['health_check'] : undefined,
-            api_key: typeof body['api_key'] === 'string' ? body['api_key'] : undefined,
-            api_key_env: typeof body['api_key_env'] === 'string' ? body['api_key_env'] : undefined,
-            clear_api_key: body['clear_api_key'] === true,
-            is_local: typeof body['is_local'] === 'boolean' ? body['is_local'] : false,
-          });
+          const backend = this.dispatcher.backendStore.saveBackend(backendName, buildSaveBackendInput(body));
           this.dispatcher.reloadBackends();
-          sendJson(res, 200, { backend, snapshot: this.dispatcher.backendStore.getPublicSnapshot() });
+          sendJson(res, 200, {
+            backend,
+            snapshot: this.dispatcher.backendStore.getPublicSnapshot(),
+            pool_health: this.dispatcher.getBackendPoolHealth(),
+          });
         } catch (err) {
           sendJson(res, 400, {
             error: {
@@ -3107,21 +3219,17 @@ export class KestrelDockWebServer {
 
       const backendItemMatch = pathname.match(/^\/api\/backends\/([^/]+)$/);
       if (backendItemMatch?.[1]) {
-        const backendName = decodeURIComponent(backendItemMatch[1]);
+        const backendName = safeDecodePathSegment(backendItemMatch[1]);
         if (method === 'PUT') {
           const body = await readJsonBody(req);
           try {
-            const backend = this.dispatcher.backendStore.saveBackend(backendName, {
-              driver: (body['driver'] as import('../core/types.js').BackendConfig['driver']) ?? 'openai_compat',
-              base_url: String(body['base_url'] ?? ''),
-              health_check: typeof body['health_check'] === 'string' ? body['health_check'] : undefined,
-              api_key: typeof body['api_key'] === 'string' ? body['api_key'] : undefined,
-              api_key_env: typeof body['api_key_env'] === 'string' ? body['api_key_env'] : undefined,
-              clear_api_key: body['clear_api_key'] === true,
-              is_local: typeof body['is_local'] === 'boolean' ? body['is_local'] : false,
-            });
+            const backend = this.dispatcher.backendStore.saveBackend(backendName, buildSaveBackendInput(body));
             this.dispatcher.reloadBackends();
-            sendJson(res, 200, { backend, snapshot: this.dispatcher.backendStore.getPublicSnapshot() });
+            sendJson(res, 200, {
+              backend,
+              snapshot: this.dispatcher.backendStore.getPublicSnapshot(),
+              pool_health: this.dispatcher.getBackendPoolHealth(),
+            });
           } catch (err) {
             sendJson(res, 400, {
               error: {
