@@ -54,8 +54,8 @@ export interface ReleaseAssetInfo {
   name: string;
   size: number;
   download_url: string;
-  platform: 'linux' | 'macos' | null;
-  arch: 'x64' | 'arm64' | null;
+  platform: 'linux' | 'macos' | 'any' | null;
+  arch: 'x64' | 'arm64' | 'any' | null;
   kind: 'deploy_archive' | 'deploy_manifest' | 'npm_tarball' | 'checksum' | 'other';
 }
 
@@ -167,13 +167,23 @@ export function classifyReleaseAsset(raw: {
     return null;
   }
 
-  let platform: 'linux' | 'macos' | null = null;
-  let arch: 'x64' | 'arm64' | null = null;
+  let platform: 'linux' | 'macos' | 'any' | null = null;
+  let arch: 'x64' | 'arm64' | 'any' | null = null;
   let kind: ReleaseAssetInfo['kind'] = 'other';
 
+  const universalArchiveMatch = /^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-universal\.tar\.gz$/.test(name);
+  const universalManifestMatch = /^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-universal\.tar\.gz\.manifest\.json$/.test(name);
   const deployArchiveMatch = /^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-(linux|macos)-(x64|arm64)\.tar\.gz$/.exec(name);
   const deployManifestMatch = /^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-(linux|macos)-(x64|arm64)\.tar\.gz\.manifest\.json$/.exec(name);
-  if (deployArchiveMatch) {
+  if (universalArchiveMatch) {
+    kind = 'deploy_archive';
+    platform = 'any';
+    arch = 'any';
+  } else if (universalManifestMatch) {
+    kind = 'deploy_manifest';
+    platform = 'any';
+    arch = 'any';
+  } else if (deployArchiveMatch) {
     kind = 'deploy_archive';
     platform = deployArchiveMatch[1] as 'linux' | 'macos';
     arch = deployArchiveMatch[2] as 'x64' | 'arm64';
@@ -630,9 +640,12 @@ export class ReleaseUpgradeManager {
     await fsp.mkdir(targetDir, { recursive: true, mode: 0o700 });
 
     const archiveAsset = plan.release.latest_tag === targetTag
-      ? plan.release.assets.find(
+      ? (plan.release.assets.find(
           (a) => a.kind === 'deploy_archive' && a.platform === nodePlatform && a.arch === nodeArch,
-        )
+        ) ??
+        plan.release.assets.find(
+          (a) => a.kind === 'deploy_archive' && a.platform === 'any' && a.arch === 'any',
+        ))
       : undefined;
     const manifestAsset = archiveAsset
       ? plan.release.assets.find((a) => a.name === `${archiveAsset.name}.manifest.json`)

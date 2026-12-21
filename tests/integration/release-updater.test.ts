@@ -324,4 +324,26 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
       200,
     );
   });
+
+  it('classifies universal pure-JS deploy archives and manifests as platform/arch any', () => {
+    const archive = classifyReleaseAsset({
+      name: 'kestreldock-v0.7.4-universal.tar.gz',
+      size: 5_100_000,
+      browser_download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.4/kestreldock-v0.7.4-universal.tar.gz',
+    });
+    assert.ok(archive);
+    assert.equal(archive.kind, 'deploy_archive');
+    assert.equal(archive.platform, 'any');
+    assert.equal(archive.arch, 'any');
+
+    const manifest = classifyReleaseAsset({
+      name: 'kestreldock-v0.7.4-universal.tar.gz.manifest.json',
+      size: 700,
+      browser_download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.4/kestreldock-v0.7.4-universal.tar.gz.manifest.json',
+    });
+    assert.ok(manifest);
+    assert.equal(manifest.kind, 'deploy_manifest');
+    assert.equal(manifest.platform, 'any');
+    assert.equal(manifest.arch, 'any');
+  });
 });

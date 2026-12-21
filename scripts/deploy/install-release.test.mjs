@@ -69,6 +69,18 @@ test('installs a release when the artifact uses its published release filename',
   assert.equal(symlinkTarget(root), `releases/${result.releaseName}`);
 });
 
+test('installs a universal pure-JS release artifact cleanly', async (t) => {
+  const f = fixture(t, {
+    targetPlatform: 'any',
+    targetArch: 'any',
+    artifactFilename: 'kestreldock-v0.7.3-universal.tar.gz',
+  });
+  const root = path.join(f.base, 'node');
+  const result = await installRelease({ ...f, rootDir: root, restartService: async () => {}, healthCheck: async () => true });
+  assert.equal(result.ok, true);
+  assert.equal(symlinkTarget(root), `releases/${result.releaseName}`);
+});
+
 test('continues to install legacy macOS darwin artifact filenames', async (t) => {
   const f = fixture(t, { artifactFilename: 'kestreldock-v0.4.5-darwin-arm64.tar.gz' });
   const root = path.join(f.base, 'node');

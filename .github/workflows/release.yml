@@ -10,92 +10,9 @@ permissions:
   contents: write
 
 jobs:
-  macos-deploy:
-    name: Build macOS Apple Silicon deploy artifact
-    runs-on: macos-15
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-
-      - name: Install GNU tar for reproducible packaging
-        run: |
-          brew install gnu-tar
-          echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
-
-      - name: Install dependencies, typecheck & build
-        run: |
-          npm ci
-          npm run typecheck
-          npm run build
-
-      - name: Build and verify macOS arm64 deploy artifact
-        run: |
-          npm run deploy:build
-          ARTIFACT=$(find artifacts/deploy -maxdepth 1 -name 'kestreldock-v*-macos-arm64.tar.gz' -print -quit)
-          test -n "$ARTIFACT"
-          npm run deploy:verify -- "$ARTIFACT" "$ARTIFACT.manifest.json"
-          shasum -a 256 "$ARTIFACT" "$ARTIFACT.manifest.json" > MACOS-DEPLOY-SHA256SUMS.txt
-          mkdir -p release-assets/macos
-          cp "$ARTIFACT" "$ARTIFACT.manifest.json" MACOS-DEPLOY-SHA256SUMS.txt release-assets/macos/
-          cat MACOS-DEPLOY-SHA256SUMS.txt
-
-      - name: Upload macOS deploy assets for release job
-        uses: actions/upload-artifact@v4
-        with:
-          name: kestreldock-macos-arm64-release
-          path: release-assets/macos/*
-          if-no-files-found: error
-          retention-days: 3
-
-  linux-arm64-deploy:
-    name: Build Linux ARM64 deploy artifact
-    runs-on: ubuntu-24.04-arm
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-
-      - name: Install dependencies, typecheck & build
-        run: |
-          npm ci
-          npm run typecheck
-          npm run build
-
-      - name: Build and verify Linux ARM64 deploy artifact
-        run: |
-          npm run deploy:build
-          ARTIFACT=$(find artifacts/deploy -maxdepth 1 -name 'kestreldock-v*-linux-arm64.tar.gz' -print -quit)
-          test -n "$ARTIFACT"
-          npm run deploy:verify -- "$ARTIFACT" "$ARTIFACT.manifest.json"
-          sha256sum "$ARTIFACT" "$ARTIFACT.manifest.json" > LINUX-ARM64-DEPLOY-SHA256SUMS.txt
-          mkdir -p release-assets/linux-arm64
-          cp "$ARTIFACT" "$ARTIFACT.manifest.json" LINUX-ARM64-DEPLOY-SHA256SUMS.txt release-assets/linux-arm64/
-
-      - name: Upload Linux ARM64 deploy assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: kestreldock-linux-arm64-release
-          path: release-assets/linux-arm64/*
-          if-no-files-found: error
-          retention-days: 3
-
   release:
-    name: Build, Pack & Publish GitHub Release
+    name: Build, Verify & Publish Universal GitHub Release
     runs-on: ubuntu-latest
-    needs: [macos-deploy, linux-arm64-deploy]
 
     steps:
       - name: Checkout repository
@@ -124,33 +41,30 @@ jobs:
           npm run test:security
           npm test
 
-      - name: Build and verify Linux x64 deploy artifact
+      - name: Build and verify universal pure-JS deploy artifact
         id: deploy
         run: |
           npm run deploy:build
-          ARTIFACT=$(find artifacts/deploy -maxdepth 1 -name 'kestreldock-v*-linux-x64.tar.gz' -print -quit)
+          ARTIFACT=$(find artifacts/deploy -maxdepth 1 -name 'kestreldock-v*-universal.tar.gz' -print -quit)
           test -n "$ARTIFACT"
           npm run deploy:verify -- "$ARTIFACT" "$ARTIFACT.manifest.json"
-          sha256sum "$ARTIFACT" "$ARTIFACT.manifest.json" > DEPLOY-SHA256SUMS.txt
           echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
 
-      - name: Download macOS Apple Silicon deploy assets
-        uses: actions/download-artifact@v4
-        with:
-          name: kestreldock-macos-arm64-release
-          path: artifacts/macos
-
-      - name: Download Linux ARM64 deploy assets
-        uses: actions/download-artifact@v4
-        with:
-          name: kestreldock-linux-arm64-release
-          path: artifacts/linux-arm64
-
-      - name: Pack tarball & generate SHA256SUMS
+      - name: Pack npm tarball, smoke test & generate unified SHA256SUMS
         id: pack
         run: |
           TARBALL=$(npm pack --silent)
-          sha256sum "$TARBALL" > SHA256SUMS.txt
+          DEPLOY_ARTIFACT="${{ steps.deploy.outputs.artifact }}"
+          DEPLOY_MANIFEST="$DEPLOY_ARTIFACT.manifest.json"
+
+          # Generate one unified SHA256SUMS.txt using clean asset basenames
+          STAGE_DIR=$(mktemp -d)
+          cp "$TARBALL" "$DEPLOY_ARTIFACT" "$DEPLOY_MANIFEST" "$STAGE_DIR/"
+          (
+            cd "$STAGE_DIR"
+            sha256sum "$(basename "$TARBALL")" "$(basename "$DEPLOY_ARTIFACT")" "$(basename "$DEPLOY_MANIFEST")"
+          ) > SHA256SUMS.txt
+          rm -rf "$STAGE_DIR"
           cat SHA256SUMS.txt
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
 
@@ -159,7 +73,7 @@ jobs:
           /tmp/kestreldock-release-smoke/node_modules/.bin/kdk --help >/dev/null
           (cd /tmp && /tmp/kestreldock-release-smoke/node_modules/.bin/kdk roles)
 
-      - name: Create GitHub Release with all platform & npm assets
+      - name: Create GitHub Release with unified assets (4 files total)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -169,13 +83,7 @@ jobs:
           DEPLOY_ARTIFACT="${{ steps.deploy.outputs.artifact }}"
           DEPLOY_MANIFEST="$DEPLOY_ARTIFACT.manifest.json"
 
-          MACOS_ARM64=$(find artifacts/macos -maxdepth 1 -name 'kestreldock-v*-macos-arm64.tar.gz' -print -quit)
-          LINUX_ARM64=$(find artifacts/linux-arm64 -maxdepth 1 -name 'kestreldock-v*-linux-arm64.tar.gz' -print -quit)
-          test -n "$MACOS_ARM64" && test -n "$LINUX_ARM64"
-
-          ASSETS=("$TARBALL" SHA256SUMS.txt "$DEPLOY_ARTIFACT" "$DEPLOY_MANIFEST" DEPLOY-SHA256SUMS.txt)
-          ASSETS+=("$MACOS_ARM64" "$MACOS_ARM64.manifest.json" artifacts/macos/MACOS-DEPLOY-SHA256SUMS.txt)
-          ASSETS+=("$LINUX_ARM64" "$LINUX_ARM64.manifest.json" artifacts/linux-arm64/LINUX-ARM64-DEPLOY-SHA256SUMS.txt)
+          ASSETS=("$TARBALL" "$DEPLOY_ARTIFACT" "$DEPLOY_MANIFEST" SHA256SUMS.txt)
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber

@@ -111,7 +111,8 @@ export async function installRelease({
     const verified = verifyArtifact(snapshotArtifact, snapshotManifest);
     const manifest = JSON.parse(manifestBytes.toString('utf8'));
     await preflight({ rootDir: absoluteRoot, version: manifest.version, gitCommit: manifest.gitCommit });
-    if (manifest.target.platform !== process.platform || manifest.target.arch !== process.arch) {
+    const isUniversal = manifest.target.platform === 'any' && manifest.target.arch === 'any';
+    if (!isUniversal && (manifest.target.platform !== process.platform || manifest.target.arch !== process.arch)) {
       throw new Error(`Artifact target ${manifest.target.platform}/${manifest.target.arch} does not match host ${process.platform}/${process.arch}`);
     }
     if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(manifest.version)) throw new Error('Unsafe release version');

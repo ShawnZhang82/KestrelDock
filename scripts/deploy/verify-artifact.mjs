@@ -9,6 +9,12 @@ function sha256(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+const NATIVE_BINARY_SUFFIXES = ['.node', '.so', '.dylib', '.dll', '.exe'];
+
+export function isUniversalTarget(target) {
+  return target?.platform === 'any' && target?.arch === 'any';
+}
+
 export function validateArchiveEntries(entries) {
   if (!Array.isArray(entries) || entries.length === 0) throw new Error('Archive is empty');
   for (const raw of entries) {
@@ -43,7 +49,8 @@ export function verifyArtifact(artifactPath, manifestPath = `${artifactPath}.man
   if (!manifest.target?.platform || !manifest.target?.arch || !manifest.target?.node) {
     throw new Error('Manifest target compatibility fields are incomplete');
   }
-  if (manifest.target.platform !== process.platform || manifest.target.arch !== process.arch) {
+  const universalTarget = isUniversalTarget(manifest.target);
+  if (!universalTarget && (manifest.target.platform !== process.platform || manifest.target.arch !== process.arch)) {
     throw new Error(`Artifact target mismatch: requires ${manifest.target.platform}/${manifest.target.arch}, current host is ${process.platform}/${process.arch}`);
   }
   const minimumNode = String(manifest.target.node).startsWith('>=') ? String(manifest.target.node).slice(2).trim().split('.').map(Number) : [];
@@ -63,6 +70,14 @@ export function verifyArtifact(artifactPath, manifestPath = `${artifactPath}.man
   if (listing.error || listing.status !== 0) throw new Error(`Artifact tar listing failed: ${listing.stderr || listing.error?.message}`);
   const entries = listing.stdout.split('\n').filter(Boolean);
   validateArchiveEntries(entries);
+  if (universalTarget) {
+    const nativeEntry = entries.find((entry) =>
+      NATIVE_BINARY_SUFFIXES.some((suffix) => entry.toLowerCase().endsWith(suffix)),
+    );
+    if (nativeEntry) {
+      throw new Error(`Universal artifact must not contain native binary entry: ${nativeEntry}`);
+    }
+  }
   const verbose = spawnSync('tar', ['-tvzf', artifactPath], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (verbose.error || verbose.status !== 0) throw new Error(`Artifact tar metadata inspection failed: ${verbose.stderr || verbose.error?.message}`);
   for (const line of verbose.stdout.split('\n').filter(Boolean)) {

@@ -10,6 +10,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const DEFAULT_OUT = path.join(ROOT, 'artifacts', 'deploy');
 const EXCLUDED_NAMES = new Set(['.env', '.env.local', '.npmrc', '.netrc', 'id_rsa', 'id_ed25519']);
 const EXCLUDED_SUFFIXES = ['.pem', '.key', '.p12', '.pfx', '.local.yaml', '.local.yml', '.local.json'];
+const NATIVE_BINARY_SUFFIXES = ['.node', '.so', '.dylib', '.dll', '.exe'];
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { cwd: ROOT, encoding: 'utf8', ...options });
@@ -26,6 +27,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--out-dir') options.outDir = argv[++i];
     else if (arg === '--allow-dirty') options.allowDirty = true;
+    else if (arg === '--platform-specific') options.universal = false;
+    else if (arg === '--universal') options.universal = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
@@ -69,7 +72,27 @@ function getGitState() {
   return { commit, dirtyPaths: status.map((line) => line.slice(3)) };
 }
 
-export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false } = {}) {
+export function findNativeBinaryEntries(root) {
+  const found = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const absolute = path.join(dir, entry.name);
+      const relative = path.relative(root, absolute).split(path.sep).join('/');
+      if (entry.isDirectory()) {
+        visit(absolute);
+      } else if (entry.isFile()) {
+        const lower = relative.toLowerCase();
+        if (NATIVE_BINARY_SUFFIXES.some((suffix) => lower.endsWith(suffix))) {
+          found.push(relative);
+        }
+      }
+    }
+  };
+  visit(root);
+  return found;
+}
+
+export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false, universal = true } = {}) {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const lockPath = path.join(ROOT, 'package-lock.json');
   if (!fs.existsSync(lockPath)) throw new Error('package-lock.json is required to build a deployable artifact');
@@ -112,6 +135,14 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false }
       fs.chmodSync(path.join(packageRoot, 'dist', 'dispatcher', 'cli', 'index.js'), 0o755);
     }
     assertSafeTree(packageRoot);
+    if (universal) {
+      const nativeBinaries = findNativeBinaryEntries(packageRoot);
+      if (nativeBinaries.length > 0) {
+        throw new Error(
+          `Refusing to build universal artifact containing native binaries: ${nativeBinaries.slice(0, 5).join(', ')}. Re-run with --platform-specific.`,
+        );
+      }
+    }
 
     const tar = spawnSync('tar', [
       '-cf', '-', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
@@ -122,7 +153,9 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false }
     if (gzip.error || gzip.status !== 0) throw new Error(`gzip failed: ${gzip.stderr?.toString() || gzip.error?.message}`);
 
     const artifactPlatform = getArtifactPlatform(process.platform);
-    const artifactName = `kestreldock-v${pkg.version}-${artifactPlatform}-${process.arch}.tar.gz`;
+    const artifactName = universal
+      ? `kestreldock-v${pkg.version}-universal.tar.gz`
+      : `kestreldock-v${pkg.version}-${artifactPlatform}-${process.arch}.tar.gz`;
     const destination = path.resolve(outDir);
     fs.mkdirSync(destination, { recursive: true });
     const artifactPath = path.join(destination, artifactName);
@@ -139,7 +172,9 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false }
       deployable: git.dirtyPaths.length === 0,
       builtAt: new Date().toISOString(),
       builder: { platform: process.platform, artifactPlatform, arch: process.arch, node: process.version },
-      target: { platform: process.platform, artifactPlatform, arch: process.arch, node: pkg.engines?.node ?? '>=22.5.0' },
+      target: universal
+        ? { platform: 'any', artifactPlatform: 'universal', arch: 'any', node: pkg.engines?.node ?? '>=22.5.0' }
+        : { platform: process.platform, artifactPlatform, arch: process.arch, node: pkg.engines?.node ?? '>=22.5.0' },
       artifact: artifactName,
       sizeBytes: gzip.stdout.length,
       sha256: sha256(gzip.stdout),
@@ -156,7 +191,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const options = parseArgs(process.argv.slice(2));
     if (options.help) {
-      console.log('Usage: node scripts/deploy/build-artifact.mjs [--out-dir DIR] [--allow-dirty]');
+      console.log('Usage: node scripts/deploy/build-artifact.mjs [--out-dir DIR] [--allow-dirty] [--universal | --platform-specific]');
     } else {
       const result = await buildArtifact(options);
       console.log(JSON.stringify(result, null, 2));
