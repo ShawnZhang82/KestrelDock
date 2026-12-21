@@ -8664,6 +8664,9 @@ export function renderDashboardHtml(): string {
         state.agentsRunsFilters.nodeId = nextId === 'all' ? '' : nextId;
         fetchFleetContext(nextId, false);
         if (state.viewMode === 'agents') fetchAgentRuns();
+        if (state.viewMode === 'sessions' && typeof syncSessionsNodeFromHub === 'function') {
+          syncSessionsNodeFromHub(nextId);
+        }
       });
     }
     fetchAll();

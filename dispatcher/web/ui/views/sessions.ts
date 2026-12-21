@@ -10,8 +10,12 @@ export function renderSessionsViewMarkup(): string {
       <main id="sessionsView" style="display:none;">
         <section class="sidebar">
           <div class="filters">
-            <button id="newSessionBtn" type="button" class="primary">+ Session</button>
+            <select id="sessionNodeScope" aria-label="Session node scope">
+              <option value="local">Current Node</option>
+              <option value="all">All Nodes</option>
+            </select>
             <button id="refreshSessionsBtn" type="button">Refresh</button>
+            <button id="newSessionBtn" type="button" title="Create manual session">+ Manual</button>
           </div>
           <div class="filters" style="padding-top:0;">
             <input id="sessionSearchInput" type="search" placeholder="Search sessions..." aria-label="Search sessions" />
@@ -23,19 +27,19 @@ export function renderSessionsViewMarkup(): string {
               <option value="archived">Archived</option>
             </select>
           </div>
-          <div class="task-list" id="sessionsList"><div class="empty">Open Sessions to load conversations.</div></div>
+          <div class="task-list" id="sessionsList"><div class="empty">Loading node sessions...</div></div>
         </section>
 
         <section class="detail">
           <div class="detail-header">
             <div>
               <strong id="sessionDetailTitle">Session &amp; Conversation Hub</strong>
-              <div class="run-id" id="sessionDetailSub">Manage daily sessions and project conversations, inspect transcripts &amp; outputs, continue tasks, or promote to a Project.</div>
+              <div class="run-id" id="sessionDetailSub">Auto-collected node sessions from MCP, CLI, Projects, and Web — inspect transcripts &amp; artifacts, continue tasks, or promote to a Project.</div>
             </div>
             <div id="sessionDetailActions" class="cp-actions"></div>
           </div>
           <div class="detail-body" id="sessionDetailBody">
-            <div class="empty">Select a session on the left or create a new session.</div>
+            <div class="empty">Select a session on the left to inspect its transcript and artifacts.</div>
           </div>
         </section>
       </main>`;
@@ -49,13 +53,48 @@ export function renderSessionsClientScript(): string {
       selectedId: '',
       timeline: null,
       filterMode: 'active',
+      nodeScope: 'local',
+      currentNodeId: '',
       query: '',
       banner: null,
     };
 
+    function renderSessionNodeScopeOptions() {
+      const sel = document.getElementById('sessionNodeScope');
+      if (!sel) return;
+      const zh = state.lang === 'zh';
+      const curId = sessState.currentNodeId || '';
+      const localLabel = zh
+        ? ('当前节点' + (curId ? ' (' + curId + ')' : ''))
+        : ('Current Node' + (curId ? ' (' + curId + ')' : ''));
+      const allLabel = zh ? '全部节点' : 'All Nodes';
+      const opts = [
+        { value: 'local', label: localLabel },
+        { value: 'all', label: allLabel },
+      ];
+      if (sessState.nodeScope && sessState.nodeScope !== 'local' && sessState.nodeScope !== 'all' && sessState.nodeScope !== curId) {
+        opts.push({
+          value: sessState.nodeScope,
+          label: (zh ? '节点: ' : 'Node: ') + sessState.nodeScope,
+        });
+      }
+      sel.replaceChildren(...opts.map((o) => kdkEl('option', { value: o.value }, o.label)));
+      sel.value = (sessState.nodeScope === curId && curId) ? 'local' : (sessState.nodeScope || 'local');
+    }
+
+    function syncSessionsNodeFromHub(nextId) {
+      const normalized = !nextId || nextId === 'local'
+        ? 'local'
+        : (nextId === 'all' ? 'all' : String(nextId));
+      sessState.nodeScope = normalized;
+      renderSessionNodeScopeOptions();
+      fetchSessionsList();
+    }
+
     async function fetchSessionsList() {
       try {
         const params = new URLSearchParams();
+        params.set('node_id', sessState.nodeScope || 'local');
         if (sessState.filterMode === 'archived') params.set('archived', 'true');
         else params.set('archived', 'false');
         if (sessState.filterMode === 'pinned') params.set('pinned', 'true');
@@ -65,17 +104,24 @@ export function renderSessionsClientScript(): string {
         if (sessState.query.trim()) params.set('q', sessState.query.trim());
         const data = await kdkFetch('/api/sessions?' + params.toString());
         sessState.sessions = (data && data.sessions) || [];
+        if (data && data.current_node_id) {
+          sessState.currentNodeId = data.current_node_id;
+          renderSessionNodeScopeOptions();
+        }
         const cntEl = document.getElementById('cntSessions');
         if (cntEl) cntEl.textContent = String(sessState.sessions.length);
         renderSessionsList();
         if (sessState.selectedId) {
           const exists = sessState.sessions.some((s) => s.sessionId === sessState.selectedId);
-          if (exists) await fetchSessionTimeline(sessState.selectedId);
-          else {
-            sessState.selectedId = '';
-            sessState.timeline = null;
-            renderSessionDetail();
+          if (exists) {
+            await fetchSessionTimeline(sessState.selectedId);
+            return;
           }
+          sessState.selectedId = '';
+          sessState.timeline = null;
+        }
+        if (sessState.sessions.length > 0) {
+          await fetchSessionTimeline(sessState.sessions[0].sessionId);
         } else {
           renderSessionDetail();
         }
@@ -101,10 +147,11 @@ export function renderSessionsClientScript(): string {
     function applySessionsStaticI18n() {
       const zh = state.lang === 'zh';
       const setT = (id, text) => { const n = document.getElementById(id); if (n) n.textContent = text; };
-      setT('newSessionBtn', zh ? '+ 新建会话' : '+ Session');
+      setT('newSessionBtn', zh ? '+ 手动新建' : '+ Manual');
       setT('refreshSessionsBtn', t('refresh'));
+      renderSessionNodeScopeOptions();
       const searchInp = document.getElementById('sessionSearchInput');
-      if (searchInp) searchInp.placeholder = zh ? '搜索会话标题或 ID...' : 'Search sessions...';
+      if (searchInp) searchInp.placeholder = zh ? '搜索会话标题、来源或 ID...' : 'Search sessions...';
       const filterSel = document.getElementById('sessionFilterMode');
       if (filterSel) {
         const prev = filterSel.value || sessState.filterMode;
@@ -118,7 +165,7 @@ export function renderSessionsClientScript(): string {
       }
       if (!sessState.timeline || !sessState.timeline.session) {
         setT('sessionDetailTitle', zh ? '会话与对话中心' : 'Session & Conversation Hub');
-        setT('sessionDetailSub', zh ? '管理日常会话与项目对话，查看脱敏记录、产出物，并在会话内直接续跑或一键升级为项目。' : 'Manage daily sessions and project conversations, inspect transcripts & outputs, continue tasks, or promote to a Project.');
+        setT('sessionDetailSub', zh ? '默认展示当前节点由 MCP、CLI、项目与 Web 自动归集的所有会话，支持查看脱敏记录、产出物及续跑任务。' : 'Auto-collected node sessions from MCP, CLI, Projects, and Web — inspect transcripts & artifacts, continue tasks, or promote to a Project.');
       }
     }
 
@@ -128,21 +175,38 @@ export function renderSessionsClientScript(): string {
       const zh = state.lang === 'zh';
       list.replaceChildren();
       if (!sessState.sessions.length) {
-        list.appendChild(kdkEl('div', { class: 'empty' }, zh ? '暂无匹配会话，点击「+ 新建会话」开始。' : 'No matching sessions. Click + Session to start one.'));
+        list.appendChild(kdkEl('div', { class: 'empty' }, zh
+          ? '当前节点暂无匹配会话；通过 MCP、CLI 或项目派发任务后会自动归集到此。'
+          : 'No matching sessions on this node. Tasks dispatched via MCP, CLI, or Projects appear here automatically.'));
         return;
       }
       for (const s of sessState.sessions) {
         const modeLabel = s.workMode === 'project' ? (zh ? '项目' : 'project') : (zh ? '日常' : 'session');
+        const statusCls = s.lastTaskStatus === 'succeeded'
+          ? 'ok'
+          : (s.lastTaskStatus === 'failed' || s.lastTaskStatus === 'timed_out'
+              ? 'err'
+              : (s.lastTaskStatus ? 'warn' : ''));
+        const badgeRow = kdkEl('span', { style: 'display:inline-flex;gap:4px;align-items:center;' },
+          kdkEl('span', { class: 'badge ' + (s.workMode === 'project' ? 'accent' : '') }, modeLabel),
+        );
+        if (s.lastTaskStatus) {
+          badgeRow.appendChild(kdkEl('span', { class: 'badge ' + statusCls }, tMap('statusLabels', s.lastTaskStatus)));
+        }
+        const nodeLabel = s.defaultNodeId || sessState.currentNodeId || 'local';
         const card = kdkEl('div', {
           class: 'task-item' + (sessState.selectedId === s.sessionId ? ' active' : ''),
           onclick: () => fetchSessionTimeline(s.sessionId),
         },
           kdkEl('div', { class: 'task-row' },
             kdkEl('strong', {}, (s.pinned ? '★ ' : '') + s.title),
-            kdkEl('span', { class: 'badge ' + (s.workMode === 'project' ? 'accent' : '') }, modeLabel),
+            badgeRow,
           ),
           kdkEl('div', { class: 'task-meta' },
-            (s.clientId || 'web') + (zh ? ' · 轮次 ' : ' · turns: ') + s.taskCount + (s.projectId ? (zh ? ' · 项目 ' : ' · project: ') + s.projectId : ''),
+            (s.clientId || 'local')
+            + ' · ' + nodeLabel
+            + (zh ? ' · 轮次 ' : ' · turns: ') + s.taskCount
+            + (s.projectId ? (zh ? ' · 项目 ' : ' · project: ') + s.projectId : ''),
           ),
         );
         list.appendChild(card);
@@ -340,13 +404,21 @@ export function renderSessionsClientScript(): string {
     document.getElementById('newSessionBtn').addEventListener('click', async () => {
       const zh = state.lang === 'zh';
       const defaultTitle = (zh ? '日常会话 ' : 'Daily Session ') + new Date().toISOString().slice(0, 10);
-      const title = prompt(zh ? '新建会话标题：' : 'New session title:', defaultTitle);
+      const title = prompt(zh ? '手动新建会话标题：' : 'New manual session title:', defaultTitle);
       if (!title || !title.trim()) return;
       try {
+        const targetNode = sessState.nodeScope && sessState.nodeScope !== 'all' && sessState.nodeScope !== 'local'
+          ? sessState.nodeScope
+          : undefined;
         const res = await kdkFetch('/api/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: title.trim(), work_mode: 'session', client_id: 'web' }),
+          body: JSON.stringify({
+            title: title.trim(),
+            work_mode: 'session',
+            client_id: 'web',
+            ...(targetNode ? { default_node_id: targetNode } : {}),
+          }),
         });
         sessState.banner = { kind: 'ok', text: (zh ? '已创建会话：' : 'Created session ') + res.session.sessionId };
         await fetchSessionsList();
@@ -355,6 +427,12 @@ export function renderSessionsClientScript(): string {
         sessState.banner = { kind: 'err', text: String(err.message || err) };
         renderSessionDetail();
       }
+    });
+    document.getElementById('sessionNodeScope').addEventListener('change', (ev) => {
+      sessState.nodeScope = ev.target.value || 'local';
+      sessState.selectedId = '';
+      sessState.timeline = null;
+      fetchSessionsList();
     });
     document.getElementById('refreshSessionsBtn').addEventListener('click', fetchSessionsList);
     document.getElementById('sessionFilterMode').addEventListener('change', (ev) => {

@@ -278,6 +278,8 @@ export interface DispatchRuntimeOptions {
   auditContext?: Partial<TaskAuditContext>;
   /** Trusted internal parent constraints; never populated from a task payload. */
   inheritedCapabilityRequirements?: NodeCapabilityRequirementSetV1;
+  /** Optional explicit session ID (e.g. from dispatchInSession) to attach the task directly. */
+  sessionId?: string;
 }
 
 const MAX_REMOTE_BATCH_NODE_FANOUT = 8;
@@ -1146,7 +1148,12 @@ export class KestrelDockDispatcher {
   }
 
   public listSessions(filter: Parameters<StateStore['listSessions']>[0] = {}): SessionRecord[] {
-    return this.stateStore.listSessions(filter);
+    const localNodeId = this.nodeFederation.localNodeId;
+    this.stateStore.syncUnlinkedTasksToSessions(localNodeId);
+    return this.stateStore.listSessions({
+      ...filter,
+      localNodeId: filter.localNodeId ?? localNodeId,
+    });
   }
 
   public updateSession(
@@ -1221,13 +1228,18 @@ export class KestrelDockDispatcher {
     if (typeof topWorkspace === 'string' && topWorkspace.trim() && !rawInputs['workspace']) {
       rawInputs['workspace'] = topWorkspace.trim();
     }
+    const defaultTargetNode =
+      session.defaultNodeId && session.defaultNodeId !== this.nodeFederation.localNodeId
+        ? session.defaultNodeId
+        : undefined;
     const payload: Record<string, unknown> = {
       ...restRequest,
       ...(Object.keys(rawInputs).length > 0 ? { inputs: rawInputs } : {}),
       ...(session.projectId && !restRequest['project'] ? { project: session.projectId } : {}),
-      ...(session.defaultNodeId && !restRequest['target_node'] ? { target_node: session.defaultNodeId } : {}),
+      ...(defaultTargetNode && !restRequest['target_node'] ? { target_node: defaultTargetNode } : {}),
     };
     const view = await this.dispatchTask(payload, {
+      sessionId,
       auditContext: {
         initiator: options.initiator ?? 'web_api',
         initiatorId: options.initiatorId ?? 'local-dashboard',
@@ -3786,6 +3798,11 @@ export class KestrelDockDispatcher {
         }
       }
       throw error;
+    }
+    if (dispatchOpts.sessionId) {
+      this.stateStore.attachTaskToSession(runId, dispatchOpts.sessionId);
+    } else {
+      this.stateStore.ensureAutoSessionForTask(runId, this.nodeFederation.localNodeId);
     }
     this.stateStore.appendEvent(runId, 'agent_route_selected', {
       agentId: selectedAgentId,

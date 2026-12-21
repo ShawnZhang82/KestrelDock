@@ -1344,6 +1344,9 @@ export class KestrelDockWebServer {
 
       if (method === 'GET' && pathname === '/api/sessions') {
         const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+        const localNodeId = this.dispatcher.nodeFederation.localNodeId;
+        const nodeIdRaw = url.searchParams.get('node_id')?.trim();
+        const nodeId = nodeIdRaw || 'local';
         const workModeRaw = url.searchParams.get('work_mode');
         const workMode = workModeRaw === 'session' || workModeRaw === 'project' ? workModeRaw : undefined;
         const archivedRaw = url.searchParams.get('archived');
@@ -1354,13 +1357,19 @@ export class KestrelDockWebServer {
           workMode,
           projectId: url.searchParams.get('project_id') || undefined,
           clientId: url.searchParams.get('client_id') || undefined,
+          nodeId,
+          localNodeId,
           archived,
           pinned,
           query: url.searchParams.get('q') || undefined,
           tenantId,
           limit: Number(url.searchParams.get('limit') ?? 50),
         });
-        sendJson(res, 200, { sessions });
+        sendJson(res, 200, {
+          sessions,
+          current_node_id: localNodeId,
+          node_filter: nodeId === 'local' ? localNodeId : nodeId,
+        });
         return;
       }
 
@@ -1374,7 +1383,9 @@ export class KestrelDockWebServer {
             projectId: typeof body['project_id'] === 'string' ? body['project_id'] : null,
             clientId: typeof body['client_id'] === 'string' ? body['client_id'] : (apiPrincipal?.clientId ?? 'web'),
             tenantId: apiPrincipal?.platformWide ? (typeof body['tenant_id'] === 'string' ? body['tenant_id'] : null) : (apiPrincipal?.tenantId ?? null),
-            defaultNodeId: typeof body['default_node_id'] === 'string' ? body['default_node_id'] : null,
+            defaultNodeId: typeof body['default_node_id'] === 'string' && body['default_node_id'].trim()
+              ? body['default_node_id'].trim()
+              : this.dispatcher.nodeFederation.localNodeId,
             tags: Array.isArray(body['tags']) ? body['tags'].map((x) => String(x)) : undefined,
             summary: typeof body['summary'] === 'string' ? body['summary'] : null,
             pinned: body['pinned'] === true,

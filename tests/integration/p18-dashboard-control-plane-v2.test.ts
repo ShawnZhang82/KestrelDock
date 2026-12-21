@@ -53,7 +53,7 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
       backendsFile: path.join(tmpDir, 'backends.yaml'),
       sqliteDb: path.join(tmpDir, 'state.sqlite'),
     };
-    dispatcher = new KestrelDockDispatcher(
+    const createdDispatcher = new KestrelDockDispatcher(
       { projectRoot: PROJECT_ROOT },
       {
         config: {
@@ -73,10 +73,11 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
         workflowPlatform: new ProWorkflowPlatformEngine(),
       },
     );
-    await dispatcher.init();
-    web = new KestrelDockWebServer(dispatcher, { host: '127.0.0.1', port: 0, allowRemote });
+    dispatcher = createdDispatcher;
+    await createdDispatcher.init();
+    web = new KestrelDockWebServer(createdDispatcher, { host: '127.0.0.1', port: 0, allowRemote });
     const baseUrl = (await web.start()).url;
-    return { paths, baseUrl };
+    return { paths, baseUrl, dispatcher: createdDispatcher };
   }
 
   it('serves modular Dashboard v2 HTML with valid JS, Agent/Workflow Studio APIs, Node Circuit Reset & Sync Plan, and Session Hub lifecycle', async () => {
@@ -322,6 +323,88 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
     assert.equal(
       (await fetch(`${baseUrl}/api/fleet/sync/plan`, { headers: { Authorization: `Bearer ${masterToken}` } })).status,
       200,
+    );
+  });
+
+  it('auto-materializes sessions for regular dispatched tasks and defaults /api/sessions to current node', async () => {
+    const { dispatcher, baseUrl } = await setup(false);
+    const localNodeId = dispatcher.nodeFederation.localNodeId;
+
+    // Dispatch a normal task without manually creating a session first
+    const dispatched = await dispatcher.dispatchTask(
+      {
+        role: 'general/tool_runner',
+        task: 'Auto-session verification snapshot',
+        inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
+        wait_seconds: 5,
+      },
+      {
+        auditContext: {
+          initiator: 'mcp_client',
+          initiatorId: 'gemini-mcp',
+        },
+      },
+    );
+    assert.ok(dispatched.run_id);
+
+    // Also create a session explicitly bound to a different remote node
+    const remoteSessRes = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Remote Mac Session',
+        work_mode: 'session',
+        client_id: 'web',
+        default_node_id: 'mac-m5',
+      }),
+    });
+    assert.equal(remoteSessRes.status, 201);
+
+    // Default GET /api/sessions returns current node sessions (including the auto-materialized one), excluding mac-m5
+    const defaultListRes = await fetch(`${baseUrl}/api/sessions`);
+    assert.equal(defaultListRes.status, 200);
+    const defaultBody = (await defaultListRes.json()) as {
+      current_node_id: string;
+      node_filter: string;
+      sessions: Array<{
+        sessionId: string;
+        clientId: string | null;
+        defaultNodeId: string | null;
+        taskCount: number;
+        lastTaskStatus: string | null;
+      }>;
+    };
+    assert.equal(defaultBody.current_node_id, localNodeId);
+    const autoSess = defaultBody.sessions.find((s) => s.clientId === 'gemini-mcp');
+    assert.ok(autoSess, 'Expected auto-materialized session for gemini-mcp task');
+    assert.equal(autoSess.taskCount, 1);
+    assert.ok(autoSess.lastTaskStatus);
+    assert.equal(
+      defaultBody.sessions.some((s) => s.defaultNodeId === 'mac-m5'),
+      false,
+      'Default node scope should exclude sessions pinned to another node',
+    );
+
+    // node_id=all returns both current node and remote node sessions
+    const allListRes = await fetch(`${baseUrl}/api/sessions?node_id=all`);
+    assert.equal(allListRes.status, 200);
+    const allBody = (await allListRes.json()) as {
+      sessions: Array<{ sessionId: string; defaultNodeId: string | null }>;
+    };
+    assert.equal(allBody.sessions.some((s) => s.defaultNodeId === 'mac-m5'), true);
+    assert.equal(allBody.sessions.some((s) => s.sessionId === autoSess.sessionId), true);
+
+    // Deleting the auto-materialized session should not cause it to be resurrected by sync
+    const delRes = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(autoSess.sessionId)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    const afterDelRes = await fetch(`${baseUrl}/api/sessions`);
+    const afterDelBody = (await afterDelRes.json()) as { sessions: Array<{ sessionId: string }> };
+    assert.equal(
+      afterDelBody.sessions.some((s) => s.sessionId === autoSess.sessionId),
+      false,
+      'Deleted auto session must not be resurrected by syncUnlinkedTasksToSessions',
     );
   });
 });
