@@ -71,7 +71,7 @@ npm install -g . --omit=dev
 
 ## Step 2 — Connect a local MCP client (stdio)
 
-`kdk install mcp` registers KestrelDock as a local stdio MCP server in your client configuration. Supported targets include `antigravity`, `gemini`, `claude`, `cursor`, `kimi`, and `mcp`:
+`kdk install mcp` registers KestrelDock as a local stdio MCP server in your client configuration. Supported targets include `antigravity`, `gemini`, `claude`, `cursor`, `kimi`, `kimi-code`, and `mcp`:
 
 ```bash
 # Preview target config files without writing

@@ -71,7 +71,7 @@ npm install -g . --omit=dev
 
 ## 步骤 2 — 接入本地 MCP 客户端（stdio）
 
-`kdk install mcp` 会把 KestrelDock 注册为本地 stdio MCP Server 并写入客户端配置。支持目标包括 `antigravity`、`gemini`、`claude`、`cursor`、`kimi` 和 `mcp`：
+`kdk install mcp` 会把 KestrelDock 注册为本地 stdio MCP Server 并写入客户端配置。支持目标包括 `antigravity`、`gemini`、`claude`、`cursor`、`kimi`、`kimi-code` 和 `mcp`：
 
 ```bash
 # 先预览目标配置文件，不写入磁盘

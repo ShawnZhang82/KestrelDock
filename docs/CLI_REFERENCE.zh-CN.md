@@ -133,7 +133,7 @@ Writer 的代码改动会先写入隔离 Git worktree。审批前先检查补丁
 - kdk uninstall <client>：移除对应客户端集成。
 - kdk antigravity-config：管理 Antigravity 插件配置辅助项。
 
-支持的客户端目标包括 antigravity、gemini、claude、cursor、kimi 和 mcp。这些命令配置本地客户端，不会对外暴露远程网关。
+支持的客户端目标包括 antigravity、gemini、claude、cursor、kimi、kimi-code 和 mcp。这些命令配置本地客户端，不会对外暴露远程网关。
 
 ## 相关指南
 

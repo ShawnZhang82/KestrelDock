@@ -133,7 +133,7 @@ Approval applies the prepared patch to its source workspace after a clean apply 
 - kdk uninstall <client> removes that client integration.
 - kdk antigravity-config manages the Antigravity plugin configuration helper.
 
-Supported client targets include antigravity, gemini, claude, cursor, kimi, and mcp. These commands configure a local client; they do not expose a remote gateway.
+Supported client targets include antigravity, gemini, claude, cursor, kimi, kimi-code, and mcp. These commands configure a local client; they do not expose a remote gateway.
 
 ## Related Guides
 

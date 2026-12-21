@@ -95,7 +95,7 @@ npm install -g . --omit=dev
 # Verify local dispatcher, hardware profile, and worker status
 kdk status
 
-# Register local stdio MCP server (antigravity, gemini, claude, cursor, kimi, mcp)
+# Register local stdio MCP server (antigravity, gemini, claude, cursor, kimi, kimi-code, mcp)
 kdk install mcp
 
 # Launch the local Web Dashboard Control Plane (default: http://127.0.0.1:8787)

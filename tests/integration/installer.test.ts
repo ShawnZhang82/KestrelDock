@@ -113,8 +113,8 @@ describe('Multi-client installer & global root resolution', () => {
     assert.ok(afterUninstall.mcpServers['existing_tool']);
     assert.equal('kestreldock' in afterUninstall.mcpServers, false);
 
-    // Also verify claude, cursor, kimi dry-run and write
-    for (const target of ['claude', 'cursor', 'kimi', 'mcp'] as const) {
+    // Also verify claude, cursor, kimi, kimi-code, mcp dry-run and write
+    for (const target of ['claude', 'cursor', 'kimi', 'kimi-code', 'mcp'] as const) {
       const dry = await installClientIntegration({
         target,
         config,
@@ -131,5 +131,26 @@ describe('Multi-client installer & global root resolution', () => {
       });
       assert.equal(fs.existsSync(real.filesWritten[0]!), true);
     }
+
+    // Verify kimi and kimi-code resolve to distinct config paths (.kimi vs .kimi-code)
+    const kimiPath = path.join(fakeHome, '.kimi', 'mcp.json');
+    const kimiCodePath = path.join(fakeHome, '.kimi-code', 'mcp.json');
+    assert.equal(fs.existsSync(kimiPath), true);
+    assert.equal(fs.existsSync(kimiCodePath), true);
+
+    const unKimiCode = await uninstallClientIntegration({
+      target: 'kimi-code',
+      homeDir: fakeHome,
+    });
+    assert.equal(unKimiCode.removed, true);
+    assert.deepEqual(unKimiCode.pathsAffected, [kimiCodePath]);
+    const kimiAfter = JSON.parse(await fsp.readFile(kimiPath, 'utf8')) as {
+      mcpServers: Record<string, unknown>;
+    };
+    assert.ok(kimiAfter.mcpServers['kestreldock']);
+    const kimiCodeAfter = JSON.parse(await fsp.readFile(kimiCodePath, 'utf8')) as {
+      mcpServers: Record<string, unknown>;
+    };
+    assert.equal('kestreldock' in kimiCodeAfter.mcpServers, false);
   });
 });

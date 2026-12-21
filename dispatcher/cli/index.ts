@@ -238,7 +238,7 @@ Commands:
   web                         Start lightweight local Web observability dashboard
     --port <n>                HTTP port (default: 8787)
     --host <addr>             Bind host (default: 127.0.0.1, loopback-only by default)
-  install <target>            One-command setup for MCP clients (antigravity|gemini|claude|cursor|kimi|mcp)
+  install <target>            One-command setup for MCP clients (antigravity|gemini|claude|cursor|kimi|kimi-code|mcp)
     --dry-run                 Preview target files without writing to disk
   uninstall <target>          Safely remove KestrelDock entry for a target client
   antigravity-config          Print ready-to-paste MCP server JSON configuration

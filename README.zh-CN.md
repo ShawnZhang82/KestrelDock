@@ -95,7 +95,7 @@ npm install -g . --omit=dev
 # 检查本地调度器、硬件画像与 Worker 状态
 kdk status
 
-# 接入本地 stdio MCP 客户端（antigravity、gemini、claude、cursor、kimi、mcp）
+# 接入本地 stdio MCP 客户端（antigravity、gemini、claude、cursor、kimi、kimi-code、mcp）
 kdk install mcp
 
 # 启动本地 Web Dashboard 控制平面（默认：http://127.0.0.1:8787）

@@ -10,6 +10,7 @@ export type InstallTarget =
   | 'claude'
   | 'cursor'
   | 'kimi'
+  | 'kimi-code'
   | 'mcp';
 
 export const SUPPORTED_INSTALL_TARGETS: readonly InstallTarget[] = [
@@ -18,6 +19,7 @@ export const SUPPORTED_INSTALL_TARGETS: readonly InstallTarget[] = [
   'claude',
   'cursor',
   'kimi',
+  'kimi-code',
   'mcp',
 ] as const;
 
@@ -97,6 +99,8 @@ function resolveJsonTargetPath(target: Exclude<InstallTarget, 'antigravity'>, ho
       return path.join(homeDir, '.cursor', 'mcp.json');
     case 'kimi':
       return path.join(homeDir, '.kimi', 'mcp.json');
+    case 'kimi-code':
+      return path.join(homeDir, '.kimi-code', 'mcp.json');
     case 'mcp':
       return path.join(homeDir, '.gemini', 'config', 'mcp_config.json');
   }
