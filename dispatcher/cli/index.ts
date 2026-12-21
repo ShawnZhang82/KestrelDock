@@ -1352,13 +1352,13 @@ async function main(): Promise<void> {
         break;
       case 'backend':
       case 'backends': {
-        const sub = (parsed.positionals[1] ?? 'list').trim().toLowerCase();
+        const sub = (parsed.positionals[0] ?? 'list').trim().toLowerCase();
         if (sub === 'list' || sub === 'health') {
           const snap = dispatcher.backendStore.getPublicSnapshot();
           const pool = dispatcher.getBackendPoolHealth(strFlag(parsed.flags, 'backend'));
           console.log(JSON.stringify({ ...snap, pool_health: pool }, null, 2));
         } else if (sub === 'probe') {
-          const backendName = parsed.positionals[2]?.trim();
+          const backendName = parsed.positionals[1]?.trim();
           if (!backendName) {
             throw new Error('Usage: kdk backends probe <backend_name> [--model <model_id>] [--force]');
           }
@@ -1370,9 +1370,9 @@ async function main(): Promise<void> {
           });
           console.log(JSON.stringify(summary, null, 2));
         } else if (sub === 'model') {
-          const action = (parsed.positionals[2] ?? '').trim().toLowerCase();
-          const backendName = parsed.positionals[3]?.trim();
-          const modelId = parsed.positionals[4]?.trim();
+          const action = (parsed.positionals[1] ?? '').trim().toLowerCase();
+          const backendName = parsed.positionals[2]?.trim();
+          const modelId = parsed.positionals[3]?.trim();
           if (!['enable', 'disable'].includes(action) || !backendName || !modelId) {
             throw new Error('Usage: kdk backends model enable|disable <backend_name> <model_id>');
           }
