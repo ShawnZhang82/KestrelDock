@@ -59,8 +59,8 @@ function Invoke-Native {
   $prevEap = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
   try {
-    & $FilePath @Arguments
-    return $LASTEXITCODE
+    & $FilePath @Arguments | Out-Host
+    return [int]$LASTEXITCODE
   } finally {
     $ErrorActionPreference = $prevEap
   }
