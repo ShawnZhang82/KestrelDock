@@ -78,6 +78,15 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
   const unavailable = readCount(summary['unavailable']);
   if (configured === null || ready === null || unavailable === null
     || ready + unavailable !== configured || !isPlainRecord(slots)) return null;
+  const activeState = ['ready', 'degraded', 'unavailable', 'not_required'].includes(String(summary['active_state']))
+    ? (summary['active_state'] as NodeWorkerHealthProfile['backend_summary']['state'])
+    : undefined;
+  const boundConfigured = readCount(summary['bound_configured']);
+  const boundReady = readCount(summary['bound_ready']);
+  const boundUnavailable = readCount(summary['bound_unavailable']);
+  const hasValidBoundCounts =
+    boundConfigured !== null && boundReady !== null && boundUnavailable !== null
+    && boundReady + boundUnavailable === boundConfigured;
   if (!Array.isArray(backends) || backends.length > 64 || !Array.isArray(roles) || roles.length > 512) return null;
 
   const sanitizeSlot = (raw: unknown, queue = false) => {
@@ -166,6 +175,10 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
     backend_summary: {
       state: summary['state'] as NodeWorkerHealthProfile['backend_summary']['state'],
       configured, ready, unavailable,
+      ...(activeState ? { active_state: activeState } : {}),
+      ...(hasValidBoundCounts
+        ? { bound_configured: boundConfigured, bound_ready: boundReady, bound_unavailable: boundUnavailable }
+        : {}),
     },
     backends: safeBackends,
     worker_slots: { model, tool, queue },
