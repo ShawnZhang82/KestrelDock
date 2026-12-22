@@ -231,7 +231,12 @@ export async function checkLatestGitHubRelease(options: {
   currentVersion?: string;
   fetchImpl?: typeof globalThis.fetch;
   timeoutMs?: number;
+  targetTag?: string;
 } = {}): Promise<GitHubReleaseCheckResult> {
+  const requestedTag = options.targetTag?.trim() || null;
+  if (requestedTag && !RELEASE_TAG_RE.test(requestedTag)) {
+    throw new Error(`Invalid target release tag '${requestedTag}' (expected vX.Y.Z)`);
+  }
   const checkedAt = new Date().toISOString();
   const currentVersion = options.currentVersion ?? KESTRELDOCK_VERSION;
   const repo = resolveGitHubRepoSlug(options.repo);
@@ -247,7 +252,10 @@ export async function checkLatestGitHubRelease(options: {
     const token = process.env['GITHUB_TOKEN']?.trim();
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    const res = await fetchFn(`https://api.github.com/repos/${repo}/releases/latest`, {
+    const releaseEndpoint = requestedTag
+      ? `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(requestedTag)}`
+      : `https://api.github.com/repos/${repo}/releases/latest`;
+    const res = await fetchFn(releaseEndpoint, {
       headers,
       signal: controller.signal,
     });
@@ -277,7 +285,7 @@ export async function checkLatestGitHubRelease(options: {
       assets?: unknown[];
     };
     const latestTag = typeof body.tag_name === 'string' ? body.tag_name.trim() : null;
-    if (!latestTag || !RELEASE_TAG_RE.test(latestTag)) {
+    if (!latestTag || !RELEASE_TAG_RE.test(latestTag) || (requestedTag && latestTag !== requestedTag)) {
       return {
         checked_at: checkedAt,
         repo,
@@ -290,7 +298,7 @@ export async function checkLatestGitHubRelease(options: {
         published_at: null,
         release_notes: null,
         assets: [],
-        error: 'Latest GitHub release tag is missing or invalid',
+        error: 'GitHub release tag is missing, invalid, or does not match the requested target',
       };
     }
 
@@ -587,6 +595,31 @@ export async function verifyAndCacheReleaseTarball(params: {
   }
 }
 
+export function filterUpgradeDirtyStatus(status: string): string[] {
+  return status.split(/\r?\n/).filter((line) => {
+    if (!line.trim()) return false;
+    return !line.slice(3).startsWith('node-compile-cache/');
+  });
+}
+
+export function shouldSkipHubForNodeFailure(
+  scope: 'nodes' | 'hub' | 'all',
+  hadFailure: boolean,
+  continueOnNodeFailure: boolean,
+): boolean {
+  return scope === 'all' && hadFailure && !continueOnNodeFailure;
+}
+
+export function getHubRestartCommand(platform: NodeJS.Platform = process.platform): { command: string; args: string[] } | null {
+  if (platform === 'linux') {
+    return { command: 'sh', args: ['-c', 'sleep 2 && systemctl --user restart kdk-serve.service kdk-web.service'] };
+  }
+  if (platform === 'darwin') {
+    return { command: 'sh', args: ['-c', 'sleep 2 && launchctl kickstart -k "gui/$(id -u)/com.kestreldock.serve"'] };
+  }
+  return null;
+}
+
 export class ReleaseUpgradeManager {
   private cachedRelease: { result: GitHubReleaseCheckResult; expiresAt: number } | null = null;
   private starting = false;
@@ -655,6 +688,16 @@ export class ReleaseUpgradeManager {
     return result;
   }
 
+  private async checkTargetRelease(targetTag: string | undefined, options: { forceRefresh?: boolean }): Promise<GitHubReleaseCheckResult> {
+    const normalized = targetTag?.trim();
+    if (!normalized) return this.checkLatestRelease(options);
+    return checkLatestGitHubRelease({
+      repo: this.deps.githubRepo,
+      fetchImpl: this.deps.fetchImpl,
+      targetTag: normalized,
+    });
+  }
+
   public getStatus(): UpgradeJobStatus {
     return {
       ...this.status,
@@ -675,9 +718,12 @@ export class ReleaseUpgradeManager {
       throw new Error(`Invalid target release tag '${options.targetTag}' (expected vX.Y.Z)`);
     }
     const [release, probes] = await Promise.all([
-      this.checkLatestRelease({ forceRefresh: options.forceRefresh !== false }),
+      this.checkTargetRelease(options.targetTag, { forceRefresh: options.forceRefresh !== false }),
       this.deps.probeAllNodes({ forceRefresh: true, enabledOnly: false }),
     ]);
+    if (release.error) {
+      throw new Error(`Cannot resolve target release: ${release.error}`);
+    }
     return buildOnlineUpgradePlan({
       scope: options.scope ?? 'all',
       targetTag: options.targetTag ?? release.latest_tag,
@@ -705,6 +751,7 @@ export class ReleaseUpgradeManager {
     force?: boolean;
     confirm?: boolean;
     restartHubServices?: boolean;
+    continueOnNodeFailure?: boolean;
   }): Promise<UpgradeJobStatus> {
     if (options.confirm !== true) {
       throw new Error('Explicit confirm=true is required to start a manual upgrade');
@@ -752,11 +799,26 @@ export class ReleaseUpgradeManager {
       void this.runUpgradeJob(plan, {
         force: options.force === true,
         restartHubServices: options.restartHubServices !== false,
+        continueOnNodeFailure: options.continueOnNodeFailure === true,
       });
       return this.getStatus();
     } finally {
       this.starting = false;
     }
+  }
+
+  private async resolveTargetCommit(targetTag: string): Promise<string> {
+    await execFileAsync('git', ['fetch', '--tags', 'origin'], { cwd: this.deps.projectRoot, timeout: 60_000 });
+    const { stdout } = await execFileAsync(
+      'git',
+      ['rev-parse', `refs/tags/${targetTag}^{commit}`],
+      { cwd: this.deps.projectRoot, timeout: 10_000 },
+    );
+    const commit = stdout.trim();
+    if (!/^[0-9a-f]{40}$/.test(commit)) {
+      throw new Error(`Could not resolve an immutable commit for target release '${targetTag}'`);
+    }
+    return commit;
   }
 
   private async downloadReleaseAsset(url: string, destPath: string): Promise<void> {
@@ -963,6 +1025,13 @@ export class ReleaseUpgradeManager {
       nodePlatform === normalizeAssetPlatform(process.platform) &&
       nodeArch === normalizeAssetArch(process.arch)
     ) {
+      const targetCommit = await this.resolveTargetCommit(targetTag);
+      const { stdout: headOutput } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: this.deps.projectRoot, timeout: 10_000 });
+      if (headOutput.trim() !== targetCommit) {
+        throw new Error(
+          `Refusing local fallback build for '${targetTag}': current HEAD ${headOutput.trim()} does not match target commit ${targetCommit}`,
+        );
+      }
       this.pushLog(`Building local deploy artifact (${key}) from ${this.deps.projectRoot}...`);
       await execFileAsync(
         process.execPath,
@@ -993,7 +1062,7 @@ export class ReleaseUpgradeManager {
 
   private async runUpgradeJob(
     plan: UpgradePlanPreview,
-    opts: { force: boolean; restartHubServices: boolean },
+    opts: { force: boolean; restartHubServices: boolean; continueOnNodeFailure: boolean },
   ): Promise<void> {
     const scope = plan.scope;
     const targetTag = plan.target_tag!;
@@ -1131,7 +1200,13 @@ export class ReleaseUpgradeManager {
         }
       }
 
-      if (scope === 'hub' || scope === 'all') {
+      if (shouldSkipHubForNodeFailure(scope, hadFailure, opts.continueOnNodeFailure)) {
+        this.status.hub_result = {
+          status: 'skipped',
+          message: 'Hub upgrade skipped because at least one node failed (set continueOnNodeFailure=true to override).',
+        };
+        this.pushLog(this.status.hub_result.message);
+      } else if (scope === 'hub' || scope === 'all') {
         if (!opts.force && !plan.hub_update_needed) {
           this.status.hub_result = {
             status: 'skipped',
@@ -1149,12 +1224,13 @@ export class ReleaseUpgradeManager {
           this.pushLog(`Created pre-upgrade Hub backup at ${backup.backupDir}`);
 
           this.status.current_step = 'updating_hub_source';
-          await execFileAsync('git', ['fetch', '--tags', 'origin'], { cwd: this.deps.projectRoot, timeout: 60_000 });
           const { stdout: dirty } = await execFileAsync('git', ['status', '--porcelain'], { cwd: this.deps.projectRoot });
-          if (dirty.trim()) {
-            throw new Error('Refusing Hub git upgrade while working tree has uncommitted changes');
+          const dirtyLines = filterUpgradeDirtyStatus(dirty);
+          if (dirtyLines.length > 0) {
+            throw new Error(`Refusing Hub git upgrade while working tree has uncommitted changes: ${dirtyLines.slice(0, 5).join(', ')}`);
           }
-          await execFileAsync('git', ['pull', '--ff-only', 'origin', 'main'], { cwd: this.deps.projectRoot, timeout: 60_000 });
+          const targetCommit = await this.resolveTargetCommit(targetTag);
+          await execFileAsync('git', ['checkout', '--detach', targetCommit], { cwd: this.deps.projectRoot, timeout: 30_000 });
           this.status.current_step = 'building_hub';
           const nodeBinDir = path.dirname(process.execPath);
           const buildEnv = {
@@ -1170,19 +1246,24 @@ export class ReleaseUpgradeManager {
 
           this.status.hub_result = {
             status: 'succeeded',
-            message: `Hub updated and built for ${targetTag}.` + (opts.restartHubServices ? ' Scheduling service restart...' : ''),
+            message: `Hub updated and built for ${targetTag}.` + (opts.restartHubServices
+              ? getHubRestartCommand()
+                ? ' Scheduling service restart...'
+                : ' Automatic restart is unsupported on this platform; restart manually.'
+              : ''),
             backup_dir: backup.backupDir,
           };
           this.pushLog(this.status.hub_result.message);
 
-          if (opts.restartHubServices && process.platform === 'linux') {
-            this.status.current_step = 'restarting_hub_services';
-            const child = spawn(
-              'sh',
-              ['-c', 'sleep 2 && systemctl --user restart kdk-serve.service kdk-web.service'],
-              { detached: true, stdio: 'ignore' },
-            );
-            child.unref();
+          if (opts.restartHubServices) {
+            const restart = getHubRestartCommand();
+            if (restart) {
+              this.status.current_step = 'restarting_hub_services';
+              const child = spawn(restart.command, restart.args, { detached: true, stdio: 'ignore' });
+              child.unref();
+            } else {
+              this.pushLog(`Hub service restart is unsupported on '${process.platform}'; restart manually.`);
+            }
           }
         }
       }

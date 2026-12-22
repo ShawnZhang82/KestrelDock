@@ -55,7 +55,7 @@ function udsRequest(
   });
 }
 
-describe('P13.1 Linux local-inference broker & unprivileged Bubblewrap boundaries', () => {
+describe('P13.1 Linux local-inference broker & unprivileged Bubblewrap boundaries', { skip: process.platform !== 'linux' }, () => {
   let root = '';
   let workdir = '';
   let runDir = '';

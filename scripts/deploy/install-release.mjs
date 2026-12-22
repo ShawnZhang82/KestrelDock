@@ -75,6 +75,60 @@ function atomicSwitch(rootDir, target) {
   }
 }
 
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+function readVerifiedLockPid(lockDir) {
+  let raw;
+  try {
+    raw = fs.readFileSync(path.join(lockDir, 'pid'), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Another deployment is already in progress (lock holder cannot be verified)');
+    throw error;
+  }
+  const text = raw.trim();
+  if (!/^[0-9]+$/.test(text)) throw new Error('Another deployment is already in progress (invalid lock holder PID)');
+  const pid = Number(text);
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Another deployment is already in progress (invalid lock holder PID)');
+  return pid;
+}
+
+function acquireDeployLock(lockDir) {
+  const pidPath = path.join(lockDir, 'pid');
+  const create = () => {
+    fs.mkdirSync(lockDir, { mode: 0o700 });
+    try {
+      fs.writeFileSync(pidPath, `${process.pid}\n`, { mode: 0o600, flag: 'wx' });
+    } catch (error) {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+      throw error;
+    }
+  };
+  try {
+    create();
+    return;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const holderPid = readVerifiedLockPid(lockDir);
+  if (isProcessAlive(holderPid)) {
+    throw new Error(`Another deployment is already in progress (lock holder PID ${holderPid})`);
+  }
+  fs.rmSync(lockDir, { recursive: true, force: true });
+  try {
+    create();
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new Error('Another deployment is already in progress (stale lock was re-acquired concurrently)');
+    throw error;
+  }
+}
+
 export function assertServiceStateReady({ activeState, listenerOutput = '' }) {
   if (activeState === 'active') return;
   if (activeState === 'inactive' && listenerOutput.trim().length === 0) return;
@@ -99,12 +153,7 @@ export async function installRelease({
   const releasesDir = path.join(absoluteRoot, 'releases');
   safeMkdir(releasesDir);
   const lockDir = path.join(absoluteRoot, '.deploy.lock');
-  try {
-    fs.mkdirSync(lockDir, { mode: 0o700 });
-  } catch (error) {
-    if (error.code === 'EEXIST') throw new Error('Another deployment is already in progress');
-    throw error;
-  }
+  acquireDeployLock(lockDir);
 
   let tempRoot;
   let releaseName;

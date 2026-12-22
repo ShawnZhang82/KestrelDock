@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -62,6 +63,19 @@ function sha256(buffer) {
 // manifest target, but use the user-facing 'macos' slug for published assets.
 export function getArtifactPlatform(platform = process.platform) {
   return platform === 'darwin' ? 'macos' : platform;
+}
+
+export function getNpmInvocation(platform = process.platform) {
+  return platform === 'win32'
+    ? { command: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', 'npm'] }
+    : { command: 'npm', args: [] };
+}
+
+export function getTarArgs(tempRoot, { platform = process.platform, member = 'package' } = {}) {
+  const reproducible = platform === 'linux'
+    ? ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner']
+    : [];
+  return ['-cf', '-', ...reproducible, '-C', tempRoot, member];
 }
 
 function getGitState() {
@@ -124,7 +138,8 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false, 
     const sourceModules = path.join(ROOT, 'node_modules');
     if (!fs.existsSync(sourceModules)) throw new Error('node_modules is missing; install dependencies before packaging');
     fs.cpSync(sourceModules, path.join(packageRoot, 'node_modules'), { recursive: true, dereference: false });
-    const prune = spawnSync('npm', ['prune', '--omit=dev', '--ignore-scripts', '--offline', '--no-audit', '--no-fund'], {
+    const npm = getNpmInvocation();
+    const prune = spawnSync(npm.command, [...npm.args,'prune', '--omit=dev', '--ignore-scripts', '--offline', '--no-audit', '--no-fund'], {
       cwd: packageRoot, encoding: 'utf8', env: { ...process.env, npm_config_update_notifier: 'false' },
     });
     if (prune.error || prune.status !== 0) {
@@ -144,13 +159,9 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false, 
       }
     }
 
-    const tar = spawnSync('tar', [
-      '-cf', '-', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner',
-      '-C', tempRoot, 'package',
-    ], { encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 });
+    const tar = spawnSync('tar', getTarArgs(tempRoot), { encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 });
     if (tar.error || tar.status !== 0) throw new Error(`tar failed: ${tar.stderr?.toString() || tar.error?.message}`);
-    const gzip = spawnSync('gzip', ['-n', '-c'], { input: tar.stdout, encoding: 'buffer', maxBuffer: 512 * 1024 * 1024 });
-    if (gzip.error || gzip.status !== 0) throw new Error(`gzip failed: ${gzip.stderr?.toString() || gzip.error?.message}`);
+    const gzip = gzipSync(tar.stdout, { level: 9, mtime: 0 });
 
     const artifactPlatform = getArtifactPlatform(process.platform);
     const artifactName = universal
@@ -160,7 +171,7 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false, 
     fs.mkdirSync(destination, { recursive: true });
     const artifactPath = path.join(destination, artifactName);
     const manifestPath = `${artifactPath}.manifest.json`;
-    fs.writeFileSync(artifactPath, gzip.stdout, { mode: 0o644 });
+    fs.writeFileSync(artifactPath, gzip, { mode: 0o644 });
 
     const manifest = {
       schemaVersion: 1,
@@ -176,8 +187,8 @@ export async function buildArtifact({ outDir = DEFAULT_OUT, allowDirty = false, 
         ? { platform: 'any', artifactPlatform: 'universal', arch: 'any', node: pkg.engines?.node ?? '>=22.5.0' }
         : { platform: process.platform, artifactPlatform, arch: process.arch, node: pkg.engines?.node ?? '>=22.5.0' },
       artifact: artifactName,
-      sizeBytes: gzip.stdout.length,
-      sha256: sha256(gzip.stdout),
+      sizeBytes: gzip.length,
+      sha256: sha256(gzip),
       entrypoint: 'package/dist/dispatcher/cli/index.js',
     };
     fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o644 });

@@ -16,6 +16,10 @@ import {
   parseSha256SumsForAsset,
   ReleaseUpgradeManager,
   verifyAndCacheReleaseTarball,
+  checkLatestGitHubRelease,
+  filterUpgradeDirtyStatus,
+  getHubRestartCommand,
+  shouldSkipHubForNodeFailure,
 } from '../../dispatcher/core/release-updater.js';
 import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
@@ -47,7 +51,7 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
   function makeMockGitHubFetch(latestTag: string): typeof globalThis.fetch {
     return (async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      assert.ok(url.includes('/releases/latest'));
+      assert.ok(url.includes('/releases/latest') || url.includes('/releases/tags/'));
       return new Response(
         JSON.stringify({
           tag_name: latestTag,
@@ -683,7 +687,7 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
         },
         fetchImpl: (async (input: string | URL | Request) => {
           const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-          if (u.includes('/releases/latest')) {
+          if (u.includes('/releases/latest') || u.includes('/releases/tags/')) {
             return new Response(
               JSON.stringify({
                 tag_name: 'v0.9.1',
@@ -757,5 +761,55 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+
+describe('Release upgrade target and cross-platform regressions', () => {
+  it('fetches a custom target release by tag instead of latest', async () => {
+    const requested: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      requested.push(url);
+      assert.ok(url.endsWith('/releases/tags/v0.8.0'));
+      return new Response(JSON.stringify({
+        tag_name: 'v0.8.0', name: 'v0.8.0', assets: [],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof globalThis.fetch;
+    const result = await checkLatestGitHubRelease({ targetTag: 'v0.8.0', fetchImpl });
+    assert.equal(result.error, null);
+    assert.equal(result.latest_tag, 'v0.8.0');
+    assert.deepEqual(requested, ['https://api.github.com/repos/ShawnZhang82/KestrelDock/releases/tags/v0.8.0']);
+  });
+
+  it('rejects a mismatched target release tag', async () => {
+    const fetchImpl = (async () => new Response(JSON.stringify({ tag_name: 'v9.9.9', assets: [] }), { status: 200 })) as typeof globalThis.fetch;
+    const result = await checkLatestGitHubRelease({ targetTag: 'v0.8.0', fetchImpl });
+    assert.match(result.error ?? '', /does not match/);
+  });
+
+  it('filters only the known runtime cache from dirty status', () => {
+    assert.deepEqual(filterUpgradeDirtyStatus('?? node-compile-cache/cache.bin\n'), []);
+    assert.deepEqual(filterUpgradeDirtyStatus(' M dispatcher/core/release-updater.ts\n?? new-source.ts\n'), [
+      ' M dispatcher/core/release-updater.ts',
+      '?? new-source.ts',
+    ]);
+  });
+
+  it('skips Hub after node failure unless explicitly overridden', () => {
+    assert.equal(shouldSkipHubForNodeFailure('all', true, false), true);
+    assert.equal(shouldSkipHubForNodeFailure('all', true, true), false);
+    assert.equal(shouldSkipHubForNodeFailure('nodes', true, false), false);
+    assert.equal(shouldSkipHubForNodeFailure('all', false, false), false);
+  });
+
+  it('uses launchctl on macOS and fails honestly on unsupported platforms', () => {
+    const mac = getHubRestartCommand('darwin');
+    assert.ok(mac);
+    assert.match(mac.args.join(' '), /launchctl kickstart -k.*com\.kestreldock\.serve/);
+    assert.equal(getHubRestartCommand('win32'), null);
+    const linux = getHubRestartCommand('linux');
+    assert.ok(linux);
+    assert.match(linux.args.join(' '), /systemctl --user restart/);
   });
 });

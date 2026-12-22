@@ -1225,6 +1225,7 @@ export class KestrelDockDispatcher {
     force?: boolean;
     confirm?: boolean;
     restartHubServices?: boolean;
+    continueOnNodeFailure?: boolean;
   }): Promise<UpgradeJobStatus> {
     return this.releaseUpgrader.startUpgrade(options);
   }

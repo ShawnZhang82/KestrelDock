@@ -33,7 +33,9 @@ function fixture(t, { version = '0.4.1', targetPlatform = process.platform, targ
 }
 
 function symlinkTarget(root) {
-  return fs.readlinkSync(path.join(root, 'current'));
+  const target = fs.readlinkSync(path.join(root, 'current'));
+  const relative = path.isAbsolute(target) ? path.relative(root, target) : target;
+  return relative.replace(/\\/g, '/');
 }
 
 test('installs a verified release and atomically switches current', async (t) => {
@@ -185,6 +187,7 @@ test('rejects a concurrent deployment lock without changing current', async (t) 
   fs.mkdirSync(path.join(root, 'releases', 'previous'), { recursive: true });
   fs.symlinkSync('releases/previous', path.join(root, 'current'), 'dir');
   fs.mkdirSync(path.join(root, '.deploy.lock'));
+  fs.writeFileSync(path.join(root, '.deploy.lock', 'pid'), `${process.pid}\n`);
   await assert.rejects(() => installRelease({ ...f, rootDir: root }), /Another deployment is already in progress/);
   assert.equal(symlinkTarget(root), 'releases/previous');
 });
@@ -208,4 +211,23 @@ test('service preflight permits active services and inactive services with a fre
 test('service preflight rejects inactive services with an occupied port and failed states', () => {
   assert.throws(() => assertServiceStateReady({ activeState: 'inactive', listenerOutput: 'LISTEN pid=123' }), /port is still occupied/);
   assert.throws(() => assertServiceStateReady({ activeState: 'failed', listenerOutput: '' }), /must be active or inactive/);
+});
+
+
+test('reclaims a stale deployment lock left by a dead process', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  fs.mkdirSync(path.join(root, '.deploy.lock'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.deploy.lock', 'pid'), '999999999\n');
+  const result = await installRelease({ ...f, rootDir: root, restartService: async () => {}, healthCheck: async () => true });
+  assert.equal(result.ok, true);
+  assert.equal(fs.existsSync(path.join(root, '.deploy.lock')), false);
+});
+
+test('rejects an unverifiable legacy deployment lock without deleting it', async (t) => {
+  const f = fixture(t);
+  const root = path.join(f.base, 'node');
+  fs.mkdirSync(path.join(root, '.deploy.lock'), { recursive: true });
+  await assert.rejects(() => installRelease({ ...f, rootDir: root }), /lock holder cannot be verified/);
+  assert.equal(fs.existsSync(path.join(root, '.deploy.lock')), true);
 });

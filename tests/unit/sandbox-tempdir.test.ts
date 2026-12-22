@@ -13,7 +13,10 @@ const options = (workdir: string, runDir: string) => ({
 });
 
 describe('Worker sandbox temporary directories', () => {
-  it('keeps macOS TMPDIR outside task run storage and grants only its per-run directory', async () => {
+  it(
+    'keeps macOS TMPDIR outside task run storage and grants only its per-run directory',
+    { skip: process.platform !== 'darwin' },
+    async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-sandbox-test-'));
     const workdir = path.join(root, 'workspace');
     const runDir = path.join(root, '.kestreldock', 'runs', 'run-test');
@@ -79,7 +82,7 @@ describe('Worker sandbox temporary directories', () => {
     }
   });
 
-  it('uses bubblewrap private tmpfs /tmp for Linux worker temp files', async () => {
+  it('uses bubblewrap private tmpfs /tmp for Linux worker temp files', { skip: process.platform !== 'linux' }, async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kdk-bwrap-test-'));
     const workdir = path.join(root, 'workspace');
     const runDir = path.join(root, '.kestreldock', 'runs', 'run-test');

@@ -227,7 +227,7 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
     const hubDisp = await createTestDispatcher(hubDir, 'kdk-hub', {
       releaseFetchImpl: (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (url.includes('/releases/latest')) {
+        if (url.includes('/releases/latest') || url.includes('/releases/tags/')) {
           return new Response(
             JSON.stringify({
               tag_name: 'v9.9.9',
@@ -397,7 +397,7 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
       },
       fetchImpl: (async (input: string | URL | Request) => {
         const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (u.includes('/releases/latest')) {
+        if (u.includes('/releases/latest') || u.includes('/releases/tags/')) {
           return new Response(
             JSON.stringify({
               tag_name: 'v0.9.2',
@@ -558,7 +558,7 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
     const hubDisp = await createTestDispatcher(hubDir, 'hub-downgrade-node', {
       releaseFetchImpl: (async (input: string | URL | Request) => {
         const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (u.includes('/releases/latest')) {
+        if (u.includes('/releases/latest') || u.includes('/releases/tags/')) {
           return new Response(
             JSON.stringify({
               tag_name: 'v0.9.0',
@@ -803,7 +803,7 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
       },
       fetchImpl: (async (input: string | URL | Request) => {
         const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (u.includes('/releases/latest')) {
+        if (u.includes('/releases/latest') || u.includes('/releases/tags/')) {
           return new Response(
             JSON.stringify({
               tag_name: 'v9.9.9',

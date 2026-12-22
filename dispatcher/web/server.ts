@@ -676,6 +676,7 @@ export class KestrelDockWebServer {
             force,
             confirm: body['confirm'] === true,
             restartHubServices: body['restart_hub_services'] !== false,
+            continueOnNodeFailure: body['continue_on_node_failure'] === true,
           });
           sendJson(res, 202, { dry_run: false, job });
         } catch (err) {
