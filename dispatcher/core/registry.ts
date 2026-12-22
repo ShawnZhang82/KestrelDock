@@ -99,9 +99,14 @@ function resolveFileInRoleOrProject(
   roleDir: string,
   projectRoot: string,
   relPath: string,
+  fallbackRoleDir?: string,
 ): string {
   const inRole = path.resolve(roleDir, relPath);
   if (fs.existsSync(inRole)) return inRole;
+  if (fallbackRoleDir && fallbackRoleDir !== roleDir) {
+    const inFallback = path.resolve(fallbackRoleDir, relPath);
+    if (fs.existsSync(inFallback)) return inFallback;
+  }
   return path.resolve(projectRoot, relPath);
 }
 
@@ -109,6 +114,7 @@ function buildRoleDefinition(params: {
   groupId: string;
   roleName: string;
   roleDir: string;
+  fallbackRoleDir?: string;
   projectRoot: string;
   defaultSchemaPath: string;
   entry: z.infer<typeof RoleEntrySchema>;
@@ -120,6 +126,7 @@ function buildRoleDefinition(params: {
     groupId,
     roleName,
     roleDir,
+    fallbackRoleDir,
     projectRoot,
     defaultSchemaPath,
     entry,
@@ -158,7 +165,7 @@ function buildRoleDefinition(params: {
   if (!allowedWorkers.includes(defaultWorker)) {
     allowedWorkers.unshift(defaultWorker);
   }
-  const soulPath = resolveFileInRoleOrProject(roleDir, projectRoot, entry.soul);
+  const soulPath = resolveFileInRoleOrProject(roleDir, projectRoot, entry.soul, fallbackRoleDir);
   if (!fs.existsSync(soulPath)) {
     throw new Error(`Role '${canonicalId}' SOUL file not found: ${soulPath}`);
   }
@@ -166,7 +173,7 @@ function buildRoleDefinition(params: {
 
   const skillContents: Array<{ path: string; content: string }> = [];
   for (const relSkill of entry.skills) {
-    const resolved = resolveFileInRoleOrProject(roleDir, projectRoot, relSkill);
+    const resolved = resolveFileInRoleOrProject(roleDir, projectRoot, relSkill, fallbackRoleDir);
     const skillFile =
       fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()
         ? path.join(resolved, 'SKILL.md')
@@ -183,7 +190,7 @@ function buildRoleDefinition(params: {
   let schemaPath: string;
   let schemaRelLabel: string;
   if (entry.result_schema) {
-    schemaPath = resolveFileInRoleOrProject(roleDir, projectRoot, entry.result_schema);
+    schemaPath = resolveFileInRoleOrProject(roleDir, projectRoot, entry.result_schema, fallbackRoleDir);
     schemaRelLabel = entry.result_schema;
   } else {
     const localSchema = path.join(roleDir, 'schema.json');
@@ -390,10 +397,15 @@ function scanGroupedRolesDir(params: {
           : 'user'
         : 'builtin';
 
+      const fallbackRoleDir =
+        source === 'user_override'
+          ? path.join(projectRoot, 'roles', groupDef.id, roleName)
+          : undefined;
       const { role, schema } = buildRoleDefinition({
         groupId: groupDef.id,
         roleName,
         roleDir: roleDirPath,
+        fallbackRoleDir,
         projectRoot,
         defaultSchemaPath,
         entry: parsedRole,

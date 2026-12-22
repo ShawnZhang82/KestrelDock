@@ -183,7 +183,7 @@ New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out
       Write-Host "[dry-run] KestrelDock binary: $kdkBin"
       Write-Host "[dry-run] Launcher script:    $launcherPath"
       Write-Host "[dry-run] Arguments:          $($serveArgs -join ' ')"
-      Write-Host "[dry-run] Scheduled Task:     $TaskName (AtLogOn, hidden window, restart-on-failure)"
+      Write-Host "[dry-run] Scheduled Task:     $TaskName (AtLogOn, S4U Session 0 headless, restart-on-failure)"
       Write-Host "[dry-run] Logs:               $stdoutLog | $stderrLog"
     } else {
       New-Item -ItemType Directory -Force -Path $dataDir, $logsDir | Out-Null
@@ -195,7 +195,12 @@ New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out
       $taskAction = New-ScheduledTaskAction `
         -Execute $psExe `
         -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launcherPath`""
-      $taskTrigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+      $taskUser = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+      $taskPrincipal = New-ScheduledTaskPrincipal `
+        -UserId $taskUser `
+        -LogonType S4U `
+        -RunLevel Limited
+      $taskTrigger = New-ScheduledTaskTrigger -AtLogOn -User $taskUser
       $taskSettings = New-ScheduledTaskSettingsSet `
         -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries `
@@ -215,6 +220,7 @@ New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out
         -TaskName $TaskName `
         -Action $taskAction `
         -Trigger $taskTrigger `
+        -Principal $taskPrincipal `
         -Settings $taskSettings `
         -Description 'KestrelDock background compute node gateway (kdk serve)' | Out-Null
 

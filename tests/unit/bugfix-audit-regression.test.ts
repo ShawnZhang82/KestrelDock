@@ -8,6 +8,7 @@ import {
   buildNodeResourceProfile,
   parseMacOsVmStatAvailableBytes,
 } from '../../dispatcher/core/resource-profile.js';
+import { RoleRegistry } from '../../dispatcher/core/registry.js';
 import { RoleManager } from '../../dispatcher/core/role-manager.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 
@@ -177,5 +178,46 @@ describe('Code Review Audit Bugfix Regressions', () => {
     });
     assert.equal(profile.memory.available_bytes, 96 * 1024 ** 3);
     assert.equal(profile.memory.used_percent, 25);
+  });
+
+  it('falls back to built-in role skills directory when a user_override omits skills/', () => {
+    const projectRoot = process.cwd();
+    const registryPath = path.join(projectRoot, 'roles', 'registry.yaml');
+    const tmpUserRoles = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-role-override-skills-'));
+    try {
+      const overrideDir = path.join(tmpUserRoles, 'coding', 'reviewer');
+      fs.mkdirSync(overrideDir, { recursive: true });
+      const builtinRoleYaml = fs.readFileSync(
+        path.join(projectRoot, 'roles', 'coding', 'reviewer', 'role.yaml'),
+        'utf8',
+      );
+      const overriddenYaml = builtinRoleYaml.replace(
+        'data_policy: local_only',
+        'data_policy: cloud_allowed',
+      );
+      fs.writeFileSync(path.join(overrideDir, 'role.yaml'), overriddenYaml, 'utf8');
+      fs.writeFileSync(
+        path.join(overrideDir, 'SOUL.md'),
+        '# Custom Reviewer Soul\nVerify fallback to built-in skills.\n',
+        'utf8',
+      );
+
+      const registry = RoleRegistry.load(projectRoot, registryPath, {
+        userRolesDir: tmpUserRoles,
+      });
+      const reviewer = registry.get('coding/reviewer');
+      assert.ok(reviewer, 'coding/reviewer should load');
+      assert.equal(reviewer.source, 'user_override');
+      assert.equal(reviewer.data_policy, 'cloud_allowed');
+      assert.ok(reviewer.soulContent.includes('Custom Reviewer Soul'));
+      assert.ok(
+        reviewer.skillContents.some(
+          (sk) => sk.path === 'skills/code-review' && sk.content.length > 0,
+        ),
+        'should fall back to built-in roles/coding/reviewer/skills/code-review',
+      );
+    } finally {
+      fs.rmSync(tmpUserRoles, { recursive: true, force: true });
+    }
   });
 });
