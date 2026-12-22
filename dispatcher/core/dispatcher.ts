@@ -3495,6 +3495,7 @@ export class KestrelDockDispatcher {
           storageCapacity: localStorageCapacity,
           backendReady: backendsOk,
         });
+        await this.workerRegistry.refreshWorkerAuth();
         const localPiAdapter = this.adapters.get('pi_worker');
         const localPiStatus =
           localPiAdapter instanceof PiWorkerAdapter
@@ -5788,6 +5789,7 @@ export class KestrelDockDispatcher {
         // The status response remains useful even when telemetry storage is unavailable.
       }
     }
+    await this.workerRegistry.refreshWorkerAuth();
     const workerHealth = buildNodeWorkerHealthProfile({
       backends,
       roles: allRoles.map((role) => ({

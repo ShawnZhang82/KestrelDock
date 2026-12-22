@@ -412,6 +412,10 @@ export type ExternalWorkerReadinessState =
   | 'quota_exceeded';
 
 export interface ExternalWorkerAuthCheckConfig {
+  /** Preferred standard ACP (Agent Client Protocol) stdio server args (e.g. ["acp"]). Runs zero-token initialize + session/new JSON-RPC probe. */
+  acp_args?: string[];
+  /** Optional timeout in milliseconds for ACP handshake probe (default 5000, max 15000). */
+  acp_timeout_ms?: number;
   /** Any of these environment variables being non-empty satisfies L2 auth check. */
   env_any?: string[];
   /** Any of these files (supports leading ~/ home expansion) existing and non-empty satisfies L2 auth check. */
@@ -422,6 +426,19 @@ export interface ExternalWorkerAuthCheckConfig {
   cache_ttl_ms?: number;
   /** Safe human-readable remediation hint (never contains secrets). */
   auth_hint?: string;
+}
+
+export interface ExternalWorkerAcpProbeResult {
+  ok: boolean;
+  protocolVersion?: number;
+  agentName?: string;
+  agentVersion?: string;
+  defaultModel?: string;
+  availableModels?: string[];
+  authRequired?: boolean;
+  authHint?: string;
+  error?: string;
+  latencyMs: number;
 }
 
 export interface ExternalWorkerConfig {

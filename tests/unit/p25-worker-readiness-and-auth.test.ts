@@ -180,7 +180,7 @@ test('P25.2: WorkerRegistry L1/L2 readiness detects disabled, binary_missing, en
 
     // Satisfy kimi_code via files_any (~/.kimi/config.toml) with empty env
     reg.clearAuthCache('kimi_code');
-    const kimiDir = path.join(fakeHome, '.kimi');
+    const kimiDir = path.join(fakeHome, '.kimi-code');
     await fsp.mkdir(kimiDir, { recursive: true });
     fs.writeFileSync(path.join(kimiDir, 'config.toml'), 'model = "kimi"\n', 'utf8');
 
@@ -256,4 +256,98 @@ test('P25.2: external_workers auth_missing propagates through worker_health into
   assert.equal(byKey.get('worker.external.kimi_code.available'), false);
   assert.equal(byKey.get('worker.external.claude_code.state'), 'ready');
   assert.equal(byKey.get('worker.external.claude_code.available'), true);
+});
+
+test('P25.2b: standard ACP JSON-RPC probe (initialize + session/new) verifies authed metadata, detects auth_required with authMethods hint, and caches result', async () => {
+  await withTempDir(async (dir) => {
+    const configPath = path.join(dir, 'workers.yaml');
+    const mockAcpScript = path.join(dir, 'mock-acp.mjs');
+    fs.writeFileSync(
+      mockAcpScript,
+      [
+        "import readline from 'node:readline';",
+        "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });",
+        "const authed = process.env.MOCK_ACP_AUTH === '1';",
+        "rl.on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const req = JSON.parse(line);",
+        "  if (req.method === 'initialize') {",
+        "    console.log(JSON.stringify({",
+        "      jsonrpc: '2.0', id: req.id, result: {",
+        "        protocolVersion: 1,",
+        "        agentInfo: { name: 'Mock ACP CLI', version: '2.10.1' },",
+        "        authMethods: [{ id: 'login', name: 'Login', _meta: { 'terminal-auth': { command: 'mockcli', args: ['login'] } } }]",
+        "      }",
+        "    }));",
+        "  } else if (req.method === 'session/new') {",
+        "    if (authed) {",
+        "      console.log(JSON.stringify({",
+        "        jsonrpc: '2.0', id: req.id, result: {",
+        "          sessionId: 'sess_1',",
+        "          configOptions: [{ id: 'model', category: 'model', currentValue: 'mock/pro', options: [{ value: 'mock/pro' }, { value: 'mock/fast' }] }]",
+        "        }",
+        "      }));",
+        "    } else {",
+        "      console.log(JSON.stringify({",
+        "        jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'Authentication required' }",
+        "      }));",
+        "    }",
+        "  }",
+        "});",
+      ].join("\n"),
+      'utf8',
+    );
+
+    const reg = new WorkerRegistry(configPath);
+    await reg.saveWorker({
+      id: 'acp_cli',
+      title: 'Mock ACP CLI',
+      enabled: true,
+      command: process.execPath,
+      auth_check: {
+        acp_args: [mockAcpScript],
+        acp_timeout_ms: 4000,
+        cache_ttl_ms: 60_000,
+        auth_hint: 'Fallback hint',
+      },
+    });
+
+    const worker = reg.getWorker('acp_cli')!;
+    const t0 = 1_700_000_000_000;
+
+    // 1. Unauthenticated ACP handshake -> auth_missing + discovered hint from authMethods
+    const unauthed = await reg.probeWorkerAcp(worker, process.execPath, {
+      env: { ...process.env, MOCK_ACP_AUTH: '0' },
+      nowMs: t0,
+    });
+    assert.ok(unauthed);
+    assert.equal(unauthed.ok, false);
+    assert.equal(unauthed.authRequired, true);
+    assert.equal(unauthed.agentName, 'Mock ACP CLI');
+    assert.equal(unauthed.agentVersion, '2.10.1');
+    assert.equal(unauthed.authHint, "Run 'mockcli login'");
+
+    // Sync listWorkers reads cached ACP result immediately
+    const listUnauthed = reg.listWorkers({ nowMs: t0 + 1000 });
+    assert.equal(listUnauthed.find((w) => w.id === 'acp_cli')?.state, 'auth_missing');
+    assert.equal(listUnauthed.find((w) => w.id === 'acp_cli')?.available, false);
+    assert.equal(listUnauthed.find((w) => w.id === 'acp_cli')?.auth_hint, "Run 'mockcli login'");
+
+    // 2. Authenticated ACP handshake (bypass cache) -> ready + defaultModel & availableModels
+    const authed = await reg.probeWorkerAcp(worker, process.execPath, {
+      env: { ...process.env, MOCK_ACP_AUTH: '1' },
+      nowMs: t0 + 2000,
+      bypassCache: true,
+    });
+    assert.ok(authed);
+    assert.equal(authed.ok, true);
+    assert.equal(authed.authRequired, false);
+    assert.equal(authed.defaultModel, 'mock/pro');
+    assert.deepEqual(authed.availableModels, ['mock/pro', 'mock/fast']);
+
+    // Sync listWorkers now sees ready from ACP cache
+    const listAuthed = reg.listWorkers({ nowMs: t0 + 3000 });
+    assert.equal(listAuthed.find((w) => w.id === 'acp_cli')?.state, 'ready');
+    assert.equal(listAuthed.find((w) => w.id === 'acp_cli')?.available, true);
+  });
 });

@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -10,6 +10,7 @@ import { resolveExecutable } from '../adapters/pi-worker.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
 import type {
+  ExternalWorkerAcpProbeResult,
   ExternalWorkerAuthCheckConfig,
   ExternalWorkerConfig,
   ExternalWorkerReadinessState,
@@ -94,6 +95,8 @@ export function getRoleDefaultWorkerRef(role: RoleDefinition): string {
 }
 
 export const ExternalWorkerAuthCheckSchema = z.object({
+  acp_args: z.array(z.string().min(1).max(128)).max(16).optional(),
+  acp_timeout_ms: z.number().int().min(500).max(15000).optional(),
   env_any: z.array(z.string().min(1).max(128)).max(16).optional(),
   files_any: z.array(z.string().min(1).max(256)).max(16).optional(),
   status_command: z.array(z.string().min(1).max(128)).max(16).optional(),
@@ -196,18 +199,19 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
     id: 'kimi_code',
     title: 'Kimi Code CLI',
     description:
-      'Moonshot AI Kimi Code CLI headless worker (`kimi --quiet -p`). Requires role data_policy=cloud_allowed.',
+      'Moonshot AI Kimi Code CLI headless worker (`kimi -p --output-format text`, supports ACP). Requires role data_policy=cloud_allowed.',
     config: {
       title: 'Kimi Code CLI',
       enabled: true,
       description: 'Moonshot AI Kimi Code CLI non-interactive worker',
       command: 'kimi',
-      args: ['--quiet', '-p', '{prompt}'],
+      args: ['-p', '{prompt}', '--output-format', 'text'],
       prompt_mode: 'arg',
       output_mode: 'text',
       auth_check: {
+        acp_args: ['acp'],
         env_any: ['KIMI_API_KEY', 'MOONSHOT_API_KEY'],
-        files_any: ['~/.kimi/config.toml', '~/.kimi/credentials.json'],
+        files_any: ['~/.kimi-code/config.toml', '~/.kimi/config.toml'],
         auth_hint: "Run 'kimi login' or set KIMI_API_KEY",
       },
       network_policy: 'allow_egress',
@@ -298,6 +302,7 @@ export interface ExternalWorkerTestResult {
   authOk?: boolean;
   state?: ExternalWorkerReadinessState;
   authHint?: string;
+  acp?: ExternalWorkerAcpProbeResult;
   error?: string;
 }
 
@@ -328,6 +333,223 @@ interface CachedAuthCheckEntry {
   ok: boolean;
   expiresAtMs: number;
   hint?: string;
+  acp?: ExternalWorkerAcpProbeResult;
+}
+
+export async function probeAcpHandshake(
+  resolvedPath: string,
+  acpArgs: string[],
+  options: {
+    env?: NodeJS.ProcessEnv;
+    cwd?: string;
+    timeoutMs?: number;
+    fallbackHint?: string;
+  } = {},
+): Promise<ExternalWorkerAcpProbeResult> {
+  const start = Date.now();
+  const timeoutMs = Math.min(15_000, Math.max(500, options.timeoutMs ?? 5000));
+  const cwd = options.cwd ?? os.tmpdir();
+  const env = options.env ?? process.env;
+
+  return new Promise<ExternalWorkerAcpProbeResult>((resolve) => {
+    let settled = false;
+    let buf = "";
+    let stderrBuf = "";
+    let protocolVersion: number | undefined;
+    let agentName: string | undefined;
+    let agentVersion: string | undefined;
+    let discoveredAuthHint: string | undefined;
+
+    const finish = (result: Omit<ExternalWorkerAcpProbeResult, 'latencyMs'>, child?: ReturnType<typeof spawn>) => {
+      if (settled) return;
+      settled = true;
+      if (child && !child.killed) {
+        try { child.stdin?.end(); } catch {}
+        try { child.kill('SIGTERM'); } catch {}
+      }
+      resolve({ ...result, latencyMs: Date.now() - start });
+    };
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(resolvedPath, acpArgs, {
+        cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        ...(options.fallbackHint ? { authHint: options.fallbackHint } : {}),
+      });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      finish({
+        ok: false,
+        error: `ACP handshake timed out after ${timeoutMs}ms`,
+        ...(discoveredAuthHint ?? options.fallbackHint ? { authHint: discoveredAuthHint ?? options.fallbackHint } : {}),
+      }, child);
+    }, timeoutMs);
+    timer.unref?.();
+
+    const cleanupAndFinish = (result: Omit<ExternalWorkerAcpProbeResult, 'latencyMs'>) => {
+      clearTimeout(timer);
+      finish(result, child);
+    };
+
+    child.on('error', (err) => {
+      cleanupAndFinish({
+        ok: false,
+        error: err.message,
+        ...(options.fallbackHint ? { authHint: options.fallbackHint } : {}),
+      });
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrBuf.length < 4096) stderrBuf += chunk.toString('utf8');
+    });
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8');
+      let nl: number;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith('{')) continue;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+
+        if (msg['id'] === 1) {
+          if (msg['error'] && typeof msg['error'] === 'object') {
+            const errObj = msg['error'] as Record<string, unknown>;
+            const errMsg = typeof errObj['message'] === 'string' ? errObj['message'] : 'ACP initialize failed';
+            const authRequired = errObj['code'] === -32000 || /auth|login|unauth|token|key/i.test(errMsg);
+            cleanupAndFinish({
+              ok: false,
+              authRequired,
+              error: errMsg,
+              ...(options.fallbackHint ? { authHint: options.fallbackHint } : {}),
+            });
+            return;
+          }
+          const res = (msg['result'] && typeof msg['result'] === 'object' ? msg['result'] : {}) as Record<string, unknown>;
+          if (typeof res['protocolVersion'] === 'number') protocolVersion = res['protocolVersion'];
+          const info = (res['agentInfo'] && typeof res['agentInfo'] === 'object' ? res['agentInfo'] : {}) as Record<string, unknown>;
+          if (typeof info['name'] === 'string') agentName = info['name'];
+          if (typeof info['version'] === 'string') agentVersion = info['version'];
+          if (Array.isArray(res['authMethods'])) {
+            for (const m of res['authMethods']) {
+              if (!m || typeof m !== 'object') continue;
+              const rec = m as Record<string, unknown>;
+              const meta = rec['_meta'] as Record<string, unknown> | undefined;
+              const term = meta?.['terminal-auth'] as Record<string, unknown> | undefined;
+              if (term && typeof term['command'] === 'string') {
+                const argsStr = Array.isArray(term['args']) ? term['args'].map(String).join(' ') : '';
+                discoveredAuthHint = `Run '${term['command']}${argsStr ? ' ' + argsStr : ''}'`;
+                break;
+              }
+              if (typeof rec['name'] === 'string') {
+                discoveredAuthHint = rec['name'];
+                break;
+              }
+            }
+          }
+          try {
+            child.stdin?.write(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'session/new',
+                params: { cwd, mcpServers: [] },
+              }) + '\n',
+            );
+          } catch (err) {
+            cleanupAndFinish({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        } else if (msg['id'] === 2) {
+          if (msg['error'] && typeof msg['error'] === 'object') {
+            const errObj = msg['error'] as Record<string, unknown>;
+            const errMsg = typeof errObj['message'] === 'string' ? errObj['message'] : 'ACP session/new failed';
+            const authRequired = errObj['code'] === -32000 || /auth|login|unauth|token|key/i.test(errMsg);
+            const hint = discoveredAuthHint ?? options.fallbackHint;
+            cleanupAndFinish({
+              ok: false,
+              ...(protocolVersion !== undefined ? { protocolVersion } : {}),
+              ...(agentName ? { agentName } : {}),
+              ...(agentVersion ? { agentVersion } : {}),
+              authRequired,
+              ...(hint ? { authHint: hint } : {}),
+              error: errMsg,
+            });
+            return;
+          }
+          const res = (msg['result'] && typeof msg['result'] === 'object' ? msg['result'] : {}) as Record<string, unknown>;
+          let defaultModel: string | undefined;
+          let availableModels: string[] | undefined;
+          if (Array.isArray(res['configOptions'])) {
+            const modelOpt = res['configOptions'].find(
+              (c): c is Record<string, unknown> =>
+                Boolean(c) && typeof c === 'object' && ((c as Record<string, unknown>)['id'] === 'model' || (c as Record<string, unknown>)['category'] === 'model'),
+            );
+            if (modelOpt) {
+              if (typeof modelOpt['currentValue'] === 'string') defaultModel = modelOpt['currentValue'];
+              if (Array.isArray(modelOpt['options'])) {
+                availableModels = modelOpt['options']
+                  .map((o) => (o && typeof o === 'object' && typeof (o as Record<string, unknown>)['value'] === 'string' ? String((o as Record<string, unknown>)['value']) : null))
+                  .filter((v): v is string => v !== null)
+                  .slice(0, 32);
+              }
+            }
+          }
+          cleanupAndFinish({
+            ok: true,
+            ...(protocolVersion !== undefined ? { protocolVersion } : {}),
+            ...(agentName ? { agentName } : {}),
+            ...(agentVersion ? { agentVersion } : {}),
+            ...(defaultModel ? { defaultModel } : {}),
+            ...(availableModels && availableModels.length > 0 ? { availableModels } : {}),
+            authRequired: false,
+          });
+          return;
+        }
+      }
+    });
+
+    child.on('exit', (code) => {
+      cleanupAndFinish({
+        ok: false,
+        error: `ACP process exited prematurely (code ${code ?? 'null'})${stderrBuf.trim() ? ': ' + stderrBuf.trim().slice(0, 160) : ''}`,
+        ...(discoveredAuthHint ?? options.fallbackHint ? { authHint: discoveredAuthHint ?? options.fallbackHint } : {}),
+      });
+    });
+
+    try {
+      child.stdin?.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: 1, clientCapabilities: {} },
+        }) + '\n',
+      );
+    } catch (err) {
+      cleanupAndFinish({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
 }
 
 const DEFAULT_AUTH_CHECK_TTL_MS = 300_000;
@@ -364,6 +586,71 @@ export class WorkerRegistry {
     return preset?.config.auth_check;
   }
 
+  public async probeWorkerAcp(
+    worker: ExternalWorkerConfig,
+    resolvedPath: string | null,
+    options: EvaluateWorkerAuthOptions = {},
+  ): Promise<ExternalWorkerAcpProbeResult | null> {
+    const authCheck = this.getEffectiveAuthCheck(worker);
+    if (!authCheck?.acp_args || authCheck.acp_args.length === 0 || !resolvedPath) {
+      return null;
+    }
+    const nowMs = options.nowMs ?? Date.now();
+    const cacheKey = `${worker.id}:${resolvedPath}`;
+    if (!options.bypassCache) {
+      const hit = this.authCache.get(cacheKey);
+      if (hit && hit.expiresAtMs > nowMs && hit.acp) {
+        return hit.acp;
+      }
+    }
+    const envSource = options.env ?? process.env;
+    const probeEnv: NodeJS.ProcessEnv = { ...envSource };
+    if (options.homeDir) {
+      probeEnv['HOME'] = options.homeDir;
+      probeEnv['USERPROFILE'] = options.homeDir;
+    }
+    if (worker.env) {
+      for (const [k, v] of Object.entries(worker.env)) {
+        try {
+          probeEnv[k] = interpolateEnvString(v, envSource);
+        } catch {
+          // leave unset
+        }
+      }
+    }
+    const acp = await probeAcpHandshake(resolvedPath, authCheck.acp_args, {
+      env: probeEnv,
+      timeoutMs: authCheck.acp_timeout_ms,
+      fallbackHint: authCheck.auth_hint,
+    });
+    const ttlMs = Math.min(
+      MAX_AUTH_CHECK_TTL_MS,
+      Math.max(1000, authCheck.cache_ttl_ms ?? DEFAULT_AUTH_CHECK_TTL_MS),
+    );
+    const hint = !acp.ok ? (acp.authHint ?? authCheck.auth_hint) : undefined;
+    this.authCache.set(cacheKey, {
+      ok: acp.ok,
+      expiresAtMs: nowMs + ttlMs,
+      ...(hint ? { hint } : {}),
+      acp,
+    });
+    return acp;
+  }
+
+  public async refreshWorkerAuth(options: EvaluateWorkerAuthOptions = {}): Promise<void> {
+    const workers = Array.from(this.loadFileSync().values()).filter((w) => w.enabled);
+    await Promise.all(
+      workers.map(async (w) => {
+        const resolved = resolveExecutable(w.command);
+        if (!resolved) return;
+        const authCheck = this.getEffectiveAuthCheck(w);
+        if (authCheck?.acp_args && authCheck.acp_args.length > 0) {
+          await this.probeWorkerAcp(w, resolved, options).catch(() => undefined);
+        }
+      }),
+    );
+  }
+
   public evaluateWorkerAuth(
     worker: ExternalWorkerConfig,
     resolvedPath: string | null,
@@ -371,11 +658,12 @@ export class WorkerRegistry {
   ): { ok: boolean; hint?: string; cached: boolean } {
     const authCheck = this.getEffectiveAuthCheck(worker);
     if (!authCheck) return { ok: true, cached: false };
-    const hasRules =
+    const hasSyncRules =
       (authCheck.env_any && authCheck.env_any.length > 0) ||
       (authCheck.files_any && authCheck.files_any.length > 0) ||
       (authCheck.status_command && authCheck.status_command.length > 0);
-    if (!hasRules) return { ok: true, cached: false };
+    const hasAcpRule = Boolean(authCheck.acp_args && authCheck.acp_args.length > 0);
+    if (!hasSyncRules && !hasAcpRule) return { ok: true, cached: false };
 
     const nowMs = options.nowMs ?? Date.now();
     const cacheKey = `${worker.id}:${resolvedPath ?? ""}`;
@@ -384,6 +672,10 @@ export class WorkerRegistry {
       if (hit && hit.expiresAtMs > nowMs) {
         return { ok: hit.ok, ...(hit.hint ? { hint: hit.hint } : {}), cached: true };
       }
+    }
+    if (!hasSyncRules) {
+      // ACP-only worker whose async probe has not yet populated cache: do not poison cache synchronously.
+      return { ok: true, cached: false };
     }
 
     const envSource = options.env ?? process.env;
@@ -910,6 +1202,36 @@ export class WorkerRegistry {
       versionOutput = (stdout || stderr).trim().split('\n')[0]?.slice(0, 160);
     } catch {
       versionOutput = '(executable found; --version not supported)';
+    }
+
+    const acp = await this.probeWorkerAcp(worker, resolvedPath, { bypassCache: true });
+    if (acp) {
+      if (!acp.ok) {
+        return {
+          ok: false,
+          workerId: id,
+          command: worker.command,
+          resolvedPath,
+          versionOutput,
+          envOk: true,
+          authOk: !acp.authRequired,
+          state: 'auth_missing',
+          ...(acp.authHint ? { authHint: acp.authHint } : {}),
+          acp,
+          error: acp.error ?? acp.authHint ?? `Worker '${id}' failed ACP handshake.`,
+        };
+      }
+      return {
+        ok: true,
+        workerId: id,
+        command: worker.command,
+        resolvedPath,
+        versionOutput: versionOutput || (acp.agentName && acp.agentVersion ? `${acp.agentName} ${acp.agentVersion}` : undefined),
+        envOk: true,
+        authOk: true,
+        state: 'ready',
+        acp,
+      };
     }
 
     const auth = this.evaluateWorkerAuth(worker, resolvedPath, { bypassCache: true });
