@@ -334,6 +334,35 @@ function addWorkerHealth(
     }
   }
 
+  const builtinAdapters = asRecord(read(health, 'builtin_adapters', 'builtinAdapters'));
+  const piAdapter = asRecord(read(builtinAdapters, 'pi_worker', 'piWorker'));
+  if (piAdapter) {
+    const piAvail = read(piAdapter, 'available');
+    if (typeof piAvail === 'boolean') {
+      collector.add({
+        key: 'worker.adapter.pi_worker.available',
+        value: piAvail,
+        state,
+        source,
+        observedAt,
+        ttlMs: MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS,
+        priority,
+      });
+    }
+    const piState = stringValue(read(piAdapter, 'state'));
+    if (piState === 'ready' || piState === 'degraded_fallback' || piState === 'unavailable') {
+      collector.add({
+        key: 'worker.adapter.pi_worker.state',
+        value: piState,
+        state,
+        source,
+        observedAt,
+        ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS,
+        priority,
+      });
+    }
+  }
+
   const externalWorkers = read(health, 'external_workers', 'externalWorkers');
   if (Array.isArray(externalWorkers)) for (const item of externalWorkers) {
     const worker = asRecord(item);
@@ -341,10 +370,31 @@ function addWorkerHealth(
     if (!workerId) continue;
     const enabled = read(worker, 'enabled');
     const available = read(worker, 'available');
+    const workerState = stringValue(read(worker, 'state'));
     if (typeof enabled === 'boolean' && typeof available === 'boolean') {
+      const stateReady = !workerState || workerState === 'ready';
       collector.add({
         key: `worker.external.${workerId}.available`,
-        value: enabled && available,
+        value: enabled && available && stateReady,
+        state,
+        source,
+        observedAt,
+        ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS,
+        priority,
+      });
+    }
+    if (
+      workerState === 'ready' ||
+      workerState === 'disabled' ||
+      workerState === 'binary_missing' ||
+      workerState === 'env_missing' ||
+      workerState === 'auth_missing' ||
+      workerState === 'auth_failed' ||
+      workerState === 'quota_exceeded'
+    ) {
+      collector.add({
+        key: `worker.external.${workerId}.state`,
+        value: workerState,
         state,
         source,
         observedAt,

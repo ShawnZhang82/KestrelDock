@@ -140,6 +140,36 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
       ...(safeDefaultWorker ? { default_worker: safeDefaultWorker } : {}),
     });
   }
+  const ALLOWED_EXT_STATES = new Set([
+    'ready',
+    'disabled',
+    'binary_missing',
+    'env_missing',
+    'auth_missing',
+    'auth_failed',
+    'quota_exceeded',
+  ]);
+  const ALLOWED_PI_STATES = new Set(['ready', 'degraded_fallback', 'unavailable']);
+  let safeBuiltinAdapters: NodeWorkerHealthProfile['builtin_adapters'] | undefined;
+  const rawBuiltinAdapters = value['builtin_adapters'];
+  if (isPlainRecord(rawBuiltinAdapters)) {
+    const rawPi = rawBuiltinAdapters['pi_worker'];
+    if (
+      isPlainRecord(rawPi) &&
+      typeof rawPi['state'] === 'string' &&
+      ALLOWED_PI_STATES.has(rawPi['state']) &&
+      typeof rawPi['available'] === 'boolean' &&
+      typeof rawPi['fallback_enabled'] === 'boolean'
+    ) {
+      safeBuiltinAdapters = {
+        pi_worker: {
+          state: rawPi['state'] as NonNullable<NonNullable<NodeWorkerHealthProfile['builtin_adapters']>['pi_worker']>['state'],
+          available: rawPi['available'],
+          fallback_enabled: rawPi['fallback_enabled'],
+        },
+      };
+    }
+  }
   const rawExternalWorkers = value['external_workers'];
   let safeExternalWorkers: NodeWorkerHealthProfile['external_workers'] | undefined;
   if (Array.isArray(rawExternalWorkers)) {
@@ -157,11 +187,21 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
       ) {
         return null;
       }
+      const rawState = raw['state'];
+      const safeState = typeof rawState === 'string' && ALLOWED_EXT_STATES.has(rawState)
+        ? (rawState as NonNullable<NonNullable<NodeWorkerHealthProfile['external_workers']>[number]['state']>)
+        : undefined;
+      const rawHint = raw['auth_hint'];
+      const safeHint = typeof rawHint === 'string' && rawHint.trim().length > 0
+        ? rawHint.trim().slice(0, 200)
+        : undefined;
       list.push({
         id: raw['id'],
         enabled: raw['enabled'],
         available: raw['available'],
         network_policy: raw['network_policy'],
+        ...(safeState ? { state: safeState } : {}),
+        ...(safeHint ? { auth_hint: safeHint } : {}),
       });
     }
     safeExternalWorkers = list;
@@ -183,6 +223,7 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
     backends: safeBackends,
     worker_slots: { model, tool, queue },
     role_readiness: safeRoles,
+    ...(safeBuiltinAdapters ? { builtin_adapters: safeBuiltinAdapters } : {}),
     ...(safeExternalWorkers ? { external_workers: safeExternalWorkers } : {}),
   };
 }

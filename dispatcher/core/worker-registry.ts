@@ -1,6 +1,7 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -9,7 +10,9 @@ import { resolveExecutable } from '../adapters/pi-worker.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
 import type {
+  ExternalWorkerAuthCheckConfig,
   ExternalWorkerConfig,
+  ExternalWorkerReadinessState,
   McpNetworkPolicy,
   ResolvedWorkerSelection,
   RoleDefinition,
@@ -90,6 +93,14 @@ export function getRoleDefaultWorkerRef(role: RoleDefinition): string {
   return `builtin:${role.adapter}`;
 }
 
+export const ExternalWorkerAuthCheckSchema = z.object({
+  env_any: z.array(z.string().min(1).max(128)).max(16).optional(),
+  files_any: z.array(z.string().min(1).max(256)).max(16).optional(),
+  status_command: z.array(z.string().min(1).max(128)).max(16).optional(),
+  cache_ttl_ms: z.number().int().min(1000).max(900000).optional(),
+  auth_hint: z.string().min(1).max(200).optional(),
+});
+
 export const ExternalWorkerConfigSchema = z.object({
   id: z.string().regex(WORKER_ID_RE).optional(),
   title: z.string().min(1),
@@ -100,6 +111,7 @@ export const ExternalWorkerConfigSchema = z.object({
   prompt_mode: z.enum(['arg', 'stdin']).default('arg'),
   output_mode: z.enum(['text', 'claude_json', 'codex_jsonl']).default('text'),
   env: z.record(z.string()).optional(),
+  auth_check: ExternalWorkerAuthCheckSchema.optional(),
   network_policy: z.enum(['local_only', 'allow_egress']).default('allow_egress'),
   use_os_sandbox: z.boolean().default(false),
   fallback_to_builtin: z.boolean().default(true),
@@ -141,6 +153,11 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       ],
       prompt_mode: 'arg',
       output_mode: 'claude_json',
+      auth_check: {
+        env_any: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+        files_any: ['~/.claude/.credentials.json', '~/.claude.json'],
+        auth_hint: "Run 'claude login' or set ANTHROPIC_API_KEY",
+      },
       network_policy: 'allow_egress',
       use_os_sandbox: false,
       fallback_to_builtin: true,
@@ -162,6 +179,11 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       args: ['exec', '--ephemeral', '--output-last-message', '{output_file}', '-'],
       prompt_mode: 'stdin',
       output_mode: 'text',
+      auth_check: {
+        env_any: ['OPENAI_API_KEY'],
+        files_any: ['~/.codex/auth.json', '~/.codex/config.toml'],
+        auth_hint: "Run 'codex login' or set OPENAI_API_KEY",
+      },
       network_policy: 'allow_egress',
       use_os_sandbox: false,
       fallback_to_builtin: true,
@@ -183,6 +205,11 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       args: ['--quiet', '-p', '{prompt}'],
       prompt_mode: 'arg',
       output_mode: 'text',
+      auth_check: {
+        env_any: ['KIMI_API_KEY', 'MOONSHOT_API_KEY'],
+        files_any: ['~/.kimi/config.toml', '~/.kimi/credentials.json'],
+        auth_hint: "Run 'kimi login' or set KIMI_API_KEY",
+      },
       network_policy: 'allow_egress',
       use_os_sandbox: false,
       fallback_to_builtin: true,
@@ -207,6 +234,11 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       env: {
         HERMES_ACCEPT_HOOKS: '1',
       },
+      auth_check: {
+        env_any: ['OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'ANTHROPIC_API_KEY'],
+        files_any: ['~/.hermes/config.yaml', '~/.hermes/.env'],
+        auth_hint: 'Configure ~/.hermes/config.yaml or set model API key env',
+      },
       network_policy: 'allow_egress',
       use_os_sandbox: false,
       fallback_to_builtin: true,
@@ -227,6 +259,11 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       args: ['-p', '{prompt}'],
       prompt_mode: 'arg',
       output_mode: 'text',
+      auth_check: {
+        env_any: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+        files_any: ['~/.gemini/oauth_creds.json', '~/.gemini/settings.json'],
+        auth_hint: "Run 'gemini' to sign in or set GEMINI_API_KEY",
+      },
       network_policy: 'allow_egress',
       use_os_sandbox: false,
       fallback_to_builtin: true,
@@ -247,6 +284,8 @@ export function assertValidWorkerId(id: string): void {
 export interface ExternalWorkerStatusView extends ExternalWorkerConfig {
   available: boolean;
   resolved_path: string | null;
+  state: ExternalWorkerReadinessState;
+  auth_hint?: string;
 }
 
 export interface ExternalWorkerTestResult {
@@ -256,6 +295,9 @@ export interface ExternalWorkerTestResult {
   resolvedPath: string | null;
   versionOutput?: string;
   envOk: boolean;
+  authOk?: boolean;
+  state?: ExternalWorkerReadinessState;
+  authHint?: string;
   error?: string;
 }
 
@@ -269,6 +311,7 @@ export interface SaveWorkerInput {
   prompt_mode?: WorkerPromptMode;
   output_mode?: WorkerOutputMode;
   env?: Record<string, string>;
+  auth_check?: ExternalWorkerAuthCheckConfig;
   network_policy?: McpNetworkPolicy;
   use_os_sandbox?: boolean;
   fallback_to_builtin?: boolean;
@@ -281,11 +324,138 @@ export interface SaveWorkerInput {
  * (`~/.kestreldock/workers.yaml`), e.g. Claude Code, Codex, Kimi Code, Hermes Agent,
  * Gemini CLI, or any custom CLI agent.
  */
+interface CachedAuthCheckEntry {
+  ok: boolean;
+  expiresAtMs: number;
+  hint?: string;
+}
+
+const DEFAULT_AUTH_CHECK_TTL_MS = 300_000;
+const MAX_AUTH_CHECK_TTL_MS = 900_000;
+
+export interface EvaluateWorkerAuthOptions {
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  nowMs?: number;
+  bypassCache?: boolean;
+}
+
 export class WorkerRegistry {
   public readonly configPath: string;
+  private readonly authCache = new Map<string, CachedAuthCheckEntry>();
 
   constructor(configPath: string) {
     this.configPath = path.resolve(configPath);
+  }
+
+  public clearAuthCache(workerId?: string): void {
+    if (!workerId) {
+      this.authCache.clear();
+      return;
+    }
+    for (const key of this.authCache.keys()) {
+      if (key.startsWith(`${workerId}:`)) this.authCache.delete(key);
+    }
+  }
+
+  private getEffectiveAuthCheck(worker: ExternalWorkerConfig): ExternalWorkerAuthCheckConfig | undefined {
+    if (worker.auth_check) return worker.auth_check;
+    const preset = WORKER_PRESETS.find((p) => p.id === worker.id);
+    return preset?.config.auth_check;
+  }
+
+  public evaluateWorkerAuth(
+    worker: ExternalWorkerConfig,
+    resolvedPath: string | null,
+    options: EvaluateWorkerAuthOptions = {},
+  ): { ok: boolean; hint?: string; cached: boolean } {
+    const authCheck = this.getEffectiveAuthCheck(worker);
+    if (!authCheck) return { ok: true, cached: false };
+    const hasRules =
+      (authCheck.env_any && authCheck.env_any.length > 0) ||
+      (authCheck.files_any && authCheck.files_any.length > 0) ||
+      (authCheck.status_command && authCheck.status_command.length > 0);
+    if (!hasRules) return { ok: true, cached: false };
+
+    const nowMs = options.nowMs ?? Date.now();
+    const cacheKey = `${worker.id}:${resolvedPath ?? ""}`;
+    if (!options.bypassCache) {
+      const hit = this.authCache.get(cacheKey);
+      if (hit && hit.expiresAtMs > nowMs) {
+        return { ok: hit.ok, ...(hit.hint ? { hint: hit.hint } : {}), cached: true };
+      }
+    }
+
+    const envSource = options.env ?? process.env;
+    const homeDir = options.homeDir ?? os.homedir();
+    let ok = false;
+
+    // 1. Check declared env_any against process/injected env and worker.env
+    if (authCheck.env_any && authCheck.env_any.length > 0) {
+      for (const varName of authCheck.env_any) {
+        const direct = envSource[varName];
+        if (typeof direct === 'string' && direct.trim().length > 0) {
+          ok = true;
+          break;
+        }
+        const workerVal = worker.env?.[varName];
+        if (typeof workerVal === 'string' && workerVal.trim().length > 0) {
+          try {
+            const resolvedVal = interpolateEnvString(workerVal, envSource);
+            if (resolvedVal.trim().length > 0) {
+              ok = true;
+              break;
+            }
+          } catch {
+            // unresolved env ref
+          }
+        }
+      }
+    }
+
+    // 2. Check declared files_any (supporting leading ~/ expansion)
+    if (!ok && authCheck.files_any && authCheck.files_any.length > 0) {
+      for (const rawFile of authCheck.files_any) {
+        const expanded = rawFile.startsWith('~/')
+          ? path.join(homeDir, rawFile.slice(2))
+          : path.resolve(rawFile);
+        try {
+          const st = fs.statSync(expanded);
+          if (st.isFile() && st.size > 0) {
+            ok = true;
+            break;
+          }
+        } catch {
+          // file missing or unreadable
+        }
+      }
+    }
+
+    // 3. Optional read-only status_command probe (bounded 3s timeout, zero token cost)
+    if (!ok && resolvedPath && authCheck.status_command && authCheck.status_command.length > 0) {
+      try {
+        execFileSync(resolvedPath, authCheck.status_command, {
+          timeout: 3000,
+          stdio: 'ignore',
+          env: envSource,
+        });
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+
+    const ttlMs = Math.min(
+      MAX_AUTH_CHECK_TTL_MS,
+      Math.max(1000, authCheck.cache_ttl_ms ?? DEFAULT_AUTH_CHECK_TTL_MS),
+    );
+    const hint = !ok ? authCheck.auth_hint : undefined;
+    this.authCache.set(cacheKey, {
+      ok,
+      expiresAtMs: nowMs + ttlMs,
+      ...(hint ? { hint } : {}),
+    });
+    return { ok, ...(hint ? { hint } : {}), cached: false };
   }
 
   private loadFileSync(): Map<string, ExternalWorkerConfig> {
@@ -307,6 +477,7 @@ export class WorkerRegistry {
         prompt_mode: entry.prompt_mode,
         output_mode: entry.output_mode,
         env: entry.env,
+        ...(entry.auth_check ? { auth_check: entry.auth_check } : {}),
         network_policy: entry.network_policy,
         use_os_sandbox: entry.use_os_sandbox,
         fallback_to_builtin: entry.fallback_to_builtin,
@@ -339,6 +510,9 @@ export class WorkerRegistry {
       if (w.env && Object.keys(w.env).length > 0) {
         item['env'] = w.env;
       }
+      if (w.auth_check) {
+        item['auth_check'] = w.auth_check;
+      }
       serialized[id] = item;
     }
     await fsp.writeFile(
@@ -352,16 +526,60 @@ export class WorkerRegistry {
     return WORKER_PRESETS;
   }
 
-  public listWorkers(): ExternalWorkerStatusView[] {
+  public listWorkers(options: EvaluateWorkerAuthOptions = {}): ExternalWorkerStatusView[] {
     const map = this.loadFileSync();
+    const envSource = options.env ?? process.env;
     return Array.from(map.values())
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((w) => {
         const resolved = resolveExecutable(w.command);
+        if (!w.enabled) {
+          return {
+            ...w,
+            available: false,
+            resolved_path: resolved,
+            state: 'disabled' as const,
+          };
+        }
+        if (!resolved) {
+          return {
+            ...w,
+            available: false,
+            resolved_path: null,
+            state: 'binary_missing' as const,
+            auth_hint: `Install executable '${w.command}' on PATH`,
+          };
+        }
+        if (w.env) {
+          for (const v of Object.values(w.env)) {
+            try {
+              interpolateEnvString(v, envSource);
+            } catch (err) {
+              return {
+                ...w,
+                available: false,
+                resolved_path: resolved,
+                state: 'env_missing' as const,
+                auth_hint: err instanceof Error ? err.message.slice(0, 200) : 'Missing required environment variable',
+              };
+            }
+          }
+        }
+        const auth = this.evaluateWorkerAuth(w, resolved, options);
+        if (!auth.ok) {
+          return {
+            ...w,
+            available: false,
+            resolved_path: resolved,
+            state: 'auth_missing' as const,
+            ...(auth.hint ? { auth_hint: auth.hint } : {}),
+          };
+        }
         return {
           ...w,
-          available: resolved !== null,
+          available: true,
           resolved_path: resolved,
+          state: 'ready' as const,
         };
       });
   }
@@ -390,6 +608,7 @@ export class WorkerRegistry {
             ? input.env
             : undefined
           : existing?.env,
+      auth_check: input.auth_check !== undefined ? input.auth_check : existing?.auth_check,
       network_policy: input.network_policy ?? existing?.network_policy ?? 'allow_egress',
       use_os_sandbox: input.use_os_sandbox ?? existing?.use_os_sandbox ?? false,
       fallback_to_builtin: input.fallback_to_builtin ?? existing?.fallback_to_builtin ?? true,
@@ -407,6 +626,7 @@ export class WorkerRegistry {
       prompt_mode: parsed.prompt_mode,
       output_mode: parsed.output_mode,
       env: parsed.env,
+      ...(parsed.auth_check ? { auth_check: parsed.auth_check } : {}),
       network_policy: parsed.network_policy,
       use_os_sandbox: parsed.use_os_sandbox,
       fallback_to_builtin: parsed.fallback_to_builtin,
@@ -692,6 +912,22 @@ export class WorkerRegistry {
       versionOutput = '(executable found; --version not supported)';
     }
 
+    const auth = this.evaluateWorkerAuth(worker, resolvedPath, { bypassCache: true });
+    if (!auth.ok) {
+      return {
+        ok: false,
+        workerId: id,
+        command: worker.command,
+        resolvedPath,
+        versionOutput,
+        envOk: true,
+        authOk: false,
+        state: 'auth_missing',
+        ...(auth.hint ? { authHint: auth.hint } : {}),
+        error: auth.hint ?? `Worker '${id}' failed L2 credential/login check.`,
+      };
+    }
+
     return {
       ok: true,
       workerId: id,
@@ -699,6 +935,8 @@ export class WorkerRegistry {
       resolvedPath,
       versionOutput,
       envOk: true,
+      authOk: true,
+      state: 'ready',
     };
   }
 }

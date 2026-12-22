@@ -1666,6 +1666,43 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
+## 11g. P25 — Worker Credential Governance & Layered Readiness Probing (Builtin `pi` & External CLI Workers)
+
+**Status:** In Progress — 2026-12-22 (`P25.1`–`P25.2` implemented & unit-tested; `P25.3`–`P25.5` planned).
+
+**Goal:** Establish clear, enforceable credential ownership boundaries and honest multi-layer readiness probing across both built-in `pi_worker` and external CLI workers (`kimi_code`, `claude_code`, `codex`, `gemini_cli`, `hermes`, custom CLIs) — eliminating silent `pi` fallback ambiguity and false-positive `available: true` reports for unauthenticated or expired external CLIs, while surfacing actionable remediation steps in Fleet Readiness and Web Dashboard.
+
+### Architecture & Security Invariants
+
+1. **Distinct credential trust boundaries for built-in vs. external workers:**
+   - **Built-in `pi_worker` (`builtin:pi_worker`):** API keys are **strictly owned and managed by the node** (`backend-store.ts`), never configured inside `pi`'s persistent user directory. Every run receives an ephemeral `ctx.runDir/pi-agent/models.json` routed through the per-run authenticated `127.0.0.1` `loopbackProxy` so real keys never touch disk, `no_net` OS sandboxes remain intact, and mid-run key/model failover stays transparent.
+   - **External CLI workers (`cli_worker`):** Adopt a **three-tier hybrid credential model**:
+     - *Tier A (BYOC local login, default for personal workstations):* reuse the CLI's native host login/OAuth session (`kimi login`, `claude login`, `codex login`) while KestrelDock enforces workspace confinement and artifact capture.
+     - *Tier B (node-managed env injection, headless VPS / team nodes):* declare `${ENV_VAR}` references in `worker.env`; `cli-worker.ts` injects only the declared keys via `sanitizeWorkerEnv()` under least-privilege.
+     - *Tier C (optional loopback proxy routing, opt-in):* for external CLIs that honor `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL`, allow `use_node_backend_proxy: true` to route traffic through the node's `loopbackProxy` for unified key pooling, rate limiting, and audit.
+2. **Honest two-layer readiness for built-in `pi_worker`:**
+   - Separate **backend readiness** (`worker.role.<role>.readiness`) from **executor readiness** (`worker.adapter.pi_worker.state`: `'ready' | 'degraded_fallback' | 'unavailable'`).
+   - When the `pi` binary is absent on `PATH` (or a role binds external MCP tools), report `degraded_fallback` (falling back to built-in `generic_agent`) instead of implying native sandboxed `pi` execution; fail closed when a task or workflow explicitly requires `worker.adapter.pi_worker.state == "ready"`.
+3. **Three-level readiness probing & passive circuit breaking for external CLI workers (never burn tokens on background polling):**
+   - **L1 Static Probe (startup/refresh, zero cost):** executable exists on `PATH`, `--version` succeeds within bounded timeout, all `${ENV_VAR}` references in `worker.env` resolve, and `network_policy` matches role/task `local_only` ceiling.
+   - **L2 Credential / Login Pre-check (lightweight, zero-token, cached 5–15 min):** evaluate declarative `auth_check` rules per worker (`env_any`, `files_any`, optional read-only `status_command` such as `auth status`). Report fine-grained states: `'ready' | 'auth_missing' | 'binary_missing' | 'env_missing' | 'auth_failed' | 'quota_exceeded' | 'disabled'`.
+   - **L3 On-demand Live Smoke Test & Runtime Passive Circuit Breaker:** provide explicit `kdk worker test <id> --live` for short single-turn verification; never run scheduled live inference probes. During real task execution, detect `401/403`/expired-token/quota-exhausted error signatures in `cli-worker.ts` and transition the worker into a cooldown circuit-open state (`auth_failed` / `quota_exceeded`) so the scheduler stops routing tasks to broken nodes.
+4. **Actionable self-check integration:**
+   - Propagate `builtin_adapters` and fine-grained `external_workers[].state` + `auth_hint` through `NodeWorkerHealthProfile`, federation sanitizer (`node-federation.ts`), and P13.7 capability snapshots (`worker.adapter.pi_worker.state`, `worker.external.<id>.state`).
+   - Surface concrete fix recipes in `dependencyDiff` and `getWorkflowFleetReadiness` (e.g., `run 'kimi login' or set KIMI_API_KEY on mac-m5`, `install pi CLI or allow generic_agent fallback on tokyo-vps`).
+
+### Work Items
+
+- [x] **P25.1 Builtin `pi_worker` Readiness Telemetry & P13.7 Keys (`dispatcher/core/types.ts`, `dispatcher/core/worker-health.ts`, `dispatcher/core/node-capabilities.ts`, `dispatcher/core/node-capability-sources.ts`, `dispatcher/core/node-federation.ts`, `dispatcher/core/dispatcher.ts`):** expose `builtin_adapters.pi_worker` (`state: 'ready' | 'degraded_fallback' | 'unavailable'`, `resolved_path`, `fallback_enabled`) in `NodeWorkerHealthProfile`; preserve fields in federation sanitizer; register and emit `worker.adapter.pi_worker.state` and `worker.adapter.pi_worker.available` in P13.7 capability snapshots.
+- [x] **P25.2 External CLI `auth_check` Schema & L1/L2 Cached Pre-check (`dispatcher/core/types.ts`, `dispatcher/core/worker-registry.ts`, `dispatcher/core/worker-health.ts`, `dispatcher/core/node-capability-sources.ts`, `dispatcher/core/node-federation.ts`):** extend `ExternalWorkerConfig` with optional `auth_check` (`env_any`, `files_any`, `status_command`, `cache_ttl_ms`, `auth_hint`) and populate defaults for built-in presets (`claude_code`, `codex`, `kimi_code`, `gemini_cli`, `hermes`); implement bounded L2 `probeWorkerAuth()` with TTL cache; emit `external_workers[].state` and P13.7 `worker.external.<id>.state` (keeping `available` true only when `state === 'ready'`).
+- [ ] **P25.3 Runtime Passive Circuit Breaker & Optional Proxy Routing for `cli_worker` (`dispatcher/adapters/cli-worker.ts`, `dispatcher/core/worker-registry.ts`, `dispatcher/core/dispatcher.ts`):** classify auth/quota failure signatures from external CLI stderr/stdout into temporary cooldown states (`auth_failed` / `quota_exceeded`, auto-reset on cooldown expiry or successful `kdk worker test --live`); add opt-in `use_node_backend_proxy` to route compatible external CLIs through the per-run `loopbackProxy`.
+- [ ] **P25.4 Fleet Readiness Diagnostics, CLI `--live` Probe & Web Dashboard (`dispatcher/pro/workflow-definition.ts`, `dispatcher/core/workflow-coordinator.ts`, `dispatcher/cli/index.ts`, `dispatcher/web/server.ts`, `dispatcher/web/ui/views/`):** surface `auth_missing` / `auth_failed` / `quota_exceeded` / `degraded_fallback` in `dependencyDiff` and `getWorkflowFleetReadiness` `suggestedActions`; add `kdk worker test <id> --live` and `kdk worker list` state columns; render layered L1/L2/L3 status badges, cooldown timers, and one-line fix hints in Web Dashboard.
+- [ ] **P25.5 Unit, Federation & Security Tests (`tests/unit/p25-worker-readiness-and-auth.test.ts`, `tests/integration/p25-cli-worker-circuit-breaker.test.ts`, `scripts/run-tests.mjs`):** verify `pi_worker` native vs. `degraded_fallback` reporting, L2 `auth_check` env/file/command caching without token burn, secret redaction in `auth_hint`/logs, passive circuit breaker trip & cooldown recovery, federation sanitizer parity, and Fleet Readiness remediation hints.
+
+**Acceptance:** Operators and the workflow scheduler can distinguish native sandboxed `pi` execution from `generic_agent` fallback on every node; unauthenticated or expired external CLI workers report `auth_missing` / `auth_failed` / `quota_exceeded` (never false-positive `ready`) without burning tokens on background polling; `kdk worker test <id> --live` validates end-to-end execution on demand; and `get_workflow_fleet_readiness` outputs concrete, per-node credential/binary remediation actions.
+
+---
+
 ## 12. Dependency and delivery order
 
 The recommended sequence is intentionally conservative and now includes the multi-edition contract and release stages:

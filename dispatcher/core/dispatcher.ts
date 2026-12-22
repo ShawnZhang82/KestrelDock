@@ -3495,6 +3495,11 @@ export class KestrelDockDispatcher {
           storageCapacity: localStorageCapacity,
           backendReady: backendsOk,
         });
+        const localPiAdapter = this.adapters.get('pi_worker');
+        const localPiStatus =
+          localPiAdapter instanceof PiWorkerAdapter
+            ? localPiAdapter.getRuntimeStatus()
+            : { available: false, resolvedPath: null, fallbackEnabled: true };
         const localWorkerHealth = buildNodeWorkerHealthProfile({
           backends: backendChecks,
           roles: this.registry.listAll().map((r) => ({
@@ -3505,11 +3510,20 @@ export class KestrelDockDispatcher {
             allowed_workers: getRoleAllowedWorkers(r),
             default_worker: getRoleDefaultWorkerRef(r),
           })),
+          builtinAdapters: {
+            pi_worker: {
+              available: localPiStatus.available,
+              fallback_enabled: localPiStatus.fallbackEnabled,
+              resolved_path: localPiStatus.resolvedPath,
+            },
+          },
           externalWorkers: this.workerRegistry.listWorkers().map((w) => ({
             id: w.id,
             enabled: w.enabled,
             available: w.available,
             network_policy: w.network_policy ?? 'allow_egress',
+            state: w.state,
+            ...(w.auth_hint ? { auth_hint: w.auth_hint } : {}),
           })),
           capabilityBindings: Object.fromEntries(
             Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
@@ -5784,11 +5798,20 @@ export class KestrelDockDispatcher {
         allowed_workers: getRoleAllowedWorkers(role),
         default_worker: getRoleDefaultWorkerRef(role),
       })),
+      builtinAdapters: {
+        pi_worker: {
+          available: piStatus.available,
+          fallback_enabled: piStatus.fallbackEnabled,
+          resolved_path: piStatus.resolvedPath,
+        },
+      },
       externalWorkers: this.workerRegistry.listWorkers().map((w) => ({
         id: w.id,
         enabled: w.enabled,
         available: w.available,
         network_policy: w.network_policy ?? 'allow_egress',
+        state: w.state,
+        ...(w.auth_hint ? { auth_hint: w.auth_hint } : {}),
       })),
       capabilityBindings: Object.fromEntries(
         Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [

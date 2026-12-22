@@ -1,4 +1,9 @@
-import type { BackendHealth, NodeWorkerHealthProfile } from './types.js';
+import type {
+  BackendHealth,
+  BuiltinAdapterReadinessState,
+  ExternalWorkerReadinessState,
+  NodeWorkerHealthProfile,
+} from './types.js';
 
 export type ObservedNodeHealthState = 'ready' | 'degraded' | 'unavailable' | 'unknown' | 'stale' | 'offline' | 'disabled';
 export type NodeHeartbeatState = 'fresh' | 'stale' | 'missed' | 'unknown';
@@ -34,6 +39,16 @@ export interface WorkerHealthExternalWorkerInput {
   enabled: boolean;
   available: boolean;
   network_policy: 'local_only' | 'allow_egress';
+  state?: ExternalWorkerReadinessState;
+  auth_hint?: string;
+}
+
+export interface WorkerHealthBuiltinAdaptersInput {
+  pi_worker?: {
+    available: boolean;
+    fallback_enabled: boolean;
+    resolved_path?: string | null;
+  };
 }
 
 export interface WorkerHealthSchedulerInput {
@@ -48,6 +63,7 @@ export interface WorkerHealthSchedulerInput {
 export interface BuildNodeWorkerHealthOptions {
   backends: BackendHealth[];
   roles: WorkerHealthRoleInput[];
+  builtinAdapters?: WorkerHealthBuiltinAdaptersInput;
   externalWorkers?: WorkerHealthExternalWorkerInput[];
   capabilityBindings: Record<string, { backend: string }>;
   scheduler: WorkerHealthSchedulerInput;
@@ -181,15 +197,42 @@ export function buildNodeWorkerHealthProfile(
       queue: { queued, limit: queueLimit, available: queueAvailable, state: queueState },
     },
     role_readiness: roleReadiness,
+    ...(options.builtinAdapters?.pi_worker
+      ? (() => {
+          const pi = options.builtinAdapters.pi_worker!;
+          const piState: BuiltinAdapterReadinessState = pi.available
+            ? 'ready'
+            : pi.fallback_enabled
+              ? 'degraded_fallback'
+              : 'unavailable';
+          return {
+            builtin_adapters: {
+              pi_worker: {
+                state: piState,
+                available: pi.available,
+                fallback_enabled: pi.fallback_enabled,
+                ...(pi.resolved_path !== undefined ? { resolved_path: pi.resolved_path } : {}),
+              },
+            },
+          };
+        })()
+      : {}),
     ...(options.externalWorkers && options.externalWorkers.length > 0
       ? {
           external_workers: options.externalWorkers
-            .map((w) => ({
-              id: w.id,
-              enabled: w.enabled,
-              available: w.available,
-              network_policy: w.network_policy,
-            }))
+            .map((w) => {
+              const effectiveState: ExternalWorkerReadinessState | undefined =
+                w.state ?? (!w.enabled ? 'disabled' : w.available ? 'ready' : 'binary_missing');
+              const effectiveAvailable = effectiveState ? effectiveState === 'ready' : w.available;
+              return {
+                id: w.id,
+                enabled: w.enabled,
+                available: effectiveAvailable,
+                network_policy: w.network_policy,
+                ...(effectiveState ? { state: effectiveState } : {}),
+                ...(w.auth_hint ? { auth_hint: w.auth_hint.slice(0, 200) } : {}),
+              };
+            })
             .sort((a, b) => a.id.localeCompare(b.id)),
         }
       : {}),

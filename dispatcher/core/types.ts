@@ -400,6 +400,30 @@ export interface ResolvedWorkerSelection {
 export type WorkerPromptMode = 'arg' | 'stdin';
 export type WorkerOutputMode = 'text' | 'claude_json' | 'codex_jsonl';
 
+export type BuiltinAdapterReadinessState = 'ready' | 'degraded_fallback' | 'unavailable';
+
+export type ExternalWorkerReadinessState =
+  | 'ready'
+  | 'disabled'
+  | 'binary_missing'
+  | 'env_missing'
+  | 'auth_missing'
+  | 'auth_failed'
+  | 'quota_exceeded';
+
+export interface ExternalWorkerAuthCheckConfig {
+  /** Any of these environment variables being non-empty satisfies L2 auth check. */
+  env_any?: string[];
+  /** Any of these files (supports leading ~/ home expansion) existing and non-empty satisfies L2 auth check. */
+  files_any?: string[];
+  /** Optional read-only CLI args (e.g. ["auth", "status"]) invoked with bounded timeout; exit code 0 satisfies L2 auth check. */
+  status_command?: string[];
+  /** Cache TTL for L2 auth check results in milliseconds (default 300000 = 5m, max 900000 = 15m). */
+  cache_ttl_ms?: number;
+  /** Safe human-readable remediation hint (never contains secrets). */
+  auth_hint?: string;
+}
+
 export interface ExternalWorkerConfig {
   id: string;
   title: string;
@@ -410,6 +434,7 @@ export interface ExternalWorkerConfig {
   prompt_mode: WorkerPromptMode;
   output_mode: WorkerOutputMode;
   env?: Record<string, string>;
+  auth_check?: ExternalWorkerAuthCheckConfig;
   network_policy: McpNetworkPolicy;
   use_os_sandbox: boolean;
   fallback_to_builtin: boolean;
@@ -791,12 +816,23 @@ export interface NodeWorkerHealthProfile {
     allowed_workers?: string[];
     default_worker?: string;
   }>;
-  /** P20.3: Optional registered external CLI workers & their network policies for fleet capability placement. */
+  /** P25.1: Optional built-in adapter runtime readiness (native pi vs generic_agent fallback). */
+  builtin_adapters?: {
+    pi_worker?: {
+      state: BuiltinAdapterReadinessState;
+      available: boolean;
+      fallback_enabled: boolean;
+      resolved_path?: string | null;
+    };
+  };
+  /** P20.3 / P25.2: Optional registered external CLI workers, layered L1/L2 readiness states, and network policies. */
   external_workers?: Array<{
     id: string;
     enabled: boolean;
     available: boolean;
     network_policy: McpNetworkPolicy;
+    state?: ExternalWorkerReadinessState;
+    auth_hint?: string;
   }>;
 }
 
