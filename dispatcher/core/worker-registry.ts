@@ -10,11 +10,13 @@ import { resolveExecutable } from '../adapters/pi-worker.js';
 import { sanitizeWorkerEnv } from '../platforms/generic.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
+import { redactSensitiveText } from './secret-hygiene.js';
 import type {
   ExternalWorkerAcpProbeResult,
   ExternalWorkerAuthCheckConfig,
   ExternalWorkerCircuitState,
   ExternalWorkerConfig,
+  ExternalWorkerProtocol,
   ExternalWorkerReadinessState,
   McpNetworkPolicy,
   ResolvedWorkerSelection,
@@ -113,6 +115,7 @@ export const ExternalWorkerConfigSchema = z.object({
   description: z.string().default(''),
   command: z.string().min(1),
   args: z.array(z.string()).default([]),
+  protocol: z.enum(['cli', 'acp']).default('cli'),
   prompt_mode: z.enum(['arg', 'stdin']).default('arg'),
   output_mode: z.enum(['text', 'claude_json', 'codex_jsonl']).default('text'),
   env: z.record(z.string()).optional(),
@@ -321,10 +324,11 @@ export interface SaveWorkerInput {
   description?: string;
   command: string;
   args?: string[];
+  protocol?: ExternalWorkerProtocol;
   prompt_mode?: WorkerPromptMode;
   output_mode?: WorkerOutputMode;
   env?: Record<string, string>;
-  auth_check?: ExternalWorkerAuthCheckConfig;
+  auth_check?: ExternalWorkerAuthCheckConfig | null;
   use_node_backend_proxy?: boolean;
   network_policy?: McpNetworkPolicy;
   use_os_sandbox?: boolean;
@@ -376,7 +380,12 @@ export async function probeAcpHandshake(
         try { child.stdin?.end(); } catch {}
         try { child.kill('SIGTERM'); } catch {}
       }
-      resolve({ ...result, latencyMs: Date.now() - start });
+      const sanitized: Omit<ExternalWorkerAcpProbeResult, 'latencyMs'> = {
+        ...result,
+        ...(result.authHint ? { authHint: redactSensitiveText(result.authHint).slice(0, 200) } : {}),
+        ...(result.error ? { error: redactSensitiveText(result.error).slice(0, 300) } : {}),
+      };
+      resolve({ ...sanitized, latencyMs: Date.now() - start });
     };
 
     let child: ReturnType<typeof spawn>;
@@ -620,7 +629,7 @@ export class WorkerRegistry {
     const cooldownMs = Math.min(MAX_CIRCUIT_COOLDOWN_MS, Math.max(1000, options.cooldownMs ?? defaultCooldown));
     const entry: ExternalWorkerCircuitState = {
       state,
-      reason: reason.trim().slice(0, 200),
+      reason: redactSensitiveText(reason.trim()).slice(0, 200),
       trippedAtMs: nowMs,
       expiresAtMs: nowMs + cooldownMs,
     };
@@ -674,6 +683,15 @@ export class WorkerRegistry {
     const authCheck = this.getEffectiveAuthCheck(worker);
     if (!authCheck?.acp_args || authCheck.acp_args.length === 0 || !resolvedPath) {
       return null;
+    }
+    // Only apply preset-inherited acp_args when the worker's command matches the preset binary;
+    // explicit worker.auth_check.acp_args always runs as configured.
+    if (!worker.auth_check?.acp_args) {
+      const preset = WORKER_PRESETS.find((p) => p.id === worker.id);
+      const cmdBase = path.basename(worker.command).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, '');
+      if (preset && cmdBase !== preset.config.command.toLowerCase()) {
+        return null;
+      }
     }
     const nowMs = options.nowMs ?? Date.now();
     const cacheKey = `${worker.id}:${resolvedPath}`;
@@ -821,7 +839,8 @@ export class WorkerRegistry {
       MAX_AUTH_CHECK_TTL_MS,
       Math.max(1000, authCheck.cache_ttl_ms ?? DEFAULT_AUTH_CHECK_TTL_MS),
     );
-    const hint = !ok ? authCheck.auth_hint : undefined;
+    const rawHint = !ok ? authCheck.auth_hint : undefined;
+    const hint = rawHint ? redactSensitiveText(rawHint).slice(0, 200) : undefined;
     this.authCache.set(cacheKey, {
       ok,
       expiresAtMs: nowMs + ttlMs,
@@ -846,6 +865,7 @@ export class WorkerRegistry {
         description: entry.description,
         command: entry.command,
         args: entry.args,
+        ...(entry.protocol && entry.protocol !== 'cli' ? { protocol: entry.protocol } : {}),
         prompt_mode: entry.prompt_mode,
         output_mode: entry.output_mode,
         env: entry.env,
@@ -880,6 +900,9 @@ export class WorkerRegistry {
         fallback_on_error: w.fallback_on_error,
         timeout_seconds: w.timeout_seconds,
       };
+      if (w.protocol && w.protocol !== 'cli') {
+        item['protocol'] = w.protocol;
+      }
       if (w.env && Object.keys(w.env).length > 0) {
         item['env'] = w.env;
       }
@@ -936,7 +959,7 @@ export class WorkerRegistry {
                 available: false,
                 resolved_path: resolved,
                 state: 'env_missing' as const,
-                auth_hint: err instanceof Error ? err.message.slice(0, 200) : 'Missing required environment variable',
+                auth_hint: err instanceof Error ? redactSensitiveText(err.message).slice(0, 200) : 'Missing required environment variable',
               };
             }
           }
@@ -987,6 +1010,7 @@ export class WorkerRegistry {
       description: (input.description ?? existing?.description ?? '').trim(),
       command: input.command.trim(),
       args: input.args ?? existing?.args ?? [],
+      protocol: input.protocol ?? existing?.protocol ?? 'cli',
       prompt_mode: input.prompt_mode ?? existing?.prompt_mode ?? 'arg',
       output_mode: input.output_mode ?? existing?.output_mode ?? 'text',
       env:
@@ -995,7 +1019,14 @@ export class WorkerRegistry {
             ? input.env
             : undefined
           : existing?.env,
-      auth_check: input.auth_check !== undefined ? input.auth_check : existing?.auth_check,
+      auth_check:
+        input.auth_check === null
+          ? undefined
+          : input.auth_check !== undefined
+            ? Object.keys(input.auth_check).length > 0
+              ? input.auth_check
+              : undefined
+            : existing?.auth_check,
       use_node_backend_proxy: input.use_node_backend_proxy ?? existing?.use_node_backend_proxy ?? false,
       network_policy: input.network_policy ?? existing?.network_policy ?? 'allow_egress',
       use_os_sandbox: input.use_os_sandbox ?? existing?.use_os_sandbox ?? false,
@@ -1011,6 +1042,7 @@ export class WorkerRegistry {
       description: parsed.description,
       command: parsed.command,
       args: parsed.args,
+      ...(parsed.protocol !== 'cli' ? { protocol: parsed.protocol } : {}),
       prompt_mode: parsed.prompt_mode,
       output_mode: parsed.output_mode,
       env: parsed.env,
@@ -1025,6 +1057,9 @@ export class WorkerRegistry {
 
     workers.set(input.id, saved);
     await this.saveFile(workers);
+    // Invalidate stale L2 auth cache & runtime circuit breaker whenever worker config changes.
+    this.clearAuthCache(input.id);
+    this.clearCircuitState(input.id);
     return saved;
   }
 
@@ -1038,6 +1073,8 @@ export class WorkerRegistry {
     existing.enabled = enabled;
     workers.set(id, existing);
     await this.saveFile(workers);
+    this.clearAuthCache(id);
+    this.clearCircuitState(id);
     return existing;
   }
 
@@ -1049,6 +1086,8 @@ export class WorkerRegistry {
     }
     workers.delete(id);
     await this.saveFile(workers);
+    this.clearAuthCache(id);
+    this.clearCircuitState(id);
     return { removed: true };
   }
 
@@ -1403,6 +1442,143 @@ export class WorkerRegistry {
     const start = Date.now();
 
     try {
+      if (worker.protocol === 'acp') {
+        const authCheck = this.getEffectiveAuthCheck(worker);
+        const acpArgs = authCheck?.acp_args && authCheck.acp_args.length > 0 ? authCheck.acp_args : ['acp'];
+        const acpOutcome = await new Promise<{ ok: boolean; text: string; error?: string; timedOut?: boolean }>((resolve) => {
+          let settled = false;
+          let buf = '';
+          let stderr = '';
+          let streamed = '';
+          let sessionId = '';
+          const child = spawn(base.resolvedPath!, acpArgs, {
+            cwd: tmpDir,
+            env: spawnEnv,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          });
+          const finish = (res: { ok: boolean; text: string; error?: string; timedOut?: boolean }) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try { child.stdin?.end(); } catch {}
+            try { child.kill('SIGTERM'); } catch {}
+            resolve(res);
+          };
+          const timer = setTimeout(() => {
+            if (sessionId) {
+              try {
+                child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }) + '\n');
+              } catch {}
+            }
+            try { child.kill('SIGKILL'); } catch {}
+            finish({ ok: false, text: streamed, timedOut: true, error: `ACP live smoke test timed out after ${timeoutMs}ms` });
+          }, timeoutMs);
+          timer.unref?.();
+
+          child.stderr?.on('data', (chunk: Buffer) => {
+            if (stderr.length < 4096) stderr += chunk.toString('utf8');
+          });
+          child.on('error', (err) => finish({ ok: false, text: '', error: err.message }));
+          child.on('exit', (code) => finish({ ok: false, text: streamed, error: `ACP process exited (code ${code ?? 'null'}): ${stderr.trim()}` }));
+          child.stdout?.on('data', (chunk: Buffer) => {
+            buf += chunk.toString('utf8');
+            let nl: number;
+            while ((nl = buf.indexOf('\n')) !== -1) {
+              const line = buf.slice(0, nl).trim();
+              buf = buf.slice(nl + 1);
+              if (!line.startsWith('{')) continue;
+              let msg: Record<string, unknown>;
+              try { msg = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+              if (msg['method'] === 'session/update' && msg['params'] && typeof msg['params'] === 'object') {
+                const upd = (msg['params'] as Record<string, unknown>)['update'] as Record<string, unknown> | undefined;
+                const content = upd?.['content'];
+                if (content && typeof content === 'object' && !Array.isArray(content) && typeof (content as Record<string, unknown>)['text'] === 'string') {
+                  streamed += String((content as Record<string, unknown>)['text']);
+                } else if (typeof upd?.['text'] === 'string') {
+                  streamed += upd['text'];
+                } else if (typeof upd?.['delta'] === 'string') {
+                  streamed += upd['delta'];
+                }
+                continue;
+              }
+              if (msg['id'] === 1) {
+                if (msg['error']) {
+                  const errMsg = String((msg['error'] as Record<string, unknown>)['message'] ?? 'ACP initialize failed');
+                  finish({ ok: false, text: '', error: errMsg });
+                  return;
+                }
+                child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: tmpDir, mcpServers: [] } }) + '\n');
+              } else if (msg['id'] === 2) {
+                if (msg['error']) {
+                  const errObj = msg['error'] as Record<string, unknown>;
+                  finish({ ok: false, text: '', error: `${errObj['code'] ?? ''} ${String(errObj['message'] ?? 'ACP session/new failed')}`.trim() });
+                  return;
+                }
+                const res = (msg['result'] ?? {}) as Record<string, unknown>;
+                sessionId = typeof res['sessionId'] === 'string' ? res['sessionId'] : 'sess_live';
+                child.stdin?.write(JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: 3,
+                  method: 'session/prompt',
+                  params: { sessionId, prompt: [{ type: 'text', text: smokePrompt }] },
+                }) + '\n');
+              } else if (msg['id'] === 3) {
+                if (msg['error']) {
+                  const errObj = msg['error'] as Record<string, unknown>;
+                  finish({ ok: false, text: streamed, error: `${errObj['code'] ?? ''} ${String(errObj['message'] ?? 'ACP session/prompt failed')}`.trim() });
+                  return;
+                }
+                const res = (msg['result'] ?? {}) as Record<string, unknown>;
+                const fallbackText =
+                  typeof res['text'] === 'string' ? res['text']
+                    : typeof res['output'] === 'string' ? res['output'] : '';
+                finish({ ok: true, text: (streamed || fallbackText).trim() });
+                return;
+              }
+            }
+          });
+          child.stdin?.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { protocolVersion: 1, clientCapabilities: {} },
+          }) + '\n');
+        });
+
+        const liveLatencyMs = Date.now() - start;
+        if (acpOutcome.timedOut) {
+          return { ...base, ok: false, liveOk: false, liveLatencyMs, error: acpOutcome.error };
+        }
+        if (!acpOutcome.ok || !acpOutcome.text) {
+          const errText = redactSensitiveText(acpOutcome.error || 'empty ACP output');
+          const classified = classifyExternalWorkerFailure(errText);
+          if (classified) {
+            const tripped = this.recordRuntimeFailure(id, classified.state, classified.reason);
+            return {
+              ...base,
+              ok: false,
+              liveOk: false,
+              liveLatencyMs,
+              state: tripped.state,
+              authOk: classified.state !== 'auth_failed',
+              authHint: tripped.reason,
+              circuitExpiresAt: new Date(tripped.expiresAtMs).toISOString(),
+              error: errText.slice(0, 300),
+            };
+          }
+          return { ...base, ok: false, liveOk: false, liveLatencyMs, error: errText.slice(0, 300) };
+        }
+        this.recordRuntimeSuccess(id);
+        return {
+          ...base,
+          ok: true,
+          state: 'ready',
+          liveOk: true,
+          liveLatencyMs,
+          liveOutputPreview: redactSensitiveText(acpOutcome.text).slice(0, 200),
+        };
+      }
+
       const outcome = await new Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
         const child = spawn(base.resolvedPath!, expandedArgs, {
           cwd: tmpDir,
@@ -1470,7 +1646,7 @@ export class WorkerRegistry {
             authOk: classified.state !== 'auth_failed',
             authHint: tripped.reason,
             circuitExpiresAt: new Date(tripped.expiresAtMs).toISOString(),
-            error: outcome.stderr.trim().slice(0, 300) || classified.reason,
+            error: redactSensitiveText(outcome.stderr.trim()).slice(0, 300) || classified.reason,
           };
         }
         return {
@@ -1478,7 +1654,7 @@ export class WorkerRegistry {
           ok: false,
           liveOk: false,
           liveLatencyMs,
-          error: `Live smoke test failed (exit=${outcome.exitCode}): ${(outcome.stderr.trim() || outcome.stdout.trim() || 'empty output').slice(0, 300)}`,
+          error: `Live smoke test failed (exit=${outcome.exitCode}): ${redactSensitiveText(outcome.stderr.trim() || outcome.stdout.trim() || 'empty output').slice(0, 300)}`,
         };
       }
 
@@ -1489,7 +1665,7 @@ export class WorkerRegistry {
         state: 'ready',
         liveOk: true,
         liveLatencyMs,
-        liveOutputPreview: outputText.slice(0, 200),
+        liveOutputPreview: redactSensitiveText(outputText).slice(0, 200),
       };
     } finally {
       await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);

@@ -648,3 +648,244 @@ test('P25.4b: resolveWorkflowPlacementV1 surfaces workerIssues in dependencyDiff
   assert.equal(quotaDiff?.status, 'missing_dependencies');
   assert.ok(quotaDiff?.workerIssues?.some((w) => w.worker === 'kimi_code' && w.state === 'quota_exceeded'));
 });
+
+test('P25.5a: secret redaction protects auth_hint/circuit/liveSmoke output and saveWorker invalidates authCache + circuit breaker', async () => {
+  await withTempDir(async (dir) => {
+    const configPath = path.join(dir, 'workers.yaml');
+    const reg = new WorkerRegistry(configPath);
+    const leakyFailFlag = path.join(dir, 'leaky-fail.flag');
+    const leakyScript = path.join(dir, 'leaky-cli.mjs');
+    fs.writeFileSync(
+      leakyScript,
+      [
+        "import fs from 'node:fs';",
+        "if (process.argv.includes('--version')) { console.log('leaky 1.0'); process.exit(0); }",
+        `if (fs.existsSync(${JSON.stringify(leakyFailFlag)})) {`,
+        "  console.error('401 Unauthorized for token sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234');",
+        "  process.exit(1);",
+        "}",
+        "console.log('OK Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdef1234567890');",
+      ].join('\n'),
+      'utf8',
+    );
+
+    await reg.saveWorker({
+      id: 'leaky_worker',
+      title: 'Leaky Worker',
+      command: process.execPath,
+      args: [leakyScript, '{prompt}'],
+      auth_check: {
+        env_any: ['SOME_MISSING_KEY'],
+        auth_hint: 'Use key sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234',
+      },
+    });
+
+    const listMissing = reg.listWorkers({ env: { PATH: process.env['PATH'] }, homeDir: dir });
+    const wMissing = listMissing.find((w) => w.id === 'leaky_worker')!;
+    assert.equal(wMissing.state, 'auth_missing');
+    assert.ok(!wMissing.auth_hint?.includes('sk-proj-1234567890'));
+
+    // Trip circuit breaker with secret in reason -> must be redacted
+    const tripped = reg.recordRuntimeFailure(
+      'leaky_worker',
+      'auth_failed',
+      '401 error with sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234',
+    );
+    assert.ok(!tripped.reason.includes('sk-proj-1234567890'));
+
+    // Updating worker via saveWorker clears both authCache & open circuit immediately
+    await reg.saveWorker({
+      id: 'leaky_worker',
+      title: 'Leaky Worker',
+      command: process.execPath,
+      args: [leakyScript, '{prompt}'],
+      auth_check: { status_command: [leakyScript, '--version'] },
+    });
+    assert.equal(reg.getCircuitState('leaky_worker'), null);
+
+    // liveSmokeTestWorker redacts secrets on both success preview and failure error
+    const liveOk = await reg.liveSmokeTestWorker('leaky_worker');
+    assert.equal(liveOk.ok, true);
+    assert.equal(liveOk.liveOk, true);
+    assert.ok(!liveOk.liveOutputPreview?.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'));
+
+    fs.writeFileSync(leakyFailFlag, '1', 'utf8');
+    const liveFail = await reg.liveSmokeTestWorker('leaky_worker');
+    assert.equal(liveFail.ok, false);
+    assert.equal(liveFail.state, 'auth_failed');
+    assert.ok(!liveFail.error?.includes('sk-proj-1234567890'));
+  });
+});
+
+test('P25.6: CliWorkerAdapter executes protocol=acp with plan/auto mode mapping, session/update streaming, session/cancel, and circuit-open fast-fail', async () => {
+  await withTempDir(async (dir) => {
+    const configPath = path.join(dir, 'workers.yaml');
+    const runDir = path.join(dir, 'run');
+    await fsp.mkdir(runDir, { recursive: true });
+    const modeLogFile = path.join(dir, 'acp-mode.log');
+    const cancelLogFile = path.join(dir, 'acp-cancel.log');
+    const mockAcpExec = path.join(dir, 'mock-acp-exec.mjs');
+    fs.writeFileSync(
+      mockAcpExec,
+      [
+        "import fs from 'node:fs';",
+        "import readline from 'node:readline';",
+        "if (process.argv.includes('--version')) { console.log('mock-acp 3.0.0'); process.exit(0); }",
+        "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });",
+        "const modeLog = process.env.ACP_MODE_LOG;",
+        "const cancelLog = process.env.ACP_CANCEL_LOG;",
+        "const scenario = process.env.ACP_SCENARIO || 'ok';",
+        "rl.on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'MockACP', version: '3.0.0' } } }));",
+        "  } else if (msg.method === 'session/new') {",
+        "    if (scenario === 'auth_fail') {",
+        "      console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required' } }));",
+        "      return;",
+        "    }",
+        "    console.log(JSON.stringify({",
+        "      jsonrpc: '2.0', id: msg.id, result: {",
+        "        sessionId: 'sess_acp_1',",
+        "        modes: { currentModeId: 'default', availableModes: [{ id: 'plan' }, { id: 'auto' }] }",
+        "      }",
+        "    }));",
+        "  } else if (msg.method === 'session/set_mode') {",
+        "    if (modeLog) fs.appendFileSync(modeLog, String(msg.params.modeId) + '\\n');",
+        "    console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }));",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    if (scenario === 'hang') return;",
+        "    console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess_acp_1', update: { content: { type: 'text', text: 'Hello ' } } } }));",
+        "    console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess_acp_1', update: { content: { type: 'text', text: 'ACP World!' } } } }));",
+        "    console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 12, outputTokens: 5 } } }));",
+        "  } else if (msg.method === 'session/cancel') {",
+        "    if (cancelLog) fs.writeFileSync(cancelLog, String(msg.params.sessionId));",
+        "    process.exit(0);",
+        "  }",
+        "});",
+      ].join('\n'),
+      'utf8',
+    );
+
+    const reg = new WorkerRegistry(configPath);
+    await reg.saveWorker({
+      id: 'acp_worker',
+      title: 'ACP Worker',
+      command: process.execPath,
+      args: [mockAcpExec],
+      protocol: 'acp',
+      auth_check: { acp_args: [mockAcpExec] },
+      env: { ACP_MODE_LOG: modeLogFile, ACP_CANCEL_LOG: cancelLogFile },
+      network_policy: 'allow_egress',
+      use_os_sandbox: false,
+      fallback_to_builtin: false,
+    });
+
+    const artifacts: Array<{ name: string; content: string }> = [];
+    const fakeStateStore = {
+      writeArtifact: async (_runId: string, name: string, content: string) => {
+        artifacts.push({ name, content });
+        return { name, relativePath: name, mimeType: 'text/markdown', sizeBytes: content.length, sha256: '0'.repeat(64) };
+      },
+    } as unknown as StateStore;
+
+    const adapter = new CliWorkerAdapter(fakeStateStore, reg, { gracefulKillMs: 300 });
+    const makeCtx = (writeAccess: 'none' | 'worktree_isolated', signal = new AbortController().signal): WorkerExecutionContext => ({
+      runId: 'run_acp_1',
+      prePipelineSummaryText: '',
+      role: {
+        id: writeAccess === 'none' ? 'coding/reviewer' : 'coding/writer',
+        group: 'coding',
+        name: writeAccess === 'none' ? 'reviewer' : 'writer',
+        description: 'test',
+        enabled: true,
+        adapter: 'cli_worker',
+        worker_id: 'acp_worker',
+        allowed_workers: ['acp_worker'],
+        capability: null,
+        data_policy: 'cloud_allowed',
+        soulPath: '',
+        soulContent: 'You are a test agent.',
+        skills: [],
+        skillContents: [],
+        loadedSkills: [],
+        skillMode: 'explicit_only',
+        tools: [],
+        mcp_tools: [],
+        sandbox_profile: 'readonly_local_only',
+        write_access: writeAccess,
+        permission_tier: writeAccess === 'none' ? 'read' : 'write',
+        allow_nested_subagents: false,
+        idempotent: true,
+        max_retries: 0,
+        timeout_seconds: 30,
+        max_turns: 1,
+        result_schema: '',
+        source: 'builtin',
+        groupEnabled: true,
+      } as unknown as WorkerExecutionContext['role'],
+      request: { role: 'coding/reviewer', task: 'Inspect code', inputs: {} },
+      workspace: { workdir: dir, repoRoot: dir, isWorktree: false } as unknown as WorkerExecutionContext['workspace'],
+      runDir,
+      platform: {} as never,
+      signal,
+      onEvent: () => {},
+      onPid: () => {},
+    } as unknown as WorkerExecutionContext);
+
+    // 1. Read-only role maps to ACP 'plan' mode and streams session/update chunks
+    const roOut = await adapter.execute(makeCtx('none'));
+    assert.equal(roOut.rawText, 'Hello ACP World!');
+    assert.equal(roOut.sandboxType, 'external_acp_worker:acp_worker');
+    assert.equal(roOut.metrics.promptTokens, 12);
+    assert.equal(roOut.metrics.completionTokens, 5);
+
+    // 2. Write role maps to ACP 'auto' mode
+    const rwOut = await adapter.execute(makeCtx('worktree_isolated'));
+    assert.equal(rwOut.rawText, 'Hello ACP World!');
+    const recordedModes = fs.readFileSync(modeLogFile, 'utf8').trim().split('\n');
+    assert.deepEqual(recordedModes, ['plan', 'auto']);
+
+    // 3. liveSmokeTestWorker works natively over protocol='acp'
+    const liveAcp = await reg.liveSmokeTestWorker('acp_worker');
+    assert.equal(liveAcp.ok, true);
+    assert.equal(liveAcp.liveOk, true);
+    assert.equal(liveAcp.liveOutputPreview, 'Hello ACP World!');
+
+    // 4. Abort sends session/cancel cleanly
+    await reg.saveWorker({
+      id: 'acp_worker',
+      title: 'ACP Worker',
+      command: process.execPath,
+      args: [mockAcpExec],
+      protocol: 'acp',
+      auth_check: { acp_args: [mockAcpExec] },
+      env: { ACP_MODE_LOG: modeLogFile, ACP_CANCEL_LOG: cancelLogFile, ACP_SCENARIO: 'hang' },
+      network_policy: 'allow_egress',
+      use_os_sandbox: false,
+      fallback_to_builtin: false,
+    });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 250);
+    await assert.rejects(() => adapter.execute(makeCtx('none', ac.signal)), /aborted|timed out/i);
+    assert.equal(fs.readFileSync(cancelLogFile, 'utf8').trim(), 'sess_acp_1');
+
+    // 5. -32000 auth error trips circuit breaker, and subsequent execute fails fast without spawning
+    await reg.saveWorker({
+      id: 'acp_worker',
+      title: 'ACP Worker',
+      command: process.execPath,
+      args: [mockAcpExec],
+      protocol: 'acp',
+      auth_check: { acp_args: [mockAcpExec] },
+      env: { ACP_SCENARIO: 'auth_fail' },
+      network_policy: 'allow_egress',
+      use_os_sandbox: false,
+      fallback_to_builtin: false,
+    });
+    await assert.rejects(() => adapter.execute(makeCtx('none')), /Authentication required|-32000/);
+    assert.equal(reg.getCircuitState('acp_worker')?.state, 'auth_failed');
+    await assert.rejects(() => adapter.execute(makeCtx('none')), /circuit open \(auth_failed\)/i);
+  });
+});

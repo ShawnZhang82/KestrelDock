@@ -399,6 +399,7 @@ export interface ResolvedWorkerSelection {
 }
 export type WorkerPromptMode = 'arg' | 'stdin';
 export type WorkerOutputMode = 'text' | 'claude_json' | 'codex_jsonl';
+export type ExternalWorkerProtocol = 'cli' | 'acp';
 
 export type BuiltinAdapterReadinessState = 'ready' | 'degraded_fallback' | 'unavailable';
 
@@ -455,6 +456,8 @@ export interface ExternalWorkerConfig {
   description?: string;
   command: string;
   args: string[];
+  /** P25.6: Execution protocol: legacy headless CLI args/stdin ('cli', default) or persistent ACP stdio JSON-RPC ('acp'). */
+  protocol?: ExternalWorkerProtocol;
   prompt_mode: WorkerPromptMode;
   output_mode: WorkerOutputMode;
   env?: Record<string, string>;

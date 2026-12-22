@@ -99,6 +99,8 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/windows-deployment-adapter.test.js',
   'unit/p24-adaptive-placement-and-tool-sync.test.js',
   'integration/p24-workflow-fleet-sync-api.test.js',
+  'unit/p25-worker-readiness-and-auth.test.js',
+  'integration/p25-cli-worker-circuit-breaker.test.js',
 ]);
 
 /**

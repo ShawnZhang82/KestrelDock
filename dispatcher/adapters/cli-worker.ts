@@ -7,6 +7,7 @@ import { appendRotatingLog, createRotatingLogStream, writeLogChunkWithBackpressu
 import { interpolateEnvString } from '../core/mcp-client-pool.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
+import { redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
   TaskMetrics,
@@ -177,6 +178,15 @@ export class CliWorkerAdapter implements WorkerAdapter {
       );
     }
 
+    // P25.3: Circuit-open fast path — fail fast without spawning a CLI known to be in
+    // auth_failed / quota_exceeded cooldown; let Dispatcher's fallback_on_error + idempotent gate decide fallback.
+    const openCircuit = this.workerRegistry.getCircuitState(worker.id);
+    if (openCircuit) {
+      throw new Error(
+        `External CLI worker '${worker.id}' circuit open (${openCircuit.state}) until ${new Date(openCircuit.expiresAtMs).toISOString()}: ${openCircuit.reason}`,
+      );
+    }
+
     const start = Date.now();
     const frozen = buildFrozenPrefixPrompt({
       role: ctx.role,
@@ -225,26 +235,34 @@ export class CliWorkerAdapter implements WorkerAdapter {
     }
 
     let spawnCmd = resolvedBin;
-    let spawnArgs = expandedArgs;
+    let spawnArgs =
+      worker.protocol === 'acp'
+        ? (worker.auth_check?.acp_args && worker.auth_check.acp_args.length > 0 ? [...worker.auth_check.acp_args] : ['acp'])
+        : expandedArgs;
     // Apply the same least-privilege environment policy even when OS sandboxing is disabled.
     let spawnEnv: Record<string, string> = sanitizeWorkerEnv(customEnv);
 
     let sandboxed = false;
-    let sandboxType = `external_cli_worker:${worker.id}`;
+    let sandboxType = worker.protocol === 'acp'
+      ? `external_acp_worker:${worker.id}`
+      : `external_cli_worker:${worker.id}`;
     let sandboxCleanup: (() => Promise<void>) | undefined;
 
     if (worker.use_os_sandbox) {
-      const wrapped = await ctx.platform.sandbox.wrapCommand(resolvedBin, expandedArgs, {
+      const wrapped = await ctx.platform.sandbox.wrapCommand(resolvedBin, spawnArgs, {
         profile: ctx.role.sandbox_profile,
         workdir: ctx.workspace.workdir,
         runDir: ctx.runDir,
         env: customEnv,
+        ...(proxySession ? { allowLoopbackPort: proxySession.port } : {}),
       });
       spawnCmd = wrapped.command;
       spawnArgs = wrapped.args;
       spawnEnv = wrapped.env;
       sandboxed = wrapped.sandboxed;
-      sandboxType = `${wrapped.sandboxType}:${worker.id}`;
+      sandboxType = worker.protocol === 'acp'
+        ? `${wrapped.sandboxType}:${worker.id}:acp`
+        : `${wrapped.sandboxType}:${worker.id}`;
       sandboxCleanup = wrapped.cleanup;
     }
 
@@ -254,6 +272,23 @@ export class CliWorkerAdapter implements WorkerAdapter {
       spawnEnv['OPENAI_API_KEY'] = proxySession.apiKey;
       spawnEnv['ANTHROPIC_BASE_URL'] = proxySession.baseUrl;
       spawnEnv['ANTHROPIC_API_KEY'] = proxySession.apiKey;
+    }
+
+    if (worker.protocol === 'acp') {
+      return this.executeAcp({
+        ctx,
+        worker,
+        resolvedBin,
+        spawnCmd,
+        spawnArgs,
+        spawnEnv,
+        combinedPrompt,
+        sandboxed,
+        sandboxType,
+        start,
+        proxySession,
+        sandboxCleanup,
+      });
     }
 
     let logStream: ReturnType<typeof createRotatingLogStream> | undefined;
@@ -362,7 +397,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
 
       if (exitCode !== 0 && !stdoutBuf.trim() && !(usesOutputFilePlaceholder && fs.existsSync(outputFilePath))) {
         throw new Error(
-          `CLI worker '${worker.id}' exited with code ${exitCode}: ${stderrBuf.trim().slice(0, 500) || '(no output)'}`,
+          `CLI worker '${worker.id}' exited with code ${exitCode}: ${redactSensitiveText(stderrBuf.trim()).slice(0, 500) || '(no output)'}`,
         );
       }
 
@@ -399,7 +434,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
           });
         }
         throw new Error(
-          `CLI worker '${worker.id}' produced an empty output (exit=${exitCode})${stderrBuf.trim() ? `: ${stderrBuf.trim().slice(0, 500)}` : ''}`,
+          `CLI worker '${worker.id}' produced an empty output (exit=${exitCode})${stderrBuf.trim() ? `: ${redactSensitiveText(stderrBuf.trim()).slice(0, 500)}` : ''}`,
         );
       }
 
@@ -419,6 +454,400 @@ export class CliWorkerAdapter implements WorkerAdapter {
         type: 'cli_worker_end',
         workerId: worker.id,
         exitCode,
+        runtimeMs: metrics.runtimeMs,
+      });
+
+      return {
+        rawText,
+        artifacts: [reportArtifact],
+        metrics,
+        sandboxed,
+        sandboxType,
+      };
+    } finally {
+      if (proxySession) {
+        proxySession.release();
+      }
+      if (logStream) await logStream.endAndWait();
+      if (sandboxCleanup) {
+        await sandboxCleanup();
+      }
+    }
+  }
+
+  /**
+   * P25.6: Unified ACP (Agent Client Protocol) execution over persistent stdio JSON-RPC:
+   * initialize -> session/new -> optional session/set_mode (read-only='plan', write='auto')
+   * -> session/prompt -> session/update streaming -> session/cancel on abort.
+   */
+  private async executeAcp(params: {
+    ctx: WorkerExecutionContext;
+    worker: NonNullable<ReturnType<WorkerRegistry['getWorker']>>;
+    resolvedBin: string;
+    spawnCmd: string;
+    spawnArgs: string[];
+    spawnEnv: Record<string, string>;
+    combinedPrompt: string;
+    sandboxed: boolean;
+    sandboxType: string;
+    start: number;
+    proxySession: Awaited<ReturnType<NonNullable<WorkerExecutionContext['loopbackProxy']>['registerRunSession']>> | null;
+    sandboxCleanup?: () => Promise<void>;
+  }): Promise<WorkerExecutionOutput> {
+    const {
+      ctx,
+      worker,
+      resolvedBin,
+      spawnCmd,
+      spawnArgs,
+      spawnEnv,
+      combinedPrompt,
+      sandboxed,
+      sandboxType,
+      start,
+      proxySession,
+      sandboxCleanup,
+    } = params;
+
+    const acpMode: 'plan' | 'auto' =
+      ctx.role.write_access === 'none' || ctx.role.permission_tier === 'read' ? 'plan' : 'auto';
+    let logStream: ReturnType<typeof createRotatingLogStream> | undefined;
+    const MAX_ACP_TEXT_BYTES = 16 * 1024 * 1024;
+    let streamedText = '';
+    let streamedBytes = 0;
+    let stderrBuf = '';
+
+    try {
+      ctx.onEvent({
+        type: 'cli_worker_start',
+        workerId: worker.id,
+        command: worker.command,
+        protocol: 'acp',
+        acpMode,
+        sandboxed,
+        sandboxType,
+      });
+
+      const workerLogPath = path.join(ctx.runDir, 'worker.log');
+      const activeLogStream = createRotatingLogStream(workerLogPath, {}, buildWorkerLogCallback(ctx));
+      logStream = activeLogStream;
+      activeLogStream.write(
+        `[cli_worker:${worker.id}] protocol=acp mode=${acpMode} exec=${resolvedBin}\n`,
+      );
+
+      const acpOutcome = await new Promise<{
+        ok: boolean;
+        text: string;
+        promptTokens?: number;
+        completionTokens?: number;
+        error?: string;
+        cancelled?: boolean;
+      }>((resolve) => {
+        let settled = false;
+        let lineBuf = '';
+        let sessionId = '';
+        let promptRequestId = 3;
+        let cancelSent = false;
+
+        const child = spawn(spawnCmd, spawnArgs, {
+          cwd: ctx.workspace.workdir,
+          env: spawnEnv,
+          detached: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+
+        if (child.pid) {
+          ctx.onPid(child.pid, child.pid);
+        }
+
+        const sendRpc = (payload: Record<string, unknown>) => {
+          try {
+            child.stdin.write(JSON.stringify(payload) + '\n', 'utf8');
+          } catch {
+            // stdin closed
+          }
+        };
+
+        const finish = (outcome: {
+          ok: boolean;
+          text: string;
+          promptTokens?: number;
+          completionTokens?: number;
+          error?: string;
+          cancelled?: boolean;
+        }) => {
+          if (settled) return;
+          settled = true;
+          ctx.signal.removeEventListener('abort', onAbort);
+          try { child.stdin.end(); } catch {}
+          if (child.pid) {
+            killProcessGroup(child.pid, Math.min(this.gracefulKillMs, 1000));
+          }
+          resolve(outcome);
+        };
+
+        const onAbort = () => {
+          if (sessionId && !cancelSent) {
+            cancelSent = true;
+            sendRpc({
+              jsonrpc: '2.0',
+              method: 'session/cancel',
+              params: { sessionId },
+            });
+            ctx.onEvent({
+              type: 'cli_worker_acp_cancel',
+              workerId: worker.id,
+              sessionId,
+            });
+          }
+          const killTimer = setTimeout(() => {
+            if (child.pid) {
+              killProcessGroup(child.pid, this.gracefulKillMs);
+            }
+            finish({ ok: false, text: streamedText, cancelled: true, error: `ACP worker '${worker.id}' aborted or timed out` });
+          }, Math.min(500, this.gracefulKillMs));
+          killTimer.unref?.();
+        };
+
+        if (ctx.signal.aborted) {
+          onAbort();
+        } else {
+          ctx.signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        const extractUpdateText = (upd: Record<string, unknown>): string => {
+          const content = upd['content'];
+          if (content && typeof content === 'object' && !Array.isArray(content)) {
+            const t = (content as Record<string, unknown>)['text'];
+            if (typeof t === 'string') return t;
+          }
+          if (Array.isArray(content)) {
+            return content
+              .map((part) => (part && typeof part === 'object' && typeof (part as Record<string, unknown>)['text'] === 'string'
+                ? String((part as Record<string, unknown>)['text'])
+                : ''))
+              .join('');
+          }
+          if (typeof upd['text'] === 'string') return upd['text'];
+          if (typeof upd['delta'] === 'string') return upd['delta'];
+          return '';
+        };
+
+        const sendPrompt = () => {
+          sendRpc({
+            jsonrpc: '2.0',
+            id: promptRequestId,
+            method: 'session/prompt',
+            params: {
+              sessionId,
+              prompt: [{ type: 'text', text: combinedPrompt }],
+            },
+          });
+        };
+
+        child.stdout.on('data', (chunk: Buffer) => {
+          lineBuf += chunk.toString('utf8');
+          let nl: number;
+          while ((nl = lineBuf.indexOf('\n')) !== -1) {
+            const line = lineBuf.slice(0, nl).trim();
+            lineBuf = lineBuf.slice(nl + 1);
+            if (!line.startsWith('{')) continue;
+            let msg: Record<string, unknown>;
+            try {
+              msg = JSON.parse(line) as Record<string, unknown>;
+            } catch {
+              continue;
+            }
+
+            if (msg['method'] === 'session/update' && msg['params'] && typeof msg['params'] === 'object') {
+              const upd = (msg['params'] as Record<string, unknown>)['update'];
+              if (upd && typeof upd === 'object' && !Array.isArray(upd)) {
+                const piece = extractUpdateText(upd as Record<string, unknown>);
+                if (piece) {
+                  const pieceBytes = Buffer.byteLength(piece, 'utf8');
+                  if (streamedBytes < MAX_ACP_TEXT_BYTES) {
+                    streamedText += piece;
+                    streamedBytes += pieceBytes;
+                  }
+                  writeLogChunkWithBackpressure(activeLogStream, child.stdout, redactSensitiveText(piece));
+                  ctx.onEvent({
+                    type: 'cli_worker_acp_update',
+                    workerId: worker.id,
+                    sessionId,
+                    chars: piece.length,
+                  });
+                }
+              }
+              continue;
+            }
+
+            if (msg['id'] === 1) {
+              if (msg['error'] && typeof msg['error'] === 'object') {
+                const errObj = msg['error'] as Record<string, unknown>;
+                finish({
+                  ok: false,
+                  text: '',
+                  error: `ACP initialize error (${String(errObj['code'] ?? 'unknown')}): ${String(errObj['message'] ?? 'failed')}`,
+                });
+                return;
+              }
+              sendRpc({
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'session/new',
+                params: {
+                  cwd: ctx.workspace.workdir,
+                  mcpServers: [],
+                  mode: acpMode,
+                },
+              });
+            } else if (msg['id'] === 2) {
+              if (msg['error'] && typeof msg['error'] === 'object') {
+                const errObj = msg['error'] as Record<string, unknown>;
+                finish({
+                  ok: false,
+                  text: '',
+                  error: `ACP session/new error (${String(errObj['code'] ?? 'unknown')}): ${String(errObj['message'] ?? 'failed')}`,
+                });
+                return;
+              }
+              const res = (msg['result'] && typeof msg['result'] === 'object' ? msg['result'] : {}) as Record<string, unknown>;
+              sessionId = typeof res['sessionId'] === 'string' && res['sessionId'].trim() ? res['sessionId'] : 'sess_1';
+              const modes = res['modes'] as Record<string, unknown> | undefined;
+              const currentMode = typeof modes?.['currentModeId'] === 'string' ? modes['currentModeId'] : undefined;
+              const availableModes = Array.isArray(modes?.['availableModes'])
+                ? (modes['availableModes'] as Array<Record<string, unknown>>)
+                    .map((m) => (typeof m?.['id'] === 'string' ? m['id'] : null))
+                    .filter((v): v is string => v !== null)
+                : [];
+              if (availableModes.includes(acpMode) && currentMode !== acpMode) {
+                promptRequestId = 4;
+                sendRpc({
+                  jsonrpc: '2.0',
+                  id: 3,
+                  method: 'session/set_mode',
+                  params: { sessionId, modeId: acpMode },
+                });
+              } else {
+                promptRequestId = 3;
+                sendPrompt();
+              }
+            } else if (promptRequestId === 4 && msg['id'] === 3) {
+              // Non-fatal if server rejects session/set_mode; continue to session/prompt
+              sendPrompt();
+            } else if (msg['id'] === promptRequestId) {
+              if (msg['error'] && typeof msg['error'] === 'object') {
+                const errObj = msg['error'] as Record<string, unknown>;
+                finish({
+                  ok: false,
+                  text: streamedText,
+                  error: `ACP session/prompt error (${String(errObj['code'] ?? 'unknown')}): ${String(errObj['message'] ?? 'failed')}`,
+                });
+                return;
+              }
+              const res = (msg['result'] && typeof msg['result'] === 'object' ? msg['result'] : {}) as Record<string, unknown>;
+              const usage = (res['usage'] && typeof res['usage'] === 'object' ? res['usage'] : undefined) as Record<string, unknown> | undefined;
+              const fallbackText =
+                typeof res['text'] === 'string'
+                  ? res['text']
+                  : typeof res['output'] === 'string'
+                    ? res['output']
+                    : typeof res['result'] === 'string'
+                      ? res['result']
+                      : '';
+              finish({
+                ok: true,
+                text: (streamedText || fallbackText).trim(),
+                promptTokens:
+                  typeof usage?.['inputTokens'] === 'number'
+                    ? usage['inputTokens']
+                    : typeof usage?.['input_tokens'] === 'number'
+                      ? usage['input_tokens']
+                      : undefined,
+                completionTokens:
+                  typeof usage?.['outputTokens'] === 'number'
+                    ? usage['outputTokens']
+                    : typeof usage?.['output_tokens'] === 'number'
+                      ? usage['output_tokens']
+                      : undefined,
+              });
+              return;
+            }
+          }
+        });
+
+        child.stderr.on('data', (chunk: Buffer) => {
+          const text = chunk.toString('utf8');
+          if (stderrBuf.length < 256 * 1024) stderrBuf += text;
+          writeLogChunkWithBackpressure(activeLogStream, child.stderr, `[stderr] ${redactSensitiveText(text)}`);
+        });
+
+        child.on('error', (err) => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          finish({ ok: false, text: streamedText, error: err.message });
+        });
+
+        child.on('close', (code) => {
+          finish({
+            ok: false,
+            text: streamedText,
+            error: `ACP worker '${worker.id}' exited prematurely (code ${code ?? 'null'})${stderrBuf.trim() ? `: ${redactSensitiveText(stderrBuf.trim()).slice(0, 300)}` : ''}`,
+          });
+        });
+
+        sendRpc({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: 1, clientCapabilities: {} },
+        });
+      });
+
+      if (ctx.signal.aborted || acpOutcome.cancelled) {
+        throw new Error(`ACP worker '${worker.id}' aborted or timed out`);
+      }
+
+      if (!acpOutcome.ok || !acpOutcome.text.trim()) {
+        const combinedErr = `${acpOutcome.error ?? ''}\n${stderrBuf}`;
+        const classified = classifyExternalWorkerFailure(combinedErr);
+        if (classified) {
+          const tripped = this.workerRegistry.recordRuntimeFailure(worker.id, classified.state, classified.reason);
+          ctx.onEvent({
+            type: 'cli_worker_circuit_tripped',
+            workerId: worker.id,
+            state: tripped.state,
+            reason: tripped.reason,
+            expiresAt: new Date(tripped.expiresAtMs).toISOString(),
+          });
+        }
+        throw new Error(
+          redactSensitiveText(acpOutcome.error || `ACP worker '${worker.id}' produced empty output`).slice(0, 500),
+        );
+      }
+
+      const rawText = acpOutcome.text;
+      const reportArtifact = await this.stateStore.writeArtifact(
+        ctx.runId,
+        'report.md',
+        rawText.trim() || EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER,
+        'text/markdown; charset=utf-8',
+      );
+
+      this.workerRegistry.recordRuntimeSuccess(worker.id);
+      const metrics: TaskMetrics = {
+        runtimeMs: Date.now() - start,
+        turns: 1,
+        modelCalls: 1,
+        promptTokens: acpOutcome.promptTokens,
+        completionTokens: acpOutcome.completionTokens,
+      };
+      ctx.onEvent({
+        type: 'cli_worker_end',
+        workerId: worker.id,
+        protocol: 'acp',
+        acpMode,
+        exitCode: 0,
         runtimeMs: metrics.runtimeMs,
       });
 

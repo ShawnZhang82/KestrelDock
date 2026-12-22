@@ -2995,12 +2995,17 @@ export class KestrelDockWebServer {
               description: typeof body['description'] === 'string' ? body['description'] : '',
               command: String(body['command'] ?? ''),
               args: Array.isArray(body['args']) ? body['args'].map((a) => String(a)) : [],
+              ...(body['protocol'] === 'cli' || body['protocol'] === 'acp'
+                ? { protocol: body['protocol'] }
+                : {}),
               prompt_mode: (body['prompt_mode'] as WorkerPromptMode) ?? 'arg',
               output_mode: (body['output_mode'] as WorkerOutputMode) ?? 'text',
               env: parseEnv(body['env']),
-              ...(body['auth_check'] && typeof body['auth_check'] === 'object' && !Array.isArray(body['auth_check'])
-                ? { auth_check: body['auth_check'] as import('../core/types.js').ExternalWorkerAuthCheckConfig }
-                : {}),
+              ...(body['auth_check'] === null
+                ? { auth_check: null }
+                : body['auth_check'] && typeof body['auth_check'] === 'object' && !Array.isArray(body['auth_check'])
+                  ? { auth_check: body['auth_check'] as import('../core/types.js').ExternalWorkerAuthCheckConfig }
+                  : {}),
               ...(typeof body['use_node_backend_proxy'] === 'boolean'
                 ? { use_node_backend_proxy: body['use_node_backend_proxy'] }
                 : {}),

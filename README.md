@@ -31,9 +31,9 @@ The system has two parts:
 
 | Module | What it provides |
 | --- | --- |
-| **Role Packs, Multi-Worker Execution & Agent Fabric (P14 / P20)** | 7 built-in domain groups (18 roles: `coding`, `copywriting`, `data-analysis`, `general`, `office`, `ops`, `video`), per-role multi-worker allowlists (`pi_worker`, `generic_agent`, `hybrid_two_stage`, `tool_worker`, and external CLI workers such as Claude Code, Codex, Kimi, Hermes, Gemini CLI), network-scoped routing (`local_only` / `any`), frozen Task Contracts (P14), and user role overlays (`~/.kestreldock/roles/`). |
+| **Role Packs, Multi-Worker Execution & Worker Readiness (P14 / P20 / P25)** | 7 built-in domain groups (18 roles: `coding`, `copywriting`, `data-analysis`, `general`, `office`, `ops`, `video`), per-role multi-worker allowlists (`pi_worker`, `generic_agent`, `hybrid_two_stage`, `tool_worker`, and external CLI workers such as Claude Code, Codex, Kimi, Hermes, Gemini CLI), unified `protocol: 'cli' \| 'acp'` stdio JSON-RPC execution (`plan`/`auto` mode mapping & `session/cancel`), layered L1/L2/ACP `auth_check` probing, passive runtime circuit breaking (`auth_failed` / `quota_exceeded`), opt-in loopback proxy routing, network-scoped routing (`local_only` / `any`), frozen Task Contracts (P14), and user role overlays (`~/.kestreldock/roles/`). |
 | **Workflow Platform, Bundles & Tool Collaboration (P15 / P21 / P24)** | Versioned multi-stage DAG workflows, artifact lineage, quality gates and human approvals, automatic role-readiness & bound-backend (`backend.summary.active_health`) placement (`node.roleId`), P13.7 `runtimeDependencies` fleet preflight (`binary.*`, `tool.custom.*`, `font.cjk`, `network.egress`), sanitized `.kdkwf` Workflow Bundles (`export` / `inspect-bundle` / `install` / `uninstall`), Fleet Readiness Matrix (`fleet-readiness`), Hub-to-node SHA-256 incremental `sync-tools`, and node-to-Hub `pull-tool` workflow version promotion. |
-| **Web Dashboard Control Plane v2 (P18)** | Modular 5-domain collapsible UI (`Agent Studio`, `Workflow Studio`, `Node Ops`, `Session Hub`), Hub Node Switcher, Models & API Keys multi-key/probe/fallback editor, Workflow Studio Fleet Readiness & Tool Collaboration panel, and built-in GitHub Release Updater UI for dynamic fleet upgrades. |
+| **Web Dashboard Control Plane v2 (P18 / P25)** | Modular 5-domain collapsible UI (`Agent Studio`, `Workflow Studio`, `Node Ops`, `Session Hub`), Hub Node Switcher, Models & API Keys multi-key/probe/fallback editor, External Workers L1/L2/L3 Live Smoke & `auth_check` / ACP config editor, Workflow Studio Fleet Readiness & Tool Collaboration panel, and built-in GitHub Release Updater UI for dynamic fleet upgrades. |
 | **Single-Codebase Editions & MCP Connectivity** | `lite` / `standard` / `pro` runtime editions, local stdio MCP and native Streamable HTTP gateway (`/mcp` & `/mcp/ro`) with OAuth 2.1, pairing codes, `trust_mode: personal \| team`, and runtime MCP tool-group filtering (`core` 15 / `workflow` 34 / `ops` 29). |
 | **Multi-Node Federation & Fleet Operations** | Star-topology Hub federation across macOS, Linux, and Windows nodes, coalesced concurrent `dispatch_batch` fan-out and parallel `wait_for_tasks`, per-node failover circuit breakers, `kdk fleet status\|verify\|sync`, unified universal pure-JS release artifacts, dynamic `--online` rollouts, and signed artifact streaming. |
 | **Model Backends, Multi-Key Pools & Cross-Platform Sandboxing (P13.1 / P22 / P23)** | User-level `~/.kestreldock/backends.yaml` (`0600`) with multi-key rotation/cooldown (`api_keys[]`), quota-safe active/passive model probing (`supports_tools`), ordered fallback chains, and ephemeral `127.0.0.1` loopback proxy routing for sandboxed `pi_worker`; auto-detected profiles (`mac-m5max-128g-omlx`, `linux-nvidia-vllm`, `cross-platform-llamacpp`, `windows-generic`) with macOS Seatbelt, Linux unprivileged `bwrap` + `LinuxInferenceBroker`, Windows Win32 Job Object `windows_restricted`, and fail-closed `docker`. |
@@ -76,7 +76,7 @@ Optional flags: pass `--version vX.Y.Z` / `-Version vX.Y.Z` to pin a release, `-
 If Node.js 22.5+ is already installed, you can install any release tarball directly from [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases):
 
 ```bash
-npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.8.2/kestreldock-0.8.2.tgz
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.0/kestreldock-0.9.0.tgz
 ```
 
 ### 3. Install from Source
@@ -106,6 +106,10 @@ kdk serve
 
 # Check federated fleet status and version alignment
 kdk fleet verify
+
+# Check external worker layered readiness (L1/L2/ACP) or run an on-demand L3 live smoke test
+kdk worker list
+kdk worker test <workerId> --live
 
 # Inspect fleet readiness, sync custom workflow tools to nodes, or pull a node-developed tool back to Hub
 kdk workflow fleet-readiness <workflowId>

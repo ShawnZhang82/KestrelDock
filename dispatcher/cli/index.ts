@@ -178,8 +178,10 @@ Commands:
       --preset <name>         Start from a preset (claude_code | codex | kimi_code | hermes | gemini_cli)
       --command <bin>         Executable name or path (e.g. claude, codex, kimi, hermes)
       --args <a,b>            Comma-separated CLI args (supports {prompt}, {system_prompt}, {workdir}, {output_file})
+      --protocol <mode>       cli (default) | acp (persistent ACP stdio JSON-RPC execution)
       --prompt-mode <mode>    arg (default) | stdin
       --output-mode <mode>    text (default) | claude_json | codex_jsonl
+      --proxy                 Opt-in: route compatible CLI through node loopbackProxy (OPENAI_BASE_URL/ANTHROPIC_BASE_URL)
       --network <policy>      allow_egress (default) | local_only
       --fallback-on-error     Opt-in: auto-fallback to built-in generic_agent on runtime error (idempotent roles only)
       --timeout <seconds>     Timeout ceiling in seconds (default: 300)
@@ -710,6 +712,7 @@ async function cmdWorker(
       }
       for (const w of workers) {
         const stateBadge = w.state.toUpperCase().padEnd(14);
+        const protoBadge = w.protocol === 'acp' ? '[ACP]' : '[CLI]';
         const detail =
           w.state === 'ready'
             ? `${w.resolved_path}`
@@ -720,7 +723,7 @@ async function cmdWorker(
                 .filter(Boolean)
                 .join(' | ');
         console.log(
-          `${w.id.padEnd(15)} [${w.enabled ? 'ON ' : 'OFF'}] ${stateBadge} ${w.command.padEnd(10)} ${w.network_policy.padEnd(12)} -> ${detail}`,
+          `${w.id.padEnd(15)} [${w.enabled ? 'ON ' : 'OFF'}] ${protoBadge} ${stateBadge} ${w.command.padEnd(10)} ${w.network_policy.padEnd(12)} -> ${detail}`,
         );
       }
       break;
@@ -768,6 +771,7 @@ async function cmdWorker(
         description: strFlag(flags, 'description') ?? preset?.config.description ?? '',
         command,
         args,
+        protocol: (strFlag(flags, 'protocol') ?? preset?.config.protocol ?? 'cli') as 'cli' | 'acp',
         prompt_mode: (strFlag(flags, 'prompt-mode') ??
           preset?.config.prompt_mode ??
           'arg') as WorkerPromptMode,
@@ -775,6 +779,11 @@ async function cmdWorker(
           preset?.config.output_mode ??
           'text') as WorkerOutputMode,
         env: preset?.config.env,
+        ...(preset?.config.auth_check ? { auth_check: preset.config.auth_check } : {}),
+        use_node_backend_proxy:
+          flags['proxy'] !== undefined
+            ? boolFlag(flags, 'proxy')
+            : (preset?.config.use_node_backend_proxy ?? false),
         network_policy: (strFlag(flags, 'network') ??
           preset?.config.network_policy ??
           'allow_egress') as McpNetworkPolicy,

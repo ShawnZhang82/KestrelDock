@@ -299,7 +299,7 @@ fs.writeFileSync(outFile, payload, 'utf8');
     web = new KestrelDockWebServer(dispatcher, { host: '127.0.0.1', port: 0 });
     const info = await web.start();
 
-    // PUT /api/workers/kimi_code
+    // PUT /api/workers/kimi_code (with explicit KIMI_API_KEY satisfying P25 L2 auth_check)
     const putRes = await fetch(`${info.url}/api/workers/kimi_code`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -307,6 +307,7 @@ fs.writeFileSync(outFile, payload, 'utf8');
         title: 'Kimi Code CLI',
         command: process.execPath,
         args: ['-e', 'console.log("ok")'],
+        env: { KIMI_API_KEY: 'test-kimi-key' },
         network_policy: 'allow_egress',
       }),
     });

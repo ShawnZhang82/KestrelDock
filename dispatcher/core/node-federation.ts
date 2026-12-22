@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { sanitizeFederatedNodeCapabilitySnapshot } from './node-capabilities.js';
 import { buildDefaultNodeId, sanitizeNodeId } from './device-identity.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
-import { registerSecretForRedaction } from './secret-hygiene.js';
+import { redactSensitiveText, registerSecretForRedaction } from './secret-hygiene.js';
 import { createArtifactDownloadToken } from './artifact-download-token.js';
 import { createFederationPrincipalAssertion } from './federation-principal.js';
 import { createFederationCapabilityEnvelope } from './federation-capability-envelope.js';
@@ -193,7 +193,7 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
         : undefined;
       const rawHint = raw['auth_hint'];
       const safeHint = typeof rawHint === 'string' && rawHint.trim().length > 0
-        ? rawHint.trim().slice(0, 200)
+        ? redactSensitiveText(rawHint.trim()).slice(0, 200)
         : undefined;
       list.push({
         id: raw['id'],

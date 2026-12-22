@@ -1842,7 +1842,8 @@ export function renderWorkflowsClientScript(): string {
                   (nodeRow.eligibleStages.length ? ((zh ? '可执行：' : 'Eligible: ') + nodeRow.eligibleStages.join(', ')) : (zh ? '暂无可执行阶段' : 'No eligible stages'))
                   + (nodeRow.syncableTools && nodeRow.syncableTools.length ? (' | ' + (zh ? '可同步工具：' : 'Syncable tools: ') + nodeRow.syncableTools.join(', ')) : '')
                   + (nodeRow.missingRoles && nodeRow.missingRoles.length ? (' | ' + (zh ? '缺角色：' : 'Missing roles: ') + nodeRow.missingRoles.join(', ')) : '')
-                  + (nodeRow.missingBinaries && nodeRow.missingBinaries.length ? (' | ' + (zh ? '缺二进制：' : 'Missing binaries: ') + nodeRow.missingBinaries.join(', ')) : ''),
+                  + (nodeRow.missingBinaries && nodeRow.missingBinaries.length ? (' | ' + (zh ? '缺二进制：' : 'Missing binaries: ') + nodeRow.missingBinaries.join(', ')) : '')
+                  + (nodeRow.workerIssues && nodeRow.workerIssues.length ? (' | ' + (zh ? 'Worker 诊断：' : 'Worker issues: ') + nodeRow.workerIssues.join('; ')) : ''),
                 ),
               ),
             ));

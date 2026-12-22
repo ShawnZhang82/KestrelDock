@@ -3288,8 +3288,15 @@ export function renderDashboardHtml(): string {
 
       document.getElementById('mSandbox').textContent = st.platform.sandbox_provider;
       const piRt = st.workerRuntimes && st.workerRuntimes.pi;
+      const piHealthState = st.worker_health && st.worker_health.builtin_adapters && st.worker_health.builtin_adapters.pi_worker
+        ? st.worker_health.builtin_adapters.pi_worker.state
+        : (piRt ? (piRt.available ? 'ready' : piRt.fallbackEnabled ? 'degraded_fallback' : 'unavailable') : null);
       document.getElementById('mWorkerCli').textContent = piRt
-        ? (piRt.available ? piRt.binary + ' (OK)' : piRt.binary + ' -> ' + t('workerCliFallback'))
+        ? (piHealthState === 'ready'
+            ? piRt.binary + ' (ready)'
+            : piHealthState === 'degraded_fallback'
+              ? piRt.binary + ' -> ' + t('workerCliFallback') + ' (degraded_fallback)'
+              : piRt.binary + ' (unavailable)')
         : '-';
 
       const bb = document.getElementById('backendBadges');
@@ -6208,15 +6215,40 @@ export function renderDashboardHtml(): string {
       const list = document.getElementById('workerList');
       list.replaceChildren();
       const pi = state.workersData.pi;
+      const isZh = state.lang === 'zh';
+      const workerStateBadgeClass = (st) => {
+        if (st === 'ready') return 'ok';
+        if (st === 'auth_missing' || st === 'degraded_fallback') return 'warn';
+        return 'err';
+      };
+      const workerStateLabel = (st) => {
+        const zhMap = {
+          ready: '就绪 (ready)',
+          degraded_fallback: '降级回退 (degraded_fallback)',
+          unavailable: '不可用 (unavailable)',
+          disabled: '已停用 (disabled)',
+          binary_missing: '缺少可执行文件 (binary_missing)',
+          env_missing: '缺少环境变量 (env_missing)',
+          auth_missing: '未认证 (auth_missing)',
+          auth_failed: '认证失效熔断 (auth_failed)',
+          quota_exceeded: '配额耗尽冷却 (quota_exceeded)',
+        };
+        return (isZh && zhMap[st]) ? zhMap[st] : (st || 'unknown');
+      };
       if (pi) {
+        const piState = pi.state || (pi.available ? 'ready' : pi.fallbackEnabled ? 'degraded_fallback' : 'unavailable');
         const piCard = el('div', { class: 'group-card' });
         const piHead = el('div', { class: 'task-head' });
         piHead.appendChild(el('strong', {}, t('workerBuiltinPiTitle')));
         piHead.appendChild(
-          el('span', { class: 'badge ' + (pi.available ? 'ok' : 'warn') }, pi.available ? t('workerStatusReady') : t('workerStatusFallback'))
+          el('span', { class: 'badge ' + workerStateBadgeClass(piState) }, workerStateLabel(piState))
         );
         piCard.appendChild(piHead);
-        piCard.appendChild(el('div', { class: 'run-id' }, pi.available ? pi.resolvedPath : (pi.binary + ' -> generic_agent')));
+        piCard.appendChild(el('div', { class: 'run-id' }, piState === 'ready'
+          ? (pi.resolvedPath || pi.binary)
+          : (piState === 'degraded_fallback'
+              ? (pi.binary + ' -> generic_agent (' + (isZh ? '建议安装 pi CLI 或保持自动回退' : 'install pi CLI or keep generic_agent fallback') + ')')
+              : (pi.binary + ' (' + (isZh ? '未安装且已禁用自动回退' : 'not installed & fallback disabled') + ')'))));
         list.appendChild(piCard);
       }
 
@@ -6226,6 +6258,7 @@ export function renderDashboardHtml(): string {
         return;
       }
       for (const w of workers) {
+        const wState = w.state || (w.available ? 'ready' : 'binary_missing');
         const card = el('div', {
           class: 'task-item' + (w.id === state.selectedWorkerId && state.workerFormMode === 'edit' ? ' active' : ''),
           onclick: () => {
@@ -6239,16 +6272,28 @@ export function renderDashboardHtml(): string {
         });
         const head = el('div', { class: 'task-head' });
         head.appendChild(el('strong', {}, w.title || w.id));
-        const badges = el('div', { style: 'display:flex;gap:4px;align-items:center;' });
+        const badges = el('div', { style: 'display:flex;gap:4px;align-items:center;flex-wrap:wrap;' });
+        if (w.protocol === 'acp') {
+          badges.appendChild(el('span', { class: 'badge accent' }, 'ACP'));
+        }
         badges.appendChild(
-          el('span', { class: 'badge ' + (w.available ? 'ok' : 'warn') }, w.available ? t('workerStatusReady') : t('workerStatusFallback'))
+          el('span', { class: 'badge ' + workerStateBadgeClass(wState) }, workerStateLabel(wState))
         );
         badges.appendChild(
           el('span', { class: 'badge ' + (w.enabled ? 'accent' : 'err') }, w.enabled ? t('on') : t('off'))
         );
         head.appendChild(badges);
         card.appendChild(head);
-        card.appendChild(el('div', { class: 'run-id' }, w.id + ' · ' + w.command + ' · ' + w.network_policy));
+        card.appendChild(el('div', { class: 'run-id' }, w.id + ' · ' + w.command + ' · ' + w.network_policy + (w.use_node_backend_proxy ? ' · proxy' : '')));
+        if (wState !== 'ready' && (w.auth_hint || w.circuit_expires_at)) {
+          const hintParts = [];
+          if (w.auth_hint) hintParts.push(w.auth_hint);
+          if (w.circuit_expires_at) {
+            const secsLeft = Math.max(0, Math.ceil((Date.parse(w.circuit_expires_at) - Date.now()) / 1000));
+            hintParts.push((isZh ? '冷却剩余 ' : 'Cooldown ') + String(secsLeft) + 's');
+          }
+          card.appendChild(el('div', { class: 'run-id', style: 'color:var(--warn,#d97706);margin-top:4px;' }, hintParts.join(' · ')));
+        }
         list.appendChild(card);
       }
     }
@@ -6323,9 +6368,31 @@ export function renderDashboardHtml(): string {
       secBasic.appendChild(basicGrid);
       body.appendChild(secBasic);
 
+      const isZh = state.lang === 'zh';
+      if (existing && existing.state && existing.state !== 'ready') {
+        const fixParts = [
+          (isZh ? '当前分层就绪状态：' : 'Layered readiness state: ') + existing.state,
+          existing.auth_hint ? ((isZh ? '修复建议：' : 'Fix hint: ') + existing.auth_hint) : null,
+          existing.circuit_expires_at ? ((isZh ? '冷却截止：' : 'Cooldown until: ') + existing.circuit_expires_at) : null,
+        ].filter(Boolean);
+        body.appendChild(el('div', { class: 'banner err' }, fixParts.join(' | ')));
+      }
+
       const secExec = el('div', { class: 'form-section' });
       secExec.appendChild(el('div', { class: 'form-section-title' }, t('secExecutionRuntime')));
       const execGrid = el('div', { class: 'form-grid' });
+
+      const protoSel = el('select', {});
+      protoSel.appendChild(el('option', { value: 'cli' }, 'cli (headless args/stdin)'));
+      protoSel.appendChild(el('option', { value: 'acp' }, 'acp (unified stdio JSON-RPC)'));
+      protoSel.value = initial.protocol || 'cli';
+      mkSectionField(execGrid, isZh ? '执行协议 (P25.6)' : 'Execution Protocol (P25.6)', protoSel);
+
+      const proxySel = el('select', {});
+      proxySel.appendChild(el('option', { value: 'false' }, t('boolNo')));
+      proxySel.appendChild(el('option', { value: 'true' }, t('boolYes') + ' (127.0.0.1 loopbackProxy)'));
+      proxySel.value = String(Boolean(initial.use_node_backend_proxy));
+      mkSectionField(execGrid, isZh ? '走节点环回代理 (P25.3)' : 'Route via Node Loopback Proxy (P25.3)', proxySel);
 
       const promptModeSel = el('select', {});
       promptModeSel.appendChild(el('option', { value: 'arg' }, 'arg ({prompt})'));
@@ -6371,17 +6438,89 @@ export function renderDashboardHtml(): string {
       secExec.appendChild(execGrid);
       body.appendChild(secExec);
 
+      // P25.2: Auth & Layered Readiness Probe (auth_check) form section
+      const matchedPreset = (state.workersData.presets || []).find((p) => p.id === (initial.id || ''));
+      const ac = initial.auth_check || {};
+      const defaultAc = (!initial.auth_check && matchedPreset && matchedPreset.config && matchedPreset.config.auth_check)
+        ? matchedPreset.config.auth_check
+        : {};
+      const secAuth = el('div', { class: 'form-section' });
+      secAuth.appendChild(el('div', { class: 'form-section-title' }, isZh ? '认证与分层就绪探测 (P25.2 auth_check)' : 'Auth & Layered Readiness Probe (P25.2 auth_check)'));
+      secAuth.appendChild(el('div', { class: 'run-id', style: 'margin-bottom:8px;' },
+        isZh
+          ? '零 Token L2 就绪预检规则（全部留空则沿用内置预设或跳过 L2 校验）。数组项用逗号分隔。'
+          : 'Zero-token L2 readiness pre-check rules (leave all blank to inherit preset defaults or skip L2). Separate list items with commas.',
+      ));
+      const authGrid = el('div', { class: 'form-grid' });
+      const acpArgsInp = mkSectionField(
+        authGrid,
+        isZh ? 'ACP 握手参数 (acp_args)' : 'ACP Handshake Args (acp_args)',
+        el('input', { type: 'text', value: (ac.acp_args || []).join(', '), placeholder: (defaultAc.acp_args || ['acp']).join(', ') }),
+      );
+      const acpTimeoutInp = mkSectionField(
+        authGrid,
+        isZh ? 'ACP 超时毫秒 (acp_timeout_ms)' : 'ACP Timeout ms (acp_timeout_ms)',
+        el('input', { type: 'number', min: '500', max: '15000', value: ac.acp_timeout_ms ? String(ac.acp_timeout_ms) : '', placeholder: '5000' }),
+      );
+      const envAnyInp = mkSectionField(
+        authGrid,
+        isZh ? '凭据环境变量 (env_any)' : 'Credential Env Vars (env_any)',
+        el('input', { type: 'text', value: (ac.env_any || []).join(', '), placeholder: (defaultAc.env_any || ['API_KEY']).join(', ') }),
+      );
+      const filesAnyInp = mkSectionField(
+        authGrid,
+        isZh ? '凭据文件路径 (files_any)' : 'Credential Files (files_any)',
+        el('input', { type: 'text', value: (ac.files_any || []).join(', '), placeholder: (defaultAc.files_any || ['~/.config/tool/auth.json']).join(', ') }),
+      );
+      const statusCmdInp = mkSectionField(
+        authGrid,
+        isZh ? '只读状态子命令 (status_command)' : 'Read-Only Status Args (status_command)',
+        el('input', { type: 'text', value: (ac.status_command || []).join(', '), placeholder: (defaultAc.status_command || ['auth', 'status']).join(', ') }),
+      );
+      const cacheTtlInp = mkSectionField(
+        authGrid,
+        isZh ? 'L2 缓存有效期毫秒 (cache_ttl_ms)' : 'L2 Cache TTL ms (cache_ttl_ms)',
+        el('input', { type: 'number', min: '1000', max: '900000', value: ac.cache_ttl_ms ? String(ac.cache_ttl_ms) : '', placeholder: '300000' }),
+      );
+      const authHintInp = mkSectionField(
+        authGrid,
+        isZh ? '未认证修复提示 (auth_hint)' : 'Remediation Hint (auth_hint)',
+        el('input', { type: 'text', value: ac.auth_hint || '', placeholder: defaultAc.auth_hint || "Run '<cli> login' or set API key" }),
+        true,
+      );
+      secAuth.appendChild(authGrid);
+      body.appendChild(secAuth);
+
+      const parseCsvList = (raw) => String(raw || '').split(',').map((s) => s.trim()).filter(Boolean);
+
       actionsEl.appendChild(
         el('button', {
           class: 'primary',
           onclick: async () => {
             const targetId = idInp.value.trim();
+            const builtAuthCheck = {};
+            const acpArgsVal = parseCsvList(acpArgsInp.value);
+            if (acpArgsVal.length > 0) builtAuthCheck.acp_args = acpArgsVal;
+            const acpTimeoutNum = Number.parseInt(acpTimeoutInp.value, 10);
+            if (Number.isFinite(acpTimeoutNum) && acpTimeoutNum >= 500) builtAuthCheck.acp_timeout_ms = acpTimeoutNum;
+            const envAnyVal = parseCsvList(envAnyInp.value);
+            if (envAnyVal.length > 0) builtAuthCheck.env_any = envAnyVal;
+            const filesAnyVal = parseCsvList(filesAnyInp.value);
+            if (filesAnyVal.length > 0) builtAuthCheck.files_any = filesAnyVal;
+            const statusCmdVal = parseCsvList(statusCmdInp.value);
+            if (statusCmdVal.length > 0) builtAuthCheck.status_command = statusCmdVal;
+            const cacheTtlNum = Number.parseInt(cacheTtlInp.value, 10);
+            if (Number.isFinite(cacheTtlNum) && cacheTtlNum >= 1000) builtAuthCheck.cache_ttl_ms = cacheTtlNum;
+            if (authHintInp.value.trim()) builtAuthCheck.auth_hint = authHintInp.value.trim();
+
             const payload = {
               title: titleInp.value.trim() || targetId,
               enabled: existing ? existing.enabled : true,
               description: descInp.value.trim(),
               command: cmdInp.value.trim(),
               args: argsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
+              protocol: protoSel.value,
+              use_node_backend_proxy: proxySel.value === 'true',
               prompt_mode: promptModeSel.value,
               output_mode: outputModeSel.value,
               network_policy: netSel.value,
@@ -6390,6 +6529,7 @@ export function renderDashboardHtml(): string {
               fallback_on_error: fbErrSel.value === 'true',
               timeout_seconds: Number.parseInt(timeoutInp.value, 10) || 300,
               env: parseKvLines(envTa.value, '='),
+              auth_check: Object.keys(builtAuthCheck).length > 0 ? builtAuthCheck : null,
             };
             const res = await fetch('/api/workers/' + encodeURIComponent(targetId), {
               method: 'PUT',
@@ -6420,13 +6560,43 @@ export function renderDashboardHtml(): string {
               const res = await fetch('/api/workers/' + encodeURIComponent(existing.id) + '/test', { method: 'POST' });
               const data = await res.json();
               if (res.ok && data.ok) {
-                state.workerBanner = { ok: true, text: t('workerTestOk', { path: data.resolvedPath, ver: data.versionOutput || 'OK' }) };
+                const acpMeta = data.acp && data.acp.defaultModel ? (' · ACP model=' + data.acp.defaultModel) : '';
+                state.workerBanner = { ok: true, text: t('workerTestOk', { path: data.resolvedPath, ver: (data.versionOutput || 'OK') + acpMeta }) };
               } else {
-                state.workerBanner = { ok: false, text: t('workerTestFail', { err: data.error || ('HTTP ' + res.status) }) };
+                const stTag = data.state ? ('[' + data.state + '] ') : '';
+                state.workerBanner = { ok: false, text: t('workerTestFail', { err: stTag + (data.error || data.authHint || ('HTTP ' + res.status)) }) };
               }
               await fetchWorkers();
             },
-          }, t('btnTestWorker'))
+          }, t('btnTestWorker') + ' (L1/L2)')
+        );
+
+        actionsEl.appendChild(
+          el('button', {
+            onclick: async () => {
+              state.workerBanner = { ok: true, text: isZh ? '正在执行 L3 端到端冒烟测试...' : 'Running L3 live smoke test...' };
+              renderWorkerEditor();
+              const res = await fetch('/api/workers/' + encodeURIComponent(existing.id) + '/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ live: true }),
+              });
+              const data = await res.json();
+              if (res.ok && data.ok && data.liveOk) {
+                state.workerBanner = {
+                  ok: true,
+                  text: (isZh ? 'L3 实测通过 (' : 'L3 Live OK (') + String(data.liveLatencyMs || 0) + 'ms): ' + String(data.liveOutputPreview || 'OK'),
+                };
+              } else {
+                const stTag = data.state ? ('[' + data.state + '] ') : '';
+                state.workerBanner = {
+                  ok: false,
+                  text: (isZh ? 'L3 实测失败：' : 'L3 Live Failed: ') + stTag + String(data.error || data.authHint || ('HTTP ' + res.status)),
+                };
+              }
+              await fetchWorkers();
+            },
+          }, isZh ? '实测冒烟 (L3 Live)' : 'Live Smoke Test (L3)')
         );
 
         actionsEl.appendChild(
