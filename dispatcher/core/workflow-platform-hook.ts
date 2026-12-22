@@ -85,9 +85,19 @@ export interface WorkflowNodeDefinitionRecord {
   requiredPermissionTier?: PermissionTier;
   allowedNodes?: string[];
   capabilityRequirements?: NodeCapabilityRequirementSetV1;
+  runtimeDependencies?: {
+    schemaVersion: 1;
+    binaries?: Array<{ name: string; minVersion?: string; optional?: boolean }>;
+    customTools?: Array<{ name: string; runtime?: 'bash' | 'python' | 'node'; sha256?: string }>;
+    pythonEnv?: { envId: string; manager?: 'uv' | 'venv'; minPython?: string; packages: string[] };
+    fonts?: Array<{ family: string; fallbackFamilies?: string[] }>;
+    networkEgress?: Array<{ host: string; port?: number; required?: boolean; reason: string }>;
+  };
   inputMappings?: Record<string, string>;
   outputFields?: string[];
   agentId?: string;
+  /** P24.1: Optional direct role binding (alternative to agentId / agentRequirements). */
+  roleId?: string;
   agentRequirements?: AgentRoutingRequirementsRequest;
   taskPrompt?: string;
   toolName?: string;
@@ -131,6 +141,16 @@ export interface WorkflowDefinitionRecord {
     allowedNodes?: string[];
     allowedPools?: string[];
     defaultCapabilityRequirements?: NodeCapabilityRequirementSetV1;
+    /** P24.1: Controls automatic worker.role.<role>.readiness == "ready" injection. */
+    roleReadinessPolicy?: 'auto' | 'required' | 'off';
+  };
+  runtimeDependencies?: {
+    schemaVersion: 1;
+    binaries?: Array<{ name: string; minVersion?: string; optional?: boolean }>;
+    customTools?: Array<{ name: string; runtime?: 'bash' | 'python' | 'node'; sha256?: string }>;
+    pythonEnv?: { envId: string; manager?: 'uv' | 'venv'; minPython?: string; packages: string[] };
+    fonts?: Array<{ family: string; fallbackFamilies?: string[] }>;
+    networkEgress?: Array<{ host: string; port?: number; required?: boolean; reason: string }>;
   };
   maxParallel: number;
   failurePolicy: WorkflowFailurePolicyRecord;
@@ -160,6 +180,10 @@ export interface WorkflowStageDependencyDiffRecord {
   missingPythonEnvs: string[];
   missingFonts: boolean;
   missingInternetEgress: boolean;
+  /** P24.1: Role IDs whose readiness was missing/not ready on this node. */
+  missingRoles?: string[];
+  /** P24.1: Advisory when legacy backend.summary.health failed while bound backends are ready. */
+  backendSummaryHint?: string;
   suggestedRecipe?: string;
 }
 
@@ -227,7 +251,9 @@ export interface WorkflowCatalogAuditEventRecord {
     | 'published'
     | 'deprecated'
     | 'archived'
-    | 'rolled_back';
+    | 'rolled_back'
+    | 'tools_synced'
+    | 'tool_pulled';
   fromState: WorkflowLifecycleStateRecord | null;
   toState: WorkflowLifecycleStateRecord;
   actor: string;
@@ -572,6 +598,8 @@ export interface WorkflowPlatformHook {
     definition: WorkflowDefinitionRecord;
     candidates: readonly NodeCapabilityMatchCandidateV1[];
     nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
+    /** P24.1: Resolved stageId -> roleId map (e.g. from AgentRegistry) for adaptive role-readiness checks. */
+    stageRoleBindings?: Readonly<Record<string, string>>;
     nowMs?: number;
   }): WorkflowPlacementResolutionRecord;
 

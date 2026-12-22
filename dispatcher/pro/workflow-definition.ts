@@ -119,12 +119,16 @@ export interface WorkflowCompatibilityV1 {
   migratedFromLegacySchemaVersion?: 1;
 }
 
+export type WorkflowRoleReadinessPolicy = 'auto' | 'required' | 'off';
+
 export interface WorkflowPlacementConfigV1 {
   scope: TaskPlacementScope;
   strategy: TaskPlacementStrategy;
   allowedNodes?: string[];
   allowedPools?: string[];
   defaultCapabilityRequirements?: NodeCapabilityRequirementSetV1;
+  /** P24.1: Controls automatic worker.role.<role>.readiness == "ready" injection (default 'auto'). */
+  roleReadinessPolicy?: WorkflowRoleReadinessPolicy;
 }
 
 export interface WorkflowNodeDefinitionV1 {
@@ -142,6 +146,8 @@ export interface WorkflowNodeDefinitionV1 {
   outputFields?: string[];
   // Kind-specific configuration
   agentId?: string;
+  /** P24.1: Direct role selector (e.g. "copywriting/drafter"), alternative to agentId / agentRequirements. */
+  roleId?: string;
   agentRequirements?: AgentRoutingRequirementsRequest;
   taskPrompt?: string;
   toolName?: string;
@@ -202,7 +208,13 @@ export interface WorkflowStageDependencyDiffV1 {
   missingPythonEnvs: string[];
   missingFonts: boolean;
   missingInternetEgress: boolean;
+  missingRoles?: string[];
+  backendSummaryHint?: string;
   suggestedRecipe?: string;
+}
+
+export interface ResolveWorkflowPlacementOptionsV1 {
+  stageRoleBindings?: Readonly<Record<string, string>>;
 }
 
 export interface WorkflowStagePlacementEvidenceV1 {
@@ -735,11 +747,20 @@ export function validateWorkflowDefinitionV1(
       case 'agent': {
         const hasId = isNonEmptyString(node.agentId);
         const hasReq = node.agentRequirements !== undefined;
-        if (hasId === hasReq) {
+        const hasRole = isNonEmptyString(node.roleId);
+        const selectorCount = (hasId ? 1 : 0) + (hasReq ? 1 : 0) + (hasRole ? 1 : 0);
+        if (selectorCount !== 1) {
           issues.push({
             code: 'invalid_agent_node_selector',
             path: basePath,
-            message: `Agent node '${node.id}' must specify exactly one of agentId or agentRequirements.`,
+            message: `Agent node '${node.id}' must specify exactly one of agentId, roleId, or agentRequirements.`,
+          });
+        }
+        if (hasRole && !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){0,2}$/.test(node.roleId!.trim())) {
+          issues.push({
+            code: 'invalid_agent_role_id',
+            path: `${basePath}.roleId`,
+            message: `Agent node '${node.id}' has invalid roleId '${node.roleId}'.`,
           });
         }
         if (!isNonEmptyString(node.taskPrompt)) {
@@ -1043,10 +1064,33 @@ function summarizeStageMatch(
   };
 }
 
+function normalizeRoleCapabilitySegment(roleId: string): string | null {
+  const trimmed = roleId.trim();
+  if (!trimmed || trimmed.length > 128) return null;
+  if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){1,2}$/.test(trimmed)) {
+    return trimmed.toLowerCase().replaceAll('/', '_').slice(0, 64);
+  }
+  return null;
+}
+
+function getSnapshotCapabilities(
+  snapshot: unknown,
+): ReadonlyArray<{ key: string; value?: unknown }> {
+  if (!snapshot || typeof snapshot !== 'object') return [];
+  const caps = (snapshot as { capabilities?: unknown }).capabilities;
+  if (!Array.isArray(caps)) return [];
+  return caps.filter(
+    (f): f is { key: string; value?: unknown } =>
+      Boolean(f) && typeof f === 'object' && typeof (f as { key?: unknown }).key === 'string',
+  );
+}
+
 export function resolveWorkflowPlacementV1(
   def: WorkflowDefinitionV1,
   candidates: NodeCapabilityMatchCandidateV1[],
   now = Date.now(),
+  options?: ResolveWorkflowPlacementOptionsV1,
 ): WorkflowPlacementResolutionV1 {
   const evaluatedAt = new Date(now).toISOString();
   const validation = validateWorkflowDefinitionV1(def);
@@ -1069,15 +1113,103 @@ export function resolveWorkflowPlacementV1(
       : null;
 
   const workflowDepReqs = compileRuntimeDependenciesToCapabilityRequirementsV1(def.runtimeDependencies);
+  const roleReadinessPolicy: WorkflowRoleReadinessPolicy = def.placement.roleReadinessPolicy ?? 'auto';
+  const fleetReportsRoleReadiness = candidates.some((c) =>
+    getSnapshotCapabilities(c.snapshot).some(
+      (f) => f.key.startsWith('worker.role.') && f.key.endsWith('.readiness'),
+    ),
+  );
+  const candidateSnapshotByNodeId = new Map(candidates.map((c) => [c.nodeId, c.snapshot]));
 
   for (const node of def.nodes) {
     const nodeDepReqs = compileRuntimeDependenciesToCapabilityRequirementsV1(node.runtimeDependencies);
     const mergedDeps = mergeCapabilityRequirements(workflowDepReqs, nodeDepReqs);
+
+    // P24.1: Implicit custom_tool_run dependency detection even when omitted from runtimeDependencies
+    const implicitReqs: NodeCapabilityRequirementSetV1['hardRequirements'] = [];
+    if (
+      node.kind === 'worker_tool' &&
+      node.toolName === 'custom_tool_run' &&
+      typeof node.toolArgs?.['name'] === 'string' &&
+      /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(node.toolArgs['name'].trim())
+    ) {
+      const slug = node.toolArgs['name'].trim().toLowerCase();
+      const availKey = `tool.custom.${slug}.available`;
+      const alreadyDeclared = mergedDeps.hardRequirements.some((r) => r.key === availKey);
+      if (!alreadyDeclared) {
+        implicitReqs.push({
+          key: availKey,
+          operator: 'equals',
+          value: true,
+          unit: 'none',
+          minimumEvidenceState: 'declared',
+        });
+      }
+    }
+
     const baseReqs = mergeCapabilityRequirements(
       def.placement.defaultCapabilityRequirements,
       node.capabilityRequirements,
     );
-    const effectiveReqs = mergeCapabilityRequirements(baseReqs, mergedDeps);
+    const depsWithImplicit =
+      implicitReqs.length > 0
+        ? mergeCapabilityRequirements(mergedDeps, {
+            schemaVersion: 1,
+            hardRequirements: implicitReqs,
+            softPreferences: [],
+          })
+        : mergedDeps;
+
+    // P24.1: Automatic role-readiness requirement injection for agent & worker_tool stages
+    let autoRoleReqs: NodeCapabilityRequirementSetV1 | undefined;
+    if (roleReadinessPolicy !== 'off') {
+      let resolvedRoleId: string | undefined;
+      let explicitRoleOnNode = false;
+      if (node.kind === 'agent') {
+        if (isNonEmptyString(node.roleId)) {
+          resolvedRoleId = node.roleId.trim();
+          explicitRoleOnNode = true;
+        } else if (options?.stageRoleBindings?.[node.id]) {
+          resolvedRoleId = options.stageRoleBindings[node.id];
+        }
+      } else if (node.kind === 'worker_tool') {
+        resolvedRoleId = 'general/tool_runner';
+      }
+
+      const shouldInjectRole =
+        Boolean(resolvedRoleId) &&
+        (roleReadinessPolicy === 'required' || explicitRoleOnNode || fleetReportsRoleReadiness);
+
+      if (shouldInjectRole && resolvedRoleId) {
+        const seg = normalizeRoleCapabilitySegment(resolvedRoleId);
+        if (seg) {
+          const roleKey = `worker.role.${seg}.readiness`;
+          const alreadyHasRoleReq =
+            baseReqs.hardRequirements.some((r) => r.key === roleKey) ||
+            depsWithImplicit.hardRequirements.some((r) => r.key === roleKey);
+          if (!alreadyHasRoleReq) {
+            autoRoleReqs = {
+              schemaVersion: 1,
+              hardRequirements: [
+                {
+                  key: roleKey,
+                  operator: 'equals',
+                  value: 'ready',
+                  unit: 'none',
+                  minimumEvidenceState: 'declared',
+                },
+              ],
+              softPreferences: [],
+            };
+          }
+        }
+      }
+    }
+
+    const effectiveReqs = mergeCapabilityRequirements(
+      mergeCapabilityRequirements(baseReqs, depsWithImplicit),
+      autoRoleReqs,
+    );
 
     const nodeAllowed =
       Array.isArray(node.allowedNodes) && node.allowedNodes.length > 0
@@ -1099,15 +1231,23 @@ export function resolveWorkflowPlacementV1(
     }
 
     const stageEvidence = summarizeStageMatch(node.id, match);
-    if (mergedDeps.hardRequirements.length > 0) {
+    const shouldBuildDiff =
+      depsWithImplicit.hardRequirements.length > 0 ||
+      Boolean(autoRoleReqs) ||
+      effectiveReqs.hardRequirements.some(
+        (r) => r.key === 'backend.summary.health' || r.key.startsWith('worker.role.'),
+      );
+    if (shouldBuildDiff) {
       const diffByNode: Record<string, WorkflowStageDependencyDiffV1> = {};
       for (const cand of match.candidates) {
         const missingBinaries: string[] = [];
         const missingCustomTools: string[] = [];
         const mismatchedCustomTools: string[] = [];
         const missingPythonEnvs: string[] = [];
+        const missingRoles: string[] = [];
         let missingFonts = false;
         let missingInternetEgress = false;
+        let backendSummaryHint: string | undefined;
 
         const failedKeys = [
           ...cand.hardRequirementFailures.map((f) => f.key),
@@ -1122,8 +1262,18 @@ export function resolveWorkflowPlacementV1(
           if (ctSha && ctSha[1] && !mismatchedCustomTools.includes(ctSha[1])) mismatchedCustomTools.push(ctSha[1]);
           const pyM = /^runtime\.python_env\.([a-z0-9_-]+)\.ready$/.exec(k);
           if (pyM && pyM[1] && !missingPythonEnvs.includes(pyM[1])) missingPythonEnvs.push(pyM[1]);
+          const roleM = /^worker\.role\.([a-z0-9_-]+)\.readiness$/.exec(k);
+          if (roleM && roleM[1] && !missingRoles.includes(roleM[1])) missingRoles.push(roleM[1]);
           if (k === 'font.cjk.available') missingFonts = true;
           if (k === 'network.egress.internet') missingInternetEgress = true;
+          if (k === 'backend.summary.health') {
+            const snap = candidateSnapshotByNodeId.get(cand.nodeId);
+            const activeFact = getSnapshotCapabilities(snap).find((f) => f.key === 'backend.summary.active_health');
+            if (activeFact?.value === 'ready') {
+              backendSummaryHint =
+                "Node bound backends are ready (backend.summary.active_health == 'ready') while an unbound backend is offline; replace legacy backend.summary.health == 'ready' with backend.summary.active_health == 'ready' or rely on automatic role readiness.";
+            }
+          }
         }
 
         const hasGap =
@@ -1131,12 +1281,15 @@ export function resolveWorkflowPlacementV1(
           missingCustomTools.length > 0 ||
           mismatchedCustomTools.length > 0 ||
           missingPythonEnvs.length > 0 ||
+          missingRoles.length > 0 ||
           missingFonts ||
-          missingInternetEgress;
+          missingInternetEgress ||
+          Boolean(backendSummaryHint);
 
         let suggestedRecipe: string | undefined;
         if (hasGap) {
           const hints: string[] = [];
+          if (missingRoles.length > 0) hints.push(`enable/bind ready roles: ${missingRoles.join(', ')}`);
           if (missingBinaries.length > 0) hints.push(`install binaries: ${missingBinaries.join(', ')}`);
           if (missingPythonEnvs.length > 0) hints.push(`provision uv env: ${missingPythonEnvs.join(', ')}`);
           if (missingCustomTools.length > 0 || mismatchedCustomTools.length > 0) {
@@ -1144,6 +1297,7 @@ export function resolveWorkflowPlacementV1(
           }
           if (missingFonts) hints.push('install CJK fonts (fonts-noto-cjk)');
           if (missingInternetEgress) hints.push('enable outbound internet egress or use offline fallback');
+          if (backendSummaryHint) hints.push('use backend.summary.active_health or role readiness instead of backend.summary.health');
           suggestedRecipe = hints.join(' | ');
         }
 
@@ -1155,6 +1309,8 @@ export function resolveWorkflowPlacementV1(
           missingPythonEnvs,
           missingFonts,
           missingInternetEgress,
+          ...(missingRoles.length > 0 ? { missingRoles } : {}),
+          ...(backendSummaryHint ? { backendSummaryHint } : {}),
           ...(suggestedRecipe ? { suggestedRecipe } : {}),
         };
       }

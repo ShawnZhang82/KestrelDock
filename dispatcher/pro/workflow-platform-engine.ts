@@ -195,6 +195,7 @@ export class ProWorkflowPlatformEngine implements WorkflowPlatformHook {
     definition: WorkflowDefinitionRecord;
     candidates: readonly NodeCapabilityMatchCandidateV1[];
     nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
+    stageRoleBindings?: Readonly<Record<string, string>>;
     nowMs?: number;
   }): WorkflowPlacementResolutionRecord {
     let scopedCandidates = [...input.candidates];
@@ -215,6 +216,7 @@ export class ProWorkflowPlatformEngine implements WorkflowPlatformHook {
       input.definition as unknown as WorkflowDefinitionV1,
       scopedCandidates,
       input.nowMs,
+      input.stageRoleBindings ? { stageRoleBindings: input.stageRoleBindings } : undefined,
     );
     return {
       ok: res.ok,

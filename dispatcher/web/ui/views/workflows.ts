@@ -66,6 +66,12 @@ export function renderWorkflowsClientScript(): string {
       bundleConflictPolicy: 'bump_version',
       bundleInstallTools: true,
       bundleSanitizeExport: true,
+      fleetReadiness: null,
+      fleetSyncResult: null,
+      pullSourceNodeId: '',
+      pullToolName: '',
+      pullAttachPublish: false,
+      pullResult: null,
     };
 
     function makeDefaultWorkflowDef(workflowId) {
@@ -1770,6 +1776,137 @@ export function renderWorkflowsClientScript(): string {
         body.appendChild(wiz);
       }
       body.appendChild(grid);
+
+      if (wfState.selectedWorkflowId) {
+        const fleetCard = kdkEl('div', { class: 'cp-card', style: 'margin-top:12px;' });
+        const runLoadFleetReadiness = async () => {
+          try {
+            wfState.fleetReadiness = await kdkFetch('/api/workflows/' + encodeURIComponent(wfState.selectedWorkflowId) + '/fleet-readiness');
+            wfState.banner = { kind: 'ok', text: (zh ? '已刷新集群就绪矩阵：' : 'Loaded Fleet Readiness Matrix: ') + wfState.selectedWorkflowId };
+          } catch (err) {
+            wfState.banner = { kind: 'err', text: String(err.message || err) };
+          }
+          renderWorkflowsView();
+        };
+        const runSyncTools = async (dryRun) => {
+          try {
+            wfState.fleetSyncResult = await kdkFetch('/api/workflows/' + encodeURIComponent(wfState.selectedWorkflowId) + '/sync-tools', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ dry_run: dryRun, overwrite: true }),
+            });
+            const s = wfState.fleetSyncResult && wfState.fleetSyncResult.summary ? wfState.fleetSyncResult.summary : {};
+            wfState.banner = {
+              kind: wfState.fleetSyncResult && wfState.fleetSyncResult.ok ? 'ok' : 'err',
+              text: dryRun
+                ? ((zh ? '同步预演完成：待同步 ' : 'Sync dry-run: planned ') + String(s.planned || 0) + (zh ? '，跳过 ' : ', skipped ') + String(s.skipped || 0))
+                : ((zh ? '工具同步完成：新增 ' : 'Tools synced: created ') + String(s.created || 0) + (zh ? '，更新 ' : ', updated ') + String(s.updated || 0) + (zh ? '，失败 ' : ', failed ') + String(s.failed || 0)),
+            };
+            if (!dryRun) {
+              wfState.fleetReadiness = await kdkFetch('/api/workflows/' + encodeURIComponent(wfState.selectedWorkflowId) + '/fleet-readiness');
+            }
+          } catch (err) {
+            wfState.banner = { kind: 'err', text: String(err.message || err) };
+          }
+          renderWorkflowsView();
+        };
+
+        fleetCard.appendChild(kdkEl('div', { class: 'cp-card-title' },
+          kdkEl('span', {}, zh ? '集群就绪矩阵与工具双向协同 (P24)' : 'Fleet Readiness & Tool Collaboration (P24)'),
+          kdkEl('div', { class: 'cp-actions' },
+            kdkEl('button', { type: 'button', onclick: runLoadFleetReadiness }, zh ? '检查集群就绪' : 'Check Fleet Readiness'),
+            kdkEl('button', { type: 'button', onclick: () => runSyncTools(true) }, zh ? '预演同步工具' : 'Dry-Run Sync Tools'),
+            kdkEl('button', { type: 'button', onclick: () => runSyncTools(false) }, zh ? '同步工具到联邦节点' : 'Sync Tools to Fleet'),
+          ),
+        ));
+
+        if (wfState.fleetReadiness) {
+          const fr = wfState.fleetReadiness;
+          const fs = fr.fleetSummary || {};
+          fleetCard.appendChild(kdkEl('div', { class: 'cp-list-meta', style: 'margin-bottom:8px;' },
+            (zh ? '版本：' : 'Version: ') + fr.workflowId + '@' + fr.version
+            + ' | ' + (zh ? '全阶段集群覆盖：' : 'All stages covered: ') + (fs.allStagesCoveredByFleet ? (zh ? '是' : 'Yes') : (zh ? '否' : 'No'))
+            + ' | ' + (zh ? '需同步工具节点：' : 'Nodes needing tool sync: ') + String(fs.nodesNeedingToolSync || 0),
+          ));
+          for (const nodeRow of (fr.nodes || [])) {
+            fleetCard.appendChild(kdkEl('div', { class: 'cp-list-item' },
+              kdkEl('div', {},
+                kdkEl('div', { class: 'cp-list-title' },
+                  nodeRow.nodeId + (nodeRow.isLocal ? (zh ? '（Hub 本机）' : ' (Hub local)') : ''),
+                  ' ',
+                  kdkEl('span', { class: 'badge ' + (nodeRow.readyStageCount === nodeRow.totalStages ? 'ok' : nodeRow.readyStageCount > 0 ? 'warn' : 'bad') },
+                    String(nodeRow.readyStageCount) + '/' + String(nodeRow.totalStages) + (zh ? ' 阶段就绪' : ' stages ready'),
+                  ),
+                ),
+                kdkEl('div', { class: 'cp-list-meta' },
+                  (nodeRow.eligibleStages.length ? ((zh ? '可执行：' : 'Eligible: ') + nodeRow.eligibleStages.join(', ')) : (zh ? '暂无可执行阶段' : 'No eligible stages'))
+                  + (nodeRow.syncableTools && nodeRow.syncableTools.length ? (' | ' + (zh ? '可同步工具：' : 'Syncable tools: ') + nodeRow.syncableTools.join(', ')) : '')
+                  + (nodeRow.missingRoles && nodeRow.missingRoles.length ? (' | ' + (zh ? '缺角色：' : 'Missing roles: ') + nodeRow.missingRoles.join(', ')) : '')
+                  + (nodeRow.missingBinaries && nodeRow.missingBinaries.length ? (' | ' + (zh ? '缺二进制：' : 'Missing binaries: ') + nodeRow.missingBinaries.join(', ')) : ''),
+                ),
+              ),
+            ));
+          }
+        }
+
+        if (wfState.fleetSyncResult) {
+          fleetCard.appendChild(kdkEl('pre', { class: 'session-transcript', style: 'margin-top:8px;' }, JSON.stringify(wfState.fleetSyncResult, null, 2)));
+        }
+
+        // Node -> Hub Pull Tool inline bar
+        const pullNodeInp = kdkEl('input', { type: 'text', value: wfState.pullSourceNodeId, placeholder: zh ? '源节点 ID（如 mac-m5 / allen-winpad）' : 'Source node ID (e.g. mac-m5)' });
+        pullNodeInp.addEventListener('input', () => { wfState.pullSourceNodeId = pullNodeInp.value.trim(); });
+        const pullToolInp = kdkEl('input', { type: 'text', value: wfState.pullToolName, placeholder: zh ? '自定义工具名称' : 'Custom tool name' });
+        pullToolInp.addEventListener('input', () => { wfState.pullToolName = pullToolInp.value.trim(); });
+        const runPullTool = async (dryRun) => {
+          if (!wfState.pullSourceNodeId || !wfState.pullToolName) {
+            wfState.banner = { kind: 'err', text: zh ? '请填写源节点 ID 与自定义工具名称。' : 'Enter source node ID and custom tool name.' };
+            renderWorkflowsView();
+            return;
+          }
+          try {
+            wfState.pullResult = await kdkFetch('/api/workflows/tools/pull', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                source_node_id: wfState.pullSourceNodeId,
+                tool_name: wfState.pullToolName,
+                dry_run: dryRun,
+                attach_to_workflow: {
+                  workflow_id: wfState.selectedWorkflowId,
+                  pin_sha256: true,
+                  publish: wfState.pullAttachPublish === true,
+                },
+              }),
+            });
+            wfState.banner = {
+              kind: 'ok',
+              text: dryRun
+                ? ((zh ? '工具回流预检完成：' : 'Pull preview ready: ') + wfState.pullToolName + ' (' + wfState.pullResult.changeKind + ')')
+                : ((zh ? '已拉回工具并更新工作流版本：' : 'Pulled tool & promoted workflow: ') + (wfState.pullResult.workflowVersion ? wfState.pullResult.workflowVersion.workflowId + '@' + wfState.pullResult.workflowVersion.version : wfState.pullToolName)),
+            };
+            if (!dryRun) {
+              await fetchWorkflowsAll();
+              await selectWorkflowInCatalog(wfState.selectedWorkflowId);
+            }
+          } catch (err) {
+            wfState.banner = { kind: 'err', text: String(err.message || err) };
+          }
+          renderWorkflowsView();
+        };
+        fleetCard.appendChild(kdkEl('div', { class: 'cp-actions', style: 'margin-top:10px;flex-wrap:wrap;gap:6px;' },
+          kdkEl('span', { class: 'cp-list-meta' }, zh ? '节点工具回流到 Hub：' : 'Pull Tool from Node to Hub:'),
+          pullNodeInp,
+          pullToolInp,
+          kdkEl('button', { type: 'button', onclick: () => runPullTool(true) }, zh ? '回流预检' : 'Preview Pull'),
+          kdkEl('button', { type: 'button', onclick: () => runPullTool(false) }, zh ? '拉回并生成新版本' : 'Pull & Bump Version'),
+        ));
+        if (wfState.pullResult) {
+          fleetCard.appendChild(kdkEl('pre', { class: 'session-transcript', style: 'margin-top:8px;' }, JSON.stringify(wfState.pullResult, null, 2)));
+        }
+
+        body.appendChild(fleetCard);
+      }
     }
 
     document.getElementById('wfNewDraftBtn').addEventListener('click', () => {

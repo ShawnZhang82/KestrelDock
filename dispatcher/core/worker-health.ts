@@ -92,6 +92,29 @@ export function buildNodeWorkerHealthProfile(
   const queueState = queueLimit === 0 || queueAvailable === 0 ? 'saturated' as const : 'ready' as const;
 
   const backendByName = new Map(options.backends.map((backend) => [backend.backend, backend]));
+  const boundBackendNames = new Set<string>();
+  let enabledRolesRequiringBackend = 0;
+  for (const role of options.roles) {
+    if (!role.enabled || !role.capability) continue;
+    enabledRolesRequiringBackend += 1;
+    const binding = options.capabilityBindings[role.capability];
+    if (binding?.backend) boundBackendNames.add(binding.backend);
+  }
+  const boundConfigured = boundBackendNames.size;
+  let boundReady = 0;
+  for (const name of boundBackendNames) {
+    if (backendByName.get(name)?.ok === true) boundReady += 1;
+  }
+  const boundUnavailable = Math.max(0, boundConfigured - boundReady);
+  const activeBackendState =
+    boundConfigured === 0
+      ? (enabledRolesRequiringBackend === 0 ? 'not_required' as const : (ready > 0 ? 'ready' as const : 'unavailable' as const))
+      : boundUnavailable === 0
+        ? 'ready' as const
+        : boundReady > 0
+          ? 'degraded' as const
+          : 'unavailable' as const;
+
   const roleReadiness = options.roles.map((role) => {
     const base = {
       role_id: role.id,
@@ -141,7 +164,16 @@ export function buildNodeWorkerHealthProfile(
       pid: Number.isSafeInteger(options.pid) && (options.pid ?? 0) > 0 ? options.pid! : process.pid,
       uptime_seconds: Number.isFinite(options.uptimeSeconds) ? Math.max(0, options.uptimeSeconds!) : process.uptime(),
     },
-    backend_summary: { state: backendState, configured, ready, unavailable },
+    backend_summary: {
+      state: backendState,
+      configured,
+      ready,
+      unavailable,
+      active_state: activeBackendState,
+      bound_configured: boundConfigured,
+      bound_ready: boundReady,
+      bound_unavailable: boundUnavailable,
+    },
     backends,
     worker_slots: {
       model: { active: activeModel, limit: modelLimit, available: modelAvailable, state: modelState },

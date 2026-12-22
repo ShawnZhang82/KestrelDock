@@ -177,6 +177,12 @@ function isTenantScopedApiPath(method: string, pathname: string): boolean {
   if (pathname === '/api/workflows/bundles/inspect' || pathname === '/api/workflows/bundles/import') {
     return method.toUpperCase() === 'POST';
   }
+  if (/^\/api\/workflows\/[^/]+\/fleet-readiness$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/workflows\/[^/]+\/sync-tools$/.test(pathname) || pathname === '/api/workflows/tools/pull') {
+    return method.toUpperCase() === 'POST';
+  }
   if (/^\/api\/workflow-runs\/[^/]+(?:\/(?:events|artifacts))?$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
@@ -1908,6 +1914,12 @@ export class KestrelDockWebServer {
               conflictPolicy: (typeof body['conflict_policy'] === 'string' ? body['conflict_policy'] : 'fail') as 'fail' | 'rename_id' | 'bump_version' | 'skip',
               overrideWorkflowId: typeof body['override_workflow_id'] === 'string' ? body['override_workflow_id'] : undefined,
               overrideVersion: typeof body['override_version'] === 'string' ? body['override_version'] : undefined,
+              syncToNodes:
+                body['sync_to_nodes'] === 'all_online'
+                  ? 'all_online'
+                  : Array.isArray(body['sync_to_nodes'])
+                    ? body['sync_to_nodes'].filter((n): n is string => typeof n === 'string')
+                    : undefined,
               tenantId: apiPrincipal?.platformWide ? null : (apiPrincipal?.tenantId ?? null),
               actor: apiPrincipal?.clientId ?? 'web_api',
             },
@@ -1922,6 +1934,112 @@ export class KestrelDockWebServer {
           sendJson(res, status, {
             error: {
               code: err instanceof PolicyViolationError ? err.code : 'workflow_bundle_import_error',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      if (method === 'GET' && /^\/api\/workflows\/[^/]+\/fleet-readiness$/.test(pathname)) {
+        const workflowId = decodeURIComponent(pathname.split('/')[3] ?? '');
+        const version = url.searchParams.get('version') ?? undefined;
+        try {
+          const report = await this.dispatcher.getWorkflowFleetReadiness(workflowId, {
+            version,
+            tenantId: apiPrincipal?.platformWide ? undefined : (apiPrincipal?.tenantId ?? undefined),
+          });
+          sendJson(res, 200, report);
+        } catch (err) {
+          const status = err instanceof PolicyViolationError && err.code === 'workflow_not_found' ? 404 : 400;
+          sendJson(res, status, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_fleet_readiness_error',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && /^\/api\/workflows\/[^/]+\/sync-tools$/.test(pathname)) {
+        const workflowId = decodeURIComponent(pathname.split('/')[3] ?? '');
+        const body = await readJsonBody(req);
+        try {
+          const result = await this.dispatcher.syncWorkflowToolsToNodes(workflowId, {
+            version: typeof body['version'] === 'string' ? body['version'] : undefined,
+            targetNodes: Array.isArray(body['target_nodes'])
+              ? body['target_nodes'].filter((n): n is string => typeof n === 'string')
+              : undefined,
+            toolNames: Array.isArray(body['tool_names'])
+              ? body['tool_names'].filter((t): t is string => typeof t === 'string')
+              : undefined,
+            overwrite: body['overwrite'] !== false,
+            dryRun: body['dry_run'] === true,
+            refreshCapabilities: body['refresh_capabilities'] !== false,
+            allowToolSync: apiPrincipal ? apiPrincipal.platformWide : true,
+            tenantId: apiPrincipal?.platformWide ? undefined : (apiPrincipal?.tenantId ?? undefined),
+            actor: apiPrincipal?.clientId ?? 'web_api',
+          });
+          sendJson(res, result.ok ? 200 : 422, result);
+        } catch (err) {
+          const status = err instanceof PolicyViolationError && err.code === 'platform_operator_required'
+            ? 403
+            : err instanceof PolicyViolationError && err.code === 'workflow_not_found'
+              ? 404
+              : 400;
+          sendJson(res, status, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_tool_sync_error',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workflows/tools/pull') {
+        const body = await readJsonBody(req);
+        try {
+          const sourceNodeId = typeof body['source_node_id'] === 'string' ? body['source_node_id'] : '';
+          const toolName = typeof body['tool_name'] === 'string' ? body['tool_name'] : '';
+          const rawAttach =
+            body['attach_to_workflow'] &&
+            typeof body['attach_to_workflow'] === 'object' &&
+            !Array.isArray(body['attach_to_workflow'])
+              ? (body['attach_to_workflow'] as Record<string, unknown>)
+              : null;
+          const result = await this.dispatcher.pullCustomToolFromNode({
+            sourceNodeId,
+            toolName,
+            overwriteLocal: body['overwrite_local'] !== false,
+            dryRun: body['dry_run'] === true,
+            ...(rawAttach && typeof rawAttach['workflow_id'] === 'string'
+              ? {
+                  attachToWorkflow: {
+                    workflowId: rawAttach['workflow_id'],
+                    baseVersion: typeof rawAttach['base_version'] === 'string' ? rawAttach['base_version'] : undefined,
+                    nextVersion: typeof rawAttach['next_version'] === 'string' ? rawAttach['next_version'] : undefined,
+                    pinSha256: rawAttach['pin_sha256'] !== false,
+                    publish: rawAttach['publish'] === true,
+                    allowBreakingUpgrade: rawAttach['allow_breaking_upgrade'] === true,
+                  },
+                }
+              : {}),
+            allowToolPull: apiPrincipal ? apiPrincipal.platformWide : true,
+            tenantId: apiPrincipal?.platformWide ? undefined : (apiPrincipal?.tenantId ?? undefined),
+            actor: apiPrincipal?.clientId ?? 'web_api',
+          });
+          sendJson(res, 200, result);
+        } catch (err) {
+          const status = err instanceof PolicyViolationError && err.code === 'platform_operator_required'
+            ? 403
+            : err instanceof PolicyViolationError && err.code === 'tool_already_exists'
+              ? 409
+              : 400;
+          sendJson(res, status, {
+            error: {
+              code: err instanceof PolicyViolationError ? err.code : 'workflow_tool_pull_error',
               message: err instanceof Error ? err.message : String(err),
             },
           });

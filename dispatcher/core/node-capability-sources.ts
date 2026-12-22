@@ -279,6 +279,10 @@ function addWorkerHealth(
   const backendSummary = readRecord(health, 'backend_summary', 'backendSummary');
   const backendState = stringValue(read(backendSummary, 'state'));
   if (backendState) collector.add({ key: 'backend.summary.health', value: backendState, state, source, observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority });
+  const activeBackendState = stringValue(read(backendSummary, 'active_state', 'activeState')) ?? backendState;
+  if (activeBackendState) collector.add({ key: 'backend.summary.active_health', value: activeBackendState, state, source, observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority });
+  const readyBackendCount = numberValue(read(backendSummary, 'ready'));
+  if (readyBackendCount !== undefined) collector.add({ key: 'backend.summary.ready_count', value: readyBackendCount, state, source, observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority });
 
   const backends = read(health, 'backends');
   if (Array.isArray(backends)) for (const item of backends) {
@@ -450,7 +454,10 @@ function addFederationClaims(collector: CapabilityFactCollector, infoValue: unkn
   const pressure = stringValue(read(info, 'pressure_level', 'pressureLevel'));
   if (pressure) collector.add({ key: 'system.pressure_level', value: pressure, state: 'declared', source: 'federation_claim', observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority: 10 });
   const backendsOk = read(info, 'backends_ok', 'backendsOk');
-  if (typeof backendsOk === 'boolean') collector.add({ key: 'backend.summary.health', value: backendsOk ? 'ready' : 'unavailable', state: 'declared', source: 'federation_claim', observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority: 10 });
+  if (typeof backendsOk === 'boolean') {
+    collector.add({ key: 'backend.summary.health', value: backendsOk ? 'ready' : 'unavailable', state: 'declared', source: 'federation_claim', observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority: 10 });
+    collector.add({ key: 'backend.summary.active_health', value: backendsOk ? 'ready' : 'unavailable', state: 'declared', source: 'federation_claim', observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority: 10 });
+  }
 
   const resourceProfile = read(info, 'resource_profile', 'resourceProfile');
   if (resourceProfile) addResourceProfile(collector, resourceProfile, 'federated', collectedAt);

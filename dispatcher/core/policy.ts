@@ -23,6 +23,7 @@ export const DETERMINISTIC_TOOL_PERMISSIONS: Readonly<Record<string, PermissionT
   fs_find: 'read',
   sys_info: 'read',
   custom_tool_list: 'read',
+  custom_tool_get: 'read',
   office_create_docx: 'write',
   office_create_xlsx: 'write',
   office_create_pptx: 'write',

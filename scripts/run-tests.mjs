@@ -97,6 +97,8 @@ const SECURITY_TEST_FILES = Object.freeze([
   'unit/windows-probes.test.js',
   'unit/linux-sandbox-broker.test.js',
   'unit/windows-deployment-adapter.test.js',
+  'unit/p24-adaptive-placement-and-tool-sync.test.js',
+  'integration/p24-workflow-fleet-sync-api.test.js',
 ]);
 
 /**

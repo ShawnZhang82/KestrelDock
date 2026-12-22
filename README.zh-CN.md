@@ -32,12 +32,12 @@
 | 模块 | 能力说明 |
 | --- | --- |
 | **角色包、多 Worker 执行与 Agent 执行层（P14 / P20）** | 内置 7 个领域分组（18 个角色：`coding`、`copywriting`、`data-analysis`、`general`、`office`、`ops`、`video`），支持角色级多 Worker 白名单（`pi_worker`、`generic_agent`、`hybrid_two_stage`、`tool_worker` 及外部 CLI Worker 如 Claude Code、Codex、Kimi、Hermes、Gemini CLI）、网络作用域路由（`local_only` / `any`）、冻结任务契约（P14）以及独立于源码维护的用户角色覆盖配置（`~/.kestreldock/roles/`）。 |
-| **工作流平台与便携工作流包（P15 / P21）** | 可版本化多阶段 DAG 工作流、工件血缘追踪、质量门禁与人工审批、P13.7 `runtimeDependencies` 全网依赖预检（`binary.*`、`tool.custom.*`、`font.cjk`、`network.egress`）、带 SHA-256 校验与防泄密脱敏的 `.kdkwf` 工作流包（`export` / `inspect-bundle` / `install` / `uninstall`）以及 Web 看板 3 步安全审查导入向导。 |
-| **Web Dashboard 控制平面 v2（P18）** | 模块化 5 域可折叠侧栏看板（`Agent Studio`、`Workflow Studio`、`Node Ops`、`Session Hub`），内置星型 Hub 节点切换器、模型与 API Key 编辑器以及 GitHub Release 在线升级界面。 |
-| **单代码库多版型与 MCP 接入** | 支持 `lite` / `standard` / `pro` 运行时版型，提供本地 stdio MCP 与远程 Streamable HTTP 网关（`/mcp` 与 `/mcp/ro`），支持 OAuth 2.1、配对码、`trust_mode: personal \| team` 与运行时 MCP 工具组过滤（`core` 15 / `workflow` 31 / `ops` 29）。 |
-| **多节点联邦与集群运维** | 跨 macOS、Linux 与 Windows 节点的星型 Hub 联邦，支持 `dispatch_batch` 并发扇出与 `wait_for_tasks` 并行等待、单节点熔断故障转移、`kdk fleet status\|verify\|sync`、动态 `--online` 升级以及带签名令牌的工件流式下载。 |
-| **模型后端与硬件配置画像** | 用户级 `~/.kestreldock/backends.yaml`（`0600` 权限），支持本地/云端 OpenAI 兼容端点热重载（`oMLX`、`vLLM`、`llama.cpp`、云端 API）与自动识别硬件画像（`mac-m5max-128g-omlx`、`linux-nvidia-vllm`、`cross-platform-llamacpp`）。 |
-| **工具、Office、数据资产与生命周期运维** | 零模型 `tool_runner`、可复用本地自定义工具（`kdk tool`）、内置 DOCX/XLSX/PPTX/CSV 自动化、SQLite WAL 状态与全链路追踪、统一 Run 数据资产索引（`kdk assets`）、保留策略与隔离恢复（`kdk retention`）、沙箱临时目录清理（`kdk hygiene`）以及 SHA-256 在线 `VACUUM INTO` 备份/校验/恢复（`kdk backup`）。 |
+| **工作流平台、便携包与联邦工具协同（P15 / P21 / P24）** | 可版本化多阶段 DAG 工作流、工件血缘追踪、质量门禁与人工审批、基于角色就绪与绑定后端健康（`backend.summary.active_health` / `node.roleId`）的异构自适应调度、P13.7 `runtimeDependencies` 全网依赖预检（`binary.*`、`tool.custom.*`、`font.cjk`、`network.egress`）、带 SHA-256 校验与防泄密脱敏的 `.kdkwf` 工作流包（`export` / `inspect-bundle` / `install` / `uninstall`）、全集群就绪矩阵（`fleet-readiness`）、Hub→节点 SHA-256 增量工具同步（`sync-tools`）以及节点→Hub 工具回流与版本升级（`pull-tool`）。 |
+| **Web Dashboard 控制平面 v2（P18）** | 模块化 5 域可折叠侧栏看板（`Agent Studio`、`Workflow Studio`、`Node Ops`、`Session Hub`），内置星型 Hub 节点切换器、多 Key 模型池与探活回退编辑器、Workflow Studio 集群就绪矩阵与工具双向协同面板，以及 GitHub Release 在线升级界面。 |
+| **单代码库多版型与 MCP 接入** | 支持 `lite` / `standard` / `pro` 运行时版型，提供本地 stdio MCP 与远程 Streamable HTTP 网关（`/mcp` 与 `/mcp/ro`），支持 OAuth 2.1、配对码、`trust_mode: personal \| team` 与运行时 MCP 工具组过滤（`core` 15 / `workflow` 34 / `ops` 29）。 |
+| **多节点联邦与集群运维** | 跨 macOS、Linux 与 Windows 节点的星型 Hub 联邦，支持 `dispatch_batch` 并发扇出与 `wait_for_tasks` 并行等待、单节点熔断故障转移、`kdk fleet status\|verify\|sync`、统一通用纯 JS 发布包、动态 `--online` 升级以及带签名令牌的工件流式下载。 |
+| **模型后端、多 Key 池与跨平台沙箱（P13.1 / P22 / P23）** | 用户级 `~/.kestreldock/backends.yaml`（`0600` 权限），支持多 Key 轮换与冷却（`api_keys[]`）、省配额主动/被动模型探活（含 `supports_tools` 探测）、有序兜底回退链与供 `pi_worker` 使用的 `127.0.0.1` 临时环回代理；自动识别硬件画像（`mac-m5max-128g-omlx`、`linux-nvidia-vllm`、`cross-platform-llamacpp`、`windows-generic`），支持 macOS Seatbelt、Linux 非特权 `bwrap` + `LinuxInferenceBroker`、Windows Job Object `windows_restricted` 与严格 fail-closed `docker`。 |
+| **工具、Office、数据资产与生命周期运维** | 零模型 `tool_runner`、可复用本地自定义工具（`kdk tool` / `custom_tool_get`）、内置 DOCX/XLSX/PPTX/CSV 自动化、SQLite WAL 状态与全链路追踪、统一 Run 数据资产索引（`kdk assets`）、保留策略与隔离恢复（`kdk retention`）、沙箱临时目录清理（`kdk hygiene`）以及 SHA-256 在线 `VACUUM INTO` 备份/校验/恢复（`kdk backup`）。 |
 
 ## 信任与执行模型
 
@@ -69,14 +69,14 @@ curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scrip
 irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
 ```
 
-常用参数：传入 `--version vX.Y.Z` / `-Version vX.Y.Z` 锁定指定版本、`--force` / `-Force` 强制重装、`--restart`（Linux/macOS）在更新后自动重启活跃的 `systemd`/`LaunchAgent` 服务，或设置 `KDK_GH_PROXY` 环境变量走国内镜像加速。
+常用参数：传入 `--version vX.Y.Z` / `-Version vX.Y.Z` 锁定指定版本、`--force` / `-Force` 强制重装、`--restart` / `-Restart` 在更新后自动重启活跃的 `systemd` / `LaunchAgent` / Windows 计划任务服务，或设置 `KDK_GH_PROXY` 环境变量走国内镜像加速。
 
 ### 2. 通过 GitHub Release 直接 npm 安装
 
 如果本机已安装 Node.js 22.5+，可直接从 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases) 一键安装预编译包：
 
 ```bash
-npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.1/kestreldock-0.7.1.tgz
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.8.0/kestreldock-0.8.0.tgz
 ```
 
 ### 3. 从源码安装
@@ -106,6 +106,11 @@ kdk serve
 
 # 检查联邦集群在线状态与版本一致性
 kdk fleet verify
+
+# 查看工作流全集群就绪矩阵、向节点增量同步自定义工具，或将节点开发的新工具回流到 Hub
+kdk workflow fleet-readiness <workflowId>
+kdk workflow sync-tools <workflowId> --dry-run
+kdk workflow pull-tool <sourceNodeId> <toolName> --dry-run
 ```
 
 在通过 HTTPS、Cloudflare Tunnel、Tailscale 或局域网反向代理对外暴露 `kdk serve` 前，请先阅读 [多节点联邦](./docs/MULTI_NODE_FEDERATION.zh-CN.md) 与 [Cloudflare / Tailscale Hub 部署指南](./docs/CLOUDFLARE_TAILSCALE_HUB.md)。

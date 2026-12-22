@@ -2441,13 +2441,21 @@ async function cmdWorkflow(
     }
     case 'install': {
       const file = positionals[1];
-      if (!file) throw new Error('workflow install requires <bundle.kdkwf.json> [--dry-run] [--conflict rename_id|bump_version|skip] [--overwrite-tools]');
+      if (!file) throw new Error('workflow install requires <bundle.kdkwf.json> [--dry-run] [--conflict rename_id|bump_version|skip] [--overwrite-tools] [--sync-nodes all_online|node1,node2]');
       const bundle = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const syncNodesRaw = strFlag(flags, 'sync-nodes');
+      const syncToNodes =
+        syncNodesRaw === 'all_online'
+          ? ('all_online' as const)
+          : syncNodesRaw
+            ? syncNodesRaw.split(',').map((s) => s.trim()).filter(Boolean)
+            : undefined;
       const res = await dispatcher.installWorkflowBundle(bundle, {
         dryRun: boolFlag(flags, 'dry-run'),
         installTools: !boolFlag(flags, 'no-tools'),
         overwriteTools: boolFlag(flags, 'overwrite-tools'),
         conflictPolicy: (strFlag(flags, 'conflict') ?? 'fail') as 'fail' | 'rename_id' | 'bump_version' | 'skip',
+        ...(syncToNodes ? { syncToNodes } : {}),
         actor: 'cli_operator',
       });
       console.log(JSON.stringify(res, null, 2));
@@ -2465,8 +2473,64 @@ async function cmdWorkflow(
       console.log(JSON.stringify(res, null, 2));
       return;
     }
+    case 'fleet-readiness': {
+      const workflowId = positionals[1];
+      const version = positionals[2] ?? strFlag(flags, 'version');
+      if (!workflowId) throw new Error('workflow fleet-readiness requires <workflowId> [version]');
+      const report = await dispatcher.getWorkflowFleetReadiness(workflowId, { version });
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    case 'sync-tools': {
+      const workflowId = positionals[1];
+      if (!workflowId) throw new Error('workflow sync-tools requires <workflowId> [--version <v>] [--nodes n1,n2] [--tools t1,t2] [--dry-run] [--no-overwrite]');
+      const nodesRaw = strFlag(flags, 'nodes');
+      const toolsRaw = strFlag(flags, 'tools');
+      const res = await dispatcher.syncWorkflowToolsToNodes(workflowId, {
+        version: strFlag(flags, 'version'),
+        targetNodes: nodesRaw ? nodesRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+        toolNames: toolsRaw ? toolsRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+        overwrite: !boolFlag(flags, 'no-overwrite'),
+        dryRun: boolFlag(flags, 'dry-run'),
+        refreshCapabilities: !boolFlag(flags, 'no-refresh'),
+        actor: 'cli_operator',
+      });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    case 'pull-tool': {
+      const sourceNodeId = positionals[1];
+      const toolName = positionals[2];
+      if (!sourceNodeId || !toolName) {
+        throw new Error('workflow pull-tool requires <sourceNodeId> <toolName> [--dry-run] [--no-overwrite] [--workflow <wfId>] [--base-version <v>] [--next-version <v>] [--publish]');
+      }
+      const attachWfId = strFlag(flags, 'workflow');
+      const res = await dispatcher.pullCustomToolFromNode({
+        sourceNodeId,
+        toolName,
+        overwriteLocal: !boolFlag(flags, 'no-overwrite'),
+        dryRun: boolFlag(flags, 'dry-run'),
+        ...(attachWfId
+          ? {
+              attachToWorkflow: {
+                workflowId: attachWfId,
+                baseVersion: strFlag(flags, 'base-version'),
+                nextVersion: strFlag(flags, 'next-version'),
+                pinSha256: !boolFlag(flags, 'no-pin-sha256'),
+                publish: boolFlag(flags, 'publish'),
+                allowBreakingUpgrade: boolFlag(flags, 'allow-breaking'),
+              },
+            }
+          : {}),
+        actor: 'cli_operator',
+      });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
     default:
-      throw new Error(`Unknown workflow subcommand '${sub}' (expected list|validate|draft|publish|deprecate|rollback|run|inspect|approve|export|inspect-bundle|install|uninstall)`);
+      throw new Error(`Unknown workflow subcommand '${sub}' (expected list|validate|draft|publish|deprecate|rollback|run|inspect|approve|export|inspect-bundle|install|uninstall|fleet-readiness|sync-tools|pull-tool)`);
   }
 }
 

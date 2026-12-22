@@ -18,9 +18,15 @@ import type {
 } from './execution-fabric-hook.js';
 import type { NodeCapabilityMatchCandidateV1 } from './node-capability-matching.js';
 import type { NodeFederationManager } from './node-federation.js';
-import { CustomToolRegistry } from './custom-tools.js';
+import {
+  assertSafeShellCommand,
+  computeCustomToolSha256,
+  CustomToolRegistry,
+  type CustomToolRuntime,
+} from './custom-tools.js';
 import { PolicyViolationError } from './policy.js';
 import type { RoleRegistry } from './registry.js';
+import { redactSensitiveText } from './secret-hygiene.js';
 import type { StateStore } from './state-store.js';
 import type {
   CapabilityBinding,
@@ -157,6 +163,110 @@ export interface WorkflowCatalogSummaryView {
   updatedAt: string;
 }
 
+export interface WorkflowReferencedCustomToolInfo {
+  name: string;
+  stages: string[];
+  pinnedSha256?: string;
+  declaredRuntime?: CustomToolRuntime;
+  localAvailable: boolean;
+  localRuntime?: CustomToolRuntime;
+  localSha256?: string;
+}
+
+export interface WorkflowNodeFleetReadinessEntry {
+  nodeId: string;
+  isLocal: boolean;
+  eligibleStages: string[];
+  blockedStages: string[];
+  readyStageCount: number;
+  totalStages: number;
+  missingCustomTools: string[];
+  mismatchedCustomTools: string[];
+  missingBinaries: string[];
+  missingRoles: string[];
+  missingPythonEnvs: string[];
+  missingFonts: boolean;
+  missingInternetEgress: boolean;
+  backendSummaryHints: string[];
+  syncableTools: string[];
+  suggestedActions: string[];
+}
+
+export interface WorkflowFleetReadinessReport {
+  workflowId: string;
+  version: string;
+  state: PersistedWorkflowVersionRecord['state'];
+  evaluatedAt: string;
+  placement: WorkflowPlacementResolutionRecord;
+  referencedCustomTools: WorkflowReferencedCustomToolInfo[];
+  nodes: WorkflowNodeFleetReadinessEntry[];
+  fleetSummary: {
+    totalNodes: number;
+    fullyReadyNodes: number;
+    partiallyReadyNodes: number;
+    nodesNeedingToolSync: number;
+    allStagesCoveredByFleet: boolean;
+    uncoveredStages: string[];
+  };
+}
+
+export interface WorkflowToolSyncNodeAction {
+  nodeId: string;
+  toolName: string;
+  runtime: CustomToolRuntime;
+  localSha256: string;
+  remoteSha256: string | null;
+  action:
+    | 'planned_create'
+    | 'planned_update'
+    | 'created'
+    | 'updated'
+    | 'skipped_up_to_date'
+    | 'skipped_overwrite_disabled'
+    | 'skipped_offline'
+    | 'failed';
+  taskRunId?: string;
+  error?: string;
+}
+
+export interface WorkflowToolSyncResult {
+  ok: boolean;
+  dryRun: boolean;
+  workflowId: string;
+  version: string;
+  targetNodes: string[];
+  syncedTools: string[];
+  missingLocalTools: string[];
+  refreshedNodes: string[];
+  actions: WorkflowToolSyncNodeAction[];
+  summary: {
+    planned: number;
+    created: number;
+    updated: number;
+    skipped: number;
+    failed: number;
+  };
+}
+
+export interface WorkflowToolPullResult {
+  ok: boolean;
+  dryRun: boolean;
+  sourceNodeId: string;
+  tool: {
+    name: string;
+    runtime: CustomToolRuntime;
+    description: string;
+    timeoutSeconds: number;
+    sha256: string;
+    sizeBytes: number;
+    codePreview: string;
+  };
+  localSha256: string | null;
+  changeKind: 'new' | 'updated' | 'unchanged';
+  workflowVersion?: PersistedWorkflowVersionRecord;
+  fleetReadiness?: WorkflowFleetReadinessReport;
+}
+
 interface ActiveRunContext {
   promise: Promise<void>;
   options: WorkflowRunStartOptions;
@@ -220,9 +330,108 @@ export class WorkflowPlatformCoordinator {
       definition: def,
       candidates,
       nodePoolsByNodeId,
+      stageRoleBindings: this.resolveStageRoleBindings(def),
       nowMs: options.nowMs,
     });
     return { validation, placement };
+  }
+
+  private resolveStageRoleBindings(def: WorkflowDefinitionRecord): Record<string, string> {
+    const bindings: Record<string, string> = {};
+    for (const node of def.nodes ?? []) {
+      if (node.kind !== 'agent') continue;
+      if (typeof node.roleId === 'string' && node.roleId.trim().length > 0) {
+        bindings[node.id] = node.roleId.trim();
+        continue;
+      }
+      if (typeof node.agentId === 'string' && node.agentId.trim().length > 0) {
+        const agent = this.deps.agentRegistry.getAgent(node.agentId);
+        if (agent?.role) bindings[node.id] = agent.role;
+      }
+    }
+    return bindings;
+  }
+
+  private extractReferencedCustomTools(def: WorkflowDefinitionRecord): WorkflowReferencedCustomToolInfo[] {
+    const map = new Map<
+      string,
+      { stages: Set<string>; pinnedSha256?: string; declaredRuntime?: CustomToolRuntime }
+    >();
+    const ensure = (rawName: string) => {
+      const name = rawName.trim().toLowerCase();
+      let entry = map.get(name);
+      if (!entry) {
+        entry = { stages: new Set<string>() };
+        map.set(name, entry);
+      }
+      return entry;
+    };
+
+    for (const ct of def.runtimeDependencies?.customTools ?? []) {
+      const entry = ensure(ct.name);
+      if (ct.sha256) entry.pinnedSha256 = ct.sha256;
+      if (ct.runtime) entry.declaredRuntime = ct.runtime;
+    }
+    for (const node of def.nodes ?? []) {
+      if (node.toolName === 'custom_tool_run' && typeof node.toolArgs?.['name'] === 'string') {
+        const entry = ensure(String(node.toolArgs['name']));
+        entry.stages.add(node.id);
+      }
+      for (const ct of node.runtimeDependencies?.customTools ?? []) {
+        const entry = ensure(ct.name);
+        entry.stages.add(node.id);
+        if (ct.sha256) entry.pinnedSha256 = ct.sha256;
+        if (ct.runtime) entry.declaredRuntime = ct.runtime;
+      }
+    }
+
+    const registry = new CustomToolRegistry(this.deps.customToolsDir);
+    const out: WorkflowReferencedCustomToolInfo[] = [];
+    for (const [name, meta] of [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      let localAvailable = false;
+      let localRuntime: CustomToolRuntime | undefined;
+      let localSha256: string | undefined;
+      try {
+        const loaded = registry.getTool(name);
+        if (loaded) {
+          localAvailable = true;
+          localRuntime = loaded.runtime;
+          localSha256 = computeCustomToolSha256(Buffer.from(loaded.code, 'utf8'));
+        }
+      } catch {
+        // invalid or unreadable custom tool name
+      }
+      out.push({
+        name,
+        stages: [...meta.stages].sort(),
+        ...(meta.pinnedSha256 ? { pinnedSha256: meta.pinnedSha256 } : {}),
+        ...(meta.declaredRuntime ? { declaredRuntime: meta.declaredRuntime } : {}),
+        localAvailable,
+        ...(localRuntime ? { localRuntime } : {}),
+        ...(localSha256 ? { localSha256 } : {}),
+      });
+    }
+    return out;
+  }
+
+  private resolveTargetWorkflowVersion(
+    workflowId: string,
+    version?: string,
+    tenantId?: string,
+  ): PersistedWorkflowVersionRecord {
+    const rec = version
+      ? this.getWorkflowVersion(workflowId, version, tenantId)
+      : (() => {
+          const versions = this.listWorkflowVersions(workflowId, tenantId);
+          return versions.find((v) => v.active) ?? versions[versions.length - 1] ?? null;
+        })();
+    if (!rec) {
+      throw new PolicyViolationError(
+        'workflow_not_found',
+        `Workflow '${workflowId}${version ? `@${version}` : ''}' not found`,
+      );
+    }
+    return rec;
   }
 
   public migrateLegacyWorkflowSpec(
@@ -708,6 +917,7 @@ export class WorkflowPlatformCoordinator {
       definition: versionRecord.definition,
       candidates,
       nodePoolsByNodeId,
+      stageRoleBindings: this.resolveStageRoleBindings(versionRecord.definition),
       nowMs: options.nowMs,
     });
     if (!placementResolution.ok) {
@@ -725,11 +935,13 @@ export class WorkflowPlatformCoordinator {
     const stageBindings: WorkflowStageRuntimeBindingRecord[] = versionRecord.definition.nodes.map((node) => {
       if (node.kind === 'agent') {
         const agent = node.agentId ? this.deps.agentRegistry.getAgent(node.agentId) : null;
-        const role = agent ? this.deps.roleRegistry.get(agent.role) : null;
+        const effectiveRoleId = node.roleId?.trim() || agent?.role;
+        const role = effectiveRoleId ? this.deps.roleRegistry.get(effectiveRoleId) : null;
         const cap = role?.capability ? this.deps.capabilityBindings[role.capability] : undefined;
         return {
           nodeId: node.id,
-          ...(agent ? { agentId: agent.id, agentVersion: agent.version, roleBinding: agent.role } : { agentId: node.agentId }),
+          ...(agent ? { agentId: agent.id, agentVersion: agent.version } : node.agentId ? { agentId: node.agentId } : {}),
+          ...(effectiveRoleId ? { roleBinding: effectiveRoleId } : {}),
           ...(cap ? { modelId: cap.model_id, backendName: cap.backend } : {}),
           ...(node.timeoutSeconds ? { parameters: { timeoutSeconds: node.timeoutSeconds } } : {}),
         };
@@ -2119,6 +2331,8 @@ export class WorkflowPlatformCoordinator {
       conflictPolicy?: 'fail' | 'rename_id' | 'bump_version' | 'skip';
       overrideWorkflowId?: string;
       overrideVersion?: string;
+      /** P24.2: Optional explicit opt-in to sync installed custom tools to federated nodes. */
+      syncToNodes?: string[] | 'all_online';
       tenantId?: string | null;
       actor?: string;
     },
@@ -2129,6 +2343,7 @@ export class WorkflowPlatformCoordinator {
     placement?: WorkflowPlacementResolutionRecord;
     installedTools: string[];
     skippedTools: string[];
+    toolSync?: WorkflowToolSyncResult;
     version?: PersistedWorkflowVersionRecord;
     skipped?: boolean;
     issues: Array<{ code: string; path: string; message: string }>;
@@ -2267,6 +2482,22 @@ export class WorkflowPlatformCoordinator {
       }
     }
 
+    let toolSync: WorkflowToolSyncResult | undefined;
+    if (
+      options?.syncToNodes &&
+      options?.installTools !== false &&
+      inspected.bundledTools.length > 0
+    ) {
+      toolSync = await this.syncWorkflowToolsToNodes(targetWorkflowId, {
+        version: targetVersion,
+        ...(Array.isArray(options.syncToNodes) ? { targetNodes: options.syncToNodes } : {}),
+        overwrite: options.overwriteTools === true,
+        allowToolSync: options.allowToolInstall,
+        tenantId: options.tenantId ?? undefined,
+        actor: options.actor ?? 'bundle_installer',
+      });
+    }
+
     return {
       ok: true,
       dryRun: false,
@@ -2274,8 +2505,725 @@ export class WorkflowPlatformCoordinator {
       placement: inspected.placement,
       installedTools,
       skippedTools,
+      ...(toolSync ? { toolSync } : {}),
       version: draft,
       issues: [],
+    };
+  }
+
+  // ============================================================================
+  // P24.2 & P24.3 — Fleet Readiness Matrix, Hub -> Node sync-tools, Node -> Hub pull-tool
+  // ============================================================================
+
+  public async getWorkflowFleetReadiness(
+    workflowId: string,
+    options: {
+      version?: string;
+      tenantId?: string;
+      placementCandidates?: readonly NodeCapabilityMatchCandidateV1[];
+      nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
+      nowMs?: number;
+    } = {},
+  ): Promise<WorkflowFleetReadinessReport> {
+    const platform = this.requirePlatform();
+    const record = this.resolveTargetWorkflowVersion(workflowId, options.version, options.tenantId);
+
+    let candidates: readonly NodeCapabilityMatchCandidateV1[];
+    let nodePoolsByNodeId: Readonly<Record<string, readonly string[]>> | undefined;
+    if (options.placementCandidates) {
+      candidates = options.placementCandidates;
+      nodePoolsByNodeId = options.nodePoolsByNodeId;
+    } else {
+      const live = await this.deps.collectPlacementCandidates();
+      candidates = live.candidates;
+      nodePoolsByNodeId = live.nodePoolsByNodeId;
+    }
+
+    const placement = platform.resolvePlacement({
+      definition: record.definition,
+      candidates,
+      nodePoolsByNodeId,
+      stageRoleBindings: this.resolveStageRoleBindings(record.definition),
+      nowMs: options.nowMs,
+    });
+
+    const referencedCustomTools = this.extractReferencedCustomTools(record.definition);
+    const localAvailableToolSet = new Set(
+      referencedCustomTools.filter((t) => t.localAvailable).map((t) => t.name),
+    );
+    const totalStages = placement.stages.length;
+    const localNodeId = this.deps.nodeFederation.localNodeId;
+
+    const nodes: WorkflowNodeFleetReadinessEntry[] = candidates.map((cand) => {
+      const eligibleStages: string[] = [];
+      const blockedStages: string[] = [];
+      const missingCustomTools = new Set<string>();
+      const mismatchedCustomTools = new Set<string>();
+      const missingBinaries = new Set<string>();
+      const missingRoles = new Set<string>();
+      const missingPythonEnvs = new Set<string>();
+      const backendSummaryHints = new Set<string>();
+      let missingFonts = false;
+      let missingInternetEgress = false;
+
+      for (const stage of placement.stages) {
+        if (stage.eligibleNodeIds.includes(cand.nodeId)) {
+          eligibleStages.push(stage.nodeId);
+        } else {
+          blockedStages.push(stage.nodeId);
+        }
+        const diff = stage.dependencyDiff?.[cand.nodeId];
+        if (diff) {
+          for (const t of diff.missingCustomTools) missingCustomTools.add(t);
+          for (const t of diff.mismatchedCustomTools) mismatchedCustomTools.add(t);
+          for (const b of diff.missingBinaries) missingBinaries.add(b);
+          for (const r of diff.missingRoles ?? []) missingRoles.add(r);
+          for (const p of diff.missingPythonEnvs) missingPythonEnvs.add(p);
+          if (diff.missingFonts) missingFonts = true;
+          if (diff.missingInternetEgress) missingInternetEgress = true;
+          if (diff.backendSummaryHint) backendSummaryHints.add(diff.backendSummaryHint);
+        }
+      }
+
+      const missingCtList = [...missingCustomTools].sort();
+      const mismatchedCtList = [...mismatchedCustomTools].sort();
+      const syncableTools = cand.nodeId === localNodeId
+        ? []
+        : [...new Set([...missingCtList, ...mismatchedCtList])]
+            .filter((name) => localAvailableToolSet.has(name))
+            .sort();
+
+      const suggestedActions: string[] = [];
+      if (syncableTools.length > 0) {
+        suggestedActions.push(`sync-tools to ${cand.nodeId}: ${syncableTools.join(', ')}`);
+      }
+      if (missingRoles.size > 0) {
+        suggestedActions.push(`enable/bind ready roles on ${cand.nodeId}: ${[...missingRoles].sort().join(', ')}`);
+      }
+      if (missingBinaries.size > 0) {
+        suggestedActions.push(`install binaries on ${cand.nodeId}: ${[...missingBinaries].sort().join(', ')}`);
+      }
+      if (missingFonts) {
+        suggestedActions.push(`install CJK fonts on ${cand.nodeId}`);
+      }
+      if (backendSummaryHints.size > 0) {
+        suggestedActions.push('replace legacy backend.summary.health == "ready" with backend.summary.active_health or role readiness');
+      }
+
+      return {
+        nodeId: cand.nodeId,
+        isLocal: cand.nodeId === localNodeId,
+        eligibleStages,
+        blockedStages,
+        readyStageCount: eligibleStages.length,
+        totalStages,
+        missingCustomTools: missingCtList,
+        mismatchedCustomTools: mismatchedCtList,
+        missingBinaries: [...missingBinaries].sort(),
+        missingRoles: [...missingRoles].sort(),
+        missingPythonEnvs: [...missingPythonEnvs].sort(),
+        missingFonts,
+        missingInternetEgress,
+        backendSummaryHints: [...backendSummaryHints],
+        syncableTools,
+        suggestedActions,
+      };
+    });
+
+    const uncoveredStages = placement.stages
+      .filter((s) => s.eligibleNodeIds.length === 0)
+      .map((s) => s.nodeId);
+
+    return {
+      workflowId: record.workflowId,
+      version: record.version,
+      state: record.state,
+      evaluatedAt: placement.evaluatedAt,
+      placement,
+      referencedCustomTools,
+      nodes,
+      fleetSummary: {
+        totalNodes: nodes.length,
+        fullyReadyNodes: nodes.filter((n) => n.totalStages > 0 && n.readyStageCount === n.totalStages).length,
+        partiallyReadyNodes: nodes.filter((n) => n.readyStageCount > 0 && n.readyStageCount < n.totalStages).length,
+        nodesNeedingToolSync: nodes.filter((n) => n.syncableTools.length > 0).length,
+        allStagesCoveredByFleet: uncoveredStages.length === 0 && totalStages > 0,
+        uncoveredStages,
+      },
+    };
+  }
+
+  public async syncWorkflowToolsToNodes(
+    workflowId: string,
+    options: {
+      version?: string;
+      targetNodes?: string[];
+      toolNames?: string[];
+      overwrite?: boolean;
+      dryRun?: boolean;
+      refreshCapabilities?: boolean;
+      allowToolSync?: boolean;
+      tenantId?: string;
+      actor?: string;
+      placementCandidates?: readonly NodeCapabilityMatchCandidateV1[];
+      nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
+    } = {},
+  ): Promise<WorkflowToolSyncResult> {
+    if (options.allowToolSync === false) {
+      throw new PolicyViolationError(
+        'platform_operator_required',
+        'Synchronizing custom workflow tools to federated nodes requires platform operator privileges.',
+      );
+    }
+
+    const record = this.resolveTargetWorkflowVersion(workflowId, options.version, options.tenantId);
+    const referenced = this.extractReferencedCustomTools(record.definition);
+    const requestedToolFilter =
+      Array.isArray(options.toolNames) && options.toolNames.length > 0
+        ? new Set(options.toolNames.map((t) => t.trim().toLowerCase()))
+        : null;
+    const candidateToolNames = requestedToolFilter
+      ? [...requestedToolFilter].sort()
+      : referenced.map((r) => r.name);
+
+    const registry = new CustomToolRegistry(this.deps.customToolsDir);
+    const localTools: Array<{
+      name: string;
+      description: string;
+      runtime: CustomToolRuntime;
+      timeout_seconds: number;
+      input_schema?: Record<string, unknown>;
+      code: string;
+      sha256: string;
+    }> = [];
+    const missingLocalTools: string[] = [];
+
+    for (const toolName of candidateToolNames) {
+      const loaded = registry.getTool(toolName);
+      if (!loaded) {
+        missingLocalTools.push(toolName);
+        continue;
+      }
+      assertSafeShellCommand(loaded.code);
+      if (redactSensitiveText(loaded.code) !== loaded.code) {
+        throw new PolicyViolationError(
+          'secret_detected_in_custom_tool',
+          `Refusing to sync custom tool '${loaded.name}': potential secret material detected in tool source`,
+        );
+      }
+      const sha256 = computeCustomToolSha256(Buffer.from(loaded.code, 'utf8'));
+      localTools.push({
+        name: loaded.name,
+        description: loaded.description,
+        runtime: loaded.runtime,
+        timeout_seconds: loaded.timeout_seconds,
+        ...(loaded.input_schema ? { input_schema: loaded.input_schema } : {}),
+        code: loaded.code,
+        sha256,
+      });
+    }
+
+    let candidates: readonly NodeCapabilityMatchCandidateV1[];
+    if (options.placementCandidates) {
+      candidates = options.placementCandidates;
+    } else {
+      const live = await this.deps.collectPlacementCandidates();
+      candidates = live.candidates;
+    }
+    const snapshotByNodeId = new Map(candidates.map((c) => [c.nodeId, c.snapshot]));
+    const localNodeId = this.deps.nodeFederation.localNodeId;
+    const configuredNodes = this.deps.nodeFederation.listNodes();
+    const configuredById = new Map(configuredNodes.map((n) => [n.id, n]));
+
+    let resolvedTargetNodes: string[];
+    if (Array.isArray(options.targetNodes) && options.targetNodes.length > 0) {
+      resolvedTargetNodes = [...new Set(options.targetNodes.map((n) => n.trim()).filter((n) => n && n !== localNodeId))];
+    } else if (options.placementCandidates) {
+      resolvedTargetNodes = candidates.map((c) => c.nodeId).filter((id) => id !== localNodeId);
+    } else {
+      resolvedTargetNodes = configuredNodes.filter((n) => n.enabled && n.id !== localNodeId).map((n) => n.id);
+    }
+
+    const dryRun = options.dryRun === true;
+    const overwrite = options.overwrite !== false;
+    const actions: WorkflowToolSyncNodeAction[] = [];
+    const nodesToRefresh = new Set<string>();
+    const syncedToolSet = new Set<string>();
+    const workspace = this.deps.defaultWorkspace();
+
+    for (const nodeId of resolvedTargetNodes) {
+      const cfgNode = configuredById.get(nodeId);
+      const isOfflineNode = !options.placementCandidates && cfgNode && !cfgNode.enabled;
+      const snap = snapshotByNodeId.get(nodeId);
+      const snapCaps =
+        snap && typeof snap === 'object' && Array.isArray((snap as { capabilities?: unknown }).capabilities)
+          ? ((snap as { capabilities: Array<{ key?: unknown; value?: unknown }> }).capabilities)
+          : [];
+
+      for (const tool of localTools) {
+        const slug = tool.name.toLowerCase();
+        const availFact = snapCaps.find((f) => f.key === `tool.custom.${slug}.available`);
+        const shaFact = snapCaps.find((f) => f.key === `tool.custom.${slug}.sha256`);
+        const remoteExists = availFact?.value === true;
+        const remoteSha256 = typeof shaFact?.value === 'string' ? shaFact.value : null;
+
+        if (isOfflineNode) {
+          actions.push({
+            nodeId,
+            toolName: tool.name,
+            runtime: tool.runtime,
+            localSha256: tool.sha256,
+            remoteSha256,
+            action: 'skipped_offline',
+          });
+          continue;
+        }
+
+        if (remoteExists && remoteSha256 === tool.sha256) {
+          actions.push({
+            nodeId,
+            toolName: tool.name,
+            runtime: tool.runtime,
+            localSha256: tool.sha256,
+            remoteSha256,
+            action: 'skipped_up_to_date',
+          });
+          continue;
+        }
+
+        if (remoteExists && !overwrite) {
+          actions.push({
+            nodeId,
+            toolName: tool.name,
+            runtime: tool.runtime,
+            localSha256: tool.sha256,
+            remoteSha256,
+            action: 'skipped_overwrite_disabled',
+          });
+          continue;
+        }
+
+        if (dryRun) {
+          actions.push({
+            nodeId,
+            toolName: tool.name,
+            runtime: tool.runtime,
+            localSha256: tool.sha256,
+            remoteSha256,
+            action: remoteExists ? 'planned_update' : 'planned_create',
+          });
+          continue;
+        }
+
+        try {
+          const res = await this.deps.dispatchTask(
+            {
+              role: 'general/tool_runner',
+              node: nodeId,
+              task: `Sync custom workflow tool '${tool.name}' (${record.workflowId}@${record.version}) to '${nodeId}'`,
+              wait_seconds: 60,
+              inputs: {
+                workspace,
+                tool: 'custom_tool_create',
+                tool_args: {
+                  name: tool.name,
+                  description: tool.description,
+                  runtime: tool.runtime,
+                  code: tool.code,
+                  timeout_seconds: tool.timeout_seconds,
+                  ...(tool.input_schema ? { input_schema: tool.input_schema } : {}),
+                  overwrite: true,
+                },
+              },
+            },
+            {
+              auditContext: {
+                workflowId: record.workflowId,
+                initiator: 'system',
+                initiatorId: options.actor ?? 'workflow_tool_sync',
+                tenantId: options.tenantId ?? record.tenantId ?? null,
+              },
+            },
+          );
+
+          if (res.status === 'succeeded') {
+            actions.push({
+              nodeId,
+              toolName: tool.name,
+              runtime: tool.runtime,
+              localSha256: tool.sha256,
+              remoteSha256,
+              action: remoteExists ? 'updated' : 'created',
+              taskRunId: res.run_id,
+            });
+            nodesToRefresh.add(nodeId);
+            syncedToolSet.add(tool.name);
+          } else {
+            actions.push({
+              nodeId,
+              toolName: tool.name,
+              runtime: tool.runtime,
+              localSha256: tool.sha256,
+              remoteSha256,
+              action: 'failed',
+              taskRunId: res.run_id,
+              error: res.error?.message ?? res.summary ?? `Remote sync status: ${res.status}`,
+            });
+          }
+        } catch (err) {
+          actions.push({
+            nodeId,
+            toolName: tool.name,
+            runtime: tool.runtime,
+            localSha256: tool.sha256,
+            remoteSha256,
+            action: 'failed',
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    const refreshedNodes: string[] = [];
+    if (!dryRun && options.refreshCapabilities !== false && nodesToRefresh.size > 0) {
+      for (const nodeId of nodesToRefresh) {
+        if (!configuredById.has(nodeId)) continue;
+        try {
+          await this.deps.nodeFederation.probeNode(nodeId, { forceRefresh: true });
+          refreshedNodes.push(nodeId);
+        } catch {
+          // Non-fatal: capability snapshot will refresh on next probe cycle
+        }
+      }
+    }
+
+    const summary = {
+      planned: actions.filter((a) => a.action === 'planned_create' || a.action === 'planned_update').length,
+      created: actions.filter((a) => a.action === 'created').length,
+      updated: actions.filter((a) => a.action === 'updated').length,
+      skipped: actions.filter((a) => a.action.startsWith('skipped_')).length,
+      failed: actions.filter((a) => a.action === 'failed').length,
+    };
+
+    if (!dryRun && (summary.created > 0 || summary.updated > 0)) {
+      this.deps.stateStore.appendWorkflowCatalogEvent({
+        workflowId: record.workflowId,
+        version: record.version,
+        action: 'tools_synced',
+        fromState: record.state,
+        toState: record.state,
+        actor: options.actor ?? 'workflow_tool_sync',
+        reason: `Synced [${[...syncedToolSet].join(', ')}] to [${[...nodesToRefresh].join(', ')}]`,
+        recordedAt: new Date().toISOString(),
+      });
+    }
+
+    return {
+      ok: summary.failed === 0 && missingLocalTools.length === 0,
+      dryRun,
+      workflowId: record.workflowId,
+      version: record.version,
+      targetNodes: resolvedTargetNodes,
+      syncedTools: [...syncedToolSet].sort(),
+      missingLocalTools,
+      refreshedNodes,
+      actions,
+      summary,
+    };
+  }
+
+  public async pullCustomToolFromNode(input: {
+    sourceNodeId: string;
+    toolName: string;
+    overwriteLocal?: boolean;
+    dryRun?: boolean;
+    attachToWorkflow?: {
+      workflowId: string;
+      baseVersion?: string;
+      nextVersion?: string;
+      pinSha256?: boolean;
+      publish?: boolean;
+      allowBreakingUpgrade?: boolean;
+    };
+    allowToolPull?: boolean;
+    tenantId?: string;
+    actor?: string;
+    placementCandidates?: readonly NodeCapabilityMatchCandidateV1[];
+    nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
+  }): Promise<WorkflowToolPullResult> {
+    if (input.allowToolPull === false) {
+      throw new PolicyViolationError(
+        'platform_operator_required',
+        'Pulling custom tools from federated nodes onto the Hub requires platform operator privileges.',
+      );
+    }
+
+    const sourceNodeId = input.sourceNodeId.trim();
+    if (!sourceNodeId) {
+      throw new PolicyViolationError('invalid_request', 'sourceNodeId is required');
+    }
+    if (sourceNodeId === this.deps.nodeFederation.localNodeId) {
+      throw new PolicyViolationError(
+        'cannot_pull_from_local_node',
+        `Cannot pull custom tool from local Hub node '${sourceNodeId}'`,
+      );
+    }
+
+    const registry = new CustomToolRegistry(this.deps.customToolsDir);
+    const cleanName = registry.assertValidName(input.toolName);
+    const workspace = this.deps.defaultWorkspace();
+
+    const res = await this.deps.dispatchTask(
+      {
+        role: 'general/tool_runner',
+        node: sourceNodeId,
+        task: `Fetch custom tool '${cleanName}' from federated node '${sourceNodeId}'`,
+        wait_seconds: 60,
+        inputs: {
+          workspace,
+          tool: 'custom_tool_get',
+          tool_args: { name: cleanName },
+        },
+      },
+      {
+        auditContext: {
+          workflowId: input.attachToWorkflow?.workflowId,
+          initiator: 'system',
+          initiatorId: input.actor ?? 'workflow_tool_pull',
+          tenantId: input.tenantId ?? null,
+        },
+      },
+    );
+
+    if (res.status !== 'succeeded') {
+      throw new PolicyViolationError(
+        'remote_tool_pull_failed',
+        `Failed to fetch custom tool '${cleanName}' from '${sourceNodeId}': ${res.error?.message ?? res.summary ?? res.status}`,
+      );
+    }
+
+    const stats =
+      res.result && typeof res.result['stats'] === 'object' && res.result['stats'] !== null
+        ? (res.result['stats'] as Record<string, unknown>)
+        : res.result;
+    const remoteTool =
+      stats && typeof stats['tool'] === 'object' && stats['tool'] !== null
+        ? (stats['tool'] as Record<string, unknown>)
+        : null;
+    if (!remoteTool || typeof remoteTool['code'] !== 'string' || typeof remoteTool['runtime'] !== 'string') {
+      throw new PolicyViolationError(
+        'remote_tool_not_found',
+        `Remote node '${sourceNodeId}' did not return valid source for custom tool '${cleanName}'`,
+      );
+    }
+
+    const runtime = remoteTool['runtime'].trim().toLowerCase() as CustomToolRuntime;
+    if (!['node', 'python', 'bash'].includes(runtime)) {
+      throw new PolicyViolationError('invalid_request', `Unsupported remote tool runtime '${runtime}'`);
+    }
+    const code = remoteTool['code'];
+    const description =
+      typeof remoteTool['description'] === 'string' && remoteTool['description'].trim()
+        ? remoteTool['description'].trim()
+        : `Pulled from node '${sourceNodeId}'`;
+    const timeoutSeconds =
+      typeof remoteTool['timeout_seconds'] === 'number' && Number.isFinite(remoteTool['timeout_seconds'])
+        ? remoteTool['timeout_seconds']
+        : 60;
+    const inputSchema =
+      remoteTool['input_schema'] &&
+      typeof remoteTool['input_schema'] === 'object' &&
+      !Array.isArray(remoteTool['input_schema'])
+        ? (remoteTool['input_schema'] as Record<string, unknown>)
+        : undefined;
+
+    assertSafeShellCommand(code);
+    if (redactSensitiveText(code) !== code) {
+      throw new PolicyViolationError(
+        'secret_detected_in_custom_tool',
+        `Refusing to pull custom tool '${cleanName}' from '${sourceNodeId}': potential secret material detected in tool source`,
+      );
+    }
+
+    const computedSha256 = computeCustomToolSha256(Buffer.from(code, 'utf8'));
+    if (typeof remoteTool['sha256'] === 'string' && remoteTool['sha256'] !== computedSha256) {
+      throw new PolicyViolationError(
+        'remote_tool_sha256_mismatch',
+        `SHA-256 mismatch for pulled tool '${cleanName}': reported ${remoteTool['sha256']} != computed ${computedSha256}`,
+      );
+    }
+
+    const existingLocal = registry.getTool(cleanName);
+    const localSha256 = existingLocal
+      ? computeCustomToolSha256(Buffer.from(existingLocal.code, 'utf8'))
+      : null;
+    const changeKind: 'new' | 'updated' | 'unchanged' = !localSha256
+      ? 'new'
+      : localSha256 === computedSha256
+        ? 'unchanged'
+        : 'updated';
+
+    const dryRun = input.dryRun === true;
+    const toolSummary = {
+      name: cleanName,
+      runtime,
+      description,
+      timeoutSeconds,
+      sha256: computedSha256,
+      sizeBytes: Buffer.byteLength(code, 'utf8'),
+      codePreview: code.slice(0, 4000),
+    };
+
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        sourceNodeId,
+        tool: toolSummary,
+        localSha256,
+        changeKind,
+      };
+    }
+
+    if (changeKind === 'updated' && input.overwriteLocal === false) {
+      throw new PolicyViolationError(
+        'tool_already_exists',
+        `Local custom tool '${cleanName}' already exists with different SHA-256 (pass overwriteLocal=true to update)`,
+      );
+    }
+
+    if (changeKind !== 'unchanged') {
+      await registry.createTool({
+        name: cleanName,
+        description,
+        runtime,
+        code,
+        input_schema: inputSchema,
+        timeout_seconds: timeoutSeconds,
+        overwrite: true,
+      });
+    }
+
+    let workflowVersion: PersistedWorkflowVersionRecord | undefined;
+    let fleetReadiness: WorkflowFleetReadinessReport | undefined;
+
+    if (input.attachToWorkflow) {
+      const attach = input.attachToWorkflow;
+      const baseRec = this.resolveTargetWorkflowVersion(attach.workflowId, attach.baseVersion, input.tenantId);
+      const clonedDef = JSON.parse(JSON.stringify(baseRec.definition)) as WorkflowDefinitionRecord;
+      const pinSha256 = attach.pinSha256 !== false;
+      const depEntry = {
+        name: cleanName,
+        runtime,
+        ...(pinSha256 ? { sha256: computedSha256 } : {}),
+      };
+
+      let updatedOnStage = false;
+      for (const node of clonedDef.nodes) {
+        const matchesToolRun =
+          node.toolName === 'custom_tool_run' &&
+          typeof node.toolArgs?.['name'] === 'string' &&
+          node.toolArgs['name'].trim().toLowerCase() === cleanName;
+        const stageList = node.runtimeDependencies?.customTools;
+        const idx = stageList ? stageList.findIndex((ct) => ct.name.toLowerCase() === cleanName) : -1;
+        if (idx >= 0 && stageList) {
+          stageList[idx] = { ...stageList[idx], ...depEntry };
+          updatedOnStage = true;
+        } else if (matchesToolRun) {
+          if (!node.runtimeDependencies) {
+            node.runtimeDependencies = { schemaVersion: 1, customTools: [depEntry] };
+          } else {
+            node.runtimeDependencies.customTools = [...(node.runtimeDependencies.customTools ?? []), depEntry];
+          }
+          updatedOnStage = true;
+        }
+      }
+
+      const wfList = clonedDef.runtimeDependencies?.customTools;
+      const wfIdx = wfList ? wfList.findIndex((ct) => ct.name.toLowerCase() === cleanName) : -1;
+      if (wfIdx >= 0 && wfList) {
+        wfList[wfIdx] = { ...wfList[wfIdx], ...depEntry };
+      } else if (!updatedOnStage) {
+        if (!clonedDef.runtimeDependencies) {
+          clonedDef.runtimeDependencies = { schemaVersion: 1, customTools: [depEntry] };
+        } else {
+          clonedDef.runtimeDependencies.customTools = [...(clonedDef.runtimeDependencies.customTools ?? []), depEntry];
+        }
+      }
+
+      let nextVersion = attach.nextVersion?.trim() || '';
+      if (!nextVersion) {
+        const parts = baseRec.version.split('.').map((n) => Number.parseInt(n, 10));
+        if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+          let patch = (parts[2] ?? 0) + 1;
+          let candidate = `${parts[0]}.${parts[1]}.${patch}`;
+          for (
+            let tries = 0;
+            tries < 200 && this.getWorkflowVersion(attach.workflowId, candidate, input.tenantId);
+            tries++
+          ) {
+            patch += 1;
+            candidate = `${parts[0]}.${parts[1]}.${patch}`;
+          }
+          nextVersion = candidate;
+        } else {
+          nextVersion = `${baseRec.version}-tool-${Date.now().toString(36).slice(-4)}`;
+        }
+      }
+
+      const actor = input.actor ?? 'workflow_tool_pull';
+      workflowVersion = this.createWorkflowDraft(clonedDef, nextVersion, {
+        tenantId: input.tenantId ?? baseRec.tenantId ?? null,
+        actor,
+      });
+
+      if (attach.publish === true) {
+        const valRes = this.validateWorkflowVersion(attach.workflowId, nextVersion, {
+          tenantId: input.tenantId,
+          actor,
+        });
+        if (!valRes.validation.ok) {
+          throw new PolicyViolationError(
+            'workflow_validation_failed',
+            `Cannot publish promoted workflow '${attach.workflowId}@${nextVersion}': ${valRes.validation.issues.map((i) => i.code).join(', ')}`,
+          );
+        }
+        const pubRes = this.publishWorkflowVersion(attach.workflowId, nextVersion, {
+          allowBreakingUpgrade: attach.allowBreakingUpgrade,
+          tenantId: input.tenantId,
+          actor,
+        });
+        workflowVersion = pubRes.record;
+      }
+
+      this.deps.stateStore.appendWorkflowCatalogEvent({
+        workflowId: attach.workflowId,
+        version: nextVersion,
+        action: 'tool_pulled',
+        fromState: baseRec.state,
+        toState: workflowVersion.state,
+        actor,
+        reason: `Pulled custom tool '${cleanName}' (${computedSha256.slice(0, 12)}) from '${sourceNodeId}'`,
+        recordedAt: new Date().toISOString(),
+      });
+
+      fleetReadiness = await this.getWorkflowFleetReadiness(attach.workflowId, {
+        version: nextVersion,
+        tenantId: input.tenantId,
+        placementCandidates: input.placementCandidates,
+        nodePoolsByNodeId: input.nodePoolsByNodeId,
+      });
+    }
+
+    return {
+      ok: true,
+      dryRun: false,
+      sourceNodeId,
+      tool: toolSummary,
+      localSha256,
+      changeKind,
+      ...(workflowVersion ? { workflowVersion } : {}),
+      ...(fleetReadiness ? { fleetReadiness } : {}),
     };
   }
 

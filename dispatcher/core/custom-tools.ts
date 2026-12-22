@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -63,9 +64,15 @@ const RESERVED_TOOL_NAMES = new Set([
   'sys_info',
   'custom_tool_create',
   'custom_tool_list',
+  'custom_tool_get',
   'custom_tool_run',
   'custom_tool_delete',
 ]);
+
+/** Canonical SHA-256 hex digest of a custom tool script (matches P13.7 tool.custom.<name>.sha256). */
+export function computeCustomToolSha256(code: string | Buffer): string {
+  return createHash('sha256').update(code).digest('hex');
+}
 
 const FORBIDDEN_SHELL_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+\/(\s|$|\*)/i, reason: 'destructive root rm -rf /' },

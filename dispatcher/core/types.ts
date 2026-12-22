@@ -769,6 +769,11 @@ export interface NodeWorkerHealthProfile {
     configured: number;
     ready: number;
     unavailable: number;
+    /** P24.1: Health computed strictly over backends bound by enabled roles. */
+    active_state?: 'ready' | 'degraded' | 'unavailable' | 'not_required';
+    bound_configured?: number;
+    bound_ready?: number;
+    bound_unavailable?: number;
   };
   backends: Array<{ name: string; state: 'ready' | 'unavailable'; latency_ms: number | null }>;
   worker_slots: {

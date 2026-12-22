@@ -1366,6 +1366,26 @@ export class KestrelDockDispatcher {
     return this.workflowCoordinator.uninstallWorkflowBundle(workflowId, version, options);
   }
 
+  public getWorkflowFleetReadiness(
+    workflowId: string,
+    options?: Parameters<WorkflowPlatformCoordinator['getWorkflowFleetReadiness']>[1],
+  ) {
+    return this.workflowCoordinator.getWorkflowFleetReadiness(workflowId, options);
+  }
+
+  public syncWorkflowToolsToNodes(
+    workflowId: string,
+    options?: Parameters<WorkflowPlatformCoordinator['syncWorkflowToolsToNodes']>[1],
+  ) {
+    return this.workflowCoordinator.syncWorkflowToolsToNodes(workflowId, options);
+  }
+
+  public pullCustomToolFromNode(
+    input: Parameters<WorkflowPlatformCoordinator['pullCustomToolFromNode']>[0],
+  ) {
+    return this.workflowCoordinator.pullCustomToolFromNode(input);
+  }
+
   public archiveWorkflowVersion(
     workflowId: string,
     version: string,

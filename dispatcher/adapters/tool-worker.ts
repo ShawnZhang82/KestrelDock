@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   assertSafeShellCommand,
+  computeCustomToolSha256,
   CustomToolRegistry,
   runBoundedSubprocess,
   sanitizeUserEnv,
@@ -558,6 +559,14 @@ export async function runDeterministicTool(
 
     case 'custom_tool_list':
       return runCustomToolList(options.runId, options.stateStore, options.customToolsDir);
+
+    case 'custom_tool_get':
+      return runCustomToolGet(
+        options.runId,
+        options.stateStore,
+        options.toolArgs ?? {},
+        options.customToolsDir,
+      );
 
     case 'custom_tool_create':
       return runCustomToolCreate(
@@ -1445,7 +1454,17 @@ async function runCustomToolList(
   customToolsDir?: string,
 ): Promise<DeterministicToolRunResult> {
   const reg = new CustomToolRegistry(customToolsDir);
-  const tools = reg.listTools();
+  const tools = reg.listTools().map((t) => {
+    let sha256: string | undefined;
+    try {
+      if (t.script_path && fs.existsSync(t.script_path)) {
+        sha256 = computeCustomToolSha256(fs.readFileSync(t.script_path));
+      }
+    } catch {
+      // ignore unreadable script
+    }
+    return { ...t, ...(sha256 ? { sha256 } : {}) };
+  });
   const md = [
     `# Custom Local Tools (${tools.length})`,
     '',
@@ -1455,7 +1474,7 @@ async function runCustomToolList(
       ? ['No custom local tools registered yet. Use `custom_tool_create` to author and register a reusable Node.js, Python, or Bash tool.']
       : tools.map(
           (t) =>
-            `- **\`${t.name}\`** [${t.runtime}, timeout=${t.timeout_seconds}s]: ${t.description}`,
+            `- **\`${t.name}\`** [${t.runtime}, timeout=${t.timeout_seconds}s${t.sha256 ? `, sha256=${t.sha256.slice(0, 12)}` : ''}]: ${t.description}`,
         )),
   ].join('\n');
   const artifact = await stateStore.writeArtifact(runId, 'custom-tools.md', md, 'text/markdown; charset=utf-8');
@@ -1465,6 +1484,66 @@ async function runCustomToolList(
     summary: `Found ${tools.length} registered custom local tool(s).`,
     contextMarkdown: md,
     stats: { tools_dir: reg.toolsDir, count: tools.length, tools },
+    artifacts: [artifact],
+  };
+}
+
+async function runCustomToolGet(
+  runId: string,
+  stateStore: StateStore,
+  args: Record<string, unknown>,
+  customToolsDir?: string,
+): Promise<DeterministicToolRunResult> {
+  const name = typeof args['name'] === 'string' ? args['name'].trim() : '';
+  if (!name) throw new PolicyViolationError('invalid_request', 'custom_tool_get requires tool_args.name');
+  const reg = new CustomToolRegistry(customToolsDir);
+  const found = reg.getTool(name);
+  if (!found) {
+    const md = `# Custom Local Tool Not Found: \`${name}\`\n\nNo registered custom tool named \`${name}\`.`;
+    const artifact = await stateStore.writeArtifact(runId, 'custom-tool-get.md', md, 'text/markdown; charset=utf-8');
+    return {
+      tool: 'custom_tool_get',
+      ok: false,
+      summary: `Custom local tool '${name}' not found.`,
+      contextMarkdown: md,
+      stats: { name, found: false },
+      artifacts: [artifact],
+    };
+  }
+
+  if (redactSensitiveText(found.code) !== found.code) {
+    throw new PolicyViolationError(
+      'secret_detected_in_custom_tool',
+      `Refusing to export custom tool '${found.name}': potential secret material detected in tool source`,
+    );
+  }
+  const sha256 = computeCustomToolSha256(Buffer.from(found.code, 'utf8'));
+  const toolPayload = {
+    name: found.name,
+    description: found.description,
+    runtime: found.runtime,
+    timeout_seconds: found.timeout_seconds,
+    ...(found.input_schema ? { input_schema: found.input_schema } : {}),
+    created_at: found.created_at,
+    updated_at: found.updated_at,
+    sha256,
+    code: found.code,
+  };
+  const md = [
+    `# Custom Local Tool: \`${found.name}\``,
+    '',
+    `- Runtime: \`${found.runtime}\``,
+    `- SHA-256: \`${sha256}\``,
+    `- Timeout: ${found.timeout_seconds}s`,
+    `- Description: ${found.description}`,
+  ].join('\n');
+  const artifact = await stateStore.writeArtifact(runId, `custom-tool-${found.name}.md`, md, 'text/markdown; charset=utf-8');
+  return {
+    tool: 'custom_tool_get',
+    ok: true,
+    summary: `Loaded custom ${found.runtime} tool '${found.name}' (sha256=${sha256.slice(0, 12)}).`,
+    contextMarkdown: md,
+    stats: { found: true, tool: toolPayload },
     artifacts: [artifact],
   };
 }

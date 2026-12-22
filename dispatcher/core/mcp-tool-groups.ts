@@ -24,6 +24,8 @@ export const MCP_TOOL_GROUPS: McpToolGroupCatalog = Object.freeze({
     'approve_workflow_stage', 'get_workflow_artifact_lineage',
     'export_workflow_bundle', 'inspect_workflow_bundle',
     'install_workflow_bundle', 'uninstall_workflow_bundle',
+    'get_workflow_fleet_readiness', 'sync_workflow_tools',
+    'pull_workflow_tool_from_node',
   ]),
   ops: Object.freeze([
     'storage_growth', 'retention_status', 'retention_plan', 'assets_list', 'assets_verify',

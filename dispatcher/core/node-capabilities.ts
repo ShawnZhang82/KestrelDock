@@ -101,6 +101,8 @@ const CAPABILITY_KEY_REGISTRY: readonly RegistryEntry[] = [
   // Operating-system runtimes, models and backend declarations/health.
   { pattern: new RegExp(`^runtime\\.${ID_SEGMENT}\\.version$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
   { pattern: new RegExp(`^runtime\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
+  { pattern: /^backend\.summary\.active_health$/, definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
+  { pattern: /^backend\.summary\.ready_count$/, definition: { valueType: 'number', unit: 'count', temporalClass: 'dynamic' } },
   { pattern: new RegExp(`^backend\\.${ID_SEGMENT}\\.declared$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
   { pattern: new RegExp(`^backend\\.${ID_SEGMENT}\\.health$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
   { pattern: new RegExp(`^backend\\.${ID_SEGMENT}\\.latency_ms$`), definition: { valueType: 'number', unit: 'milliseconds', temporalClass: 'dynamic' } },

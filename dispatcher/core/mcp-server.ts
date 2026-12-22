@@ -569,6 +569,12 @@ export function buildMcpToolDefinitions(
           conflict_policy: { type: 'string', enum: ['fail', 'rename_id', 'bump_version', 'skip'], default: 'fail' },
           override_workflow_id: { type: 'string' },
           override_version: { type: 'string' },
+          sync_to_nodes: {
+            oneOf: [
+              { type: 'string', enum: ['all_online'] },
+              { type: 'array', items: { type: 'string' } },
+            ],
+          },
         },
       },
     },
@@ -583,6 +589,65 @@ export function buildMcpToolDefinitions(
           workflow_id: { type: 'string' },
           version: { type: 'string' },
           purge_tools: { type: 'boolean', default: false },
+        },
+      },
+    },
+    {
+      name: 'get_workflow_fleet_readiness',
+      description: 'Compute the per-node, per-stage Fleet Readiness Matrix for a workflow version (role readiness, missing binaries, custom tool SHA-256 diffs, syncable tools, and fleet stage coverage).',
+      inputSchema: {
+        type: 'object',
+        required: ['workflow_id'],
+        additionalProperties: false,
+        properties: {
+          workflow_id: { type: 'string' },
+          version: { type: 'string' },
+        },
+      },
+    },
+    {
+      name: 'sync_workflow_tools',
+      description: 'Incrementally synchronize custom tools referenced by a workflow from Hub to target federated nodes by SHA-256 diff (supports dry_run preview, secret scanning, and post-sync capability refresh).',
+      inputSchema: {
+        type: 'object',
+        required: ['workflow_id'],
+        additionalProperties: false,
+        properties: {
+          workflow_id: { type: 'string' },
+          version: { type: 'string' },
+          target_nodes: { type: 'array', items: { type: 'string' } },
+          tool_names: { type: 'array', items: { type: 'string' } },
+          overwrite: { type: 'boolean', default: true },
+          dry_run: { type: 'boolean', default: false },
+          refresh_capabilities: { type: 'boolean', default: true },
+        },
+      },
+    },
+    {
+      name: 'pull_workflow_tool_from_node',
+      description: 'Fetch a custom tool developed on a federated node via read-only custom_tool_get, verify SHA-256 & secret hygiene, register on Hub, and optionally bump & pin a workflow version (supports dry_run quarantine preview).',
+      inputSchema: {
+        type: 'object',
+        required: ['source_node_id', 'tool_name'],
+        additionalProperties: false,
+        properties: {
+          source_node_id: { type: 'string' },
+          tool_name: { type: 'string' },
+          overwrite_local: { type: 'boolean', default: true },
+          dry_run: { type: 'boolean', default: false },
+          attach_to_workflow: {
+            type: 'object',
+            required: ['workflow_id'],
+            additionalProperties: false,
+            properties: {
+              workflow_id: { type: 'string' },
+              base_version: { type: 'string' },
+              next_version: { type: 'string' },
+              pin_sha256: { type: 'boolean', default: true },
+              publish: { type: 'boolean', default: false },
+              allow_breaking_upgrade: { type: 'boolean', default: false },
+            },
+          },
         },
       },
     },
@@ -1821,6 +1886,12 @@ export function createKestrelDockMcpServer(
               conflictPolicy: (typeof args['conflict_policy'] === 'string' ? args['conflict_policy'] : 'fail') as 'fail' | 'rename_id' | 'bump_version' | 'skip',
               overrideWorkflowId: typeof args['override_workflow_id'] === 'string' ? args['override_workflow_id'] : undefined,
               overrideVersion: typeof args['override_version'] === 'string' ? args['override_version'] : undefined,
+              syncToNodes:
+                args['sync_to_nodes'] === 'all_online'
+                  ? 'all_online'
+                  : Array.isArray(args['sync_to_nodes'])
+                    ? args['sync_to_nodes'].filter((n): n is string => typeof n === 'string')
+                    : undefined,
               tenantId: tenantId ?? null,
               actor,
             },
@@ -1840,6 +1911,83 @@ export function createKestrelDockMcpServer(
           const result = await dispatcher.uninstallWorkflowBundle(workflowId, version, {
             purgeTools: args['purge_tools'] === true,
             allowPurgeTools: isPlatformCaller,
+            tenantId,
+            actor,
+          });
+          return jsonText(result);
+        }
+
+        case 'get_workflow_fleet_readiness': {
+          const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
+          const version = typeof args['version'] === 'string' ? args['version'] : undefined;
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const report = await dispatcher.getWorkflowFleetReadiness(workflowId, {
+            version,
+            tenantId,
+          });
+          return jsonText(report);
+        }
+
+        case 'sync_workflow_tools': {
+          if (options.readOnly) {
+            return errorResult('read_only_endpoint', 'Workflow tool synchronization is blocked on read-only endpoints');
+          }
+          const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
+          const version = typeof args['version'] === 'string' ? args['version'] : undefined;
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const actor = options.auditContext?.initiatorId ?? 'mcp_client';
+          const isPlatformCaller = !options.auditContext || isPrivilegedArtifactPrincipal(options.auditContext);
+          const result = await dispatcher.syncWorkflowToolsToNodes(workflowId, {
+            version,
+            targetNodes: Array.isArray(args['target_nodes'])
+              ? args['target_nodes'].filter((n): n is string => typeof n === 'string')
+              : undefined,
+            toolNames: Array.isArray(args['tool_names'])
+              ? args['tool_names'].filter((t): t is string => typeof t === 'string')
+              : undefined,
+            overwrite: args['overwrite'] !== false,
+            dryRun: args['dry_run'] === true,
+            refreshCapabilities: args['refresh_capabilities'] !== false,
+            allowToolSync: isPlatformCaller,
+            tenantId,
+            actor,
+          });
+          return jsonText(result);
+        }
+
+        case 'pull_workflow_tool_from_node': {
+          if (options.readOnly) {
+            return errorResult('read_only_endpoint', 'Pulling custom tools onto Hub is blocked on read-only endpoints');
+          }
+          const sourceNodeId = typeof args['source_node_id'] === 'string' ? args['source_node_id'] : '';
+          const toolName = typeof args['tool_name'] === 'string' ? args['tool_name'] : '';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const actor = options.auditContext?.initiatorId ?? 'mcp_client';
+          const isPlatformCaller = !options.auditContext || isPrivilegedArtifactPrincipal(options.auditContext);
+          const rawAttach =
+            args['attach_to_workflow'] &&
+            typeof args['attach_to_workflow'] === 'object' &&
+            !Array.isArray(args['attach_to_workflow'])
+              ? (args['attach_to_workflow'] as Record<string, unknown>)
+              : null;
+          const result = await dispatcher.pullCustomToolFromNode({
+            sourceNodeId,
+            toolName,
+            overwriteLocal: args['overwrite_local'] !== false,
+            dryRun: args['dry_run'] === true,
+            ...(rawAttach && typeof rawAttach['workflow_id'] === 'string'
+              ? {
+                  attachToWorkflow: {
+                    workflowId: rawAttach['workflow_id'],
+                    baseVersion: typeof rawAttach['base_version'] === 'string' ? rawAttach['base_version'] : undefined,
+                    nextVersion: typeof rawAttach['next_version'] === 'string' ? rawAttach['next_version'] : undefined,
+                    pinSha256: rawAttach['pin_sha256'] !== false,
+                    publish: rawAttach['publish'] === true,
+                    allowBreakingUpgrade: rawAttach['allow_breaking_upgrade'] === true,
+                  },
+                }
+              : {}),
+            allowToolPull: isPlatformCaller,
             tenantId,
             actor,
           });

@@ -7,7 +7,7 @@
 ## English
 
 KestrelDock is a Cloud-Steered, Local-Docked & Federated Multi-Agent Control Plane (MCP Dispatcher).
-Package: `kestreldock` · Binaries: `kdk` / `kestreldock` · Version: `0.7.1` · Runtime dependencies: 5.
+Package: `kestreldock` · Binaries: `kdk` / `kestreldock` · Version: `0.8.0` · Runtime dependencies: 5.
 
 ### Getting Started
 
@@ -70,7 +70,7 @@ Package: `kestreldock` · Binaries: `kdk` / `kestreldock` · Version: `0.7.1` ·
 | --- | --- |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Local development workflow: build, test, security gates, and release scripts. |
 | [DEVELOPMENT.zh-CN.md](DEVELOPMENT.zh-CN.md) | 本地开发流程（中文）。 |
-| [KDK_DEVELOPMENT_ROADMAP.md](KDK_DEVELOPMENT_ROADMAP.md) | Canonical unified development roadmap (P0–P21): security, observability, Agent Fabric, Workflows, Bundles, and heterogeneous-node execution. |
+| [KDK_DEVELOPMENT_ROADMAP.md](KDK_DEVELOPMENT_ROADMAP.md) | Canonical unified development roadmap (P0–P24): security, observability, Agent Fabric, Workflows, Bundles, multi-key model pools, Windows parity, adaptive role-readiness placement, and federated tool collaboration. |
 | [PHASE0_BASELINE.md](PHASE0_BASELINE.md) | Phase 0 calibration & baseline measurements. |
 | [RELEASE_NOTES_v0.5.0.md](RELEASE_NOTES_v0.5.0.md) | Release notes for v0.5.0 (Agent Execution Fabric, Workflow Platform, User Backends & Fleet Hub). |
 | [RELEASE_NOTES_v0.4.0.md](RELEASE_NOTES_v0.4.0.md) | Release notes for v0.4.0. |
@@ -80,7 +80,7 @@ Package: `kestreldock` · Binaries: `kdk` / `kestreldock` · Version: `0.7.1` ·
 ## 中文
 
 KestrelDock 是一个 Cloud-Steered、Local-Docked 的跨节点多 Agent 控制平面（MCP Dispatcher）。
-包名：`kestreldock` · 二进制：`kdk` / `kestreldock` · 版本：`0.7.1` · 运行时依赖：5 个。
+包名：`kestreldock` · 二进制：`kdk` / `kestreldock` · 版本：`0.8.0` · 运行时依赖：5 个。
 
 ### Getting Started（快速开始）
 
@@ -143,7 +143,7 @@ KestrelDock 是一个 Cloud-Steered、Local-Docked 的跨节点多 Agent 控制�
 | --- | --- |
 | [DEVELOPMENT.zh-CN.md](DEVELOPMENT.zh-CN.md) | 本地开发流程：构建、测试、安全门禁与发布脚本（中文）。 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Local development workflow: build, test, lint, release scripts. |
-| [KDK_DEVELOPMENT_ROADMAP.md](KDK_DEVELOPMENT_ROADMAP.md) | 统一研发路线图（P0–P21）：安全、可观测性、Agent 执行层、工作流、便携包与异构算力节点执行。 |
+| [KDK_DEVELOPMENT_ROADMAP.md](KDK_DEVELOPMENT_ROADMAP.md) | 统一研发路线图（P0–P24）：安全、可观测性、Agent 执行层、工作流、便携包、多 Key 模型池、Windows 原生沙箱、自适应角色就绪调度与联邦工具双向协同。 |
 | [PHASE0_BASELINE.md](PHASE0_BASELINE.md) | Phase 0 基线测量。 |
 | [RELEASE_NOTES_v0.5.0.md](RELEASE_NOTES_v0.5.0.md) | v0.5.0 发布说明（Agent 执行层、工作流平台、用户模型后端与 Hub 集群控制面）。 |
 | [RELEASE_NOTES_v0.4.0.md](RELEASE_NOTES_v0.4.0.md) | v0.4.0 发布说明。 |
