@@ -7,7 +7,7 @@
 ## English
 
 KestrelDock is a Cloud-Steered, Local-Docked & Federated Multi-Agent Control Plane (MCP Dispatcher).
-Package: `kestreldock` · Binaries: `kdk` / `kestreldock` · Version: `0.8.1` · Runtime dependencies: 5.
+Package: `kestreldock` · Binaries: `kdk` / `kestreldock` · Version: `0.8.2` · Runtime dependencies: 5.
 
 ### Getting Started
 
@@ -80,7 +80,7 @@ Package: `kestreldock` · Binaries: `kdk` / `kestreldock` · Version: `0.8.1` ·
 ## 中文
 
 KestrelDock 是一个 Cloud-Steered、Local-Docked 的跨节点多 Agent 控制平面（MCP Dispatcher）。
-包名：`kestreldock` · 二进制：`kdk` / `kestreldock` · 版本：`0.8.1` · 运行时依赖：5 个。
+包名：`kestreldock` · 二进制：`kdk` / `kestreldock` · 版本：`0.8.2` · 运行时依赖：5 个。
 
 ### Getting Started（快速开始）
 

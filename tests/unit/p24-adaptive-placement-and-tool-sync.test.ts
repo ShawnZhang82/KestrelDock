@@ -255,8 +255,10 @@ describe('P24 Adaptive Role-Readiness Placement & Federated Tool Collaboration',
     assert.ok(hint && hint.includes('backend.summary.active_health'));
   });
 
-  it('P24.2a: custom_tool_get is read-tier, matches probe SHA-256, and refuses tools containing secrets', async () => {
+  it('P24.2a: custom_tool_get is read-tier, listed in tool_runner role allowlist, matches probe SHA-256, and refuses tools containing secrets', async () => {
     assert.equal(DETERMINISTIC_TOOL_PERMISSIONS['custom_tool_get'], 'read');
+    const toolRunnerYaml = fs.readFileSync(path.join(process.cwd(), 'roles', 'general', 'tool_runner', 'role.yaml'), 'utf8');
+    assert.match(toolRunnerYaml, /^\s*-\s*custom_tool_get\s*$/m);
     const dir = await mkTmp('kdk-p24-toolget-');
     const toolsDir = path.join(dir, 'tools');
     const store = new StateStore(path.join(dir, 'state.sqlite'), path.join(dir, 'runs'));

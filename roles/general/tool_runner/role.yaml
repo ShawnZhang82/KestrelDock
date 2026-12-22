@@ -1,5 +1,5 @@
 name: tool_runner
-description: "Universal zero-model local execution worker: filesystem (fs_list/read/find/write/edit/mkdir), terminal shell (shell_exec), environment probe (sys_info), repo/search/RAG, OOXML office, and reusable local custom tools (custom_tool_list/create/run/delete) directly confined to allowed workspaces."
+description: "Universal zero-model local execution worker: filesystem (fs_list/read/find/write/edit/mkdir), terminal shell (shell_exec), environment probe (sys_info), repo/search/RAG, OOXML office, and reusable local custom tools (custom_tool_list/get/create/run/delete) directly confined to allowed workspaces."
 enabled: true
 adapter: tool_worker
 capability: null
@@ -25,6 +25,7 @@ tools:
   - shell_exec
   - sys_info
   - custom_tool_list
+  - custom_tool_get
   - custom_tool_create
   - custom_tool_run
   - custom_tool_delete

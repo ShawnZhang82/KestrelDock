@@ -76,7 +76,7 @@ Optional flags: pass `--version vX.Y.Z` / `-Version vX.Y.Z` to pin a release, `-
 If Node.js 22.5+ is already installed, you can install any release tarball directly from [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases):
 
 ```bash
-npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.8.1/kestreldock-0.8.1.tgz
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.8.2/kestreldock-0.8.2.tgz
 ```
 
 ### 3. Install from Source
