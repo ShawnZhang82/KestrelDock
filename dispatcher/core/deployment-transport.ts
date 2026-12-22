@@ -60,7 +60,7 @@ export function resolveTrustedDeploymentTransportBinding(
 export type DeploymentTransportOperation =
   | { kind: 'preflight'; release_id: string; manifest_sha256: string }
   | { kind: 'stage_release'; release_id: string; artifact_ref: string; manifest_sha256: string }
-  | { kind: 'activate_release'; release_id: string; expected_commit: string }
+  | { kind: 'activate_release'; release_id: string; expected_commit: string; allow_downgrade?: boolean }
   | { kind: 'health_check'; release_id: string; expected_commit: string }
   | { kind: 'rollback'; release_id: string }
   | {

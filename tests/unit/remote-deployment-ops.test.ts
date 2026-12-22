@@ -59,11 +59,20 @@ async function createTestDispatcher(dir: string, tag: string): Promise<KestrelDo
   return d;
 }
 
-async function buildMockReleaseTarball(workDir: string, filename: string): Promise<{ tarballPath: string; sha256: string }> {
+async function buildMockReleaseTarball(
+  workDir: string,
+  filename: string,
+  options: { includeNodeModules?: boolean } = {},
+): Promise<{ tarballPath: string; sha256: string }> {
   const srcRoot = path.join(workDir, 'src-' + filename);
   const pkgDir = path.join(srcRoot, 'package', 'dist', 'dispatcher', 'cli');
   await fsp.mkdir(pkgDir, { recursive: true });
   await fsp.writeFile(path.join(pkgDir, 'index.js'), 'console.log("kdk mock release");\n', 'utf8');
+  if (options.includeNodeModules !== false) {
+    const depDir = path.join(srcRoot, 'package', 'node_modules', 'yaml');
+    await fsp.mkdir(depDir, { recursive: true });
+    await fsp.writeFile(path.join(depDir, 'package.json'), '{"name":"yaml","version":"2.7.1"}\n', 'utf8');
+  }
   const tarballPath = path.join(workDir, filename);
   await execFileAsync('tar', ['-czf', tarballPath, '-C', srcRoot, 'package']);
   const bytes = await fsp.readFile(tarballPath);
@@ -297,6 +306,24 @@ describe('P26.3 Remote KDK Agent Deployment Handler (POST /ops/deployment & prob
       },
     });
     assert.equal(badSha.status, 422);
+
+    // Archive missing bundled node_modules/ -> 422 missing_dependencies
+    const bare = await buildMockReleaseTarball(artifactDir, 'kestreldock-bare-0.9.4.tgz', { includeNodeModules: false });
+    const bareStage = await postDeploy({
+      schema_version: 1,
+      node_id: 'allen-laptop',
+      control_channel_id: 'federation:allen-laptop',
+      operation: {
+        kind: 'stage',
+        release_id: 'v0.9.4-bare',
+        artifact_ref: 'kestreldock-bare-0.9.4.tgz',
+        expected_sha256: bare.sha256,
+      },
+    });
+    assert.equal(bareStage.status, 422);
+    const bareJson = (await bareStage.json()) as { detail_code?: string };
+    assert.equal(bareJson.detail_code, 'missing_dependencies');
+    assert.equal(fs.existsSync(path.join(installRoot, 'releases', 'v0.9.4-bare')), false);
 
     // Same-version switch rejected -> 409
     const sameVer = await postDeploy({

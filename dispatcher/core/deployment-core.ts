@@ -171,6 +171,7 @@ export class DeploymentCore {
     options: {
       runId?: string;
       skipPreflight?: boolean;
+      allowDowngrade?: boolean;
       waitForPostActivate?: () => Promise<void>;
       allowReleaseIdHealthMatch?: boolean;
     } = {},
@@ -218,6 +219,7 @@ export class DeploymentCore {
         kind: 'activate_release',
         release_id: release.releaseId,
         expected_commit: release.artifact.gitCommit,
+        ...(options.allowDowngrade ? { allow_downgrade: true } : {}),
       });
       assertAccepted(activated, release.releaseId, 'activate_release');
       this.emit(audit, target, release, 'activate_succeeded', true);

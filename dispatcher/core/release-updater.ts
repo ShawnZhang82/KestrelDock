@@ -380,75 +380,6 @@ export function parseSha256SumsForAsset(checksumText: string, assetName: string)
   return null;
 }
 
-export function buildAgentUpgradeCommand(params: {
-  platform: UpgradeTargetPlatform;
-  tarballUrl: string;
-  expectedSha256: string;
-  targetVersion: string;
-}): string {
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(params.tarballUrl);
-  } catch {
-    throw new Error(`Invalid release tarball URL: '${params.tarballUrl}'`);
-  }
-  if (parsedUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsedUrl.hostname)) {
-    throw new Error(`Disallowed release tarball download origin: '${parsedUrl.origin}'`);
-  }
-  const sha = params.expectedSha256.trim().toLowerCase();
-  if (!SHA256_HEX_RE.test(sha)) {
-    throw new Error('Invalid expected SHA-256 checksum (must be 64 hex chars)');
-  }
-  const version = params.targetVersion.trim();
-  if (!SEMVER_RE.test(version)) {
-    throw new Error(`Invalid target version '${params.targetVersion}'`);
-  }
-  const safeUrl = parsedUrl.toString();
-
-  if (params.platform === 'windows') {
-    const psUrl = safeUrl.replaceAll("'", "''");
-    const psCmd = [
-      "$ErrorActionPreference='Stop'",
-      `$out=Join-Path $env:TEMP 'kestreldock-${version}.tgz'`,
-      'try {',
-      `  Invoke-WebRequest -Uri '${psUrl}' -OutFile $out -UseBasicParsing`,
-      '  $actual=(Get-FileHash -Path $out -Algorithm SHA256).Hash.ToLower()',
-      `  if ($actual -ne '${sha}') { throw ('SHA256 mismatch: expected ${sha}, got ' + $actual) }`,
-      '  cmd /c "npm install -g `"$out`" 2>&1"',
-      '  if ($LASTEXITCODE -ne 0) { throw ("npm install -g failed with exit code " + $LASTEXITCODE) }',
-      '  $npmRoot=(cmd /c "npm root -g").Trim()',
-      "  $pkgPath=Join-Path $npmRoot 'kestreldock\\package.json'",
-      '  if (-not (Test-Path -LiteralPath $pkgPath)) { throw ("Installed package.json not found at " + $pkgPath) }',
-      '  $installed=(Get-Content -LiteralPath $pkgPath -Raw | ConvertFrom-Json).version',
-      `  if ($installed -ne '${version}') { throw ('Installed version mismatch: expected ${version}, got ' + $installed) }`,
-      "  Write-Output ('UPGRADED_VERSION=' + $installed)",
-      '} finally {',
-      '  Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue',
-      '}',
-    ].join('; ');
-    return `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${psCmd.replaceAll('"', '\\"')}"`;
-  }
-
-  const shQuote = (v: string) => "'" + v.replaceAll("'", "'\"'\"'") + "'";
-  return [
-    'set -eu',
-    `TMP_TGZ="$(mktemp /tmp/kestreldock-${version}-XXXXXX.tgz)"`,
-    'trap \'rm -f "$TMP_TGZ"\' EXIT',
-    `curl -fsSL ${shQuote(safeUrl)} -o "$TMP_TGZ"`,
-    'if command -v sha256sum >/dev/null 2>&1; then',
-    '  ACTUAL="$(sha256sum "$TMP_TGZ" | awk \'{print tolower($1)}\')"',
-    'else',
-    '  ACTUAL="$(shasum -a 256 "$TMP_TGZ" | awk \'{print tolower($1)}\')"',
-    'fi',
-    `if [ "$ACTUAL" != ${shQuote(sha)} ]; then echo "SHA256 mismatch: expected ${sha}, got $ACTUAL" >&2; exit 1; fi`,
-    'npm install -g "$TMP_TGZ"',
-    'NPM_ROOT="$(npm root -g)"',
-    'INSTALLED="$(node -p "require(process.argv[1]).version" "$NPM_ROOT/kestreldock/package.json")"',
-    `if [ "$INSTALLED" != ${shQuote(version)} ]; then echo "Installed version mismatch: expected ${version}, got $INSTALLED" >&2; exit 1; fi`,
-    'echo "UPGRADED_VERSION=$INSTALLED"',
-  ].join('\n');
-}
-
 export function buildOnlineUpgradePlan(params: {
   scope: 'nodes' | 'hub' | 'all';
   targetTag?: string | null;
@@ -599,7 +530,8 @@ export async function verifyAndCacheReleaseTarball(params: {
   }
   const safeTag = path.basename(spec.targetTag.trim());
   const safeName = path.basename(spec.tarballName.trim());
-  if (!RELEASE_TAG_RE.test(safeTag) || !safeName.endsWith('.tgz') || safeName.includes('..')) {
+  const hasSupportedExt = safeName.endsWith('.tgz') || safeName.endsWith('.tar.gz');
+  if (!RELEASE_TAG_RE.test(safeTag) || !hasSupportedExt || safeName.includes('..')) {
     throw new Error(`Invalid release tarball cache key: '${spec.targetTag}/${spec.tarballName}'`);
   }
 
@@ -688,6 +620,7 @@ export class ReleaseUpgradeManager {
         arch?: string;
         tarballUrl: string;
         expectedSha256: string;
+        expectedCommit?: string;
         allowDowngrade?: boolean;
       }) => Promise<{ message: string }>;
       upgradeNodeViaDeploymentCore?: (params: {
@@ -698,8 +631,10 @@ export class ReleaseUpgradeManager {
         arch?: string;
         artifactRef: string;
         expectedSha256: string;
+        expectedCommit?: string;
         allowDowngrade?: boolean;
       }) => Promise<{ message: string }>;
+      canUseDeploymentCoreForSsh?: (nodeId: string) => boolean;
       fetchImpl?: typeof globalThis.fetch;
       githubRepo?: string;
     },
@@ -872,32 +807,120 @@ export class ReleaseUpgradeManager {
     }
   }
 
-  private async resolveNpmTarballForAgentUpgrade(
+  private async resolveDeployArchiveForAgentUpgrade(
     plan: UpgradePlanPreview,
     targetTag: string,
-    cached: { value: { tarballUrl: string; expectedSha256: string } | null },
-  ): Promise<{ tarballUrl: string; expectedSha256: string }> {
-    if (cached.value) return cached.value;
+    nodePlatform: UpgradeTargetPlatform,
+    nodeArch: 'x64' | 'arm64',
+    cache: Map<string, { tarballUrl: string; expectedSha256: string; expectedCommit: string; cachedPath: string }>,
+  ): Promise<{ tarballUrl: string; expectedSha256: string; expectedCommit: string; cachedPath: string }> {
+    const cacheKey = `${nodePlatform}-${nodeArch}`;
+    const cachedHit = cache.get(cacheKey);
+    if (cachedHit) return cachedHit;
+
     if (plan.release.latest_tag !== targetTag) {
       throw new Error(
         `Federation agent upgrade requires latest release metadata matching '${targetTag}' (latest='${plan.release.latest_tag ?? 'unknown'}').`,
       );
     }
-    const tarballAsset = plan.release.assets.find((a) => a.kind === 'npm_tarball');
-    const checksumAsset = plan.release.assets.find((a) => a.kind === 'checksum');
-    if (!tarballAsset) {
-      throw new Error(`Release '${targetTag}' does not publish an npm_tarball asset (.tgz).`);
+
+    const archiveAsset =
+      plan.release.assets.find(
+        (a) => a.kind === 'deploy_archive' && a.platform === nodePlatform && a.arch === nodeArch,
+      ) ??
+      plan.release.assets.find(
+        (a) => a.kind === 'deploy_archive' && a.platform === 'any' && a.arch === 'any',
+      );
+    if (!archiveAsset) {
+      throw new Error(
+        `Release '${targetTag}' does not publish a self-contained deploy archive (*-universal.tar.gz or ${nodePlatform}/${nodeArch}); refusing bare npm .tgz without bundled node_modules/.`,
+      );
     }
+
+    const manifestAsset = plan.release.assets.find((a) => a.name === `${archiveAsset.name}.manifest.json`);
+    if (!manifestAsset) {
+      throw new Error(
+        `Release '${targetTag}' is missing manifest '${archiveAsset.name}.manifest.json'; refusing unverified agent upgrade.`,
+      );
+    }
+
+    const checksumAsset = plan.release.assets.find((a) => a.kind === 'checksum');
     if (!checksumAsset) {
       throw new Error(`Release '${targetTag}' does not publish SHA256SUMS.txt; refusing unverified agent upgrade.`);
     }
-    const checksumText = await this.downloadReleaseText(checksumAsset.download_url);
-    const expectedSha256 = parseSha256SumsForAsset(checksumText, tarballAsset.name);
+
+    const [checksumText, manifestText] = await Promise.all([
+      this.downloadReleaseText(checksumAsset.download_url),
+      this.downloadReleaseText(manifestAsset.download_url),
+    ]);
+
+    const expectedSha256 = parseSha256SumsForAsset(checksumText, archiveAsset.name);
     if (!expectedSha256) {
-      throw new Error(`Checksum for '${tarballAsset.name}' not found in ${checksumAsset.name}.`);
+      throw new Error(`Checksum for '${archiveAsset.name}' not found in ${checksumAsset.name}.`);
     }
-    const resolved = { tarballUrl: tarballAsset.download_url, expectedSha256 };
-    cached.value = resolved;
+
+    let manifest: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(manifestText) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Manifest is not a JSON object');
+      }
+      manifest = parsed as Record<string, unknown>;
+    } catch (err) {
+      throw new Error(
+        `Invalid manifest JSON for '${archiveAsset.name}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    const targetVersion = plan.target_version ?? normalizeSemver(targetTag);
+    if (manifest['package'] !== 'kestreldock') {
+      throw new Error(`Unexpected manifest package '${String(manifest['package'])}' for '${archiveAsset.name}'.`);
+    }
+    if (manifest['version'] !== targetVersion) {
+      throw new Error(
+        `Manifest version mismatch for '${archiveAsset.name}': expected '${targetVersion}', got '${String(manifest['version'])}'.`,
+      );
+    }
+    if (manifest['deployable'] === false) {
+      throw new Error(`Release manifest for '${archiveAsset.name}' is marked deployable=false.`);
+    }
+    const manifestSha = typeof manifest['sha256'] === 'string' ? manifest['sha256'].trim().toLowerCase() : '';
+    if (!SHA256_HEX_RE.test(manifestSha) || manifestSha !== expectedSha256) {
+      throw new Error(
+        `Manifest SHA-256 mismatch against ${checksumAsset.name} for '${archiveAsset.name}'.`,
+      );
+    }
+    const gitCommit = typeof manifest['gitCommit'] === 'string' ? manifest['gitCommit'].trim() : '';
+    if (!/^[a-f0-9]{7,64}$/i.test(gitCommit)) {
+      throw new Error(`Invalid gitCommit '${gitCommit}' in manifest '${manifestAsset.name}'.`);
+    }
+
+    const cachedArtifact = await verifyAndCacheReleaseTarball({
+      spec: {
+        releaseId: targetTag,
+        targetTag,
+        targetVersion,
+        tarballName: archiveAsset.name,
+        tarballUrl: archiveAsset.download_url,
+        expectedSha256,
+      },
+      cacheRootDir: path.join(this.deps.userDataDir, 'release-cache'),
+      fetchImpl: this.deps.fetchImpl,
+    });
+    this.pushLog(
+      `${cachedArtifact.fromCache ? 'Reused verified cached' : 'Downloaded and cached verified'} release archive ${archiveAsset.name} (commit=${gitCommit.slice(0, 12)})`,
+    );
+
+    const resolved = {
+      tarballUrl: archiveAsset.download_url,
+      expectedSha256,
+      expectedCommit: gitCommit,
+      cachedPath: cachedArtifact.cachedPath,
+    };
+    cache.set(cacheKey, resolved);
+    if (archiveAsset.platform === 'any' && archiveAsset.arch === 'any') {
+      cache.set('any-any', resolved);
+    }
     return resolved;
   }
 
@@ -982,7 +1005,10 @@ export class ReleaseUpgradeManager {
       if ((scope === 'nodes' || scope === 'all') && eligibleNodes.length > 0) {
         this.status.current_step = 'preparing_release_artifact';
         const artifactCache = new Map<string, { artifactPath: string; manifestPath: string }>();
-        const agentTarballCache: { value: { tarballUrl: string; expectedSha256: string } | null } = { value: null };
+        const agentArchiveCache = new Map<
+          string,
+          { tarballUrl: string; expectedSha256: string; expectedCommit: string; cachedPath: string }
+        >();
         const profilesPath = path.join(path.dirname(this.deps.nodesFilePath), 'deployment-profiles.yaml');
         for (const node of eligibleNodes) {
           const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
@@ -1000,19 +1026,23 @@ export class ReleaseUpgradeManager {
                 throw new Error('Federation agent upgrade handler is not configured on this Hub.');
               }
               const agentPlatform: UpgradeTargetPlatform = normalizeAssetPlatform(node.platform) ?? 'linux';
-              const { tarballUrl, expectedSha256 } = await this.resolveNpmTarballForAgentUpgrade(
+              const agentArch = normalizeAssetArch(node.arch) ?? 'x64';
+              const { tarballUrl, expectedSha256, expectedCommit } = await this.resolveDeployArchiveForAgentUpgrade(
                 plan,
                 targetTag,
-                agentTarballCache,
+                agentPlatform,
+                agentArch,
+                agentArchiveCache,
               );
               const res = await this.deps.upgradeNodeViaFederation({
                 nodeId: node.node_id,
                 targetTag,
                 targetVersion: plan.target_version ?? normalizeSemver(targetTag),
                 platform: agentPlatform,
-                arch: normalizeAssetArch(node.arch) ?? 'x64',
+                arch: agentArch,
                 tarballUrl,
                 expectedSha256,
+                expectedCommit,
                 allowDowngrade: opts.force,
               });
               if (entry) {
@@ -1028,20 +1058,25 @@ export class ReleaseUpgradeManager {
             if (rawPlatform === 'windows') {
               throw new Error(`SSH release push does not support Windows node '${node.node_id}'; use federation_agent.`);
             }
-            if (this.deps.upgradeNodeViaDeploymentCore) {
-              const { tarballUrl, expectedSha256 } = await this.resolveNpmTarballForAgentUpgrade(
+            const nodePlatform: 'linux' | 'macos' = rawPlatform ?? 'linux';
+            const nodeArch = normalizeAssetArch(node.arch) ?? 'x64';
+            if (this.deps.upgradeNodeViaDeploymentCore && this.deps.canUseDeploymentCoreForSsh?.(node.node_id) === true) {
+              const { tarballUrl, expectedSha256, expectedCommit } = await this.resolveDeployArchiveForAgentUpgrade(
                 plan,
                 targetTag,
-                agentTarballCache,
+                nodePlatform,
+                nodeArch,
+                agentArchiveCache,
               );
               const res = await this.deps.upgradeNodeViaDeploymentCore({
                 nodeId: node.node_id,
                 targetTag,
                 targetVersion: plan.target_version ?? normalizeSemver(targetTag),
-                platform: rawPlatform ?? 'linux',
-                arch: normalizeAssetArch(node.arch) ?? 'x64',
+                platform: nodePlatform,
+                arch: nodeArch,
                 artifactRef: tarballUrl,
                 expectedSha256,
+                expectedCommit,
                 allowDowngrade: opts.force,
               });
               if (entry) {
@@ -1056,8 +1091,6 @@ export class ReleaseUpgradeManager {
               tempArtifactDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-upgrade-'));
               await fsp.chmod(tempArtifactDir, 0o700).catch(() => {});
             }
-            const nodePlatform: 'linux' | 'macos' = rawPlatform ?? 'linux';
-            const nodeArch = normalizeAssetArch(node.arch) ?? 'x64';
             const { artifactPath, manifestPath } = await this.resolveArtifactForTarget(
               plan,
               targetTag,
@@ -1075,6 +1108,7 @@ export class ReleaseUpgradeManager {
                 '--node', node.node_id,
                 '--registry', this.deps.nodesFilePath,
                 '--profiles', profilesPath,
+                ...(opts.force ? ['--force'] : []),
               ],
               { cwd: this.deps.projectRoot, timeout: 180_000 },
             );

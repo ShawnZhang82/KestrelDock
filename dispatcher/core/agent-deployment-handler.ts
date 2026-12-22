@@ -645,7 +645,8 @@ export class AgentDeploymentHandler {
 
     const stagingRoot = path.join(root, '.staging');
     const nonce = randomBytes(4).toString('hex');
-    const stagingArchive = path.join(stagingRoot, `${releaseId}.${nonce}.tgz`);
+    const archiveExt = artifactRef.toLowerCase().endsWith('.tar.gz') ? '.tar.gz' : '.tgz';
+    const stagingArchive = path.join(stagingRoot, `${releaseId}.${nonce}${archiveExt}`);
     const stagingExtractDir = path.join(stagingRoot, `${releaseId}.${nonce}.extract`);
 
     try {
@@ -677,6 +678,24 @@ export class AgentDeploymentHandler {
             error: 'invalid_release_artifact',
             message: 'Extracted release artifact is missing dist/dispatcher/cli/index.js.',
             detail_code: 'missing_entrypoint',
+          },
+        };
+      }
+
+      const stagedNodeModules = path.join(stagingExtractDir, 'node_modules');
+      let hasNodeModules = false;
+      try {
+        hasNodeModules = fs.statSync(stagedNodeModules).isDirectory();
+      } catch {
+        hasNodeModules = false;
+      }
+      if (!hasNodeModules) {
+        return {
+          statusCode: 422,
+          body: {
+            error: 'invalid_release_artifact',
+            message: 'Extracted release artifact is missing bundled node_modules/. Publish and deploy *-universal.tar.gz instead of a bare npm .tgz.',
+            detail_code: 'missing_dependencies',
           },
         };
       }

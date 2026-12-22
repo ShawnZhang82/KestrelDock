@@ -739,9 +739,11 @@ export class KestrelDockDispatcher {
         arch: params.arch,
         artifactRef: params.tarballUrl,
         expectedSha256: params.expectedSha256,
+        expectedCommit: params.expectedCommit,
         allowDowngrade: params.allowDowngrade,
       }),
       upgradeNodeViaDeploymentCore: (params) => this.upgradeRemoteNodeViaDeploymentCore(params),
+      canUseDeploymentCoreForSsh: (nodeId) => this.canUseDeploymentCoreForSsh(nodeId),
       fetchImpl: overrides.releaseFetchImpl,
       githubRepo: overrides.githubRepo,
     });
@@ -1231,6 +1233,20 @@ export class KestrelDockDispatcher {
     return this.releaseUpgrader.getStatus();
   }
 
+  private canUseDeploymentCoreForSsh(nodeId: string): boolean {
+    if (!this.deploymentProviders.some((p) => p.provider === 'ssh')) {
+      return false;
+    }
+    const registeredNodes = this.nodeFederation.listNodes();
+    const profilesPath = path.join(path.dirname(this.config.paths.nodesFile), 'deployment-profiles.yaml');
+    const profileStore = new DeploymentProfileStore(profilesPath);
+    const profile = profileStore.getProfile(nodeId, registeredNodes);
+    if (!profile) return false;
+    const hasHostKey = profile.secret_refs.some((ref) => ref.purpose === 'ssh_host_key');
+    const hasIdentity = profile.secret_refs.some((ref) => ref.purpose === 'ssh_identity');
+    return hasHostKey && hasIdentity;
+  }
+
   private async upgradeRemoteNodeViaDeploymentCore(params: {
     nodeId: string;
     targetTag: string;
@@ -1239,6 +1255,7 @@ export class KestrelDockDispatcher {
     arch?: string;
     artifactRef: string;
     expectedSha256: string;
+    expectedCommit?: string;
     allowDowngrade?: boolean;
   }): Promise<{ message: string }> {
     const registeredNodes = this.nodeFederation.listNodes();
@@ -1335,7 +1352,7 @@ export class KestrelDockDispatcher {
         manifestSha256: params.expectedSha256,
         artifact: {
           version: params.targetVersion,
-          gitCommit: params.expectedSha256.slice(0, 12),
+          gitCommit: params.expectedCommit ?? params.expectedSha256.slice(0, 12),
           platform: 'any',
           arch: 'any',
           sha256: params.expectedSha256,
@@ -1343,6 +1360,7 @@ export class KestrelDockDispatcher {
       },
       {
         runId: `upgrade_${params.nodeId}_${releaseId}`,
+        allowDowngrade: params.allowDowngrade === true,
         allowReleaseIdHealthMatch: true,
         waitForPostActivate: async () => {
           // Allow the remote node's graceful restart (500ms delay + watchdog respawn) to complete

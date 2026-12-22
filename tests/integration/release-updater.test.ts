@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -9,12 +10,12 @@ import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { getDefaultEditionProfile } from '../../dispatcher/core/edition-profile.js';
 import {
-  buildAgentUpgradeCommand,
   buildOnlineUpgradePlan,
   classifyReleaseAsset,
   compareSemver,
   parseSha256SumsForAsset,
   ReleaseUpgradeManager,
+  verifyAndCacheReleaseTarball,
 } from '../../dispatcher/core/release-updater.js';
 import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
@@ -351,7 +352,7 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
     assert.equal(manifest.arch, 'any');
   });
 
-  it('parses SHA256SUMS.txt safely and generates validated agent upgrade commands', () => {
+  it('parses SHA256SUMS.txt safely and validates verifyAndCacheReleaseTarball origins and extensions', async () => {
     const validHash = 'd11a02f72abe1ac3fc54b8b9ea9c01d590e702cfcb4e373f028a46c45895f8c5';
     const otherHash = 'cae7479d0a13d6af7f0d5a7c2d14206f6f5304b32c8ba430ed6b4d4e2d3d2d61';
     const sums = [
@@ -366,60 +367,63 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
     assert.equal(parseSha256SumsForAsset(sums, 'missing.tgz'), null);
     assert.equal(parseSha256SumsForAsset(sums, 'broken.tgz'), null);
 
-    const winCmd = buildAgentUpgradeCommand({
-      platform: 'windows',
-      tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
-      expectedSha256: validHash,
-      targetVersion: '0.9.1',
-    });
-    assert.ok(winCmd.includes('powershell -NoProfile -NonInteractive'));
-    assert.ok(winCmd.includes(validHash));
-    assert.ok(winCmd.includes('kestreldock-0.9.1.tgz'));
-    assert.ok(winCmd.includes("UPGRADED_VERSION="));
-
-    const unixCmd = buildAgentUpgradeCommand({
-      platform: 'linux',
-      tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
-      expectedSha256: validHash,
-      targetVersion: '0.9.1',
-    });
-    assert.ok(unixCmd.includes('sha256sum'));
-    assert.ok(unixCmd.includes('shasum -a 256'));
-    assert.ok(unixCmd.includes(validHash));
-    assert.ok(unixCmd.includes('npm install -g'));
-
-    assert.throws(() =>
-      buildAgentUpgradeCommand({
-        platform: 'windows',
-        tarballUrl: 'https://evil.example.com/kestreldock-0.9.1.tgz',
-        expectedSha256: validHash,
-        targetVersion: '0.9.1',
-      }),
-    );
-    assert.throws(() =>
-      buildAgentUpgradeCommand({
-        platform: 'linux',
-        tarballUrl: 'http://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
-        expectedSha256: validHash,
-        targetVersion: '0.9.1',
-      }),
-    );
-    assert.throws(() =>
-      buildAgentUpgradeCommand({
-        platform: 'linux',
-        tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
-        expectedSha256: 'abc123',
-        targetVersion: '0.9.1',
-      }),
-    );
-    assert.throws(() =>
-      buildAgentUpgradeCommand({
-        platform: 'linux',
-        tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
-        expectedSha256: validHash,
-        targetVersion: '0.9.1; rm -rf /',
-      }),
-    );
+    const cacheDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-cache-guard-'));
+    try {
+      await assert.rejects(() =>
+        verifyAndCacheReleaseTarball({
+          spec: {
+            releaseId: 'v0.9.1',
+            targetTag: 'v0.9.1',
+            targetVersion: '0.9.1',
+            tarballName: 'kestreldock-v0.9.1-universal.tar.gz',
+            tarballUrl: 'https://evil.example.com/kestreldock-v0.9.1-universal.tar.gz',
+            expectedSha256: validHash,
+          },
+          cacheRootDir: cacheDir,
+        }),
+      );
+      await assert.rejects(() =>
+        verifyAndCacheReleaseTarball({
+          spec: {
+            releaseId: 'v0.9.1',
+            targetTag: 'v0.9.1',
+            targetVersion: '0.9.1',
+            tarballName: 'kestreldock-v0.9.1-universal.tar.gz',
+            tarballUrl: 'http://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-v0.9.1-universal.tar.gz',
+            expectedSha256: validHash,
+          },
+          cacheRootDir: cacheDir,
+        }),
+      );
+      await assert.rejects(() =>
+        verifyAndCacheReleaseTarball({
+          spec: {
+            releaseId: 'v0.9.1',
+            targetTag: 'v0.9.1',
+            targetVersion: '0.9.1',
+            tarballName: 'kestreldock-v0.9.1-universal.tar.gz',
+            tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-v0.9.1-universal.tar.gz',
+            expectedSha256: 'abc123',
+          },
+          cacheRootDir: cacheDir,
+        }),
+      );
+      await assert.rejects(() =>
+        verifyAndCacheReleaseTarball({
+          spec: {
+            releaseId: 'v0.9.1',
+            targetTag: 'v0.9.1',
+            targetVersion: '0.9.1',
+            tarballName: 'kestreldock-v0.9.1-universal.zip',
+            tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-v0.9.1-universal.zip',
+            expectedSha256: validHash,
+          },
+          cacheRootDir: cacheDir,
+        }),
+      );
+    } finally {
+      await fsp.rm(cacheDir, { recursive: true, force: true });
+    }
   });
 
   it('defaults new online nodes to Hub-managed federation_agent upgrades while preserving SSH and opt-out rules', async () => {
@@ -562,7 +566,23 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
         makeProbe(registeredNodes[4]!, '0.9.0', 'darwin', 'arm64'),
       ];
 
-      const tarballSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const archiveBytes = Buffer.from('mock-universal-deploy-archive-bytes', 'utf8');
+      const archiveName = 'kestreldock-v0.9.1-universal.tar.gz';
+      const manifestName = `${archiveName}.manifest.json`;
+      const archiveUrl = `https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/${archiveName}`;
+      const manifestUrl = `https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/${manifestName}`;
+      const archiveSha = createHash('sha256').update(archiveBytes).digest('hex');
+      const releaseCommit = 'abcdef1234567890abcdef1234567890abcdef12';
+      const manifestJson = JSON.stringify({
+        schemaVersion: 1,
+        package: 'kestreldock',
+        version: '0.9.1',
+        gitCommit: releaseCommit,
+        dirty: false,
+        deployable: true,
+        sha256: archiveSha,
+        target: { platform: 'any', arch: 'any' },
+      });
       const release = {
         checked_at: new Date().toISOString(),
         repo: 'ShawnZhang82/KestrelDock',
@@ -576,12 +596,20 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
         release_notes: null,
         assets: [
           {
-            name: 'kestreldock-0.9.1.tgz',
-            size: 1_900_000,
-            download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
-            platform: null,
-            arch: null,
-            kind: 'npm_tarball' as const,
+            name: archiveName,
+            size: archiveBytes.byteLength,
+            download_url: archiveUrl,
+            platform: 'any' as const,
+            arch: 'any' as const,
+            kind: 'deploy_archive' as const,
+          },
+          {
+            name: manifestName,
+            size: Buffer.byteLength(manifestJson),
+            download_url: manifestUrl,
+            platform: 'any' as const,
+            arch: 'any' as const,
+            kind: 'deploy_manifest' as const,
           },
           {
             name: 'SHA256SUMS.txt',
@@ -625,8 +653,16 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
       assert.equal(byId.get('mac-m5')?.action, 'skip');
       assert.equal(byId.get('mac-m5')?.reason_code, 'deployment_disabled');
 
-      // Verify startUpgrade routes federation_agent nodes through upgradeNodeViaFederation with SHA-256 checksum
-      const called: Array<{ nodeId: string; platform: string; expectedSha256: string; tarballUrl: string }> = [];
+      // Verify startUpgrade routes federation_agent nodes through upgradeNodeViaFederation
+      // with SHA-256 + manifest-pinned universal deploy archive and real gitCommit
+      const called: Array<{
+        nodeId: string;
+        platform: string;
+        expectedSha256: string;
+        expectedCommit?: string;
+        tarballUrl: string;
+        allowDowngrade?: boolean;
+      }> = [];
       const manager = new ReleaseUpgradeManager({
         projectRoot: PROJECT_ROOT,
         nodesFilePath,
@@ -639,7 +675,9 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
             nodeId: p.nodeId,
             platform: p.platform,
             expectedSha256: p.expectedSha256,
+            expectedCommit: p.expectedCommit,
             tarballUrl: p.tarballUrl,
+            allowDowngrade: p.allowDowngrade,
           });
           return { message: `ok:${p.nodeId}` };
         },
@@ -653,9 +691,14 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
                 html_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.9.1',
                 assets: [
                   {
-                    name: 'kestreldock-0.9.1.tgz',
-                    size: 1_900_000,
-                    browser_download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+                    name: archiveName,
+                    size: archiveBytes.byteLength,
+                    browser_download_url: archiveUrl,
+                  },
+                  {
+                    name: manifestName,
+                    size: Buffer.byteLength(manifestJson),
+                    browser_download_url: manifestUrl,
                   },
                   {
                     name: 'SHA256SUMS.txt',
@@ -667,7 +710,16 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
               { status: 200, headers: { 'Content-Type': 'application/json' } },
             );
           }
-          return new Response(`${tarballSha}  kestreldock-0.9.1.tgz\n`, { status: 200 });
+          if (u.endsWith('.manifest.json')) {
+            return new Response(manifestJson, { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+          if (u.endsWith('SHA256SUMS.txt')) {
+            return new Response(`${archiveSha}  ${archiveName}\n`, { status: 200 });
+          }
+          if (u.endsWith('.tar.gz')) {
+            return new Response(new Uint8Array(archiveBytes), { status: 200 });
+          }
+          return new Response('not found', { status: 404 });
         }) as typeof globalThis.fetch,
       });
 
@@ -681,20 +733,27 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
         await new Promise((r) => setTimeout(r, 20));
       }
       const status = manager.getStatus();
-      assert.equal(status.state, 'succeeded');
+      assert.equal(status.state, 'succeeded', `Expected succeeded, got ${status.state}: ${JSON.stringify(status.node_results)}`);
       assert.equal(called.length, 2);
       assert.deepEqual(called[0], {
         nodeId: 'allen-laptop',
         platform: 'windows',
-        expectedSha256: tarballSha,
-        tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+        expectedSha256: archiveSha,
+        expectedCommit: releaseCommit,
+        tarballUrl: archiveUrl,
+        allowDowngrade: false,
       });
       assert.deepEqual(called[1], {
         nodeId: 'brand-new-node',
         platform: 'linux',
-        expectedSha256: tarballSha,
-        tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+        expectedSha256: archiveSha,
+        expectedCommit: releaseCommit,
+        tarballUrl: archiveUrl,
+        allowDowngrade: false,
       });
+      const cachedArchivePath = path.join(dir, 'release-cache', 'v0.9.1', archiveName);
+      const cachedBytes = await fsp.readFile(cachedArchivePath);
+      assert.equal(createHash('sha256').update(cachedBytes).digest('hex'), archiveSha);
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }
