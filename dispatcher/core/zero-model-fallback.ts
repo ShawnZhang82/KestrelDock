@@ -377,7 +377,8 @@ function buildSchemaCompatibleFallbackResult(
         verdict: 'comment',
         summary,
         findings: [],
-        checked_files: artifactNames,
+        // Run artifacts are attached separately; they are not workspace source files.
+        checked_files: [],
       };
     case 'ResearcherResult':
       return {
