@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { resolveExecutable } from '../adapters/pi-worker.js';
+import { sanitizeWorkerEnv } from '../platforms/generic.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
 import type {
@@ -292,6 +293,7 @@ export interface ExternalWorkerStatusView extends ExternalWorkerConfig {
   resolved_path: string | null;
   state: ExternalWorkerReadinessState;
   auth_hint?: string;
+  circuit_expires_at?: string;
 }
 
 export interface ExternalWorkerTestResult {
@@ -305,6 +307,10 @@ export interface ExternalWorkerTestResult {
   state?: ExternalWorkerReadinessState;
   authHint?: string;
   acp?: ExternalWorkerAcpProbeResult;
+  liveOk?: boolean;
+  liveOutputPreview?: string;
+  liveLatencyMs?: number;
+  circuitExpiresAt?: string;
   error?: string;
 }
 
@@ -943,6 +949,7 @@ export class WorkerRegistry {
             resolved_path: resolved,
             state: circuit.state,
             auth_hint: circuit.reason,
+            circuit_expires_at: new Date(circuit.expiresAtMs).toISOString(),
           };
         }
         const auth = this.evaluateWorkerAuth(w, resolved, options);
@@ -1352,5 +1359,140 @@ export class WorkerRegistry {
       authOk: true,
       state: 'ready',
     };
+  }
+
+  /**
+   * P25.4: On-demand L3 live smoke test (never run in background polling).
+   * Runs L1/L2 testWorker() first; only invokes a short single-turn prompt if L1/L2 passes.
+   */
+  public async liveSmokeTestWorker(
+    id: string,
+    options: { timeoutMs?: number; prompt?: string; env?: NodeJS.ProcessEnv } = {},
+  ): Promise<ExternalWorkerTestResult> {
+    const base = await this.testWorker(id);
+    if (!base.ok || !base.resolvedPath) {
+      return { ...base, liveOk: false };
+    }
+    const worker = this.getWorker(id);
+    if (!worker) {
+      return { ...base, ok: false, liveOk: false, error: `Unknown external worker '${id}'` };
+    }
+
+    const smokePrompt = (options.prompt ?? 'Reply with exactly: OK').trim();
+    const timeoutMs = Math.min(60_000, Math.max(2_000, options.timeoutMs ?? 20_000));
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-worker-live-'));
+    const outputFilePath = path.join(tmpDir, 'output.txt');
+    const usesOutputFile = worker.args.some((a) => a.includes('{output_file}'));
+    const expandedArgs = worker.args.map((arg) =>
+      arg
+        .replaceAll('{system_prompt}', 'Respond concisely.')
+        .replaceAll('{prompt}', smokePrompt)
+        .replaceAll('{workdir}', tmpDir)
+        .replaceAll('{model}', '')
+        .replaceAll('{output_file}', outputFilePath),
+    );
+
+    const envSource = options.env ?? process.env;
+    const customEnv: Record<string, string> = {};
+    if (worker.env) {
+      for (const [k, v] of Object.entries(worker.env)) {
+        customEnv[k] = interpolateEnvString(v, envSource);
+      }
+    }
+    const spawnEnv = sanitizeWorkerEnv(customEnv);
+    const start = Date.now();
+
+    try {
+      const outcome = await new Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
+        const child = spawn(base.resolvedPath!, expandedArgs, {
+          cwd: tmpDir,
+          env: spawnEnv,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        let timedOut = false;
+        const MAX_BUF = 256 * 1024;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          try { child.kill('SIGKILL'); } catch {}
+        }, timeoutMs);
+        timer.unref?.();
+
+        child.stdout?.on('data', (chunk: Buffer) => {
+          if (stdout.length < MAX_BUF) stdout += chunk.toString('utf8');
+        });
+        child.stderr?.on('data', (chunk: Buffer) => {
+          if (stderr.length < MAX_BUF) stderr += chunk.toString('utf8');
+        });
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          resolve({ exitCode: 1, stdout, stderr: err.message, timedOut });
+        });
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          resolve({ exitCode: code ?? 1, stdout, stderr, timedOut });
+        });
+
+        if (worker.prompt_mode === 'stdin') {
+          child.stdin?.write(smokePrompt, 'utf8');
+        }
+        child.stdin?.end();
+      });
+
+      const liveLatencyMs = Date.now() - start;
+      let outputText = outcome.stdout.trim();
+      if (usesOutputFile && fs.existsSync(outputFilePath)) {
+        outputText = (await fsp.readFile(outputFilePath, 'utf8')).trim() || outputText;
+      }
+
+      if (outcome.timedOut) {
+        return {
+          ...base,
+          ok: false,
+          liveOk: false,
+          liveLatencyMs,
+          error: `Live smoke test timed out after ${timeoutMs}ms`,
+        };
+      }
+
+      if (outcome.exitCode !== 0 || !outputText) {
+        const combined = `${outcome.stderr}\n${outcome.stdout}`;
+        const classified = classifyExternalWorkerFailure(combined);
+        if (classified) {
+          const tripped = this.recordRuntimeFailure(id, classified.state, classified.reason);
+          return {
+            ...base,
+            ok: false,
+            liveOk: false,
+            liveLatencyMs,
+            state: tripped.state,
+            authOk: classified.state !== 'auth_failed',
+            authHint: tripped.reason,
+            circuitExpiresAt: new Date(tripped.expiresAtMs).toISOString(),
+            error: outcome.stderr.trim().slice(0, 300) || classified.reason,
+          };
+        }
+        return {
+          ...base,
+          ok: false,
+          liveOk: false,
+          liveLatencyMs,
+          error: `Live smoke test failed (exit=${outcome.exitCode}): ${(outcome.stderr.trim() || outcome.stdout.trim() || 'empty output').slice(0, 300)}`,
+        };
+      }
+
+      this.recordRuntimeSuccess(id);
+      return {
+        ...base,
+        ok: true,
+        state: 'ready',
+        liveOk: true,
+        liveLatencyMs,
+        liveOutputPreview: outputText.slice(0, 200),
+      };
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }

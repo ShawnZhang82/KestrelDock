@@ -183,7 +183,7 @@ Commands:
       --network <policy>      allow_egress (default) | local_only
       --fallback-on-error     Opt-in: auto-fallback to built-in generic_agent on runtime error (idempotent roles only)
       --timeout <seconds>     Timeout ceiling in seconds (default: 300)
-    worker test <id>          Probe PATH availability, version, and env vars for a configured worker
+    worker test <id> [--live] Probe PATH, env, L2 auth/ACP handshake (add --live for single-turn smoke test)
     worker enable <id>        Enable an external CLI worker
     worker disable <id>       Disable an external CLI worker
     worker remove <id>        Remove an external CLI worker from ~/.kestreldock/workers.yaml
@@ -696,6 +696,7 @@ async function cmdWorker(
   const sub = positionals[0] ?? 'list';
   switch (sub) {
     case 'list': {
+      await dispatcher.workerRegistry.refreshWorkerAuth();
       const workers = dispatcher.workerRegistry.listWorkers();
       if (asJson) {
         console.log(JSON.stringify(workers, null, 2));
@@ -708,9 +709,18 @@ async function cmdWorker(
         return;
       }
       for (const w of workers) {
-        const avail = w.available ? `OK (${w.resolved_path})` : 'NOT FOUND (auto-fallback)';
+        const stateBadge = w.state.toUpperCase().padEnd(14);
+        const detail =
+          w.state === 'ready'
+            ? `${w.resolved_path}`
+            : [
+                w.auth_hint ?? w.state,
+                w.circuit_expires_at ? `cooldown until ${w.circuit_expires_at}` : null,
+              ]
+                .filter(Boolean)
+                .join(' | ');
         console.log(
-          `${w.id.padEnd(15)} [${w.enabled ? 'ON ' : 'OFF'}] ${w.command.padEnd(10)} ${w.network_policy.padEnd(12)} ${w.prompt_mode.padEnd(5)} ${w.output_mode.padEnd(11)} -> ${avail}`,
+          `${w.id.padEnd(15)} [${w.enabled ? 'ON ' : 'OFF'}] ${stateBadge} ${w.command.padEnd(10)} ${w.network_policy.padEnd(12)} -> ${detail}`,
         );
       }
       break;
@@ -784,15 +794,23 @@ async function cmdWorker(
     case 'test': {
       const id = positionals[1];
       if (!id) throw new Error('worker test requires <id>');
-      const res = await dispatcher.workerRegistry.testWorker(id);
+      const live = boolFlag(flags, 'live');
+      const res = live
+        ? await dispatcher.workerRegistry.liveSmokeTestWorker(id)
+        : await dispatcher.workerRegistry.testWorker(id);
       if (asJson) {
         console.log(JSON.stringify(res, null, 2));
       } else if (res.ok) {
-        console.log(
-          `Worker '${res.workerId}' OK -> ${res.resolvedPath} (${res.versionOutput ?? ''})`,
-        );
+        const parts = [
+          `Worker '${res.workerId}' [${(res.state ?? 'ready').toUpperCase()}] -> ${res.resolvedPath}`,
+          res.versionOutput ? `(${res.versionOutput})` : null,
+          res.acp?.defaultModel ? `model=${res.acp.defaultModel}` : null,
+          res.liveOk ? `live=OK (${res.liveLatencyMs}ms): ${res.liveOutputPreview}` : null,
+        ].filter(Boolean);
+        console.log(parts.join(' '));
       } else {
-        console.error(`Worker '${res.workerId}' NOT READY: ${res.error}`);
+        const stateLabel = res.state ? ` [${res.state.toUpperCase()}]` : '';
+        console.error(`Worker '${res.workerId}'${stateLabel} NOT READY: ${res.error ?? res.authHint ?? 'unknown error'}`);
       }
       if (!res.ok) process.exitCode = 1;
       break;

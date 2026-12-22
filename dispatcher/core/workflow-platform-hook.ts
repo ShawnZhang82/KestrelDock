@@ -184,6 +184,8 @@ export interface WorkflowStageDependencyDiffRecord {
   missingRoles?: string[];
   /** Non-dependency hard constraints (e.g. platform.os, gpu.present) that rejected this node. */
   incompatibleConstraints?: string[];
+  /** P25.4: Actionable readiness issues for external CLI workers or builtin adapters (e.g. auth_missing, auth_failed, quota_exceeded, degraded_fallback). */
+  workerIssues?: Array<{ worker: string; state: string; hint: string }>;
   /** P24.1: Advisory when legacy backend.summary.health failed while bound backends are ready. */
   backendSummaryHint?: string;
   suggestedRecipe?: string;

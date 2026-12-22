@@ -210,6 +210,7 @@ export interface WorkflowStageDependencyDiffV1 {
   missingInternetEgress: boolean;
   missingRoles?: string[];
   incompatibleConstraints?: string[];
+  workerIssues?: Array<{ worker: string; state: string; hint: string }>;
   backendSummaryHint?: string;
   suggestedRecipe?: string;
 }
@@ -1236,7 +1237,11 @@ export function resolveWorkflowPlacementV1(
       depsWithImplicit.hardRequirements.length > 0 ||
       Boolean(autoRoleReqs) ||
       effectiveReqs.hardRequirements.some(
-        (r) => r.key === 'backend.summary.health' || r.key.startsWith('worker.role.'),
+        (r) =>
+          r.key === 'backend.summary.health' ||
+          r.key.startsWith('worker.role.') ||
+          r.key.startsWith('worker.external.') ||
+          r.key.startsWith('worker.adapter.'),
       );
     if (shouldBuildDiff) {
       const diffByNode: Record<string, WorkflowStageDependencyDiffV1> = {};
@@ -1268,6 +1273,8 @@ export function resolveWorkflowPlacementV1(
         const missingPythonEnvs: string[] = [];
         const missingRoles: string[] = [];
         const incompatibleConstraints: string[] = [];
+        const workerIssues: Array<{ worker: string; state: string; hint: string }> = [];
+        const seenWorkerIssues = new Set<string>();
         let missingFonts = false;
         let missingInternetEgress = false;
         let backendSummaryHint: string | undefined;
@@ -1303,6 +1310,46 @@ export function resolveWorkflowPlacementV1(
             if (!missingRoles.includes(roleM[1])) missingRoles.push(roleM[1]);
             handled = true;
           }
+          const extM = /^worker\.external\.([a-z0-9_-]+)\.(?:available|state)$/.exec(k);
+          if (extM && extM[1]) {
+            const wId = extM[1];
+            if (!seenWorkerIssues.has(`ext:${wId}`)) {
+              seenWorkerIssues.add(`ext:${wId}`);
+              const stateFact = getSnapshotCapabilities(snap).find((f) => f.key === `worker.external.${wId}.state`);
+              const wState = typeof stateFact?.value === 'string' ? stateFact.value : 'unavailable';
+              const hint =
+                wState === 'auth_missing'
+                  ? `authenticate external worker '${wId}' (e.g. CLI login or API key env)`
+                  : wState === 'auth_failed'
+                    ? `re-authenticate or update API key for '${wId}' (circuit cooling down)`
+                    : wState === 'quota_exceeded'
+                      ? `external worker '${wId}' hit rate/quota limit (wait for cooldown or check billing)`
+                      : wState === 'binary_missing'
+                        ? `install executable for external worker '${wId}' on PATH`
+                        : wState === 'env_missing'
+                          ? `set required environment variables for external worker '${wId}'`
+                          : wState === 'disabled'
+                            ? `enable external worker '${wId}'`
+                            : `register and configure external worker '${wId}'`;
+              workerIssues.push({ worker: wId, state: wState, hint });
+            }
+            handled = true;
+          }
+          const adapterM = /^worker\.adapter\.([a-z0-9_-]+)\.(?:available|state)$/.exec(k);
+          if (adapterM && adapterM[1]) {
+            const aId = adapterM[1];
+            if (!seenWorkerIssues.has(`adapter:${aId}`)) {
+              seenWorkerIssues.add(`adapter:${aId}`);
+              const stateFact = getSnapshotCapabilities(snap).find((f) => f.key === `worker.adapter.${aId}.state`);
+              const aState = typeof stateFact?.value === 'string' ? stateFact.value : 'unavailable';
+              const hint =
+                aState === 'degraded_fallback'
+                  ? `install '${aId === 'pi_worker' ? 'pi' : aId}' CLI for native OS-sandboxed execution or allow generic_agent fallback`
+                  : `install or enable built-in adapter '${aId}'`;
+              workerIssues.push({ worker: `builtin:${aId}`, state: aState, hint });
+            }
+            handled = true;
+          }
           if (k === 'font.cjk.available') {
             missingFonts = true;
             handled = true;
@@ -1330,6 +1377,7 @@ export function resolveWorkflowPlacementV1(
           mismatchedCustomTools.length > 0 ||
           missingPythonEnvs.length > 0 ||
           missingRoles.length > 0 ||
+          workerIssues.length > 0 ||
           missingFonts ||
           missingInternetEgress ||
           Boolean(backendSummaryHint);
@@ -1340,6 +1388,9 @@ export function resolveWorkflowPlacementV1(
         if (hasGap) {
           const hints: string[] = [];
           if (missingRoles.length > 0) hints.push(`enable/bind ready roles: ${missingRoles.join(', ')}`);
+          if (workerIssues.length > 0) {
+            hints.push(`fix workers: ${workerIssues.map((wi) => `${wi.worker} (${wi.state}: ${wi.hint})`).join('; ')}`);
+          }
           if (missingBinaries.length > 0) hints.push(`install binaries: ${missingBinaries.join(', ')}`);
           if (missingPythonEnvs.length > 0) hints.push(`provision uv env: ${missingPythonEnvs.join(', ')}`);
           if (missingCustomTools.length > 0 || mismatchedCustomTools.length > 0) {
@@ -1366,6 +1417,7 @@ export function resolveWorkflowPlacementV1(
           missingFonts,
           missingInternetEgress,
           ...(missingRoles.length > 0 ? { missingRoles } : {}),
+          ...(workerIssues.length > 0 ? { workerIssues } : {}),
           ...(incompatibleConstraints.length > 0 ? { incompatibleConstraints } : {}),
           ...(backendSummaryHint ? { backendSummaryHint } : {}),
           ...(suggestedRecipe ? { suggestedRecipe } : {}),

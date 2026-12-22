@@ -7,6 +7,7 @@ import test from 'node:test';
 import { buildNodeWorkerHealthProfile } from '../../dispatcher/core/worker-health.js';
 import { buildNodeCapabilitySnapshotFromSources } from '../../dispatcher/core/node-capability-sources.js';
 import { validateNodeCapabilitySnapshotV1 } from '../../dispatcher/core/node-capabilities.js';
+import { resolveWorkflowPlacementV1 } from '../../dispatcher/pro/workflow-definition.js';
 import { classifyExternalWorkerFailure, WorkerRegistry } from '../../dispatcher/core/worker-registry.js';
 import { CliWorkerAdapter } from '../../dispatcher/adapters/cli-worker.js';
 import type { StateStore } from '../../dispatcher/core/state-store.js';
@@ -508,4 +509,142 @@ test('P25.3b: CliWorkerAdapter trips passive circuit breaker on 401/429, auto-re
     assert.equal(releasedCount, 3);
     delete process.env['MOCK_CLI_MODE'];
   });
+});
+
+test('P25.4a: liveSmokeTestWorker verifies single-turn output, trips circuit breaker on 401/429 with circuit_expires_at, and skips live spawn when L2 auth fails', async () => {
+  await withTempDir(async (dir) => {
+    const configPath = path.join(dir, 'workers.yaml');
+    const smokeCli = path.join(dir, 'smoke-cli.mjs');
+    fs.writeFileSync(
+      smokeCli,
+      [
+        "const mode = process.env.SMOKE_MODE || 'ok';",
+        "if (mode === '401') { console.error('401 Unauthorized: token expired'); process.exit(1); }",
+        "if (mode === '429') { console.error('429 Too Many Requests: insufficient_quota'); process.exit(1); }",
+        "console.log('OK');",
+      ].join("\n"),
+      'utf8',
+    );
+
+    const reg = new WorkerRegistry(configPath);
+    await reg.saveWorker({
+      id: 'smoke_ext',
+      title: 'Smoke Ext',
+      enabled: true,
+      command: process.execPath,
+      args: [smokeCli, '{prompt}'],
+      env: { SMOKE_MODE: '${SMOKE_MODE}' },
+    });
+
+    // 1. Live smoke success
+    process.env['SMOKE_MODE'] = 'ok';
+    const okRes = await reg.liveSmokeTestWorker('smoke_ext', { timeoutMs: 5000 });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.liveOk, true);
+    assert.equal(okRes.liveOutputPreview, 'OK');
+    assert.equal(okRes.state, 'ready');
+
+    // 2. Live smoke 429 trips circuit breaker and exposes circuit_expires_at in listWorkers
+    process.env['SMOKE_MODE'] = '429';
+    const quotaRes = await reg.liveSmokeTestWorker('smoke_ext', { timeoutMs: 5000 });
+    assert.equal(quotaRes.ok, false);
+    assert.equal(quotaRes.liveOk, false);
+    assert.equal(quotaRes.state, 'quota_exceeded');
+    assert.ok(quotaRes.circuitExpiresAt);
+    const rowAfterQuota = reg.listWorkers().find((w) => w.id === 'smoke_ext');
+    assert.equal(rowAfterQuota?.state, 'quota_exceeded');
+    assert.equal(rowAfterQuota?.available, false);
+    assert.ok(rowAfterQuota?.circuit_expires_at);
+
+    // 3. Live smoke 401 trips auth_failed
+    process.env['SMOKE_MODE'] = '401';
+    const authRes = await reg.liveSmokeTestWorker('smoke_ext', { timeoutMs: 5000 });
+    assert.equal(authRes.ok, false);
+    assert.equal(authRes.state, 'auth_failed');
+    assert.equal(authRes.authOk, false);
+    delete process.env['SMOKE_MODE'];
+  });
+});
+
+test('P25.4b: resolveWorkflowPlacementV1 surfaces workerIssues in dependencyDiff for auth_missing, quota_exceeded, and pi_worker degraded_fallback', () => {
+  const nowIso = '2026-12-22T06:00:00.000Z';
+  const nowMs = Date.parse(nowIso);
+  const makeHealth = (piAvail: boolean, kimiState: 'ready' | 'auth_missing' | 'quota_exceeded') =>
+    buildNodeWorkerHealthProfile({
+      backends: [{ backend: 'local_primary', driver: 'openai_compat', baseUrl: 'http://127.0.0.1:8000/v1', ok: true, latencyMs: 5, models: ['m'] }],
+      roles: [{ id: 'coding/writer', enabled: true, adapter: 'pi_worker', capability: 'coding_deep' }],
+      capabilityBindings: { coding_deep: { backend: 'local_primary' } },
+      builtinAdapters: { pi_worker: { available: piAvail, fallback_enabled: true, resolved_path: piAvail ? '/usr/bin/pi' : null } },
+      externalWorkers: [{ id: 'kimi_code', enabled: true, available: kimiState === 'ready', network_policy: 'allow_egress', state: kimiState }],
+      scheduler: { activeModel: 0, effectiveModelLimit: 2, activeTool: 0, activeToolLimit: 4, queuedTotal: 0, maxQueueSize: 16 },
+      sampledAt: nowIso,
+    });
+
+  const snapReady = buildNodeCapabilitySnapshotFromSources({
+    nodeId: 'node-ready', trustZone: 'private_lan', producerVersion: '0.8.2', probeVersion: '1.0.0',
+    sourceMode: 'local', workerHealth: makeHealth(true, 'ready'), collectedAt: nowIso,
+  });
+  const snapAuthMissing = buildNodeCapabilitySnapshotFromSources({
+    nodeId: 'node-auth', trustZone: 'private_lan', producerVersion: '0.8.2', probeVersion: '1.0.0',
+    sourceMode: 'local', workerHealth: makeHealth(false, 'auth_missing'), collectedAt: nowIso,
+  });
+  const snapQuota = buildNodeCapabilitySnapshotFromSources({
+    nodeId: 'node-quota', trustZone: 'private_lan', producerVersion: '0.8.2', probeVersion: '1.0.0',
+    sourceMode: 'local', workerHealth: makeHealth(true, 'quota_exceeded'), collectedAt: nowIso,
+  });
+
+  const res = resolveWorkflowPlacementV1(
+    {
+      schemaVersion: 1,
+      workflowId: 'p25-worker-diag',
+      name: 'P25 Worker Diagnostics',
+      description: 'P25.4 worker diagnostic test',
+      tags: ['p25'],
+      compatibility: { minKdkVersion: '0.8.0' },
+      owner: 'test',
+      failurePolicy: 'stop',
+      maxParallel: 1,
+      inputSchema: { fields: {} },
+      outputSchema: { fields: {} },
+      permissionRequirements: { maxTier: 'write', allowedTools: ['read'], requireHumanApprovalForWrites: false },
+      placement: { scope: 'fleet_portable', strategy: 'per_stage' },
+      nodes: [
+        {
+          id: 'stage_code',
+          kind: 'agent',
+          roleId: 'coding/writer',
+          dependsOn: [],
+          taskPrompt: 'Code',
+          requiredPermissionTier: 'write',
+          capabilityRequirements: {
+            schemaVersion: 1,
+            hardRequirements: [
+              { key: 'worker.external.kimi_code.available', operator: 'equals', value: true, unit: 'none', minimumEvidenceState: 'declared' },
+              { key: 'worker.adapter.pi_worker.state', operator: 'equals', value: 'ready', unit: 'none', minimumEvidenceState: 'declared' },
+            ],
+            softPreferences: [],
+          },
+        },
+      ],
+      edges: [],
+    },
+    [
+      { nodeId: 'node-ready', snapshot: snapReady },
+      { nodeId: 'node-auth', snapshot: snapAuthMissing },
+      { nodeId: 'node-quota', snapshot: snapQuota },
+    ],
+    nowMs,
+  );
+
+  assert.equal(res.ok, true);
+  const st = res.stages[0]!;
+  assert.deepEqual(st.eligibleNodeIds, ['node-ready']);
+  const authDiff = st.dependencyDiff?.['node-auth'];
+  assert.equal(authDiff?.status, 'missing_dependencies');
+  assert.ok(authDiff?.workerIssues?.some((w) => w.worker === 'kimi_code' && w.state === 'auth_missing'));
+  assert.ok(authDiff?.workerIssues?.some((w) => w.worker === 'builtin:pi_worker' && w.state === 'degraded_fallback'));
+  assert.ok(authDiff?.suggestedRecipe?.includes('kimi_code'));
+  const quotaDiff = st.dependencyDiff?.['node-quota'];
+  assert.equal(quotaDiff?.status, 'missing_dependencies');
+  assert.ok(quotaDiff?.workerIssues?.some((w) => w.worker === 'kimi_code' && w.state === 'quota_exceeded'));
 });

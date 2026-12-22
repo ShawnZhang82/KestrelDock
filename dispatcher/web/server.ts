@@ -2940,9 +2940,11 @@ export class KestrelDockWebServer {
 
       if (method === 'GET' && pathname === '/api/workers') {
         const st = await this.dispatcher.getStatus();
+        const piState = st.worker_health?.builtin_adapters?.pi_worker?.state
+          ?? (st.workerRuntimes.pi.available ? 'ready' : st.workerRuntimes.pi.fallbackEnabled ? 'degraded_fallback' : 'unavailable');
         sendJson(res, 200, {
           config_path: this.dispatcher.workerRegistry.configPath,
-          pi: st.workerRuntimes.pi,
+          pi: { ...st.workerRuntimes.pi, state: piState },
           workers: this.dispatcher.workerRegistry.listWorkers(),
           presets: this.dispatcher.workerRegistry.listPresets(),
         });
@@ -2953,7 +2955,11 @@ export class KestrelDockWebServer {
       if (method === 'POST' && workerTestMatch?.[1]) {
         const workerId = decodeURIComponent(workerTestMatch[1]);
         try {
-          const result = await this.dispatcher.workerRegistry.testWorker(workerId);
+          const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
+          const live = body['live'] === true || url.searchParams.get('live') === '1' || url.searchParams.get('live') === 'true';
+          const result = live
+            ? await this.dispatcher.workerRegistry.liveSmokeTestWorker(workerId)
+            : await this.dispatcher.workerRegistry.testWorker(workerId);
           sendJson(res, result.ok ? 200 : 400, result);
         } catch (err) {
           sendJson(res, 400, {
@@ -2992,6 +2998,12 @@ export class KestrelDockWebServer {
               prompt_mode: (body['prompt_mode'] as WorkerPromptMode) ?? 'arg',
               output_mode: (body['output_mode'] as WorkerOutputMode) ?? 'text',
               env: parseEnv(body['env']),
+              ...(body['auth_check'] && typeof body['auth_check'] === 'object' && !Array.isArray(body['auth_check'])
+                ? { auth_check: body['auth_check'] as import('../core/types.js').ExternalWorkerAuthCheckConfig }
+                : {}),
+              ...(typeof body['use_node_backend_proxy'] === 'boolean'
+                ? { use_node_backend_proxy: body['use_node_backend_proxy'] }
+                : {}),
               network_policy: (body['network_policy'] as McpNetworkPolicy) ?? 'allow_egress',
               use_os_sandbox: typeof body['use_os_sandbox'] === 'boolean' ? body['use_os_sandbox'] : false,
               fallback_to_builtin:

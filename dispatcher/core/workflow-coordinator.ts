@@ -185,6 +185,7 @@ export interface WorkflowNodeFleetReadinessEntry {
   mismatchedCustomTools: string[];
   missingBinaries: string[];
   missingRoles: string[];
+  workerIssues?: Array<{ worker: string; state: string; hint: string }>;
   missingPythonEnvs: string[];
   missingFonts: boolean;
   missingInternetEgress: boolean;
@@ -2563,6 +2564,7 @@ export class WorkflowPlatformCoordinator {
       const mismatchedCustomTools = new Set<string>();
       const missingBinaries = new Set<string>();
       const missingRoles = new Set<string>();
+      const workerIssuesMap = new Map<string, { worker: string; state: string; hint: string }>();
       const missingPythonEnvs = new Set<string>();
       const incompatibleConstraints = new Set<string>();
       const backendSummaryHints = new Set<string>();
@@ -2586,6 +2588,9 @@ export class WorkflowPlatformCoordinator {
           for (const t of diff.mismatchedCustomTools) mismatchedCustomTools.add(t);
           for (const b of diff.missingBinaries) missingBinaries.add(b);
           for (const r of diff.missingRoles ?? []) missingRoles.add(r);
+          for (const wi of diff.workerIssues ?? []) {
+            if (!workerIssuesMap.has(wi.worker)) workerIssuesMap.set(wi.worker, wi);
+          }
           for (const p of diff.missingPythonEnvs) missingPythonEnvs.add(p);
           for (const ic of diff.incompatibleConstraints ?? []) incompatibleConstraints.add(ic);
           if (diff.missingFonts) missingFonts = true;
@@ -2614,6 +2619,9 @@ export class WorkflowPlatformCoordinator {
         if (missingRoles.size > 0) {
           suggestedActions.push(`enable/bind ready roles on ${cand.nodeId}: ${[...missingRoles].sort().join(', ')}`);
         }
+        for (const wi of [...workerIssuesMap.values()].sort((a, b) => a.worker.localeCompare(b.worker))) {
+          suggestedActions.push(`fix worker '${wi.worker}' on ${cand.nodeId} (${wi.state}): ${wi.hint}`);
+        }
         if (missingBinaries.size > 0) {
           suggestedActions.push(`install binaries on ${cand.nodeId}: ${[...missingBinaries].sort().join(', ')}`);
         }
@@ -2640,6 +2648,9 @@ export class WorkflowPlatformCoordinator {
         mismatchedCustomTools: mismatchedCtList,
         missingBinaries: [...missingBinaries].sort(),
         missingRoles: [...missingRoles].sort(),
+        ...(workerIssuesMap.size > 0
+          ? { workerIssues: [...workerIssuesMap.values()].sort((a, b) => a.worker.localeCompare(b.worker)) }
+          : {}),
         missingPythonEnvs: [...missingPythonEnvs].sort(),
         missingFonts,
         missingInternetEgress,
