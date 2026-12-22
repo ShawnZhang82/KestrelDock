@@ -40,6 +40,7 @@ test('P20.3: AgentCapabilityProfile exposes allowed_workers, default_worker, and
       description: 'Test external worker',
       command: process.execPath,
       args: ['-e', 'console.log("ok")'],
+      env: { KIMI_API_KEY: 'test-kimi-key' },
       prompt_mode: 'arg',
       output_mode: 'text',
       network_policy: 'allow_egress',
@@ -193,6 +194,7 @@ test('P20.4: RoleManager bulk bind/unbind writes user overlay only and preserves
       description: 'Kimi CLI',
       command: process.execPath,
       args: ['-v'],
+      env: { KIMI_API_KEY: 'test-kimi-key' },
       prompt_mode: 'arg',
       output_mode: 'text',
       network_policy: 'allow_egress',
@@ -275,6 +277,7 @@ test('P20.4: POST /api/workers/:id/bind updates roles/groups and dashboard UI sc
         title: 'Kimi Code',
         command: process.execPath,
         args: ['-v'],
+        env: { KIMI_API_KEY: 'test-kimi-key' },
         network_policy: 'allow_egress',
       }),
     });
