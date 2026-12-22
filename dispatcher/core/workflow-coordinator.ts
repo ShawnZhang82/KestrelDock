@@ -176,6 +176,7 @@ export interface WorkflowReferencedCustomToolInfo {
 export interface WorkflowNodeFleetReadinessEntry {
   nodeId: string;
   isLocal: boolean;
+  online: boolean;
   eligibleStages: string[];
   blockedStages: string[];
   readyStageCount: number;
@@ -2034,6 +2035,7 @@ export class WorkflowPlatformCoordinator {
       initiator: 'system',
       initiatorId: `workflow:${run.workflowId}`,
       originNodeId: assignedNodeId,
+      ...((run.tenantId ?? null) === null ? { platformOperator: true } : {}),
     };
 
     try {
@@ -2041,11 +2043,11 @@ export class WorkflowPlatformCoordinator {
         const res = await this.deps.dispatchTask(
           {
             role: 'general/tool_runner',
-            ...(isLocal ? {} : { node: assignedNodeId }),
+            ...(isLocal ? {} : { target_node: assignedNodeId }),
             task: node.description ?? `Execute workflow tool stage '${node.id}' (${node.toolName})`,
             wait_seconds: Math.min(120, node.timeoutSeconds ?? 30),
             inputs: {
-              workspace,
+              ...(isLocal ? { workspace } : {}),
               tool: node.toolName,
               tool_args: { ...(node.toolArgs ?? {}), ...mappedInputs },
             },
@@ -2083,10 +2085,10 @@ export class WorkflowPlatformCoordinator {
           ...(node.agentId ? { agent_id: node.agentId } : {}),
           ...(binding?.agentVersion ? { agent_version: binding.agentVersion } : {}),
           ...(node.agentRequirements ? { agent_requirements: node.agentRequirements } : {}),
-          ...(isLocal ? {} : { node: assignedNodeId }),
+          ...(isLocal ? {} : { target_node: assignedNodeId }),
           task: `${node.taskPrompt ?? node.description ?? node.id}${promptSuffix}`,
           wait_seconds: Math.min(120, node.timeoutSeconds ?? 30),
-          inputs: { workspace },
+          inputs: isLocal ? { workspace } : {},
         },
         { auditContext },
       );
@@ -2562,9 +2564,11 @@ export class WorkflowPlatformCoordinator {
       const missingBinaries = new Set<string>();
       const missingRoles = new Set<string>();
       const missingPythonEnvs = new Set<string>();
+      const incompatibleConstraints = new Set<string>();
       const backendSummaryHints = new Set<string>();
       let missingFonts = false;
       let missingInternetEgress = false;
+      let nodeOffline = !cand.snapshot || Boolean(cand.unavailableReasonCode);
 
       for (const stage of placement.stages) {
         if (stage.eligibleNodeIds.includes(cand.nodeId)) {
@@ -2574,45 +2578,60 @@ export class WorkflowPlatformCoordinator {
         }
         const diff = stage.dependencyDiff?.[cand.nodeId];
         if (diff) {
+          if (diff.status === 'node_offline') {
+            nodeOffline = true;
+            continue;
+          }
           for (const t of diff.missingCustomTools) missingCustomTools.add(t);
           for (const t of diff.mismatchedCustomTools) mismatchedCustomTools.add(t);
           for (const b of diff.missingBinaries) missingBinaries.add(b);
           for (const r of diff.missingRoles ?? []) missingRoles.add(r);
           for (const p of diff.missingPythonEnvs) missingPythonEnvs.add(p);
+          for (const ic of diff.incompatibleConstraints ?? []) incompatibleConstraints.add(ic);
           if (diff.missingFonts) missingFonts = true;
           if (diff.missingInternetEgress) missingInternetEgress = true;
           if (diff.backendSummaryHint) backendSummaryHints.add(diff.backendSummaryHint);
         }
       }
 
-      const missingCtList = [...missingCustomTools].sort();
-      const mismatchedCtList = [...mismatchedCustomTools].sort();
-      const syncableTools = cand.nodeId === localNodeId
+      const missingCtList = nodeOffline ? [] : [...missingCustomTools].sort();
+      const mismatchedCtList = nodeOffline ? [] : [...mismatchedCustomTools].sort();
+      const syncableTools = nodeOffline || cand.nodeId === localNodeId
         ? []
         : [...new Set([...missingCtList, ...mismatchedCtList])]
             .filter((name) => localAvailableToolSet.has(name))
             .sort();
 
       const suggestedActions: string[] = [];
-      if (syncableTools.length > 0) {
-        suggestedActions.push(`sync-tools to ${cand.nodeId}: ${syncableTools.join(', ')}`);
-      }
-      if (missingRoles.size > 0) {
-        suggestedActions.push(`enable/bind ready roles on ${cand.nodeId}: ${[...missingRoles].sort().join(', ')}`);
-      }
-      if (missingBinaries.size > 0) {
-        suggestedActions.push(`install binaries on ${cand.nodeId}: ${[...missingBinaries].sort().join(', ')}`);
-      }
-      if (missingFonts) {
-        suggestedActions.push(`install CJK fonts on ${cand.nodeId}`);
-      }
-      if (backendSummaryHints.size > 0) {
-        suggestedActions.push('replace legacy backend.summary.health == "ready" with backend.summary.active_health or role readiness');
+      if (nodeOffline) {
+        suggestedActions.push(
+          `node ${cand.nodeId} is offline or unreachable (${cand.unavailableReasonCode ?? 'snapshot_unavailable'}); verify connectivity and kdk serve health`,
+        );
+      } else {
+        if (syncableTools.length > 0) {
+          suggestedActions.push(`sync-tools to ${cand.nodeId}: ${syncableTools.join(', ')}`);
+        }
+        if (missingRoles.size > 0) {
+          suggestedActions.push(`enable/bind ready roles on ${cand.nodeId}: ${[...missingRoles].sort().join(', ')}`);
+        }
+        if (missingBinaries.size > 0) {
+          suggestedActions.push(`install binaries on ${cand.nodeId}: ${[...missingBinaries].sort().join(', ')}`);
+        }
+        if (missingFonts) {
+          suggestedActions.push(`install CJK fonts on ${cand.nodeId}`);
+        }
+        if (incompatibleConstraints.size > 0) {
+          suggestedActions.push(`incompatible constraints on ${cand.nodeId}: ${[...incompatibleConstraints].sort().join(', ')}`);
+        }
+        if (backendSummaryHints.size > 0) {
+          suggestedActions.push('replace legacy backend.summary.health == "ready" with backend.summary.active_health or role readiness');
+        }
       }
 
       return {
         nodeId: cand.nodeId,
         isLocal: cand.nodeId === localNodeId,
+        online: !nodeOffline,
         eligibleStages,
         blockedStages,
         readyStageCount: eligibleStages.length,
@@ -2819,11 +2838,10 @@ export class WorkflowPlatformCoordinator {
           const res = await this.deps.dispatchTask(
             {
               role: 'general/tool_runner',
-              node: nodeId,
+              target_node: nodeId,
               task: `Sync custom workflow tool '${tool.name}' (${record.workflowId}@${record.version}) to '${nodeId}'`,
               wait_seconds: 60,
               inputs: {
-                workspace,
                 tool: 'custom_tool_create',
                 tool_args: {
                   name: tool.name,
@@ -2842,6 +2860,7 @@ export class WorkflowPlatformCoordinator {
                 initiator: 'system',
                 initiatorId: options.actor ?? 'workflow_tool_sync',
                 tenantId: options.tenantId ?? record.tenantId ?? null,
+                ...((options.tenantId ?? record.tenantId ?? null) === null ? { platformOperator: true } : {}),
               },
             },
           );
@@ -2976,11 +2995,10 @@ export class WorkflowPlatformCoordinator {
     const res = await this.deps.dispatchTask(
       {
         role: 'general/tool_runner',
-        node: sourceNodeId,
+        target_node: sourceNodeId,
         task: `Fetch custom tool '${cleanName}' from federated node '${sourceNodeId}'`,
         wait_seconds: 60,
         inputs: {
-          workspace,
           tool: 'custom_tool_get',
           tool_args: { name: cleanName },
         },
@@ -2991,6 +3009,7 @@ export class WorkflowPlatformCoordinator {
           initiator: 'system',
           initiatorId: input.actor ?? 'workflow_tool_pull',
           tenantId: input.tenantId ?? null,
+          ...((input.tenantId ?? null) === null ? { platformOperator: true } : {}),
         },
       },
     );

@@ -492,9 +492,10 @@ describe('P24 Adaptive Role-Readiness Placement & Federated Tool Collaboration',
     assert.equal(execSync.summary.skipped, 1);
     assert.equal(dispatched.length, 2);
     assert.deepEqual(
-      dispatched.map((d) => d['node']).sort(),
+      dispatched.map((d) => d['target_node']).sort(),
       ['mac-m5', 'tokyo-vps'],
     );
+    assert.ok(dispatched.every((d) => !('node' in d)));
     const eventsAfterSync = coordinator.getWorkflowCatalogEvents('collab.demo');
     assert.ok(eventsAfterSync.some((e) => e.action === 'tools_synced'));
 

@@ -173,7 +173,7 @@ export interface WorkflowValidationOutcome {
 }
 
 export interface WorkflowStageDependencyDiffRecord {
-  status: 'ready' | 'missing_dependencies';
+  status: 'ready' | 'missing_dependencies' | 'node_offline' | 'incompatible';
   missingBinaries: string[];
   missingCustomTools: string[];
   mismatchedCustomTools: string[];
@@ -182,6 +182,8 @@ export interface WorkflowStageDependencyDiffRecord {
   missingInternetEgress: boolean;
   /** P24.1: Role IDs whose readiness was missing/not ready on this node. */
   missingRoles?: string[];
+  /** Non-dependency hard constraints (e.g. platform.os, gpu.present) that rejected this node. */
+  incompatibleConstraints?: string[];
   /** P24.1: Advisory when legacy backend.summary.health failed while bound backends are ready. */
   backendSummaryHint?: string;
   suggestedRecipe?: string;

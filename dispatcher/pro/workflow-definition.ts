@@ -201,7 +201,7 @@ export interface WorkflowValidationResultV1 {
 }
 
 export interface WorkflowStageDependencyDiffV1 {
-  status: 'ready' | 'missing_dependencies';
+  status: 'ready' | 'missing_dependencies' | 'node_offline' | 'incompatible';
   missingBinaries: string[];
   missingCustomTools: string[];
   mismatchedCustomTools: string[];
@@ -209,6 +209,7 @@ export interface WorkflowStageDependencyDiffV1 {
   missingFonts: boolean;
   missingInternetEgress: boolean;
   missingRoles?: string[];
+  incompatibleConstraints?: string[];
   backendSummaryHint?: string;
   suggestedRecipe?: string;
 }
@@ -1240,11 +1241,33 @@ export function resolveWorkflowPlacementV1(
     if (shouldBuildDiff) {
       const diffByNode: Record<string, WorkflowStageDependencyDiffV1> = {};
       for (const cand of match.candidates) {
+        const snap = candidateSnapshotByNodeId.get(cand.nodeId);
+        const isNodeOffline =
+          !snap ||
+          cand.reasonCodes.includes('snapshot_unavailable') ||
+          cand.reasonCodes.includes('snapshot_invalid') ||
+          cand.unknownEvidence.some((u) => u.reasonCode === 'snapshot_invalid');
+
+        if (isNodeOffline) {
+          diffByNode[cand.nodeId] = {
+            status: 'node_offline',
+            missingBinaries: [],
+            missingCustomTools: [],
+            mismatchedCustomTools: [],
+            missingPythonEnvs: [],
+            missingFonts: false,
+            missingInternetEgress: false,
+            suggestedRecipe: 'node offline or capability snapshot unavailable; verify connectivity and kdk serve health',
+          };
+          continue;
+        }
+
         const missingBinaries: string[] = [];
         const missingCustomTools: string[] = [];
         const mismatchedCustomTools: string[] = [];
         const missingPythonEnvs: string[] = [];
         const missingRoles: string[] = [];
+        const incompatibleConstraints: string[] = [];
         let missingFonts = false;
         let missingInternetEgress = false;
         let backendSummaryHint: string | undefined;
@@ -1254,25 +1277,50 @@ export function resolveWorkflowPlacementV1(
           ...cand.unknownEvidence.map((u) => u.key),
         ];
         for (const k of failedKeys) {
+          let handled = false;
           const binM = /^binary\.([a-z0-9_-]+)\.available$/.exec(k);
-          if (binM && binM[1] && !missingBinaries.includes(binM[1])) missingBinaries.push(binM[1]);
+          if (binM && binM[1]) {
+            if (!missingBinaries.includes(binM[1])) missingBinaries.push(binM[1]);
+            handled = true;
+          }
           const ctAvail = /^tool\.custom\.([a-z0-9_-]+)\.available$/.exec(k);
-          if (ctAvail && ctAvail[1] && !missingCustomTools.includes(ctAvail[1])) missingCustomTools.push(ctAvail[1]);
+          if (ctAvail && ctAvail[1]) {
+            if (!missingCustomTools.includes(ctAvail[1])) missingCustomTools.push(ctAvail[1]);
+            handled = true;
+          }
           const ctSha = /^tool\.custom\.([a-z0-9_-]+)\.sha256$/.exec(k);
-          if (ctSha && ctSha[1] && !mismatchedCustomTools.includes(ctSha[1])) mismatchedCustomTools.push(ctSha[1]);
+          if (ctSha && ctSha[1]) {
+            if (!mismatchedCustomTools.includes(ctSha[1])) mismatchedCustomTools.push(ctSha[1]);
+            handled = true;
+          }
           const pyM = /^runtime\.python_env\.([a-z0-9_-]+)\.ready$/.exec(k);
-          if (pyM && pyM[1] && !missingPythonEnvs.includes(pyM[1])) missingPythonEnvs.push(pyM[1]);
+          if (pyM && pyM[1]) {
+            if (!missingPythonEnvs.includes(pyM[1])) missingPythonEnvs.push(pyM[1]);
+            handled = true;
+          }
           const roleM = /^worker\.role\.([a-z0-9_-]+)\.readiness$/.exec(k);
-          if (roleM && roleM[1] && !missingRoles.includes(roleM[1])) missingRoles.push(roleM[1]);
-          if (k === 'font.cjk.available') missingFonts = true;
-          if (k === 'network.egress.internet') missingInternetEgress = true;
+          if (roleM && roleM[1]) {
+            if (!missingRoles.includes(roleM[1])) missingRoles.push(roleM[1]);
+            handled = true;
+          }
+          if (k === 'font.cjk.available') {
+            missingFonts = true;
+            handled = true;
+          }
+          if (k === 'network.egress.internet') {
+            missingInternetEgress = true;
+            handled = true;
+          }
           if (k === 'backend.summary.health') {
-            const snap = candidateSnapshotByNodeId.get(cand.nodeId);
             const activeFact = getSnapshotCapabilities(snap).find((f) => f.key === 'backend.summary.active_health');
             if (activeFact?.value === 'ready') {
               backendSummaryHint =
                 "Node bound backends are ready (backend.summary.active_health == 'ready') while an unbound backend is offline; replace legacy backend.summary.health == 'ready' with backend.summary.active_health == 'ready' or rely on automatic role readiness.";
             }
+            handled = true;
+          }
+          if (!handled && !incompatibleConstraints.includes(k)) {
+            incompatibleConstraints.push(k);
           }
         }
 
@@ -1286,6 +1334,8 @@ export function resolveWorkflowPlacementV1(
           missingInternetEgress ||
           Boolean(backendSummaryHint);
 
+        const isIncompatible = !hasGap && (incompatibleConstraints.length > 0 || cand.status !== 'eligible');
+
         let suggestedRecipe: string | undefined;
         if (hasGap) {
           const hints: string[] = [];
@@ -1298,11 +1348,17 @@ export function resolveWorkflowPlacementV1(
           if (missingFonts) hints.push('install CJK fonts (fonts-noto-cjk)');
           if (missingInternetEgress) hints.push('enable outbound internet egress or use offline fallback');
           if (backendSummaryHint) hints.push('use backend.summary.active_health or role readiness instead of backend.summary.health');
+          if (incompatibleConstraints.length > 0) hints.push(`incompatible constraints: ${incompatibleConstraints.join(', ')}`);
           suggestedRecipe = hints.join(' | ');
+        } else if (isIncompatible) {
+          suggestedRecipe =
+            incompatibleConstraints.length > 0
+              ? `incompatible node capabilities: ${incompatibleConstraints.join(', ')}`
+              : 'node rejected by non-dependency hard requirements';
         }
 
         diffByNode[cand.nodeId] = {
-          status: hasGap ? 'missing_dependencies' : 'ready',
+          status: hasGap ? 'missing_dependencies' : isIncompatible ? 'incompatible' : 'ready',
           missingBinaries,
           missingCustomTools,
           mismatchedCustomTools,
@@ -1310,6 +1366,7 @@ export function resolveWorkflowPlacementV1(
           missingFonts,
           missingInternetEgress,
           ...(missingRoles.length > 0 ? { missingRoles } : {}),
+          ...(incompatibleConstraints.length > 0 ? { incompatibleConstraints } : {}),
           ...(backendSummaryHint ? { backendSummaryHint } : {}),
           ...(suggestedRecipe ? { suggestedRecipe } : {}),
         };
