@@ -76,7 +76,7 @@ irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/inst
 如果本机已安装 Node.js 22.5+，可直接从 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases) 一键安装预编译包：
 
 ```bash
-npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.0/kestreldock-0.9.0.tgz
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz
 ```
 
 ### 3. 从源码安装
