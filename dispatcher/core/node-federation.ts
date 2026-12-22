@@ -981,6 +981,170 @@ export class NodeFederationManager {
     return new URL(base.origin + cleanPath + '/federation/artifacts');
   }
 
+  private buildOpsRestartEndpointUrl(node: ComputeNodeConfig): URL {
+    const base = assertSafeNodeUrl(node.url, node.allow_private_http);
+    const cleanPath = base.pathname.replace(/\/mcp(\/ro)?\/?$/, '').replace(/\/+$/, '');
+    return new URL(base.origin + cleanPath + '/ops/restart');
+  }
+
+  /**
+   * Requests a graceful self-restart on a federated compute node via `POST /ops/restart`.
+   * The remote gateway returns 202 Accepted and exits with code 42 so its outer supervisor
+   * (Windows watchdog launcher, systemd, or launchd) respawns it without elevated privileges.
+   */
+  public async restartNode(
+    id: string,
+    options: {
+      reason?: string;
+      delayMs?: number;
+      timeoutMs?: number;
+      waitForOnline?: boolean;
+      waitTimeoutMs?: number;
+      pollIntervalMs?: number;
+    } = {},
+  ): Promise<{
+    node_id: string;
+    accepted: boolean;
+    already_scheduled: boolean;
+    remote_pid: number | null;
+    new_pid: number | null;
+    pid_changed: boolean | null;
+    exit_code: number;
+    delay_ms: number;
+    waited: boolean;
+    online_after_restart: boolean | null;
+    latency_ms: number;
+    message: string;
+  }> {
+    assertValidNodeId(id);
+    const node = this.getNode(id);
+    if (!node) throw new Error(`Unknown compute node '${id}'`);
+    if (node.readonly_only) {
+      throw new Error(`Cannot restart read-only compute node '${id}'`);
+    }
+
+    const startedAt = Date.now();
+    const url = this.buildOpsRestartEndpointUrl(node);
+    const headers: Record<string, string> = {
+      ...this.resolveAuthHeaders(node, 1),
+      'Content-Type': 'application/json',
+    };
+
+    const payload: Record<string, unknown> = {};
+    if (options.reason && options.reason.trim()) payload['reason'] = options.reason.trim();
+    if (typeof options.delayMs === 'number' && Number.isFinite(options.delayMs)) {
+      payload['delay_ms'] = Math.round(options.delayMs);
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 10_000);
+    let parsed: Record<string, unknown> = {};
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      const text = await readBoundedResponseText(res, 32 * 1024).catch(() => '');
+      if (!res.ok) {
+        if (res.status === 404) {
+          throw new Error(
+            `Node '${id}' returned HTTP 404 for /ops/restart (remote KestrelDock version may not support remote graceful restart yet).`,
+          );
+        }
+        if (res.status === 403) {
+          throw new Error(
+            `Node '${id}' rejected restart (HTTP 403): platform operator write token required. ${text.slice(0, 200)}`.trim(),
+          );
+        }
+        throw new Error(`Node '${id}' restart failed (HTTP ${res.status}): ${text.slice(0, 200)}`.trim());
+      }
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    this.probeCache.delete(id);
+    const remotePid = typeof parsed['pid'] === 'number' ? parsed['pid'] : null;
+    const exitCode = typeof parsed['exit_code'] === 'number' ? parsed['exit_code'] : 42;
+    const delayMs = typeof parsed['delay_ms'] === 'number' ? parsed['delay_ms'] : (options.delayMs ?? 500);
+    const alreadyScheduled = parsed['already_scheduled'] === true;
+    const waitForOnline = options.waitForOnline !== false;
+
+    if (!waitForOnline) {
+      return {
+        node_id: id,
+        accepted: true,
+        already_scheduled: alreadyScheduled,
+        remote_pid: remotePid,
+        new_pid: null,
+        pid_changed: null,
+        exit_code: exitCode,
+        delay_ms: delayMs,
+        waited: false,
+        online_after_restart: null,
+        latency_ms: Date.now() - startedAt,
+        message: `Restart accepted by '${id}' (exit_code=${exitCode}, delay_ms=${delayMs}).`,
+      };
+    }
+
+    const waitTimeoutMs = Math.max(2000, options.waitTimeoutMs ?? 30_000);
+    const pollIntervalMs = Math.max(200, options.pollIntervalMs ?? 1000);
+    const initialSleepMs = Math.min(waitTimeoutMs, Math.max(delayMs + 800, 1200));
+    await new Promise((r) => setTimeout(r, initialSleepMs));
+
+    const deadline = Date.now() + Math.max(0, waitTimeoutMs - initialSleepMs);
+    let sawOffline = false;
+    let onlineAfterRestart = false;
+    let newPid: number | null = null;
+
+    while (Date.now() <= deadline) {
+      const probe = await this.probeNode(id, {
+        forceRefresh: true,
+        timeoutMs: Math.min(3000, Math.max(1000, deadline - Date.now() + 500)),
+      });
+      if (probe.online && probe.info) {
+        const candidatePid =
+          typeof probe.info.worker_health?.process?.pid === 'number'
+            ? probe.info.worker_health.process.pid
+            : null;
+        if (remotePid === null || candidatePid === null || candidatePid !== remotePid || sawOffline) {
+          onlineAfterRestart = true;
+          newPid = candidatePid;
+          break;
+        }
+      } else {
+        sawOffline = true;
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise((r) => setTimeout(r, Math.min(pollIntervalMs, Math.max(50, deadline - Date.now()))));
+    }
+
+    const pidChanged =
+      remotePid !== null && newPid !== null ? newPid !== remotePid : null;
+    return {
+      node_id: id,
+      accepted: true,
+      already_scheduled: alreadyScheduled,
+      remote_pid: remotePid,
+      new_pid: newPid,
+      pid_changed: pidChanged,
+      exit_code: exitCode,
+      delay_ms: delayMs,
+      waited: true,
+      online_after_restart: onlineAfterRestart,
+      latency_ms: Date.now() - startedAt,
+      message: onlineAfterRestart
+        ? `Node '${id}' restarted and is back ONLINE${remotePid !== null && newPid !== null ? ` (pid ${remotePid} -> ${newPid})` : ''}.`
+        : `Node '${id}' accepted restart, but did not return online within ${Math.round(waitTimeoutMs / 1000)}s.`,
+    };
+  }
+
   /**
    * Opens a binary Artifact stream from a registered Worker using the node's
    * existing federation credential. The request token is separately HMAC

@@ -151,6 +151,10 @@ describe('P13.8 Windows Scheduled Task deployment adapter', () => {
     assert.ok(launcher.includes('D:\\Program Files\\nodejs\\node.exe'));
     assert.ok(launcher.includes('--host\', \'100.84.233.90'));
     assert.ok(launcher.includes('kdk-serve.log'));
+    assert.ok(launcher.includes('Wait-PortFree'));
+    assert.ok(launcher.includes('.stop-serve'));
+    assert.ok(launcher.includes('$code -eq 42'));
+    assert.ok(launcher.includes('[kdk-watchdog]'));
 
     // Rejects mismatched Linux artifact
     assert.throws(

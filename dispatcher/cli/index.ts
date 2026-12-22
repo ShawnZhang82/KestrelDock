@@ -145,6 +145,7 @@ Commands:
     node test <id>            Probe remote node health, auth, latency, capabilities, and enabled roles
     node enable <id>          Enable a federated compute node
     node disable <id>         Disable a federated compute node
+    node restart <id>         Gracefully restart a remote compute node via POST /ops/restart ([--reason "..."] [--no-wait] [--wait-timeout <sec>])
     node remove <id>          Remove a federated compute node
   status                      Show profile, backend health, memory pressure, and task counts
   roles [--group <id>]        List registered roles grouped by domain (alias for \`role list\`)
@@ -977,6 +978,36 @@ async function cmdNode(
       );
       break;
     }
+    case 'restart': {
+      const id = positionals[1];
+      if (!id) throw new Error('node restart requires <id>');
+      const reason = strFlag(flags, 'reason');
+      const delayRaw = strFlag(flags, 'delay-ms');
+      const delayMs =
+        delayRaw !== undefined && Number.isFinite(Number(delayRaw)) ? Number(delayRaw) : undefined;
+      const waitTimeoutRaw = strFlag(flags, 'wait-timeout');
+      const waitTimeoutMs =
+        waitTimeoutRaw !== undefined && Number.isFinite(Number(waitTimeoutRaw))
+          ? Math.max(2, Number(waitTimeoutRaw)) * 1000
+          : undefined;
+      const waitForOnline = !boolFlag(flags, 'no-wait');
+      const res = await dispatcher.nodeFederation.restartNode(id, {
+        ...(reason ? { reason } : {}),
+        ...(delayMs !== undefined ? { delayMs } : {}),
+        waitForOnline,
+        ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        const prefix = res.waited && res.online_after_restart === false ? '[WARN]' : '[OK]';
+        console.log(`${prefix} ${res.message}`);
+      }
+      if (res.waited && res.online_after_restart === false) {
+        process.exitCode = 1;
+      }
+      break;
+    }
     case 'remove':
     case 'delete': {
       const id = positionals[1];
@@ -1313,6 +1344,7 @@ async function main(): Promise<void> {
     const readOnlyOnly = boolFlag(parsed.flags, 'read-only') || boolFlag(parsed.flags, 'readonly');
     const token = strFlag(parsed.flags, 'token');
 
+    let stopServe: ((exitCode?: number) => Promise<void>) | null = null;
     const remote = new KestrelDockRemoteServer(dispatcher, {
       host,
       port,
@@ -1321,6 +1353,16 @@ async function main(): Promise<void> {
       allowedWorkspaces,
       readOnlyOnly,
       token,
+      onRestartRequested: async (meta) => {
+        console.log(
+          `[kestreldock] Graceful restart requested by '${meta.requestedBy}'${meta.reason ? ` (${meta.reason})` : ''}; exiting with code ${meta.exitCode}...`,
+        );
+        if (stopServe) {
+          await stopServe(meta.exitCode);
+        } else {
+          process.exit(meta.exitCode);
+        }
+      },
     });
     const info = await remote.start();
     console.log(`KestrelDock Remote MCP Gateway listening at ${info.url}`);
@@ -1335,11 +1377,27 @@ async function main(): Promise<void> {
     console.log(`  Tip: run \`kdk client create\` (OAuth Client ID/Secret), \`kdk pair\` (2-min code), or \`kdk token\`.`);
 
     await new Promise<void>((resolve) => {
-      const stop = async () => {
-        await remote.close();
-        dispatcher.shutdown();
-        resolve();
+      let stopping = false;
+      const stop = async (exitCode?: number) => {
+        if (stopping) return;
+        stopping = true;
+        const forceExitTimer =
+          typeof exitCode === 'number'
+            ? setTimeout(() => process.exit(exitCode), 5000)
+            : null;
+        forceExitTimer?.unref();
+        try {
+          await remote.close();
+          dispatcher.shutdown();
+        } finally {
+          if (forceExitTimer) clearTimeout(forceExitTimer);
+          if (typeof exitCode === 'number') {
+            process.exitCode = exitCode;
+          }
+          resolve();
+        }
       };
+      stopServe = stop;
       process.once('SIGINT', () => void stop());
       process.once('SIGTERM', () => void stop());
     });

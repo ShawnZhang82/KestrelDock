@@ -137,9 +137,29 @@ function Remove-TailscaleFirewallRule {
   Write-Host "[ok] Removed firewall rule '$RuleName' (if present)."
 }
 
+function Resolve-KdkLaunchTarget {
+  $kdkBin = Resolve-KdkCommand
+  $kdkDir = Split-Path -Parent $kdkBin
+  $directCli = Join-Path $kdkDir 'node_modules\kestreldock\dist\dispatcher\cli\index.js'
+  $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ((Test-Path -LiteralPath $directCli) -and $null -ne $nodeCmd -and $nodeCmd.Source) {
+    return @{
+      Executable = $nodeCmd.Source
+      EntryArgs  = @($directCli)
+      Display    = "$($nodeCmd.Source) $directCli"
+    }
+  }
+  return @{
+    Executable = $kdkBin
+    EntryArgs  = @()
+    Display    = $kdkBin
+  }
+}
+
 $dataDir = if ($env:KESTRELDOCK_DATA_DIR) { $env:KESTRELDOCK_DATA_DIR } else { Join-Path $env:USERPROFILE '.kestreldock' }
 $logsDir = Join-Path $dataDir 'logs'
 $launcherPath = Join-Path $dataDir 'run-kdk-serve.ps1'
+$stopFlagPath = Join-Path $dataDir '.stop-serve'
 $stdoutLog = Join-Path $logsDir 'kdk-serve.log'
 $stderrLog = Join-Path $logsDir 'kdk-serve.err.log'
 
@@ -154,7 +174,7 @@ if ([string]::IsNullOrWhiteSpace($BindHost)) {
 
 switch ($Action) {
   'install' {
-    $kdkBin = Resolve-KdkCommand
+    $launchTarget = Resolve-KdkLaunchTarget
 
     $serveArgs = @('serve', '--host', $BindHost, '--port', "$Port")
     if (-not [string]::IsNullOrWhiteSpace($NodeId)) {
@@ -169,24 +189,78 @@ switch ($Action) {
       }
     }
 
-    $quotedArgs = ($serveArgs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+    $fullArgs = @($launchTarget.EntryArgs) + $serveArgs
+    $quotedArgs = ($fullArgs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+    $escapedLogsDir = $logsDir -replace "'", "''"
+    $escapedStopFlag = $stopFlagPath -replace "'", "''"
+    $escapedStdoutLog = $stdoutLog -replace "'", "''"
+    $escapedStderrLog = $stderrLog -replace "'", "''"
+    $escapedLaunchExe = $launchTarget.Executable -replace "'", "''"
+
     $launcherContent = @"
 `$ErrorActionPreference = 'Continue'
-New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out-Null
+`$logsDir = '$escapedLogsDir'
+`$stopFlag = '$escapedStopFlag'
+`$stdoutLog = '$escapedStdoutLog'
+`$stderrLog = '$escapedStderrLog'
+`$port = $Port
+
+New-Item -ItemType Directory -Force -Path `$logsDir | Out-Null
+Remove-Item -LiteralPath `$stopFlag -Force -ErrorAction SilentlyContinue
+
 `$env:PYTHONUTF8 = '1'
 `$env:PYTHONIOENCODING = 'utf-8'
+
+`$launchExe = '$escapedLaunchExe'
 `$cmdArgs = @($quotedArgs)
-& '$($kdkBin -replace "'", "''")' @cmdArgs 1>> '$($stdoutLog -replace "'", "''")' 2>> '$($stderrLog -replace "'", "''")'
+
+function Wait-PortFree([int]`$targetPort, [int]`$maxWaitSeconds = 15) {
+  `$deadline = (Get-Date).AddSeconds(`$maxWaitSeconds)
+  while ((Get-Date) -lt `$deadline) {
+    `$listening = Get-NetTCPConnection -LocalPort `$targetPort -State Listen -ErrorAction SilentlyContinue
+    if (`$null -eq `$listening) { return }
+    Start-Sleep -Milliseconds 500
+  }
+}
+
+`$rapidFailures = 0
+while (-not (Test-Path -LiteralPath `$stopFlag)) {
+  Wait-PortFree -targetPort `$port -maxWaitSeconds 15
+  `$startedAt = Get-Date
+  & `$launchExe @cmdArgs 1>> `$stdoutLog 2>> `$stderrLog
+  `$code = `$LASTEXITCODE
+  `$elapsedSec = ((Get-Date) - `$startedAt).TotalSeconds
+
+  if (Test-Path -LiteralPath `$stopFlag) {
+    Add-Content -LiteralPath `$stdoutLog -Value ('[kdk-watchdog] ' + (Get-Date -Format 's') + ' stop flag detected; exiting launcher.')
+    break
+  }
+  if (`$code -eq 0) {
+    Add-Content -LiteralPath `$stdoutLog -Value ('[kdk-watchdog] ' + (Get-Date -Format 's') + ' kdk serve exited cleanly (0); exiting launcher.')
+    break
+  }
+
+  if (`$code -eq 42) {
+    `$rapidFailures = 0
+    `$delaySec = 1
+  } else {
+    if (`$elapsedSec -lt 5) { `$rapidFailures++ } else { `$rapidFailures = 0 }
+    `$delaySec = if (`$rapidFailures -ge 5) { 15 } else { 2 }
+  }
+  Add-Content -LiteralPath `$stdoutLog -Value ('[kdk-watchdog] ' + (Get-Date -Format 's') + ' kdk serve exited with code ' + `$code + '; restarting in ' + `$delaySec + 's...')
+  Start-Sleep -Seconds `$delaySec
+}
 "@
 
     if ($DryRun) {
-      Write-Host "[dry-run] KestrelDock binary: $kdkBin"
-      Write-Host "[dry-run] Launcher script:    $launcherPath"
-      Write-Host "[dry-run] Arguments:          $($serveArgs -join ' ')"
-      Write-Host "[dry-run] Scheduled Task:     $TaskName (AtLogOn, S4U Session 0 headless, restart-on-failure)"
-      Write-Host "[dry-run] Logs:               $stdoutLog | $stderrLog"
+      Write-Host "[dry-run] KestrelDock target:   $($launchTarget.Display)"
+      Write-Host "[dry-run] Launcher script:      $launcherPath"
+      Write-Host "[dry-run] Arguments:            $($serveArgs -join ' ')"
+      Write-Host "[dry-run] Scheduled Task:       $TaskName (AtLogOn, S4U Session 0 headless, watchdog loop)"
+      Write-Host "[dry-run] Logs:                 $stdoutLog | $stderrLog"
     } else {
       New-Item -ItemType Directory -Force -Path $dataDir, $logsDir | Out-Null
+      Remove-Item -LiteralPath $stopFlagPath -Force -ErrorAction SilentlyContinue
       Set-Content -LiteralPath $launcherPath -Value $launcherContent -Encoding UTF8
 
       $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -238,6 +312,7 @@ New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out
     if ($DryRun) {
       Write-Host "[dry-run] Would start Scheduled Task '$TaskName'"
     } else {
+      Remove-Item -LiteralPath $stopFlagPath -Force -ErrorAction SilentlyContinue
       Start-ScheduledTask -TaskName $TaskName
       Write-Host "[ok] Started Scheduled Task '$TaskName'."
     }
@@ -247,6 +322,8 @@ New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out
     if ($DryRun) {
       Write-Host "[dry-run] Would stop Scheduled Task '$TaskName'"
     } else {
+      New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+      Set-Content -LiteralPath $stopFlagPath -Value (Get-Date -Format 'o') -Encoding UTF8
       Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
       Write-Host "[ok] Stopped Scheduled Task '$TaskName'."
     }
@@ -277,6 +354,9 @@ New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out
     if ($DryRun) {
       Write-Host "[dry-run] Would stop and unregister Scheduled Task '$TaskName' and remove $launcherPath"
     } else {
+      if (Test-Path -LiteralPath $dataDir) {
+        Set-Content -LiteralPath $stopFlagPath -Value (Get-Date -Format 'o') -Encoding UTF8
+      }
       $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
       if ($null -ne $task) {
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -287,6 +367,9 @@ New-Item -ItemType Directory -Force -Path '$($logsDir -replace "'", "''")' | Out
       }
       if (Test-Path -LiteralPath $launcherPath) {
         Remove-Item -LiteralPath $launcherPath -Force
+      }
+      if (Test-Path -LiteralPath $stopFlagPath) {
+        Remove-Item -LiteralPath $stopFlagPath -Force
       }
     }
     if ($RemoveFirewall) {

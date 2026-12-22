@@ -672,6 +672,15 @@ interface PendingAuthCode {
   expiresAt: number;
 }
 
+export const RESTART_EXIT_CODE = 42;
+
+export interface RemoteRestartRequestMeta {
+  requestedBy: string;
+  reason: string | null;
+  exitCode: number;
+  delayMs: number;
+}
+
 export interface RemoteServerOptions {
   host?: string;
   port?: number;
@@ -682,6 +691,11 @@ export interface RemoteServerOptions {
   token?: string;
   /** Product declaration for this Gateway process; never changes permission or node capability policy. */
   edition?: KdkEditionId;
+  /**
+   * Optional hook invoked after `POST /ops/restart` sends HTTP 202 Accepted.
+   * When omitted, the server closes cleanly, shuts down the dispatcher, and exits with code 42.
+   */
+  onRestartRequested?: (meta: RemoteRestartRequestMeta) => void | Promise<void>;
 }
 
 function sendJson(
@@ -825,11 +839,13 @@ export class KestrelDockRemoteServer {
   private readonly readOnlyOnly: boolean;
   private readonly explicitToken?: string;
   private readonly editionProfile: ReturnType<typeof getRuntimeEditionProfile>;
+  private readonly onRestartRequested?: (meta: RemoteRestartRequestMeta) => void | Promise<void>;
   private readonly server: http.Server;
   private readonly registeredClients = new Map<string, { redirectUris: string[]; name: string }>();
   private readonly pendingAuthCodes = new Map<string, PendingAuthCode>();
   private boundPort: number;
   private inFlightFederationInfo: Promise<NodeFederationInfo> | null = null;
+  private restartScheduled = false;
 
   constructor(dispatcher: KestrelDockDispatcher, options: RemoteServerOptions = {}) {
     this.dispatcher = dispatcher;
@@ -847,6 +863,7 @@ export class KestrelDockRemoteServer {
     this.editionProfile = options.edition
       ? getDefaultEditionProfile(options.edition)
       : getRuntimeEditionProfile();
+    this.onRestartRequested = options.onRestartRequested;
     this.explicitToken = options.token?.trim() || undefined;
 
     const mergedWorkspaces = Array.from(
@@ -907,6 +924,7 @@ export class KestrelDockRemoteServer {
   public async close(): Promise<void> {
     await new Promise<void>((resolve) => {
       this.server.close(() => resolve());
+      this.server.closeIdleConnections?.();
     });
   }
 
@@ -1446,6 +1464,113 @@ export class KestrelDockRemoteServer {
         if (this.checkFederationLoop(req, res)) return;
         const info = await this.buildFederationInfo();
         sendJson(res, 200, info);
+        return;
+      }
+
+      // 7b. Authenticated Platform-Operator Graceful Self-Restart (`POST /ops/restart`)
+      // Allows a federating Hub to restart a remote node (including Windows S4U watchdog nodes)
+      // without elevated OS service-manager privileges. Exits with RESTART_EXIT_CODE (42) so
+      // the outer supervisor respawns the process cleanly.
+      if (pathname === '/ops/restart' && method === 'POST') {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (auth.readOnly || !auth.platformOperator) {
+          sendJson(res, 403, {
+            error: 'forbidden',
+            message: 'Platform operator write privileges are required to restart this compute node.',
+          });
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+
+        let reason: string | null = null;
+        let delayMs = 500;
+        const rawBody = (await readRawBody(req)).trim();
+        if (rawBody) {
+          let body: Record<string, unknown>;
+          try {
+            const parsedBody = JSON.parse(rawBody);
+            if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+              sendJson(res, 400, { error: 'invalid_request', message: 'Request body must be a JSON object.' });
+              return;
+            }
+            body = parsedBody as Record<string, unknown>;
+          } catch {
+            sendJson(res, 400, { error: 'invalid_json', message: 'Invalid JSON request body.' });
+            return;
+          }
+          if (typeof body['reason'] === 'string' && body['reason'].trim()) {
+            reason = body['reason'].trim().slice(0, 200);
+          }
+          if (typeof body['delay_ms'] === 'number' && Number.isFinite(body['delay_ms'])) {
+            delayMs = Math.min(5000, Math.max(100, Math.round(body['delay_ms'])));
+          }
+        }
+
+        if (this.restartScheduled) {
+          sendJson(
+            res,
+            202,
+            {
+              ok: true,
+              accepted: true,
+              already_scheduled: true,
+              node_id: this.nodeId,
+              pid: process.pid,
+              exit_code: RESTART_EXIT_CODE,
+              delay_ms: delayMs,
+              reason,
+            },
+            { Connection: 'close' },
+          );
+          return;
+        }
+
+        this.restartScheduled = true;
+        const scheduledAt = new Date().toISOString();
+        sendJson(
+          res,
+          202,
+          {
+            ok: true,
+            accepted: true,
+            already_scheduled: false,
+            node_id: this.nodeId,
+            pid: process.pid,
+            exit_code: RESTART_EXIT_CODE,
+            delay_ms: delayMs,
+            reason,
+            scheduled_at: scheduledAt,
+          },
+          { Connection: 'close' },
+        );
+
+        const meta: RemoteRestartRequestMeta = {
+          requestedBy: auth.clientId || 'operator',
+          reason,
+          exitCode: RESTART_EXIT_CODE,
+          delayMs,
+        };
+        const timer = setTimeout(() => {
+          if (this.onRestartRequested) {
+            Promise.resolve(this.onRestartRequested(meta)).catch(() => {});
+            return;
+          }
+          void this.close()
+            .catch(() => {})
+            .finally(() => {
+              try {
+                this.dispatcher.shutdown();
+              } catch {
+                // ignore shutdown errors during forced restart exit
+              }
+              process.exit(RESTART_EXIT_CODE);
+            });
+        }, delayMs);
+        timer.unref();
         return;
       }
 

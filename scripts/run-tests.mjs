@@ -95,6 +95,7 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/p22-probing-and-pi-proxy.test.js',
   'unit/windows-sandbox.test.js',
   'unit/windows-probes.test.js',
+  'unit/remote-restart.test.js',
   'unit/linux-sandbox-broker.test.js',
   'unit/windows-deployment-adapter.test.js',
   'unit/p24-adaptive-placement-and-tool-sync.test.js',
