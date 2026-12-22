@@ -138,7 +138,17 @@ export class CliWorkerAdapter implements WorkerAdapter {
           }
         : undefined,
     );
-    const worker = this.workerRegistry.getWorker(targetWorkerId!)!;
+    if (!targetWorkerId) {
+      throw new Error(
+        `Role '${ctx.role.id}' invoked cli_worker without a resolved external worker ID.`,
+      );
+    }
+    const worker = this.workerRegistry.getWorker(targetWorkerId);
+    if (!worker) {
+      throw new Error(
+        `External CLI worker '${targetWorkerId}' is not registered in workers.yaml.`,
+      );
+    }
 
     const resolvedBin = resolveExecutable(worker.command);
     if (!resolvedBin) {

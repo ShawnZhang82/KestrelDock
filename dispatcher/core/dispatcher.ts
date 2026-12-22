@@ -6846,6 +6846,7 @@ export class KestrelDockDispatcher {
           runId,
           role,
           adapter,
+          resolvedWorker,
           request,
           workspacePath,
           capability,
@@ -6971,6 +6972,7 @@ export class KestrelDockDispatcher {
     runId: string;
     role: RoleDefinition;
     adapter: WorkerAdapter;
+    resolvedWorker?: ResolvedWorkerSelection;
     request: DispatchRequest;
     workspacePath: string;
     capability?: CapabilityBinding;
@@ -7041,6 +7043,7 @@ export class KestrelDockDispatcher {
               runId: params.runId,
               role: params.role,
               adapter: params.adapter,
+              resolvedWorker: params.resolvedWorker,
               request: params.request,
               workspacePath: params.workspacePath,
               capability: params.capability,
