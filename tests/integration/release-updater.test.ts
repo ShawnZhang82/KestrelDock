@@ -9,8 +9,12 @@ import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { getDefaultEditionProfile } from '../../dispatcher/core/edition-profile.js';
 import {
+  buildAgentUpgradeCommand,
+  buildOnlineUpgradePlan,
   classifyReleaseAsset,
   compareSemver,
+  parseSha256SumsForAsset,
+  ReleaseUpgradeManager,
 } from '../../dispatcher/core/release-updater.js';
 import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
@@ -345,5 +349,354 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
     assert.equal(manifest.kind, 'deploy_manifest');
     assert.equal(manifest.platform, 'any');
     assert.equal(manifest.arch, 'any');
+  });
+
+  it('parses SHA256SUMS.txt safely and generates validated agent upgrade commands', () => {
+    const validHash = 'd11a02f72abe1ac3fc54b8b9ea9c01d590e702cfcb4e373f028a46c45895f8c5';
+    const otherHash = 'cae7479d0a13d6af7f0d5a7c2d14206f6f5304b32c8ba430ed6b4d4e2d3d2d61';
+    const sums = [
+      '# comment line',
+      `${validHash}  kestreldock-0.9.1.tgz`,
+      `${otherHash} *kestreldock-v0.9.1-universal.tar.gz`,
+      'not-a-hash  broken.tgz',
+    ].join('\n');
+
+    assert.equal(parseSha256SumsForAsset(sums, 'kestreldock-0.9.1.tgz'), validHash);
+    assert.equal(parseSha256SumsForAsset(sums, 'kestreldock-v0.9.1-universal.tar.gz'), otherHash);
+    assert.equal(parseSha256SumsForAsset(sums, 'missing.tgz'), null);
+    assert.equal(parseSha256SumsForAsset(sums, 'broken.tgz'), null);
+
+    const winCmd = buildAgentUpgradeCommand({
+      platform: 'windows',
+      tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+      expectedSha256: validHash,
+      targetVersion: '0.9.1',
+    });
+    assert.ok(winCmd.includes('powershell -NoProfile -NonInteractive'));
+    assert.ok(winCmd.includes(validHash));
+    assert.ok(winCmd.includes('kestreldock-0.9.1.tgz'));
+    assert.ok(winCmd.includes("UPGRADED_VERSION="));
+
+    const unixCmd = buildAgentUpgradeCommand({
+      platform: 'linux',
+      tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+      expectedSha256: validHash,
+      targetVersion: '0.9.1',
+    });
+    assert.ok(unixCmd.includes('sha256sum'));
+    assert.ok(unixCmd.includes('shasum -a 256'));
+    assert.ok(unixCmd.includes(validHash));
+    assert.ok(unixCmd.includes('npm install -g'));
+
+    assert.throws(() =>
+      buildAgentUpgradeCommand({
+        platform: 'windows',
+        tarballUrl: 'https://evil.example.com/kestreldock-0.9.1.tgz',
+        expectedSha256: validHash,
+        targetVersion: '0.9.1',
+      }),
+    );
+    assert.throws(() =>
+      buildAgentUpgradeCommand({
+        platform: 'linux',
+        tarballUrl: 'http://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+        expectedSha256: validHash,
+        targetVersion: '0.9.1',
+      }),
+    );
+    assert.throws(() =>
+      buildAgentUpgradeCommand({
+        platform: 'linux',
+        tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+        expectedSha256: 'abc123',
+        targetVersion: '0.9.1',
+      }),
+    );
+    assert.throws(() =>
+      buildAgentUpgradeCommand({
+        platform: 'linux',
+        tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+        expectedSha256: validHash,
+        targetVersion: '0.9.1; rm -rf /',
+      }),
+    );
+  });
+
+  it('defaults new online nodes to Hub-managed federation_agent upgrades while preserving SSH and opt-out rules', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-default-managed-'));
+    try {
+      const nodesFilePath = path.join(dir, 'nodes.yaml');
+      const profilesPath = path.join(dir, 'deployment-profiles.yaml');
+      await fsp.writeFile(
+        profilesPath,
+        stringifyYaml({
+          schema_version: 1,
+          profiles: {
+            'vps-ssh': {
+              schema_version: 1,
+              node_id: 'vps-ssh',
+              owner: { scope: 'platform' },
+              deploy_enabled: true,
+              purpose: 'production',
+              platform: { os: 'linux', architecture: 'x64', runtime: 'systemd' },
+              adapter: 'linux_systemd',
+              channel: 'stable',
+              install: { service_name: 'kdk.service', service_manager: 'systemd', install_root: '/opt/kestreldock' },
+              secret_refs: [],
+            },
+            'allen-laptop': {
+              schema_version: 1,
+              node_id: 'allen-laptop',
+              owner: { scope: 'platform' },
+              deploy_enabled: true,
+              purpose: 'production',
+              platform: { os: 'windows', architecture: 'x64', runtime: 'scheduled_task' },
+              adapter: 'windows_scheduled_task',
+              channel: 'stable',
+              install: { service_name: 'KestrelDockServe', service_manager: 'scheduled_task', install_root: 'C:\\Users\\56435\\.kestreldock' },
+              secret_refs: [],
+            },
+            'mac-m5': {
+              schema_version: 1,
+              node_id: 'mac-m5',
+              owner: { scope: 'platform' },
+              deploy_enabled: false,
+              purpose: 'development',
+              platform: { os: 'macos', architecture: 'arm64', runtime: 'launchd' },
+              adapter: 'macos_launchd',
+              channel: 'development',
+              install: { service_name: 'not-configured', service_manager: 'launchd', install_root: '/not-configured' },
+              secret_refs: [],
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+
+      const baseNode = {
+        enabled: true,
+        readonly_only: false,
+        trust_zone: 'private_lan' as const,
+        allow_private_http: true,
+        priority: 10,
+        tags: [],
+        timeout_seconds: 300,
+      };
+      const registeredNodes = [
+        {
+          ...baseNode,
+          id: 'vps-ssh',
+          title: 'VPS SSH',
+          url: 'http://100.64.0.1:8790',
+          deployment_transport: { provider: 'ssh' as const, host: '100.64.0.1', port: 22, username: 'ubuntu' },
+        },
+        {
+          ...baseNode,
+          id: 'allen-laptop',
+          title: 'Allen Laptop',
+          url: 'http://100.64.0.2:8790',
+          deployment_transport: { provider: 'kdk_agent' as const, control_channel_id: 'federation:allen-laptop' },
+        },
+        {
+          ...baseNode,
+          id: 'brand-new-node',
+          title: 'Brand New Node',
+          url: 'http://100.64.0.3:8790',
+        },
+        {
+          ...baseNode,
+          id: 'readonly-node',
+          title: 'Readonly Node',
+          url: 'http://100.64.0.4:8790',
+          readonly_only: true,
+        },
+        {
+          ...baseNode,
+          id: 'mac-m5',
+          title: 'Dev Mac',
+          url: 'http://100.64.0.5:8790',
+        },
+      ];
+
+      const makeProbe = (node: typeof registeredNodes[number], version: string, platform: 'linux' | 'darwin' | 'win32', arch: string) => ({
+        node,
+        online: true,
+        latencyMs: 5,
+        checkedAt: new Date().toISOString(),
+        info: {
+          node_id: node.id,
+          profile: 'default',
+          version,
+          device: {
+            hostname: node.id,
+            platform,
+            arch,
+            os_release: 'test',
+            cpu_model: 'test',
+            cpu_cores: 4,
+            memory_total_gb: 8,
+            gpu_hint: 'none',
+            device_fingerprint: 'fp',
+            detected_profile: 'default',
+          },
+          pressure_level: 'normal' as const,
+          active_model_workers: 0,
+          effective_model_limit: 0,
+          active_tool_workers: 0,
+          max_tool_workers: 2,
+          queued_jobs: 0,
+          max_queue_size: 16,
+          backends_ok: false,
+          capabilities: [],
+          enabled_roles: ['general/tool_runner'],
+          readonly_roles: ['general/tool_runner'],
+          timestamp: new Date().toISOString(),
+        },
+      });
+
+      const probes = [
+        makeProbe(registeredNodes[0]!, '0.9.0', 'linux', 'x64'),
+        makeProbe(registeredNodes[1]!, '0.9.0', 'win32', 'x64'),
+        makeProbe(registeredNodes[2]!, '0.9.0', 'linux', 'arm64'),
+        makeProbe(registeredNodes[3]!, '0.9.0', 'linux', 'x64'),
+        makeProbe(registeredNodes[4]!, '0.9.0', 'darwin', 'arm64'),
+      ];
+
+      const tarballSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const release = {
+        checked_at: new Date().toISOString(),
+        repo: 'ShawnZhang82/KestrelDock',
+        current_version: '0.9.1',
+        latest_version: '0.9.1',
+        latest_tag: 'v0.9.1',
+        update_available: false,
+        release_name: 'KestrelDock v0.9.1',
+        release_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.9.1',
+        published_at: '2026-12-22T13:12:22Z',
+        release_notes: null,
+        assets: [
+          {
+            name: 'kestreldock-0.9.1.tgz',
+            size: 1_900_000,
+            download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+            platform: null,
+            arch: null,
+            kind: 'npm_tarball' as const,
+          },
+          {
+            name: 'SHA256SUMS.txt',
+            size: 200,
+            download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/SHA256SUMS.txt',
+            platform: null,
+            arch: null,
+            kind: 'checksum' as const,
+          },
+        ],
+        error: null,
+      };
+
+      const plan = buildOnlineUpgradePlan({
+        scope: 'nodes',
+        targetTag: 'v0.9.1',
+        release,
+        registeredNodes,
+        probes,
+        nodesFilePath,
+      });
+      const byId = new Map(plan.nodes.map((n) => [n.node_id, n]));
+      assert.equal(plan.eligible_node_count, 3);
+      assert.equal(byId.get('vps-ssh')?.deploy_method, 'ssh_release');
+      assert.equal(byId.get('vps-ssh')?.profile_source, 'explicit');
+      assert.equal(byId.get('vps-ssh')?.reason_code, 'eligible_online_node');
+
+      assert.equal(byId.get('allen-laptop')?.deploy_method, 'federation_agent');
+      assert.equal(byId.get('allen-laptop')?.profile_source, 'explicit');
+      assert.equal(byId.get('allen-laptop')?.platform, 'windows');
+      assert.equal(byId.get('allen-laptop')?.reason_code, 'eligible_agent_node');
+
+      assert.equal(byId.get('brand-new-node')?.deploy_method, 'federation_agent');
+      assert.equal(byId.get('brand-new-node')?.profile_source, 'default_managed');
+      assert.equal(byId.get('brand-new-node')?.platform, 'linux');
+      assert.equal(byId.get('brand-new-node')?.reason_code, 'eligible_default_managed_node');
+
+      assert.equal(byId.get('readonly-node')?.action, 'skip');
+      assert.equal(byId.get('readonly-node')?.reason_code, 'node_readonly');
+
+      assert.equal(byId.get('mac-m5')?.action, 'skip');
+      assert.equal(byId.get('mac-m5')?.reason_code, 'deployment_disabled');
+
+      // Verify startUpgrade routes federation_agent nodes through upgradeNodeViaFederation with SHA-256 checksum
+      const called: Array<{ nodeId: string; platform: string; expectedSha256: string; tarballUrl: string }> = [];
+      const manager = new ReleaseUpgradeManager({
+        projectRoot: PROJECT_ROOT,
+        nodesFilePath,
+        userDataDir: dir,
+        listRegisteredNodes: () => registeredNodes,
+        probeAllNodes: async () => probes,
+        createBackup: async (outDir) => ({ backupDir: outDir }),
+        upgradeNodeViaFederation: async (p) => {
+          called.push({
+            nodeId: p.nodeId,
+            platform: p.platform,
+            expectedSha256: p.expectedSha256,
+            tarballUrl: p.tarballUrl,
+          });
+          return { message: `ok:${p.nodeId}` };
+        },
+        fetchImpl: (async (input: string | URL | Request) => {
+          const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (u.includes('/releases/latest')) {
+            return new Response(
+              JSON.stringify({
+                tag_name: 'v0.9.1',
+                name: 'KestrelDock v0.9.1',
+                html_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/tag/v0.9.1',
+                assets: [
+                  {
+                    name: 'kestreldock-0.9.1.tgz',
+                    size: 1_900_000,
+                    browser_download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+                  },
+                  {
+                    name: 'SHA256SUMS.txt',
+                    size: 200,
+                    browser_download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/SHA256SUMS.txt',
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(`${tarballSha}  kestreldock-0.9.1.tgz\n`, { status: 200 });
+        }) as typeof globalThis.fetch,
+      });
+
+      await manager.startUpgrade({
+        scope: 'nodes',
+        targetTag: 'v0.9.1',
+        targetNodes: ['allen-laptop', 'brand-new-node'],
+        confirm: true,
+      });
+      while (manager.getStatus().state === 'running') {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const status = manager.getStatus();
+      assert.equal(status.state, 'succeeded');
+      assert.equal(called.length, 2);
+      assert.deepEqual(called[0], {
+        nodeId: 'allen-laptop',
+        platform: 'windows',
+        expectedSha256: tarballSha,
+        tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+      });
+      assert.deepEqual(called[1], {
+        nodeId: 'brand-new-node',
+        platform: 'linux',
+        expectedSha256: tarballSha,
+        tarballUrl: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz',
+      });
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
   });
 });

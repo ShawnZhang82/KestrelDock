@@ -8,6 +8,7 @@ import {
   type BenchmarkSuiteName,
 } from '../core/benchmark.js';
 import { CustomToolRegistry } from '../core/custom-tools.js';
+import { DeploymentProfileStore, type DeploymentProfileV1 } from '../core/deployment-profile.js';
 import { LifecycleManager } from '../core/lifecycle-manager.js';
 import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
 import { RunAssetRegistry, type RunAssetKind } from '../core/run-asset-registry.js';
@@ -141,7 +142,7 @@ Commands:
     project delete <id>       Unregister a project (alias: remove/rm; --delete-files deletes managed dir)
   node <subcommand>           Manage federated remote KestrelDock compute nodes (~/.kestreldock/nodes.yaml)
     node list                 List local node + all remote compute nodes with live pressure, slots, and latency
-    node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)
+    node add <id> --url <u>   Register a remote KestrelDock compute node (--token, --trust-zone, --priority, --readonly, --dev, --no-auto-deploy, --workspace, --tags, --allow-private-http)
     node test <id>            Probe remote node health, auth, latency, capabilities, and enabled roles
     node enable <id>          Enable a federated compute node
     node disable <id>         Disable a federated compute node
@@ -919,7 +920,7 @@ async function cmdNode(
       const url = strFlag(flags, 'url');
       if (!id || !url) {
         throw new Error(
-          'node add requires <id> and --url <https://...> (optional: --token, --trust-zone, --priority, --readonly, --workspace, --tags, --allow-private-http)',
+          'node add requires <id> and --url <https://...> (optional: --token, --trust-zone, --priority, --readonly, --dev, --no-auto-deploy, --workspace, --tags, --allow-private-http)',
         );
       }
       const tagsRaw = strFlag(flags, 'tags');
@@ -929,12 +930,21 @@ async function cmdNode(
             .map((s) => s.trim())
             .filter(Boolean)
         : undefined;
+      const readonlyOnly = boolFlag(flags, 'readonly') || boolFlag(flags, 'read-only');
+      const isDev = boolFlag(flags, 'dev');
+      const noAutoDeploy = boolFlag(flags, 'no-auto-deploy');
+      const existing = dispatcher.nodeFederation.getNode(id);
+      const deploymentTransport =
+        existing?.deployment_transport ??
+        (!readonlyOnly && !isDev && !noAutoDeploy
+          ? { provider: 'kdk_agent' as const, control_channel_id: `federation:${id}` }
+          : undefined);
       const saved = await dispatcher.nodeFederation.saveNode({
         id,
         title: strFlag(flags, 'title') ?? id,
         url,
         token: strFlag(flags, 'token'),
-        readonly_only: boolFlag(flags, 'readonly') || boolFlag(flags, 'read-only'),
+        readonly_only: readonlyOnly,
         trust_zone: (strFlag(flags, 'trust-zone') ?? 'private_lan') as NodeTrustZone,
         allow_private_http: boolFlag(flags, 'allow-private-http'),
         priority: strFlag(flags, 'priority') ? Number(strFlag(flags, 'priority')) : 0,
@@ -942,11 +952,84 @@ async function cmdNode(
         default_workspace: strFlag(flags, 'workspace'),
         timeout_seconds: strFlag(flags, 'timeout') ? Number(strFlag(flags, 'timeout')) : 300,
         description: strFlag(flags, 'description'),
+        ...(deploymentTransport ? { deployment_transport: deploymentTransport } : {}),
       });
+
+      const profilesPath = path.join(path.dirname(dispatcher.nodeFederation.configPath), 'deployment-profiles.yaml');
+      const profileStore = new DeploymentProfileStore(profilesPath);
+      const registeredNodes = dispatcher.nodeFederation.listNodes();
+      const existingProfile = profileStore.getProfile(saved.id, registeredNodes);
+      let savedProfile: DeploymentProfileV1 | null = null;
+      let autoDeployNote = '';
+
+      if (!existingProfile || isDev || noAutoDeploy) {
+        const probe = await dispatcher.nodeFederation
+          .probeNode(saved.id, { forceRefresh: true, timeoutMs: 3000 })
+          .catch(() => null);
+        const rawPlatform = probe?.online ? probe.info?.device?.platform : undefined;
+        const rawArch = probe?.online ? probe.info?.device?.arch : undefined;
+
+        if ((probe?.online && rawPlatform) || isDev || noAutoDeploy) {
+          const osKey =
+            rawPlatform === 'win32'
+              ? 'windows'
+              : rawPlatform === 'darwin'
+                ? 'macos'
+                : 'linux';
+          const adapterKey =
+            osKey === 'windows'
+              ? 'windows_scheduled_task'
+              : osKey === 'macos'
+                ? 'macos_launchd'
+                : 'linux_systemd';
+          const managerKey =
+            osKey === 'windows'
+              ? 'scheduled_task'
+              : osKey === 'macos'
+                ? 'launchd'
+                : 'systemd';
+          const serviceName =
+            osKey === 'windows'
+              ? 'KestrelDockServe'
+              : osKey === 'macos'
+                ? 'com.kestreldock.serve'
+                : 'kdk-serve.service';
+          const safeArch = rawArch && /^[A-Za-z0-9._-]{1,32}$/.test(rawArch) ? rawArch : 'x64';
+          const deployEnabled = !(isDev || noAutoDeploy || readonlyOnly);
+
+          savedProfile = await profileStore.saveProfile(
+            {
+              schema_version: 1,
+              node_id: saved.id,
+              owner: { scope: 'platform' },
+              deploy_enabled: deployEnabled,
+              purpose: isDev ? 'development' : 'production',
+              platform: { os: osKey, architecture: safeArch, runtime: managerKey },
+              adapter: adapterKey,
+              channel: isDev ? 'development' : 'stable',
+              install: {
+                service_name: serviceName,
+                service_manager: managerKey,
+                install_root: existingProfile?.install.install_root ?? 'global-npm',
+              },
+              secret_refs: existingProfile?.secret_refs ?? [],
+            },
+            registeredNodes,
+          );
+          autoDeployNote = deployEnabled
+            ? ` auto_deploy=enabled(${osKey}/${safeArch})`
+            : ` auto_deploy=disabled(${isDev ? 'dev' : readonlyOnly ? 'readonly' : 'opt-out'})`;
+        } else {
+          autoDeployNote = ' auto_deploy=default_managed(offline; will sync via federation_agent once online)';
+        }
+      } else {
+        autoDeployNote = ` auto_deploy=${existingProfile.deploy_enabled ? 'enabled(existing)' : 'disabled(existing)'}`;
+      }
+
       console.log(
         asJson
-          ? JSON.stringify(saved, null, 2)
-          : `Saved compute node '${saved.id}' (${saved.url}, trust_zone=${saved.trust_zone}, readonly=${saved.readonly_only}) -> ${dispatcher.nodeFederation.configPath}`,
+          ? JSON.stringify({ ...saved, deployment_profile: savedProfile ?? existingProfile ?? null }, null, 2)
+          : `Saved compute node '${saved.id}' (${saved.url}, trust_zone=${saved.trust_zone}, readonly=${saved.readonly_only}${autoDeployNote}) -> ${dispatcher.nodeFederation.configPath}`,
       );
       break;
     }

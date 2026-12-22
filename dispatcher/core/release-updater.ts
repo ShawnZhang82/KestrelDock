@@ -4,9 +4,12 @@
  * Security & operational guarantees:
  * - Zero hardcoded hostnames, IPs, or SSH accounts — targets are discovered dynamically
  *   from ~/.kestreldock/nodes.yaml + ~/.kestreldock/deployment-profiles.yaml + live /health probes.
+ * - Newly joined enabled read-write nodes default to Hub-managed `federation_agent` upgrades
+ *   unless explicitly opted out (e.g. mac-m5 / purpose=development / deploy_enabled=false / readonly_only).
  * - Strictly non-shell subprocess execution (`execFile`) for artifact verification, push-release,
  *   git fetch/checkout, and build steps.
- * - Validates GitHub repo slug, release tag format, and HTTPS GitHub asset download origins.
+ * - Validates GitHub repo slug, release tag format, HTTPS GitHub asset download origins,
+ *   and SHA-256 checksums pinned from the release's SHA256SUMS.txt before remote installation.
  * - Single-flight concurrency lock + explicit `confirm: true` guard + pre-upgrade Hub backup.
  * - Development-only nodes (e.g. mac-m5 / purpose=development / deploy_enabled=false) remain excluded.
  */
@@ -28,6 +31,8 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_GITHUB_REPO = 'ShawnZhang82/KestrelDock';
 const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RELEASE_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/;
+const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
@@ -36,10 +41,14 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
 const RELEASE_CACHE_TTL_MS = 5 * 60_000;
 const ASSET_DOWNLOAD_TIMEOUT_MS = 60_000;
 
-function normalizeAssetPlatform(raw: string | null | undefined): 'linux' | 'macos' | null {
+export type UpgradeDeployMethod = 'ssh_release' | 'federation_agent';
+export type UpgradeTargetPlatform = 'linux' | 'macos' | 'windows';
+
+function normalizeAssetPlatform(raw: string | null | undefined): UpgradeTargetPlatform | null {
   const v = String(raw ?? '').trim().toLowerCase();
   if (v === 'linux') return 'linux';
   if (v === 'macos' || v === 'darwin') return 'macos';
+  if (v === 'windows' || v === 'win32') return 'windows';
   return null;
 }
 
@@ -85,6 +94,8 @@ export interface UpgradeNodePlanEntry {
   action: 'upgrade' | 'skip';
   reason_code: string;
   reason: string;
+  deploy_method?: UpgradeDeployMethod | null;
+  profile_source?: 'explicit' | 'default_managed';
 }
 
 export interface UpgradePlanPreview {
@@ -354,6 +365,90 @@ function loadDeploymentProfiles(nodesFilePath: string): Map<string, RawDeploymen
   return map;
 }
 
+export function parseSha256SumsForAsset(checksumText: string, assetName: string): string | null {
+  if (!checksumText || !assetName) return null;
+  const target = path.basename(assetName).trim();
+  for (const rawLine of checksumText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = /^([a-fA-F0-9]{64})\s+\*?(.+)$/.exec(line);
+    if (!match) continue;
+    const hash = match[1]!.toLowerCase();
+    const fileToken = path.basename(match[2]!.trim());
+    if (fileToken === target) return hash;
+  }
+  return null;
+}
+
+export function buildAgentUpgradeCommand(params: {
+  platform: UpgradeTargetPlatform;
+  tarballUrl: string;
+  expectedSha256: string;
+  targetVersion: string;
+}): string {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(params.tarballUrl);
+  } catch {
+    throw new Error(`Invalid release tarball URL: '${params.tarballUrl}'`);
+  }
+  if (parsedUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsedUrl.hostname)) {
+    throw new Error(`Disallowed release tarball download origin: '${parsedUrl.origin}'`);
+  }
+  const sha = params.expectedSha256.trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(sha)) {
+    throw new Error('Invalid expected SHA-256 checksum (must be 64 hex chars)');
+  }
+  const version = params.targetVersion.trim();
+  if (!SEMVER_RE.test(version)) {
+    throw new Error(`Invalid target version '${params.targetVersion}'`);
+  }
+  const safeUrl = parsedUrl.toString();
+
+  if (params.platform === 'windows') {
+    const psUrl = safeUrl.replaceAll("'", "''");
+    const psCmd = [
+      "$ErrorActionPreference='Stop'",
+      `$out=Join-Path $env:TEMP 'kestreldock-${version}.tgz'`,
+      'try {',
+      `  Invoke-WebRequest -Uri '${psUrl}' -OutFile $out -UseBasicParsing`,
+      '  $actual=(Get-FileHash -Path $out -Algorithm SHA256).Hash.ToLower()',
+      `  if ($actual -ne '${sha}') { throw ('SHA256 mismatch: expected ${sha}, got ' + $actual) }`,
+      '  cmd /c "npm install -g `"$out`" 2>&1"',
+      '  if ($LASTEXITCODE -ne 0) { throw ("npm install -g failed with exit code " + $LASTEXITCODE) }',
+      '  $npmRoot=(cmd /c "npm root -g").Trim()',
+      "  $pkgPath=Join-Path $npmRoot 'kestreldock\\package.json'",
+      '  if (-not (Test-Path -LiteralPath $pkgPath)) { throw ("Installed package.json not found at " + $pkgPath) }',
+      '  $installed=(Get-Content -LiteralPath $pkgPath -Raw | ConvertFrom-Json).version',
+      `  if ($installed -ne '${version}') { throw ('Installed version mismatch: expected ${version}, got ' + $installed) }`,
+      "  Write-Output ('UPGRADED_VERSION=' + $installed)",
+      '} finally {',
+      '  Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue',
+      '}',
+    ].join('; ');
+    return `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${psCmd.replaceAll('"', '\\"')}"`;
+  }
+
+  const shQuote = (v: string) => "'" + v.replaceAll("'", "'\"'\"'") + "'";
+  return [
+    'set -eu',
+    `TMP_TGZ="$(mktemp /tmp/kestreldock-${version}-XXXXXX.tgz)"`,
+    'trap \'rm -f "$TMP_TGZ"\' EXIT',
+    `curl -fsSL ${shQuote(safeUrl)} -o "$TMP_TGZ"`,
+    'if command -v sha256sum >/dev/null 2>&1; then',
+    '  ACTUAL="$(sha256sum "$TMP_TGZ" | awk \'{print tolower($1)}\')"',
+    'else',
+    '  ACTUAL="$(shasum -a 256 "$TMP_TGZ" | awk \'{print tolower($1)}\')"',
+    'fi',
+    `if [ "$ACTUAL" != ${shQuote(sha)} ]; then echo "SHA256 mismatch: expected ${sha}, got $ACTUAL" >&2; exit 1; fi`,
+    'npm install -g "$TMP_TGZ"',
+    'NPM_ROOT="$(npm root -g)"',
+    'INSTALLED="$(node -p "require(process.argv[1]).version" "$NPM_ROOT/kestreldock/package.json")"',
+    `if [ "$INSTALLED" != ${shQuote(version)} ]; then echo "Installed version mismatch: expected ${version}, got $INSTALLED" >&2; exit 1; fi`,
+    'echo "UPGRADED_VERSION=$INSTALLED"',
+  ].join('\n');
+}
+
 export function buildOnlineUpgradePlan(params: {
   scope: 'nodes' | 'hub' | 'all';
   targetTag?: string | null;
@@ -381,10 +476,21 @@ export function buildOnlineUpgradePlan(params: {
     const online = probe?.online === true;
     const currentVersion = probe?.info?.version ?? null;
     const currentCommit = (probe?.info as unknown as { git_commit?: string | null } | undefined)?.git_commit ?? null;
-    const nodePlatform = profile?.platform?.os ?? null;
-    const nodeArch = profile?.platform?.architecture ?? null;
+    const rawOs = profile?.platform?.os ?? probe?.info?.device?.platform ?? null;
+    const nodePlatform = normalizeAssetPlatform(rawOs) ?? rawOs;
+    const nodeArch = profile?.platform?.architecture ?? probe?.info?.device?.arch ?? null;
+    const profileSource: 'explicit' | 'default_managed' = profile ? 'explicit' : 'default_managed';
+    const deployMethod: UpgradeDeployMethod =
+      profile && node.deployment_transport?.provider === 'ssh' && normalizeAssetPlatform(nodePlatform) === 'linux'
+        ? 'ssh_release'
+        : 'federation_agent';
 
-    const push = (action: 'upgrade' | 'skip', reasonCode: string, reason: string) => {
+    const push = (
+      action: 'upgrade' | 'skip',
+      reasonCode: string,
+      reason: string,
+      overrideMethod: UpgradeDeployMethod | null = deployMethod,
+    ) => {
       nodes.push({
         node_id: node.id,
         title: node.title,
@@ -396,42 +502,62 @@ export function buildOnlineUpgradePlan(params: {
         action,
         reason_code: reasonCode,
         reason,
+        deploy_method: overrideMethod,
+        profile_source: profileSource,
       });
     };
 
     if (filterSet && !filterSet.has(node.id)) {
-      push('skip', 'filtered_out', 'Not in requested target_nodes filter.');
+      push('skip', 'filtered_out', 'Not in requested target_nodes filter.', null);
       continue;
     }
     if (!node.enabled) {
-      push('skip', 'node_disabled', 'Node is disabled in nodes.yaml.');
+      push('skip', 'node_disabled', 'Node is disabled in nodes.yaml.', null);
       continue;
     }
     if (node.readonly_only) {
-      push('skip', 'node_readonly', 'Node is marked readonly_only.');
+      push('skip', 'node_readonly', 'Node is marked readonly_only.', null);
       continue;
     }
-    if (!profile) {
-      push('skip', 'profile_missing', 'No deployment profile configured in deployment-profiles.yaml.');
-      continue;
-    }
-    if (profile.purpose === 'development' || profile.deploy_enabled !== true) {
-      push('skip', 'deployment_disabled', `Protected node (purpose=${profile.purpose ?? 'unknown'}, deploy_enabled=${String(profile.deploy_enabled)}).`);
-      continue;
-    }
-    if (!node.deployment_transport || node.deployment_transport.provider !== 'ssh') {
-      push('skip', 'transport_missing', 'No SSH deployment_transport configured in nodes.yaml.');
+    if (profile && (profile.purpose === 'development' || profile.deploy_enabled !== true)) {
+      push(
+        'skip',
+        'deployment_disabled',
+        `Protected node (purpose=${profile.purpose ?? 'unknown'}, deploy_enabled=${String(profile.deploy_enabled)}).`,
+        null,
+      );
       continue;
     }
     if (!online) {
-      push('skip', 'node_offline', `Node is currently offline (${probe?.error ?? 'unreachable'}).`);
+      push('skip', 'node_offline', `Node is currently offline (${probe?.error ?? 'unreachable'}).`, deployMethod);
       continue;
     }
     if (!params.force && currentVersion && compareSemver(targetVersion, currentVersion) <= 0) {
-      push('skip', 'already_up_to_date', `Already on v${currentVersion} (>= v${targetVersion}).`);
+      push('skip', 'already_up_to_date', `Already on v${currentVersion} (>= v${targetVersion}).`, deployMethod);
       continue;
     }
-    push('upgrade', 'eligible_online_node', `Online and eligible for upgrade (${currentVersion ?? 'unknown'} -> ${targetVersion}).`);
+    if (deployMethod === 'ssh_release') {
+      push(
+        'upgrade',
+        'eligible_online_node',
+        `Online and eligible for SSH release upgrade (${currentVersion ?? 'unknown'} -> ${targetVersion}).`,
+        'ssh_release',
+      );
+    } else if (profile) {
+      push(
+        'upgrade',
+        'eligible_agent_node',
+        `Online and eligible for Hub-managed federation upgrade (${currentVersion ?? 'unknown'} -> ${targetVersion}).`,
+        'federation_agent',
+      );
+    } else {
+      push(
+        'upgrade',
+        'eligible_default_managed_node',
+        `Online and eligible for default Hub-managed federation upgrade (${currentVersion ?? 'unknown'} -> ${targetVersion}).`,
+        'federation_agent',
+      );
+    }
   }
 
   return {
@@ -473,6 +599,14 @@ export class ReleaseUpgradeManager {
       listRegisteredNodes: () => ComputeNodeConfig[];
       probeAllNodes: (opts: { forceRefresh: boolean; enabledOnly: boolean }) => Promise<NodeProbeResult[]>;
       createBackup: (outputDir: string) => Promise<{ backupDir: string }>;
+      upgradeNodeViaFederation?: (params: {
+        nodeId: string;
+        targetTag: string;
+        targetVersion: string;
+        platform: UpgradeTargetPlatform;
+        tarballUrl: string;
+        expectedSha256: string;
+      }) => Promise<{ message: string }>;
       fetchImpl?: typeof globalThis.fetch;
       githubRepo?: string;
     },
@@ -624,6 +758,56 @@ export class ReleaseUpgradeManager {
     }
   }
 
+  private async downloadReleaseText(url: string): Promise<string> {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname)) {
+      throw new Error(`Disallowed release asset download origin: '${parsed.origin}'`);
+    }
+    const fetchFn = this.deps.fetchImpl ?? globalThis.fetch;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ASSET_DOWNLOAD_TIMEOUT_MS);
+    try {
+      const res = await fetchFn(parsed.toString(), { signal: controller.signal, redirect: 'follow' });
+      if (!res.ok) throw new Error(`Release checksum download failed (HTTP ${res.status})`);
+      const finalUrl = res.url ? new URL(res.url) : parsed;
+      if (finalUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(finalUrl.hostname)) {
+        throw new Error(`Disallowed release checksum redirect origin: '${finalUrl.origin}'`);
+      }
+      return await res.text();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async resolveNpmTarballForAgentUpgrade(
+    plan: UpgradePlanPreview,
+    targetTag: string,
+    cached: { value: { tarballUrl: string; expectedSha256: string } | null },
+  ): Promise<{ tarballUrl: string; expectedSha256: string }> {
+    if (cached.value) return cached.value;
+    if (plan.release.latest_tag !== targetTag) {
+      throw new Error(
+        `Federation agent upgrade requires latest release metadata matching '${targetTag}' (latest='${plan.release.latest_tag ?? 'unknown'}').`,
+      );
+    }
+    const tarballAsset = plan.release.assets.find((a) => a.kind === 'npm_tarball');
+    const checksumAsset = plan.release.assets.find((a) => a.kind === 'checksum');
+    if (!tarballAsset) {
+      throw new Error(`Release '${targetTag}' does not publish an npm_tarball asset (.tgz).`);
+    }
+    if (!checksumAsset) {
+      throw new Error(`Release '${targetTag}' does not publish SHA256SUMS.txt; refusing unverified agent upgrade.`);
+    }
+    const checksumText = await this.downloadReleaseText(checksumAsset.download_url);
+    const expectedSha256 = parseSha256SumsForAsset(checksumText, tarballAsset.name);
+    if (!expectedSha256) {
+      throw new Error(`Checksum for '${tarballAsset.name}' not found in ${checksumAsset.name}.`);
+    }
+    const resolved = { tarballUrl: tarballAsset.download_url, expectedSha256 };
+    cached.value = resolved;
+    return resolved;
+  }
+
   private async resolveArtifactForTarget(
     plan: UpgradePlanPreview,
     targetTag: string,
@@ -704,10 +888,8 @@ export class ReleaseUpgradeManager {
       const eligibleNodes = plan.nodes.filter((n) => n.action === 'upgrade');
       if ((scope === 'nodes' || scope === 'all') && eligibleNodes.length > 0) {
         this.status.current_step = 'preparing_release_artifact';
-        tempArtifactDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-upgrade-'));
-        await fsp.chmod(tempArtifactDir, 0o700).catch(() => {});
-
         const artifactCache = new Map<string, { artifactPath: string; manifestPath: string }>();
+        const agentTarballCache: { value: { tarballUrl: string; expectedSha256: string } | null } = { value: null };
         const profilesPath = path.join(path.dirname(this.deps.nodesFilePath), 'deployment-profiles.yaml');
         for (const node of eligibleNodes) {
           const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
@@ -717,9 +899,45 @@ export class ReleaseUpgradeManager {
             entry.message = `Deploying ${targetTag}...`;
           }
           this.status.current_step = `upgrading_node:${node.node_id}`;
-          this.pushLog(`Pushing ${targetTag} to online node '${node.node_id}'...`);
+          const deployMethod: UpgradeDeployMethod = node.deploy_method ?? 'ssh_release';
+          this.pushLog(`Pushing ${targetTag} to online node '${node.node_id}' via ${deployMethod}...`);
           try {
-            const nodePlatform = normalizeAssetPlatform(node.platform) ?? 'linux';
+            if (deployMethod === 'federation_agent') {
+              if (!this.deps.upgradeNodeViaFederation) {
+                throw new Error('Federation agent upgrade handler is not configured on this Hub.');
+              }
+              const agentPlatform: UpgradeTargetPlatform = normalizeAssetPlatform(node.platform) ?? 'linux';
+              const { tarballUrl, expectedSha256 } = await this.resolveNpmTarballForAgentUpgrade(
+                plan,
+                targetTag,
+                agentTarballCache,
+              );
+              const res = await this.deps.upgradeNodeViaFederation({
+                nodeId: node.node_id,
+                targetTag,
+                targetVersion: plan.target_version ?? normalizeSemver(targetTag),
+                platform: agentPlatform,
+                tarballUrl,
+                expectedSha256,
+              });
+              if (entry) {
+                entry.status = 'succeeded';
+                entry.finished_at = new Date().toISOString();
+                entry.message = res.message || `Upgraded to ${targetTag} cleanly via federation_agent.`;
+              }
+              this.pushLog(`Node '${node.node_id}' upgraded successfully via federation_agent. ${res.message}`.slice(0, 500));
+              continue;
+            }
+
+            const rawPlatform = normalizeAssetPlatform(node.platform);
+            if (rawPlatform === 'windows') {
+              throw new Error(`SSH release push does not support Windows node '${node.node_id}'; use federation_agent.`);
+            }
+            if (!tempArtifactDir) {
+              tempArtifactDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-upgrade-'));
+              await fsp.chmod(tempArtifactDir, 0o700).catch(() => {});
+            }
+            const nodePlatform: 'linux' | 'macos' = rawPlatform ?? 'linux';
             const nodeArch = normalizeAssetArch(node.arch) ?? 'x64';
             const { artifactPath, manifestPath } = await this.resolveArtifactForTarget(
               plan,

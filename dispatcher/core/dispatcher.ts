@@ -83,10 +83,12 @@ import {
   type HubFleetContextView,
 } from './fleet-ops.js';
 import {
+  buildAgentUpgradeCommand,
   ReleaseUpgradeManager,
   type GitHubReleaseCheckResult,
   type UpgradeJobStatus,
   type UpgradePlanPreview,
+  type UpgradeTargetPlatform,
 } from './release-updater.js';
 import { getRuntimeEditionProfile } from './edition-profile.js';
 import {
@@ -719,6 +721,7 @@ export class KestrelDockDispatcher {
       listRegisteredNodes: () => this.nodeFederation.listNodes(),
       probeAllNodes: (opts) => this.nodeFederation.probeAllNodes(opts),
       createBackup: (outDir) => this.createBackup(outDir),
+      upgradeNodeViaFederation: (params) => this.upgradeRemoteNodeViaFederation(params),
       fetchImpl: overrides.releaseFetchImpl,
       githubRepo: overrides.githubRepo,
     });
@@ -1119,6 +1122,127 @@ export class KestrelDockDispatcher {
 
   public getReleaseUpgradeStatus(): UpgradeJobStatus {
     return this.releaseUpgrader.getStatus();
+  }
+
+  private async upgradeRemoteNodeViaFederation(params: {
+    nodeId: string;
+    targetTag: string;
+    targetVersion: string;
+    platform: UpgradeTargetPlatform;
+    tarballUrl: string;
+    expectedSha256: string;
+  }): Promise<{ message: string }> {
+    const command = buildAgentUpgradeCommand({
+      platform: params.platform,
+      tarballUrl: params.tarballUrl,
+      expectedSha256: params.expectedSha256,
+      targetVersion: params.targetVersion,
+    });
+
+    let taskView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
+      params.nodeId,
+      'dispatch_task',
+      {
+        role: 'general/tool_runner',
+        target_node: 'local',
+        task: `Upgrade KestrelDock to ${params.targetTag} via SHA-256 verified release tarball`,
+        inputs: {
+          tool: 'shell_exec',
+          tool_args: {
+            command,
+            timeout_seconds: 180,
+          },
+        },
+        timeout_seconds: 180,
+        wait_seconds: 25,
+      },
+      { timeoutMs: 60_000 },
+    );
+
+    const terminalStates = new Set<TaskStatus>([
+      'succeeded',
+      'failed',
+      'cancelled',
+      'timed_out',
+    ]);
+    const rawRunId = String(taskView?.run_id ?? '').trim();
+    const runId = rawRunId.includes('::') ? rawRunId.split('::').pop()! : rawRunId;
+    const deadline = Date.now() + 210_000;
+
+    while (!terminalStates.has(taskView.status) && Date.now() < deadline) {
+      if (!runId) {
+        throw new Error(`Remote node '${params.nodeId}' did not return a run_id for upgrade task.`);
+      }
+      const waitRes = await this.nodeFederation.callRemoteMcpTool<{
+        completed: boolean;
+        tasks?: TaskSummaryView[];
+      }>(
+        params.nodeId,
+        'wait_for_tasks',
+        { run_ids: [runId], mode: 'all', timeout_seconds: 25 },
+        { timeoutMs: 45_000 },
+      );
+      if (Array.isArray(waitRes?.tasks) && waitRes.tasks[0]) {
+        taskView = waitRes.tasks[0];
+      }
+    }
+
+    const resultObj =
+      taskView.result && typeof taskView.result === 'object'
+        ? (taskView.result as {
+            ok?: unknown;
+            summary?: unknown;
+            stats?: { stderr_preview?: unknown; stdout_preview?: unknown };
+          })
+        : null;
+    if (taskView.status !== 'succeeded' || resultObj?.ok !== true) {
+      const errField =
+        typeof taskView.error === 'string'
+          ? taskView.error
+          : taskView.error
+            ? JSON.stringify(taskView.error)
+            : null;
+      const detail =
+        errField ||
+        (typeof resultObj?.stats?.stderr_preview === 'string' && resultObj.stats.stderr_preview.trim()
+          ? resultObj.stats.stderr_preview.trim()
+          : typeof resultObj?.stats?.stdout_preview === 'string' && resultObj.stats.stdout_preview.trim()
+            ? resultObj.stats.stdout_preview.trim()
+            : taskView.summary ?? 'unknown error');
+      throw new Error(
+        `Remote upgrade command on '${params.nodeId}' did not succeed (status=${taskView.status}): ${String(detail).slice(0, 240)}`,
+      );
+    }
+
+    const restart = await this.nodeFederation.restartNode(params.nodeId, {
+      reason: `upgrade to ${params.targetTag} via federation_agent`,
+      waitForOnline: true,
+      waitTimeoutMs: 45_000,
+    });
+    if (!restart.accepted || restart.online_after_restart !== true) {
+      throw new Error(
+        `Node '${params.nodeId}' upgraded package, but did not return online after restart: ${restart.message}`,
+      );
+    }
+
+    const postProbe = await this.nodeFederation.probeNode(params.nodeId, {
+      forceRefresh: true,
+      timeoutMs: 8_000,
+    });
+    const observedVersion = postProbe.info?.version ?? null;
+    if (!postProbe.online || observedVersion !== params.targetVersion) {
+      throw new Error(
+        `Post-restart version verification failed on '${params.nodeId}': expected ${params.targetVersion}, observed ${observedVersion ?? 'offline'}.`,
+      );
+    }
+
+    const pidNote =
+      restart.remote_pid !== null && restart.new_pid !== null
+        ? `pid ${restart.remote_pid} -> ${restart.new_pid}, `
+        : '';
+    return {
+      message: `Upgraded to ${params.targetTag} cleanly via federation_agent (${pidNote}verified v${observedVersion}).`,
+    };
   }
 
   public async verifyFleetHealth(options: {
