@@ -9,6 +9,62 @@ import type { ComputeNodeConfig } from './types.js';
 export const DEPLOYMENT_PROFILE_SCHEMA_VERSION = 1 as const;
 export const DEPLOYMENT_PROFILE_MAX_AGE_MS = 60_000;
 
+export type DeploymentPlatformOs = 'linux' | 'macos' | 'windows';
+
+export const WINDOWS_USER_INSTALL_ROOT_PREFIX = '%LOCALAPPDATA%\\';
+
+/**
+ * Returns a platform-native, safe installation root for newly managed nodes.
+ * On Windows, per-user Scheduled Task installs default to `%LOCALAPPDATA%\KestrelDock`
+ * so non-admin nodes can stage and switch releases without UAC elevation.
+ * Elevated/SYSTEM installs may explicitly configure `C:\ProgramData\KestrelDock`.
+ */
+export function getDefaultDeploymentInstallRoot(platform: DeploymentPlatformOs): string {
+  return platform === 'windows'
+    ? `${WINDOWS_USER_INSTALL_ROOT_PREFIX}KestrelDock`
+    : '/opt/kestreldock';
+}
+
+/**
+ * Existing profiles may contain the legacy sentinel "global-npm". Preserve
+ * only roots accepted by the corresponding platform adapter; callers can
+ * migrate unsafe legacy defaults without weakening adapter path checks.
+ * On Windows, only concrete absolute drive-letter paths or the strictly
+ * allowlisted `%LOCALAPPDATA%\<segments>` prefix are accepted.
+ */
+export function isSafeDeploymentInstallRoot(platform: DeploymentPlatformOs, value: string): boolean {
+  if (!value || value.includes('..')) return false;
+  if (platform === 'windows') {
+    let remainder: string;
+    if (value.startsWith(WINDOWS_USER_INSTALL_ROOT_PREFIX)) {
+      remainder = value.slice(WINDOWS_USER_INSTALL_ROOT_PREFIX.length);
+    } else {
+      const drive = value.slice(0, 2);
+      if (!/^[A-Za-z]:$/.test(drive) || !value.startsWith(drive + path.win32.sep)) return false;
+      remainder = value.slice(3);
+    }
+    const segments = remainder.split(path.win32.sep);
+    return segments.length > 0 && segments.every((segment) =>
+      segment.length > 0 && segment !== '.' && segment !== '..' && /^[A-Za-z0-9_. -]+$/.test(segment),
+    );
+  }
+  return path.posix.isAbsolute(value) && /^[A-Za-z0-9_./:-]+$/.test(value);
+}
+
+export function resolveDeploymentInstallRoot(
+  platform: DeploymentPlatformOs,
+  existing?: string,
+): { path: string; source: 'existing' | 'migrated' | 'default' } {
+  if (existing && isSafeDeploymentInstallRoot(platform, existing)) {
+    return { path: existing, source: 'existing' };
+  }
+  return {
+    path: getDefaultDeploymentInstallRoot(platform),
+    source: existing ? 'migrated' : 'default',
+  };
+}
+
+
 const NODE_ID = /^[a-z][a-z0-9_-]{0,47}$/;
 const TENANT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/;
 const SECRET_REF = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[A-Za-z0-9._:/-]{1,240}$/;

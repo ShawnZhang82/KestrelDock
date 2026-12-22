@@ -8,6 +8,9 @@ import {
   DeploymentProfileFileV1Schema,
   DeploymentProfileV1Schema,
   DeploymentProfileStore,
+  getDefaultDeploymentInstallRoot,
+  isSafeDeploymentInstallRoot,
+  resolveDeploymentInstallRoot,
   assertDeploymentTargetsEligibleV1,
   evaluateDeploymentEligibilityV1,
   evaluateRegisteredDeploymentEligibilityV1,
@@ -48,6 +51,42 @@ function context(overrides: Partial<Parameters<typeof evaluateDeploymentEligibil
     ...overrides,
   };
 }
+
+test('selects platform-native safe default installation roots and rejects legacy/unsafe values', () => {
+  const windowsRoot = getDefaultDeploymentInstallRoot('windows');
+  assert.equal(windowsRoot, '%LOCALAPPDATA%\\KestrelDock');
+  assert.equal(isSafeDeploymentInstallRoot('windows', windowsRoot), true);
+  assert.equal(isSafeDeploymentInstallRoot('windows', 'C:\\ProgramData\\KestrelDock'), true);
+  assert.equal(isSafeDeploymentInstallRoot('windows', 'C:\\Program Files\\KestrelDock'), true);
+  assert.equal(isSafeDeploymentInstallRoot('windows', 'global-npm'), false);
+  assert.equal(isSafeDeploymentInstallRoot('windows', '%TEMP%\\KestrelDock'), false);
+  assert.equal(isSafeDeploymentInstallRoot('windows', '%APPDATA%\\KestrelDock'), false);
+  assert.equal(isSafeDeploymentInstallRoot('windows', '%LOCALAPPDATA%\\..\\outside'), false);
+  assert.equal(isSafeDeploymentInstallRoot('windows', 'C:\\KestrelDock\\..\\outside'), false);
+  assert.deepEqual(resolveDeploymentInstallRoot('windows'), { path: windowsRoot, source: 'default' });
+  assert.deepEqual(resolveDeploymentInstallRoot('windows', 'C:\\Ops\\KestrelDock'), {
+    path: 'C:\\Ops\\KestrelDock',
+    source: 'existing',
+  });
+  assert.deepEqual(resolveDeploymentInstallRoot('windows', 'global-npm'), {
+    path: windowsRoot,
+    source: 'migrated',
+  });
+  assert.deepEqual(resolveDeploymentInstallRoot('windows', '/opt/kestreldock'), {
+    path: windowsRoot,
+    source: 'migrated',
+  });
+
+  const linuxRoot = getDefaultDeploymentInstallRoot('linux');
+  const macosRoot = getDefaultDeploymentInstallRoot('macos');
+  assert.equal(linuxRoot, '/opt/kestreldock');
+  assert.equal(macosRoot, '/opt/kestreldock');
+  assert.equal(isSafeDeploymentInstallRoot('linux', linuxRoot), true);
+  assert.equal(isSafeDeploymentInstallRoot('macos', macosRoot), true);
+  assert.equal(isSafeDeploymentInstallRoot('linux', 'global-npm'), false);
+  assert.equal(isSafeDeploymentInstallRoot('linux', '/opt/../outside'), false);
+  assert.equal(isSafeDeploymentInstallRoot('linux', '/opt/kdk;touch-pwned'), false);
+});
 
 test('enforces deploy_enabled=false for development-purpose profiles without hardcoding node hostnames', () => {
   const candidate = profile();

@@ -102,6 +102,9 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/p24-workflow-fleet-sync-api.test.js',
   'unit/p25-worker-readiness-and-auth.test.js',
   'integration/p25-cli-worker-circuit-breaker.test.js',
+  'unit/release-pointer.test.js',
+  'unit/remote-deployment-ops.test.js',
+  'unit/release-upgrade-deployment-core.test.js',
 ]);
 
 /**

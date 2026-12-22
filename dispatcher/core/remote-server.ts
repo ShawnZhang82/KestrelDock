@@ -22,6 +22,10 @@ import {
 } from './artifact-download-token.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 import {
+  AgentDeploymentHandler,
+  type AgentDeploymentHandlerOptions,
+} from './agent-deployment-handler.js';
+import {
   DEFAULT_FEDERATION_PROTOCOL_RANGE,
   getDefaultEditionProfile,
   getRuntimeEditionProfile,
@@ -696,6 +700,13 @@ export interface RemoteServerOptions {
    * When omitted, the server closes cleanly, shuts down the dispatcher, and exits with code 42.
    */
   onRestartRequested?: (meta: RemoteRestartRequestMeta) => void | Promise<void>;
+  /**
+   * Optional configuration overrides for the authenticated `POST /ops/deployment`
+   * handler (e.g., `installRoot`, `expectedControlChannelId`, `allowedDownloadHosts`).
+   */
+  deployment?: Partial<
+    Omit<AgentDeploymentHandlerOptions, 'nodeId' | 'currentVersion' | 'currentCommit' | 'scheduleRestart'>
+  >;
 }
 
 function sendJson(
@@ -840,6 +851,7 @@ export class KestrelDockRemoteServer {
   private readonly explicitToken?: string;
   private readonly editionProfile: ReturnType<typeof getRuntimeEditionProfile>;
   private readonly onRestartRequested?: (meta: RemoteRestartRequestMeta) => void | Promise<void>;
+  private readonly deploymentHandler: AgentDeploymentHandler;
   private readonly server: http.Server;
   private readonly registeredClients = new Map<string, { redirectUris: string[]; name: string }>();
   private readonly pendingAuthCodes = new Map<string, PendingAuthCode>();
@@ -864,6 +876,15 @@ export class KestrelDockRemoteServer {
       ? getDefaultEditionProfile(options.edition)
       : getRuntimeEditionProfile();
     this.onRestartRequested = options.onRestartRequested;
+    this.deploymentHandler = new AgentDeploymentHandler({
+      nodeId: this.nodeId,
+      currentVersion: KESTRELDOCK_VERSION,
+      currentCommit: getBuildGitCommit() ?? 'unknown',
+      ...options.deployment,
+      scheduleRestart: (meta) => {
+        this.scheduleGracefulRestart('deployment_agent', meta.reason, meta.delayMs ?? 500);
+      },
+    });
     this.explicitToken = options.token?.trim() || undefined;
 
     const mergedWorkspaces = Array.from(
@@ -888,6 +909,33 @@ export class KestrelDockRemoteServer {
 
   public getAllowedWorkspaces(): string[] {
     return [...this.allowedWorkspaces];
+  }
+
+  private scheduleGracefulRestart(requestedBy: string, reason: string | null, delayMs: number): void {
+    this.restartScheduled = true;
+    const meta: RemoteRestartRequestMeta = {
+      requestedBy,
+      reason,
+      exitCode: RESTART_EXIT_CODE,
+      delayMs,
+    };
+    const timer = setTimeout(() => {
+      if (this.onRestartRequested) {
+        Promise.resolve(this.onRestartRequested(meta)).catch(() => {});
+        return;
+      }
+      void this.close()
+        .catch(() => {})
+        .finally(() => {
+          try {
+            this.dispatcher.shutdown();
+          } catch {
+            // ignore shutdown errors during forced restart exit
+          }
+          process.exit(RESTART_EXIT_CODE);
+        });
+    }, delayMs);
+    timer.unref();
   }
 
   public async start(): Promise<{
@@ -1042,6 +1090,7 @@ export class KestrelDockRemoteServer {
         pressure_level: capacity?.pressure_level ?? null,
         sampled_at: capacity?.sampled_at ?? null,
       },
+      deployment_runtime: this.deploymentHandler.getRuntimeInfo(),
     };
     };
     const promise = compute().finally(() => {
@@ -1129,6 +1178,7 @@ export class KestrelDockRemoteServer {
           version: KESTRELDOCK_VERSION,
           git_commit: getBuildGitCommit(),
           device: detectDeviceInfo(),
+          deployment_runtime: this.deploymentHandler.getRuntimeInfo(),
         });
         return;
       }
@@ -1548,29 +1598,62 @@ export class KestrelDockRemoteServer {
           { Connection: 'close' },
         );
 
-        const meta: RemoteRestartRequestMeta = {
+        this.scheduleGracefulRestart(auth.clientId || 'operator', reason, delayMs);
+        return;
+      }
+
+      // 7c. Authenticated Platform-Operator Deployment Control Channel (`POST /ops/deployment`)
+      // Handles target-bound, idempotent deployment operations (`preflight`, `stage`/`stage_release`,
+      // `switch`/`activate_release`, `health_check`, `rollback`) using active-release.json + Watchdog.
+      if (pathname === '/ops/deployment' && method === 'POST') {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (auth.readOnly || !auth.platformOperator) {
+          sendJson(res, 403, {
+            error: 'forbidden',
+            message: 'Platform operator write privileges are required for deployment operations.',
+          });
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+
+        const rawBody = (await readRawBody(req)).trim();
+        if (!rawBody) {
+          sendJson(res, 400, { error: 'invalid_request', message: 'Deployment request body is required.' });
+          return;
+        }
+        let parsedBody: unknown;
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch {
+          sendJson(res, 400, { error: 'invalid_json', message: 'Invalid JSON request body.' });
+          return;
+        }
+
+        const headerTargetNode =
+          typeof req.headers['x-kestreldock-target-node'] === 'string'
+            ? req.headers['x-kestreldock-target-node'].trim()
+            : undefined;
+        const headerControlChannel =
+          typeof req.headers['x-kestreldock-control-channel'] === 'string'
+            ? req.headers['x-kestreldock-control-channel'].trim()
+            : undefined;
+        const headerIdempotencyKey =
+          typeof req.headers['x-idempotency-key'] === 'string'
+            ? req.headers['x-idempotency-key'].trim()
+            : undefined;
+
+        const result = await this.deploymentHandler.handle({
+          rawBody: parsedBody,
+          headerTargetNode,
+          headerControlChannel,
+          headerIdempotencyKey,
           requestedBy: auth.clientId || 'operator',
-          reason,
-          exitCode: RESTART_EXIT_CODE,
-          delayMs,
-        };
-        const timer = setTimeout(() => {
-          if (this.onRestartRequested) {
-            Promise.resolve(this.onRestartRequested(meta)).catch(() => {});
-            return;
-          }
-          void this.close()
-            .catch(() => {})
-            .finally(() => {
-              try {
-                this.dispatcher.shutdown();
-              } catch {
-                // ignore shutdown errors during forced restart exit
-              }
-              process.exit(RESTART_EXIT_CODE);
-            });
-        }, delayMs);
-        timer.unref();
+        });
+        sendJson(res, result.statusCode, result.body, { Connection: 'close' });
         return;
       }
 

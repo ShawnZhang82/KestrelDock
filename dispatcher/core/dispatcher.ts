@@ -56,11 +56,22 @@ import {
 } from './node-capability-query.js';
 import { buildDiagnosticBundle, type DiagnosticBundleV1 } from './diagnostics.js';
 import { detectDeviceInfo } from './device-identity.js';
+import { DeploymentCore } from './deployment-core.js';
 import {
   DefaultDeploymentSecretResolver,
+  FederationKdkAgentDeploymentChannel,
   SubprocessSshDeploymentDriver,
 } from './deployment-drivers.js';
 import {
+  DeploymentProfileStore,
+  resolveDeploymentInstallRoot,
+  type DeploymentProfileV1,
+} from './deployment-profile.js';
+import { DeploymentLockManager } from './deployment-rollout.js';
+import {
+  KdkAgentDeploymentTransportProvider,
+  resolveTrustedDeploymentTransportBinding,
+  selectDeploymentTransportProvider,
   SshDeploymentTransportProvider,
   type DeploymentTransportProvider,
 } from './deployment-transport.js';
@@ -83,7 +94,6 @@ import {
   type HubFleetContextView,
 } from './fleet-ops.js';
 import {
-  buildAgentUpgradeCommand,
   ReleaseUpgradeManager,
   type GitHubReleaseCheckResult,
   type UpgradeJobStatus,
@@ -721,7 +731,17 @@ export class KestrelDockDispatcher {
       listRegisteredNodes: () => this.nodeFederation.listNodes(),
       probeAllNodes: (opts) => this.nodeFederation.probeAllNodes(opts),
       createBackup: (outDir) => this.createBackup(outDir),
-      upgradeNodeViaFederation: (params) => this.upgradeRemoteNodeViaFederation(params),
+      upgradeNodeViaFederation: (params) => this.upgradeRemoteNodeViaDeploymentCore({
+        nodeId: params.nodeId,
+        targetTag: params.targetTag,
+        targetVersion: params.targetVersion,
+        platform: params.platform,
+        arch: params.arch,
+        artifactRef: params.tarballUrl,
+        expectedSha256: params.expectedSha256,
+        allowDowngrade: params.allowDowngrade,
+      }),
+      upgradeNodeViaDeploymentCore: (params) => this.upgradeRemoteNodeViaDeploymentCore(params),
       fetchImpl: overrides.releaseFetchImpl,
       githubRepo: overrides.githubRepo,
     });
@@ -781,11 +801,17 @@ export class KestrelDockDispatcher {
         },
       });
     this.validator = new ResultSchemaValidator();
-    this.deploymentProviders = overrides.deploymentProviders ?? (
-      process.env['KESTRELDOCK_ENABLE_SSH_DEPLOY'] === '1'
+    this.deploymentProviders = overrides.deploymentProviders ?? [
+      new KdkAgentDeploymentTransportProvider(
+        new FederationKdkAgentDeploymentChannel({
+          resolveEndpoint: (controlChannelId, nodeId) =>
+            this.nodeFederation.resolveKdkAgentDeploymentEndpoint(controlChannelId, nodeId),
+        }),
+      ),
+      ...(process.env['KESTRELDOCK_ENABLE_SSH_DEPLOY'] === '1'
         ? [new SshDeploymentTransportProvider(new SubprocessSshDeploymentDriver(), new DefaultDeploymentSecretResolver())]
-        : []
-    );
+        : []),
+    ];
     this.executionFabric = overrides.executionFabric;
     this.workflowCoordinator = new WorkflowPlatformCoordinator({
       stateStore: this.stateStore,
@@ -881,6 +907,87 @@ export class KestrelDockDispatcher {
       current_override: limit,
       default_limit: defaultLimit,
       effective_limit: limit ?? defaultLimit,
+    };
+  }
+
+  public getRegisteredDeploymentProviders(): readonly string[] {
+    return this.deploymentProviders.map((provider) => provider.provider);
+  }
+
+  /**
+   * Secret-free transport readiness diagnostic for a registered node.
+   * Distinguishes missing provider, missing/mismatched transport binding,
+   * missing/unresolvable credentials, and disabled/readonly node state.
+   */
+  public diagnoseDeploymentTransport(nodeId: string): {
+    node_id: string;
+    registered_providers: readonly string[];
+    ok: boolean;
+    provider?: string;
+    endpoint_url?: string;
+    reason_code?:
+      | 'node_not_found'
+      | 'node_disabled'
+      | 'node_readonly'
+      | 'missing_transport_binding'
+      | 'provider_unavailable'
+      | 'transport_binding_mismatch'
+      | 'missing_credentials'
+      | 'invalid_endpoint';
+  } {
+    const registeredProviders = this.getRegisteredDeploymentProviders();
+    const node = this.nodeFederation.getNode(nodeId);
+    if (!node) {
+      return { node_id: nodeId, registered_providers: registeredProviders, ok: false, reason_code: 'node_not_found' };
+    }
+    if (!node.enabled) {
+      return { node_id: nodeId, registered_providers: registeredProviders, ok: false, reason_code: 'node_disabled' };
+    }
+    if (node.readonly_only) {
+      return { node_id: nodeId, registered_providers: registeredProviders, ok: false, reason_code: 'node_readonly' };
+    }
+    const binding = node.deployment_transport;
+    if (!binding) {
+      return {
+        node_id: nodeId,
+        registered_providers: registeredProviders,
+        ok: false,
+        reason_code: 'missing_transport_binding',
+      };
+    }
+    if (!registeredProviders.includes(binding.provider)) {
+      return {
+        node_id: nodeId,
+        registered_providers: registeredProviders,
+        ok: false,
+        provider: binding.provider,
+        reason_code: 'provider_unavailable',
+      };
+    }
+    if (binding.provider === 'kdk_agent') {
+      const diag = this.nodeFederation.diagnoseKdkAgentDeploymentEndpoint(binding.control_channel_id, nodeId);
+      if (!diag.ok) {
+        return {
+          node_id: nodeId,
+          registered_providers: registeredProviders,
+          ok: false,
+          provider: binding.provider,
+          reason_code: diag.reasonCode,
+        };
+      }
+      return {
+        node_id: nodeId,
+        registered_providers: registeredProviders,
+        ok: true,
+        provider: binding.provider,
+        endpoint_url: diag.url,
+      };
+    }
+    return {
+      node_id: nodeId,
+      registered_providers: registeredProviders,
+      ok: true,
+      provider: binding.provider,
     };
   }
 
@@ -1124,124 +1231,155 @@ export class KestrelDockDispatcher {
     return this.releaseUpgrader.getStatus();
   }
 
-  private async upgradeRemoteNodeViaFederation(params: {
+  private async upgradeRemoteNodeViaDeploymentCore(params: {
     nodeId: string;
     targetTag: string;
     targetVersion: string;
     platform: UpgradeTargetPlatform;
-    tarballUrl: string;
+    arch?: string;
+    artifactRef: string;
     expectedSha256: string;
+    allowDowngrade?: boolean;
   }): Promise<{ message: string }> {
-    const command = buildAgentUpgradeCommand({
-      platform: params.platform,
-      tarballUrl: params.tarballUrl,
-      expectedSha256: params.expectedSha256,
-      targetVersion: params.targetVersion,
-    });
+    const registeredNodes = this.nodeFederation.listNodes();
+    const node = registeredNodes.find((n) => n.id === params.nodeId);
+    if (!node) {
+      throw new Error(`Registered node '${params.nodeId}' not found in Hub registry.`);
+    }
 
-    let taskView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
-      params.nodeId,
-      'dispatch_task',
-      {
-        role: 'general/tool_runner',
-        target_node: 'local',
-        task: `Upgrade KestrelDock to ${params.targetTag} via SHA-256 verified release tarball`,
-        inputs: {
-          tool: 'shell_exec',
-          tool_args: {
-            command,
-            timeout_seconds: 180,
+    const profilesPath = path.join(path.dirname(this.config.paths.nodesFile), 'deployment-profiles.yaml');
+    const profileStore = new DeploymentProfileStore(profilesPath);
+    const existingProfile = profileStore.getProfile(params.nodeId, registeredNodes);
+
+    const osKey: 'linux' | 'macos' | 'windows' =
+      existingProfile?.platform.os ??
+      (params.platform === 'windows' ? 'windows' : params.platform === 'macos' ? 'macos' : 'linux');
+    const adapterKey: DeploymentProfileV1['adapter'] =
+      existingProfile?.adapter ??
+      (osKey === 'windows'
+        ? 'windows_scheduled_task'
+        : osKey === 'macos'
+          ? 'macos_launchd'
+          : 'linux_systemd');
+    const managerKey: DeploymentProfileV1['install']['service_manager'] =
+      existingProfile?.install.service_manager ??
+      (osKey === 'windows'
+        ? 'scheduled_task'
+        : osKey === 'macos'
+          ? 'launchd'
+          : 'systemd');
+    const serviceName =
+      existingProfile?.install.service_name ??
+      (osKey === 'windows'
+        ? 'KestrelDockServe'
+        : osKey === 'macos'
+          ? 'com.kestreldock.serve'
+          : 'kdk-serve.service');
+    const resolvedRoot = resolveDeploymentInstallRoot(osKey, existingProfile?.install.install_root);
+
+    const effectiveProfile: DeploymentProfileV1 = existingProfile
+      ? {
+          ...existingProfile,
+          install: {
+            ...existingProfile.install,
+            install_root: resolvedRoot.path,
           },
-        },
-        timeout_seconds: 180,
-        wait_seconds: 25,
+        }
+      : {
+          schema_version: 1,
+          node_id: params.nodeId,
+          owner: { scope: 'platform' },
+          deploy_enabled: !node.readonly_only && node.enabled,
+          purpose: 'production',
+          platform: {
+            os: osKey,
+            architecture: params.arch ?? 'x64',
+            runtime: managerKey,
+          },
+          adapter: adapterKey,
+          channel: 'stable',
+          install: {
+            service_name: serviceName,
+            service_manager: managerKey,
+            install_root: resolvedRoot.path,
+          },
+          secret_refs: [],
+        };
+
+    const effectiveNode = node.deployment_transport
+      ? node
+      : {
+          ...node,
+          deployment_transport: {
+            provider: 'kdk_agent' as const,
+            control_channel_id: `federation:${node.id}`,
+          },
+        };
+
+    const binding = resolveTrustedDeploymentTransportBinding(effectiveNode, effectiveProfile);
+    const provider = selectDeploymentTransportProvider(effectiveProfile, binding, this.deploymentProviders);
+
+    const releaseId = params.targetTag.startsWith('v') ? params.targetTag : `v${params.targetVersion}`;
+    const lockManager = new DeploymentLockManager(path.join(this.config.paths.userDataDir, 'deploy-locks'));
+    const core = new DeploymentCore({ lockManager });
+
+    const outcome = await core.deployRelease(
+      {
+        profile: effectiveProfile,
+        binding,
+        provider,
       },
-      { timeoutMs: 60_000 },
+      {
+        releaseId,
+        artifactRef: params.artifactRef,
+        manifestSha256: params.expectedSha256,
+        artifact: {
+          version: params.targetVersion,
+          gitCommit: params.expectedSha256.slice(0, 12),
+          platform: 'any',
+          arch: 'any',
+          sha256: params.expectedSha256,
+        },
+      },
+      {
+        runId: `upgrade_${params.nodeId}_${releaseId}`,
+        allowReleaseIdHealthMatch: true,
+        waitForPostActivate: async () => {
+          // Allow the remote node's graceful restart (500ms delay + watchdog respawn) to complete
+          const deadline = Date.now() + 45_000;
+          await new Promise((r) => setTimeout(r, 800));
+          while (Date.now() < deadline) {
+            const probe = await this.nodeFederation
+              .probeNode(params.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
+              .catch(() => null);
+            if (probe?.online) {
+              const runtime = probe.info?.deployment_runtime;
+              if (runtime?.last_switch_status === 'rolled_back') {
+                throw new Error(
+                  `Node '${params.nodeId}' Watchdog rolled back release '${releaseId}': ${runtime.last_switch_reason ?? 'startup_failed'}`,
+                );
+              }
+              if (
+                probe.info?.version === params.targetVersion ||
+                runtime?.active_release === releaseId
+              ) {
+                return;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 1_000));
+          }
+        },
+      },
     );
 
-    const terminalStates = new Set<TaskStatus>([
-      'succeeded',
-      'failed',
-      'cancelled',
-      'timed_out',
-    ]);
-    const rawRunId = String(taskView?.run_id ?? '').trim();
-    const runId = rawRunId.includes('::') ? rawRunId.split('::').pop()! : rawRunId;
-    const deadline = Date.now() + 210_000;
-
-    while (!terminalStates.has(taskView.status) && Date.now() < deadline) {
-      if (!runId) {
-        throw new Error(`Remote node '${params.nodeId}' did not return a run_id for upgrade task.`);
-      }
-      const waitRes = await this.nodeFederation.callRemoteMcpTool<{
-        completed: boolean;
-        tasks?: TaskSummaryView[];
-      }>(
-        params.nodeId,
-        'wait_for_tasks',
-        { run_ids: [runId], mode: 'all', timeout_seconds: 25 },
-        { timeoutMs: 45_000 },
-      );
-      if (Array.isArray(waitRes?.tasks) && waitRes.tasks[0]) {
-        taskView = waitRes.tasks[0];
-      }
-    }
-
-    const resultObj =
-      taskView.result && typeof taskView.result === 'object'
-        ? (taskView.result as {
-            ok?: unknown;
-            summary?: unknown;
-            stats?: { stderr_preview?: unknown; stdout_preview?: unknown };
-          })
-        : null;
-    if (taskView.status !== 'succeeded' || resultObj?.ok !== true) {
-      const errField =
-        typeof taskView.error === 'string'
-          ? taskView.error
-          : taskView.error
-            ? JSON.stringify(taskView.error)
-            : null;
-      const detail =
-        errField ||
-        (typeof resultObj?.stats?.stderr_preview === 'string' && resultObj.stats.stderr_preview.trim()
-          ? resultObj.stats.stderr_preview.trim()
-          : typeof resultObj?.stats?.stdout_preview === 'string' && resultObj.stats.stdout_preview.trim()
-            ? resultObj.stats.stdout_preview.trim()
-            : taskView.summary ?? 'unknown error');
+    if (!outcome.ok) {
       throw new Error(
-        `Remote upgrade command on '${params.nodeId}' did not succeed (status=${taskView.status}): ${String(detail).slice(0, 240)}`,
+        `DeploymentCore upgrade of '${params.nodeId}' to ${releaseId} failed (${outcome.error_code ?? 'unknown'}; rollback_attempted=${outcome.rollback_attempted}, rollback_verified=${outcome.rollback_verified}).`,
       );
     }
 
-    const restart = await this.nodeFederation.restartNode(params.nodeId, {
-      reason: `upgrade to ${params.targetTag} via federation_agent`,
-      waitForOnline: true,
-      waitTimeoutMs: 45_000,
-    });
-    if (!restart.accepted || restart.online_after_restart !== true) {
-      throw new Error(
-        `Node '${params.nodeId}' upgraded package, but did not return online after restart: ${restart.message}`,
-      );
-    }
-
-    const postProbe = await this.nodeFederation.probeNode(params.nodeId, {
-      forceRefresh: true,
-      timeoutMs: 8_000,
-    });
-    const observedVersion = postProbe.info?.version ?? null;
-    if (!postProbe.online || observedVersion !== params.targetVersion) {
-      throw new Error(
-        `Post-restart version verification failed on '${params.nodeId}': expected ${params.targetVersion}, observed ${observedVersion ?? 'offline'}.`,
-      );
-    }
-
-    const pidNote =
-      restart.remote_pid !== null && restart.new_pid !== null
-        ? `pid ${restart.remote_pid} -> ${restart.new_pid}, `
-        : '';
     return {
-      message: `Upgraded to ${params.targetTag} cleanly via federation_agent (${pidNote}verified v${observedVersion}).`,
+      message: `Upgraded to ${releaseId} cleanly via DeploymentCore (${binding.provider}, adapter=${outcome.adapter}).`,
     };
   }
 

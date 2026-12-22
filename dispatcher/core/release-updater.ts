@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import { redactSensitiveText } from './secret-hygiene.js';
@@ -574,6 +574,87 @@ export function buildOnlineUpgradePlan(params: {
   };
 }
 
+export interface VerifiedReleaseArtifactSpec {
+  releaseId: string;
+  targetTag: string;
+  targetVersion: string;
+  tarballName: string;
+  tarballUrl: string;
+  expectedSha256: string;
+}
+
+export async function verifyAndCacheReleaseTarball(params: {
+  spec: VerifiedReleaseArtifactSpec;
+  cacheRootDir: string;
+  fetchImpl?: typeof globalThis.fetch;
+}): Promise<{ cachedPath: string; sha256: string; fromCache: boolean }> {
+  const { spec, cacheRootDir } = params;
+  const expected = spec.expectedSha256.trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(expected)) {
+    throw new Error('Invalid expected SHA-256 digest for release tarball.');
+  }
+  const parsedUrl = new URL(spec.tarballUrl);
+  if (parsedUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsedUrl.hostname)) {
+    throw new Error(`Disallowed release tarball download origin: '${parsedUrl.origin}'`);
+  }
+  const safeTag = path.basename(spec.targetTag.trim());
+  const safeName = path.basename(spec.tarballName.trim());
+  if (!RELEASE_TAG_RE.test(safeTag) || !safeName.endsWith('.tgz') || safeName.includes('..')) {
+    throw new Error(`Invalid release tarball cache key: '${spec.targetTag}/${spec.tarballName}'`);
+  }
+
+  const tagDir = path.join(cacheRootDir, safeTag);
+  const cachedPath = path.join(tagDir, safeName);
+  await fsp.mkdir(tagDir, { recursive: true });
+
+  const hashFile = async (p: string): Promise<string> => {
+    const buf = await fsp.readFile(p);
+    return createHash('sha256').update(buf).digest('hex').toLowerCase();
+  };
+
+  if (fs.existsSync(cachedPath)) {
+    const existingSha = await hashFile(cachedPath);
+    if (existingSha === expected) {
+      return { cachedPath, sha256: existingSha, fromCache: true };
+    }
+    await fsp.rm(cachedPath, { force: true }).catch(() => {});
+  }
+
+  const fetchFn = params.fetchImpl ?? globalThis.fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ASSET_DOWNLOAD_TIMEOUT_MS);
+  const tmpPath = `${cachedPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    const res = await fetchFn(parsedUrl.toString(), {
+      headers: { 'User-Agent': `KestrelDock/${KESTRELDOCK_VERSION}` },
+      signal: controller.signal,
+      redirect: 'follow',
+    });
+    if (res.url) {
+      const finalUrl = new URL(res.url);
+      if (finalUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(finalUrl.hostname)) {
+        throw new Error(`Disallowed release tarball redirect origin: '${finalUrl.origin}'`);
+      }
+    }
+    if (!res.ok) {
+      throw new Error(`Failed to download ${safeName} (HTTP ${res.status})`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    const actualSha = createHash('sha256').update(buf).digest('hex').toLowerCase();
+    if (actualSha !== expected) {
+      throw new Error(`Release tarball SHA-256 mismatch: expected ${expected}, got ${actualSha}`);
+    }
+    await fsp.writeFile(tmpPath, buf, { mode: 0o600 });
+    await fsp.rename(tmpPath, cachedPath);
+    return { cachedPath, sha256: actualSha, fromCache: false };
+  } catch (err) {
+    await fsp.rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class ReleaseUpgradeManager {
   private cachedRelease: { result: GitHubReleaseCheckResult; expiresAt: number } | null = null;
   private starting = false;
@@ -604,8 +685,20 @@ export class ReleaseUpgradeManager {
         targetTag: string;
         targetVersion: string;
         platform: UpgradeTargetPlatform;
+        arch?: string;
         tarballUrl: string;
         expectedSha256: string;
+        allowDowngrade?: boolean;
+      }) => Promise<{ message: string }>;
+      upgradeNodeViaDeploymentCore?: (params: {
+        nodeId: string;
+        targetTag: string;
+        targetVersion: string;
+        platform: UpgradeTargetPlatform;
+        arch?: string;
+        artifactRef: string;
+        expectedSha256: string;
+        allowDowngrade?: boolean;
       }) => Promise<{ message: string }>;
       fetchImpl?: typeof globalThis.fetch;
       githubRepo?: string;
@@ -917,8 +1010,10 @@ export class ReleaseUpgradeManager {
                 targetTag,
                 targetVersion: plan.target_version ?? normalizeSemver(targetTag),
                 platform: agentPlatform,
+                arch: normalizeAssetArch(node.arch) ?? 'x64',
                 tarballUrl,
                 expectedSha256,
+                allowDowngrade: opts.force,
               });
               if (entry) {
                 entry.status = 'succeeded';
@@ -932,6 +1027,30 @@ export class ReleaseUpgradeManager {
             const rawPlatform = normalizeAssetPlatform(node.platform);
             if (rawPlatform === 'windows') {
               throw new Error(`SSH release push does not support Windows node '${node.node_id}'; use federation_agent.`);
+            }
+            if (this.deps.upgradeNodeViaDeploymentCore) {
+              const { tarballUrl, expectedSha256 } = await this.resolveNpmTarballForAgentUpgrade(
+                plan,
+                targetTag,
+                agentTarballCache,
+              );
+              const res = await this.deps.upgradeNodeViaDeploymentCore({
+                nodeId: node.node_id,
+                targetTag,
+                targetVersion: plan.target_version ?? normalizeSemver(targetTag),
+                platform: rawPlatform ?? 'linux',
+                arch: normalizeAssetArch(node.arch) ?? 'x64',
+                artifactRef: tarballUrl,
+                expectedSha256,
+                allowDowngrade: opts.force,
+              });
+              if (entry) {
+                entry.status = 'succeeded';
+                entry.finished_at = new Date().toISOString();
+                entry.message = res.message || `Upgraded to ${targetTag} cleanly via DeploymentCore.`;
+              }
+              this.pushLog(`Node '${node.node_id}' upgraded successfully via DeploymentCore. ${res.message}`.slice(0, 500));
+              continue;
             }
             if (!tempArtifactDir) {
               tempArtifactDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-upgrade-'));

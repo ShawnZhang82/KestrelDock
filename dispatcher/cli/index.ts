@@ -8,7 +8,13 @@ import {
   type BenchmarkSuiteName,
 } from '../core/benchmark.js';
 import { CustomToolRegistry } from '../core/custom-tools.js';
-import { DeploymentProfileStore, type DeploymentProfileV1 } from '../core/deployment-profile.js';
+import {
+  DeploymentProfileStore,
+  isSafeDeploymentInstallRoot,
+  resolveDeploymentInstallRoot,
+  type DeploymentProfileV1,
+} from '../core/deployment-profile.js';
+import { promotePendingRelease } from '../core/release-pointer.js';
 import { LifecycleManager } from '../core/lifecycle-manager.js';
 import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
 import { RunAssetRegistry, type RunAssetKind } from '../core/run-asset-registry.js';
@@ -961,21 +967,25 @@ async function cmdNode(
       const existingProfile = profileStore.getProfile(saved.id, registeredNodes);
       let savedProfile: DeploymentProfileV1 | null = null;
       let autoDeployNote = '';
+      const existingInstallRootInvalid = Boolean(
+        existingProfile && !isSafeDeploymentInstallRoot(existingProfile.platform.os, existingProfile.install.install_root),
+      );
 
-      if (!existingProfile || isDev || noAutoDeploy) {
+      if (!existingProfile || isDev || noAutoDeploy || existingInstallRootInvalid) {
         const probe = await dispatcher.nodeFederation
           .probeNode(saved.id, { forceRefresh: true, timeoutMs: 3000 })
           .catch(() => null);
         const rawPlatform = probe?.online ? probe.info?.device?.platform : undefined;
         const rawArch = probe?.online ? probe.info?.device?.arch : undefined;
 
-        if ((probe?.online && rawPlatform) || isDev || noAutoDeploy) {
-          const osKey =
-            rawPlatform === 'win32'
+        if ((probe?.online && rawPlatform) || isDev || noAutoDeploy || existingInstallRootInvalid) {
+          const osKey = rawPlatform
+            ? rawPlatform === 'win32'
               ? 'windows'
               : rawPlatform === 'darwin'
                 ? 'macos'
-                : 'linux';
+                : 'linux'
+            : existingProfile?.platform.os ?? 'linux';
           const adapterKey =
             osKey === 'windows'
               ? 'windows_scheduled_task'
@@ -994,31 +1004,39 @@ async function cmdNode(
               : osKey === 'macos'
                 ? 'com.kestreldock.serve'
                 : 'kdk-serve.service';
-          const safeArch = rawArch && /^[A-Za-z0-9._-]{1,32}$/.test(rawArch) ? rawArch : 'x64';
-          const deployEnabled = !(isDev || noAutoDeploy || readonlyOnly);
+          const safeArch = rawArch && /^[A-Za-z0-9._-]{1,32}$/.test(rawArch)
+            ? rawArch
+            : existingProfile?.platform.architecture ?? 'x64';
+          const deployEnabled = existingProfile
+            ? existingProfile.deploy_enabled && !(isDev || noAutoDeploy || readonlyOnly)
+            : !(isDev || noAutoDeploy || readonlyOnly);
+          const requestedInstallRoot = existingProfile?.install.install_root;
+          const resolvedInstallRoot = resolveDeploymentInstallRoot(osKey, requestedInstallRoot);
+          const installRoot = resolvedInstallRoot.path;
+          const installRootSource = resolvedInstallRoot.source;
 
           savedProfile = await profileStore.saveProfile(
             {
               schema_version: 1,
               node_id: saved.id,
-              owner: { scope: 'platform' },
+              owner: existingProfile?.owner ?? { scope: 'platform' },
               deploy_enabled: deployEnabled,
-              purpose: isDev ? 'development' : 'production',
+              purpose: isDev ? 'development' : existingProfile?.purpose ?? 'production',
               platform: { os: osKey, architecture: safeArch, runtime: managerKey },
               adapter: adapterKey,
-              channel: isDev ? 'development' : 'stable',
+              channel: isDev ? 'development' : existingProfile?.channel ?? 'stable',
               install: {
-                service_name: serviceName,
+                service_name: existingProfile?.install.service_name ?? serviceName,
                 service_manager: managerKey,
-                install_root: existingProfile?.install.install_root ?? 'global-npm',
+                install_root: installRoot,
               },
               secret_refs: existingProfile?.secret_refs ?? [],
             },
             registeredNodes,
           );
           autoDeployNote = deployEnabled
-            ? ` auto_deploy=enabled(${osKey}/${safeArch})`
-            : ` auto_deploy=disabled(${isDev ? 'dev' : readonlyOnly ? 'readonly' : 'opt-out'})`;
+            ? ` auto_deploy=enabled(${osKey}/${safeArch}) install_root=${installRoot}(${installRootSource})`
+            : ` auto_deploy=disabled(${isDev ? 'dev' : readonlyOnly ? 'readonly' : 'opt-out'}) install_root=${installRoot}(${installRootSource})`;
         } else {
           autoDeployNote = ' auto_deploy=default_managed(offline; will sync via federation_agent once online)';
         }
@@ -1448,6 +1466,22 @@ async function main(): Promise<void> {
       },
     });
     const info = await remote.start();
+    const managedInstallRoot = process.env['KDK_INSTALL_ROOT']?.trim();
+    const managedReleaseDir = process.env['KDK_RELEASE_DIR']?.trim() || undefined;
+    if (managedInstallRoot) {
+      try {
+        const promo = promotePendingRelease(managedInstallRoot, managedReleaseDir);
+        if (promo.promoted && promo.pointer) {
+          console.log(
+            `[kestreldock] Promoted pending release '${promo.pointer.active}' -> active (previous='${promo.previousActive ?? 'none'}')`,
+          );
+        }
+      } catch (err) {
+        console.warn(
+          `[kestreldock] Warning: failed to promote active-release.json in '${managedInstallRoot}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     console.log(`KestrelDock Remote MCP Gateway listening at ${info.url}`);
     console.log(`  Node ID:            ${info.nodeId}`);
     console.log(`  Profile:            ${dispatcher.config.profileName}`);

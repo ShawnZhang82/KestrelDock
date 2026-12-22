@@ -30,7 +30,7 @@
 
 [CmdletBinding()]
 param(
-  [ValidateSet('install', 'start', 'stop', 'status', 'uninstall')]
+  [ValidateSet('install', 'migrate-managed', 'start', 'stop', 'status', 'uninstall')]
   [string]$Action = 'install',
 
   [string]$BindHost = '',
@@ -43,6 +43,8 @@ param(
   [string[]]$AllowWorkspace = @(),
 
   [string]$Profile = '',
+
+  [string]$InstallRoot = '',
 
   [string]$TaskName = 'KestrelDockServe',
 
@@ -303,6 +305,218 @@ while (-not (Test-Path -LiteralPath `$stopFlag)) {
       Write-Host "[ok] Logs: $stdoutLog"
     }
 
+    if ($ConfigureFirewall) {
+      Set-TailscaleFirewallRule -RuleName $FirewallRuleName -ListenPort $Port
+    }
+  }
+
+  'migrate-managed' {
+    $managedRoot = if (-not [string]::IsNullOrWhiteSpace($InstallRoot)) {
+      $InstallRoot.Trim()
+    } else {
+      Join-Path $env:LOCALAPPDATA 'KestrelDock'
+    }
+    $launchTarget = Resolve-KdkLaunchTarget
+    $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $nodeCmd -or -not $nodeCmd.Source) {
+      throw "node.exe was not found on PATH; cannot migrate to managed release layout."
+    }
+    $kdkBin = Resolve-KdkCommand
+    $kdkDir = Split-Path -Parent $kdkBin
+    $pkgRoot = Join-Path $kdkDir 'node_modules\kestreldock'
+    $pkgJsonPath = Join-Path $pkgRoot 'package.json'
+    if (-not (Test-Path -LiteralPath $pkgJsonPath)) {
+      throw "Could not locate global kestreldock package at '$pkgRoot'."
+    }
+    $pkgVersion = [string](Get-Content -LiteralPath $pkgJsonPath -Raw | ConvertFrom-Json).version
+    if ($pkgVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+') {
+      throw "Invalid kestreldock package version '$pkgVersion'."
+    }
+    $releaseDirName = "v$pkgVersion-migrated"
+    $releasesDir = Join-Path $managedRoot 'releases'
+    $targetReleaseDir = Join-Path $releasesDir $releaseDirName
+    $managedLogsDir = Join-Path $managedRoot 'logs'
+    $managedLauncher = Join-Path $managedRoot 'run-kdk-serve.ps1'
+    $managedStopFlag = Join-Path $managedRoot '.stop-serve'
+    $managedPointer = Join-Path $managedRoot 'active-release.json'
+    $managedStdout = Join-Path $managedLogsDir 'kdk-serve.log'
+    $managedStderr = Join-Path $managedLogsDir 'kdk-serve.err.log'
+
+    $serveArgs = @('serve', '--host', $BindHost, '--port', "$Port")
+    if (-not [string]::IsNullOrWhiteSpace($NodeId)) { $serveArgs += @('--node-id', $NodeId.Trim()) }
+    if (-not [string]::IsNullOrWhiteSpace($Profile)) { $serveArgs += @('--profile', $Profile.Trim()) }
+    foreach ($ws in $AllowWorkspace) {
+      if (-not [string]::IsNullOrWhiteSpace($ws)) { $serveArgs += @('--allow-workspace', $ws.Trim()) }
+    }
+    $quotedServeArgs = ($serveArgs | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+    $escapedRoot = $managedRoot -replace "'", "''"
+    $escapedNodeExe = $nodeCmd.Source -replace "'", "''"
+
+    $managedLauncherContent = @"
+`$ErrorActionPreference = 'Continue'
+`$installRoot = '$escapedRoot'
+`$pointerPath = Join-Path `$installRoot 'active-release.json'
+`$releasesDir = Join-Path `$installRoot 'releases'
+`$logsDir = Join-Path `$installRoot 'logs'
+`$stopFlag = Join-Path `$installRoot '.stop-serve'
+`$stdoutLog = Join-Path `$logsDir 'kdk-serve.log'
+`$stderrLog = Join-Path `$logsDir 'kdk-serve.err.log'
+`$port = $Port
+
+New-Item -ItemType Directory -Force -Path `$logsDir | Out-Null
+Remove-Item -LiteralPath `$stopFlag -Force -ErrorAction SilentlyContinue
+`$env:PYTHONUTF8 = '1'
+`$env:PYTHONIOENCODING = 'utf-8'
+`$safeReleaseRe = '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]{1,48})?' + [char]36
+
+function Save-ReleasePointerAtomic([object]`$ptr) {
+  `$tmpPath = "`$pointerPath.`$PID.tmp"
+  `$json = (`$ptr | ConvertTo-Json -Depth 6) + [char]10
+  [System.IO.File]::WriteAllText(`$tmpPath, `$json, (New-Object System.Text.UTF8Encoding(`$false)))
+  Move-Item -LiteralPath `$tmpPath -Destination `$pointerPath -Force
+}
+
+function Resolve-LaunchTarget {
+  if (Test-Path -LiteralPath `$pointerPath) {
+    try {
+      `$ptr = Get-Content -LiteralPath `$pointerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      `$activeRel = [string]`$ptr.active
+      `$pendingRel = if (`$null -ne `$ptr.pending) { [string]`$ptr.pending } else { '' }
+      `$attempts = if (`$null -ne `$ptr.pending_attempts) { [int]`$ptr.pending_attempts } else { 0 }
+      `$maxAttempts = if (`$null -ne `$ptr.max_pending_attempts -and [int]`$ptr.max_pending_attempts -ge 1) { [int]`$ptr.max_pending_attempts } else { 2 }
+      if (`$pendingRel -and (`$pendingRel -match `$safeReleaseRe)) {
+        `$pendingDir = Join-Path `$releasesDir `$pendingRel
+        `$pendingCli = Join-Path `$pendingDir 'dist\dispatcher\cli\index.js'
+        if (`$attempts -ge `$maxAttempts -or -not (Test-Path -LiteralPath `$pendingCli)) {
+          `$ptr.pending = `$null
+          `$ptr.pending_attempts = 0
+          `$ptr.last_switch_status = 'rolled_back'
+          `$ptr.last_switch_reason = "watchdog_auto_rollback:`$pendingRel"
+          `$ptr.last_switch_at = (Get-Date).ToUniversalTime().ToString('o')
+          `$ptr.updated_at = `$ptr.last_switch_at
+          Save-ReleasePointerAtomic `$ptr
+          Add-Content -LiteralPath `$stdoutLog -Value ('[kdk-watchdog] ' + (Get-Date -Format 's') + ' autonomous rollback from failed pending ' + `$pendingRel + ' -> active ' + `$activeRel)
+        } else {
+          `$ptr.pending_attempts = `$attempts + 1
+          `$ptr.updated_at = (Get-Date).ToUniversalTime().ToString('o')
+          Save-ReleasePointerAtomic `$ptr
+          return @{ Release = `$pendingRel; WorkDir = `$pendingDir; CliPath = `$pendingCli; IsPending = `$true }
+        }
+      }
+      if (`$activeRel -and (`$activeRel -match `$safeReleaseRe)) {
+        `$activeDir = Join-Path `$releasesDir `$activeRel
+        return @{ Release = `$activeRel; WorkDir = `$activeDir; CliPath = (Join-Path `$activeDir 'dist\dispatcher\cli\index.js'); IsPending = `$false }
+      }
+    } catch {
+      Add-Content -LiteralPath `$stderrLog -Value ('[kdk-watchdog] ' + (Get-Date -Format 's') + ' failed to parse active-release.json: ' + `$_.Exception.Message)
+    }
+  }
+  throw "No valid release found in `$pointerPath"
+}
+
+function Wait-PortFree([int]`$targetPort, [int]`$maxWaitSeconds = 15) {
+  `$deadline = (Get-Date).AddSeconds(`$maxWaitSeconds)
+  while ((Get-Date) -lt `$deadline) {
+    `$listening = Get-NetTCPConnection -LocalPort `$targetPort -State Listen -ErrorAction SilentlyContinue
+    if (`$null -eq `$listening) { return }
+    Start-Sleep -Milliseconds 500
+  }
+}
+
+`$serveArgs = @($quotedServeArgs)
+`$rapidFailures = 0
+while (-not (Test-Path -LiteralPath `$stopFlag)) {
+  Wait-PortFree -targetPort `$port -maxWaitSeconds 15
+  `$target = Resolve-LaunchTarget
+  `$env:KDK_INSTALL_ROOT = `$installRoot
+  `$env:KDK_RELEASE_DIR = `$target.Release
+  if (Test-Path -LiteralPath `$target.WorkDir) { Set-Location -LiteralPath `$target.WorkDir }
+  `$cmdArgs = @(`$target.CliPath) + `$serveArgs
+  `$startedAt = Get-Date
+  & '$escapedNodeExe' @cmdArgs 1>> `$stdoutLog 2>> `$stderrLog
+  `$code = `$LASTEXITCODE
+  `$elapsedSec = ((Get-Date) - `$startedAt).TotalSeconds
+  if (Test-Path -LiteralPath `$stopFlag) { break }
+  if (`$code -eq 0) { break }
+  if (`$code -eq 42) {
+    `$rapidFailures = 0
+    `$delaySec = 1
+  } else {
+    if (`$elapsedSec -lt 5) { `$rapidFailures++ } else { `$rapidFailures = 0 }
+    `$delaySec = if (`$rapidFailures -ge 5) { 15 } else { 2 }
+  }
+  Add-Content -LiteralPath `$stdoutLog -Value ('[kdk-watchdog] ' + (Get-Date -Format 's') + ' kdk serve exited with code ' + `$code + '; restarting in ' + `$delaySec + 's...')
+  Start-Sleep -Seconds `$delaySec
+}
+"@
+
+    if ($DryRun) {
+      Write-Host "[dry-run] Would migrate global package '$pkgRoot' (v$pkgVersion) -> '$targetReleaseDir'"
+      Write-Host "[dry-run] Would write atomic pointer: $managedPointer (active=$releaseDirName)"
+      Write-Host "[dry-run] Would write Watchdog launcher: $managedLauncher"
+      Write-Host "[dry-run] Would update Scheduled Task '$TaskName' to execute $managedLauncher"
+    } else {
+      New-Item -ItemType Directory -Force -Path $releasesDir, $managedLogsDir | Out-Null
+      if (-not (Test-Path -LiteralPath $targetReleaseDir)) {
+        Copy-Item -LiteralPath $pkgRoot -Destination $targetReleaseDir -Recurse -Force
+      }
+      $nowIso = (Get-Date).ToUniversalTime().ToString('o')
+      $ptrObj = [ordered]@{
+        schema_version = 1
+        active = $releaseDirName
+        pending = $null
+        pending_attempts = 0
+        max_pending_attempts = 2
+        previous = $null
+        updated_at = $nowIso
+        last_switch_status = 'none'
+        last_switch_reason = $null
+        last_switch_at = $null
+      }
+      $tmpPtr = "$managedPointer.$PID.tmp"
+      $ptrJson = ($ptrObj | ConvertTo-Json -Depth 6) + [char]10
+      [System.IO.File]::WriteAllText($tmpPtr, $ptrJson, (New-Object System.Text.UTF8Encoding($false)))
+      Move-Item -LiteralPath $tmpPtr -Destination $managedPointer -Force
+      Remove-Item -LiteralPath $managedStopFlag -Force -ErrorAction SilentlyContinue
+      Set-Content -LiteralPath $managedLauncher -Value $managedLauncherContent -Encoding UTF8
+
+      $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+      if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
+      $taskAction = New-ScheduledTaskAction `
+        -Execute $psExe `
+        -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$managedLauncher`""
+      $taskUser = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
+      $taskPrincipal = New-ScheduledTaskPrincipal -UserId $taskUser -LogonType S4U -RunLevel Limited
+      $taskTrigger = New-ScheduledTaskTrigger -AtLogOn -User $taskUser
+      $taskSettings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -RestartCount 3 `
+        -RestartInterval (New-TimeSpan -Minutes 1)
+
+      $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+      if ($null -ne $existingTask) {
+        if (Test-Path -LiteralPath $dataDir) {
+          Set-Content -LiteralPath $stopFlagPath -Value (Get-Date -Format 'o') -Encoding UTF8
+        }
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+      }
+      Register-ScheduledTask `
+        -TaskName $TaskName `
+        -Action $taskAction `
+        -Trigger $taskTrigger `
+        -Principal $taskPrincipal `
+        -Settings $taskSettings `
+        -Description 'KestrelDock managed compute node gateway (active-release.json Watchdog)' | Out-Null
+
+      Start-ScheduledTask -TaskName $TaskName
+      Write-Host "[ok] Migrated '$TaskName' to managed release root '$managedRoot' (active=$releaseDirName)"
+      Write-Host "[ok] Logs: $managedStdout"
+    }
     if ($ConfigureFirewall) {
       Set-TailscaleFirewallRule -RuleName $FirewallRuleName -ListenPort $Port
     }

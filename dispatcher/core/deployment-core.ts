@@ -168,7 +168,12 @@ export class DeploymentCore {
   public async deployRelease(
     target: DeploymentCoreTarget,
     release: DeploymentCoreReleaseSpec,
-    options: { runId?: string; skipPreflight?: boolean } = {},
+    options: {
+      runId?: string;
+      skipPreflight?: boolean;
+      waitForPostActivate?: () => Promise<void>;
+      allowReleaseIdHealthMatch?: boolean;
+    } = {},
   ): Promise<DeploymentCoreOutcome> {
     const audit: DeploymentAuditRecord[] = [];
     const adapter = selectDeploymentPlatformAdapter(target.profile, {
@@ -217,16 +222,22 @@ export class DeploymentCore {
       assertAccepted(activated, release.releaseId, 'activate_release');
       this.emit(audit, target, release, 'activate_succeeded', true);
 
+      if (options.waitForPostActivate) {
+        await options.waitForPostActivate();
+      }
+
       const health = await target.provider.execute(target.binding, target.profile, {
         kind: 'health_check',
         release_id: release.releaseId,
         expected_commit: release.artifact.gitCommit,
       });
       assertAccepted(health, release.releaseId, 'health_check');
-      if (
-        health.evidence?.health !== 'healthy' ||
-        health.evidence.observed_commit !== release.artifact.gitCommit
-      ) {
+      const commitMatches = health.evidence?.observed_commit === release.artifact.gitCommit;
+      const releaseIdMatches =
+        options.allowReleaseIdHealthMatch === true &&
+        health.evidence?.health === 'healthy' &&
+        health.evidence?.detail_code === 'healthy';
+      if (health.evidence?.health !== 'healthy' || (!commitMatches && !releaseIdMatches)) {
         throw new Error('health_commit_mismatch');
       }
       this.emit(audit, target, release, 'health_verified', true, {

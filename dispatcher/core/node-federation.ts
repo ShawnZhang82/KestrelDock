@@ -829,6 +829,95 @@ export class NodeFederationManager {
     return this.loadFileSync().get(id);
   }
 
+  /**
+   * Resolves a KDK Agent deployment endpoint exclusively from the Hub-owned
+   * node registry. The caller-supplied channel/node pair is only an assertion:
+   * both must match the persisted deployment binding before any endpoint or
+   * credential is returned.
+   *
+   * Returns null for disabled, read-only, non-Agent, mismatched, or
+   * unauthenticated nodes. Environment references are resolved locally and
+   * the resolved bearer token is registered for log redaction.
+   */
+  public resolveKdkAgentDeploymentEndpoint(
+    controlChannelId: string,
+    nodeId: string,
+  ): { url: string; bearerToken: string } | null {
+    const node = this.getNode(nodeId);
+    if (!node || !node.enabled || node.readonly_only) return null;
+
+    const binding = node.deployment_transport;
+    if (
+      !binding ||
+      binding.provider !== 'kdk_agent' ||
+      binding.control_channel_id !== controlChannelId
+    ) {
+      return null;
+    }
+
+    if (!node.token) return null;
+
+    let bearerToken: string;
+    try {
+      bearerToken = interpolateEnvString(node.token).trim();
+    } catch {
+      return null;
+    }
+    if (!bearerToken) return null;
+
+    registerSecretForRedaction(bearerToken);
+    return {
+      url: this.buildOpsDeploymentEndpointUrl(node).toString(),
+      bearerToken,
+    };
+  }
+
+  /**
+   * Secret-free diagnostic check for a KDK Agent deployment endpoint binding.
+   * Distinguishes missing node, disabled/readonly state, missing/mismatched
+   * transport binding, and missing/unresolvable credentials without exposing
+   * any bearer secret.
+   */
+  public diagnoseKdkAgentDeploymentEndpoint(
+    controlChannelId: string,
+    nodeId: string,
+  ):
+    | { ok: true; url: string }
+    | {
+        ok: false;
+        reasonCode:
+          | 'node_not_found'
+          | 'node_disabled'
+          | 'node_readonly'
+          | 'missing_transport_binding'
+          | 'transport_binding_mismatch'
+          | 'missing_credentials'
+          | 'invalid_endpoint';
+      } {
+    const node = this.getNode(nodeId);
+    if (!node) return { ok: false, reasonCode: 'node_not_found' };
+    if (!node.enabled) return { ok: false, reasonCode: 'node_disabled' };
+    if (node.readonly_only) return { ok: false, reasonCode: 'node_readonly' };
+
+    const binding = node.deployment_transport;
+    if (!binding) return { ok: false, reasonCode: 'missing_transport_binding' };
+    if (binding.provider !== 'kdk_agent' || binding.control_channel_id !== controlChannelId) {
+      return { ok: false, reasonCode: 'transport_binding_mismatch' };
+    }
+    if (!node.token) return { ok: false, reasonCode: 'missing_credentials' };
+
+    let url: string;
+    try {
+      url = this.buildOpsDeploymentEndpointUrl(node).toString();
+    } catch {
+      return { ok: false, reasonCode: 'invalid_endpoint' };
+    }
+
+    const resolved = this.resolveKdkAgentDeploymentEndpoint(controlChannelId, nodeId);
+    if (!resolved) return { ok: false, reasonCode: 'missing_credentials' };
+    return { ok: true, url };
+  }
+
   public async saveNode(input: SaveNodeInput): Promise<ComputeNodeConfig> {
     assertValidNodeId(input.id);
     const nodes = this.loadFileSync();
@@ -985,6 +1074,12 @@ export class NodeFederationManager {
     const base = assertSafeNodeUrl(node.url, node.allow_private_http);
     const cleanPath = base.pathname.replace(/\/mcp(\/ro)?\/?$/, '').replace(/\/+$/, '');
     return new URL(base.origin + cleanPath + '/ops/restart');
+  }
+
+  private buildOpsDeploymentEndpointUrl(node: ComputeNodeConfig): URL {
+    const restartUrl = this.buildOpsRestartEndpointUrl(node);
+    restartUrl.pathname = restartUrl.pathname.slice(0, -'/ops/restart'.length) + '/ops/deployment';
+    return restartUrl;
   }
 
   /**

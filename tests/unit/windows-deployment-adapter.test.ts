@@ -195,4 +195,67 @@ describe('P13.8 Windows Scheduled Task deployment adapter', () => {
     });
     assert.equal(strategy.base_adapter, 'windows_scheduled_task');
   });
+
+  it('accepts allowlisted %LOCALAPPDATA%\\KestrelDock install_root and expands safely in PowerShell launcher', () => {
+    const adapter = new WindowsScheduledTaskDeploymentAdapter();
+    const profile = DeploymentProfileV1Schema.parse(
+      makeWindowsProfile({
+        install: {
+          service_name: 'KestrelDockServe',
+          service_manager: 'scheduled_task',
+          install_root: '%LOCALAPPDATA%\\KestrelDock',
+          node_executable: 'C:\\Program Files\\nodejs\\node.exe',
+        },
+      }),
+    );
+    const plan = adapter.buildInstallPlan(profile, {
+      version: '0.9.2',
+      gitCommit: 'abcdef1234567890',
+      platform: 'windows',
+      arch: 'x64',
+      sha256: '0'.repeat(64),
+    });
+    assert.equal(plan.installRoot, '%LOCALAPPDATA%\\KestrelDock');
+    assert.equal(plan.activePointerPath, '%LOCALAPPDATA%\\KestrelDock\\active-release.json');
+    const ps = adapter.renderServiceDefinition(profile, {
+      nodeExecutable: 'C:\\Program Files\\nodejs\\node.exe',
+      host: '100.64.0.10',
+      port: 8790,
+      allowWorkspace: 'C:\\Users\\allen\\workspace',
+    });
+    assert.ok(ps.includes("Join-Path $env:LOCALAPPDATA 'KestrelDock'"));
+    assert.ok(ps.includes('active-release.json'));
+    assert.ok(ps.includes('Save-ReleasePointerAtomic'));
+    assert.ok(ps.includes('System.Text.UTF8Encoding($false)'));
+    assert.ok(ps.includes('[System.IO.File]::WriteAllText($tmpPath'));
+    assert.ok(ps.includes('Get-Content -LiteralPath $pointerPath -Raw -Encoding UTF8'));
+    assert.ok(!ps.includes('Set-Content -LiteralPath $tmpPath -Encoding UTF8'));
+    assert.ok(ps.includes('watchdog_auto_rollback'));
+    assert.ok(ps.includes('$env:KDK_INSTALL_ROOT'));
+    assert.ok(ps.includes('$env:KDK_RELEASE_DIR'));
+
+    // Arbitrary env vars or traversal must still be rejected
+    assert.throws(
+      () =>
+        adapter.buildInstallPlan(
+          DeploymentProfileV1Schema.parse(
+            makeWindowsProfile({
+              install: {
+                service_name: 'KestrelDockServe',
+                service_manager: 'scheduled_task',
+                install_root: '%TEMP%\\KestrelDock',
+              },
+            }),
+          ),
+          {
+            version: '0.9.2',
+            gitCommit: 'abcdef1234567890',
+            platform: 'windows',
+            arch: 'x64',
+            sha256: '0'.repeat(64),
+          },
+        ),
+      /Unsafe Windows install_root path/,
+    );
+  });
 });

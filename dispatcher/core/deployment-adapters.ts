@@ -1,5 +1,10 @@
 import path from 'node:path';
-import type { DeploymentProfileV1 } from './deployment-profile.js';
+import {
+  isSafeDeploymentInstallRoot,
+  WINDOWS_USER_INSTALL_ROOT_PREFIX,
+  type DeploymentProfileV1,
+} from './deployment-profile.js';
+import { ACTIVE_RELEASE_POINTER_FILE } from './release-pointer.js';
 import type { NodeCapabilitySnapshotV1 } from './node-capabilities.js';
 
 export interface PlatformArtifactMetadata {
@@ -17,6 +22,7 @@ export interface PlatformInstallPlan {
   installRoot: string;
   releaseDirName: string;
   currentSymlinkPath: string;
+  activePointerPath?: string;
   entrypointRelativePath: string;
   serviceUnitPath: string;
   restartMechanism: string;
@@ -76,6 +82,12 @@ function assertSafePath(label: string, value: string): void {
 function assertSafeWindowsPath(label: string, value: string): void {
   if (!SAFE_WINDOWS_PATH_RE.test(value) || value.includes('..')) {
     throw new Error(`Unsafe Windows ${label} path`);
+  }
+}
+
+function assertSafeWindowsInstallRoot(value: string): void {
+  if (!isSafeDeploymentInstallRoot('windows', value)) {
+    throw new Error('Unsafe Windows install_root path');
   }
 }
 
@@ -426,7 +438,7 @@ export class WindowsScheduledTaskDeploymentAdapter implements DeploymentPlatform
     profile: DeploymentProfileV1,
     artifact: PlatformArtifactMetadata,
   ): PlatformInstallPlan {
-    assertSafeWindowsPath('install_root', profile.install.install_root);
+    assertSafeWindowsInstallRoot(profile.install.install_root);
     if (!SAFE_SERVICE_RE.test(profile.install.service_name)) {
       throw new Error('Unsafe Windows Scheduled Task name');
     }
@@ -438,6 +450,7 @@ export class WindowsScheduledTaskDeploymentAdapter implements DeploymentPlatform
       installRoot: profile.install.install_root,
       releaseDirName,
       currentSymlinkPath: path.win32.join(profile.install.install_root, 'current'),
+      activePointerPath: path.win32.join(profile.install.install_root, ACTIVE_RELEASE_POINTER_FILE),
       entrypointRelativePath: 'dist/dispatcher/cli/index.js',
       serviceUnitPath: path.win32.join(profile.install.install_root, 'run-kdk-serve.ps1'),
       restartMechanism: `powershell -NoProfile -ExecutionPolicy Bypass -Command "Stop-ScheduledTask -TaskName '${profile.install.service_name}' -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName '${profile.install.service_name}'"`,
@@ -453,14 +466,20 @@ export class WindowsScheduledTaskDeploymentAdapter implements DeploymentPlatform
       allowWorkspace: string;
     },
   ): string {
-    assertSafeWindowsPath('install_root', profile.install.install_root);
+    assertSafeWindowsInstallRoot(profile.install.install_root);
     assertSafeWindowsPath('nodeExecutable', options.nodeExecutable);
     assertSafeWindowsPath('allowWorkspace', options.allowWorkspace);
     if (!SAFE_SERVICE_RE.test(profile.install.service_name)) {
       throw new Error('Unsafe Windows Scheduled Task name');
     }
+    const usesLocalAppData = profile.install.install_root.startsWith(WINDOWS_USER_INSTALL_ROOT_PREFIX);
+    const localAppDataSuffix = usesLocalAppData
+      ? profile.install.install_root.slice(WINDOWS_USER_INSTALL_ROOT_PREFIX.length)
+      : '';
+    const installRootExpr = usesLocalAppData
+      ? `Join-Path $env:LOCALAPPDATA '${localAppDataSuffix}'`
+      : `'${profile.install.install_root}'`;
     const currentDir = path.win32.join(profile.install.install_root, 'current');
-    const cli = path.win32.join(currentDir, 'dist', 'dispatcher', 'cli', 'index.js');
     const logsDir = path.win32.join(profile.install.install_root, 'logs');
     const stopFlag = path.win32.join(profile.install.install_root, '.stop-serve');
     const stdoutLog = path.win32.join(logsDir, 'kdk-serve.log');
@@ -470,17 +489,64 @@ export class WindowsScheduledTaskDeploymentAdapter implements DeploymentPlatform
       `# TaskName: ${profile.install.service_name}`,
       `# NodeId: ${profile.node_id}`,
       "$ErrorActionPreference = 'Continue'",
-      `$logsDir = '${logsDir}'`,
-      `$stopFlag = '${stopFlag}'`,
-      `$stdoutLog = '${stdoutLog}'`,
-      `$stderrLog = '${stderrLog}'`,
+      `$installRoot = ${installRootExpr}`,
+      `$pointerPath = Join-Path $installRoot '${ACTIVE_RELEASE_POINTER_FILE}'`,
+      "$releasesDir = Join-Path $installRoot 'releases'",
+      usesLocalAppData ? "$logsDir = Join-Path $installRoot 'logs'" : `$logsDir = '${logsDir}'`,
+      usesLocalAppData ? "$stopFlag = Join-Path $installRoot '.stop-serve'" : `$stopFlag = '${stopFlag}'`,
+      usesLocalAppData ? "$stdoutLog = Join-Path $logsDir 'kdk-serve.log'" : `$stdoutLog = '${stdoutLog}'`,
+      usesLocalAppData ? "$stderrLog = Join-Path $logsDir 'kdk-serve.err.log'" : `$stderrLog = '${stderrLog}'`,
       `$port = ${options.port}`,
       'New-Item -ItemType Directory -Force -Path $logsDir | Out-Null',
       'Remove-Item -LiteralPath $stopFlag -Force -ErrorAction SilentlyContinue',
       "$env:PYTHONUTF8 = '1'",
       "$env:PYTHONIOENCODING = 'utf-8'",
-      `Set-Location -LiteralPath '${currentDir}'`,
-      `$cmdArgs = @('${cli}', 'serve', '--host', '${options.host}', '--port', '${options.port}', '--node-id', '${profile.node_id}', '--allow-workspace', '${options.allowWorkspace}')`,
+      "$safeReleaseRe = '^v[0-9]+\\\\.[0-9]+\\\\.[0-9]+(?:-[A-Za-z0-9._-]{1,48})?' + [char]36",
+      'function Save-ReleasePointerAtomic([object]$ptr) {',
+      '  $tmpPath = "$pointerPath.$PID.tmp"',
+      '  $json = ($ptr | ConvertTo-Json -Depth 6) + [char]10',
+      '  [System.IO.File]::WriteAllText($tmpPath, $json, (New-Object System.Text.UTF8Encoding($false)))',
+      '  Move-Item -LiteralPath $tmpPath -Destination $pointerPath -Force',
+      '}',
+      'function Resolve-LaunchTarget {',
+      '  if (Test-Path -LiteralPath $pointerPath) {',
+      '    try {',
+      '      $ptr = Get-Content -LiteralPath $pointerPath -Raw -Encoding UTF8 | ConvertFrom-Json',
+      '      $activeRel = [string]$ptr.active',
+      '      $pendingRel = if ($null -ne $ptr.pending) { [string]$ptr.pending } else { "" }',
+      '      $attempts = if ($null -ne $ptr.pending_attempts) { [int]$ptr.pending_attempts } else { 0 }',
+      '      $maxAttempts = if ($null -ne $ptr.max_pending_attempts -and [int]$ptr.max_pending_attempts -ge 1) { [int]$ptr.max_pending_attempts } else { 2 }',
+      '      if ($pendingRel -and ($pendingRel -match $safeReleaseRe)) {',
+      '        $pendingDir = Join-Path $releasesDir $pendingRel',
+      '        $pendingCli = Join-Path $pendingDir "dist\\dispatcher\\cli\\index.js"',
+      '        if ($attempts -ge $maxAttempts -or -not (Test-Path -LiteralPath $pendingCli)) {',
+      '          $ptr.pending = $null',
+      '          $ptr.pending_attempts = 0',
+      '          $ptr.last_switch_status = "rolled_back"',
+      '          $ptr.last_switch_reason = "watchdog_auto_rollback:$pendingRel"',
+      '          $ptr.last_switch_at = (Get-Date).ToUniversalTime().ToString("o")',
+      '          $ptr.updated_at = $ptr.last_switch_at',
+      '          Save-ReleasePointerAtomic $ptr',
+      '          Add-Content -LiteralPath $stdoutLog -Value ("[kdk-watchdog] " + (Get-Date -Format "s") + " autonomous rollback from failed pending " + $pendingRel + " -> active " + $activeRel)',
+      '        } else {',
+      '          $ptr.pending_attempts = $attempts + 1',
+      '          $ptr.updated_at = (Get-Date).ToUniversalTime().ToString("o")',
+      '          Save-ReleasePointerAtomic $ptr',
+      '          return @{ Release = $pendingRel; WorkDir = $pendingDir; CliPath = $pendingCli; IsPending = $true }',
+      '        }',
+      '      }',
+      '      if ($activeRel -and ($activeRel -match $safeReleaseRe)) {',
+      '        $activeDir = Join-Path $releasesDir $activeRel',
+      '        return @{ Release = $activeRel; WorkDir = $activeDir; CliPath = (Join-Path $activeDir "dist\\dispatcher\\cli\\index.js"); IsPending = $false }',
+      '      }',
+      '    } catch {',
+      '      Add-Content -LiteralPath $stderrLog -Value ("[kdk-watchdog] " + (Get-Date -Format "s") + " failed to parse active-release.json: " + $_.Exception.Message)',
+      '    }',
+      '  }',
+      usesLocalAppData ? "  $fallbackDir = Join-Path $installRoot 'current'" : `  $fallbackDir = '${currentDir}'`,
+      '  return @{ Release = ""; WorkDir = $fallbackDir; CliPath = (Join-Path $fallbackDir "dist\\dispatcher\\cli\\index.js"); IsPending = $false }',
+      '}',
+      `$serveArgs = @('serve', '--host', '${options.host}', '--port', '${options.port}', '--node-id', '${profile.node_id}', '--allow-workspace', '${options.allowWorkspace}')`,
       'function Wait-PortFree([int]$targetPort, [int]$maxWaitSeconds = 15) {',
       '  $deadline = (Get-Date).AddSeconds($maxWaitSeconds)',
       '  while ((Get-Date) -lt $deadline) {',
@@ -492,6 +558,11 @@ export class WindowsScheduledTaskDeploymentAdapter implements DeploymentPlatform
       '$rapidFailures = 0',
       'while (-not (Test-Path -LiteralPath $stopFlag)) {',
       '  Wait-PortFree -targetPort $port -maxWaitSeconds 15',
+      '  $target = Resolve-LaunchTarget',
+      '  $env:KDK_INSTALL_ROOT = $installRoot',
+      '  $env:KDK_RELEASE_DIR = $target.Release',
+      '  if (Test-Path -LiteralPath $target.WorkDir) { Set-Location -LiteralPath $target.WorkDir }',
+      '  $cmdArgs = @($target.CliPath) + $serveArgs',
       '  $startedAt = Get-Date',
       `  & '${options.nodeExecutable}' @cmdArgs 1>> $stdoutLog 2>> $stderrLog`,
       '  $code = $LASTEXITCODE',

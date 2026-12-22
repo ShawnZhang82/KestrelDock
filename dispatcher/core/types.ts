@@ -865,6 +865,17 @@ export interface NodeWorkerHealthProfile {
   }>;
 }
 
+export interface NodeDeploymentRuntimeInfo {
+  managed: boolean;
+  install_root?: string | null;
+  active_release?: string | null;
+  pending_release?: string | null;
+  previous_release?: string | null;
+  last_switch_status?: 'none' | 'pending' | 'promoted' | 'rolled_back';
+  last_switch_reason?: string | null;
+  last_switch_at?: string | null;
+}
+
 export interface NodeFederationInfo {
   node_id: string;
   profile: string;
@@ -894,6 +905,8 @@ export interface NodeFederationInfo {
   worker_health?: NodeWorkerHealthProfile;
   /** Canonical capability snapshot; optional for peers that predate P13.7.8. */
   capability_snapshot?: import('./node-capabilities.js').NodeCapabilitySnapshotV1;
+  /** Managed release runtime telemetry (active-release.json); optional for older/unmanaged peers. */
+  deployment_runtime?: NodeDeploymentRuntimeInfo;
 }
 
 // ============================================================================
