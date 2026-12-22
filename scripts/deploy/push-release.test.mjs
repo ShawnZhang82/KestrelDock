@@ -340,3 +340,96 @@ profiles:
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('discoverOnlineDeploymentTargets and deployToTarget support universal pure-JS release artifacts (target.platform=any, arch=any)', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-push-universal-'));
+  try {
+    const registryPath = path.join(temp, 'nodes.yaml');
+    const profilesPath = path.join(temp, 'deployment-profiles.yaml');
+    fs.writeFileSync(registryPath, `
+nodes:
+  linux-x64-node:
+    url: http://100.64.3.1:8790
+    enabled: true
+    readonly_only: false
+    deployment_transport: { provider: ssh, host: 100.64.3.1, port: 22, username: ubuntu }
+  linux-arm64-node:
+    url: http://100.64.3.2:8790
+    enabled: true
+    readonly_only: false
+    deployment_transport: { provider: ssh, host: 100.64.3.2, port: 22, username: ubuntu }
+`);
+    fs.writeFileSync(profilesPath, `
+schema_version: 1
+profiles:
+  linux-x64-node:
+    node_id: linux-x64-node
+    deploy_enabled: true
+    purpose: production
+    platform: { os: linux, architecture: x64, runtime: systemd }
+    install: { install_root: /opt/kestreldock, service_name: kdk.service }
+  linux-arm64-node:
+    node_id: linux-arm64-node
+    deploy_enabled: true
+    purpose: production
+    platform: { os: linux, architecture: arm64, runtime: systemd }
+    install: { install_root: /opt/kestreldock, service_name: kdk.service }
+`);
+    const fakeFetch = async (url) => {
+      if (url.includes('100.64.3.1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, version: '0.7.5', git_commit: 'old111', device: { platform: 'linux', arch: 'x64' } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, version: '0.7.5', git_commit: 'old222', device: { platform: 'linux', arch: 'arm64' } }),
+      };
+    };
+
+    const res = await discoverOnlineDeploymentTargets({
+      registryPath,
+      profilesPath,
+      manifestData: { gitCommit: 'new800', target: { platform: 'any', artifactPlatform: 'universal', arch: 'any' } },
+      fetchImpl: fakeFetch,
+    });
+    assert.deepEqual(res.selected.map((n) => n.id).sort(), ['linux-arm64-node', 'linux-x64-node']);
+    assert.equal(res.skipped.length, 0);
+
+    // deployToTarget accepts kestreldock-vX.Y.Z-universal.tar.gz in dry-run mode
+    const artifact = path.join(temp, 'kestreldock-v0.8.0-universal.tar.gz');
+    const manifest = `${artifact}.manifest.json`;
+    fs.writeFileSync(artifact, 'archive');
+    fs.writeFileSync(manifest, '{}');
+    const lines = [];
+    const originalLog = console.log;
+    console.log = (...args) => lines.push(args.join(' '));
+    try {
+      await deployToTarget({
+        target: res.selected[0],
+        artifact,
+        manifest,
+        dryRun: true,
+      });
+    } finally {
+      console.log = originalLog;
+    }
+    const output = lines.join('\n');
+    assert.match(output, /kestreldock-v0\.8\.0-universal\.tar\.gz/);
+    assert.match(output, /dry-run planned/);
+
+    // Still rejects unsafe/unknown filenames
+    const badArtifact = path.join(temp, 'evil-release.tar.gz');
+    fs.writeFileSync(badArtifact, 'archive');
+    fs.writeFileSync(`${badArtifact}.manifest.json`, '{}');
+    await assert.rejects(
+      () => deployToTarget({ target: res.selected[0], artifact: badArtifact, manifest: `${badArtifact}.manifest.json`, dryRun: true }),
+      /Unsafe or unsupported release artifact filename/,
+    );
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

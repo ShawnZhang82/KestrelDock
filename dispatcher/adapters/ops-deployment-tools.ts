@@ -71,7 +71,7 @@ export async function prepareAuthorizedDeploymentTargets(
 interface ResolvedArtifact {
   artifact: string;
   version: string;
-  platform: 'linux' | 'macos' | 'windows';
+  platform: 'linux' | 'macos' | 'windows' | 'any';
   arch: string;
   artifactSha256: string;
   manifestSha256: string;
@@ -98,8 +98,8 @@ function resolveArtifact(repo: string, args: Record<string, unknown>): ResolvedA
   const base = path.join(repo, 'artifacts/deploy');
   const file = path.resolve(repo, relative);
   if (!file.startsWith(base + path.sep)
-    || !/^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-linux-x64\.tar\.gz$/.test(path.basename(file))) {
-    throw new Error('Only official Linux x64 KestrelDock release artifacts under artifacts/deploy are accepted');
+    || !/^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-(?:universal|linux-x64|linux-arm64|macos-arm64)\.tar\.gz$/.test(path.basename(file))) {
+    throw new Error('Only official universal or platform KestrelDock release artifacts under artifacts/deploy are accepted');
   }
   const stat = fs.lstatSync(file);
   const manifestPath = file + '.manifest.json';
@@ -113,20 +113,35 @@ function resolveArtifact(repo: string, args: Record<string, unknown>): ResolvedA
   const artifactSha256 = createHash('sha256').update(artifactBytes).digest('hex');
   const version = typeof manifest.version === 'string' ? manifest.version : '';
   const validVersion = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/.test(version);
+  const isUniversal = manifest.target?.platform === 'any' && manifest.target?.arch === 'any';
+  const expectedFileName = isUniversal
+    ? `kestreldock-v${version}-universal.tar.gz`
+    : `kestreldock-v${version}-${manifest.target?.platform === 'darwin' ? 'macos' : String(manifest.target?.platform ?? '')}-${String(manifest.target?.arch ?? '')}.tar.gz`;
+  const resolvedPlatform: ResolvedArtifact['platform'] = isUniversal
+    ? 'any'
+    : manifest.target?.platform === 'darwin' || manifest.target?.platform === 'macos'
+      ? 'macos'
+      : manifest.target?.platform === 'windows'
+        ? 'windows'
+        : 'linux';
+  const validTarget = isUniversal || (
+    ['linux', 'darwin', 'macos'].includes(String(manifest.target?.platform ?? ''))
+    && ['x64', 'arm64'].includes(String(manifest.target?.arch ?? ''))
+  );
   if (manifest.schemaVersion !== 1 || manifest.package !== 'kestreldock' || !validVersion
-    || path.basename(file) !== `kestreldock-v${version}-linux-x64.tar.gz`
-    || manifest.target?.platform !== 'linux' || manifest.target?.arch !== 'x64'
+    || !validTarget
+    || path.basename(file) !== expectedFileName
     || manifest.deployable !== true || manifest.dirty !== false
     || !Array.isArray(manifest.dirtyPaths) || manifest.dirtyPaths.length !== 0
     || typeof manifest.gitCommit !== 'string' || !/^[a-f0-9]{40}$/.test(manifest.gitCommit)
     || manifest.sha256 !== artifactSha256) {
-    throw new Error('Manifest must identify a clean, deployable Linux x64 artifact with a matching SHA-256 and commit');
+    throw new Error('Manifest must identify a clean, deployable universal or platform artifact with a matching SHA-256 and commit');
   }
   return {
     artifact: file,
     version: String(manifest.version),
-    platform: 'linux',
-    arch: 'x64',
+    platform: resolvedPlatform,
+    arch: String(manifest.target.arch),
     artifactSha256,
     manifestSha256: createHash('sha256').update(manifestBytes).digest('hex'),
     expectedCommit: manifest.gitCommit,

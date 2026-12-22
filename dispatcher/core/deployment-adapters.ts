@@ -5,7 +5,7 @@ import type { NodeCapabilitySnapshotV1 } from './node-capabilities.js';
 export interface PlatformArtifactMetadata {
   version: string;
   gitCommit: string;
-  platform: 'linux' | 'macos' | 'windows';
+  platform: 'linux' | 'macos' | 'windows' | 'any';
   arch: string;
   sha256: string;
 }
@@ -112,10 +112,10 @@ function validateArtifactMatch(
   artifact?: PlatformArtifactMetadata,
 ): PlatformCompatibilityResult | null {
   if (!artifact) return null;
-  if (artifact.platform !== profile.platform.os) {
+  if (artifact.platform !== 'any' && artifact.platform !== profile.platform.os) {
     return { compatible: false, reasonCode: 'artifact_platform_mismatch' };
   }
-  if (artifact.arch.toLowerCase() !== profile.platform.architecture.toLowerCase()) {
+  if (artifact.arch.toLowerCase() !== 'any' && artifact.arch.toLowerCase() !== profile.platform.architecture.toLowerCase()) {
     return { compatible: false, reasonCode: 'artifact_arch_mismatch' };
   }
   return null;

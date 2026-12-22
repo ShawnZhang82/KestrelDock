@@ -197,11 +197,17 @@ export async function discoverOnlineDeploymentTargets({
     }
 
     // Check platform/arch compatibility against artifact manifest when provided
-    const targetPlatform = manifestData?.target?.platform;
-    const targetArch = manifestData?.target?.arch;
-    const nodePlatform = healthBody?.device?.platform ?? profile.platform?.os;
-    const nodeArch = healthBody?.device?.arch ?? profile.platform?.architecture;
-    if (targetPlatform && nodePlatform && nodePlatform !== targetPlatform) {
+    const normalizePlatform = (value) => {
+      const lower = typeof value === 'string' ? value.trim().toLowerCase() : '';
+      return lower === 'darwin' ? 'macos' : lower;
+    };
+    const targetPlatform = normalizePlatform(manifestData?.target?.platform);
+    const targetArch = typeof manifestData?.target?.arch === 'string' ? manifestData.target.arch.trim().toLowerCase() : '';
+    const nodePlatform = normalizePlatform(healthBody?.device?.platform ?? profile.platform?.os);
+    const nodeArch = typeof (healthBody?.device?.arch ?? profile.platform?.architecture) === 'string'
+      ? String(healthBody?.device?.arch ?? profile.platform?.architecture).trim().toLowerCase()
+      : '';
+    if (targetPlatform && targetPlatform !== 'any' && nodePlatform && nodePlatform !== targetPlatform) {
       skipped.push({
         nodeId,
         reasonCode: 'platform_mismatch',
@@ -209,7 +215,7 @@ export async function discoverOnlineDeploymentTargets({
       });
       continue;
     }
-    if (targetArch && nodeArch && nodeArch !== targetArch) {
+    if (targetArch && targetArch !== 'any' && nodeArch && nodeArch !== targetArch) {
       skipped.push({
         nodeId,
         reasonCode: 'arch_mismatch',
@@ -328,7 +334,7 @@ export async function deployToTarget({ target, artifact, manifest, dryRun = fals
   const stage = `/tmp/kdk-deploy-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=12', '-o', 'ServerAliveInterval=10', ...(target.sshOptions ?? [])];
   const artifactName = path.basename(artifact);
-  if (!/^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-(?:linux|macos)-(?:x64|arm64)\.tar\.gz$/.test(artifactName)) {
+  if (!/^kestreldock-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-(?:universal|(?:linux|macos|darwin)-(?:x64|arm64))\.tar\.gz$/.test(artifactName)) {
     throw new Error('Unsafe or unsupported release artifact filename');
   }
   const manifestName = `${artifactName}.manifest.json`;
