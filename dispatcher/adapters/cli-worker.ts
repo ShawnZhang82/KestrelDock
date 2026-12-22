@@ -15,7 +15,7 @@ import type {
   WorkerExecutionOutput,
   WorkerOutputMode,
 } from '../core/types.js';
-import type { WorkerRegistry } from '../core/worker-registry.js';
+import { classifyExternalWorkerFailure, type WorkerRegistry } from '../core/worker-registry.js';
 import type { GenericAgentAdapter } from './generic-agent.js';
 import { resolveExecutable } from './pi-worker.js';
 import { sanitizeWorkerEnv } from '../platforms/generic.js';
@@ -207,6 +207,23 @@ export class CliWorkerAdapter implements WorkerAdapter {
       }
     }
 
+    // P25.3: Optional per-run loopback proxy routing for compatible external CLIs
+    let proxySession: Awaited<ReturnType<NonNullable<WorkerExecutionContext['loopbackProxy']>['registerRunSession']>> | null = null;
+    if (worker.use_node_backend_proxy && ctx.loopbackProxy && ctx.backend && ctx.capability) {
+      proxySession = await ctx.loopbackProxy.registerRunSession({
+        runId: ctx.runId,
+        routedBackend: ctx.backend,
+        defaultModelId: ctx.capability.model_id,
+        defaultReasoningMode: ctx.capability.reasoning_mode,
+        defaultMaxOutputTokens: ctx.capability.max_output_tokens,
+        signal: ctx.signal,
+        onFailover: (ev) => {
+          ctx.onEvent({ type: 'backend_failover', ...ev });
+        },
+      });
+      // Ephemeral loopback proxy vars are injected into spawnEnv after sanitizeWorkerEnv below.
+    }
+
     let spawnCmd = resolvedBin;
     let spawnArgs = expandedArgs;
     // Apply the same least-privilege environment policy even when OS sandboxing is disabled.
@@ -229,6 +246,14 @@ export class CliWorkerAdapter implements WorkerAdapter {
       sandboxed = wrapped.sandboxed;
       sandboxType = `${wrapped.sandboxType}:${worker.id}`;
       sandboxCleanup = wrapped.cleanup;
+    }
+
+    if (proxySession) {
+      // Ephemeral per-run loopback token (not a real cloud secret); bypasses isSensitiveEnvKey stripping safely.
+      spawnEnv['OPENAI_BASE_URL'] = proxySession.baseUrl;
+      spawnEnv['OPENAI_API_KEY'] = proxySession.apiKey;
+      spawnEnv['ANTHROPIC_BASE_URL'] = proxySession.baseUrl;
+      spawnEnv['ANTHROPIC_API_KEY'] = proxySession.apiKey;
     }
 
     let logStream: ReturnType<typeof createRotatingLogStream> | undefined;
@@ -321,6 +346,20 @@ export class CliWorkerAdapter implements WorkerAdapter {
         throw new Error(`CLI worker '${worker.id}' aborted or timed out`);
       }
 
+      if (exitCode !== 0) {
+        const classified = classifyExternalWorkerFailure(`${stderrBuf}\n${stdoutBuf}`);
+        if (classified) {
+          const tripped = this.workerRegistry.recordRuntimeFailure(worker.id, classified.state, classified.reason);
+          ctx.onEvent({
+            type: 'cli_worker_circuit_tripped',
+            workerId: worker.id,
+            state: tripped.state,
+            reason: tripped.reason,
+            expiresAt: new Date(tripped.expiresAtMs).toISOString(),
+          });
+        }
+      }
+
       if (exitCode !== 0 && !stdoutBuf.trim() && !(usesOutputFilePlaceholder && fs.existsSync(outputFilePath))) {
         throw new Error(
           `CLI worker '${worker.id}' exited with code ${exitCode}: ${stderrBuf.trim().slice(0, 500) || '(no output)'}`,
@@ -348,9 +387,24 @@ export class CliWorkerAdapter implements WorkerAdapter {
       );
 
       if (!rawText.trim()) {
+        const classified = classifyExternalWorkerFailure(`${stderrBuf}\n${stdoutBuf}`);
+        if (classified) {
+          const tripped = this.workerRegistry.recordRuntimeFailure(worker.id, classified.state, classified.reason);
+          ctx.onEvent({
+            type: 'cli_worker_circuit_tripped',
+            workerId: worker.id,
+            state: tripped.state,
+            reason: tripped.reason,
+            expiresAt: new Date(tripped.expiresAtMs).toISOString(),
+          });
+        }
         throw new Error(
           `CLI worker '${worker.id}' produced an empty output (exit=${exitCode})${stderrBuf.trim() ? `: ${stderrBuf.trim().slice(0, 500)}` : ''}`,
         );
+      }
+
+      if (exitCode === 0) {
+        this.workerRegistry.recordRuntimeSuccess(worker.id);
       }
 
       const metrics: TaskMetrics = {
@@ -376,6 +430,9 @@ export class CliWorkerAdapter implements WorkerAdapter {
         sandboxType,
       };
     } finally {
+      if (proxySession) {
+        proxySession.release();
+      }
       if (logStream) await logStream.endAndWait();
       if (sandboxCleanup) {
         await sandboxCleanup();

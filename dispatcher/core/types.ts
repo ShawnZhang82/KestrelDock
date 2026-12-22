@@ -441,6 +441,13 @@ export interface ExternalWorkerAcpProbeResult {
   latencyMs: number;
 }
 
+export interface ExternalWorkerCircuitState {
+  state: 'auth_failed' | 'quota_exceeded';
+  reason: string;
+  trippedAtMs: number;
+  expiresAtMs: number;
+}
+
 export interface ExternalWorkerConfig {
   id: string;
   title: string;
@@ -452,6 +459,8 @@ export interface ExternalWorkerConfig {
   output_mode: WorkerOutputMode;
   env?: Record<string, string>;
   auth_check?: ExternalWorkerAuthCheckConfig;
+  /** P25.3: Opt-in routing of compatible external CLIs (OPENAI_BASE_URL / ANTHROPIC_BASE_URL) through the node per-run loopbackProxy. */
+  use_node_backend_proxy?: boolean;
   network_policy: McpNetworkPolicy;
   use_os_sandbox: boolean;
   fallback_to_builtin: boolean;

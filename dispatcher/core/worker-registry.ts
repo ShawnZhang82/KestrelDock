@@ -12,6 +12,7 @@ import { PolicyViolationError } from './policy.js';
 import type {
   ExternalWorkerAcpProbeResult,
   ExternalWorkerAuthCheckConfig,
+  ExternalWorkerCircuitState,
   ExternalWorkerConfig,
   ExternalWorkerReadinessState,
   McpNetworkPolicy,
@@ -115,6 +116,7 @@ export const ExternalWorkerConfigSchema = z.object({
   output_mode: z.enum(['text', 'claude_json', 'codex_jsonl']).default('text'),
   env: z.record(z.string()).optional(),
   auth_check: ExternalWorkerAuthCheckSchema.optional(),
+  use_node_backend_proxy: z.boolean().default(false),
   network_policy: z.enum(['local_only', 'allow_egress']).default('allow_egress'),
   use_os_sandbox: z.boolean().default(false),
   fallback_to_builtin: z.boolean().default(true),
@@ -317,6 +319,7 @@ export interface SaveWorkerInput {
   output_mode?: WorkerOutputMode;
   env?: Record<string, string>;
   auth_check?: ExternalWorkerAuthCheckConfig;
+  use_node_backend_proxy?: boolean;
   network_policy?: McpNetworkPolicy;
   use_os_sandbox?: boolean;
   fallback_to_builtin?: boolean;
@@ -554,6 +557,34 @@ export async function probeAcpHandshake(
 
 const DEFAULT_AUTH_CHECK_TTL_MS = 300_000;
 const MAX_AUTH_CHECK_TTL_MS = 900_000;
+const DEFAULT_AUTH_FAILED_COOLDOWN_MS = 300_000;
+const DEFAULT_QUOTA_EXCEEDED_COOLDOWN_MS = 120_000;
+const MAX_CIRCUIT_COOLDOWN_MS = 1_800_000;
+
+const AUTH_FAILURE_RE =
+  /\b(?:401|403)\b|unauthorized|invalid[_\s-]?api[_\s-]?key|authentication\s+(?:required|failed)|invalid\s+(?:token|credentials)|token\s+(?:expired|invalid|revoked)|expired\s+token|not\s+logged\s+in|please\s+(?:log\s*in|authenticate)|-32000\b/i;
+const QUOTA_FAILURE_RE =
+  /\b429\b|insufficient[_\s-]?quota|quota\s+(?:exceeded|exhausted|limit)|rate[\s_-]?limit(?:ed|\s+exceeded)?|insufficient\s+balance|credit\s+balance\s+(?:is\s+too\s+low|exhausted)|out\s+of\s+credits|billing\s+(?:hard\s+limit|required)/i;
+
+export function classifyExternalWorkerFailure(
+  text: string,
+): { state: 'auth_failed' | 'quota_exceeded'; reason: string } | null {
+  const sample = text.trim();
+  if (!sample) return null;
+  if (AUTH_FAILURE_RE.test(sample)) {
+    return {
+      state: 'auth_failed',
+      reason: 'Runtime authentication failure detected (401/403 or expired credentials); re-authenticate or update API key',
+    };
+  }
+  if (QUOTA_FAILURE_RE.test(sample)) {
+    return {
+      state: 'quota_exceeded',
+      reason: 'Runtime quota or rate limit exceeded (429/insufficient quota); cooling down before retry',
+    };
+  }
+  return null;
+}
 
 export interface EvaluateWorkerAuthOptions {
   env?: NodeJS.ProcessEnv;
@@ -565,9 +596,52 @@ export interface EvaluateWorkerAuthOptions {
 export class WorkerRegistry {
   public readonly configPath: string;
   private readonly authCache = new Map<string, CachedAuthCheckEntry>();
+  private readonly circuitBreakers = new Map<string, ExternalWorkerCircuitState>();
 
   constructor(configPath: string) {
     this.configPath = path.resolve(configPath);
+  }
+
+  public recordRuntimeFailure(
+    workerId: string,
+    state: 'auth_failed' | 'quota_exceeded',
+    reason: string,
+    options: { cooldownMs?: number; nowMs?: number } = {},
+  ): ExternalWorkerCircuitState {
+    const nowMs = options.nowMs ?? Date.now();
+    const defaultCooldown =
+      state === 'auth_failed' ? DEFAULT_AUTH_FAILED_COOLDOWN_MS : DEFAULT_QUOTA_EXCEEDED_COOLDOWN_MS;
+    const cooldownMs = Math.min(MAX_CIRCUIT_COOLDOWN_MS, Math.max(1000, options.cooldownMs ?? defaultCooldown));
+    const entry: ExternalWorkerCircuitState = {
+      state,
+      reason: reason.trim().slice(0, 200),
+      trippedAtMs: nowMs,
+      expiresAtMs: nowMs + cooldownMs,
+    };
+    this.circuitBreakers.set(workerId, entry);
+    return entry;
+  }
+
+  public recordRuntimeSuccess(workerId: string): void {
+    this.circuitBreakers.delete(workerId);
+  }
+
+  public clearCircuitState(workerId?: string): void {
+    if (!workerId) {
+      this.circuitBreakers.clear();
+      return;
+    }
+    this.circuitBreakers.delete(workerId);
+  }
+
+  public getCircuitState(workerId: string, nowMs = Date.now()): ExternalWorkerCircuitState | null {
+    const entry = this.circuitBreakers.get(workerId);
+    if (!entry) return null;
+    if (entry.expiresAtMs <= nowMs) {
+      this.circuitBreakers.delete(workerId);
+      return null;
+    }
+    return entry;
   }
 
   public clearAuthCache(workerId?: string): void {
@@ -770,6 +844,7 @@ export class WorkerRegistry {
         output_mode: entry.output_mode,
         env: entry.env,
         ...(entry.auth_check ? { auth_check: entry.auth_check } : {}),
+        ...(entry.use_node_backend_proxy ? { use_node_backend_proxy: true } : {}),
         network_policy: entry.network_policy,
         use_os_sandbox: entry.use_os_sandbox,
         fallback_to_builtin: entry.fallback_to_builtin,
@@ -804,6 +879,9 @@ export class WorkerRegistry {
       }
       if (w.auth_check) {
         item['auth_check'] = w.auth_check;
+      }
+      if (w.use_node_backend_proxy) {
+        item['use_node_backend_proxy'] = true;
       }
       serialized[id] = item;
     }
@@ -857,6 +935,16 @@ export class WorkerRegistry {
             }
           }
         }
+        const circuit = this.getCircuitState(w.id, options.nowMs ?? Date.now());
+        if (circuit) {
+          return {
+            ...w,
+            available: false,
+            resolved_path: resolved,
+            state: circuit.state,
+            auth_hint: circuit.reason,
+          };
+        }
         const auth = this.evaluateWorkerAuth(w, resolved, options);
         if (!auth.ok) {
           return {
@@ -901,6 +989,7 @@ export class WorkerRegistry {
             : undefined
           : existing?.env,
       auth_check: input.auth_check !== undefined ? input.auth_check : existing?.auth_check,
+      use_node_backend_proxy: input.use_node_backend_proxy ?? existing?.use_node_backend_proxy ?? false,
       network_policy: input.network_policy ?? existing?.network_policy ?? 'allow_egress',
       use_os_sandbox: input.use_os_sandbox ?? existing?.use_os_sandbox ?? false,
       fallback_to_builtin: input.fallback_to_builtin ?? existing?.fallback_to_builtin ?? true,
@@ -919,6 +1008,7 @@ export class WorkerRegistry {
       output_mode: parsed.output_mode,
       env: parsed.env,
       ...(parsed.auth_check ? { auth_check: parsed.auth_check } : {}),
+      ...(parsed.use_node_backend_proxy ? { use_node_backend_proxy: true } : {}),
       network_policy: parsed.network_policy,
       use_os_sandbox: parsed.use_os_sandbox,
       fallback_to_builtin: parsed.fallback_to_builtin,
@@ -1221,6 +1311,7 @@ export class WorkerRegistry {
           error: acp.error ?? acp.authHint ?? `Worker '${id}' failed ACP handshake.`,
         };
       }
+      this.clearCircuitState(id);
       return {
         ok: true,
         workerId: id,
@@ -1250,6 +1341,7 @@ export class WorkerRegistry {
       };
     }
 
+    this.clearCircuitState(id);
     return {
       ok: true,
       workerId: id,

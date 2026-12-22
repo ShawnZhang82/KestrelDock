@@ -7,7 +7,10 @@ import test from 'node:test';
 import { buildNodeWorkerHealthProfile } from '../../dispatcher/core/worker-health.js';
 import { buildNodeCapabilitySnapshotFromSources } from '../../dispatcher/core/node-capability-sources.js';
 import { validateNodeCapabilitySnapshotV1 } from '../../dispatcher/core/node-capabilities.js';
-import { WorkerRegistry } from '../../dispatcher/core/worker-registry.js';
+import { classifyExternalWorkerFailure, WorkerRegistry } from '../../dispatcher/core/worker-registry.js';
+import { CliWorkerAdapter } from '../../dispatcher/adapters/cli-worker.js';
+import type { StateStore } from '../../dispatcher/core/state-store.js';
+import type { WorkerExecutionContext } from '../../dispatcher/core/types.js';
 
 async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-p25-'));
@@ -349,5 +352,160 @@ test('P25.2b: standard ACP JSON-RPC probe (initialize + session/new) verifies au
     const listAuthed = reg.listWorkers({ nowMs: t0 + 3000 });
     assert.equal(listAuthed.find((w) => w.id === 'acp_cli')?.state, 'ready');
     assert.equal(listAuthed.find((w) => w.id === 'acp_cli')?.available, true);
+  });
+});
+
+test('P25.3a: classifyExternalWorkerFailure detects auth_failed and quota_exceeded while ignoring normal errors', () => {
+  assert.equal(classifyExternalWorkerFailure('HTTP 401 Unauthorized: invalid_api_key')?.state, 'auth_failed');
+  assert.equal(classifyExternalWorkerFailure('Error: 403 Forbidden - token expired')?.state, 'auth_failed');
+  assert.equal(classifyExternalWorkerFailure('RPC error -32000: Authentication required')?.state, 'auth_failed');
+  assert.equal(classifyExternalWorkerFailure('HTTP 429 Too Many Requests: rate limit exceeded')?.state, 'quota_exceeded');
+  assert.equal(classifyExternalWorkerFailure('insufficient_quota: credit balance is too low')?.state, 'quota_exceeded');
+  assert.equal(classifyExternalWorkerFailure('TypeError: Cannot read properties of undefined'), null);
+  assert.equal(classifyExternalWorkerFailure(''), null);
+});
+
+test('P25.3b: CliWorkerAdapter trips passive circuit breaker on 401/429, auto-recovers after cooldown or testWorker, and routes use_node_backend_proxy', async () => {
+  await withTempDir(async (dir) => {
+    const configPath = path.join(dir, 'workers.yaml');
+    const runDir = path.join(dir, 'run-1');
+    const workdir = path.join(dir, 'work');
+    await fsp.mkdir(runDir, { recursive: true });
+    await fsp.mkdir(workdir, { recursive: true });
+
+    const mockCli = path.join(dir, 'mock-cli.mjs');
+    fs.writeFileSync(
+      mockCli,
+      [
+        "const mode = process.env.MOCK_CLI_MODE || 'ok';",
+        "if (mode === 'auth_err') { console.error('HTTP 401 Unauthorized: invalid_api_key'); process.exit(1); }",
+        "if (mode === 'quota_err') { console.error('HTTP 429 Too Many Requests: quota exceeded'); process.exit(1); }",
+        "if (mode === 'proxy_echo') { console.log(JSON.stringify({ openaiUrl: process.env.OPENAI_BASE_URL, openaiKey: process.env.OPENAI_API_KEY, anthropicUrl: process.env.ANTHROPIC_BASE_URL })); process.exit(0); }",
+        "console.log('ok result');",
+      ].join("\n"),
+      'utf8',
+    );
+
+    const reg = new WorkerRegistry(configPath);
+    await reg.saveWorker({
+      id: 'mock_ext',
+      title: 'Mock Ext',
+      enabled: true,
+      command: process.execPath,
+      args: [mockCli],
+      env: { MOCK_CLI_MODE: '${MOCK_CLI_MODE}' },
+      use_node_backend_proxy: true,
+    });
+
+    const fakeStateStore = {
+      writeArtifact: async (_runId: string, name: string, content: string, mimeType: string) => ({
+        name,
+        relativePath: name,
+        sizeBytes: Buffer.byteLength(content),
+        sha256: '0'.repeat(64),
+        mimeType,
+      }),
+    } as unknown as StateStore;
+
+    const adapter = new CliWorkerAdapter(fakeStateStore, reg);
+    const events: Array<Record<string, unknown>> = [];
+    let releasedCount = 0;
+
+    const makeCtx = (extraEnvMode: string): WorkerExecutionContext => {
+      process.env['MOCK_CLI_MODE'] = extraEnvMode;
+      return {
+        runId: 'run_p253',
+        runDir,
+        prePipelineSummaryText: '',
+        request: { role: 'coding/writer', task: 'test', inputs: {} },
+        role: {
+          id: 'coding/writer',
+          name: 'writer',
+          group: 'coding',
+          groupEnabled: true,
+          enabled: true,
+          description: '',
+          adapter: 'cli_worker',
+          capability: 'coding_deep',
+          write_access: 'none',
+          data_policy: 'cloud_allowed',
+          sandbox_profile: 'readonly_local_only',
+          permission_tier: 'read',
+          tools: [],
+          mcp_tools: [],
+          max_retries: 0,
+          timeout_seconds: 30,
+          max_turns: 1,
+          system_prompt: 'sys',
+          soul: '',
+          soulContent: 'You are a test worker.',
+          policy: '',
+          skills: [],
+          skillContents: [],
+          loadedSkills: [],
+          pre_pipeline: [],
+          post_pipeline: [],
+          allowed_workers: ['mock_ext'],
+          default_worker: 'mock_ext',
+        } as unknown as WorkerExecutionContext['role'],
+        resolvedWorker: {
+          workerRef: 'mock_ext',
+          adapterName: 'cli_worker',
+          workerId: 'mock_ext',
+          effectiveNetworkPolicy: 'allow_egress',
+          selectionReason: 'task_constraint',
+        },
+        workspace: { workdir, repoRoot: workdir, isWorktree: false } as unknown as WorkerExecutionContext['workspace'],
+        platform: {} as unknown as WorkerExecutionContext['platform'],
+        backend: { name: 'nvidia_nim', isLocal: false } as unknown as WorkerExecutionContext['backend'],
+        capability: {
+          capability: 'coding_deep',
+          backend: 'nvidia_nim',
+          model_id: 'test-model',
+          reasoning_mode: 'off',
+          max_context_tokens: 8192,
+          max_output_tokens: 1024,
+        } as unknown as WorkerExecutionContext['capability'],
+        loopbackProxy: {
+          registerRunSession: async () => ({
+            baseUrl: 'http://127.0.0.1:49123/v1',
+            apiKey: 'kdk-ephemeral-run-token',
+            release: () => { releasedCount++; },
+          }),
+        } as unknown as WorkerExecutionContext['loopbackProxy'],
+        signal: new AbortController().signal,
+        onEvent: (ev: Record<string, unknown>) => { events.push(ev); },
+        onPid: () => undefined,
+      } as unknown as WorkerExecutionContext;
+    };
+
+    await assert.rejects(() => adapter.execute(makeCtx('auth_err')), /exited with code 1/);
+    assert.ok(events.some((e) => e['type'] === 'cli_worker_circuit_tripped' && e['state'] === 'auth_failed'));
+    assert.equal(releasedCount, 1);
+
+    const afterAuthErr = reg.listWorkers({ env: { ...process.env, MOCK_CLI_MODE: 'ok' } });
+    const rowAuthErr = afterAuthErr.find((w) => w.id === 'mock_ext');
+    assert.equal(rowAuthErr?.state, 'auth_failed');
+    assert.equal(rowAuthErr?.available, false);
+
+    const afterCooldown = reg.listWorkers({
+      env: { ...process.env, MOCK_CLI_MODE: 'ok' },
+      nowMs: Date.now() + 400_000,
+    });
+    assert.equal(afterCooldown.find((w) => w.id === 'mock_ext')?.state, 'ready');
+
+    await assert.rejects(() => adapter.execute(makeCtx('quota_err')), /exited with code 1/);
+    assert.equal(reg.listWorkers({ env: { ...process.env, MOCK_CLI_MODE: 'ok' } }).find((w) => w.id === 'mock_ext')?.state, 'quota_exceeded');
+    const testRes = await reg.testWorker('mock_ext');
+    assert.equal(testRes.ok, true);
+    assert.equal(reg.listWorkers({ env: { ...process.env, MOCK_CLI_MODE: 'ok' } }).find((w) => w.id === 'mock_ext')?.state, 'ready');
+
+    const proxyRes = await adapter.execute(makeCtx('proxy_echo'));
+    const echoed = JSON.parse(proxyRes.rawText) as { openaiUrl: string; openaiKey: string; anthropicUrl: string };
+    assert.equal(echoed.openaiUrl, 'http://127.0.0.1:49123/v1');
+    assert.equal(echoed.openaiKey, 'kdk-ephemeral-run-token');
+    assert.equal(echoed.anthropicUrl, 'http://127.0.0.1:49123/v1');
+    assert.equal(releasedCount, 3);
+    delete process.env['MOCK_CLI_MODE'];
   });
 });
