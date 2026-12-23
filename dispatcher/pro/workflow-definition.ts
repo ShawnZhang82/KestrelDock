@@ -1144,6 +1144,7 @@ export function resolveWorkflowPlacementV1(
     ),
   );
   const candidateSnapshotByNodeId = new Map(candidates.map((c) => [c.nodeId, c.snapshot]));
+  const stageRoleIds = new Map<string, string | undefined>();
 
   for (const node of def.nodes) {
     const nodeDepReqs = compileRuntimeDependenciesToCapabilityRequirementsV1(node.runtimeDependencies);
@@ -1453,6 +1454,7 @@ export function resolveWorkflowPlacementV1(
       }
       stageEvidence.dependencyDiff = diffByNode;
     }
+    stageRoleIds.set(node.id, resolvedRoleId);
     stages.push(stageEvidence);
 
     if (stageEvidence.eligibleNodeIds.length === 0) {
@@ -1475,6 +1477,15 @@ export function resolveWorkflowPlacementV1(
     }
     sharedEligibleNodeIds = [...common].sort();
     selectedSingleNodeId = sharedEligibleNodeIds[0] ?? null;
+    if (selectedSingleNodeId) {
+      const commonSnapshot = candidateSnapshotByNodeId.get(selectedSingleNodeId);
+      for (const stage of stages) {
+        stage.selectedNodeId = selectedSingleNodeId;
+        const selectedWorker = selectWorkflowStageWorker(commonSnapshot, stageRoleIds.get(stage.nodeId));
+        if (selectedWorker) stage.selectedWorker = selectedWorker;
+        else delete stage.selectedWorker;
+      }
+    }
     if (sharedEligibleNodeIds.length === 0) {
       issues.push({
         code: 'no_common_single_node',
