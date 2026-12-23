@@ -714,6 +714,13 @@ describe('P15 Workflow Platform Core end-to-end integration', () => {
     assert.equal(assignment?.assignedWorkerRef, 'builtin:tool_worker');
     assert.equal(assignment?.workerSelectionReason, 'role_default');
     assert.equal(assignment?.requirementSnapshot?.schemaVersion, 1);
+    const readiness = await d.getWorkflowFleetReadiness('p27.pair_snapshot', {
+      placementCandidates: [{ nodeId: localNodeId, snapshot }],
+    });
+    const readinessStage = readiness.placement.stages.find((stage) => stage.nodeId === 'step_extract');
+    assert.equal(readinessStage?.selectedNodeId, localNodeId);
+    assert.equal(readinessStage?.selectedWorker?.workerRef, 'builtin:tool_worker');
+    assert.equal(readinessStage?.requirementSnapshot?.schemaVersion, 1);
     const taskRunId = done.stages['step_extract']?.taskRunId;
     assert.ok(taskRunId);
     const taskEvents = d.stateStore.getEvents(taskRunId!, 200);

@@ -1856,9 +1856,19 @@ export function renderDashboardHtml(): string {
         kvCacheHit: 'Cache Hit',
         kvSandbox: 'Sandbox',
         kvModel: 'Model',
+        kvFulfillment: 'Fulfillment',
+        kvExecutionMode: 'Execution Mode',
+        kvSelectedWorker: 'Selected Worker',
+        kvFallbackPlan: 'Fallback Plan',
+        kvDegradationReason: 'Degradation Reason',
         kvL1Hash: 'L1 Prefix Hash',
         noneDeterministic: 'none (deterministic)',
         secError: 'Error',
+        secRouteCandidates: 'Route Candidates (first 5)',
+        routeEligible: 'eligible',
+        routeRejected: 'rejected',
+        routeReasons: 'Reasons',
+        routeEvidence: 'Evidence',
         secResult: 'Structured Result',
         secAudit: 'Audit Metadata',
         loadingDiff: 'Loading diff preview...',
@@ -2191,6 +2201,11 @@ export function renderDashboardHtml(): string {
           approved: 'approved',
           rejected: 'rejected',
         },
+        fulfillmentLabels: {
+          complete: 'complete',
+          partial: 'partial',
+          context_only: 'context_only',
+        },
         sourceLabels: {
           builtin: 'builtin',
           user: 'user',
@@ -2389,9 +2404,19 @@ export function renderDashboardHtml(): string {
         kvCacheHit: '缓存命中率',
         kvSandbox: '沙箱类型',
         kvModel: '使用模型',
+        kvFulfillment: '履约状态',
+        kvExecutionMode: '执行模式',
+        kvSelectedWorker: '选中 Worker',
+        kvFallbackPlan: '降级方案',
+        kvDegradationReason: '降级原因',
         kvL1Hash: 'L1 冻结前缀哈希',
         noneDeterministic: '无（确定性零模型）',
         secError: '错误信息',
+        secRouteCandidates: '路由候选（前 5 条）',
+        routeEligible: '可执行',
+        routeRejected: '已拒绝',
+        routeReasons: '原因',
+        routeEvidence: '证据',
         secResult: '结构化结果',
         secAudit: '审计元数据',
         loadingDiff: '正在加载 Diff 预览...',
@@ -2559,6 +2584,11 @@ export function renderDashboardHtml(): string {
           pending_approval: '待审批',
           approved: '已合入',
           rejected: '已拒绝',
+        },
+        fulfillmentLabels: {
+          complete: '完整履约',
+          partial: '部分履约',
+          context_only: '仅上下文',
         },
         sourceLabels: {
           builtin: '内置',
@@ -3338,6 +3368,9 @@ export function renderDashboardHtml(): string {
         const left = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
         left.appendChild(el('span', { class: 'badge purple' }, task.role));
         left.appendChild(el('span', { class: 'badge ' + statusClass(task.status) }, tMap('statusLabels', task.status)));
+        if (task.fulfillment && task.fulfillment !== 'complete') {
+          left.appendChild(el('span', { class: 'badge warn' }, tMap('fulfillmentLabels', task.fulfillment)));
+        }
         if (task.approval_status) {
           left.appendChild(
             el(
@@ -3405,10 +3438,24 @@ export function renderDashboardHtml(): string {
 
       body.replaceChildren();
       if (state.activeTab === 'overview') {
+        const routeEvent = [...(detail.events || [])].reverse().find((event) => event.eventType === 'route_worker_selected');
+        const routePayload = routeEvent && routeEvent.payload ? routeEvent.payload : {};
+        const selectedWorkerRef = routePayload.workerRef
+          || (task.worker && task.worker.workerRef)
+          || (task.audit && task.audit.resolvedWorkerRef)
+          || '-';
+        const workerSelectionReason = routePayload.selectionReason
+          || (task.worker && task.worker.selectionReason)
+          || (task.audit && task.audit.workerSelectionReason)
+          || '-';
         const grid = el('div', { class: 'kv-grid' });
         const kvs = [
           [t('kvStatus'), tMap('statusLabels', task.status)],
           [t('kvRole'), task.role],
+          [t('kvFulfillment'), tMap('fulfillmentLabels', task.fulfillment || 'complete')],
+          [t('kvExecutionMode'), task.execution_mode || 'primary'],
+          [t('kvSelectedWorker'), selectedWorkerRef + ' · ' + workerSelectionReason],
+          [t('kvFallbackPlan'), task.fallback_plan_id || '-'],
           [t('kvDuration'), task.metrics && task.metrics.totalMs ? task.metrics.totalMs + ' ms' : '-'],
           [t('kvModelCalls'), task.metrics && task.metrics.modelCalls !== undefined ? String(task.metrics.modelCalls) : '-'],
           [t('kvCacheHit'), task.metrics && task.metrics.cacheHitRatio !== undefined ? (task.metrics.cacheHitRatio * 100).toFixed(1) + '%' : '-'],
@@ -3416,6 +3463,7 @@ export function renderDashboardHtml(): string {
           [t('kvModel'), task.audit && task.audit.baseModelId ? task.audit.baseModelId : t('noneDeterministic')],
           [t('kvL1Hash'), task.audit && task.audit.l1PrefixHash ? task.audit.l1PrefixHash.slice(0, 16) : '-'],
         ];
+        if (task.degradation_reason) kvs.push([t('kvDegradationReason'), task.degradation_reason]);
         for (const [k, v] of kvs) {
           const box = el('div', { class: 'kv' });
           box.appendChild(el('div', { class: 'kv-label' }, k));
@@ -3423,6 +3471,28 @@ export function renderDashboardHtml(): string {
           grid.appendChild(box);
         }
         body.appendChild(grid);
+
+        const routeCandidates = Array.isArray(routePayload.candidates) ? routePayload.candidates.slice(0, 5) : [];
+        if (routeCandidates.length > 0) {
+          body.appendChild(el('strong', {}, t('secRouteCandidates')));
+          for (const candidate of routeCandidates) {
+            if (!candidate || typeof candidate !== 'object') continue;
+            const candidateWorker = candidate.selectedWorker && candidate.selectedWorker.workerRef
+              ? candidate.selectedWorker.workerRef
+              : '-';
+            const card = el('div', { class: 'route-candidate', style: 'margin:8px 0;padding:8px;border:1px solid var(--border);border-radius:6px;' });
+            const title = el('div', { class: 'task-head' });
+            title.appendChild(el('span', {}, String(candidate.nodeId || '-')));
+            title.appendChild(el('span', { class: 'badge ' + (candidate.eligible ? 'ok' : 'warn') },
+              candidate.eligible ? t('routeEligible') : t('routeRejected')));
+            card.appendChild(title);
+            card.appendChild(el('div', { class: 'task-summary' },
+              t('routeReasons') + ': ' + (Array.isArray(candidate.reasonCodes) ? candidate.reasonCodes.join(', ') || '-' : '-')
+              + ' · ' + t('routeEvidence') + ': ' + String(candidate.evidenceState || '-')
+              + ' · ' + t('kvSelectedWorker') + ': ' + candidateWorker));
+            body.appendChild(card);
+          }
+        }
 
         if (task.error) {
           body.appendChild(el('strong', {}, t('secError')));

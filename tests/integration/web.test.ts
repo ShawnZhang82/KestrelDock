@@ -396,6 +396,16 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.ok(html.includes('Trusted Queue Priority'));
     assert.ok(html.includes('单节点角色并发上限'));
     assert.ok(html.includes('跨网与节点'));
+    assert.ok(html.includes('fulfillmentLabels'));
+    assert.ok(html.includes("task.fulfillment && task.fulfillment !== 'complete'"));
+    assert.ok(html.includes('kvFulfillment'));
+    assert.ok(html.includes('kvSelectedWorker'));
+    assert.ok(html.includes('secRouteCandidates'));
+    assert.ok(html.includes('Route Candidates'));
+    assert.ok(html.includes('路由候选'));
+    assert.ok(html.includes('routePayload.candidates.slice(0, 5)'));
+    assert.ok(html.includes('assignedWorkerRef'));
+    assert.ok(html.includes('requirementSnapshot'));
     const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch?.[1], 'Main dashboard <script> block should exist');
     assert.doesNotThrow(() => new Function(scriptMatch![1]!));

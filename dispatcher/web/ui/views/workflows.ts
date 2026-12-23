@@ -1366,13 +1366,26 @@ export function renderWorkflowsClientScript(): string {
             }, zh ? '取消运行' : 'Cancel'),
           ));
 
+          const stageAssignments = run.snapshot && run.snapshot.placementSnapshot
+            && Array.isArray(run.snapshot.placementSnapshot.stageAssignments)
+            ? run.snapshot.placementSnapshot.stageAssignments
+            : [];
           for (const s of stages) {
             const sid = s.stageId || s.id;
+            const assignment = stageAssignments.find((item) => item.nodeId === sid);
+            const assignedNodeId = s.assignedNodeId || (assignment && assignment.assignedNodeId);
+            const fulfillment = s.output && s.output.fulfillment;
             const awaiting = s.status === 'awaiting_approval' || s.status === 'waiting_approval';
             const stCard = kdkEl('div', { class: 'wf-stage-card', style: 'margin-bottom:8px;' },
               kdkEl('div', { class: 'cp-card-title', style: 'margin-bottom:0;' },
-                kdkEl('span', {}, sid + (s.assignedNodeId ? ' @ ' + s.assignedNodeId : '')),
-                kdkEl('span', { class: 'badge ' + (s.status === 'succeeded' ? 'ok' : (awaiting ? 'warn' : (s.status === 'failed' ? 'err' : ''))) }, tMap('statusLabels', s.status)),
+                kdkEl('span', {}, sid + (assignedNodeId ? ' @ ' + assignedNodeId : '')
+                  + (assignment && assignment.assignedWorkerRef ? ' · ' + assignment.assignedWorkerRef : '')),
+                kdkEl('div', { class: 'cp-actions' },
+                  kdkEl('span', { class: 'badge ' + (s.status === 'succeeded' ? 'ok' : (awaiting ? 'warn' : (s.status === 'failed' ? 'err' : ''))) }, tMap('statusLabels', s.status)),
+                  fulfillment && fulfillment !== 'complete'
+                    ? kdkEl('span', { class: 'badge warn' }, tMap('fulfillmentLabels', fulfillment))
+                    : null,
+                ),
               ),
               awaiting
                 ? kdkEl('div', { class: 'cp-actions' },
@@ -1828,6 +1841,22 @@ export function renderWorkflowsClientScript(): string {
             + ' | ' + (zh ? '全阶段集群覆盖：' : 'All stages covered: ') + (fs.allStagesCoveredByFleet ? (zh ? '是' : 'Yes') : (zh ? '否' : 'No'))
             + ' | ' + (zh ? '需同步工具节点：' : 'Nodes needing tool sync: ') + String(fs.nodesNeedingToolSync || 0),
           ));
+          const placementStages = fr.placement && Array.isArray(fr.placement.stages) ? fr.placement.stages : [];
+          for (const stage of placementStages) {
+            const selectedWorker = stage.selectedWorker && stage.selectedWorker.workerRef
+              ? stage.selectedWorker.workerRef
+              : '-';
+            fleetCard.appendChild(kdkEl('div', { class: 'cp-list-item' },
+              kdkEl('div', {},
+                kdkEl('div', { class: 'cp-list-title' },
+                  stage.nodeId + ' @ ' + String(stage.selectedNodeId || '-') + ' · ' + selectedWorker,
+                ),
+                kdkEl('div', { class: 'cp-list-meta' },
+                  (zh ? '需求快照：' : 'Requirement snapshot: ') + JSON.stringify(stage.requirementSnapshot || null),
+                ),
+              ),
+            ));
+          }
           for (const nodeRow of (fr.nodes || [])) {
             fleetCard.appendChild(kdkEl('div', { class: 'cp-list-item' },
               kdkEl('div', {},
