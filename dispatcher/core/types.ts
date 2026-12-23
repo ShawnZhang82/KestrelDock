@@ -1031,6 +1031,9 @@ export interface WorkerExecutionContext {
   onEvent: (event: Record<string, unknown>) => void;
 }
 
+export type TaskFulfillment = 'complete' | 'partial' | 'context_only';
+export type TaskExecutionMode = 'primary' | 'degraded';
+
 export interface TaskMetrics {
   /** Time spent waiting for a worker, in milliseconds. */
   queueMs?: number;
@@ -1066,6 +1069,9 @@ export interface WorkerExecutionOutput {
   structuredResult?: Record<string, unknown>;
   artifacts: ArtifactEntry[];
   metrics: TaskMetrics;
+  fulfillment?: TaskFulfillment;
+  degradationReason?: string;
+  fallbackPlanId?: string;
   sandboxed: boolean;
   sandboxType: string;
 }
@@ -1136,6 +1142,10 @@ export interface RunAuditRecord {
   resolvedWorkerId?: string | null;
   effectiveNetworkPolicy?: McpNetworkPolicy;
   workerSelectionReason?: WorkerSelectionReason;
+  fulfillment?: TaskFulfillment;
+  executionMode?: TaskExecutionMode;
+  degradationReason?: string;
+  fallbackPlanId?: string;
   capability: string | null;
   backendName: string | null;
   baseModelId: string | null;

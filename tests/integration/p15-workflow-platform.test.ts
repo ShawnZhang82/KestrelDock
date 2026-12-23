@@ -9,7 +9,7 @@ import { getMcpToolGroup } from '../../dispatcher/core/mcp-tool-groups.js';
 import type { WorkflowDefinitionRecord } from '../../dispatcher/core/workflow-platform-hook.js';
 import { buildNodeCapabilitySnapshotFromSources } from '../../dispatcher/core/node-capability-sources.js';
 import { recordStageReassignment } from '../../dispatcher/pro/workflow-versioning.js';
-import type { NodeWorkerHealthProfile } from '../../dispatcher/core/types.js';
+import type { InferenceBackend, NodeWorkerHealthProfile } from '../../dispatcher/core/types.js';
 import {
   createWorkflowTestHarness,
   makeSha256,
@@ -739,5 +739,118 @@ describe('P15 Workflow Platform Core end-to-end integration', () => {
     assert.ok(legacyDone);
     assert.equal(legacyDone.status, 'succeeded');
     assert.equal(legacyDone.snapshot.placementSnapshot.stageAssignments[0]?.assignedWorkerRef, undefined);
+  });
+
+  it('P27.5 gates degraded Workflow fulfillment unless explicitly accepted', async () => {
+    harness = await createWorkflowTestHarness();
+    const d = harness.dispatcher;
+    const candidate = makeSyntheticCapabilityCandidate({ nodeId: d.nodeFederation.localNodeId });
+    const rejectedDef = makeBaseDefinition({ workflowId: 'p27.degraded_rejected' });
+    harness.publishWorkflow(rejectedDef, '1.0.0');
+    const rejectedRun = await d.startWorkflowRun('p27.degraded_rejected', {
+      inputs: { brief: 'degraded' },
+      placementCandidates: [candidate],
+      stageExecutorOverride: async () => ({
+        status: 'succeeded', fulfillment: 'partial', fallbackPlanId: 'analysis.local_context@1.0.0',
+        output: { fulfillment: 'partial', value: 'context' },
+      }),
+    });
+    const rejected = await d.waitForWorkflowRun(rejectedRun.runId, 10);
+    assert.equal(rejected?.status, 'failed');
+    assert.equal(rejected?.stages['step_extract']?.errorCode, 'degraded_fulfillment_unaccepted');
+
+    const acceptedDef = makeBaseDefinition({
+      workflowId: 'p27.degraded_accepted',
+      nodes: [{
+        id: 'step_extract', kind: 'worker_tool', dependsOn: [], toolName: 'shell_exec',
+        toolArgs: { command: 'pwd' }, acceptDegradedFulfillment: true,
+      }],
+    });
+    harness.publishWorkflow(acceptedDef, '1.0.0');
+    const acceptedRun = await d.startWorkflowRun('p27.degraded_accepted', {
+      inputs: { brief: 'degraded' },
+      placementCandidates: [candidate],
+      stageExecutorOverride: async () => ({
+        status: 'succeeded', fulfillment: 'partial', fallbackPlanId: 'analysis.local_context@1.0.0',
+        output: { fulfillment: 'partial', value: 'context' },
+      }),
+    });
+    const accepted = await d.waitForWorkflowRun(acceptedRun.runId, 10);
+    assert.equal(accepted?.status, 'succeeded');
+    assert.equal(accepted?.stages['step_extract']?.output?.['fulfillment'], 'partial');
+    const events = d.getWorkflowRunEvents(acceptedRun.runId, 100, 0)?.events ?? [];
+    assert.ok(events.some((event) => event.eventType === 'workflow_stage_degraded'
+      && event.payload['fulfillment'] === 'partial'));
+
+    let backendHealthy = true;
+    const backend: InferenceBackend = {
+      name: 'local_primary', driver: 'omlx_openai', baseUrl: 'http://127.0.0.1:19999/v1', apiKey: 'none', isLocal: true,
+      capabilities: { continuous_batching: true, prefix_cache: 'none', dynamic_lora: false, native_grammar: false },
+      healthCheck: async () => ({
+        ok: backendHealthy, backend: 'local_primary', driver: 'omlx_openai', baseUrl: 'http://127.0.0.1:19999/v1', latencyMs: 1, models: [],
+      }),
+      chatCompletion: async () => { throw new TypeError('fetch failed'); },
+    };
+    d.backends.set('local_primary', backend);
+    d.platform.resources.sample = async () => ({ pressureLevel: 'normal', timestamp: new Date().toISOString() });
+    const scheduler = (d as unknown as {
+      scheduler: {
+        resourceMonitor: { sample: () => Promise<unknown> };
+        lastSnapshot: unknown;
+        lastSampleAt: number;
+      };
+    }).scheduler;
+    scheduler.resourceMonitor.sample = async () => ({ pressureLevel: 'normal', timestamp: new Date().toISOString() });
+    scheduler.lastSnapshot = null;
+    scheduler.lastSampleAt = 0;
+    const liveStatus = await d.getStatus({ recordObservations: false });
+    const realCandidate = {
+      nodeId: d.nodeFederation.localNodeId,
+      snapshot: buildNodeCapabilitySnapshotFromSources({
+        nodeId: d.nodeFederation.localNodeId,
+        trustZone: 'private_lan', producerVersion: '0.9.2', probeVersion: '1.0.0',
+        sourceMode: 'local', workerHealth: liveStatus.worker_health,
+      }),
+    };
+    backendHealthy = false;
+    try {
+      const realRejectedDef = makeBaseDefinition({
+        workflowId: 'p27.real_degraded_rejected',
+        nodes: [{ id: 'deck', kind: 'agent', roleId: 'office/slide_designer', dependsOn: [], taskPrompt: 'Create a template deck' }],
+      });
+      harness.publishWorkflow(realRejectedDef, '1.0.0');
+      const realRejectedRun = await d.startWorkflowRun('p27.real_degraded_rejected', {
+        inputs: { brief: 'real dispatch' }, placementCandidates: [realCandidate],
+      });
+      const realRejected = await d.waitForWorkflowRun(realRejectedRun.runId, 10);
+      assert.equal(realRejected?.stages['deck']?.errorCode, 'degraded_fulfillment_unaccepted', JSON.stringify(realRejected?.stages['deck']));
+
+      const realAcceptedDef = makeBaseDefinition({
+        workflowId: 'p27.real_degraded_accepted',
+        nodes: [{
+          id: 'deck', kind: 'agent', roleId: 'office/slide_designer', dependsOn: [],
+          taskPrompt: 'Create a template deck', acceptDegradedFulfillment: true,
+        }],
+      });
+      harness.publishWorkflow(realAcceptedDef, '1.0.0');
+      const realAcceptedRun = await d.startWorkflowRun('p27.real_degraded_accepted', {
+        inputs: { brief: 'real dispatch' }, placementCandidates: [realCandidate],
+      });
+      const realAccepted = await d.waitForWorkflowRun(realAcceptedRun.runId, 10);
+      assert.equal(realAccepted?.status, 'succeeded');
+      assert.equal(realAccepted?.stages['deck']?.output?.['fulfillment'], 'partial');
+    } finally {
+      d.backends.delete('local_primary');
+    }
+
+    const invalid = await d.validateWorkflowDefinition(makeBaseDefinition({
+      workflowId: 'p27.invalid_degraded_flag',
+      nodes: [{
+        id: 'step_extract', kind: 'worker_tool', dependsOn: [], toolName: 'shell_exec',
+        acceptDegradedFulfillment: 'yes' as unknown as boolean,
+      }],
+    }));
+    assert.equal(invalid.validation.ok, false);
+    assert.ok(invalid.validation.issues.some((issue) => issue.code === 'invalid_degraded_fulfillment_policy'));
   });
 });

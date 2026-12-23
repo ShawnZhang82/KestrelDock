@@ -102,6 +102,7 @@ export interface WorkflowNodeDefinitionRecord {
   roleId?: string;
   agentRequirements?: AgentRoutingRequirementsRequest;
   taskPrompt?: string;
+  acceptDegradedFulfillment?: boolean;
   toolName?: string;
   toolArgs?: Record<string, unknown>;
   conditionExpression?: string;

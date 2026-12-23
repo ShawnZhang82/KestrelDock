@@ -151,6 +151,7 @@ export interface WorkflowNodeDefinitionV1 {
   roleId?: string;
   agentRequirements?: AgentRoutingRequirementsRequest;
   taskPrompt?: string;
+  acceptDegradedFulfillment?: boolean;
   toolName?: string;
   toolArgs?: Record<string, unknown>;
   conditionExpression?: string;
@@ -746,6 +747,14 @@ export function validateWorkflowDefinitionV1(
       `${basePath}.runtimeDependencies`,
       issues,
     );
+
+    if (node.acceptDegradedFulfillment !== undefined && typeof node.acceptDegradedFulfillment !== 'boolean') {
+      issues.push({
+        code: 'invalid_degraded_fulfillment_policy',
+        path: `${basePath}.acceptDegradedFulfillment`,
+        message: `Node '${node.id}' acceptDegradedFulfillment must be a boolean.`,
+      });
+    }
 
     // Kind-specific contract checks
     switch (node.kind) {
