@@ -126,6 +126,14 @@ describe('P27.5 task fulfillment persistence', () => {
     assert.equal(template.status, 'succeeded');
     assert.equal(template.fulfillment, 'partial');
     assert.equal(template.fallback_plan_id, 'office.template_ooxml@1.0.0');
+
+    const emptyStructured = await dispatcher!.dispatchTask({
+      role: 'office/slide_designer', task: 'Create a deck from an empty slide list',
+      inputs: { workspace: tmpDir, extra: { slides: [] } }, wait_seconds: 10,
+    });
+    assert.equal(emptyStructured.status, 'succeeded');
+    assert.equal(emptyStructured.fulfillment, 'partial');
+    assert.equal(emptyStructured.fallback_plan_id, 'office.template_ooxml@1.0.0');
   });
 
   it('returns Scout local context with context_only fulfillment', async () => {

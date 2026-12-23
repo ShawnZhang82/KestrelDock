@@ -478,11 +478,11 @@ export async function runZeroModelFallback(
   const canXlsx = ctx.role.tools.includes('office_create_xlsx') || ctx.role.name === 'sheet_analyst';
   const officeKind = canPptx ? 'pptx' as const : canDocx ? 'docx' as const : canXlsx ? 'xlsx' as const : null;
   const hasStructuredInput = canPptx
-    ? Array.isArray(payload['slides'])
+    ? Array.isArray(payload['slides']) && payload['slides'].length > 0
     : canDocx
-      ? Array.isArray(payload['sections'])
+      ? Array.isArray(payload['sections']) && payload['sections'].length > 0
       : canXlsx
-        ? Array.isArray(payload['sheets'])
+        ? Array.isArray(payload['sheets']) && payload['sheets'].length > 0
         : false;
   const fallbackPlan = resolveRoleFallbackPlan({
     roleId: ctx.role.id,
