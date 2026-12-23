@@ -7,6 +7,7 @@ import { appendRotatingLog, createRotatingLogStream, writeLogChunkWithBackpressu
 import { withSandboxCleanup } from '../platforms/sandbox-cleanup.js';
 import readline from 'node:readline';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
+import { redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
 import type { GenericAgentAdapter } from './generic-agent.js';
 import type {
@@ -95,13 +96,25 @@ interface PiMessageContentBlock {
   name?: string;
 }
 
-interface PiJsonEvent {
+export interface PiJsonEvent {
   type?: string;
+  toolCallId?: string;
   toolName?: string;
+  args?: Record<string, unknown>;
+  result?:
+    | string
+    | {
+        content?: PiMessageContentBlock[];
+        structuredContent?: unknown;
+      };
+  isError?: boolean;
   message?: {
     role?: string;
+    toolCallId?: string;
+    toolName?: string;
     stopReason?: string;
     content?: PiMessageContentBlock[];
+    isError?: boolean;
     usage?: {
       input?: number;
       output?: number;
@@ -111,6 +124,227 @@ interface PiJsonEvent {
       totalTokens?: number;
     };
   };
+}
+
+export const PI_MAX_TOOL_RESULT_ENTRIES = 12;
+export const PI_MAX_SINGLE_TOOL_RESULT_CHARS = 1200;
+export const PI_MAX_TOTAL_TOOL_RESULT_CHARS = 8000;
+export const PI_DEFAULT_MAX_CONSECUTIVE_DUPLICATE_TOOLS = 3;
+export const PI_DEFAULT_MAX_CONSECUTIVE_SAME_TARGET_INSPECTIONS = 4;
+
+const INSPECTION_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
+
+function canonicalizeArgs(args: Record<string, unknown> | undefined): string {
+  if (!args || typeof args !== 'object') return '{}';
+  const sortedKeys = Object.keys(args).sort();
+  const normalized: Record<string, unknown> = {};
+  for (const k of sortedKeys) {
+    normalized[k] = args[k];
+  }
+  try {
+    return JSON.stringify(normalized);
+  } catch {
+    return '{}';
+  }
+}
+
+function compactArgsPreview(args: Record<string, unknown> | undefined, maxChars = 160): string {
+  const raw = canonicalizeArgs(args);
+  if (raw === '{}') return '';
+  return raw.length > maxChars ? `${raw.slice(0, maxChars)}…` : raw;
+}
+
+export function extractPiToolResultText(ev: PiJsonEvent): string {
+  let raw = '';
+  if (ev.type === 'tool_execution_end') {
+    if (typeof ev.result === 'string') {
+      raw = ev.result;
+    } else if (ev.result && typeof ev.result === 'object') {
+      if (Array.isArray(ev.result.content)) {
+        raw = ev.result.content
+          .filter((c) => c.type === 'text' && typeof c.text === 'string')
+          .map((c) => c.text as string)
+          .join('\n');
+      }
+      if (!raw && ev.result.structuredContent !== undefined) {
+        raw = typeof ev.result.structuredContent === 'string'
+          ? ev.result.structuredContent
+          : JSON.stringify(ev.result.structuredContent);
+      }
+    }
+  } else if (ev.type === 'message_end' && ev.message?.role === 'toolResult') {
+    if (Array.isArray(ev.message.content)) {
+      raw = ev.message.content
+        .filter((c) => c.type === 'text' && typeof c.text === 'string')
+        .map((c) => c.text as string)
+        .join('\n');
+    }
+  }
+  return redactSensitiveText(raw).trim();
+}
+
+export class PiToolResultCollector {
+  private readonly entries: string[] = [];
+  private readonly seenCallIds = new Set<string>();
+  private totalChars = 0;
+
+  constructor(
+    private readonly limits: {
+      maxEntries?: number;
+      maxSingleChars?: number;
+      maxTotalChars?: number;
+    } = {},
+  ) {}
+
+  public record(input: {
+    turn: number;
+    toolCallId?: string;
+    toolName: string;
+    args?: Record<string, unknown>;
+    text: string;
+    isError?: boolean;
+  }): boolean {
+    if (input.toolCallId) {
+      if (this.seenCallIds.has(input.toolCallId)) return false;
+      this.seenCallIds.add(input.toolCallId);
+    }
+    const maxEntries = this.limits.maxEntries ?? PI_MAX_TOOL_RESULT_ENTRIES;
+    const maxSingleChars = this.limits.maxSingleChars ?? PI_MAX_SINGLE_TOOL_RESULT_CHARS;
+    const maxTotalChars = this.limits.maxTotalChars ?? PI_MAX_TOTAL_TOOL_RESULT_CHARS;
+
+    if (this.entries.length >= maxEntries || this.totalChars >= maxTotalChars) {
+      return false;
+    }
+    const cleaned = input.text.trim();
+    if (!cleaned) return false;
+
+    const remainingTotal = maxTotalChars - this.totalChars;
+    const allowedBody = Math.min(maxSingleChars, Math.max(0, remainingTotal));
+    if (allowedBody <= 0) return false;
+
+    const truncatedBody = cleaned.length > allowedBody
+      ? `${cleaned.slice(0, allowedBody)}… [truncated]`
+      : cleaned;
+    const argPreview = compactArgsPreview(input.args);
+    const header = `[turn ${input.turn}] ${input.toolName}${argPreview ? `(${argPreview})` : ''}${input.isError ? ' [error]' : ''}:`;
+    const entry = `${header}\n${truncatedBody}`;
+
+    this.entries.push(entry);
+    this.totalChars += entry.length;
+    return true;
+  }
+
+  public getEntries(): string[] {
+    return [...this.entries];
+  }
+
+  public getTotalChars(): number {
+    return this.totalChars;
+  }
+}
+
+export interface PiToolLoopCheckResult {
+  tripped: boolean;
+  reason?: 'exact_duplicate_tool_loop' | 'same_target_inspection_loop';
+  signature: string;
+  count: number;
+}
+
+export class PiToolLoopDetector {
+  private lastExactSignature = '';
+  private exactStreak = 0;
+  private lastInspectionTarget = '';
+  private inspectionTargetStreak = 0;
+  private readonly maxExactConsecutive: number;
+  private readonly maxSameTargetInspections: number;
+
+  constructor(options: {
+    maxExactConsecutive?: number;
+    maxSameTargetInspections?: number;
+  } = {}) {
+    this.maxExactConsecutive = Math.max(2, options.maxExactConsecutive ?? PI_DEFAULT_MAX_CONSECUTIVE_DUPLICATE_TOOLS);
+    this.maxSameTargetInspections = Math.max(
+      2,
+      options.maxSameTargetInspections ?? PI_DEFAULT_MAX_CONSECUTIVE_SAME_TARGET_INSPECTIONS,
+    );
+  }
+
+  public recordAssistantText(): void {
+    this.lastExactSignature = '';
+    this.exactStreak = 0;
+    this.lastInspectionTarget = '';
+    this.inspectionTargetStreak = 0;
+  }
+
+  public recordToolCall(toolName: string, args?: Record<string, unknown>): PiToolLoopCheckResult {
+    const exactSig = `${toolName}:${canonicalizeArgs(args)}`;
+    if (exactSig === this.lastExactSignature) {
+      this.exactStreak += 1;
+    } else {
+      this.lastExactSignature = exactSig;
+      this.exactStreak = 1;
+    }
+    if (this.exactStreak >= this.maxExactConsecutive) {
+      return {
+        tripped: true,
+        reason: 'exact_duplicate_tool_loop',
+        signature: exactSig,
+        count: this.exactStreak,
+      };
+    }
+
+    const rawPath = args && typeof args['path'] === 'string' ? args['path'].trim() : '';
+    if (INSPECTION_TOOLS.has(toolName) && rawPath) {
+      if (rawPath === this.lastInspectionTarget) {
+        this.inspectionTargetStreak += 1;
+      } else {
+        this.lastInspectionTarget = rawPath;
+        this.inspectionTargetStreak = 1;
+      }
+      if (this.inspectionTargetStreak >= this.maxSameTargetInspections) {
+        return {
+          tripped: true,
+          reason: 'same_target_inspection_loop',
+          signature: `inspect:${rawPath}`,
+          count: this.inspectionTargetStreak,
+        };
+      }
+    } else {
+      this.lastInspectionTarget = '';
+      this.inspectionTargetStreak = 0;
+    }
+
+    return { tripped: false, signature: exactSig, count: this.exactStreak };
+  }
+}
+
+export function buildPiSynthesisTraceSummary(input: {
+  task: string;
+  workdir: string;
+  toolCalls: number;
+  observedTools: readonly string[];
+  toolResults: readonly string[];
+  collectedSnippets: readonly string[];
+  prePipelineSummaryText?: string;
+}): string {
+  return [
+    `Original Task: ${input.task}`,
+    `Workspace: ${input.workdir}`,
+    input.observedTools.length > 0
+      ? `Tool calls executed (${input.toolCalls} total):\n- ${input.observedTools.join('\n- ')}`
+      : '',
+    input.toolResults.length > 0
+      ? `Observed tool results (bounded):\n${input.toolResults.join('\n---\n')}`
+      : '',
+    input.collectedSnippets.length > 0
+      ? `Intermediate assistant notes:\n${input.collectedSnippets.join('\n---\n')}`
+      : '',
+    input.prePipelineSummaryText
+      ? `Pre-pipeline context:\n${input.prePipelineSummaryText.slice(0, 4000)}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 /**
@@ -330,8 +564,12 @@ export class PiWorkerAdapter implements WorkerAdapter {
     let reasoningTokens = 0;
     let finalAssistantText = '';
     let maxTurnsExceeded = false;
+    let toolLoopReason: string | null = null;
     const observedTools: string[] = [];
     const collectedSnippets: string[] = [];
+    const toolArgsByCallId = new Map<string, Record<string, unknown> | undefined>();
+    const toolResultCollector = new PiToolResultCollector();
+    const toolLoopDetector = new PiToolLoopDetector();
     const stderrChunks: string[] = [];
 
     const exitResult = await withSandboxCleanup(wrapped, () =>
@@ -386,10 +624,56 @@ export class PiWorkerAdapter implements WorkerAdapter {
             } else if (ev.type === 'tool_execution_start') {
               toolCalls += 1;
               const toolName = ev.toolName ?? 'unknown';
+              if (ev.toolCallId) {
+                toolArgsByCallId.set(ev.toolCallId, ev.args);
+              }
               if (observedTools.length < 40) {
-                observedTools.push(`turn ${turns}: ${toolName}`);
+                const preview = compactArgsPreview(ev.args, 100);
+                observedTools.push(`turn ${turns}: ${toolName}${preview ? ` ${preview}` : ''}`);
               }
               ctx.onEvent({ type: 'pi_tool_call', tool: toolName });
+              const loopCheck = toolLoopDetector.recordToolCall(toolName, ev.args);
+              if (loopCheck.tripped && !toolLoopReason) {
+                toolLoopReason = `${loopCheck.reason} (${loopCheck.signature} x${loopCheck.count})`;
+                ctx.onEvent({
+                  type: 'pi_tool_loop_detected',
+                  reason: loopCheck.reason,
+                  signature: loopCheck.signature,
+                  count: loopCheck.count,
+                  turn: turns,
+                  toolCalls,
+                });
+                killProcessGroup(pgid, this.gracefulKillMs);
+              }
+            } else if (ev.type === 'tool_execution_end') {
+              const text = extractPiToolResultText(ev);
+              if (text) {
+                const callId = ev.toolCallId;
+                toolResultCollector.record({
+                  turn: turns,
+                  toolCallId: callId,
+                  toolName: ev.toolName ?? 'unknown',
+                  args: callId ? toolArgsByCallId.get(callId) : ev.args,
+                  text,
+                  isError: ev.isError === true,
+                });
+              }
+            } else if (
+              ev.type === 'message_end' &&
+              ev.message?.role === 'toolResult'
+            ) {
+              const text = extractPiToolResultText(ev);
+              if (text) {
+                const callId = ev.message.toolCallId ?? ev.toolCallId;
+                toolResultCollector.record({
+                  turn: turns,
+                  toolCallId: callId,
+                  toolName: ev.message.toolName ?? ev.toolName ?? 'unknown',
+                  args: callId ? toolArgsByCallId.get(callId) : undefined,
+                  text,
+                  isError: ev.message.isError === true,
+                });
+              }
             } else if (
               ev.type === 'message_end' &&
               ev.message?.role === 'assistant'
@@ -409,8 +693,11 @@ export class PiWorkerAdapter implements WorkerAdapter {
                   .map((c) => c.text as string);
                 if (textParts.length > 0) {
                   finalAssistantText = textParts.join('\n').trim();
-                  if (finalAssistantText && collectedSnippets.length < 8) {
-                    collectedSnippets.push(finalAssistantText.slice(0, 1200));
+                  if (finalAssistantText) {
+                    toolLoopDetector.recordAssistantText();
+                    if (collectedSnippets.length < 8) {
+                      collectedSnippets.push(finalAssistantText.slice(0, 1200));
+                    }
                   }
                 }
               }
@@ -450,22 +737,26 @@ export class PiWorkerAdapter implements WorkerAdapter {
       throw new Error('Worker execution aborted');
     }
 
-    // When pi hits max_turns before emitting its final response, gracefully synthesize
-    // a final report from the observations already collected instead of discarding the run.
-    let synthesizedAfterMaxTurns = false;
-    if (maxTurnsExceeded) {
+    // When pi hits max_turns or a repetitive tool-call loop before emitting its final response,
+    // gracefully synthesize a final report from the observations (including bounded tool outputs)
+    // already collected instead of discarding the run.
+    let synthesizedAfterGracefulStop = false;
+    const stopTrigger = toolLoopReason
+      ? `repetitive tool-call loop detected (${toolLoopReason})`
+      : maxTurnsExceeded
+        ? `tool-call budget (${ctx.role.max_turns} turns) reached`
+        : null;
+    if (stopTrigger) {
       try {
-        const traceSummary = [
-          `Original Task: ${ctx.request.task}`,
-          `Workspace: ${ctx.workspace.workdir}`,
-          observedTools.length > 0 ? `Tool calls executed (${toolCalls} total):\n- ${observedTools.join('\n- ')}` : '',
-          collectedSnippets.length > 0
-            ? `Intermediate assistant notes:\n${collectedSnippets.join('\n---\n')}`
-            : '',
-          ctx.prePipelineSummaryText ? `Pre-pipeline context:\n${ctx.prePipelineSummaryText.slice(0, 4000)}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n\n');
+        const traceSummary = buildPiSynthesisTraceSummary({
+          task: ctx.request.task,
+          workdir: ctx.workspace.workdir,
+          toolCalls,
+          observedTools,
+          toolResults: toolResultCollector.getEntries(),
+          collectedSnippets,
+          prePipelineSummaryText: ctx.prePipelineSummaryText,
+        });
 
         const synthResp = await ctx.backend.chatCompletion(
           {
@@ -475,8 +766,8 @@ export class PiWorkerAdapter implements WorkerAdapter {
               {
                 role: 'user',
                 content:
-                  `Your tool-call budget (${ctx.role.max_turns} turns) was reached before a final summary was written. ` +
-                  `Synthesize the best possible concise final report now based strictly on the evidence observed so far (do not invent unread paths or facts; note any remaining gaps under Open Questions).\n\n${traceSummary}`,
+                  `Execution stopped early because ${stopTrigger} before a final summary was written. ` +
+                  `Synthesize the best possible concise final report now based strictly on the observed tool results and evidence below (do not invent unread paths or facts; note any remaining gaps under Open Questions).\n\n${traceSummary}`,
               },
             ],
             reasoningMode: 'off',
@@ -492,23 +783,25 @@ export class PiWorkerAdapter implements WorkerAdapter {
         reasoningTokens += synthResp.usage.reasoningTokens;
         if (synthResp.content.trim()) {
           finalAssistantText = synthResp.content.trim();
-          synthesizedAfterMaxTurns = true;
+          synthesizedAfterGracefulStop = true;
           ctx.onEvent({
-            type: 'pi_max_turns_synthesized',
+            type: toolLoopReason ? 'pi_tool_loop_synthesized' : 'pi_max_turns_synthesized',
             turns,
             maxTurns: ctx.role.max_turns,
             toolCalls,
+            ...(toolLoopReason ? { reason: toolLoopReason } : {}),
+            observedToolResults: toolResultCollector.getEntries().length,
           });
           await fsp.appendFile(
             workerLogPath,
-            `[pi_worker] max_turns (${ctx.role.max_turns}) reached -> gracefully synthesized final report (${finalAssistantText.length} chars)\n`,
+            `[pi_worker] ${stopTrigger} -> gracefully synthesized final report (${finalAssistantText.length} chars, ${toolResultCollector.getEntries().length} tool result(s))\n`,
             'utf8',
           );
         }
       } catch (synthErr) {
         await fsp.appendFile(
           workerLogPath,
-          `[pi_worker] max_turns synthesis fallback failed: ${synthErr instanceof Error ? synthErr.message : String(synthErr)}\n`,
+          `[pi_worker] graceful synthesis fallback failed (${stopTrigger}): ${synthErr instanceof Error ? synthErr.message : String(synthErr)}\n`,
           'utf8',
         );
       }
@@ -521,7 +814,13 @@ export class PiWorkerAdapter implements WorkerAdapter {
       'text/markdown; charset=utf-8',
     );
 
-    if (maxTurnsExceeded && !synthesizedAfterMaxTurns) {
+    if (toolLoopReason && !synthesizedAfterGracefulStop) {
+      throw new Error(
+        `pi worker aborted due to repetitive tool loop (${toolLoopReason}) before completing final response [tool_loop_detected]`,
+      );
+    }
+
+    if (maxTurnsExceeded && !synthesizedAfterGracefulStop) {
       throw new Error(
         `pi worker exceeded max_turns (${ctx.role.max_turns}) before completing final response [max_turns_exceeded]`,
       );
