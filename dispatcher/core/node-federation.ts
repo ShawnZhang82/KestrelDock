@@ -29,6 +29,7 @@ import type {
   ComputeNodeConfig,
   NodeFederationInfo,
   NodeResourceProfile,
+  NodeRoleWorkerReadiness,
   NodeStorageCapacity,
   NodeTrustZone,
   NodeWorkerHealthProfile,
@@ -130,6 +131,32 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
       typeof raw['default_worker'] === 'string' && raw['default_worker'].trim().length > 0 && raw['default_worker'].length <= 128
         ? raw['default_worker']
         : undefined;
+    const rawWorkers = raw['workers'];
+    if (rawWorkers !== undefined && (!Array.isArray(rawWorkers) || rawWorkers.length > 32)) return null;
+    const safeWorkers: NonNullable<NodeWorkerHealthProfile['role_readiness'][number]['workers']> = [];
+    for (const worker of rawWorkers ?? []) {
+      if (!isPlainRecord(worker)
+        || typeof worker['worker_ref'] !== 'string' || !worker['worker_ref'].trim() || worker['worker_ref'].length > 128
+        || !['pi_worker', 'cli_worker', 'generic_agent', 'tool_worker', 'hybrid_two_stage'].includes(String(worker['adapter']))
+        || (worker['worker_id'] !== null && (typeof worker['worker_id'] !== 'string' || worker['worker_id'].length > 64))
+        || !['ready', 'busy', 'disabled', 'unavailable', 'unknown'].includes(String(worker['state']))
+        || !isSafeReasonCode(worker['reason_code'])
+        || (worker['backend'] !== null && (typeof worker['backend'] !== 'string' || worker['backend'].length > 128))
+        || (worker['model_id'] !== null && (typeof worker['model_id'] !== 'string' || worker['model_id'].length > 256))
+        || (worker['effective_network_policy'] !== null && worker['effective_network_policy'] !== 'local_only' && worker['effective_network_policy'] !== 'allow_egress')
+        || typeof worker['requires_backend'] !== 'boolean') return null;
+      safeWorkers.push({
+        worker_ref: worker['worker_ref'],
+        adapter: worker['adapter'] as NodeRoleWorkerReadiness['adapter'],
+        worker_id: worker['worker_id'] as string | null,
+        state: worker['state'] as NodeRoleWorkerReadiness['state'],
+        reason_code: worker['reason_code'],
+        backend: worker['backend'] as string | null,
+        model_id: worker['model_id'] as string | null,
+        effective_network_policy: worker['effective_network_policy'] as NodeRoleWorkerReadiness['effective_network_policy'],
+        requires_backend: worker['requires_backend'],
+      });
+    }
     safeRoles.push({
       role_id: raw['role_id'],
       capability: raw['capability'] as string | null,
@@ -138,6 +165,7 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
       reason_code: raw['reason_code'],
       ...(safeAllowedWorkers && safeAllowedWorkers.length > 0 ? { allowed_workers: safeAllowedWorkers } : {}),
       ...(safeDefaultWorker ? { default_worker: safeDefaultWorker } : {}),
+      ...(rawWorkers !== undefined ? { workers: safeWorkers } : {}),
     });
   }
   const ALLOWED_EXT_STATES = new Set([
@@ -183,7 +211,8 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
         raw['id'].length > 64 ||
         typeof raw['enabled'] !== 'boolean' ||
         typeof raw['available'] !== 'boolean' ||
-        (raw['network_policy'] !== 'local_only' && raw['network_policy'] !== 'allow_egress')
+        (raw['network_policy'] !== 'local_only' && raw['network_policy'] !== 'allow_egress') ||
+        (raw['use_node_backend_proxy'] !== undefined && typeof raw['use_node_backend_proxy'] !== 'boolean')
       ) {
         return null;
       }
@@ -200,6 +229,7 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
         enabled: raw['enabled'],
         available: raw['available'],
         network_policy: raw['network_policy'],
+        use_node_backend_proxy: raw['use_node_backend_proxy'] === true,
         ...(safeState ? { state: safeState } : {}),
         ...(safeHint ? { auth_hint: safeHint } : {}),
       });

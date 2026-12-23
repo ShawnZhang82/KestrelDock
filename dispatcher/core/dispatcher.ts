@@ -3789,6 +3789,7 @@ export class KestrelDockDispatcher {
             enabled: r.enabled && r.groupEnabled,
             adapter: r.adapter,
             capability: r.capability,
+            data_policy: r.data_policy,
             allowed_workers: getRoleAllowedWorkers(r),
             default_worker: getRoleDefaultWorkerRef(r),
           })),
@@ -3805,12 +3806,13 @@ export class KestrelDockDispatcher {
             available: w.available,
             network_policy: w.network_policy ?? 'allow_egress',
             state: w.state,
+            use_node_backend_proxy: w.use_node_backend_proxy,
             ...(w.auth_hint ? { auth_hint: w.auth_hint } : {}),
           })),
           capabilityBindings: Object.fromEntries(
             Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
               capability,
-              { backend: binding.backend },
+              { backend: binding.backend, model_id: binding.model_id, is_local: this.backends.get(binding.backend)?.isLocal },
             ]),
           ),
           scheduler: {
@@ -6078,6 +6080,7 @@ export class KestrelDockDispatcher {
         enabled: role.enabled && role.groupEnabled,
         adapter: role.adapter,
         capability: role.capability,
+        data_policy: role.data_policy,
         allowed_workers: getRoleAllowedWorkers(role),
         default_worker: getRoleDefaultWorkerRef(role),
       })),
@@ -6094,12 +6097,13 @@ export class KestrelDockDispatcher {
         available: w.available,
         network_policy: w.network_policy ?? 'allow_egress',
         state: w.state,
+        use_node_backend_proxy: w.use_node_backend_proxy,
         ...(w.auth_hint ? { auth_hint: w.auth_hint } : {}),
       })),
       capabilityBindings: Object.fromEntries(
         Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
           capability,
-          { backend: binding.backend },
+          { backend: binding.backend, model_id: binding.model_id, is_local: this.backends.get(binding.backend)?.isLocal },
         ]),
       ),
       scheduler: {

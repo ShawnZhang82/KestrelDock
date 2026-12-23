@@ -216,6 +216,7 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-p25-fed-'));
     try {
       const nowIso = new Date().toISOString();
+      let malformedWorkers = false;
       peerServer = http.createServer((req, res) => {
         if (req.url === '/federation/info') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -261,7 +262,15 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
                 queue: { queued: 0, limit: 16, available: 16, state: 'ready' },
               },
               role_readiness: [
-                { role_id: 'coding/writer', capability: 'coding', backend: 'nvidia_nim', state: 'ready', reason_code: 'bound_backend_ready' },
+                {
+                  role_id: 'coding/writer', capability: 'coding', backend: 'nvidia_nim', state: 'ready', reason_code: 'bound_backend_ready',
+                  allowed_workers: ['kimi_code'], default_worker: 'kimi_code',
+                  workers: [{
+                    worker_ref: malformedWorkers ? 42 : 'kimi_code', adapter: 'cli_worker', worker_id: 'kimi_code',
+                    state: 'ready', reason_code: 'worker_ready', backend: null, model_id: null,
+                    effective_network_policy: 'allow_egress', requires_backend: true,
+                  }],
+                },
               ],
               builtin_adapters: {
                 pi_worker: { state: 'degraded_fallback', available: false, fallback_enabled: true },
@@ -273,6 +282,7 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
                   available: false,
                   network_policy: 'allow_egress',
                   state: 'auth_missing',
+                  use_node_backend_proxy: true,
                   auth_hint: 'Run kimi login (leaked token sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234)',
                 },
               ],
@@ -306,6 +316,15 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
       assert.equal(wh?.external_workers?.[0]?.available, false);
       assert.ok(wh?.external_workers?.[0]?.auth_hint?.includes('Run kimi login'));
       assert.ok(!wh?.external_workers?.[0]?.auth_hint?.includes('sk-proj-1234567890'));
+      assert.equal(wh?.external_workers?.[0]?.use_node_backend_proxy, true);
+      assert.equal(wh?.role_readiness[0]?.workers?.[0]?.worker_ref, 'kimi_code');
+      assert.equal(wh?.role_readiness[0]?.workers?.[0]?.requires_backend, true);
+
+      malformedWorkers = true;
+      const malformed = await fed.probeNode('peer-p25', { forceRefresh: true });
+      assert.equal(malformed.online, true);
+      assert.equal(malformed.healthTelemetryInvalid, true);
+      assert.equal(malformed.info?.worker_health, undefined);
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }
