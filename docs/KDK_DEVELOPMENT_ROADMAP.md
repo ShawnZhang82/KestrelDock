@@ -1829,6 +1829,8 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
   **Deterministic evidence (2026-12-23):** promoted `worker-health`, `resource-aware-scheduling`, all five focused P27 suites, and their new mixed-fleet/stale/no-egress/replay cases into `SECURITY_TEST_FILES`; `run-security-tests.mjs` now delegates to the same canonical gate. Added fail-closed local/remote rejection of stale Worker samples. `npm run typecheck`, `npm run build`, `npm run test:runner` (14/14), `npm run deploy:test`, `npm run test:security` (104 files, 5 expected native Windows/Linux platform skips, 0 failures), full `npm test` (the same 5 platform skips plus 1 opt-in live oMLX skip, 0 failures), and `git diff --check` passed. Live-node evidence remains pending and is not implied by these CI results.
 
+  **Operator freshness requirement:** keep Worker-health sampling comfortably below the existing 30-second freshness boundary. Within explicit local/remote placement, stale Worker evidence rejects both reasoning and `tool_worker` candidates with `health_telemetry_stale`; deterministic backend independence does not make stale tool-capacity evidence authoritative. A stalled sampler can therefore make pairs temporarily ineligible until fresh telemetry arrives.
+
 ### Acceptance
 
 - A node with no healthy backend remains eligible for direct `tool_runner` work and for any healthy authorized external CLI that has no backend dependency.
