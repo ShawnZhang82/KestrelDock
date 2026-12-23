@@ -3833,6 +3833,7 @@ export class KestrelDockDispatcher {
             adapter: r.adapter,
             capability: r.capability,
             data_policy: r.data_policy,
+            tools: r.tools,
             allowed_workers: getRoleAllowedWorkers(r),
             default_worker: getRoleDefaultWorkerRef(r),
           })),
@@ -3855,7 +3856,13 @@ export class KestrelDockDispatcher {
           capabilityBindings: Object.fromEntries(
             Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
               capability,
-              { backend: binding.backend, model_id: binding.model_id, is_local: this.backends.get(binding.backend)?.isLocal },
+              {
+            backend: binding.backend,
+            model_id: binding.model_id,
+            is_local: this.backends.get(binding.backend)?.isLocal,
+            supports_tools: this.backendRouter?.getModelHealthSnapshots(binding.backend)
+              .find((model) => model.model_id === binding.model_id)?.supports_tools,
+          },
             ]),
           ),
           scheduler: {
@@ -6139,6 +6146,7 @@ export class KestrelDockDispatcher {
         adapter: role.adapter,
         capability: role.capability,
         data_policy: role.data_policy,
+        tools: role.tools,
         allowed_workers: getRoleAllowedWorkers(role),
         default_worker: getRoleDefaultWorkerRef(role),
       })),
@@ -6161,7 +6169,13 @@ export class KestrelDockDispatcher {
       capabilityBindings: Object.fromEntries(
         Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
           capability,
-          { backend: binding.backend, model_id: binding.model_id, is_local: this.backends.get(binding.backend)?.isLocal },
+          {
+            backend: binding.backend,
+            model_id: binding.model_id,
+            is_local: this.backends.get(binding.backend)?.isLocal,
+            supports_tools: this.backendRouter?.getModelHealthSnapshots(binding.backend)
+              .find((model) => model.model_id === binding.model_id)?.supports_tools,
+          },
         ]),
       ),
       scheduler: {

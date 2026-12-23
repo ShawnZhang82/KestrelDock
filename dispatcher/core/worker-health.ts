@@ -32,6 +32,7 @@ export interface WorkerHealthRoleInput {
   adapter: string;
   capability: string | null;
   data_policy?: 'local_only' | 'cloud_allowed';
+  tools?: string[];
   allowed_workers?: string[];
   default_worker?: string;
 }
@@ -68,7 +69,7 @@ export interface BuildNodeWorkerHealthOptions {
   roles: WorkerHealthRoleInput[];
   builtinAdapters?: WorkerHealthBuiltinAdaptersInput;
   externalWorkers?: WorkerHealthExternalWorkerInput[];
-  capabilityBindings: Record<string, { backend: string; model_id?: string; is_local?: boolean }>;
+  capabilityBindings: Record<string, { backend: string; model_id?: string; is_local?: boolean; supports_tools?: boolean | null }>;
   scheduler: WorkerHealthSchedulerInput;
   sampledAt?: string;
   pid?: number;
@@ -144,6 +145,16 @@ export function buildNodeWorkerHealthProfile(
     const backendHealth = binding ? backendByName.get(binding.backend) : undefined;
     const modelId = binding?.model_id ?? null;
     const builtInNetworkPolicy = binding?.is_local === false ? 'allow_egress' as const : 'local_only' as const;
+    const boundModelFailure = (): string | null => {
+      if (!backendHealth?.ok) return null;
+      if (modelId && backendHealth.models && backendHealth.models.length > 0 && !backendHealth.models.includes(modelId)) {
+        return 'bound_model_unavailable';
+      }
+      if ((role.tools?.length ?? 0) > 0 && binding?.supports_tools === false) {
+        return 'bound_model_tools_unsupported';
+      }
+      return null;
+    };
 
     const workers: NodeRoleWorkerReadiness[] = refs.map((rawRef) => {
       const workerRef = rawRef === 'builtin:pi' ? 'builtin:pi_worker' : rawRef;
@@ -189,6 +200,8 @@ export function buildNodeWorkerHealthProfile(
         if (requiresBackend && !backendHealth?.ok) {
           return { ...item, state: 'unavailable', reason_code: 'bound_backend_unavailable' };
         }
+        const modelFailure = requiresBackend ? boundModelFailure() : null;
+        if (modelFailure) return { ...item, state: 'unavailable', reason_code: modelFailure };
       } else if (adapterName === 'tool_worker') {
         // Deterministic tools have no inference dependency.
       } else if (adapterName === 'hybrid_two_stage') {
@@ -203,6 +216,8 @@ export function buildNodeWorkerHealthProfile(
         if (!role.capability) return { ...item, state: 'unknown', reason_code: 'backend_requirement_undeclared' };
         if (!backendHealth) return { ...item, state: 'unknown', reason_code: 'backend_health_missing' };
         if (!backendHealth.ok) return { ...item, state: 'unavailable', reason_code: 'bound_backend_unavailable' };
+        const modelFailure = boundModelFailure();
+        if (modelFailure) return { ...item, state: 'unavailable', reason_code: modelFailure };
         if (adapterName === 'pi_worker') {
           const pi = options.builtinAdapters?.pi_worker;
           if (pi && !pi.available && !pi.fallback_enabled) {

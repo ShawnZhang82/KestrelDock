@@ -57,7 +57,7 @@ function mockBackend(tag: string): InferenceBackend {
       driver: 'omlx_openai',
       baseUrl: 'http://127.0.0.1:8800/v1',
       latencyMs: 1,
-      models: [`mock-${tag}`],
+      models: [],
     }),
     chatCompletion: async (req) => ({
       content: JSON.stringify({

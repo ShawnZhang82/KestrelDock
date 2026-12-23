@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateRoleWorkerCandidate } from '../../dispatcher/core/worker-candidates.js';
+import { buildNodeCapabilitySnapshotFromSources } from '../../dispatcher/core/node-capability-sources.js';
+import { resolveWorkflowPlacementV1 } from '../../dispatcher/pro/workflow-definition.js';
 import type {
   NodeRoleWorkerReadiness,
   NodeWorkerHealthProfile,
@@ -158,4 +160,50 @@ test('P27.2 projects legacy Role readiness to the legacy default worker', () => 
   });
   assert.equal(unavailable.state, 'not_ready');
   assert.equal(unavailable.selectedWorker, undefined);
+});
+
+
+test('P27.4 Workflow placement consumes alternate-worker readiness and rejects model-only failure', () => {
+  const readyHealth = profile(defaultWorkers());
+  const modelFailedHealth = profile([
+    worker('builtin:generic_agent', 'unavailable', { reason_code: 'bound_model_unavailable' }),
+  ], { allowed_workers: ['builtin:generic_agent'], default_worker: 'builtin:generic_agent' });
+  const snapshot = (nodeId: string, health: NodeWorkerHealthProfile) => buildNodeCapabilitySnapshotFromSources({
+    nodeId,
+    trustZone: 'private_lan',
+    producerVersion: '0.9.2',
+    probeVersion: '1.0.0',
+    sourceMode: 'local',
+    workerHealth: health,
+  });
+  const resolution = resolveWorkflowPlacementV1({
+    schemaVersion: 1,
+    workflowId: 'p27-worker-readiness',
+    name: 'P27 Worker Readiness',
+    description: 'P27 core acceptance',
+    tags: ['p27'],
+    compatibility: { minKdkVersion: '0.9.0' },
+    owner: 'test',
+    failurePolicy: 'stop',
+    maxParallel: 1,
+    inputSchema: { fields: {} },
+    outputSchema: { fields: {} },
+    permissionRequirements: { maxTier: 'read', allowedTools: ['read'], requireHumanApprovalForWrites: false },
+    placement: { scope: 'fleet_portable', strategy: 'per_stage' },
+    nodes: [{
+      id: 'stage_flex',
+      kind: 'agent',
+      roleId: role.id,
+      dependsOn: [],
+      taskPrompt: 'Run flex role',
+      requiredPermissionTier: 'read',
+    }],
+    edges: [],
+  }, [
+    { nodeId: 'node-model-failed', snapshot: snapshot('node-model-failed', modelFailedHealth) },
+    { nodeId: 'node-cli-ready', snapshot: snapshot('node-cli-ready', readyHealth) },
+  ]);
+  assert.equal(resolution.ok, true);
+  assert.deepEqual(resolution.stages[0]?.eligibleNodeIds, ['node-cli-ready']);
+  assert.equal(resolution.stages[0]?.selectedNodeId, 'node-cli-ready');
 });

@@ -175,3 +175,44 @@ test('P27.1 keeps two-stage deterministic tests ready while model diagnosis is d
   assert.equal(tester?.workers?.[0]?.state, 'ready');
   assert.equal(tester?.workers?.[0]?.reason_code, 'deterministic_stage_ready_model_unavailable');
 });
+
+
+function buildP27ModelHealth(options: { models: string[]; supportsTools?: boolean | null }) {
+  const roles = [{
+    id: 'cloud/model_flex', enabled: true, adapter: 'generic_agent', capability: 'coding', data_policy: 'cloud_allowed' as const,
+    allowed_workers: ['builtin:generic_agent', 'local_cli'], default_worker: 'builtin:generic_agent', tools: ['read'],
+  }];
+  const bindings = {
+    coding: { backend: 'local_llm', model_id: 'required-model', supports_tools: options.supportsTools },
+  };
+  const healthy = { ...backend('local_llm', true), models: options.models };
+  return buildNodeWorkerHealthProfile({
+    backends: [healthy],
+    roles,
+    capabilityBindings: bindings,
+    externalWorkers: [p27ExternalWorkers[0]!],
+    scheduler: { activeModel: 0, effectiveModelLimit: 4, activeTool: 0, activeToolLimit: 4, queuedTotal: 0, maxQueueSize: 20 },
+    sampledAt: new Date(NOW).toISOString(),
+  });
+}
+
+test('P27.4 rejects a healthy backend that does not advertise the bound model', () => {
+  const result = buildP27ModelHealth({ models: ['other-model'], supportsTools: true });
+  const modelFlex = result.role_readiness.find((role) => role.role_id === 'cloud/model_flex');
+  const builtIn = modelFlex?.workers?.find((worker) => worker.worker_ref === 'builtin:generic_agent');
+  assert.equal(builtIn?.state, 'unavailable');
+  assert.equal(builtIn?.reason_code, 'bound_model_unavailable');
+  assert.equal(modelFlex?.workers?.find((worker) => worker.worker_ref === 'local_cli')?.state, 'ready');
+  assert.equal(modelFlex?.state, 'ready');
+  assert.equal(JSON.stringify(result).includes('other-model'), false);
+});
+
+test('P27.4 rejects explicit tool incompatibility but preserves unknown tool support', () => {
+  const unsupported = buildP27ModelHealth({ models: ['required-model'], supportsTools: false });
+  const builtIn = unsupported.role_readiness[0]?.workers?.find((worker) => worker.worker_ref === 'builtin:generic_agent');
+  assert.equal(builtIn?.state, 'unavailable');
+  assert.equal(builtIn?.reason_code, 'bound_model_tools_unsupported');
+
+  const unknown = buildP27ModelHealth({ models: ['required-model'], supportsTools: null });
+  assert.equal(unknown.role_readiness[0]?.workers?.find((worker) => worker.worker_ref === 'builtin:generic_agent')?.state, 'ready');
+});
