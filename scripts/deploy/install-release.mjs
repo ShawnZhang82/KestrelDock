@@ -148,10 +148,51 @@ export function assertServiceStateReady({ activeState, listenerOutput = '' }) {
   throw new Error(`Service must be active or inactive before deployment; current state is ${activeState || 'unknown'}`);
 }
 
+export function pruneOldReleases(releasesDir, { keep = 5, preserve = [] } = {}) {
+  const maxKeep = Number.isInteger(keep) && keep >= 1 ? keep : 5;
+  const protectedNames = new Set(preserve.filter(Boolean));
+  let entries;
+  try {
+    entries = fs.readdirSync(releasesDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const candidates = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const fullPath = path.join(releasesDir, entry.name);
+    let mtimeMs = 0;
+    try {
+      mtimeMs = fs.lstatSync(fullPath).mtimeMs;
+    } catch {
+      continue;
+    }
+    candidates.push({ name: entry.name, fullPath, mtimeMs });
+  }
+  candidates.sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name));
+  const kept = new Set(protectedNames);
+  for (const item of candidates) {
+    if (kept.size >= maxKeep) break;
+    kept.add(item.name);
+  }
+  const removed = [];
+  for (const item of candidates) {
+    if (kept.has(item.name)) continue;
+    try {
+      fs.rmSync(item.fullPath, { recursive: true, force: true });
+      removed.push(item.name);
+    } catch {
+      // Best-effort post-install cleanup must never fail a healthy deployment
+    }
+  }
+  return removed;
+}
+
 export async function installRelease({
   artifactPath,
   manifestPath = artifactPath ? `${artifactPath}.manifest.json` : undefined,
   rootDir,
+  keepReleases = 5,
   preflight = async () => {},
   restartService = async () => {},
   healthCheck = async () => true,
@@ -231,6 +272,10 @@ export async function installRelease({
       try { await restartService(); } catch { /* preserve original deployment failure */ }
       throw new Error(`Deployment failed; restored previous release: ${error.message}`);
     }
+    const prunedReleases = pruneOldReleases(releasesDir, {
+      keep: keepReleases,
+      preserve: [releaseName, previous],
+    });
     return {
       ok: true,
       version: manifest.version,
@@ -239,6 +284,7 @@ export async function installRelease({
       releaseName,
       previousRelease: previous,
       current: releaseName,
+      prunedReleases,
     };
   } finally {
     if (tempRoot) fs.rmSync(tempRoot, { recursive: true, force: true });
@@ -255,6 +301,11 @@ function parseArgs(argv) {
     else if (arg === '--root') options.rootDir = argv[++i];
     else if (arg === '--service') options.service = argv[++i];
     else if (arg === '--health-url') options.healthUrl = argv[++i];
+    else if (arg === '--keep') {
+      const parsed = Number.parseInt(argv[++i], 10);
+      if (!Number.isInteger(parsed) || parsed < 1) throw new Error('--keep must be a positive integer');
+      options.keepReleases = parsed;
+    }
     else if (arg === '--help' || arg === '-h') options.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }

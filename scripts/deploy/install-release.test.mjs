@@ -233,3 +233,29 @@ test('rejects an unverifiable legacy deployment lock without deleting it', async
   await assert.rejects(() => installRelease({ ...f, rootDir: root }), /lock holder cannot be verified/);
   assert.equal(fs.existsSync(path.join(root, '.deploy.lock')), true);
 });
+
+test('prunes old releases after a healthy switch while preserving current and previous', async (t) => {
+  const f = fixture(t, { version: '0.9.2', gitCommit: 'b'.repeat(40) });
+  const root = path.join(f.base, 'node');
+  const releasesDir = path.join(root, 'releases');
+  const oldNames = ['v0.4.1-aaaaaaaaaaaa', 'v0.5.0-bbbbbbbbbbbb', 'v0.6.0-cccccccccccc', 'v0.9.1-dddddddddddd'];
+  for (let i = 0; i < oldNames.length; i += 1) {
+    const dir = path.join(releasesDir, oldNames[i]);
+    fs.mkdirSync(dir, { recursive: true });
+    const ts = new Date(1700000000000 + i * 60_000);
+    fs.utimesSync(dir, ts, ts);
+  }
+  fs.symlinkSync('releases/v0.9.1-dddddddddddd', path.join(root, 'current'), 'dir');
+
+  const result = await installRelease({
+    ...f,
+    rootDir: root,
+    keepReleases: 3,
+    restartService: async () => {},
+    healthCheck: async () => true,
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.prunedReleases.sort(), ['v0.4.1-aaaaaaaaaaaa', 'v0.5.0-bbbbbbbbbbbb']);
+  const remaining = fs.readdirSync(releasesDir).sort();
+  assert.deepEqual(remaining, ['v0.6.0-cccccccccccc', 'v0.9.1-dddddddddddd', result.releaseName].sort());
+});
