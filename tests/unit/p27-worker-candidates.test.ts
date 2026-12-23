@@ -215,6 +215,11 @@ test('P27.4 Workflow placement consumes alternate-worker readiness and rejects m
   assert.equal(resolution.ok, true);
   assert.deepEqual(resolution.stages[0]?.eligibleNodeIds, ['node-cli-ready']);
   assert.equal(resolution.stages[0]?.selectedNodeId, 'node-cli-ready');
+  assert.deepEqual(resolution.stages[0]?.selectedWorker, { workerRef: 'local_cli', selectionReason: 'role_available_fallback' });
+  assert.equal(resolution.stages[0]?.requirementSnapshot?.schemaVersion, 1);
+  const readySnapshot = snapshot('node-cli-ready', readyHealth);
+  const readyWorkers = readySnapshot.capabilities.find((fact) => fact.key === 'worker.role.cloud_flex.ready_workers');
+  assert.deepEqual(readyWorkers?.value, ['local_cli', 'second_cli']);
 });
 
 
@@ -225,7 +230,7 @@ test('P27.2 compiles Role and explicit external Worker requirements', () => {
   assert.deepEqual(requirements, {
     schemaVersion: 1,
     hardRequirements: [
-      { key: 'worker.role.cloud/flex.readiness', operator: 'equals', value: 'ready', unit: 'none', minimumEvidenceState: 'declared' },
+      { key: 'worker.role.cloud_flex.readiness', operator: 'equals', value: 'ready', unit: 'none', minimumEvidenceState: 'declared' },
       { key: 'worker.external.local_cli.available', operator: 'equals', value: true, unit: 'none', minimumEvidenceState: 'declared' },
     ],
     softPreferences: [],

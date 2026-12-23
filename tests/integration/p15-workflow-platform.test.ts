@@ -7,6 +7,9 @@ import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
 import { buildMcpToolDefinitions } from '../../dispatcher/core/mcp-server.js';
 import { getMcpToolGroup } from '../../dispatcher/core/mcp-tool-groups.js';
 import type { WorkflowDefinitionRecord } from '../../dispatcher/core/workflow-platform-hook.js';
+import { buildNodeCapabilitySnapshotFromSources } from '../../dispatcher/core/node-capability-sources.js';
+import { recordStageReassignment } from '../../dispatcher/pro/workflow-versioning.js';
+import type { NodeWorkerHealthProfile } from '../../dispatcher/core/types.js';
 import {
   createWorkflowTestHarness,
   makeSha256,
@@ -659,5 +662,82 @@ describe('P15 Workflow Platform Core end-to-end integration', () => {
     });
     const cliList = JSON.parse(cliListOut) as { workflows: Array<{ workflowId: string; activeVersion: string }> };
     assert.ok(cliList.workflows.some((w) => w.workflowId === 'cli.demo' && w.activeVersion === '1.0.0'));
+  });
+
+  it('P27.3 pins Workflow execution pairs and clears them on reassignment', async () => {
+    harness = await createWorkflowTestHarness();
+    const d = harness.dispatcher;
+    const localNodeId = d.nodeFederation.localNodeId;
+    const nowIso = new Date().toISOString();
+    const workerHealth: NodeWorkerHealthProfile = {
+      schema_version: 1,
+      sampled_at: nowIso,
+      state: 'ready',
+      reason_code: 'no_backend_required',
+      process: { state: 'running', pid: 1, uptime_seconds: 1 },
+      backend_summary: { state: 'not_required', configured: 0, ready: 0, unavailable: 0 },
+      backends: [],
+      worker_slots: {
+        model: { active: 0, limit: 2, available: 2, state: 'ready' },
+        tool: { active: 0, limit: 2, available: 2, state: 'ready' },
+        queue: { queued: 0, limit: 10, available: 10, state: 'ready' },
+      },
+      role_readiness: [{
+        role_id: 'general/tool_runner', capability: null, backend: null,
+        state: 'ready', reason_code: 'no_model_backend_required',
+        allowed_workers: ['builtin:tool_worker'], default_worker: 'builtin:tool_worker',
+        workers: [{
+          worker_ref: 'builtin:tool_worker', adapter: 'tool_worker', worker_id: null,
+          state: 'ready', reason_code: 'no_model_backend_required', backend: null, model_id: null,
+          effective_network_policy: 'local_only', requires_backend: false,
+        }],
+      }],
+    };
+    const snapshot = buildNodeCapabilitySnapshotFromSources({
+      nodeId: localNodeId,
+      trustZone: 'private_lan',
+      producerVersion: '0.9.2',
+      probeVersion: '1.0.0',
+      sourceMode: 'local',
+      workerHealth,
+    });
+    const definition = makeBaseDefinition({ workflowId: 'p27.pair_snapshot' });
+    harness.publishWorkflow(definition, '1.0.0');
+    const run = await d.startWorkflowRun('p27.pair_snapshot', {
+      inputs: { brief: 'pair snapshot' },
+      placementCandidates: [{ nodeId: localNodeId, snapshot }],
+    });
+    const done = await d.waitForWorkflowRun(run.runId, 10);
+    assert.ok(done);
+    assert.equal(done.status, 'succeeded');
+    const assignment = done.snapshot.placementSnapshot.stageAssignments[0];
+    assert.equal(assignment?.assignedWorkerRef, 'builtin:tool_worker');
+    assert.equal(assignment?.workerSelectionReason, 'role_default');
+    assert.equal(assignment?.requirementSnapshot?.schemaVersion, 1);
+    const taskRunId = done.stages['step_extract']?.taskRunId;
+    assert.ok(taskRunId);
+    const taskEvents = d.stateStore.getEvents(taskRunId!, 200);
+    assert.ok(taskEvents.some((event) => event.eventType === 'dispatch_admitted'
+      && event.payload['resolvedWorkerRef'] === 'builtin:tool_worker'));
+
+    const reassigned = recordStageReassignment(done.snapshot, {
+      nodeId: 'step_extract',
+      fromNodeId: localNodeId,
+      toNodeId: 'legacy-peer',
+      reason: 'P27 reassignment test',
+      reassignedAt: new Date().toISOString(),
+    });
+    assert.equal(reassigned.placementSnapshot.stageAssignments[0]?.assignedWorkerRef, undefined);
+    assert.equal(reassigned.placementSnapshot.stageAssignments[0]?.workerSelectionReason, undefined);
+
+    const legacySnapshot = makeSyntheticCapabilityCandidate({ nodeId: localNodeId });
+    const legacyRun = await d.startWorkflowRun('p27.pair_snapshot', {
+      inputs: { brief: 'legacy snapshot' },
+      placementCandidates: [legacySnapshot],
+    });
+    const legacyDone = await d.waitForWorkflowRun(legacyRun.runId, 10);
+    assert.ok(legacyDone);
+    assert.equal(legacyDone.status, 'succeeded');
+    assert.equal(legacyDone.snapshot.placementSnapshot.stageAssignments[0]?.assignedWorkerRef, undefined);
   });
 });

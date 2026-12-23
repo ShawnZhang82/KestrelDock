@@ -9,6 +9,7 @@ import {
   validateNodeCapabilityRequirementSetV1,
   type NodeCapabilityRequirementSetV1,
 } from '../core/node-capability-requirements.js';
+import type { SelectedRoleWorker } from '../core/worker-candidates.js';
 import type {
   AgentRoutingRequirementsRequest,
   PermissionTier,
@@ -224,6 +225,8 @@ export interface WorkflowStagePlacementEvidenceV1 {
   eligibleNodeIds: string[];
   rejectedNodeIds: string[];
   selectedNodeId: string | null;
+  selectedWorker?: SelectedRoleWorker;
+  requirementSnapshot?: NodeCapabilityRequirementSetV1;
   missingHardRequirements: string[];
   unknownHardRequirements: string[];
   unavailableSoftPreferences: string[];
@@ -1088,6 +1091,25 @@ function getSnapshotCapabilities(
   );
 }
 
+function selectWorkflowStageWorker(
+  snapshot: unknown,
+  roleId: string | undefined,
+): SelectedRoleWorker | undefined {
+  if (!snapshot || !roleId) return undefined;
+  const segment = normalizeRoleCapabilitySegment(roleId);
+  if (!segment) return undefined;
+  const facts = getSnapshotCapabilities(snapshot);
+  const readyFact = facts.find((fact) => fact.key === `worker.role.${segment}.ready_workers`);
+  if (!readyFact || !Array.isArray(readyFact.value)) return undefined;
+  const ready = readyFact.value.filter((worker): worker is string => typeof worker === 'string').slice(0, 32);
+  const defaultWorker = facts.find((fact) => fact.key === `worker.role.${segment}.default_worker`)?.value;
+  if (typeof defaultWorker === 'string' && ready.includes(defaultWorker)) {
+    return { workerRef: defaultWorker, selectionReason: 'role_default' };
+  }
+  const first = ready[0];
+  return first ? { workerRef: first, selectionReason: 'role_available_fallback' } : undefined;
+}
+
 export function resolveWorkflowPlacementV1(
   def: WorkflowDefinitionV1,
   candidates: NodeCapabilityMatchCandidateV1[],
@@ -1164,8 +1186,8 @@ export function resolveWorkflowPlacementV1(
 
     // P24.1: Automatic role-readiness requirement injection for agent & worker_tool stages
     let autoRoleReqs: NodeCapabilityRequirementSetV1 | undefined;
+    let resolvedRoleId: string | undefined;
     if (roleReadinessPolicy !== 'off') {
-      let resolvedRoleId: string | undefined;
       let explicitRoleOnNode = false;
       if (node.kind === 'agent') {
         if (isNonEmptyString(node.roleId)) {
@@ -1233,6 +1255,12 @@ export function resolveWorkflowPlacementV1(
     }
 
     const stageEvidence = summarizeStageMatch(node.id, match);
+    stageEvidence.requirementSnapshot = effectiveReqs;
+    const selectedWorker = selectWorkflowStageWorker(
+      match.selection ? candidateSnapshotByNodeId.get(match.selection.nodeId) : undefined,
+      resolvedRoleId,
+    );
+    if (selectedWorker) stageEvidence.selectedWorker = selectedWorker;
     const shouldBuildDiff =
       depsWithImplicit.hardRequirements.length > 0 ||
       Boolean(autoRoleReqs) ||

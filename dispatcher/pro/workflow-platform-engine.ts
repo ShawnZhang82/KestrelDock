@@ -230,6 +230,8 @@ export class ProWorkflowPlatformEngine implements WorkflowPlatformHook {
         eligibleNodeIds: [...s.eligibleNodeIds],
         rejectedNodeIds: [...s.rejectedNodeIds],
         selectedNodeId: s.selectedNodeId,
+        ...(s.selectedWorker ? { selectedWorker: { ...s.selectedWorker } } : {}),
+        ...(s.requirementSnapshot ? { requirementSnapshot: structuredClone(s.requirementSnapshot) } : {}),
         missingHardRequirements: [...s.missingHardRequirements],
         unknownHardRequirements: [...s.unknownHardRequirements],
         unavailableSoftPreferences: [...s.unavailableSoftPreferences],

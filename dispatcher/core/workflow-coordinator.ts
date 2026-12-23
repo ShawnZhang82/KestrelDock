@@ -969,6 +969,11 @@ export class WorkflowPlatformCoordinator {
       return {
         nodeId: node.id,
         assignedNodeId: assigned,
+        ...(stageEv?.selectedWorker ? {
+          assignedWorkerRef: stageEv.selectedWorker.workerRef,
+          workerSelectionReason: stageEv.selectedWorker.selectionReason,
+        } : {}),
+        ...(stageEv?.requirementSnapshot ? { requirementSnapshot: stageEv.requirementSnapshot } : {}),
         reason: `Initial ${placementResolution.strategy} placement (${placementResolution.scope})`,
         assignedAt: now,
       };
@@ -1037,10 +1042,16 @@ export class WorkflowPlatformCoordinator {
       traceId,
     });
     for (const stageEv of placementResolution.stages) {
-      const assigned = stageAssignments.find((a) => a.nodeId === stageEv.nodeId)?.assignedNodeId ?? null;
+      const assignment = stageAssignments.find((a) => a.nodeId === stageEv.nodeId);
+      const assigned = assignment?.assignedNodeId ?? null;
       this.deps.stateStore.appendWorkflowRunEvent(runId, workflowId, 'stage_placement_resolved', {
         stageId: stageEv.nodeId,
         selectedNodeId: assigned,
+        ...(assignment?.assignedWorkerRef ? {
+          assignedWorkerRef: assignment.assignedWorkerRef,
+          workerSelectionReason: assignment.workerSelectionReason,
+          requirementSnapshot: assignment.requirementSnapshot,
+        } : {}),
         eligibleNodeIds: stageEv.eligibleNodeIds,
         rejectedNodeIds: stageEv.rejectedNodeIds,
         missingHardRequirements: stageEv.missingHardRequirements,
@@ -1859,7 +1870,17 @@ export class WorkflowPlatformCoordinator {
         status: 'running',
       };
 
-      const outcome = await this.invokeStageExecutor(run, node, assignedNodeId, mapped.resolved, upstreamOutputs, attempt, options);
+      const currentAssignment = currentSnapshot.placementSnapshot.stageAssignments.find((assignment) => assignment.nodeId === node.id);
+      const outcome = await this.invokeStageExecutor(
+        run,
+        node,
+        assignedNodeId,
+        mapped.resolved,
+        upstreamOutputs,
+        attempt,
+        options,
+        currentAssignment?.assignedWorkerRef,
+      );
 
       if (outcome.status === 'succeeded') {
         const now = new Date().toISOString();
@@ -2012,6 +2033,7 @@ export class WorkflowPlatformCoordinator {
     upstreamOutputs: Record<string, Record<string, unknown>>,
     attempt: number,
     options: WorkflowRunStartOptions,
+    assignedWorkerRef?: string,
   ): Promise<WorkflowStageRuntimeOverrideResult> {
     if (options.stageExecutorOverride) {
       const overridden = await options.stageExecutorOverride({
@@ -2044,6 +2066,7 @@ export class WorkflowPlatformCoordinator {
         const res = await this.deps.dispatchTask(
           {
             role: 'general/tool_runner',
+            ...(assignedWorkerRef ? { constraints: { worker: assignedWorkerRef } } : {}),
             ...(isLocal ? {} : { target_node: assignedNodeId }),
             task: node.description ?? `Execute workflow tool stage '${node.id}' (${node.toolName})`,
             wait_seconds: Math.min(120, node.timeoutSeconds ?? 30),
@@ -2083,6 +2106,7 @@ export class WorkflowPlatformCoordinator {
       const res = await this.deps.dispatchTask(
         {
           role: roleId,
+          ...(assignedWorkerRef ? { constraints: { worker: assignedWorkerRef } } : {}),
           ...(node.agentId ? { agent_id: node.agentId } : {}),
           ...(binding?.agentVersion ? { agent_version: binding.agentVersion } : {}),
           ...(node.agentRequirements ? { agent_requirements: node.agentRequirements } : {}),

@@ -118,6 +118,7 @@ const CAPABILITY_KEY_REGISTRY: readonly RegistryEntry[] = [
   { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.readiness$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
   { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.allowed_workers$`), definition: { valueType: 'string_list', unit: 'none', temporalClass: 'static' } },
   { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.default_worker$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.ready_workers$`), definition: { valueType: 'string_list', unit: 'none', temporalClass: 'dynamic' } },
   { pattern: /^worker\.slots\.(?:model|tool)\.(?:active|limit)$/, definition: { valueType: 'number', unit: 'count', temporalClass: 'dynamic' } },
   { pattern: /^worker\.queue\.(?:depth|limit)$/, definition: { valueType: 'number', unit: 'count', temporalClass: 'dynamic' } },
   { pattern: new RegExp(`^tool\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },

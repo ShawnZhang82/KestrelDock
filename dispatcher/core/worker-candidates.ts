@@ -34,7 +34,7 @@ export function compileRoleWorkerRequirements(
   preference?: RoleWorkerRoutePreference,
 ): NodeCapabilityRequirementSetV1 {
   const hardRequirements: NodeCapabilityRequirementSetV1['hardRequirements'] = [{
-    key: `worker.role.${role.id}.readiness`,
+    key: `worker.role.${role.id.trim().toLowerCase().replaceAll('/', '_')}.readiness`,
     operator: 'equals',
     value: 'ready',
     unit: 'none',
