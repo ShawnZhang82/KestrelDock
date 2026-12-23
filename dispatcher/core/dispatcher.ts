@@ -40,6 +40,7 @@ import { LifecycleManager } from './lifecycle-manager.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
+import type { RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
 import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
 import { probeLocalRuntimeDependencies } from './node-capability-probes.js';
@@ -333,6 +334,7 @@ interface PlannedLocalDispatchItem {
   agentRouteStatus: 'exact' | 'partial' | 'pinned' | null;
   activeProject: ProjectRecord | null;
   requestedNode: string | undefined;
+  plannedWorker?: SelectedRoleWorker;
   auditContext: TaskAuditContext;
   dispatchOpts: DispatchRuntimeOptions;
 }
@@ -3446,6 +3448,7 @@ export class KestrelDockDispatcher {
     rawRecord: Record<string, unknown>,
     role: RoleDefinition | undefined,
     dispatchOpts?: DispatchRuntimeOptions,
+    plannedWorker?: SelectedRoleWorker,
   ): { remotePayload: Record<string, unknown> } {
     const node = this.nodeFederation.getNode(nodeId);
     if (!node) {
@@ -3478,6 +3481,15 @@ export class KestrelDockDispatcher {
     delete remotePayload['agent_id'];
     delete remotePayload['agent_version'];
     delete remotePayload['agent_requirements'];
+
+    if (plannedWorker) {
+      const currentConstraints = remotePayload['constraints'];
+      const constraints = currentConstraints && typeof currentConstraints === 'object' && !Array.isArray(currentConstraints)
+        ? { ...(currentConstraints as Record<string, unknown>) }
+        : {};
+      constraints['worker'] = plannedWorker.workerRef;
+      remotePayload['constraints'] = constraints;
+    }
 
     if (node.default_workspace) {
       const inp =
@@ -3727,6 +3739,37 @@ export class KestrelDockDispatcher {
     }
 
     const role = this.registry.requireEnabled(roleName.trim());
+    const selectedRouteAgent = selectedAgentId
+      ? (selectedAgentVersion
+          ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)
+          : this.agentRegistry.getAgent(selectedAgentId))
+      : undefined;
+    const rawConstraints = rawRecord['constraints'];
+    const constraintRecord = rawConstraints && typeof rawConstraints === 'object' && !Array.isArray(rawConstraints)
+      ? rawConstraints as Record<string, unknown>
+      : {};
+    const taskWorker = typeof constraintRecord['worker'] === 'string' ? constraintRecord['worker'] : undefined;
+    const workerPreference: RoleWorkerRoutePreference = taskWorker
+      ? {
+          workerRef: taskWorker,
+          selectionReason: 'task_constraint',
+          allowAlternative: false,
+          networkScope: constraintRecord['network_scope'] === 'local_only' ? 'local_only' : 'any',
+        }
+      : selectedRouteAgent?.preferred_worker
+        ? {
+            workerRef: selectedRouteAgent.preferred_worker,
+            selectionReason: 'agent_preference',
+            allowAlternative: false,
+            networkScope: constraintRecord['network_scope'] === 'local_only' || selectedRouteAgent.network_scope === 'local_only' ? 'local_only' : 'any',
+          }
+        : {
+            workerRef: getRoleDefaultWorkerRef(role),
+            selectionReason: role.default_worker ? 'role_default' : 'role_legacy',
+            allowAlternative: true,
+            networkScope: constraintRecord['network_scope'] === 'local_only' ? 'local_only' : 'any',
+          };
+    let plannedWorker: SelectedRoleWorker | undefined;
 
     // Automatic load-aware multi-node routing:
     // - Explicit `target_node: "auto"` always evaluates federated peers.
@@ -3789,6 +3832,8 @@ export class KestrelDockDispatcher {
             enabled: r.enabled && r.groupEnabled,
             adapter: r.adapter,
             capability: r.capability,
+            data_policy: r.data_policy,
+            tools: r.tools,
             allowed_workers: getRoleAllowedWorkers(r),
             default_worker: getRoleDefaultWorkerRef(r),
           })),
@@ -3805,12 +3850,19 @@ export class KestrelDockDispatcher {
             available: w.available,
             network_policy: w.network_policy ?? 'allow_egress',
             state: w.state,
+            use_node_backend_proxy: w.use_node_backend_proxy,
             ...(w.auth_hint ? { auth_hint: w.auth_hint } : {}),
           })),
           capabilityBindings: Object.fromEntries(
             Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
               capability,
-              { backend: binding.backend },
+              {
+            backend: binding.backend,
+            model_id: binding.model_id,
+            is_local: this.backends.get(binding.backend)?.isLocal,
+            supports_tools: this.backendRouter?.getModelHealthSnapshots(binding.backend)
+              .find((model) => model.model_id === binding.model_id)?.supports_tools,
+          },
             ]),
           ),
           scheduler: {
@@ -3825,6 +3877,7 @@ export class KestrelDockDispatcher {
         });
         const decision = await this.nodeFederation.selectBestNodeForRole({
           role,
+          workerPreference,
           requiredAvailableBytes,
           resourceRequirements,
           virtualLoadByNode: batchRoutingState?.virtualLoadByNode,
@@ -3849,12 +3902,15 @@ export class KestrelDockDispatcher {
               ? 'insufficient_storage_capacity' : 'insufficient_worker_resources';
             throw new PolicyViolationError(errorCode, decision.reason);
           }
+        } else if (decision.target === 'local') {
+          plannedWorker = decision.selectedWorker;
         } else if (decision.target !== 'local') {
           const { remotePayload } = this.prepareRemoteDispatch(
             decision.target,
             rawRecord,
             role,
             dispatchOpts,
+            decision.selectedWorker,
           );
           if (batchRoutingState) {
             recordBatchVirtualLoad(batchRoutingState, decision.target, role);
@@ -3890,6 +3946,7 @@ export class KestrelDockDispatcher {
       agentRouteStatus,
       activeProject,
       requestedNode,
+      ...(plannedWorker ? { plannedWorker } : {}),
       auditContext,
       dispatchOpts,
     };
@@ -3911,6 +3968,7 @@ export class KestrelDockDispatcher {
       agentRouteStatus,
       activeProject,
       requestedNode,
+      plannedWorker,
       auditContext,
       dispatchOpts,
     } = plan;
@@ -3992,6 +4050,7 @@ export class KestrelDockDispatcher {
       : undefined;
     const resolvedWorker = this.workerRegistry.resolveWorkerForRole({
       role,
+      plannedWorker,
       taskWorker: validated.request.constraints?.worker,
       taskNetworkScope: validated.request.constraints?.network_scope,
       agentPreferredWorker: selectedAgent?.preferred_worker,
@@ -4114,6 +4173,14 @@ export class KestrelDockDispatcher {
         }
       }
       throw error;
+    }
+    if (plannedWorker) {
+      this.stateStore.appendEvent(runId, 'route_worker_selected', {
+        selectedNode: this.nodeFederation.localNodeId,
+        workerRef: plannedWorker.workerRef,
+        selectionReason: plannedWorker.selectionReason,
+        fallback: plannedWorker.selectionReason === 'role_available_fallback',
+      });
     }
     if (dispatchOpts.sessionId) {
       this.stateStore.attachTaskToSession(runId, dispatchOpts.sessionId);
@@ -6078,6 +6145,8 @@ export class KestrelDockDispatcher {
         enabled: role.enabled && role.groupEnabled,
         adapter: role.adapter,
         capability: role.capability,
+        data_policy: role.data_policy,
+        tools: role.tools,
         allowed_workers: getRoleAllowedWorkers(role),
         default_worker: getRoleDefaultWorkerRef(role),
       })),
@@ -6094,12 +6163,19 @@ export class KestrelDockDispatcher {
         available: w.available,
         network_policy: w.network_policy ?? 'allow_egress',
         state: w.state,
+        use_node_backend_proxy: w.use_node_backend_proxy,
         ...(w.auth_hint ? { auth_hint: w.auth_hint } : {}),
       })),
       capabilityBindings: Object.fromEntries(
         Object.entries(this.config.capabilityBindings).map(([capability, binding]) => [
           capability,
-          { backend: binding.backend },
+          {
+            backend: binding.backend,
+            model_id: binding.model_id,
+            is_local: this.backends.get(binding.backend)?.isLocal,
+            supports_tools: this.backendRouter?.getModelHealthSnapshots(binding.backend)
+              .find((model) => model.model_id === binding.model_id)?.supports_tools,
+          },
         ]),
       ),
       scheduler: {

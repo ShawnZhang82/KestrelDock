@@ -386,7 +386,8 @@ export type WorkerSelectionReason =
   | 'role_default'
   | 'group_default'
   | 'role_legacy'
-  | 'network_scope_fallback';
+  | 'network_scope_fallback'
+  | 'role_available_fallback';
 
 export interface ResolvedWorkerSelection {
   /** Canonical worker reference: 'builtin:<adapter>' or external worker ID (e.g. 'kimi_code'). */
@@ -411,6 +412,18 @@ export type ExternalWorkerReadinessState =
   | 'auth_missing'
   | 'auth_failed'
   | 'quota_exceeded';
+
+export interface NodeRoleWorkerReadiness {
+  worker_ref: string;
+  adapter: WorkerAdapterName;
+  worker_id: string | null;
+  state: 'ready' | 'busy' | 'disabled' | 'unavailable' | 'unknown';
+  reason_code: string;
+  backend: string | null;
+  model_id: string | null;
+  effective_network_policy: McpNetworkPolicy | null;
+  requires_backend: boolean;
+}
 
 export interface ExternalWorkerAuthCheckConfig {
   /** Preferred standard ACP (Agent Client Protocol) stdio server args (e.g. ["acp"]). Runs zero-token initialize + session/new JSON-RPC probe. */
@@ -844,6 +857,8 @@ export interface NodeWorkerHealthProfile {
     /** P20.3: Optional role worker allowlist & default worker reference. */
     allowed_workers?: string[];
     default_worker?: string;
+    /** P27.1: Independently evaluated authorized execution targets. */
+    workers?: NodeRoleWorkerReadiness[];
   }>;
   /** P25.1: Optional built-in adapter runtime readiness (native pi vs generic_agent fallback). */
   builtin_adapters?: {
@@ -862,6 +877,7 @@ export interface NodeWorkerHealthProfile {
     network_policy: McpNetworkPolicy;
     state?: ExternalWorkerReadinessState;
     auth_hint?: string;
+    use_node_backend_proxy?: boolean;
   }>;
 }
 

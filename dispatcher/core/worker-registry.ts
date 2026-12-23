@@ -10,6 +10,7 @@ import { resolveExecutable } from '../adapters/pi-worker.js';
 import { sanitizeWorkerEnv } from '../platforms/generic.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
+import type { SelectedRoleWorker } from './worker-candidates.js';
 import { redactSensitiveText } from './secret-hygiene.js';
 import type {
   ExternalWorkerAcpProbeResult,
@@ -1186,6 +1187,7 @@ export class WorkerRegistry {
 
   public resolveWorkerForRole(params: {
     role: RoleDefinition;
+    plannedWorker?: SelectedRoleWorker;
     taskWorker?: string;
     taskNetworkScope?: WorkerNetworkScope;
     agentPreferredWorker?: string;
@@ -1194,6 +1196,7 @@ export class WorkerRegistry {
   }): ResolvedWorkerSelection {
     const {
       role,
+      plannedWorker,
       taskWorker,
       taskNetworkScope,
       agentPreferredWorker,
@@ -1213,7 +1216,11 @@ export class WorkerRegistry {
     let selectionReason: WorkerSelectionReason;
     let explicitPin = false;
 
-    if (taskWorker !== undefined) {
+    if (plannedWorker !== undefined) {
+      candidateRef = normalizeWorkerRef(plannedWorker.workerRef);
+      selectionReason = plannedWorker.selectionReason;
+      explicitPin = true;
+    } else if (taskWorker !== undefined) {
       candidateRef = normalizeWorkerRef(taskWorker);
       selectionReason = 'task_constraint';
       explicitPin = true;
