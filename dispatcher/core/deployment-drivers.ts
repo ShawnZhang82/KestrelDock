@@ -247,15 +247,18 @@ export class FederationKdkAgentDeploymentChannel implements KdkAgentDeploymentCh
   private readonly resolveEndpoint: (controlChannelId: string, nodeId: string) => KdkAgentChannelEndpoint | null;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly stageTimeoutMs: number;
 
   constructor(options: {
     resolveEndpoint: (controlChannelId: string, nodeId: string) => KdkAgentChannelEndpoint | null;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
+    stageTimeoutMs?: number;
   }) {
     this.resolveEndpoint = options.resolveEndpoint;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? 30_000;
+    this.stageTimeoutMs = options.stageTimeoutMs ?? 150_000;
   }
 
   public async send(
@@ -283,7 +286,9 @@ export class FederationKdkAgentDeploymentChannel implements KdkAgentDeploymentCh
           control_channel_id: controlChannelId,
           operation,
         }),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(
+          operation.kind === 'stage_release' ? this.stageTimeoutMs : this.timeoutMs,
+        ),
       });
       if (!response.ok) {
         throw new DeploymentTransportError('transport_operation_failed');

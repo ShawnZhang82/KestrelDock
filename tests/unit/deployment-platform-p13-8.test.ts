@@ -224,6 +224,42 @@ test('P13.8.2 FederationKdkAgentDeploymentChannel sends authenticated typed cont
   assert.equal(seenHeaders[0]?.['X-KestrelDock-Control-Channel'], 'chan-prod-1');
 });
 
+test('P26 stage_release uses an extended timeout without weakening control-operation timeouts', async () => {
+  const options = {
+    timeoutMs: 20,
+    stageTimeoutMs: 100,
+    resolveEndpoint: () => ({ url: 'https://agent.internal.test/deploy', bearerToken: 'agent-token' }),
+    fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+      return await new Promise<Response>((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(init?.signal?.reason ?? new Error('aborted'));
+        };
+        const timer = setTimeout(() => {
+          init?.signal?.removeEventListener('abort', onAbort);
+          resolve(new Response(JSON.stringify({ accepted: true, release_id: 'rel-slow-stage' }), { status: 200 }));
+        }, 50);
+        init?.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }) as typeof fetch,
+  };
+  const channel = new FederationKdkAgentDeploymentChannel(options);
+
+  await assert.rejects(
+    channel.send('chan-prod-1', 'agent-node', {
+      kind: 'preflight', release_id: 'rel-slow-stage', manifest_sha256: MANIFEST_SHA,
+    }),
+    (error: unknown) => error instanceof DeploymentTransportError && error.code === 'transport_operation_failed',
+  );
+  const staged = await channel.send('chan-prod-1', 'agent-node', {
+    kind: 'stage_release',
+    release_id: 'rel-slow-stage',
+    artifact_ref: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/test/release.tar.gz',
+    manifest_sha256: MANIFEST_SHA,
+  });
+  assert.equal(staged.accepted, true);
+});
+
 // ============================================================================
 // P13.8.3 & P13.8.4 — Deployment Core Lifecycle & Standard Platform Adapters
 // ============================================================================
