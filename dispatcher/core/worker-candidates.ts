@@ -48,6 +48,9 @@ export function evaluateRoleWorkerCandidate(options: {
     if (readiness.state !== 'ready') {
       return { state: 'not_ready', reasonCode: readiness.reason_code };
     }
+    if (selectionReason !== 'task_constraint' && selectionReason !== 'agent_preference') {
+      return { state: 'ready', reasonCode: readiness.reason_code };
+    }
     return {
       state: 'ready',
       selectedWorker: { workerRef: preferredRef, selectionReason },

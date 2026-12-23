@@ -144,14 +144,23 @@ test('P27.2 preserves proxy dependency and malformed readiness failures', () => 
   assert.equal(missing.state, 'not_ready');
 });
 
-test('P27.2 projects legacy Role readiness to the legacy default worker', () => {
+test('P27.2 projects legacy Role readiness without pinning a Role default for old peers', () => {
   const ready = evaluateRoleWorkerCandidate({
     role,
     profile: profile(undefined, { state: 'ready', reason_code: 'bound_backend_ready', allowed_workers: undefined, default_worker: undefined }),
     legacyBackendReady: true,
   });
   assert.equal(ready.state, 'ready');
-  assert.deepEqual(ready.selectedWorker, { workerRef: 'builtin:generic_agent', selectionReason: 'role_legacy' });
+  assert.equal(ready.selectedWorker, undefined);
+
+  const explicit = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile(undefined, { state: 'ready', reason_code: 'bound_backend_ready', allowed_workers: undefined, default_worker: undefined }),
+    preference: { workerRef: 'local_cli', selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any' },
+    legacyBackendReady: true,
+  });
+  assert.equal(explicit.state, 'ready');
+  assert.deepEqual(explicit.selectedWorker, { workerRef: 'local_cli', selectionReason: 'task_constraint' });
 
   const unavailable = evaluateRoleWorkerCandidate({
     role,
