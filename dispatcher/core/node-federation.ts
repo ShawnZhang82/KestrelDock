@@ -23,8 +23,8 @@ import {
 } from './edition-profile.js';
 import { PolicyViolationError } from './policy.js';
 import { KESTRELDOCK_VERSION } from './version.js';
-import { evaluateRoleWorkerCandidate } from './worker-candidates.js';
-import type { RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
+import { compileRoleWorkerRequirements, evaluateRoleWorkerCandidate } from './worker-candidates.js';
+import type { NodeWorkerRouteCandidateEvidence, RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
 import { evaluateNodeHealthObservation, type NodeHealthObservation } from './worker-health.js';
 import type { NewSystemOperationsEventInput } from './operations-events.js';
 import type {
@@ -654,6 +654,13 @@ function evaluateRoleWorkerReadiness(
   legacyBackendReady?: boolean,
 ) {
   return evaluateRoleWorkerCandidate({ profile, role, preference, legacyBackendReady });
+}
+
+function routeEvidenceState(sampledAt: string | undefined): NodeWorkerRouteCandidateEvidence['evidenceState'] {
+  if (!sampledAt) return 'missing';
+  const timestamp = Date.parse(sampledAt);
+  if (!Number.isFinite(timestamp)) return 'invalid';
+  return Math.abs(Date.now() - timestamp) <= 30_000 ? 'fresh' : 'stale';
 }
 
 export interface NodeCircuitBreakerSnapshot {
@@ -1709,9 +1716,18 @@ export class NodeFederationManager {
     resourceRequirements?: ResourceSchedulingRequirements | null;
     virtualLoadByNode?: ReadonlyMap<string, NodeVirtualLoadDelta>;
     workerPreference?: RoleWorkerRoutePreference;
-  }): Promise<{ target: 'local' | string | null; reason: string; reasonCode: string; selectedWorker?: SelectedRoleWorker }> {
+  }): Promise<{
+    target: 'local' | string | null;
+    reason: string;
+    reasonCode: string;
+    selectedWorker?: SelectedRoleWorker;
+    requirements: NodeCapabilityRequirementSetV1;
+    candidates: NodeWorkerRouteCandidateEvidence[];
+  }> {
     const { role, localStats } = params;
     const isTool = role.adapter === 'tool_worker';
+    const requirements = compileRoleWorkerRequirements(role, params.workerPreference);
+    const candidateEvidence: NodeWorkerRouteCandidateEvidence[] = [];
     const requiredAvailableBytes = params.requiredAvailableBytes ?? null;
     const resourceRequirements = params.resourceRequirements ?? null;
     if (requiredAvailableBytes !== null
@@ -1762,26 +1778,72 @@ export class NodeFederationManager {
       : `local ineligible: ${localStorage.reason}; ${localResource.reason}`;
     let bestReasonCode = localEligible ? 'selected_local' : 'no_eligible_node';
     let bestKey = this.localNodeId;
+    const localReasonCodes = localEligible
+      ? ['eligible']
+      : [
+          localRoleReadiness.reasonCode,
+          ...(localStats.pressureLevel === 'critical' ? ['node_pressure_critical'] : []),
+          ...(!localStorage.eligible ? ['storage_ineligible'] : []),
+          ...(!localResource.eligible ? ['resource_ineligible'] : []),
+        ];
+    candidateEvidence.push({
+      nodeId: this.localNodeId,
+      eligible: localEligible,
+      reasonCodes: [...new Set(localReasonCodes)],
+      ...(localRoleReadiness.selectedWorker ? { selectedWorker: localRoleReadiness.selectedWorker } : {}),
+      ...(localEligible ? { score: localScore } : {}),
+      evidenceState: routeEvidenceState(localStats.workerHealth?.sampled_at),
+      observedAt: localStats.workerHealth?.sampled_at ?? null,
+    });
 
     for (const p of probes) {
-      if (!p.online || !p.info) continue;
+      const observedAt = p.info?.worker_health?.sampled_at ?? p.checkedAt;
+      let selectedWorker: SelectedRoleWorker | undefined;
+      const reject = (reasonCode: string, evidenceState?: NodeWorkerRouteCandidateEvidence['evidenceState']) => {
+        candidateEvidence.push({
+          nodeId: p.node.id,
+          eligible: false,
+          reasonCodes: [reasonCode],
+          ...(selectedWorker ? { selectedWorker } : {}),
+          evidenceState: evidenceState ?? routeEvidenceState(p.info?.worker_health?.sampled_at),
+          observedAt,
+        });
+      };
+      if (!p.online || !p.info) {
+        reject('node_offline', 'missing');
+        continue;
+      }
       try {
         this.assertRoleAllowedOnNode(role, p.node);
       } catch {
+        reject('role_not_allowed');
         continue;
       }
 
       const info = p.info;
-      if (info.pressure_level === 'critical') continue;
+      if (info.pressure_level === 'critical') {
+        reject('node_pressure_critical');
+        continue;
+      }
 
       const rolePool = p.node.readonly_only ? info.readonly_roles : info.enabled_roles;
       const supportsRole = rolePool.includes(role.id) || rolePool.includes(role.name);
-      if (!supportsRole) continue;
+      if (!supportsRole) {
+        reject('role_not_enabled');
+        continue;
+      }
 
-      if (p.healthTelemetryInvalid) continue;
-      let selectedWorker: SelectedRoleWorker | undefined;
+      if (p.healthTelemetryInvalid) {
+        reject('health_telemetry_invalid', 'invalid');
+        continue;
+      }
       if (info.worker_health) {
         if (!p.health || p.health.state === 'stale' || p.health.state === 'unknown' || p.health.state === 'offline') {
+          const healthState = p.health?.state ?? 'unknown';
+          reject(
+            healthState === 'stale' ? 'health_telemetry_stale' : healthState === 'offline' ? 'node_offline' : 'health_telemetry_unknown',
+            healthState === 'stale' ? 'stale' : 'missing',
+          );
           continue;
         }
         const roleReadiness = evaluateRoleWorkerReadiness(
@@ -1790,11 +1852,19 @@ export class NodeFederationManager {
           params.workerPreference,
           info.backends_ok,
         );
-        if (roleReadiness.state === 'not_ready') continue;
-        if (roleReadiness.state === 'unknown' && !isTool && !info.backends_ok) continue;
+        if (roleReadiness.state === 'not_ready') {
+          selectedWorker = roleReadiness.selectedWorker;
+          reject(roleReadiness.reasonCode);
+          continue;
+        }
+        if (roleReadiness.state === 'unknown' && !isTool && !info.backends_ok) {
+          reject(roleReadiness.reasonCode);
+          continue;
+        }
         selectedWorker = roleReadiness.selectedWorker;
       } else if (!isTool && !info.backends_ok) {
         // Backward compatibility for peers that predate worker_health telemetry.
+        reject('backend_unavailable', 'missing');
         continue;
       }
 
@@ -1802,12 +1872,18 @@ export class NodeFederationManager {
         info.storage_capacity,
         requiredAvailableBytes,
       );
-      if (!storage.eligible) continue;
+      if (!storage.eligible) {
+        reject('storage_ineligible');
+        continue;
+      }
       const resource = evaluateResourceProfileEligibility(
         info.resource_profile,
         resourceRequirements,
       );
-      if (!resource.eligible) continue;
+      if (!resource.eligible) {
+        reject('resource_ineligible');
+        continue;
+      }
 
       const peerVirtual = params.virtualLoadByNode?.get(p.node.id);
       const effectivePeerActiveModel = info.active_model_workers + (peerVirtual?.activeModel ?? 0);
@@ -1823,6 +1899,15 @@ export class NodeFederationManager {
         p.node.priority * 2 +
         storage.scoreAdjustment +
         resource.scoreAdjustment;
+      candidateEvidence.push({
+        nodeId: p.node.id,
+        eligible: true,
+        reasonCodes: ['eligible'],
+        ...(selectedWorker ? { selectedWorker } : {}),
+        score,
+        evidenceState: routeEvidenceState(info.worker_health?.sampled_at),
+        observedAt,
+      });
       const candidateWinsTie = score === bestScore && p.node.id.localeCompare(bestKey) < 0;
 
       if (bestTarget === null || score > bestScore || candidateWinsTie) {
@@ -1835,6 +1920,14 @@ export class NodeFederationManager {
       }
     }
 
+    const boundedCandidates = [...candidateEvidence]
+      .sort((left, right) => {
+        if (left.nodeId === bestTarget && right.nodeId !== bestTarget) return -1;
+        if (right.nodeId === bestTarget && left.nodeId !== bestTarget) return 1;
+        return left.nodeId.localeCompare(right.nodeId);
+      })
+      .slice(0, 100);
+
     if (bestTarget === null) {
       const storageRequired = requiredAvailableBytes !== null;
       const resourcesRequired = resourceRequirements !== null
@@ -1846,12 +1939,16 @@ export class NodeFederationManager {
           : storageRequired ? 'no_eligible_node_for_storage'
             : resourcesRequired ? 'no_eligible_node_for_resources' : 'no_eligible_node',
         reason: `${bestReason}; no node satisfies the requested storage/resource requirements and existing role, backend, health, and trust-zone constraints`,
+        requirements,
+        candidates: boundedCandidates,
       };
     }
     return {
       target: bestTarget,
       reason: bestReason,
       reasonCode: bestReasonCode,
+      requirements,
+      candidates: boundedCandidates,
       ...(bestSelectedWorker ? { selectedWorker: bestSelectedWorker } : {}),
     };
   }

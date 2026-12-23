@@ -40,7 +40,7 @@ import { LifecycleManager } from './lifecycle-manager.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
-import type { RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
+import type { NodeWorkerRouteCandidateEvidence, RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
 import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
 import { probeLocalRuntimeDependencies } from './node-capability-probes.js';
@@ -335,6 +335,8 @@ interface PlannedLocalDispatchItem {
   activeProject: ProjectRecord | null;
   requestedNode: string | undefined;
   plannedWorker?: SelectedRoleWorker;
+  routeRequirements?: NodeCapabilityRequirementSetV1;
+  routeCandidates?: NodeWorkerRouteCandidateEvidence[];
   auditContext: TaskAuditContext;
   dispatchOpts: DispatchRuntimeOptions;
 }
@@ -3770,6 +3772,8 @@ export class KestrelDockDispatcher {
             networkScope: constraintRecord['network_scope'] === 'local_only' ? 'local_only' : 'any',
           };
     let plannedWorker: SelectedRoleWorker | undefined;
+    let routeRequirements: NodeCapabilityRequirementSetV1 | undefined;
+    let routeCandidates: NodeWorkerRouteCandidateEvidence[] | undefined;
 
     // Automatic load-aware multi-node routing:
     // - Explicit `target_node: "auto"` always evaluates federated peers.
@@ -3904,6 +3908,8 @@ export class KestrelDockDispatcher {
           }
         } else if (decision.target === 'local') {
           plannedWorker = decision.selectedWorker;
+          routeRequirements = decision.requirements;
+          routeCandidates = decision.candidates;
         } else if (decision.target !== 'local') {
           const { remotePayload } = this.prepareRemoteDispatch(
             decision.target,
@@ -3947,6 +3953,8 @@ export class KestrelDockDispatcher {
       activeProject,
       requestedNode,
       ...(plannedWorker ? { plannedWorker } : {}),
+      ...(routeRequirements ? { routeRequirements } : {}),
+      ...(routeCandidates ? { routeCandidates } : {}),
       auditContext,
       dispatchOpts,
     };
@@ -3969,6 +3977,8 @@ export class KestrelDockDispatcher {
       activeProject,
       requestedNode,
       plannedWorker,
+      routeRequirements,
+      routeCandidates,
       auditContext,
       dispatchOpts,
     } = plan;
@@ -4180,6 +4190,8 @@ export class KestrelDockDispatcher {
         workerRef: plannedWorker.workerRef,
         selectionReason: plannedWorker.selectionReason,
         fallback: plannedWorker.selectionReason === 'role_available_fallback',
+        requirements: routeRequirements ?? { schemaVersion: 1, hardRequirements: [], softPreferences: [] },
+        candidates: routeCandidates ?? [],
       });
     }
     if (dispatchOpts.sessionId) {

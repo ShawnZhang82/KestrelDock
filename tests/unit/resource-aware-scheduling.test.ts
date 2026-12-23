@@ -367,6 +367,10 @@ test('does not schedule to a peer whose worker health heartbeat is stale', async
   );
   assert.equal(decision.target, null);
   assert.equal(decision.reasonCode, 'no_eligible_node');
+  const staleCandidate = decision.candidates.find((candidate) => candidate.nodeId === 'stale-node');
+  assert.equal(staleCandidate?.eligible, false);
+  assert.equal(staleCandidate?.evidenceState, 'stale');
+  assert.ok(staleCandidate?.reasonCodes.includes('health_telemetry_stale'));
 });
 
 
@@ -427,4 +431,30 @@ test('P27.2 returns the selected worker with a remote node decision', async () =
   });
   assert.equal(decision.target, 'remote-cli');
   assert.deepEqual(decision.selectedWorker, { workerRef: 'local_cli', selectionReason: 'role_available_fallback' });
+  assert.equal(decision.requirements.schemaVersion, 1);
+  assert.equal(decision.candidates[0]?.nodeId, 'remote-cli');
+  assert.equal(decision.candidates[0]?.eligible, true);
+  assert.equal(decision.candidates[0]?.evidenceState, 'fresh');
+});
+
+
+test('P27.2 bounds candidate evidence without losing the selected winner', async () => {
+  const probes = Array.from({ length: 101 }, (_, index) => {
+    const id = index === 100 ? 'zz-winner' : `node-${String(index).padStart(3, '0')}`;
+    const node = makeNode(id, index === 100 ? 100 : 0);
+    return { node, online: true, info: makeInfo(id) };
+  });
+  const manager = federation(probes);
+  const decision = await NodeFederationManager.prototype.selectBestNodeForRole.call(manager, {
+    role,
+    localStats: { ...baseLocalStats, pressureLevel: 'critical' },
+  });
+  assert.equal(decision.target, 'zz-winner');
+  assert.equal(decision.candidates.length, 100);
+  assert.equal(decision.candidates[0]?.nodeId, 'zz-winner');
+  assert.equal(decision.candidates.filter((candidate) => candidate.nodeId === 'zz-winner').length, 1);
+  assert.deepEqual(
+    decision.candidates.slice(1).map((candidate) => candidate.nodeId),
+    decision.candidates.slice(1).map((candidate) => candidate.nodeId).sort(),
+  );
 });

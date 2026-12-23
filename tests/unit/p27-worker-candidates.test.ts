@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evaluateRoleWorkerCandidate } from '../../dispatcher/core/worker-candidates.js';
+import { compileRoleWorkerRequirements, evaluateRoleWorkerCandidate } from '../../dispatcher/core/worker-candidates.js';
 import { buildNodeCapabilitySnapshotFromSources } from '../../dispatcher/core/node-capability-sources.js';
 import { resolveWorkflowPlacementV1 } from '../../dispatcher/pro/workflow-definition.js';
 import type {
@@ -215,4 +215,30 @@ test('P27.4 Workflow placement consumes alternate-worker readiness and rejects m
   assert.equal(resolution.ok, true);
   assert.deepEqual(resolution.stages[0]?.eligibleNodeIds, ['node-cli-ready']);
   assert.equal(resolution.stages[0]?.selectedNodeId, 'node-cli-ready');
+});
+
+
+test('P27.2 compiles Role and explicit external Worker requirements', () => {
+  const requirements = compileRoleWorkerRequirements(role, {
+    workerRef: 'local_cli', selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any',
+  });
+  assert.deepEqual(requirements, {
+    schemaVersion: 1,
+    hardRequirements: [
+      { key: 'worker.role.cloud/flex.readiness', operator: 'equals', value: 'ready', unit: 'none', minimumEvidenceState: 'declared' },
+      { key: 'worker.external.local_cli.available', operator: 'equals', value: true, unit: 'none', minimumEvidenceState: 'declared' },
+    ],
+    softPreferences: [],
+  });
+});
+
+test('P27.2 compiles explicit pi evidence while other built-ins use aggregate Role readiness', () => {
+  const pi = compileRoleWorkerRequirements(role, {
+    workerRef: 'builtin:pi_worker', selectionReason: 'agent_preference', allowAlternative: false, networkScope: 'any',
+  });
+  assert.equal(pi.hardRequirements[1]?.key, 'worker.adapter.pi_worker.available');
+  const generic = compileRoleWorkerRequirements(role, {
+    workerRef: 'builtin:generic_agent', selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any',
+  });
+  assert.equal(generic.hardRequirements.length, 1);
 });
