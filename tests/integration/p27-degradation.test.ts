@@ -91,7 +91,9 @@ describe('P27.5 task fulfillment persistence', () => {
       env: { ...process.env, HOME: tmpDir, KESTRELDOCK_DATA_DIR: tmpDir },
       encoding: 'utf8',
     });
-    assert.match(output, /complete/);
+    const row = output.split('\n').find((line) => line.startsWith(result.run_id));
+    assert.ok(row, 'task list must include the dispatched run');
+    assert.deepEqual(row.trim().split(/\s+/).slice(0, 4), [result.run_id, 'succeeded', 'complete', result.role]);
   });
 
   it('round-trips degraded fulfillment through existing audit_json', async () => {

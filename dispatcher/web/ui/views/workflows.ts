@@ -1324,10 +1324,11 @@ export function renderWorkflowsClientScript(): string {
         } else {
           const run = wfState.selectedRun;
           const stageMap = {};
-          const stages = Array.isArray(run.stages) ? run.stages : Object.values(run.stageStates || {});
+          const stages = Array.isArray(run.stages) ? run.stages : Object.values(run.stages || {});
           for (const s of stages) {
             if (s && s.stageId) stageMap[s.stageId] = s.status;
             else if (s && s.id) stageMap[s.id] = s.status;
+            else if (s && s.nodeId) stageMap[s.nodeId] = s.status;
           }
           right.appendChild(kdkEl('div', { class: 'cp-card-title' },
             kdkEl('span', {}, run.runId + ' (' + run.workflowId + '@' + run.workflowVersion + ')'),
@@ -1371,7 +1372,7 @@ export function renderWorkflowsClientScript(): string {
             ? run.snapshot.placementSnapshot.stageAssignments
             : [];
           for (const s of stages) {
-            const sid = s.stageId || s.id;
+            const sid = s.stageId || s.id || s.nodeId;
             const assignment = stageAssignments.find((item) => item.nodeId === sid);
             const assignedNodeId = s.assignedNodeId || (assignment && assignment.assignedNodeId);
             const fulfillment = s.output && s.output.fulfillment;
