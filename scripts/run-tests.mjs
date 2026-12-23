@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 // Explicit P10.6 security regression allowlist. Keep this list narrow, reviewed,
 // and fail-closed: a missing compiled test must fail the gate rather than silently
 // reducing coverage. The full suite remains the default when --security is absent.
-const SECURITY_TEST_FILES = Object.freeze([
+export const SECURITY_TEST_FILES = Object.freeze([
   'role-policy/policy.test.js',
   'integration/agent-workflow-store.test.js',
   'integration/agent-quality-store.test.js',
@@ -102,6 +102,13 @@ const SECURITY_TEST_FILES = Object.freeze([
   'integration/p24-workflow-fleet-sync-api.test.js',
   'unit/p25-worker-readiness-and-auth.test.js',
   'integration/p25-cli-worker-circuit-breaker.test.js',
+  'unit/worker-health.test.js',
+  'unit/resource-aware-scheduling.test.js',
+  'unit/p27-role-fallback-plans.test.js',
+  'unit/p27-worker-candidates.test.js',
+  'integration/p27-worker-aware-routing.test.js',
+  'integration/p27-degradation.test.js',
+  'integration/p27-observability.test.js',
   'unit/release-pointer.test.js',
   'unit/remote-deployment-ops.test.js',
   'unit/release-upgrade-deployment-core.test.js',

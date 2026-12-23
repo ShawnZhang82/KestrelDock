@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ import {
   runTestFiles,
   selectTestFiles,
 } from './run-tests.mjs';
+import * as securityRunner from './run-tests.mjs';
 
 const ISOLATED_KEYS = [
   'KESTRELDOCK_AGENTS_FILE',
@@ -18,6 +20,49 @@ const ISOLATED_KEYS = [
   'KESTRELDOCK_MCP_SERVERS_FILE',
   'KESTRELDOCK_USER_ROLES_DIR',
 ];
+
+const P27_SECURITY_FILES = [
+  'unit/worker-health.test.js',
+  'unit/resource-aware-scheduling.test.js',
+  'unit/p27-role-fallback-plans.test.js',
+  'unit/p27-worker-candidates.test.js',
+  'integration/p27-worker-aware-routing.test.js',
+  'integration/p27-degradation.test.js',
+  'integration/p27-observability.test.js',
+];
+
+test('security allowlist includes every P27 routing/degradation suite exactly once', () => {
+  for (const relativePath of P27_SECURITY_FILES) {
+    assert.ok(securityRunner.SECURITY_TEST_FILES?.includes(relativePath), `${relativePath} must be security-listed`);
+  }
+  assert.equal(
+    new Set(securityRunner.SECURITY_TEST_FILES).size,
+    securityRunner.SECURITY_TEST_FILES.length,
+    'security entries must be unique',
+  );
+});
+
+test('legacy security entry delegates to the canonical P27 allowlist', () => {
+  const base = makeTmpBase();
+  try {
+    for (const relativePath of securityRunner.SECURITY_TEST_FILES) {
+      const target = path.join(base, 'dist', 'tests', relativePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, '');
+    }
+    const sentinel = path.join(base, 'dist', 'tests', 'integration', 'p27-observability.test.js');
+    fs.writeFileSync(sentinel, "throw new Error('P27 security sentinel');\n");
+    const entry = path.resolve('scripts', 'run-security-tests.mjs');
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.NODE_TEST_WORKER_ID;
+    const result = spawnSync(process.execPath, [entry], { cwd: base, encoding: 'utf8', env });
+    assert.equal(result.error, undefined);
+    assert.notEqual(result.status, 0, 'legacy entry must execute the failing P27 sentinel');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
 
 function makeTmpBase() {
   const safeTmpBase = fs.realpathSync(process.cwd());
