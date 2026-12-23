@@ -59,6 +59,11 @@ export const RoleEntrySchema = z.object({
     .default('readonly_local_only'),
   write_access: z.enum(['none', 'artifacts_only', 'workspace_direct', 'isolated_worktree']).default('none'),
   permission_tier: z.enum(['read', 'write', 'execute', 'deploy', 'admin']).default('read'),
+  /** P28.3: Optional declarative zero-model degradation contract. */
+  fallback_plan: z.object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9._-]{1,63}@[0-9]+\.[0-9]+\.[0-9]+$/),
+    fulfillment: z.enum(['complete', 'partial', 'context_only']),
+  }).strict().optional(),
   allow_nested_subagents: z.boolean().default(false),
   idempotent: z.boolean().default(true),
   max_retries: z.number().int().min(0).max(5).default(1),
@@ -249,6 +254,7 @@ function buildRoleDefinition(params: {
     sandbox_profile: entry.sandbox_profile,
     write_access: entry.write_access,
     permission_tier: entry.permission_tier,
+    ...(entry.fallback_plan ? { fallback_plan: { ...entry.fallback_plan } } : {}),
     allow_nested_subagents: entry.allow_nested_subagents,
     idempotent: entry.idempotent,
     max_retries: entry.max_retries,

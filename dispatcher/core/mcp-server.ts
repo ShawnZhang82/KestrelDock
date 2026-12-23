@@ -279,6 +279,11 @@ export function buildMcpToolDefinitions(
         additionalProperties: false,
         properties: {
           enabled_only: { type: 'boolean', default: false },
+          explicit_only: {
+            type: 'boolean',
+            default: false,
+            description: 'When true, return only explicitly registered custom Agents (excluding implicit builtin_role and role_alias entries).',
+          },
         },
       },
     },
@@ -1531,7 +1536,8 @@ export function createKestrelDockMcpServer(
 
         case 'list_agents': {
           const enabledOnly = args['enabled_only'] === true;
-          return jsonText({ agents: dispatcher.listAgents({ enabledOnly }) });
+          const explicitOnly = args['explicit_only'] === true;
+          return jsonText({ agents: dispatcher.listAgents({ enabledOnly, explicitOnly }) });
         }
 
         case 'get_agent_capability_profile': {

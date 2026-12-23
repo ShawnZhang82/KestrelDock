@@ -490,6 +490,8 @@ export async function runZeroModelFallback(
     roleId: ctx.role.id,
     officeKind,
     hasStructuredInput,
+    declaredPlan: ctx.role.fallback_plan ?? null,
+    writeAccess: ctx.role.write_access,
   });
 
   let summary = '';

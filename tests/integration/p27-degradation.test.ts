@@ -47,6 +47,7 @@ describe('P27.5 task fulfillment persistence', () => {
           workspacesDir: path.join(tmpDir, 'workspaces'),
           userRolesDir: path.join(tmpDir, 'roles'),
           workersFile: path.join(tmpDir, 'workers.yaml'),
+          nodesFile: path.join(tmpDir, 'nodes.yaml'),
           mcpServersFile: path.join(tmpDir, 'mcp.yaml'),
           sqliteDb: path.join(tmpDir, 'runs', 'state.sqlite'),
         },

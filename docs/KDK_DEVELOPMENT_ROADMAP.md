@@ -1,12 +1,12 @@
 # KestrelDock Unified Development Roadmap
 
-> - **Document status:** Active canonical roadmap (audited & reconciled against `main` on 2026-12-21 after completing P22 & P23)
-> - **Baseline:** v0.7.2 / `568c916`
+> - **Document status:** Active canonical roadmap (audited & reconciled against `main` on 2026-12-23 after completing P24–P28)
+> - **Baseline:** v0.9.2 / `9f00cf6`
 > - **Baseline branch:** `main`
-> - **Baseline node:** `kdk-hub` (synced with `origin/main` at `568c916`; live 7-node fleet online)
-> - **Baseline date:** 2026-12-21
+> - **Baseline nodes:** `kdk-hub` & `mac-m5` (synced with `origin/main` at `9f00cf6`; 7-node fleet configured)
+> - **Baseline date:** 2026-12-23
 > - **Positioning:** Personal and small-team distributed Agent + Workflow control plane — personal-first defaults (`trust_mode: personal`) with opt-in team governance (`trust_mode: team`).
-> - **Purpose:** Maintain the single audited source of truth across completed foundations (P8–P15, P17 Hub/CI, P18, P19A, P20–P23) and remaining open/deferred workstreams (`P13.1` Linux sandbox, `P16` Video Product Promotion MVP, `P17.2–P17.3/P17.7` static multi-package editions, `P19` Track B team governance, `P27` worker-aware task allocation, and follow-up operational items).
+> - **Purpose:** Maintain the single audited source of truth across completed foundations (P8–P15, P17 Hub/CI, P18, P19A, P20–P28) and remaining open/deferred workstreams (`P16` Video Product Promotion MVP, `P26.7` opt-in auto-rollout scheduler, `P17.2–P17.3/P17.7` static multi-package editions, `P19` Track B team governance, and follow-up operational items).
 
 ---
 
@@ -133,12 +133,12 @@ P11 provides important primitives, but it does not mean the full target Agent pl
 
 ### 2.3 Repository baseline and multi-node hygiene
 
-Reconciled baseline (2026-12-21):
+Reconciled baseline (2026-12-23):
 
-- `kdk-hub` (Linux x64) is the canonical development node on `main`, `package.json` `0.7.2`, HEAD `568c916`, synchronized with `origin/main` (running `kdk-serve` daemon is currently on `0.7.1` pending explicit operator release/restart).
-- `mac-m5` (Apple M5 Max 128 GB, oMLX ready) is online on `v0.7.2` and remains a development/inference node excluded from automated Hub production deployment unless explicitly authorized.
-- `allen-winpad` (Windows 11 `10.0.26300`, `win32/x64`, Tailscale `100.84.233.90:8790`, no Docker daemon) is online on `v0.7.2` and served as the live hardware validation node for P23 (`23/23` native `win32` tests green on `e0701c0`).
-- Federated VPS nodes (`google-vps`, `tokyo-vps`, `nanjing-vps`, `shanghai-vps`) are online on `v0.7.2` over Tailscale; rolling daemon upgrades remain explicit operator actions per Rule 8.
+- `origin/main` at `package.json` `0.9.2` / HEAD `9f00cf6` is the canonical synchronized source baseline across `kdk-hub` (Linux x64 Hub) and `mac-m5` (Apple M5 Max 128 GB, oMLX ready). Running `kdk-serve` daemons are upgraded explicitly via P26 `DeploymentCore` or operator-authorized restarts per Rule 8.
+- `mac-m5` remains an active development and local-inference node excluded from automated Hub production deployment unless explicitly authorized.
+- Windows validation nodes: `allen-winpad` (Windows 11 `10.0.26300`, `win32/x64`, no Docker daemon) served as the P23 hardware validation node, and `allen-laptop` verified live `v0.9.2` `DeploymentCore` upgrade plus Watchdog auto-rollback under P26 Phase 1.
+- Federated VPS nodes (`gcp-us`, `tokyo-vps`, `nanjing-vps`, `shanghai-vps`) are registered over Tailscale; rolling daemon upgrades remain explicit operator actions per Rule 8.
 
 ---
 
@@ -1845,11 +1845,49 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
+## 11j. P28 — Role-First Progressive Disclosure, Ephemeral DAG Hook Convergence & Configurable Degradation
+
+**Status:** Complete — 2026-12-23 (`P28.1`–`P28.5` implemented, security-gated across 106 `--security` files, and verified on `kdk-hub`).
+
+**Goal:** reduce day-to-day cognitive overhead across the five-layer `Agent → Role → Worker → Backend → Node` model without weakening Role-locked security boundaries or P17.2 Core/Pro isolation. Deliver Role-first progressive disclosure in the Dashboard and APIs, converge lightweight P11.4 ephemeral DAGs onto the P15 engine via `workflow-platform-hook.ts` so they inherit P27 `(node, worker)` pinning and `acceptDegradedFulfillment` gates, upgrade P27 `role-fallback-plans` from name-suffix heuristics to declarative Role metadata, and connect P24/P25/P27 Fleet Readiness diagnostics to P13.6 Guarded Operations Advisory Proposals.
+
+### Architecture & Security Invariants
+
+1. **Backward-compatible Agent/Role APIs with Role-first progressive disclosure:**
+   - `list_agents` preserves its default full catalog response so existing callers, P11 routing, and the 104-file security regression gate remain unbroken; add an opt-in `explicit_only?: boolean` filter to exclude `builtin_role` and `role_alias` entries.
+   - P18 Web Dashboard separates the primary workspace (`Projects`, `Roles`, `Workflows`, `Runs`, and `(node, worker)` placement) from a collapsible **Governance** view (`Agent Registry` SemVer, Rollout, Rollback, Deprecate, Quality Cohorts), promotes P24.1 `node.roleId` as the default Workflow Studio binding, and adds an explicit `Role → Agent` promotion flow when version pinning or canary rollout is needed.
+2. **Strict P17.2 Core/Pro boundary preservation for ephemeral DAG convergence:**
+   - Core modules (`dispatcher/core/*`) must never import `dispatcher/pro/*` (enforced by `tests/unit/module-boundaries.test.ts`).
+   - Ephemeral P11.4 DAGs (`create_agent_workflow`) delegate to P15 `ephemeral` runs exclusively through `dispatcher/core/workflow-platform-hook.ts` when Pro `workflow_engine` is active, and fall back cleanly to native Core P11.4 in Lite/Standard profiles.
+   - MCP tool-surface reduction uses existing P17.4 `security.mcp_tool_groups` filtering to hide legacy P11.4 workflow tools by default rather than hard-deleting compatible endpoints.
+3. **Declarative Role fallback plans strictly bounded by Role policy:**
+   - Support an optional `fallback_plan` declaration on Role configs (`roles/**/role.yaml` and user overrides) that overrides the P27 name-suffix regex heuristic in `dispatcher/core/role-fallback-plans.ts` for custom Roles, while remaining strictly confined to the Role's sandbox profile, permission tier, workspace scope, and `data_policy`.
+4. **Advisory-only remediation for privileged/environmental drift (P13.6 + P24 + P26):**
+   - Route P24/P25/P27 Fleet Readiness `dependencyDiff` and degradation diagnostics into P13.6 Guarded Operations as structured Advisory Proposals.
+   - One-click automated execution is strictly limited to SHA-256-verified, secret-scanned P24 `sync_workflow_tools` (with post-sync capability snapshot refresh). Missing Roles, credentials, binaries, or Python environments remain read-only advisories—never remotely mutating Worker Role permissions or reintroducing P26-banned remote `shell_exec` package installation.
+
+### Work Items
+
+- [x] **P28.1 Role-First Progressive Disclosure & Governance View Separation (`dispatcher/core/agent-registry.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/web/server.ts`, `dispatcher/web/ui/views/agent-studio.ts`, `dispatcher/web/ui/views/workflows.ts`):** added opt-in `explicit_only` / `explicitOnly` filter to `list_agents` (MCP & REST) while preserving default catalog compatibility; added `Promote Role → Agent` quick bar and collapsible `<details>` Governance panel in Agent Studio; updated Workflow Studio stage creation and inspector to lead with canonical Roles (`node.roleId`).
+- [x] **P28.2 Ephemeral DAG Convergence via `workflow-platform-hook.ts` (`dispatcher/pro/workflow-definition.ts`, `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/mcp-tool-groups.ts`):** enhanced `fromLegacyAgentWorkflowSpec` for `worker_tool` and `capabilityRequirements`, added `startEphemeralWorkflowRun` and unified `runEphemeralDag` (delegating to P15 `0.0.0-ephemeral` runs via `WorkflowPlatformHook` on Pro without polluting the formal catalog, and falling back to Core P11.4 on Lite/Standard), and added `LEGACY_AGENT_WORKFLOW_MCP_TOOLS` + `excludeLegacyAgentWorkflows` filtering in `mcp-tool-groups.ts`.
+- [x] **P28.3 Declarative Role Fallback Plans (`dispatcher/core/types.ts`, `dispatcher/core/registry.ts`, `dispatcher/core/role-fallback-plans.ts`, `dispatcher/core/zero-model-fallback.ts`):** added optional `fallback_plan` (`{ id, fulfillment }`) to `RoleDefinition` and `RoleEntrySchema`, wired it through `zero-model-fallback.ts`, and enforced a safety clamp preventing `isolated_worktree` Roles from claiming `complete` under zero-model degradation.
+- [x] **P28.4 Fleet Readiness → P13.6 Advisory Proposal Linkage (`dispatcher/core/operation-proposals.ts`, `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/dispatcher.ts`):** added `buildFleetReadinessAdvisoryProposals`, attached `advisoryProposals` to `getWorkflowFleetReadiness`, and added guarded `executeFleetReadinessProposal` allowing only SHA-256-verified P24 `sync_workflow_tools` (with forced snapshot refresh) while failing closed (`advisory_only_remediation_blocked`) on missing Roles, worker credentials, and host dependencies.
+- [x] **P28.5 Boundary, Compatibility & Security Regression Tests (`tests/unit/p28-role-first-and-fallback.test.ts`, `tests/integration/p28-ephemeral-dag-and-remediation.test.ts`, `tests/integration/p27-degradation.test.ts`, `scripts/run-tests.mjs`):** verified Core/Pro boundary isolation, `list_agents` compatibility, declarative fallback plan clamping, Pro ephemeral P15 vs Lite Core P11.4 execution, and advisory-only fail-closed blocking; isolated `nodesFile` in `p27-degradation.test.ts` and promoted both P28 suites into `SECURITY_TEST_FILES` (106 files).
+
+### Acceptance
+
+- Operators can author, run, and inspect daily Role-based tasks and Workflows in Dashboard without encountering implicit `builtin:*`/`role:*` Agent noise, while full SemVer/Rollout/Rollback governance remains one click away.
+- Ephemeral DAGs submitted on Pro Hubs execute on the P15 engine through `workflow-platform-hook.ts` with P27 `(node, worker)` pinning and `acceptDegradedFulfillment` enforcement, and `tests/unit/module-boundaries.test.ts` passes with zero Core→Pro imports.
+- Custom Roles with declared `fallback_plan` produce their declared `fulfillment` contract under model-less degradation without relying on Role name suffixes.
+- Fleet Readiness gaps surface as P13.6 proposals; tool sync runs safely via P24 `sync_workflow_tools` with automatic post-sync readiness refresh, while Role/credential/binary gaps remain strictly advisory.
+
+---
+
 ## 12. Dependency and delivery order
 
 The recommended sequence is intentionally conservative and now includes the multi-edition contract and release stages:
 
-1. **Repository and node baseline hygiene — complete.** `kdk-hub` is the canonical development node and sole worktree for implementation; `mac-m5` is excluded from automated production rollout; `allen-winpad` is the live Windows 11 test node.
+1. **Repository and node baseline hygiene — complete.** `origin/main` is the canonical sync point between `kdk-hub` and `mac-m5` (`mac-m5` remains excluded from automated production rollout); `allen-winpad` and `allen-laptop` serve as Windows 11 validation nodes.
 2. **P13.1 sandbox standardization — complete (2026-12-21).** Verified across macOS (`macos_seatbelt`), Windows 11 (`windows_restricted` under P23), and Linux (`linux_bwrap` under unprivileged `ubuntu` via narrowly scoped `/etc/apparmor.d/bwrap` + `LinuxInferenceBroker` over Unix domain socket inside `--unshare-net`), plus fail-closed `docker` and published cross-platform capability matrix (`docs/ARCHITECTURE.md` Section 3.1).
 3. **P13.2–P13.6 observability & guarded ops — complete.** Log lifecycle (P13.2), end-to-end tracing (P13.3), unified metrics (P13.4), operations event/incident center (P13.5), and guarded operations automation (P13.6) are all implemented and verified.
 4. **P13.7 Node Capability Schema — complete.** Preserve its versioned evidence model as the common capability contract for Agent routing, Workflow placement, dispatch and fleet scheduling.
@@ -1868,10 +1906,12 @@ The recommended sequence is intentionally conservative and now includes the mult
 17. **P25 Worker Credential Governance, Layered Readiness Probing & Unified ACP Execution — complete (2026-12-22).** Delivered `builtin_adapters.pi_worker` 3-state telemetry, external CLI L1/L2/ACP `auth_check` probing with TTL cache & secret redaction, passive runtime circuit breaking (`auth_failed` / `quota_exceeded`) preserving Dispatcher `fallback_on_error` + `idempotent` guards, optional `use_node_backend_proxy` with sandbox `allowLoopbackPort`, unified `protocol: 'cli' | 'acp'` stdio JSON-RPC execution (`plan`/`auto` mode mapping, `session/update` streaming, `session/cancel`), Fleet Readiness `workerIssues` + Dashboard L1/L2/L3 UI, and 93-file security regression gate.
 18. **P26 Unified Fleet Release & Safe Node Auto-Upgrade — complete for Phase 1.** Preserve the verified `allen-laptop` v0.9.2 upgrade and Watchdog auto-rollback acceptance from `origin/main`; retain the deferred opt-in rollout scheduler independently of task-routing work.
 19. **P27 Worker-Aware Task Allocation, Capability-First Placement & Explicit Tool-Runner Degradation — complete.** P27.1–P27.7 are implemented and verified through 104 security-listed files, full default tests, authorized `mac-m5` direct/model-bound tasks, and operator-accepted isolated loopback model-less peer, failure-policy, and Workflow acceptance.
-20. **Next Active Candidates:**
+20. **P28 Role-First Progressive Disclosure, Ephemeral DAG Hook Convergence & Configurable Degradation — complete (2026-12-23).** P28.1–P28.5 implemented and verified across 106 security-listed files, `module-boundaries.test.js`, `npm run test:runner` (14/14), typecheck, and build.
+21. **Next Active Candidates:**
     - **P16 First Production Workflow (`video.product_promo@1.0.0` MVP)** — ready to execute end-to-end across `mac-m5`, `allen-winpad`, and cloud-backed/deterministic VPS nodes (deferred per user direction until scheduled).
     - **Targeted Operational Follow-ups** — remote browser Dashboard bearer-token/session UX (when `allowRemote=true`) and Ed25519 `.kdkwf` bundle signing (P21 follow-up).
-21. **Deferred / Opt-in:**
+22. **Deferred / Opt-in:**
+    - **P26 Phase 2 (`P26.7` Auto-Rollout Scheduler)** — opt-in scheduled fleet rollout policy deferred after P26 Phase 1 manual/confirmed `DeploymentCore` closeout.
     - **P17.2–P17.3 & P17.7** — Static three-package build splitting (`dist/lite`, `dist/standard`, `dist/pro`) and edition-specific release docs/artifacts.
     - **P19 Track B (`trust_mode: team` Governance)** — Heavy multi-tenant quotas, org SLOs, extension SDK, and enterprise DR.
 
@@ -1912,6 +1952,7 @@ A blocker in Windows or privileged Linux sandbox testing must remain visible. Wh
 24. **Workflow placement is capability/readiness-driven and federated tool evolution is Hub-anchored and explicit.** Stages route by resolved Role/Worker readiness, applying bound-backend health only to Workers that declare an inference dependency rather than treating it as a node-wide availability switch; custom tools synchronize incrementally from Hub to nodes (`sync-tools`) and promote from nodes back to Hub (`pull-tool`) via SHA-256 diffs, secret-hygiene gates, dry-run previews, and explicit operator authorization.
 25. **Worker credential ownership and layered readiness are explicit, secret-redacted, and idempotency-safe.** Built-in `pi_worker` keys remain strictly node-owned through per-run loopback proxies (`ready` vs `degraded_fallback` vs `unavailable`); external CLIs use zero-token L1/L2/ACP pre-checks with TTL caching and passive runtime circuit breaking (`auth_failed`/`quota_exceeded`) that fails fast without bypassing `fallback_on_error` / `idempotent` role guards; `protocol: 'acp'` executes over structured stdio JSON-RPC (`plan` for read-only roles, `auto` for write roles) with `session/cancel` on abort and mandatory `redactSensitiveText` across `auth_hint`, circuit reasons, and federation telemetry.
 26. **Task allocation selects eligible execution pairs, and degradation has explicit fulfillment semantics.** Backend health constrains only model-dependent Workers. Direct deterministic work uses `tool_worker`; reasoning work selects an authorized healthy built-in, CLI, or model-bound Worker through requirement-driven `(node, worker)` planning. When no reasoning Worker remains, automatic `tool_runner` degradation is permitted only inside the original policy/workspace boundary and must report `complete`, `partial`, or `context_only` fulfillment independently of process execution success.
+27. **Role-first ergonomics and ephemeral DAG convergence preserve strict Core/Pro and permission boundaries.** Daily workflows and Dashboard primary views lead with Roles and `(node, worker)` placement while preserving `list_agents` backward compatibility via opt-in `explicit_only` filtering; ephemeral P11.4 DAGs converge onto P15 exclusively through `dispatcher/core/workflow-platform-hook.ts` (never importing Pro modules from Core); declarative Role `fallback_plan` entries remain bounded by Role sandbox/policy ceilings; and Fleet Readiness remediation integrates with P13.6 Advisory Proposals with one-click automation strictly limited to SHA-256-verified P24 `sync_workflow_tools`.
 
 ## 14. Progress tracking
 
@@ -1931,6 +1972,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P25 Worker Credential Governance, Layered Readiness Probing & Unified ACP Execution | `Complete` (2026-12-22; `P25.1`–`P25.6` implemented, audited, security-gated across 93 `--security` suites, and verified on `kdk-hub`) |
 | P26 Unified Fleet Release & Safe Node Auto-Upgrade | `Complete` for Phase 1 (`P26.1`–`P26.6` verified 2026-12-23 across 97 `--security` suites, full `npm test`, and live `allen-laptop` `v0.9.2` `DeploymentCore` upgrade + Watchdog auto-rollback canary; Phase 2 `P26.7` auto-rollout scheduler deferred) |
 | P27 Worker-Aware Task Allocation, Capability-First Placement & Explicit Tool-Runner Degradation | `Complete` (2026-12-23; P27.1–P27.7 implemented, deterministic security gates verified across 104 files, and authorized `mac-m5` plus operator-accepted isolated loopback model-less peer acceptance passed) |
+| P28 Role-First Progressive Disclosure, Ephemeral DAG Hook Convergence & Configurable Degradation | `Complete` (2026-12-23; P28.1–P28.5 implemented, verified across 106 `--security` suites, `module-boundaries`, `test:runner` 14/14, typecheck, and build on `kdk-hub`) |
 | P12.2 / P13.2 log lifecycle | Complete (2026-12-18) |
 | P12.3 / P13.3 end-to-end tracing | Complete (verified in Section 5 P13.3.1–P13.3.8; trace propagation, cursor retrieval, restart-safe timeline, federated aggregation) |
 | P12.4 / P13.4 unified metrics | Complete (verified in Section 5 P13.4.1–P13.4.8; versioned metric contracts, SQLite retention, Web/MCP/federated queries) |
@@ -1940,7 +1982,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P13.8 Generic Node Deployment Platform | Complete (2026-12-20; platform & security gates verified; live remote VPS rollout requires explicit operator authorization per Rule 8) |
 | P13.9 Multi-Edition Core Contracts and Artifact Delivery | Complete (2026-12-20; P13.9.1–P13.9.6 and security regression gate verified) |
 | P14 Agent Execution Fabric | Complete (2026-12-20; P14.1–P14.6 runtime wired, security-gated, and verified across Core/Pro boundary, TaskContract, budgets/checkpoints/replay, constrained planning/delegation, tenant-isolated context/memory, deterministic verification/recovery, and bilingual Agent Operations & Observability UI) |
-| P15 Workflow Platform Core | Complete (2026-12-20; committed & pushed at `c5451e9` / `4b58508`; P15.1–P15.6 runtime, REST/MCP/CLI, harness verified; minor follow-up: isolate `cli.demo@1.0.0` test fixture from host `~/.kestreldock`) |
+| P15 Workflow Platform Core | Complete (2026-12-20; committed & pushed at `c5451e9` / `4b58508`; P15.1–P15.6 runtime, REST/MCP/CLI, harness verified; test DB isolation completed in P19 Track A) |
 | Personal & Small-Team Simplification (P0–P2) | Complete (2026-12-20; `c5451e9` / `4b58508`; `trust_mode: personal`, configurable Shell policy, MCP tool-group filtering + compact external responses, `set_role_concurrency`, lightweight `tool_runner`, in-place `upsert_agent` with `.bak` rollback, runtime `modules.*` toggles; verified on `kdk-hub` & `mac-m5`) |
 | P19 Track A — System Optimization & Stability | Complete (2026-12-20; Sprints 1–3: P15 test DB isolation, automated sandbox temp-dir hygiene & process memory metrics, SHA-256 `VACUUM INTO` backup/verify/restore, per-node federation circuit breaker + soak/SIGKILL crash-recovery harness, `kdk fleet status\|verify\|sync`) |
 | P17 Hub Control Plane & Fleet Ops | Complete for active scope (2026-12-20; P17.1 & P17.4 via runtime `modules.*` & MCP filtering; P17.5 Hub Node Switcher & star-topology `/api/fleet/context` + `/api/fleet/verify`; P17.6 `mixed-edition-matrix` CI; P17.2–P17.3 static 3-package builds deferred) |
@@ -1951,11 +1993,12 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P16 Video Product Promotion MVP | `Not started` / Ready (Unblocked with full P14+P15+P18+P21+P22+P23 control plane; only `roles/video/*` base roles exist today, no `video.product_promo` workflow/stages/QA/fixtures yet) |
 | P19 Track B — Multi-Tenant Governance & Scale | `Deferred` / Opt-in (`trust_mode: team` / Enterprise only) |
 
-### Remaining Undeveloped / Open Work Inventory (Audited 2026-12-21)
+### Remaining Undeveloped / Open Work Inventory (Audited 2026-12-23)
 
 | Category | Item | Scope & Codebase Status | Priority / Gate |
 |---|---|---|---|
 | **Ready to Build** | **P16 `video.product_promo@1.0.0` MVP** | 0% workflow implementation (`roles/video/{storyboarder,frame_reviewer}` exist, but input/output contracts, 8 production stages, 5 QA dimensions, fixtures & acceptance suite are unbuilt). | Queued / On hold per user direction |
+| **Deferred Operations** | **P26 Phase 2 (`P26.7` Auto-Rollout Scheduler)** | P26 Phase 1 (`DeploymentCore` + `active-release.json` + Watchdog auto-rollback) is complete and live-verified on `allen-laptop` `v0.9.2`; opt-in scheduled fleet auto-rollout remains deferred. | Deferred / Opt-in |
 | **Operational Follow-ups** | **P13.8 Live 4-VPS Prototype G Rollout** | All Linux, macOS, Windows (`windows_scheduled_task`), and container deployment adapters are implemented and security-tested; live 4-VPS Prototype G rollout remains an explicit operator action. | Ready when authorized |
 | **Operational Follow-ups** | **Remote Browser Dashboard Auth UX (P13.9 follow-up)** | Remote `/api/*` Bearer auth & tenant ACL are enforced when `allowRemote=true`, but the browser UI lacks an interactive login/token-acquisition session UX; Ops/Workflow/Agent REST also remain platform-operator-only. | Medium (only needed if exposing Dashboard beyond loopback) |
 | **Operational Follow-ups** | **P21 Bundle Signing & Offline Wheelhouse / P22 RPM Pacing** | Ed25519 `.kdkwf` bundle signature verification, offline Python wheelhouse mirrors, and per-key token-bucket RPM pacing remain optional follow-ups. | Low (optional hardening) |
@@ -1966,6 +2009,8 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-23 | P28 Complete — Role-First Progressive Disclosure, Ephemeral DAG Hook Convergence, Declarative Fallback Plans & Advisory Proposals | Implemented `P28.1`–`P28.5`: opt-in `explicit_only` on `list_agents` (MCP/REST), Agent Studio `Promote Role → Agent` + collapsible Governance `<details>`, Workflow Studio `roleId`-first binding, `runEphemeralDag` / `startEphemeralWorkflowRun` via `WorkflowPlatformHook` (with Lite/Standard Core P11.4 fallback and `excludeLegacyAgentWorkflows` MCP filter), declarative Role `fallback_plan` with `isolated_worktree` clamp, and `buildFleetReadinessAdvisoryProposals` + fail-closed `executeFleetReadinessProposal`. Also added missing `nodesFile` isolation in `tests/integration/p27-degradation.test.ts` and promoted both P28 suites into `SECURITY_TEST_FILES` (106 files). | `npm run typecheck`, `npm run build`, `module-boundaries.test.js`, `p28-role-first-and-fallback.test.js` (5/5), `p28-ephemeral-dag-and-remediation.test.js` (2/2), `p27-degradation.test.js` (6/6), full 106-file `node scripts/run-tests.mjs --security` (exit 0), `npm run test:runner` (14/14), and `git diff --check` all passed. | Live `kdk-hub` daemon restart/build and `git commit`/`push` remain explicit operator actions. |
+| 2026-12-23 | Roadmap Reconciliation (v0.9.2 / `9f00cf6`) & P28 Scoping | Reconciled top metadata, Section 2.3 baseline (`v0.7.2/568c916` → `v0.9.2/9f00cf6`, `google-vps` → `gcp-us`, multi-node `kdk-hub`/`mac-m5` sync), Section 12.1, stale P15 fixture note, and Open Work Inventory audit date; added Section 11j (**P28**: Role-First progressive disclosure, `workflow-platform-hook.ts` ephemeral DAG convergence, declarative Role `fallback_plan`, and Fleet Readiness → P13.6 Advisory Proposal linkage) plus Architecture Decision 27. | Verified against `origin/main` (`9f00cf6`), live `list_nodes`, `package.json` (`0.9.2`), and `git diff --check`. | P28 implementation (`P28.1`–`P28.5`) not yet started; `kdk-hub` daemon restart/build for P27 remains an explicit operator action. |
 | 2026-12-23 | P27.7 Authorized Acceptance — Complete with Operator-Accepted Isolated Peer Scope | Passed existing `mac-m5` deterministic `tool_runner` and local oMLX model-bound tasks; exercised real temporary Lite/Pro loopback federation with a model-less Worker, backend-offline CLI routing, fail-closed Worker pins, no-egress marker protection, non-idempotent single execution, and Workflow degradation gates. Updated P27 status, delivery order, progress table, and open-work inventory. | `mac-m5` runs `run_my00ulzk_d0797f35` and `run_my00uvsy_a24185a3` succeeded with `fulfillment=complete`; isolated model-less federation 1/1, Worker routing 5/5, and Workflow degradation 1/1 passed with 0 failures. Final typecheck, build, test-runner 14/14, deployment tests, 104-file security gate (6 expected platform skips), full default suite (the same 6 platform skips plus 1 opt-in live oMLX skip), and `git diff --check` passed. Evidence retained uncommitted under `outputs/p27-live-acceptance-20261223-185932/`. | Operator explicitly accepted isolated loopback peer evidence for closeout; no independent physical peer was registered or contacted. |
 | 2026-12-23 | P27.7 Deterministic Security Gates — Complete; Live Acceptance Pending | Promoted seven Worker-health/scheduling/P27 suites into the canonical security allowlist (104 files), made legacy `run-security-tests.mjs` delegate to that gate, added mixed model/CLI pin, local/remote stale Worker, no-egress marker, and non-idempotent single-execution coverage, and fixed stale Worker samples remaining eligible under fresh heartbeat telemetry. | Focused health/scheduling/P27/network/replay tests, `npm run typecheck`, `npm run build`, `npm run test:runner` (14/14), `npm run deploy:test`, `npm run test:security` (104 files, 5 expected platform skips, 0 failures), full `npm test` (6 expected platform/opt-in live skips, 0 failures), and `git diff --check` passed. | P27.7 remains unchecked pending separately authorized live `mac-m5` and model-less/tool-only peer acceptance; no live node was called. |
 | 2026-12-23 | P27.6 Routing Explainability & Operator UI — Complete | Added compact MCP/CLI fulfillment and selected-Worker diagnostics, bounded secret-redacted degradation reasons, bilingual Dashboard non-complete badges and safe first-five route-candidate summaries, Workflow stage Worker/fulfillment presentation, and Fleet Readiness selected-pair/requirement snapshots using existing placement contracts. | Focused Web/P15/P24/P27 tests (19/19), `npm run typecheck`, `npm run build`, `npm run test:runner`, full `npm test`, and `git diff --check` passed. | P27.7 security suite promotion and authorized live mac-m5/model-less peer acceptance remain open. |

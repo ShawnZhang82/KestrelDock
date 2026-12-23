@@ -588,6 +588,11 @@ export interface RoleDefinition {
   write_access: WriteAccess;
   /** Maximum trusted permission tier granted to this role; omitted legacy roles resolve to read. */
   permission_tier?: PermissionTier;
+  /** P28.3: Optional declarative zero-model degradation plan (overrides name-suffix heuristic). */
+  fallback_plan?: {
+    id: string;
+    fulfillment: TaskFulfillment;
+  };
   allow_nested_subagents: boolean;
   idempotent: boolean;
   max_retries: number;

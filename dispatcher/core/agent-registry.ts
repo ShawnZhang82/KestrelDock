@@ -132,6 +132,8 @@ export interface AgentRegistryRuntime {
 
 export interface AgentRegistryListOptions {
   enabledOnly?: boolean;
+  /** P28.1: When true, exclude implicit builtin_role and role_alias mappings. */
+  explicitOnly?: boolean;
 }
 
 interface AgentCatalogRecord {
@@ -347,9 +349,14 @@ export class AgentRegistry {
   }
 
   public listAgents(options: AgentRegistryListOptions = {}): AgentRegistryEntry[] {
-    const entries = Array.from(this.entries.values()).sort((a, b) => a.id.localeCompare(b.id));
-    return (options.enabledOnly ? entries.filter((entry) => entry.effective_enabled) : entries)
-      .map((entry) => this.cloneEntry(entry));
+    let entries = Array.from(this.entries.values()).sort((a, b) => a.id.localeCompare(b.id));
+    if (options.enabledOnly) {
+      entries = entries.filter((entry) => entry.effective_enabled);
+    }
+    if (options.explicitOnly) {
+      entries = entries.filter((entry) => entry.source === 'local_registry');
+    }
+    return entries.map((entry) => this.cloneEntry(entry));
   }
 
   public getAgent(id: string): AgentRegistryEntry | undefined {

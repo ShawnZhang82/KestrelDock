@@ -146,24 +146,34 @@ export function renderWorkflowsClientScript(): string {
     function collectWorkflowAgentChoices() {
       const out = [];
       const seen = new Set();
-      for (const a of (state.agentsCatalog || [])) {
-        if (a && a.id && !seen.has(a.id)) {
-          seen.add(a.id);
-          out.push({ value: a.id, label: a.id + (a.role && a.role !== a.id ? ' (' + a.role + ')' : '') });
-        }
-      }
+      // P28.1: Role-first ordering — canonical Roles come first (bind via P24.1 node.roleId)
       for (const g of ((state.groupsData && state.groupsData.groups) || [])) {
         for (const r of (g.roles || [])) {
           const rid = r.id || r.name;
-          if (rid && !seen.has(rid)) {
-            seen.add(rid);
-            out.push({ value: rid, label: rid + (r.description ? ' — ' + r.description.slice(0, 32) : '') });
+          if (rid && !seen.has('role:' + rid)) {
+            seen.add('role:' + rid);
+            out.push({
+              value: rid,
+              bindingKind: 'role',
+              label: '[Role] ' + rid + (r.description ? ' — ' + r.description.slice(0, 32) : ''),
+            });
           }
+        }
+      }
+      // Explicit custom Agents (version-pinned / canary governance) come next
+      for (const a of (state.agentsCatalog || [])) {
+        if (a && a.id && a.source === 'local_registry' && !seen.has('agent:' + a.id)) {
+          seen.add('agent:' + a.id);
+          out.push({
+            value: a.id,
+            bindingKind: 'agent',
+            label: '[Agent] ' + a.id + (a.role && a.role !== a.id ? ' (' + a.role + ')' : ''),
+          });
         }
       }
       if (!out.length) {
         for (const fallback of ['coding/scout', 'coding/reviewer', 'general/tool_runner', 'copywriting/drafter']) {
-          out.push({ value: fallback, label: fallback });
+          out.push({ value: fallback, bindingKind: 'role', label: '[Role] ' + fallback });
         }
       }
       return out;
@@ -216,12 +226,14 @@ export function renderWorkflowsClientScript(): string {
       const deps = afterStageId ? [afterStageId] : [];
       if (kind === 'agent') {
         const choices = collectWorkflowAgentChoices();
-        const firstAgent = (choices[0] && choices[0].value) || 'coding/scout';
+        const firstChoice = choices[0] || { value: 'coding/scout', bindingKind: 'role' };
         return {
           id,
           kind: 'agent',
           dependsOn: deps,
-          agentId: firstAgent,
+          ...(firstChoice.bindingKind === 'agent'
+            ? { agentId: firstChoice.value }
+            : { roleId: firstChoice.value }),
           taskPrompt: state.lang === 'zh' ? '基于输入 {{brief}} 完成当前阶段任务。' : 'Complete this stage using input {{brief}}.',
         };
       }
@@ -968,7 +980,7 @@ export function renderWorkflowsClientScript(): string {
         // Kind-specific fields
         if (activeNode.kind === 'agent') {
           const choices = collectWorkflowAgentChoices();
-          const curAgent = activeNode.agentId || activeNode.role || '';
+          const curAgent = activeNode.roleId || activeNode.agentId || activeNode.role || '';
           const agentSel = kdkEl('select', {});
           const hasCur = choices.some((c) => c.value === curAgent);
           if (curAgent && !hasCur) {
@@ -982,7 +994,14 @@ export function renderWorkflowsClientScript(): string {
           agentSel.addEventListener('change', () => {
             delete activeNode.role;
             delete activeNode.agentRequirements;
-            activeNode.agentId = agentSel.value;
+            const chosen = choices.find((c) => c.value === agentSel.value);
+            if (chosen && chosen.bindingKind === 'agent') {
+              delete activeNode.roleId;
+              activeNode.agentId = agentSel.value;
+            } else {
+              delete activeNode.agentId;
+              activeNode.roleId = agentSel.value;
+            }
             commitWorkflowDef(def, true);
           });
 

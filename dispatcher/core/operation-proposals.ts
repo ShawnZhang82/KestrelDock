@@ -401,3 +401,196 @@ export function buildRoleConcurrencyChangeProposal(input: {
   if (!validated) throw new RangeError('Generated role concurrency proposal failed validation');
   return validated;
 }
+
+/**
+ * P28.4 — Structured Advisory Proposals derived from P24/P25/P27 Fleet Readiness diagnostics.
+ *
+ * Security invariant: ONLY SHA-256-verified P24 `sync_workflow_tools` is eligible for
+ * one-click automated execution (`autoExecutableViaP24: true`). Missing Roles, worker
+ * credentials, binaries, Python environments, fonts, or offline nodes remain strictly
+ * advisory (`advisoryOnly: true`) — never mutating Worker Role permissions remotely or
+ * invoking remote `shell_exec` package installation.
+ */
+export type FleetReadinessAdvisoryActionKind =
+  | 'sync_workflow_tools'
+  | 'advisory_enable_role'
+  | 'advisory_fix_worker_credentials'
+  | 'advisory_install_host_dependency'
+  | 'advisory_check_node_health';
+
+export interface FleetReadinessAdvisoryProposalV1 {
+  schemaVersion: 1;
+  id: string;
+  generatedAt: string;
+  validUntil: string;
+  status: 'proposed';
+  source: {
+    kind: 'fleet_readiness';
+    workflowId: string;
+    version: string;
+  };
+  action: {
+    kind: FleetReadinessAdvisoryActionKind;
+    targetNodeId: string;
+    tools?: string[];
+    missingRoles?: string[];
+    workerIssues?: Array<{ worker: string; state: string; hint: string }>;
+    missingBinaries?: string[];
+    missingPythonEnvs?: string[];
+    missingFonts?: boolean;
+  };
+  risk: {
+    level: OperationProposalRiskLevel;
+    advisoryOnly: boolean;
+    autoExecutableViaP24: boolean;
+    requiresApprovalBeforeExecution: true;
+    rationaleCode: string;
+  };
+  summary: string;
+}
+
+export interface FleetReadinessNodeInput {
+  nodeId: string;
+  isLocal: boolean;
+  online: boolean;
+  syncableTools: string[];
+  missingRoles: string[];
+  workerIssues?: Array<{ worker: string; state: string; hint: string }>;
+  missingBinaries: string[];
+  missingPythonEnvs: string[];
+  missingFonts: boolean;
+}
+
+export function buildFleetReadinessAdvisoryProposals(input: {
+  workflowId: string;
+  version: string;
+  evaluatedAt: string;
+  nodes: readonly FleetReadinessNodeInput[];
+}): FleetReadinessAdvisoryProposalV1[] {
+  const generatedAt = validTimestamp(input.evaluatedAt) ? input.evaluatedAt : new Date().toISOString();
+  const validUntil = new Date(Date.parse(generatedAt) + OPERATION_PROPOSAL_TTL_MS).toISOString();
+  const proposals: FleetReadinessAdvisoryProposalV1[] = [];
+
+  for (const node of input.nodes) {
+    if (!node.online) {
+      proposals.push({
+        schemaVersion: 1,
+        id: `frp:${input.workflowId}:${node.nodeId}:offline`,
+        generatedAt,
+        validUntil,
+        status: 'proposed',
+        source: { kind: 'fleet_readiness', workflowId: input.workflowId, version: input.version },
+        action: { kind: 'advisory_check_node_health', targetNodeId: node.nodeId },
+        risk: {
+          level: 'medium',
+          advisoryOnly: true,
+          autoExecutableViaP24: false,
+          requiresApprovalBeforeExecution: true,
+          rationaleCode: 'advisory_node_offline_probe_only',
+        },
+        summary: `Node '${node.nodeId}' is offline; verify connectivity and kdk serve health.`,
+      });
+      continue;
+    }
+
+    if (node.syncableTools.length > 0 && !node.isLocal) {
+      proposals.push({
+        schemaVersion: 1,
+        id: `frp:${input.workflowId}:${node.nodeId}:sync_tools`,
+        generatedAt,
+        validUntil,
+        status: 'proposed',
+        source: { kind: 'fleet_readiness', workflowId: input.workflowId, version: input.version },
+        action: {
+          kind: 'sync_workflow_tools',
+          targetNodeId: node.nodeId,
+          tools: [...node.syncableTools],
+        },
+        risk: {
+          level: 'low',
+          advisoryOnly: false,
+          autoExecutableViaP24: true,
+          requiresApprovalBeforeExecution: true,
+          rationaleCode: 'p24_sha256_verified_tool_sync',
+        },
+        summary: `Sync ${node.syncableTools.length} SHA-256 verified custom tool(s) to '${node.nodeId}': ${node.syncableTools.join(', ')}.`,
+      });
+    }
+
+    if (node.missingRoles.length > 0) {
+      proposals.push({
+        schemaVersion: 1,
+        id: `frp:${input.workflowId}:${node.nodeId}:missing_roles`,
+        generatedAt,
+        validUntil,
+        status: 'proposed',
+        source: { kind: 'fleet_readiness', workflowId: input.workflowId, version: input.version },
+        action: {
+          kind: 'advisory_enable_role',
+          targetNodeId: node.nodeId,
+          missingRoles: [...node.missingRoles],
+        },
+        risk: {
+          level: 'high',
+          advisoryOnly: true,
+          autoExecutableViaP24: false,
+          requiresApprovalBeforeExecution: true,
+          rationaleCode: 'advisory_only_local_role_policy_locked',
+        },
+        summary: `Advisory only: enable/bind ready roles locally on '${node.nodeId}': ${node.missingRoles.join(', ')}. Remote role mutation is prohibited.`,
+      });
+    }
+
+    if (node.workerIssues && node.workerIssues.length > 0) {
+      proposals.push({
+        schemaVersion: 1,
+        id: `frp:${input.workflowId}:${node.nodeId}:worker_issues`,
+        generatedAt,
+        validUntil,
+        status: 'proposed',
+        source: { kind: 'fleet_readiness', workflowId: input.workflowId, version: input.version },
+        action: {
+          kind: 'advisory_fix_worker_credentials',
+          targetNodeId: node.nodeId,
+          workerIssues: node.workerIssues.map((w) => ({ ...w })),
+        },
+        risk: {
+          level: 'medium',
+          advisoryOnly: true,
+          autoExecutableViaP24: false,
+          requiresApprovalBeforeExecution: true,
+          rationaleCode: 'advisory_only_node_owned_credentials',
+        },
+        summary: `Advisory only: resolve worker readiness/credentials locally on '${node.nodeId}' (${node.workerIssues.map((w) => `${w.worker}:${w.state}`).join(', ')}).`,
+      });
+    }
+
+    if (node.missingBinaries.length > 0 || node.missingPythonEnvs.length > 0 || node.missingFonts) {
+      proposals.push({
+        schemaVersion: 1,
+        id: `frp:${input.workflowId}:${node.nodeId}:host_deps`,
+        generatedAt,
+        validUntil,
+        status: 'proposed',
+        source: { kind: 'fleet_readiness', workflowId: input.workflowId, version: input.version },
+        action: {
+          kind: 'advisory_install_host_dependency',
+          targetNodeId: node.nodeId,
+          missingBinaries: [...node.missingBinaries],
+          missingPythonEnvs: [...node.missingPythonEnvs],
+          missingFonts: node.missingFonts,
+        },
+        risk: {
+          level: 'high',
+          advisoryOnly: true,
+          autoExecutableViaP24: false,
+          requiresApprovalBeforeExecution: true,
+          rationaleCode: 'advisory_only_no_remote_shell_install',
+        },
+        summary: `Advisory only: install missing host dependencies out-of-band on '${node.nodeId}' (remote shell_exec installation is disabled per P26).`,
+      });
+    }
+  }
+
+  return proposals.slice(0, MAX_OPERATION_PROPOSALS);
+}

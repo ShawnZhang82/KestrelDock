@@ -12,7 +12,15 @@
  */
 import crypto, { randomUUID } from 'node:crypto';
 import type { AgentRegistry } from './agent-registry.js';
-import type { AgentWorkflowSpec } from './agent-workflow.js';
+import {
+  AgentWorkflowSpecSchema,
+  validateAgentWorkflowGraph,
+  type AgentWorkflowSpec,
+} from './agent-workflow.js';
+import {
+  buildFleetReadinessAdvisoryProposals,
+  type FleetReadinessAdvisoryProposalV1,
+} from './operation-proposals.js';
 import type {
   PersistedVerificationResultRecord,
 } from './execution-fabric-hook.js';
@@ -232,6 +240,7 @@ export interface WorkflowFleetReadinessReport {
   placement: WorkflowPlacementResolutionRecord;
   referencedCustomTools: WorkflowReferencedCustomToolInfo[];
   nodes: WorkflowNodeFleetReadinessEntry[];
+  advisoryProposals?: FleetReadinessAdvisoryProposalV1[];
   fleetSummary: {
     totalNodes: number;
     fullyReadyNodes: number;
@@ -1089,6 +1098,219 @@ export class WorkflowPlatformCoordinator {
         unavailableSoftPreferences: stageEv.unavailableSoftPreferences,
       });
     }
+
+    this.runOptionsByRunId.set(runId, options);
+    this.launchWorkflowRun(runId, options);
+    return this.deps.stateStore.getWorkflowRun(runId)!;
+  }
+
+  /**
+   * P28.2 — Ephemeral DAG convergence onto P15 via Core->Pro WorkflowPlatformHook.
+   * Translates a P11.4 AgentWorkflowSpec into an in-memory WorkflowDefinitionV1
+   * without writing to the formal workflow catalog, inheriting P27 (node, worker)
+   * stage pinning, acceptDegradedFulfillment gates, and unified run/event telemetry.
+   */
+  public async startEphemeralWorkflowRun(
+    rawLegacySpec: unknown,
+    options: WorkflowRunStartOptions & {
+      owner?: string;
+      placementScope?: WorkflowPlacementScopeRecord;
+      placementStrategy?: WorkflowPlacementStrategyRecord;
+      maxTier?: PermissionTier;
+      acceptDegradedFulfillment?: boolean;
+    } = {},
+  ): Promise<PersistedWorkflowRunRecord> {
+    const platform = this.requirePlatform();
+    const parsed = AgentWorkflowSpecSchema.safeParse(rawLegacySpec);
+    if (!parsed.success) {
+      throw new PolicyViolationError('invalid_agent_workflow', 'Agent workflow specification failed schema validation');
+    }
+    try {
+      validateAgentWorkflowGraph(parsed.data);
+    } catch (error) {
+      throw new PolicyViolationError(
+        'invalid_agent_workflow_graph',
+        error instanceof Error ? error.message : 'Invalid workflow dependency graph',
+      );
+    }
+
+    const workflowId = `eph_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const migrated = platform.migrateLegacySpec(parsed.data, {
+      workflowId,
+      owner: options.owner ?? 'ephemeral',
+      tags: ['ephemeral', 'migrated-v1'],
+      placementScope: options.placementScope ?? 'fleet_portable',
+      placementStrategy: options.placementStrategy ?? 'per_stage',
+      maxTier: options.maxTier ?? 'execute',
+    });
+    if (options.acceptDegradedFulfillment !== undefined) {
+      for (const node of migrated.nodes) {
+        if (node.kind === 'agent') {
+          node.acceptDegradedFulfillment = options.acceptDegradedFulfillment;
+        }
+      }
+    }
+
+    const validation = platform.validateDefinition(migrated);
+    if (!validation.ok) {
+      throw new PolicyViolationError(
+        'invalid_ephemeral_workflow',
+        `Ephemeral workflow validation failed: ${validation.issues.map((i) => i.code).join(', ')}`,
+      );
+    }
+
+    let candidates: readonly NodeCapabilityMatchCandidateV1[];
+    let nodePoolsByNodeId: Readonly<Record<string, readonly string[]>> | undefined;
+    if (options.placementCandidates) {
+      candidates = options.placementCandidates;
+      nodePoolsByNodeId = options.nodePoolsByNodeId;
+    } else {
+      const live = await this.deps.collectPlacementCandidates();
+      candidates = live.candidates;
+      nodePoolsByNodeId = live.nodePoolsByNodeId;
+    }
+
+    const placementResolution = platform.resolvePlacement({
+      definition: migrated,
+      candidates,
+      nodePoolsByNodeId,
+      stageRoleBindings: this.resolveStageRoleBindings(migrated),
+      nowMs: options.nowMs,
+    });
+    if (!placementResolution.ok) {
+      throw new PolicyViolationError(
+        'workflow_placement_unresolvable',
+        `Ephemeral workflow placement failed closed: ${placementResolution.issues.map((i) => i.code).join(', ')}`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const runId = `wfr_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const traceId = options.traceId ?? `tr_wf_${randomUUID().slice(0, 12)}`;
+    const definitionHash = crypto.createHash('sha256').update(JSON.stringify(migrated)).digest('hex');
+
+    const syntheticVersionRecord: PersistedWorkflowVersionRecord = {
+      schemaVersion: 1,
+      workflowId,
+      version: '0.0.0-ephemeral',
+      state: 'published',
+      active: true,
+      tenantId: options.tenantId ?? null,
+      definition: migrated,
+      definitionHash,
+      createdAt: now,
+      updatedAt: now,
+      publishedAt: now,
+    };
+
+    const stageBindings: WorkflowStageRuntimeBindingRecord[] = migrated.nodes.map((node) => {
+      if (node.kind === 'agent') {
+        const agent = node.agentId ? this.deps.agentRegistry.getAgent(node.agentId) : null;
+        const effectiveRoleId = node.roleId?.trim() || agent?.role;
+        const role = effectiveRoleId ? this.deps.roleRegistry.get(effectiveRoleId) : null;
+        const cap = role?.capability ? this.deps.capabilityBindings[role.capability] : undefined;
+        return {
+          nodeId: node.id,
+          ...(agent ? { agentId: agent.id, agentVersion: agent.version } : node.agentId ? { agentId: node.agentId } : {}),
+          ...(effectiveRoleId ? { roleBinding: effectiveRoleId } : {}),
+          ...(cap ? { modelId: cap.model_id, backendName: cap.backend } : {}),
+          ...(node.timeoutSeconds ? { parameters: { timeoutSeconds: node.timeoutSeconds } } : {}),
+        };
+      }
+      if (node.kind === 'worker_tool') {
+        return {
+          nodeId: node.id,
+          workerToolName: node.toolName,
+          workerToolVersion: '1',
+          ...(node.toolArgs ? { parameters: { ...node.toolArgs } } : {}),
+        };
+      }
+      return { nodeId: node.id };
+    });
+
+    const stageAssignments: WorkflowStageAssignmentRecord[] = migrated.nodes.map((node) => {
+      const stageEv = placementResolution.stages.find((s) => s.nodeId === node.id);
+      const assigned =
+        placementResolution.strategy === 'single_node'
+          ? (placementResolution.selectedSingleNodeId ?? stageEv?.selectedNodeId ?? this.deps.nodeFederation.localNodeId)
+          : (stageEv?.selectedNodeId ?? this.deps.nodeFederation.localNodeId);
+      return {
+        nodeId: node.id,
+        assignedNodeId: assigned,
+        ...(stageEv?.selectedWorker ? {
+          assignedWorkerRef: stageEv.selectedWorker.workerRef,
+          workerSelectionReason: stageEv.selectedWorker.selectionReason,
+        } : {}),
+        ...(stageEv?.requirementSnapshot ? { requirementSnapshot: stageEv.requirementSnapshot } : {}),
+        reason: `Ephemeral ${placementResolution.strategy} placement (${placementResolution.scope})`,
+        assignedAt: now,
+      };
+    });
+
+    const snapshot = platform.createRunSnapshot({
+      runId,
+      versionRecord: syntheticVersionRecord,
+      stageBindings,
+      placementResolution,
+      stageAssignments,
+      nowIso: now,
+    });
+
+    const initialStages: Record<string, WorkflowStageExecutionStateRecord> = {};
+    for (const node of migrated.nodes) {
+      const assigned = stageAssignments.find((a) => a.nodeId === node.id)?.assignedNodeId ?? null;
+      initialStages[node.id] = {
+        nodeId: node.id,
+        kind: node.kind,
+        status: 'pending',
+        assignedNodeId: assigned,
+        taskRunId: null,
+        childWorkflowRunId: null,
+        attempts: 0,
+        reworkCount: 0,
+        dispatchedToWorker: false,
+        output: null,
+        summary: null,
+        errorCode: null,
+        errorMessage: null,
+        artifactIds: [],
+        qualityGateResult: null,
+        approvalDecision: null,
+        startedAt: null,
+        finishedAt: null,
+      };
+    }
+
+    const inputs = options.inputs ?? {};
+    const runRecord: PersistedWorkflowRunRecord = {
+      runId,
+      workflowId,
+      pinnedVersion: syntheticVersionRecord.version,
+      tenantId: options.tenantId ?? null,
+      traceId,
+      parentRunId: options.parentRunId ?? null,
+      status: 'queued',
+      inputs: JSON.parse(JSON.stringify(inputs)) as Record<string, unknown>,
+      snapshot,
+      stages: initialStages,
+      outputs: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: now,
+      updatedAt: now,
+      finishedAt: null,
+    };
+
+    this.deps.stateStore.createWorkflowRun(runRecord);
+    this.deps.stateStore.appendWorkflowRunEvent(runId, workflowId, 'workflow_run_created', {
+      ephemeral: true,
+      pinnedVersion: syntheticVersionRecord.version,
+      definitionHash,
+      snapshotHash: snapshot.snapshotHash,
+      placementScope: snapshot.placementSnapshot.scope,
+      placementStrategy: snapshot.placementSnapshot.strategy,
+      traceId,
+    });
 
     this.runOptionsByRunId.set(runId, options);
     this.launchWorkflowRun(runId, options);
@@ -2744,6 +2966,13 @@ export class WorkflowPlatformCoordinator {
       .filter((s) => s.eligibleNodeIds.length === 0)
       .map((s) => s.nodeId);
 
+    const advisoryProposals = buildFleetReadinessAdvisoryProposals({
+      workflowId: record.workflowId,
+      version: record.version,
+      evaluatedAt: placement.evaluatedAt,
+      nodes,
+    });
+
     return {
       workflowId: record.workflowId,
       version: record.version,
@@ -2752,6 +2981,7 @@ export class WorkflowPlatformCoordinator {
       placement,
       referencedCustomTools,
       nodes,
+      advisoryProposals,
       fleetSummary: {
         totalNodes: nodes.length,
         fullyReadyNodes: nodes.filter((n) => n.totalStages > 0 && n.readyStageCount === n.totalStages).length,
@@ -2761,6 +2991,44 @@ export class WorkflowPlatformCoordinator {
         uncoveredStages,
       },
     };
+  }
+
+  /**
+   * P28.4 — Guarded executor for Fleet Readiness Advisory Proposals.
+   * Strictly permits ONLY SHA-256-verified P24 `sync_workflow_tools` execution
+   * (with post-sync capability snapshot refresh); fails closed on any attempt
+   * to remotely mutate Role permissions, credentials, or run shell_exec installs.
+   */
+  public hasPlatform(): boolean {
+    return Boolean(this.deps.workflowPlatform);
+  }
+
+  public async executeFleetReadinessProposal(
+    proposal: FleetReadinessAdvisoryProposalV1,
+    options: {
+      dryRun?: boolean;
+      tenantId?: string | null;
+      auditContext?: Partial<TaskAuditContext>;
+    } = {},
+  ) {
+    if (
+      proposal.action.kind !== 'sync_workflow_tools' ||
+      proposal.risk.advisoryOnly ||
+      !proposal.risk.autoExecutableViaP24
+    ) {
+      throw new PolicyViolationError(
+        'advisory_only_remediation_blocked',
+        `Fleet readiness proposal '${proposal.id}' (${proposal.action.kind}) is strictly advisory-only; remote role mutation or shell_exec dependency installation is prohibited.`,
+      );
+    }
+    return this.syncWorkflowToolsToNodes(proposal.source.workflowId, {
+      version: proposal.source.version,
+      targetNodes: [proposal.action.targetNodeId],
+      toolNames: proposal.action.tools,
+      dryRun: options.dryRun ?? false,
+      refreshCapabilities: true,
+      tenantId: options.tenantId ?? undefined,
+    });
   }
 
   public async syncWorkflowToolsToNodes(

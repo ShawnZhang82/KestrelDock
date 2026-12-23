@@ -1714,6 +1714,41 @@ export class KestrelDockDispatcher {
     return this.workflowCoordinator.startWorkflowRun(workflowId, options);
   }
 
+  public startEphemeralWorkflowRun(
+    rawLegacySpec: unknown,
+    options?: Parameters<WorkflowPlatformCoordinator['startEphemeralWorkflowRun']>[1],
+  ) {
+    return this.workflowCoordinator.startEphemeralWorkflowRun(rawLegacySpec, options);
+  }
+
+  /**
+   * P28.2 — Unified ephemeral DAG entry: delegates to P15 via WorkflowPlatformHook
+   * when Pro workflow_engine is active, falling back cleanly to Core P11.4 otherwise.
+   */
+  public async runEphemeralDag(
+    rawLegacySpec: unknown,
+    options: Parameters<WorkflowPlatformCoordinator['startEphemeralWorkflowRun']>[1] & {
+      auditContext?: Partial<TaskAuditContext>;
+    } = {},
+  ): Promise<
+    | { engine: 'p15_ephemeral'; run: Awaited<ReturnType<WorkflowPlatformCoordinator['startEphemeralWorkflowRun']>> }
+    | { engine: 'core_p11'; workflow: ReturnType<KestrelDockDispatcher['createAgentWorkflow']> }
+  > {
+    if (this.workflowCoordinator.hasPlatform()) {
+      const run = await this.workflowCoordinator.startEphemeralWorkflowRun(rawLegacySpec, options);
+      return { engine: 'p15_ephemeral', run };
+    }
+    const workflow = this.createAgentWorkflow(rawLegacySpec, options.auditContext);
+    return { engine: 'core_p11', workflow };
+  }
+
+  public executeFleetReadinessProposal(
+    proposal: Parameters<WorkflowPlatformCoordinator['executeFleetReadinessProposal']>[0],
+    options?: Parameters<WorkflowPlatformCoordinator['executeFleetReadinessProposal']>[1],
+  ) {
+    return this.workflowCoordinator.executeFleetReadinessProposal(proposal, options);
+  }
+
   public getWorkflowRun(runId: string, tenantId?: string) {
     return this.workflowCoordinator.getWorkflowRun(runId, tenantId);
   }
@@ -2808,7 +2843,7 @@ export class KestrelDockDispatcher {
     };
   }
 
-  public listAgents(options: { enabledOnly?: boolean } = {}): AgentRegistryEntry[] {
+  public listAgents(options: { enabledOnly?: boolean; explicitOnly?: boolean } = {}): AgentRegistryEntry[] {
     return this.agentRegistry.listAgents(options);
   }
 

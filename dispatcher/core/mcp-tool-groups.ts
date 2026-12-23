@@ -52,21 +52,33 @@ export function getMcpToolGroup(toolName: string): McpToolGroup | null {
   return MCP_TOOL_GROUP_BY_NAME[toolName] ?? null;
 }
 
+export const LEGACY_AGENT_WORKFLOW_MCP_TOOLS: readonly string[] = Object.freeze([
+  'get_agent_workflow',
+  'list_agent_workflows',
+  'wait_for_agent_workflow',
+  'resume_agent_workflow',
+  'cancel_agent_workflow',
+  'get_agent_workflow_events',
+]);
+
 export function filterMcpToolDefinitions<T extends { name: string }>(
   tools: readonly T[],
   enabledGroups?: readonly string[] | 'all',
+  options?: { excludeLegacyAgentWorkflows?: boolean },
 ): T[] {
+  const legacySet = options?.excludeLegacyAgentWorkflows ? new Set(LEGACY_AGENT_WORKFLOW_MCP_TOOLS) : null;
+  const applyLegacyFilter = (list: T[]): T[] => (legacySet ? list.filter((tool) => !legacySet.has(tool.name)) : list);
   if (!enabledGroups || enabledGroups === 'all' || enabledGroups.length === 0) {
-    return [...tools];
+    return applyLegacyFilter([...tools]);
   }
   const normalized = new Set(enabledGroups.map((g) => g.trim().toLowerCase()).filter(Boolean));
   if (normalized.size === 0 || normalized.has('all') || normalized.has('*')) {
-    return [...tools];
+    return applyLegacyFilter([...tools]);
   }
-  return tools.filter((tool) => {
+  return applyLegacyFilter(tools.filter((tool) => {
     const group = getMcpToolGroup(tool.name);
     return group !== null && normalized.has(group);
-  });
+  }));
 }
 
 export function assertMcpToolGroupCoverage(

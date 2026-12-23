@@ -11,6 +11,8 @@ export function renderAgentStudioClientScript(): string {
       versions: [],
       versionEvents: [],
       routeResult: null,
+      governanceExpanded: false,
+      showImplicitAliases: false,
       draft: {
         id: '',
         role: '',
@@ -101,7 +103,7 @@ export function renderAgentStudioClientScript(): string {
       // Left column: Custom Agent selector + Create/Edit form
       const leftCard = kdkEl('div', { class: 'cp-card' });
       const head = kdkEl('div', { class: 'cp-card-title' },
-        kdkEl('span', {}, zh ? '自定义 Agent 配置（热重载 + .bak 保护）' : 'Custom Agent Editor (Hot-Reload + .bak Safety)'),
+        kdkEl('span', {}, zh ? '自定义 Agent 配置（Role 优先 · 按需晋升）' : 'Custom Agent Editor (Role-First · Promote on Demand)'),
         kdkEl('button', {
           type: 'button',
           class: 'primary',
@@ -109,6 +111,37 @@ export function renderAgentStudioClientScript(): string {
         }, zh ? '+ 新建 Agent' : '+ New Agent'),
       );
       leftCard.appendChild(head);
+
+      // P28.1: Promote Role -> Agent quick bar
+      const promoteSel = kdkEl('select', { id: 'agPromoteRole', style: 'max-width:240px;' });
+      for (const r of (allRoles.length ? allRoles : ['general/tool_runner', 'coding/scout', 'coding/reviewer'])) {
+        promoteSel.appendChild(kdkEl('option', { value: r }, r));
+      }
+      const promoteRow = kdkEl('div', { class: 'cp-actions', style: 'margin-bottom:10px;align-items:center;' },
+        kdkEl('span', { class: 'run-id' }, zh ? '从 Role 晋升为受治理 Agent：' : 'Promote Role to Governed Agent:'),
+        promoteSel,
+        kdkEl('button', {
+          type: 'button',
+          onclick: () => {
+            const roleId = promoteSel.value || 'coding/scout';
+            const slug = roleId.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').toLowerCase() + '_managed';
+            agentStudioState.selectedId = '';
+            agentStudioState.draft = {
+              id: slug.slice(0, 48),
+              role: roleId,
+              version: '1.0.0',
+              owner: 'local',
+              enabled: true,
+              description: (zh ? '由 Role 晋升的受治理 Agent：' : 'Governed Agent promoted from role ') + roleId,
+              platforms: '',
+              architectures: '',
+            };
+            agentStudioState.banner = { kind: 'ok', text: (zh ? '已预填晋升配置，点击「保存配置」完成创建：' : 'Pre-filled promotion draft; click Save Agent to register: ') + slug };
+            renderAgentStudioPanel();
+          },
+        }, zh ? '晋升 Role → Agent' : 'Promote Role → Agent'),
+      );
+      leftCard.appendChild(promoteRow);
 
       const chipRow = kdkEl('div', { class: 'cp-chip-row', style: 'margin-bottom:12px;' });
       if (customAgents.length === 0) {
@@ -223,11 +256,21 @@ export function renderAgentStudioClientScript(): string {
       leftCard.appendChild(form);
       layout.appendChild(leftCard);
 
-      // Right column: P11.6 Version Lifecycle & Canary Rollout
-      const rightCard = kdkEl('div', { class: 'cp-card' });
-      rightCard.appendChild(kdkEl('div', { class: 'cp-card-title' },
-        kdkEl('span', {}, zh ? '版本生命周期与灰度发布' : 'Version Lifecycle & Canary Rollout'),
-      ));
+      // Right column: P28.1 Collapsible Governance Panel (P11.6 Version Lifecycle & Canary Rollout)
+      const govDetails = kdkEl('details', {
+        class: 'cp-card',
+        open: agentStudioState.governanceExpanded || agentStudioState.versions.length > 1 ? 'open' : null,
+      });
+      const govSummary = kdkEl('summary', {
+        class: 'cp-card-title',
+        style: 'cursor:pointer;list-style:none;',
+        onclick: () => { agentStudioState.governanceExpanded = !agentStudioState.governanceExpanded; },
+      },
+        kdkEl('span', {}, zh ? '治理中心：版本生命周期与灰度发布（点击展开/收起）' : 'Governance: Version Lifecycle & Canary Rollout (click to toggle)'),
+        kdkEl('span', { class: 'badge' }, String(agentStudioState.versions.length) + 'v'),
+      );
+      govDetails.appendChild(govSummary);
+      const rightCard = kdkEl('div', { style: 'margin-top:10px;' });
       if (!agentStudioState.selectedId || isBuiltin) {
         rightCard.appendChild(kdkEl('div', { class: 'empty' }, zh ? '选择一个自定义 Agent 查看历史版本、发布新版本、灰度或回滚。' : 'Select a custom Agent to manage immutable versions, canary rollout, and rollback.'));
       } else {
@@ -315,7 +358,8 @@ export function renderAgentStudioClientScript(): string {
           }, zh ? '注册新版本' : 'Register Release'),
         ));
       }
-      layout.appendChild(rightCard);
+      govDetails.appendChild(rightCard);
+      layout.appendChild(govDetails);
       container.appendChild(layout);
     }
 

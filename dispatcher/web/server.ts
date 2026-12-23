@@ -2574,6 +2574,7 @@ export class KestrelDockWebServer {
         sendJson(res, 200, {
           agents: this.dispatcher.listAgents({
             enabledOnly: url.searchParams.get('enabled_only') === 'true',
+            explicitOnly: url.searchParams.get('explicit_only') === 'true',
           }),
         });
         return;

@@ -1525,12 +1525,28 @@ export function fromLegacyAgentWorkflowSpec(
     for (const dep of node.depends_on) {
       edges.push({ from: dep, to: node.id });
     }
+    const isToolRunnerNode =
+      Boolean(node.inputs?.tool) &&
+      (node.agent_id === 'builtin:general/tool_runner' || node.agent_id === 'role:general/tool_runner');
+    if (isToolRunnerNode && node.inputs?.tool) {
+      return {
+        id: node.id,
+        kind: 'worker_tool',
+        description: node.description,
+        dependsOn: [...node.depends_on],
+        timeoutSeconds: node.timeout_seconds,
+        capabilityRequirements: node.capability_requirements,
+        toolName: node.inputs.tool,
+        toolArgs: node.inputs.tool_args ? { ...node.inputs.tool_args } : undefined,
+      };
+    }
     return {
       id: node.id,
       kind: 'agent',
       description: node.description,
       dependsOn: [...node.depends_on],
       timeoutSeconds: node.timeout_seconds,
+      capabilityRequirements: node.capability_requirements,
       agentId: node.agent_id,
       agentRequirements: node.agent_requirements,
       taskPrompt: node.task,
