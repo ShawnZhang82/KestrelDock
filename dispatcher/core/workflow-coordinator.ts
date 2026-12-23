@@ -34,6 +34,7 @@ import type {
   NodeTrustZone,
   PermissionTier,
   TaskAuditContext,
+  TaskFulfillment,
 } from './types.js';
 import type {
   PersistedWorkflowArtifactRecord,
@@ -76,6 +77,9 @@ export interface WorkflowStageRuntimeOverrideResult {
   output?: Record<string, unknown>;
   summary?: string;
   taskRunId?: string;
+  fulfillment?: TaskFulfillment;
+  degradationReason?: string;
+  fallbackPlanId?: string;
   errorCode?: string;
   errorMessage?: string;
   verificationResult?: PersistedVerificationResultRecord | null;

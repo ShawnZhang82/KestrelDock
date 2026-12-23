@@ -187,6 +187,8 @@ import type {
   RoleDefinition,
   RunAuditRecord,
   TaskAuditContext,
+  TaskExecutionMode,
+  TaskFulfillment,
   TaskInitiator,
   TaskMetrics,
   TaskRecord,
@@ -444,6 +446,10 @@ export interface TaskSummaryView {
   batch_id: string | null;
   role: string;
   status: TaskStatus;
+  fulfillment: TaskFulfillment;
+  execution_mode: TaskExecutionMode;
+  degradation_reason: string | null;
+  fallback_plan_id: string | null;
   queue_position: number | null;
   poll_after_ms: number | null;
   created_at: string;
@@ -3316,6 +3322,10 @@ export class KestrelDockDispatcher {
       }
     }
 
+    const runAudit = task.auditJson
+      ? (JSON.parse(task.auditJson) as RunAuditRecord)
+      : null;
+
     return {
       run_id: task.runId,
       node_id: 'local',
@@ -3325,6 +3335,10 @@ export class KestrelDockDispatcher {
       batch_id: task.batchId,
       role: task.role,
       status: task.status,
+      fulfillment: runAudit?.fulfillment ?? 'complete',
+      execution_mode: runAudit?.executionMode ?? 'primary',
+      degradation_reason: runAudit?.degradationReason ?? null,
+      fallback_plan_id: runAudit?.fallbackPlanId ?? null,
       queue_position:
         task.status === 'queued' ? this.scheduler.getQueuePosition(task.runId) : null,
       poll_after_ms: isTerminal ? null : this.config.dispatcher.pollHintMs,
@@ -3348,9 +3362,7 @@ export class KestrelDockDispatcher {
       metrics: task.metricsJson
         ? (JSON.parse(task.metricsJson) as TaskMetrics)
         : null,
-      audit: task.auditJson
-        ? (JSON.parse(task.auditJson) as RunAuditRecord)
-        : null,
+      audit: runAudit,
       approval_status: task.approvalStatus,
       approval_note: task.approvalNote,
       approved_at: task.approvedAt,
@@ -6828,6 +6840,10 @@ export class KestrelDockDispatcher {
             }
           : {}),
         capability: role.capability,
+        fulfillment: workerOutput.fulfillment ?? 'complete',
+        executionMode: workerOutput.fallbackPlanId ? 'degraded' : 'primary',
+        ...(workerOutput.degradationReason ? { degradationReason: workerOutput.degradationReason.slice(0, 300) } : {}),
+        ...(workerOutput.fallbackPlanId ? { fallbackPlanId: workerOutput.fallbackPlanId } : {}),
         backendName: backend?.name ?? null,
         baseModelId: capability?.model_id ?? null,
         quant: capability?.quant ?? null,
@@ -6843,6 +6859,13 @@ export class KestrelDockDispatcher {
         isDirty: workspace.isDirty,
         l1PrefixHash: prefixPreview.l1Hash,
       };
+
+      this.stateStore.appendEvent(runId, 'worker_fulfillment', {
+        fulfillment: audit.fulfillment,
+        executionMode: audit.executionMode,
+        degradationReason: audit.degradationReason ?? null,
+        fallbackPlanId: audit.fallbackPlanId ?? null,
+      });
 
       if (postOutcome && !postOutcome.ok) {
         const validateMs = Date.now() - validateStart;
