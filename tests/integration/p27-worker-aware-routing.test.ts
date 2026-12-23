@@ -167,4 +167,74 @@ describe('P27.3 worker-aware automatic dispatch', () => {
       /no node satisfies|no_eligible|worker/i,
     );
   });
+
+  it('P27.7 never invokes an egress-only CLI when the task is local_only', async () => {
+    await setup();
+    await dispatcher!.init();
+    const egressMarker = path.join(tmpDir, 'egress-invoked');
+    const egressScript = path.join(tmpDir, 'egress-cli.mjs');
+    await fsp.writeFile(
+      egressScript,
+      "import fs from 'node:fs'; fs.appendFileSync(process.argv[2], 'invoked\\n'); console.log(JSON.stringify({ summary: 'egress executed', sections: [], notes: [] }));\n",
+      'utf8',
+    );
+    await dispatcher!.workerRegistry.saveWorker({
+      id: 'egress_cli', title: 'P27 Egress CLI', command: process.execPath,
+      args: [egressScript, egressMarker], network_policy: 'allow_egress', fallback_to_builtin: false,
+    });
+    await dispatcher!.roleManager.saveRole({
+      group: 'p27', name: 'egress_only', adapter: 'generic_agent', capability: 'coding_deep',
+      data_policy: 'cloud_allowed', allowed_workers: ['builtin:generic_agent', 'egress_cli'],
+      default_worker: 'builtin:generic_agent', tools: [], soulContent: '# P27 egress isolation',
+    });
+    dispatcher!.reloadRegistry();
+
+    const result = await dispatcher!.dispatchTask({
+      role: 'p27/egress_only', task: 'Keep this task local',
+      constraints: { network_scope: 'local_only' }, inputs: { workspace: tmpDir }, wait_seconds: 10,
+    });
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.fulfillment, 'context_only');
+    assert.notEqual(result.audit?.resolvedWorkerRef, 'egress_cli');
+    assert.equal(await fsp.readFile(egressMarker, 'utf8').catch(() => null), null);
+    const events = store.getEvents(result.run_id, 200);
+    assert.equal(events.some((event) => event.eventType === 'worker_fallback'
+      && event.payload['from'] === 'cli_worker:egress_cli'), false);
+  });
+
+  it('P27.7 executes a failing non-idempotent CLI exactly once without alternate fallback', async () => {
+    await setup();
+    await dispatcher!.init();
+    const invocationMarker = path.join(tmpDir, 'non-idempotent-invocations');
+    const failingScript = path.join(tmpDir, 'non-idempotent-cli.mjs');
+    await fsp.writeFile(
+      failingScript,
+      "import fs from 'node:fs'; fs.appendFileSync(process.argv[2], 'attempt\\n'); console.error('HTTP 429 Rate limit exceeded'); process.exit(1);\n",
+      'utf8',
+    );
+    await dispatcher!.workerRegistry.saveWorker({
+      id: 'non_idempotent_cli', title: 'P27 Non-idempotent CLI', command: process.execPath,
+      args: [failingScript, invocationMarker], network_policy: 'local_only', fallback_on_error: true,
+    });
+    await dispatcher!.roleManager.saveRole({
+      group: 'p27', name: 'non_idempotent', adapter: 'cli_worker', worker_id: 'non_idempotent_cli',
+      capability: null, data_policy: 'cloud_allowed', allowed_workers: ['non_idempotent_cli', 'builtin:generic_agent'],
+      default_worker: 'non_idempotent_cli', idempotent: false, max_retries: 3, tools: [],
+      soulContent: '# P27 non-idempotent replay guard',
+    });
+    dispatcher!.reloadRegistry();
+
+    const result = await dispatcher!.dispatchTask({
+      role: 'p27/non_idempotent', task: 'Execute at most once', inputs: { workspace: tmpDir }, wait_seconds: 10,
+    });
+    assert.equal(result.status, 'failed');
+    const invocations = (await fsp.readFile(invocationMarker, 'utf8')).trim().split('\n');
+    assert.deepEqual(invocations, ['attempt']);
+    const events = store.getEvents(result.run_id, 200);
+    assert.ok(events.some((event) => event.eventType === 'route_worker_selected'
+      && event.payload['workerRef'] === 'non_idempotent_cli'));
+    assert.ok(events.some((event) => event.eventType === 'worker_fallback_skipped'
+      && event.payload['reason'] === 'non_idempotent_role'));
+    assert.equal(events.some((event) => event.eventType === 'worker_fallback'), false);
+  });
 });
