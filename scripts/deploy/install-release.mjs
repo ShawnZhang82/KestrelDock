@@ -120,7 +120,19 @@ function acquireDeployLock(lockDir) {
   if (isProcessAlive(holderPid)) {
     throw new Error(`Another deployment is already in progress (lock holder PID ${holderPid})`);
   }
-  fs.rmSync(lockDir, { recursive: true, force: true });
+  const staleClaimDir = `${lockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 10)}`;
+  let claimed = false;
+  try {
+    fs.renameSync(lockDir, staleClaimDir);
+    claimed = true;
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      throw new Error('Another deployment is already in progress (stale lock could not be reclaimed)');
+    }
+  }
+  if (claimed) {
+    fs.rmSync(staleClaimDir, { recursive: true, force: true });
+  }
   try {
     create();
   } catch (error) {

@@ -214,7 +214,7 @@ test('service preflight rejects inactive services with an occupied port and fail
 });
 
 
-test('reclaims a stale deployment lock left by a dead process', async (t) => {
+test('reclaims a stale deployment lock left by a dead process without leaving stale claim dirs', async (t) => {
   const f = fixture(t);
   const root = path.join(f.base, 'node');
   fs.mkdirSync(path.join(root, '.deploy.lock'), { recursive: true });
@@ -222,6 +222,8 @@ test('reclaims a stale deployment lock left by a dead process', async (t) => {
   const result = await installRelease({ ...f, rootDir: root, restartService: async () => {}, healthCheck: async () => true });
   assert.equal(result.ok, true);
   assert.equal(fs.existsSync(path.join(root, '.deploy.lock')), false);
+  const leftovers = fs.readdirSync(root).filter((name) => name.startsWith('.deploy.lock.stale.'));
+  assert.deepEqual(leftovers, []);
 });
 
 test('rejects an unverifiable legacy deployment lock without deleting it', async (t) => {

@@ -812,4 +812,37 @@ describe('Release upgrade target and cross-platform regressions', () => {
     assert.ok(linux);
     assert.match(linux.args.join(' '), /systemctl --user restart/);
   });
+
+  it('keeps default previewUpgrade resilient to GitHub errors while failing closed on explicit targetTag or startUpgrade', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-preview-err-'));
+    try {
+      const manager = new ReleaseUpgradeManager({
+        projectRoot: PROJECT_ROOT,
+        nodesFilePath: path.join(dir, 'nodes.yaml'),
+        userDataDir: dir,
+        listRegisteredNodes: () => [],
+        probeAllNodes: async () => [],
+        createBackup: async (outDir) => ({ backupDir: outDir }),
+        fetchImpl: (async () => new Response('rate limited', { status: 403 })) as typeof globalThis.fetch,
+      });
+
+      // Default preview without explicit targetTag still returns plan with release.error
+      const plan = await manager.previewUpgrade({ scope: 'all', forceRefresh: true });
+      assert.match(plan.release.error ?? '', /HTTP 403/);
+
+      // Explicit targetTag fails closed in previewUpgrade
+      await assert.rejects(
+        () => manager.previewUpgrade({ scope: 'all', targetTag: 'v0.9.9', forceRefresh: true }),
+        /Cannot resolve target release: GitHub API returned HTTP 403/,
+      );
+
+      // Actual startUpgrade fails closed even without explicit targetTag
+      await assert.rejects(
+        () => manager.startUpgrade({ scope: 'all', confirm: true }),
+        /Cannot resolve target release: GitHub API returned HTTP 403/,
+      );
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -721,7 +721,7 @@ export class ReleaseUpgradeManager {
       this.checkTargetRelease(options.targetTag, { forceRefresh: options.forceRefresh !== false }),
       this.deps.probeAllNodes({ forceRefresh: true, enabledOnly: false }),
     ]);
-    if (release.error) {
+    if (release.error && options.targetTag) {
       throw new Error(`Cannot resolve target release: ${release.error}`);
     }
     return buildOnlineUpgradePlan({
@@ -768,6 +768,9 @@ export class ReleaseUpgradeManager {
         force: options.force,
         forceRefresh: true,
       });
+      if (plan.release.error) {
+        throw new Error(`Cannot resolve target release: ${plan.release.error}`);
+      }
       const scope = plan.scope;
       const targetTag = plan.target_tag;
       if (!targetTag || !RELEASE_TAG_RE.test(targetTag)) {
