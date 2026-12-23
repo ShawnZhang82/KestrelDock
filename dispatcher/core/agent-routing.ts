@@ -11,6 +11,8 @@ export const AgentRoutingRequirementsSchema = z.object({
   backend: z.string().regex(NAME_RE).optional(),
   model_id: z.string().regex(NAME_RE).optional(),
   min_context_tokens: z.number().int().safe().min(1).max(1_000_000).optional(),
+  min_output_tokens: z.number().int().safe().min(1).max(1_000_000).optional(),
+  requires_vision: z.boolean().optional(),
   allow_partial: z.boolean().default(false),
   verify: z.boolean().default(false),
 }).strict();
@@ -157,6 +159,30 @@ export function assessAgentCandidate(
       reasons.push('context_window_not_measured');
     } else {
       matched.push(`context_tokens:${requirements.min_context_tokens}`);
+    }
+  }
+
+  if (requirements.min_output_tokens !== undefined) {
+    const declaredLimit = profile.declared.backend?.max_output_tokens;
+    if (declaredLimit === undefined || declaredLimit < requirements.min_output_tokens) {
+      missing.push(`output_tokens:${requirements.min_output_tokens}`);
+      reasons.push('output_limit_below_requirement');
+    } else {
+      matched.push(`output_tokens:${requirements.min_output_tokens}`);
+    }
+  }
+
+  if (requirements.requires_vision) {
+    if (!profile.declared.backend || profile.declared.backend.supports_vision !== true) {
+      missing.push('vision');
+      reasons.push('vision_capability_not_declared');
+    } else if (profile.verified.backend.status === 'verified' && profile.verified.backend.model_available === true) {
+      matched.push('vision');
+    } else {
+      missing.push('vision');
+      reasons.push(profile.verified.backend.status === 'unavailable'
+        ? profile.verified.backend.reason_code ?? 'vision_backend_unavailable'
+        : 'vision_capability_not_verified');
     }
   }
 

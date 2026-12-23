@@ -8,6 +8,7 @@ import type {
   ComputeNodeConfig,
   NodeFederationInfo,
   NodeResourceProfile,
+  NodeRoleWorkerReadiness,
   NodeWorkerHealthProfile,
   RoleDefinition,
 } from '../../dispatcher/core/types.js';
@@ -457,4 +458,74 @@ test('P27.2 bounds candidate evidence without losing the selected winner', async
     decision.candidates.slice(1).map((candidate) => candidate.nodeId),
     decision.candidates.slice(1).map((candidate) => candidate.nodeId).sort(),
   );
+});
+
+
+function scoringHealth(worker: NodeRoleWorkerReadiness): NodeWorkerHealthProfile {
+  const health = workerHealth('ready');
+  health.role_readiness[0] = {
+    ...health.role_readiness[0]!,
+    state: 'ready', reason_code: 'worker_ready',
+    allowed_workers: [worker.worker_ref], default_worker: worker.worker_ref,
+    workers: [worker],
+  };
+  return health;
+}
+
+const localModelWorker: NodeRoleWorkerReadiness = {
+  worker_ref: 'builtin:generic_agent', adapter: 'generic_agent', worker_id: null,
+  state: 'ready', reason_code: 'bound_backend_ready', backend: 'primary', model_id: 'local-model',
+  effective_network_policy: 'local_only', requires_backend: true,
+};
+const independentCliWorker: NodeRoleWorkerReadiness = {
+  worker_ref: 'local_cli', adapter: 'cli_worker', worker_id: 'local_cli',
+  state: 'ready', reason_code: 'worker_ready', backend: 'primary', model_id: null,
+  effective_network_policy: 'local_only', requires_backend: false,
+};
+
+function scoringManager(options: { modelCores?: number } = {}) {
+  const cliNode = makeNode('cli-node');
+  const modelNode = makeNode('model-node');
+  return federation([
+    {
+      node: cliNode, online: true,
+      info: { ...makeInfo('cli-node', profile({ cores: 8 })), worker_health: scoringHealth(independentCliWorker) },
+      health: { state: 'ready', heartbeat_state: 'fresh' },
+    },
+    {
+      node: modelNode, online: true,
+      info: { ...makeInfo('model-node', profile({ cores: options.modelCores ?? 8 })), worker_health: scoringHealth(localModelWorker) },
+      health: { state: 'ready', heartbeat_state: 'fresh' },
+    },
+  ]);
+}
+
+test('P27.4 prefers an eligible local model over an independent CLI at equal load', async () => {
+  const modelRole = { ...role, adapter: 'generic_agent', capability: 'coding' } as unknown as RoleDefinition;
+  const decision = await NodeFederationManager.prototype.selectBestNodeForRole.call(scoringManager(), {
+    role: modelRole,
+    localStats: { ...baseLocalStats, pressureLevel: 'critical' },
+  });
+  assert.equal(decision.target, 'model-node');
+  assert.equal(decision.selectedWorker?.workerRef, 'builtin:generic_agent');
+  const modelEvidence = decision.candidates.find((candidate) => candidate.nodeId === 'model-node');
+  const cliEvidence = decision.candidates.find((candidate) => candidate.nodeId === 'cli-node');
+  assert.equal((modelEvidence?.score ?? 0) - (cliEvidence?.score ?? 0), 20);
+});
+
+test('P27.4 local model bonus does not override explicit pins or resource eligibility', async () => {
+  const modelRole = { ...role, adapter: 'generic_agent', capability: 'coding' } as unknown as RoleDefinition;
+  const explicit = await NodeFederationManager.prototype.selectBestNodeForRole.call(scoringManager(), {
+    role: modelRole,
+    localStats: { ...baseLocalStats, pressureLevel: 'critical' },
+    workerPreference: { workerRef: 'local_cli', selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any' },
+  });
+  assert.equal(explicit.target, 'cli-node');
+
+  const resource = await NodeFederationManager.prototype.selectBestNodeForRole.call(scoringManager({ modelCores: 2 }), {
+    role: modelRole,
+    localStats: { ...baseLocalStats, pressureLevel: 'critical' },
+    resourceRequirements: { minimum_cpu_cores: 4 },
+  });
+  assert.equal(resource.target, 'cli-node');
 });

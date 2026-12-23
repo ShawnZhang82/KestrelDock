@@ -283,6 +283,7 @@ export interface CapabilityBinding {
   thinking_budget?: number;
   max_context_tokens: number;
   max_output_tokens: number;
+  supports_vision?: boolean;
   fallbacks?: CapabilityFallbackTarget[];
 }
 

@@ -6,6 +6,8 @@ import {
   assessAgentCandidate,
   planAgentRoute,
 } from '../../dispatcher/core/agent-routing.js';
+import { mergeBackendsAndBindings, UserBackendsFileSchema } from '../../dispatcher/core/backend-store.js';
+import type { CapabilityBinding } from '../../dispatcher/core/types.js';
 
 type ProfilePatch = Omit<Partial<AgentCapabilityProfile>, 'agent' | 'role' | 'declared' | 'verified'> & {
   agent?: Partial<AgentCapabilityProfile['agent']>;
@@ -191,5 +193,70 @@ describe('P11.3 explainable Agent routing', () => {
     const plan = planAgentRoute([], req());
     assert.equal(plan.status, 'unavailable');
     assert.equal(plan.selected_agent_id, null);
+  });
+});
+
+
+describe('P27.4 output and vision capability requirements', () => {
+  const backend = {
+    capability_id: 'cap_a', backend: 'local', model_id: 'model-a', quant: null,
+    reasoning_mode: 'off' as const, thinking_budget: null, max_context_tokens: 32768, max_output_tokens: 4096,
+  };
+  const verifiedBackend = {
+    status: 'verified' as const, health_ok: true, model_available: true, latency_ms: 2, reason_code: null, evidence: 'backend_health_check' as const,
+  };
+
+  it('preserves supports_vision through user binding schema and merge', () => {
+    const baseBinding: CapabilityBinding = {
+      capability: 'vision_inspect', backend: 'local', model_id: 'model-a', adapter: null,
+      reasoning_mode: 'off', max_context_tokens: 32768, max_output_tokens: 4096, supports_vision: true,
+    };
+    const userFile = UserBackendsFileSchema.parse({
+      backends: {
+        local: { base_url: 'http://127.0.0.1:8000/v1', is_local: true },
+      },
+      capability_bindings: {
+        vision_inspect: { backend: 'local', model_id: 'model-a', supports_vision: false },
+      },
+    });
+    const merged = mergeBackendsAndBindings({
+      baseProfileBackends: {},
+      baseProfileBindings: { vision_inspect: baseBinding },
+      userFile,
+    });
+    assert.equal(merged.capabilityBindings['vision_inspect']?.supports_vision, false);
+  });
+
+  it('rejects insufficient declared output tokens', () => {
+    const candidate = profile({
+      declared: { backend: { ...backend, max_output_tokens: 1024 } },
+      verified: { backend: verifiedBackend },
+    });
+    const match = assessAgentCandidate(candidate, req({ min_output_tokens: 2048 }));
+    assert.equal(match.status, 'unavailable');
+    assert.ok(match.reasons.includes('output_limit_below_requirement'));
+    const capable = profile({ declared: { backend }, verified: { backend: verifiedBackend } });
+    assert.equal(assessAgentCandidate(capable, req({ min_output_tokens: 2048 })).status, 'exact');
+  });
+
+  it('fails closed for explicit vision unless support is declared and verified', () => {
+    const capable = profile({
+      declared: { backend: { ...backend, supports_vision: true } },
+      verified: { backend: verifiedBackend },
+    });
+    assert.equal(assessAgentCandidate(capable, req({ requires_vision: true })).status, 'exact');
+
+    const unsupported = profile({
+      declared: { backend: { ...backend, supports_vision: false } },
+      verified: { backend: verifiedBackend },
+    });
+    assert.equal(assessAgentCandidate(unsupported, req({ requires_vision: true })).status, 'unavailable');
+
+    const unknown = profile({ declared: { backend }, verified: { backend: verifiedBackend } });
+    const unknownMatch = assessAgentCandidate(unknown, req({ requires_vision: true }));
+    assert.equal(unknownMatch.status, 'unavailable');
+    assert.ok(unknownMatch.reasons.includes('vision_capability_not_declared'));
+
+    assert.equal(assessAgentCandidate(unknown, req()).status, 'exact');
   });
 });

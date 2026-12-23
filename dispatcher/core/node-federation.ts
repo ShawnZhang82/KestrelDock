@@ -656,6 +656,21 @@ function evaluateRoleWorkerReadiness(
   return evaluateRoleWorkerCandidate({ profile, role, preference, legacyBackendReady });
 }
 
+export const LOCAL_MODEL_WORKER_SCORE_BONUS = 20;
+
+function localModelWorkerBonus(
+  profile: NodeWorkerHealthProfile | null | undefined,
+  selectedWorker: SelectedRoleWorker | undefined,
+): number {
+  if (!selectedWorker) return 0;
+  const worker = profile?.role_readiness
+    .flatMap((role) => role.workers ?? [])
+    .find((candidate) => candidate.worker_ref === selectedWorker.workerRef);
+  return worker?.requires_backend && worker.effective_network_policy === 'local_only'
+    ? LOCAL_MODEL_WORKER_SCORE_BONUS
+    : 0;
+}
+
 function routeEvidenceState(sampledAt: string | undefined): NodeWorkerRouteCandidateEvidence['evidenceState'] {
   if (!sampledAt) return 'missing';
   const timestamp = Date.parse(sampledAt);
@@ -1766,7 +1781,8 @@ export class NodeFederationManager {
         effectiveLocalQueued * 5 +
         10 +
         localStorage.scoreAdjustment +
-        localResource.scoreAdjustment
+        localResource.scoreAdjustment +
+        localModelWorkerBonus(localStats.workerHealth, localRoleReadiness.selectedWorker)
       : -1000;
 
     const probes = await this.probeAllNodes({ enabledOnly: true });
@@ -1898,7 +1914,8 @@ export class NodeFederationManager {
         effectivePeerQueued * 5 +
         p.node.priority * 2 +
         storage.scoreAdjustment +
-        resource.scoreAdjustment;
+        resource.scoreAdjustment +
+        localModelWorkerBonus(info.worker_health, selectedWorker);
       candidateEvidence.push({
         nodeId: p.node.id,
         eligible: true,

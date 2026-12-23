@@ -142,6 +142,7 @@ export const UserCapabilityBindingSchema = z.object({
   thinking_budget: z.number().int().positive().optional(),
   max_context_tokens: z.number().int().positive().default(32768),
   max_output_tokens: z.number().int().positive().default(8192),
+  supports_vision: z.boolean().optional(),
   fallbacks: z.array(UserCapabilityFallbackSchema).max(16).optional(),
 });
 
@@ -458,6 +459,9 @@ export function mergeBackendsAndBindings(params: {
       thinking_budget: binding.thinking_budget ?? base?.thinking_budget,
       max_context_tokens: binding.max_context_tokens ?? base?.max_context_tokens ?? 32768,
       max_output_tokens: binding.max_output_tokens ?? base?.max_output_tokens ?? 8192,
+      ...((binding.supports_vision ?? base?.supports_vision) !== undefined
+        ? { supports_vision: binding.supports_vision ?? base?.supports_vision }
+        : {}),
       ...(fallbacks ? { fallbacks } : {}),
     };
   }
