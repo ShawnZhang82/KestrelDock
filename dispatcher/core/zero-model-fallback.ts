@@ -11,6 +11,7 @@ import {
   type XlsxSheetSpec,
 } from '../adapters/office-ooxml.js';
 import type { StateStore } from './state-store.js';
+import { resolveRoleFallbackPlan } from './role-fallback-plans.js';
 import type {
   ArtifactEntry,
   WorkerExecutionContext,
@@ -392,6 +393,19 @@ function buildSchemaCompatibleFallbackResult(
         })),
         gaps: notes,
       };
+    case 'WriterResult':
+      return {
+        summary,
+        changed_files: [],
+        verification: {
+          patch_scope_ok: true,
+          lint_and_test_ok: false,
+          notes: 'Context-only fallback: no implementation or project verification was performed.',
+        },
+        patch_artifact: null,
+        approval_status: 'pending_approval',
+        notes,
+      };
     case 'TesterResult':
       return {
         passed: false,
@@ -462,6 +476,19 @@ export async function runZeroModelFallback(
     ctx.role.name === 'doc_assistant' ||
     ctx.role.name === 'gworkspace_assistant';
   const canXlsx = ctx.role.tools.includes('office_create_xlsx') || ctx.role.name === 'sheet_analyst';
+  const officeKind = canPptx ? 'pptx' as const : canDocx ? 'docx' as const : canXlsx ? 'xlsx' as const : null;
+  const hasStructuredInput = canPptx
+    ? Array.isArray(payload['slides'])
+    : canDocx
+      ? Array.isArray(payload['sections'])
+      : canXlsx
+        ? Array.isArray(payload['sheets'])
+        : false;
+  const fallbackPlan = resolveRoleFallbackPlan({
+    roleId: ctx.role.id,
+    officeKind,
+    hasStructuredInput,
+  });
 
   let summary = '';
   const sections: Array<{ title: string; content: string }> = [];
@@ -621,6 +648,9 @@ export async function runZeroModelFallback(
       toolCalls: artifacts.length,
       modelCalls: 0,
     },
+    fulfillment: fallbackPlan.fulfillment,
+    degradationReason: originalError,
+    fallbackPlanId: fallbackPlan.id,
     sandboxed: false,
     sandboxType: 'zero_model_fallback',
   };

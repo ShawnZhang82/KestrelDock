@@ -6694,7 +6694,6 @@ export class KestrelDockDispatcher {
         // against a dead local inference server when zero-model fallback can respond immediately.
         if (
           effectiveAdapterName === 'pi_worker' &&
-          role.write_access !== 'isolated_worktree' &&
           backend
         ) {
           const preHealth = await backend.healthCheck(signal);
@@ -6717,7 +6716,6 @@ export class KestrelDockDispatcher {
         // (for read-only analysis roles) instead of dead-ending on `worker_error: fetch failed`.
         const canTryZeroModelFallback =
           effectiveAdapterName !== 'tool_worker' &&
-          role.write_access !== 'isolated_worktree' &&
           !signal.aborted &&
           !(execErr instanceof PolicyViolationError) &&
           isBackendUnavailableError(execErr);
