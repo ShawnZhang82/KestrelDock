@@ -2,6 +2,7 @@
 runs/
 workspaces/
 .worktrees/
+qa/autumn/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
