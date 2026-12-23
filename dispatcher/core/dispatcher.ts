@@ -35,7 +35,7 @@ import {
   type AgentWorkflowSpec,
 } from './agent-workflow.js';
 import { configureDefaultLogRotation } from './log-manager.js';
-import { redactSensitiveJson } from './secret-hygiene.js';
+import { redactSensitiveJson, redactSensitiveText } from './secret-hygiene.js';
 import { LifecycleManager } from './lifecycle-manager.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
@@ -6840,7 +6840,7 @@ export class KestrelDockDispatcher {
         capability: role.capability,
         fulfillment: workerOutput.fulfillment ?? 'complete',
         executionMode: workerOutput.fallbackPlanId ? 'degraded' : 'primary',
-        ...(workerOutput.degradationReason ? { degradationReason: workerOutput.degradationReason.slice(0, 300) } : {}),
+        ...(workerOutput.degradationReason ? { degradationReason: redactSensitiveText(workerOutput.degradationReason).slice(0, 300) } : {}),
         ...(workerOutput.fallbackPlanId ? { fallbackPlanId: workerOutput.fallbackPlanId } : {}),
         backendName: backend?.name ?? null,
         baseModelId: capability?.model_id ?? null,

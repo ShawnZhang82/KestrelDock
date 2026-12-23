@@ -12,6 +12,7 @@ import {
 } from '../adapters/office-ooxml.js';
 import type { StateStore } from './state-store.js';
 import { resolveRoleFallbackPlan } from './role-fallback-plans.js';
+import { redactSensitiveText } from './secret-hygiene.js';
 import type {
   ArtifactEntry,
   WorkerExecutionContext,
@@ -452,6 +453,7 @@ export async function runZeroModelFallback(
   originalError: string,
 ): Promise<WorkerExecutionOutput> {
   const start = Date.now();
+  originalError = redactSensitiveText(originalError).slice(0, 300);
   const zh = hasCjk(ctx.request.task);
   const topic = extractTopicFromTask(ctx.request.task);
   const preLines = extractSourceExcerptLines(ctx.prePipelineSummaryText);

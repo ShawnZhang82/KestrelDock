@@ -18,9 +18,9 @@ function offlineBackend(): InferenceBackend {
     capabilities: { continuous_batching: true, prefix_cache: 'none', dynamic_lora: false, native_grammar: false },
     healthCheck: async () => ({
       ok: false, backend: 'local_primary', driver: 'omlx_openai', baseUrl: 'http://127.0.0.1:19999/v1',
-      latencyMs: 1, models: [], error: 'fetch failed',
+      latencyMs: 1, models: [], error: 'fetch failed with token sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234',
     }),
-    chatCompletion: async () => { throw new Error('fetch failed'); },
+    chatCompletion: async () => { throw new Error('fetch failed with token sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234'); },
   };
 }
 
@@ -36,7 +36,7 @@ describe('P27.5 task fulfillment persistence', () => {
     process.env['KESTRELDOCK_PI_BIN'] = path.join(tmpDir, 'missing-pi');
     dispatcher = null;
     const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
-    store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    store = new StateStore(path.join(tmpDir, 'runs', 'state.sqlite'), path.join(tmpDir, 'runs'));
     dispatcher = new KestrelDockDispatcher({ projectRoot: PROJECT_ROOT }, {
       config: {
         ...baseCfg,
@@ -48,7 +48,7 @@ describe('P27.5 task fulfillment persistence', () => {
           userRolesDir: path.join(tmpDir, 'roles'),
           workersFile: path.join(tmpDir, 'workers.yaml'),
           mcpServersFile: path.join(tmpDir, 'mcp.yaml'),
-          sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          sqliteDb: path.join(tmpDir, 'runs', 'state.sqlite'),
         },
         security: { ...baseCfg.security, allowedWorkspaces: [tmpDir] },
       },
@@ -86,6 +86,12 @@ describe('P27.5 task fulfillment persistence', () => {
     assert.equal(result.execution_mode, 'primary');
     assert.equal(result.degradation_reason, null);
     assert.equal(result.fallback_plan_id, null);
+    const cliEntry = path.resolve(process.cwd(), 'dist', 'dispatcher', 'cli', 'index.js');
+    const output = execFileSync(process.execPath, [cliEntry, 'tasks'], {
+      env: { ...process.env, HOME: tmpDir, KESTRELDOCK_DATA_DIR: tmpDir },
+      encoding: 'utf8',
+    });
+    assert.match(output, /complete/);
   });
 
   it('round-trips degraded fulfillment through existing audit_json', async () => {
@@ -144,6 +150,8 @@ describe('P27.5 task fulfillment persistence', () => {
     assert.equal(result.status, 'succeeded');
     assert.equal(result.fulfillment, 'context_only');
     assert.equal(result.fallback_plan_id, 'analysis.local_context@1.0.0');
+    assert.equal(result.degradation_reason?.includes('sk-proj-1234567890'), false);
+    assert.equal(JSON.stringify(store.getEvents(result.run_id, 200)).includes('sk-proj-1234567890'), false);
     assert.ok(result.artifacts.some((artifact) => artifact.name === 'zero-model-context.md'));
   });
 

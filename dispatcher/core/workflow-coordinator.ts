@@ -2066,7 +2066,9 @@ export class WorkflowPlatformCoordinator {
         stageId: node.id,
         fulfillment: outcome.fulfillment,
         fallbackPlanId: outcome.fallbackPlanId ?? null,
-        degradationReason: outcome.degradationReason ?? null,
+        degradationReason: outcome.degradationReason
+          ? redactSensitiveText(outcome.degradationReason).slice(0, 300)
+          : null,
         accepted: node.acceptDegradedFulfillment === true,
       });
     }

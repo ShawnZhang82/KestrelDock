@@ -114,6 +114,20 @@ export function compactTaskView(view: Record<string, unknown>): Record<string, u
     ...(view['batch_id'] ? { batch_id: view['batch_id'] } : {}),
     role: view['role'],
     status: view['status'],
+    fulfillment: view['fulfillment'],
+    execution_mode: view['execution_mode'],
+    degradation_reason: view['degradation_reason'],
+    fallback_plan_id: view['fallback_plan_id'],
+    ...((view['audit'] && typeof view['audit'] === 'object'
+      && typeof (view['audit'] as Record<string, unknown>)['resolvedWorkerRef'] === 'string')
+      ? {
+          worker: {
+            workerRef: (view['audit'] as Record<string, unknown>)['resolvedWorkerRef'],
+            workerId: (view['audit'] as Record<string, unknown>)['resolvedWorkerId'] ?? null,
+            selectionReason: (view['audit'] as Record<string, unknown>)['workerSelectionReason'] ?? null,
+          },
+        }
+      : {}),
     ...(view['queue_position'] != null ? { queue_position: view['queue_position'] } : {}),
     ...(view['poll_after_ms'] != null ? { poll_after_ms: view['poll_after_ms'] } : {}),
     summary: view['summary'],
