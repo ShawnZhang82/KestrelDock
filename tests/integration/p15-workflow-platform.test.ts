@@ -740,4 +740,56 @@ describe('P15 Workflow Platform Core end-to-end integration', () => {
     assert.equal(legacyDone.status, 'succeeded');
     assert.equal(legacyDone.snapshot.placementSnapshot.stageAssignments[0]?.assignedWorkerRef, undefined);
   });
+
+  it('P27.5 gates degraded Workflow fulfillment unless explicitly accepted', async () => {
+    harness = await createWorkflowTestHarness();
+    const d = harness.dispatcher;
+    const candidate = makeSyntheticCapabilityCandidate({ nodeId: d.nodeFederation.localNodeId });
+    const rejectedDef = makeBaseDefinition({ workflowId: 'p27.degraded_rejected' });
+    harness.publishWorkflow(rejectedDef, '1.0.0');
+    const rejectedRun = await d.startWorkflowRun('p27.degraded_rejected', {
+      inputs: { brief: 'degraded' },
+      placementCandidates: [candidate],
+      stageExecutorOverride: async () => ({
+        status: 'succeeded', fulfillment: 'partial', fallbackPlanId: 'analysis.local_context@1.0.0',
+        output: { fulfillment: 'partial', value: 'context' },
+      }),
+    });
+    const rejected = await d.waitForWorkflowRun(rejectedRun.runId, 10);
+    assert.equal(rejected?.status, 'failed');
+    assert.equal(rejected?.stages['step_extract']?.errorCode, 'degraded_fulfillment_unaccepted');
+
+    const acceptedDef = makeBaseDefinition({
+      workflowId: 'p27.degraded_accepted',
+      nodes: [{
+        id: 'step_extract', kind: 'worker_tool', dependsOn: [], toolName: 'shell_exec',
+        toolArgs: { command: 'pwd' }, acceptDegradedFulfillment: true,
+      }],
+    });
+    harness.publishWorkflow(acceptedDef, '1.0.0');
+    const acceptedRun = await d.startWorkflowRun('p27.degraded_accepted', {
+      inputs: { brief: 'degraded' },
+      placementCandidates: [candidate],
+      stageExecutorOverride: async () => ({
+        status: 'succeeded', fulfillment: 'partial', fallbackPlanId: 'analysis.local_context@1.0.0',
+        output: { fulfillment: 'partial', value: 'context' },
+      }),
+    });
+    const accepted = await d.waitForWorkflowRun(acceptedRun.runId, 10);
+    assert.equal(accepted?.status, 'succeeded');
+    assert.equal(accepted?.stages['step_extract']?.output?.['fulfillment'], 'partial');
+    const events = d.getWorkflowRunEvents(acceptedRun.runId, 100, 0)?.events ?? [];
+    assert.ok(events.some((event) => event.eventType === 'workflow_stage_degraded'
+      && event.payload['fulfillment'] === 'partial'));
+
+    const invalid = await d.validateWorkflowDefinition(makeBaseDefinition({
+      workflowId: 'p27.invalid_degraded_flag',
+      nodes: [{
+        id: 'step_extract', kind: 'worker_tool', dependsOn: [], toolName: 'shell_exec',
+        acceptDegradedFulfillment: 'yes' as unknown as boolean,
+      }],
+    }));
+    assert.equal(invalid.validation.ok, false);
+    assert.ok(invalid.validation.issues.some((issue) => issue.code === 'invalid_degraded_fulfillment_policy'));
+  });
 });

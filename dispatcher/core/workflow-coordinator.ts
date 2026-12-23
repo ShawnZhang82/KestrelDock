@@ -94,6 +94,29 @@ export interface WorkflowStageRuntimeOverrideResult {
   dispatchedToWorker?: boolean;
 }
 
+function applyStageFulfillmentPolicy(
+  node: WorkflowNodeDefinitionRecord,
+  outcome: WorkflowStageRuntimeOverrideResult,
+): WorkflowStageRuntimeOverrideResult {
+  const fulfillment = outcome.fulfillment ?? 'complete';
+  if (fulfillment === 'complete') return outcome;
+  const accepted = node.acceptDegradedFulfillment === true;
+  const reject = !accepted && outcome.status === 'succeeded';
+  return {
+    ...outcome,
+    status: reject ? 'failed' : outcome.status,
+    output: {
+      ...(outcome.output ?? {}),
+      fulfillment,
+      ...(outcome.fallbackPlanId ? { fallbackPlanId: outcome.fallbackPlanId } : {}),
+    },
+    ...(reject ? {
+      errorCode: 'degraded_fulfillment_unaccepted',
+      errorMessage: `Stage '${node.id}' produced '${fulfillment}' fulfillment without an explicit degradation acceptance contract.`,
+    } : {}),
+  };
+}
+
 export type WorkflowStageExecutorOverride = (ctx: {
   run: PersistedWorkflowRunRecord;
   node: WorkflowNodeDefinitionRecord;
@@ -145,6 +168,9 @@ export interface WorkflowCoordinatorDeps {
     status: string;
     summary: string | null;
     result: Record<string, unknown> | null;
+    fulfillment?: TaskFulfillment;
+    degradation_reason?: string | null;
+    fallback_plan_id?: string | null;
     error: { code: string; message: string } | null;
     artifacts: Array<{ name: string; relativePath: string; mimeType: string; sizeBytes: number; sha256: string }>;
     verification_result?: PersistedVerificationResultRecord | null;
@@ -2029,6 +2055,24 @@ export class WorkflowPlatformCoordinator {
     }
   }
 
+  private finalizeStageFulfillment(
+    run: PersistedWorkflowRunRecord,
+    node: WorkflowNodeDefinitionRecord,
+    outcome: WorkflowStageRuntimeOverrideResult,
+  ): WorkflowStageRuntimeOverrideResult {
+    const finalized = applyStageFulfillmentPolicy(node, outcome);
+    if (outcome.fulfillment && outcome.fulfillment !== 'complete') {
+      this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_degraded', {
+        stageId: node.id,
+        fulfillment: outcome.fulfillment,
+        fallbackPlanId: outcome.fallbackPlanId ?? null,
+        degradationReason: outcome.degradationReason ?? null,
+        accepted: node.acceptDegradedFulfillment === true,
+      });
+    }
+    return finalized;
+  }
+
   private async invokeStageExecutor(
     run: PersistedWorkflowRunRecord,
     node: WorkflowNodeDefinitionRecord,
@@ -2048,7 +2092,7 @@ export class WorkflowPlatformCoordinator {
         upstreamOutputs,
         attempt,
       });
-      if (overridden) return overridden;
+      if (overridden) return this.finalizeStageFulfillment(run, node, overridden);
     }
 
     const isLocal = assignedNodeId === this.deps.nodeFederation.localNodeId || assignedNodeId === 'local';
@@ -2082,11 +2126,14 @@ export class WorkflowPlatformCoordinator {
           },
           { auditContext },
         );
-        return {
+        return this.finalizeStageFulfillment(run, node, {
           status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
           output: res.result ?? { summary: res.summary },
           summary: res.summary ?? undefined,
           taskRunId: res.run_id,
+          fulfillment: res.fulfillment,
+          degradationReason: res.degradation_reason ?? undefined,
+          fallbackPlanId: res.fallback_plan_id ?? undefined,
           errorCode: res.error?.code,
           errorMessage: res.error?.message,
           verificationResult: res.verification_result ?? null,
@@ -2097,7 +2144,7 @@ export class WorkflowPlatformCoordinator {
             mimeType: a.mimeType,
           })),
           dispatchedToWorker: true,
-        };
+        });
       }
 
       // Agent node
@@ -2121,11 +2168,14 @@ export class WorkflowPlatformCoordinator {
         },
         { auditContext },
       );
-      return {
+      return this.finalizeStageFulfillment(run, node, {
         status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
         output: res.result ?? { summary: res.summary },
         summary: res.summary ?? undefined,
         taskRunId: res.run_id,
+        fulfillment: res.fulfillment,
+        degradationReason: res.degradation_reason ?? undefined,
+        fallbackPlanId: res.fallback_plan_id ?? undefined,
         errorCode: res.error?.code,
         errorMessage: res.error?.message,
         verificationResult: res.verification_result ?? null,
@@ -2136,7 +2186,7 @@ export class WorkflowPlatformCoordinator {
           mimeType: a.mimeType,
         })),
         dispatchedToWorker: true,
-      };
+      });
     } catch (err) {
       return {
         status: 'failed',
