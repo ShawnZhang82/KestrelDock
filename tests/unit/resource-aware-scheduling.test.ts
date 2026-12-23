@@ -529,3 +529,65 @@ test('P27.4 local model bonus does not override explicit pins or resource eligib
   });
   assert.equal(resource.target, 'cli-node');
 });
+
+
+test('P27.7 explicit model and CLI pins select only their eligible execution plane', async () => {
+  const modelRole = { ...role, adapter: 'generic_agent', capability: 'coding' } as unknown as RoleDefinition;
+  const selectPinned = (workerRef: string) => NodeFederationManager.prototype.selectBestNodeForRole.call(scoringManager(), {
+    role: modelRole,
+    localStats: { ...baseLocalStats, pressureLevel: 'critical' },
+    workerPreference: { workerRef, selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any' },
+  });
+
+  const modelRoute = await selectPinned('builtin:generic_agent');
+  assert.equal(modelRoute.target, 'model-node');
+  assert.deepEqual(modelRoute.selectedWorker, { workerRef: 'builtin:generic_agent', selectionReason: 'task_constraint' });
+  assert.equal(modelRoute.candidates.find((candidate) => candidate.nodeId === 'model-node')?.eligible, true);
+  assert.equal(modelRoute.candidates.find((candidate) => candidate.nodeId === 'cli-node')?.eligible, false);
+
+  const cliRoute = await selectPinned('local_cli');
+  assert.equal(cliRoute.target, 'cli-node');
+  assert.deepEqual(cliRoute.selectedWorker, { workerRef: 'local_cli', selectionReason: 'task_constraint' });
+  assert.equal(cliRoute.candidates.find((candidate) => candidate.nodeId === 'cli-node')?.eligible, true);
+  assert.equal(cliRoute.candidates.find((candidate) => candidate.nodeId === 'model-node')?.eligible, false);
+});
+
+test('P27.7 stale worker health cannot win a model or CLI route', async () => {
+  const modelRole = { ...role, adapter: 'generic_agent', capability: 'coding' } as unknown as RoleDefinition;
+  for (const worker of [localModelWorker, independentCliWorker]) {
+    const staleHealth = {
+      ...scoringHealth(worker),
+      sampled_at: new Date(Date.now() - 31_000).toISOString(),
+    };
+    const manager = federation([{
+      node: makeNode('stale-worker'), online: true,
+      info: { ...makeInfo('stale-worker'), worker_health: staleHealth },
+      health: { state: 'ready', heartbeat_state: 'fresh' },
+    }]);
+    const decision = await NodeFederationManager.prototype.selectBestNodeForRole.call(manager, {
+      role: modelRole,
+      localStats: { ...baseLocalStats, pressureLevel: 'critical' },
+      workerPreference: {
+        workerRef: worker.worker_ref, selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any',
+      },
+    });
+    assert.equal(decision.target, null);
+    const candidate = decision.candidates.find((item) => item.nodeId === 'stale-worker');
+    assert.equal(candidate?.eligible, false);
+    assert.equal(candidate?.evidenceState, 'stale');
+    assert.ok(candidate?.reasonCodes.includes('health_telemetry_stale'));
+
+    const localDecision = await NodeFederationManager.prototype.selectBestNodeForRole.call(federation([]), {
+      role: modelRole,
+      localStats: { ...baseLocalStats, backendsOk: false, workerHealth: staleHealth },
+      workerPreference: {
+        workerRef: worker.worker_ref, selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any',
+      },
+    });
+    assert.equal(localDecision.target, null);
+    const localCandidate = localDecision.candidates.find((item) => item.nodeId === 'hub');
+    assert.equal(localCandidate?.eligible, false);
+    assert.equal(localCandidate?.evidenceState, 'stale');
+    assert.ok(localCandidate?.reasonCodes.includes('health_telemetry_stale'));
+  }
+});

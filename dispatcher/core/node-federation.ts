@@ -1771,9 +1771,11 @@ export class NodeFederationManager {
       params.workerPreference,
       localStats.backendsOk,
     );
+    const localEvidenceState = routeEvidenceState(localStats.workerHealth?.sampled_at);
+    const localWorkerEvidenceStale = localStats.workerHealth != null && localEvidenceState === 'stale';
     const localBackendReady = localRoleReadiness.state === 'ready'
       || (localRoleReadiness.state === 'unknown' && (isTool || localStats.backendsOk));
-    const localCanRun = localBackendReady && localStats.pressureLevel !== 'critical';
+    const localCanRun = localBackendReady && !localWorkerEvidenceStale && localStats.pressureLevel !== 'critical';
     const localEligible = localCanRun && localStorage.eligible && localResource.eligible;
     const localScore = localEligible
       ? localHeadroom * 15 +
@@ -1798,6 +1800,7 @@ export class NodeFederationManager {
       ? ['eligible']
       : [
           localRoleReadiness.reasonCode,
+          ...(localWorkerEvidenceStale ? ['health_telemetry_stale'] : []),
           ...(localStats.pressureLevel === 'critical' ? ['node_pressure_critical'] : []),
           ...(!localStorage.eligible ? ['storage_ineligible'] : []),
           ...(!localResource.eligible ? ['resource_ineligible'] : []),
@@ -1808,7 +1811,7 @@ export class NodeFederationManager {
       reasonCodes: [...new Set(localReasonCodes)],
       ...(localRoleReadiness.selectedWorker ? { selectedWorker: localRoleReadiness.selectedWorker } : {}),
       ...(localEligible ? { score: localScore } : {}),
-      evidenceState: routeEvidenceState(localStats.workerHealth?.sampled_at),
+      evidenceState: localEvidenceState,
       observedAt: localStats.workerHealth?.sampled_at ?? null,
     });
 
@@ -1860,6 +1863,10 @@ export class NodeFederationManager {
             healthState === 'stale' ? 'health_telemetry_stale' : healthState === 'offline' ? 'node_offline' : 'health_telemetry_unknown',
             healthState === 'stale' ? 'stale' : 'missing',
           );
+          continue;
+        }
+        if (routeEvidenceState(info.worker_health.sampled_at) === 'stale') {
+          reject('health_telemetry_stale', 'stale');
           continue;
         }
         const roleReadiness = evaluateRoleWorkerReadiness(
