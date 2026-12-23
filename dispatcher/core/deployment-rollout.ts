@@ -174,6 +174,7 @@ export class DeploymentRolloutController {
     canaryNodeId?: string;
     batchSize?: number;
     runIdPrefix?: string;
+    getDeployOptions?: (target: DeploymentCoreTarget) => Parameters<DeploymentCore['deployRelease']>[2];
   }): Promise<RolloutExecutionReport> {
     if (params.targets.length === 0) {
       throw new Error('Rollout requires at least one authorized target');
@@ -234,7 +235,9 @@ export class DeploymentRolloutController {
     });
 
     // Stage 1: Single-node Canary
+    const canaryExtra = params.getDeployOptions?.(canaryTarget) ?? {};
     const canaryOutcome = await this.core.deployRelease(canaryTarget, params.release, {
+      ...canaryExtra,
       runId: `${params.runIdPrefix ?? params.release.releaseId}:canary:${canaryTarget.profile.node_id}`,
     });
     reports.push(toReport('canary', canaryTarget, canaryOutcome));
@@ -271,11 +274,13 @@ export class DeploymentRolloutController {
           continue;
         }
         const batchOutcomes = await Promise.all(
-          batch.map((target) =>
-            this.core.deployRelease(target, params.release, {
+          batch.map((target) => {
+            const extra = params.getDeployOptions?.(target) ?? {};
+            return this.core.deployRelease(target, params.release, {
+              ...extra,
               runId: `${params.runIdPrefix ?? params.release.releaseId}:batch:${target.profile.node_id}`,
-            }),
-          ),
+            });
+          }),
         );
         for (let j = 0; j < batch.length; j += 1) {
           const outcome = batchOutcomes[j]!;

@@ -19,6 +19,7 @@ import type { NodeDeploymentRuntimeInfo } from './types.js';
 const execFileAsync = promisify(execFile);
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const FULL_COMMIT_HEX_RE = /^[a-f0-9]{40}$/i;
 const SEMVER_PREFIX_RE = /^v([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[A-Za-z0-9._-]+)?$/;
 const MAX_IDEMPOTENCY_ENTRIES = 256;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 60_000;
@@ -222,6 +223,14 @@ export class AgentDeploymentHandler {
   private readonly currentCommit: string;
   private readonly allowedDownloadHosts: ReadonlySet<string>;
   private readonly allowLocalArtifactDir: string | null;
+  public getCurrentVersion(): string {
+    return this.currentVersion;
+  }
+
+  public getCurrentCommit(): string {
+    return this.currentCommit;
+  }
+
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly extractArchive: (tarballPath: string, destDir: string) => Promise<void>;
   private readonly scheduleRestart?: (meta: { reason: string; delayMs?: number }) => void;
@@ -813,8 +822,8 @@ export class AgentDeploymentHandler {
         operation_id: `op_${randomUUID()}`,
         release_id: releaseId,
         evidence: {
-          observed_commit: options.expectedCommit ?? this.currentCommit,
-          health: 'healthy',
+          observed_commit: this.currentCommit,
+          health: 'unknown',
           detail_code: 'switch_scheduled',
         },
       },
@@ -823,12 +832,6 @@ export class AgentDeploymentHandler {
 
   private handleHealthCheck(releaseId: string, expectedCommit: string): AgentDeploymentHandlerResponse {
     const pointer = this.installRoot ? readReleasePointer(this.installRoot) : null;
-    const activeMatches = pointer?.active === releaseId;
-    const commitMatches =
-      this.currentCommit === expectedCommit ||
-      this.currentCommit.startsWith(expectedCommit) ||
-      expectedCommit.startsWith(this.currentCommit);
-
     if (pointer?.last_switch_status === 'rolled_back') {
       return {
         statusCode: 200,
@@ -845,7 +848,38 @@ export class AgentDeploymentHandler {
       };
     }
 
-    const healthy = activeMatches || commitMatches;
+    if (pointer?.pending) {
+      return {
+        statusCode: 200,
+        body: {
+          accepted: false,
+          operation_id: `op_${randomUUID()}`,
+          release_id: releaseId,
+          evidence: {
+            observed_commit: this.currentCommit,
+            health: 'unhealthy',
+            detail_code: 'switch_pending',
+          },
+        },
+      };
+    }
+
+    const activeMatches = pointer?.active === releaseId;
+    const expectedNorm = expectedCommit.trim().toLowerCase();
+    const currentNorm = this.currentCommit.trim().toLowerCase();
+    const commitMatches =
+      FULL_COMMIT_HEX_RE.test(expectedNorm) &&
+      FULL_COMMIT_HEX_RE.test(currentNorm) &&
+      currentNorm === expectedNorm;
+
+    const healthy = activeMatches && commitMatches;
+    const detailCode = healthy
+      ? 'healthy'
+      : !activeMatches && !commitMatches
+        ? 'version_mismatch'
+        : !activeMatches
+          ? 'release_mismatch'
+          : 'commit_mismatch';
     return {
       statusCode: 200,
       body: {
@@ -855,7 +889,7 @@ export class AgentDeploymentHandler {
         evidence: {
           observed_commit: this.currentCommit,
           health: healthy ? 'healthy' : 'unhealthy',
-          detail_code: healthy ? 'healthy' : 'version_mismatch',
+          detail_code: detailCode,
         },
       },
     };
@@ -875,23 +909,51 @@ export class AgentDeploymentHandler {
       };
     }
 
-    const rollbackTarget = fs.existsSync(getReleaseEntrypointPath(root, releaseId))
-      ? releaseId
-      : pointer.previous && fs.existsSync(getReleaseEntrypointPath(root, pointer.previous))
-        ? pointer.previous
-        : null;
+    // Never roll back onto the failed releaseId itself; prefer the previous known-good release
+    // when active already points at releaseId, or keep active when the failed release never took over.
+    const candidates: string[] = [];
+    if (pointer.active === releaseId) {
+      if (pointer.previous && pointer.previous !== releaseId) {
+        candidates.push(pointer.previous);
+      }
+    } else {
+      if (pointer.active && pointer.active !== releaseId) {
+        candidates.push(pointer.active);
+      }
+      if (pointer.previous && pointer.previous !== releaseId && !candidates.includes(pointer.previous)) {
+        candidates.push(pointer.previous);
+      }
+    }
+
+    let rollbackTarget: string | null = null;
+    let sawUnsafeCandidate = false;
+    for (const candidate of candidates) {
+      if (!isSafeReleaseDirName(candidate)) continue;
+      const entry = getReleaseEntrypointPath(root, candidate);
+      if (!fs.existsSync(entry)) continue;
+      try {
+        assertNoSymlinkPath(getReleaseDirectoryPath(root, candidate));
+        rollbackTarget = candidate;
+        break;
+      } catch {
+        sawUnsafeCandidate = true;
+      }
+    }
 
     if (!rollbackTarget) {
       return {
-        statusCode: 404,
+        statusCode: sawUnsafeCandidate ? 400 : 404,
         body: {
-          error: 'rollback_target_missing',
-          message: `No staged rollback release found for '${releaseId}'.`,
-          detail_code: 'rollback_target_missing',
+          error: sawUnsafeCandidate ? 'unsafe_release_path' : 'rollback_target_missing',
+          message: sawUnsafeCandidate
+            ? 'Rollback release directory failed symlink safety verification.'
+            : `No safe previous rollback release found excluding failed '${releaseId}'.`,
+          detail_code: sawUnsafeCandidate ? 'symlink_rejected' : 'rollback_target_missing',
         },
       };
     }
 
+    const needsRestart = pointer.active !== rollbackTarget || pointer.pending !== null;
     const ts = new Date().toISOString();
     writeReleasePointerAtomic(root, {
       ...pointer,
@@ -904,10 +966,12 @@ export class AgentDeploymentHandler {
       last_switch_at: ts,
     });
 
-    this.scheduleRestart?.({
-      reason: `deployment_rollback:${rollbackTarget}`,
-      delayMs: 500,
-    });
+    if (needsRestart) {
+      this.scheduleRestart?.({
+        reason: `deployment_rollback:${rollbackTarget}`,
+        delayMs: 500,
+      });
+    }
 
     return {
       statusCode: 200,
@@ -917,8 +981,8 @@ export class AgentDeploymentHandler {
         release_id: releaseId,
         evidence: {
           observed_commit: this.currentCommit,
-          health: 'healthy',
-          detail_code: 'rollback_scheduled',
+          health: needsRestart ? 'unknown' : 'healthy',
+          detail_code: needsRestart ? 'rollback_scheduled' : 'rollback_already_active',
         },
       },
     };

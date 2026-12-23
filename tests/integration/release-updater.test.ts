@@ -657,6 +657,65 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
       assert.equal(byId.get('mac-m5')?.action, 'skip');
       assert.equal(byId.get('mac-m5')?.reason_code, 'deployment_disabled');
 
+      // Unmanaged agent node without SSH must be skipped as deployment_misconfigured
+      const unmanagedNode = {
+        id: 'gcp-unmanaged',
+        title: 'GCP Unmanaged',
+        url: 'http://100.64.0.6:8790',
+        enabled: true,
+        readonly_only: false,
+        trust_zone: 'private_lan' as const,
+        allow_private_http: true,
+        priority: 20,
+        tags: [],
+        timeout_seconds: 60,
+        description: '',
+        deployment_transport: { provider: 'kdk_agent' as const, control_channel_id: 'federation:gcp-unmanaged' },
+      };
+      const driftNode = {
+        id: 'drift-node',
+        title: 'Drift Node',
+        url: 'http://100.64.0.7:8790',
+        enabled: true,
+        readonly_only: false,
+        trust_zone: 'private_lan' as const,
+        allow_private_http: true,
+        priority: 20,
+        tags: [],
+        timeout_seconds: 60,
+        description: '',
+      };
+      const extraPlan = buildOnlineUpgradePlan({
+        scope: 'nodes',
+        targetTag: 'v0.9.1',
+        targetCommit: releaseCommit,
+        release,
+        registeredNodes: [unmanagedNode, driftNode],
+        probes: [
+          {
+            ...makeProbe(unmanagedNode, '0.9.0', 'linux', 'x64'),
+            info: {
+              ...makeProbe(unmanagedNode, '0.9.0', 'linux', 'x64').info!,
+              deployment_runtime: { managed: false },
+            },
+          },
+          {
+            ...makeProbe(driftNode, '0.9.1', 'linux', 'x64'),
+            info: {
+              ...makeProbe(driftNode, '0.9.1', 'linux', 'x64').info!,
+              git_commit: '0000000000000000000000000000000000000001',
+              deployment_runtime: { managed: true, active_release: 'v0.9.1' },
+            },
+          },
+        ],
+        nodesFilePath,
+      });
+      const extraById = new Map(extraPlan.nodes.map((n) => [n.node_id, n]));
+      assert.equal(extraById.get('gcp-unmanaged')?.action, 'skip');
+      assert.equal(extraById.get('gcp-unmanaged')?.reason_code, 'deployment_misconfigured');
+      assert.equal(extraById.get('drift-node')?.action, 'upgrade');
+      assert.equal(extraById.get('drift-node')?.reason_code, 'eligible_commit_drift');
+
       // Verify startUpgrade routes federation_agent nodes through upgradeNodeViaFederation
       // with SHA-256 + manifest-pinned universal deploy archive and real gitCommit
       const called: Array<{

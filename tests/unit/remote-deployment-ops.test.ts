@@ -201,6 +201,7 @@ describe('P26.3 Remote KDK Agent Deployment Handler (POST /ops/deployment & prob
     });
     assert.equal(switchRes.accepted, true);
     assert.equal(switchRes.evidence?.detail_code, 'switch_scheduled');
+    assert.equal(switchRes.evidence?.health, 'unknown');
 
     const ptr = readReleasePointer(installRoot);
     assert.equal(ptr?.active, 'v0.9.1-aaa111');
@@ -356,5 +357,117 @@ describe('P26.3 Remote KDK Agent Deployment Handler (POST /ops/deployment & prob
       operation: { kind: 'preflight', release_id: 'v0.9.4-ddd444', manifest_sha256: sha256 },
     });
     assert.equal(rConflict.status, 409);
+  });
+
+  it('enforces strict active+40-char commit health_check and never rolls back onto failed releaseId', async () => {
+    const peerDir = path.join(tmpDir, 'peer-strict-rb');
+    const installRoot = path.join(tmpDir, 'managed-strict-rb');
+    await fsp.mkdir(peerDir, { recursive: true });
+    const prevCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const nextCommit = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    for (const rel of ['v0.9.1', 'v0.9.2']) {
+      const cli = path.join(installRoot, 'releases', rel, 'dist', 'dispatcher', 'cli', 'index.js');
+      await fsp.mkdir(path.dirname(cli), { recursive: true });
+      await fsp.writeFile(cli, `console.log('${rel}');\n`, 'utf8');
+    }
+    initReleasePointer(installRoot, 'v0.9.1');
+    // Stage & promote v0.9.2 so previous=v0.9.1, active=v0.9.2 (both dirs exist on disk)
+    const { stagePendingRelease, promotePendingRelease } = await import('../../dispatcher/core/release-pointer.js');
+    stagePendingRelease(installRoot, 'v0.9.2', { reason: 'test_upgrade' });
+    promotePendingRelease(installRoot, 'v0.9.2');
+
+    const disp = await createTestDispatcher(peerDir, 'allen-strict');
+    dispatchers.push(disp);
+    const restarts: Array<{ reason: string }> = [];
+    const srv = new KestrelDockRemoteServer(disp, {
+      host: '127.0.0.1',
+      port: 0,
+      nodeId: 'allen-strict',
+      allowedWorkspaces: [peerDir],
+      onRestartRequested: (meta) => { restarts.push({ reason: meta.reason ?? '' }); },
+      deployment: {
+        installRoot,
+        currentVersion: '0.9.2',
+        currentCommit: nextCommit,
+      },
+    });
+    servers.push(srv);
+    const info = await srv.start();
+    const token = srv.authStore.issueAccessToken({
+      clientId: 'hub-op',
+      readOnly: false,
+      platformOperator: true,
+    }).access_token;
+
+    const channel = new FederationKdkAgentDeploymentChannel({
+      resolveEndpoint: (ch, id) =>
+        ch === 'federation:allen-strict' && id === 'allen-strict'
+          ? { url: `${info.url}/ops/deployment`, bearerToken: token }
+          : null,
+    });
+
+    // Exact match passes
+    const okHealth = await channel.send('federation:allen-strict', 'allen-strict', {
+      kind: 'health_check',
+      release_id: 'v0.9.2',
+      expected_commit: nextCommit,
+    });
+    assert.equal(okHealth.accepted, true);
+    assert.equal(okHealth.evidence?.health, 'healthy');
+    assert.equal(okHealth.evidence?.detail_code, 'healthy');
+
+    // Prefix-only commit fails (no bidirectional startsWith bypass)
+    const prefixHealth = await channel.send('federation:allen-strict', 'allen-strict', {
+      kind: 'health_check',
+      release_id: 'v0.9.2',
+      expected_commit: nextCommit.slice(0, 12),
+    });
+    assert.equal(prefixHealth.accepted, false);
+    assert.equal(prefixHealth.evidence?.detail_code, 'commit_mismatch');
+
+    // Active release mismatch fails even when commit matches
+    const relMismatch = await channel.send('federation:allen-strict', 'allen-strict', {
+      kind: 'health_check',
+      release_id: 'v0.9.1',
+      expected_commit: nextCommit,
+    });
+    assert.equal(relMismatch.accepted, false);
+    assert.equal(relMismatch.evidence?.detail_code, 'release_mismatch');
+
+    // Rollback targeting failed v0.9.2 must NOT select v0.9.2; must revert to previous v0.9.1 and report health=unknown
+    const rbRes = await channel.send('federation:allen-strict', 'allen-strict', {
+      kind: 'rollback',
+      release_id: 'v0.9.2',
+    });
+    assert.equal(rbRes.accepted, true);
+    assert.equal(rbRes.evidence?.detail_code, 'rollback_scheduled');
+    assert.equal(rbRes.evidence?.health, 'unknown');
+    assert.equal(rbRes.evidence?.observed_commit, nextCommit);
+    const afterRbPtr = readReleasePointer(installRoot);
+    assert.equal(afterRbPtr?.active, 'v0.9.1');
+    assert.equal(afterRbPtr?.pending, null);
+    assert.equal(afterRbPtr?.last_switch_status, 'rolled_back');
+
+    // Health check while rolled_back must return unhealthy
+    const afterRbHealth = await channel.send('federation:allen-strict', 'allen-strict', {
+      kind: 'health_check',
+      release_id: 'v0.9.2',
+      expected_commit: prevCommit,
+    });
+    assert.equal(afterRbHealth.accepted, false);
+    assert.equal(afterRbHealth.evidence?.detail_code, 'watchdog_rolled_back');
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(restarts[0]?.reason, 'deployment_rollback:v0.9.1');
+
+    // Pending switch must make health_check fail with switch_pending
+    stagePendingRelease(installRoot, 'v0.9.2', { reason: 'retry' });
+    const pendingHealth = await channel.send('federation:allen-strict', 'allen-strict', {
+      kind: 'health_check',
+      release_id: 'v0.9.1',
+      expected_commit: prevCommit,
+    });
+    assert.equal(pendingHealth.accepted, false);
+    assert.equal(pendingHealth.evidence?.detail_code, 'switch_pending');
   });
 });

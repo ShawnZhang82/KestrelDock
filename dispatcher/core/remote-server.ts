@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { buildDefaultNodeId, detectDeviceInfo, sanitizeNodeId } from './device-identity.js';
@@ -39,13 +40,30 @@ const REFRESH_TOKEN_TTL_SEC = 3600 * 24 * 30; // 30 days (rolling on refresh rot
 const AUTH_CODE_TTL_SEC = 120;
 
 function getBuildGitCommit(): string | null {
-  try {
-    const buildInfo = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'build-info.json'), 'utf8')) as { gitCommit?: unknown };
-    const commit = typeof buildInfo.gitCommit === 'string' ? buildInfo.gitCommit : '';
-    return /^[a-f0-9]{40}$/i.test(commit) ? commit : null;
-  } catch {
-    return null;
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    process.env['KDK_RELEASE_DIR']?.trim(),
+    path.resolve(moduleDir, '..', '..', '..'),
+    path.resolve(moduleDir, '..', '..'),
+    process.cwd(),
+  ].filter((dir): dir is string => Boolean(dir));
+  const seen = new Set<string>();
+  for (const dir of candidates) {
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    try {
+      const buildInfo = JSON.parse(
+        fs.readFileSync(path.join(resolved, 'build-info.json'), 'utf8'),
+      ) as { package?: unknown; gitCommit?: unknown };
+      if (buildInfo.package !== undefined && buildInfo.package !== 'kestreldock') continue;
+      const commit = typeof buildInfo.gitCommit === 'string' ? buildInfo.gitCommit.trim() : '';
+      if (/^[a-f0-9]{40}$/i.test(commit)) return commit.toLowerCase();
+    } catch {
+      // Try next candidate
+    }
   }
+  return null;
 }
 
 export type GatewayTenancyMode = 'single_owner' | 'multi_tenant';
@@ -705,7 +723,7 @@ export interface RemoteServerOptions {
    * handler (e.g., `installRoot`, `expectedControlChannelId`, `allowedDownloadHosts`).
    */
   deployment?: Partial<
-    Omit<AgentDeploymentHandlerOptions, 'nodeId' | 'currentVersion' | 'currentCommit' | 'scheduleRestart'>
+    Omit<AgentDeploymentHandlerOptions, 'nodeId' | 'scheduleRestart'>
   >;
 }
 
@@ -1057,10 +1075,12 @@ export class KestrelDockRemoteServer {
     const status = await this.dispatcher.getStatus();
     const enabledRoles = this.dispatcher.registry.listAll({ enabledOnly: true });
     const capacity = status.resource_profile.disk;
+    const runningCommit = this.deploymentHandler.getCurrentCommit();
     return {
       node_id: this.nodeId,
       profile: status.profile,
-      version: KESTRELDOCK_VERSION,
+      version: this.deploymentHandler.getCurrentVersion(),
+      git_commit: /^[a-f0-9]{40}$/i.test(runningCommit) ? runningCommit.toLowerCase() : null,
       protocol: DEFAULT_FEDERATION_PROTOCOL_RANGE,
       edition_profile: this.editionProfile,
       device: status.device,
@@ -1171,12 +1191,13 @@ export class KestrelDockRemoteServer {
 
       // 1. Public liveness check (no secrets)
       if (method === 'GET' && pathname === '/health') {
+        const runningCommit = this.deploymentHandler.getCurrentCommit();
         sendJson(res, 200, {
           ok: true,
           node_id: this.nodeId,
           profile: this.dispatcher.config.profileName,
-          version: KESTRELDOCK_VERSION,
-          git_commit: getBuildGitCommit(),
+          version: this.deploymentHandler.getCurrentVersion(),
+          git_commit: /^[a-f0-9]{40}$/i.test(runningCommit) ? runningCommit.toLowerCase() : null,
           device: detectDeviceInfo(),
           deployment_runtime: this.deploymentHandler.getRuntimeInfo(),
         });

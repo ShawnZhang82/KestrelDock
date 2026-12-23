@@ -291,6 +291,44 @@ async function readBoundedResponseText(response: Response, maxBytes: number): Pr
   return new TextDecoder('utf-8').decode(joined);
 }
 
+const FULL_COMMIT_HEX_RE = /^[a-f0-9]{40}$/i;
+const ALLOWED_SWITCH_STATUSES = new Set(['none', 'pending', 'promoted', 'rolled_back']);
+
+function sanitizeNodeDeploymentRuntimeInfo(value: unknown): NodeFederationInfo['deployment_runtime'] | null {
+  if (!isPlainRecord(value) || typeof value['managed'] !== 'boolean') return null;
+  const INVALID = Symbol('invalid');
+  const optStr = (key: string, maxLen = 512): string | null | undefined | typeof INVALID => {
+    const raw = value[key];
+    if (raw === undefined) return undefined;
+    if (raw === null) return null;
+    if (typeof raw !== 'string' || raw.length > maxLen) return INVALID;
+    return raw;
+  };
+  const status = value['last_switch_status'];
+  if (status !== undefined && (typeof status !== 'string' || !ALLOWED_SWITCH_STATUSES.has(status))) {
+    return null;
+  }
+  const installRoot = optStr('install_root', 512);
+  const activeRelease = optStr('active_release', 128);
+  const pendingRelease = optStr('pending_release', 128);
+  const previousRelease = optStr('previous_release', 128);
+  const lastSwitchReason = optStr('last_switch_reason', 256);
+  const lastSwitchAt = optStr('last_switch_at', 64);
+  if ([installRoot, activeRelease, pendingRelease, previousRelease, lastSwitchReason, lastSwitchAt].includes(INVALID)) {
+    return null;
+  }
+  return {
+    managed: value['managed'],
+    ...(installRoot !== undefined ? { install_root: installRoot as string | null } : {}),
+    ...(activeRelease !== undefined ? { active_release: activeRelease as string | null } : {}),
+    ...(pendingRelease !== undefined ? { pending_release: pendingRelease as string | null } : {}),
+    ...(previousRelease !== undefined ? { previous_release: previousRelease as string | null } : {}),
+    ...(status !== undefined ? { last_switch_status: status as 'none' | 'pending' | 'promoted' | 'rolled_back' } : {}),
+    ...(lastSwitchReason !== undefined ? { last_switch_reason: lastSwitchReason as string | null } : {}),
+    ...(lastSwitchAt !== undefined ? { last_switch_at: lastSwitchAt as string | null } : {}),
+  };
+}
+
 function isNodeFederationInfoPayload(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) return false;
   const numericFields = [
@@ -300,6 +338,7 @@ function isNodeFederationInfoPayload(value: unknown): value is Record<string, un
   return typeof value['node_id'] === 'string'
     && typeof value['profile'] === 'string'
     && typeof value['version'] === 'string'
+    && (value['git_commit'] === undefined || value['git_commit'] === null || (typeof value['git_commit'] === 'string' && FULL_COMMIT_HEX_RE.test(value['git_commit'])))
     && typeof value['pressure_level'] === 'string'
     && typeof value['backends_ok'] === 'boolean'
     && Array.isArray(value['capabilities'])
@@ -1515,11 +1554,25 @@ export class NodeFederationManager {
         const sanitizedCapabilitySnapshot = rawCapabilitySnapshot === undefined
           ? undefined : sanitizeFederatedNodeCapabilitySnapshot(rawCapabilitySnapshot, node.id, node.trust_zone) ?? undefined;
         const capabilitySnapshotInvalid = rawCapabilitySnapshot !== undefined && sanitizedCapabilitySnapshot === undefined;
+        const rawDeploymentRuntime = rawInfo['deployment_runtime'];
+        const sanitizedDeploymentRuntime = rawDeploymentRuntime === undefined
+          ? undefined : sanitizeNodeDeploymentRuntimeInfo(rawDeploymentRuntime) ?? undefined;
+        const rawGitCommit = rawInfo['git_commit'];
+        const normalizedGitCommit =
+          typeof rawGitCommit === 'string' && FULL_COMMIT_HEX_RE.test(rawGitCommit)
+            ? rawGitCommit.toLowerCase()
+            : rawGitCommit === null
+              ? null
+              : undefined;
         const safeInfo = { ...rawInfo };
         delete safeInfo['worker_health'];
         delete safeInfo['capability_snapshot'];
+        delete safeInfo['deployment_runtime'];
+        delete safeInfo['git_commit'];
         if (sanitizedProfile) safeInfo['worker_health'] = sanitizedProfile;
         if (sanitizedCapabilitySnapshot) safeInfo['capability_snapshot'] = sanitizedCapabilitySnapshot;
+        if (sanitizedDeploymentRuntime) safeInfo['deployment_runtime'] = sanitizedDeploymentRuntime;
+        if (normalizedGitCommit !== undefined) safeInfo['git_commit'] = normalizedGitCommit;
         const info = safeInfo as unknown as NodeFederationInfo;
         this.recordNodeSuccess(id);
         const result: NodeProbeResult = {

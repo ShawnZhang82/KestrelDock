@@ -360,7 +360,11 @@ test('P13.8.3 DeploymentCore enforces lifecycle, exact commit verification, auto
         return { accepted: true, release_id: op.release_id, evidence: { health: 'healthy', observed_commit: 'e'.repeat(40) } };
       }
       if (op.kind === 'rollback') {
-        return { accepted: true, release_id: op.release_id, evidence: { health: 'healthy' } };
+        return {
+          accepted: true,
+          release_id: op.release_id,
+          evidence: { health: 'healthy', observed_commit: 'd'.repeat(40), detail_code: 'rollback_verified' },
+        };
       }
       return { accepted: true, release_id: op.release_id };
     },
@@ -368,12 +372,71 @@ test('P13.8.3 DeploymentCore enforces lifecycle, exact commit verification, auto
   const failOutcome = await core.deployRelease(
     { profile: makeProfile(), binding: makeBinding(), provider: mismatchProvider },
     makeRelease(),
+    { previousCommit: 'd'.repeat(40) },
   );
   assert.equal(failOutcome.ok, false);
   assert.equal(failOutcome.error_code, 'health_commit_mismatch');
   assert.equal(failOutcome.rollback_attempted, true);
   assert.equal(failOutcome.rollback_verified, true);
   assert.deepEqual(failCalls, ['preflight', 'stage_release', 'activate_release', 'health_check', 'rollback']);
+
+  // Bare healthy / unknown / rollback_scheduled without verified previous commit must NOT set rollback_verified=true
+  for (const rbEvidence of [
+    { health: 'healthy' as const },
+    { health: 'unknown' as const, detail_code: 'rollback_scheduled' },
+    { health: 'healthy' as const, detail_code: 'rollback_scheduled', observed_commit: 'd'.repeat(40) },
+    { health: 'healthy' as const, observed_commit: COMMIT },
+  ]) {
+    const unverifiedRbProvider: DeploymentTransportProvider = {
+      provider: 'ssh',
+      execute: async (_b, _p, op) => {
+        if (op.kind === 'health_check') {
+          return { accepted: true, release_id: op.release_id, evidence: { health: 'healthy', detail_code: 'healthy', observed_commit: 'e'.repeat(40) } };
+        }
+        if (op.kind === 'rollback') {
+          return { accepted: true, release_id: op.release_id, evidence: rbEvidence };
+        }
+        return { accepted: true, release_id: op.release_id };
+      },
+    };
+    const out = await core.deployRelease(
+      { profile: makeProfile(), binding: makeBinding(), provider: unverifiedRbProvider },
+      makeRelease(),
+      { previousCommit: 'd'.repeat(40) },
+    );
+    assert.equal(out.ok, false);
+    assert.equal(out.rollback_attempted, true);
+    assert.equal(out.rollback_verified, false, `Expected unverified rollback for ${JSON.stringify(rbEvidence)}`);
+  }
+
+  // waitForPostRollback callback drives post-restart verification
+  const callbackOutcome = await core.deployRelease(
+    { profile: makeProfile(), binding: makeBinding(), provider: {
+      provider: 'ssh',
+      execute: async (_b, _p, op) => {
+        if (op.kind === 'health_check') {
+          return { accepted: true, release_id: op.release_id, evidence: { health: 'healthy', observed_commit: 'e'.repeat(40) } };
+        }
+        if (op.kind === 'rollback') {
+          return { accepted: true, release_id: op.release_id, evidence: { health: 'unknown', detail_code: 'rollback_scheduled' } };
+        }
+        return { accepted: true, release_id: op.release_id };
+      },
+    }},
+    makeRelease(),
+    {
+      previousCommit: 'd'.repeat(40),
+      waitForPostRollback: async ({ previousCommit }) => ({
+        verified: true,
+        observedCommit: previousCommit ?? undefined,
+        health: 'healthy',
+      }),
+    },
+  );
+  assert.equal(callbackOutcome.ok, false);
+  assert.equal(callbackOutcome.rollback_attempted, true);
+  assert.equal(callbackOutcome.rollback_verified, true);
+  assert.equal(callbackOutcome.observed_commit, 'd'.repeat(40));
 });
 
 // ============================================================================

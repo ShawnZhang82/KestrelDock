@@ -902,6 +902,8 @@ export interface NodeFederationInfo {
   node_id: string;
   profile: string;
   version: string;
+  /** Full 40-char git commit of the running build, when available from build-info.json. */
+  git_commit?: string | null;
   device?: NodeDeviceInfo;
   pressure_level: PressureLevel;
   active_model_workers: number;

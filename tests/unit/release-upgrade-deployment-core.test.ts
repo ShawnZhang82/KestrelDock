@@ -196,10 +196,12 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
       target: { platform: 'any', arch: 'any' },
     });
 
-    // Start remote peer server simulating Watchdog promotion on restart
+    // Start remote peer server simulating real Watchdog restart into new version + commit
     const peerDisp = await createTestDispatcher(peerDir, 'allen-laptop');
     dispatchers.push(peerDisp);
+    const oldCommit = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     let restartTriggered = false;
+    let peerPort = 0;
     const peerSrv = new KestrelDockRemoteServer(peerDisp, {
       host: '127.0.0.1',
       port: 0,
@@ -207,16 +209,36 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
       allowedWorkspaces: [peerDir],
       onRestartRequested: () => {
         restartTriggered = true;
-        // Simulate Watchdog launching v9.9.9 and kdk serve promoting pending -> active
-        promotePendingRelease(installRoot, 'v9.9.9');
+        void (async () => {
+          await new Promise((r) => setTimeout(r, 40));
+          await peerSrv.close().catch(() => {});
+          promotePendingRelease(installRoot, 'v9.9.9');
+          const restarted = new KestrelDockRemoteServer(peerDisp, {
+            host: '127.0.0.1',
+            port: peerPort,
+            nodeId: 'allen-laptop',
+            allowedWorkspaces: [peerDir],
+            deployment: {
+              installRoot,
+              currentVersion: '9.9.9',
+              currentCommit: realCommit,
+              fetchImpl: (async () => new Response(new Uint8Array(tarballBytes), { status: 200 })) as unknown as typeof globalThis.fetch,
+            },
+          });
+          servers.push(restarted);
+          await restarted.start();
+        })();
       },
       deployment: {
         installRoot,
+        currentVersion: '0.9.1',
+        currentCommit: oldCommit,
         fetchImpl: (async () => new Response(new Uint8Array(tarballBytes), { status: 200 })) as unknown as typeof globalThis.fetch,
       },
     });
     servers.push(peerSrv);
     const peerInfo = await peerSrv.start();
+    peerPort = peerInfo.port;
     const peerToken = peerSrv.authStore.issueAccessToken({
       clientId: 'hub-operator',
       readOnly: false,
@@ -534,21 +556,43 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
 
     const peerDisp = await createTestDispatcher(peerDir, 'allen-downgrade');
     dispatchers.push(peerDisp);
+    let downgradePort = 0;
     const peerSrv = new KestrelDockRemoteServer(peerDisp, {
       host: '127.0.0.1',
       port: 0,
       nodeId: 'allen-downgrade',
       allowedWorkspaces: [peerDir],
       onRestartRequested: () => {
-        promotePendingRelease(installRoot, 'v0.9.0');
+        void (async () => {
+          await new Promise((r) => setTimeout(r, 40));
+          await peerSrv.close().catch(() => {});
+          promotePendingRelease(installRoot, 'v0.9.0');
+          const restarted = new KestrelDockRemoteServer(peerDisp, {
+            host: '127.0.0.1',
+            port: downgradePort,
+            nodeId: 'allen-downgrade',
+            allowedWorkspaces: [peerDir],
+            deployment: {
+              installRoot,
+              currentVersion: '0.9.0',
+              currentCommit: expectedCommit,
+              fetchImpl: (async () => new Response(new Uint8Array(archiveBytes), { status: 200 })) as unknown as typeof globalThis.fetch,
+            },
+          });
+          servers.push(restarted);
+          await restarted.start();
+        })();
       },
       deployment: {
         installRoot,
+        currentVersion: '0.9.2',
+        currentCommit: '9999999999999999999999999999999999999999',
         fetchImpl: (async () => new Response(new Uint8Array(archiveBytes), { status: 200 })) as unknown as typeof globalThis.fetch,
       },
     });
     servers.push(peerSrv);
     const peerInfo = await peerSrv.start();
+    downgradePort = peerInfo.port;
     const authToken = peerSrv.authStore.issueAccessToken({
       clientId: 'hub-operator',
       readOnly: false,
@@ -843,6 +887,7 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
       }) as typeof globalThis.fetch,
     });
 
+    // Default must fail closed without invoking legacy push-release.mjs
     await manager.startUpgrade({
       scope: 'nodes',
       targetTag: 'v9.9.9',
@@ -853,12 +898,182 @@ describe('P26.4 & P26.5 Unified ReleaseUpgradeManager -> DeploymentCore -> KDK A
     while (manager.getStatus().state === 'running') {
       await new Promise((r) => setTimeout(r, 20));
     }
+    const blockedStatus = manager.getStatus();
+    assert.equal(blockedStatus.state, 'failed');
+    assert.match(blockedStatus.node_results[0]?.message ?? '', /push-release\.mjs fallback is disabled by default/);
+    assert.equal(fs.existsSync(markerPath), false);
+    assert.equal(coreCalled, false);
+
+    // Explicit break-glass flag permits push-release.mjs with --force
+    await manager.startUpgrade({
+      scope: 'nodes',
+      targetTag: 'v9.9.9',
+      targetNodes: ['shanghai-vps'],
+      force: true,
+      confirm: true,
+      allowLegacySshPushScript: true,
+    });
+    while (manager.getStatus().state === 'running') {
+      await new Promise((r) => setTimeout(r, 20));
+    }
     const status = manager.getStatus();
-    assert.equal(status.state, 'succeeded', `Expected SSH fallback succeeded, got ${status.state}: ${JSON.stringify(status.node_results)}`);
+    assert.equal(status.state, 'succeeded', `Expected SSH break-glass succeeded, got ${status.state}: ${JSON.stringify(status.node_results)}`);
     assert.equal(coreCalled, false);
     const pushArgs = JSON.parse(await fsp.readFile(markerPath, 'utf8')) as string[];
     assert.ok(pushArgs.includes('--node'));
     assert.ok(pushArgs.includes('shanghai-vps'));
     assert.ok(pushArgs.includes('--force'));
+  });
+
+  it('routes multi-node upgrades through DeploymentRolloutController with canary fail-stop', async () => {
+    const hubDir = path.join(tmpDir, 'hub-rollout');
+    const nodesFilePath = path.join(hubDir, 'nodes.yaml');
+    const archiveName = 'kestreldock-v9.9.9-universal.tar.gz';
+    const manifestName = `${archiveName}.manifest.json`;
+    const archiveBytes = Buffer.from('mock-rollout-archive', 'utf8');
+    const sha256 = createHash('sha256').update(archiveBytes).digest('hex');
+    const targetCommit = 'fedcba9876543210fedcba9876543210fedcba98';
+    const manifestJson = JSON.stringify({
+      schemaVersion: 1,
+      package: 'kestreldock',
+      version: '9.9.9',
+      gitCommit: targetCommit,
+      dirty: false,
+      deployable: true,
+      sha256,
+      target: { platform: 'any', arch: 'any' },
+    });
+
+    const nodeA = {
+      id: 'node-a',
+      title: 'Node A',
+      url: 'http://127.0.0.1:8790',
+      enabled: true,
+      readonly_only: false,
+      priority: 10,
+      trust_zone: 'private_lan' as const,
+      allow_private_http: true,
+      tags: [],
+      timeout_seconds: 60,
+    };
+    const nodeB = { ...nodeA, id: 'node-b', title: 'Node B' };
+
+    const makeProbeFor = (n: typeof nodeA) => ({
+      node: n,
+      online: true,
+      latencyMs: 5,
+      checkedAt: new Date().toISOString(),
+      info: {
+        node_id: n.id,
+        profile: 'default',
+        version: '0.9.1',
+        git_commit: '1111111111111111111111111111111111111111',
+        pressure_level: 'normal' as const,
+        active_model_workers: 0,
+        effective_model_limit: 1,
+        active_tool_workers: 0,
+        max_tool_workers: 2,
+        queued_jobs: 0,
+        max_queue_size: 8,
+        backends_ok: true,
+        capabilities: [],
+        enabled_roles: ['general/tool_runner'],
+        readonly_roles: ['general/tool_runner'],
+        timestamp: new Date().toISOString(),
+        deployment_runtime: { managed: true, active_release: 'v0.9.1' },
+      },
+    });
+
+    await fsp.mkdir(hubDir, { recursive: true });
+    let capturedCanary: string | undefined;
+    let capturedBatchSize: number | undefined;
+    const manager = new ReleaseUpgradeManager({
+      projectRoot: hubDir,
+      nodesFilePath,
+      userDataDir: hubDir,
+      listRegisteredNodes: () => [nodeA, nodeB],
+      probeAllNodes: async () => [makeProbeFor(nodeA), makeProbeFor(nodeB)],
+      createBackup: async (outDir) => ({ backupDir: outDir }),
+      executeRolloutViaDeploymentCore: async (params) => {
+        capturedCanary = params.canaryNodeId;
+        capturedBatchSize = params.batchSize;
+        return {
+          ok: false,
+          channel: 'stable',
+          release_id: params.targetTag,
+          version: params.targetVersion,
+          expected_commit: params.expectedCommit,
+          canary_node_id: 'node-b',
+          halted_on_failure: true,
+          succeeded_count: 0,
+          failed_count: 1,
+          skipped_count: 1,
+          nodes: [
+            {
+              node_id: 'node-b',
+              phase: 'canary',
+              channel: 'stable',
+              status: 'failed',
+              version: params.targetVersion,
+              expected_commit: params.expectedCommit,
+              rollback_attempted: true,
+              rollback_verified: true,
+              error_code: 'health_commit_mismatch',
+            },
+            {
+              node_id: 'node-a',
+              phase: 'batch',
+              channel: 'stable',
+              status: 'skipped_fail_stop',
+              version: params.targetVersion,
+              expected_commit: params.expectedCommit,
+              error_code: 'halted_after_canary_failure',
+            },
+          ],
+        };
+      },
+      fetchImpl: (async (input: string | URL | Request) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (u.includes('/releases/latest') || u.includes('/releases/tags/')) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v9.9.9',
+              name: 'KestrelDock v9.9.9',
+              html_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/tag/v9.9.9',
+              assets: [
+                { name: archiveName, size: archiveBytes.byteLength, browser_download_url: `https://github.com/ShawnZhang82/KestrelDock/releases/download/v9.9.9/${archiveName}` },
+                { name: manifestName, size: Buffer.byteLength(manifestJson), browser_download_url: `https://github.com/ShawnZhang82/KestrelDock/releases/download/v9.9.9/${manifestName}` },
+                { name: 'SHA256SUMS.txt', size: 100, browser_download_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/download/v9.9.9/SHA256SUMS.txt' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (u.endsWith('.manifest.json')) return new Response(manifestJson, { status: 200 });
+        if (u.endsWith('SHA256SUMS.txt')) return new Response(`${sha256}  ${archiveName}\n`, { status: 200 });
+        if (u.endsWith('.tar.gz')) return new Response(new Uint8Array(archiveBytes), { status: 200 });
+        return new Response('not found', { status: 404 });
+      }) as typeof globalThis.fetch,
+    });
+
+    await manager.startUpgrade({
+      scope: 'nodes',
+      targetTag: 'v9.9.9',
+      canaryNodeId: 'node-b',
+      batchSize: 2,
+      confirm: true,
+    });
+    while (manager.getStatus().state === 'running') {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const status = manager.getStatus();
+    assert.equal(capturedCanary, 'node-b');
+    assert.equal(capturedBatchSize, 2);
+    assert.equal(status.state, 'failed');
+    const byId = new Map(status.node_results.map((r) => [r.node_id, r]));
+    assert.equal(byId.get('node-b')?.status, 'failed');
+    assert.match(byId.get('node-b')?.message ?? '', /rollback_verified=true/);
+    assert.equal(byId.get('node-a')?.status, 'skipped');
+    assert.match(byId.get('node-a')?.message ?? '', /fail-stop/);
   });
 });

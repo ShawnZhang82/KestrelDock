@@ -86,6 +86,29 @@ export const DeploymentSecretReferenceSchema = z.object({
   }
 });
 
+export const DeploymentMaintenanceWindowSchema = z.object({
+  days_of_week: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+  start_hour_utc: z.number().int().min(0).max(23),
+  end_hour_utc: z.number().int().min(1).max(24),
+}).strict().superRefine((win, context) => {
+  if (win.end_hour_utc <= win.start_hour_utc) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['end_hour_utc'],
+      message: 'end_hour_utc must be greater than start_hour_utc.',
+    });
+  }
+});
+
+export const DeploymentUpgradePolicySchema = z.object({
+  mode: z.enum(['disabled', 'plan_only', 'opt_in']).default('plan_only'),
+  maintenance_windows: z.array(DeploymentMaintenanceWindowSchema).max(7).default([]),
+  reconnect_backoff_seconds: z.number().int().min(30).max(86_400).default(300),
+  drain_timeout_seconds: z.number().int().min(0).max(3_600).default(120),
+  canary_first: z.boolean().default(true),
+  auto_pause_on_failure: z.boolean().default(true),
+}).strict();
+
 export const DeploymentProfileV1Schema = z.object({
   schema_version: z.literal(DEPLOYMENT_PROFILE_SCHEMA_VERSION),
   node_id: z.string().regex(NODE_ID),
@@ -106,7 +129,15 @@ export const DeploymentProfileV1Schema = z.object({
     node_executable: z.string().regex(/^(?:\/[A-Za-z0-9_./-]{1,255}|[A-Za-z]:\\[A-Za-z0-9_. \\/-]{1,255})$/).optional(),
   }).strict(),
   secret_refs: z.array(DeploymentSecretReferenceSchema).max(16),
+  upgrade_policy: DeploymentUpgradePolicySchema.optional(),
 }).strict().superRefine((profile, context) => {
+  if ((profile.purpose === 'development' || !profile.deploy_enabled) && profile.upgrade_policy?.mode === 'opt_in') {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['upgrade_policy', 'mode'],
+      message: 'Development or deploy-disabled nodes cannot enable opt_in auto-upgrades.',
+    });
+  }
   if (new Set(profile.secret_refs.map((item) => item.purpose)).size !== profile.secret_refs.length) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['secret_refs'], message: 'Secret reference purposes must be unique.' });
   }
@@ -145,6 +176,8 @@ export const DeploymentProfileFileV1Schema = z.object({
   }
 });
 
+export type DeploymentMaintenanceWindow = z.infer<typeof DeploymentMaintenanceWindowSchema>;
+export type DeploymentUpgradePolicy = z.infer<typeof DeploymentUpgradePolicySchema>;
 export type DeploymentSecretReference = z.infer<typeof DeploymentSecretReferenceSchema>;
 export type DeploymentProfileOwner = z.infer<typeof DeploymentProfileOwnerSchema>;
 export type DeploymentProfileV1 = z.infer<typeof DeploymentProfileV1Schema>;

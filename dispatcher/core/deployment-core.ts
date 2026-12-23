@@ -79,6 +79,14 @@ export interface DeploymentLockAcquirer {
   acquire(nodeId: string, ownerRunId: string): Promise<DeploymentLockLease>;
 }
 
+const FULL_COMMIT_HEX_RE = /^[a-f0-9]{40}$/i;
+
+function isExactCommitMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const left = typeof a === 'string' ? a.trim().toLowerCase() : '';
+  const right = typeof b === 'string' ? b.trim().toLowerCase() : '';
+  return FULL_COMMIT_HEX_RE.test(left) && FULL_COMMIT_HEX_RE.test(right) && left === right;
+}
+
 function assertAccepted(result: DeploymentTransportResult, releaseId: string, stage: string): void {
   if (!result.accepted || result.release_id !== releaseId) {
     throw new Error(`transport_${stage}_rejected`);
@@ -172,7 +180,19 @@ export class DeploymentCore {
       runId?: string;
       skipPreflight?: boolean;
       allowDowngrade?: boolean;
+      previousVersion?: string | null;
+      previousCommit?: string | null;
       waitForPostActivate?: () => Promise<void>;
+      waitForPostRollback?: (context: {
+        previousVersion?: string | null;
+        previousCommit?: string | null;
+        failedReleaseId: string;
+        failedCommit: string;
+      }) => Promise<{
+        verified: boolean;
+        observedCommit?: string;
+        health?: 'healthy' | 'unhealthy' | 'unknown';
+      }>;
       allowReleaseIdHealthMatch?: boolean;
     } = {},
   ): Promise<DeploymentCoreOutcome> {
@@ -234,7 +254,7 @@ export class DeploymentCore {
         expected_commit: release.artifact.gitCommit,
       });
       assertAccepted(health, release.releaseId, 'health_check');
-      const commitMatches = health.evidence?.observed_commit === release.artifact.gitCommit;
+      const commitMatches = isExactCommitMatch(health.evidence?.observed_commit, release.artifact.gitCommit);
       const releaseIdMatches =
         options.allowReleaseIdHealthMatch === true &&
         health.evidence?.health === 'healthy' &&
@@ -266,6 +286,8 @@ export class DeploymentCore {
       };
     } catch (error) {
       const errorCode = error instanceof Error ? error.message.slice(0, 80) : 'deployment_failed';
+      let observedAfterRollback: string | undefined;
+      let healthAfterRollback: 'healthy' | 'unhealthy' | 'unknown' | undefined;
       if (stageAttempted) {
         rollbackAttempted = true;
         this.emit(audit, target, release, 'rollback_started', false, { reason_code: errorCode });
@@ -275,11 +297,48 @@ export class DeploymentCore {
             release_id: release.releaseId,
           });
           if (rollback.accepted && rollback.release_id === release.releaseId) {
-            rollbackVerified = rollback.evidence?.health !== 'unhealthy';
-            this.emit(audit, target, release, 'rollback_succeeded', rollbackVerified, {
-              ...(rollback.evidence?.health ? { health: rollback.evidence.health } : {}),
-              ...(rollback.evidence?.observed_commit ? { observed_commit: rollback.evidence.observed_commit } : {}),
-            });
+            if (options.waitForPostRollback) {
+              const postRollback = await options.waitForPostRollback({
+                previousVersion: options.previousVersion,
+                previousCommit: options.previousCommit,
+                failedReleaseId: release.releaseId,
+                failedCommit: release.artifact.gitCommit,
+              });
+              rollbackVerified = postRollback.verified === true;
+              observedAfterRollback = postRollback.observedCommit ?? rollback.evidence?.observed_commit;
+              healthAfterRollback = postRollback.health ?? (rollbackVerified ? 'healthy' : 'unhealthy');
+            } else {
+              const detailCode = rollback.evidence?.detail_code;
+              const rbHealth = rollback.evidence?.health;
+              const rbCommit = rollback.evidence?.observed_commit;
+              observedAfterRollback = rbCommit;
+              healthAfterRollback = rbHealth;
+              const hasFullRbCommit = typeof rbCommit === 'string' && FULL_COMMIT_HEX_RE.test(rbCommit.trim());
+              const matchesExpectedPrevious = options.previousCommit && FULL_COMMIT_HEX_RE.test(options.previousCommit.trim())
+                ? isExactCommitMatch(rbCommit, options.previousCommit)
+                : hasFullRbCommit && !isExactCommitMatch(rbCommit, release.artifact.gitCommit);
+              rollbackVerified =
+                rbHealth === 'healthy' &&
+                detailCode !== 'rollback_scheduled' &&
+                matchesExpectedPrevious;
+            }
+
+            if (rollbackVerified) {
+              this.emit(audit, target, release, 'rollback_succeeded', true, {
+                ...(healthAfterRollback ? { health: healthAfterRollback } : {}),
+                ...(observedAfterRollback ? { observed_commit: observedAfterRollback } : {}),
+              });
+            } else {
+              const failReason =
+                rollback.evidence?.detail_code === 'rollback_scheduled' && !options.waitForPostRollback
+                  ? 'rollback_unverified_pending_restart'
+                  : 'rollback_verification_failed';
+              this.emit(audit, target, release, 'rollback_failed', false, {
+                reason_code: failReason,
+                ...(healthAfterRollback ? { health: healthAfterRollback } : {}),
+                ...(observedAfterRollback ? { observed_commit: observedAfterRollback } : {}),
+              });
+            }
           } else {
             this.emit(audit, target, release, 'rollback_failed', false, { reason_code: 'rollback_rejected' });
           }
@@ -294,6 +353,8 @@ export class DeploymentCore {
         release_id: release.releaseId,
         version: release.artifact.version,
         expected_commit: release.artifact.gitCommit,
+        ...(observedAfterRollback ? { observed_commit: observedAfterRollback } : {}),
+        ...(healthAfterRollback ? { health: healthAfterRollback } : {}),
         adapter: adapter.id,
         rollback_attempted: rollbackAttempted,
         rollback_verified: rollbackVerified,

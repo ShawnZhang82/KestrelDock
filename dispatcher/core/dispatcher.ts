@@ -68,7 +68,7 @@ import {
   resolveDeploymentInstallRoot,
   type DeploymentProfileV1,
 } from './deployment-profile.js';
-import { DeploymentLockManager } from './deployment-rollout.js';
+import { DeploymentLockManager, DeploymentRolloutController, type RolloutExecutionReport, type RolloutNodeReport } from './deployment-rollout.js';
 import {
   KdkAgentDeploymentTransportProvider,
   resolveTrustedDeploymentTransportBinding,
@@ -749,10 +749,11 @@ export class KestrelDockDispatcher {
         arch: params.arch,
         artifactRef: params.tarballUrl,
         expectedSha256: params.expectedSha256,
-        expectedCommit: params.expectedCommit,
+        expectedCommit: params.expectedCommit ?? '',
         allowDowngrade: params.allowDowngrade,
       }),
       upgradeNodeViaDeploymentCore: (params) => this.upgradeRemoteNodeViaDeploymentCore(params),
+      executeRolloutViaDeploymentCore: (params) => this.executeFleetRolloutViaDeploymentCore(params),
       canUseDeploymentCoreForSsh: (nodeId) => this.canUseDeploymentCoreForSsh(nodeId),
       fetchImpl: overrides.releaseFetchImpl,
       githubRepo: overrides.githubRepo,
@@ -1221,6 +1222,7 @@ export class KestrelDockDispatcher {
   public previewReleaseUpgrade(options: {
     scope?: 'nodes' | 'hub' | 'all';
     targetTag?: string;
+    targetCommit?: string;
     targetNodes?: string[];
     force?: boolean;
     forceRefresh?: boolean;
@@ -1231,11 +1233,15 @@ export class KestrelDockDispatcher {
   public startReleaseUpgrade(options: {
     scope?: 'nodes' | 'hub' | 'all';
     targetTag?: string;
+    targetCommit?: string;
     targetNodes?: string[];
     force?: boolean;
     confirm?: boolean;
     restartHubServices?: boolean;
     continueOnNodeFailure?: boolean;
+    canaryNodeId?: string;
+    batchSize?: number;
+    allowLegacySshPushScript?: boolean;
   }): Promise<UpgradeJobStatus> {
     return this.releaseUpgrader.startUpgrade(options);
   }
@@ -1258,17 +1264,11 @@ export class KestrelDockDispatcher {
     return hasHostKey && hasIdentity;
   }
 
-  private async upgradeRemoteNodeViaDeploymentCore(params: {
+  private resolveDeploymentCoreTarget(params: {
     nodeId: string;
-    targetTag: string;
-    targetVersion: string;
     platform: UpgradeTargetPlatform;
     arch?: string;
-    artifactRef: string;
-    expectedSha256: string;
-    expectedCommit?: string;
-    allowDowngrade?: boolean;
-  }): Promise<{ message: string }> {
+  }) {
     const registeredNodes = this.nodeFederation.listNodes();
     const node = registeredNodes.find((n) => n.id === params.nodeId);
     if (!node) {
@@ -1346,58 +1346,158 @@ export class KestrelDockDispatcher {
 
     const binding = resolveTrustedDeploymentTransportBinding(effectiveNode, effectiveProfile);
     const provider = selectDeploymentTransportProvider(effectiveProfile, binding, this.deploymentProviders);
+    return { profile: effectiveProfile, binding, provider };
+  }
+
+  private buildDeploymentVerificationCallbacks(params: {
+    nodeId: string;
+    providerKind: 'kdk_agent' | 'ssh';
+    releaseId: string;
+    targetVersion: string;
+    expectedCommit: string;
+    previousVersion: string | null;
+    previousCommit: string | null;
+    allowDowngrade: boolean;
+  }): Parameters<DeploymentCore['deployRelease']>[2] {
+    const fullCommitRe = /^[a-f0-9]{40}$/i;
+    const expectedCommitNorm = params.expectedCommit.trim().toLowerCase();
+    return {
+      allowDowngrade: params.allowDowngrade,
+      previousVersion: params.previousVersion,
+      previousCommit: params.previousCommit,
+      waitForPostActivate: async () => {
+        const deadline = Date.now() + 45_000;
+        await new Promise((r) => setTimeout(r, 800));
+        while (Date.now() < deadline) {
+          const probe = await this.nodeFederation
+            .probeNode(params.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
+            .catch(() => null);
+          if (probe?.online && !probe.healthTelemetryInvalid && probe.info) {
+            const runtime = probe.info.deployment_runtime;
+            if (runtime?.last_switch_status === 'rolled_back') {
+              throw new Error(
+                `Node '${params.nodeId}' Watchdog rolled back release '${params.releaseId}': ${runtime.last_switch_reason ?? 'startup_failed'}`,
+              );
+            }
+            const observedCommit =
+              typeof probe.info.git_commit === 'string' ? probe.info.git_commit.trim().toLowerCase() : '';
+            const versionMatches = probe.info.version === params.targetVersion;
+            const commitMatches = fullCommitRe.test(observedCommit) && observedCommit === expectedCommitNorm;
+            const runtimeMatches =
+              params.providerKind !== 'kdk_agent' ||
+              (runtime?.managed === true &&
+                runtime.active_release === params.releaseId &&
+                (runtime.pending_release === null || runtime.pending_release === undefined));
+            if (versionMatches && commitMatches && runtimeMatches) {
+              return;
+            }
+          }
+          await new Promise((r) => setTimeout(r, 1_000));
+        }
+        throw new Error('post_activate_verification_timeout');
+      },
+      waitForPostRollback: async ({ previousVersion, previousCommit, failedReleaseId, failedCommit }) => {
+        const deadline = Date.now() + 45_000;
+        const prevCommitNorm =
+          previousCommit && fullCommitRe.test(previousCommit.trim()) ? previousCommit.trim().toLowerCase() : null;
+        const failedCommitNorm = fullCommitRe.test(failedCommit.trim()) ? failedCommit.trim().toLowerCase() : null;
+        let lastOnline = false;
+        let lastCommit: string | undefined;
+        await new Promise((r) => setTimeout(r, 800));
+        while (Date.now() < deadline) {
+          const probe = await this.nodeFederation
+            .probeNode(params.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
+            .catch(() => null);
+          if (probe?.online && !probe.healthTelemetryInvalid && probe.info) {
+            lastOnline = true;
+            const rawCommit = typeof probe.info.git_commit === 'string' ? probe.info.git_commit.trim().toLowerCase() : '';
+            if (rawCommit) lastCommit = rawCommit;
+            const runtime = probe.info.deployment_runtime;
+            const noPending = runtime?.pending_release === null || runtime?.pending_release === undefined;
+            const notFailedRelease =
+              params.providerKind !== 'kdk_agent' || runtime?.active_release !== failedReleaseId;
+            const versionOk = !previousVersion || probe.info.version === previousVersion;
+            const commitOk = fullCommitRe.test(rawCommit) &&
+              (!failedCommitNorm || rawCommit !== failedCommitNorm) &&
+              (!prevCommitNorm || rawCommit === prevCommitNorm);
+            if (noPending && notFailedRelease && versionOk && commitOk) {
+              return { verified: true, observedCommit: rawCommit, health: 'healthy' };
+            }
+          }
+          await new Promise((r) => setTimeout(r, 1_000));
+        }
+        return {
+          verified: false,
+          ...(lastCommit ? { observedCommit: lastCommit } : {}),
+          health: lastOnline ? 'unhealthy' : 'unknown',
+        };
+      },
+    };
+  }
+
+  private async upgradeRemoteNodeViaDeploymentCore(params: {
+    nodeId: string;
+    targetTag: string;
+    targetVersion: string;
+    platform: UpgradeTargetPlatform;
+    arch?: string;
+    artifactRef: string;
+    expectedSha256: string;
+    expectedCommit: string;
+    allowDowngrade?: boolean;
+  }): Promise<{ message: string }> {
+    const fullCommitRe = /^[a-f0-9]{40}$/i;
+    const expectedCommit = params.expectedCommit.trim().toLowerCase();
+    if (!fullCommitRe.test(expectedCommit)) {
+      throw new Error(`Invalid expectedCommit for '${params.nodeId}': full 40-char hex commit is required.`);
+    }
+    const target = this.resolveDeploymentCoreTarget({
+      nodeId: params.nodeId,
+      platform: params.platform,
+      arch: params.arch,
+    });
+    const preProbe = await this.nodeFederation
+      .probeNode(params.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
+      .catch(() => null);
+    const previousVersion = preProbe?.info?.version ?? null;
+    const rawPrevCommit = preProbe?.info?.git_commit;
+    const previousCommit =
+      typeof rawPrevCommit === 'string' && fullCommitRe.test(rawPrevCommit.trim())
+        ? rawPrevCommit.trim().toLowerCase()
+        : null;
 
     const releaseId = params.targetTag.startsWith('v') ? params.targetTag : `v${params.targetVersion}`;
     const lockManager = new DeploymentLockManager(path.join(this.config.paths.userDataDir, 'deploy-locks'));
     const core = new DeploymentCore({ lockManager });
 
+    const verifyCallbacks = this.buildDeploymentVerificationCallbacks({
+      nodeId: params.nodeId,
+      providerKind: target.binding.provider,
+      releaseId,
+      targetVersion: params.targetVersion,
+      expectedCommit,
+      previousVersion,
+      previousCommit,
+      allowDowngrade: params.allowDowngrade === true,
+    });
+
     const outcome = await core.deployRelease(
-      {
-        profile: effectiveProfile,
-        binding,
-        provider,
-      },
+      target,
       {
         releaseId,
         artifactRef: params.artifactRef,
         manifestSha256: params.expectedSha256,
         artifact: {
           version: params.targetVersion,
-          gitCommit: params.expectedCommit ?? params.expectedSha256.slice(0, 12),
+          gitCommit: expectedCommit,
           platform: 'any',
           arch: 'any',
           sha256: params.expectedSha256,
         },
       },
       {
+        ...verifyCallbacks,
         runId: `upgrade_${params.nodeId}_${releaseId}`,
-        allowDowngrade: params.allowDowngrade === true,
-        allowReleaseIdHealthMatch: true,
-        waitForPostActivate: async () => {
-          // Allow the remote node's graceful restart (500ms delay + watchdog respawn) to complete
-          const deadline = Date.now() + 45_000;
-          await new Promise((r) => setTimeout(r, 800));
-          while (Date.now() < deadline) {
-            const probe = await this.nodeFederation
-              .probeNode(params.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
-              .catch(() => null);
-            if (probe?.online) {
-              const runtime = probe.info?.deployment_runtime;
-              if (runtime?.last_switch_status === 'rolled_back') {
-                throw new Error(
-                  `Node '${params.nodeId}' Watchdog rolled back release '${releaseId}': ${runtime.last_switch_reason ?? 'startup_failed'}`,
-                );
-              }
-              if (
-                probe.info?.version === params.targetVersion ||
-                runtime?.active_release === releaseId
-              ) {
-                return;
-              }
-            }
-            await new Promise((r) => setTimeout(r, 1_000));
-          }
-        },
       },
     );
 
@@ -1408,7 +1508,156 @@ export class KestrelDockDispatcher {
     }
 
     return {
-      message: `Upgraded to ${releaseId} cleanly via DeploymentCore (${binding.provider}, adapter=${outcome.adapter}).`,
+      message: `Upgraded to ${releaseId} cleanly via DeploymentCore (${target.binding.provider}, adapter=${outcome.adapter}, commit=${expectedCommit.slice(0, 12)}).`,
+    };
+  }
+
+  private async executeFleetRolloutViaDeploymentCore(params: {
+    nodes: Array<{
+      nodeId: string;
+      platform: UpgradeTargetPlatform;
+      arch?: string;
+      deployMethod: 'ssh_release' | 'federation_agent';
+    }>;
+    targetTag: string;
+    targetVersion: string;
+    artifactRef: string;
+    expectedSha256: string;
+    expectedCommit: string;
+    allowDowngrade?: boolean;
+    canaryNodeId?: string;
+    batchSize?: number;
+  }): Promise<RolloutExecutionReport> {
+    const fullCommitRe = /^[a-f0-9]{40}$/i;
+    const expectedCommit = params.expectedCommit.trim().toLowerCase();
+    if (!fullCommitRe.test(expectedCommit)) {
+      throw new Error('Invalid expectedCommit for fleet rollout: full 40-char hex commit is required.');
+    }
+    const releaseId = params.targetTag.startsWith('v') ? params.targetTag : `v${params.targetVersion}`;
+    const lockManager = new DeploymentLockManager(path.join(this.config.paths.userDataDir, 'deploy-locks'));
+    const core = new DeploymentCore({ lockManager });
+    const rolloutController = new DeploymentRolloutController(core);
+
+    const targetsByChannel = new Map<DeploymentProfileV1['channel'], Array<ReturnType<KestrelDockDispatcher['resolveDeploymentCoreTarget']>>>();
+    const prevByNode = new Map<string, { version: string | null; commit: string | null }>();
+    const resolutionErrors: RolloutNodeReport[] = [];
+
+    for (const item of params.nodes) {
+      try {
+        const target = this.resolveDeploymentCoreTarget({
+          nodeId: item.nodeId,
+          platform: item.platform,
+          arch: item.arch,
+        });
+        const preProbe = await this.nodeFederation
+          .probeNode(item.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
+          .catch(() => null);
+        const rawPrevCommit = preProbe?.info?.git_commit;
+        prevByNode.set(item.nodeId, {
+          version: preProbe?.info?.version ?? null,
+          commit:
+            typeof rawPrevCommit === 'string' && fullCommitRe.test(rawPrevCommit.trim())
+              ? rawPrevCommit.trim().toLowerCase()
+              : null,
+        });
+        const list = targetsByChannel.get(target.profile.channel) ?? [];
+        list.push(target);
+        targetsByChannel.set(target.profile.channel, list);
+      } catch (err) {
+        resolutionErrors.push({
+          node_id: item.nodeId,
+          phase: 'canary',
+          channel: 'stable',
+          status: 'failed',
+          version: params.targetVersion,
+          expected_commit: expectedCommit,
+          error_code: err instanceof Error ? err.message.slice(0, 160) : 'target_resolution_failed',
+        });
+      }
+    }
+
+    const channelOrder: DeploymentProfileV1['channel'][] = ['canary', 'beta', 'stable', 'development'];
+    const allReports: RolloutNodeReport[] = [...resolutionErrors];
+    let halted = resolutionErrors.length > 0;
+    let canaryNodeId: string | null = null;
+
+    for (const channel of channelOrder) {
+      const targets = targetsByChannel.get(channel);
+      if (!targets || targets.length === 0) continue;
+      if (halted) {
+        for (const t of targets) {
+          allReports.push({
+            node_id: t.profile.node_id,
+            phase: 'batch',
+            channel,
+            status: 'skipped_fail_stop',
+            version: params.targetVersion,
+            expected_commit: expectedCommit,
+            error_code: 'halted_after_channel_failure',
+          });
+        }
+        continue;
+      }
+
+      const explicitCanary =
+        params.canaryNodeId && targets.some((t) => t.profile.node_id === params.canaryNodeId)
+          ? params.canaryNodeId
+          : undefined;
+      const report = await rolloutController.executeRollout({
+        channel,
+        release: {
+          releaseId,
+          artifactRef: params.artifactRef,
+          manifestSha256: params.expectedSha256,
+          artifact: {
+            version: params.targetVersion,
+            gitCommit: expectedCommit,
+            platform: 'any',
+            arch: 'any',
+            sha256: params.expectedSha256,
+          },
+        },
+        targets,
+        canaryNodeId: explicitCanary,
+        batchSize: params.batchSize ?? 1,
+        runIdPrefix: `upgrade_${releaseId}_${channel}`,
+        getDeployOptions: (target) => {
+          const prev = prevByNode.get(target.profile.node_id) ?? { version: null, commit: null };
+          return this.buildDeploymentVerificationCallbacks({
+            nodeId: target.profile.node_id,
+            providerKind: target.binding.provider,
+            releaseId,
+            targetVersion: params.targetVersion,
+            expectedCommit,
+            previousVersion: prev.version,
+            previousCommit: prev.commit,
+            allowDowngrade: params.allowDowngrade === true,
+          });
+        },
+      });
+      if (!canaryNodeId) canaryNodeId = report.canary_node_id;
+      allReports.push(...report.nodes);
+      if (!report.ok || report.halted_on_failure) {
+        halted = true;
+      }
+    }
+
+    const succeededCount = allReports.filter((r) => r.status === 'succeeded').length;
+    const failedCount = allReports.filter((r) => r.status === 'failed' || r.status === 'channel_mismatch').length;
+    const skippedCount = allReports.filter((r) => r.status === 'skipped_fail_stop').length;
+
+    return {
+      ok: failedCount === 0 && skippedCount === 0,
+      channel: targetsByChannel.size === 1 ? [...targetsByChannel.keys()][0]! : 'stable',
+      release_id: releaseId,
+      version: params.targetVersion,
+      expected_commit: expectedCommit,
+      canary_node_id: canaryNodeId,
+      halted_on_failure: halted,
+      succeeded_count: succeededCount,
+      failed_count: failedCount,
+      skipped_count: skippedCount,
+      nodes: allReports,
     };
   }
 

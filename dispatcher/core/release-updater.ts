@@ -23,6 +23,7 @@ import { promisify } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import { redactSensitiveText } from './secret-hygiene.js';
 import type { NodeProbeResult } from './node-federation.js';
+import type { RolloutExecutionReport, RolloutNodeReport } from './deployment-rollout.js';
 import type { ComputeNodeConfig } from './types.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 
@@ -33,6 +34,7 @@ const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RELEASE_TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/;
 const SEMVER_RE = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const FULL_COMMIT_HEX_RE = /^[a-f0-9]{40}$/i;
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
@@ -103,6 +105,7 @@ export interface UpgradePlanPreview {
   scope: 'nodes' | 'hub' | 'all';
   target_tag: string | null;
   target_version: string | null;
+  target_commit?: string | null;
   current_hub_version: string;
   hub_update_needed: boolean;
   release: GitHubReleaseCheckResult;
@@ -391,6 +394,7 @@ export function parseSha256SumsForAsset(checksumText: string, assetName: string)
 export function buildOnlineUpgradePlan(params: {
   scope: 'nodes' | 'hub' | 'all';
   targetTag?: string | null;
+  targetCommit?: string | null;
   targetNodes?: string[];
   force?: boolean;
   release: GitHubReleaseCheckResult;
@@ -400,6 +404,10 @@ export function buildOnlineUpgradePlan(params: {
 }): UpgradePlanPreview {
   const targetTag = params.targetTag?.trim() || params.release.latest_tag || `v${KESTRELDOCK_VERSION}`;
   const targetVersion = normalizeSemver(targetTag);
+  const targetCommit =
+    typeof params.targetCommit === 'string' && FULL_COMMIT_HEX_RE.test(params.targetCommit.trim())
+      ? params.targetCommit.trim().toLowerCase()
+      : null;
   const currentHubVersion = params.release.current_version || KESTRELDOCK_VERSION;
   const hubUpdateNeeded = compareSemver(targetVersion, currentHubVersion) > 0;
   const profiles = loadDeploymentProfiles(params.nodesFilePath);
@@ -414,7 +422,11 @@ export function buildOnlineUpgradePlan(params: {
     const profile = profiles.get(node.id);
     const online = probe?.online === true;
     const currentVersion = probe?.info?.version ?? null;
-    const currentCommit = (probe?.info as unknown as { git_commit?: string | null } | undefined)?.git_commit ?? null;
+    const rawCommit = probe?.info?.git_commit;
+    const currentCommit =
+      typeof rawCommit === 'string' && FULL_COMMIT_HEX_RE.test(rawCommit.trim())
+        ? rawCommit.trim().toLowerCase()
+        : null;
     const rawOs = profile?.platform?.os ?? probe?.info?.device?.platform ?? null;
     const nodePlatform = normalizeAssetPlatform(rawOs) ?? rawOs;
     const nodeArch = profile?.platform?.architecture ?? probe?.info?.device?.arch ?? null;
@@ -471,11 +483,30 @@ export function buildOnlineUpgradePlan(params: {
       push('skip', 'node_offline', `Node is currently offline (${probe?.error ?? 'unreachable'}).`, deployMethod);
       continue;
     }
-    if (!params.force && currentVersion && compareSemver(targetVersion, currentVersion) <= 0) {
+    if (deployMethod === 'federation_agent' && probe?.info?.deployment_runtime?.managed === false) {
+      push(
+        'skip',
+        'deployment_misconfigured',
+        'Node reports deployment_runtime.managed=false (missing KDK_INSTALL_ROOT layout) and has no SSH transport configured.',
+        null,
+      );
+      continue;
+    }
+    const semverCmp = currentVersion ? compareSemver(targetVersion, currentVersion) : 1;
+    const hasCommitDrift =
+      semverCmp === 0 && Boolean(targetCommit && currentCommit && currentCommit !== targetCommit);
+    if (!params.force && currentVersion && semverCmp <= 0 && !hasCommitDrift) {
       push('skip', 'already_up_to_date', `Already on v${currentVersion} (>= v${targetVersion}).`, deployMethod);
       continue;
     }
-    if (deployMethod === 'ssh_release') {
+    if (hasCommitDrift) {
+      push(
+        'upgrade',
+        'eligible_commit_drift',
+        `Same semver v${currentVersion} but commit drift detected (${currentCommit!.slice(0, 12)} -> ${targetCommit!.slice(0, 12)}).`,
+        deployMethod,
+      );
+    } else if (deployMethod === 'ssh_release') {
       push(
         'upgrade',
         'eligible_online_node',
@@ -504,6 +535,7 @@ export function buildOnlineUpgradePlan(params: {
     scope: params.scope,
     target_tag: targetTag,
     target_version: targetVersion,
+    target_commit: targetCommit,
     current_hub_version: currentHubVersion,
     hub_update_needed: hubUpdateNeeded,
     release: params.release,
@@ -664,9 +696,25 @@ export class ReleaseUpgradeManager {
         arch?: string;
         artifactRef: string;
         expectedSha256: string;
-        expectedCommit?: string;
+        expectedCommit: string;
         allowDowngrade?: boolean;
       }) => Promise<{ message: string }>;
+      executeRolloutViaDeploymentCore?: (params: {
+        nodes: Array<{
+          nodeId: string;
+          platform: UpgradeTargetPlatform;
+          arch?: string;
+          deployMethod: UpgradeDeployMethod;
+        }>;
+        targetTag: string;
+        targetVersion: string;
+        artifactRef: string;
+        expectedSha256: string;
+        expectedCommit: string;
+        allowDowngrade?: boolean;
+        canaryNodeId?: string;
+        batchSize?: number;
+      }) => Promise<RolloutExecutionReport>;
       canUseDeploymentCoreForSsh?: (nodeId: string) => boolean;
       fetchImpl?: typeof globalThis.fetch;
       githubRepo?: string;
@@ -710,6 +758,7 @@ export class ReleaseUpgradeManager {
   public async previewUpgrade(options: {
     scope?: 'nodes' | 'hub' | 'all';
     targetTag?: string;
+    targetCommit?: string;
     targetNodes?: string[];
     force?: boolean;
     forceRefresh?: boolean;
@@ -727,6 +776,7 @@ export class ReleaseUpgradeManager {
     return buildOnlineUpgradePlan({
       scope: options.scope ?? 'all',
       targetTag: options.targetTag ?? release.latest_tag,
+      targetCommit: options.targetCommit,
       targetNodes: options.targetNodes,
       force: options.force === true,
       release,
@@ -747,11 +797,15 @@ export class ReleaseUpgradeManager {
   public async startUpgrade(options: {
     scope?: 'nodes' | 'hub' | 'all';
     targetTag?: string;
+    targetCommit?: string;
     targetNodes?: string[];
     force?: boolean;
     confirm?: boolean;
     restartHubServices?: boolean;
     continueOnNodeFailure?: boolean;
+    canaryNodeId?: string;
+    batchSize?: number;
+    allowLegacySshPushScript?: boolean;
   }): Promise<UpgradeJobStatus> {
     if (options.confirm !== true) {
       throw new Error('Explicit confirm=true is required to start a manual upgrade');
@@ -764,6 +818,7 @@ export class ReleaseUpgradeManager {
       const plan = await this.previewUpgrade({
         scope: options.scope ?? 'all',
         targetTag: options.targetTag,
+        targetCommit: options.targetCommit,
         targetNodes: options.targetNodes,
         force: options.force,
         forceRefresh: true,
@@ -803,6 +858,9 @@ export class ReleaseUpgradeManager {
         force: options.force === true,
         restartHubServices: options.restartHubServices !== false,
         continueOnNodeFailure: options.continueOnNodeFailure === true,
+        canaryNodeId: options.canaryNodeId,
+        batchSize: options.batchSize,
+        allowLegacySshPushScript: options.allowLegacySshPushScript === true,
       });
       return this.getStatus();
     } finally {
@@ -955,9 +1013,9 @@ export class ReleaseUpgradeManager {
         `Manifest SHA-256 mismatch against ${checksumAsset.name} for '${archiveAsset.name}'.`,
       );
     }
-    const gitCommit = typeof manifest['gitCommit'] === 'string' ? manifest['gitCommit'].trim() : '';
-    if (!/^[a-f0-9]{7,64}$/i.test(gitCommit)) {
-      throw new Error(`Invalid gitCommit '${gitCommit}' in manifest '${manifestAsset.name}'.`);
+    const gitCommit = typeof manifest['gitCommit'] === 'string' ? manifest['gitCommit'].trim().toLowerCase() : '';
+    if (!FULL_COMMIT_HEX_RE.test(gitCommit)) {
+      throw new Error(`Invalid gitCommit '${gitCommit}' in manifest '${manifestAsset.name}': expected full 40-char hex commit.`);
     }
 
     const cachedArtifact = await verifyAndCacheReleaseTarball({
@@ -1065,12 +1123,54 @@ export class ReleaseUpgradeManager {
 
   private async runUpgradeJob(
     plan: UpgradePlanPreview,
-    opts: { force: boolean; restartHubServices: boolean; continueOnNodeFailure: boolean },
+    opts: {
+      force: boolean;
+      restartHubServices: boolean;
+      continueOnNodeFailure: boolean;
+      canaryNodeId?: string;
+      batchSize?: number;
+      allowLegacySshPushScript: boolean;
+    },
   ): Promise<void> {
     const scope = plan.scope;
     const targetTag = plan.target_tag!;
+    const targetVersion = plan.target_version ?? normalizeSemver(targetTag);
     let tempArtifactDir: string | null = null;
     let hadFailure = false;
+
+    const applyRolloutReport = (report: RolloutExecutionReport): void => {
+      for (const nodeReport of report.nodes as RolloutNodeReport[]) {
+        const entry = this.status.node_results.find((r) => r.node_id === nodeReport.node_id);
+        const finishedAt = new Date().toISOString();
+        if (nodeReport.status === 'succeeded') {
+          const msg = `Upgraded to ${targetTag} cleanly via DeploymentCore (phase=${nodeReport.phase}, channel=${nodeReport.channel}, commit=${(nodeReport.observed_commit ?? nodeReport.expected_commit).slice(0, 12)}).`;
+          if (entry) {
+            entry.status = 'succeeded';
+            entry.finished_at = finishedAt;
+            entry.message = msg;
+          }
+          this.pushLog(`Node '${nodeReport.node_id}' upgraded: ${msg}`.slice(0, 500));
+        } else if (nodeReport.status === 'skipped_fail_stop') {
+          hadFailure = true;
+          const msg = `Skipped by rollout fail-stop (${nodeReport.error_code ?? 'halted_after_failure'}).`;
+          if (entry) {
+            entry.status = 'skipped';
+            entry.finished_at = finishedAt;
+            entry.message = msg;
+          }
+          this.pushLog(`Node '${nodeReport.node_id}' skipped: ${msg}`);
+        } else {
+          hadFailure = true;
+          const msg = `DeploymentCore upgrade of '${nodeReport.node_id}' to ${targetTag} failed (phase=${nodeReport.phase}, error=${nodeReport.error_code ?? nodeReport.status}; rollback_attempted=${String(nodeReport.rollback_attempted ?? false)}, rollback_verified=${String(nodeReport.rollback_verified ?? false)}).`;
+          if (entry) {
+            entry.status = 'failed';
+            entry.finished_at = finishedAt;
+            entry.message = msg;
+          }
+          this.pushLog(`Node '${nodeReport.node_id}' failed: ${msg}`.slice(0, 500));
+        }
+      }
+    };
 
     try {
       const eligibleNodes = plan.nodes.filter((n) => n.action === 'upgrade');
@@ -1082,123 +1182,333 @@ export class ReleaseUpgradeManager {
           { tarballUrl: string; expectedSha256: string; expectedCommit: string; cachedPath: string }
         >();
         const profilesPath = path.join(path.dirname(this.deps.nodesFilePath), 'deployment-profiles.yaml');
-        for (const node of eligibleNodes) {
-          const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
-          if (entry) {
-            entry.status = 'running';
-            entry.started_at = new Date().toISOString();
-            entry.message = `Deploying ${targetTag}...`;
-          }
-          this.status.current_step = `upgrading_node:${node.node_id}`;
-          const deployMethod: UpgradeDeployMethod = node.deploy_method ?? 'ssh_release';
-          this.pushLog(`Pushing ${targetTag} to online node '${node.node_id}' via ${deployMethod}...`);
-          try {
-            if (deployMethod === 'federation_agent') {
-              if (!this.deps.upgradeNodeViaFederation) {
-                throw new Error('Federation agent upgrade handler is not configured on this Hub.');
+
+        if (this.deps.executeRolloutViaDeploymentCore) {
+          const coreGrouped = new Map<
+            string,
+            {
+              tarballUrl: string;
+              expectedSha256: string;
+              expectedCommit: string;
+              nodes: Array<{
+                nodeId: string;
+                platform: UpgradeTargetPlatform;
+                arch?: string;
+                deployMethod: UpgradeDeployMethod;
+              }>;
+            }
+          >();
+          const legacySshNodes: UpgradeNodePlanEntry[] = [];
+
+          for (const node of eligibleNodes) {
+            const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
+            const deployMethod: UpgradeDeployMethod = node.deploy_method ?? 'ssh_release';
+            if (deployMethod === 'ssh_release') {
+              const rawPlatform = normalizeAssetPlatform(node.platform);
+              if (rawPlatform === 'windows') {
+                hadFailure = true;
+                const msg = `SSH release push does not support Windows node '${node.node_id}'; use federation_agent.`;
+                if (entry) {
+                  entry.status = 'failed';
+                  entry.finished_at = new Date().toISOString();
+                  entry.message = msg;
+                }
+                this.pushLog(`Node '${node.node_id}' failed: ${msg}`);
+                continue;
               }
-              const agentPlatform: UpgradeTargetPlatform = normalizeAssetPlatform(node.platform) ?? 'linux';
-              const agentArch = normalizeAssetArch(node.arch) ?? 'x64';
-              const { tarballUrl, expectedSha256, expectedCommit } = await this.resolveDeployArchiveForAgentUpgrade(
-                plan,
-                targetTag,
-                agentPlatform,
-                agentArch,
-                agentArchiveCache,
-              );
-              const res = await this.deps.upgradeNodeViaFederation({
-                nodeId: node.node_id,
-                targetTag,
-                targetVersion: plan.target_version ?? normalizeSemver(targetTag),
-                platform: agentPlatform,
-                arch: agentArch,
-                tarballUrl,
-                expectedSha256,
-                expectedCommit,
-                allowDowngrade: opts.force,
-              });
-              if (entry) {
-                entry.status = 'succeeded';
-                entry.finished_at = new Date().toISOString();
-                entry.message = res.message || `Upgraded to ${targetTag} cleanly via federation_agent.`;
+              if (this.deps.canUseDeploymentCoreForSsh?.(node.node_id) !== true) {
+                if (opts.allowLegacySshPushScript) {
+                  legacySshNodes.push(node);
+                } else {
+                  hadFailure = true;
+                  const msg = `SSH DeploymentCore is disabled or missing ssh_host_key/ssh_identity secret_refs for '${node.node_id}'. Legacy push-release.mjs fallback is disabled by default; enable KESTRELDOCK_ENABLE_SSH_DEPLOY=1 with secret_refs or pass allowLegacySshPushScript=true for break-glass recovery.`;
+                  if (entry) {
+                    entry.status = 'failed';
+                    entry.finished_at = new Date().toISOString();
+                    entry.message = msg;
+                  }
+                  this.pushLog(`Node '${node.node_id}' failed: ${msg}`);
+                }
+                continue;
               }
-              this.pushLog(`Node '${node.node_id}' upgraded successfully via federation_agent. ${res.message}`.slice(0, 500));
-              continue;
             }
 
-            const rawPlatform = normalizeAssetPlatform(node.platform);
-            if (rawPlatform === 'windows') {
-              throw new Error(`SSH release push does not support Windows node '${node.node_id}'; use federation_agent.`);
+            const platform: UpgradeTargetPlatform = normalizeAssetPlatform(node.platform) ?? 'linux';
+            const arch = normalizeAssetArch(node.arch) ?? 'x64';
+            try {
+              const resolved = await this.resolveDeployArchiveForAgentUpgrade(
+                plan,
+                targetTag,
+                platform,
+                arch,
+                agentArchiveCache,
+              );
+              const groupKey = `${resolved.tarballUrl}|${resolved.expectedSha256}|${resolved.expectedCommit}`;
+              let bucket = coreGrouped.get(groupKey);
+              if (!bucket) {
+                bucket = {
+                  tarballUrl: resolved.tarballUrl,
+                  expectedSha256: resolved.expectedSha256,
+                  expectedCommit: resolved.expectedCommit,
+                  nodes: [],
+                };
+                coreGrouped.set(groupKey, bucket);
+              }
+              bucket.nodes.push({ nodeId: node.node_id, platform, arch, deployMethod });
+            } catch (err) {
+              hadFailure = true;
+              const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 300);
+              if (entry) {
+                entry.status = 'failed';
+                entry.finished_at = new Date().toISOString();
+                entry.message = msg;
+              }
+              this.pushLog(`Node '${node.node_id}' failed preparing artifact: ${msg}`);
             }
-            const nodePlatform: 'linux' | 'macos' = rawPlatform ?? 'linux';
-            const nodeArch = normalizeAssetArch(node.arch) ?? 'x64';
-            if (this.deps.upgradeNodeViaDeploymentCore && this.deps.canUseDeploymentCoreForSsh?.(node.node_id) === true) {
-              const { tarballUrl, expectedSha256, expectedCommit } = await this.resolveDeployArchiveForAgentUpgrade(
+          }
+
+          let rolloutHalted = hadFailure;
+          for (const bucket of coreGrouped.values()) {
+            if (rolloutHalted) {
+              for (const n of bucket.nodes) {
+                const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
+                if (entry) {
+                  entry.status = 'skipped';
+                  entry.finished_at = new Date().toISOString();
+                  entry.message = 'Skipped by rollout fail-stop after earlier node failure.';
+                }
+                this.pushLog(`Node '${n.nodeId}' skipped by rollout fail-stop.`);
+              }
+              continue;
+            }
+            for (const n of bucket.nodes) {
+              const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
+              if (entry) {
+                entry.status = 'running';
+                entry.started_at = new Date().toISOString();
+                entry.message = `Deploying ${targetTag} via DeploymentRolloutController...`;
+              }
+            }
+            this.status.current_step = `rollout:${targetTag}`;
+            try {
+              const report = await this.deps.executeRolloutViaDeploymentCore({
+                nodes: bucket.nodes,
+                targetTag,
+                targetVersion,
+                artifactRef: bucket.tarballUrl,
+                expectedSha256: bucket.expectedSha256,
+                expectedCommit: bucket.expectedCommit,
+                allowDowngrade: opts.force,
+                canaryNodeId: opts.canaryNodeId,
+                batchSize: opts.batchSize,
+              });
+              applyRolloutReport(report);
+              if (!report.ok || report.halted_on_failure) {
+                hadFailure = true;
+                rolloutHalted = true;
+              }
+            } catch (err) {
+              hadFailure = true;
+              rolloutHalted = true;
+              const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 300);
+              for (const n of bucket.nodes) {
+                const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
+                if (entry && entry.status === 'running') {
+                  entry.status = 'failed';
+                  entry.finished_at = new Date().toISOString();
+                  entry.message = msg;
+                }
+              }
+              this.pushLog(`Rollout batch failed: ${msg}`);
+            }
+          }
+
+          for (const node of legacySshNodes) {
+            const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
+            if (rolloutHalted) {
+              if (entry) {
+                entry.status = 'skipped';
+                entry.finished_at = new Date().toISOString();
+                entry.message = 'Skipped legacy break-glass SSH push after earlier failure.';
+              }
+              continue;
+            }
+            if (entry) {
+              entry.status = 'running';
+              entry.started_at = new Date().toISOString();
+              entry.message = `Deploying ${targetTag} via explicit legacy SSH break-glass...`;
+            }
+            this.status.current_step = `upgrading_node:${node.node_id}`;
+            try {
+              const nodePlatform: 'linux' | 'macos' = normalizeAssetPlatform(node.platform) === 'macos' ? 'macos' : 'linux';
+              const nodeArch = normalizeAssetArch(node.arch) ?? 'x64';
+              if (!tempArtifactDir) {
+                tempArtifactDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-upgrade-'));
+                await fsp.chmod(tempArtifactDir, 0o700).catch(() => {});
+              }
+              const { artifactPath, manifestPath } = await this.resolveArtifactForTarget(
                 plan,
                 targetTag,
                 nodePlatform,
                 nodeArch,
-                agentArchiveCache,
+                tempArtifactDir,
+                artifactCache,
               );
-              const res = await this.deps.upgradeNodeViaDeploymentCore({
-                nodeId: node.node_id,
-                targetTag,
-                targetVersion: plan.target_version ?? normalizeSemver(targetTag),
-                platform: nodePlatform,
-                arch: nodeArch,
-                artifactRef: tarballUrl,
-                expectedSha256,
-                expectedCommit,
-                allowDowngrade: opts.force,
-              });
+              const { stdout } = await execFileAsync(
+                process.execPath,
+                [
+                  path.join(this.deps.projectRoot, 'scripts/deploy/push-release.mjs'),
+                  '--artifact', artifactPath,
+                  '--manifest', manifestPath,
+                  '--node', node.node_id,
+                  '--registry', this.deps.nodesFilePath,
+                  '--profiles', profilesPath,
+                  ...(opts.force ? ['--force'] : []),
+                ],
+                { cwd: this.deps.projectRoot, timeout: 180_000 },
+              );
               if (entry) {
                 entry.status = 'succeeded';
                 entry.finished_at = new Date().toISOString();
-                entry.message = res.message || `Upgraded to ${targetTag} cleanly via DeploymentCore.`;
+                entry.message = `Upgraded to ${targetTag} via explicit legacy SSH break-glass.`;
               }
-              this.pushLog(`Node '${node.node_id}' upgraded successfully via DeploymentCore. ${res.message}`.slice(0, 500));
-              continue;
+              this.pushLog(`Node '${node.node_id}' upgraded via legacy SSH break-glass. ${stdout.trim().slice(-200)}`);
+            } catch (err) {
+              hadFailure = true;
+              rolloutHalted = true;
+              const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 300);
+              if (entry) {
+                entry.status = 'failed';
+                entry.finished_at = new Date().toISOString();
+                entry.message = msg;
+              }
+              this.pushLog(`Node '${node.node_id}' failed: ${msg}`);
             }
-            if (!tempArtifactDir) {
-              tempArtifactDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-upgrade-'));
-              await fsp.chmod(tempArtifactDir, 0o700).catch(() => {});
-            }
-            const { artifactPath, manifestPath } = await this.resolveArtifactForTarget(
-              plan,
-              targetTag,
-              nodePlatform,
-              nodeArch,
-              tempArtifactDir,
-              artifactCache,
-            );
-            const { stdout } = await execFileAsync(
-              process.execPath,
-              [
-                path.join(this.deps.projectRoot, 'scripts/deploy/push-release.mjs'),
-                '--artifact', artifactPath,
-                '--manifest', manifestPath,
-                '--node', node.node_id,
-                '--registry', this.deps.nodesFilePath,
-                '--profiles', profilesPath,
-                ...(opts.force ? ['--force'] : []),
-              ],
-              { cwd: this.deps.projectRoot, timeout: 180_000 },
-            );
+          }
+        } else {
+          for (const node of eligibleNodes) {
+            const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
             if (entry) {
-              entry.status = 'succeeded';
-              entry.finished_at = new Date().toISOString();
-              entry.message = `Upgraded to ${targetTag} cleanly.`;
+              entry.status = 'running';
+              entry.started_at = new Date().toISOString();
+              entry.message = `Deploying ${targetTag}...`;
             }
-            this.pushLog(`Node '${node.node_id}' upgraded successfully. ${stdout.trim().slice(-200)}`);
-          } catch (err) {
-            hadFailure = true;
-            const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 300);
-            if (entry) {
-              entry.status = 'failed';
-              entry.finished_at = new Date().toISOString();
-              entry.message = msg;
+            this.status.current_step = `upgrading_node:${node.node_id}`;
+            const deployMethod: UpgradeDeployMethod = node.deploy_method ?? 'ssh_release';
+            this.pushLog(`Pushing ${targetTag} to online node '${node.node_id}' via ${deployMethod}...`);
+            try {
+              if (deployMethod === 'federation_agent') {
+                if (!this.deps.upgradeNodeViaFederation) {
+                  throw new Error('Federation agent upgrade handler is not configured on this Hub.');
+                }
+                const agentPlatform: UpgradeTargetPlatform = normalizeAssetPlatform(node.platform) ?? 'linux';
+                const agentArch = normalizeAssetArch(node.arch) ?? 'x64';
+                const { tarballUrl, expectedSha256, expectedCommit } = await this.resolveDeployArchiveForAgentUpgrade(
+                  plan,
+                  targetTag,
+                  agentPlatform,
+                  agentArch,
+                  agentArchiveCache,
+                );
+                const res = await this.deps.upgradeNodeViaFederation({
+                  nodeId: node.node_id,
+                  targetTag,
+                  targetVersion,
+                  platform: agentPlatform,
+                  arch: agentArch,
+                  tarballUrl,
+                  expectedSha256,
+                  expectedCommit,
+                  allowDowngrade: opts.force,
+                });
+                if (entry) {
+                  entry.status = 'succeeded';
+                  entry.finished_at = new Date().toISOString();
+                  entry.message = res.message || `Upgraded to ${targetTag} cleanly via federation_agent.`;
+                }
+                this.pushLog(`Node '${node.node_id}' upgraded successfully via federation_agent. ${res.message}`.slice(0, 500));
+                continue;
+              }
+
+              const rawPlatform = normalizeAssetPlatform(node.platform);
+              if (rawPlatform === 'windows') {
+                throw new Error(`SSH release push does not support Windows node '${node.node_id}'; use federation_agent.`);
+              }
+              const nodePlatform: 'linux' | 'macos' = rawPlatform ?? 'linux';
+              const nodeArch = normalizeAssetArch(node.arch) ?? 'x64';
+              if (this.deps.upgradeNodeViaDeploymentCore && this.deps.canUseDeploymentCoreForSsh?.(node.node_id) === true) {
+                const { tarballUrl, expectedSha256, expectedCommit } = await this.resolveDeployArchiveForAgentUpgrade(
+                  plan,
+                  targetTag,
+                  nodePlatform,
+                  nodeArch,
+                  agentArchiveCache,
+                );
+                const res = await this.deps.upgradeNodeViaDeploymentCore({
+                  nodeId: node.node_id,
+                  targetTag,
+                  targetVersion,
+                  platform: nodePlatform,
+                  arch: nodeArch,
+                  artifactRef: tarballUrl,
+                  expectedSha256,
+                  expectedCommit,
+                  allowDowngrade: opts.force,
+                });
+                if (entry) {
+                  entry.status = 'succeeded';
+                  entry.finished_at = new Date().toISOString();
+                  entry.message = res.message || `Upgraded to ${targetTag} cleanly via DeploymentCore.`;
+                }
+                this.pushLog(`Node '${node.node_id}' upgraded successfully via DeploymentCore. ${res.message}`.slice(0, 500));
+                continue;
+              }
+              if (!opts.allowLegacySshPushScript) {
+                throw new Error(
+                  `SSH DeploymentCore is disabled or missing ssh_host_key/ssh_identity secret_refs for '${node.node_id}'. Legacy push-release.mjs fallback is disabled by default; enable KESTRELDOCK_ENABLE_SSH_DEPLOY=1 with secret_refs or pass allowLegacySshPushScript=true for break-glass recovery.`,
+                );
+              }
+              if (!tempArtifactDir) {
+                tempArtifactDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-upgrade-'));
+                await fsp.chmod(tempArtifactDir, 0o700).catch(() => {});
+              }
+              const { artifactPath, manifestPath } = await this.resolveArtifactForTarget(
+                plan,
+                targetTag,
+                nodePlatform,
+                nodeArch,
+                tempArtifactDir,
+                artifactCache,
+              );
+              const { stdout } = await execFileAsync(
+                process.execPath,
+                [
+                  path.join(this.deps.projectRoot, 'scripts/deploy/push-release.mjs'),
+                  '--artifact', artifactPath,
+                  '--manifest', manifestPath,
+                  '--node', node.node_id,
+                  '--registry', this.deps.nodesFilePath,
+                  '--profiles', profilesPath,
+                  ...(opts.force ? ['--force'] : []),
+                ],
+                { cwd: this.deps.projectRoot, timeout: 180_000 },
+              );
+              if (entry) {
+                entry.status = 'succeeded';
+                entry.finished_at = new Date().toISOString();
+                entry.message = `Upgraded to ${targetTag} cleanly.`;
+              }
+              this.pushLog(`Node '${node.node_id}' upgraded successfully. ${stdout.trim().slice(-200)}`);
+            } catch (err) {
+              hadFailure = true;
+              const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 300);
+              if (entry) {
+                entry.status = 'failed';
+                entry.finished_at = new Date().toISOString();
+                entry.message = msg;
+              }
+              this.pushLog(`Node '${node.node_id}' failed: ${msg}`);
             }
-            this.pushLog(`Node '${node.node_id}' failed: ${msg}`);
           }
         }
       }
