@@ -23,6 +23,8 @@ import {
 } from './edition-profile.js';
 import { PolicyViolationError } from './policy.js';
 import { KESTRELDOCK_VERSION } from './version.js';
+import { evaluateRoleWorkerCandidate } from './worker-candidates.js';
+import type { RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
 import { evaluateNodeHealthObservation, type NodeHealthObservation } from './worker-health.js';
 import type { NewSystemOperationsEventInput } from './operations-events.js';
 import type {
@@ -648,13 +650,10 @@ export interface SaveNodeInput {
 function evaluateRoleWorkerReadiness(
   profile: NodeWorkerHealthProfile | null | undefined,
   role: RoleDefinition,
-): 'ready' | 'not_ready' | 'unknown' {
-  if (!profile) return 'unknown';
-  const readiness = profile.role_readiness.find((item) =>
-    item.role_id === role.id || item.role_id === role.name,
-  );
-  if (!readiness) return role.capability ? 'not_ready' : 'unknown';
-  return readiness.state === 'ready' ? 'ready' : 'not_ready';
+  preference?: RoleWorkerRoutePreference,
+  legacyBackendReady?: boolean,
+) {
+  return evaluateRoleWorkerCandidate({ profile, role, preference, legacyBackendReady });
 }
 
 export interface NodeCircuitBreakerSnapshot {
@@ -1709,7 +1708,8 @@ export class NodeFederationManager {
     requiredAvailableBytes?: number | null;
     resourceRequirements?: ResourceSchedulingRequirements | null;
     virtualLoadByNode?: ReadonlyMap<string, NodeVirtualLoadDelta>;
-  }): Promise<{ target: 'local' | string | null; reason: string; reasonCode: string }> {
+    workerPreference?: RoleWorkerRoutePreference;
+  }): Promise<{ target: 'local' | string | null; reason: string; reasonCode: string; selectedWorker?: SelectedRoleWorker }> {
     const { role, localStats } = params;
     const isTool = role.adapter === 'tool_worker';
     const requiredAvailableBytes = params.requiredAvailableBytes ?? null;
@@ -1734,9 +1734,14 @@ export class NodeFederationManager {
       localStats.resourceProfile,
       resourceRequirements,
     );
-    const localRoleReadiness = evaluateRoleWorkerReadiness(localStats.workerHealth, role);
-    const localBackendReady = localRoleReadiness === 'ready'
-      || (localRoleReadiness === 'unknown' && (isTool || localStats.backendsOk));
+    const localRoleReadiness = evaluateRoleWorkerReadiness(
+      localStats.workerHealth,
+      role,
+      params.workerPreference,
+      localStats.backendsOk,
+    );
+    const localBackendReady = localRoleReadiness.state === 'ready'
+      || (localRoleReadiness.state === 'unknown' && (isTool || localStats.backendsOk));
     const localCanRun = localBackendReady && localStats.pressureLevel !== 'critical';
     const localEligible = localCanRun && localStorage.eligible && localResource.eligible;
     const localScore = localEligible
@@ -1751,8 +1756,9 @@ export class NodeFederationManager {
     const probes = await this.probeAllNodes({ enabledOnly: true });
     let bestTarget: 'local' | string | null = localEligible ? 'local' : null;
     let bestScore = localScore;
+    let bestSelectedWorker = localEligible ? localRoleReadiness.selectedWorker : undefined;
     let bestReason = localEligible
-      ? `local (pressure=${localStats.pressureLevel}, headroom=${localHeadroom}, ${localStorage.reason}, ${localResource.reason})`
+      ? `local (pressure=${localStats.pressureLevel}, headroom=${localHeadroom}, worker=${localRoleReadiness.selectedWorker?.workerRef ?? 'legacy'}, ${localStorage.reason}, ${localResource.reason})`
       : `local ineligible: ${localStorage.reason}; ${localResource.reason}`;
     let bestReasonCode = localEligible ? 'selected_local' : 'no_eligible_node';
     let bestKey = this.localNodeId;
@@ -1773,13 +1779,20 @@ export class NodeFederationManager {
       if (!supportsRole) continue;
 
       if (p.healthTelemetryInvalid) continue;
+      let selectedWorker: SelectedRoleWorker | undefined;
       if (info.worker_health) {
         if (!p.health || p.health.state === 'stale' || p.health.state === 'unknown' || p.health.state === 'offline') {
           continue;
         }
-        const roleReadiness = evaluateRoleWorkerReadiness(info.worker_health, role);
-        if (roleReadiness === 'not_ready') continue;
-        if (roleReadiness === 'unknown' && !isTool && !info.backends_ok) continue;
+        const roleReadiness = evaluateRoleWorkerReadiness(
+          info.worker_health,
+          role,
+          params.workerPreference,
+          info.backends_ok,
+        );
+        if (roleReadiness.state === 'not_ready') continue;
+        if (roleReadiness.state === 'unknown' && !isTool && !info.backends_ok) continue;
+        selectedWorker = roleReadiness.selectedWorker;
       } else if (!isTool && !info.backends_ok) {
         // Backward compatibility for peers that predate worker_health telemetry.
         continue;
@@ -1816,8 +1829,9 @@ export class NodeFederationManager {
         bestScore = score;
         bestTarget = p.node.id;
         bestKey = p.node.id;
+        bestSelectedWorker = selectedWorker;
         bestReasonCode = 'selected_node';
-        bestReason = `node:${p.node.id} (pressure=${info.pressure_level}, headroom=${headroom}, priority=${p.node.priority}, ${storage.reason}, ${resource.reason})`;
+        bestReason = `node:${p.node.id} (pressure=${info.pressure_level}, headroom=${headroom}, priority=${p.node.priority}, worker=${selectedWorker?.workerRef ?? 'legacy'}, ${storage.reason}, ${resource.reason})`;
       }
     }
 
@@ -1834,6 +1848,11 @@ export class NodeFederationManager {
         reason: `${bestReason}; no node satisfies the requested storage/resource requirements and existing role, backend, health, and trust-zone constraints`,
       };
     }
-    return { target: bestTarget, reason: bestReason, reasonCode: bestReasonCode };
+    return {
+      target: bestTarget,
+      reason: bestReason,
+      reasonCode: bestReasonCode,
+      ...(bestSelectedWorker ? { selectedWorker: bestSelectedWorker } : {}),
+    };
   }
 }

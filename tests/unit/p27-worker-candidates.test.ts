@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { evaluateRoleWorkerCandidate } from '../../dispatcher/core/worker-candidates.js';
+import type {
+  NodeRoleWorkerReadiness,
+  NodeWorkerHealthProfile,
+  RoleDefinition,
+} from '../../dispatcher/core/types.js';
+
+const role = {
+  id: 'cloud/flex',
+  name: 'flex',
+  adapter: 'generic_agent',
+  capability: 'coding',
+  data_policy: 'cloud_allowed',
+} as unknown as RoleDefinition;
+
+function worker(
+  workerRef: string,
+  state: NodeRoleWorkerReadiness['state'],
+  overrides: Partial<NodeRoleWorkerReadiness> = {},
+): NodeRoleWorkerReadiness {
+  const isBuiltin = workerRef.startsWith('builtin:');
+  return {
+    worker_ref: workerRef,
+    adapter: isBuiltin ? 'generic_agent' : 'cli_worker',
+    worker_id: isBuiltin ? null : workerRef,
+    state,
+    reason_code: state === 'ready' ? 'worker_ready' : 'bound_backend_unavailable',
+    backend: 'local_llm',
+    model_id: 'mock-model',
+    effective_network_policy: 'local_only',
+    requires_backend: isBuiltin,
+    ...overrides,
+  };
+}
+
+function profile(
+  workers: NodeRoleWorkerReadiness[] | undefined,
+  overrides: Partial<NodeWorkerHealthProfile['role_readiness'][number]> = {},
+): NodeWorkerHealthProfile {
+  return {
+    schema_version: 1,
+    sampled_at: new Date().toISOString(),
+    state: 'degraded',
+    reason_code: 'backend_unavailable_workers_ready',
+    process: { state: 'running', pid: 1, uptime_seconds: 1 },
+    backend_summary: { state: 'unavailable', configured: 1, ready: 0, unavailable: 1 },
+    backends: [{ name: 'local_llm', state: 'unavailable', latency_ms: null }],
+    worker_slots: {
+      model: { active: 0, limit: 2, available: 2, state: 'ready' },
+      tool: { active: 0, limit: 2, available: 2, state: 'ready' },
+      queue: { queued: 0, limit: 10, available: 10, state: 'ready' },
+    },
+    role_readiness: [{
+      role_id: role.id,
+      capability: 'coding',
+      backend: 'local_llm',
+      state: workers?.some((item) => item.state === 'ready') ? 'ready' : 'unavailable',
+      reason_code: 'worker_ready',
+      allowed_workers: ['builtin:generic_agent', 'local_cli', 'second_cli'],
+      default_worker: 'builtin:generic_agent',
+      ...(workers ? { workers } : {}),
+      ...overrides,
+    }],
+  };
+}
+
+const defaultWorkers = () => [
+  worker('builtin:generic_agent', 'unavailable'),
+  worker('local_cli', 'ready'),
+  worker('second_cli', 'ready'),
+];
+
+test('P27.2 selects an explicit ready task worker without requiring the default backend', () => {
+  const result = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile(defaultWorkers()),
+    preference: { workerRef: 'local_cli', selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any' },
+  });
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.selectedWorker, { workerRef: 'local_cli', selectionReason: 'task_constraint' });
+});
+
+test('P27.2 fails an unavailable explicit pin instead of selecting an alternate', () => {
+  const result = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile(defaultWorkers()),
+    preference: { workerRef: 'builtin:generic_agent', selectionReason: 'agent_preference', allowAlternative: false, networkScope: 'any' },
+  });
+  assert.equal(result.state, 'not_ready');
+  assert.equal(result.selectedWorker, undefined);
+  assert.equal(result.reasonCode, 'bound_backend_unavailable');
+});
+
+test('P27.2 falls back from an unavailable Role default in allowlist order', () => {
+  const result = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile([...defaultWorkers()].reverse()),
+    preference: { workerRef: 'builtin:generic_agent', selectionReason: 'role_default', allowAlternative: true, networkScope: 'any' },
+  });
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.selectedWorker, { workerRef: 'local_cli', selectionReason: 'role_available_fallback' });
+});
+
+test('P27.2 reports no eligible worker when every candidate is unavailable', () => {
+  const result = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile([
+      worker('builtin:generic_agent', 'unavailable'),
+      worker('local_cli', 'auth_missing' as never),
+      worker('second_cli', 'unavailable'),
+    ]),
+  });
+  assert.equal(result.state, 'not_ready');
+  assert.equal(result.selectedWorker, undefined);
+});
+
+test('P27.2 rejects egress workers when the effective task scope is local_only', () => {
+  const result = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile([
+      worker('egress_cli', 'ready', { effective_network_policy: 'allow_egress', requires_backend: false }),
+    ], { allowed_workers: ['egress_cli'], default_worker: 'egress_cli' }),
+    preference: { workerRef: 'egress_cli', selectionReason: 'role_default', allowAlternative: true, networkScope: 'local_only' },
+  });
+  assert.equal(result.state, 'not_ready');
+  assert.equal(result.reasonCode, 'network_scope_forbids_egress');
+});
+
+test('P27.2 preserves proxy dependency and malformed readiness failures', () => {
+  const proxy = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile([
+      worker('proxy_cli', 'unavailable', { requires_backend: true, reason_code: 'bound_backend_unavailable' }),
+    ], { allowed_workers: ['proxy_cli'], default_worker: 'proxy_cli' }),
+  });
+  assert.equal(proxy.state, 'not_ready');
+  assert.equal(proxy.reasonCode, 'bound_backend_unavailable');
+
+  const missing = evaluateRoleWorkerCandidate({ role, profile: profile(undefined, { role_id: 'other/role' }) });
+  assert.equal(missing.state, 'not_ready');
+});
+
+test('P27.2 projects legacy Role readiness to the legacy default worker', () => {
+  const ready = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile(undefined, { state: 'ready', reason_code: 'bound_backend_ready', allowed_workers: undefined, default_worker: undefined }),
+    legacyBackendReady: true,
+  });
+  assert.equal(ready.state, 'ready');
+  assert.deepEqual(ready.selectedWorker, { workerRef: 'builtin:generic_agent', selectionReason: 'role_legacy' });
+
+  const unavailable = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile(undefined, { state: 'unavailable', reason_code: 'bound_backend_unavailable' }),
+    legacyBackendReady: false,
+  });
+  assert.equal(unavailable.state, 'not_ready');
+  assert.equal(unavailable.selectedWorker, undefined);
+});

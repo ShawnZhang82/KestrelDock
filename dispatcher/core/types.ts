@@ -386,7 +386,8 @@ export type WorkerSelectionReason =
   | 'role_default'
   | 'group_default'
   | 'role_legacy'
-  | 'network_scope_fallback';
+  | 'network_scope_fallback'
+  | 'role_available_fallback';
 
 export interface ResolvedWorkerSelection {
   /** Canonical worker reference: 'builtin:<adapter>' or external worker ID (e.g. 'kimi_code'). */

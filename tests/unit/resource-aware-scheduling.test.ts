@@ -368,3 +368,63 @@ test('does not schedule to a peer whose worker health heartbeat is stale', async
   assert.equal(decision.target, null);
   assert.equal(decision.reasonCode, 'no_eligible_node');
 });
+
+
+function pairWorkerHealth(defaultState: 'ready' | 'unavailable'): NodeWorkerHealthProfile {
+  const health = workerHealth(defaultState);
+  health.role_readiness[0] = {
+    ...health.role_readiness[0]!,
+    state: 'ready',
+    reason_code: 'worker_ready',
+    allowed_workers: ['builtin:generic_agent', 'local_cli'],
+    default_worker: 'builtin:generic_agent',
+    workers: [
+      {
+        worker_ref: 'builtin:generic_agent', adapter: 'generic_agent', worker_id: null,
+        state: 'unavailable', reason_code: 'bound_backend_unavailable', backend: 'primary', model_id: 'mock-model',
+        effective_network_policy: 'local_only', requires_backend: true,
+      },
+      {
+        worker_ref: 'local_cli', adapter: 'cli_worker', worker_id: 'local_cli',
+        state: 'ready', reason_code: 'worker_ready', backend: 'primary', model_id: null,
+        effective_network_policy: 'local_only', requires_backend: false,
+      },
+    ],
+  };
+  return health;
+}
+
+test('P27.2 returns the selected alternate worker with a local node decision', async () => {
+  const manager = federation([]);
+  const modelRole = { ...role, adapter: 'generic_agent', capability: 'coding' } as unknown as RoleDefinition;
+  const decision = await NodeFederationManager.prototype.selectBestNodeForRole.call(manager, {
+    role: modelRole,
+    localStats: { ...baseLocalStats, backendsOk: false, workerHealth: pairWorkerHealth('unavailable') },
+    workerPreference: {
+      workerRef: 'builtin:generic_agent', selectionReason: 'role_default', allowAlternative: true, networkScope: 'any',
+    },
+  });
+  assert.equal(decision.target, 'local');
+  assert.deepEqual(decision.selectedWorker, { workerRef: 'local_cli', selectionReason: 'role_available_fallback' });
+  assert.match(decision.reason, /worker=local_cli/);
+});
+
+test('P27.2 returns the selected worker with a remote node decision', async () => {
+  const remote = makeNode('remote-cli');
+  const manager = federation([{
+    node: remote,
+    online: true,
+    info: { ...makeInfo('remote-cli'), worker_health: pairWorkerHealth('ready') },
+    health: { state: 'degraded', heartbeat_state: 'fresh' },
+  }]);
+  const modelRole = { ...role, adapter: 'generic_agent', capability: 'coding' } as unknown as RoleDefinition;
+  const decision = await NodeFederationManager.prototype.selectBestNodeForRole.call(manager, {
+    role: modelRole,
+    localStats: { ...baseLocalStats, pressureLevel: 'critical' },
+    workerPreference: {
+      workerRef: 'builtin:generic_agent', selectionReason: 'role_default', allowAlternative: true, networkScope: 'any',
+    },
+  });
+  assert.equal(decision.target, 'remote-cli');
+  assert.deepEqual(decision.selectedWorker, { workerRef: 'local_cli', selectionReason: 'role_available_fallback' });
+});
