@@ -53,6 +53,7 @@ export interface AgentCapabilityProfile {
       thinking_budget: number | null;
       max_context_tokens: number;
       max_output_tokens: number;
+      supports_vision?: boolean;
     } | null;
     limits: {
       max_turns: number;
@@ -129,6 +130,7 @@ export function buildDeclaredAgentCapabilityProfile(
     thinking_budget: capabilityBinding.thinking_budget ?? null,
     max_context_tokens: capabilityBinding.max_context_tokens,
     max_output_tokens: capabilityBinding.max_output_tokens,
+    ...(capabilityBinding.supports_vision !== undefined ? { supports_vision: capabilityBinding.supports_vision } : {}),
   } : null;
   const hasBuiltInTools = role.tools.length > 0;
   const hasMcpTools = role.mcp_tools.length > 0;

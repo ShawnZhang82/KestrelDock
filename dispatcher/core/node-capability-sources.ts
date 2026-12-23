@@ -332,6 +332,26 @@ function addWorkerHealth(
     if (defaultWorker) {
       collector.add({ key: `worker.role.${roleId}.default_worker`, value: defaultWorker, state: 'declared', source: mode === 'local' ? 'configuration' : 'federation_claim', observedAt, ttlMs: MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS, priority });
     }
+    const workerEntries = read(role, 'workers');
+    if (Array.isArray(workerEntries)) {
+      const allowedOrder = Array.isArray(allowedWorkers)
+        ? allowedWorkers.filter((worker): worker is string => typeof worker === 'string')
+        : [];
+      const readyWorkers = workerEntries
+        .filter((entry): entry is Record<string, unknown> => {
+          const record = asRecord(entry);
+          return Boolean(record && read(record, 'state') === 'ready' && typeof read(record, 'worker_ref', 'workerRef') === 'string');
+        })
+        .map((entry) => String(read(entry, 'worker_ref', 'workerRef')))
+        .sort((left, right) => {
+          const leftIndex = allowedOrder.indexOf(left);
+          const rightIndex = allowedOrder.indexOf(right);
+          return (leftIndex < 0 ? allowedOrder.length : leftIndex) - (rightIndex < 0 ? allowedOrder.length : rightIndex)
+            || left.localeCompare(right);
+        })
+        .slice(0, 32);
+      collector.add({ key: `worker.role.${roleId}.ready_workers`, value: readyWorkers, state, source, observedAt, ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS, priority });
+    }
   }
 
   const builtinAdapters = asRecord(read(health, 'builtin_adapters', 'builtinAdapters'));

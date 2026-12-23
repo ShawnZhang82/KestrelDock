@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evaluateRoleWorkerCandidate } from '../../dispatcher/core/worker-candidates.js';
+import { compileRoleWorkerRequirements, evaluateRoleWorkerCandidate } from '../../dispatcher/core/worker-candidates.js';
 import { buildNodeCapabilitySnapshotFromSources } from '../../dispatcher/core/node-capability-sources.js';
 import { resolveWorkflowPlacementV1 } from '../../dispatcher/pro/workflow-definition.js';
 import type {
@@ -215,4 +215,69 @@ test('P27.4 Workflow placement consumes alternate-worker readiness and rejects m
   assert.equal(resolution.ok, true);
   assert.deepEqual(resolution.stages[0]?.eligibleNodeIds, ['node-cli-ready']);
   assert.equal(resolution.stages[0]?.selectedNodeId, 'node-cli-ready');
+  assert.deepEqual(resolution.stages[0]?.selectedWorker, { workerRef: 'local_cli', selectionReason: 'role_available_fallback' });
+  assert.equal(resolution.stages[0]?.requirementSnapshot?.schemaVersion, 1);
+  const readySnapshot = snapshot('node-cli-ready', readyHealth);
+  const readyWorkers = readySnapshot.capabilities.find((fact) => fact.key === 'worker.role.cloud_flex.ready_workers');
+  assert.deepEqual(readyWorkers?.value, ['local_cli', 'second_cli']);
+});
+
+
+test('P27.2 compiles Role and explicit external Worker requirements', () => {
+  const requirements = compileRoleWorkerRequirements(role, {
+    workerRef: 'local_cli', selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any',
+  });
+  assert.deepEqual(requirements, {
+    schemaVersion: 1,
+    hardRequirements: [
+      { key: 'worker.role.cloud_flex.readiness', operator: 'equals', value: 'ready', unit: 'none', minimumEvidenceState: 'declared' },
+      { key: 'worker.external.local_cli.available', operator: 'equals', value: true, unit: 'none', minimumEvidenceState: 'declared' },
+    ],
+    softPreferences: [],
+  });
+});
+
+test('P27.2 compiles explicit pi evidence while other built-ins use aggregate Role readiness', () => {
+  const pi = compileRoleWorkerRequirements(role, {
+    workerRef: 'builtin:pi_worker', selectionReason: 'agent_preference', allowAlternative: false, networkScope: 'any',
+  });
+  assert.equal(pi.hardRequirements[1]?.key, 'worker.adapter.pi_worker.available');
+  const generic = compileRoleWorkerRequirements(role, {
+    workerRef: 'builtin:generic_agent', selectionReason: 'task_constraint', allowAlternative: false, networkScope: 'any',
+  });
+  assert.equal(generic.hardRequirements.length, 1);
+});
+
+
+test('P27.3 single_node re-resolves every stage worker from the common node', () => {
+  const healthFor = (workerRef: string) => profile([
+    worker('builtin:generic_agent', 'unavailable'),
+    worker(workerRef, 'ready'),
+  ], { allowed_workers: ['builtin:generic_agent', workerRef], default_worker: 'builtin:generic_agent' });
+  const snapshot = (nodeId: string, health: NodeWorkerHealthProfile) => buildNodeCapabilitySnapshotFromSources({
+    nodeId, trustZone: 'private_lan', producerVersion: '0.9.2', probeVersion: '1.0.0',
+    sourceMode: 'local', workerHealth: health,
+  });
+  const resolution = resolveWorkflowPlacementV1({
+    schemaVersion: 1,
+    workflowId: 'p27-single-node-pair', name: 'P27 Single Node Pair', description: 'P27 regression',
+    tags: ['p27'], compatibility: { minKdkVersion: '0.9.0' }, owner: 'test', failurePolicy: 'stop', maxParallel: 1,
+    inputSchema: { fields: {} }, outputSchema: { fields: {} },
+    permissionRequirements: { maxTier: 'read', allowedTools: ['read'], requireHumanApprovalForWrites: false },
+    placement: { scope: 'fleet_portable', strategy: 'single_node' },
+    nodes: [
+      { id: 'stage_shared', kind: 'agent', roleId: role.id, dependsOn: [], taskPrompt: 'Shared', requiredPermissionTier: 'read' },
+      { id: 'stage_b_only', kind: 'agent', roleId: role.id, dependsOn: [], taskPrompt: 'B only', requiredPermissionTier: 'read', allowedNodes: ['node-b'] },
+    ],
+    edges: [],
+  }, [
+    { nodeId: 'node-a', snapshot: snapshot('node-a', healthFor('cli_a')) },
+    { nodeId: 'node-b', snapshot: snapshot('node-b', healthFor('cli_b')) },
+  ]);
+  assert.equal(resolution.ok, true);
+  assert.equal(resolution.selectedSingleNodeId, 'node-b');
+  assert.equal(resolution.stages[0]?.selectedNodeId, 'node-b');
+  assert.equal(resolution.stages[1]?.selectedNodeId, 'node-b');
+  assert.deepEqual(resolution.stages[0]?.selectedWorker, { workerRef: 'cli_b', selectionReason: 'role_available_fallback' });
+  assert.deepEqual(resolution.stages[1]?.selectedWorker, { workerRef: 'cli_b', selectionReason: 'role_available_fallback' });
 });

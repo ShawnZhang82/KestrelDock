@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import type { PermissionTier } from '../core/types.js';
+import type { PermissionTier, WorkerSelectionReason } from '../core/types.js';
+import type { NodeCapabilityRequirementSetV1 } from '../core/node-capability-requirements.js';
 import {
   validateWorkflowDefinitionV1,
   type WorkflowDefinitionV1,
@@ -81,6 +82,9 @@ export interface WorkflowStageRuntimeBindingV1 {
 export interface WorkflowStageAssignmentV1 {
   readonly nodeId: string;
   readonly assignedNodeId: string;
+  readonly assignedWorkerRef?: string;
+  readonly workerSelectionReason?: WorkerSelectionReason;
+  readonly requirementSnapshot?: NodeCapabilityRequirementSetV1;
   readonly reason: string;
   readonly assignedAt: string;
 }

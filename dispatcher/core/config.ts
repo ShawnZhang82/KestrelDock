@@ -59,6 +59,7 @@ const CapabilityBindingSchema = z.object({
   thinking_budget: z.number().int().positive().optional(),
   max_context_tokens: z.number().int().positive().default(32768),
   max_output_tokens: z.number().int().positive().default(2048),
+  supports_vision: z.boolean().optional(),
 });
 
 const ConcurrencySchema = z.object({
@@ -397,6 +398,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
       thinking_budget: binding.thinking_budget,
       max_context_tokens: binding.max_context_tokens,
       max_output_tokens: binding.max_output_tokens,
+      ...(binding.supports_vision !== undefined ? { supports_vision: binding.supports_vision } : {}),
     };
   }
 

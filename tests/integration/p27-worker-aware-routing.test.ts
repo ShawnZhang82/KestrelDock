@@ -143,9 +143,13 @@ describe('P27.3 worker-aware automatic dispatch', () => {
       assert.equal(result.audit?.resolvedWorkerRef, 'local_cli');
       assert.equal(result.audit?.workerSelectionReason, 'role_available_fallback');
       const events = store.getEvents(result.run_id, 200);
-      assert.ok(events.some((event) => event.eventType === 'route_worker_selected'
-        && event.payload['workerRef'] === 'local_cli'
-        && event.payload['fallback'] === true));
+      const routeEvent = events.find((event) => event.eventType === 'route_worker_selected');
+      assert.equal(routeEvent?.payload['workerRef'], 'local_cli');
+      assert.equal(routeEvent?.payload['fallback'], true);
+      assert.equal((routeEvent?.payload['requirements'] as { schemaVersion?: number })?.schemaVersion, 1);
+      assert.ok(Array.isArray(routeEvent?.payload['candidates']));
+      assert.equal(JSON.stringify(routeEvent?.payload).includes('19999'), false);
+      assert.equal(JSON.stringify(routeEvent?.payload).includes('apiKey'), false);
     });
   }
 

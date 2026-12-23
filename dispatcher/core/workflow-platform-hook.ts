@@ -9,12 +9,14 @@
 import type { AgentWorkflowSpec } from './agent-workflow.js';
 import type { NodeCapabilityMatchCandidateV1 } from './node-capability-matching.js';
 import type { NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
+import type { SelectedRoleWorker } from './worker-candidates.js';
 import type { PersistedVerificationResultRecord } from './execution-fabric-hook.js';
 import type {
   AgentRoutingRequirementsRequest,
   DataPolicy,
   NodeTrustZone,
   PermissionTier,
+  WorkerSelectionReason,
 } from './types.js';
 
 export type WorkflowPlacementScopeRecord =
@@ -196,6 +198,8 @@ export interface WorkflowStagePlacementEvidenceRecord {
   eligibleNodeIds: string[];
   rejectedNodeIds: string[];
   selectedNodeId: string | null;
+  selectedWorker?: SelectedRoleWorker;
+  requirementSnapshot?: NodeCapabilityRequirementSetV1;
   missingHardRequirements: string[];
   unknownHardRequirements: string[];
   unavailableSoftPreferences: string[];
@@ -282,6 +286,9 @@ export interface WorkflowStageRuntimeBindingRecord {
 export interface WorkflowStageAssignmentRecord {
   nodeId: string;
   assignedNodeId: string;
+  assignedWorkerRef?: string;
+  workerSelectionReason?: WorkerSelectionReason;
+  requirementSnapshot?: NodeCapabilityRequirementSetV1;
   reason: string;
   assignedAt: string;
 }

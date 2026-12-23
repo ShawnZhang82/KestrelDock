@@ -5,6 +5,7 @@ import type {
   WorkerNetworkScope,
   WorkerSelectionReason,
 } from './types.js';
+import type { NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
 
 export interface RoleWorkerRoutePreference {
   workerRef?: string;
@@ -16,6 +17,50 @@ export interface RoleWorkerRoutePreference {
 export interface SelectedRoleWorker {
   workerRef: string;
   selectionReason: WorkerSelectionReason;
+}
+
+export interface NodeWorkerRouteCandidateEvidence {
+  nodeId: string;
+  eligible: boolean;
+  reasonCodes: string[];
+  selectedWorker?: SelectedRoleWorker;
+  score?: number;
+  evidenceState: 'fresh' | 'stale' | 'missing' | 'invalid';
+  observedAt: string | null;
+}
+
+export function compileRoleWorkerRequirements(
+  role: Pick<RoleDefinition, 'id' | 'name'>,
+  preference?: RoleWorkerRoutePreference,
+): NodeCapabilityRequirementSetV1 {
+  const hardRequirements: NodeCapabilityRequirementSetV1['hardRequirements'] = [{
+    key: `worker.role.${role.id.trim().toLowerCase().replaceAll('/', '_')}.readiness`,
+    operator: 'equals',
+    value: 'ready',
+    unit: 'none',
+    minimumEvidenceState: 'declared',
+  }];
+  if (preference?.allowAlternative === false && preference.workerRef) {
+    const workerRef = preference.workerRef === 'builtin:pi' ? 'builtin:pi_worker' : preference.workerRef;
+    if (!workerRef.startsWith('builtin:')) {
+      hardRequirements.push({
+        key: `worker.external.${workerRef}.available`,
+        operator: 'equals',
+        value: true,
+        unit: 'none',
+        minimumEvidenceState: 'declared',
+      });
+    } else if (workerRef === 'builtin:pi_worker') {
+      hardRequirements.push({
+        key: 'worker.adapter.pi_worker.available',
+        operator: 'equals',
+        value: true,
+        unit: 'none',
+        minimumEvidenceState: 'declared',
+      });
+    }
+  }
+  return { schemaVersion: 1, hardRequirements, softPreferences: [] };
 }
 
 export interface RoleWorkerCandidateEvaluation {
