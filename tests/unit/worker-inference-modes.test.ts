@@ -388,3 +388,75 @@ describe('Worker inference capability projection', () => {
     assert.equal(JSON.stringify(snapshot).includes('127.0.0.1:11434'), false);
   });
 });
+
+
+describe('Worker inference review regressions', () => {
+  it('rejects a known ACP default-model mismatch for local_backend', () => {
+    const profile = buildNodeWorkerHealthProfile({
+      backends: [{
+        ok: true,
+        backend: 'local_primary',
+        driver: 'openai_compat',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        latencyMs: 3,
+        models: ['qwen-local'],
+      }],
+      roles: [{
+        id: 'coding/local_cli',
+        enabled: true,
+        adapter: 'cli_worker',
+        capability: null,
+        data_policy: 'local_only',
+        allowed_workers: ['direct_local'],
+        default_worker: 'direct_local',
+      }],
+      capabilityBindings: {},
+      externalWorkers: [{
+        id: 'direct_local',
+        enabled: true,
+        available: true,
+        state: 'ready',
+        protocol: 'acp',
+        acp_default_model: 'different-model',
+        network_policy: 'local_only',
+        inference_mode: 'local_backend',
+        backend: 'local_primary',
+        model_id: 'qwen-local',
+      }],
+      scheduler: { activeModel: 0, effectiveModelLimit: 2, activeTool: 0, activeToolLimit: 4, queuedTotal: 0, maxQueueSize: 16 },
+    });
+    const worker = profile.role_readiness[0]?.workers?.[0];
+    assert.equal(worker?.state, 'unavailable');
+    assert.equal(worker?.reason_code, 'worker_model_mismatch');
+    assert.equal(worker?.verification_state, 'unavailable');
+  });
+
+  it('clears local Backend/model fields when switching to self-managed cloud', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-worker-mode-switch-'));
+    try {
+      const registry = new WorkerRegistry(path.join(tmp, 'workers.yaml'));
+      await registry.saveWorker({
+        id: 'switchable',
+        command: process.execPath,
+        inference_mode: 'local_backend',
+        backend: 'local_primary',
+        model_id: 'qwen-local',
+        network_policy: 'local_only',
+      });
+      await registry.saveWorker({
+        id: 'switchable',
+        command: process.execPath,
+        inference_mode: 'self_managed_cloud',
+        backend: null,
+        model_id: null,
+        network_policy: 'allow_egress',
+      });
+      const saved = registry.getWorker('switchable')!;
+      assert.equal(saved.inference_mode, 'self_managed_cloud');
+      assert.equal(saved.backend, undefined);
+      assert.equal(saved.model_id, undefined);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

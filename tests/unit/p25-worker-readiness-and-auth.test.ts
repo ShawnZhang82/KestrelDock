@@ -353,6 +353,7 @@ test('P25.2b: standard ACP JSON-RPC probe (initialize + session/new) verifies au
     const listAuthed = reg.listWorkers({ nowMs: t0 + 3000 });
     assert.equal(listAuthed.find((w) => w.id === 'acp_cli')?.state, 'ready');
     assert.equal(listAuthed.find((w) => w.id === 'acp_cli')?.available, true);
+    assert.equal(listAuthed.find((w) => w.id === 'acp_cli')?.acp_default_model, 'mock/pro');
   });
 });
 

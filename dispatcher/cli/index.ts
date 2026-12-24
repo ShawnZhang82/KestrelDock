@@ -777,6 +777,10 @@ async function cmdWorker(
       const args = argsRaw
         ? argsRaw.split(',').map((s) => s.trim()).filter(Boolean)
         : (preset?.config.args ?? ['{prompt}']);
+      const inferenceMode = (strFlag(flags, 'inference-mode') ?? preset?.config.inference_mode) as ExternalWorkerInferenceMode | undefined;
+      const backend = strFlag(flags, 'backend');
+      const modelId = strFlag(flags, 'model-id');
+      const clearInferenceBinding = inferenceMode !== undefined && inferenceMode !== 'local_backend';
       const saved = await dispatcher.saveWorker({
         id,
         title: strFlag(flags, 'title') ?? preset?.config.title ?? id,
@@ -792,9 +796,9 @@ async function cmdWorker(
           'text') as WorkerOutputMode,
         env: preset?.config.env,
         ...(preset?.config.auth_check ? { auth_check: preset.config.auth_check } : {}),
-        inference_mode: (strFlag(flags, 'inference-mode') ?? preset?.config.inference_mode) as ExternalWorkerInferenceMode | undefined,
-        backend: strFlag(flags, 'backend'),
-        model_id: strFlag(flags, 'model-id'),
+        inference_mode: inferenceMode,
+        backend: clearInferenceBinding ? null : backend,
+        model_id: clearInferenceBinding ? null : modelId,
         use_node_backend_proxy:
           flags['proxy'] !== undefined
             ? boolFlag(flags, 'proxy')

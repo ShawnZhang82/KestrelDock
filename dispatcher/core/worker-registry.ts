@@ -311,6 +311,7 @@ export interface ExternalWorkerStatusView extends Omit<ExternalWorkerConfig, 'in
   execution_verified_at?: string;
   execution_verification_source?: 'active_probe' | 'passive_traffic';
   execution_verification_state?: 'verified' | 'reachable_unverified' | 'unavailable';
+  acp_default_model?: string;
 }
 
 export interface ExternalWorkerExecutionVerification {
@@ -350,8 +351,8 @@ export interface SaveWorkerInput {
   env?: Record<string, string>;
   auth_check?: ExternalWorkerAuthCheckConfig | null;
   inference_mode?: ExternalWorkerInferenceMode;
-  backend?: string;
-  model_id?: string;
+  backend?: string | null;
+  model_id?: string | null;
   use_node_backend_proxy?: boolean;
   network_policy?: McpNetworkPolicy;
   use_os_sandbox?: boolean;
@@ -1079,10 +1080,16 @@ export class WorkerRegistry {
         };
       })
       .map((w) => {
-        const verification = this.getExecutionVerification(w.id, options.nowMs ?? Date.now());
+        const nowMs = options.nowMs ?? Date.now();
+        const verification = this.getExecutionVerification(w.id, nowMs);
         const inference = resolveExternalWorkerInference(w);
+        const cachedAcp = this.authCache.get(`${w.id}:${w.resolved_path ?? ''}`);
+        const acpDefaultModel = cachedAcp && cachedAcp.expiresAtMs > nowMs && cachedAcp.acp?.ok
+          ? cachedAcp.acp.defaultModel
+          : undefined;
         return {
           ...w,
+          ...(acpDefaultModel ? { acp_default_model: acpDefaultModel } : {}),
           inference_mode: inference.mode,
           backend: inference.backend,
           model_id: inference.model_id,
@@ -1134,8 +1141,8 @@ export class WorkerRegistry {
               : undefined
             : existing?.auth_check,
       inference_mode: input.inference_mode ?? existing?.inference_mode,
-      backend: input.backend ?? existing?.backend,
-      model_id: input.model_id ?? existing?.model_id,
+      backend: input.backend === null ? undefined : input.backend ?? existing?.backend,
+      model_id: input.model_id === null ? undefined : input.model_id ?? existing?.model_id,
       use_node_backend_proxy: input.use_node_backend_proxy ?? existing?.use_node_backend_proxy ?? false,
       network_policy: input.network_policy ?? existing?.network_policy ?? 'allow_egress',
       use_os_sandbox: input.use_os_sandbox ?? existing?.use_os_sandbox ?? false,

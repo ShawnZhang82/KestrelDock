@@ -2,6 +2,7 @@ import type {
   BackendHealth,
   BuiltinAdapterReadinessState,
   EffectiveExternalWorkerInferenceMode,
+  ExternalWorkerProtocol,
   ExternalWorkerReadinessState,
   ModelHealthSnapshot,
   NodeReadinessLayersV1,
@@ -59,6 +60,8 @@ export interface WorkerHealthExternalWorkerInput {
   execution_verified_at?: string;
   execution_verification_source?: 'active_probe' | 'passive_traffic';
   execution_verification_state?: 'verified' | 'reachable_unverified' | 'unavailable';
+  protocol?: ExternalWorkerProtocol;
+  acp_default_model?: string;
 }
 
 export interface WorkerHealthBuiltinAdaptersInput {
@@ -262,6 +265,15 @@ export function buildNodeWorkerHealthProfile(
         }
         if (externalState !== 'ready' || !external.available) {
           return { ...item, state: 'unavailable', reason_code: externalState, verification_state: 'unavailable' };
+        }
+        if (
+          inference?.mode === 'local_backend' &&
+          external.protocol === 'acp' &&
+          external.acp_default_model &&
+          workerModelId &&
+          external.acp_default_model !== workerModelId
+        ) {
+          return { ...item, state: 'unavailable', reason_code: 'worker_model_mismatch', verification_state: 'unavailable' };
         }
         if (requiresBackend && !backendHealth) {
           return { ...item, state: 'unknown', reason_code: 'backend_health_missing' };

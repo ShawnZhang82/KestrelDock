@@ -6699,7 +6699,7 @@ export function renderDashboardHtml(): string {
                 : {}),
               ...(selectedInferenceMode === 'local_backend'
                 ? { backend: backendSel.value, model_id: modelSel.value }
-                : {}),
+                : { backend: null, model_id: null }),
               use_node_backend_proxy: proxySel.value === 'true',
               prompt_mode: promptModeSel.value,
               output_mode: outputModeSel.value,

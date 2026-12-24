@@ -3510,8 +3510,8 @@ export class KestrelDockDispatcher {
     const existing = this.workerRegistry.getWorker(input.id);
     const mode = input.inference_mode ?? existing?.inference_mode;
     if (mode === 'local_backend') {
-      const backendName = input.backend ?? existing?.backend;
-      const modelId = input.model_id ?? existing?.model_id;
+      const backendName = input.backend === null ? undefined : input.backend ?? existing?.backend;
+      const modelId = input.model_id === null ? undefined : input.model_id ?? existing?.model_id;
       const backend = backendName ? this.config.backends[backendName] : undefined;
       if (!backend || !modelId) {
         throw new PolicyViolationError(
@@ -4197,6 +4197,8 @@ export class KestrelDockDispatcher {
             network_policy: w.network_policy ?? 'allow_egress',
             state: w.state,
             use_node_backend_proxy: w.use_node_backend_proxy,
+            protocol: w.protocol,
+            acp_default_model: w.acp_default_model,
             inference_mode: w.inference_mode,
             backend: w.backend,
             model_id: w.model_id,
@@ -6530,6 +6532,8 @@ export class KestrelDockDispatcher {
         network_policy: w.network_policy ?? 'allow_egress',
         state: w.state,
         use_node_backend_proxy: w.use_node_backend_proxy,
+        protocol: w.protocol,
+        acp_default_model: w.acp_default_model,
         inference_mode: w.inference_mode,
         backend: w.backend,
         model_id: w.model_id,

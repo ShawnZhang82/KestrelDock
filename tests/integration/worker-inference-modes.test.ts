@@ -275,5 +275,38 @@ describe('Explicit model requirements and deterministic degradation', () => {
     assert.equal(byId.get('kdk_cli')?.['inference_mode'], 'kdk_backend');
     assert.equal(byId.get('legacy_local')?.['inference_mode'], 'unclassified_legacy');
     assert.equal(byId.get('cli_local')?.['inference_mode'], 'local_backend');
+
+    const switched = await put('direct_local', {
+      inference_mode: 'self_managed_cloud',
+      backend: null,
+      model_id: null,
+      use_node_backend_proxy: false,
+      network_policy: 'allow_egress',
+    });
+    assert.equal(switched.status, 200);
+    const switchedWorker = (await switched.json()) as { worker: Record<string, unknown> };
+    assert.equal(switchedWorker.worker['inference_mode'], 'self_managed_cloud');
+    assert.equal(switchedWorker.worker['backend'], undefined);
+    assert.equal(switchedWorker.worker['model_id'], undefined);
+
+    const cliSwitchedOutput = execFileSync(process.execPath, [
+      path.join(PROJECT_ROOT, 'dist', 'dispatcher', 'cli', 'index.js'),
+      'worker', 'add', 'cli_local',
+      '--command', process.execPath,
+      '--inference-mode', 'self_managed_cloud',
+      '--network', 'allow_egress',
+    ], {
+      cwd: PROJECT_ROOT,
+      env: {
+        ...process.env,
+        KESTRELDOCK_WORKERS_FILE: path.join(tmpDir, 'workers.yaml'),
+        KESTRELDOCK_BACKENDS_FILE: cliBackendsFile,
+      },
+      encoding: 'utf8',
+    });
+    const cliSwitched = JSON.parse(cliSwitchedOutput) as Record<string, unknown>;
+    assert.equal(cliSwitched['inference_mode'], 'self_managed_cloud');
+    assert.equal(cliSwitched['backend'], undefined);
+    assert.equal(cliSwitched['model_id'], undefined);
   });
 });

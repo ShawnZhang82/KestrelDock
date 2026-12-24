@@ -3011,8 +3011,8 @@ export class KestrelDockWebServer {
               ...(typeof body['inference_mode'] === 'string'
                 ? { inference_mode: body['inference_mode'] as import('../core/types.js').ExternalWorkerInferenceMode }
                 : {}),
-              ...(typeof body['backend'] === 'string' ? { backend: body['backend'] } : {}),
-              ...(typeof body['model_id'] === 'string' ? { model_id: body['model_id'] } : {}),
+              ...(body['backend'] === null || typeof body['backend'] === 'string' ? { backend: body['backend'] } : {}),
+              ...(body['model_id'] === null || typeof body['model_id'] === 'string' ? { model_id: body['model_id'] } : {}),
               ...(typeof body['use_node_backend_proxy'] === 'boolean'
                 ? { use_node_backend_proxy: body['use_node_backend_proxy'] }
                 : {}),
