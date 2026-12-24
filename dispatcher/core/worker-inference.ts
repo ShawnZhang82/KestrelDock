@@ -5,14 +5,19 @@ import type {
   ExternalWorkerInferenceProfile,
 } from './types.js';
 
+export interface ExternalWorkerInferenceInput {
+  inference_mode?: EffectiveExternalWorkerInferenceMode;
+  backend?: string | null;
+  model_id?: string | null;
+  use_node_backend_proxy?: boolean;
+  network_policy: ExternalWorkerConfig['network_policy'];
+}
+
 export function validateExternalWorkerInferenceConfig(
-  worker: Pick<
-    ExternalWorkerConfig,
-    'inference_mode' | 'backend' | 'model_id' | 'use_node_backend_proxy' | 'network_policy'
-  >,
+  worker: ExternalWorkerInferenceInput,
 ): void {
   const mode = worker.inference_mode;
-  if (!mode) return;
+  if (!mode || mode === 'unclassified_legacy') return;
 
   if (mode === 'kdk_backend') {
     if (worker.use_node_backend_proxy !== true) {
@@ -61,10 +66,7 @@ export function validateExternalWorkerInferenceConfig(
 }
 
 export function resolveExternalWorkerInference(
-  worker: Pick<
-    ExternalWorkerConfig,
-    'inference_mode' | 'backend' | 'model_id' | 'use_node_backend_proxy' | 'network_policy'
-  >,
+  worker: ExternalWorkerInferenceInput,
   roleBinding?: { backend?: string | null; model_id?: string | null },
 ): ExternalWorkerInferenceProfile {
   let mode: EffectiveExternalWorkerInferenceMode;

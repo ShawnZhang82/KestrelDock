@@ -57,6 +57,35 @@ runs 目录及其 SQLite 数据库应放在支持常规本地文件锁的存储�
 | KESTRELDOCK_PI_BIN | 指定 Pi Worker 集成使用的可执行程序。 |
 | KESTRELDOCK_DOCKER_IMAGE | 覆盖受支持隔离 Worker 流程所用的 Docker 镜像。 |
 
+### Worker 推理模式
+
+外部 CLI Worker 可在 `workers.yaml` 中声明 `inference_mode`，也可通过 `kdk worker add --inference-mode <模式>` 或 Dashboard Worker 编辑器配置：
+
+| 模式 | 用途 | 必填字段与行为 |
+| --- | --- | --- |
+| `kdk_backend` | 使用 Role/Agent 解析出的 KDK Backend，可为本地或云端。 | 外部 CLI 必须设置 `use_node_backend_proxy: true`。内置 Pi/Generic Agent 默认采用此模式。 |
+| `local_backend` | 外部 CLI 使用声明的本地模型，允许直连而不经过代理。 | 必须设置 `backend`、`model_id` 和 `network_policy: local_only`。Backend 必须存在且为本地；配置模型目录时，对应模型必须启用。 |
+| `self_managed_cloud` | 使用 CLI 自有订阅、OAuth 登录或云端 API 凭据。 | 设置 `network_policy: allow_egress`，不依赖 KDK Backend。 |
+
+```yaml
+version: 1
+workers:
+  local_cli:
+    title: 本地 CLI
+    command: my-cli
+    args: ['{prompt}']
+    inference_mode: local_backend
+    backend: local_primary
+    model_id: qwen-local
+    network_policy: local_only
+```
+
+Dashboard 新建 Worker 时必须显式选择推理模式，并按模式显示配置项和证据标签。旧 REST/YAML 配置可以省略该字段。使用代理的 Worker 保持 `kdk_backend` 行为；不使用代理的外网 Worker 保持独立云端行为；不使用代理且为 `local_only`、又未显式分类的旧 Worker 显示为 `unclassified_legacy`，系统不会为其虚构模型关联。
+
+CLI 可执行文件、认证和 ACP 检查（L1/L2）只报告 `reachable_unverified`，不代表真实推理成功。手动 L3 冒烟测试或真实任务成功后，执行证据标记为 `verified`，默认有效期五分钟，最长十五分钟。认证/配额熔断或 L3 失败会立即撤销证据，普通任务错误不会撤销。L3 不会作为后台定时探测运行。
+
+显式 `agent_requirements.backend` 和 `agent_requirements.model_id` 也会约束主要推理 Worker 的分配。没有匹配模型 Worker 时，只有 `allow_partial: true` 且 Workflow 策略允许降级，才执行确定性 `tool_runner` fallback，结果为 `partial` 或 `context_only`；禁止降级时直接失败，不调用 fallback。
+
 ### 网关、节点与工作区策略
 
 | 变量 | 用途 |

@@ -57,6 +57,35 @@ The following variables are optional overrides or runtime controls. An unset var
 | KESTRELDOCK_PI_BIN | Select the executable used for the Pi worker integration. |
 | KESTRELDOCK_DOCKER_IMAGE | Override the Docker image used by supported isolated worker flows. |
 
+### Worker inference modes
+
+External CLI Workers may declare `inference_mode` in `workers.yaml`, through `kdk worker add --inference-mode <mode>`, or in the Dashboard Worker editor:
+
+| Mode | Purpose | Required fields and behavior |
+| --- | --- | --- |
+| `kdk_backend` | Use the Role/Agent-resolved KDK Backend, which may be local or cloud. | External CLIs must set `use_node_backend_proxy: true`. Built-in Pi/Generic Agent use this model implicitly. |
+| `local_backend` | Connect an external CLI to a declared local model while allowing direct (non-proxy) execution. | Set `backend`, `model_id`, and `network_policy: local_only`. The Backend must exist, be local, and have an enabled model entry when its model catalog is configured. |
+| `self_managed_cloud` | Use the CLI's own subscription, OAuth login, or cloud API credential. | Set `network_policy: allow_egress`; no KDK Backend is required. |
+
+```yaml
+version: 1
+workers:
+  local_cli:
+    title: Local CLI
+    command: my-cli
+    args: ['{prompt}']
+    inference_mode: local_backend
+    backend: local_primary
+    model_id: qwen-local
+    network_policy: local_only
+```
+
+The Dashboard requires an explicit mode for newly created Workers and shows mode-specific fields and evidence badges. Existing REST/YAML configurations may omit the mode. Proxy-backed Workers retain `kdk_backend` behavior; proxy-free egress Workers retain independent cloud behavior. Proxy-free `local_only` Workers without an explicit mode appear as `unclassified_legacy` and do not acquire an invented model association.
+
+CLI executable/auth/ACP checks (L1/L2) report `reachable_unverified`, not proof of inference. Successful on-demand L3 smoke tests and real task execution record `verified` execution evidence for five minutes by default, with a maximum fifteen-minute TTL. Auth/quota circuit trips and failed L3 tests revoke that evidence; ordinary task-specific errors do not. L3 is never a scheduled background probe.
+
+Explicit `agent_requirements.backend` and `agent_requirements.model_id` also constrain primary reasoning-Worker placement. If no matching model Worker remains, deterministic `tool_runner` fallback is allowed only when `allow_partial: true` and applicable Workflow policy accepts degradation. Such results are `partial` or `context_only`; with degradation disallowed, KDK fails without invoking the fallback.
+
 ### Gateway, nodes, and workspace policy
 
 | Variable | Purpose |

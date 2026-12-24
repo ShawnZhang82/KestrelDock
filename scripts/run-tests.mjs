@@ -117,6 +117,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p28-role-first-and-fallback.test.js',
   'integration/p28-ephemeral-dag-and-remediation.test.js',
   'unit/p29-layered-readiness.test.js',
+  'unit/worker-inference-modes.test.js',
+  'integration/worker-inference-modes.test.js',
 ]);
 
 /**

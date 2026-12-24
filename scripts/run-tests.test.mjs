@@ -21,6 +21,11 @@ const ISOLATED_KEYS = [
   'KESTRELDOCK_USER_ROLES_DIR',
 ];
 
+const WORKER_INFERENCE_SECURITY_FILES = [
+  'unit/worker-inference-modes.test.js',
+  'integration/worker-inference-modes.test.js',
+];
+
 const P27_SECURITY_FILES = [
   'unit/worker-health.test.js',
   'unit/resource-aware-scheduling.test.js',
@@ -33,6 +38,9 @@ const P27_SECURITY_FILES = [
 
 test('security allowlist includes every P27 routing/degradation suite exactly once', () => {
   for (const relativePath of P27_SECURITY_FILES) {
+    assert.ok(securityRunner.SECURITY_TEST_FILES?.includes(relativePath), `${relativePath} must be security-listed`);
+  }
+  for (const relativePath of WORKER_INFERENCE_SECURITY_FILES) {
     assert.ok(securityRunner.SECURITY_TEST_FILES?.includes(relativePath), `${relativePath} must be security-listed`);
   }
   assert.equal(

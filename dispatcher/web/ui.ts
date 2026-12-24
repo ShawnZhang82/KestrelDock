@@ -6648,6 +6648,15 @@ export function renderDashboardHtml(): string {
       body.appendChild(secAuth);
 
       const parseCsvList = (raw) => String(raw || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const showWorkerValidationError = (text) => {
+        state.workerBanner = { ok: false, text };
+        let banner = body.querySelector('.banner.err');
+        if (!banner) {
+          banner = el('div', { class: 'banner err' });
+          body.prepend(banner);
+        }
+        banner.textContent = text;
+      };
 
       actionsEl.appendChild(
         el('button', {
@@ -6656,13 +6665,11 @@ export function renderDashboardHtml(): string {
             const targetId = idInp.value.trim();
             const selectedInferenceMode = inferenceModeSel.value;
             if (isNew && !['kdk_backend', 'local_backend', 'self_managed_cloud'].includes(selectedInferenceMode)) {
-              state.workerBanner = { ok: false, text: isZh ? '新建 Worker 必须选择推理模式。' : 'Select an inference mode for the new Worker.' };
-              renderWorkerEditor();
+              showWorkerValidationError(isZh ? '新建 Worker 必须选择推理模式。' : 'Select an inference mode for the new Worker.');
               return;
             }
             if (selectedInferenceMode === 'local_backend' && (!backendSel.value || !modelSel.value)) {
-              state.workerBanner = { ok: false, text: isZh ? '本地 Backend 模式必须选择 Backend 和模型。' : 'Select both Backend and model for local Backend mode.' };
-              renderWorkerEditor();
+              showWorkerValidationError(isZh ? '本地 Backend 模式必须选择 Backend 和模型。' : 'Select both Backend and model for local Backend mode.');
               return;
             }
             const builtAuthCheck = {};
