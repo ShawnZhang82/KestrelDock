@@ -936,6 +936,12 @@ export interface NodeWorkerHealthProfile {
     state?: ExternalWorkerReadinessState;
     auth_hint?: string;
     use_node_backend_proxy?: boolean;
+    inference_mode?: EffectiveExternalWorkerInferenceMode;
+    backend?: string | null;
+    model_id?: string | null;
+    execution_verified_at?: string;
+    execution_verification_source?: 'active_probe' | 'passive_traffic';
+    execution_verification_state?: 'verified' | 'reachable_unverified' | 'unavailable';
   }>;
   /** P29.1: Explicit three-tier health readiness summary (Node Ready / Tool Ready / Worker Ready). */
   readiness_layers?: NodeReadinessLayersV1;

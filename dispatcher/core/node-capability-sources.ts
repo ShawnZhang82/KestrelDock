@@ -434,6 +434,30 @@ function addWorkerHealth(
         priority,
       });
     }
+    const inferenceMode = stringValue(read(worker, 'inference_mode', 'inferenceMode'));
+    if (inferenceMode === 'kdk_backend' || inferenceMode === 'local_backend' || inferenceMode === 'self_managed_cloud' || inferenceMode === 'unclassified_legacy') {
+      collector.add({
+        key: `worker.external.${workerId}.inference_mode`,
+        value: inferenceMode,
+        state: 'declared',
+        source: mode === 'local' ? 'configuration' : 'federation_claim',
+        observedAt,
+        ttlMs: MAX_NODE_CAPABILITY_SNAPSHOT_TTL_MS,
+        priority,
+      });
+    }
+    const executionVerification = stringValue(read(worker, 'execution_verification_state', 'executionVerificationState'));
+    if (executionVerification === 'verified' || executionVerification === 'reachable_unverified' || executionVerification === 'unavailable') {
+      collector.add({
+        key: `worker.external.${workerId}.execution_verification`,
+        value: executionVerification,
+        state: executionVerification === 'verified' && mode === 'local' ? 'verified' : state,
+        source: executionVerification === 'verified' && mode === 'local' ? 'verification_probe' : source,
+        observedAt,
+        ttlMs: MAX_DYNAMIC_CAPABILITY_TTL_MS,
+        priority,
+      });
+    }
   }
 }
 

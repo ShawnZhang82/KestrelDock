@@ -220,8 +220,19 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
         typeof raw['enabled'] !== 'boolean' ||
         typeof raw['available'] !== 'boolean' ||
         (raw['network_policy'] !== 'local_only' && raw['network_policy'] !== 'allow_egress') ||
-        (raw['use_node_backend_proxy'] !== undefined && typeof raw['use_node_backend_proxy'] !== 'boolean')
+        (raw['use_node_backend_proxy'] !== undefined && typeof raw['use_node_backend_proxy'] !== 'boolean') ||
+        (raw['inference_mode'] !== undefined && !['kdk_backend', 'local_backend', 'self_managed_cloud', 'unclassified_legacy'].includes(String(raw['inference_mode']))) ||
+        (raw['backend'] !== undefined && raw['backend'] !== null && (typeof raw['backend'] !== 'string' || !raw['backend'].trim() || raw['backend'].length > 128)) ||
+        (raw['model_id'] !== undefined && raw['model_id'] !== null && (typeof raw['model_id'] !== 'string' || !raw['model_id'].trim() || raw['model_id'].length > 256)) ||
+        (raw['execution_verified_at'] !== undefined && (typeof raw['execution_verified_at'] !== 'string' || !Number.isFinite(Date.parse(raw['execution_verified_at'])))) ||
+        (raw['execution_verification_source'] !== undefined && raw['execution_verification_source'] !== 'active_probe' && raw['execution_verification_source'] !== 'passive_traffic') ||
+        (raw['execution_verification_state'] !== undefined && !['verified', 'reachable_unverified', 'unavailable'].includes(String(raw['execution_verification_state'])))
       ) {
+        return null;
+      }
+      if (raw['execution_verification_state'] === 'verified'
+        && (typeof raw['execution_verified_at'] !== 'string'
+          || (raw['execution_verification_source'] !== 'active_probe' && raw['execution_verification_source'] !== 'passive_traffic'))) {
         return null;
       }
       const rawState = raw['state'];
@@ -238,6 +249,18 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
         available: raw['available'],
         network_policy: raw['network_policy'],
         use_node_backend_proxy: raw['use_node_backend_proxy'] === true,
+        ...(raw['inference_mode'] ? {
+          inference_mode: raw['inference_mode'] as NonNullable<NonNullable<NodeWorkerHealthProfile['external_workers']>[number]['inference_mode']>,
+        } : {}),
+        ...(raw['backend'] !== undefined ? { backend: raw['backend'] as string | null } : {}),
+        ...(raw['model_id'] !== undefined ? { model_id: raw['model_id'] as string | null } : {}),
+        ...(raw['execution_verified_at'] !== undefined ? { execution_verified_at: raw['execution_verified_at'] as string } : {}),
+        ...(raw['execution_verification_source'] ? {
+          execution_verification_source: raw['execution_verification_source'] as 'active_probe' | 'passive_traffic',
+        } : {}),
+        ...(raw['execution_verification_state'] ? {
+          execution_verification_state: raw['execution_verification_state'] as 'verified' | 'reachable_unverified' | 'unavailable',
+        } : {}),
         ...(safeState ? { state: safeState } : {}),
         ...(safeHint ? { auth_hint: safeHint } : {}),
       });

@@ -8,6 +8,7 @@ import {
 } from '../../dispatcher/core/worker-inference.js';
 import { WorkerRegistry } from '../../dispatcher/core/worker-registry.js';
 import { buildNodeWorkerHealthProfile } from '../../dispatcher/core/worker-health.js';
+import { buildNodeCapabilitySnapshotFromSources } from '../../dispatcher/core/node-capability-sources.js';
 import type { ExternalWorkerConfig } from '../../dispatcher/core/types.js';
 
 function worker(overrides: Partial<ExternalWorkerConfig> = {}): ExternalWorkerConfig {
@@ -306,5 +307,84 @@ describe('Worker inference readiness and execution evidence', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+
+describe('Worker inference capability projection', () => {
+  it('emits bounded mode, model, and execution verification facts', () => {
+    const nowIso = new Date().toISOString();
+    const health = buildNodeWorkerHealthProfile({
+      backends: [{
+        ok: true,
+        backend: 'local_primary',
+        driver: 'openai_compat',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        latencyMs: 3,
+        models: ['qwen-local'],
+      }],
+      roles: [{
+        id: 'coding/local_cli',
+        enabled: true,
+        adapter: 'cli_worker',
+        capability: null,
+        data_policy: 'local_only',
+        allowed_workers: ['direct_local'],
+        default_worker: 'direct_local',
+      }],
+      capabilityBindings: {},
+      externalWorkers: [{
+        id: 'direct_local',
+        enabled: true,
+        available: true,
+        state: 'ready',
+        network_policy: 'local_only',
+        inference_mode: 'local_backend',
+        backend: 'local_primary',
+        model_id: 'qwen-local',
+        execution_verified_at: nowIso,
+        execution_verification_source: 'active_probe',
+        execution_verification_state: 'verified',
+      }],
+      modelSnapshots: [{
+        backend: 'local_primary',
+        model_id: 'qwen-local',
+        enabled: true,
+        status: 'healthy',
+        latency_ms: 3,
+        supports_tools: true,
+        last_checked_at: nowIso,
+        last_success_at: nowIso,
+        verified_at: nowIso,
+        verification_source: 'active_probe',
+        verification_state: 'verified',
+        consecutive_failures: 0,
+        cooldown_until: null,
+        circuit_state: 'closed',
+        error: null,
+      }],
+      scheduler: { activeModel: 0, effectiveModelLimit: 2, activeTool: 0, activeToolLimit: 4, queuedTotal: 0, maxQueueSize: 16 },
+      sampledAt: nowIso,
+    });
+    const snapshot = buildNodeCapabilitySnapshotFromSources({
+      nodeId: 'mac-m5',
+      trustZone: 'private_lan',
+      producerVersion: '0.9.4',
+      probeVersion: '1.0.0',
+      sourceMode: 'local',
+      workerHealth: health,
+      backendHealth: [{
+        backend: 'local_primary',
+        ok: true,
+        models: ['qwen-local'],
+        latencyMs: 3,
+      }],
+      collectedAt: nowIso,
+    });
+    const facts = new Map(snapshot.capabilities.map((fact) => [fact.key, fact.value]));
+    assert.equal(facts.get('worker.external.direct_local.inference_mode'), 'local_backend');
+    assert.equal(facts.get('worker.external.direct_local.execution_verification'), 'verified');
+    assert.equal(facts.get('model.qwen-local.available'), true);
+    assert.equal(JSON.stringify(snapshot).includes('127.0.0.1:11434'), false);
   });
 });

@@ -558,6 +558,12 @@ export function buildNodeWorkerHealthProfile(
                 available: effectiveAvailable,
                 network_policy: w.network_policy,
                 use_node_backend_proxy: w.use_node_backend_proxy === true,
+                ...(w.inference_mode ? { inference_mode: w.inference_mode } : {}),
+                ...(w.backend !== undefined ? { backend: w.backend } : {}),
+                ...(w.model_id !== undefined ? { model_id: w.model_id } : {}),
+                ...(w.execution_verified_at ? { execution_verified_at: w.execution_verified_at } : {}),
+                ...(w.execution_verification_source ? { execution_verification_source: w.execution_verification_source } : {}),
+                ...(w.execution_verification_state ? { execution_verification_state: w.execution_verification_state } : {}),
                 ...(effectiveState ? { state: effectiveState } : {}),
                 ...(w.auth_hint ? { auth_hint: w.auth_hint.slice(0, 200) } : {}),
               };

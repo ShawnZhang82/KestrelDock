@@ -229,6 +229,8 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
     try {
       const nowIso = new Date().toISOString();
       let malformedWorkers = false;
+      let malformedInferenceMode = false;
+      let legacyWorker = false;
       peerServer = http.createServer((req, res) => {
         if (req.url === '/federation/info') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -296,6 +298,16 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
                   state: 'auth_missing',
                   use_node_backend_proxy: true,
                   auth_hint: 'Run kimi login (leaked token sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234)',
+                  ...(legacyWorker ? {} : {
+                    inference_mode: malformedInferenceMode ? 'invalid_mode' : 'local_backend',
+                    backend: 'local_primary',
+                    model_id: 'qwen-local',
+                    execution_verified_at: nowIso,
+                    execution_verification_source: 'active_probe',
+                    execution_verification_state: 'verified',
+                  }),
+                  env: { API_KEY: 'sk-proj-1234567890abcdefghijklmnopqrstuvwxyz1234' },
+                  endpoint_url: 'http://private.invalid/v1',
                 },
               ],
             },
@@ -329,8 +341,28 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
       assert.ok(wh?.external_workers?.[0]?.auth_hint?.includes('Run kimi login'));
       assert.ok(!wh?.external_workers?.[0]?.auth_hint?.includes('sk-proj-1234567890'));
       assert.equal(wh?.external_workers?.[0]?.use_node_backend_proxy, true);
+      assert.equal(wh?.external_workers?.[0]?.inference_mode, 'local_backend');
+      assert.equal(wh?.external_workers?.[0]?.backend, 'local_primary');
+      assert.equal(wh?.external_workers?.[0]?.model_id, 'qwen-local');
+      assert.equal(wh?.external_workers?.[0]?.execution_verified_at, nowIso);
+      assert.equal(wh?.external_workers?.[0]?.execution_verification_source, 'active_probe');
+      assert.equal(wh?.external_workers?.[0]?.execution_verification_state, 'verified');
+      assert.equal('env' in wh!.external_workers![0]!, false);
+      assert.equal('endpoint_url' in wh!.external_workers![0]!, false);
       assert.equal(wh?.role_readiness[0]?.workers?.[0]?.worker_ref, 'kimi_code');
       assert.equal(wh?.role_readiness[0]?.workers?.[0]?.requires_backend, true);
+
+      legacyWorker = true;
+      const legacy = await fed.probeNode('peer-p25', { forceRefresh: true });
+      assert.equal(legacy.info?.worker_health?.external_workers?.[0]?.inference_mode, undefined);
+      assert.equal(legacy.info?.worker_health?.external_workers?.[0]?.backend, undefined);
+      legacyWorker = false;
+
+      malformedInferenceMode = true;
+      const malformedMode = await fed.probeNode('peer-p25', { forceRefresh: true });
+      assert.equal(malformedMode.healthTelemetryInvalid, true);
+      assert.equal(malformedMode.info?.worker_health, undefined);
+      malformedInferenceMode = false;
 
       malformedWorkers = true;
       const malformed = await fed.probeNode('peer-p25', { forceRefresh: true });

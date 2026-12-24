@@ -114,6 +114,8 @@ const CAPABILITY_KEY_REGISTRY: readonly RegistryEntry[] = [
   { pattern: new RegExp(`^worker\\.external\\.${ID_SEGMENT}\\.available$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'dynamic' } },
   { pattern: new RegExp(`^worker\\.external\\.${ID_SEGMENT}\\.state$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
   { pattern: new RegExp(`^worker\\.external\\.${ID_SEGMENT}\\.network_policy$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^worker\\.external\\.${ID_SEGMENT}\\.inference_mode$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'static' } },
+  { pattern: new RegExp(`^worker\\.external\\.${ID_SEGMENT}\\.execution_verification$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
   { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.enabled$`), definition: { valueType: 'boolean', unit: 'none', temporalClass: 'static' } },
   { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.readiness$`), definition: { valueType: 'string', unit: 'none', temporalClass: 'dynamic' } },
   { pattern: new RegExp(`^worker\\.role\\.${ID_SEGMENT}\\.allowed_workers$`), definition: { valueType: 'string_list', unit: 'none', temporalClass: 'static' } },
