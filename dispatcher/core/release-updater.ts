@@ -1344,18 +1344,31 @@ export class ReleaseUpgradeManager {
                   }
                   continue;
                 }
-                const artifactName = path.basename(new URL(bucket.tarballUrl).pathname);
-                const artifactRef = this.deps.createHubDownloadUrl({
-                  nodeId: n.nodeId,
-                  releaseId: targetTag,
-                  artifactName,
-                  sha256: bucket.expectedSha256,
-                });
-                await executeNodes(
-                  [n],
-                  artifactRef,
-                  opts.canaryNodeId === n.nodeId ? opts.canaryNodeId : undefined,
-                );
+                try {
+                  const artifactName = path.basename(new URL(bucket.tarballUrl).pathname);
+                  const artifactRef = this.deps.createHubDownloadUrl({
+                    nodeId: n.nodeId,
+                    releaseId: targetTag,
+                    artifactName,
+                    sha256: bucket.expectedSha256,
+                  });
+                  await executeNodes(
+                    [n],
+                    artifactRef,
+                    opts.canaryNodeId === n.nodeId ? opts.canaryNodeId : undefined,
+                  );
+                } catch (err) {
+                  hadFailure = true;
+                  rolloutHalted = true;
+                  const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 300);
+                  const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
+                  if (entry) {
+                    entry.status = 'failed';
+                    entry.finished_at = new Date().toISOString();
+                    entry.message = msg;
+                  }
+                  this.pushLog(`Node '${n.nodeId}' failed minting Hub download grant: ${msg}`);
+                }
               }
               continue;
             }

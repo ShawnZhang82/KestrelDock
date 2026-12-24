@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
   createReleaseDownloadGrant,
   releaseDownloadPath,
   verifyReleaseDownloadGrant,
 } from '../../dispatcher/core/release-download-grant.js';
+import { hashFileInChunks } from '../../dispatcher/core/remote-server.js';
 
 const credential = 'hub-test-credential-with-at-least-32-bytes';
 const input = {
@@ -53,5 +58,17 @@ describe('Hub Release download grants', () => {
     const nowMs = Date.parse('2026-12-24T00:00:00.000Z');
     const token = createReleaseDownloadGrant(input, credential, { nowMs, ttlSeconds: 60_000 });
     assert.equal(verifyReleaseDownloadGrant(token, credential, { nowMs }).exp, nowMs / 1000 + 1800);
+  });
+
+  it('hashes files as a stream without loading the full artifact into memory', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-release-digest-'));
+    try {
+      const file = path.join(tmp, 'artifact.tar.gz');
+      const bytes = Buffer.alloc(2 * 1024 * 1024, 7);
+      fs.writeFileSync(file, bytes);
+      assert.equal(await hashFileInChunks(file, { chunkBytes: 32 * 1024 }), createHash('sha256').update(bytes).digest('hex'));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

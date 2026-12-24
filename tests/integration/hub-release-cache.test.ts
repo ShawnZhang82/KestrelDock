@@ -140,6 +140,24 @@ describe('Hub signed Release cache endpoint', () => {
     await fsp.rm(artifact);
     await fsp.symlink('/etc/passwd', artifact);
     assert.equal((await fetch(`${baseUrl}${releaseDownloadPath(token)}`)).status, 404);
+
+    const wrongOriginStatus = await new Promise<number>((resolve, reject) => {
+      const request = http.request({
+        hostname: '127.0.0.1',
+        port: new URL(baseUrl).port,
+        path: releaseDownloadPath(token),
+        headers: { Host: 'release.invalid' },
+      }, (response) => {
+        response.resume();
+        response.on('end', () => resolve(response.statusCode ?? 0));
+      });
+      request.on('error', reject);
+      request.end();
+    });
+    assert.equal(wrongOriginStatus, 403);
+    const unknownNode = grant(credential, baseUrl, { nodeId: 'unknown-node' });
+    const unknownResponse = await fetch(`${baseUrl}${releaseDownloadPath(unknownNode)}`);
+    assert.equal(unknownResponse.status, 403, await unknownResponse.text());
   });
 
   it('stages through an explicitly allowed loopback Hub and rejects unconfigured hosts, redirects, and bad digests', async () => {
@@ -375,6 +393,29 @@ describe('Release manager just-in-time Hub grants', () => {
       await legacy.startUpgrade({ scope: 'nodes', targetTag: releaseId, targetNodes: ['nanjing-vps'], confirm: true });
       while (legacy.getStatus().state === 'running') await new Promise((resolve) => setTimeout(resolve, 20));
       assert.deepEqual(legacyCalls, [archiveUrl]);
+
+      const executeAfterInvalidMint: string[] = [];
+      const invalid = new ReleaseUpgradeManager({
+        projectRoot: PROJECT_ROOT,
+        nodesFilePath: path.join(tmp, 'nodes.yaml'),
+        userDataDir: tmp,
+        listRegisteredNodes: () => nodes,
+        probeAllNodes: async () => probes,
+        createBackup: async (outDir) => ({ backupDir: outDir }),
+        createHubDownloadUrl: () => { throw new Error('invalid private Hub base URL'); },
+        executeRolloutViaDeploymentCore: async (params) => {
+          executeAfterInvalidMint.push(params.artifactRef);
+          throw new Error('must not execute');
+        },
+        fetchImpl,
+      });
+      await invalid.startUpgrade({ scope: 'nodes', targetTag: releaseId, confirm: true });
+      while (invalid.getStatus().state === 'running') await new Promise((resolve) => setTimeout(resolve, 20));
+      const invalidResults = invalid.getStatus().node_results;
+      assert.equal(invalid.getStatus().state, 'failed');
+      assert.equal(invalidResults.find((entry) => entry.node_id === 'nanjing-vps')?.status, 'failed');
+      assert.equal(invalidResults.find((entry) => entry.node_id === 'shanghai-vps')?.status, 'skipped');
+      assert.equal(executeAfterInvalidMint.length, 0);
     } finally {
       await fsp.rm(tmp, { recursive: true, force: true });
     }

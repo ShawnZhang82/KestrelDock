@@ -814,6 +814,18 @@ async function pipelineVerifiedArtifact(
   await pipeline(source, verifier, destination);
 }
 
+export async function hashFileInChunks(
+  filePath: string,
+  options: { chunkBytes?: number } = {},
+): Promise<string> {
+  const hash = createHash('sha256');
+  const chunkBytes = Math.min(1024 * 1024, Math.max(4096, options.chunkBytes ?? 64 * 1024));
+  for await (const chunk of fs.createReadStream(filePath, { highWaterMark: chunkBytes })) {
+    hash.update(chunk as Buffer);
+  }
+  return hash.digest('hex');
+}
+
 async function assertReleaseCachePath(cacheRoot: string, targetPath: string): Promise<void> {
   const relative = path.relative(cacheRoot, targetPath);
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Invalid Release cache path.');
@@ -1787,7 +1799,7 @@ export class KestrelDockRemoteServer {
           await assertReleaseCachePath(cacheRoot, targetPath);
           const stat = await fsp.stat(targetPath);
           if (!stat.isFile()) throw new Error('Release cache entry is not a file.');
-          const actualSha256 = createHash('sha256').update(await fsp.readFile(targetPath)).digest('hex');
+          const actualSha256 = await hashFileInChunks(targetPath);
           if (actualSha256 !== claims.sha256) throw new Error('Release cache digest mismatch.');
           res.writeHead(200, artifactResponseHeaders({
             name: claims.artifact_name,
