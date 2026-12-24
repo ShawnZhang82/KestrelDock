@@ -4077,6 +4077,8 @@ export class KestrelDockDispatcher {
             allowAlternative: true,
             networkScope: constraintRecord['network_scope'] === 'local_only' ? 'local_only' : 'any',
           };
+    if (agentRoutePlan?.required_backend) workerPreference.requiredBackend = agentRoutePlan.required_backend;
+    if (agentRoutePlan?.required_model_id) workerPreference.requiredModelId = agentRoutePlan.required_model_id;
     let plannedWorker: SelectedRoleWorker | undefined;
     let routeRequirements: NodeCapabilityRequirementSetV1 | undefined;
     let routeCandidates: NodeWorkerRouteCandidateEvidence[] | undefined;
@@ -7004,19 +7006,30 @@ export class KestrelDockDispatcher {
       };
 
       let workerOutput;
+      const lifecycleAgentRequirements = request.agent_requirements === undefined
+        ? null
+        : AgentRoutingRequirementsSchema.parse(request.agent_requirements);
+      const hasExplicitModelRequirement = Boolean(
+        lifecycleAgentRequirements?.backend || lifecycleAgentRequirements?.model_id,
+      );
+      const allowExplicitModelFallback = !hasExplicitModelRequirement || lifecycleAgentRequirements?.allow_partial === true;
+      const explicitModelReason = hasExplicitModelRequirement
+        ? `explicit model requirement unavailable (backend=${lifecycleAgentRequirements?.backend ?? 'any'}, model_id=${lifecycleAgentRequirements?.model_id ?? 'any'})`
+        : null;
       try {
         // Fast pre-flight for subprocess pi_worker on thin hubs: avoid spawning `pi` to hang
         // against a dead local inference server when zero-model fallback can respond immediately.
         if (
           effectiveAdapterName === 'pi_worker' &&
-          backend
+          backend &&
+          allowExplicitModelFallback
         ) {
           const preHealth = await backend.healthCheck(signal);
           if (!preHealth.ok) {
             workerOutput = await runZeroModelFallback(
               execCtx,
               this.stateStore,
-              preHealth.error ?? 'fetch failed (backend offline)',
+              [explicitModelReason, preHealth.error ?? 'fetch failed (backend offline)'].filter(Boolean).join('; '),
             );
           }
         }
@@ -7033,6 +7046,7 @@ export class KestrelDockDispatcher {
           effectiveAdapterName !== 'tool_worker' &&
           !signal.aborted &&
           !(execErr instanceof PolicyViolationError) &&
+          allowExplicitModelFallback &&
           isBackendUnavailableError(execErr);
 
         if (canTryZeroModelFallback) {
@@ -7040,7 +7054,11 @@ export class KestrelDockDispatcher {
           const health = checkBackend ? await checkBackend.healthCheck() : { ok: false };
           if (!health.ok) {
             const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
-            workerOutput = await runZeroModelFallback(execCtx, this.stateStore, origMsg);
+            workerOutput = await runZeroModelFallback(
+              execCtx,
+              this.stateStore,
+              [explicitModelReason, origMsg].filter(Boolean).join('; '),
+            );
           }
         }
 

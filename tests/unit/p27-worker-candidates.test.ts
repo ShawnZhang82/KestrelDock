@@ -281,3 +281,62 @@ test('P27.3 single_node re-resolves every stage worker from the common node', ()
   assert.deepEqual(resolution.stages[0]?.selectedWorker, { workerRef: 'cli_b', selectionReason: 'role_available_fallback' });
   assert.deepEqual(resolution.stages[1]?.selectedWorker, { workerRef: 'cli_b', selectionReason: 'role_available_fallback' });
 });
+
+
+test('P30 explicit model requirements select only matching reasoning Workers', () => {
+  const preference = {
+    workerRef: 'local_model_cli',
+    selectionReason: 'agent_preference' as const,
+    allowAlternative: true,
+    networkScope: 'any' as const,
+    requiredBackend: 'local_primary',
+    requiredModelId: 'required-model',
+  };
+  const matching = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile([
+      worker('local_model_cli', 'ready', {
+        backend: 'local_primary',
+        model_id: 'required-model',
+        requires_backend: true,
+      }),
+    ], { allowed_workers: ['local_model_cli'], default_worker: 'local_model_cli' }),
+    preference,
+  });
+  assert.equal(matching.state, 'ready');
+  assert.equal(matching.selectedWorker?.workerRef, 'local_model_cli');
+
+  for (const workerRef of ['cloud_cli', 'legacy_local']) {
+    const rejected = evaluateRoleWorkerCandidate({
+      role,
+      profile: profile([
+        worker(workerRef, 'ready', { backend: null, model_id: null, requires_backend: false }),
+      ], { allowed_workers: [workerRef], default_worker: workerRef }),
+      preference: { ...preference, workerRef },
+    });
+    assert.equal(rejected.state, 'not_ready');
+    assert.equal(rejected.reasonCode, 'explicit_backend_mismatch');
+    assert.equal(rejected.selectedWorker, undefined);
+  }
+});
+
+test('P30 explicit model mismatch fails a strict Worker pin without substitution', () => {
+  const result = evaluateRoleWorkerCandidate({
+    role,
+    profile: profile([
+      worker('wrong_model', 'ready', { backend: 'local_primary', model_id: 'other-model', requires_backend: true }),
+      worker('right_model', 'ready', { backend: 'local_primary', model_id: 'required-model', requires_backend: true }),
+    ], { allowed_workers: ['wrong_model', 'right_model'], default_worker: 'wrong_model' }),
+    preference: {
+      workerRef: 'wrong_model',
+      selectionReason: 'task_constraint',
+      allowAlternative: false,
+      networkScope: 'any',
+      requiredBackend: 'local_primary',
+      requiredModelId: 'required-model',
+    },
+  });
+  assert.equal(result.state, 'not_ready');
+  assert.equal(result.reasonCode, 'explicit_model_mismatch');
+  assert.equal(result.selectedWorker, undefined);
+});

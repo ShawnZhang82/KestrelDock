@@ -273,7 +273,8 @@ function scanForbiddenKeys(obj: unknown, prefix: string, hits: string[]): void {
     const fullPath = prefix ? `${prefix}.${key}` : key;
     // inputs.tool_args carries deterministic tool business arguments (e.g. file payloads,
     // custom tool input_schema properties like "model"/"base_url"); never treat them as role overrides.
-    if (fullPath === 'inputs.tool_args') {
+    // agent_requirements is independently validated by its strict schema before Agent/Worker routing.
+    if (fullPath === 'inputs.tool_args' || fullPath === 'agent_requirements') {
       continue;
     }
     if (FORBIDDEN_OVERRIDE_KEYS.has(normalized)) {

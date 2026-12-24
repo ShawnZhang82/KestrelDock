@@ -39,6 +39,8 @@ export interface AgentRoutePlan {
   selected_role: string | null;
   fallback_used: boolean;
   allow_partial: boolean;
+  required_backend?: string;
+  required_model_id?: string;
   candidates: AgentCandidateMatch[];
   candidates_truncated: boolean;
 }
@@ -233,6 +235,8 @@ export function planAgentRoute(
     selected_role: selected?.role_id ?? null,
     fallback_used: Boolean(selected && selected.status === 'partial'),
     allow_partial: requirements.allow_partial,
+    ...(requirements.backend ? { required_backend: requirements.backend } : {}),
+    ...(requirements.model_id ? { required_model_id: requirements.model_id } : {}),
     candidates,
     candidates_truncated: options.candidatesTruncated === true,
   };

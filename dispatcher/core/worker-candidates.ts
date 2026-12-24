@@ -12,6 +12,8 @@ export interface RoleWorkerRoutePreference {
   selectionReason: WorkerSelectionReason;
   allowAlternative: boolean;
   networkScope: WorkerNetworkScope;
+  requiredBackend?: string;
+  requiredModelId?: string;
 }
 
 export interface SelectedRoleWorker {
@@ -94,6 +96,12 @@ export function evaluateRoleWorkerCandidate(options: {
   const localOnly = role.data_policy === 'local_only' || preference?.networkScope === 'local_only';
 
   if (!readiness.workers) {
+    if (preference?.requiredBackend && readiness.backend !== preference.requiredBackend) {
+      return { state: 'not_ready', reasonCode: 'explicit_backend_mismatch' };
+    }
+    if (preference?.requiredModelId) {
+      return { state: 'not_ready', reasonCode: 'explicit_model_mismatch' };
+    }
     if (readiness.state !== 'ready') {
       return { state: 'not_ready', reasonCode: readiness.reason_code };
     }
@@ -124,8 +132,17 @@ export function evaluateRoleWorkerCandidate(options: {
     requireVerified && worker.verification_state !== 'verified'
       ? 'worker_inference_unverified'
       : null;
+  const modelRequirementFailure = (worker: NodeRoleWorkerReadiness): string | null => {
+    if (preference?.requiredBackend && worker.backend !== preference.requiredBackend) {
+      return 'explicit_backend_mismatch';
+    }
+    if (preference?.requiredModelId && worker.model_id !== preference.requiredModelId) {
+      return 'explicit_model_mismatch';
+    }
+    return null;
+  };
   const readyWorker = (worker: NodeRoleWorkerReadiness | undefined): worker is NodeRoleWorkerReadiness =>
-    Boolean(worker && worker.state === 'ready' && !networkFailure(worker) && !verificationFailure(worker));
+    Boolean(worker && worker.state === 'ready' && !networkFailure(worker) && !verificationFailure(worker) && !modelRequirementFailure(worker));
 
   const preferred = byRef.get(preferredRef);
   const allowAlternative = preference?.allowAlternative ?? true;
@@ -133,6 +150,8 @@ export function evaluateRoleWorkerCandidate(options: {
     if (!preferred) return { state: 'not_ready', reasonCode: 'worker_not_advertised' };
     const networkReason = networkFailure(preferred);
     if (networkReason) return { state: 'not_ready', reasonCode: networkReason };
+    const modelReason = modelRequirementFailure(preferred);
+    if (modelReason) return { state: 'not_ready', reasonCode: modelReason };
     if (preferred.state !== 'ready') {
       return { state: 'not_ready', reasonCode: preferred.reason_code };
     }
@@ -148,7 +167,7 @@ export function evaluateRoleWorkerCandidate(options: {
       reasonCode: preferred.reason_code,
     };
   }
-  if (preferred?.state === 'ready' && !networkFailure(preferred) && !verificationFailure(preferred)) {
+  if (preferred?.state === 'ready' && !networkFailure(preferred) && !verificationFailure(preferred) && !modelRequirementFailure(preferred)) {
     return {
       state: 'ready',
       selectedWorker: {
@@ -175,9 +194,10 @@ export function evaluateRoleWorkerCandidate(options: {
     };
   }
   const preferredNetworkFailure = preferred ? networkFailure(preferred) : null;
+  const preferredModelFailure = preferred ? modelRequirementFailure(preferred) : null;
   const preferredVerFailure = preferred && preferred.state === 'ready' ? verificationFailure(preferred) : null;
   return {
     state: 'not_ready',
-    reasonCode: preferredNetworkFailure ?? preferredVerFailure ?? preferred?.reason_code ?? 'no_eligible_worker',
+    reasonCode: preferredNetworkFailure ?? preferredModelFailure ?? preferredVerFailure ?? preferred?.reason_code ?? 'no_eligible_worker',
   };
 }
