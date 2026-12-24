@@ -34,6 +34,7 @@ import { GatewayAuthStore, KestrelDockRemoteServer } from '../core/remote-server
 import { KESTRELDOCK_VERSION } from '../core/version.js';
 import type {
   DataPolicy,
+  ExternalWorkerInferenceMode,
   McpNetworkPolicy,
   McpTransportType,
   NodeTrustZone,
@@ -776,7 +777,7 @@ async function cmdWorker(
       const args = argsRaw
         ? argsRaw.split(',').map((s) => s.trim()).filter(Boolean)
         : (preset?.config.args ?? ['{prompt}']);
-      const saved = await dispatcher.workerRegistry.saveWorker({
+      const saved = await dispatcher.saveWorker({
         id,
         title: strFlag(flags, 'title') ?? preset?.config.title ?? id,
         description: strFlag(flags, 'description') ?? preset?.config.description ?? '',
@@ -791,6 +792,9 @@ async function cmdWorker(
           'text') as WorkerOutputMode,
         env: preset?.config.env,
         ...(preset?.config.auth_check ? { auth_check: preset.config.auth_check } : {}),
+        inference_mode: (strFlag(flags, 'inference-mode') ?? preset?.config.inference_mode) as ExternalWorkerInferenceMode | undefined,
+        backend: strFlag(flags, 'backend'),
+        model_id: strFlag(flags, 'model-id'),
         use_node_backend_proxy:
           flags['proxy'] !== undefined
             ? boolFlag(flags, 'proxy')

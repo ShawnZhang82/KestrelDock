@@ -205,7 +205,9 @@ export function buildNodeWorkerHealthProfile(
       const modelSnap = workerBackend && workerModelId
         ? modelSnapshotMap.get(`${workerBackend}::${workerModelId}`)
         : undefined;
-      const networkPolicy = isBuiltin ? builtInNetworkPolicy : external?.network_policy ?? null;
+      const networkPolicy = isBuiltin || inference?.mode === 'kdk_backend'
+        ? builtInNetworkPolicy
+        : external?.network_policy ?? null;
       const boundModelFailure = (): string | null => {
         if (!backendHealth?.ok) return null;
         if (workerModelId && backendHealth.models && backendHealth.models.length > 0 && !backendHealth.models.includes(workerModelId)) {

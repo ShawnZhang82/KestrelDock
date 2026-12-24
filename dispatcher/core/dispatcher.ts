@@ -86,7 +86,7 @@ import {
   type NodeVirtualLoadDelta,
 } from './node-federation.js';
 import { GatewayAuthStore } from './remote-server.js';
-import { WorkerRegistry, type ExternalWorkerStatusView } from './worker-registry.js';
+import { WorkerRegistry, type ExternalWorkerStatusView, type SaveWorkerInput } from './worker-registry.js';
 import {
   buildFleetHealthVerification,
   buildFleetSyncPlan,
@@ -176,6 +176,7 @@ import type {
   BackendHealth,
   CapabilityBinding,
   DispatchRequest,
+  ExternalWorkerConfig,
   InferenceBackend,
   NodeDeviceInfo,
   NodeResourceProfile,
@@ -3503,6 +3504,38 @@ export class KestrelDockDispatcher {
     const since = new Date(generatedAt.getTime() - options.days * 24 * 60 * 60 * 1000);
     const page = this.stateStore.listAgentQualitySamples(since.toISOString(), options.limit);
     return buildAgentQualityReport(page.samples, options, page.truncated, generatedAt);
+  }
+
+  public async saveWorker(input: SaveWorkerInput): Promise<ExternalWorkerConfig> {
+    const existing = this.workerRegistry.getWorker(input.id);
+    const mode = input.inference_mode ?? existing?.inference_mode;
+    if (mode === 'local_backend') {
+      const backendName = input.backend ?? existing?.backend;
+      const modelId = input.model_id ?? existing?.model_id;
+      const backend = backendName ? this.config.backends[backendName] : undefined;
+      if (!backend || !modelId) {
+        throw new PolicyViolationError(
+          'invalid_worker_inference',
+          `Local Backend Worker '${input.id}' requires an existing backend and model_id.`,
+        );
+      }
+      if (!backend.is_local) {
+        throw new PolicyViolationError(
+          'invalid_worker_inference',
+          `Worker '${input.id}' requires a local Backend, but '${backendName}' is not local.`,
+        );
+      }
+      if (backend.models !== undefined) {
+        const model = backend.models.find((entry) => entry.id === modelId);
+        if (!model?.enabled) {
+          throw new PolicyViolationError(
+            'invalid_worker_inference',
+            `Worker '${input.id}' model '${modelId}' is not enabled on Backend '${backendName}'.`,
+          );
+        }
+      }
+    }
+    return this.workerRegistry.saveWorker(input);
   }
 
   public async planAgentRoute(

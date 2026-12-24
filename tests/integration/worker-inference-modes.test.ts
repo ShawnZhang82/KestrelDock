@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { saveUserBackendsFile } from '../../dispatcher/core/backend-store.js';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import type { InferenceBackend, RunAuditRecord } from '../../dispatcher/core/types.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
+import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
 describe('Explicit model requirements and deterministic degradation', () => {
   let tmpDir = '';
   let dispatcher: KestrelDockDispatcher | null = null;
+  let web: KestrelDockWebServer | null = null;
+  let baseUrl = '';
   let store: StateStore;
   let requiredBackend = '';
   let requiredModelId = '';
@@ -25,6 +30,8 @@ describe('Explicit model requirements and deterministic degradation', () => {
     assert.ok(binding?.backend && binding.model_id);
     requiredBackend = binding.backend;
     requiredModelId = binding.model_id;
+    const localBackendConfig = baseConfig.backends[requiredBackend];
+    assert.ok(localBackendConfig);
 
     let healthCalls = 0;
     const backend: InferenceBackend = {
@@ -81,6 +88,19 @@ describe('Explicit model requirements and deterministic degradation', () => {
       config: {
         ...baseConfig,
         paths,
+        backends: {
+          ...baseConfig.backends,
+          [requiredBackend]: {
+            ...localBackendConfig,
+            models: [{ id: requiredModelId, enabled: true, priority: 1 }],
+          },
+          cloud_api: {
+            ...localBackendConfig,
+            driver: 'openai_compat',
+            base_url: 'https://cloud.invalid/v1',
+            is_local: false,
+          },
+        },
         security: { ...baseConfig.security, allowedWorkspaces: [PROJECT_ROOT, tmpDir] },
       },
       stateStore: store,
@@ -94,9 +114,13 @@ describe('Explicit model requirements and deterministic degradation', () => {
       backends: new Map([[requiredBackend, backend]]),
     });
     await dispatcher.init();
+    web = new KestrelDockWebServer(dispatcher, { host: '127.0.0.1', port: 0, allowRemote: false });
+    baseUrl = (await web.start()).url;
   });
 
   afterEach(async () => {
+    await web?.close();
+    web = null;
     dispatcher?.shutdown();
     dispatcher = null;
     await fsp.rm(tmpDir, { recursive: true, force: true });
@@ -134,5 +158,122 @@ describe('Explicit model requirements and deterministic degradation', () => {
       return audit.executionMode === 'degraded' || Boolean(audit.fallbackPlanId);
     });
     assert.equal(degraded.length, 0);
+  });
+
+  it('round-trips inference modes through REST and CLI with Backend validation and cache invalidation', async () => {
+    const put = async (id: string, body: Record<string, unknown>) => fetch(`${baseUrl}/api/workers/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: id,
+        command: process.execPath,
+        args: ['-e', 'console.log("OK")', '{prompt}'],
+        ...body,
+      }),
+    });
+
+    const localRes = await put('direct_local', {
+      inference_mode: 'local_backend',
+      backend: requiredBackend,
+      model_id: requiredModelId,
+      network_policy: 'local_only',
+    });
+    assert.equal(localRes.status, 200, await localRes.clone().text());
+    const cloudRes = await put('cloud_cli', {
+      inference_mode: 'self_managed_cloud',
+      network_policy: 'allow_egress',
+    });
+    assert.equal(cloudRes.status, 200);
+    const kdkRes = await put('kdk_cli', {
+      inference_mode: 'kdk_backend',
+      use_node_backend_proxy: true,
+      network_policy: 'allow_egress',
+    });
+    assert.equal(kdkRes.status, 200);
+    const legacyRes = await put('legacy_local', { network_policy: 'local_only' });
+    assert.equal(legacyRes.status, 200);
+
+    const unknownBackend = await put('unknown_backend', {
+      inference_mode: 'local_backend',
+      backend: 'missing_backend',
+      model_id: requiredModelId,
+      network_policy: 'local_only',
+    });
+    assert.equal(unknownBackend.status, 400);
+    const nonLocal = await put('non_local', {
+      inference_mode: 'local_backend',
+      backend: 'cloud_api',
+      model_id: requiredModelId,
+      network_policy: 'local_only',
+    });
+    assert.equal(nonLocal.status, 400);
+
+    dispatcher!.workerRegistry.recordExecutionVerification('direct_local', 'active_probe');
+    const invalidated = await put('direct_local', {
+      inference_mode: 'local_backend',
+      backend: requiredBackend,
+      model_id: requiredModelId,
+      network_policy: 'local_only',
+    });
+    assert.equal(invalidated.status, 200);
+    assert.equal(dispatcher!.workerRegistry.getExecutionVerification('direct_local'), null);
+
+    const cliBackendsFile = path.join(tmpDir, 'cli-backends.yaml');
+    saveUserBackendsFile(cliBackendsFile, {
+      version: 1,
+      allow_cloud_for_builtin_roles: false,
+      role_policy_overrides: {},
+      capability_bindings: {},
+      backends: {
+        [requiredBackend]: {
+          driver: 'openai_compat',
+          base_url: 'http://127.0.0.1:19999/v1',
+          health_check: '/models',
+          api_key: '',
+          is_local: true,
+          capabilities: {
+            continuous_batching: false,
+            prefix_cache: 'none',
+            dynamic_lora: false,
+            native_grammar: false,
+          },
+          models: [{ id: requiredModelId, enabled: true, priority: 1 }],
+        },
+      },
+    });
+    const cliOutput = execFileSync(process.execPath, [
+      path.join(PROJECT_ROOT, 'dist', 'dispatcher', 'cli', 'index.js'),
+      'worker', 'add', 'cli_local',
+      '--command', process.execPath,
+      '--inference-mode', 'local_backend',
+      '--backend', requiredBackend,
+      '--model-id', requiredModelId,
+      '--network', 'local_only',
+    ], {
+      cwd: PROJECT_ROOT,
+      env: {
+        ...process.env,
+        KESTRELDOCK_WORKERS_FILE: path.join(tmpDir, 'workers.yaml'),
+        KESTRELDOCK_BACKENDS_FILE: cliBackendsFile,
+      },
+      encoding: 'utf8',
+    });
+    const cliWorker = JSON.parse(cliOutput) as Record<string, unknown>;
+    assert.equal(cliWorker['inference_mode'], 'local_backend');
+    assert.equal(cliWorker['backend'], requiredBackend);
+    assert.equal(cliWorker['model_id'], requiredModelId);
+
+    const getRes = await fetch(`${baseUrl}/api/workers`);
+    assert.equal(getRes.status, 200);
+    const data = await getRes.json() as {
+      workers: Array<Record<string, unknown>>;
+    };
+    const byId = new Map(data.workers.map((w) => [String(w['id']), w]));
+    assert.equal(byId.get('direct_local')?.['inference_mode'], 'local_backend');
+    assert.equal(byId.get('direct_local')?.['execution_verification_state'], 'reachable_unverified');
+    assert.equal(byId.get('cloud_cli')?.['inference_mode'], 'self_managed_cloud');
+    assert.equal(byId.get('kdk_cli')?.['inference_mode'], 'kdk_backend');
+    assert.equal(byId.get('legacy_local')?.['inference_mode'], 'unclassified_legacy');
+    assert.equal(byId.get('cli_local')?.['inference_mode'], 'local_backend');
   });
 });

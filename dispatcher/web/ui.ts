@@ -6305,6 +6305,17 @@ export function renderDashboardHtml(): string {
         };
         return (isZh && zhMap[st]) ? zhMap[st] : (st || 'unknown');
       };
+      const inferenceModeLabel = (mode) => ({
+        kdk_backend: isZh ? 'KDK 托管模型' : 'KDK-managed model',
+        local_backend: isZh ? '本地 Backend' : 'Local Backend',
+        self_managed_cloud: isZh ? '自有云端账号' : 'CLI-owned cloud account',
+        unclassified_legacy: isZh ? '未分类兼容配置' : 'Unclassified legacy',
+      }[mode] || mode || (isZh ? '未分类' : 'Unclassified'));
+      const executionEvidenceLabel = (evidence) => ({
+        verified: isZh ? '执行已实测' : 'Execution verified',
+        reachable_unverified: isZh ? '仅预检未验真' : 'Pre-check only',
+        unavailable: isZh ? '执行不可用' : 'Execution unavailable',
+      }[evidence] || evidence);
       if (pi) {
         const piState = pi.state || (pi.available ? 'ready' : pi.fallbackEnabled ? 'degraded_fallback' : 'unavailable');
         const piCard = el('div', { class: 'group-card' });
@@ -6313,12 +6324,16 @@ export function renderDashboardHtml(): string {
         piHead.appendChild(
           el('span', { class: 'badge ' + workerStateBadgeClass(piState) }, workerStateLabel(piState))
         );
+        piHead.appendChild(el('span', { class: 'badge accent' }, inferenceModeLabel('kdk_backend')));
         piCard.appendChild(piHead);
         piCard.appendChild(el('div', { class: 'run-id' }, piState === 'ready'
           ? (pi.resolvedPath || pi.binary)
           : (piState === 'degraded_fallback'
               ? (pi.binary + ' -> generic_agent (' + (isZh ? '建议安装 pi CLI 或保持自动回退' : 'install pi CLI or keep generic_agent fallback') + ')')
               : (pi.binary + ' (' + (isZh ? '未安装且已禁用自动回退' : 'not installed & fallback disabled') + ')'))));
+        piCard.appendChild(el('div', { class: 'run-id' }, isZh
+          ? '模型由 Role 绑定的 KDK Backend 提供；可为本地或云端，取决于 Backend.is_local。'
+          : 'Inference uses the Role-bound KDK Backend; local/cloud locality follows Backend.is_local.'));
         list.appendChild(piCard);
       }
 
@@ -6346,6 +6361,10 @@ export function renderDashboardHtml(): string {
         if (w.protocol === 'acp') {
           badges.appendChild(el('span', { class: 'badge accent' }, 'ACP'));
         }
+        badges.appendChild(el('span', { class: 'badge accent' }, inferenceModeLabel(w.inference_mode)));
+        badges.appendChild(el('span', {
+          class: 'badge ' + (w.execution_verification_state === 'verified' ? 'ok' : 'warn'),
+        }, executionEvidenceLabel(w.execution_verification_state)));
         badges.appendChild(
           el('span', { class: 'badge ' + workerStateBadgeClass(wState) }, workerStateLabel(wState))
         );
@@ -6406,6 +6425,7 @@ export function renderDashboardHtml(): string {
         args: ['{prompt}'],
         prompt_mode: 'arg',
         output_mode: 'text',
+        inference_mode: '',
         network_policy: 'allow_egress',
         use_os_sandbox: false,
         fallback_to_builtin: true,
@@ -6448,6 +6468,56 @@ export function renderDashboardHtml(): string {
         body.appendChild(el('div', { class: 'banner err' }, fixParts.join(' | ')));
       }
 
+      const secInference = el('div', { class: 'form-section' });
+      secInference.appendChild(el('div', { class: 'form-section-title' }, isZh ? '推理来源与模型依赖' : 'Inference Source & Model Dependency'));
+      secInference.appendChild(el('div', { class: 'run-id', style: 'margin-bottom:8px;' }, isZh
+        ? '区分 KDK 托管、CLI 直连本地模型和 CLI 自有云端账号。新建 Worker 必须显式选择。'
+        : 'Distinguish KDK-managed, direct local-Backend, and CLI-owned cloud inference. New Workers require an explicit choice.'));
+      const inferenceGrid = el('div', { class: 'form-grid' });
+      const inferenceModeSel = el('select', {});
+      inferenceModeSel.appendChild(el('option', { value: '' }, isZh ? '请选择推理模式（必填）' : 'Select inference mode (required)'));
+      inferenceModeSel.appendChild(el('option', { value: 'kdk_backend' }, isZh ? 'KDK 托管模型（本地或云端）' : 'KDK-managed model (local or cloud)'));
+      inferenceModeSel.appendChild(el('option', { value: 'local_backend' }, isZh ? 'CLI + 本地 Backend' : 'CLI + local Backend'));
+      inferenceModeSel.appendChild(el('option', { value: 'self_managed_cloud' }, isZh ? 'CLI 自有云端账号/订阅' : 'CLI-owned cloud account/subscription'));
+      if (!isNew && initial.inference_mode === 'unclassified_legacy') {
+        inferenceModeSel.appendChild(el('option', { value: 'unclassified_legacy' }, isZh ? '保留未分类兼容配置' : 'Keep unclassified legacy configuration'));
+      }
+      inferenceModeSel.value = initial.inference_mode || '';
+      mkSectionField(inferenceGrid, isZh ? '推理模式 (inference_mode)' : 'Inference Mode', inferenceModeSel, true);
+
+      const backendSel = el('select', {});
+      const localBackends = ((backendsData && backendsData.backends) || []).filter((b) => b.is_local === true);
+      backendSel.appendChild(el('option', { value: '' }, isZh ? '选择本地 Backend' : 'Select local Backend'));
+      for (const b of localBackends) {
+        backendSel.appendChild(el('option', { value: b.name }, b.name));
+      }
+      if (initial.backend && !localBackends.some((b) => b.name === initial.backend)) {
+        backendSel.appendChild(el('option', { value: initial.backend }, initial.backend));
+      }
+      backendSel.value = initial.backend || '';
+      const backendField = mkSectionField(inferenceGrid, isZh ? '本地 Backend (backend)' : 'Local Backend', backendSel);
+
+      const modelSel = el('select', {});
+      const modelField = mkSectionField(inferenceGrid, isZh ? '本地模型 (model_id)' : 'Local Model', modelSel);
+      const updateModelOptions = () => {
+        const selectedBackend = localBackends.find((b) => b.name === backendSel.value);
+        const configured = selectedBackend && Array.isArray(selectedBackend.models)
+          ? selectedBackend.models.filter((m) => m.enabled !== false).map((m) => m.id)
+          : [];
+        const discovered = selectedBackend && selectedBackend.health && Array.isArray(selectedBackend.health.models)
+          ? selectedBackend.health.models
+          : [];
+        const modelIds = [...new Set([...configured, ...discovered])];
+        modelSel.replaceChildren();
+        modelSel.appendChild(el('option', { value: '' }, isZh ? '选择模型' : 'Select model'));
+        if (initial.model_id && !modelIds.includes(initial.model_id)) modelIds.unshift(initial.model_id);
+        for (const modelId of modelIds) modelSel.appendChild(el('option', { value: modelId }, modelId));
+        modelSel.value = initial.model_id && modelIds.includes(initial.model_id) ? initial.model_id : '';
+      };
+      updateModelOptions();
+      backendSel.addEventListener('change', updateModelOptions);
+      secInference.appendChild(inferenceGrid);
+
       const secExec = el('div', { class: 'form-section' });
       secExec.appendChild(el('div', { class: 'form-section-title' }, t('secExecutionRuntime')));
       const execGrid = el('div', { class: 'form-grid' });
@@ -6483,6 +6553,21 @@ export function renderDashboardHtml(): string {
       netSel.value = initial.network_policy || 'allow_egress';
       mkSectionField(execGrid, t('lblMcpNetwork'), netSel);
 
+      const applyInferenceMode = (resetTransport) => {
+        const mode = inferenceModeSel.value;
+        const isLocalBackend = mode === 'local_backend';
+        backendField.hidden = !isLocalBackend;
+        modelField.hidden = !isLocalBackend;
+        proxySel.disabled = mode === 'kdk_backend' || mode === 'self_managed_cloud';
+        netSel.disabled = mode === 'kdk_backend' || isLocalBackend || mode === 'self_managed_cloud';
+        if (resetTransport && mode === 'kdk_backend') proxySel.value = 'true';
+        if (resetTransport && mode === 'self_managed_cloud') proxySel.value = 'false';
+        if (resetTransport && isLocalBackend) netSel.value = 'local_only';
+        if (resetTransport && mode === 'self_managed_cloud') netSel.value = 'allow_egress';
+      };
+      inferenceModeSel.addEventListener('change', () => applyInferenceMode(true));
+      applyInferenceMode(false);
+
       const sbSel = el('select', {});
       sbSel.appendChild(el('option', { value: 'false' }, t('boolNo')));
       sbSel.appendChild(el('option', { value: 'true' }, t('boolYes')));
@@ -6506,6 +6591,7 @@ export function renderDashboardHtml(): string {
       mkSectionField(execGrid, t('lblMcpEnv'), envTa, true);
 
       secExec.appendChild(execGrid);
+      body.appendChild(secInference);
       body.appendChild(secExec);
 
       // P25.2: Auth & Layered Readiness Probe (auth_check) form section
@@ -6568,6 +6654,17 @@ export function renderDashboardHtml(): string {
           class: 'primary',
           onclick: async () => {
             const targetId = idInp.value.trim();
+            const selectedInferenceMode = inferenceModeSel.value;
+            if (isNew && !['kdk_backend', 'local_backend', 'self_managed_cloud'].includes(selectedInferenceMode)) {
+              state.workerBanner = { ok: false, text: isZh ? '新建 Worker 必须选择推理模式。' : 'Select an inference mode for the new Worker.' };
+              renderWorkerEditor();
+              return;
+            }
+            if (selectedInferenceMode === 'local_backend' && (!backendSel.value || !modelSel.value)) {
+              state.workerBanner = { ok: false, text: isZh ? '本地 Backend 模式必须选择 Backend 和模型。' : 'Select both Backend and model for local Backend mode.' };
+              renderWorkerEditor();
+              return;
+            }
             const builtAuthCheck = {};
             const acpArgsVal = parseCsvList(acpArgsInp.value);
             if (acpArgsVal.length > 0) builtAuthCheck.acp_args = acpArgsVal;
@@ -6590,6 +6687,12 @@ export function renderDashboardHtml(): string {
               command: cmdInp.value.trim(),
               args: argsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
               protocol: protoSel.value,
+              ...(['kdk_backend', 'local_backend', 'self_managed_cloud'].includes(selectedInferenceMode)
+                ? { inference_mode: selectedInferenceMode }
+                : {}),
+              ...(selectedInferenceMode === 'local_backend'
+                ? { backend: backendSel.value, model_id: modelSel.value }
+                : {}),
               use_node_backend_proxy: proxySel.value === 'true',
               prompt_mode: promptModeSel.value,
               output_mode: outputModeSel.value,

@@ -12,10 +12,11 @@ import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
 import type { SelectedRoleWorker } from './worker-candidates.js';
 import { redactSensitiveText } from './secret-hygiene.js';
-import { validateExternalWorkerInferenceConfig } from './worker-inference.js';
+import { resolveExternalWorkerInference, validateExternalWorkerInferenceConfig } from './worker-inference.js';
 import type {
   ExternalWorkerAcpProbeResult,
   ExternalWorkerAuthCheckConfig,
+  EffectiveExternalWorkerInferenceMode,
   ExternalWorkerCircuitState,
   ExternalWorkerConfig,
   ExternalWorkerInferenceMode,
@@ -297,7 +298,11 @@ export function assertValidWorkerId(id: string): void {
   }
 }
 
-export interface ExternalWorkerStatusView extends ExternalWorkerConfig {
+export interface ExternalWorkerStatusView extends Omit<ExternalWorkerConfig, 'inference_mode' | 'backend' | 'model_id'> {
+  inference_mode?: EffectiveExternalWorkerInferenceMode;
+  backend?: string | null;
+  model_id?: string | null;
+  requires_backend: boolean;
   available: boolean;
   resolved_path: string | null;
   state: ExternalWorkerReadinessState;
@@ -1075,8 +1080,13 @@ export class WorkerRegistry {
       })
       .map((w) => {
         const verification = this.getExecutionVerification(w.id, options.nowMs ?? Date.now());
+        const inference = resolveExternalWorkerInference(w);
         return {
           ...w,
+          inference_mode: inference.mode,
+          backend: inference.backend,
+          model_id: inference.model_id,
+          requires_backend: inference.requires_backend,
           execution_verification_state: !w.available
             ? 'unavailable' as const
             : verification

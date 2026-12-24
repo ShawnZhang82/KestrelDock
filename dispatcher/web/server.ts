@@ -2990,7 +2990,7 @@ export class KestrelDockWebServer {
               }
               return rec;
             };
-            const worker = await this.dispatcher.workerRegistry.saveWorker({
+            const worker = await this.dispatcher.saveWorker({
               id: workerId,
               title: typeof body['title'] === 'string' ? body['title'] : undefined,
               enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : true,
@@ -3008,6 +3008,11 @@ export class KestrelDockWebServer {
                 : body['auth_check'] && typeof body['auth_check'] === 'object' && !Array.isArray(body['auth_check'])
                   ? { auth_check: body['auth_check'] as import('../core/types.js').ExternalWorkerAuthCheckConfig }
                   : {}),
+              ...(typeof body['inference_mode'] === 'string'
+                ? { inference_mode: body['inference_mode'] as import('../core/types.js').ExternalWorkerInferenceMode }
+                : {}),
+              ...(typeof body['backend'] === 'string' ? { backend: body['backend'] } : {}),
+              ...(typeof body['model_id'] === 'string' ? { model_id: body['model_id'] } : {}),
               ...(typeof body['use_node_backend_proxy'] === 'boolean'
                 ? { use_node_backend_proxy: body['use_node_backend_proxy'] }
                 : {}),
