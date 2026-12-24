@@ -381,6 +381,7 @@ test('P25.3b: CliWorkerAdapter trips passive circuit breaker on 401/429, auto-re
         "const mode = process.env.MOCK_CLI_MODE || 'ok';",
         "if (mode === 'auth_err') { console.error('HTTP 401 Unauthorized: invalid_api_key'); process.exit(1); }",
         "if (mode === 'quota_err') { console.error('HTTP 429 Too Many Requests: quota exceeded'); process.exit(1); }",
+        "if (mode === 'ordinary_err') { console.error('Task-specific validation failed'); process.exit(1); }",
         "if (mode === 'proxy_echo') { console.log(JSON.stringify({ openaiUrl: process.env.OPENAI_BASE_URL, openaiKey: process.env.OPENAI_API_KEY, anthropicUrl: process.env.ANTHROPIC_BASE_URL })); process.exit(0); }",
         "console.log('ok result');",
       ].join("\n"),
@@ -507,6 +508,10 @@ test('P25.3b: CliWorkerAdapter trips passive circuit breaker on 401/429, auto-re
     assert.equal(echoed.openaiKey, 'kdk-ephemeral-run-token');
     assert.equal(echoed.anthropicUrl, 'http://127.0.0.1:49123/v1');
     assert.equal(releasedCount, 3);
+    assert.equal(reg.getExecutionVerification('mock_ext')?.source, 'passive_traffic');
+
+    await assert.rejects(() => adapter.execute(makeCtx('ordinary_err')), /exited with code 1/);
+    assert.equal(reg.getExecutionVerification('mock_ext')?.source, 'passive_traffic');
     delete process.env['MOCK_CLI_MODE'];
   });
 });
@@ -543,6 +548,7 @@ test('P25.4a: liveSmokeTestWorker verifies single-turn output, trips circuit bre
     assert.equal(okRes.liveOk, true);
     assert.equal(okRes.liveOutputPreview, 'OK');
     assert.equal(okRes.state, 'ready');
+    assert.equal(reg.getExecutionVerification('smoke_ext')?.source, 'active_probe');
 
     // 2. Live smoke 429 trips circuit breaker and exposes circuit_expires_at in listWorkers
     process.env['SMOKE_MODE'] = '429';
@@ -551,6 +557,7 @@ test('P25.4a: liveSmokeTestWorker verifies single-turn output, trips circuit bre
     assert.equal(quotaRes.liveOk, false);
     assert.equal(quotaRes.state, 'quota_exceeded');
     assert.ok(quotaRes.circuitExpiresAt);
+    assert.equal(reg.getExecutionVerification('smoke_ext'), null);
     const rowAfterQuota = reg.listWorkers().find((w) => w.id === 'smoke_ext');
     assert.equal(rowAfterQuota?.state, 'quota_exceeded');
     assert.equal(rowAfterQuota?.available, false);

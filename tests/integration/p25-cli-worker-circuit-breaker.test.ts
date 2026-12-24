@@ -143,6 +143,7 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
     const w1 = data1.workers.find((w) => w.id === 'p25_demo_cli')!;
     assert.equal(w1.state, 'ready');
     assert.equal(w1.available, true);
+    assert.equal(dispatcher!.workerRegistry.getExecutionVerification('p25_demo_cli'), null);
 
     // 3. Trip passive circuit breaker via L3 live smoke test when 401 occurs
     fs.writeFileSync(flagFile, '1', 'utf8');
@@ -179,6 +180,17 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
     assert.equal(liveOk.ok, true);
     assert.equal(liveOk.liveOk, true);
     assert.equal(liveOk.state, 'ready');
+    assert.equal(dispatcher!.workerRegistry.getExecutionVerification('p25_demo_cli')?.source, 'active_probe');
+
+    fs.writeFileSync(flagFile, '1', 'utf8');
+    const liveFailAgain = await fetch(`${baseUrl}/api/workers/p25_demo_cli/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ live: true }),
+    });
+    assert.equal(liveFailAgain.status, 400);
+    assert.equal(dispatcher!.workerRegistry.getExecutionVerification('p25_demo_cli'), null);
+    fs.unlinkSync(flagFile);
 
     // 5. Verify Dashboard HTML includes P25 UI controls (protocol, proxy, auth_check 7 fields, L3 live smoke, workerIssues)
     const htmlRes = await fetch(`${baseUrl}/`);

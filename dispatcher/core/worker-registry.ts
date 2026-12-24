@@ -303,6 +303,15 @@ export interface ExternalWorkerStatusView extends ExternalWorkerConfig {
   state: ExternalWorkerReadinessState;
   auth_hint?: string;
   circuit_expires_at?: string;
+  execution_verified_at?: string;
+  execution_verification_source?: 'active_probe' | 'passive_traffic';
+  execution_verification_state?: 'verified' | 'reachable_unverified' | 'unavailable';
+}
+
+export interface ExternalWorkerExecutionVerification {
+  verifiedAt: string;
+  source: 'active_probe' | 'passive_traffic';
+  expiresAtMs: number;
 }
 
 export interface ExternalWorkerTestResult {
@@ -621,6 +630,7 @@ export class WorkerRegistry {
   public readonly configPath: string;
   private readonly authCache = new Map<string, CachedAuthCheckEntry>();
   private readonly circuitBreakers = new Map<string, ExternalWorkerCircuitState>();
+  private readonly executionVerification = new Map<string, ExternalWorkerExecutionVerification & { verifiedAtMs: number }>();
 
   constructor(configPath: string) {
     this.configPath = path.resolve(configPath);
@@ -633,6 +643,7 @@ export class WorkerRegistry {
     options: { cooldownMs?: number; nowMs?: number } = {},
   ): ExternalWorkerCircuitState {
     const nowMs = options.nowMs ?? Date.now();
+    this.executionVerification.delete(workerId);
     const defaultCooldown =
       state === 'auth_failed' ? DEFAULT_AUTH_FAILED_COOLDOWN_MS : DEFAULT_QUOTA_EXCEEDED_COOLDOWN_MS;
     const cooldownMs = Math.min(MAX_CIRCUIT_COOLDOWN_MS, Math.max(1000, options.cooldownMs ?? defaultCooldown));
@@ -646,8 +657,55 @@ export class WorkerRegistry {
     return entry;
   }
 
-  public recordRuntimeSuccess(workerId: string): void {
+  public recordRuntimeSuccess(
+    workerId: string,
+    options: { nowMs?: number; ttlMs?: number } = {},
+  ): void {
     this.circuitBreakers.delete(workerId);
+    this.recordExecutionVerification(workerId, 'passive_traffic', options);
+  }
+
+  public recordExecutionVerification(
+    workerId: string,
+    source: 'active_probe' | 'passive_traffic',
+    options: { nowMs?: number; ttlMs?: number } = {},
+  ): ExternalWorkerExecutionVerification {
+    const verifiedAtMs = options.nowMs ?? Date.now();
+    const ttlMs = Math.min(MAX_AUTH_CHECK_TTL_MS, Math.max(1000, options.ttlMs ?? DEFAULT_AUTH_CHECK_TTL_MS));
+    const entry = {
+      verifiedAt: new Date(verifiedAtMs).toISOString(),
+      verifiedAtMs,
+      source,
+      expiresAtMs: verifiedAtMs + ttlMs,
+    };
+    this.executionVerification.set(workerId, entry);
+    return {
+      verifiedAt: entry.verifiedAt,
+      source: entry.source,
+      expiresAtMs: entry.expiresAtMs,
+    };
+  }
+
+  public getExecutionVerification(workerId: string, nowMs = Date.now()): ExternalWorkerExecutionVerification | null {
+    const entry = this.executionVerification.get(workerId);
+    if (!entry) return null;
+    if (entry.expiresAtMs <= nowMs) {
+      this.executionVerification.delete(workerId);
+      return null;
+    }
+    return {
+      verifiedAt: entry.verifiedAt,
+      source: entry.source,
+      expiresAtMs: entry.expiresAtMs,
+    };
+  }
+
+  public clearExecutionVerification(workerId?: string): void {
+    if (!workerId) {
+      this.executionVerification.clear();
+      return;
+    }
+    this.executionVerification.delete(workerId);
   }
 
   public clearCircuitState(workerId?: string): void {
@@ -1014,6 +1072,21 @@ export class WorkerRegistry {
           resolved_path: resolved,
           state: 'ready' as const,
         };
+      })
+      .map((w) => {
+        const verification = this.getExecutionVerification(w.id, options.nowMs ?? Date.now());
+        return {
+          ...w,
+          execution_verification_state: !w.available
+            ? 'unavailable' as const
+            : verification
+              ? 'verified' as const
+              : 'reachable_unverified' as const,
+          ...(verification ? {
+            execution_verified_at: verification.verifiedAt,
+            execution_verification_source: verification.source,
+          } : {}),
+        };
       });
   }
 
@@ -1090,6 +1163,7 @@ export class WorkerRegistry {
     // Invalidate stale L2 auth cache & runtime circuit breaker whenever worker config changes.
     this.clearAuthCache(input.id);
     this.clearCircuitState(input.id);
+    this.clearExecutionVerification(input.id);
     return saved;
   }
 
@@ -1105,6 +1179,7 @@ export class WorkerRegistry {
     await this.saveFile(workers);
     this.clearAuthCache(id);
     this.clearCircuitState(id);
+    this.clearExecutionVerification(id);
     return existing;
   }
 
@@ -1118,6 +1193,7 @@ export class WorkerRegistry {
     await this.saveFile(workers);
     this.clearAuthCache(id);
     this.clearCircuitState(id);
+    this.clearExecutionVerification(id);
     return { removed: true };
   }
 
@@ -1446,10 +1522,12 @@ export class WorkerRegistry {
   ): Promise<ExternalWorkerTestResult> {
     const base = await this.testWorker(id);
     if (!base.ok || !base.resolvedPath) {
+      this.clearExecutionVerification(id);
       return { ...base, liveOk: false };
     }
     const worker = this.getWorker(id);
     if (!worker) {
+      this.clearExecutionVerification(id);
       return { ...base, ok: false, liveOk: false, error: `Unknown external worker '${id}'` };
     }
 
@@ -1476,6 +1554,7 @@ export class WorkerRegistry {
     }
     const spawnEnv = sanitizeWorkerEnv(customEnv);
     const start = Date.now();
+    let liveSucceeded = false;
 
     try {
       if (worker.protocol === 'acp') {
@@ -1605,6 +1684,8 @@ export class WorkerRegistry {
           return { ...base, ok: false, liveOk: false, liveLatencyMs, error: errText.slice(0, 300) };
         }
         this.recordRuntimeSuccess(id);
+        this.recordExecutionVerification(id, 'active_probe');
+        liveSucceeded = true;
         return {
           ...base,
           ok: true,
@@ -1695,6 +1776,8 @@ export class WorkerRegistry {
       }
 
       this.recordRuntimeSuccess(id);
+      this.recordExecutionVerification(id, 'active_probe');
+      liveSucceeded = true;
       return {
         ...base,
         ok: true,
@@ -1704,6 +1787,7 @@ export class WorkerRegistry {
         liveOutputPreview: redactSensitiveText(outputText).slice(0, 200),
       };
     } finally {
+      if (!liveSucceeded) this.clearExecutionVerification(id);
       await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
