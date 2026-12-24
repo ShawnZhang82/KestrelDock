@@ -21,6 +21,10 @@ import { verifyFederationCapabilityEnvelope } from './federation-capability-enve
 import {
   verifyArtifactDownloadToken,
 } from './artifact-download-token.js';
+import {
+  releaseDownloadPath,
+  verifyReleaseDownloadGrant,
+} from './release-download-grant.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 import {
   getReleaseDirectoryPath,
@@ -807,6 +811,21 @@ async function pipelineVerifiedArtifact(
     },
   });
   await pipeline(source, verifier, destination);
+}
+
+async function assertReleaseCachePath(cacheRoot: string, targetPath: string): Promise<void> {
+  const relative = path.relative(cacheRoot, targetPath);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Invalid Release cache path.');
+  let current = cacheRoot;
+  for (const part of relative.split(path.sep)) {
+    current = path.join(current, part);
+    const stat = await fsp.lstat(current);
+    if (stat.isSymbolicLink()) throw new Error('Release cache symlink rejected.');
+  }
+  const realRoot = await fsp.realpath(cacheRoot);
+  const realTarget = await fsp.realpath(targetPath);
+  const realRelative = path.relative(realRoot, realTarget);
+  if (realRelative.startsWith('..') || path.isAbsolute(realRelative)) throw new Error('Release cache path escape rejected.');
 }
 
 function artifactResponseHeaders(params: {
@@ -1735,6 +1754,46 @@ export class KestrelDockRemoteServer {
           }
         } catch {
           if (!res.headersSent) sendJson(res, 404, { error: 'registered_artifact_unavailable' });
+          else res.destroy();
+        }
+        return;
+      }
+
+      // Download a verified Release cache artifact using a node-bound Hub-signed grant.
+      const releaseMatch = /^\/dl\/release\/([A-Za-z0-9_.-]{16,4096})$/.exec(pathname);
+      if (method === 'GET' && releaseMatch) {
+        try {
+          const token = releaseMatch[1]!;
+          const claims = verifyReleaseDownloadGrant(token, this.authStore.getEffectiveMasterToken());
+          const node = this.dispatcher.nodeFederation.getNode(claims.node_id);
+          if (!node?.enabled || node.deployment_transport?.provider !== 'kdk_agent') {
+            sendJson(res, 403, { error: 'release_download_forbidden' });
+            return;
+          }
+          if (releaseDownloadPath(token) !== pathname
+            || String(req.headers.host ?? '').toLowerCase() !== new URL(claims.download_origin).host.toLowerCase()) {
+            sendJson(res, 403, { error: 'release_download_forbidden' });
+            return;
+          }
+          const cacheRoot = path.join(this.dispatcher.config.paths.userDataDir, 'release-cache');
+          const targetPath = path.join(cacheRoot, claims.release_id, claims.artifact_name);
+          await assertReleaseCachePath(cacheRoot, targetPath);
+          const stat = await fsp.stat(targetPath);
+          if (!stat.isFile()) throw new Error('Release cache entry is not a file.');
+          const actualSha256 = createHash('sha256').update(await fsp.readFile(targetPath)).digest('hex');
+          if (actualSha256 !== claims.sha256) throw new Error('Release cache digest mismatch.');
+          res.writeHead(200, artifactResponseHeaders({
+            name: claims.artifact_name,
+            mimeType: 'application/octet-stream',
+            sizeBytes: stat.size,
+            sha256: actualSha256,
+          }));
+          await pipelineVerifiedArtifact(fs.createReadStream(targetPath), res, actualSha256);
+        } catch (error) {
+          const forbidden = error instanceof Error && /grant|forbidden/i.test(error.message);
+          if (!res.headersSent) sendJson(res, forbidden ? 403 : 404, {
+            error: forbidden ? 'release_download_forbidden' : 'release_artifact_unavailable',
+          });
           else res.destroy();
         }
         return;
