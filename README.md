@@ -55,21 +55,21 @@ KestrelDock coordinates execution; it does not make every host equivalent. Model
 
 ### 1. One-Line Auto-Install (Recommended)
 
-The official installers automatically detect your OS and architecture, check or install Node.js 22+, resolve the latest GitHub Release, verify the SHA-256 checksum, and install `kdk` / `kestreldock` globally:
+The official installers automatically detect your OS and architecture, check or install Node.js 22+, resolve the latest GitHub Release (`universal.tar.gz`), verify the SHA-256 checksum (rejecting symlinks/reparse points), install into a managed release layout (`releases/<TAG>` + atomic `active-release.json` + Watchdog launcher), and expose `kdk` / `kestreldock` shims without requiring `sudo`/Administrator privileges or in-place `npm install -g`:
 
-**Linux / macOS:**
+**Linux / macOS** (default root: `~/.local/share/kestreldock`, shims: `~/.local/bin`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash
 ```
 
-**Windows (PowerShell 5.1 / 7+):**
+**Windows (PowerShell 5.1 / 7+)** (default root: `%LOCALAPPDATA%\KestrelDock`, shims: `%LOCALAPPDATA%\KestrelDock\bin`):
 
 ```powershell
 irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
 ```
 
-Optional flags: pass `--version vX.Y.Z` / `-Version vX.Y.Z` to pin a release, `--force` / `-Force` to reinstall, `--restart` / `-Restart` to restart active `systemd` / `LaunchAgent` / Windows Scheduled Task services, or set `KDK_GH_PROXY` for mirror acceleration.
+Optional flags: pass `--install-service` / `-InstallService` to also register and start the managed background gateway service (port `8790` stays closed by default unless requested), `--version vX.Y.Z` / `-Version vX.Y.Z` to pin a release, `--install-root <dir>` / `-InstallRoot <dir>` to customize the root, `--from-dir <dir>` / `-FromDir <dir>` for offline installs, `--legacy-global` / `-LegacyGlobal` for legacy global npm installs, `--force` / `-Force` to reinstall, `--restart` / `-Restart` to restart active services, or set `KDK_GH_PROXY` for mirror acceleration.
 
 ### 2. Direct npm Install from GitHub Releases
 

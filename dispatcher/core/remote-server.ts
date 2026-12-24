@@ -23,6 +23,10 @@ import {
 } from './artifact-download-token.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 import {
+  getReleaseDirectoryPath,
+  isSafeReleaseDirName,
+} from './release-pointer.js';
+import {
   AgentDeploymentHandler,
   type AgentDeploymentHandlerOptions,
 } from './agent-deployment-handler.js';
@@ -39,14 +43,30 @@ const ACCESS_TOKEN_TTL_SEC = 3600 * 24; // 24 hours (rotatable via refresh token
 const REFRESH_TOKEN_TTL_SEC = 3600 * 24 * 30; // 30 days (rolling on refresh rotation)
 const AUTH_CODE_TTL_SEC = 120;
 
-function getBuildGitCommit(): string | null {
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    process.env['KDK_RELEASE_DIR']?.trim(),
+export function resolveBuildGitCommit(options?: {
+  env?: NodeJS.ProcessEnv;
+  moduleDir?: string;
+  cwd?: string;
+}): string | null {
+  const env = options?.env ?? process.env;
+  const moduleDir = options?.moduleDir ?? path.dirname(fileURLToPath(import.meta.url));
+  const cwd = options?.cwd ?? process.cwd();
+  const installRoot = env['KDK_INSTALL_ROOT']?.trim();
+  const releaseDir = env['KDK_RELEASE_DIR']?.trim();
+
+  const candidates: string[] = [];
+  if (installRoot && releaseDir && isSafeReleaseDirName(releaseDir)) {
+    candidates.push(getReleaseDirectoryPath(installRoot, releaseDir));
+  }
+  if (releaseDir && !releaseDir.includes('..') && (path.isAbsolute(releaseDir) || !installRoot)) {
+    candidates.push(releaseDir);
+  }
+  candidates.push(
     path.resolve(moduleDir, '..', '..', '..'),
     path.resolve(moduleDir, '..', '..'),
-    process.cwd(),
-  ].filter((dir): dir is string => Boolean(dir));
+    cwd,
+  );
+
   const seen = new Set<string>();
   for (const dir of candidates) {
     const resolved = path.resolve(dir);
@@ -64,6 +84,10 @@ function getBuildGitCommit(): string | null {
     }
   }
   return null;
+}
+
+function getBuildGitCommit(): string | null {
+  return resolveBuildGitCommit();
 }
 
 export type GatewayTenancyMode = 'single_owner' | 'multi_tenant';

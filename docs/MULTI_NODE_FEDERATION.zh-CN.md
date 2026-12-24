@@ -51,6 +51,42 @@ Hub 可以使用轻量级主机。模型驱动执行取决于所选算力节点�
 
 Hub 与算力节点保留各自独立的本地状态。不要把正在运行的状态目录从一台机器复制到另一台机器。
 
+### Linux / macOS 托管后台服务（`install-service.sh`）
+
+推荐在算力节点上使用托管布局（`active-release.json` + Watchdog 自愈回滚），以便支持 Hub 通过 `DeploymentCore` 在线升级：
+
+```bash
+# 安装并启动托管后台网关（默认 systemd --user，无需 sudo；macOS 自动使用 LaunchAgents）
+bash scripts/linux/install-service.sh install --node-id tokyo-vps --allow-workspace /home/ubuntu/workspace
+
+# 将已有全局 npm 节点迁移到托管 Watchdog 布局
+bash scripts/linux/install-service.sh migrate-managed --node-id tokyo-vps
+
+# 查看状态（含 deployment_runtime）/ 停止 / 卸载
+bash scripts/linux/install-service.sh status
+bash scripts/linux/install-service.sh stop
+bash scripts/linux/install-service.sh uninstall
+```
+
+### Windows 托管后台服务（`install-service.ps1`）
+
+`scripts/windows/install-service.ps1` 现已默认收敛至 `%LOCALAPPDATA%\KestrelDock` 托管 Watchdog 布局（复用已有 `active-release.json` 或自动迁移旧全局 npm 安装）：
+
+```powershell
+# 安装并启动托管 Windows 计划任务（自动探测 Tailscale IPv4）
+.\scripts\windows\install-service.ps1 -Action install -NodeId allen-winpad -AllowWorkspace C:\Users\allen\workspace
+
+# 显式迁移旧版全局 npm 任务到托管布局
+.\scripts\windows\install-service.ps1 -Action migrate-managed -NodeId allen-laptop
+
+# 查看状态（含 deployment_runtime）/ 停止 / 卸载
+.\scripts\windows\install-service.ps1 -Action status
+.\scripts\windows\install-service.ps1 -Action stop
+.\scripts\windows\install-service.ps1 -Action uninstall
+```
+
+当 `kdk node add` 探测到在线的 `kdk_agent` 节点仍报告 `deployment_runtime.managed=false` 时，CLI 会自动打印对应平台的迁移命令提示。
+
 ## 5. 注册与验证节点
 
 从 Hub 注册算力节点，提供节点 ID、私有端点、信任域、优先级和标签。部署可能要求节点凭据；请使用当前 CLI 支持的安全方式提供，并避免将凭据写入受版本控制的 YAML 或 shell 历史。

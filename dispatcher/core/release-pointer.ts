@@ -256,3 +256,46 @@ export function promotePendingRelease(
     pointer: promoted,
   };
 }
+
+export interface UnmanagedAgentNodeGuidance {
+  platform: 'windows' | 'macos' | 'linux';
+  warning: string;
+  commands: string[];
+}
+
+/**
+ * Formats actionable remediation commands when `kdk node add` probes an online
+ * `kdk_agent` node whose `/federation/info` reports `deployment_runtime.managed === false`.
+ */
+export function formatUnmanagedAgentNodeGuidance(
+  nodeId: string,
+  rawPlatform?: string | null,
+): UnmanagedAgentNodeGuidance {
+  const normalized = (rawPlatform ?? '').trim().toLowerCase();
+  const platform: 'windows' | 'macos' | 'linux' =
+    normalized === 'win32' || normalized === 'windows'
+      ? 'windows'
+      : normalized === 'darwin' || normalized === 'macos'
+        ? 'macos'
+        : 'linux';
+
+  const commands =
+    platform === 'windows'
+      ? [
+          '.\\scripts\\windows\\install-service.ps1 -Action migrate-managed',
+          '& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1))) -InstallService',
+        ]
+      : [
+          'bash scripts/linux/install-service.sh migrate-managed',
+          'curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash -s -- --install-service',
+        ];
+
+  const warning = [
+    `[kestreldock] WARN: Node '${nodeId}' (${platform}) is online with kdk_agent transport but reports deployment_runtime.managed=false.`,
+    `  Hub DeploymentCore upgrades require a managed release layout (active-release.json + Watchdog).`,
+    `  Run one of the following on '${nodeId}' to convert it:`,
+    ...commands.map((cmd) => `    ${cmd}`),
+  ].join('\n');
+
+  return { platform, warning, commands };
+}

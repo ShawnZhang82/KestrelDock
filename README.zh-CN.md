@@ -55,21 +55,21 @@ KestrelDock 负责协调执行，但并不让所有主机能力相同。模型�
 
 ### 1. 一键自动安装（推荐）
 
-官方安装脚本会自动识别当前操作系统与 CPU 架构、检查或补齐 Node.js 22+、动态获取 GitHub 最新 Release、强制校验 SHA-256，并全局安装 `kdk` / `kestreldock`：
+官方安装脚本会自动识别当前操作系统与 CPU 架构、检查或补齐 Node.js 22+、动态获取 GitHub 最新 Release（`universal.tar.gz`）、强制校验 SHA-256 并拒绝软链/重解析点，按托管发布布局（`releases/<TAG>` + 原子 `active-release.json` + Watchdog 启动器）安装，并生成 `kdk` / `kestreldock` 命令垫片，无需 `sudo`/管理员权限或就地 `npm install -g`：
 
-**Linux / macOS：**
+**Linux / macOS**（默认根目录 `~/.local/share/kestreldock`，命令目录 `~/.local/bin`）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash
 ```
 
-**Windows（PowerShell 5.1 / 7+）：**
+**Windows（PowerShell 5.1 / 7+）**（默认根目录 `%LOCALAPPDATA%\KestrelDock`，命令目录 `%LOCALAPPDATA%\KestrelDock\bin`）：
 
 ```powershell
 irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
 ```
 
-常用参数：传入 `--version vX.Y.Z` / `-Version vX.Y.Z` 锁定指定版本、`--force` / `-Force` 强制重装、`--restart` / `-Restart` 在更新后自动重启活跃的 `systemd` / `LaunchAgent` / Windows 计划任务服务，或设置 `KDK_GH_PROXY` 环境变量走国内镜像加速。
+常用参数：传入 `--install-service` / `-InstallService` 可同时配置并启动托管后台网关服务（默认不监听 `8790` 端口）、`--version vX.Y.Z` / `-Version vX.Y.Z` 锁定版本、`--install-root <dir>` / `-InstallRoot <dir>` 自定义根目录、`--from-dir <dir>` / `-FromDir <dir>` 离线安装、`--legacy-global` / `-LegacyGlobal` 回退全局 npm、`--force` / `-Force` 强制重装、`--restart` / `-Restart` 重启活跃服务，或设置 `KDK_GH_PROXY` 走国内镜像加速。
 
 ### 2. 通过 GitHub Release 直接 npm 安装
 

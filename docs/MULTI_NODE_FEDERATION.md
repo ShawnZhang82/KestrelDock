@@ -51,24 +51,44 @@ Use the actual Tailscale address and workspace path for that device. The node ID
 
 The Hub and compute node keep independent local state. Avoid copying a live state directory from one machine to another.
 
-### Windows Compute Node (Background Service & Tailscale Firewall)
+### Linux / macOS Managed Compute Node (`install-service.sh`)
 
-On Windows 10/11, KestrelDock automatically selects the `windows-generic` profile with the native `windows_restricted` Job Object sandbox (no Docker or Administrator elevation required for normal execution). To run `kdk serve` persistently in the background without leaving a console window open:
+To run a managed `active-release.json` + Watchdog background service on Linux (`systemd --user` by default, no `sudo`, or `--system` for `/etc/systemd/system/kdk.service`) or macOS (`LaunchAgents`), use `scripts/linux/install-service.sh`:
+
+```bash
+# Install and start managed background gateway (auto-detects Tailscale IPv4)
+bash scripts/linux/install-service.sh install --node-id tokyo-vps --allow-workspace /home/ubuntu/workspace
+
+# Migrate an existing global-npm node into the managed Watchdog layout
+bash scripts/linux/install-service.sh migrate-managed --node-id tokyo-vps
+
+# Lifecycle management
+bash scripts/linux/install-service.sh status
+bash scripts/linux/install-service.sh stop
+bash scripts/linux/install-service.sh uninstall
+```
+
+### Windows Compute Node (Managed Watchdog Service & Tailscale Firewall)
+
+On Windows 10/11, KestrelDock automatically selects the `windows-generic` profile with the native `windows_restricted` Job Object sandbox (no Docker or Administrator elevation required for normal execution). `scripts/windows/install-service.ps1` now defaults to the managed `%LOCALAPPDATA%\KestrelDock` (`active-release.json` + Watchdog self-healing rollback) layout, reusing an existing managed install or auto-migrating global-npm installs:
 
 ```powershell
-# Install and start as a per-user Windows Scheduled Task (auto-detects Tailscale IPv4)
+# Install and start as a per-user managed Windows Scheduled Task (auto-detects Tailscale IPv4)
 .\scripts\windows\install-service.ps1 -Action install -NodeId allen-winpad -AllowWorkspace C:\Users\allen\workspace
+
+# Explicitly migrate an existing legacy global-npm Scheduled Task to managed layout
+.\scripts\windows\install-service.ps1 -Action migrate-managed -NodeId allen-laptop
 
 # Optional (run in elevated PowerShell): allow TCP 8790 strictly from Tailscale CGNAT (100.64.0.0/10)
 .\scripts\windows\install-service.ps1 -Action install -Port 8790 -ConfigureFirewall
 
-# Lifecycle management
+# Lifecycle management (status also prints deployment_runtime)
 .\scripts\windows\install-service.ps1 -Action status
 .\scripts\windows\install-service.ps1 -Action stop
 .\scripts\windows\install-service.ps1 -Action uninstall
 ```
 
-Logs are written under `%USERPROFILE%\.kestreldock\logs\kdk-serve.log` and `kdk-serve.err.log`. Never open TCP 8790 to `0.0.0.0/0`; restrict inbound rules to `100.64.0.0/10` (Tailscale) or your private LAN subnet.
+Logs are written under `%LOCALAPPDATA%\KestrelDock\logs\kdk-serve.log` and `kdk-serve.err.log` (or `%USERPROFILE%\.kestreldock\logs\` when using `-LegacyGlobal`). Never open TCP 8790 to `0.0.0.0/0`; restrict inbound rules to `100.64.0.0/10` (Tailscale) or your private LAN subnet.
 
 ## 5. Register and Verify Nodes
 

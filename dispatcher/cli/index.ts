@@ -14,7 +14,10 @@ import {
   resolveDeploymentInstallRoot,
   type DeploymentProfileV1,
 } from '../core/deployment-profile.js';
-import { promotePendingRelease } from '../core/release-pointer.js';
+import {
+  formatUnmanagedAgentNodeGuidance,
+  promotePendingRelease,
+} from '../core/release-pointer.js';
 import { LifecycleManager } from '../core/lifecycle-manager.js';
 import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
 import { RunAssetRegistry, type RunAssetKind } from '../core/run-asset-registry.js';
@@ -967,12 +970,13 @@ async function cmdNode(
       const existingProfile = profileStore.getProfile(saved.id, registeredNodes);
       let savedProfile: DeploymentProfileV1 | null = null;
       let autoDeployNote = '';
+      let probe: Awaited<ReturnType<typeof dispatcher.nodeFederation.probeNode>> | null = null;
       const existingInstallRootInvalid = Boolean(
         existingProfile && !isSafeDeploymentInstallRoot(existingProfile.platform.os, existingProfile.install.install_root),
       );
 
       if (!existingProfile || isDev || noAutoDeploy || existingInstallRootInvalid) {
-        const probe = await dispatcher.nodeFederation
+        probe = await dispatcher.nodeFederation
           .probeNode(saved.id, { forceRefresh: true, timeoutMs: 3000 })
           .catch(() => null);
         const rawPlatform = probe?.online ? probe.info?.device?.platform : undefined;
@@ -1042,13 +1046,41 @@ async function cmdNode(
         }
       } else {
         autoDeployNote = ` auto_deploy=${existingProfile.deploy_enabled ? 'enabled(existing)' : 'disabled(existing)'}`;
+        if (saved.deployment_transport?.provider === 'kdk_agent') {
+          probe = await dispatcher.nodeFederation
+            .probeNode(saved.id, { forceRefresh: true, timeoutMs: 3000 })
+            .catch(() => null);
+        }
       }
+
+      const unmanagedGuidance =
+        saved.deployment_transport?.provider === 'kdk_agent' &&
+        probe?.online &&
+        probe.info?.deployment_runtime?.managed === false
+          ? formatUnmanagedAgentNodeGuidance(saved.id, probe.info?.device?.platform)
+          : null;
 
       console.log(
         asJson
-          ? JSON.stringify({ ...saved, deployment_profile: savedProfile ?? existingProfile ?? null }, null, 2)
+          ? JSON.stringify(
+              {
+                ...saved,
+                deployment_profile: savedProfile ?? existingProfile ?? null,
+                ...(unmanagedGuidance
+                  ? {
+                      unmanaged_warning: unmanagedGuidance.warning,
+                      remediation_commands: unmanagedGuidance.commands,
+                    }
+                  : {}),
+              },
+              null,
+              2,
+            )
           : `Saved compute node '${saved.id}' (${saved.url}, trust_zone=${saved.trust_zone}, readonly=${saved.readonly_only}${autoDeployNote}) -> ${dispatcher.nodeFederation.configPath}`,
       );
+      if (!asJson && unmanagedGuidance) {
+        console.warn(unmanagedGuidance.warning);
+      }
       break;
     }
     case 'test': {

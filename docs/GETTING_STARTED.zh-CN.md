@@ -27,15 +27,15 @@ KestrelDock 是一个 Cloud-Steered、Local-Docked 的跨节点多 Agent 控制�
 
 ### 方式 A：一键自动安装（推荐）
 
-官方安装脚本会自动识别操作系统与 CPU 架构、检查或补齐 Node.js 22+、动态解析 GitHub 最新 Release、强制校验 SHA-256，并全局安装 `kdk` / `kestreldock`。
+官方安装脚本会自动识别操作系统与 CPU 架构、检查或补齐 Node.js 22+、动态解析 GitHub 最新 Release（`kestreldock-<TAG>-universal.tar.gz`）、强制校验 SHA-256 并拒绝软链/重解析点，默认安装到托管发布目录（`releases/<TAG>` + 原子 `active-release.json` + Watchdog 启动器）并生成 `kdk` / `kestreldock` 垫片（无需 `sudo` 或管理员权限）。
 
-**Linux / macOS：**
+**Linux / macOS**（默认 `~/.local/share/kestreldock`）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash
 ```
 
-**Windows（PowerShell 5.1 / 7+）：**
+**Windows（PowerShell 5.1 / 7+）**（默认 `%LOCALAPPDATA%\KestrelDock`）：
 
 ```powershell
 irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
@@ -43,13 +43,15 @@ irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/inst
 
 常用参数与环境变量：
 
+- 同时注册并启动托管后台网关服务（默认不监听 `8790` 端口）：`--install-service`（bash）/ `-InstallService`（PowerShell）
 - 仅演练检测不改动系统：`--dry-run`（bash）/ `-DryRun`（PowerShell）
-- 锁定指定版本：`--version v0.7.1` / `-Version v0.7.1`
-- 强制重装当前版本：`--force` / `-Force`
-- 安装后自动重启活跃的 `systemd` / `LaunchAgent` 服务（Linux/macOS）：`--restart`
+- 锁定指定版本：`--version v0.9.3` / `-Version v0.9.3`
+- 自定义托管根目录或离线目录：`--install-root <dir>` / `--from-dir <dir>`（bash）、`-InstallRoot <dir>` / `-FromDir <dir>`（PowerShell）
+- 强制重装或回退旧版全局 npm：`--force` / `--legacy-global`（bash）、`-Force` / `-LegacyGlobal`（PowerShell）
+- 安装后自动重启活跃服务：`--restart` / `-Restart`
 - 国内网络镜像加速：设置 `KDK_GH_PROXY`（例如 `KDK_GH_PROXY=https://ghfast.top/`）
 
-> **Windows 提示：** 如果需要运行包含 `.sh` 脚本的自定义工具或工作流（例如 `topic-to-narrated-video`），建议在 **WSL2（Ubuntu）** 中直接使用 `install.sh`，可获得完整的 Linux 能力对齐。
+> **后台服务提示：** Linux / macOS 可使用 `scripts/linux/install-service.sh`（支持 `install | migrate-managed | start | stop | status | uninstall`，覆盖 `systemd --user`、`--system` 与 macOS `LaunchAgents`）；Windows 可使用 `scripts/windows/install-service.ps1`（现已默认使用 `%LOCALAPPDATA%\KestrelDock` 托管 Watchdog 布局）。如果需要运行包含 `.sh` 脚本的自定义工具或工作流（例如 `topic-to-narrated-video`），建议在 **WSL2（Ubuntu）** 中直接使用 `install.sh`，可获得完整的 Linux 能力对齐。
 
 ### 方式 B：通过 GitHub Release 直接 npm 安装
 

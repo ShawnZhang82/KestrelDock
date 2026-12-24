@@ -27,15 +27,15 @@ Four distinct steps are covered below — run only what you need:
 
 ### Option A: One-line auto-install (Recommended)
 
-The official installers automatically detect your OS and CPU architecture, verify or install Node.js 22+, resolve the latest GitHub Release, enforce SHA-256 checksum verification, and install `kdk` / `kestreldock` globally.
+The official installers automatically detect your OS and CPU architecture, verify or install Node.js 22+, resolve the latest GitHub Release (`kestreldock-<TAG>-universal.tar.gz`), enforce SHA-256 checksum & symlink checks, install into a managed release layout (`releases/<TAG>` + atomic `active-release.json` + Watchdog launcher), and add `kdk` / `kestreldock` shims (no `sudo` or Administrator elevation required).
 
-**Linux / macOS:**
+**Linux / macOS** (`~/.local/share/kestreldock`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash
 ```
 
-**Windows (PowerShell 5.1 / 7+):**
+**Windows (PowerShell 5.1 / 7+)** (`%LOCALAPPDATA%\KestrelDock`):
 
 ```powershell
 irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.ps1 | iex
@@ -43,13 +43,15 @@ irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/inst
 
 Useful installer options:
 
+- Configure & start managed background service (port `8790` stays closed unless set): `--install-service` (bash) / `-InstallService` (PowerShell)
 - Preview without changing anything: `--dry-run` (bash) / `-DryRun` (PowerShell)
-- Pin a specific release: `--version v0.7.1` / `-Version v0.7.1`
-- Force reinstall the same version: `--force` / `-Force`
-- Auto-restart active `systemd` / `LaunchAgent` services (Linux/macOS): `--restart`
+- Pin a specific release: `--version v0.9.3` / `-Version v0.9.3`
+- Custom managed root or offline directory: `--install-root <dir>` / `--from-dir <dir>` (bash), `-InstallRoot <dir>` / `-FromDir <dir>` (PowerShell)
+- Force reinstall or fall back to legacy global npm: `--force` / `--legacy-global` (bash), `-Force` / `-LegacyGlobal` (PowerShell)
+- Auto-restart active services after update: `--restart` / `-Restart`
 - Mirror / proxy acceleration: set `KDK_GH_PROXY` (for example `KDK_GH_PROXY=https://ghfast.top/`)
 
-> **Windows note:** Native Windows hosts automatically select the `windows-generic` profile with the zero-dependency `windows_restricted` sandbox (Win32 Job Object process-tree cleanup, NTFS junction/symlink confinement, per-run isolated temp dir, and read-only workdir guard). To run `kdk serve` as a background Windows Scheduled Task with a Tailscale-scoped (`100.64.0.0/10`) firewall rule, use `scripts/windows/install-service.ps1`. If you plan to run Linux `.sh` custom tools or workflows (such as `topic-to-narrated-video`), installing inside **WSL2 (Ubuntu)** using `install.sh` gives full Linux parity.
+> **Service management note:** Use `scripts/linux/install-service.sh` (`install | migrate-managed | start | stop | status | uninstall`, supporting `systemd --user`, `--system`, and macOS `LaunchAgents`) on Linux/macOS, and `scripts/windows/install-service.ps1` (which now defaults to the managed `%LOCALAPPDATA%\KestrelDock` Watchdog layout) on Windows. Native Windows hosts automatically select the `windows-generic` profile with the zero-dependency `windows_restricted` sandbox. If you plan to run Linux `.sh` custom tools or workflows (such as `topic-to-narrated-video`), installing inside **WSL2 (Ubuntu)** using `install.sh` gives full Linux parity.
 
 ### Option B: Direct npm install from GitHub Releases
 
