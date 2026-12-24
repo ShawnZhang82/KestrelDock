@@ -12,11 +12,13 @@ import { interpolateEnvString } from './mcp-client-pool.js';
 import { PolicyViolationError } from './policy.js';
 import type { SelectedRoleWorker } from './worker-candidates.js';
 import { redactSensitiveText } from './secret-hygiene.js';
+import { validateExternalWorkerInferenceConfig } from './worker-inference.js';
 import type {
   ExternalWorkerAcpProbeResult,
   ExternalWorkerAuthCheckConfig,
   ExternalWorkerCircuitState,
   ExternalWorkerConfig,
+  ExternalWorkerInferenceMode,
   ExternalWorkerProtocol,
   ExternalWorkerReadinessState,
   McpNetworkPolicy,
@@ -121,6 +123,9 @@ export const ExternalWorkerConfigSchema = z.object({
   output_mode: z.enum(['text', 'claude_json', 'codex_jsonl']).default('text'),
   env: z.record(z.string()).optional(),
   auth_check: ExternalWorkerAuthCheckSchema.optional(),
+  inference_mode: z.enum(['kdk_backend', 'local_backend', 'self_managed_cloud']).optional(),
+  backend: z.string().trim().min(1).max(128).optional(),
+  model_id: z.string().trim().min(1).max(256).optional(),
   use_node_backend_proxy: z.boolean().default(false),
   network_policy: z.enum(['local_only', 'allow_egress']).default('allow_egress'),
   use_os_sandbox: z.boolean().default(false),
@@ -330,6 +335,9 @@ export interface SaveWorkerInput {
   output_mode?: WorkerOutputMode;
   env?: Record<string, string>;
   auth_check?: ExternalWorkerAuthCheckConfig | null;
+  inference_mode?: ExternalWorkerInferenceMode;
+  backend?: string;
+  model_id?: string;
   use_node_backend_proxy?: boolean;
   network_policy?: McpNetworkPolicy;
   use_os_sandbox?: boolean;
@@ -859,7 +867,7 @@ export class WorkerRegistry {
     const parsed = WorkersFileSchema.parse(parseYaml(raw) ?? {});
     for (const [id, entry] of Object.entries(parsed.workers)) {
       assertValidWorkerId(id);
-      map.set(id, {
+      const config: ExternalWorkerConfig = {
         id,
         title: entry.title,
         enabled: entry.enabled,
@@ -871,13 +879,18 @@ export class WorkerRegistry {
         output_mode: entry.output_mode,
         env: entry.env,
         ...(entry.auth_check ? { auth_check: entry.auth_check } : {}),
+        inference_mode: entry.inference_mode,
+        backend: entry.backend,
+        model_id: entry.model_id,
         ...(entry.use_node_backend_proxy ? { use_node_backend_proxy: true } : {}),
         network_policy: entry.network_policy,
         use_os_sandbox: entry.use_os_sandbox,
         fallback_to_builtin: entry.fallback_to_builtin,
         fallback_on_error: entry.fallback_on_error,
         timeout_seconds: entry.timeout_seconds,
-      });
+      };
+      validateExternalWorkerInferenceConfig(config);
+      map.set(id, config);
     }
     return map;
   }
@@ -909,6 +922,15 @@ export class WorkerRegistry {
       }
       if (w.auth_check) {
         item['auth_check'] = w.auth_check;
+      }
+      if (w.inference_mode) {
+        item['inference_mode'] = w.inference_mode;
+      }
+      if (w.backend !== undefined) {
+        item['backend'] = w.backend;
+      }
+      if (w.model_id !== undefined) {
+        item['model_id'] = w.model_id;
       }
       if (w.use_node_backend_proxy) {
         item['use_node_backend_proxy'] = true;
@@ -1028,6 +1050,9 @@ export class WorkerRegistry {
               ? input.auth_check
               : undefined
             : existing?.auth_check,
+      inference_mode: input.inference_mode ?? existing?.inference_mode,
+      backend: input.backend ?? existing?.backend,
+      model_id: input.model_id ?? existing?.model_id,
       use_node_backend_proxy: input.use_node_backend_proxy ?? existing?.use_node_backend_proxy ?? false,
       network_policy: input.network_policy ?? existing?.network_policy ?? 'allow_egress',
       use_os_sandbox: input.use_os_sandbox ?? existing?.use_os_sandbox ?? false,
@@ -1035,6 +1060,7 @@ export class WorkerRegistry {
       fallback_on_error: input.fallback_on_error ?? existing?.fallback_on_error ?? false,
       timeout_seconds: input.timeout_seconds ?? existing?.timeout_seconds ?? 300,
     });
+    validateExternalWorkerInferenceConfig(parsed);
 
     const saved: ExternalWorkerConfig = {
       id: input.id,
@@ -1048,6 +1074,9 @@ export class WorkerRegistry {
       output_mode: parsed.output_mode,
       env: parsed.env,
       ...(parsed.auth_check ? { auth_check: parsed.auth_check } : {}),
+      inference_mode: parsed.inference_mode,
+      backend: parsed.backend,
+      model_id: parsed.model_id,
       ...(parsed.use_node_backend_proxy ? { use_node_backend_proxy: true } : {}),
       network_policy: parsed.network_policy,
       use_os_sandbox: parsed.use_os_sandbox,

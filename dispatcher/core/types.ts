@@ -502,6 +502,16 @@ export interface ExternalWorkerCircuitState {
   expiresAtMs: number;
 }
 
+export type ExternalWorkerInferenceMode = 'kdk_backend' | 'local_backend' | 'self_managed_cloud';
+export type EffectiveExternalWorkerInferenceMode = ExternalWorkerInferenceMode | 'unclassified_legacy';
+
+export interface ExternalWorkerInferenceProfile {
+  mode: EffectiveExternalWorkerInferenceMode;
+  backend: string | null;
+  model_id: string | null;
+  requires_backend: boolean;
+}
+
 export interface ExternalWorkerConfig {
   id: string;
   title: string;
@@ -515,6 +525,9 @@ export interface ExternalWorkerConfig {
   output_mode: WorkerOutputMode;
   env?: Record<string, string>;
   auth_check?: ExternalWorkerAuthCheckConfig;
+  inference_mode?: ExternalWorkerInferenceMode;
+  backend?: string;
+  model_id?: string;
   /** P25.3: Opt-in routing of compatible external CLIs (OPENAI_BASE_URL / ANTHROPIC_BASE_URL) through the node per-run loopbackProxy. */
   use_node_backend_proxy?: boolean;
   network_policy: McpNetworkPolicy;
