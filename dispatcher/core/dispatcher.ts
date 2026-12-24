@@ -86,6 +86,10 @@ import {
   type NodeVirtualLoadDelta,
 } from './node-federation.js';
 import { GatewayAuthStore } from './remote-server.js';
+import {
+  createReleaseDownloadGrant,
+  releaseDownloadPath,
+} from './release-download-grant.js';
 import { WorkerRegistry, type ExternalWorkerStatusView, type SaveWorkerInput } from './worker-registry.js';
 import {
   buildFleetHealthVerification,
@@ -745,6 +749,29 @@ export class KestrelDockDispatcher {
       listRegisteredNodes: () => this.nodeFederation.listNodes(),
       probeAllNodes: (opts) => this.nodeFederation.probeAllNodes(opts),
       createBackup: (outDir) => this.createBackup(outDir),
+      ...(process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL']?.trim() ? {
+        createHubDownloadUrl: (params: {
+          nodeId: string;
+          releaseId: string;
+          artifactName: string;
+          sha256: string;
+        }): string => {
+          const node = this.nodeFederation.getNode(params.nodeId);
+          if (!node?.enabled || node.deployment_transport?.provider !== 'kdk_agent') {
+            throw new Error(`Hub Release download target '${params.nodeId}' is not an enabled KDK Agent node.`);
+          }
+          const downloadOrigin = process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL']!.trim().replace(/\/+$/, '');
+          const credential = new GatewayAuthStore(this.config.paths.gatewayFile).getEffectiveMasterToken();
+          const grant = createReleaseDownloadGrant({
+            nodeId: params.nodeId,
+            releaseId: params.releaseId,
+            artifactName: params.artifactName,
+            sha256: params.sha256,
+            downloadOrigin,
+          }, credential);
+          return `${downloadOrigin}${releaseDownloadPath(grant)}`;
+        },
+      } : {}),
       upgradeNodeViaFederation: (params) => this.upgradeRemoteNodeViaDeploymentCore({
         nodeId: params.nodeId,
         targetTag: params.targetTag,

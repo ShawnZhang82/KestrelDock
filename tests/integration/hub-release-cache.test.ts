@@ -16,7 +16,9 @@ import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import {
   createReleaseDownloadGrant,
   releaseDownloadPath,
+  verifyReleaseDownloadGrant,
 } from '../../dispatcher/core/release-download-grant.js';
+import { ReleaseUpgradeManager } from '../../dispatcher/core/release-updater.js';
 import { KestrelDockRemoteServer } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
@@ -226,6 +228,155 @@ describe('Hub signed Release cache endpoint', () => {
       }
     } finally {
       await new Promise<void>((resolve) => redirectServer.close(() => resolve()));
+    }
+  });
+});
+
+
+describe('Release manager just-in-time Hub grants', () => {
+  it('mints fresh per-node URLs after caching and preserves GitHub behavior when disabled', async () => {
+    const tmp = await fsp.mkdtemp(path.join(PROJECT_ROOT, '.hub-release-schedule-test-'));
+    try {
+      const artifactName = 'kestreldock-v9.9.9-universal.tar.gz';
+      const releaseId = 'v9.9.9';
+      const origin = 'http://127.0.0.1:8790';
+      const credential = 'hub-scheduling-credential-with-32-bytes';
+      const payload = Buffer.from('signed-scheduling-release');
+      const sha256 = createHash('sha256').update(payload).digest('hex');
+      const commit = '1'.repeat(40);
+      const archiveUrl = `https://github.com/ShawnZhang82/KestrelDock/releases/download/${releaseId}/${artifactName}`;
+      const fetchImpl = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/releases/latest') || url.includes('/releases/tags/')) {
+          return new Response(JSON.stringify({
+            tag_name: releaseId,
+            name: releaseId,
+            html_url: `https://github.com/ShawnZhang82/KestrelDock/releases/tag/${releaseId}`,
+            assets: [
+              { name: artifactName, size: payload.length, browser_download_url: archiveUrl },
+              { name: `${artifactName}.manifest.json`, size: 1, browser_download_url: `${archiveUrl}.manifest.json` },
+              { name: 'SHA256SUMS.txt', size: 1, browser_download_url: `https://github.com/ShawnZhang82/KestrelDock/releases/download/${releaseId}/SHA256SUMS.txt` },
+            ],
+          }), { status: 200 });
+        }
+        if (url.endsWith('.manifest.json')) return new Response(JSON.stringify({
+          package: 'kestreldock', version: '9.9.9', gitCommit: commit, deployable: true, sha256,
+        }), { status: 200 });
+        if (url.endsWith('SHA256SUMS.txt')) return new Response(`${sha256}  ${artifactName}\n`, { status: 200 });
+        if (url.endsWith('.tar.gz')) return new Response(new Uint8Array(payload), { status: 200 });
+        return new Response('not found', { status: 404 });
+      }) as typeof globalThis.fetch;
+      const nodes = ['nanjing-vps', 'shanghai-vps'].map((id) => ({
+        id,
+        title: id,
+        enabled: true,
+        url: `http://100.100.10.20:8790`,
+        readonly_only: false,
+        trust_zone: 'private_lan' as const,
+        allow_private_http: true,
+        priority: 0,
+        tags: [],
+        timeout_seconds: 60,
+        deployment_transport: { provider: 'kdk_agent' as const, control_channel_id: `federation:${id}` },
+      }));
+      const probes = nodes.map((node) => ({
+        node,
+        online: true,
+        latencyMs: 1,
+        checkedAt: new Date().toISOString(),
+        info: {
+          node_id: node.id,
+          profile: 'default',
+          version: '0.9.5',
+          pressure_level: 'normal' as const,
+          active_model_workers: 0,
+          effective_model_limit: 1,
+          active_tool_workers: 0,
+          max_tool_workers: 1,
+          queued_jobs: 0,
+          max_queue_size: 1,
+          backends_ok: true,
+          capabilities: [],
+          enabled_roles: [],
+          readonly_roles: [],
+          timestamp: new Date().toISOString(),
+        },
+      }));
+      const calls: Array<{ nodeId: string; artifactRef: string; cacheReady: boolean }> = [];
+      const manager = new ReleaseUpgradeManager({
+        projectRoot: PROJECT_ROOT,
+        nodesFilePath: path.join(tmp, 'nodes.yaml'),
+        userDataDir: tmp,
+        listRegisteredNodes: () => nodes,
+        probeAllNodes: async () => probes,
+        createBackup: async (outDir) => ({ backupDir: outDir }),
+        createHubDownloadUrl: ({ nodeId }) => {
+          const token = createReleaseDownloadGrant({
+            nodeId, releaseId, artifactName, sha256, downloadOrigin: origin,
+          }, credential);
+          return `${origin}${releaseDownloadPath(token)}`;
+        },
+        executeRolloutViaDeploymentCore: async (params) => {
+          const nodeId = params.nodes[0]!.nodeId;
+          calls.push({
+            nodeId,
+            artifactRef: params.artifactRef,
+            cacheReady: fs.existsSync(path.join(tmp, 'release-cache', releaseId, artifactName)),
+          });
+          return {
+            ok: true,
+            halted_on_failure: false,
+            nodes: params.nodes.map((node) => ({
+              node_id: node.nodeId,
+              phase: 'canary',
+              channel: 'stable',
+              status: 'succeeded',
+              version: '9.9.9',
+              expected_commit: commit,
+              observed_commit: commit,
+            })),
+          } as never;
+        },
+        fetchImpl,
+      });
+      await manager.startUpgrade({ scope: 'nodes', targetTag: releaseId, confirm: true });
+      const deadline = Date.now() + 5000;
+      while (manager.getStatus().state === 'running' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(manager.getStatus().state, 'succeeded', JSON.stringify(manager.getStatus().node_results));
+      assert.deepEqual(calls.map((call) => call.nodeId), ['nanjing-vps', 'shanghai-vps']);
+      assert.ok(calls.every((call) => call.cacheReady));
+      assert.notEqual(calls[0]?.artifactRef, calls[1]?.artifactRef);
+      for (const call of calls) {
+        const url = new URL(call.artifactRef);
+        const token = url.pathname.slice('/dl/release/'.length);
+        assert.equal(verifyReleaseDownloadGrant(token, credential).node_id, call.nodeId);
+      }
+
+      const legacyCalls: string[] = [];
+      const legacy = new ReleaseUpgradeManager({
+        projectRoot: PROJECT_ROOT,
+        nodesFilePath: path.join(tmp, 'nodes.yaml'),
+        userDataDir: tmp,
+        listRegisteredNodes: () => [nodes[0]!],
+        probeAllNodes: async () => [probes[0]!],
+        createBackup: async (outDir) => ({ backupDir: outDir }),
+        executeRolloutViaDeploymentCore: async (params) => {
+          legacyCalls.push(params.artifactRef);
+          return {
+            ok: true,
+            halted_on_failure: false,
+            nodes: [{ node_id: params.nodes[0]!.nodeId, phase: 'canary', channel: 'stable', status: 'succeeded', version: '9.9.9', expected_commit: commit, observed_commit: commit }],
+          } as never;
+        },
+        fetchImpl,
+      });
+      await legacy.startUpgrade({ scope: 'nodes', targetTag: releaseId, targetNodes: ['nanjing-vps'], confirm: true });
+      while (legacy.getStatus().state === 'running') await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.deepEqual(legacyCalls, [archiveUrl]);
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
 });

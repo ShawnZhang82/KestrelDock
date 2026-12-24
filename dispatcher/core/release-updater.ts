@@ -715,6 +715,12 @@ export class ReleaseUpgradeManager {
         canaryNodeId?: string;
         batchSize?: number;
       }) => Promise<RolloutExecutionReport>;
+      createHubDownloadUrl?: (params: {
+        nodeId: string;
+        releaseId: string;
+        artifactName: string;
+        sha256: string;
+      }) => string;
       canUseDeploymentCoreForSsh?: (nodeId: string) => boolean;
       fetchImpl?: typeof globalThis.fetch;
       githubRepo?: string;
@@ -1281,46 +1287,79 @@ export class ReleaseUpgradeManager {
               }
               continue;
             }
-            for (const n of bucket.nodes) {
-              const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
-              if (entry) {
-                entry.status = 'running';
-                entry.started_at = new Date().toISOString();
-                entry.message = `Deploying ${targetTag} via DeploymentRolloutController...`;
-              }
-            }
-            this.status.current_step = `rollout:${targetTag}`;
-            try {
-              const report = await this.deps.executeRolloutViaDeploymentCore({
-                nodes: bucket.nodes,
-                targetTag,
-                targetVersion,
-                artifactRef: bucket.tarballUrl,
-                expectedSha256: bucket.expectedSha256,
-                expectedCommit: bucket.expectedCommit,
-                allowDowngrade: opts.force,
-                canaryNodeId: opts.canaryNodeId,
-                batchSize: opts.batchSize,
-              });
-              applyRolloutReport(report);
-              if (!report.ok || report.halted_on_failure) {
-                hadFailure = true;
-                rolloutHalted = true;
-              }
-            } catch (err) {
-              hadFailure = true;
-              rolloutHalted = true;
-              const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 300);
-              for (const n of bucket.nodes) {
+            const executeNodes = async (
+              nodes: typeof bucket.nodes,
+              artifactRef: string,
+              canaryNodeId?: string,
+            ): Promise<void> => {
+              for (const n of nodes) {
                 const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
-                if (entry && entry.status === 'running') {
-                  entry.status = 'failed';
-                  entry.finished_at = new Date().toISOString();
-                  entry.message = msg;
+                if (entry) {
+                  entry.status = 'running';
+                  entry.started_at = new Date().toISOString();
+                  entry.message = `Deploying ${targetTag} via DeploymentRolloutController...`;
                 }
               }
-              this.pushLog(`Rollout batch failed: ${msg}`);
+              this.status.current_step = `rollout:${targetTag}`;
+              try {
+                const report = await this.deps.executeRolloutViaDeploymentCore!({
+                  nodes,
+                  targetTag,
+                  targetVersion,
+                  artifactRef,
+                  expectedSha256: bucket.expectedSha256,
+                  expectedCommit: bucket.expectedCommit,
+                  allowDowngrade: opts.force,
+                  canaryNodeId,
+                  batchSize: opts.batchSize,
+                });
+                applyRolloutReport(report);
+                if (!report.ok || report.halted_on_failure) {
+                  hadFailure = true;
+                  rolloutHalted = true;
+                }
+              } catch (err) {
+                hadFailure = true;
+                rolloutHalted = true;
+                const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 300);
+                for (const n of nodes) {
+                  const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
+                  if (entry && entry.status === 'running') {
+                    entry.status = 'failed';
+                    entry.finished_at = new Date().toISOString();
+                    entry.message = msg;
+                  }
+                }
+                this.pushLog(`Rollout batch failed: ${msg}`);
+              }
+            };
+            if (this.deps.createHubDownloadUrl) {
+              for (const n of bucket.nodes) {
+                if (rolloutHalted) {
+                  const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
+                  if (entry) {
+                    entry.status = 'skipped';
+                    entry.finished_at = new Date().toISOString();
+                    entry.message = 'Skipped by rollout fail-stop after earlier node failure.';
+                  }
+                  continue;
+                }
+                const artifactName = path.basename(new URL(bucket.tarballUrl).pathname);
+                const artifactRef = this.deps.createHubDownloadUrl({
+                  nodeId: n.nodeId,
+                  releaseId: targetTag,
+                  artifactName,
+                  sha256: bucket.expectedSha256,
+                });
+                await executeNodes(
+                  [n],
+                  artifactRef,
+                  opts.canaryNodeId === n.nodeId ? opts.canaryNodeId : undefined,
+                );
+              }
+              continue;
             }
+            await executeNodes(bucket.nodes, bucket.tarballUrl, opts.canaryNodeId);
           }
 
           for (const node of legacySshNodes) {
