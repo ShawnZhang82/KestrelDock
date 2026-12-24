@@ -119,6 +119,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p29-layered-readiness.test.js',
   'unit/worker-inference-modes.test.js',
   'integration/worker-inference-modes.test.js',
+  'unit/release-download-grant.test.js',
+  'integration/hub-release-cache.test.js',
 ]);
 
 /**

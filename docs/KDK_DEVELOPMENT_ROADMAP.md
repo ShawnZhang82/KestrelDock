@@ -1945,6 +1945,23 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
+## 11m. P31 — Hub Verified Release Cache & Private-Network Fleet Upgrades
+
+**Status:** In progress on `feat/hub-release-cache`; implementation complete, deterministic and live acceptance evidence is being recorded.
+
+**Goal:** allow nodes without GitHub access to upgrade from Hub's verified Release cache through short-lived, node-bound signed URLs over an explicitly configured private network, without changing first-install/pairing policy or weakening DeploymentCore verification.
+
+### Work items
+
+- [x] **P31.1 Signed grants & cache endpoint:** HMAC-SHA256 grants signed by the Hub Gateway credential bind node, Release, artifact filename, SHA-256, origin, and expiry; `GET /dl/release/<grant>` streams only matching existing cache files without exposing tokens or paths.
+- [x] **P31.2 Explicit Hub origin on nodes:** `KDK_RELEASE_DOWNLOAD_HOSTS` adds approved Hub hosts; HTTP is restricted to loopback/Tailscale CGNAT, redirects are rejected, and SHA-256 verification remains mandatory.
+- [x] **P31.3 Just-in-time per-node distribution:** `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` enables fresh node-specific URLs immediately before each one-node rollout; existing GitHub grouping/redirect behavior remains unchanged when disabled.
+- [ ] **P31.4 Security and acceptance:** register focused suites, sync operator documentation, run complete deterministic gates, and verify isolated loopback plus operator-approved Nanjing/Shanghai bootstrap and upgrade without requiring GitHub access on those nodes.
+
+**Design and plan:** `docs/superpowers/specs/2026-12-24-hub-release-cache-design.md` and `docs/superpowers/plans/2026-12-24-hub-release-cache.md`.
+
+---
+
 ## 12. Dependency and delivery order
 
 The recommended sequence is intentionally conservative and now includes the multi-edition contract and release stages:

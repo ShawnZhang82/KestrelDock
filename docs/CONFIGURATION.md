@@ -86,6 +86,21 @@ CLI executable/auth/ACP checks (L1/L2) report `reachable_unverified`, not proof 
 
 Explicit `agent_requirements.backend` and `agent_requirements.model_id` also constrain primary reasoning-Worker placement. If no matching model Worker remains, deterministic `tool_runner` fallback is allowed only when `allow_partial: true` and applicable Workflow policy accepts degradation. Such results are `partial` or `context_only`; with degradation disallowed, KDK fails without invoking the fallback.
 
+### Hub Release cache and private-network upgrades
+
+Hub-managed KDK Agent upgrades normally download Release artifacts from GitHub. For nodes without GitHub access, Hub can serve its existing verified `release-cache` through short-lived signed URLs.
+
+| Variable | Location | Purpose |
+| --- | --- | --- |
+| `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` | Hub | Exact private origin reachable by nodes, for example `http://<tailscale-ip>:8790`. Enables node-specific Hub-signed download URLs. |
+| `KDK_RELEASE_DOWNLOAD_HOSTS` | Each node | Comma-separated hostnames/IPs allowed for Release downloads in addition to the built-in GitHub hosts. Include the Hub hostname/IP. |
+
+Grant URLs expire after ten minutes by default and are capped at thirty minutes. They bind the target node, Release, filename, SHA-256, and Hub origin. Hub streams only an existing cache file whose digest matches the grant. Each node receives a freshly minted URL immediately before its own rollout; URLs are never shared across nodes.
+
+Plain HTTP is accepted only for loopback or Tailscale CGNAT (`100.64.0.0/10`) addresses. Other HTTP origins and all Hub-cache redirects are rejected. The Hub listener must explicitly bind to the approved private interface and match the configured base URL; do not expose an unrestricted `0.0.0.0` listener as a shortcut.
+
+When `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` is absent, existing GitHub download behavior is unchanged. Nodes running versions without Hub-origin support require one explicit authenticated out-of-band bootstrap before they can use this path. Host-key verification must remain enabled.
+
 ### Gateway, nodes, and workspace policy
 
 | Variable | Purpose |

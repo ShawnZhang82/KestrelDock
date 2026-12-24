@@ -125,6 +125,12 @@ A remote run is represented by a federated run ID in the form node:<node-id>::<r
 
 KestrelDock also applies trust-zone checks and loop protection to federated calls. The private_lan trust zone is intended for nodes reachable through a trusted private network. Requests that would create a node routing loop are rejected rather than forwarded indefinitely.
 
+### Hub-cached private-network upgrades
+
+For nodes without GitHub access, set `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` on the Hub to its node-reachable Tailscale origin and `KDK_RELEASE_DOWNLOAD_HOSTS` on each node to include that Hub host. Hub then serves only its verified Release cache through short-lived node-bound HMAC URLs. The node still verifies SHA-256 and DeploymentCore still performs commit, health, fail-stop, and rollback checks.
+
+Use an explicitly approved private listener and keep host-key verification enabled. Existing nodes that predate Hub-origin support require one authenticated out-of-band bootstrap. See `docs/CONFIGURATION.md` for the exact origin, HTTP, TTL, and redirect restrictions.
+
 ## 8. Event Reads and Network Outages
 
 Each executing node keeps durable task state in its local SQLite database and event log. That node is the source of truth for its run history; the Hub reads remote events through federation.

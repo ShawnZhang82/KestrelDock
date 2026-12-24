@@ -21,6 +21,11 @@ const ISOLATED_KEYS = [
   'KESTRELDOCK_USER_ROLES_DIR',
 ];
 
+const HUB_RELEASE_CACHE_SECURITY_FILES = [
+  'unit/release-download-grant.test.js',
+  'integration/hub-release-cache.test.js',
+];
+
 const WORKER_INFERENCE_SECURITY_FILES = [
   'unit/worker-inference-modes.test.js',
   'integration/worker-inference-modes.test.js',
@@ -41,6 +46,9 @@ test('security allowlist includes every P27 routing/degradation suite exactly on
     assert.ok(securityRunner.SECURITY_TEST_FILES?.includes(relativePath), `${relativePath} must be security-listed`);
   }
   for (const relativePath of WORKER_INFERENCE_SECURITY_FILES) {
+    assert.ok(securityRunner.SECURITY_TEST_FILES?.includes(relativePath), `${relativePath} must be security-listed`);
+  }
+  for (const relativePath of HUB_RELEASE_CACHE_SECURITY_FILES) {
     assert.ok(securityRunner.SECURITY_TEST_FILES?.includes(relativePath), `${relativePath} must be security-listed`);
   }
   assert.equal(

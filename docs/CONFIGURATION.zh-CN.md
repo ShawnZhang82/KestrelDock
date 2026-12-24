@@ -86,6 +86,21 @@ CLI 可执行文件、认证和 ACP 检查（L1/L2）只报告 `reachable_unveri
 
 显式 `agent_requirements.backend` 和 `agent_requirements.model_id` 也会约束主要推理 Worker 的分配。没有匹配模型 Worker 时，只有 `allow_partial: true` 且 Workflow 策略允许降级，才执行确定性 `tool_runner` fallback，结果为 `partial` 或 `context_only`；禁止降级时直接失败，不调用 fallback。
 
+### Hub Release 缓存与内网升级
+
+Hub 托管的 KDK Agent 升级默认从 GitHub 下载 Release 工件。对于无法访问 GitHub 的节点，Hub 可以通过短时签名 URL 提供已有且已校验的 `release-cache`。
+
+| 变量 | 配置位置 | 用途 |
+| --- | --- | --- |
+| `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` | Hub | 节点可访问的准确内网来源，例如 `http://<tailscale-ip>:8790`。启用按节点生成的 Hub 签名下载 URL。 |
+| `KDK_RELEASE_DOWNLOAD_HOSTS` | 每个节点 | 除内置 GitHub 主机外，允许下载 Release 的主机名/IP 列表，多个值用逗号分隔。需要包含 Hub 主机名/IP。 |
+
+签名 URL 默认十分钟过期，最长三十分钟，绑定目标节点、Release、文件名、SHA-256 和 Hub 来源。Hub 只提供缓存中摘要匹配的文件。每个节点都会在自身执行升级前获得新生成的 URL，不与其他节点共享。
+
+HTTP 仅允许 loopback 或 Tailscale CGNAT（`100.64.0.0/10`）地址。其他 HTTP 来源及 Hub 缓存重定向都会被拒绝。Hub 监听地址必须显式绑定获批的内网接口，并与配置的下载来源一致；不要使用不受限的 `0.0.0.0` 监听作为捷径。
+
+未设置 `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` 时，现有 GitHub 下载行为不变。运行旧版且不支持 Hub 来源的节点，首次必须经过一次经过身份验证的带外引导，主机密钥校验不得关闭。
+
 ### 网关、节点与工作区策略
 
 | 变量 | 用途 |

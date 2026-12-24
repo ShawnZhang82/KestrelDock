@@ -122,6 +122,12 @@ bash scripts/linux/install-service.sh uninstall
 
 KestrelDock 还会对联邦调用执行信任域检查和环路保护。private_lan 信任域适用于通过可信私有网络访问的节点。可能造成节点路由环路的请求会被拒绝，不会无限转发。
 
+### 通过 Hub 缓存进行内网升级
+
+对于无法访问 GitHub 的节点，在 Hub 上设置 `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` 为节点可访问的 Tailscale 来源，并在每个节点上设置 `KDK_RELEASE_DOWNLOAD_HOSTS` 包含该 Hub 主机。Hub 随后通过短时、按节点绑定的 HMAC URL 提供已校验的 Release 缓存。节点仍校验 SHA-256，DeploymentCore 继续执行 commit、健康检查、fail-stop 和回滚检查。
+
+必须使用明确获批的内网监听地址，并保持主机密钥校验。尚未支持 Hub 来源的旧节点需要先进行一次经过身份验证的带外引导。准确来源、HTTP、TTL 和重定向限制见 `docs/CONFIGURATION.zh-CN.md`。
+
 ## 8. 事件读取与网络中断
 
 每个执行节点都会在本地 SQLite 数据库和事件日志中持久化任务状态。执行节点是其 Run 历史的事实来源；Hub 通过联邦机制读取远程事件。
