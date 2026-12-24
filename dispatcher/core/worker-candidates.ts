@@ -17,6 +17,7 @@ export interface RoleWorkerRoutePreference {
 export interface SelectedRoleWorker {
   workerRef: string;
   selectionReason: WorkerSelectionReason;
+  verificationState?: 'verified' | 'reachable_unverified' | 'degraded' | 'unavailable';
 }
 
 export interface NodeWorkerRouteCandidateEvidence {
@@ -74,8 +75,11 @@ export function evaluateRoleWorkerCandidate(options: {
   profile: NodeWorkerHealthProfile | null | undefined;
   preference?: RoleWorkerRoutePreference;
   legacyBackendReady?: boolean;
+  /** P29.4: Optional strict gate requiring verified inference/execution evidence. */
+  minWorkerVerification?: 'verified' | 'any';
 }): RoleWorkerCandidateEvaluation {
   const { role, profile, preference } = options;
+  const requireVerified = options.minWorkerVerification === 'verified';
   if (!profile) return { state: 'unknown', reasonCode: 'worker_health_missing' };
   const readiness = profile.role_readiness.find((item) =>
     item.role_id === role.id || item.role_id === role.name);
@@ -116,8 +120,12 @@ export function evaluateRoleWorkerCandidate(options: {
     localOnly && worker.effective_network_policy === 'allow_egress'
       ? 'network_scope_forbids_egress'
       : null;
+  const verificationFailure = (worker: NodeRoleWorkerReadiness): string | null =>
+    requireVerified && worker.verification_state !== 'verified'
+      ? 'worker_inference_unverified'
+      : null;
   const readyWorker = (worker: NodeRoleWorkerReadiness | undefined): worker is NodeRoleWorkerReadiness =>
-    Boolean(worker && worker.state === 'ready' && !networkFailure(worker));
+    Boolean(worker && worker.state === 'ready' && !networkFailure(worker) && !verificationFailure(worker));
 
   const preferred = byRef.get(preferredRef);
   const allowAlternative = preference?.allowAlternative ?? true;
@@ -128,34 +136,48 @@ export function evaluateRoleWorkerCandidate(options: {
     if (preferred.state !== 'ready') {
       return { state: 'not_ready', reasonCode: preferred.reason_code };
     }
+    const verReason = verificationFailure(preferred);
+    if (verReason) return { state: 'not_ready', reasonCode: verReason };
     return {
       state: 'ready',
-      selectedWorker: { workerRef: preferred.worker_ref, selectionReason },
+      selectedWorker: {
+        workerRef: preferred.worker_ref,
+        selectionReason,
+        ...(preferred.verification_state ? { verificationState: preferred.verification_state } : {}),
+      },
       reasonCode: preferred.reason_code,
     };
   }
-  if (preferred?.state === 'ready' && !networkFailure(preferred)) {
+  if (preferred?.state === 'ready' && !networkFailure(preferred) && !verificationFailure(preferred)) {
     return {
       state: 'ready',
-      selectedWorker: { workerRef: preferred.worker_ref, selectionReason },
+      selectedWorker: {
+        workerRef: preferred.worker_ref,
+        selectionReason,
+        ...(preferred.verification_state ? { verificationState: preferred.verification_state } : {}),
+      },
       reasonCode: preferred.reason_code,
     };
   }
 
-  const alternate = candidates.find((worker) => readyWorker(worker));
+  const alternate =
+    candidates.find((worker) => readyWorker(worker) && worker.verification_state === 'verified') ??
+    candidates.find((worker) => readyWorker(worker));
   if (alternate) {
     return {
       state: 'ready',
       selectedWorker: {
         workerRef: alternate.worker_ref,
         selectionReason: alternate.worker_ref === preferredRef ? selectionReason : 'role_available_fallback',
+        ...(alternate.verification_state ? { verificationState: alternate.verification_state } : {}),
       },
       reasonCode: alternate.reason_code,
     };
   }
   const preferredNetworkFailure = preferred ? networkFailure(preferred) : null;
+  const preferredVerFailure = preferred && preferred.state === 'ready' ? verificationFailure(preferred) : null;
   return {
     state: 'not_ready',
-    reasonCode: preferredNetworkFailure ?? preferred?.reason_code ?? 'no_eligible_worker',
+    reasonCode: preferredNetworkFailure ?? preferredVerFailure ?? preferred?.reason_code ?? 'no_eligible_worker',
   };
 }

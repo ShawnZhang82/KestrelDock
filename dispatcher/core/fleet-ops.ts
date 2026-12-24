@@ -14,6 +14,7 @@ import type { NodeCircuitBreakerSnapshot, NodeProbeResult } from './node-federat
 import type { ProcessMemorySnapshot } from './runtime-hygiene.js';
 import type {
   ComputeNodeConfig,
+  NodeReadinessLayersV1,
   NodeResourceProfile,
   NodeWorkerHealthProfile,
   PressureLevel,
@@ -33,6 +34,8 @@ export interface HubFleetNodeSummary {
   readonly_only: boolean;
   circuit_state: NodeCircuitBreakerSnapshot['state'];
   error: string | null;
+  /** P29.1/P29.4: Explicit three-tier readiness summary (Node / Tool / Worker). */
+  readiness_layers?: NodeReadinessLayersV1 | null;
 }
 
 export interface HubFleetContextView {
@@ -324,9 +327,15 @@ export function buildFleetHealthVerification(input: {
   hubNodeId: string;
   localEdition: EditionProfile;
   localPressure: PressureLevel;
+  localWorkerHealth?: NodeWorkerHealthProfile | null;
   remoteProbes: NodeProbeResult[];
 }): FleetHealthVerificationReport {
   const checkedAt = new Date().toISOString();
+  const buildOfflineLayers = (reason: string): NodeReadinessLayersV1 => ({
+    node: { state: 'offline', reason_code: reason, checked_at: checkedAt },
+    tool: { state: 'unknown', reason_code: 'node_unreachable', sandbox_provider: null, verified_at: null, source: 'none', latency_ms: null },
+    worker: { state: 'unavailable', reason_code: 'node_unreachable', verified_count: 0, unverified_count: 0, unavailable_count: 0, verified_at: null, source: 'none' },
+  });
   const localSummary: HubFleetNodeSummary = {
     id: input.hubNodeId,
     label: `${input.hubNodeId} (Hub)`,
@@ -340,6 +349,7 @@ export function buildFleetHealthVerification(input: {
     readonly_only: false,
     circuit_state: 'closed',
     error: null,
+    readiness_layers: input.localWorkerHealth?.readiness_layers ?? null,
   };
 
   const remoteSummaries: HubFleetNodeSummary[] = input.remoteProbes.map((p) => ({
@@ -355,6 +365,9 @@ export function buildFleetHealthVerification(input: {
     readonly_only: p.node.readonly_only,
     circuit_state: p.circuit?.state ?? 'closed',
     error: p.error ?? null,
+    readiness_layers: !p.online
+      ? buildOfflineLayers('node_unreachable')
+      : (p.info?.worker_health?.readiness_layers ?? null),
   }));
 
   const nodes = [localSummary, ...remoteSummaries];

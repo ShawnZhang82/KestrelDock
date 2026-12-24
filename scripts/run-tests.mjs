@@ -116,6 +116,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/managed-installer.test.js',
   'unit/p28-role-first-and-fallback.test.js',
   'integration/p28-ephemeral-dag-and-remediation.test.js',
+  'unit/p29-layered-readiness.test.js',
 ]);
 
 /**

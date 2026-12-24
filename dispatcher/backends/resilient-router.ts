@@ -39,6 +39,10 @@ interface ModelRuntimeState {
   lastCheckedAt: string | null;
   lastSuccessAt: string | null;
   lastSuccessAtMs: number;
+  verifiedAt: string | null;
+  verifiedAtMs: number;
+  verificationSource: 'active_probe' | 'passive_traffic' | 'none';
+  verificationState: 'verified' | 'unverified' | 'failed';
   consecutiveFailures: number;
   cooldownUntilMs: number;
   lastError: string | null;
@@ -167,6 +171,10 @@ export class ResilientBackendRouter {
             lastCheckedAt: null,
             lastSuccessAt: null,
             lastSuccessAtMs: 0,
+            verifiedAt: null,
+            verifiedAtMs: 0,
+            verificationSource: 'none',
+            verificationState: m.enabled === false ? 'failed' : 'unverified',
             consecutiveFailures: 0,
             cooldownUntilMs: 0,
             lastError: null,
@@ -323,7 +331,7 @@ export class ResilientBackendRouter {
     keyId: string,
     modelId: string,
     latencyMs: number,
-    options: { supportsTools?: boolean | null; fromProbe?: boolean } = {},
+    options: { supportsTools?: boolean | null; fromProbe?: boolean; verified?: boolean } = {},
   ): void {
     const now = this.nowFn();
     const nowIso = new Date(now).toISOString();
@@ -338,6 +346,10 @@ export class ResilientBackendRouter {
 
     const mk = modelStateKey(backendName, modelId);
     const prev = this.modelStates.get(mk);
+    const isVerified = options.verified !== false;
+    const verificationSource: 'active_probe' | 'passive_traffic' | 'none' = isVerified
+      ? (options.fromProbe ? 'active_probe' : 'passive_traffic')
+      : (prev?.verificationSource ?? 'none');
     this.modelStates.set(mk, {
       status: 'healthy',
       latencyMs: Math.max(0, Math.round(latencyMs)),
@@ -348,6 +360,10 @@ export class ResilientBackendRouter {
       lastCheckedAt: nowIso,
       lastSuccessAt: options.fromProbe ? (prev?.lastSuccessAt ?? nowIso) : nowIso,
       lastSuccessAtMs: options.fromProbe ? (prev?.lastSuccessAtMs ?? now) : now,
+      verifiedAt: isVerified ? nowIso : (prev?.verifiedAt ?? null),
+      verifiedAtMs: isVerified ? now : (prev?.verifiedAtMs ?? 0),
+      verificationSource,
+      verificationState: isVerified ? 'verified' : (prev?.verificationState ?? 'unverified'),
       consecutiveFailures: 0,
       cooldownUntilMs: 0,
       lastError: null,
@@ -413,6 +429,10 @@ export class ResilientBackendRouter {
       lastCheckedAt: nowIso,
       lastSuccessAt: prevModel?.lastSuccessAt ?? null,
       lastSuccessAtMs: prevModel?.lastSuccessAtMs ?? 0,
+      verifiedAt: prevModel?.verifiedAt ?? null,
+      verifiedAtMs: prevModel?.verifiedAtMs ?? 0,
+      verificationSource: prevModel?.verificationSource ?? 'none',
+      verificationState: 'failed',
       consecutiveFailures: modelFailures,
       cooldownUntilMs: modelCooldownMs > 0 ? now + modelCooldownMs : 0,
       lastError: safeErr,
@@ -487,6 +507,9 @@ export class ResilientBackendRouter {
         cooldown_until: inCooldown ? new Date(st!.cooldownUntilMs).toISOString() : null,
         circuit_state: circuitState,
         error: st?.lastError ?? null,
+        verified_at: st?.verifiedAt ?? null,
+        verification_source: st?.verificationSource ?? 'none',
+        verification_state: !enabled ? 'failed' : (st?.verificationState ?? 'unverified'),
       });
     };
 
@@ -647,7 +670,12 @@ export class ResilientBackendRouter {
             },
             params.signal,
           );
-          this.recordSuccess(cand.backend, key.id, cand.model_id, this.nowFn() - attemptStarted);
+          const hasUsableOutput =
+            (typeof response.content === 'string' && response.content.trim().length > 0) ||
+            (Array.isArray(response.toolCalls) && response.toolCalls.length > 0);
+          this.recordSuccess(cand.backend, key.id, cand.model_id, this.nowFn() - attemptStarted, {
+            verified: hasUsableOutput,
+          });
           return {
             response,
             resolvedBackend: cand.backend,

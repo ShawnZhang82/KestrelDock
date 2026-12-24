@@ -915,8 +915,12 @@ async function cmdNode(
       }
       console.log('');
       for (const n of res.nodes) {
+        const layers = n.info?.worker_health?.readiness_layers;
+        const layerStr = layers
+          ? ` layers=N:${layers.node.state}/T:${layers.tool.state}/W:${layers.worker.state}`
+          : '';
         const statusStr = n.online
-          ? `ONLINE (${n.latency_ms}ms, pressure=${n.info?.pressure_level ?? '?'}, slots=${n.info?.active_model_workers ?? 0}/${n.info?.effective_model_limit ?? 0})`
+          ? `ONLINE (${n.latency_ms}ms, pressure=${n.info?.pressure_level ?? '?'}, slots=${n.info?.active_model_workers ?? 0}/${n.info?.effective_model_limit ?? 0}${layerStr})`
           : `OFFLINE (${n.error ?? 'unreachable'})`;
         console.log(
           `${n.id.padEnd(16)} [${n.enabled ? 'ON ' : 'OFF'}] ${n.trust_zone.padEnd(12)} prio=${String(n.priority).padStart(3)} ${n.readonly_only ? '[RO] ' : '     '}${n.url}  -> ${statusStr}`,

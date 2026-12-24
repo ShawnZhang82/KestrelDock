@@ -1,7 +1,81 @@
+import { randomBytes } from 'node:crypto';
 import { DEFAULT_PROBE_CONFIG } from '../core/backend-store.js';
-import type { ChatToolDefinition, ModelHealthSnapshot } from '../core/types.js';
+import type { ChatCompletionResponse, ChatToolDefinition, ModelHealthSnapshot } from '../core/types.js';
 import { BackendHttpError } from './openai-compat.js';
 import type { ResilientBackendRouter } from './resilient-router.js';
+
+export interface InferenceProbeValidationResult {
+  ok: boolean;
+  reason_code:
+    | 'nonce_verified'
+    | 'ok_verified'
+    | 'empty_inference_output'
+    | 'thinking_only_truncated_output'
+    | 'html_error_response'
+    | 'probe_nonce_mismatch'
+    | 'probe_verification_mismatch';
+  detail?: string;
+}
+
+const HTML_ERROR_RE = /<!doctype\s+html|<html\b|502\s+bad\s+gateway|503\s+service\s+unavailable|504\s+gateway\s+timeout/i;
+const ANY_KDK_NONCE_RE = /\bkdk_[0-9a-f]{4,8}\b/gi;
+const NEGATIVE_OK_RE = /\b(not\s+ok|error|failed|unauthorized|forbidden|rate\s*limit)\b/i;
+
+/**
+ * P29.3 Strict inference output validator for ModelProber:
+ * rejects empty replies, `<think>`-only truncations, HTML gateway errors,
+ * and stale/mismatched nonces rather than trusting HTTP 200 blindly.
+ */
+export function validateInferenceProbeResponse(
+  response: Pick<ChatCompletionResponse, 'content' | 'reasoningContent'>,
+  expectedNonce: string,
+  options: { requireNonce?: boolean } = {},
+): InferenceProbeValidationResult {
+  const rawContent = typeof response.content === 'string' ? response.content : '';
+  const strippedThink = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/gi, '').trim();
+  if (!strippedThink) {
+    if (rawContent.trim().length > 0 || (typeof response.reasoningContent === 'string' && response.reasoningContent.trim().length > 0)) {
+      return {
+        ok: false,
+        reason_code: 'thinking_only_truncated_output',
+        detail: 'Model exhausted output tokens inside reasoning/think block with empty visible content',
+      };
+    }
+    return {
+      ok: false,
+      reason_code: 'empty_inference_output',
+      detail: 'Model returned empty inference content',
+    };
+  }
+  if (HTML_ERROR_RE.test(strippedThink)) {
+    return {
+      ok: false,
+      reason_code: 'html_error_response',
+      detail: 'Model endpoint returned an HTML/gateway error payload inside chat content',
+    };
+  }
+  if (strippedThink.includes(expectedNonce)) {
+    return { ok: true, reason_code: 'nonce_verified' };
+  }
+  // If the model emitted any kdk_<hex> token that does NOT match our fresh nonce,
+  // reject it as a cached/hallucinated/stale reply.
+  const seenNonces = strippedThink.match(ANY_KDK_NONCE_RE);
+  if (seenNonces && seenNonces.length > 0) {
+    return {
+      ok: false,
+      reason_code: 'probe_nonce_mismatch',
+      detail: `Expected nonce '${expectedNonce}' but received '${seenNonces[0]}'`,
+    };
+  }
+  if (!options.requireNonce && /\bok\b/i.test(strippedThink) && !NEGATIVE_OK_RE.test(strippedThink)) {
+    return { ok: true, reason_code: 'ok_verified' };
+  }
+  return {
+    ok: false,
+    reason_code: 'probe_verification_mismatch',
+    detail: `Response did not contain expected verification nonce '${expectedNonce}'`,
+  };
+}
 
 const PROBE_DUMMY_TOOLS: ChatToolDefinition[] = [
   {
@@ -23,6 +97,8 @@ export interface ModelProbeOptions {
   checkTools?: boolean;
   timeoutMs?: number;
   force?: boolean;
+  /** P29.3: Require exact dynamic nonce match (disallowing plain "OK" fallback). */
+  requireNonce?: boolean;
 }
 
 export interface BatchProbeSummary {
@@ -147,12 +223,13 @@ export class ModelProber {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       const started = Date.now();
+      const nonce = `kdk_${randomBytes(2).toString('hex')}`;
       try {
-        await backendInst.chatCompletion(
+        const probeResponse = await backendInst.chatCompletion(
           {
             model: modelId,
-            messages: [{ role: 'user', content: 'Reply with OK' }],
-            maxTokens: 8,
+            messages: [{ role: 'user', content: `Reply with OK and exact token ${nonce}` }],
+            maxTokens: 48,
             temperature: 0,
             reasoningMode: 'off',
             apiKeyOverride: key.api_key,
@@ -162,6 +239,17 @@ export class ModelProber {
         );
         const latencyMs = Date.now() - started;
         clearTimeout(timer);
+
+        const validation = validateInferenceProbeResponse(probeResponse, nonce, {
+          requireNonce: options.requireNonce,
+        });
+        if (!validation.ok) {
+          throw new BackendHttpError({
+            backendName,
+            kind: 'model_unavailable',
+            message: `Inference probe result verification failed (${validation.reason_code}): ${validation.detail ?? 'invalid output'}`,
+          });
+        }
 
         let supportsTools: boolean | null | undefined = prevSnapshot?.supports_tools;
         if (checkTools && (options.force || supportsTools === null || supportsTools === undefined)) {
@@ -177,6 +265,7 @@ export class ModelProber {
         this.router.recordSuccess(backendName, key.id, modelId, latencyMs, {
           supportsTools,
           fromProbe: true,
+          verified: true,
         });
         return this.router
           .getModelHealthSnapshots(backendName)

@@ -40,6 +40,7 @@ import { LifecycleManager } from './lifecycle-manager.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
+import { ToolReadinessProber } from './tool-readiness-prober.js';
 import type { NodeWorkerRouteCandidateEvidence, RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
 import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
@@ -273,6 +274,7 @@ export interface DispatcherOverrides {
   backendFactory?: (configs: Record<string, import('./types.js').BackendConfig>) => Map<string, InferenceBackend>;
   backendRouter?: import('./types.js').BackendRouterHook;
   modelProber?: import('./types.js').ModelProberHook;
+  toolReadinessProber?: ToolReadinessProber;
   loopbackProxy?: import('./types.js').LoopbackModelProxyHook;
   adapters?: Map<WorkerAdapterName, WorkerAdapter>;
   mcpPool?: McpClientPool;
@@ -695,6 +697,7 @@ export class KestrelDockDispatcher {
   private readonly backendFactory?: (configs: Record<string, import('./types.js').BackendConfig>) => Map<string, InferenceBackend>;
   public readonly backendRouter?: import('./types.js').BackendRouterHook;
   public readonly modelProber?: import('./types.js').ModelProberHook;
+  public readonly toolReadinessProber: ToolReadinessProber;
   public readonly loopbackProxy?: import('./types.js').LoopbackModelProxyHook;
   public readonly nodeFederation: NodeFederationManager;
   public readonly releaseUpgrader: ReleaseUpgradeManager;
@@ -790,6 +793,12 @@ export class KestrelDockDispatcher {
       try { this.stateStore.recordOperationsEvent(event); } catch { /* observability must not alter federation behavior */ }
     });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
+    this.toolReadinessProber =
+      overrides.toolReadinessProber ??
+      new ToolReadinessProber({
+        sandbox: this.platform.sandbox,
+        getAllowedWorkspaces: () => this.config.security.allowedWorkspaces ?? [],
+      });
     this.backendFactory = overrides.backendFactory;
     this.backendStore = new UserBackendStore({
       configPath: this.config.paths.backendsFile ?? path.join(this.config.paths.userDataDir, 'backends.yaml'),
@@ -1664,7 +1673,7 @@ export class KestrelDockDispatcher {
   public async verifyFleetHealth(options: {
     forceRefresh?: boolean;
   } = {}): Promise<FleetHealthVerificationReport> {
-    const status = await this.getStatus({ recordObservations: false });
+    const status = await this.getStatus({ recordObservations: false, probeToolReadiness: true });
     const remoteProbes = await this.nodeFederation.probeAllNodes({
       forceRefresh: options.forceRefresh !== false,
       enabledOnly: true,
@@ -1673,6 +1682,7 @@ export class KestrelDockDispatcher {
       hubNodeId: this.nodeFederation.localNodeId,
       localEdition: getRuntimeEditionProfile(),
       localPressure: status.scheduler.pressureLevel,
+      localWorkerHealth: status.worker_health,
       remoteProbes,
     });
   }
@@ -4125,6 +4135,7 @@ export class KestrelDockDispatcher {
           localPiAdapter instanceof PiWorkerAdapter
             ? localPiAdapter.getRuntimeStatus()
             : { available: false, resolvedPath: null, fallbackEnabled: true };
+        const localToolReadiness = this.toolReadinessProber.getCachedSnapshot();
         const localWorkerHealth = buildNodeWorkerHealthProfile({
           backends: backendChecks,
           roles: this.registry.listAll().map((r) => ({
@@ -4173,6 +4184,8 @@ export class KestrelDockDispatcher {
             queuedTotal: stats.queuedTotal,
             maxQueueSize: stats.maxQueueSize,
           },
+          toolReadiness: localToolReadiness,
+          modelSnapshots: this.backendRouter?.getModelHealthSnapshots(),
           sampledAt: new Date().toISOString(),
         });
         const decision = await this.nodeFederation.selectBestNodeForRole({
@@ -6348,7 +6361,7 @@ export class KestrelDockDispatcher {
     }, options);
   }
 
-  public async getStatus(options: { recordObservations?: boolean } = {}): Promise<{
+  public async getStatus(options: { recordObservations?: boolean; probeToolReadiness?: boolean } = {}): Promise<{
     profile: string;
     platform: LoadedConfig['platform'];
     device: NodeDeviceInfo;
@@ -6446,6 +6459,10 @@ export class KestrelDockDispatcher {
       }
     }
     await this.workerRegistry.refreshWorkerAuth();
+    const shouldProbeTool = options.probeToolReadiness ?? (options.recordObservations !== false);
+    const statusToolReadiness = shouldProbeTool
+      ? await this.toolReadinessProber.probe().catch(() => null)
+      : this.toolReadinessProber.getCachedSnapshot();
     const workerHealth = buildNodeWorkerHealthProfile({
       backends,
       roles: allRoles.map((role) => ({
@@ -6494,6 +6511,8 @@ export class KestrelDockDispatcher {
         queuedTotal: schedulerStats.queuedTotal,
         maxQueueSize: schedulerStats.maxQueueSize,
       },
+      toolReadiness: statusToolReadiness,
+      modelSnapshots: this.backendRouter?.getModelHealthSnapshots(),
       sampledAt: new Date().toISOString(),
     });
     return {

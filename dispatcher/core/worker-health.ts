@@ -2,9 +2,15 @@ import type {
   BackendHealth,
   BuiltinAdapterReadinessState,
   ExternalWorkerReadinessState,
+  ModelHealthSnapshot,
+  NodeReadinessLayersV1,
   NodeRoleWorkerReadiness,
   NodeWorkerHealthProfile,
+  ReadinessVerificationSource,
+  ToolReadinessLayerState,
+  WorkerInferenceLayerState,
 } from './types.js';
+import type { ToolReadinessProbeSnapshot } from './tool-readiness-prober.js';
 
 export type ObservedNodeHealthState = 'ready' | 'degraded' | 'unavailable' | 'unknown' | 'stale' | 'offline' | 'disabled';
 export type NodeHeartbeatState = 'fresh' | 'stale' | 'missed' | 'unknown';
@@ -71,6 +77,10 @@ export interface BuildNodeWorkerHealthOptions {
   externalWorkers?: WorkerHealthExternalWorkerInput[];
   capabilityBindings: Record<string, { backend: string; model_id?: string; is_local?: boolean; supports_tools?: boolean | null }>;
   scheduler: WorkerHealthSchedulerInput;
+  /** P29.2: Optional deterministic Tool Worker self-test snapshot. */
+  toolReadiness?: ToolReadinessProbeSnapshot | null;
+  /** P29.3: Optional per-model inference verification snapshots from ResilientBackendRouter. */
+  modelSnapshots?: ModelHealthSnapshot[];
   sampledAt?: string;
   pid?: number;
   uptimeSeconds?: number;
@@ -135,6 +145,31 @@ export function buildNodeWorkerHealthProfile(
           ? 'degraded' as const
           : 'unavailable' as const;
 
+  const modelSnapshotMap = new Map<string, ModelHealthSnapshot>();
+  for (const snap of options.modelSnapshots ?? []) {
+    modelSnapshotMap.set(`${snap.backend}::${snap.model_id}`, snap);
+  }
+  const toolProbe = options.toolReadiness ?? null;
+  const toolProbeFailed = Boolean(toolProbe && !toolProbe.ok);
+  const toolLayerState: ToolReadinessLayerState = toolProbeFailed
+    ? 'unavailable'
+    : toolLimit === 0
+      ? 'unavailable'
+      : toolAvailable === 0 && queueState === 'saturated'
+        ? 'busy'
+        : toolProbe
+          ? (toolProbe.degraded ? 'degraded' : 'verified')
+          : 'unknown';
+  const toolLayerReason = toolProbeFailed
+    ? toolProbe!.reason_code
+    : toolLimit === 0
+      ? 'tool_slots_disabled'
+      : toolAvailable === 0 && queueState === 'saturated'
+        ? 'tool_and_queue_saturated'
+        : toolProbe
+          ? toolProbe.reason_code
+          : 'tool_self_test_not_run';
+
   const externalById = new Map((options.externalWorkers ?? []).map((worker) => [worker.id, worker]));
   const roleReadiness = options.roles.map((role) => {
     const refs = role.allowed_workers && role.allowed_workers.length > 0
@@ -144,6 +179,7 @@ export function buildNodeWorkerHealthProfile(
     const backend = binding?.backend ?? null;
     const backendHealth = binding ? backendByName.get(binding.backend) : undefined;
     const modelId = binding?.model_id ?? null;
+    const modelSnap = backend && modelId ? modelSnapshotMap.get(`${backend}::${modelId}`) : undefined;
     const builtInNetworkPolicy = binding?.is_local === false ? 'allow_egress' as const : 'local_only' as const;
     const boundModelFailure = (): string | null => {
       if (!backendHealth?.ok) return null;
@@ -153,7 +189,21 @@ export function buildNodeWorkerHealthProfile(
       if ((role.tools?.length ?? 0) > 0 && binding?.supports_tools === false) {
         return 'bound_model_tools_unsupported';
       }
+      if (modelSnap) {
+        if (!modelSnap.enabled || modelSnap.status === 'disabled') {
+          return 'bound_model_disabled';
+        }
+        if (modelSnap.circuit_state === 'open' || modelSnap.verification_state === 'failed') {
+          return 'bound_model_inference_failed';
+        }
+      }
       return null;
+    };
+    const boundModelVerification = (): 'verified' | 'reachable_unverified' => {
+      if (modelSnap && modelSnap.status === 'healthy' && modelSnap.verification_state === 'verified' && modelSnap.circuit_state === 'closed') {
+        return 'verified';
+      }
+      return 'reachable_unverified';
     };
 
     const workers: NodeRoleWorkerReadiness[] = refs.map((rawRef) => {
@@ -177,66 +227,79 @@ export function buildNodeWorkerHealthProfile(
         effective_network_policy: networkPolicy,
         requires_backend: requiresBackend,
       };
-      if (!role.enabled) return { ...item, state: 'disabled', reason_code: 'role_disabled' };
+      if (!role.enabled) return { ...item, state: 'disabled', reason_code: 'role_disabled', verification_state: 'unavailable' };
       if (role.data_policy === 'local_only' && networkPolicy === 'allow_egress') {
-        return { ...item, state: 'unavailable', reason_code: 'role_data_policy_forbids_egress' };
+        return { ...item, state: 'unavailable', reason_code: 'role_data_policy_forbids_egress', verification_state: 'unavailable' };
       }
       if (role.capability && !binding) {
         return { ...item, state: 'unknown', reason_code: 'capability_binding_missing' };
       }
 
+      let verificationState: NodeRoleWorkerReadiness['verification_state'];
+
       if (!isBuiltin) {
         if (!external) return { ...item, state: 'unknown', reason_code: 'worker_not_registered' };
         const externalState = external.state ?? (!external.enabled ? 'disabled' : external.available ? 'ready' : 'binary_missing');
         if (!external.enabled || externalState === 'disabled') {
-          return { ...item, state: 'disabled', reason_code: 'worker_disabled' };
+          return { ...item, state: 'disabled', reason_code: 'worker_disabled', verification_state: 'unavailable' };
         }
         if (externalState !== 'ready' || !external.available) {
-          return { ...item, state: 'unavailable', reason_code: externalState };
+          return { ...item, state: 'unavailable', reason_code: externalState, verification_state: 'unavailable' };
         }
         if (requiresBackend && !backendHealth) {
           return { ...item, state: 'unknown', reason_code: 'backend_health_missing' };
         }
         if (requiresBackend && !backendHealth?.ok) {
-          return { ...item, state: 'unavailable', reason_code: 'bound_backend_unavailable' };
+          return { ...item, state: 'unavailable', reason_code: 'bound_backend_unavailable', verification_state: 'unavailable' };
         }
         const modelFailure = requiresBackend ? boundModelFailure() : null;
-        if (modelFailure) return { ...item, state: 'unavailable', reason_code: modelFailure };
+        if (modelFailure) return { ...item, state: 'unavailable', reason_code: modelFailure, verification_state: 'unavailable' };
+        verificationState = requiresBackend ? boundModelVerification() : 'verified';
       } else if (adapterName === 'tool_worker') {
-        // Deterministic tools have no inference dependency.
+        if (toolProbeFailed) {
+          return { ...item, state: 'unavailable', reason_code: toolProbe!.reason_code, verification_state: 'unavailable' };
+        }
+        verificationState = toolProbe?.ok ? (toolProbe.degraded ? 'degraded' : 'verified') : 'reachable_unverified';
       } else if (adapterName === 'hybrid_two_stage') {
+        if (toolProbeFailed) {
+          return { ...item, state: 'unavailable', reason_code: toolProbe!.reason_code, verification_state: 'unavailable' };
+        }
         if (!backendHealth?.ok) {
           return {
             ...item,
             state: 'ready',
             reason_code: backendHealth ? 'deterministic_stage_ready_model_unavailable' : 'deterministic_stage_ready_model_unknown',
+            verification_state: 'degraded',
           };
         }
+        verificationState = boundModelVerification();
       } else {
         if (!role.capability) return { ...item, state: 'unknown', reason_code: 'backend_requirement_undeclared' };
         if (!backendHealth) return { ...item, state: 'unknown', reason_code: 'backend_health_missing' };
-        if (!backendHealth.ok) return { ...item, state: 'unavailable', reason_code: 'bound_backend_unavailable' };
+        if (!backendHealth.ok) return { ...item, state: 'unavailable', reason_code: 'bound_backend_unavailable', verification_state: 'unavailable' };
         const modelFailure = boundModelFailure();
-        if (modelFailure) return { ...item, state: 'unavailable', reason_code: modelFailure };
+        if (modelFailure) return { ...item, state: 'unavailable', reason_code: modelFailure, verification_state: 'unavailable' };
         if (adapterName === 'pi_worker') {
           const pi = options.builtinAdapters?.pi_worker;
           if (pi && !pi.available && !pi.fallback_enabled) {
-            return { ...item, state: 'unavailable', reason_code: 'pi_binary_missing' };
+            return { ...item, state: 'unavailable', reason_code: 'pi_binary_missing', verification_state: 'unavailable' };
           }
           if (pi && !pi.available) {
-            return { ...item, state: 'ready', reason_code: 'degraded_fallback' };
+            return { ...item, state: 'ready', reason_code: 'degraded_fallback', verification_state: 'degraded' };
           }
         }
+        verificationState = boundModelVerification();
       }
 
       const slotSaturated = adapterName === 'tool_worker' ? toolAvailable === 0 : modelAvailable === 0;
       if (slotSaturated && queueState === 'saturated') {
-        return { ...item, state: 'busy', reason_code: 'worker_and_queue_saturated' };
+        return { ...item, state: 'busy', reason_code: 'worker_and_queue_saturated', ...(verificationState ? { verification_state: verificationState } : {}) };
       }
       return {
         ...item,
         state: 'ready',
         reason_code: requiresBackend ? 'bound_backend_ready' : 'no_model_backend_required',
+        ...(verificationState ? { verification_state: verificationState } : {}),
       };
     });
 
@@ -280,6 +343,110 @@ export function buildNodeWorkerHealthProfile(
     : allSlotsSaturated ? 'worker_and_queue_saturated'
     : configured === 0 ? 'no_backend_required' : 'healthy';
 
+  // P29.1: Compute Layer 3 (Worker Ready) summary across bound models & external workers
+  const seenModelKeys = new Set<string>();
+  let verifiedModels = 0;
+  let reachableUnverifiedModels = 0;
+  let unavailableModels = 0;
+  let latestWorkerVerifiedAt: string | null = null;
+  let workerVerificationSource: ReadinessVerificationSource = 'none';
+
+  const considerVerifiedAt = (ts: string | null | undefined, src: ReadinessVerificationSource) => {
+    if (!ts) return;
+    if (!latestWorkerVerifiedAt || Date.parse(ts) > Date.parse(latestWorkerVerifiedAt)) {
+      latestWorkerVerifiedAt = ts;
+      workerVerificationSource = src;
+    }
+  };
+
+  for (const binding of Object.values(options.capabilityBindings)) {
+    if (!binding.backend || !binding.model_id) continue;
+    const key = `${binding.backend}::${binding.model_id}`;
+    if (seenModelKeys.has(key)) continue;
+    seenModelKeys.add(key);
+    const bh = backendByName.get(binding.backend);
+    const snap = modelSnapshotMap.get(key);
+    if (!bh?.ok) {
+      unavailableModels += 1;
+      continue;
+    }
+    if (snap) {
+      if (!snap.enabled || snap.status === 'disabled' || snap.circuit_state === 'open' || snap.verification_state === 'failed') {
+        unavailableModels += 1;
+      } else if (snap.status === 'healthy' && snap.verification_state === 'verified') {
+        verifiedModels += 1;
+        considerVerifiedAt(
+          snap.verified_at ?? snap.last_success_at ?? snap.last_checked_at,
+          snap.verification_source === 'passive_traffic' ? 'passive_traffic' : 'active_probe',
+        );
+      } else {
+        reachableUnverifiedModels += 1;
+      }
+    } else {
+      reachableUnverifiedModels += 1;
+    }
+  }
+
+  // Fallback when no capability bindings have explicit model_id, count configured backends
+  if (seenModelKeys.size === 0 && configured > 0) {
+    reachableUnverifiedModels = ready;
+    unavailableModels = unavailable;
+  }
+
+  let workerLayerState: WorkerInferenceLayerState;
+  let workerLayerReason: string;
+  if (seenModelKeys.size === 0 && configured === 0 && !externalCapacityReady) {
+    workerLayerState = 'not_required';
+    workerLayerReason = 'no_model_backend_required';
+    workerVerificationSource = 'none';
+  } else if (verifiedModels > 0) {
+    workerLayerState = unavailableModels > 0 ? 'degraded' : 'verified';
+    workerLayerReason = unavailableModels > 0 ? 'worker_partially_verified' : 'worker_inference_verified';
+  } else if (externalCapacityReady && unavailableModels === 0 && reachableUnverifiedModels === 0) {
+    workerLayerState = 'verified';
+    workerLayerReason = 'external_worker_ready';
+    workerVerificationSource = 'active_probe';
+    latestWorkerVerifiedAt = sampledAt;
+  } else if (reachableUnverifiedModels > 0) {
+    workerLayerState = 'reachable_unverified';
+    workerLayerReason = 'backend_endpoint_reachable_unverified';
+    workerVerificationSource = 'endpoint_only';
+  } else if (externalCapacityReady) {
+    workerLayerState = 'degraded';
+    workerLayerReason = 'backend_unavailable_external_worker_ready';
+    workerVerificationSource = 'active_probe';
+    latestWorkerVerifiedAt = sampledAt;
+  } else {
+    workerLayerState = 'unavailable';
+    workerLayerReason = 'worker_inference_unavailable';
+    workerVerificationSource = 'none';
+  }
+
+  const readinessLayers: NodeReadinessLayersV1 = {
+    node: {
+      state: 'ready',
+      reason_code: 'control_plane_ready',
+      checked_at: sampledAt,
+    },
+    tool: {
+      state: toolLayerState,
+      reason_code: toolLayerReason,
+      sandbox_provider: toolProbe?.sandbox_provider ?? null,
+      verified_at: toolProbe?.verified_at ?? null,
+      source: toolProbe?.source ?? 'none',
+      latency_ms: toolProbe?.latency_ms ?? null,
+    },
+    worker: {
+      state: workerLayerState,
+      reason_code: workerLayerReason,
+      verified_count: verifiedModels,
+      unverified_count: reachableUnverifiedModels,
+      unavailable_count: unavailableModels,
+      verified_at: latestWorkerVerifiedAt,
+      source: workerVerificationSource,
+    },
+  };
+
   return {
     schema_version: 1,
     sampled_at: sampledAt,
@@ -307,6 +474,7 @@ export function buildNodeWorkerHealthProfile(
       queue: { queued, limit: queueLimit, available: queueAvailable, state: queueState },
     },
     role_readiness: roleReadiness,
+    readiness_layers: readinessLayers,
     ...(options.builtinAdapters?.pi_worker
       ? (() => {
           const pi = options.builtinAdapters.pi_worker!;

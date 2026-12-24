@@ -147,6 +147,11 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
         || (worker['model_id'] !== null && (typeof worker['model_id'] !== 'string' || worker['model_id'].length > 256))
         || (worker['effective_network_policy'] !== null && worker['effective_network_policy'] !== 'local_only' && worker['effective_network_policy'] !== 'allow_egress')
         || typeof worker['requires_backend'] !== 'boolean') return null;
+      const rawVerState = worker['verification_state'];
+      const safeVerState =
+        rawVerState === 'verified' || rawVerState === 'reachable_unverified' || rawVerState === 'degraded' || rawVerState === 'unavailable'
+          ? rawVerState
+          : undefined;
       safeWorkers.push({
         worker_ref: worker['worker_ref'],
         adapter: worker['adapter'] as NodeRoleWorkerReadiness['adapter'],
@@ -157,6 +162,7 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
         model_id: worker['model_id'] as string | null,
         effective_network_policy: worker['effective_network_policy'] as NodeRoleWorkerReadiness['effective_network_policy'],
         requires_backend: worker['requires_backend'],
+        ...(safeVerState ? { verification_state: safeVerState } : {}),
       });
     }
     safeRoles.push({
@@ -238,6 +244,76 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
     }
     safeExternalWorkers = list;
   }
+  let safeReadinessLayers: NodeWorkerHealthProfile['readiness_layers'] | undefined;
+  const rawLayers = value['readiness_layers'];
+  if (rawLayers !== undefined) {
+    if (!isPlainRecord(rawLayers)) return null;
+    const rawNode = rawLayers['node'];
+    const rawTool = rawLayers['tool'];
+    const rawWorker = rawLayers['worker'];
+    const VALID_SOURCES = new Set(['active_probe', 'passive_traffic', 'endpoint_only', 'none']);
+    const isIsoOrNull = (v: unknown): v is string | null =>
+      v === null || (typeof v === 'string' && Number.isFinite(Date.parse(v)));
+    if (
+      !isPlainRecord(rawNode) ||
+      !['ready', 'degraded', 'offline', 'incompatible', 'disabled'].includes(String(rawNode['state'])) ||
+      !isSafeReasonCode(rawNode['reason_code']) ||
+      typeof rawNode['checked_at'] !== 'string' ||
+      !Number.isFinite(Date.parse(rawNode['checked_at']))
+    ) {
+      return null;
+    }
+    if (
+      !isPlainRecord(rawTool) ||
+      !['verified', 'degraded', 'unavailable', 'busy', 'unknown'].includes(String(rawTool['state'])) ||
+      !isSafeReasonCode(rawTool['reason_code']) ||
+      (rawTool['sandbox_provider'] !== null && (typeof rawTool['sandbox_provider'] !== 'string' || rawTool['sandbox_provider'].length > 64)) ||
+      !isIsoOrNull(rawTool['verified_at']) ||
+      !VALID_SOURCES.has(String(rawTool['source'])) ||
+      (rawTool['latency_ms'] !== null && (typeof rawTool['latency_ms'] !== 'number' || !Number.isFinite(rawTool['latency_ms']) || rawTool['latency_ms'] < 0))
+    ) {
+      return null;
+    }
+    const verifiedCount = isPlainRecord(rawWorker) ? readCount(rawWorker['verified_count']) : null;
+    const unverifiedCount = isPlainRecord(rawWorker) ? readCount(rawWorker['unverified_count']) : null;
+    const unavailableCount = isPlainRecord(rawWorker) ? readCount(rawWorker['unavailable_count']) : null;
+    if (
+      !isPlainRecord(rawWorker) ||
+      !['verified', 'reachable_unverified', 'degraded', 'unavailable', 'not_required'].includes(String(rawWorker['state'])) ||
+      !isSafeReasonCode(rawWorker['reason_code']) ||
+      verifiedCount === null ||
+      unverifiedCount === null ||
+      unavailableCount === null ||
+      !isIsoOrNull(rawWorker['verified_at']) ||
+      !VALID_SOURCES.has(String(rawWorker['source']))
+    ) {
+      return null;
+    }
+    safeReadinessLayers = {
+      node: {
+        state: rawNode['state'] as NonNullable<NodeWorkerHealthProfile['readiness_layers']>['node']['state'],
+        reason_code: rawNode['reason_code'],
+        checked_at: rawNode['checked_at'],
+      },
+      tool: {
+        state: rawTool['state'] as NonNullable<NodeWorkerHealthProfile['readiness_layers']>['tool']['state'],
+        reason_code: rawTool['reason_code'],
+        sandbox_provider: rawTool['sandbox_provider'] as string | null,
+        verified_at: rawTool['verified_at'] as string | null,
+        source: rawTool['source'] as NonNullable<NodeWorkerHealthProfile['readiness_layers']>['tool']['source'],
+        latency_ms: rawTool['latency_ms'] as number | null,
+      },
+      worker: {
+        state: rawWorker['state'] as NonNullable<NodeWorkerHealthProfile['readiness_layers']>['worker']['state'],
+        reason_code: rawWorker['reason_code'],
+        verified_count: verifiedCount,
+        unverified_count: unverifiedCount,
+        unavailable_count: unavailableCount,
+        verified_at: rawWorker['verified_at'] as string | null,
+        source: rawWorker['source'] as NonNullable<NodeWorkerHealthProfile['readiness_layers']>['worker']['source'],
+      },
+    };
+  }
   return {
     schema_version: 1,
     sampled_at: sampledAt,
@@ -257,6 +333,7 @@ function sanitizeNodeWorkerHealthProfile(value: unknown): NodeWorkerHealthProfil
     role_readiness: safeRoles,
     ...(safeBuiltinAdapters ? { builtin_adapters: safeBuiltinAdapters } : {}),
     ...(safeExternalWorkers ? { external_workers: safeExternalWorkers } : {}),
+    ...(safeReadinessLayers ? { readiness_layers: safeReadinessLayers } : {}),
   };
 }
 
@@ -691,11 +768,13 @@ function evaluateRoleWorkerReadiness(
   role: RoleDefinition,
   preference?: RoleWorkerRoutePreference,
   legacyBackendReady?: boolean,
+  minWorkerVerification?: 'verified' | 'any',
 ) {
-  return evaluateRoleWorkerCandidate({ profile, role, preference, legacyBackendReady });
+  return evaluateRoleWorkerCandidate({ profile, role, preference, legacyBackendReady, minWorkerVerification });
 }
 
 export const LOCAL_MODEL_WORKER_SCORE_BONUS = 20;
+export const VERIFIED_WORKER_SCORE_BONUS = 25;
 
 function localModelWorkerBonus(
   profile: NodeWorkerHealthProfile | null | undefined,
@@ -708,6 +787,23 @@ function localModelWorkerBonus(
   return worker?.requires_backend && worker.effective_network_policy === 'local_only'
     ? LOCAL_MODEL_WORKER_SCORE_BONUS
     : 0;
+}
+
+function workerVerificationBonus(
+  profile: NodeWorkerHealthProfile | null | undefined,
+  selectedWorker: SelectedRoleWorker | undefined,
+  isTool: boolean,
+): number {
+  if (selectedWorker?.verificationState === 'verified') {
+    return VERIFIED_WORKER_SCORE_BONUS;
+  }
+  if (isTool && profile?.readiness_layers?.tool.state === 'verified') {
+    return VERIFIED_WORKER_SCORE_BONUS;
+  }
+  if (!isTool && profile?.readiness_layers?.worker.state === 'verified') {
+    return VERIFIED_WORKER_SCORE_BONUS;
+  }
+  return 0;
 }
 
 function routeEvidenceState(sampledAt: string | undefined): NodeWorkerRouteCandidateEvidence['evidenceState'] {
@@ -1784,6 +1880,8 @@ export class NodeFederationManager {
     resourceRequirements?: ResourceSchedulingRequirements | null;
     virtualLoadByNode?: ReadonlyMap<string, NodeVirtualLoadDelta>;
     workerPreference?: RoleWorkerRoutePreference;
+    /** P29.4: Optional strict gate requiring verified inference/tool readiness. */
+    minWorkerVerification?: 'verified' | 'any';
   }): Promise<{
     target: 'local' | string | null;
     reason: string;
@@ -1823,11 +1921,14 @@ export class NodeFederationManager {
       role,
       params.workerPreference,
       localStats.backendsOk,
+      params.minWorkerVerification,
     );
+    const localToolLayerUnavailable =
+      isTool && localStats.workerHealth?.readiness_layers?.tool.state === 'unavailable';
     const localEvidenceState = routeEvidenceState(localStats.workerHealth?.sampled_at);
     const localWorkerEvidenceStale = localStats.workerHealth != null && localEvidenceState === 'stale';
-    const localBackendReady = localRoleReadiness.state === 'ready'
-      || (localRoleReadiness.state === 'unknown' && (isTool || localStats.backendsOk));
+    const localBackendReady = !localToolLayerUnavailable && (localRoleReadiness.state === 'ready'
+      || (localRoleReadiness.state === 'unknown' && (isTool || localStats.backendsOk)));
     const localCanRun = localBackendReady && !localWorkerEvidenceStale && localStats.pressureLevel !== 'critical';
     const localEligible = localCanRun && localStorage.eligible && localResource.eligible;
     const localScore = localEligible
@@ -1837,7 +1938,8 @@ export class NodeFederationManager {
         10 +
         localStorage.scoreAdjustment +
         localResource.scoreAdjustment +
-        localModelWorkerBonus(localStats.workerHealth, localRoleReadiness.selectedWorker)
+        localModelWorkerBonus(localStats.workerHealth, localRoleReadiness.selectedWorker) +
+        workerVerificationBonus(localStats.workerHealth, localRoleReadiness.selectedWorker, isTool)
       : -1000;
 
     const probes = await this.probeAllNodes({ enabledOnly: true });
@@ -1922,11 +2024,16 @@ export class NodeFederationManager {
           reject('health_telemetry_stale', 'stale');
           continue;
         }
+        if (isTool && info.worker_health.readiness_layers?.tool.state === 'unavailable') {
+          reject(info.worker_health.readiness_layers.tool.reason_code);
+          continue;
+        }
         const roleReadiness = evaluateRoleWorkerReadiness(
           info.worker_health,
           role,
           params.workerPreference,
           info.backends_ok,
+          params.minWorkerVerification,
         );
         if (roleReadiness.state === 'not_ready') {
           selectedWorker = roleReadiness.selectedWorker;
@@ -1975,7 +2082,8 @@ export class NodeFederationManager {
         p.node.priority * 2 +
         storage.scoreAdjustment +
         resource.scoreAdjustment +
-        localModelWorkerBonus(info.worker_health, selectedWorker);
+        localModelWorkerBonus(info.worker_health, selectedWorker) +
+        workerVerificationBonus(info.worker_health, selectedWorker, isTool);
       candidateEvidence.push({
         nodeId: p.node.id,
         eligible: true,

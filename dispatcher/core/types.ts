@@ -117,6 +117,37 @@ export type ModelProbeStatus =
   | 'disabled'
   | 'untested';
 
+export type ReadinessVerificationSource = 'active_probe' | 'passive_traffic' | 'endpoint_only' | 'none';
+export type ModelVerificationState = 'verified' | 'unverified' | 'failed';
+export type NodeControlLayerState = 'ready' | 'degraded' | 'offline' | 'incompatible' | 'disabled';
+export type ToolReadinessLayerState = 'verified' | 'degraded' | 'unavailable' | 'busy' | 'unknown';
+export type WorkerInferenceLayerState = 'verified' | 'reachable_unverified' | 'degraded' | 'unavailable' | 'not_required';
+
+export interface NodeReadinessLayersV1 {
+  node: {
+    state: NodeControlLayerState;
+    reason_code: string;
+    checked_at: string;
+  };
+  tool: {
+    state: ToolReadinessLayerState;
+    reason_code: string;
+    sandbox_provider: string | null;
+    verified_at: string | null;
+    source: ReadinessVerificationSource;
+    latency_ms: number | null;
+  };
+  worker: {
+    state: WorkerInferenceLayerState;
+    reason_code: string;
+    verified_count: number;
+    unverified_count: number;
+    unavailable_count: number;
+    verified_at: string | null;
+    source: ReadinessVerificationSource;
+  };
+}
+
 export interface ModelHealthSnapshot {
   backend: string;
   model_id: string;
@@ -130,6 +161,12 @@ export interface ModelHealthSnapshot {
   cooldown_until: string | null;
   circuit_state: 'closed' | 'open' | 'half_open';
   error: string | null;
+  /** P29.3: Timestamp of last inference output verified via active nonce probe or passive real traffic. */
+  verified_at?: string | null;
+  /** P29.3: How inference verification was established. */
+  verification_source?: 'active_probe' | 'passive_traffic' | 'none';
+  /** P29.3: Explicit model inference verification state. */
+  verification_state?: ModelVerificationState;
 }
 
 export interface KeyHealthSnapshot {
@@ -424,6 +461,8 @@ export interface NodeRoleWorkerReadiness {
   model_id: string | null;
   effective_network_policy: McpNetworkPolicy | null;
   requires_backend: boolean;
+  /** P29.1: Execution/inference verification level for ranking verified workers over unverified endpoints. */
+  verification_state?: 'verified' | 'reachable_unverified' | 'degraded' | 'unavailable';
 }
 
 export interface ExternalWorkerAuthCheckConfig {
@@ -885,6 +924,8 @@ export interface NodeWorkerHealthProfile {
     auth_hint?: string;
     use_node_backend_proxy?: boolean;
   }>;
+  /** P29.1: Explicit three-tier health readiness summary (Node Ready / Tool Ready / Worker Ready). */
+  readiness_layers?: NodeReadinessLayersV1;
 }
 
 export interface NodeDeploymentRuntimeInfo {

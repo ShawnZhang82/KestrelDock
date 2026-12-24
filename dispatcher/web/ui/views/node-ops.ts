@@ -324,12 +324,27 @@ export function renderNodeControlPlaneClientScript(): string {
           return;
         }
         const grid = kdkEl('div', { class: 'cp-grid-2' });
+        const layerBadge = (prefix, layerState, zhMap, enMap) => {
+          const cls = layerState === 'ready' || layerState === 'verified' || layerState === 'not_required'
+            ? 'ok'
+            : (layerState === 'reachable_unverified' || layerState === 'degraded' || layerState === 'busy' || layerState === 'unknown' ? 'warn' : 'err');
+          const label = (zh ? zhMap[layerState] : enMap[layerState]) || layerState || 'unknown';
+          return kdkEl('span', { class: 'badge ' + cls }, prefix + ': ' + label);
+        };
         for (const n of nodes) {
+          const rl = n.readiness_layers;
           grid.appendChild(kdkEl('div', { class: 'cp-card' },
             kdkEl('div', { class: 'cp-card-title' },
               kdkEl('span', {}, n.id + (n.edition ? ' [' + n.edition + ']' : '')),
               kdkEl('span', { class: 'badge ' + (n.online ? 'ok' : 'err') }, n.online ? (zh ? '在线' : 'online') : (zh ? '离线' : 'offline')),
             ),
+            rl
+              ? kdkEl('div', { class: 'cp-actions', style: 'margin:6px 0 8px;gap:6px;flex-wrap:wrap;' },
+                  layerBadge('Node', rl.node && rl.node.state, { ready: '就绪', degraded: '降级', offline: '离线', incompatible: '不兼容', disabled: '禁用' }, { ready: 'Ready', degraded: 'Degraded', offline: 'Offline', incompatible: 'Incompatible', disabled: 'Disabled' }),
+                  layerBadge('Tool', rl.tool && rl.tool.state, { verified: '已验活', degraded: '降级', busy: '繁忙', unavailable: '不可用', unknown: '未测' }, { verified: 'Verified', degraded: 'Degraded', busy: 'Busy', unavailable: 'Unavailable', unknown: 'Untested' }),
+                  layerBadge('Worker', rl.worker && rl.worker.state, { verified: '推理已验真', reachable_unverified: '仅连通未验真', degraded: '部分可用', unavailable: '不可用', not_required: '无需模型' }, { verified: 'Verified', reachable_unverified: 'Unverified', degraded: 'Degraded', unavailable: 'Unavailable', not_required: 'Not Required' }),
+                )
+              : null,
             kdkEl('dl', { class: 'cp-kv' },
               kdkEl('dt', {}, zh ? '版本' : 'Version'), kdkEl('dd', {}, n.version || (zh ? '未知' : 'unknown')),
               kdkEl('dt', {}, zh ? '延迟' : 'Latency'), kdkEl('dd', {}, n.latency_ms !== null && n.latency_ms !== undefined ? (n.latency_ms + ' ms') : '-'),
