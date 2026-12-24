@@ -357,8 +357,9 @@ describe('P26.8 managed installer, Watchdog launcher, service helper & build-inf
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-p268-svc-'));
     try {
       const installRoot = path.join(tmp, 'managed-root');
+      const hostHome = path.join(tmp, 'home');
       const xdgConfig = path.join(tmp, 'xdg-config');
-      const env = { ...process.env, XDG_CONFIG_HOME: xdgConfig };
+      const env = { ...process.env, HOME: hostHome, XDG_CONFIG_HOME: xdgConfig };
 
       // 1. Dry-run install
       const dryInstall = spawnSync(
@@ -384,10 +385,15 @@ describe('P26.8 managed installer, Watchdog launcher, service helper & build-inf
       assert.notEqual(badAction.status, 0);
 
       // 4. Refuse silent overwrite of SSH symlink-managed unit referencing /current
-      const userUnitDir = path.join(xdgConfig, 'systemd', 'user');
+      const userUnitDir = process.platform === 'darwin'
+        ? path.join(hostHome, 'Library', 'LaunchAgents')
+        : path.join(xdgConfig, 'systemd', 'user');
+      const unitPath = process.platform === 'darwin'
+        ? path.join(userUnitDir, 'com.kestreldock.serve.plist')
+        : path.join(userUnitDir, 'kdk-serve.service');
       fs.mkdirSync(userUnitDir, { recursive: true });
       fs.writeFileSync(
-        path.join(userUnitDir, 'kdk-serve.service'),
+        unitPath,
         '[Service]\nExecStart=/usr/bin/node /opt/kestreldock/current/dist/dispatcher/cli/index.js serve\n',
       );
       const guardRes = spawnSync(

@@ -254,7 +254,7 @@ build_serve_args() {
   [[ -n "$NODE_ID" ]] && SERVE_ARGS+=("--node-id" "$NODE_ID")
   [[ -n "$PROFILE" ]] && SERVE_ARGS+=("--profile" "$PROFILE")
   local ws
-  for ws in "${ALLOW_WORKSPACES[@]}"; do
+  for ws in ${ALLOW_WORKSPACES[@]+"${ALLOW_WORKSPACES[@]}"}; do
     [[ -n "$ws" ]] && SERVE_ARGS+=("--allow-workspace" "$ws")
   done
 }
@@ -348,10 +348,10 @@ select_launch_release() {
     process.stdout.write(ptr.active + "\n");
   ' "\$INSTALL_ROOT"
 }
-SERVE_ARGS=("\$@")
-if [[ \${#SERVE_ARGS[@]} -gt 0 && "\${SERVE_ARGS[0]}" == "serve" ]]; then
-  SERVE_ARGS=("\${SERVE_ARGS[@]:1}")
+if [[ "\$#" -gt 0 && "\$1" == "serve" ]]; then
+  shift
 fi
+SERVE_ARGS=("\$@")
 RAPID_FAILURES=0
 while [[ "\$STOP_REQUESTED" -eq 0 && ! -f "\$STOP_FLAG" ]]; do
   TARGET_RELEASE="\$(select_launch_release)" || exit 1
@@ -362,7 +362,7 @@ while [[ "\$STOP_REQUESTED" -eq 0 && ! -f "\$STOP_FLAG" ]]; do
     cd "\$TARGET_DIR"
     export KDK_INSTALL_ROOT="\$INSTALL_ROOT"
     export KDK_RELEASE_DIR="\$TARGET_RELEASE"
-    exec "\$NODE_BIN" "\$TARGET_CLI" serve "\${SERVE_ARGS[@]}"
+    exec "\$NODE_BIN" "\$TARGET_CLI" serve \${SERVE_ARGS[@]+"\${SERVE_ARGS[@]}"}
   ) &
   CHILD_PID="\$!"
   set +e

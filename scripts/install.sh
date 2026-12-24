@@ -689,10 +689,10 @@ select_launch_release() {
   ' "\$INSTALL_ROOT"
 }
 
-SERVE_ARGS=("\$@")
-if [[ \${#SERVE_ARGS[@]} -gt 0 && "\${SERVE_ARGS[0]}" == "serve" ]]; then
-  SERVE_ARGS=("\${SERVE_ARGS[@]:1}")
+if [[ "\$#" -gt 0 && "\$1" == "serve" ]]; then
+  shift
 fi
+SERVE_ARGS=("\$@")
 
 RAPID_FAILURES=0
 while [[ "\$STOP_REQUESTED" -eq 0 && ! -f "\$STOP_FLAG" ]]; do
@@ -708,7 +708,7 @@ while [[ "\$STOP_REQUESTED" -eq 0 && ! -f "\$STOP_FLAG" ]]; do
     cd "\$TARGET_DIR"
     export KDK_INSTALL_ROOT="\$INSTALL_ROOT"
     export KDK_RELEASE_DIR="\$TARGET_RELEASE"
-    exec "\$NODE_BIN" "\$TARGET_CLI" serve "\${SERVE_ARGS[@]}"
+    exec "\$NODE_BIN" "\$TARGET_CLI" serve \${SERVE_ARGS[@]+"\${SERVE_ARGS[@]}"}
   ) &
   CHILD_PID="\$!"
   set +e
@@ -952,7 +952,7 @@ install_managed_service_if_requested() {
   [[ -n "$SERVICE_PROFILE" ]] && svc_args+=("--profile" "$SERVICE_PROFILE")
   [[ "$SERVICE_SYSTEM" -eq 1 ]] && svc_args+=("--system")
   local ws
-  for ws in "${SERVICE_ALLOW_WORKSPACES[@]}"; do
+  for ws in ${SERVICE_ALLOW_WORKSPACES[@]+"${SERVICE_ALLOW_WORKSPACES[@]}"}; do
     svc_args+=("--allow-workspace" "$ws")
   done
 
