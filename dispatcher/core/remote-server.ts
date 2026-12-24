@@ -32,6 +32,7 @@ import {
 } from './release-pointer.js';
 import {
   AgentDeploymentHandler,
+  DEFAULT_ALLOWED_DEPLOYMENT_DOWNLOAD_HOSTS,
   type AgentDeploymentHandlerOptions,
 } from './agent-deployment-handler.js';
 import {
@@ -937,10 +938,16 @@ export class KestrelDockRemoteServer {
       ? getDefaultEditionProfile(options.edition)
       : getRuntimeEditionProfile();
     this.onRestartRequested = options.onRestartRequested;
+    const configuredDownloadHosts = (process.env['KDK_RELEASE_DOWNLOAD_HOSTS'] ?? '')
+      .split(',').map((host) => host.trim().toLowerCase()).filter(Boolean);
     this.deploymentHandler = new AgentDeploymentHandler({
       nodeId: this.nodeId,
       currentVersion: KESTRELDOCK_VERSION,
       currentCommit: getBuildGitCommit() ?? 'unknown',
+      allowedDownloadHosts: new Set([
+        ...DEFAULT_ALLOWED_DEPLOYMENT_DOWNLOAD_HOSTS,
+        ...configuredDownloadHosts,
+      ]),
       ...options.deployment,
       scheduleRestart: (meta) => {
         this.scheduleGracefulRestart('deployment_agent', meta.reason, meta.delayMs ?? 500);

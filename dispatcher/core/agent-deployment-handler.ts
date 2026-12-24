@@ -14,6 +14,7 @@ import {
   stagePendingRelease,
   writeReleasePointerAtomic,
 } from './release-pointer.js';
+import { isLoopbackOrTailscaleHostname } from './release-download-grant.js';
 import type { NodeDeploymentRuntimeInfo } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -527,7 +528,10 @@ export class AgentDeploymentHandler {
       } catch {
         return { ok: false, statusCode: 400, detailCode: 'invalid_artifact_url', message: 'Invalid artifact URL.' };
       }
-      if (parsedUrl.protocol !== 'https:' || !this.allowedDownloadHosts.has(parsedUrl.hostname)) {
+      const allowedHost = this.allowedDownloadHosts.has(parsedUrl.hostname);
+      const allowedPrivateHttp = parsedUrl.protocol === 'http:'
+        && allowedHost && isLoopbackOrTailscaleHostname(parsedUrl.hostname);
+      if ((!allowedHost || (parsedUrl.protocol !== 'https:' && !allowedPrivateHttp))) {
         return {
           ok: false,
           statusCode: 403,
@@ -535,16 +539,28 @@ export class AgentDeploymentHandler {
           message: `Artifact download origin '${parsedUrl.origin}' is not allowlisted.`,
         };
       }
+      const customHubHost = !DEFAULT_ALLOWED_DEPLOYMENT_DOWNLOAD_HOSTS.has(parsedUrl.hostname);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), DEFAULT_DOWNLOAD_TIMEOUT_MS);
       try {
         const res = await this.fetchImpl(parsedUrl.toString(), {
           signal: controller.signal,
-          redirect: 'follow',
+          redirect: customHubHost ? 'manual' : 'follow',
         });
+        if (customHubHost && res.status >= 300 && res.status < 400) {
+          return {
+            ok: false,
+            statusCode: 403,
+            detailCode: 'artifact_redirect_disallowed',
+            message: 'Hub Release cache downloads must not redirect.',
+          };
+        }
         if (res.url) {
           const finalUrl = new URL(res.url);
-          if (finalUrl.protocol !== 'https:' || !this.allowedDownloadHosts.has(finalUrl.hostname)) {
+          const finalHostAllowed = this.allowedDownloadHosts.has(finalUrl.hostname);
+          const finalPrivateHttp = finalUrl.protocol === 'http:'
+            && finalHostAllowed && isLoopbackOrTailscaleHostname(finalUrl.hostname);
+          if (!finalHostAllowed || (finalUrl.protocol !== 'https:' && !finalPrivateHttp)) {
             return {
               ok: false,
               statusCode: 403,
