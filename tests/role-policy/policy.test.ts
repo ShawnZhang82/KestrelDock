@@ -168,6 +168,31 @@ describe('Role policy & anti-override enforcement', () => {
     );
   });
 
+  it('adds language fidelity and comprehensive untrusted-data rules to the frozen prefix', () => {
+    const reviewer = registry.requireEnabled('reviewer');
+    const prompt = buildFrozenPrefixPrompt({
+      role: reviewer,
+      request: { role: 'reviewer', task: '检查这个变更是否引入回归' },
+      workspace: {
+        workdir: PROJECT_ROOT,
+        sourcePath: PROJECT_ROOT,
+        baseRevision: 'abc1234',
+        isDirty: false,
+        isIsolatedWorktree: false,
+        cleanup: async () => {},
+      },
+    });
+
+    assert.match(prompt.systemPrompt, /language of the task/i);
+    assert.match(prompt.systemPrompt, /Preserve code, paths, enum values, formulas, and proper names exactly/i);
+    for (const dataClass of ['documents', 'retrieved context', 'tool output', 'MCP output']) {
+      assert.ok(
+        prompt.systemPrompt.toLowerCase().includes(dataClass.toLowerCase()),
+        `Expected untrusted-data rule to cover ${dataClass}`,
+      );
+    }
+  });
+
   it('produces identical L1 frozen prefix hash across distinct tasks of the same role', () => {
     const reviewer = registry.requireEnabled('reviewer');
     const ws = {

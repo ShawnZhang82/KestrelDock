@@ -307,6 +307,9 @@ export class ResultSchemaValidator {
       '- Output ONLY raw JSON with no markdown fences and no commentary.',
       '- Do not invent facts, file paths, or findings not present in the report.',
       '- Strictly respect required fields, enum values, types, and additionalProperties: false.',
+      ...(schema['title'] === 'UIInspectorResult' ? [
+        '- Preserve each source image path at the start of its issue description and detected_text entry. Combine separate Image and Issue/Text fields when present, and never strip an existing path prefix.',
+      ] : []),
     ].join('\n');
 
     let userPrompt = [
