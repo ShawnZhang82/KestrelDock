@@ -1,6 +1,6 @@
 # 多节点联邦与远程网关
 
-[English](./MULTI_NODE_FEDERATION.md) | [简体中文](./MULTI_NODE_FEDERATION.zh-CN.md) · [← 文档目录](./README.md)
+[English](./multi-node-federation.md) | [简体中文](./multi-node-federation.zh-CN.md) · [← 文档目录](../README.md)
 
 KestrelDock 使用一个 Hub 作为客户端接入的控制面，并可将其他机器注册为算力节点。常见生产部署方式是仅通过 HTTPS 隧道暴露 Hub，Worker 节点则通过私有网络与 Hub 通信。
 
@@ -36,7 +36,7 @@ Hub 可以使用轻量级主机。模型驱动执行取决于所选算力节点�
 
 使用 Cloudflare Tunnel 时，将公网主机名配置为转发到本地网关的 HTTP 流量。不要通过同一公网主机名暴露管理看板。私有部署可以使用 Tailscale Serve 或私有反向代理，无需开放公网入站端口。
 
-完整生产部署步骤（包括服务安装和端点检查）见 [Cloudflare Tunnel 与 Tailscale 部署指南](./CLOUDFLARE_TAILSCALE_HUB.md)。
+完整生产部署步骤（包括服务安装和端点检查）见 [Cloudflare Tunnel 与 Tailscale 部署指南](./cloudflare-tailscale-hub.md)。
 
 ## 4. 启动算力节点
 
@@ -126,7 +126,7 @@ KestrelDock 还会对联邦调用执行信任域检查和环路保护。private_
 
 对于无法访问 GitHub 的节点，在 Hub 上设置 `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` 为节点可访问的 Tailscale 来源，并在每个节点上设置 `KDK_RELEASE_DOWNLOAD_HOSTS` 包含该 Hub 主机。Hub 随后通过短时、按节点绑定的 HMAC URL 提供已校验的 Release 缓存。节点仍校验 SHA-256，DeploymentCore 继续执行 commit、健康检查、fail-stop 和回滚检查。
 
-必须使用明确获批的内网监听地址，并保持主机密钥校验。尚未支持 Hub 来源的旧节点需要先进行一次经过身份验证的带外引导。具体升级和引导流程见[系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)，准确来源、HTTP、TTL 和重定向限制见[配置说明](./CONFIGURATION.zh-CN.md)。
+必须使用明确获批的内网监听地址，并保持主机密钥校验。尚未支持 Hub 来源的旧节点需要先进行一次经过身份验证的带外引导。具体升级和引导流程见[系统升级与发布管理](./upgrade-management.zh-CN.md)，准确来源、HTTP、TTL 和重定向限制见[配置说明](./configuration.zh-CN.md)。
 
 ## 8. 事件读取与网络中断
 
@@ -148,9 +148,9 @@ KestrelDock 还会对联邦调用执行信任域检查和环路保护。private_
 
 ## 相关指南
 
-- [快速开始](./GETTING_STARTED.zh-CN.md)
-- [CLI 命令参考](./CLI_REFERENCE.zh-CN.md)
-- [配置说明](./CONFIGURATION.zh-CN.md)
-- [系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)
-- [系统架构](./ARCHITECTURE.md)
-- [Cloudflare Tunnel 与 Tailscale 部署](./CLOUDFLARE_TAILSCALE_HUB.md)
+- [快速开始](./getting-started.zh-CN.md)
+- [CLI 命令参考](./cli-reference.zh-CN.md)
+- [配置说明](./configuration.zh-CN.md)
+- [系统升级与发布管理](./upgrade-management.zh-CN.md)
+- [系统架构](../dev/architecture.md)
+- [Cloudflare Tunnel 与 Tailscale 部署](./cloudflare-tailscale-hub.md)

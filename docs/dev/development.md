@@ -1,6 +1,6 @@
 # Development and Release Guide
 
-[English](./DEVELOPMENT.md) | [简体中文](./DEVELOPMENT.zh-CN.md) · [← Documentation Map](./README.md)
+[English](./development.md) | [简体中文](./development.zh-CN.md) · [← Documentation Map](../README.md)
 
 This guide covers the local development workflow, quality checks, Git hooks, and maintainer-only delivery commands. It does not create or publish a release by itself.
 
@@ -116,9 +116,9 @@ These are deployment/maintainer workflows. Follow the deployment guide and verif
 
 ## Related Guides
 
-- [Getting Started](./GETTING_STARTED.md)
-- [CLI Reference](./CLI_REFERENCE.md)
-- [Configuration](./CONFIGURATION.md)
-- [Multi-Node Federation](./MULTI_NODE_FEDERATION.md)
-- [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md)
-- [Architecture](./ARCHITECTURE.md)
+- [Getting Started](../user/getting-started.md)
+- [CLI Reference](../user/cli-reference.md)
+- [Configuration](../user/configuration.md)
+- [Multi-Node Federation](../user/multi-node-federation.md)
+- [Upgrade and Release Management](../user/upgrade-management.md)
+- [Architecture](./architecture.md)

@@ -1,6 +1,6 @@
 # CLI Reference
 
-[English](./CLI_REFERENCE.md) | [简体中文](./CLI_REFERENCE.zh-CN.md) · [← Documentation Map](./README.md)
+[English](./cli-reference.md) | [简体中文](./cli-reference.zh-CN.md) · [← Documentation Map](../README.md)
 
 This guide groups the KestrelDock command line into service, role, node, data, project, task, and review workflows. Both command aliases, kdk and kestreldock, invoke the same CLI.
 
@@ -44,7 +44,7 @@ Role packs define the task prompt, skills, tool permissions, execution policy, a
 
 A node registration may also require a deployment-specific node credential. Supply it through the secure runtime mechanism configured for that deployment; do not paste credentials into shell history or documentation. Run kdk node --help for the exact parameters supported by the installed version.
 
-Use pairing codes for interactive onboarding and registered OAuth clients for persistent client identities. Network exposure and credential handling are described in the [multi-node gateway guide](./CLOUDFLARE_TAILSCALE_HUB.md).
+Use pairing codes for interactive onboarding and registered OAuth clients for persistent client identities. Network exposure and credential handling are described in the [multi-node gateway guide](./cloudflare-tailscale-hub.md).
 
 ### Fleet release and recovery commands
 
@@ -56,7 +56,7 @@ Use pairing codes for interactive onboarding and registered OAuth clients for pe
 | kdk fleet sync --target <id> --tag vX.Y.Z --apply | Apply a reviewed node rollout through DeploymentCore. |
 | kdk fleet sync --target <id> --tag vX.Y.Z --force | Include an explicit same-version or downgrade recovery in the plan; use only after review. |
 
-`fleet sync` upgrades nodes, not the Hub itself. Start with a canary and verify version, commit, managed runtime, and previous Release before continuing. See [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md) for Hub-cache configuration, offline bootstrap, and recovery procedures.
+`fleet sync` upgrades nodes, not the Hub itself. Start with a canary and verify version, commit, managed runtime, and previous Release before continuing. See [Upgrade and Release Management](./upgrade-management.md) for Hub-cache configuration, offline bootstrap, and recovery procedures.
 
 ## 4. Local Tools, Assets, and Retention
 
@@ -90,7 +90,7 @@ Fleet retention commands are separate subcommands:
 - kdk retention fleet policy set <node-id> ...
 - kdk retention fleet policy clear <node-id>
 
-Review a retention plan before applying destructive cleanup. Use asset verification when diagnosing missing or corrupted task outputs. See [Data Assets](./DATA_ASSETS.md) for artifact and asset details.
+Review a retention plan before applying destructive cleanup. Use asset verification when diagnosing missing or corrupted task outputs. See [Data Assets](../dev/observability-assets-and-lifecycle.md) for artifact and asset details.
 
 ## 5. Projects
 
@@ -150,10 +150,10 @@ Supported client targets include antigravity, gemini, claude, cursor, kimi, kimi
 
 ## Related Guides
 
-- [Getting Started](./GETTING_STARTED.md)
-- [Configuration](./CONFIGURATION.md)
-- [Multi-Node Federation](./MULTI_NODE_FEDERATION.md)
-- [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md)
-- [Architecture](./ARCHITECTURE.md)
-- [Agent Workflows](./AGENT_WORKFLOWS.md)
-- [Agent Registry](./AGENT_REGISTRY.md)
+- [Getting Started](./getting-started.md)
+- [Configuration](./configuration.md)
+- [Multi-Node Federation](./multi-node-federation.md)
+- [Upgrade and Release Management](./upgrade-management.md)
+- [Architecture](../dev/architecture.md)
+- [Agent Workflows](../dev/workflow-platform-design.md)
+- [Agent Registry](../dev/agent-runtime-and-registry.md)

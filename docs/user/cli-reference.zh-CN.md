@@ -1,6 +1,6 @@
 # CLI 命令参考
 
-[English](./CLI_REFERENCE.md) | [简体中文](./CLI_REFERENCE.zh-CN.md) · [← 文档目录](./README.md)
+[English](./cli-reference.md) | [简体中文](./cli-reference.zh-CN.md) · [← 文档目录](../README.md)
 
 本指南按服务、角色、节点、数据、项目、任务和代码审查等功能整理 KestrelDock 命令。kdk 与 kestreldock 是同一 CLI 的两个命令别名。
 
@@ -44,7 +44,7 @@ Role Pack 定义任务提示词、技能、工具权限、执行策略和预期�
 
 注册远程节点时，目标部署可能还要求节点凭据。请通过部署所配置的安全运行时机制提供，不要把凭据粘贴进 shell 历史或文档。要查看当前版本支持的完整参数，请执行 kdk node --help。
 
-交互式接入可使用配对码；需要长期客户端身份时，可创建 OAuth 客户端。网络暴露与凭据管理细节见 [多节点网关指南](./CLOUDFLARE_TAILSCALE_HUB.md)。
+交互式接入可使用配对码；需要长期客户端身份时，可创建 OAuth 客户端。网络暴露与凭据管理细节见 [多节点网关指南](./cloudflare-tailscale-hub.md)。
 
 ### 集群 Release 与恢复命令
 
@@ -56,7 +56,7 @@ Role Pack 定义任务提示词、技能、工具权限、执行策略和预期�
 | kdk fleet sync --target <id> --tag vX.Y.Z --apply | 通过 DeploymentCore 执行经过审查的节点发布。 |
 | kdk fleet sync --target <id> --tag vX.Y.Z --force | 将显式同版本或降级恢复纳入计划，仅在审查后使用。 |
 
-`fleet sync` 用于节点升级，不会升级 Hub 自身。先执行 canary，确认版本、提交号、托管运行时和 previous Release 后再继续。Hub 缓存配置、离线引导和恢复流程见[系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)。
+`fleet sync` 用于节点升级，不会升级 Hub 自身。先执行 canary，确认版本、提交号、托管运行时和 previous Release 后再继续。Hub 缓存配置、离线引导和恢复流程见[系统升级与发布管理](./upgrade-management.zh-CN.md)。
 
 ## 4. 本地工具、资产与保留策略
 
@@ -90,7 +90,7 @@ Role Pack 定义任务提示词、技能、工具权限、执行策略和预期�
 - kdk retention fleet policy set <node-id> ...
 - kdk retention fleet policy clear <node-id>
 
-执行清理前先检查保留计划。排查任务输出缺失或损坏时，可先运行资产校验。资产与工件的更多说明见 [数据资产指南](./DATA_ASSETS.md)。
+执行清理前先检查保留计划。排查任务输出缺失或损坏时，可先运行资产校验。资产与工件的更多说明见 [数据资产指南](../dev/observability-assets-and-lifecycle.md)。
 
 ## 5. 项目管理
 
@@ -150,10 +150,10 @@ Writer 的代码改动会先写入隔离 Git worktree。审批前先检查补丁
 
 ## 相关指南
 
-- [快速开始](./GETTING_STARTED.zh-CN.md)
-- [配置说明](./CONFIGURATION.zh-CN.md)
-- [多节点联邦](./MULTI_NODE_FEDERATION.zh-CN.md)
-- [系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)
-- [系统架构](./ARCHITECTURE.md)
-- [Agent 工作流](./AGENT_WORKFLOWS.md)
-- [Agent 注册表](./AGENT_REGISTRY.md)
+- [快速开始](./getting-started.zh-CN.md)
+- [配置说明](./configuration.zh-CN.md)
+- [多节点联邦](./multi-node-federation.zh-CN.md)
+- [系统升级与发布管理](./upgrade-management.zh-CN.md)
+- [系统架构](../dev/architecture.md)
+- [Agent 工作流](../dev/workflow-platform-design.md)
+- [Agent 注册表](../dev/agent-runtime-and-registry.md)

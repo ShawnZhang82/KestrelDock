@@ -1,12 +1,12 @@
 # KestrelDock — 快速开始（Getting Started）
 
-[English](./GETTING_STARTED.md) | [简体中文](./GETTING_STARTED.zh-CN.md)
+[English](./getting-started.md) | [简体中文](./getting-started.zh-CN.md)
 
 KestrelDock 是一个 Cloud-Steered、Local-Docked 的跨节点多 Agent 控制平面（MCP Dispatcher）。
 
 - 包名：`kestreldock`
 - 二进制：`kdk` 与 `kestreldock`（指向同一 CLI 入口）
-- 当前版本：见 [`package.json`](../package.json) 和 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases)
+- 当前版本：见 [`package.json`](../../package.json) 和 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases)
 - 运行时依赖：5 个
 - Node.js 要求：**>= 22.5.0**（依赖内置 `node:sqlite`）
 
@@ -127,7 +127,7 @@ kdk node add mac-m5 --url http://100.x.y.z:8790 --token <remote-token> --allow-p
 kdk fleet verify
 ```
 
-在将 `kdk serve` 暴露到非回环网络前，请先阅读 [MULTI_NODE_FEDERATION.zh-CN.md](MULTI_NODE_FEDERATION.zh-CN.md) 与 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)。
+在将 `kdk serve` 暴露到非回环网络前，请先阅读 [MULTI_NODE_FEDERATION.zh-CN.md](./multi-node-federation.zh-CN.md) 与 [CLOUDFLARE_TAILSCALE_HUB.md](./cloudflare-tailscale-hub.md)。
 
 ## 最小验证
 
@@ -154,7 +154,7 @@ kdk workflow list
 - **Client ID / Secret** — 为云端/Web MCP 客户端签发持久化 OAuth 凭据（`kdk client create | list | revoke`）。
 - **只读隔离端点** — `/mcp/ro` 将客户端限制为只读操作，阻止写角色与变更类任务。
 
-完整凭据与网络策略见 [CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md) 与 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)。
+完整凭据与网络策略见 [CONFIGURATION.zh-CN.md](./configuration.zh-CN.md) 与 [CLOUDFLARE_TAILSCALE_HUB.md](./cloudflare-tailscale-hub.md)。
 
 ## 常见问题（FAQ）
 
@@ -178,16 +178,16 @@ KestrelDock 需要 Node.js **>= 22.5.0**。用 `node -v` 检查，并通过一�
 重新运行 `kdk install mcp`，然后完全重启 MCP 客户端以重新加载配置。
 
 **其他机器访问不到 Gateway**
-`kdk serve` 默认仅绑定 `127.0.0.1`。请配合 Tailscale、Cloudflare Tunnel 或 HTTPS 反向代理使用，详见 [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md)。
+`kdk serve` 默认仅绑定 `127.0.0.1`。请配合 Tailscale、Cloudflare Tunnel 或 HTTPS 反向代理使用，详见 [CLOUDFLARE_TAILSCALE_HUB.md](./cloudflare-tailscale-hub.md)。
 
 ## 下一步
 
-- 完整命令参考：[CLI_REFERENCE.zh-CN.md](CLI_REFERENCE.zh-CN.md)
-- 配置与凭据说明：[CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md)
-- 多节点联邦：[MULTI_NODE_FEDERATION.zh-CN.md](MULTI_NODE_FEDERATION.zh-CN.md)
-- 系统升级与恢复：[UPGRADE_MANAGEMENT.zh-CN.md](UPGRADE_MANAGEMENT.zh-CN.md)
-- Agent 工作流与便携包：[AGENT_WORKFLOWS.md](AGENT_WORKFLOWS.md)
-- 数据资产与生命周期：[DATA_ASSETS.md](DATA_ASSETS.md) · [LIFECYCLE.md](LIFECYCLE.md)
-- 系统架构：[ARCHITECTURE.md](ARCHITECTURE.md)
-- 开发与发布流程：[DEVELOPMENT.zh-CN.md](DEVELOPMENT.zh-CN.md)
-- 文档总目录：[README.md](README.md)
+- 完整命令参考：[CLI_REFERENCE.zh-CN.md](./cli-reference.zh-CN.md)
+- 配置与凭据说明：[CONFIGURATION.zh-CN.md](./configuration.zh-CN.md)
+- 多节点联邦：[MULTI_NODE_FEDERATION.zh-CN.md](./multi-node-federation.zh-CN.md)
+- 系统升级与恢复：[UPGRADE_MANAGEMENT.zh-CN.md](./upgrade-management.zh-CN.md)
+- Agent 工作流与便携包：[AGENT_WORKFLOWS.md](../dev/workflow-platform-design.md)
+- 数据资产与生命周期：[DATA_ASSETS.md](../dev/observability-assets-and-lifecycle.md) · [LIFECYCLE.md](../dev/observability-assets-and-lifecycle.md)
+- 系统架构：[ARCHITECTURE.md](../dev/architecture.md)
+- 开发与发布流程：[DEVELOPMENT.zh-CN.md](../dev/development.zh-CN.md)
+- 文档总目录：[README.md](../README.md)

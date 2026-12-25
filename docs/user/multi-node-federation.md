@@ -1,6 +1,6 @@
 # Multi-Node Federation and Remote Gateway
 
-[English](./MULTI_NODE_FEDERATION.md) | [简体中文](./MULTI_NODE_FEDERATION.zh-CN.md) · [← Documentation Map](./README.md)
+[English](./multi-node-federation.md) | [简体中文](./multi-node-federation.zh-CN.md) · [← Documentation Map](../README.md)
 
 KestrelDock uses one Hub as the client-facing control plane and can register other machines as compute nodes. A common production layout exposes only the Hub through an HTTPS tunnel while worker nodes communicate with the Hub over a private network.
 
@@ -36,7 +36,7 @@ Replace the workspace and public URL with values for the deployment. The gateway
 
 For a Cloudflare Tunnel deployment, configure the public hostname to forward HTTP traffic to the local gateway. Do not expose the administrative dashboard through the same public hostname. For a private deployment, Tailscale Serve or a private reverse proxy can provide access without a public inbound port.
 
-See [Cloudflare Tunnel and Tailscale deployment](./CLOUDFLARE_TAILSCALE_HUB.md) for the full production sequence, including service installation and endpoint checks.
+See [Cloudflare Tunnel and Tailscale deployment](./cloudflare-tailscale-hub.md) for the full production sequence, including service installation and endpoint checks.
 
 ## 4. Start a Compute Node
 
@@ -129,7 +129,7 @@ KestrelDock also applies trust-zone checks and loop protection to federated call
 
 For nodes without GitHub access, set `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` on the Hub to its node-reachable Tailscale origin and `KDK_RELEASE_DOWNLOAD_HOSTS` on each node to include that Hub host. Hub then serves only its verified Release cache through short-lived node-bound HMAC URLs. The node still verifies SHA-256 and DeploymentCore still performs commit, health, fail-stop, and rollback checks.
 
-Use an explicitly approved private listener and keep host-key verification enabled. Existing nodes that predate Hub-origin support require one authenticated out-of-band bootstrap. Follow the [Upgrade and Release Management guide](./UPGRADE_MANAGEMENT.md) for the rollout and bootstrap procedure, and [Configuration](./CONFIGURATION.md) for exact origin, HTTP, TTL, and redirect restrictions.
+Use an explicitly approved private listener and keep host-key verification enabled. Existing nodes that predate Hub-origin support require one authenticated out-of-band bootstrap. Follow the [Upgrade and Release Management guide](./upgrade-management.md) for the rollout and bootstrap procedure, and [Configuration](./configuration.md) for exact origin, HTTP, TTL, and redirect restrictions.
 
 ## 8. Event Reads and Network Outages
 
@@ -151,9 +151,9 @@ Do not add blind automatic retries around arbitrary MCP operations. A retry of a
 
 ## Related Guides
 
-- [Getting Started](./GETTING_STARTED.md)
-- [CLI Reference](./CLI_REFERENCE.md)
-- [Configuration](./CONFIGURATION.md)
-- [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md)
-- [Architecture](./ARCHITECTURE.md)
-- [Cloudflare Tunnel and Tailscale Deployment](./CLOUDFLARE_TAILSCALE_HUB.md)
+- [Getting Started](./getting-started.md)
+- [CLI Reference](./cli-reference.md)
+- [Configuration](./configuration.md)
+- [Upgrade and Release Management](./upgrade-management.md)
+- [Architecture](../dev/architecture.md)
+- [Cloudflare Tunnel and Tailscale Deployment](./cloudflare-tailscale-hub.md)

@@ -1,8 +1,8 @@
 # Upgrade and Release Management
 
-[English](./UPGRADE_MANAGEMENT.md) | [简体中文](./UPGRADE_MANAGEMENT.zh-CN.md) · [← Documentation Map](./README.md)
+[English](./upgrade-management.md) | [简体中文](./upgrade-management.zh-CN.md) · [← Documentation Map](../README.md)
 
-This guide covers operator upgrades for KestrelDock Hub and compute nodes. It applies to managed releases using `active-release.json`, the Watchdog launcher, and Hub-driven DeploymentCore upgrades. For maintainer versioning and GitHub Release publication, see [Development and Release Guide](./DEVELOPMENT.md).
+This guide covers operator upgrades for KestrelDock Hub and compute nodes. It applies to managed releases using `active-release.json`, the Watchdog launcher, and Hub-driven DeploymentCore upgrades. For maintainer versioning and GitHub Release publication, see [Development and Release Guide](../dev/development.md).
 
 ## 1. Upgrade architecture
 
@@ -202,8 +202,8 @@ If rollback verification fails, stop further fleet changes and diagnose the affe
 
 ## Related guides
 
-- [Configuration](./CONFIGURATION.md) — environment variables, credentials, and cache restrictions.
-- [Multi-Node Federation](./MULTI_NODE_FEDERATION.md) — Hub/node topology and private networking.
-- [Cloudflare and Tailscale Hub](./CLOUDFLARE_TAILSCALE_HUB.md) — public and private listener deployment.
-- [Deployment artifacts](../scripts/deploy/README.md) — artifact verification and low-level installation helpers.
-- [Development and Release Guide](./DEVELOPMENT.md) — maintainer tests, version tags, and GitHub Release publication.
+- [Configuration](./configuration.md) — environment variables, credentials, and cache restrictions.
+- [Multi-Node Federation](./multi-node-federation.md) — Hub/node topology and private networking.
+- [Cloudflare and Tailscale Hub](./cloudflare-tailscale-hub.md) — public and private listener deployment.
+- [Deployment artifacts](../../scripts/deploy/README.md) — artifact verification and low-level installation helpers.
+- [Development and Release Guide](../dev/development.md) — maintainer tests, version tags, and GitHub Release publication.

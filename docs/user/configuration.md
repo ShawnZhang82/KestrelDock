@@ -1,6 +1,6 @@
 # Configuration Reference
 
-[English](./CONFIGURATION.md) | [简体中文](./CONFIGURATION.zh-CN.md) · [← Documentation Map](./README.md)
+[English](./configuration.md) | [简体中文](./configuration.zh-CN.md) · [← Documentation Map](../README.md)
 
 KestrelDock keeps operational state, role packs, MCP server definitions, workers, nodes, and gateway settings under its home directory. Environment variables can override selected paths and runtime behavior. Only set an override when you intentionally want to move that part of the configuration.
 
@@ -99,7 +99,7 @@ Grant URLs expire after ten minutes by default and are capped at thirty minutes.
 
 Plain HTTP is accepted only for loopback or Tailscale CGNAT (`100.64.0.0/10`) addresses. Other HTTP origins and all Hub-cache redirects are rejected. The Hub listener must explicitly bind to the approved private interface and match the configured base URL; do not expose an unrestricted `0.0.0.0` listener as a shortcut.
 
-When `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` is absent, existing GitHub download behavior is unchanged. Nodes running versions without Hub-origin support require one explicit authenticated out-of-band bootstrap before they can use this path. Host-key verification must remain enabled. See [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md) for service persistence, rollout, and recovery procedures.
+When `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` is absent, existing GitHub download behavior is unchanged. Nodes running versions without Hub-origin support require one explicit authenticated out-of-band bootstrap before they can use this path. Host-key verification must remain enabled. See [Upgrade and Release Management](./upgrade-management.md) for service persistence, rollout, and recovery procedures.
 
 ### Gateway, nodes, and workspace policy
 
@@ -126,7 +126,7 @@ When `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` is absent, existing GitHub download
 - Rotate gateway credentials when a user, machine, or client should no longer have access. Revoke OAuth clients that are no longer required.
 - Never paste credentials into task prompts, documentation, terminal transcripts, or shell history.
 
-For remote access, pair the gateway's credential model with a private network or a properly configured HTTPS tunnel. See [Cloudflare and Tailscale Hub](./CLOUDFLARE_TAILSCALE_HUB.md) for deployment and network details.
+For remote access, pair the gateway's credential model with a private network or a properly configured HTTPS tunnel. See [Cloudflare and Tailscale Hub](./cloudflare-tailscale-hub.md) for deployment and network details.
 
 ## 4. Workspace Boundaries
 
@@ -147,9 +147,9 @@ For code-writing tasks, changes are created in an isolated Git worktree and requ
 
 ## Related Guides
 
-- [Getting Started](./GETTING_STARTED.md)
-- [CLI Reference](./CLI_REFERENCE.md)
-- [Multi-Node Federation](./MULTI_NODE_FEDERATION.md)
-- [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md)
-- [Architecture](./ARCHITECTURE.md)
-- [Cloudflare and Tailscale Hub](./CLOUDFLARE_TAILSCALE_HUB.md)
+- [Getting Started](./getting-started.md)
+- [CLI Reference](./cli-reference.md)
+- [Multi-Node Federation](./multi-node-federation.md)
+- [Upgrade and Release Management](./upgrade-management.md)
+- [Architecture](../dev/architecture.md)
+- [Cloudflare and Tailscale Hub](./cloudflare-tailscale-hub.md)

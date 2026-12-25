@@ -1,6 +1,6 @@
 # 配置说明
 
-[English](./CONFIGURATION.md) | [简体中文](./CONFIGURATION.zh-CN.md) · [← 文档目录](./README.md)
+[English](./configuration.md) | [简体中文](./configuration.zh-CN.md) · [← 文档目录](../README.md)
 
 KestrelDock 将运行状态、角色包、MCP Server 定义、Worker、节点和网关设置保存在自己的 home 目录中。部分路径和运行行为可通过环境变量覆盖。只有在确实需要改变配置位置或运行方式时，才设置对应覆盖项。
 
@@ -99,7 +99,7 @@ Hub 托管的 KDK Agent 升级默认从 GitHub 下载 Release 工件。对于无
 
 HTTP 仅允许 loopback 或 Tailscale CGNAT（`100.64.0.0/10`）地址。其他 HTTP 来源及 Hub 缓存重定向都会被拒绝。Hub 监听地址必须显式绑定获批的内网接口，并与配置的下载来源一致；不要使用不受限的 `0.0.0.0` 监听作为捷径。
 
-未设置 `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` 时，现有 GitHub 下载行为不变。运行旧版且不支持 Hub 来源的节点，首次必须经过一次经过身份验证的带外引导，主机密钥校验不得关闭。服务持久化、滚动升级和恢复流程见[系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)。
+未设置 `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` 时，现有 GitHub 下载行为不变。运行旧版且不支持 Hub 来源的节点，首次必须经过一次经过身份验证的带外引导，主机密钥校验不得关闭。服务持久化、滚动升级和恢复流程见[系统升级与发布管理](./upgrade-management.zh-CN.md)。
 
 ### 网关、节点与工作区策略
 
@@ -126,7 +126,7 @@ HTTP 仅允许 loopback 或 Tailscale CGNAT（`100.64.0.0/10`）地址。其他 
 - 当用户、机器或客户端不应再有访问权限时，轮换网关凭据；不再需要的 OAuth 客户端应及时吊销。
 - 不要把凭据粘贴到任务提示词、文档、终端记录或 shell 历史中。
 
-远程访问时，应将网关凭据模型与私有网络或正确配置的 HTTPS 隧道结合使用。部署与网络细节见 [Cloudflare 与 Tailscale Hub](./CLOUDFLARE_TAILSCALE_HUB.md)。
+远程访问时，应将网关凭据模型与私有网络或正确配置的 HTTPS 隧道结合使用。部署与网络细节见 [Cloudflare 与 Tailscale Hub](./cloudflare-tailscale-hub.md)。
 
 ## 4. 工作区边界
 
@@ -147,9 +147,9 @@ Role Pack 还会进一步约束任务工具和写入权限。主 MCP 客户端�
 
 ## 相关指南
 
-- [快速开始](./GETTING_STARTED.zh-CN.md)
-- [CLI 命令参考](./CLI_REFERENCE.zh-CN.md)
-- [多节点联邦](./MULTI_NODE_FEDERATION.zh-CN.md)
-- [系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)
-- [系统架构](./ARCHITECTURE.md)
-- [Cloudflare 与 Tailscale Hub](./CLOUDFLARE_TAILSCALE_HUB.md)
+- [快速开始](./getting-started.zh-CN.md)
+- [CLI 命令参考](./cli-reference.zh-CN.md)
+- [多节点联邦](./multi-node-federation.zh-CN.md)
+- [系统升级与发布管理](./upgrade-management.zh-CN.md)
+- [系统架构](../dev/architecture.md)
+- [Cloudflare 与 Tailscale Hub](./cloudflare-tailscale-hub.md)

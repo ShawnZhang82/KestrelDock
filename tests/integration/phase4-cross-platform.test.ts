@@ -165,7 +165,7 @@ describe('Phase 4: Cross-platform Providers, Researcher, and Multimodal UI Inspe
             key_points: ['Layer 1 InferenceBackend decouples oMLX/vLLM/llama.cpp'],
             citations: [
               {
-                path: 'docs/ARCHITECTURE.md',
+                path: 'docs/dev/architecture.md',
                 line_start: 1,
                 line_end: 40,
                 excerpt: 'KestrelDock four-layer pluggable abstraction',
@@ -208,7 +208,7 @@ describe('Phase 4: Cross-platform Providers, Researcher, and Multimodal UI Inspe
     const view = await dispatcher.dispatchTask({
       role: 'researcher',
       task: 'Summarize the four-layer pluggable abstraction in KestrelDock architecture',
-      inputs: { workspace: PROJECT_ROOT, paths: ['docs/ARCHITECTURE.md'] },
+      inputs: { workspace: PROJECT_ROOT, paths: ['docs/dev/architecture.md'] },
       wait_seconds: 15,
     });
 

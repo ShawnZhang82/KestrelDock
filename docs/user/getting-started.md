@@ -1,12 +1,12 @@
 # KestrelDock — Getting Started
 
-[English](./GETTING_STARTED.md) | [简体中文](./GETTING_STARTED.zh-CN.md)
+[English](./getting-started.md) | [简体中文](./getting-started.zh-CN.md)
 
 KestrelDock is a Cloud-Steered, Local-Docked & Federated Multi-Agent Control Plane (MCP Dispatcher).
 
 - Package name: `kestreldock`
 - Binaries: `kdk` and `kestreldock` (both point to the same CLI entry point)
-- Current version: see [`package.json`](../package.json) and [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases)
+- Current version: see [`package.json`](../../package.json) and [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases)
 - Runtime dependencies: 5
 - Node.js requirement: **>= 22.5.0** (required for built-in `node:sqlite`)
 
@@ -127,7 +127,7 @@ kdk node add mac-m5 --url http://100.x.y.z:8790 --token <remote-token> --allow-p
 kdk fleet verify
 ```
 
-See [MULTI_NODE_FEDERATION.md](MULTI_NODE_FEDERATION.md) and [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md) before exposing `kdk serve` beyond loopback.
+See [MULTI_NODE_FEDERATION.md](./multi-node-federation.md) and [CLOUDFLARE_TAILSCALE_HUB.md](./cloudflare-tailscale-hub.md) before exposing `kdk serve` beyond loopback.
 
 ## Minimal verification
 
@@ -154,7 +154,7 @@ kdk workflow list
 - **Client ID / Secret** — persistent OAuth credentials for web/cloud MCP clients (`kdk client create | list | revoke`).
 - **Read-only isolation** — `/mcp/ro` restricts clients to read-only operations and blocks write roles.
 
-See [CONFIGURATION.md](CONFIGURATION.md) and [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md) for full credential and network policy details.
+See [CONFIGURATION.md](./configuration.md) and [CLOUDFLARE_TAILSCALE_HUB.md](./cloudflare-tailscale-hub.md) for full credential and network policy details.
 
 ## Troubleshooting / FAQ
 
@@ -178,16 +178,16 @@ Another process holds the default gateway (`8790`) or dashboard (`8787`) port. P
 Re-run `kdk install mcp`, then fully restart your MCP client so it reloads its server configuration.
 
 **Gateway unreachable from another machine**
-`kdk serve` binds to `127.0.0.1` by default. Use Tailscale, Cloudflare Tunnel, or a TLS reverse proxy — see [CLOUDFLARE_TAILSCALE_HUB.md](CLOUDFLARE_TAILSCALE_HUB.md).
+`kdk serve` binds to `127.0.0.1` by default. Use Tailscale, Cloudflare Tunnel, or a TLS reverse proxy — see [CLOUDFLARE_TAILSCALE_HUB.md](./cloudflare-tailscale-hub.md).
 
 ## Next steps
 
-- Full CLI command reference: [CLI_REFERENCE.md](CLI_REFERENCE.md)
-- Configuration & credentials: [CONFIGURATION.md](CONFIGURATION.md)
-- Multi-node federation: [MULTI_NODE_FEDERATION.md](MULTI_NODE_FEDERATION.md)
-- Upgrade and recovery: [UPGRADE_MANAGEMENT.md](UPGRADE_MANAGEMENT.md)
-- Agent workflows & portable bundles: [AGENT_WORKFLOWS.md](AGENT_WORKFLOWS.md)
-- Data assets & lifecycle: [DATA_ASSETS.md](DATA_ASSETS.md) · [LIFECYCLE.md](LIFECYCLE.md)
-- System architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
-- Development & release workflow: [DEVELOPMENT.md](DEVELOPMENT.md)
-- Documentation index: [README.md](README.md)
+- Full CLI command reference: [CLI_REFERENCE.md](./cli-reference.md)
+- Configuration & credentials: [CONFIGURATION.md](./configuration.md)
+- Multi-node federation: [MULTI_NODE_FEDERATION.md](./multi-node-federation.md)
+- Upgrade and recovery: [UPGRADE_MANAGEMENT.md](./upgrade-management.md)
+- Agent workflows & portable bundles: [AGENT_WORKFLOWS.md](../dev/workflow-platform-design.md)
+- Data assets & lifecycle: [DATA_ASSETS.md](../dev/observability-assets-and-lifecycle.md) · [LIFECYCLE.md](../dev/observability-assets-and-lifecycle.md)
+- System architecture: [ARCHITECTURE.md](../dev/architecture.md)
+- Development & release workflow: [DEVELOPMENT.md](../dev/development.md)
+- Documentation index: [README.md](../README.md)

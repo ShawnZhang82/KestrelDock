@@ -1,6 +1,6 @@
 # 开发与发布指南
 
-[English](./DEVELOPMENT.md) | [简体中文](./DEVELOPMENT.zh-CN.md) · [← 文档目录](./README.md)
+[English](./development.md) | [简体中文](./development.zh-CN.md) · [← 文档目录](../README.md)
 
 本指南介绍本地开发流程、质量检查、Git Hooks 和维护者交付命令。普通开发本身不会自动创建或发布 Release。
 
@@ -116,9 +116,9 @@ Dry-run 会执行检查和 npm pack --dry-run，但不会修改版本或推送 T
 
 ## 相关指南
 
-- [快速开始](./GETTING_STARTED.zh-CN.md)
-- [CLI 命令参考](./CLI_REFERENCE.zh-CN.md)
-- [配置说明](./CONFIGURATION.zh-CN.md)
-- [多节点联邦](./MULTI_NODE_FEDERATION.zh-CN.md)
-- [系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)
-- [系统架构](./ARCHITECTURE.md)
+- [快速开始](../user/getting-started.zh-CN.md)
+- [CLI 命令参考](../user/cli-reference.zh-CN.md)
+- [配置说明](../user/configuration.zh-CN.md)
+- [多节点联邦](../user/multi-node-federation.zh-CN.md)
+- [系统升级与发布管理](../user/upgrade-management.zh-CN.md)
+- [系统架构](./architecture.md)

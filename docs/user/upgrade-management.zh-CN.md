@@ -1,8 +1,8 @@
 # 系统升级与发布管理
 
-[English](./UPGRADE_MANAGEMENT.md) | [简体中文](./UPGRADE_MANAGEMENT.zh-CN.md) · [← 文档目录](./README.md)
+[English](./upgrade-management.md) | [简体中文](./upgrade-management.zh-CN.md) · [← 文档目录](../README.md)
 
-本文面向 KestrelDock Hub 与算力节点的升级运维，适用于使用 `active-release.json`、Watchdog 启动器和 Hub DeploymentCore 的托管 Release。维护者版本号变更与 GitHub Release 发布流程见[开发与发布指南](./DEVELOPMENT.zh-CN.md)。
+本文面向 KestrelDock Hub 与算力节点的升级运维，适用于使用 `active-release.json`、Watchdog 启动器和 Hub DeploymentCore 的托管 Release。维护者版本号变更与 GitHub Release 发布流程见[开发与发布指南](../dev/development.zh-CN.md)。
 
 ## 1. 升级架构
 
@@ -202,8 +202,8 @@ kdk fleet sync --target <node-id> --tag v0.9.5 --apply --force
 
 ## 相关文档
 
-- [配置说明](./CONFIGURATION.zh-CN.md)：环境变量、凭据和缓存限制。
-- [多节点联邦](./MULTI_NODE_FEDERATION.zh-CN.md)：Hub/节点拓扑和内网配置。
-- [Cloudflare 与 Tailscale Hub](./CLOUDFLARE_TAILSCALE_HUB.md)：公网和内网监听部署。
-- [部署工件](../scripts/deploy/README.md)：工件校验和底层安装辅助脚本。
-- [开发与发布指南](./DEVELOPMENT.zh-CN.md)：维护者测试、版本标签和 GitHub Release 发布。
+- [配置说明](./configuration.zh-CN.md)：环境变量、凭据和缓存限制。
+- [多节点联邦](./multi-node-federation.zh-CN.md)：Hub/节点拓扑和内网配置。
+- [Cloudflare 与 Tailscale Hub](./cloudflare-tailscale-hub.md)：公网和内网监听部署。
+- [部署工件](../../scripts/deploy/README.md)：工件校验和底层安装辅助脚本。
+- [开发与发布指南](../dev/development.zh-CN.md)：维护者测试、版本标签和 GitHub Release 发布。
