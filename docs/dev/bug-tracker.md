@@ -2,7 +2,7 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **最新修复分支**：`fix/p1-review-hardening`（已合入 `main`；前序 `fix/p0-review-bugs` 已于 `a8bd03e` 合入 `main`）
+> - **最新修复分支**：`refactor/web-server-modularization`（已合入 `main`；前序 `fix/p0-review-bugs` 于 `a8bd03e`、`fix/p1-review-hardening` 于 `c50edfa` 合入 `main`）
 
 ---
 
@@ -17,7 +17,7 @@
 | **BUG-005** | P0 | 稳定性 | Web Dashboard SSE 仅监听 `req.once('close')`，且 `handleGlobalSse` 缺少异步 `inFlight` 互斥锁 | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `dispatcher/web/server.ts` |
 | **BUG-006** | P0 | 沙箱 / Linux | `linux-inference-broker.ts` 未校验 `AF_UNIX` 108 字节 `sun_path` 上限，在深层目录或隔离 `TMPDIR` 下触发 `EADDRINUSE` | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `dispatcher/platforms/linux-inference-broker.ts` |
 | **BUG-007** | P1 | 文档漂移 | `docs/dev/roadmap.md` 参考路径残留旧版文档路径且顶部基线停留在 `v0.9.3` | **Fixed** | `fix/p0-review-bugs` + `fix/p1-review-hardening` · `docs/dev/roadmap.md`, `docs/dev/README.md` |
-| **BUG-008** | P1 | 架构债务 | 核心模块单文件过度膨胀（前 9 文件占 ~40% 代码）、前端业务静默空 `catch {}`、全量测试串行耗时较长 | **In Progress** | `fix/p1-review-hardening` 已完成测试并发提速（`--jobs`）、安全门禁扩充与前端 3 处业务静默 `catch` 修复；巨型单文件拆分待后续专项 |
+| **BUG-008** | P1 | 架构债务 | 核心模块单文件过度膨胀（前 9 文件占 ~40% 代码）、前端业务静默空 `catch {}`、全量测试串行耗时较长 | **In Progress** | `fix/p1-review-hardening` 完成测试并发与前端静默 `catch` 治理；`refactor/web-server-modularization` 完成 `web/server.ts` 全量拆分（3,968→178 行，-95.5%）；`ui.ts`/`state-store.ts`/`dispatcher.ts` 待后续专项 |
 | **BUG-009** | P1 | 现网运维 | 集群节点版本三代共存（0.9.4/0.9.5/0.9.6）、`mac-m5` 未托管、Linux 节点 `pi_worker` 降级、残留测试角色 `fair_queue_test/priority_worker` | **Open** | 已确诊 `pi_worker` 缺 `pi` 二进制及角色污染源头（见 BUG-010）；待现网滚动升级与宿主机清理 |
 | **BUG-010** | P1 | 测试隔离 | `tests/integration/web.test.ts` 未隔离 `userRolesDir` 及配置环境变量，单跑测试会向真实 `~/.kestreldock/roles/` 写入 `fair_queue_test/priority_worker` | **Fixed** | `fix/p1-review-hardening` · `tests/integration/web.test.ts` |
 
@@ -121,8 +121,10 @@
 - **当前进展（`fix/p1-review-hardening` + `refactor/web-server-modularization` 已落地部分）**：
   1. **测试并发提速与安全门禁扩充**：在 `scripts/run-tests.mjs` 实现 `parseJobsOption()`（支持 `--jobs=N` / `-j N` / `KDK_TEST_JOBS=N`，默认 `min(availableParallelism, 4)`，1–16 范围 fail-closed 校验）与 `runTestFilesConcurrent()`（文件级并发 + 独立 `TMPDIR` 隔离 + 按文件原子缓冲 stdout/stderr 防 TAP 交错 + `SIGINT`/`SIGTERM` 全子进程终止与临时目录清理）；同时将 `unit/p0-review-hardening.test.js` 纳入 `SECURITY_TEST_FILES` 白名单并补充 `scripts/run-tests.test.mjs` 单测。在 2 核 `kdk-hub` 上同口径全量耗时由 **255.0s** 降至 **169.7s**（提速约 **33.5%**）。
   2. **前端静默吞错治理**：逐一审计 `dispatcher/web/ui.ts` 全部 12 处空 `catch {}`，保留 9 处合理的 `localStorage` / `history.replaceState` 兜底，将 3 处业务错误路径（`task_event` SSE、`snapshot` SSE、`fetchFleetContext`）改为显式 `console.warn('[kdk-dashboard] ...', err)`。
-  3. **`dispatcher/web/server.ts` 模块化 Phase 1**：抽离 `dispatcher/web/http.ts`、`dispatcher/web/auth.ts`（`DashboardAuthManager` + Cookie/CSRF/反代 `Secure`/Tenant 纯函数）、`dispatcher/web/sse.ts`（`SseStreamManager`）及首批 4 个领域路由模块（`routes/system-fleet.ts`、`routes/gateway-projects-sessions.ts`、`routes/nodes.ts`、`routes/tasks-traces.ts`），`server.ts` 从 **3,968 行降至 2,475 行（-37.6%）**，并新增 `tests/unit/web-auth-and-http.test.ts`（7 个单元测试）。
-- **待后续专项推进**：完成 `web/server.ts` Phase 2（拆出 `observability` / `workflows` / `agents` / `roles-workers`），以及 `ui.ts`、`state-store.ts`、`dispatcher.ts` 模块化拆分。
+  3. **`dispatcher/web/server.ts` 全量模块化（Phase 1 + Phase 2）**：
+     - Phase 1（`f3d6a91`）：抽离 `dispatcher/web/http.ts`、`dispatcher/web/auth.ts`（`DashboardAuthManager` + Cookie/CSRF/反代 `Secure`/Tenant 纯函数）、`dispatcher/web/sse.ts`（`SseStreamManager`）及首批 4 个领域路由模块（`routes/system-fleet.ts`、`routes/gateway-projects-sessions.ts`、`routes/nodes.ts`、`routes/tasks-traces.ts`），新增 `tests/unit/web-auth-and-http.test.ts`（7 个单元测试）。
+     - Phase 2：抽离剩余 4 个领域路由模块（`routes/observability.ts` 409 行、`routes/workflows.ts` 754 行、`routes/agents.ts` 297 行、`routes/roles-workers.ts` 888 行），并在 `http.ts` 的 `WebRouteContext` 注入 `scalingRecommendationManager`；`dispatcher/web/server.ts` 最终由 **3,968 行精简至 178 行薄壳入口（-95.5%）**，以有序管线 `WEB_API_ROUTE_HANDLERS` 完整保持原有路由优先级与对外契约。
+- **待后续专项推进**：`ui.ts`、`state-store.ts`、`dispatcher.ts` 模块化拆分。
 
 ---
 
@@ -155,4 +157,5 @@
 | 2026-12-25 | `fix/p0-review-bugs`（初次全量回归） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计 | `typecheck` 通过；`npm test` 926/935 通过（3 fail 暴露 BUG-006 Linux `AF_UNIX` 108B 截断，6 platform-skipped）；`deploy:test` 71/71 通过；`leaked_temp_dirs = 0` |
 | 2026-12-25 | `fix/p0-review-bugs`（`a8bd03e` 最终全绿验证） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计（`run_my2ec600_5371eb23`，255.0s） | `typecheck` 通过；`npm test` 154 个测试文件 **929 pass / 0 fail / 6 skipped**（含 `scripts/run-tests.test.mjs` 14/14 与 `p0-review-hardening.test.ts` 3/3）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0` |
 | 2026-12-25 | `fix/p1-review-hardening`（`c50edfa` 并发全量 + 安全回归验证） | `npm run typecheck` (18.5s) + `npm test` (148.4s, `jobs=2`) + `npm run test:security` (130.2s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2etxj5_aab1963d`，总计 300.0s） | `typecheck` 通过；`npm test` 154 文件 **931 pass / 0 fail / 6 skipped**；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**（含 `p0-review-hardening.test.js`）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0`；同口径提速 **33.5%**（255.0s → 169.7s） |
-| 2026-12-25 | `refactor/web-server-modularization`（`web/server.ts` Phase 1 拆分验证） | `npm run typecheck` (17.1s) + `npm test` (142.7s, `jobs=2`) + `npm run test:security` (129.6s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2fe1tw_33145d0d`，总计 292.2s） | `typecheck` 通过；`npm test` 155 文件 **938 pass / 0 fail / 6 skipped**（含新增 `web-auth-and-http.test.ts` 7/7）；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0` |
+| 2026-12-25 | `refactor/web-server-modularization`（`f3d6a91` Phase 1 拆分验证） | `npm run typecheck` (17.1s) + `npm test` (142.7s, `jobs=2`) + `npm run test:security` (129.6s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2fe1tw_33145d0d`，总计 292.2s） | `typecheck` 通过；`npm test` 155 文件 **938 pass / 0 fail / 6 skipped**（含新增 `web-auth-and-http.test.ts` 7/7）；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0` |
+| 2026-12-25 | `refactor/web-server-modularization`（Phase 2 全量薄壳拆分验证） | `npm run typecheck` (`run_my2fr2ep_d5e33e00`, 27.5s) + `npm test` (215.7s, `jobs=2`) + `npm run test:security` (179.5s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2fs3x2_292825e2`，398.1s） | `typecheck` 通过；`npm test` 155 文件 **938 pass / 0 fail / 6 skipped**；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0`；`server.ts` 瘦身至 **178 行（-95.5%）** |

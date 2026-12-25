@@ -1,0 +1,297 @@
+import type { TaskStatus } from '../../core/types.js';
+import { readJsonBody, sendJson, type WebRouteContext } from '../http.js';
+
+export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean> {
+  const { req, res, method, url, pathname, apiPrincipal, dispatcher } = ctx;
+
+  if (method === 'GET' && pathname === '/api/agents/catalog') {
+    const agents = await dispatcher.listAgentCatalogView({
+      enabledOnly: url.searchParams.get('enabled_only') === 'true',
+      verify: url.searchParams.get('verify') === 'true',
+    });
+    sendJson(res, 200, {
+      agents,
+      generated_at: new Date().toISOString(),
+    });
+    return true;
+  }
+
+  const agentRunDetailMatch = pathname.match(/^\/api\/agents\/runs\/([^/]+)$/);
+  if (method === 'GET' && agentRunDetailMatch?.[1]) {
+    const runId = decodeURIComponent(agentRunDetailMatch[1]);
+    const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+    const detail = dispatcher.getAgentRunDetail(runId, tenantId);
+    if (!detail) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Agent run not found: ${runId}` } });
+      return true;
+    }
+    sendJson(res, 200, { detail });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/agents/runs') {
+    const validStatuses = new Set<TaskStatus>([
+      'queued', 'preparing', 'running', 'validating', 'retry_wait',
+      'succeeded', 'failed', 'cancelled', 'timed_out',
+    ]);
+    const rawStatus = url.searchParams.get('status') ?? undefined;
+    if (rawStatus && !validStatuses.has(rawStatus as TaskStatus)) {
+      sendJson(res, 400, { error: { code: 'invalid_agent_runs_query', message: `Invalid status filter: ${rawStatus}` } });
+      return true;
+    }
+    const since = url.searchParams.get('since') ?? undefined;
+    if (since && Number.isNaN(Date.parse(since))) {
+      sendJson(res, 400, { error: { code: 'invalid_agent_runs_query', message: 'Invalid since ISO timestamp' } });
+      return true;
+    }
+    const until = url.searchParams.get('until') ?? undefined;
+    if (until && Number.isNaN(Date.parse(until))) {
+      sendJson(res, 400, { error: { code: 'invalid_agent_runs_query', message: 'Invalid until ISO timestamp' } });
+      return true;
+    }
+    const rawLimit = url.searchParams.get('limit');
+    let limit = 50;
+    if (rawLimit !== null && rawLimit !== '') {
+      const parsedLimit = Number(rawLimit);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+        sendJson(res, 400, { error: { code: 'invalid_agent_runs_query', message: 'limit must be an integer between 1 and 200' } });
+        return true;
+      }
+      limit = parsedLimit;
+    }
+    const agentId = url.searchParams.get('agent_id') || undefined;
+    const agentVersion = url.searchParams.get('agent_version') || undefined;
+    const nodeId = url.searchParams.get('node_id') || undefined;
+    const runs = dispatcher.listAgentRuns({
+      agentId,
+      agentVersion,
+      status: (rawStatus as TaskStatus | undefined) || undefined,
+      nodeId,
+      since,
+      until,
+      tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+      limit,
+    });
+    sendJson(res, 200, {
+      runs,
+      total: runs.length,
+      filters: {
+        agent_id: agentId ?? null,
+        agent_version: agentVersion ?? null,
+        status: rawStatus ?? null,
+        node_id: nodeId ?? null,
+        since: since ?? null,
+        until: until ?? null,
+        limit,
+      },
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/agents/quality') {
+    try {
+      const report = dispatcher.getAgentQualityReport({
+        days: url.searchParams.has('days') ? Number(url.searchParams.get('days')) : undefined,
+        agent_id: url.searchParams.get('agent_id') ?? undefined,
+        task_class: url.searchParams.get('task_class') ?? undefined,
+        difficulty_band: url.searchParams.get('difficulty_band') ?? undefined,
+        min_sample_size: url.searchParams.has('min_sample_size') ? Number(url.searchParams.get('min_sample_size')) : undefined,
+        limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
+      });
+      sendJson(res, 200, report);
+    } catch {
+      sendJson(res, 400, { error: { code: 'invalid_agent_quality_query', message: 'Agent quality report options are invalid' } });
+    }
+    return true;
+  }
+
+  const agentVersionEventsMatch = pathname.match(/^\/api\/agents\/([^/]+)\/version-events$/);
+  if (method === 'GET' && agentVersionEventsMatch?.[1]) {
+    const agentId = decodeURIComponent(agentVersionEventsMatch[1]);
+    try {
+      sendJson(res, 200, dispatcher.getAgentRegistryEvents(
+        agentId,
+        Number(url.searchParams.get('limit') ?? 100),
+        Number(url.searchParams.get('after_id') ?? 0),
+      ));
+    } catch {
+      sendJson(res, 404, { error: { code: 'agent_not_found', message: 'Agent registry entry not found' } });
+    }
+    return true;
+  }
+
+  const agentVersionsMatch = pathname.match(/^\/api\/agents\/([^/]+)\/versions$/);
+  if (agentVersionsMatch?.[1]) {
+    const agentId = decodeURIComponent(agentVersionsMatch[1]);
+    if (method === 'GET') {
+      const versions = dispatcher.listAgentVersions(agentId);
+      if (versions.length === 0) sendJson(res, 404, { error: { code: 'agent_not_found', message: 'Agent not found' } });
+      else sendJson(res, 200, { versions });
+      return true;
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      try {
+        const release = dispatcher.registerAgentVersion(agentId, { ...body, id: agentId }, 'web_api');
+        sendJson(res, 201, { release });
+      } catch {
+        sendJson(res, 400, { error: { code: 'agent_release_invalid', message: 'Agent release is invalid or immutable' } });
+      }
+      return true;
+    }
+  }
+
+  const agentVersionActionMatch = pathname.match(/^\/api\/agents\/([^/]+)\/(activate|rollback|rollout|deprecate)$/);
+  if (agentVersionActionMatch?.[1] && agentVersionActionMatch[2] && method === 'POST') {
+    const agentId = decodeURIComponent(agentVersionActionMatch[1]);
+    const action = agentVersionActionMatch[2];
+    const body = await readJsonBody(req);
+    try {
+      if (action === 'activate' || action === 'rollback') {
+        if (typeof body['version'] !== 'string' || typeof body['reason'] !== 'string') {
+          sendJson(res, 400, { error: { code: 'invalid_agent_version_action', message: 'version and reason are required' } });
+          return true;
+        }
+        const agent = action === 'rollback'
+          ? dispatcher.rollbackAgentVersion(agentId, body['version'], body['reason'], 'web_api', body['allow_deprecated'] === true)
+          : dispatcher.activateAgentVersion(agentId, body['version'], body['reason'], 'web_api', body['allow_deprecated'] === true);
+        sendJson(res, 200, { agent });
+        return true;
+      }
+      if (action === 'rollout') {
+        const policy = body['policy'] === undefined ? null : body['policy'];
+        const updated = dispatcher.setAgentRolloutPolicy(agentId, policy, 'web_api');
+        sendJson(res, 200, { policy: updated });
+        return true;
+      }
+      if (action === 'deprecate') {
+        if (typeof body['version'] !== 'string' || typeof body['note'] !== 'string') {
+          sendJson(res, 400, { error: { code: 'invalid_agent_deprecation', message: 'version and note are required' } });
+          return true;
+        }
+        const version = dispatcher.deprecateAgentVersion(agentId, body['version'], body['note'], 'web_api');
+        sendJson(res, 200, { version });
+        return true;
+      }
+    } catch {
+      sendJson(res, 409, { error: { code: 'agent_version_operation_rejected', message: 'Agent version operation was rejected' } });
+      return true;
+    }
+  }
+
+  const agentCapabilityMatch = pathname.match(/^\/api\/agents\/([^/]+)\/capabilities$/);
+  if (method === 'GET' && agentCapabilityMatch?.[1]) {
+    const agentId = decodeURIComponent(agentCapabilityMatch[1]);
+    const profile = await dispatcher.getAgentCapabilityProfile(agentId, {
+      verify: url.searchParams.get('verify') === 'true',
+      version: url.searchParams.get('version') ?? undefined,
+    });
+    if (!profile) {
+      sendJson(res, 404, { error: { code: 'agent_not_found', message: `Agent not found: ${agentId}` } });
+      return true;
+    }
+    sendJson(res, 200, profile);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/agents') {
+    sendJson(res, 200, {
+      agents: dispatcher.listAgents({
+        enabledOnly: url.searchParams.get('enabled_only') === 'true',
+        explicitOnly: url.searchParams.get('explicit_only') === 'true',
+      }),
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/agents/route') {
+    const body = await readJsonBody(req);
+    try {
+      const plan = await dispatcher.planAgentRoute(body);
+      sendJson(res, 200, plan);
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'invalid_agent_requirements', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/agents') {
+    const body = await readJsonBody(req);
+    try {
+      const agent = dispatcher.registerAgent(body);
+      sendJson(res, 201, { agent });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'invalid_agent', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  const agentItemMatch = pathname.match(/^\/api\/agents\/([^/]+)$/);
+  if (agentItemMatch?.[1]) {
+    const agentId = decodeURIComponent(agentItemMatch[1]);
+    if (method === 'PUT') {
+      const body = await readJsonBody(req);
+      try {
+        const compat =
+          body['compatibility'] && typeof body['compatibility'] === 'object' && !Array.isArray(body['compatibility'])
+            ? (body['compatibility'] as { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] })
+            : undefined;
+        const agent = dispatcher.upsertAgent({
+          id: agentId,
+          role: String(body['role'] ?? ''),
+          version: typeof body['version'] === 'string' && body['version'].trim() ? body['version'].trim() : undefined,
+          owner: typeof body['owner'] === 'string' && body['owner'].trim() ? body['owner'].trim() : undefined,
+          enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
+          description: typeof body['description'] === 'string' ? body['description'] : undefined,
+          compatibility: compat,
+        });
+        sendJson(res, 200, { agent });
+      } catch (err) {
+        sendJson(res, 400, {
+          error: { code: 'invalid_agent', message: err instanceof Error ? err.message : String(err) },
+        });
+      }
+      return true;
+    }
+    if (method === 'DELETE') {
+      try {
+        const out = dispatcher.deleteAgent(agentId);
+        sendJson(res, out.deleted ? 200 : 404, out);
+      } catch (err) {
+        sendJson(res, 400, {
+          error: { code: 'delete_agent_failed', message: err instanceof Error ? err.message : String(err) },
+        });
+      }
+      return true;
+    }
+  }
+
+  if (method === 'POST' && pathname === '/api/dispatch') {
+    const body = await readJsonBody(req);
+    try {
+      const idempotencyHeader = req.headers['idempotency-key'] ?? req.headers['x-kestreldock-correlation-id'];
+      const view = await dispatcher.dispatchTask(body, {
+        auditContext: {
+          initiator: 'web_api',
+          initiatorId: 'local-dashboard',
+          ...(typeof idempotencyHeader === 'string' ? { correlationId: idempotencyHeader } : {}),
+        },
+      });
+      sendJson(res, 201, { task: view });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: {
+          code: 'dispatch_failed',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
+    return true;
+  }
+
+  return false;
+}

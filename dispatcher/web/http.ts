@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
+import type { ScalingRecommendationManager } from '../core/scaling-recommendations.js';
 import type { DashboardAuthManager, WebApiPrincipal } from './auth.js';
 import type { SseStreamManager } from './sse.js';
 
@@ -11,6 +12,7 @@ export interface WebRouteContext {
   pathname: string;
   apiPrincipal: WebApiPrincipal | null;
   dispatcher: KestrelDockDispatcher;
+  scalingRecommendationManager: ScalingRecommendationManager;
   auth: DashboardAuthManager;
   sse: SseStreamManager;
 }
