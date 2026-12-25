@@ -8,6 +8,7 @@ import { AgentWorkflowRunner } from '../../dispatcher/core/dispatcher/agent-work
 import { ExecutionFabricService } from '../../dispatcher/core/dispatcher/execution-fabric-service.js';
 import { FleetDeploymentService } from '../../dispatcher/core/dispatcher/fleet-deployment-service.js';
 import { ObservabilityService } from '../../dispatcher/core/dispatcher/observability-service.js';
+import { TaskExecutionEngine } from '../../dispatcher/core/dispatcher/task-execution-engine.js';
 import { WorktreeApprovalService } from '../../dispatcher/core/dispatcher/worktree-approval-service.js';
 import type { LoadedConfig } from '../../dispatcher/core/config.js';
 import type { DeploymentTransportProvider } from '../../dispatcher/core/deployment-transport.js';
@@ -194,5 +195,65 @@ describe('dispatcher/core/dispatcher Batch 1 modular services', () => {
     assert.deepEqual(traceEvents.events, []);
     const taskEvents = await service.getTaskEvents('run_nonexistent');
     assert.equal(taskEvents, null);
+  });
+
+  it('TaskExecutionEngine formats persisted task views and handles missing runs in cancelTask/getArtifact', async () => {
+    const engine = new TaskExecutionEngine({
+      config: {
+        dispatcher: {
+          artifactMaxChunkBytes: 65536,
+          pollIntervalMs: 1000,
+        },
+        security: { allowedWorkspaces: [tmpDir] },
+      } as unknown as LoadedConfig,
+      stateStore,
+      getRegistry: () => ({ get: () => undefined, list: () => [] }) as never,
+      agentRegistry: { listAgents: () => [] } as never,
+      getBackends: () => new Map(),
+      adapters: new Map(),
+      mcpPool: { getStatuses: () => [] } as never,
+      workerRegistry: { listWorkers: () => [] } as never,
+      toolReadinessProber: {} as never,
+      nodeFederation: { localNodeId: 'kdk-hub-test', listNodes: () => [] } as unknown as NodeFederationManager,
+      projectManager: { getProject: () => null, listProjects: () => [] } as never,
+      platform: {} as never,
+      scheduler: { getQueuePosition: () => null } as never,
+      validator: {} as never,
+      deploymentProviders: [],
+      retryTimers: new Map(),
+      isClosed: () => false,
+      assembleTaskContext: () => {
+        throw new Error('not called');
+      },
+      planAgentRoute: async () => {
+        throw new Error('not called');
+      },
+      queryNodeCapabilitySnapshot: async () => {
+        throw new Error('not called');
+      },
+    });
+
+    const created = stateStore.createTask({
+      runId: 'run_exec_mod_1',
+      batchId: null,
+      role: 'general/tool_runner',
+      task: 'Verify task formatting',
+      requestJson: JSON.stringify({ task: 'Verify task formatting' }),
+      affinityKey: 'default',
+      priority: 1,
+      maxRetries: 0,
+      timeoutSeconds: 30,
+      sourceWorkspace: tmpDir,
+    });
+    const view = engine.formatTaskView(created);
+    assert.equal(view.run_id, 'run_exec_mod_1');
+    assert.equal(view.role, 'general/tool_runner');
+    assert.equal(view.status, 'queued');
+
+    assert.equal(await engine.cancelTask('run_nonexistent'), null);
+    await assert.rejects(
+      () => engine.getArtifact('run_nonexistent', 'report.md'),
+      /ENOENT|Unknown run_id|not found/i,
+    );
   });
 });
