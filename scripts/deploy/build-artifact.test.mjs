@@ -40,6 +40,12 @@ test('omits unsupported GNU tar flags on macOS and Windows', () => {
   }
 });
 
+test('suppresses macOS metadata that becomes AppleDouble entries on Linux', () => {
+  const args = getTarArgs('/tmp/x', { platform: 'darwin' });
+  assert.ok(args.includes('--no-xattrs'));
+  assert.ok(args.includes('--no-mac-metadata'));
+});
+
 
 test('uses the Windows command interpreter for npm and direct npm on POSIX', () => {
   const win = getNpmInvocation('win32');

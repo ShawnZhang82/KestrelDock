@@ -75,7 +75,8 @@ export function getTarArgs(tempRoot, { platform = process.platform, member = 'pa
   const reproducible = platform === 'linux'
     ? ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner']
     : [];
-  return ['-cf', '-', ...reproducible, '-C', tempRoot, member];
+  const portable = platform === 'darwin' ? ['--no-xattrs', '--no-mac-metadata'] : [];
+  return ['-cf', '-', ...reproducible, ...portable, '-C', tempRoot, member];
 }
 
 function getGitState() {

@@ -752,10 +752,12 @@ EOF
 
 write_cli_shim() {
   local shim_path="$1"
+  local tmp_shim="${shim_path}.tmp.$$"
   local escaped_root="$INSTALL_ROOT"
   local escaped_node="$NODE_BIN"
 
-  cat > "$shim_path" <<EOF
+  rm -f "$tmp_shim"
+  cat > "$tmp_shim" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -791,7 +793,8 @@ export KDK_INSTALL_ROOT="\$INSTALL_ROOT"
 export KDK_RELEASE_DIR="\$ACTIVE_RELEASE"
 exec "\$NODE_BIN" "\$ENTRYPOINT" "\$@"
 EOF
-  chmod 0755 "$shim_path"
+  chmod 0755 "$tmp_shim"
+  mv -f "$tmp_shim" "$shim_path"
 }
 
 install_managed_release() {
@@ -805,7 +808,7 @@ install_managed_release() {
   local extracted_root="$stage_dir"
   if [[ -d "${stage_dir}/package" && ! -L "${stage_dir}/package" ]]; then
     local top_count
-    top_count="$(find "$stage_dir" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')"
+    top_count="$(find "$stage_dir" -mindepth 1 -maxdepth 1 ! -name '._*' | wc -l | tr -d ' ')"
     if [[ "$top_count" == "1" ]]; then
       extracted_root="${stage_dir}/package"
     fi
