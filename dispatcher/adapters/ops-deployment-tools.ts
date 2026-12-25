@@ -18,6 +18,7 @@ import {
 } from '../core/deployment-transport.js';
 import { DeploymentCore, type DeploymentAuditRecord } from '../core/deployment-core.js';
 import { DeploymentLockManager } from '../core/deployment-rollout.js';
+import { formatReleaseId } from '../core/release-download-grant.js';
 
 export interface OpsDeploymentAuthorization {
   profileStorePath: string;
@@ -296,7 +297,7 @@ export async function runOpsDeployPreflight(
   if (!authorization) throw new Error('Deployment blocked: runtime authorization context unavailable');
   const ids = selectNodeIds(args.node_ids, authorization.listNodes());
   const targets = await prepareAuthorizedDeploymentTargets(ids, authorization);
-  const releaseId = `${artifact.version}-${artifact.manifestSha256.slice(0, 16)}`;
+  const releaseId = formatReleaseId(artifact.version, artifact.manifestSha256);
   const core = new DeploymentCore({ onAudit: authorization.onAudit });
   const releaseSpec = {
     releaseId,
@@ -348,7 +349,7 @@ export async function runOpsDeployRelease(
   const targets = await prepareAuthorizedDeploymentTargets(ids, authorization);
   const target = targets[0];
   if (!target) throw new Error('Deployment blocked: authorized target resolution failed');
-  const releaseId = `${artifact.version}-${artifact.manifestSha256.slice(0, 16)}`;
+  const releaseId = formatReleaseId(artifact.version, artifact.manifestSha256);
   const core = new DeploymentCore({
     lockManager: authorization.locksDir ? new DeploymentLockManager(authorization.locksDir) : undefined,
     onAudit: authorization.onAudit,

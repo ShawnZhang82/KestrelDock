@@ -44,9 +44,18 @@ jobs:
       - name: Build and verify universal pure-JS deploy artifact
         id: deploy
         run: |
+          rm -rf artifacts/deploy
           npm run deploy:build
-          ARTIFACT=$(find artifacts/deploy -maxdepth 1 -name 'kestreldock-v*-universal.tar.gz' -print -quit)
-          test -n "$ARTIFACT"
+          MANIFEST=$(find artifacts/deploy -maxdepth 1 -name 'kestreldock-v*-universal.tar.gz.manifest.json' -print -quit)
+          test -n "$MANIFEST"
+          ARTIFACT_NAME=$(node -e 'const fs=require("node:fs"); const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(!m.artifact) process.exit(1); console.log(m.artifact);' "$MANIFEST")
+          MANIFEST_VERSION=$(node -e 'const fs=require("node:fs"); const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(!m.version) process.exit(1); console.log(m.version);' "$MANIFEST")
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$MANIFEST_VERSION" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match manifest version v$MANIFEST_VERSION" >&2
+            exit 1
+          fi
+          ARTIFACT="artifacts/deploy/$ARTIFACT_NAME"
+          test -f "$ARTIFACT"
           npm run deploy:verify -- "$ARTIFACT" "$ARTIFACT.manifest.json"
           echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
 

@@ -127,8 +127,9 @@ export class DeploymentTransportError extends Error {
       | 'provider_unavailable'
       | 'required_secret_reference_missing'
       | 'transport_operation_failed',
+    public readonly detail?: string,
   ) {
-    super(code);
+    super(detail ? `${code}: ${detail}` : code);
     this.name = 'DeploymentTransportError';
   }
 }

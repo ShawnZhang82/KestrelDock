@@ -291,7 +291,21 @@ export class FederationKdkAgentDeploymentChannel implements KdkAgentDeploymentCh
         ),
       });
       if (!response.ok) {
-        throw new DeploymentTransportError('transport_operation_failed');
+        let detail = `http_${response.status}`;
+        try {
+          const body = await response.json() as Record<string, unknown>;
+          const remoteCode = typeof body?.['detail_code'] === 'string'
+            ? body['detail_code']
+            : typeof body?.['error'] === 'string'
+              ? body['error']
+              : '';
+          if (remoteCode && /^[a-z0-9_.:-]{1,64}$/i.test(remoteCode)) {
+            detail = `${detail}:${remoteCode}`;
+          }
+        } catch {
+          // Non-JSON error body; keep HTTP status only.
+        }
+        throw new DeploymentTransportError('transport_operation_failed', detail);
       }
       const text = await response.text();
       return parseTransportResult(text, operation.release_id);

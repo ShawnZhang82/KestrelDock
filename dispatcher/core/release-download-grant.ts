@@ -20,7 +20,17 @@ export interface CreateReleaseDownloadGrantInput {
 }
 
 const NODE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
-const RELEASE_ID_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]{1,48})?$/;
+export const RELEASE_ID_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]{1,48})?$/;
+
+export function formatReleaseId(version: string, manifestSha256: string): string {
+  const trimmed = version.trim();
+  const normalizedVersion = trimmed.startsWith('v') ? trimmed : `v${trimmed}`;
+  const releaseId = `${normalizedVersion}-${manifestSha256.trim().slice(0, 16)}`;
+  if (!RELEASE_ID_RE.test(releaseId) || releaseId.includes('..')) {
+    throw new Error(`Invalid canonical release_id: ${releaseId}`);
+  }
+  return releaseId;
+}
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 const MAX_TOKEN_LENGTH = 4096;
 const DEFAULT_TTL_SECONDS = 600;

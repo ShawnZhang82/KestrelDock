@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  RELEASE_ID_RE,
   createReleaseDownloadGrant,
+  formatReleaseId,
   releaseDownloadPath,
   verifyReleaseDownloadGrant,
 } from '../../dispatcher/core/release-download-grant.js';
@@ -70,5 +72,16 @@ describe('Hub Release download grants', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('formats canonical release_id with a single leading v matching RELEASE_ID_RE', () => {
+    const manifestSha = 'a1b2c3d4e5f6071899aabbccddeeff00112233445566778899aabbccddeeff00';
+    const fromBare = formatReleaseId('0.9.6', manifestSha);
+    const fromPrefixed = formatReleaseId('v0.9.6', manifestSha);
+    assert.equal(fromBare, 'v0.9.6-a1b2c3d4e5f60718');
+    assert.equal(fromPrefixed, fromBare);
+    assert.match(fromBare, RELEASE_ID_RE);
+    assert.throws(() => formatReleaseId('../0.9.6', manifestSha));
+    assert.throws(() => formatReleaseId('0.9', manifestSha));
   });
 });
