@@ -612,3 +612,176 @@ describe('Lifecycle manager', () => {
     await assert.rejects(fs.access(normalFile));
   });
 });
+
+
+describe('targeted session quarantine', () => {
+  it('quarantines and restores every session file kind without widening retention scans', async () => {
+    const fixture = await makeFixture();
+    const runDir = path.join(fixture.paths.runsDir, 'run_targeted');
+    await fs.mkdir(path.join(runDir, 'artifacts', 'nested'), { recursive: true });
+    await fs.mkdir(path.join(fixture.paths.outputsDir, '2026-12-25'), { recursive: true });
+    await fs.mkdir(path.join(fixture.paths.conversationsDir, '2026-12-25'), { recursive: true });
+    const contents = new Map<string, string>([
+      [path.join(runDir, 'artifacts', 'nested', 'report.txt'), 'artifact'],
+      [path.join(runDir, 'request.json'), '{"request":true}'],
+      [path.join(runDir, 'result.json'), '{"result":true}'],
+      [path.join(fixture.paths.outputsDir, '2026-12-25', 'run_targeted_report.txt'), 'mirror'],
+      [path.join(fixture.paths.conversationsDir, '2026-12-25', 'run_targeted.md'), '# conversation'],
+    ]);
+    for (const [file, content] of contents) await fs.writeFile(file, content, 'utf8');
+    assert.equal((await fixture.manager.plan()).candidateCount, 0);
+
+    const specs = [
+      { file: [...contents.keys()][0]!, rootKind: 'runs', kind: 'artifact' },
+      { file: [...contents.keys()][1]!, rootKind: 'runs', kind: 'request_file' },
+      { file: [...contents.keys()][2]!, rootKind: 'runs', kind: 'result_file' },
+      { file: [...contents.keys()][3]!, rootKind: 'outputs', kind: 'output_mirror' },
+      { file: [...contents.keys()][4]!, rootKind: 'conversations', kind: 'conversation' },
+    ] as const;
+    const files = await Promise.all(specs.map(async (spec) => {
+      const stat = await fs.lstat(spec.file);
+      return {
+        rootKind: spec.rootKind,
+        relativePath: path.relative(fixture.userDataDir, spec.file),
+        runId: 'run_targeted',
+        kind: spec.kind,
+        sizeBytes: stat.size,
+        mtimeMs: stat.mtimeMs,
+      };
+    }));
+
+    const result = await fixture.manager.quarantineSessionFiles('sess_targeted', files);
+    assert.ok(result.jobId);
+    assert.equal(result.movedCount, 5);
+    assert.equal(result.failures.length, 0);
+    for (const file of contents.keys()) await assert.rejects(fs.access(file));
+    const manifest = JSON.parse(await fs.readFile(
+      path.join(fixture.userDataDir, 'quarantine', result.jobId, 'manifest.json'),
+      'utf8',
+    )) as { entries: Array<{ sourceRelativePath: string; sha256: string }> };
+    assert.equal(manifest.entries.length, 5);
+    assert.ok(manifest.entries.every((entry) => /^[a-f0-9]{64}$/.test(entry.sha256)));
+
+    const restored = await fixture.manager.restore(result.jobId);
+    assert.equal(restored.restoredCount, 5);
+    assert.equal(restored.failures.length, 0);
+    for (const [file, content] of contents) assert.equal(await fs.readFile(file, 'utf8'), content);
+
+    const stat = await fs.lstat([...contents.keys()][0]!);
+    const second = await fixture.manager.quarantineSessionFiles('sess_targeted', [{
+      rootKind: 'runs',
+      relativePath: path.relative(fixture.userDataDir, [...contents.keys()][0]!),
+      runId: 'run_targeted',
+      kind: 'artifact',
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+    }]);
+    assert.ok(second.jobId);
+    fixture.advanceNow(8 * 24 * 60 * 60 * 1000);
+    const purged = await fixture.manager.purge({ apply: true });
+    assert.ok('purgedCount' in purged);
+    assert.equal(purged.purgedCount, 1);
+
+    await fixture.manager.recordSessionDeletion({
+      sessionId: 'sess_targeted',
+      mode: 'cleanup',
+      taskCount: 1,
+      jobId: result.jobId,
+      quarantinedFileCount: 5,
+      quarantinedBytes: result.movedBytes,
+    });
+    const audit = (await fs.readFile(path.join(fixture.userDataDir, 'lifecycle-audit.jsonl'), 'utf8'))
+      .trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    const receipt = audit.find((entry) => entry['action'] === 'session_deleted');
+    assert.equal(receipt?.['sessionId'], 'sess_targeted');
+    assert.equal(receipt?.['mode'], 'cleanup');
+    assert.equal(receipt?.['taskCount'], 1);
+    assert.equal(receipt?.['jobId'], result.jobId);
+    assert.equal(receipt?.['quarantinedFileCount'], 5);
+  });
+
+  it('rejects symlink files and run-directory symlinks without touching targets', async () => {
+    const fixture = await makeFixture();
+    const external = path.join(fixture.userDataDir, 'external.txt');
+    await fs.writeFile(external, 'outside managed file', 'utf8');
+    const runDir = path.join(fixture.paths.runsDir, 'run_link_file');
+    await fs.mkdir(runDir, { recursive: true });
+    const fileLink = path.join(runDir, 'artifact.txt');
+    await fs.symlink(external, fileLink);
+    const externalRun = path.join(fixture.userDataDir, 'external-run');
+    await fs.mkdir(externalRun);
+    await fs.writeFile(path.join(externalRun, 'request.json'), 'external run', 'utf8');
+    const runLink = path.join(fixture.paths.runsDir, 'run_link_dir');
+    await fs.symlink(externalRun, runLink);
+
+    const result = await fixture.manager.quarantineSessionFiles('sess_links', [
+      { rootKind: 'runs', relativePath: path.relative(fixture.userDataDir, fileLink), runId: 'run_link_file', kind: 'artifact', sizeBytes: 0, mtimeMs: 0 },
+      { rootKind: 'runs', relativePath: path.relative(fixture.userDataDir, path.join(runLink, 'request.json')), runId: 'run_link_dir', kind: 'request_file', sizeBytes: 0, mtimeMs: 0 },
+    ]);
+
+    assert.ok(result.jobId);
+    assert.equal(result.movedCount, 0);
+    assert.equal(result.failures.length, 2);
+    assert.equal(await fs.readFile(external, 'utf8'), 'outside managed file');
+    assert.equal(await fs.readFile(path.join(externalRun, 'request.json'), 'utf8'), 'external run');
+  });
+
+  it('reports files whose identity changed after preflight', async () => {
+    const fixture = await makeFixture();
+    const runDir = path.join(fixture.paths.runsDir, 'run_changed');
+    await fs.mkdir(runDir, { recursive: true });
+    const file = path.join(runDir, 'result.json');
+    await fs.writeFile(file, 'before', 'utf8');
+    const stat = await fs.lstat(file);
+    await fs.writeFile(file, 'after-with-different-size', 'utf8');
+
+    const result = await fixture.manager.quarantineSessionFiles('sess_changed', [{
+      rootKind: 'runs',
+      relativePath: path.relative(fixture.userDataDir, file),
+      runId: 'run_changed',
+      kind: 'result_file',
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+    }]);
+
+    assert.ok(result.jobId);
+    assert.equal(result.movedCount, 0);
+    assert.equal(result.failures.length, 1);
+    assert.equal(await fs.readFile(file, 'utf8'), 'after-with-different-size');
+  });
+
+  it('returns no job for empty input and isolates jobs by session', async () => {
+    const fixture = await makeFixture();
+    assert.deepEqual(await fixture.manager.quarantineSessionFiles('sess_empty', []), {
+      jobId: null,
+      movedCount: 0,
+      movedBytes: 0,
+      quarantineUntil: null,
+      failures: [],
+    });
+
+    async function quarantineOne(sessionId: string, runId: string): Promise<string> {
+      const runDir = path.join(fixture.paths.runsDir, runId);
+      await fs.mkdir(runDir, { recursive: true });
+      const file = path.join(runDir, 'request.json');
+      await fs.writeFile(file, sessionId, 'utf8');
+      const stat = await fs.lstat(file);
+      const result = await fixture.manager.quarantineSessionFiles(sessionId, [{
+        rootKind: 'runs', relativePath: path.relative(fixture.userDataDir, file), runId,
+        kind: 'request_file', sizeBytes: stat.size, mtimeMs: stat.mtimeMs,
+      }]);
+      assert.ok(result.jobId);
+      return result.jobId;
+    }
+
+    const first = await quarantineOne('sess_one', 'run_one');
+    const second = await quarantineOne('sess_two', 'run_two');
+    assert.notEqual(first, second);
+    for (const [jobId, runId] of [[first, 'run_one'], [second, 'run_two']] as const) {
+      const manifest = JSON.parse(await fs.readFile(
+        path.join(fixture.userDataDir, 'quarantine', jobId, 'manifest.json'), 'utf8',
+      )) as { entries: Array<{ runId: string }> };
+      assert.deepEqual(manifest.entries.map((entry) => entry.runId), [runId]);
+    }
+  });
+});

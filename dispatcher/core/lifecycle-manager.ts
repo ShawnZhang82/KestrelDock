@@ -9,7 +9,18 @@ import type { TaskRecord } from './types.js';
 import { applyLifecyclePolicy, readLifecyclePolicySync } from './lifecycle-policy.js';
 
 type RootKind = 'runs' | 'outputs' | 'conversations';
-type CandidateKind = 'worker_log' | 'event_log' | 'output_mirror' | 'conversation';
+export type ManagedFileKind =
+  | 'worker_log' | 'event_log' | 'output_mirror' | 'conversation'
+  | 'request_file' | 'result_file' | 'artifact';
+
+export interface SessionQuarantineFile {
+  rootKind: RootKind;
+  relativePath: string;
+  runId: string;
+  kind: ManagedFileKind;
+  sizeBytes: number;
+  mtimeMs: number;
+}
 
 export type DiskPressureLevel = 'normal' | 'warning' | 'cleanup' | 'emergency';
 
@@ -38,7 +49,7 @@ export interface LifecycleCandidate {
   relativePath: string;
   path: string;
   runId: string;
-  kind: CandidateKind;
+  kind: ManagedFileKind;
   sizeBytes: number;
   mtimeMs: number;
   retentionDays: number;
@@ -78,7 +89,7 @@ export interface LifecyclePlan {
 export interface PurgeCandidate {
   jobId: string;
   runId: string;
-  kind: CandidateKind;
+  kind: ManagedFileKind;
   relativePath: string;
   quarantineRelativePath: string;
   sizeBytes: number;
@@ -109,7 +120,7 @@ interface QuarantineEntry {
   quarantineRelativePath: string;
   rootKind: RootKind;
   runId: string;
-  kind: CandidateKind;
+  kind: ManagedFileKind;
   sizeBytes: number;
   mtimeMs: number;
   status: 'pending' | 'quarantined' | 'restored' | 'failed' | 'purge_pending' | 'purged';
@@ -441,7 +452,7 @@ export class LifecycleManager {
   }
 
   private candidateKind(rootKind: RootKind, relativeToRoot: string, filename: string):
-    { kind: CandidateKind; retentionDays: number } | null {
+    { kind: ManagedFileKind; retentionDays: number } | null {
     if (rootKind === 'runs') {
       if (path.dirname(relativeToRoot) !== '.') return null;
       if (/^worker\.log(?:\.\d+)?$/.test(filename)) {
@@ -775,6 +786,111 @@ export class LifecycleManager {
     await fs.rename(tempPath, manifestPath);
   }
 
+  async quarantineSessionFiles(
+    sessionId: string,
+    files: SessionQuarantineFile[],
+  ): Promise<{
+    jobId: string | null;
+    movedCount: number;
+    movedBytes: number;
+    quarantineUntil: string | null;
+    failures: Array<{ path: string; error: string }>;
+  }> {
+    if (files.length === 0) {
+      return { jobId: null, movedCount: 0, movedBytes: 0, quarantineUntil: null, failures: [] };
+    }
+    if (!this.config.enabled) throw new Error('Lifecycle manager is disabled by configuration');
+    await this.ensureQuarantineDir();
+    const jobId = 'cleanup_' + new Date(this.now()).toISOString().replace(/[-:.TZ]/g, '') + '_' + randomUUID().slice(0, 8);
+    const jobDir = path.join(this.quarantineDir, jobId);
+    await fs.mkdir(jobDir, { recursive: false });
+    await fs.mkdir(path.join(jobDir, 'payload'), { recursive: false });
+    const quarantineUntil = new Date(this.now() + daysToMs(this.config.quarantine_days)).toISOString();
+    const manifest: QuarantineManifest = {
+      version: 1,
+      jobId,
+      createdAt: new Date(this.now()).toISOString(),
+      quarantineUntil,
+      status: 'quarantined',
+      entries: [],
+    };
+    await this.writeManifest(jobDir, manifest);
+
+    let movedCount = 0;
+    let movedBytes = 0;
+    const failures: Array<{ path: string; error: string }> = [];
+    for (let index = 0; index < files.length; index += 1) {
+      const candidate = files[index]!;
+      try {
+        const source = await this.safeResolveManagedFile(candidate.relativePath, candidate.rootKind);
+        const stat = await fs.lstat(source);
+        if (stat.size !== candidate.sizeBytes || stat.mtimeMs !== candidate.mtimeMs) {
+          throw new Error('File changed since cleanup plan was generated');
+        }
+        const sha256 = await this.hashFile(source);
+        const verifiedStat = await fs.lstat(source);
+        if (verifiedStat.size !== stat.size || verifiedStat.mtimeMs !== stat.mtimeMs || verifiedStat.ino !== stat.ino) {
+          throw new Error('File changed while quarantine identity was being recorded');
+        }
+        const payloadName = String(index).padStart(6, '0') + '_' + path.basename(source);
+        const quarantineRelativePath = path.join('payload', payloadName);
+        const target = path.join(jobDir, quarantineRelativePath);
+        const manifestEntry: QuarantineEntry = {
+          sourceRelativePath: candidate.relativePath,
+          quarantineRelativePath,
+          rootKind: candidate.rootKind,
+          runId: candidate.runId,
+          kind: candidate.kind,
+          sizeBytes: stat.size,
+          mtimeMs: stat.mtimeMs,
+          sha256,
+          status: 'pending',
+        };
+        manifest.entries.push(manifestEntry);
+        await this.writeManifest(jobDir, manifest);
+        try {
+          await fs.rename(source, target);
+          manifestEntry.status = 'quarantined';
+          movedCount += 1;
+          movedBytes += stat.size;
+          await this.writeManifest(jobDir, manifest);
+          await this.appendAudit({
+            action: 'quarantined',
+            jobId,
+            sessionId,
+            runId: candidate.runId,
+            kind: candidate.kind,
+            relativePath: candidate.relativePath,
+            quarantineRelativePath,
+            sizeBytes: stat.size,
+            sha256,
+          });
+        } catch (error) {
+          manifestEntry.status = 'failed';
+          manifestEntry.error = String(error);
+          await this.writeManifest(jobDir, manifest);
+          throw error;
+        }
+      } catch (error) {
+        failures.push({ path: path.resolve(this.userDataDir, candidate.relativePath), error: String(error) });
+      }
+    }
+    if (failures.length > 0) manifest.status = 'partially_quarantined';
+    await this.writeManifest(jobDir, manifest);
+    return { jobId, movedCount, movedBytes, quarantineUntil, failures };
+  }
+
+  async recordSessionDeletion(event: {
+    sessionId: string;
+    mode: 'cleanup' | 'all';
+    taskCount: number;
+    jobId: string | null;
+    quarantinedFileCount: number;
+    quarantinedBytes: number;
+  }): Promise<void> {
+    await this.appendAudit({ action: 'session_deleted', ...event });
+  }
+
   async run(options: { apply?: boolean } = {}): Promise<LifecyclePlan | {
     jobId: string;
     movedCount: number;
@@ -916,7 +1032,7 @@ export class LifecycleManager {
         !entry ||
         typeof entry !== 'object' ||
         !['runs', 'outputs', 'conversations'].includes(entry.rootKind) ||
-        !['worker_log', 'event_log', 'output_mirror', 'conversation'].includes(entry.kind) ||
+        !['worker_log', 'event_log', 'output_mirror', 'conversation', 'request_file', 'result_file', 'artifact'].includes(entry.kind) ||
         !['pending', 'quarantined', 'restored', 'failed', 'purge_pending', 'purged'].includes(entry.status) ||
         typeof entry.sourceRelativePath !== 'string' ||
         typeof entry.quarantineRelativePath !== 'string' ||
