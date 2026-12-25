@@ -37,6 +37,12 @@ import {
 import { configureDefaultLogRotation } from './log-manager.js';
 import { redactSensitiveJson, redactSensitiveText } from './secret-hygiene.js';
 import { LifecycleManager } from './lifecycle-manager.js';
+import {
+  SessionDeletionService,
+  type SessionDeletionMode,
+  type SessionDeletionPreview,
+  type SessionDeletionResult,
+} from './session-deletion-service.js';
 import { collectNodeResourceProfile } from './resource-profile.js';
 import { classifyTaskFailure, computeRetryBackoffMs } from './task-recovery.js';
 import { buildNodeWorkerHealthProfile } from './worker-health.js';
@@ -966,6 +972,31 @@ export class KestrelDockDispatcher {
 
   public deleteSession(sessionId: string, tenantId?: string): { deleted: boolean; sessionId: string } {
     return this.stateStore.deleteSession(sessionId, tenantId);
+  }
+
+  private createSessionDeletionService(): SessionDeletionService {
+    return new SessionDeletionService({
+      config: this.config,
+      stateStore: this.stateStore,
+      projectManager: this.projectManager,
+      localNodeId: this.nodeFederation.localNodeId,
+    });
+  }
+
+  public previewSessionDeletion(
+    sessionId: string,
+    mode: SessionDeletionMode,
+    tenantId?: string,
+  ): SessionDeletionPreview | null {
+    return this.createSessionDeletionService().preview(sessionId, mode, tenantId);
+  }
+
+  public async deleteSessionData(
+    sessionId: string,
+    mode: SessionDeletionMode,
+    tenantId?: string,
+  ): Promise<SessionDeletionResult> {
+    return this.createSessionDeletionService().delete(sessionId, mode, tenantId);
   }
 
   public getSessionTimeline(sessionId: string, tenantId?: string): {

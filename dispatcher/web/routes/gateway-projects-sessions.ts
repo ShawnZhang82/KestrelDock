@@ -3,6 +3,8 @@ import path from 'node:path';
 import { detectDeviceInfo } from '../../core/device-identity.js';
 import { PolicyViolationError } from '../../core/policy.js';
 import { GatewayAuthStore } from '../../core/remote-server.js';
+import { SessionDeletionError } from '../../core/session-deletion-service.js';
+import { redactSensitiveText } from '../../core/secret-hygiene.js';
 import { readJsonBody, sendJson, type WebRouteContext } from '../http.js';
 
 export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext): Promise<boolean> {
@@ -279,6 +281,21 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
     return true;
   }
 
+  const sessionDeletionPreviewMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/deletion-preview$/);
+  if (method === 'GET' && sessionDeletionPreviewMatch?.[1]) {
+    const mode = url.searchParams.get('mode');
+    if (mode !== 'cleanup' && mode !== 'all') {
+      sendJson(res, 400, { error: { code: 'invalid_deletion_mode', message: 'Mode must be cleanup or all' } });
+      return true;
+    }
+    const sessionId = decodeURIComponent(sessionDeletionPreviewMatch[1]);
+    const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+    const preview = dispatcher.previewSessionDeletion(sessionId, mode, tenantId);
+    if (!preview) sendJson(res, 404, { error: { code: 'session_not_found', message: `Session not found: ${sessionId}` } });
+    else sendJson(res, 200, preview);
+    return true;
+  }
+
   const sessionTimelineMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/timeline$/);
   if (method === 'GET' && sessionTimelineMatch?.[1]) {
     const sessionId = decodeURIComponent(sessionTimelineMatch[1]);
@@ -376,8 +393,34 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
       return true;
     }
     if (method === 'DELETE') {
-      const out = dispatcher.deleteSession(sessionId, tenantId);
-      sendJson(res, out.deleted ? 200 : 404, out);
+      const mode = url.searchParams.get('mode');
+      if (mode === null) {
+        const out = dispatcher.deleteSession(sessionId, tenantId);
+        sendJson(res, out.deleted ? 200 : 404, out);
+        return true;
+      }
+      if (mode !== 'cleanup' && mode !== 'all') {
+        sendJson(res, 400, { error: { code: 'invalid_deletion_mode', message: 'Mode must be cleanup or all' } });
+        return true;
+      }
+      try {
+        const out = await dispatcher.deleteSessionData(sessionId, mode, tenantId);
+        sendJson(res, 200, out);
+      } catch (error) {
+        const code = error instanceof SessionDeletionError ? error.code : 'session_deletion_failed';
+        const status = code === 'session_not_found'
+          ? 404
+          : code === 'session_has_blockers' || code === 'session_changed'
+            ? 409
+            : 500;
+        sendJson(res, status, {
+          error: {
+            code,
+            message: redactSensitiveText(error instanceof Error ? error.message : String(error)),
+          },
+          ...(error instanceof SessionDeletionError && error.jobId ? { recovery_job_id: error.jobId } : {}),
+        });
+      }
       return true;
     }
   }

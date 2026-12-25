@@ -80,8 +80,57 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
     return { paths, baseUrl, dispatcher: createdDispatcher };
   }
 
+  async function seedSessionTask(options: {
+    sessionId: string;
+    runId: string;
+    tenantId?: string;
+    defaultNodeId?: string;
+    status?: 'queued' | 'succeeded';
+    artifact?: boolean;
+  }): Promise<{ requestPath: string; artifactPath: string }> {
+    const current = dispatcher!;
+    current.createSession({
+      sessionId: options.sessionId,
+      title: `Disposable ${options.sessionId}`,
+      tenantId: options.tenantId,
+      defaultNodeId: options.defaultNodeId ?? current.nodeFederation.localNodeId,
+    });
+    current.stateStore.createTask({
+      runId: options.runId,
+      batchId: null,
+      role: 'general/tool_runner',
+      task: `task ${options.runId}`,
+      requestJson: '{}',
+      affinityKey: 'test',
+      priority: 0,
+      maxRetries: 0,
+      timeoutSeconds: 30,
+      sourceWorkspace: PROJECT_ROOT,
+      auditContext: {
+        traceId: `trace_${options.runId}`,
+        correlationId: `corr_${options.runId}`,
+        initiator: 'local_api',
+        initiatorId: 'test',
+        tenantId: options.tenantId,
+        originNodeId: current.nodeFederation.localNodeId,
+        parentRunId: null,
+      },
+    });
+    const artifacts = options.artifact
+      ? [await current.stateStore.writeArtifact(options.runId, 'report.txt', `contents:${options.runId}`)]
+      : null;
+    if (options.status !== 'queued') {
+      current.stateStore.transitionStatus(options.runId, 'succeeded', { result: { ok: true }, artifacts });
+    }
+    current.stateStore.attachTaskToSession(options.runId, options.sessionId);
+    return {
+      requestPath: path.join(current.stateStore.getRunDir(options.runId), 'request.json'),
+      artifactPath: path.join(current.stateStore.getRunDir(options.runId), 'artifacts', 'report.txt'),
+    };
+  }
+
   it('serves modular Dashboard v2 HTML with valid JS, Agent/Workflow Studio APIs, Node Circuit Reset & Sync Plan, and Session Hub lifecycle', async () => {
-    const { baseUrl } = await setup(false);
+    const { baseUrl, dispatcher: current } = await setup(false);
 
     // Phase 0: Modular Dashboard UI markup & syntax compilation
     const htmlRes = await fetch(baseUrl);
@@ -262,13 +311,77 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
     assert.equal(promoBody.session.workMode, 'project');
     assert.equal(promoBody.session.projectId, promoBody.project.id);
 
+    const legacyRequestPath = path.join(current.stateStore.getRunDir(dispBody.task.run_id), 'request.json');
+    await fsp.access(legacyRequestPath);
     const delSess = await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' });
     assert.equal(delSess.status, 200);
     assert.equal((await fetch(`${baseUrl}/api/sessions/${encodeURIComponent(sid)}`)).status, 404);
+    assert.ok(current.stateStore.getTask(dispBody.task.run_id));
+    await fsp.access(legacyRequestPath);
+  });
+
+  it('supports preview, file cleanup, permanent deletion, and deletion blockers through real HTTP', async () => {
+    const { baseUrl, dispatcher: current } = await setup(false);
+    const cleanup = await seedSessionTask({ sessionId: 'sess_cleanup', runId: 'run_cleanup', artifact: true });
+
+    assert.equal((await fetch(`${baseUrl}/api/sessions/sess_cleanup/deletion-preview`)).status, 400);
+    assert.equal((await fetch(`${baseUrl}/api/sessions/sess_cleanup/deletion-preview?mode=invalid`)).status, 400);
+    const previewRes = await fetch(`${baseUrl}/api/sessions/sess_cleanup/deletion-preview?mode=cleanup`);
+    assert.equal(previewRes.status, 200);
+    const preview = await previewRes.json() as { taskCount: number; fileCount: number; totalBytes: number; deletable: boolean };
+    assert.equal(preview.taskCount, 1);
+    assert.ok(preview.fileCount >= 4);
+    assert.ok(preview.totalBytes > 0);
+    assert.equal(preview.deletable, true);
+
+    const cleanupRes = await fetch(`${baseUrl}/api/sessions/sess_cleanup?mode=cleanup`, { method: 'DELETE' });
+    assert.equal(cleanupRes.status, 200);
+    const cleanupBody = await cleanupRes.json() as { mode: string; taskCount: number; quarantineJobId: string | null };
+    assert.equal(cleanupBody.mode, 'cleanup');
+    assert.equal(cleanupBody.taskCount, 1);
+    assert.ok(cleanupBody.quarantineJobId);
+    await assert.rejects(fsp.access(cleanup.requestPath));
+    await assert.rejects(fsp.access(cleanup.artifactPath));
+    assert.ok(current.stateStore.getTask('run_cleanup'));
+    assert.ok(current.stateStore.getEventCount('run_cleanup') > 0);
+    current.stateStore.syncUnlinkedTasksToSessions(current.nodeFederation.localNodeId);
+    assert.equal(current.getSession('sess_cleanup'), null);
+
+    const permanent = await seedSessionTask({ sessionId: 'sess_all', runId: 'run_all', artifact: true });
+    const allRes = await fetch(`${baseUrl}/api/sessions/sess_all?mode=all`, { method: 'DELETE' });
+    assert.equal(allRes.status, 200);
+    assert.equal((await allRes.json() as { mode: string }).mode, 'all');
+    assert.equal(current.stateStore.getTask('run_all'), null);
+    assert.equal(current.stateStore.getEventCount('run_all'), 0);
+    await assert.rejects(fsp.access(permanent.requestPath));
+    await assert.rejects(fsp.access(permanent.artifactPath));
+
+    current.createSession({ sessionId: 'sess_empty', title: 'Empty' });
+    const emptyRes = await fetch(`${baseUrl}/api/sessions/sess_empty?mode=cleanup`, { method: 'DELETE' });
+    assert.equal(emptyRes.status, 200);
+    assert.equal((await emptyRes.json() as { quarantineJobId: string | null }).quarantineJobId, null);
+
+    const active = await seedSessionTask({ sessionId: 'sess_active', runId: 'run_active', status: 'queued' });
+    assert.equal((await fetch(`${baseUrl}/api/sessions/sess_active?mode=cleanup`, { method: 'DELETE' })).status, 409);
+    await fsp.access(active.requestPath);
+    current.stateStore.transitionStatus('run_active', 'succeeded');
+    current.stateStore.updateApproval('run_active', 'pending_approval', null);
+    assert.equal((await fetch(`${baseUrl}/api/sessions/sess_active?mode=all`, { method: 'DELETE' })).status, 409);
+    await fsp.access(active.requestPath);
+
+    const remote = await seedSessionTask({
+      sessionId: 'sess_remote_delete', runId: 'run_remote_delete', defaultNodeId: 'node-remote', artifact: true,
+    });
+    assert.equal((await fetch(`${baseUrl}/api/sessions/sess_remote_delete?mode=cleanup`, { method: 'DELETE' })).status, 409);
+    assert.equal((await fetch(`${baseUrl}/api/sessions/sess_remote_delete?mode=all`, { method: 'DELETE' })).status, 409);
+    await fsp.access(remote.artifactPath);
+    assert.equal((await fetch(`${baseUrl}/api/sessions/sess_remote_delete`, { method: 'DELETE' })).status, 200);
+    assert.ok(current.stateStore.getTask('run_remote_delete'));
+    await fsp.access(remote.requestPath);
   });
 
   it('enforces tenant isolation on /api/sessions and platform-operator ACL on agent/node ops when allowRemote=true', async () => {
-    const { paths, baseUrl } = await setup(true);
+    const { paths, baseUrl, dispatcher: current } = await setup(true);
     const authStore = new GatewayAuthStore(paths.gatewayFile);
     const masterToken = authStore.rotateMasterToken().master_token;
     const cA = authStore.createOAuthClient({ name: 'tenant-a', readOnly: false, tenantId: 'tenant-a' });
@@ -279,6 +392,21 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
     // Unauthenticated rejected
     assert.equal((await fetch(`${baseUrl}/api/sessions`)).status, 401);
     assert.equal((await fetch(`${baseUrl}/api/fleet/sync/plan`)).status, 401);
+
+    const tenantFiles = await seedSessionTask({
+      sessionId: 'sess_tenant_files', runId: 'run_tenant_files', tenantId: 'tenant-a', artifact: true,
+    });
+    assert.equal((await fetch(`${baseUrl}/api/sessions/sess_tenant_files/deletion-preview?mode=cleanup`, {
+      headers: { Authorization: `Bearer ${tokB}` },
+    })).status, 404);
+    for (const mode of ['cleanup', 'all']) {
+      assert.equal((await fetch(`${baseUrl}/api/sessions/sess_tenant_files?mode=${mode}`, {
+        method: 'DELETE', headers: { Authorization: `Bearer ${tokB}` },
+      })).status, 404);
+    }
+    await fsp.access(tenantFiles.requestPath);
+    await fsp.access(tenantFiles.artifactPath);
+    assert.ok(current.stateStore.getTask('run_tenant_files'));
 
     // Tenant A creates a session; Tenant B cannot read or mutate it (404)
     const createdRes = await fetch(`${baseUrl}/api/sessions`, {

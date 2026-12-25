@@ -155,7 +155,7 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   if (/^\/api\/sessions\/[^/]+$/.test(pathname)) {
     return ['GET', 'HEAD', 'PATCH', 'DELETE'].includes(method.toUpperCase());
   }
-  if (/^\/api\/sessions\/[^/]+\/timeline$/.test(pathname)) {
+  if (/^\/api\/sessions\/[^/]+\/(?:timeline|deletion-preview)$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
   if (/^\/api\/sessions\/[^/]+\/(?:dispatch|promote)$/.test(pathname)) {
