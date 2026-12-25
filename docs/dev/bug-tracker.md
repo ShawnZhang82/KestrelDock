@@ -18,7 +18,7 @@
 | **BUG-006** | P0 | 沙箱 / Linux | `linux-inference-broker.ts` 未校验 `AF_UNIX` 108 字节 `sun_path` 上限，在深层目录或隔离 `TMPDIR` 下触发 `EADDRINUSE` | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `dispatcher/platforms/linux-inference-broker.ts` |
 | **BUG-007** | P1 | 文档漂移 | `docs/dev/roadmap.md` 参考路径残留旧版文档路径且顶部基线停留在 `v0.9.3` | **Fixed** | `fix/p0-review-bugs` + `fix/p1-review-hardening` · `docs/dev/roadmap.md`, `docs/dev/README.md` |
 | **BUG-008** | P1 | 架构债务 | 核心模块单文件过度膨胀（前 9 文件占 ~40% 代码）、前端业务静默空 `catch {}`、全量测试串行耗时较长 | **Fixed** | `fix/p1-review-hardening` 完成测试并发与前端静默 `catch` 治理；`web/server.ts`（3,968→178 行，-95.5%）、`web/ui.ts`（9,050→1,275 行，-85.9%）、`state-store.ts`（4,588→535 行，-88.3%）与 `dispatcher.ts`（7,870→1,955 行，-75.2%）四大核心模块全部完成模块化拆分并合入 `main` |
-| **BUG-009** | P1 | 现网运维 | 集群节点版本三代共存（0.9.4/0.9.5/0.9.6）、`mac-m5` 未托管、Linux 节点 `pi_worker` 降级、残留测试角色 `fair_queue_test/priority_worker` | **Open** | 已确诊 `pi_worker` 缺 `pi` 二进制及角色污染源头（见 BUG-010）；待现网滚动升级与宿主机清理 |
+| **BUG-009** | P1 | 现网运维 | 集群节点版本三代共存（0.9.4/0.9.5/0.9.6）、`mac-m5` 未托管、Linux 节点 `pi_worker` 降级、残留测试角色 `fair_queue_test/priority_worker` | **Closed** | 2026-12-25 用户确认版本与宿主机清理完成；`mac-m5` 非托管及默认不安装 `pi` 均为既定策略 |
 | **BUG-010** | P1 | 测试隔离 | `tests/integration/web.test.ts` 未隔离 `userRolesDir` 及配置环境变量，单跑测试会向真实 `~/.kestreldock/roles/` 写入 `fair_queue_test/priority_worker` | **Fixed** | `fix/p1-review-hardening` · `tests/integration/web.test.ts` |
 
 ---
@@ -137,14 +137,18 @@
 
 ---
 
-### BUG-009：现网集群版本分裂与运行态配置卫生（P1 · Open）
+### BUG-009：现网集群版本分裂与运行态配置卫生（P1 · Closed）
 
 - **发现来源**：2026-12-25 `list_nodes(refresh=true, verbose=true)` 实时探针与 `kdk-hub` 宿主机巡检
-- **现象与诊断结论**：
+- **原始现象与诊断结论**：
   1. 集群存在 3 个版本并存：`kdk-hub` / `nanjing-vps` / `shanghai-vps` 为 `0.9.6`，`gcp-us` / `tokyo-vps` 为 `0.9.5`，`mac-m5` 为 `0.9.4` 且 `deployment_runtime.managed = false`。
   2. Linux 节点（`kdk-hub`、`nanjing-vps`、`shanghai-vps`、`gcp-us`、`tokyo-vps`）的 `pi_worker` 均处于 `degraded_fallback`（`available: false`）——实测确认 `kdk-hub` 宿主机 `PATH` 与 `/opt`、`/usr/local`、`~/.local` 下未安装 `pi` / `pi-coding-agent` 二进制。
-  3. `kdk-hub` 与 `mac-m5` 存在测试残留角色 `fair_queue_test/priority_worker`（代码污染源头已通过 BUG-010 根治，宿主机残留目录需运维以本机权限执行 `rm -rf ~/.kestreldock/roles/fair_queue_test` 清理）；`kdk-hub` 主目录下仍存在停留在初始提交 `65741cc` 的废弃克隆 `/home/ubuntu/dailyworks/KestrelDock`。
-- **建议方案**：推进 `gcp-us`/`tokyo-vps` 升至 `v0.9.6`，推进 `mac-m5` 托管化改造（P26.8）并接入 `fleet-rollout-scheduler.ts`（P26.7），按需在 Linux 节点补齐 `pi` 依赖并清理残留角色与废弃目录。
+  3. `kdk-hub` 与 `mac-m5` 存在测试残留角色 `fair_queue_test/priority_worker`（代码污染源头已通过 BUG-010 根治）；`kdk-hub` 主目录下存在停留在初始提交 `65741cc` 的废弃克隆 `/home/ubuntu/dailyworks/KestrelDock`。
+- **关闭结论（2026-12-25，用户确认）**：
+  1. 集群节点版本已统一，`fair_queue_test/priority_worker` 测试角色、旧版本及废弃内容均已清理。
+  2. `mac-m5` 是开发节点，继续保持非托管布局及 `deploy_enabled=false`，禁止 Hub 自动部署；这是明确的节点策略，不属于待修复问题。
+  3. `pi_worker` 是可选执行器，默认不安装 `pi`。未安装时使用现有降级执行路径属于预期行为；用户需要原生 `pi_worker` 时，可通过 KDK 自主安装并启用。
+- **最终状态**：所有子项均已解决或确认为既定设计，无剩余修复工作。
 
 ---
 
