@@ -5,13 +5,16 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { AgentWorkflowRepository } from '../../dispatcher/core/store/agent-workflow-repository.js';
+import { ArtifactStore } from '../../dispatcher/core/store/artifact-store.js';
 import { MetricsRepository } from '../../dispatcher/core/store/metrics-repository.js';
+import { OperationsRepository } from '../../dispatcher/core/store/operations-repository.js';
 import { initializeStateStoreSchema } from '../../dispatcher/core/store/schema.js';
 import { SessionRepository } from '../../dispatcher/core/store/session-repository.js';
 import {
   withImmediateTransaction,
   withSavepoint,
 } from '../../dispatcher/core/store/sqlite-helpers.js';
+import { TaskRepository } from '../../dispatcher/core/store/task-repository.js';
 import { WorkflowRepository } from '../../dispatcher/core/store/workflow-repository.js';
 import type {
   PersistedWorkflowArtifactRecord,
@@ -345,5 +348,179 @@ describe('StateStore Batch 1 modular repositories & SQLite helpers', () => {
     const del = repo.deleteSession(created.sessionId, 'tenant-a');
     assert.equal(del.deleted, true);
     assert.equal(repo.getSession(created.sessionId, 'tenant-a'), null);
+  });
+
+  it('records operations events, classifies incidents, and supports ack/resolve/prune via OperationsRepository', () => {
+    const opsRepo = new OperationsRepository(db, {
+      nodeId: 'kdk-hub',
+      retentionDays: 30,
+      maxEvents: 5000,
+    });
+
+    const recorded = opsRepo.recordOperationsEvent({
+      sourceEventType: 'node_unreachable',
+      nodeId: 'kdk-hub',
+      resource: { kind: 'node', id: 'tokyo-vps' },
+      details: { reason: 'timeout' },
+    });
+    assert.equal(recorded.eventType, 'node.unreachable');
+    assert.equal(opsRepo.getOperationsEventCount(), 1);
+
+    const latest = opsRepo.listLatestOperationsEvents(10);
+    assert.equal(latest.length, 1);
+    assert.equal(latest[0]?.event.resource.id, 'tokyo-vps');
+
+    const incidents = opsRepo.listOperationsIncidents({ status: 'open' });
+    assert.equal(incidents.items.length, 1);
+    const incidentId = incidents.items[0]!.id;
+
+    const acked = opsRepo.acknowledgeOperationsIncident(incidentId, 'operator-1');
+    assert.equal(acked?.status, 'acknowledged');
+
+    const resolved = opsRepo.resolveOperationsIncident(incidentId, 'operator-1', 'fixed');
+    assert.equal(resolved?.status, 'resolved');
+
+    const pruned = opsRepo.pruneOperationsEvents(Date.now() + 31 * 24 * 60 * 60 * 1000);
+    assert.equal(pruned.expiredDeleted, 1);
+    assert.equal(opsRepo.getOperationsEventCount(), 0);
+  });
+
+  it('writes redacted artifacts, paginates chunks, and reconciles event mirrors via ArtifactStore', async () => {
+    const runsDir = path.join(tmpDir, 'runs');
+    const outputsDir = path.join(tmpDir, 'outputs');
+    const conversationsDir = path.join(tmpDir, 'conversations');
+    const recordedEvents: Array<{ runId: string; eventType: string }> = [];
+
+    const artifactStore = new ArtifactStore(db, {
+      runsDir,
+      outputsDir,
+      conversationsDir,
+      eventMirrorMaxFileBytes: 1024 * 1024,
+      eventMirrorRotateCount: 2,
+      eventMirrorCompress: false,
+      getTask: () => null,
+      appendEvent: (runId, eventType) => {
+        recordedEvents.push({ runId, eventType });
+      },
+      appendMetricSamples: () => [],
+    });
+
+    const dirs = artifactStore.ensureRunDirs('run_art_1');
+    assert.ok(dirs.artifactsDir.endsWith(path.join('run_art_1', 'artifacts')));
+
+    const entry = await artifactStore.writeArtifact(
+      'run_art_1',
+      'report.md',
+      'line1-hello\nline2-world\n',
+      'text/markdown; charset=utf-8',
+    );
+    assert.equal(entry.name, 'report.md');
+    assert.equal(entry.sha256.length, 64);
+
+    const chunk1 = await artifactStore.readArtifactChunk('run_art_1', 'report.md', 0, 12);
+    assert.equal(chunk1.content, 'line1-hello\n');
+    assert.equal(chunk1.eof, false);
+
+    const chunk2 = await artifactStore.readArtifactChunk('run_art_1', 'report.md', 12, 64);
+    assert.equal(chunk2.content, 'line2-world\n');
+    assert.equal(chunk2.eof, true);
+
+    const repair = artifactStore.reconcileEventMirrors();
+    assert.equal(repair.failed, 0);
+    assert.equal(recordedEvents.length, 0);
+  });
+
+  it('manages task lifecycle, events, scoped context entries, and trace queries via TaskRepository', () => {
+    const runsDir = path.join(tmpDir, 'runs');
+    const outputsDir = path.join(tmpDir, 'outputs');
+    const conversationsDir = path.join(tmpDir, 'conversations');
+    const metricsRepo = new MetricsRepository(db, {
+      retentionDays: 30,
+      maxSamples: 1000,
+      gaugeSampleIntervalMs: 60_000,
+    });
+    const operationsRepo = new OperationsRepository(db, {
+      nodeId: 'kdk-hub',
+      retentionDays: 30,
+      maxEvents: 5000,
+    });
+
+    let taskRepo!: TaskRepository;
+    const artifactStore = new ArtifactStore(db, {
+      runsDir,
+      outputsDir,
+      conversationsDir,
+      eventMirrorMaxFileBytes: 1024 * 1024,
+      eventMirrorRotateCount: 2,
+      eventMirrorCompress: false,
+      getTask: (runId) => taskRepo.getTask(runId),
+      appendEvent: (runId, eventType, payload, opts) =>
+        taskRepo.appendEvent(runId, eventType, payload, opts),
+      appendMetricSamples: (samples) => metricsRepo.appendMetricSamples(samples),
+    });
+    taskRepo = new TaskRepository(db, {
+      nodeId: 'kdk-hub',
+      artifactStore,
+      operationsRepo,
+      metricsRepo,
+    });
+
+    const created = taskRepo.createTask({
+      runId: 'run_repo_1',
+      batchId: 'batch_repo',
+      role: 'general/tool_runner',
+      task: 'Inspect repository status',
+      requestJson: JSON.stringify({ task: 'Inspect repository status' }),
+      affinityKey: 'default',
+      priority: 5,
+      auditContext: {
+        traceId: 'trace_repo_1',
+        correlationId: 'corr_repo_1',
+        initiator: 'local_api',
+        initiatorId: 'cli-user',
+        tenantId: 'tenant-a',
+        platformOperator: false,
+        originNodeId: 'kdk-hub',
+        parentRunId: null,
+      },
+      maxRetries: 1,
+      timeoutSeconds: 60,
+      sourceWorkspace: tmpDir,
+    });
+    assert.equal(created.status, 'queued');
+    assert.equal(taskRepo.getTask('run_repo_1')?.role, 'general/tool_runner');
+
+    const succeeded = taskRepo.transitionStatus('run_repo_1', 'succeeded', {
+      summary: 'Completed cleanly',
+    });
+    assert.equal(succeeded?.status, 'succeeded');
+    assert.equal(taskRepo.countByStatus()['succeeded'], 1);
+
+    taskRepo.appendEvent('run_repo_1', 'custom_checkpoint', { step: 1 });
+    assert.equal(taskRepo.hasEvent('run_repo_1', 'custom_checkpoint'), true);
+    assert.ok(taskRepo.getEvents('run_repo_1').length >= 2);
+    assert.equal(taskRepo.getTraceRuns('trace_repo_1').length, 1);
+    assert.ok(taskRepo.getTraceEvents('trace_repo_1').length >= 2);
+
+    taskRepo.putContextEntry({
+      id: 'ctx_1',
+      scope: 'task',
+      runId: 'run_repo_1',
+      tenantId: 'tenant-a',
+      provenance: {
+        sourceKind: 'agent',
+        producerId: 'unit-test',
+        createdAt: new Date().toISOString(),
+        sourceRunId: 'run_repo_1',
+      },
+      payload: {
+        kind: 'state_kv',
+        key: 'summary_note',
+        value: 'ok',
+      },
+    });
+    assert.equal(taskRepo.listContextEntries({ runId: 'run_repo_1' }).length, 1);
+    assert.equal(taskRepo.deleteContextEntry('ctx_1', 'tenant-a'), true);
+    assert.equal(taskRepo.listContextEntries({ runId: 'run_repo_1' }).length, 0);
   });
 });

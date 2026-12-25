@@ -1,69 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from './secret-hygiene.js';
-import { METRIC_DEFINITIONS, stableMetricSubjectId, taskMetricsToSamples, validateMetricSample } from './metrics.js';
-import {
-  DEFAULT_OPERATIONS_EVENT_MAX_EVENTS, DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS,
-  OPERATIONS_EVENT_CATEGORIES, OPERATIONS_EVENT_SEVERITIES, OPERATIONS_EVENT_SOURCES, OPERATIONS_RESOURCE_KINDS,
-  createSystemOperationsEvent, normalizeTaskEvent, validateOperationsEventV1,
-  type NewSystemOperationsEventInput, type OperationsEventQuery, type OperationsEventV1, type StoredOperationsEvent,
-} from './operations-events.js';
-import { evaluateOperationProposalPolicy, fingerprintOperationProposal } from './operation-proposal-policy.js';
-import { isValidOperationRoleKey, validateOperationProposalV1, type OperationProposalV1, type OperationProposalSourceKind } from './operation-proposals.js';
-import {
-  OPERATIONS_INCIDENT_RESOLUTION_CODES, OPERATIONS_INCIDENT_STATUSES,
-  classifyOperationsIncidentEvent, operationsIncidentSeverityMax, validateOperationsIncidentV1,
-  type OperationsIncidentEvidence, type OperationsIncidentQuery, type OperationsIncidentResolutionCode,
-  type OperationsIncidentV1, type StoredOperationsIncident,
-} from './operations-incidents.js';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import type {
-  AgentExecutionCheckpointRecord,
-  PersistedAgentLocalPlanRecord,
-  PersistedRecoveryPlanRecord,
-  PersistedTaskContractRecord,
-  PersistedVerificationResultRecord,
-  ScopedContextEntryRecord,
-} from './execution-fabric-hook.js';
-import type {
-  PersistedWorkflowArtifactRecord,
-  PersistedWorkflowRunRecord,
-  PersistedWorkflowRunSnapshotRecord,
-  PersistedWorkflowVersionRecord,
-  WorkflowCatalogAuditEventRecord,
-  WorkflowDefinitionRecord,
-  WorkflowLifecycleStateRecord,
-  WorkflowRunEventRecord,
-  WorkflowRunStatusRecord,
-  WorkflowStageExecutionStateRecord,
-} from './workflow-platform-hook.js';
-import type {
-  ApprovalStatus,
-  AgentWorkflowEvent,
-  AgentWorkflowRecord,
-  AgentWorkflowStatus,
-  ArtifactEntry,
-  RunAuditRecord,
-  TaskAuditContext,
-  TaskMetrics,
-  MetricSampleV1,
-  MetricSubjectKind,
-  TaskRecord,
-  TaskStatus,
-  WorkspaceProvider,
-} from './types.js';
-import { initializeStateStoreSchema } from './store/schema.js';
-import { getAuditDedupeKey, mapTaskRow as mapRow, type RawTaskRow } from './store/sqlite-helpers.js';
 import {
-  MetricsRepository,
-  type MetricSamplePruneReport,
-  type MetricSampleQuery,
-  type StoredMetricSample,
-} from './store/metrics-repository.js';
+  DEFAULT_OPERATIONS_EVENT_MAX_EVENTS,
+  DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS,
+} from './operations-events.js';
 import {
   AgentWorkflowRepository,
   type AgentRegistryAuditAction,
@@ -72,198 +13,88 @@ import {
   type AgentWorkflowPatch,
   type CreateAgentWorkflowInput,
 } from './store/agent-workflow-repository.js';
-import { WorkflowRepository } from './store/workflow-repository.js';
+import {
+  ArtifactStore,
+  type ArtifactChunk,
+  type EventMirrorRepairReport,
+} from './store/artifact-store.js';
+import {
+  MetricsRepository,
+  type MetricSamplePruneReport,
+  type MetricSampleQuery,
+  type StoredMetricSample,
+} from './store/metrics-repository.js';
+import {
+  MAX_OPERATION_RUNBOOK_EXECUTION_RECORDS,
+  MAX_PENDING_OPERATION_RUNBOOK_EXECUTIONS,
+  OperationsRepository,
+  type BeginOperationRunbookExecutionResult,
+  type OperationRunbookExecutionRecord,
+  type OperationRunbookExecutionStatus,
+  type StoredOperationProposal,
+} from './store/operations-repository.js';
+import { initializeStateStoreSchema } from './store/schema.js';
 import { SessionRepository, type SessionRecord } from './store/session-repository.js';
+import {
+  TaskRepository,
+  type AgentQualityTaskSample,
+  type AgentQualityTaskSamplePage,
+  type CreateTaskInput,
+  type ListTasksFilter,
+} from './store/task-repository.js';
+import { WorkflowRepository } from './store/workflow-repository.js';
+
+export {
+  MAX_OPERATION_RUNBOOK_EXECUTION_RECORDS,
+  MAX_PENDING_OPERATION_RUNBOOK_EXECUTIONS,
+};
 
 export type {
+  AgentQualityTaskSample,
+  AgentQualityTaskSamplePage,
   AgentRegistryAuditAction,
   AgentRegistryAuditEvent,
   AgentRegistryAuditEventInput,
   AgentWorkflowPatch,
+  ArtifactChunk,
+  BeginOperationRunbookExecutionResult,
   CreateAgentWorkflowInput,
+  CreateTaskInput,
+  EventMirrorRepairReport,
+  ListTasksFilter,
   MetricSamplePruneReport,
   MetricSampleQuery,
+  OperationRunbookExecutionRecord,
+  OperationRunbookExecutionStatus,
   SessionRecord,
   StoredMetricSample,
+  StoredOperationProposal,
 };
 
-const COPY_ON_WRITE_MIN_SIZE_BYTES = 4 * 1024 * 1024;
-const MAX_TEXT_ARTIFACT_REDACTION_READ_BYTES = 64 * 1024 * 1024;
-const MAX_EVENT_MIRROR_REBUILD_BYTES = 64 * 1024 * 1024;
-const OPERATIONS_EVENT_SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const OPERATIONS_EVENT_TYPE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_]*)+$/;
-const OPERATIONS_EVENT_ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
-
-export interface StoredOperationProposal {
-  tenantId?: string | null;
-  proposal: OperationProposalV1;
-  fingerprint: string;
-  status: 'proposed' | 'approved' | 'superseded' | 'expired';
-  approvedBy?: string;
-  approvedAt?: string;
-  policyVersion?: string;
-}
-
-export type OperationRunbookExecutionStatus = 'pending' | 'applied' | 'rolled_back' | 'failed';
-
-export interface OperationRunbookExecutionRecord {
-  tenantId?: string | null;
-  executionId: string;
-  proposalId: string;
-  fingerprint: string;
-  runbookId: 'set_role_concurrency_limit';
-  nodeId: string;
-  roleKey: string;
-  previousLimit: number;
-  targetLimit: number;
-  previousOverride: number | null;
-  approvedBy: string;
-  executedBy: string;
-  status: OperationRunbookExecutionStatus;
-  startedAt: string;
-  appliedAt?: string;
-  rolledBackAt?: string;
-  rollbackBy?: string;
-  lastErrorCode?: string;
-}
-
-export const MAX_OPERATION_RUNBOOK_EXECUTION_RECORDS = 500;
-export const MAX_PENDING_OPERATION_RUNBOOK_EXECUTIONS = 50;
-
-export interface BeginOperationRunbookExecutionResult {
-  record: OperationRunbookExecutionRecord;
-  created: boolean;
-}
-
-export interface EventMirrorRepairReport {
-  checked: number;
-  repaired: number;
-  failed: number;
-}
-
-const TEXT_ARTIFACT_EXTENSIONS = new Set([
-  '.txt', '.md', '.log', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.csv', '.tsv',
-  '.env', '.pem', '.key', '.conf', '.ini', '.properties', '.toml', '.cfg', '.sh',
-  '.bash', '.py', '.js', '.ts',
-]);
-
-function isRedactableArtifactMime(mimeType: string): boolean {
-  const normalized = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-  return normalized.startsWith('text/') || normalized === 'application/json' ||
-    normalized.endsWith('+json') || normalized.endsWith('+xml') ||
-    ['application/xml', 'application/javascript', 'application/x-yaml', 'application/yaml',
-      'application/x-www-form-urlencoded'].includes(normalized);
-}
-
-function copyFileWithCopyOnWriteFallback(sourcePath: string, destinationPath: string): void {
-  // macOS's cp -c uses clonefile(2); Node's FICLONE flag currently returns
-  // ENOSYS on supported APFS volumes, so use the native utility there.
-  if (process.platform === 'darwin') {
-    const sourceSize = fs.statSync(sourcePath).size;
-    if (sourceSize < COPY_ON_WRITE_MIN_SIZE_BYTES) {
-      // For small files, cp process startup costs more than the byte copy.
-      fs.copyFileSync(sourcePath, destinationPath);
-      return;
-    }
-
-    let destinationExists = false;
-    try {
-      fs.lstatSync(destinationPath);
-      destinationExists = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-
-    // The first export is the common case. For an existing target, retain the
-    // established overwrite path rather than unlinking/replacing it via cp.
-    if (!destinationExists) {
-      try {
-        execFileSync('/bin/cp', ['-c', sourcePath, destinationPath], {
-          stdio: 'ignore',
-        });
-        return;
-      } catch {
-        // Unsupported filesystem, permissions, sandbox policy, or cp error:
-        // fall through to Node's normal-compatible copy operation.
-      }
-    }
-  }
-
-  // Reflink where the runtime/filesystem supports it; Node falls back to a
-  // byte copy otherwise, keeping destination path and edit isolation intact.
-  fs.copyFileSync(sourcePath, destinationPath, fs.constants.COPYFILE_FICLONE ?? 0);
-}
-
-export interface CreateTaskInput {
-  runId: string;
-  batchId: string | null;
-  role: string;
-  task: string;
-  requestJson: string;
-  affinityKey: string;
-  priority: number;
-  auditContext?: TaskAuditContext | null;
-  taskContract?: PersistedTaskContractRecord | null;
-  maxRetries: number;
-  timeoutSeconds: number;
-  sourceWorkspace: string;
-}
-
-export interface AgentQualityTaskSample {
-  runId: string;
-  role: string;
-  status: TaskStatus;
-  createdAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-  attempts: number;
-  metricsJson: string | null;
-  auditJson: string | null;
-  resultJson: string | null;
-  approvalStatus: ApprovalStatus | null;
-  reviewRunId: string | null;
-  routePayloadJson: string | null;
-}
-
-export interface AgentQualityTaskSamplePage {
-  samples: AgentQualityTaskSample[];
-  truncated: boolean;
-}
-
-export interface ListTasksFilter {
-  batchId?: string;
-  role?: string;
-  status?: TaskStatus;
-  tenantId?: string;
-  limit?: number;
-}
-
-export interface ArtifactChunk {
-  name: string;
-  mimeType: string;
-  totalBytes: number;
-  offset: number;
-  returnedBytes: number;
-  eof: boolean;
-  content: string;
+export interface StateStoreOptions {
+  outputsDir?: string;
+  conversationsDir?: string;
+  nodeId?: string | null;
+  eventMirrorMaxFileBytes?: number;
+  eventMirrorRotateCount?: number;
+  eventMirrorCompress?: boolean;
+  metricSampleRetentionDays?: number;
+  metricSampleMaxSamples?: number;
+  metricGaugeSampleIntervalMs?: number;
+  operationsEventRetentionDays?: number;
+  operationsEventMaxEvents?: number;
 }
 
 export class StateStore {
   private readonly db: DatabaseSync;
-  private readonly nodeId: string | null;
   public readonly runsDir: string;
   public readonly outputsDir: string;
   public readonly conversationsDir: string;
   public readonly dbPath: string;
-  private readonly eventMirrorMaxFileBytes: number;
-  private readonly eventMirrorRotateCount: number;
-  private readonly eventMirrorCompress: boolean;
-  private readonly metricSampleRetentionDays: number;
-  private readonly metricSampleMaxSamples: number;
-  private readonly metricGaugeSampleIntervalMs: number;
-  private readonly operationsEventRetentionDays: number;
-  private readonly operationsEventMaxEvents: number;
   private readonly metricsRepo: MetricsRepository;
+  private readonly operationsRepo: OperationsRepository;
+  private readonly artifactStore: ArtifactStore;
+  private readonly taskRepo: TaskRepository;
   private readonly agentWorkflowRepo: AgentWorkflowRepository;
   private readonly workflowRepo: WorkflowRepository;
   private readonly sessionRepo: SessionRepository;
@@ -271,53 +102,44 @@ export class StateStore {
   constructor(
     dbPath: string,
     runsDir: string,
-    options: {
-      outputsDir?: string;
-      conversationsDir?: string;
-      nodeId?: string | null;
-      eventMirrorMaxFileBytes?: number;
-      eventMirrorRotateCount?: number;
-      eventMirrorCompress?: boolean;
-      metricSampleRetentionDays?: number;
-      metricSampleMaxSamples?: number;
-      metricGaugeSampleIntervalMs?: number;
-      operationsEventRetentionDays?: number;
-      operationsEventMaxEvents?: number;
-    } = {},
+    options: StateStoreOptions = {},
   ) {
     this.dbPath = dbPath;
     this.runsDir = runsDir;
-    this.nodeId = options.nodeId ?? null;
-    this.eventMirrorMaxFileBytes = options.eventMirrorMaxFileBytes ?? 5 * 1024 * 1024;
-    this.eventMirrorRotateCount = options.eventMirrorRotateCount ?? 3;
-    this.eventMirrorCompress = options.eventMirrorCompress ?? true;
-    this.metricSampleRetentionDays = options.metricSampleRetentionDays ?? 30;
-    this.metricSampleMaxSamples = options.metricSampleMaxSamples ?? 100_000;
-    this.metricGaugeSampleIntervalMs = options.metricGaugeSampleIntervalMs ?? 60_000;
-    this.operationsEventRetentionDays = options.operationsEventRetentionDays ?? DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS;
-    this.operationsEventMaxEvents = options.operationsEventMaxEvents ?? DEFAULT_OPERATIONS_EVENT_MAX_EVENTS;
-    if (!Number.isSafeInteger(this.metricSampleRetentionDays) || this.metricSampleRetentionDays < 1 || this.metricSampleRetentionDays > 3650) {
+    const nodeId = options.nodeId ?? null;
+    const eventMirrorMaxFileBytes = options.eventMirrorMaxFileBytes ?? 5 * 1024 * 1024;
+    const eventMirrorRotateCount = options.eventMirrorRotateCount ?? 3;
+    const eventMirrorCompress = options.eventMirrorCompress ?? true;
+    const metricSampleRetentionDays = options.metricSampleRetentionDays ?? 30;
+    const metricSampleMaxSamples = options.metricSampleMaxSamples ?? 100_000;
+    const metricGaugeSampleIntervalMs = options.metricGaugeSampleIntervalMs ?? 60_000;
+    const operationsEventRetentionDays =
+      options.operationsEventRetentionDays ?? DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS;
+    const operationsEventMaxEvents =
+      options.operationsEventMaxEvents ?? DEFAULT_OPERATIONS_EVENT_MAX_EVENTS;
+
+    if (!Number.isSafeInteger(metricSampleRetentionDays) || metricSampleRetentionDays < 1 || metricSampleRetentionDays > 3650) {
       throw new RangeError('metricSampleRetentionDays must be an integer between 1 and 3650');
     }
-    if (!Number.isSafeInteger(this.metricSampleMaxSamples) || this.metricSampleMaxSamples < 1 || this.metricSampleMaxSamples > 1_000_000) {
+    if (!Number.isSafeInteger(metricSampleMaxSamples) || metricSampleMaxSamples < 1 || metricSampleMaxSamples > 1_000_000) {
       throw new RangeError('metricSampleMaxSamples must be an integer between 1 and 1000000');
     }
-    if (!Number.isSafeInteger(this.metricGaugeSampleIntervalMs) || this.metricGaugeSampleIntervalMs < 1000 || this.metricGaugeSampleIntervalMs > 3_600_000) {
+    if (!Number.isSafeInteger(metricGaugeSampleIntervalMs) || metricGaugeSampleIntervalMs < 1000 || metricGaugeSampleIntervalMs > 3_600_000) {
       throw new RangeError('metricGaugeSampleIntervalMs must be an integer between 1000 and 3600000');
     }
-    if (!Number.isSafeInteger(this.operationsEventRetentionDays) || this.operationsEventRetentionDays < 1 || this.operationsEventRetentionDays > 3650) {
+    if (!Number.isSafeInteger(operationsEventRetentionDays) || operationsEventRetentionDays < 1 || operationsEventRetentionDays > 3650) {
       throw new RangeError('operationsEventRetentionDays must be an integer between 1 and 3650');
     }
-    if (!Number.isSafeInteger(this.operationsEventMaxEvents) || this.operationsEventMaxEvents < 1 || this.operationsEventMaxEvents > 1_000_000) {
+    if (!Number.isSafeInteger(operationsEventMaxEvents) || operationsEventMaxEvents < 1 || operationsEventMaxEvents > 1_000_000) {
       throw new RangeError('operationsEventMaxEvents must be an integer between 1 and 1000000');
     }
-    if (!Number.isSafeInteger(this.eventMirrorMaxFileBytes) || this.eventMirrorMaxFileBytes < 1) {
+    if (!Number.isSafeInteger(eventMirrorMaxFileBytes) || eventMirrorMaxFileBytes < 1) {
       throw new RangeError('eventMirrorMaxFileBytes must be a positive safe integer');
     }
-    if (!Number.isSafeInteger(this.eventMirrorRotateCount)
-      || this.eventMirrorRotateCount < 0 || this.eventMirrorRotateCount > 32) {
+    if (!Number.isSafeInteger(eventMirrorRotateCount) || eventMirrorRotateCount < 0 || eventMirrorRotateCount > 32) {
       throw new RangeError('eventMirrorRotateCount must be an integer between 0 and 32');
     }
+
     this.outputsDir = options.outputsDir ?? path.join(path.dirname(runsDir), 'outputs');
     this.conversationsDir =
       options.conversationsDir ?? path.join(path.dirname(runsDir), 'conversations');
@@ -328,22 +150,49 @@ export class StateStore {
 
     this.db = new DatabaseSync(dbPath);
     initializeStateStoreSchema(this.db);
+
     this.metricsRepo = new MetricsRepository(this.db, {
-      retentionDays: this.metricSampleRetentionDays,
-      maxSamples: this.metricSampleMaxSamples,
-      gaugeSampleIntervalMs: this.metricGaugeSampleIntervalMs,
+      retentionDays: metricSampleRetentionDays,
+      maxSamples: metricSampleMaxSamples,
+      gaugeSampleIntervalMs: metricGaugeSampleIntervalMs,
+    });
+    this.operationsRepo = new OperationsRepository(this.db, {
+      nodeId,
+      retentionDays: operationsEventRetentionDays,
+      maxEvents: operationsEventMaxEvents,
+    });
+    this.artifactStore = new ArtifactStore(this.db, {
+      runsDir: this.runsDir,
+      outputsDir: this.outputsDir,
+      conversationsDir: this.conversationsDir,
+      eventMirrorMaxFileBytes,
+      eventMirrorRotateCount,
+      eventMirrorCompress,
+      getTask: (runId) => this.getTask(runId),
+      appendEvent: (runId, eventType, payload, opts) =>
+        this.appendEvent(runId, eventType, payload, opts),
+      appendMetricSamples: (samples) => this.appendMetricSamples(samples),
+    });
+    this.taskRepo = new TaskRepository(this.db, {
+      nodeId,
+      artifactStore: this.artifactStore,
+      operationsRepo: this.operationsRepo,
+      metricsRepo: this.metricsRepo,
+      appendMetricSamples: (samples) => this.appendMetricSamples(samples),
     });
     this.agentWorkflowRepo = new AgentWorkflowRepository(this.db);
     this.workflowRepo = new WorkflowRepository(this.db);
     this.sessionRepo = new SessionRepository(this.db, {
-      nodeId: this.nodeId,
-      getConversationLogPath: (runId, createdAt) => this.getConversationLogPath(runId, createdAt),
+      nodeId,
+      getConversationLogPath: (runId, createdAt) =>
+        this.artifactStore.getConversationLogPath(runId, createdAt),
     });
+
     // Retention is enforced on startup and every metric write; legacy task metrics remain untouched.
-    this.pruneMetricSamples(Date.now());
-    this.backfillOperationsIncidents();
-    this.backfillOperationsEvents();
-    this.pruneOperationsEvents(Date.now());
+    this.metricsRepo.pruneMetricSamples(Date.now());
+    this.operationsRepo.backfillOperationsIncidents();
+    this.operationsRepo.backfillOperationsEvents();
+    this.operationsRepo.pruneOperationsEvents(Date.now());
   }
 
   public close(): void {
@@ -363,2301 +212,324 @@ export class StateStore {
     this.db.exec(`VACUUM INTO '${escaped}'`);
   }
 
-  public getRunDir(runId: string): string {
-    return path.join(this.runsDir, runId);
-  }
-
-  public getArtifactsDir(runId: string): string {
-    return path.join(this.runsDir, runId, 'artifacts');
-  }
-
-  private getDateBucket(isoTimestamp?: string | null): string {
-    const raw = (isoTimestamp ?? new Date().toISOString()).slice(0, 10);
-    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : new Date().toISOString().slice(0, 10);
-  }
-
-  public getConversationLogPath(runId: string, createdAt?: string | null): string {
-    return path.join(this.conversationsDir, this.getDateBucket(createdAt), `${runId}.md`);
-  }
-
-  public getOutputMirrorPath(runId: string, artifactName: string, createdAt?: string | null): string {
-    const safeName = path.basename(artifactName);
-    return path.join(this.outputsDir, this.getDateBucket(createdAt), `${runId}_${safeName}`);
-  }
-
-  public getExportedOutputFiles(task: TaskRecord): string[] {
-    const artifacts: ArtifactEntry[] = task.artifactsJson
-      ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
-      : [];
-    const out: string[] = [];
-    for (const art of artifacts) {
-      const mirrored = this.getOutputMirrorPath(task.runId, art.name, task.createdAt);
-      if (fs.existsSync(mirrored)) {
-        out.push(mirrored);
-      }
-    }
-    return out;
-  }
-
-  private exportTaskOutputsAndConversation(task: TaskRecord): void {
-    try {
-      const dateBucket = this.getDateBucket(task.createdAt);
-      const dayOutputsDir = path.join(this.outputsDir, dateBucket);
-      const dayConvDir = path.join(this.conversationsDir, dateBucket);
-      fs.mkdirSync(dayOutputsDir, { recursive: true });
-      fs.mkdirSync(dayConvDir, { recursive: true });
-
-      const artifacts: ArtifactEntry[] = task.artifactsJson
-        ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
-        : [];
-      const exportedPaths: Array<{ name: string; path: string; sizeBytes: number }> = [];
+  // ---- ArtifactStore & Run Directory Paths ----
 
-      for (const art of artifacts) {
-        const src = path.join(this.getRunDir(task.runId), art.relativePath);
-        if (!fs.existsSync(src)) continue;
-        const dst = this.getOutputMirrorPath(task.runId, art.name, task.createdAt);
-        copyFileWithCopyOnWriteFallback(src, dst);
-        exportedPaths.push({ name: art.name, path: dst, sizeBytes: art.sizeBytes });
-      }
-
-      const convPath = this.getConversationLogPath(task.runId, task.createdAt);
-      const resultObj = task.resultJson
-        ? (JSON.parse(task.resultJson) as Record<string, unknown>)
-        : null;
-      const mdLines = [
-        `# KestrelDock Task & Conversation Record`,
-        '',
-        `- **Run ID**: \`${task.runId}\``,
-        `- **Role**: \`${task.role}\``,
-        `- **Status**: \`${task.status}\``,
-        `- **Created**: ${task.createdAt}`,
-        ...(task.finishedAt ? [`- **Finished**: ${task.finishedAt}`] : []),
-        `- **Workspace**: \`${task.sourceWorkspace}\``,
-        `- **Run Folder**: \`${this.getRunDir(task.runId)}\``,
-        '',
-        `## User Prompt / Task`,
-        '',
-        task.task,
-        '',
-        `## Summary`,
-        '',
-        task.summary ?? (task.errorMessage ? `Error (${task.errorCode ?? 'error'}): ${task.errorMessage}` : '(no summary)'),
-        '',
-        `## Output Files (Quick Access in ~/.kestreldock/outputs)`,
-        '',
-        ...(exportedPaths.length > 0
-          ? exportedPaths.map(
-              (f) => `- **${f.name}** (${f.sizeBytes} bytes): \`${f.path}\``,
-            )
-          : ['- (no output artifacts produced)']),
-      ];
-
-      if (resultObj) {
-        const preview = JSON.stringify(resultObj, null, 2);
-        mdLines.push(
-          '',
-          `## Result Payload`,
-          '',
-          '```json',
-          preview.length > 16000 ? `${preview.slice(0, 16000)}\n... [truncated]` : preview,
-          '```',
-        );
-      }
-
-      fs.writeFileSync(convPath, `${mdLines.join('\n')}\n`, 'utf8');
-    } catch {
-      // Best-effort mirror so task completion is never broken by filesystem edge cases
-    }
-  }
-
-  public ensureRunDirs(runId: string): { runDir: string; artifactsDir: string } {
-    const runDir = this.getRunDir(runId);
-    const artifactsDir = this.getArtifactsDir(runId);
-    fs.mkdirSync(artifactsDir, { recursive: true });
-    return { runDir, artifactsDir };
-  }
-
-  public createTask(input: CreateTaskInput): TaskRecord {
-    const now = new Date().toISOString();
-    const { runDir } = this.ensureRunDirs(input.runId);
-    const safeTask = redactSensitiveText(input.task);
-    const safeRequestJson = redactSensitiveJson(input.requestJson);
-    fs.writeFileSync(path.join(runDir, 'request.json'), safeRequestJson, 'utf8');
-
-    const stmt = this.db.prepare(`
-      INSERT INTO tasks (
-        run_id, batch_id, role, status, task, request_json, audit_context_json, audit_dedupe_key, affinity_key,
-        priority, attempts, max_retries, timeout_seconds, source_workspace, task_contract_json,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
-    `);
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      stmt.run(
-        input.runId,
-        input.batchId,
-        input.role,
-        safeTask,
-        safeRequestJson,
-        input.auditContext ? JSON.stringify(input.auditContext) : null,
-        input.auditContext ? getAuditDedupeKey(input.auditContext) : null,
-        input.affinityKey,
-        input.priority,
-        input.maxRetries,
-        input.timeoutSeconds,
-        input.sourceWorkspace,
-        input.taskContract ? redactSensitiveJson(JSON.stringify(input.taskContract)) : null,
-        now,
-        now,
-      );
-
-      if (input.taskContract) {
-        this.appendEvent(input.runId, 'task_contract_frozen', {
-          contractId: input.taskContract.contractId,
-          contractHash: input.taskContract.contractHash,
-          executionMode: input.taskContract.executionMode,
-          placementScope: input.taskContract.placementScope,
-          placementStrategy: input.taskContract.placementStrategy,
-        }, { mirror: false });
-      }
-
-      if (input.auditContext) {
-        this.appendEvent(input.runId, 'audit_context_established', {
-          correlationId: input.auditContext.correlationId,
-          initiator: input.auditContext.initiator,
-          initiatorId: input.auditContext.initiatorId,
-          originNodeId: input.auditContext.originNodeId,
-          parentRunId: input.auditContext.parentRunId,
-          ...(input.auditContext.workflowId ? { workflowId: input.auditContext.workflowId } : {}),
-          ...(input.auditContext.workflowNodeId ? { workflowNodeId: input.auditContext.workflowNodeId } : {}),
-        }, { mirror: false });
-      }
-      this.appendEvent(input.runId, 'status_changed', {
-        from: null,
-        to: 'queued',
-        role: input.role,
-      }, { mirror: false });
-      this.db.exec('COMMIT');
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
-
-    try { this.reconcileEventMirrorForRun(input.runId); } catch { /* SQLite is canonical; startup reconciliation retries the mirror. */ }
-    const created = this.getTask(input.runId);
-    if (!created) throw new Error(`Failed to reload newly created task ${input.runId}`);
-    return created;
+  public getRunDir(...args: Parameters<ArtifactStore['getRunDir']>): ReturnType<ArtifactStore['getRunDir']> {
+    return this.artifactStore.getRunDir(...args);
   }
-
-  public getTask(runId: string): TaskRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM tasks WHERE run_id = ?')
-      .get(runId) as unknown as RawTaskRow | undefined;
-    return row ? mapRow(row) : null;
+  public getArtifactsDir(...args: Parameters<ArtifactStore['getArtifactsDir']>): ReturnType<ArtifactStore['getArtifactsDir']> {
+    return this.artifactStore.getArtifactsDir(...args);
   }
-
-  /** Return the task for the same trusted initiator + correlation tuple, if any. */
-  public getTaskByAuditContext(context: TaskAuditContext): TaskRecord | null {
-    const dedupeKey = getAuditDedupeKey(context);
-    const row = this.db
-      .prepare('SELECT * FROM tasks WHERE audit_dedupe_key = ?')
-      .get(dedupeKey) as unknown as RawTaskRow | undefined;
-    return row ? mapRow(row) : null;
+  public getConversationLogPath(...args: Parameters<ArtifactStore['getConversationLogPath']>): ReturnType<ArtifactStore['getConversationLogPath']> {
+    return this.artifactStore.getConversationLogPath(...args);
   }
-
-  public listTasks(filter: ListTasksFilter = {}): TaskRecord[] {
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-
-    if (filter.batchId) {
-      clauses.push('batch_id = ?');
-      params.push(filter.batchId);
-    }
-    if (filter.role) {
-      clauses.push('role = ?');
-      params.push(filter.role);
-    }
-    if (filter.status) {
-      clauses.push('status = ?');
-      params.push(filter.status);
-    }
-    if (filter.tenantId) {
-      clauses.push("json_extract(audit_context_json, '$.tenantId') = ?");
-      params.push(filter.tenantId);
-    }
-
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
-    params.push(limit);
-
-    const rows = this.db
-      .prepare(`SELECT * FROM tasks ${where} ORDER BY created_at DESC LIMIT ?`)
-      .all(...params) as unknown as RawTaskRow[];
-    return rows.map(mapRow);
+  public getOutputMirrorPath(...args: Parameters<ArtifactStore['getOutputMirrorPath']>): ReturnType<ArtifactStore['getOutputMirrorPath']> {
+    return this.artifactStore.getOutputMirrorPath(...args);
   }
-
-  /**
-   * Read-only bounded quality samples for tasks with explicit Agent attribution.
-   * Metrics/audit/route JSON and Tester-only result JSON are byte-capped before parsing;
-   * oversized evidence becomes invalid/unavailable rather than an unbounded memory read.
-   * No raw task text or request JSON is selected.
-   */
-  public listAgentQualitySamples(sinceIso: string, limit = 2000): AgentQualityTaskSamplePage {
-    const sinceMs = Date.parse(sinceIso);
-    if (!Number.isFinite(sinceMs)) throw new Error('Invalid Agent quality report window start');
-    const safeLimit = Math.max(1, Math.min(5000, Math.floor(Number.isFinite(limit) ? limit : 2000)));
-    const rows = this.db.prepare(`
-      SELECT
-        t.run_id,
-        t.role,
-        t.status,
-        t.created_at,
-        t.started_at,
-        t.finished_at,
-        t.attempts,
-        substr(t.metrics_json, 1, 16384) AS metrics_json,
-        substr(t.audit_json, 1, 32768) AS audit_json,
-        CASE WHEN t.role = 'coding/tester' THEN substr(t.result_json, 1, 65536) ELSE NULL END AS result_json,
-        t.approval_status,
-        t.review_run_id,
-        (
-          SELECT substr(e.payload_json, 1, 8192) FROM task_events e
-          WHERE e.run_id = t.run_id AND e.event_type = 'agent_route_selected'
-            AND json_valid(e.payload_json)
-            AND json_type(e.payload_json, '$.agentId') = 'text'
-            AND json_extract(e.payload_json, '$.agentId') <> ''
-          ORDER BY e.id ASC LIMIT 1
-        ) AS route_payload_json
-      FROM tasks t
-      WHERE t.created_at >= ?
-        AND EXISTS (
-          SELECT 1 FROM task_events e
-          WHERE e.run_id = t.run_id AND e.event_type = 'agent_route_selected'
-            AND json_valid(e.payload_json)
-            AND json_type(e.payload_json, '$.agentId') = 'text'
-            AND json_extract(e.payload_json, '$.agentId') <> ''
-        )
-      ORDER BY t.created_at DESC, t.run_id DESC
-      LIMIT ?
-    `).all(new Date(sinceMs).toISOString(), safeLimit + 1) as unknown as Array<{
-      run_id: string;
-      role: string;
-      status: string;
-      created_at: string;
-      started_at: string | null;
-      finished_at: string | null;
-      attempts: number;
-      metrics_json: string | null;
-      audit_json: string | null;
-      result_json: string | null;
-      approval_status: string | null;
-      review_run_id: string | null;
-      route_payload_json: string | null;
-    }>;
-    const pageRows = rows.slice(0, safeLimit);
-    return {
-      truncated: rows.length > safeLimit,
-      samples: pageRows.map((row) => ({
-        runId: row.run_id,
-        role: row.role,
-        status: row.status as TaskStatus,
-        createdAt: row.created_at,
-        startedAt: row.started_at,
-        finishedAt: row.finished_at,
-        attempts: Number(row.attempts),
-        metricsJson: row.metrics_json ? redactSensitiveJson(row.metrics_json) : null,
-        auditJson: row.audit_json ? redactSensitiveJson(row.audit_json) : null,
-        resultJson: row.result_json ? redactSensitiveJson(row.result_json) : null,
-        approvalStatus: (row.approval_status as ApprovalStatus | null) ?? null,
-        reviewRunId: row.review_run_id,
-        routePayloadJson: row.route_payload_json ? redactSensitiveJson(row.route_payload_json) : null,
-      })),
-    };
+  public getExportedOutputFiles(...args: Parameters<ArtifactStore['getExportedOutputFiles']>): ReturnType<ArtifactStore['getExportedOutputFiles']> {
+    return this.artifactStore.getExportedOutputFiles(...args);
   }
-
-  public listAllTasks(): TaskRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM tasks ORDER BY created_at DESC, run_id DESC')
-      .all() as unknown as RawTaskRow[];
-    return rows.map(mapRow);
+  public ensureRunDirs(...args: Parameters<ArtifactStore['ensureRunDirs']>): ReturnType<ArtifactStore['ensureRunDirs']> {
+    return this.artifactStore.ensureRunDirs(...args);
   }
-
-  public getEventCount(runId: string): number {
-    const row = this.db
-      .prepare('SELECT COUNT(*) AS count FROM task_events WHERE run_id = ?')
-      .get(runId) as unknown as { count: number } | undefined;
-    return Number(row?.count ?? 0);
+  public reconcileEventMirrors(...args: Parameters<ArtifactStore['reconcileEventMirrors']>): ReturnType<ArtifactStore['reconcileEventMirrors']> {
+    return this.artifactStore.reconcileEventMirrors(...args);
   }
-
-  public countByStatus(): Record<string, number> {
-    const rows = this.db
-      .prepare('SELECT status, COUNT(*) as cnt FROM tasks GROUP BY status')
-      .all() as unknown as Array<{ status: string; cnt: number }>;
-    const counts: Record<string, number> = {};
-    for (const r of rows) {
-      counts[r.status] = Number(r.cnt);
-    }
-    return counts;
+  public writeArtifact(...args: Parameters<ArtifactStore['writeArtifact']>): ReturnType<ArtifactStore['writeArtifact']> {
+    return this.artifactStore.writeArtifact(...args);
   }
-
-  public transitionStatus(
-    runId: string,
-    nextStatus: TaskStatus,
-    patch: {
-      attempts?: number;
-      pid?: number | null;
-      pgid?: number | null;
-      worktreePath?: string | null;
-      summary?: string | null;
-      result?: Record<string, unknown> | null;
-      errorCode?: string | null;
-      errorMessage?: string | null;
-      audit?: RunAuditRecord | null;
-      metrics?: TaskMetrics | null;
-      artifacts?: ArtifactEntry[] | null;
-    } = {},
-  ): TaskRecord | null {
-    const existing = this.getTask(runId);
-    if (!existing) return null;
-
-    const now = new Date().toISOString();
-    const sets: string[] = ['status = ?', 'updated_at = ?'];
-    const params: Array<string | number | null> = [nextStatus, now];
-
-    if (nextStatus === 'preparing' && !existing.startedAt) {
-      sets.push('started_at = ?');
-      params.push(now);
-    }
-    if (
-      nextStatus === 'succeeded' ||
-      nextStatus === 'failed' ||
-      nextStatus === 'cancelled' ||
-      nextStatus === 'timed_out'
-    ) {
-      sets.push('finished_at = ?');
-      params.push(now);
-    }
-
-    if (patch.attempts !== undefined) {
-      sets.push('attempts = ?');
-      params.push(patch.attempts);
-    }
-    if (patch.pid !== undefined) {
-      sets.push('pid = ?');
-      params.push(patch.pid);
-    }
-    if (patch.pgid !== undefined) {
-      sets.push('pgid = ?');
-      params.push(patch.pgid);
-    }
-    if (patch.worktreePath !== undefined) {
-      sets.push('worktree_path = ?');
-      params.push(patch.worktreePath);
-    }
-    if (patch.summary !== undefined) {
-      sets.push('summary = ?');
-      params.push(patch.summary === null ? null : redactSensitiveText(patch.summary));
-    }
-    if (patch.result !== undefined) {
-      const jsonStr = patch.result ? redactSensitiveJson(JSON.stringify(patch.result, null, 2)) : null;
-      sets.push('result_json = ?');
-      params.push(jsonStr);
-      if (jsonStr) {
-        const { runDir } = this.ensureRunDirs(runId);
-        fs.writeFileSync(path.join(runDir, 'result.json'), jsonStr, 'utf8');
-      }
-    }
-    if (patch.errorCode !== undefined) {
-      sets.push('error_code = ?');
-      params.push(patch.errorCode);
-    } else if (nextStatus === 'succeeded') {
-      sets.push('error_code = ?');
-      params.push(null);
-    }
-    if (patch.errorMessage !== undefined) {
-      sets.push('error_message = ?');
-      params.push(patch.errorMessage === null ? null : redactSensitiveText(patch.errorMessage));
-    } else if (nextStatus === 'succeeded') {
-      sets.push('error_message = ?');
-      params.push(null);
-    }
-    if (patch.audit !== undefined) {
-      sets.push('audit_json = ?');
-      params.push(patch.audit ? redactSensitiveJson(JSON.stringify(patch.audit)) : null);
-    }
-    if (patch.metrics !== undefined) {
-      sets.push('metrics_json = ?');
-      params.push(patch.metrics ? JSON.stringify(patch.metrics) : null);
-    }
-    if (patch.artifacts !== undefined) {
-      sets.push('artifacts_json = ?');
-      params.push(patch.artifacts ? redactSensitiveJson(JSON.stringify(patch.artifacts)) : null);
-    }
-
-    params.push(runId);
-    // The task row and its canonical SQLite events form one recovery unit.
-    // A failed event insert must never leave a terminal task without its outcome record.
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE run_id = ?`).run(...params);
-
-      this.appendEvent(runId, 'status_changed', {
-        from: existing.status,
-        to: nextStatus,
-        ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
-      }, { mirror: false });
-
-      const isTerminal =
-        nextStatus === 'succeeded' || nextStatus === 'failed' ||
-        nextStatus === 'cancelled' || nextStatus === 'timed_out';
-      if (isTerminal) {
-        const startedAtMs = Date.parse(existing.startedAt ?? existing.createdAt);
-        this.appendEvent(runId, 'task_outcome', {
-          outcome: nextStatus,
-          ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
-          durationMs: Number.isFinite(startedAtMs) ? Math.max(0, Date.now() - startedAtMs) : null,
-          attempts: patch.attempts ?? existing.attempts,
-        }, { mirror: false });
-      }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
-
-    try { this.reconcileEventMirrorForRun(runId); } catch { /* SQLite is canonical; startup reconciliation retries the mirror. */ }
-    const updated = this.getTask(runId);
-    if (updated && patch.metrics) {
-      const auditContext = updated.auditContext;
-      const samples = taskMetricsToSamples(patch.metrics, {
-        runId,
-        nodeId: this.nodeId ?? auditContext?.originNodeId,
-        roleId: updated.role,
-        traceId: auditContext?.traceId,
-        parentRunId: auditContext?.parentRunId,
-        workflowId: auditContext?.workflowId,
-        workflowNodeId: auditContext?.workflowNodeId,
-        agentId: auditContext?.agentId,
-      }, now);
-      if (samples.length > 0) {
-        try {
-          this.appendMetricSamples(samples);
-        } catch {
-          // Metrics are a telemetry sidecar; an observability write must never reverse a task outcome.
-          try { this.appendEvent(runId, 'metric_samples_write_failed', { sampleCount: samples.length }, { mirror: false }); } catch { /* storage failure also blocks diagnostic event */ }
-        }
-      }
-    }
-    if (
-      updated &&
-      (nextStatus === 'succeeded' ||
-        nextStatus === 'failed' ||
-        nextStatus === 'cancelled' ||
-        nextStatus === 'timed_out')
-    ) {
-      this.exportTaskOutputsAndConversation(updated);
-    }
-    return updated;
+  public readArtifactChunk(...args: Parameters<ArtifactStore['readArtifactChunk']>): ReturnType<ArtifactStore['readArtifactChunk']> {
+    return this.artifactStore.readArtifactChunk(...args);
   }
 
-  public updateProcessInfo(runId: string, pid: number | null, pgid: number | null): void {
-    const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE tasks SET pid = ?, pgid = ?, updated_at = ? WHERE run_id = ?')
-      .run(pid, pgid, now, runId);
-  }
+  // ---- TaskRepository (Tasks, Events, Context Entries, Traces & Recovery) ----
 
-  public updateWorktreePath(runId: string, worktreePath: string | null): void {
-    const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE tasks SET worktree_path = ?, updated_at = ? WHERE run_id = ?')
-      .run(worktreePath, now, runId);
+  public createTask(...args: Parameters<TaskRepository['createTask']>): ReturnType<TaskRepository['createTask']> {
+    return this.taskRepo.createTask(...args);
   }
-
-  public updateAgentCheckpoint(runId: string, checkpoint: AgentExecutionCheckpointRecord): void {
-    const now = new Date().toISOString();
-    const safeJson = redactSensitiveJson(JSON.stringify(checkpoint));
-    this.db
-      .prepare('UPDATE tasks SET agent_checkpoint_json = ?, updated_at = ? WHERE run_id = ?')
-      .run(safeJson, now, runId);
+  public getTask(...args: Parameters<TaskRepository['getTask']>): ReturnType<TaskRepository['getTask']> {
+    return this.taskRepo.getTask(...args);
   }
-
-  public updateAgentPlan(runId: string, plan: PersistedAgentLocalPlanRecord): void {
-    const now = new Date().toISOString();
-    const safeJson = redactSensitiveJson(JSON.stringify(plan));
-    this.db
-      .prepare('UPDATE tasks SET agent_plan_json = ?, updated_at = ? WHERE run_id = ?')
-      .run(safeJson, now, runId);
+  public getTaskByAuditContext(...args: Parameters<TaskRepository['getTaskByAuditContext']>): ReturnType<TaskRepository['getTaskByAuditContext']> {
+    return this.taskRepo.getTaskByAuditContext(...args);
   }
-
-  public updateVerificationResult(
-    runId: string,
-    verification: PersistedVerificationResultRecord,
-  ): void {
-    const now = new Date().toISOString();
-    const safeJson = redactSensitiveJson(JSON.stringify(verification));
-    this.db
-      .prepare('UPDATE tasks SET verification_result_json = ?, updated_at = ? WHERE run_id = ?')
-      .run(safeJson, now, runId);
+  public listTasks(...args: Parameters<TaskRepository['listTasks']>): ReturnType<TaskRepository['listTasks']> {
+    return this.taskRepo.listTasks(...args);
   }
-
-  public updateRecoveryPlan(runId: string, recovery: PersistedRecoveryPlanRecord): void {
-    const now = new Date().toISOString();
-    const safeJson = redactSensitiveJson(JSON.stringify(recovery));
-    this.db
-      .prepare('UPDATE tasks SET recovery_plan_json = ?, updated_at = ? WHERE run_id = ?')
-      .run(safeJson, now, runId);
+  public listAgentQualitySamples(...args: Parameters<TaskRepository['listAgentQualitySamples']>): ReturnType<TaskRepository['listAgentQualitySamples']> {
+    return this.taskRepo.listAgentQualitySamples(...args);
   }
-
-  public listChildTasks(parentRunId: string): TaskRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM tasks
-         WHERE audit_context_json IS NOT NULL
-           AND json_valid(audit_context_json)
-           AND json_extract(audit_context_json, '$.parentRunId') = ?
-         ORDER BY created_at ASC, rowid ASC, run_id ASC`,
-      )
-      .all(parentRunId) as unknown as RawTaskRow[];
-    return rows.map((row) => mapRow(row));
+  public listAllTasks(...args: Parameters<TaskRepository['listAllTasks']>): ReturnType<TaskRepository['listAllTasks']> {
+    return this.taskRepo.listAllTasks(...args);
   }
-
-  public putContextEntry(entry: ScopedContextEntryRecord): void {
-    const now = new Date().toISOString();
-    const safeProvenance = redactSensitiveJson(JSON.stringify(entry.provenance));
-    const safePayload = redactSensitiveJson(JSON.stringify(entry.payload));
-    this.db
-      .prepare(
-        `INSERT INTO agent_context_entries (
-          id, scope, tenant_id, run_id, agent_id, workflow_id,
-          priority, expires_at, provenance_json, payload_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          scope = excluded.scope,
-          tenant_id = excluded.tenant_id,
-          run_id = excluded.run_id,
-          agent_id = excluded.agent_id,
-          workflow_id = excluded.workflow_id,
-          priority = excluded.priority,
-          expires_at = excluded.expires_at,
-          provenance_json = excluded.provenance_json,
-          payload_json = excluded.payload_json,
-          created_at = excluded.created_at`,
-      )
-      .run(
-        entry.id,
-        entry.scope,
-        entry.tenantId ?? null,
-        entry.runId ?? null,
-        entry.agentId ?? null,
-        entry.workflowId ?? null,
-        Number.isFinite(entry.priority) ? Math.trunc(entry.priority!) : 0,
-        entry.expiresAt ?? null,
-        safeProvenance,
-        safePayload,
-        now,
-      );
+  public getEventCount(...args: Parameters<TaskRepository['getEventCount']>): ReturnType<TaskRepository['getEventCount']> {
+    return this.taskRepo.getEventCount(...args);
   }
-
-  public listContextEntries(filter: {
-    runId?: string;
-    workflowId?: string;
-    includeLongTerm?: boolean;
-    limit?: number;
-  }): ScopedContextEntryRecord[] {
-    const clauses: string[] = [];
-    const params: (string | number)[] = [];
-    if (filter.runId) {
-      clauses.push("(scope IN ('task', 'agent_local') AND run_id = ?)");
-      params.push(filter.runId);
-    }
-    if (filter.workflowId) {
-      clauses.push("(scope = 'workflow_shared' AND workflow_id = ?)");
-      params.push(filter.workflowId);
-    }
-    if (filter.includeLongTerm) {
-      clauses.push("scope = 'long_term'");
-    }
-    if (clauses.length === 0) return [];
-    const limit = Math.max(1, Math.min(512, Math.trunc(filter.limit ?? 256)));
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM agent_context_entries
-         WHERE ${clauses.join(' OR ')}
-         ORDER BY priority DESC, created_at ASC
-         LIMIT ?`,
-      )
-      .all(...params, limit) as unknown as Array<{
-      id: string;
-      scope: ScopedContextEntryRecord['scope'];
-      tenant_id: string | null;
-      run_id: string | null;
-      agent_id: string | null;
-      workflow_id: string | null;
-      priority: number;
-      expires_at: string | null;
-      provenance_json: string;
-      payload_json: string;
-    }>;
-    return rows.map((row) => ({
-      id: row.id,
-      scope: row.scope,
-      tenantId: row.tenant_id,
-      ...(row.run_id ? { runId: row.run_id } : {}),
-      ...(row.agent_id ? { agentId: row.agent_id } : {}),
-      ...(row.workflow_id ? { workflowId: row.workflow_id } : {}),
-      priority: row.priority,
-      ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
-      provenance: JSON.parse(redactSensitiveJson(row.provenance_json)) as ScopedContextEntryRecord['provenance'],
-      payload: JSON.parse(redactSensitiveJson(row.payload_json)) as ScopedContextEntryRecord['payload'],
-    }));
+  public countByStatus(...args: Parameters<TaskRepository['countByStatus']>): ReturnType<TaskRepository['countByStatus']> {
+    return this.taskRepo.countByStatus(...args);
   }
-
-  public deleteContextEntry(id: string, tenantId: string | null): boolean {
-    const res =
-      tenantId === null
-        ? this.db
-            .prepare('DELETE FROM agent_context_entries WHERE id = ? AND tenant_id IS NULL')
-            .run(id)
-        : this.db
-            .prepare('DELETE FROM agent_context_entries WHERE id = ? AND tenant_id = ?')
-            .run(id, tenantId);
-    return Number(res.changes ?? 0) > 0;
+  public transitionStatus(...args: Parameters<TaskRepository['transitionStatus']>): ReturnType<TaskRepository['transitionStatus']> {
+    return this.taskRepo.transitionStatus(...args);
   }
-
-  public updateApproval(
-    runId: string,
-    approvalStatus: ApprovalStatus,
-    note?: string | null,
-  ): TaskRecord | null {
-    const now = new Date().toISOString();
-    const approvedAt =
-      approvalStatus === 'approved' || approvalStatus === 'rejected' ? now : null;
-    this.db
-      .prepare(
-        'UPDATE tasks SET approval_status = ?, approval_note = ?, approved_at = ?, updated_at = ? WHERE run_id = ?',
-      )
-      .run(approvalStatus, note == null ? null : redactSensitiveText(note), approvedAt, now, runId);
-    return this.getTask(runId);
+  public updateProcessInfo(...args: Parameters<TaskRepository['updateProcessInfo']>): ReturnType<TaskRepository['updateProcessInfo']> {
+    return this.taskRepo.updateProcessInfo(...args);
   }
-
-  public setReviewRunId(runId: string, reviewRunId: string): void {
-    const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE tasks SET review_run_id = ?, updated_at = ? WHERE run_id = ?')
-      .run(reviewRunId, now, runId);
+  public updateWorktreePath(...args: Parameters<TaskRepository['updateWorktreePath']>): ReturnType<TaskRepository['updateWorktreePath']> {
+    return this.taskRepo.updateWorktreePath(...args);
   }
-
-  private rotateEventMirror(runDir: string, mirrorPath: string): void {
-    const activeStat = fs.lstatSync(mirrorPath);
-    if (activeStat.isSymbolicLink() || !activeStat.isFile()) {
-      throw new Error('Event mirror path must be a regular file');
-    }
-    if (activeStat.size === 0) return;
-
-    const archivePattern = /^events\.jsonl\.\d{8}T\d{9}Z-[a-f0-9-]{36}(?:\.gz)?$/;
-    const archiveNames = fs.readdirSync(runDir)
-      .filter((name) => archivePattern.test(name))
-      .sort();
-    for (const name of archiveNames) {
-      const stat = fs.lstatSync(path.join(runDir, name));
-      if (stat.isSymbolicLink() || !stat.isFile()) {
-        throw new Error('Event archive path must be a regular file: ' + name);
-      }
-      // Opening each archive catches permission/lock failures before any archive
-      // is removed. On platforms with mandatory file locks, open also fails.
-      const fd = fs.openSync(path.join(runDir, name), 'r');
-      fs.closeSync(fd);
-    }
-
-    if (this.eventMirrorRotateCount === 0) {
-      fs.truncateSync(mirrorPath, 0);
-      return;
-    }
-
-    const raw = fs.readFileSync(mirrorPath);
-    const compressed = this.eventMirrorCompress ? gzipSync(raw) : null;
-    // Compression is preferred, but the configured file-size cap is absolute:
-    // small or incompressible segments fall back to plain JSONL when gzip adds
-    // framing overhead or otherwise produces a larger archive.
-    const useCompression = compressed !== null
-      && compressed.length <= this.eventMirrorMaxFileBytes;
-    const archiveData = useCompression ? compressed : raw;
-    const stamp = new Date().toISOString().replace(/[^0-9TZ]/g, '');
-    const archiveName = 'events.jsonl.' + stamp + '-' + randomUUID()
-      + (useCompression ? '.gz' : '');
-    const archivePath = path.join(runDir, archiveName);
-    const temporaryPath = path.join(runDir, '.events-jsonl-' + randomUUID() + '.tmp');
-    let archiveCreated = false;
-    let temporaryCreated = false;
-    try {
-      const fd = fs.openSync(temporaryPath, 'wx', 0o600);
-      temporaryCreated = true;
-      try {
-        fs.writeFileSync(fd, archiveData);
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-
-      fs.renameSync(temporaryPath, archivePath);
-      temporaryCreated = false;
-      archiveCreated = true;
-      const dirFd = fs.openSync(runDir, fs.constants.O_RDONLY);
-      try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
-      const retained = [...archiveNames, archiveName].sort();
-      while (retained.length > this.eventMirrorRotateCount) {
-        const oldest = retained.shift()!;
-        const oldestPath = path.join(runDir, oldest);
-        const oldestStat = fs.lstatSync(oldestPath);
-        if (oldestStat.isSymbolicLink() || !oldestStat.isFile()) {
-          throw new Error('Event archive path must be a regular file: ' + oldest);
-        }
-        fs.unlinkSync(oldestPath);
-      }
-      fs.truncateSync(mirrorPath, 0);
-    } catch (error) {
-      if (temporaryCreated) {
-        try { fs.unlinkSync(temporaryPath); } catch { /* best-effort temp cleanup */ }
-      }
-      // Do not rotate/truncate the active mirror if archive retention cannot
-      // be maintained. The canonical SQLite event remains committed.
-      if (archiveCreated) {
-        try { fs.unlinkSync(archivePath); } catch { /* retain evidence if rollback is blocked */ }
-      }
-      throw error;
-    }
+  public updateAgentCheckpoint(...args: Parameters<TaskRepository['updateAgentCheckpoint']>): ReturnType<TaskRepository['updateAgentCheckpoint']> {
+    return this.taskRepo.updateAgentCheckpoint(...args);
   }
-
-  public appendEvent(
-    runId: string,
-    eventType: string,
-    payload: Record<string, unknown>,
-    options: { mirror?: boolean; source?: 'hub' | 'worker' | 'agent' } = {},
-  ): void {
-    const ts = new Date().toISOString();
-    // Every event carries the immutable task audit context so a standalone event
-    // page can be correlated without relying on mutable task summary fields.
-    const auditContext = this.getTask(runId)?.auditContext ?? null;
-    // Trusted structural metadata is appended after the caller payload so a
-    // forged correlation_id/agent_id in the payload cannot override it.
-    const correlationId = auditContext?.correlationId
-      ?? (typeof payload.correlation_id === 'string' ? payload.correlation_id : null)
-      ?? (typeof payload.correlationId === 'string' ? payload.correlationId : null);
-    const agentId = typeof payload.agent_id === 'string' ? payload.agent_id
-      : typeof payload.agentId === 'string' ? payload.agentId
-      : null;
-    // Producer attribution is supplied only by trusted internal call sites.
-    // Adapter/user payloads cannot label their own events as Hub, Worker, or Agent.
-    const source = options.source === 'worker' || options.source === 'agent'
-      ? options.source
-      : 'hub';
-    const metadata = {
-      schema_version: 1,
-      run_id: runId,
-      node_id: this.nodeId,
-      correlation_id: correlationId,
-      agent_id: agentId,
-    };
-    const enrichedPayload = {
-      ...payload,
-      source,
-      ...metadata,
-      ...(auditContext ? { audit_context: auditContext } : {}),
-    };
-    const safePayload = redactSensitiveValue(enrichedPayload) as Record<string, unknown>;
-    const payloadJson = JSON.stringify(safePayload);
-    this.db.exec('SAVEPOINT append_task_event');
-    try {
-      const insertedEvent = this.db
-        .prepare(
-          'INSERT INTO task_events (run_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?)',
-        )
-        .run(runId, ts, eventType, payloadJson);
-      const sourceEventId = Number(insertedEvent.lastInsertRowid);
-      this.db.prepare(`UPDATE operations_event_state SET next_source_event_id = MAX(next_source_event_id, ?) WHERE id = 1`)
-        .run(sourceEventId + 1);
-      const normalizedEvent = normalizeTaskEvent({
-        id: sourceEventId, ts, eventType, payload: safePayload,
-      });
-      if (normalizedEvent && this.insertOperationsEvent(normalizedEvent)) {
-        this.pruneOperationsEventsInTransaction(Date.now());
-      }
-      this.db.exec('RELEASE SAVEPOINT append_task_event');
-    } catch (error) {
-      try { this.db.exec('ROLLBACK TO SAVEPOINT append_task_event'); } catch { /* savepoint may already be rolled back */ }
-      try { this.db.exec('RELEASE SAVEPOINT append_task_event'); } catch { /* savepoint may already be released */ }
-      throw error;
-    }
-
-    if (options.mirror === false) return;
-    try {
-      const { runDir } = this.ensureRunDirs(runId);
-      const mirrorPath = path.join(runDir, 'events.jsonl');
-      const line = JSON.stringify({ ts, event: eventType, ...safePayload }) + '\n';
-      const lineBytes = Buffer.byteLength(line, 'utf8');
-      // Oversized individual events remain in the canonical SQLite journal but
-      // are not mirrored, so one record cannot exceed the configured file cap.
-      if (lineBytes > this.eventMirrorMaxFileBytes) return;
-      let currentSize = 0;
-      try {
-        const stat = fs.lstatSync(mirrorPath);
-        if (stat.isSymbolicLink() || !stat.isFile()) {
-          throw new Error('Event mirror path must be a regular file');
-        }
-        currentSize = stat.size;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-      if (currentSize > 0 && currentSize + lineBytes > this.eventMirrorMaxFileBytes) {
-        this.rotateEventMirror(runDir, mirrorPath);
-      }
-      fs.appendFileSync(mirrorPath, line, 'utf8');
-    } catch {
-      // Non-fatal if run dir was externally cleaned
-    }
+  public updateAgentPlan(...args: Parameters<TaskRepository['updateAgentPlan']>): ReturnType<TaskRepository['updateAgentPlan']> {
+    return this.taskRepo.updateAgentPlan(...args);
   }
-
-  private getOperationsTenantIdForRunId(runId: string | undefined): string | null {
-    if (!runId) return null;
-    try {
-      const row = this.db.prepare(`
-        SELECT json_extract(audit_context_json, '$.tenantId') AS tenant_id
-        FROM tasks WHERE run_id = ? AND audit_context_json IS NOT NULL AND json_valid(audit_context_json)
-      `).get(runId) as { tenant_id?: unknown } | undefined;
-      return typeof row?.tenant_id === 'string' && row.tenant_id.length > 0 ? row.tenant_id : null;
-    } catch {
-      return null;
-    }
+  public updateVerificationResult(...args: Parameters<TaskRepository['updateVerificationResult']>): ReturnType<TaskRepository['updateVerificationResult']> {
+    return this.taskRepo.updateVerificationResult(...args);
   }
-
-  private getOperationsTenantIdForEvent(event: OperationsEventV1): string | null {
-    const taskTenant = this.getOperationsTenantIdForRunId(event.runId);
-    if (taskTenant) return taskTenant;
-    // Operation audit events are keyed by the persisted proposal ID. Resolve their
-    // owner from the Proposal row rather than trusting event details or resource data.
-    if (event.resource.kind === 'system') {
-      const row = this.db.prepare('SELECT tenant_id FROM operation_proposals WHERE proposal_id = ?')
-        .get(event.resource.id) as { tenant_id?: string | null } | undefined;
-      return typeof row?.tenant_id === 'string' && row.tenant_id.length > 0 ? row.tenant_id : null;
-    }
-    return null;
+  public updateRecoveryPlan(...args: Parameters<TaskRepository['updateRecoveryPlan']>): ReturnType<TaskRepository['updateRecoveryPlan']> {
+    return this.taskRepo.updateRecoveryPlan(...args);
   }
-
-  private insertOperationsEvent(event: OperationsEventV1): boolean {
-    const validated = validateOperationsEventV1(event);
-    if (!validated) throw new Error('Invalid OperationsEventV1; refusing to persist');
-    const tenantId = this.getOperationsTenantIdForEvent(validated);
-    const result = this.db.prepare(`
-      INSERT OR IGNORE INTO operations_events (
-        tenant_id, event_key, source_event_id, source_event_type, event_type, category, severity, source,
-        occurred_at, occurred_at_ms, resource_kind, resource_id, run_id, node_id, trace_id,
-        correlation_id, related_resources_json, details_json, event_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      tenantId, validated.eventKey, validated.sourceEventId, validated.sourceEventType, validated.eventType,
-      validated.category, validated.severity, validated.source, validated.occurredAt,
-      Date.parse(validated.occurredAt), validated.resource.kind, validated.resource.id,
-      validated.runId ?? '', validated.nodeId, validated.traceId ?? null, validated.correlationId ?? null,
-      JSON.stringify(validated.relatedResources), JSON.stringify(validated.details), JSON.stringify(validated),
-    );
-    const inserted = Number(result.changes) > 0;
-    if (inserted) {
-      this.db.prepare('UPDATE operations_event_state SET next_source_event_id = MAX(next_source_event_id, ?) WHERE id = 1')
-        .run(validated.sourceEventId + 1);
-      this.applyOperationsIncidentEvent(validated, tenantId);
-    }
-    return inserted;
+  public listChildTasks(...args: Parameters<TaskRepository['listChildTasks']>): ReturnType<TaskRepository['listChildTasks']> {
+    return this.taskRepo.listChildTasks(...args);
   }
-
-  /** Append an already normalized event. eventKey uniqueness makes retries idempotent. */
-  public appendOperationsEvent(value: unknown): boolean {
-    const event = validateOperationsEventV1(value);
-    if (!event) throw new Error('Invalid OperationsEventV1; refusing to persist');
-    this.db.exec('SAVEPOINT append_operations_event');
-    try {
-      const inserted = this.insertOperationsEvent(event);
-      if (inserted) this.pruneOperationsEventsInTransaction(Date.now());
-      this.db.exec('RELEASE SAVEPOINT append_operations_event');
-      return inserted;
-    } catch (error) {
-      try { this.db.exec('ROLLBACK TO SAVEPOINT append_operations_event'); } catch { /* savepoint may already be rolled back */ }
-      try { this.db.exec('RELEASE SAVEPOINT append_operations_event'); } catch { /* savepoint may already be released */ }
-      throw error;
-    }
+  public putContextEntry(...args: Parameters<TaskRepository['putContextEntry']>): ReturnType<TaskRepository['putContextEntry']> {
+    return this.taskRepo.putContextEntry(...args);
   }
-
-  /** Record a registered non-task event using a monotonic local source identity. */
-  public recordOperationsEvent(input: NewSystemOperationsEventInput): OperationsEventV1 {
-    if (this.nodeId && input.nodeId !== this.nodeId) throw new Error('Operations event nodeId does not match this StateStore');
-    this.db.exec('SAVEPOINT record_operations_event');
-    try {
-      const row = this.db.prepare('SELECT next_source_event_id FROM operations_event_state WHERE id = 1').get() as { next_source_event_id: number } | undefined;
-      const sourceEventId = Number(row?.next_source_event_id ?? 0);
-      if (!Number.isSafeInteger(sourceEventId) || sourceEventId < 1 || sourceEventId >= Number.MAX_SAFE_INTEGER) {
-        throw new RangeError('Operations event source sequence is exhausted');
-      }
-      this.db.prepare('UPDATE operations_event_state SET next_source_event_id = ? WHERE id = 1').run(sourceEventId + 1);
-      const event = createSystemOperationsEvent(input, sourceEventId);
-      if (!event) throw new Error('Unregistered or invalid system operations event');
-      this.insertOperationsEvent(event);
-      this.pruneOperationsEventsInTransaction(Date.now());
-      this.db.exec('RELEASE SAVEPOINT record_operations_event');
-      return event;
-    } catch (error) {
-      try { this.db.exec('ROLLBACK TO SAVEPOINT record_operations_event'); } catch { /* savepoint may already be rolled back */ }
-      try { this.db.exec('RELEASE SAVEPOINT record_operations_event'); } catch { /* savepoint may already be released */ }
-      throw error;
-    }
+  public listContextEntries(...args: Parameters<TaskRepository['listContextEntries']>): ReturnType<TaskRepository['listContextEntries']> {
+    return this.taskRepo.listContextEntries(...args);
   }
-
-  private pruneOperationsEventsInTransaction(nowMs: number): { expiredDeleted: number; capDeleted: number; totalDeleted: number } {
-    const cutoffMs = nowMs - this.operationsEventRetentionDays * 24 * 60 * 60 * 1000;
-    const expiredDeleted = Number(this.db.prepare('DELETE FROM operations_events WHERE occurred_at_ms < ?').run(cutoffMs).changes);
-    const countRow = this.db.prepare('SELECT event_count FROM operations_event_state WHERE id = 1').get() as { event_count: number } | undefined;
-    const overflow = Math.max(0, Number(countRow?.event_count ?? 0) - this.operationsEventMaxEvents);
-    const capDeleted = overflow > 0
-      ? Number(this.db.prepare(`DELETE FROM operations_events WHERE id IN (
-          SELECT id FROM operations_events ORDER BY occurred_at_ms ASC, id ASC LIMIT ?
-        )`).run(overflow).changes)
-      : 0;
-    return { expiredDeleted, capDeleted, totalDeleted: expiredDeleted + capDeleted };
+  public deleteContextEntry(...args: Parameters<TaskRepository['deleteContextEntry']>): ReturnType<TaskRepository['deleteContextEntry']> {
+    return this.taskRepo.deleteContextEntry(...args);
   }
-
-  public pruneOperationsEvents(nowMs = Date.now()): { expiredDeleted: number; capDeleted: number; totalDeleted: number } {
-    if (!Number.isFinite(nowMs)) throw new RangeError('nowMs must be finite');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const report = this.pruneOperationsEventsInTransaction(nowMs);
-      this.db.exec('COMMIT');
-      return report;
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
+  public updateApproval(...args: Parameters<TaskRepository['updateApproval']>): ReturnType<TaskRepository['updateApproval']> {
+    return this.taskRepo.updateApproval(...args);
   }
-
-  private backfillOperationsIncidents(): void {
-    const state = this.db.prepare('SELECT backfill_complete FROM operations_incident_state WHERE id = 1').get() as { backfill_complete: number } | undefined;
-    if (state?.backfill_complete === 1) return;
-    const rows = this.db.prepare('SELECT id, event_json FROM operations_events ORDER BY id ASC').all() as unknown as Array<{ id: number; event_json: string }>;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const row of rows) {
-        try {
-          const event = validateOperationsEventV1(JSON.parse(row.event_json));
-          if (event) this.applyOperationsIncidentEvent(event, this.getOperationsTenantIdForRunId(event.runId));
-        } catch { /* malformed legacy rows are skipped; event journal remains canonical */ }
-      }
-      this.db.prepare('UPDATE operations_incident_state SET backfill_complete = 1 WHERE id = 1').run();
-      this.db.exec('COMMIT');
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
+  public setReviewRunId(...args: Parameters<TaskRepository['setReviewRunId']>): ReturnType<TaskRepository['setReviewRunId']> {
+    return this.taskRepo.setReviewRunId(...args);
   }
-
-  private backfillOperationsEvents(): void {
-    const state = this.db.prepare('SELECT backfill_complete FROM operations_event_state WHERE id = 1').get() as { backfill_complete: number } | undefined;
-    if (state?.backfill_complete === 1) return;
-    const rows = this.db.prepare(`
-      SELECT id, ts, event_type, payload_json FROM task_events ORDER BY id DESC LIMIT ?
-    `).all(this.operationsEventMaxEvents) as unknown as Array<{ id: number; ts: string; event_type: string; payload_json: string }>;
-    rows.reverse();
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const row of rows) {
-        try {
-          const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
-          const normalized = normalizeTaskEvent({ id: Number(row.id), ts: row.ts, eventType: row.event_type, payload });
-          if (normalized) this.insertOperationsEvent(normalized);
-        } catch { /* malformed legacy rows are skipped; they remain in the canonical task event journal */ }
-      }
-      this.db.prepare(`UPDATE operations_event_state SET
-        next_source_event_id = MAX(next_source_event_id, (SELECT COALESCE(MAX(id), 0) + 1 FROM task_events),
-          (SELECT COALESCE(MAX(source_event_id), 0) + 1 FROM operations_events)),
-        backfill_complete = 1 WHERE id = 1`).run();
-      this.pruneOperationsEventsInTransaction(Date.now());
-      this.db.exec('COMMIT');
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
+  public appendEvent(...args: Parameters<TaskRepository['appendEvent']>): ReturnType<TaskRepository['appendEvent']> {
+    return this.taskRepo.appendEvent(...args);
   }
-
-  public getLatestOperationsEventByResource(
-    resourceKind: OperationsEventQuery['resourceKind'],
-    resourceId: string,
-  ): StoredOperationsEvent | null {
-    if (typeof resourceKind !== 'string' || !OPERATIONS_RESOURCE_KINDS.includes(resourceKind)
-      || !OPERATIONS_EVENT_SAFE_ID.test(resourceId)) throw new RangeError('Invalid operations event resource lookup');
-    const row = this.db.prepare(`
-      SELECT id, event_json FROM operations_events
-      WHERE resource_kind = ? AND resource_id = ? ORDER BY id DESC LIMIT 1
-    `).get(resourceKind, resourceId) as { id: number; event_json: string } | undefined;
-    if (!row) return null;
-    const event = validateOperationsEventV1(JSON.parse(row.event_json));
-    if (!event) throw new Error(`Stored operations event ${row.id} failed schema validation`);
-    return { id: Number(row.id), event };
+  public hasEvent(...args: Parameters<TaskRepository['hasEvent']>): ReturnType<TaskRepository['hasEvent']> {
+    return this.taskRepo.hasEvent(...args);
   }
-
-  private incidentEvidence(event: OperationsEventV1): OperationsIncidentEvidence {
-    return {
-      eventKey: event.eventKey,
-      eventType: event.eventType,
-      summaryCode: event.summaryCode,
-      severity: event.severity,
-      occurredAt: event.occurredAt,
-      details: { ...event.details },
-    };
+  public getLatestEventId(...args: Parameters<TaskRepository['getLatestEventId']>): ReturnType<TaskRepository['getLatestEventId']> {
+    return this.taskRepo.getLatestEventId(...args);
   }
-
-  private appendIncidentEvidence(existingJson: string, event: OperationsEventV1): string {
-    let evidence: OperationsIncidentEvidence[] = [];
-    try {
-      const parsed = JSON.parse(existingJson) as unknown;
-      if (Array.isArray(parsed)) evidence = parsed as OperationsIncidentEvidence[];
-    } catch { /* corrupted evidence is replaced with the current validated snapshot */ }
-    return JSON.stringify([...evidence, this.incidentEvidence(event)].slice(-10));
+  public getEvents(...args: Parameters<TaskRepository['getEvents']>): ReturnType<TaskRepository['getEvents']> {
+    return this.taskRepo.getEvents(...args);
   }
-
-  private applyOperationsIncidentEvent(event: OperationsEventV1, tenantId: string | null): void {
-    const action = classifyOperationsIncidentEvent(event);
-    if (!action) return;
-    const active = this.db.prepare(`
-      SELECT * FROM operations_incidents
-      WHERE incident_key = ? AND tenant_id IS ? AND status IN ('open', 'acknowledged')
-      ORDER BY id DESC LIMIT 1
-    `).get(action.incidentKey, tenantId) as Record<string, unknown> | undefined;
-    if (action.action === 'resolve') {
-      if (!active) return;
-      const evidenceJson = this.appendIncidentEvidence(String(active['evidence_json']), event);
-      const previousLastSeen = String(active['last_seen_at']);
-      const lastSeenAt = Date.parse(event.occurredAt) >= Date.parse(previousLastSeen) ? event.occurredAt : previousLastSeen;
-      this.db.prepare(`
-        UPDATE operations_incidents SET status = 'resolved', resolved_at = ?, resolved_by = 'system',
-          resolution_code = ?, last_seen_at = ?, occurrence_count = occurrence_count + 1,
-          last_event_key = ?, evidence_json = ?, trace_id = COALESCE(?, trace_id),
-          correlation_id = COALESCE(?, correlation_id)
-        WHERE id = ?
-      `).run(lastSeenAt, action.resolutionCode, lastSeenAt, event.eventKey, evidenceJson,
-        event.traceId ?? null, event.correlationId ?? null, Number(active['id']));
-      return;
-    }
-    if (active) {
-      const evidenceJson = this.appendIncidentEvidence(String(active['evidence_json']), event);
-      const previousLastSeen = String(active['last_seen_at']);
-      const lastSeenAt = Date.parse(event.occurredAt) >= Date.parse(previousLastSeen) ? event.occurredAt : previousLastSeen;
-      const severity = operationsIncidentSeverityMax(String(active['severity']) as OperationsEventV1['severity'], action.severity);
-      this.db.prepare(`
-        UPDATE operations_incidents SET severity = ?, last_seen_at = ?, occurrence_count = occurrence_count + 1,
-          last_event_key = ?, evidence_json = ?, trace_id = COALESCE(?, trace_id),
-          correlation_id = COALESCE(?, correlation_id)
-        WHERE id = ?
-      `).run(severity, lastSeenAt, event.eventKey, evidenceJson, event.traceId ?? null,
-        event.correlationId ?? null, Number(active['id']));
-      return;
-    }
-    const evidenceJson = JSON.stringify([this.incidentEvidence(event)]);
-    this.db.prepare(`
-      INSERT INTO operations_incidents (
-        tenant_id, incident_key, title_code, category, severity, status, resource_kind, resource_id,
-        run_id, node_id, trace_id, correlation_id, first_seen_at, last_seen_at,
-        occurrence_count, first_event_key, last_event_key, evidence_json
-      ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-    `).run(
-      tenantId, action.incidentKey, action.titleCode, action.category, action.severity,
-      action.resource.kind, action.resource.id, action.runId ?? '', action.nodeId,
-      action.traceId ?? null, action.correlationId ?? null, event.occurredAt, event.occurredAt,
-      event.eventKey, event.eventKey, evidenceJson,
-    );
+  public getTraceRuns(...args: Parameters<TaskRepository['getTraceRuns']>): ReturnType<TaskRepository['getTraceRuns']> {
+    return this.taskRepo.getTraceRuns(...args);
   }
-
-  private parseOperationsIncidentRow(row: Record<string, unknown>): OperationsIncidentV1 {
-    const value = {
-      schemaVersion: 1,
-      id: Number(row['id']),
-      incidentKey: row['incident_key'],
-      titleCode: row['title_code'],
-      category: row['category'],
-      severity: row['severity'],
-      status: row['status'],
-      resource: { kind: row['resource_kind'], id: row['resource_id'] },
-      ...(row['run_id'] ? { runId: row['run_id'] } : {}),
-      nodeId: row['node_id'],
-      ...(row['trace_id'] ? { traceId: row['trace_id'] } : {}),
-      ...(row['correlation_id'] ? { correlationId: row['correlation_id'] } : {}),
-      firstSeenAt: row['first_seen_at'],
-      lastSeenAt: row['last_seen_at'],
-      occurrenceCount: Number(row['occurrence_count']),
-      ...(row['acknowledged_at'] ? { acknowledgedAt: row['acknowledged_at'] } : {}),
-      ...(row['acknowledged_by'] ? { acknowledgedBy: row['acknowledged_by'] } : {}),
-      ...(row['resolved_at'] ? { resolvedAt: row['resolved_at'] } : {}),
-      ...(row['resolved_by'] ? { resolvedBy: row['resolved_by'] } : {}),
-      ...(row['resolution_code'] ? { resolutionCode: row['resolution_code'] } : {}),
-      firstEventKey: row['first_event_key'],
-      lastEventKey: row['last_event_key'],
-      evidence: JSON.parse(String(row['evidence_json'])) as unknown,
-    };
-    const incident = validateOperationsIncidentV1(value);
-    if (!incident) throw new Error(`Stored operations incident ${String(row['id'])} failed schema validation`);
-    return incident;
+  public getTraceEvents(...args: Parameters<TaskRepository['getTraceEvents']>): ReturnType<TaskRepository['getTraceEvents']> {
+    return this.taskRepo.getTraceEvents(...args);
   }
-
-  private parseOperationProposalRow(row: Record<string, unknown>): StoredOperationProposal {
-    let parsed: unknown;
-    try { parsed = JSON.parse(String(row['proposal_json'])); }
-    catch { throw new Error('Stored operation proposal JSON is invalid'); }
-    const proposal = validateOperationProposalV1(parsed);
-    const fingerprint = String(row['fingerprint']);
-    if (!proposal || fingerprintOperationProposal(proposal) !== fingerprint) {
-      throw new Error('Stored operation proposal failed schema or fingerprint validation');
-    }
-    const status = String(row['status']);
-    if (!['proposed', 'approved', 'superseded', 'expired'].includes(status)) {
-      throw new Error('Stored operation proposal status is invalid');
-    }
-    return {
-      tenantId: typeof row['tenant_id'] === 'string' ? String(row['tenant_id']) : null,
-      proposal,
-      fingerprint,
-      status: status as StoredOperationProposal['status'],
-      ...(typeof row['approved_by'] === 'string' ? { approvedBy: row['approved_by'] } : {}),
-      ...(typeof row['approved_at'] === 'string' ? { approvedAt: row['approved_at'] } : {}),
-      ...(typeof row['policy_version'] === 'string' ? { policyVersion: row['policy_version'] } : {}),
-    };
+  public recoverOrphanedTasks(...args: Parameters<TaskRepository['recoverOrphanedTasks']>): ReturnType<TaskRepository['recoverOrphanedTasks']> {
+    return this.taskRepo.recoverOrphanedTasks(...args);
   }
 
-  public registerOperationProposals(values: readonly unknown[], replaceSourceKind: OperationProposalSourceKind = 'scaling_recommendation', tenantId: string | null = null): number {
-    if (tenantId !== null && (typeof tenantId !== 'string' || !OPERATIONS_EVENT_SAFE_ID.test(tenantId))) throw new RangeError('Invalid operation proposal Tenant owner');
-    if (!Array.isArray(values) || values.length > 100) throw new RangeError('Operation proposal batch must contain at most 100 items');
-    const proposals = values.map((value) => validateOperationProposalV1(value));
-    if (proposals.some((proposal) => !proposal)) throw new RangeError('Operation proposal batch contains an invalid proposal');
-    this.db.exec('SAVEPOINT register_operation_proposals');
-    try {
-      const pendingRows = this.db.prepare("SELECT proposal_id, proposal_json FROM operation_proposals WHERE status = 'proposed' AND tenant_id IS ?").all(tenantId) as unknown as Array<Record<string, unknown>>;
-      const supersede = this.db.prepare("UPDATE operation_proposals SET status = 'superseded' WHERE proposal_id = ? AND status = 'proposed' AND tenant_id IS ?");
-      for (const row of pendingRows) {
-        try {
-          const parsed = JSON.parse(String(row['proposal_json'])) as { source?: { kind?: string } };
-          if (parsed.source?.kind === replaceSourceKind) supersede.run(String(row['proposal_id']), tenantId);
-        } catch {
-          supersede.run(String(row['proposal_id']), tenantId);
-        }
-      }
-      const insert = this.db.prepare(`
-        INSERT INTO operation_proposals (
-          proposal_id, tenant_id, proposal_json, fingerprint, generated_at, valid_until, status
-        ) VALUES (?, ?, ?, ?, ?, ?, 'proposed')
-        ON CONFLICT(proposal_id) DO UPDATE SET
-          proposal_json = excluded.proposal_json,
-          fingerprint = excluded.fingerprint,
-          generated_at = excluded.generated_at,
-          valid_until = excluded.valid_until,
-          status = CASE WHEN operation_proposals.status = 'approved'
-            AND operation_proposals.fingerprint = excluded.fingerprint THEN 'approved' ELSE 'proposed' END,
-          approved_by = CASE WHEN operation_proposals.status = 'approved'
-            AND operation_proposals.fingerprint = excluded.fingerprint THEN operation_proposals.approved_by ELSE NULL END,
-          approved_at = CASE WHEN operation_proposals.status = 'approved'
-            AND operation_proposals.fingerprint = excluded.fingerprint THEN operation_proposals.approved_at ELSE NULL END,
-          policy_version = CASE WHEN operation_proposals.status = 'approved'
-            AND operation_proposals.fingerprint = excluded.fingerprint THEN operation_proposals.policy_version ELSE NULL END
-      `);
-      for (const proposal of proposals as OperationProposalV1[]) {
-        const fingerprint = fingerprintOperationProposal(proposal);
-        if (!fingerprint) throw new Error('Unable to fingerprint validated operation proposal');
-        const existing = this.db.prepare('SELECT tenant_id FROM operation_proposals WHERE proposal_id = ?').get(proposal.id) as { tenant_id?: string | null } | undefined;
-        if (existing && (existing.tenant_id ?? null) !== tenantId) throw new Error('Operation proposal owner cannot be changed across Tenant scopes');
-        insert.run(proposal.id, tenantId, JSON.stringify(proposal), fingerprint, proposal.generatedAt, proposal.validUntil);
-      }
-      this.db.prepare("DELETE FROM operation_proposals WHERE status = 'superseded' AND tenant_id IS ?").run(tenantId);
-      this.db.prepare(`
-        DELETE FROM operation_proposals WHERE tenant_id IS ? AND proposal_id IN (
-          SELECT proposal_id FROM operation_proposals WHERE tenant_id IS ? ORDER BY generated_at DESC LIMIT -1 OFFSET 500
-        )
-      `).run(tenantId, tenantId);
-      this.db.exec('RELEASE SAVEPOINT register_operation_proposals');
-      return proposals.length;
-    } catch (error) {
-      this.db.exec('ROLLBACK TO SAVEPOINT register_operation_proposals');
-      this.db.exec('RELEASE SAVEPOINT register_operation_proposals');
-      throw error;
-    }
-  }
+  // ---- OperationsRepository (Events, Incidents, Proposals & Runbooks) ----
 
-  public getOperationProposal(proposalId: string, tenantId?: string | null): StoredOperationProposal | null {
-    if (typeof proposalId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(proposalId)
-      || proposalId.includes('..') || proposalId.includes('//')) throw new RangeError('Invalid operation proposal id');
-    const row = (tenantId === undefined
-      ? this.db.prepare('SELECT * FROM operation_proposals WHERE proposal_id = ?').get(proposalId)
-      : this.db.prepare('SELECT * FROM operation_proposals WHERE proposal_id = ? AND tenant_id IS ?').get(proposalId, tenantId)) as Record<string, unknown> | undefined;
-    return row ? this.parseOperationProposalRow(row) : null;
+  public appendOperationsEvent(...args: Parameters<OperationsRepository['appendOperationsEvent']>): ReturnType<OperationsRepository['appendOperationsEvent']> {
+    return this.operationsRepo.appendOperationsEvent(...args);
   }
-
-  public listOperationProposals(limit = 100, now = new Date().toISOString(), tenantId?: string | null): StoredOperationProposal[] {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
-      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(now) || !Number.isFinite(Date.parse(now))) {
-      throw new RangeError('Invalid operation proposal list query');
-    }
-    if (tenantId === undefined) {
-      this.db.prepare(`UPDATE operation_proposals SET status = 'expired'
-        WHERE status IN ('proposed', 'approved') AND valid_until <= ?`).run(now);
-    } else {
-      this.db.prepare(`UPDATE operation_proposals SET status = 'expired'
-        WHERE tenant_id IS ? AND status IN ('proposed', 'approved') AND valid_until <= ?`).run(tenantId, now);
-    }
-    const rows = (tenantId === undefined
-      ? this.db.prepare(`SELECT * FROM operation_proposals WHERE status IN ('proposed', 'approved') ORDER BY generated_at DESC LIMIT ?`).all(limit)
-      : this.db.prepare(`SELECT * FROM operation_proposals WHERE tenant_id IS ? AND status IN ('proposed', 'approved') ORDER BY generated_at DESC LIMIT ?`).all(tenantId, limit)) as unknown as Array<Record<string, unknown>>;
-    return rows.map((row) => this.parseOperationProposalRow(row));
+  public recordOperationsEvent(...args: Parameters<OperationsRepository['recordOperationsEvent']>): ReturnType<OperationsRepository['recordOperationsEvent']> {
+    return this.operationsRepo.recordOperationsEvent(...args);
   }
-
-  public approveOperationProposal(
-    proposalId: string,
-    expectedFingerprint: string,
-    actorId: string,
-    policyVersion: string,
-    at = new Date().toISOString(),
-  ): StoredOperationProposal | null {
-    if (typeof expectedFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(expectedFingerprint)
-      || !OPERATIONS_EVENT_SAFE_ID.test(actorId) || !/^\d+\.\d+\.\d+$/.test(policyVersion)
-      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(at) || !Number.isFinite(Date.parse(at))) {
-      throw new RangeError('Invalid operation proposal approval');
-    }
-    this.db.exec('SAVEPOINT approve_operation_proposal');
-    try {
-      const current = this.getOperationProposal(proposalId);
-      if (!current || current.fingerprint !== expectedFingerprint
-        || Date.parse(current.proposal.validUntil) <= Date.parse(at)) {
-        this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
-        return null;
-      }
-      if (evaluateOperationProposalPolicy(current.proposal, new Date(at)).decision === 'blocked') {
-        this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
-        return null;
-      }
-      if (current.status === 'approved') {
-        this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
-        return current;
-      }
-      if (current.status !== 'proposed') {
-        this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
-        return null;
-      }
-      const update = this.db.prepare(`UPDATE operation_proposals SET status = 'approved', approved_by = ?, approved_at = ?, policy_version = ?
-        WHERE proposal_id = ? AND fingerprint = ? AND status = 'proposed' AND valid_until > ?`)
-        .run(actorId, at, policyVersion, proposalId, expectedFingerprint, at);
-      this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
-      if (Number(update.changes) !== 1) return null;
-      return this.getOperationProposal(proposalId);
-    } catch (error) {
-      this.db.exec('ROLLBACK TO SAVEPOINT approve_operation_proposal');
-      this.db.exec('RELEASE SAVEPOINT approve_operation_proposal');
-      throw error;
-    }
+  public pruneOperationsEvents(...args: Parameters<OperationsRepository['pruneOperationsEvents']>): ReturnType<OperationsRepository['pruneOperationsEvents']> {
+    return this.operationsRepo.pruneOperationsEvents(...args);
   }
-
-  private parseOperationRunbookExecutionRow(row: Record<string, unknown>): OperationRunbookExecutionRecord {
-    const proposalId = String(row['proposal_id']);
-    const fingerprint = String(row['fingerprint']);
-    const executionId = String(row['execution_id']);
-    const nodeId = String(row['node_id']);
-    const roleKey = String(row['role_key']);
-    const previousLimit = Number(row['previous_limit']);
-    const targetLimit = Number(row['target_limit']);
-    const previousOverride = row['previous_override'] === null ? null : Number(row['previous_override']);
-    const approvedBy = String(row['approved_by']);
-    const executedBy = String(row['executed_by']);
-    const status = String(row['status']);
-    const startedAt = String(row['started_at']);
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(proposalId) || proposalId.includes('..')
-      || !/^[a-f0-9]{64}$/.test(fingerprint) || executionId !== `${proposalId}:${fingerprint}`
-      || String(row['runbook_id']) !== 'set_role_concurrency_limit'
-      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(nodeId)
-      || !isValidOperationRoleKey(roleKey)
-      || !Number.isSafeInteger(previousLimit) || previousLimit < 1 || previousLimit > 63
-      || !Number.isSafeInteger(targetLimit) || targetLimit !== previousLimit + 1 || targetLimit > 64
-      || (previousOverride !== null && (!Number.isSafeInteger(previousOverride) || previousOverride !== previousLimit))
-      || !OPERATIONS_EVENT_SAFE_ID.test(approvedBy) || !OPERATIONS_EVENT_SAFE_ID.test(executedBy)
-      || !['pending', 'applied', 'rolled_back', 'failed'].includes(status)
-      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(startedAt) || !Number.isFinite(Date.parse(startedAt))) {
-      throw new Error('Stored operation runbook execution failed validation');
-    }
-    const appliedAt = typeof row['applied_at'] === 'string' ? row['applied_at'] : undefined;
-    const rolledBackAt = typeof row['rolled_back_at'] === 'string' ? row['rolled_back_at'] : undefined;
-    const rollbackBy = typeof row['rollback_by'] === 'string' ? row['rollback_by'] : undefined;
-    const lastErrorCode = typeof row['last_error_code'] === 'string' ? row['last_error_code'] : undefined;
-    if ((appliedAt && (!OPERATIONS_EVENT_ISO_TIMESTAMP.test(appliedAt) || !Number.isFinite(Date.parse(appliedAt))))
-      || (rolledBackAt && (!OPERATIONS_EVENT_ISO_TIMESTAMP.test(rolledBackAt) || !Number.isFinite(Date.parse(rolledBackAt))))
-      || (rollbackBy && !OPERATIONS_EVENT_SAFE_ID.test(rollbackBy))
-      || (lastErrorCode && !/^[a-z0-9_]{1,64}$/.test(lastErrorCode))) {
-      throw new Error('Stored operation runbook execution metadata failed validation');
-    }
-    return {
-      tenantId: typeof row['tenant_id'] === 'string' ? String(row['tenant_id']) : null,
-      executionId, proposalId, fingerprint, runbookId: 'set_role_concurrency_limit', nodeId, roleKey,
-      previousLimit, targetLimit, previousOverride, approvedBy, executedBy,
-      status: status as OperationRunbookExecutionStatus, startedAt,
-      ...(appliedAt ? { appliedAt } : {}),
-      ...(rolledBackAt ? { rolledBackAt } : {}),
-      ...(rollbackBy ? { rollbackBy } : {}),
-      ...(lastErrorCode ? { lastErrorCode } : {}),
-    };
+  public getLatestOperationsEventByResource(...args: Parameters<OperationsRepository['getLatestOperationsEventByResource']>): ReturnType<OperationsRepository['getLatestOperationsEventByResource']> {
+    return this.operationsRepo.getLatestOperationsEventByResource(...args);
   }
-
-  private getOperationRunbookExecutionById(executionId: string, tenantId?: string | null): OperationRunbookExecutionRecord | null {
-    const row = (tenantId === undefined
-      ? this.db.prepare('SELECT * FROM operation_runbook_executions WHERE execution_id = ?').get(executionId)
-      : this.db.prepare('SELECT * FROM operation_runbook_executions WHERE execution_id = ? AND tenant_id IS ?').get(executionId, tenantId)) as Record<string, unknown> | undefined;
-    return row ? this.parseOperationRunbookExecutionRow(row) : null;
+  public registerOperationProposals(...args: Parameters<OperationsRepository['registerOperationProposals']>): ReturnType<OperationsRepository['registerOperationProposals']> {
+    return this.operationsRepo.registerOperationProposals(...args);
   }
-
-  public getOperationRunbookExecution(proposalId: string, fingerprint: string, tenantId?: string | null): OperationRunbookExecutionRecord | null {
-    if (typeof proposalId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(proposalId)
-      || proposalId.includes('..') || typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint)) {
-      throw new RangeError('Invalid operation runbook execution key');
-    }
-    return this.getOperationRunbookExecutionById(`${proposalId}:${fingerprint}`, tenantId);
+  public getOperationProposal(...args: Parameters<OperationsRepository['getOperationProposal']>): ReturnType<OperationsRepository['getOperationProposal']> {
+    return this.operationsRepo.getOperationProposal(...args);
   }
-
-  public beginOperationRunbookExecution(input: {
-    proposalId: string;
-    fingerprint: string;
-    nodeId: string;
-    roleKey: string;
-    previousLimit: number;
-    targetLimit: number;
-    previousOverride: number | null;
-    approvedBy: string;
-    executedBy: string;
-    startedAt?: string;
-  }): BeginOperationRunbookExecutionResult {
-    const startedAt = input.startedAt ?? new Date().toISOString();
-    if (typeof input.proposalId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$/.test(input.proposalId)
-      || input.proposalId.includes('..') || !/^[a-f0-9]{64}$/.test(input.fingerprint)
-      || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.nodeId) || !isValidOperationRoleKey(input.roleKey)
-      || !Number.isSafeInteger(input.previousLimit) || input.previousLimit < 1 || input.previousLimit > 63
-      || !Number.isSafeInteger(input.targetLimit) || input.targetLimit !== input.previousLimit + 1 || input.targetLimit > 64
-      || (input.previousOverride !== null && (!Number.isSafeInteger(input.previousOverride) || input.previousOverride !== input.previousLimit))
-      || !OPERATIONS_EVENT_SAFE_ID.test(input.approvedBy) || !OPERATIONS_EVENT_SAFE_ID.test(input.executedBy)
-      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(startedAt) || !Number.isFinite(Date.parse(startedAt))) {
-      throw new RangeError('Invalid operation runbook execution request');
-    }
-    const stored = this.getOperationProposal(input.proposalId);
-    if (!stored || stored.status !== 'approved' || stored.fingerprint !== input.fingerprint
-      || Date.parse(stored.proposal.validUntil) <= Date.parse(startedAt)
-      || evaluateOperationProposalPolicy(stored.proposal, new Date(startedAt)).decision === 'blocked'
-      || stored.approvedBy !== input.approvedBy || stored.proposal.source.kind !== 'operator_request'
-      || stored.proposal.action.kind !== 'set_role_concurrency_limit'
-      || stored.proposal.action.target.nodeId !== input.nodeId || stored.proposal.action.target.roleKey !== input.roleKey
-      || stored.proposal.action.parameters.previousLimit !== input.previousLimit
-      || stored.proposal.action.parameters.targetLimit !== input.targetLimit
-      || stored.proposal.action.parameters.previousOverride !== input.previousOverride) {
-      throw new Error('Runbook execution must match an approved role concurrency proposal');
-    }
-    const executionId = `${input.proposalId}:${input.fingerprint}`;
-    const existing = this.getOperationRunbookExecutionById(executionId);
-    if (existing) return { record: existing, created: false };
-    const pendingCountRow = this.db.prepare("SELECT COUNT(*) AS count FROM operation_runbook_executions WHERE status = 'pending'").get() as Record<string, unknown> | undefined;
-    const pendingCount = Number(pendingCountRow?.['count'] ?? 0);
-    if (pendingCount >= MAX_PENDING_OPERATION_RUNBOOK_EXECUTIONS) throw new Error('Too many pending operation runbook executions');
-    const insert = this.db.prepare(`INSERT INTO operation_runbook_executions (
-      execution_id, tenant_id, proposal_id, fingerprint, runbook_id, node_id, role_key, previous_limit,
-      target_limit, previous_override, approved_by, executed_by, status, started_at
-    ) VALUES (?, ?, ?, ?, 'set_role_concurrency_limit', ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    ON CONFLICT(proposal_id, fingerprint) DO NOTHING`).run(
-      executionId, stored.tenantId ?? null, input.proposalId, input.fingerprint, input.nodeId, input.roleKey,
-      input.previousLimit, input.targetLimit, input.previousOverride, input.approvedBy, input.executedBy, startedAt,
-    );
-    const record = this.getOperationRunbookExecutionById(executionId);
-    if (!record) throw new Error('Unable to persist operation runbook execution intent');
-    if (Number(insert.changes) === 1) {
-      const terminalRetention = Math.max(0, MAX_OPERATION_RUNBOOK_EXECUTION_RECORDS - pendingCount - 1);
-      this.db.prepare(`DELETE FROM operation_runbook_executions
-        WHERE status IN ('applied', 'rolled_back', 'failed') AND tenant_id IS ? AND execution_id IN (
-          SELECT execution_id FROM operation_runbook_executions
-          WHERE status IN ('applied', 'rolled_back', 'failed') AND tenant_id IS ?
-          ORDER BY started_at DESC LIMIT -1 OFFSET ?
-        )`).run(stored.tenantId ?? null, stored.tenantId ?? null, terminalRetention);
-    }
-    return { record, created: Number(insert.changes) === 1 };
+  public listOperationProposals(...args: Parameters<OperationsRepository['listOperationProposals']>): ReturnType<OperationsRepository['listOperationProposals']> {
+    return this.operationsRepo.listOperationProposals(...args);
   }
-
-  public completeOperationRunbookExecution(proposalId: string, fingerprint: string, appliedAt = new Date().toISOString()): OperationRunbookExecutionRecord | null {
-    if (!OPERATIONS_EVENT_ISO_TIMESTAMP.test(appliedAt) || !Number.isFinite(Date.parse(appliedAt))) throw new RangeError('Invalid runbook applied timestamp');
-    const executionId = `${proposalId}:${fingerprint}`;
-    this.db.prepare(`UPDATE operation_runbook_executions SET status = 'applied', applied_at = ?
-      WHERE execution_id = ? AND status = 'pending'`).run(appliedAt, executionId);
-    const record = this.getOperationRunbookExecution(proposalId, fingerprint);
-    return record?.status === 'applied' ? record : null;
+  public approveOperationProposal(...args: Parameters<OperationsRepository['approveOperationProposal']>): ReturnType<OperationsRepository['approveOperationProposal']> {
+    return this.operationsRepo.approveOperationProposal(...args);
   }
-
-  public failOperationRunbookExecution(proposalId: string, fingerprint: string, errorCode: string): OperationRunbookExecutionRecord | null {
-    if (!/^[a-z0-9_]{1,64}$/.test(errorCode)) throw new RangeError('Invalid runbook execution error code');
-    this.db.prepare(`UPDATE operation_runbook_executions SET status = 'failed', last_error_code = ?
-      WHERE proposal_id = ? AND fingerprint = ? AND status = 'pending'`).run(errorCode, proposalId, fingerprint);
-    const record = this.getOperationRunbookExecution(proposalId, fingerprint);
-    return record?.status === 'failed' ? record : null;
+  public getOperationRunbookExecution(...args: Parameters<OperationsRepository['getOperationRunbookExecution']>): ReturnType<OperationsRepository['getOperationRunbookExecution']> {
+    return this.operationsRepo.getOperationRunbookExecution(...args);
   }
-
-  public rollbackOperationRunbookExecution(
-    proposalId: string,
-    fingerprint: string,
-    rollbackBy: string,
-    rolledBackAt = new Date().toISOString(),
-  ): OperationRunbookExecutionRecord | null {
-    if (!OPERATIONS_EVENT_SAFE_ID.test(rollbackBy) || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(rolledBackAt)
-      || !Number.isFinite(Date.parse(rolledBackAt))) throw new RangeError('Invalid runbook rollback metadata');
-    this.db.prepare(`UPDATE operation_runbook_executions SET status = 'rolled_back', rollback_by = ?, rolled_back_at = ?
-      WHERE proposal_id = ? AND fingerprint = ? AND status = 'applied'`).run(rollbackBy, rolledBackAt, proposalId, fingerprint);
-    const record = this.getOperationRunbookExecution(proposalId, fingerprint);
-    return record?.status === 'rolled_back' ? record : null;
+  public beginOperationRunbookExecution(...args: Parameters<OperationsRepository['beginOperationRunbookExecution']>): ReturnType<OperationsRepository['beginOperationRunbookExecution']> {
+    return this.operationsRepo.beginOperationRunbookExecution(...args);
   }
-
-  public listOperationRunbookExecutions(limit = 100, tenantId?: string | null): OperationRunbookExecutionRecord[] {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError('Runbook execution limit must be from 1 to 100');
-    const rows = (tenantId === undefined
-      ? this.db.prepare('SELECT * FROM operation_runbook_executions ORDER BY started_at DESC LIMIT ?').all(limit)
-      : this.db.prepare('SELECT * FROM operation_runbook_executions WHERE tenant_id IS ? ORDER BY started_at DESC LIMIT ?').all(tenantId, limit)) as unknown as Array<Record<string, unknown>>;
-    return rows.map((row) => this.parseOperationRunbookExecutionRow(row));
+  public completeOperationRunbookExecution(...args: Parameters<OperationsRepository['completeOperationRunbookExecution']>): ReturnType<OperationsRepository['completeOperationRunbookExecution']> {
+    return this.operationsRepo.completeOperationRunbookExecution(...args);
   }
-
-  public getOperationsIncident(id: number, tenantId?: string | null): OperationsIncidentV1 | null {
-    if (!Number.isSafeInteger(id) || id < 1) throw new RangeError('Operations incident id must be a positive safe integer');
-    const row = (tenantId === undefined
-      ? this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id)
-      : this.db.prepare('SELECT * FROM operations_incidents WHERE id = ? AND tenant_id IS ?').get(id, tenantId)) as Record<string, unknown> | undefined;
-    return row ? this.parseOperationsIncidentRow(row) : null;
+  public failOperationRunbookExecution(...args: Parameters<OperationsRepository['failOperationRunbookExecution']>): ReturnType<OperationsRepository['failOperationRunbookExecution']> {
+    return this.operationsRepo.failOperationRunbookExecution(...args);
   }
-
-  public listOperationsIncidents(query: OperationsIncidentQuery = {}): { items: StoredOperationsIncident[]; nextAfterId: number; hasMore: boolean } {
-    const limit = query.limit ?? 100;
-    const afterId = query.afterId ?? 0;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('Operations incident limit must be from 1 to 500');
-    if (!Number.isSafeInteger(afterId) || afterId < 0) throw new RangeError('Operations incident afterId must be a non-negative safe integer');
-    const clauses = ['id > ?'];
-    const params: Array<string | number> = [afterId];
-    if (query.tenantId === null) clauses.push('tenant_id IS NULL');
-    else if (typeof query.tenantId === 'string') { clauses.push('tenant_id = ?'); params.push(query.tenantId); }
-    const enumFilters: Array<[keyof OperationsIncidentQuery, readonly string[], string]> = [
-      ['status', OPERATIONS_INCIDENT_STATUSES, 'status'],
-      ['category', OPERATIONS_EVENT_CATEGORIES, 'category'],
-      ['severity', OPERATIONS_EVENT_SEVERITIES, 'severity'],
-      ['resourceKind', OPERATIONS_RESOURCE_KINDS, 'resource_kind'],
-    ];
-    for (const [key, allowed, column] of enumFilters) {
-      const value = query[key];
-      if (value !== undefined) {
-        if (typeof value !== 'string' || !allowed.includes(value)) throw new RangeError(`Invalid operations incident ${key}`);
-        clauses.push(`${column} = ?`); params.push(value);
-      }
-    }
-    const idFilters: Array<[keyof OperationsIncidentQuery, string]> = [
-      ['resourceId', 'resource_id'], ['runId', 'run_id'], ['nodeId', 'node_id'],
-    ];
-    for (const [key, column] of idFilters) {
-      const value = query[key];
-      if (value !== undefined) {
-        if (typeof value !== 'string' || !OPERATIONS_EVENT_SAFE_ID.test(value)) throw new RangeError(`Invalid operations incident ${key}`);
-        clauses.push(`${column} = ?`); params.push(value);
-      }
-    }
-    const rows = this.db.prepare(`
-      SELECT * FROM operations_incidents WHERE ${clauses.join(' AND ')} ORDER BY id ASC LIMIT ?
-    `).all(...params, limit + 1) as unknown as Array<Record<string, unknown>>;
-    const hasMore = rows.length > limit;
-    const items = rows.slice(0, limit).map((row) => ({ id: Number(row['id']), incident: this.parseOperationsIncidentRow(row) }));
-    return { items, nextAfterId: items.at(-1)?.id ?? afterId, hasMore };
+  public rollbackOperationRunbookExecution(...args: Parameters<OperationsRepository['rollbackOperationRunbookExecution']>): ReturnType<OperationsRepository['rollbackOperationRunbookExecution']> {
+    return this.operationsRepo.rollbackOperationRunbookExecution(...args);
   }
-
-  public acknowledgeOperationsIncident(id: number, actorId: string, at = new Date().toISOString(), tenantId?: string | null): OperationsIncidentV1 {
-    if (!Number.isSafeInteger(id) || id < 1 || !OPERATIONS_EVENT_SAFE_ID.test(actorId)
-      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(at) || !Number.isFinite(Date.parse(at))) {
-      throw new RangeError('Invalid operations incident acknowledgement');
-    }
-    this.db.exec('SAVEPOINT acknowledge_operations_incident');
-    try {
-      const row = (tenantId === undefined
-        ? this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id)
-        : this.db.prepare('SELECT * FROM operations_incidents WHERE id = ? AND tenant_id IS ?').get(id, tenantId)) as Record<string, unknown> | undefined;
-      if (!row) throw new Error('Operations incident not found');
-      if (row['status'] === 'resolved') throw new Error('Resolved operations incidents cannot be acknowledged');
-      if (row['status'] === 'open') {
-        this.db.prepare(`UPDATE operations_incidents SET status = 'acknowledged', acknowledged_at = ?, acknowledged_by = ? WHERE id = ?`)
-          .run(at, actorId, id);
-      }
-      this.db.exec('RELEASE SAVEPOINT acknowledge_operations_incident');
-      const incident = this.getOperationsIncident(id, tenantId);
-      if (!incident) throw new Error('Operations incident disappeared after acknowledgement');
-      return incident;
-    } catch (error) {
-      try { this.db.exec('ROLLBACK TO SAVEPOINT acknowledge_operations_incident'); } catch { /* savepoint may already be rolled back */ }
-      try { this.db.exec('RELEASE SAVEPOINT acknowledge_operations_incident'); } catch { /* savepoint may already be released */ }
-      throw error;
-    }
+  public listOperationRunbookExecutions(...args: Parameters<OperationsRepository['listOperationRunbookExecutions']>): ReturnType<OperationsRepository['listOperationRunbookExecutions']> {
+    return this.operationsRepo.listOperationRunbookExecutions(...args);
   }
-
-  public resolveOperationsIncident(
-    id: number,
-    actorId: string,
-    resolutionCode: OperationsIncidentResolutionCode,
-    at = new Date().toISOString(),
-    tenantId?: string | null,
-  ): OperationsIncidentV1 {
-    if (!Number.isSafeInteger(id) || id < 1 || !OPERATIONS_EVENT_SAFE_ID.test(actorId)
-      || !OPERATIONS_INCIDENT_RESOLUTION_CODES.includes(resolutionCode)
-      || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(at) || !Number.isFinite(Date.parse(at))) {
-      throw new RangeError('Invalid operations incident resolution');
-    }
-    this.db.exec('SAVEPOINT resolve_operations_incident');
-    try {
-      const row = (tenantId === undefined
-        ? this.db.prepare('SELECT * FROM operations_incidents WHERE id = ?').get(id)
-        : this.db.prepare('SELECT * FROM operations_incidents WHERE id = ? AND tenant_id IS ?').get(id, tenantId)) as Record<string, unknown> | undefined;
-      if (!row) throw new Error('Operations incident not found');
-      if (row['status'] === 'resolved') {
-        if (row['resolution_code'] !== resolutionCode) throw new Error('Operations incident is already resolved with a different resolution');
-      } else {
-        this.db.prepare(`UPDATE operations_incidents SET status = 'resolved', resolved_at = ?, resolved_by = ?, resolution_code = ? WHERE id = ?`)
-          .run(at, actorId, resolutionCode, id);
-      }
-      this.db.exec('RELEASE SAVEPOINT resolve_operations_incident');
-      const incident = this.getOperationsIncident(id, tenantId);
-      if (!incident) throw new Error('Operations incident disappeared after resolution');
-      return incident;
-    } catch (error) {
-      try { this.db.exec('ROLLBACK TO SAVEPOINT resolve_operations_incident'); } catch { /* savepoint may already be rolled back */ }
-      try { this.db.exec('RELEASE SAVEPOINT resolve_operations_incident'); } catch { /* savepoint may already be released */ }
-      throw error;
-    }
+  public getOperationsIncident(...args: Parameters<OperationsRepository['getOperationsIncident']>): ReturnType<OperationsRepository['getOperationsIncident']> {
+    return this.operationsRepo.getOperationsIncident(...args);
   }
-
-  public getOperationsEventCount(): number {
-    const row = this.db.prepare('SELECT event_count FROM operations_event_state WHERE id = 1').get() as { event_count: number } | undefined;
-    return Number(row?.event_count ?? 0);
+  public listOperationsIncidents(...args: Parameters<OperationsRepository['listOperationsIncidents']>): ReturnType<OperationsRepository['listOperationsIncidents']> {
+    return this.operationsRepo.listOperationsIncidents(...args);
   }
-
-  /** Bounded, ID-cursor query over the normalized local operations-event journal. */
-  public listLatestOperationsEvents(limit = 100, tenantId?: string | null): StoredOperationsEvent[] {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('Latest operations event limit must be from 1 to 500');
-    const rows = (tenantId === undefined
-      ? this.db.prepare('SELECT id, event_json FROM operations_events ORDER BY id DESC LIMIT ?').all(limit)
-      : this.db.prepare('SELECT id, event_json FROM operations_events WHERE tenant_id IS ? ORDER BY id DESC LIMIT ?').all(tenantId, limit)) as unknown as Array<{ id: number; event_json: string }>;
-    return rows.map((row) => {
-      const event = validateOperationsEventV1(JSON.parse(row.event_json));
-      if (!event) throw new Error(`Stored operations event ${row.id} failed schema validation`);
-      return { id: Number(row.id), event };
-    });
+  public acknowledgeOperationsIncident(...args: Parameters<OperationsRepository['acknowledgeOperationsIncident']>): ReturnType<OperationsRepository['acknowledgeOperationsIncident']> {
+    return this.operationsRepo.acknowledgeOperationsIncident(...args);
   }
-
-  public listOperationsEvents(query: OperationsEventQuery = {}): { items: StoredOperationsEvent[]; nextAfterId: number; hasMore: boolean } {
-    const limit = query.limit ?? 100;
-    const afterId = query.afterId ?? 0;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('Operations event limit must be from 1 to 500');
-    if (!Number.isSafeInteger(afterId) || afterId < 0) throw new RangeError('Operations event afterId must be a non-negative safe integer');
-    const clauses = ['id > ?'];
-    const params: Array<string | number> = [afterId];
-    if (query.tenantId === null) clauses.push('tenant_id IS NULL');
-    else if (typeof query.tenantId === 'string') { clauses.push('tenant_id = ?'); params.push(query.tenantId); }
-    const enumFilters: Array<[keyof OperationsEventQuery, readonly string[], string]> = [
-      ['category', OPERATIONS_EVENT_CATEGORIES, 'category'],
-      ['severity', OPERATIONS_EVENT_SEVERITIES, 'severity'],
-      ['source', OPERATIONS_EVENT_SOURCES, 'source'],
-      ['resourceKind', OPERATIONS_RESOURCE_KINDS, 'resource_kind'],
-    ];
-    for (const [key, allowed, column] of enumFilters) {
-      const value = query[key];
-      if (value !== undefined) {
-        if (typeof value !== 'string' || !allowed.includes(value)) throw new RangeError(`Invalid operations event ${key}`);
-        clauses.push(`${column} = ?`); params.push(value);
-      }
-    }
-    const stringFilters: Array<[keyof OperationsEventQuery, string]> = [
-      ['eventType', 'event_type'], ['resourceId', 'resource_id'], ['runId', 'run_id'],
-      ['nodeId', 'node_id'], ['traceId', 'trace_id'],
-    ];
-    for (const [key, column] of stringFilters) {
-      const value = query[key];
-      if (value !== undefined) {
-        if (typeof value !== 'string') throw new RangeError(`Invalid operations event ${key}`);
-        const valid = key === 'eventType'
-          ? OPERATIONS_EVENT_TYPE.test(value)
-          : OPERATIONS_EVENT_SAFE_ID.test(value);
-        if (!valid) throw new RangeError(`Invalid operations event ${key}`);
-        clauses.push(`${column} = ?`); params.push(value);
-      }
-    }
-    if (query.since !== undefined) {
-      const sinceMs = typeof query.since === 'string' ? Date.parse(query.since) : Number.NaN;
-      if (typeof query.since !== 'string' || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(query.since) || !Number.isFinite(sinceMs)) throw new RangeError('Invalid operations event since');
-      clauses.push('occurred_at_ms >= ?'); params.push(sinceMs);
-    }
-    if (query.until !== undefined) {
-      const untilMs = typeof query.until === 'string' ? Date.parse(query.until) : Number.NaN;
-      if (typeof query.until !== 'string' || !OPERATIONS_EVENT_ISO_TIMESTAMP.test(query.until) || !Number.isFinite(untilMs)) throw new RangeError('Invalid operations event until');
-      clauses.push('occurred_at_ms <= ?'); params.push(untilMs);
-    }
-    if (query.since && query.until && Date.parse(query.since) > Date.parse(query.until)) throw new RangeError('Operations event since must not be later than until');
-    const rows = this.db.prepare(`
-      SELECT id, event_json FROM operations_events WHERE ${clauses.join(' AND ')} ORDER BY id ASC LIMIT ?
-    `).all(...params, limit + 1) as unknown as Array<{ id: number; event_json: string }>;
-    const hasMore = rows.length > limit;
-    const items = rows.slice(0, limit).map((row) => {
-      const event = validateOperationsEventV1(JSON.parse(row.event_json));
-      if (!event) throw new Error(`Stored operations event ${row.id} failed schema validation`);
-      return { id: Number(row.id), event };
-    });
-    return { items, nextAfterId: items.at(-1)?.id ?? afterId, hasMore };
+  public resolveOperationsIncident(...args: Parameters<OperationsRepository['resolveOperationsIncident']>): ReturnType<OperationsRepository['resolveOperationsIncident']> {
+    return this.operationsRepo.resolveOperationsIncident(...args);
   }
-
-  public hasEvent(runId: string, eventType: string): boolean {
-    return Boolean(this.db.prepare(
-      'SELECT 1 FROM task_events WHERE run_id = ? AND event_type = ? LIMIT 1',
-    ).get(runId, eventType));
+  public getOperationsEventCount(...args: Parameters<OperationsRepository['getOperationsEventCount']>): ReturnType<OperationsRepository['getOperationsEventCount']> {
+    return this.operationsRepo.getOperationsEventCount(...args);
   }
-
-  public getLatestEventId(runId: string): number {
-    const row = this.db.prepare(
-      'SELECT COALESCE(MAX(id), 0) AS latest_id FROM task_events WHERE run_id = ?',
-    ).get(runId) as { latest_id: number };
-    return Number(row.latest_id);
+  public listLatestOperationsEvents(...args: Parameters<OperationsRepository['listLatestOperationsEvents']>): ReturnType<OperationsRepository['listLatestOperationsEvents']> {
+    return this.operationsRepo.listLatestOperationsEvents(...args);
   }
-
-  public getEvents(
-    runId: string,
-    limit = 100,
-    afterId = 0,
-  ): Array<{ id: number; ts: string; eventType: string; payload: Record<string, unknown> }> {
-    const safeLimit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(limit) ? limit : 100)));
-    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
-    const rows = this.db
-      .prepare(
-        'SELECT id, ts, event_type, payload_json FROM task_events WHERE run_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
-      )
-      .all(runId, safeAfterId, safeLimit) as unknown as Array<{
-      id: number;
-      ts: string;
-      event_type: string;
-      payload_json: string;
-    }>;
-    return rows.map((r) => ({
-      id: Number(r.id),
-      ts: r.ts,
-      eventType: r.event_type,
-      payload: redactSensitiveValue(JSON.parse(r.payload_json)) as Record<string, unknown>,
-    }));
+  public listOperationsEvents(...args: Parameters<OperationsRepository['listOperationsEvents']>): ReturnType<OperationsRepository['listOperationsEvents']> {
+    return this.operationsRepo.listOperationsEvents(...args);
   }
 
-  /** Batch append validated samples in one transaction. Gauges coalesce by series/time bucket; counters remain independent observations. */
-  public appendMetricSamples(values: readonly unknown[]): Array<{ status: 'inserted' | 'coalesced' | 'rejected'; id?: number }> {
-    return this.metricsRepo.appendMetricSamples(values);
-  }
+  // ---- MetricsRepository ----
 
-  public appendMetricSample(value: unknown): { status: 'inserted' | 'coalesced' | 'rejected'; id?: number } {
-    return this.metricsRepo.appendMetricSample(value);
+  public appendMetricSamples(...args: Parameters<MetricsRepository['appendMetricSamples']>): ReturnType<MetricsRepository['appendMetricSamples']> {
+    return this.metricsRepo.appendMetricSamples(...args);
   }
-
-  public pruneMetricSamples(nowMs = Date.now()): MetricSamplePruneReport {
-    return this.metricsRepo.pruneMetricSamples(nowMs);
+  public appendMetricSample(...args: Parameters<MetricsRepository['appendMetricSample']>): ReturnType<MetricsRepository['appendMetricSample']> {
+    return this.metricsRepo.appendMetricSample(...args);
   }
-
-  public listMetricSamples(query: MetricSampleQuery = {}): StoredMetricSample[] {
-    return this.metricsRepo.listMetricSamples(query);
+  public pruneMetricSamples(...args: Parameters<MetricsRepository['pruneMetricSamples']>): ReturnType<MetricsRepository['pruneMetricSamples']> {
+    return this.metricsRepo.pruneMetricSamples(...args);
   }
-
-  public listLatestMetricSamples(query: MetricSampleQuery = {}): StoredMetricSample[] {
-    return this.metricsRepo.listLatestMetricSamples(query);
+  public listMetricSamples(...args: Parameters<MetricsRepository['listMetricSamples']>): ReturnType<MetricsRepository['listMetricSamples']> {
+    return this.metricsRepo.listMetricSamples(...args);
   }
-
-  /** Return bounded, non-prompt run metadata for the parent/child timeline of a trace. */
-  public getTraceRuns(traceId: string, limit = 500): Array<{
-    runId: string; role: string; status: string; createdAt: string; startedAt: string | null; finishedAt: string | null;
-    parentRunId: string | null; workflowId: string | null; workflowNodeId: string | null; agentId: string | null; originNodeId: string | null;
-  }> {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/.test(traceId)) throw new Error('Invalid trace ID');
-    const safeLimit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(limit) ? limit : 500)));
-    const rows = this.db.prepare(`
-      SELECT run_id, role, status, created_at, started_at, finished_at,
-        json_extract(audit_context_json, '$.parentRunId') AS parent_run_id,
-        json_extract(audit_context_json, '$.workflowId') AS workflow_id,
-        json_extract(audit_context_json, '$.workflowNodeId') AS workflow_node_id,
-        json_extract(audit_context_json, '$.agentId') AS agent_id,
-        json_extract(audit_context_json, '$.originNodeId') AS origin_node_id
-      FROM tasks
-      WHERE json_extract(audit_context_json, '$.traceId') = ?
-      ORDER BY created_at ASC, rowid ASC, run_id ASC LIMIT ?
-    `).all(traceId, safeLimit) as unknown as Array<{
-      run_id: string; role: string; status: string; created_at: string; started_at: string | null; finished_at: string | null;
-      parent_run_id: string | null; workflow_id: string | null; workflow_node_id: string | null; agent_id: string | null; origin_node_id: string | null;
-    }>;
-    return rows.map((row) => ({
-      runId: row.run_id, role: row.role, status: row.status, createdAt: row.created_at,
-      startedAt: row.started_at, finishedAt: row.finished_at, parentRunId: row.parent_run_id,
-      workflowId: row.workflow_id, workflowNodeId: row.workflow_node_id, agentId: row.agent_id, originNodeId: row.origin_node_id,
-    }));
+  public listLatestMetricSamples(...args: Parameters<MetricsRepository['listLatestMetricSamples']>): ReturnType<MetricsRepository['listLatestMetricSamples']> {
+    return this.metricsRepo.listLatestMetricSamples(...args);
   }
 
-  /** Read one trace across all local runs in stable global event-ID order. Legacy events without a trace ID are intentionally excluded. */
-  public getTraceEvents(
-    traceId: string,
-    limit = 100,
-    afterId = 0,
-  ): Array<{ id: number; runId: string; ts: string; eventType: string; payload: Record<string, unknown> }> {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,95}$/.test(traceId)) {
-      throw new Error('Invalid trace ID');
-    }
-    const safeLimit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(limit) ? limit : 100)));
-    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
-    const rows = this.db.prepare(
-      `SELECT id, run_id, ts, event_type, payload_json FROM task_events
-       WHERE json_extract(payload_json, '$.audit_context.traceId') = ? AND id > ?
-       ORDER BY id ASC LIMIT ?`,
-    ).all(traceId, safeAfterId, safeLimit) as unknown as Array<{
-      id: number; run_id: string; ts: string; event_type: string; payload_json: string;
-    }>;
-    return rows.map((row) => ({
-      id: Number(row.id), runId: row.run_id, ts: row.ts, eventType: row.event_type,
-      payload: redactSensitiveValue(JSON.parse(row.payload_json)) as Record<string, unknown>,
-    }));
-  }
+  // ---- AgentWorkflowRepository ----
 
-  public appendAgentRegistryEvent(input: AgentRegistryAuditEventInput): AgentRegistryAuditEvent {
-    return this.agentWorkflowRepo.appendAgentRegistryEvent(input);
+  public appendAgentRegistryEvent(...args: Parameters<AgentWorkflowRepository['appendAgentRegistryEvent']>): ReturnType<AgentWorkflowRepository['appendAgentRegistryEvent']> {
+    return this.agentWorkflowRepo.appendAgentRegistryEvent(...args);
   }
-
-  public getAgentRegistryEvents(agentId: string, limit = 100, afterId = 0) {
-    return this.agentWorkflowRepo.getAgentRegistryEvents(agentId, limit, afterId);
+  public getAgentRegistryEvents(...args: Parameters<AgentWorkflowRepository['getAgentRegistryEvents']>): ReturnType<AgentWorkflowRepository['getAgentRegistryEvents']> {
+    return this.agentWorkflowRepo.getAgentRegistryEvents(...args);
   }
-
-  public createAgentWorkflow(input: CreateAgentWorkflowInput): AgentWorkflowRecord {
-    return this.agentWorkflowRepo.createAgentWorkflow(input);
+  public createAgentWorkflow(...args: Parameters<AgentWorkflowRepository['createAgentWorkflow']>): ReturnType<AgentWorkflowRepository['createAgentWorkflow']> {
+    return this.agentWorkflowRepo.createAgentWorkflow(...args);
   }
-
-  public getAgentWorkflow(workflowId: string): AgentWorkflowRecord | null {
-    return this.agentWorkflowRepo.getAgentWorkflow(workflowId);
+  public getAgentWorkflow(...args: Parameters<AgentWorkflowRepository['getAgentWorkflow']>): ReturnType<AgentWorkflowRepository['getAgentWorkflow']> {
+    return this.agentWorkflowRepo.getAgentWorkflow(...args);
   }
-
-  public listAgentWorkflows(limit = 50, tenantId?: string): AgentWorkflowRecord[] {
-    return this.agentWorkflowRepo.listAgentWorkflows(limit, tenantId);
+  public listAgentWorkflows(...args: Parameters<AgentWorkflowRepository['listAgentWorkflows']>): ReturnType<AgentWorkflowRepository['listAgentWorkflows']> {
+    return this.agentWorkflowRepo.listAgentWorkflows(...args);
   }
-
-  public updateAgentWorkflow(
-    ...args: Parameters<AgentWorkflowRepository['updateAgentWorkflow']>
-  ): ReturnType<AgentWorkflowRepository['updateAgentWorkflow']> {
+  public updateAgentWorkflow(...args: Parameters<AgentWorkflowRepository['updateAgentWorkflow']>): ReturnType<AgentWorkflowRepository['updateAgentWorkflow']> {
     return this.agentWorkflowRepo.updateAgentWorkflow(...args);
   }
-
-  public appendAgentWorkflowEvent(
-    ...args: Parameters<AgentWorkflowRepository['appendAgentWorkflowEvent']>
-  ): ReturnType<AgentWorkflowRepository['appendAgentWorkflowEvent']> {
+  public appendAgentWorkflowEvent(...args: Parameters<AgentWorkflowRepository['appendAgentWorkflowEvent']>): ReturnType<AgentWorkflowRepository['appendAgentWorkflowEvent']> {
     return this.agentWorkflowRepo.appendAgentWorkflowEvent(...args);
   }
-
-  public getAgentWorkflowEvents(
-    workflowId: string,
-    limit = 100,
-    afterId = 0,
-  ): AgentWorkflowEvent[] {
-    return this.agentWorkflowRepo.getAgentWorkflowEvents(workflowId, limit, afterId);
+  public getAgentWorkflowEvents(...args: Parameters<AgentWorkflowRepository['getAgentWorkflowEvents']>): ReturnType<AgentWorkflowRepository['getAgentWorkflowEvents']> {
+    return this.agentWorkflowRepo.getAgentWorkflowEvents(...args);
+  }
+  public recoverInterruptedAgentWorkflows(...args: Parameters<AgentWorkflowRepository['recoverInterruptedAgentWorkflows']>): ReturnType<AgentWorkflowRepository['recoverInterruptedAgentWorkflows']> {
+    return this.agentWorkflowRepo.recoverInterruptedAgentWorkflows(...args);
   }
 
-  public recoverInterruptedAgentWorkflows(): number {
-    return this.agentWorkflowRepo.recoverInterruptedAgentWorkflows();
+  // ---- WorkflowRepository (P15 Workflow Catalog, Runs & Artifacts) ----
+
+  public upsertWorkflowCatalogVersion(...args: Parameters<WorkflowRepository['upsertWorkflowCatalogVersion']>): ReturnType<WorkflowRepository['upsertWorkflowCatalogVersion']> {
+    return this.workflowRepo.upsertWorkflowCatalogVersion(...args);
   }
-
-  private reconcileEventMirrorForRun(runId: string): boolean {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(runId)) {
-      throw new Error('Unsafe run ID in event journal');
-    }
-    const runsRoot = path.resolve(this.runsDir);
-    const runDir = this.getRunDir(runId);
-    const relative = path.relative(runsRoot, path.resolve(runDir));
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-      throw new Error('Event mirror path escapes the runs directory');
-    }
-    if (fs.existsSync(runDir)) {
-      const stat = fs.lstatSync(runDir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
-        throw new Error('Event mirror directory is not a real directory');
-      }
-    } else {
-      fs.mkdirSync(runDir, { recursive: true });
-    }
-    const realRoot = fs.realpathSync(this.runsDir);
-    const realRunDir = fs.realpathSync(runDir);
-    const realRelative = path.relative(realRoot, realRunDir);
-    if (!realRelative || realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
-      throw new Error('Event mirror real path escapes the runs directory');
-    }
-    const rows = this.db.prepare(
-      'SELECT ts, event_type, payload_json FROM task_events WHERE run_id = ? ORDER BY id ASC',
-    ).all(runId) as unknown as Array<{ ts: string; event_type: string; payload_json: string }>;
-    const lines = rows.map((event) => {
-      const payload = JSON.parse(event.payload_json) as Record<string, unknown>;
-      return JSON.stringify({ ts: event.ts, event: event.event_type, ...payload });
-    });
-    const fullContentBytes = lines.reduce(
-      (sum, line) => sum + Buffer.byteLength(line, 'utf8') + 1,
-      0,
-    );
-    if (fullContentBytes > MAX_EVENT_MIRROR_REBUILD_BYTES) {
-      throw new Error('Event mirror exceeds the safe rebuild size limit');
-    }
-
-    // The SQLite journal remains complete and authoritative. Rebuild only the
-    // newest whole JSONL records that fit the bounded active mirror segment.
-    const retainedLines: string[] = [];
-    let retainedBytes = 0;
-    for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const line = lines[index]!;
-      const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
-      if (lineBytes > this.eventMirrorMaxFileBytes) continue;
-      if (retainedBytes + lineBytes > this.eventMirrorMaxFileBytes) break;
-      retainedLines.push(line);
-      retainedBytes += lineBytes;
-    }
-    const content = retainedLines.reverse().join('\n')
-      + (retainedLines.length > 0 ? '\n' : '');
-    const mirrorPath = path.join(runDir, 'events.jsonl');
-    let current: string | null = null;
-    try {
-      const mirrorStat = fs.lstatSync(mirrorPath);
-      if (!mirrorStat.isSymbolicLink() && mirrorStat.isFile()) current = fs.readFileSync(mirrorPath, 'utf8');
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-    }
-    if (current === content) return false;
-    const temporaryPath = path.join(runDir, `.events.jsonl.${randomUUID()}.tmp`);
-    const fd = fs.openSync(temporaryPath, 'wx', 0o600);
-    try {
-      fs.writeFileSync(fd, content, 'utf8');
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    try {
-      fs.renameSync(temporaryPath, mirrorPath);
-    } catch (error) {
-      try { fs.unlinkSync(temporaryPath); } catch { /* best-effort cleanup */ }
-      throw error;
-    }
-    return true;
+  public setActiveWorkflowCatalogVersion(...args: Parameters<WorkflowRepository['setActiveWorkflowCatalogVersion']>): ReturnType<WorkflowRepository['setActiveWorkflowCatalogVersion']> {
+    return this.workflowRepo.setActiveWorkflowCatalogVersion(...args);
   }
-
-  /** Rebuild best-effort JSONL mirrors from the canonical SQLite event journal. */
-  public reconcileEventMirrors(): EventMirrorRepairReport {
-    const report: EventMirrorRepairReport = { checked: 0, repaired: 0, failed: 0 };
-    const runs = this.db.prepare(
-      'SELECT DISTINCT run_id FROM task_events ORDER BY run_id ASC',
-    ).all() as unknown as Array<{ run_id: string }>;
-    for (const row of runs) {
-      report.checked += 1;
-      try {
-        if (this.reconcileEventMirrorForRun(row.run_id)) report.repaired += 1;
-      } catch {
-        report.failed += 1;
-      }
-    }
-    return report;
+  public getWorkflowCatalogVersion(...args: Parameters<WorkflowRepository['getWorkflowCatalogVersion']>): ReturnType<WorkflowRepository['getWorkflowCatalogVersion']> {
+    return this.workflowRepo.getWorkflowCatalogVersion(...args);
   }
-
-  public async writeArtifact(
-    runId: string,
-    name: string,
-    content: string | Buffer,
-    mimeType = 'text/plain; charset=utf-8',
-  ): Promise<ArtifactEntry> {
-    const safeName = path.basename(name);
-    if (!safeName || safeName === '.' || safeName === '..') {
-      throw new Error(`Invalid artifact name: ${name}`);
-    }
-    const { artifactsDir } = this.ensureRunDirs(runId);
-    const fullPath = path.join(artifactsDir, safeName);
-    const normalizedMime = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-    const isTextMime = normalizedMime.startsWith('text/') || normalizedMime === 'application/json' || normalizedMime.endsWith('+json') || normalizedMime.endsWith('+xml') || ['application/xml', 'application/javascript', 'application/x-yaml', 'application/yaml', 'application/x-www-form-urlencoded'].includes(normalizedMime);
-    const shouldRedact = typeof content === 'string' || isTextMime;
-    const textContent = typeof content === 'string' ? content : content.toString('utf8');
-    const isJsonMime = normalizedMime === 'application/json' || normalizedMime.endsWith('+json');
-    const safeContent = !shouldRedact
-      ? content
-      : isJsonMime ? redactSensitiveJson(textContent) : redactSensitiveText(textContent);
-    const buf = typeof safeContent === 'string' ? Buffer.from(safeContent, 'utf8') : safeContent;
-    await fsp.writeFile(fullPath, buf);
-    const sha256 = createHash('sha256').update(buf).digest('hex');
-    const artifact: ArtifactEntry = {
-      name: safeName,
-      relativePath: path.join('artifacts', safeName),
-      mimeType,
-      sizeBytes: buf.byteLength,
-      sha256,
-    };
-    // Artifact writes performed by adapters are first-class trace events. Only
-    // bounded metadata is recorded; artifact bytes/content never enter the journal.
-    const task = this.getTask(runId);
-    if (task) {
-      this.appendEvent(runId, 'artifact_written', {
-        name: artifact.name,
-        relativePath: artifact.relativePath,
-        mimeType: artifact.mimeType,
-        sizeBytes: artifact.sizeBytes,
-        sha256: artifact.sha256,
-      }, { source: 'worker' });
-      const audit = task.auditContext;
-      const subjectId = stableMetricSubjectId('artifact', `${runId}:${artifact.name}`);
-      const context = {
-        runId,
-        ...(audit?.traceId ? { traceId: audit.traceId } : {}),
-        ...(audit?.parentRunId ? { parentRunId: audit.parentRunId } : {}),
-        ...(audit?.workflowId ? { workflowId: audit.workflowId } : {}),
-        ...(audit?.workflowNodeId ? { workflowNodeId: audit.workflowNodeId } : {}),
-        ...(audit?.agentId ? { agentId: audit.agentId } : {}),
-        ...(task.role ? { roleId: task.role } : {}),
-      };
-      const sampledAt = new Date().toISOString();
-      const samples = (['artifact.write_count', 'artifact.size_bytes'] as const).flatMap((name) => {
-        const definition = METRIC_DEFINITIONS[name];
-        const sample = validateMetricSample({
-          schemaVersion: 1,
-          name,
-          kind: definition.kind,
-          value: name === 'artifact.write_count' ? 1 : artifact.sizeBytes,
-          unit: definition.unit,
-          subject: { kind: 'artifact', id: subjectId },
-          sampledAt,
-          source: 'artifact_store',
-          confidence: 'measured',
-          attribution: 'direct',
-          context,
-        });
-        return sample ? [sample] : [];
-      });
-      try { this.appendMetricSamples(samples); } catch { /* telemetry must not change artifact write outcome */ }
-    }
-    return artifact;
+  public getActiveWorkflowCatalogVersion(...args: Parameters<WorkflowRepository['getActiveWorkflowCatalogVersion']>): ReturnType<WorkflowRepository['getActiveWorkflowCatalogVersion']> {
+    return this.workflowRepo.getActiveWorkflowCatalogVersion(...args);
   }
-
-  public async readArtifactChunk(
-    runId: string,
-    artifactName: string,
-    offset = 0,
-    maxBytes = 32768,
-  ): Promise<ArtifactChunk> {
-    const runDir = path.resolve(this.getRunDir(runId));
-    let targetPath: string;
-    let mimeType = 'text/plain; charset=utf-8';
-
-    // Support top-level well-known run files (`worker.log`, `events.jsonl`, `result.json`, `request.json`)
-    // as well as named files inside `artifacts/`.
-    const safeBase = path.basename(artifactName);
-    const topLevelFiles = new Set(['worker.log', 'events.jsonl', 'result.json', 'request.json']);
-    if (topLevelFiles.has(safeBase) && artifactName === safeBase) {
-      targetPath = path.resolve(runDir, safeBase);
-      if (safeBase.endsWith('.json')) mimeType = 'application/json';
-    } else {
-      targetPath = path.resolve(runDir, 'artifacts', safeBase);
-    }
-
-    if (!targetPath.startsWith(runDir + path.sep)) {
-      throw new Error(`Artifact path escapes run directory: ${artifactName}`);
-    }
-
-    // Recover the original artifact MIME type when available. Older runs may have
-    // been written before writeArtifact() started redacting their text payloads.
-    if (!topLevelFiles.has(safeBase)) {
-      try {
-        const artifactsJson = this.getTask(runId)?.artifactsJson;
-        const entries = artifactsJson ? JSON.parse(artifactsJson) as unknown : [];
-        if (Array.isArray(entries)) {
-          const metadata = entries.find((entry) =>
-            entry && typeof entry === 'object' &&
-            ((entry as Record<string, unknown>)['name'] === safeBase ||
-              (entry as Record<string, unknown>)['relativePath'] === path.join('artifacts', safeBase)),
-          ) as Record<string, unknown> | undefined;
-          if (typeof metadata?.['mimeType'] === 'string') mimeType = metadata['mimeType'];
-        }
-      } catch {
-        // Fall back to conservative extension/top-level detection for legacy metadata.
-      }
-    }
-
-    const stat = await fsp.stat(targetPath);
-    const extension = path.extname(safeBase).toLowerCase();
-    const normalizedMime = mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-    const isJson = normalizedMime === 'application/json' || normalizedMime.endsWith('+json') || extension === '.json';
-    const shouldRedact = topLevelFiles.has(safeBase) || TEXT_ARTIFACT_EXTENSIONS.has(extension) ||
-      isRedactableArtifactMime(mimeType);
-
-    if (shouldRedact) {
-      if (stat.size > MAX_TEXT_ARTIFACT_REDACTION_READ_BYTES) {
-        throw new Error(
-          `Text artifact '${safeBase}' exceeds the safe redaction read limit; refusing to return unsanitized content`,
-        );
-      }
-      const raw = await fsp.readFile(targetPath);
-      const source = raw.toString('utf8');
-      const safeText = isJson ? redactSensitiveJson(source) : redactSensitiveText(source);
-      const safeBuffer = Buffer.from(safeText, 'utf8');
-      const safeOffset = Math.max(0, Math.min(offset, safeBuffer.byteLength));
-      const safeLength = Math.max(0, Math.min(maxBytes, safeBuffer.byteLength - safeOffset));
-      const chunk = safeBuffer.subarray(safeOffset, safeOffset + safeLength);
-      return {
-        name: safeBase,
-        mimeType,
-        totalBytes: safeBuffer.byteLength,
-        offset: safeOffset,
-        returnedBytes: chunk.byteLength,
-        eof: safeOffset + chunk.byteLength >= safeBuffer.byteLength,
-        content: chunk.toString('utf8'),
-      };
-    }
-
-    // Binary artifacts retain bounded range reads without UTF-8 conversion.
-    const safeOffset = Math.max(0, Math.min(offset, stat.size));
-    const safeLength = Math.max(1, Math.min(maxBytes, stat.size - safeOffset));
-    if (stat.size === 0 || safeOffset >= stat.size) {
-      return {
-        name: safeBase,
-        mimeType,
-        totalBytes: stat.size,
-        offset: safeOffset,
-        returnedBytes: 0,
-        eof: true,
-        content: '',
-      };
-    }
-
-    const fh = await fsp.open(targetPath, 'r');
-    try {
-      const buf = Buffer.alloc(safeLength);
-      const { bytesRead } = await fh.read(buf, 0, safeLength, safeOffset);
-      return {
-        name: safeBase,
-        mimeType,
-        totalBytes: stat.size,
-        offset: safeOffset,
-        returnedBytes: bytesRead,
-        eof: safeOffset + bytesRead >= stat.size,
-        content: buf.subarray(0, bytesRead).toString('utf8'),
-      };
-    } finally {
-      await fh.close();
-    }
+  public listWorkflowCatalogVersions(...args: Parameters<WorkflowRepository['listWorkflowCatalogVersions']>): ReturnType<WorkflowRepository['listWorkflowCatalogVersions']> {
+    return this.workflowRepo.listWorkflowCatalogVersions(...args);
   }
-
-  /**
-   * Crash self-healing on Dispatcher startup:
-   * Reconciles tasks left in `queued`, `preparing`, `running`, `validating`, or `retry_wait`
-   * after a previous process exits. Active orphan process groups are stopped by recorded PGID,
-   * leftover worktrees are cleaned, and interrupted tasks are failed closed with a durable
-   * recovery-decision event. Queued/retry-wait tasks are never replayed automatically because
-   * their execution context and side-effect boundary cannot be proven after restart.
-   */
-  public async recoverOrphanedTasks(
-    workspaceProvider: WorkspaceProvider,
-  ): Promise<string[]> {
-    const staleRows = this.db
-      .prepare(
-        `SELECT * FROM tasks WHERE status IN ('queued', 'preparing', 'running', 'validating', 'retry_wait')`,
-      )
-      .all() as unknown as RawTaskRow[];
-
-    const recovered: string[] = [];
-    for (const row of staleRows) {
-      const task = mapRow(row);
-      const recoveryCode = task.status === 'queued'
-        ? 'dispatcher_restarted_before_execution'
-        : task.status === 'retry_wait'
-          ? 'dispatcher_restarted_during_retry_wait'
-          : 'dispatcher_restarted';
-      if (!this.hasEvent(task.runId, 'task_recovery_decision')) {
-        this.appendEvent(task.runId, 'task_recovery_decision', {
-          decision: 'fail_closed_no_replay',
-          previousStatus: task.status,
-          reasonCode: recoveryCode,
-          attempt: task.attempts,
-          maxRetries: task.maxRetries,
-          idempotentRetryConfigured: task.maxRetries > 0,
-          replayed: false,
-        });
-      }
-      if (task.pgid && task.pgid > 1) {
-        try {
-          process.kill(-task.pgid, 'SIGTERM');
-        } catch {
-          // Process group already gone
-        }
-        try {
-          process.kill(-task.pgid, 'SIGKILL');
-        } catch {
-          // Already exited
-        }
-      }
-      if (task.worktreePath) {
-        await workspaceProvider.cleanupStaleWorktree(
-          task.worktreePath,
-          task.sourceWorkspace,
-        );
-      }
-      const recoveryMessage = task.status === 'queued'
-        ? 'Task was still queued when the dispatcher restarted. It was marked failed rather than replayed automatically.'
-        : task.status === 'retry_wait'
-          ? 'Task was waiting for an in-memory retry timer when the dispatcher restarted. It was marked failed rather than replayed without a live execution context.'
-          : 'Task was interrupted by an unexpected dispatcher restart. Any orphan process group was stopped and the task was marked failed without automatic replay.';
-      this.transitionStatus(task.runId, 'failed', {
-        pid: null,
-        pgid: null,
-        worktreePath: null,
-        errorCode: recoveryCode,
-        errorMessage: recoveryMessage,
-      });
-      recovered.push(task.runId);
-    }
-    return recovered;
+  public listAllWorkflowCatalogVersions(...args: Parameters<WorkflowRepository['listAllWorkflowCatalogVersions']>): ReturnType<WorkflowRepository['listAllWorkflowCatalogVersions']> {
+    return this.workflowRepo.listAllWorkflowCatalogVersions(...args);
   }
-
-  // ============================================================================
-  // P15 Workflow Catalog, Runs & Artifact Lineage Persistence (WorkflowRepository)
-  // ============================================================================
-
-  public upsertWorkflowCatalogVersion(record: PersistedWorkflowVersionRecord): void {
-    this.workflowRepo.upsertWorkflowCatalogVersion(record);
+  public appendWorkflowCatalogEvent(...args: Parameters<WorkflowRepository['appendWorkflowCatalogEvent']>): ReturnType<WorkflowRepository['appendWorkflowCatalogEvent']> {
+    return this.workflowRepo.appendWorkflowCatalogEvent(...args);
   }
-
-  public setActiveWorkflowCatalogVersion(workflowId: string, activeVersion: string): void {
-    this.workflowRepo.setActiveWorkflowCatalogVersion(workflowId, activeVersion);
+  public getWorkflowCatalogEvents(...args: Parameters<WorkflowRepository['getWorkflowCatalogEvents']>): ReturnType<WorkflowRepository['getWorkflowCatalogEvents']> {
+    return this.workflowRepo.getWorkflowCatalogEvents(...args);
   }
-
-  public getWorkflowCatalogVersion(
-    workflowId: string,
-    version: string,
-  ): PersistedWorkflowVersionRecord | null {
-    return this.workflowRepo.getWorkflowCatalogVersion(workflowId, version);
+  public createWorkflowRun(...args: Parameters<WorkflowRepository['createWorkflowRun']>): ReturnType<WorkflowRepository['createWorkflowRun']> {
+    return this.workflowRepo.createWorkflowRun(...args);
   }
-
-  public getActiveWorkflowCatalogVersion(workflowId: string): PersistedWorkflowVersionRecord | null {
-    return this.workflowRepo.getActiveWorkflowCatalogVersion(workflowId);
-  }
-
-  public listWorkflowCatalogVersions(
-    workflowId: string,
-    tenantId?: string,
-  ): PersistedWorkflowVersionRecord[] {
-    return this.workflowRepo.listWorkflowCatalogVersions(workflowId, tenantId);
-  }
-
-  public listAllWorkflowCatalogVersions(tenantId?: string): PersistedWorkflowVersionRecord[] {
-    return this.workflowRepo.listAllWorkflowCatalogVersions(tenantId);
-  }
-
-  public appendWorkflowCatalogEvent(event: Omit<WorkflowCatalogAuditEventRecord, 'id'>): number {
-    return this.workflowRepo.appendWorkflowCatalogEvent(event);
-  }
-
-  public getWorkflowCatalogEvents(
-    workflowId: string,
-    limit = 100,
-    afterId = 0,
-  ): WorkflowCatalogAuditEventRecord[] {
-    return this.workflowRepo.getWorkflowCatalogEvents(workflowId, limit, afterId);
-  }
-
-  public createWorkflowRun(record: PersistedWorkflowRunRecord): void {
-    this.workflowRepo.createWorkflowRun(record);
-  }
-
-  public updateWorkflowRun(
-    ...args: Parameters<WorkflowRepository['updateWorkflowRun']>
-  ): ReturnType<WorkflowRepository['updateWorkflowRun']> {
+  public updateWorkflowRun(...args: Parameters<WorkflowRepository['updateWorkflowRun']>): ReturnType<WorkflowRepository['updateWorkflowRun']> {
     return this.workflowRepo.updateWorkflowRun(...args);
   }
-
-  public getWorkflowRun(runId: string): PersistedWorkflowRunRecord | null {
-    return this.workflowRepo.getWorkflowRun(runId);
+  public getWorkflowRun(...args: Parameters<WorkflowRepository['getWorkflowRun']>): ReturnType<WorkflowRepository['getWorkflowRun']> {
+    return this.workflowRepo.getWorkflowRun(...args);
   }
-
-  public listWorkflowRuns(
-    ...args: Parameters<WorkflowRepository['listWorkflowRuns']>
-  ): ReturnType<WorkflowRepository['listWorkflowRuns']> {
+  public listWorkflowRuns(...args: Parameters<WorkflowRepository['listWorkflowRuns']>): ReturnType<WorkflowRepository['listWorkflowRuns']> {
     return this.workflowRepo.listWorkflowRuns(...args);
   }
-
-  public appendWorkflowRunEvent(
-    ...args: Parameters<WorkflowRepository['appendWorkflowRunEvent']>
-  ): ReturnType<WorkflowRepository['appendWorkflowRunEvent']> {
+  public appendWorkflowRunEvent(...args: Parameters<WorkflowRepository['appendWorkflowRunEvent']>): ReturnType<WorkflowRepository['appendWorkflowRunEvent']> {
     return this.workflowRepo.appendWorkflowRunEvent(...args);
   }
-
-  public getWorkflowRunEvents(
-    runId: string,
-    limit = 100,
-    afterId = 0,
-  ): WorkflowRunEventRecord[] {
-    return this.workflowRepo.getWorkflowRunEvents(runId, limit, afterId);
+  public getWorkflowRunEvents(...args: Parameters<WorkflowRepository['getWorkflowRunEvents']>): ReturnType<WorkflowRepository['getWorkflowRunEvents']> {
+    return this.workflowRepo.getWorkflowRunEvents(...args);
   }
-
-  public recoverInterruptedWorkflowRuns(): number {
-    return this.workflowRepo.recoverInterruptedWorkflowRuns();
+  public recoverInterruptedWorkflowRuns(...args: Parameters<WorkflowRepository['recoverInterruptedWorkflowRuns']>): ReturnType<WorkflowRepository['recoverInterruptedWorkflowRuns']> {
+    return this.workflowRepo.recoverInterruptedWorkflowRuns(...args);
   }
-
-  public putWorkflowArtifact(artifact: PersistedWorkflowArtifactRecord): void {
-    this.workflowRepo.putWorkflowArtifact(artifact);
+  public putWorkflowArtifact(...args: Parameters<WorkflowRepository['putWorkflowArtifact']>): ReturnType<WorkflowRepository['putWorkflowArtifact']> {
+    return this.workflowRepo.putWorkflowArtifact(...args);
   }
-
-  public getWorkflowArtifact(artifactId: string): PersistedWorkflowArtifactRecord | null {
-    return this.workflowRepo.getWorkflowArtifact(artifactId);
+  public getWorkflowArtifact(...args: Parameters<WorkflowRepository['getWorkflowArtifact']>): ReturnType<WorkflowRepository['getWorkflowArtifact']> {
+    return this.workflowRepo.getWorkflowArtifact(...args);
   }
-
-  public listWorkflowArtifacts(
-    ...args: Parameters<WorkflowRepository['listWorkflowArtifacts']>
-  ): ReturnType<WorkflowRepository['listWorkflowArtifacts']> {
+  public listWorkflowArtifacts(...args: Parameters<WorkflowRepository['listWorkflowArtifacts']>): ReturnType<WorkflowRepository['listWorkflowArtifacts']> {
     return this.workflowRepo.listWorkflowArtifacts(...args);
   }
 
-  // ---- Phase 3 (P18): First-Class Sessions & Conversation Management (SessionRepository) ----
+  // ---- SessionRepository (P18 First-Class Sessions) ----
 
-  public createSession(
-    ...args: Parameters<SessionRepository['createSession']>
-  ): ReturnType<SessionRepository['createSession']> {
+  public createSession(...args: Parameters<SessionRepository['createSession']>): ReturnType<SessionRepository['createSession']> {
     return this.sessionRepo.createSession(...args);
   }
-
-  public getSession(sessionId: string, tenantId?: string): SessionRecord | null {
-    return this.sessionRepo.getSession(sessionId, tenantId);
+  public getSession(...args: Parameters<SessionRepository['getSession']>): ReturnType<SessionRepository['getSession']> {
+    return this.sessionRepo.getSession(...args);
   }
-
-  public listSessions(
-    ...args: Parameters<SessionRepository['listSessions']>
-  ): ReturnType<SessionRepository['listSessions']> {
+  public listSessions(...args: Parameters<SessionRepository['listSessions']>): ReturnType<SessionRepository['listSessions']> {
     return this.sessionRepo.listSessions(...args);
   }
-
-  public updateSession(
-    ...args: Parameters<SessionRepository['updateSession']>
-  ): ReturnType<SessionRepository['updateSession']> {
+  public updateSession(...args: Parameters<SessionRepository['updateSession']>): ReturnType<SessionRepository['updateSession']> {
     return this.sessionRepo.updateSession(...args);
   }
-
-  public deleteSession(sessionId: string, tenantId?: string): { deleted: boolean; sessionId: string } {
-    return this.sessionRepo.deleteSession(sessionId, tenantId);
+  public deleteSession(...args: Parameters<SessionRepository['deleteSession']>): ReturnType<SessionRepository['deleteSession']> {
+    return this.sessionRepo.deleteSession(...args);
   }
-
-  public attachTaskToSession(runId: string, sessionId: string): void {
-    this.sessionRepo.attachTaskToSession(runId, sessionId);
+  public attachTaskToSession(...args: Parameters<SessionRepository['attachTaskToSession']>): ReturnType<SessionRepository['attachTaskToSession']> {
+    return this.sessionRepo.attachTaskToSession(...args);
   }
-
-  public ensureAutoSessionForTask(runId: string, localNodeId?: string): string | null {
-    return this.sessionRepo.ensureAutoSessionForTask(runId, localNodeId);
+  public ensureAutoSessionForTask(...args: Parameters<SessionRepository['ensureAutoSessionForTask']>): ReturnType<SessionRepository['ensureAutoSessionForTask']> {
+    return this.sessionRepo.ensureAutoSessionForTask(...args);
   }
-
-  public syncUnlinkedTasksToSessions(localNodeId?: string, maxTasks = 500): number {
-    return this.sessionRepo.syncUnlinkedTasksToSessions(localNodeId, maxTasks);
+  public syncUnlinkedTasksToSessions(...args: Parameters<SessionRepository['syncUnlinkedTasksToSessions']>): ReturnType<SessionRepository['syncUnlinkedTasksToSessions']> {
+    return this.sessionRepo.syncUnlinkedTasksToSessions(...args);
   }
-
-  public listTasksForSession(sessionId: string, tenantId?: string, limit = 100): TaskRecord[] {
-    return this.sessionRepo.listTasksForSession(sessionId, tenantId, limit);
+  public listTasksForSession(...args: Parameters<SessionRepository['listTasksForSession']>): ReturnType<SessionRepository['listTasksForSession']> {
+    return this.sessionRepo.listTasksForSession(...args);
   }
-
-  public readSessionTranscript(runId: string, createdAt?: string | null): string | null {
-    return this.sessionRepo.readSessionTranscript(runId, createdAt);
+  public readSessionTranscript(...args: Parameters<SessionRepository['readSessionTranscript']>): ReturnType<SessionRepository['readSessionTranscript']> {
+    return this.sessionRepo.readSessionTranscript(...args);
   }
 }
