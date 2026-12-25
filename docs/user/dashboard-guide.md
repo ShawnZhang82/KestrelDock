@@ -29,6 +29,8 @@ Open `http://127.0.0.1:8787` in your browser. Use the language toggle in the top
 - Groups work into **Pinned**, **Daily Sessions**, **Project Sessions**, and **Archived**.
 - Click any session to inspect its conversational timeline, task run status, fulfillment badges (`complete`, `partial`, `context_only`), and generated artifacts.
 - Use **Continue in Session** to dispatch follow-up tasks with session context, or **Promote to Project** to convert a daily session into a dedicated workspace project under `~/.kestreldock/projects/`.
+- **Delete & Clean Files** removes the session and quarantines its run files, artifacts, output mirrors, logs, and transcripts while retaining detached task/event records. **Permanently Delete** also removes session-owned database records; those records cannot be restored.
+- Both deletion modes preview task/file/byte counts, reject active or pending-approval work, and preserve project sources and workflow-referenced artifacts. Files enter the existing Lifecycle quarantine and can be restored until the configured purge expiry. Sessions pinned to another node reject file cleanup rather than claiming remote deletion.
 
 ### Roles & Agents (`Agent Studio`)
 - **Role-First Workspace**: Browse all 7 built-in domain groups (18 roles) and user-defined roles in `~/.kestreldock/roles/`, inspect their permission tier, sandbox profile, `data_policy`, and bound worker allowlists.
