@@ -76,8 +76,10 @@ irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/inst
 如果本机已安装 Node.js 22.5+，可直接从 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases) 一键安装预编译包：
 
 ```bash
-npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/vX.Y.Z/kestreldock-X.Y.Z.tgz
 ```
+
+将 `vX.Y.Z` 和 `X.Y.Z` 替换为所选 Release 的标签和版本号。
 
 ### 3. 从源码安装
 
@@ -126,7 +128,7 @@ kdk workflow pull-tool <sourceNodeId> <toolName> --dry-run
 - [CLI 命令参考](./docs/CLI_REFERENCE.zh-CN.md) — 完整 `kdk` 命令分组与常用工作流。
 - [配置说明](./docs/CONFIGURATION.zh-CN.md) — 配置路径、环境变量与凭据管理。
 - [多节点联邦](./docs/MULTI_NODE_FEDERATION.zh-CN.md) — Hub、算力节点、路由与故障恢复。
-- [网络与集群运维](./docs/NETWORK_OPERATIONS.md) — 集群发布、运维手册与变更控制。
+- [系统升级与发布管理](./docs/UPGRADE_MANAGEMENT.zh-CN.md) — 升级前检查、滚动发布、Hub 缓存、离线引导、验证与恢复。
 - [系统架构](./docs/ARCHITECTURE.md) — 系统设计、版型架构与任务生命周期。
 - [Agent 工作流](./docs/AGENT_WORKFLOWS.md) — 内置角色、DAG 工作流与便携包模式。
 - [数据资产与生命周期](./docs/DATA_ASSETS.md) — 运行资产索引、保留策略与隔离清理（[生命周期说明](./docs/LIFECYCLE.md)）。

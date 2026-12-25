@@ -6,7 +6,7 @@ KestrelDock is a Cloud-Steered, Local-Docked & Federated Multi-Agent Control Pla
 
 - Package name: `kestreldock`
 - Binaries: `kdk` and `kestreldock` (both point to the same CLI entry point)
-- Current version: `0.7.1`
+- Current version: see [`package.json`](../package.json) and [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases)
 - Runtime dependencies: 5
 - Node.js requirement: **>= 22.5.0** (required for built-in `node:sqlite`)
 
@@ -27,7 +27,7 @@ Four distinct steps are covered below — run only what you need:
 
 ### Option A: One-line auto-install (Recommended)
 
-The official installers automatically detect your OS and CPU architecture, verify or install Node.js 22+, resolve the latest GitHub Release (`kestreldock-<TAG>-universal.tar.gz`), enforce SHA-256 checksum & symlink checks, install into a managed release layout (`releases/<TAG>` + atomic `active-release.json` + Watchdog launcher), and add `kdk` / `kestreldock` shims (no `sudo` or Administrator elevation required).
+The official installers automatically detect your OS and CPU architecture, verify or install Node.js 22+, resolve the latest GitHub Release (`kestreldock-v<TAG>-universal.tar.gz`), enforce SHA-256 checksum & symlink checks, install into a managed release layout (`releases/<TAG>` + atomic `active-release.json` + Watchdog launcher), and add `kdk` / `kestreldock` shims (no `sudo` or Administrator elevation required).
 
 **Linux / macOS** (`~/.local/share/kestreldock`):
 
@@ -45,7 +45,7 @@ Useful installer options:
 
 - Configure & start managed background service (port `8790` stays closed unless set): `--install-service` (bash) / `-InstallService` (PowerShell)
 - Preview without changing anything: `--dry-run` (bash) / `-DryRun` (PowerShell)
-- Pin a specific release: `--version v0.9.3` / `-Version v0.9.3`
+- Pin a specific release: `--version vX.Y.Z` / `-Version vX.Y.Z`
 - Custom managed root or offline directory: `--install-root <dir>` / `--from-dir <dir>` (bash), `-InstallRoot <dir>` / `-FromDir <dir>` (PowerShell)
 - Force reinstall or fall back to legacy global npm: `--force` / `--legacy-global` (bash), `-Force` / `-LegacyGlobal` (PowerShell)
 - Auto-restart active services after update: `--restart` / `-Restart`
@@ -58,8 +58,10 @@ Useful installer options:
 If Node.js 22.5+ is already installed, install any release tarball directly from [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases):
 
 ```bash
-npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.1/kestreldock-0.7.1.tgz
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/vX.Y.Z/kestreldock-X.Y.Z.tgz
 ```
+
+Replace `vX.Y.Z` and `X.Y.Z` with the selected Release tag and version.
 
 ### Option C: Install from source
 
@@ -157,7 +159,7 @@ See [CONFIGURATION.md](CONFIGURATION.md) and [CLOUDFLARE_TAILSCALE_HUB.md](CLOUD
 ## Troubleshooting / FAQ
 
 **`kdk: command not found` (Linux / macOS)**
-The npm global bin directory is not on your `PATH`. Run `npm prefix -g` and ensure `<prefix>/bin` (or `$HOME/.local/bin` if installed without root) is exported in your shell profile, then re-open your terminal.
+The directory containing the managed CLI shim is not on your `PATH`. The default is `$HOME/.local/bin`; add it to your shell profile and re-open the terminal. For a legacy global npm installation, run `npm prefix -g` and ensure `<prefix>/bin` is exported instead.
 
 **PowerShell blocks running `kdk` on Windows**
 If Windows reports that running `kdk.ps1` is disabled by execution policy, run once in PowerShell:
@@ -183,7 +185,7 @@ Re-run `kdk install mcp`, then fully restart your MCP client so it reloads its s
 - Full CLI command reference: [CLI_REFERENCE.md](CLI_REFERENCE.md)
 - Configuration & credentials: [CONFIGURATION.md](CONFIGURATION.md)
 - Multi-node federation: [MULTI_NODE_FEDERATION.md](MULTI_NODE_FEDERATION.md)
-- Fleet operations & runbooks: [NETWORK_OPERATIONS.md](NETWORK_OPERATIONS.md)
+- Upgrade and recovery: [UPGRADE_MANAGEMENT.md](UPGRADE_MANAGEMENT.md)
 - Agent workflows & portable bundles: [AGENT_WORKFLOWS.md](AGENT_WORKFLOWS.md)
 - Data assets & lifecycle: [DATA_ASSETS.md](DATA_ASSETS.md) · [LIFECYCLE.md](LIFECYCLE.md)
 - System architecture: [ARCHITECTURE.md](ARCHITECTURE.md)

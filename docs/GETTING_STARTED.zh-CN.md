@@ -6,7 +6,7 @@ KestrelDock 是一个 Cloud-Steered、Local-Docked 的跨节点多 Agent 控制�
 
 - 包名：`kestreldock`
 - 二进制：`kdk` 与 `kestreldock`（指向同一 CLI 入口）
-- 当前版本：`0.7.1`
+- 当前版本：见 [`package.json`](../package.json) 和 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases)
 - 运行时依赖：5 个
 - Node.js 要求：**>= 22.5.0**（依赖内置 `node:sqlite`）
 
@@ -27,7 +27,7 @@ KestrelDock 是一个 Cloud-Steered、Local-Docked 的跨节点多 Agent 控制�
 
 ### 方式 A：一键自动安装（推荐）
 
-官方安装脚本会自动识别操作系统与 CPU 架构、检查或补齐 Node.js 22+、动态解析 GitHub 最新 Release（`kestreldock-<TAG>-universal.tar.gz`）、强制校验 SHA-256 并拒绝软链/重解析点，默认安装到托管发布目录（`releases/<TAG>` + 原子 `active-release.json` + Watchdog 启动器）并生成 `kdk` / `kestreldock` 垫片（无需 `sudo` 或管理员权限）。
+官方安装脚本会自动识别操作系统与 CPU 架构、检查或补齐 Node.js 22+、动态解析 GitHub 最新 Release（`kestreldock-v<TAG>-universal.tar.gz`）、强制校验 SHA-256 并拒绝软链/重解析点，默认安装到托管发布目录（`releases/<TAG>` + 原子 `active-release.json` + Watchdog 启动器）并生成 `kdk` / `kestreldock` 垫片（无需 `sudo` 或管理员权限）。
 
 **Linux / macOS**（默认 `~/.local/share/kestreldock`）：
 
@@ -45,7 +45,7 @@ irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/inst
 
 - 同时注册并启动托管后台网关服务（默认不监听 `8790` 端口）：`--install-service`（bash）/ `-InstallService`（PowerShell）
 - 仅演练检测不改动系统：`--dry-run`（bash）/ `-DryRun`（PowerShell）
-- 锁定指定版本：`--version v0.9.3` / `-Version v0.9.3`
+- 锁定指定版本：`--version vX.Y.Z` / `-Version vX.Y.Z`
 - 自定义托管根目录或离线目录：`--install-root <dir>` / `--from-dir <dir>`（bash）、`-InstallRoot <dir>` / `-FromDir <dir>`（PowerShell）
 - 强制重装或回退旧版全局 npm：`--force` / `--legacy-global`（bash）、`-Force` / `-LegacyGlobal`（PowerShell）
 - 安装后自动重启活跃服务：`--restart` / `-Restart`
@@ -58,8 +58,10 @@ irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/inst
 如果本机已安装 Node.js 22.5+，可直接从 [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases) 安装预编译包：
 
 ```bash
-npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.7.1/kestreldock-0.7.1.tgz
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/vX.Y.Z/kestreldock-X.Y.Z.tgz
 ```
+
+将 `vX.Y.Z` 和 `X.Y.Z` 替换为所选 Release 的标签和版本号。
 
 ### 方式 C：源码安装
 
@@ -157,7 +159,7 @@ kdk workflow list
 ## 常见问题（FAQ）
 
 **`kdk: command not found`（Linux / macOS）**
-全局 npm 可执行目录尚未加入 `PATH`。执行 `npm prefix -g` 确认路径，将 `<prefix>/bin`（或无 root 安装时的 `$HOME/.local/bin`）写入 Shell 配置文件后重开终端。
+托管 CLI shim 所在目录尚未加入 `PATH`。默认目录为 `$HOME/.local/bin`，请写入 Shell 配置文件后重开终端。对于旧版全局 npm 安装，则执行 `npm prefix -g` 并确保 `<prefix>/bin` 已加入 `PATH`。
 
 **Windows PowerShell 阻止运行 `kdk`**
 如果提示“无法加载文件 `kdk.ps1`，因为在此系统上禁止运行脚本”，在 PowerShell 中执行一次：
@@ -183,7 +185,7 @@ KestrelDock 需要 Node.js **>= 22.5.0**。用 `node -v` 检查，并通过一�
 - 完整命令参考：[CLI_REFERENCE.zh-CN.md](CLI_REFERENCE.zh-CN.md)
 - 配置与凭据说明：[CONFIGURATION.zh-CN.md](CONFIGURATION.zh-CN.md)
 - 多节点联邦：[MULTI_NODE_FEDERATION.zh-CN.md](MULTI_NODE_FEDERATION.zh-CN.md)
-- 集群运维与手册：[NETWORK_OPERATIONS.md](NETWORK_OPERATIONS.md)
+- 系统升级与恢复：[UPGRADE_MANAGEMENT.zh-CN.md](UPGRADE_MANAGEMENT.zh-CN.md)
 - Agent 工作流与便携包：[AGENT_WORKFLOWS.md](AGENT_WORKFLOWS.md)
 - 数据资产与生命周期：[DATA_ASSETS.md](DATA_ASSETS.md) · [LIFECYCLE.md](LIFECYCLE.md)
 - 系统架构：[ARCHITECTURE.md](ARCHITECTURE.md)

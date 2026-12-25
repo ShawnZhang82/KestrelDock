@@ -99,7 +99,7 @@ Grant URLs expire after ten minutes by default and are capped at thirty minutes.
 
 Plain HTTP is accepted only for loopback or Tailscale CGNAT (`100.64.0.0/10`) addresses. Other HTTP origins and all Hub-cache redirects are rejected. The Hub listener must explicitly bind to the approved private interface and match the configured base URL; do not expose an unrestricted `0.0.0.0` listener as a shortcut.
 
-When `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` is absent, existing GitHub download behavior is unchanged. Nodes running versions without Hub-origin support require one explicit authenticated out-of-band bootstrap before they can use this path. Host-key verification must remain enabled.
+When `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` is absent, existing GitHub download behavior is unchanged. Nodes running versions without Hub-origin support require one explicit authenticated out-of-band bootstrap before they can use this path. Host-key verification must remain enabled. See [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md) for service persistence, rollout, and recovery procedures.
 
 ### Gateway, nodes, and workspace policy
 
@@ -150,5 +150,6 @@ For code-writing tasks, changes are created in an isolated Git worktree and requ
 - [Getting Started](./GETTING_STARTED.md)
 - [CLI Reference](./CLI_REFERENCE.md)
 - [Multi-Node Federation](./MULTI_NODE_FEDERATION.md)
+- [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md)
 - [Architecture](./ARCHITECTURE.md)
 - [Cloudflare and Tailscale Hub](./CLOUDFLARE_TAILSCALE_HUB.md)

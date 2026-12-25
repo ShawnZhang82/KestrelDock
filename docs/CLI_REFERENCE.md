@@ -34,6 +34,7 @@ Role packs define the task prompt, skills, tool permissions, execution policy, a
 | kdk node list | List the local node and registered remote compute nodes. |
 | kdk node add <id> --url <url> | Register a remote node. |
 | kdk node test <id> | Probe a registered node. |
+| kdk node restart <id> | Gracefully restart a remote node through its authenticated operations endpoint. |
 | kdk pair | Create a short-lived pairing code for a client flow. |
 | kdk token show | Display the local gateway master credential. |
 | kdk token rotate | Rotate the gateway master credential and invalidate prior sessions. |
@@ -44,6 +45,18 @@ Role packs define the task prompt, skills, tool permissions, execution policy, a
 A node registration may also require a deployment-specific node credential. Supply it through the secure runtime mechanism configured for that deployment; do not paste credentials into shell history or documentation. Run kdk node --help for the exact parameters supported by the installed version.
 
 Use pairing codes for interactive onboarding and registered OAuth clients for persistent client identities. Network exposure and credential handling are described in the [multi-node gateway guide](./CLOUDFLARE_TAILSCALE_HUB.md).
+
+### Fleet release and recovery commands
+
+| Command | Purpose |
+| --- | --- |
+| kdk fleet status --refresh | Inspect Hub/node health, versions, and readiness with fresh probes. |
+| kdk fleet verify | Verify fleet health and version alignment. |
+| kdk fleet sync --target <id> --tag vX.Y.Z --dry-run | Preview one node's Release plan; dry-run is the default. |
+| kdk fleet sync --target <id> --tag vX.Y.Z --apply | Apply a reviewed node rollout through DeploymentCore. |
+| kdk fleet sync --target <id> --tag vX.Y.Z --force | Include an explicit same-version or downgrade recovery in the plan; use only after review. |
+
+`fleet sync` upgrades nodes, not the Hub itself. Start with a canary and verify version, commit, managed runtime, and previous Release before continuing. See [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md) for Hub-cache configuration, offline bootstrap, and recovery procedures.
 
 ## 4. Local Tools, Assets, and Retention
 
@@ -140,6 +153,7 @@ Supported client targets include antigravity, gemini, claude, cursor, kimi, kimi
 - [Getting Started](./GETTING_STARTED.md)
 - [Configuration](./CONFIGURATION.md)
 - [Multi-Node Federation](./MULTI_NODE_FEDERATION.md)
+- [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md)
 - [Architecture](./ARCHITECTURE.md)
 - [Agent Workflows](./AGENT_WORKFLOWS.md)
 - [Agent Registry](./AGENT_REGISTRY.md)

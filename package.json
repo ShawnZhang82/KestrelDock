@@ -23,6 +23,8 @@
     "docs/RELEASE_NOTES_v0.4.0.md",
     "docs/RELEASE_NOTES_v0.5.0.md",
     "docs/CLOUDFLARE_TAILSCALE_HUB.md",
+    "docs/UPGRADE_MANAGEMENT.md",
+    "docs/UPGRADE_MANAGEMENT.zh-CN.md",
     "README.md",
     "scripts/deploy",
     "scripts/linux",

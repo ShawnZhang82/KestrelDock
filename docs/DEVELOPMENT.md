@@ -120,4 +120,5 @@ These are deployment/maintainer workflows. Follow the deployment guide and verif
 - [CLI Reference](./CLI_REFERENCE.md)
 - [Configuration](./CONFIGURATION.md)
 - [Multi-Node Federation](./MULTI_NODE_FEDERATION.md)
+- [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md)
 - [Architecture](./ARCHITECTURE.md)

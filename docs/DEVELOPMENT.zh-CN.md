@@ -120,4 +120,5 @@ Dry-run 会执行检查和 npm pack --dry-run，但不会修改版本或推送 T
 - [CLI 命令参考](./CLI_REFERENCE.zh-CN.md)
 - [配置说明](./CONFIGURATION.zh-CN.md)
 - [多节点联邦](./MULTI_NODE_FEDERATION.zh-CN.md)
+- [系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)
 - [系统架构](./ARCHITECTURE.md)

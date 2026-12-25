@@ -76,8 +76,10 @@ Optional flags: pass `--install-service` / `-InstallService` to also register an
 If Node.js 22.5+ is already installed, you can install any release tarball directly from [GitHub Releases](https://github.com/ShawnZhang82/KestrelDock/releases):
 
 ```bash
-npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/v0.9.1/kestreldock-0.9.1.tgz
+npm install -g https://github.com/ShawnZhang82/KestrelDock/releases/download/vX.Y.Z/kestreldock-X.Y.Z.tgz
 ```
+
+Replace `vX.Y.Z` and `X.Y.Z` with the selected Release tag and version.
 
 ### 3. Install from Source
 
@@ -126,7 +128,7 @@ Before exposing `kdk serve` over HTTPS, Cloudflare Tunnel, Tailscale, or a LAN r
 - [CLI Reference](./docs/CLI_REFERENCE.md) — all `kdk` command groups and workflows.
 - [Configuration](./docs/CONFIGURATION.md) — paths, environment variables, and credential handling.
 - [Multi-Node Federation](./docs/MULTI_NODE_FEDERATION.md) — Hub, compute nodes, routing, and recovery.
-- [Network Operations](./docs/NETWORK_OPERATIONS.md) — fleet rollout, runbooks, and operational controls.
+- [Upgrade and Release Management](./docs/UPGRADE_MANAGEMENT.md) — preflight, canary rollout, Hub cache, offline bootstrap, verification, and recovery.
 - [Architecture](./docs/ARCHITECTURE.md) — system design, editions, and task lifecycle.
 - [Agent Workflows](./docs/AGENT_WORKFLOWS.md) — built-in roles, DAG workflows, and bundles.
 - [Data Assets & Lifecycle](./docs/DATA_ASSETS.md) — run asset index, retention, and quarantine ([Lifecycle](./docs/LIFECYCLE.md)).

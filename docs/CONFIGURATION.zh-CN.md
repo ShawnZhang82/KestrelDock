@@ -99,7 +99,7 @@ Hub 托管的 KDK Agent 升级默认从 GitHub 下载 Release 工件。对于无
 
 HTTP 仅允许 loopback 或 Tailscale CGNAT（`100.64.0.0/10`）地址。其他 HTTP 来源及 Hub 缓存重定向都会被拒绝。Hub 监听地址必须显式绑定获批的内网接口，并与配置的下载来源一致；不要使用不受限的 `0.0.0.0` 监听作为捷径。
 
-未设置 `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` 时，现有 GitHub 下载行为不变。运行旧版且不支持 Hub 来源的节点，首次必须经过一次经过身份验证的带外引导，主机密钥校验不得关闭。
+未设置 `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` 时，现有 GitHub 下载行为不变。运行旧版且不支持 Hub 来源的节点，首次必须经过一次经过身份验证的带外引导，主机密钥校验不得关闭。服务持久化、滚动升级和恢复流程见[系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)。
 
 ### 网关、节点与工作区策略
 
@@ -150,5 +150,6 @@ Role Pack 还会进一步约束任务工具和写入权限。主 MCP 客户端�
 - [快速开始](./GETTING_STARTED.zh-CN.md)
 - [CLI 命令参考](./CLI_REFERENCE.zh-CN.md)
 - [多节点联邦](./MULTI_NODE_FEDERATION.zh-CN.md)
+- [系统升级与发布管理](./UPGRADE_MANAGEMENT.zh-CN.md)
 - [系统架构](./ARCHITECTURE.md)
 - [Cloudflare 与 Tailscale Hub](./CLOUDFLARE_TAILSCALE_HUB.md)

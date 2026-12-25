@@ -129,7 +129,7 @@ KestrelDock also applies trust-zone checks and loop protection to federated call
 
 For nodes without GitHub access, set `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` on the Hub to its node-reachable Tailscale origin and `KDK_RELEASE_DOWNLOAD_HOSTS` on each node to include that Hub host. Hub then serves only its verified Release cache through short-lived node-bound HMAC URLs. The node still verifies SHA-256 and DeploymentCore still performs commit, health, fail-stop, and rollback checks.
 
-Use an explicitly approved private listener and keep host-key verification enabled. Existing nodes that predate Hub-origin support require one authenticated out-of-band bootstrap. See `docs/CONFIGURATION.md` for the exact origin, HTTP, TTL, and redirect restrictions.
+Use an explicitly approved private listener and keep host-key verification enabled. Existing nodes that predate Hub-origin support require one authenticated out-of-band bootstrap. Follow the [Upgrade and Release Management guide](./UPGRADE_MANAGEMENT.md) for the rollout and bootstrap procedure, and [Configuration](./CONFIGURATION.md) for exact origin, HTTP, TTL, and redirect restrictions.
 
 ## 8. Event Reads and Network Outages
 
@@ -154,5 +154,6 @@ Do not add blind automatic retries around arbitrary MCP operations. A retry of a
 - [Getting Started](./GETTING_STARTED.md)
 - [CLI Reference](./CLI_REFERENCE.md)
 - [Configuration](./CONFIGURATION.md)
+- [Upgrade and Release Management](./UPGRADE_MANAGEMENT.md)
 - [Architecture](./ARCHITECTURE.md)
 - [Cloudflare Tunnel and Tailscale Deployment](./CLOUDFLARE_TAILSCALE_HUB.md)
