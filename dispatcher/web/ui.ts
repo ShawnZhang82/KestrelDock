@@ -7818,7 +7818,9 @@ export function renderDashboardHtml(): string {
             });
             if (state.activeTab === 'events') renderDetail();
           }
-        } catch {}
+        } catch (err) {
+          console.warn('[kdk-dashboard] failed to handle task_event SSE payload', err);
+        }
       });
       es.addEventListener('worker_log', (ev) => {
         if (state.selectedRunId === runId) {
@@ -8946,7 +8948,9 @@ export function renderDashboardHtml(): string {
               if (state.activeTab === 'overview') renderDetail();
             }
           }
-        } catch {}
+        } catch (err) {
+          console.warn('[kdk-dashboard] failed to handle snapshot SSE payload', err);
+        }
       });
     }
 
@@ -8960,7 +8964,9 @@ export function renderDashboardHtml(): string {
         state.fleetContext = await res.json();
         state.selectedFleetNodeId = state.fleetContext.selected_node_id || 'all';
         renderHubNodeSwitcher();
-      } catch {}
+      } catch (err) {
+        console.warn('[kdk-dashboard] failed to fetch fleet context', err);
+      }
     }
 
     function renderHubNodeSwitcher() {

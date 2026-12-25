@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +10,9 @@ import {
   collectTestFiles,
   createFileEnv,
   cleanupFileEnv,
+  parseJobsOption,
   runTestFiles,
+  runTestFilesConcurrent,
   selectTestFiles,
 } from './run-tests.mjs';
 import * as securityRunner from './run-tests.mjs';
@@ -51,6 +54,10 @@ test('security allowlist includes every P27 routing/degradation suite exactly on
   for (const relativePath of HUB_RELEASE_CACHE_SECURITY_FILES) {
     assert.ok(securityRunner.SECURITY_TEST_FILES?.includes(relativePath), `${relativePath} must be security-listed`);
   }
+  assert.ok(
+    securityRunner.SECURITY_TEST_FILES?.includes('unit/p0-review-hardening.test.js'),
+    'unit/p0-review-hardening.test.js must be security-listed',
+  );
   assert.equal(
     new Set(securityRunner.SECURITY_TEST_FILES).size,
     securityRunner.SECURITY_TEST_FILES.length,
@@ -346,6 +353,80 @@ test('selectTestFiles fails closed on missing files', () => {
       () => selectTestFiles({ securityMode: true, distTestsRoot: base }),
       /Test selection is invalid/,
     );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('parseJobsOption parses CLI flags, env var, and rejects invalid values', () => {
+  assert.equal(parseJobsOption([], {}, 3), 3);
+  assert.equal(parseJobsOption([], { KDK_TEST_JOBS: '2' }, 4), 2);
+  assert.equal(parseJobsOption(['--jobs=4'], { KDK_TEST_JOBS: '2' }, 1), 4);
+  assert.equal(parseJobsOption(['--jobs', '3'], {}, 1), 3);
+  assert.equal(parseJobsOption(['-j', '2'], {}, 1), 2);
+  assert.equal(parseJobsOption(['-j3'], {}, 1), 3);
+
+  assert.throws(() => parseJobsOption(['--jobs=0'], {}, 1), /Invalid --jobs/);
+  assert.throws(() => parseJobsOption(['--jobs=abc'], {}, 1), /Invalid --jobs/);
+  assert.throws(() => parseJobsOption(['--jobs=99'], {}, 1), /Invalid --jobs/);
+  assert.throws(() => parseJobsOption(['--jobs'], {}, 1), /Missing value/);
+  assert.throws(() => parseJobsOption([], { KDK_TEST_JOBS: '0' }, 1), /Invalid KDK_TEST_JOBS/);
+});
+
+test('runTestFilesConcurrent enforces job cap, isolates roots, buffers output atomically, and cleans up', async () => {
+  const base = makeTmpBase();
+  const files = ['a.test.js', 'b.test.js', 'c.test.js', 'd.test.js'].map((name) => path.join(base, name));
+  const seenRoots = new Set();
+  const flushedStdout = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+
+  const spawnAsync = (cmd, args, options) => {
+    assert.equal(cmd, process.execPath);
+    assert.deepEqual(args.slice(0, 2), ['--test', '--test-concurrency=1']);
+    const root = path.dirname(options.env.KESTRELDOCK_AGENTS_FILE);
+    assert.equal(options.env.TMPDIR, path.join(root, 'tmp'));
+    assert.equal(fs.existsSync(options.env.TMPDIR), true);
+    seenRoots.add(root);
+
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    const label = path.basename(args[2]);
+    setTimeout(() => {
+      child.stdout.emit('data', Buffer.from(`TAP:${label}:1\n`));
+      child.stdout.emit('data', Buffer.from(`TAP:${label}:2\n`));
+      inFlight -= 1;
+      child.emit('close', label === 'c.test.js' ? 1 : 0);
+    }, 15);
+    return child;
+  };
+
+  try {
+    const exitCode = await runTestFilesConcurrent(files, {
+      jobs: 2,
+      baseEnv: {},
+      safeTmpBase: base,
+      spawnAsync,
+      writeStdout: (text) => flushedStdout.push(text),
+      writeStderr: () => {},
+    });
+    assert.equal(exitCode, 1, 'failure in one file must return exit code 1');
+    assert.equal(seenRoots.size, 4, 'every file must get a distinct isolated root');
+    assert.equal(maxInFlight, 2, 'concurrency must respect jobs=2 cap');
+    assert.equal(flushedStdout.length, 4, 'each file stdout must flush atomically once');
+    for (const chunk of flushedStdout) {
+      const lines = chunk.trim().split('\n');
+      assert.equal(lines.length, 2, 'atomic per-file output must not interleave');
+      assert.equal(lines[0].split(':')[1], lines[1].split(':')[1]);
+    }
+    for (const root of seenRoots) {
+      assert.equal(fs.existsSync(root), false, `root ${root} must be cleaned up`);
+    }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

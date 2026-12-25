@@ -2,7 +2,7 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **当前修复分支**：`fix/p0-review-bugs`
+> - **最新修复分支**：`fix/p1-review-hardening`（已合入 `main`；前序 `fix/p0-review-bugs` 已于 `a8bd03e` 合入 `main`）
 
 ---
 
@@ -10,15 +10,16 @@
 
 | Bug ID | 级别 | 类别 | 简要描述 | 状态 | 修复分支 / 关联文件 |
 | :--- | :---: | :--- | :--- | :---: | :--- |
-| **BUG-001** | P0 | 功能回归 | `installer.ts` 仍指向已迁走的 `docs/AGENT_SKILL.md`，破坏 Antigravity 插件安装与集成测试 | **Fixed** | `fix/p0-review-bugs` · `dispatcher/core/installer.ts` |
-| **BUG-002** | P0 | 测试卫生 | `scripts/run-tests.mjs` 将 `TMPDIR` 指回仓库根目录且缺少信号清理，导致临时目录持续泄漏 | **Fixed** | `fix/p0-review-bugs` · `scripts/run-tests.mjs`, `scripts/run-tests.test.mjs`, `.gitignore` |
-| **BUG-003** | P0 | 安全边界 | `remote-server.ts` 无条件信任 `X-Forwarded-*` 且 CORS 预检返回 `*`；`web/server.ts` 反代 HTTPS 漏发 `Secure` Cookie | **Fixed** | `fix/p0-review-bugs` · `dispatcher/core/remote-server.ts`, `dispatcher/web/server.ts` |
-| **BUG-004** | P0 | 前端安全 | Dashboard 详情页直接赋值 `a.href` 并在 `previewAgentApiJson` 直接 `fetch(url)`，缺少协议与同源校验 | **Fixed** | `fix/p0-review-bugs` · `dispatcher/web/ui/shared-client.ts`, `dispatcher/web/ui.ts` |
-| **BUG-005** | P0 | 稳定性 | Web Dashboard SSE 仅监听 `req.once('close')`，且 `handleGlobalSse` 缺少异步 `inFlight` 互斥锁 | **Fixed** | `fix/p0-review-bugs` · `dispatcher/web/server.ts` |
-| **BUG-006** | P0 | 沙箱 / Linux | `linux-inference-broker.ts` 未校验 `AF_UNIX` 108 字节 `sun_path` 上限，在深层目录或隔离 `TMPDIR` 下触发 `EADDRINUSE` | **Fixed** | `fix/p0-review-bugs` · `dispatcher/platforms/linux-inference-broker.ts` |
-| **BUG-007** | P1 | 文档漂移 | `docs/dev/roadmap.md` 参考路径残留旧版文档路径且顶部基线停留在 `v0.9.3` | **In Progress** | `fix/p0-review-bugs` 已修第 15 节路径，顶部基线与历史记录待下次 Roadmap 审计统一刷新 |
-| **BUG-008** | P1 | 架构债务 | 核心模块单文件过度膨胀（前 9 文件占 ~40% 代码）、前端存在静默空 `catch {}`、全量测试串行耗时较长 | **Open** | 建议纳入 P1 专项重构与 runner 并发提速 |
-| **BUG-009** | P1 | 现网运维 | 集群节点版本三代共存（0.9.4/0.9.5/0.9.6）、`mac-m5` 未托管、Linux 节点 `pi_worker` 降级、残留测试角色 `fair_queue_test/priority_worker` | **Open** | 建议通过 P26.7/P26.8 滚动升级与节点配置治理收敛 |
+| **BUG-001** | P0 | 功能回归 | `installer.ts` 仍指向已迁走的 `docs/AGENT_SKILL.md`，破坏 Antigravity 插件安装与集成测试 | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `dispatcher/core/installer.ts` |
+| **BUG-002** | P0 | 测试卫生 | `scripts/run-tests.mjs` 将 `TMPDIR` 指回仓库根目录且缺少信号清理，导致临时目录持续泄漏 | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `scripts/run-tests.mjs`, `scripts/run-tests.test.mjs`, `.gitignore` |
+| **BUG-003** | P0 | 安全边界 | `remote-server.ts` 无条件信任 `X-Forwarded-*` 且 CORS 预检返回 `*`；`web/server.ts` 反代 HTTPS 漏发 `Secure` Cookie | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `dispatcher/core/remote-server.ts`, `dispatcher/web/server.ts` |
+| **BUG-004** | P0 | 前端安全 | Dashboard 详情页直接赋值 `a.href` 并在 `previewAgentApiJson` 直接 `fetch(url)`，缺少协议与同源校验 | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `dispatcher/web/ui/shared-client.ts`, `dispatcher/web/ui.ts` |
+| **BUG-005** | P0 | 稳定性 | Web Dashboard SSE 仅监听 `req.once('close')`，且 `handleGlobalSse` 缺少异步 `inFlight` 互斥锁 | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `dispatcher/web/server.ts` |
+| **BUG-006** | P0 | 沙箱 / Linux | `linux-inference-broker.ts` 未校验 `AF_UNIX` 108 字节 `sun_path` 上限，在深层目录或隔离 `TMPDIR` 下触发 `EADDRINUSE` | **Fixed** | `fix/p0-review-bugs` (`a8bd03e`) · `dispatcher/platforms/linux-inference-broker.ts` |
+| **BUG-007** | P1 | 文档漂移 | `docs/dev/roadmap.md` 参考路径残留旧版文档路径且顶部基线停留在 `v0.9.3` | **Fixed** | `fix/p0-review-bugs` + `fix/p1-review-hardening` · `docs/dev/roadmap.md`, `docs/dev/README.md` |
+| **BUG-008** | P1 | 架构债务 | 核心模块单文件过度膨胀（前 9 文件占 ~40% 代码）、前端业务静默空 `catch {}`、全量测试串行耗时较长 | **In Progress** | `fix/p1-review-hardening` 已完成测试并发提速（`--jobs`）、安全门禁扩充与前端 3 处业务静默 `catch` 修复；巨型单文件拆分待后续专项 |
+| **BUG-009** | P1 | 现网运维 | 集群节点版本三代共存（0.9.4/0.9.5/0.9.6）、`mac-m5` 未托管、Linux 节点 `pi_worker` 降级、残留测试角色 `fair_queue_test/priority_worker` | **Open** | 已确诊 `pi_worker` 缺 `pi` 二进制及角色污染源头（见 BUG-010）；待现网滚动升级与宿主机清理 |
+| **BUG-010** | P1 | 测试隔离 | `tests/integration/web.test.ts` 未隔离 `userRolesDir` 及配置环境变量，单跑测试会向真实 `~/.kestreldock/roles/` 写入 `fair_queue_test/priority_worker` | **Fixed** | `fix/p1-review-hardening` · `tests/integration/web.test.ts` |
 
 ---
 
@@ -98,37 +99,50 @@
 
 ---
 
-### BUG-007：`docs/dev/roadmap.md` 旧文档路径与基线漂移（P1 · In Progress）
+### BUG-007：`docs/dev/roadmap.md` 旧文档路径与基线漂移（P1 · Fixed）
 
 - **发现位置**：`docs/dev/roadmap.md`
-- **现象**：顶部基线停留在 `v0.9.3 / 5799de8`（当前已至 `v0.9.6 / e19da1e`），第 15 节及若干历史条目仍指向已迁移的旧路径（`docs/ARCHITECTURE.md`、`docs/AGENT_SKILL.md` 等）。
-- **当前进展**：`fix/p0-review-bugs` 已修正第 15 节规范参考路径并在 `docs/dev/README.md` 挂载本跟踪文档；顶部基线与历史里程碑状态待下次 Roadmap 正式审计时同步刷新。
+- **现象**：顶部基线停留在 `v0.9.3 / 5799de8`（实际已至 `v0.9.6`），第 15 节及正文若干条目仍指向已迁移的旧路径（`docs/ARCHITECTURE.md`、`docs/AGENT_SKILL.md`、`docs/DATA_ASSETS.md`、`docs/MULTI_NODE_FEDERATION.md`、`docs/GETTING_STARTED.md`、`docs/KDK_DEVELOPMENT_ROADMAP.md`）。
+- **修复方案**：
+  1. `fix/p0-review-bugs`（`a8bd03e`）修正了第 15 节规范参考路径并在 `docs/dev/README.md` 挂载本跟踪文档。
+  2. `fix/p1-review-hardening` 将顶部基线刷新至 `v0.9.6 / a8bd03e`（2026-12-25，含集群实时节点版本基线），并批量修正第 104、268、1629、1630 行残留的旧版文档路径。
+- **验证证据**：Markdown 相对链接与活跃路径检查均无失效引用。
 
 ---
 
-### BUG-008：巨型单文件架构债务、前端静默吞错与串行测试耗时（P1 · Open）
+### BUG-008：巨型单文件架构债务、前端静默吞错与串行测试耗时（P1 · In Progress）
 
 - **发现位置**：
-  - `dispatcher/web/ui.ts`（9,036 行，含多处空 `catch {}`）
+  - `dispatcher/web/ui.ts`（9,036 行，含 3 处业务静默空 `catch {}`）
   - `dispatcher/core/dispatcher.ts`（7,870 行）
   - `dispatcher/core/state-store.ts`（4,588 行）
   - `dispatcher/web/server.ts`（3,945 行）
   - `scripts/run-tests.mjs`（153 个编译测试文件全串行执行，2 核 VPS 约耗时 4+ 分钟）
-- **建议方案**：
-  1. 延续 P18 模块化方向，将 `ui.ts` 剩余视图迁入 `dispatcher/web/ui/views/`，将 `web/server.ts` 拆分为 `auth.ts` + 领域路由模块。
-  2. 将 `state-store.ts` 按表域拆为 Repository 模块，将 `dispatcher.ts` 剥离路由决策与审批协调器。
-  3. 在 BUG-002 完成 `TMPDIR` 独立隔离的基础上，为 `scripts/run-tests.mjs` 增加可控文件级并发参数（如 `--jobs=2..4`）。
+- **当前进展（`fix/p1-review-hardening` 已落地部分）**：
+  1. **测试并发提速与安全门禁扩充**：在 `scripts/run-tests.mjs` 实现 `parseJobsOption()`（支持 `--jobs=N` / `-j N` / `KDK_TEST_JOBS=N`，默认 `min(availableParallelism, 4)`，1–16 范围 fail-closed 校验）与 `runTestFilesConcurrent()`（文件级并发 + 独立 `TMPDIR` 隔离 + 按文件原子缓冲 stdout/stderr 防 TAP 交错 + `SIGINT`/`SIGTERM` 全子进程终止与临时目录清理）；同时将 `unit/p0-review-hardening.test.js` 纳入 `SECURITY_TEST_FILES` 白名单并补充 `scripts/run-tests.test.mjs` 单测。在 2 核 `kdk-hub` 上同口径全量耗时由 **255.0s** 降至 **169.7s**（提速约 **33.5%**）。
+  2. **前端静默吞错治理**：逐一审计 `dispatcher/web/ui.ts` 全部 12 处空 `catch {}`，保留 9 处合理的 `localStorage` / `history.replaceState` 兜底，将 3 处业务错误路径（`task_event` SSE、`snapshot` SSE、`fetchFleetContext`）改为显式 `console.warn('[kdk-dashboard] ...', err)`。
+- **待后续专项推进**：将 `ui.ts`、`web/server.ts`、`state-store.ts`、`dispatcher.ts` 按领域边界逐步拆分为模块化视图、路由与 Repository。
 
 ---
 
 ### BUG-009：现网集群版本分裂与运行态配置卫生（P1 · Open）
 
-- **发现来源**：2026-12-25 `list_nodes(refresh=true, verbose=true)` 实时探针
-- **现象**：
+- **发现来源**：2026-12-25 `list_nodes(refresh=true, verbose=true)` 实时探针与 `kdk-hub` 宿主机巡检
+- **现象与诊断结论**：
   1. 集群存在 3 个版本并存：`kdk-hub` / `nanjing-vps` / `shanghai-vps` 为 `0.9.6`，`gcp-us` / `tokyo-vps` 为 `0.9.5`，`mac-m5` 为 `0.9.4` 且 `deployment_runtime.managed = false`。
-  2. Linux 节点（`kdk-hub`、`nanjing-vps`、`shanghai-vps`、`gcp-us`、`tokyo-vps`）的 `pi_worker` 均处于 `degraded_fallback`（`available: false`）。
-  3. `kdk-hub` 与 `mac-m5` 存在测试残留角色 `fair_queue_test/priority_worker`；`kdk-hub` 主目录下存在停留在初始提交 `65741cc` 的废弃克隆 `/home/ubuntu/dailyworks/KestrelDock`。
-- **建议方案**：推进 `gcp-us`/`tokyo-vps` 升至 `v0.9.6`，推进 `mac-m5` 托管化改造（P26.8）并接入 `fleet-rollout-scheduler.ts`（P26.7），清理测试残留角色与废弃目录。
+  2. Linux 节点（`kdk-hub`、`nanjing-vps`、`shanghai-vps`、`gcp-us`、`tokyo-vps`）的 `pi_worker` 均处于 `degraded_fallback`（`available: false`）——实测确认 `kdk-hub` 宿主机 `PATH` 与 `/opt`、`/usr/local`、`~/.local` 下未安装 `pi` / `pi-coding-agent` 二进制。
+  3. `kdk-hub` 与 `mac-m5` 存在测试残留角色 `fair_queue_test/priority_worker`（代码污染源头已通过 BUG-010 根治，宿主机残留目录需运维以本机权限执行 `rm -rf ~/.kestreldock/roles/fair_queue_test` 清理）；`kdk-hub` 主目录下仍存在停留在初始提交 `65741cc` 的废弃克隆 `/home/ubuntu/dailyworks/KestrelDock`。
+- **建议方案**：推进 `gcp-us`/`tokyo-vps` 升至 `v0.9.6`，推进 `mac-m5` 托管化改造（P26.8）并接入 `fleet-rollout-scheduler.ts`（P26.7），按需在 Linux 节点补齐 `pi` 依赖并清理残留角色与废弃目录。
+
+---
+
+### BUG-010：`tests/integration/web.test.ts` 未隔离 `userRolesDir` 导致污染宿主机 `~/.kestreldock/roles/`（P1 · Fixed）
+
+- **发现位置**：`tests/integration/web.test.ts:18-30, 43, 99, 968`
+- **现象与复现**：直接运行 `node --test dist/tests/integration/web.test.js`（绕过 `scripts/run-tests.mjs` 环境变量包装）时，用例向 `/api/groups` 与 `/api/roles` 发起 `POST/PUT` 创建 `fair_queue_test/priority_worker`，文件被直接写入真实宿主机 `~/.kestreldock/roles/fair_queue_test/`。
+- **根因**：全库排查所有调用角色写接口的测试后，仅 `web.test.ts` 在 `config.paths` 中覆盖了 `userDataDir: tmpDir` 却遗漏了 `userRolesDir`，且未在 `beforeEach`/`afterEach` 中隔离 `KESTRELDOCK_USER_ROLES_DIR` 等配置环境变量。
+- **修复方案**：在 `tests/integration/web.test.ts` 的 `beforeEach`/`afterEach` 中保存、覆写并还原 `KESTRELDOCK_USER_ROLES_DIR`、`KESTRELDOCK_AGENTS_FILE`、`KESTRELDOCK_MCP_SERVERS_FILE`、`KESTRELDOCK_BACKENDS_FILE`，并在全部 3 处 `config.paths` 显式注入 `userRolesDir: path.join(tmpDir, 'roles')`。
+- **验证证据**：全量 `npm test` 与 `npm run test:security` 通过，隔离目录随 `afterEach` 完整清理。
 
 ---
 
@@ -138,4 +152,5 @@
 | :--- | :--- | :--- | :--- |
 | 2026-12-25 | `main@e19da1e`（修复前基线） | `npm run typecheck` + `npm test` + `npm run deploy:test` | `typecheck` 通过；`deploy:test` 71/71 通过；`npm test` 捕获 `installer.test.js` 1 项失败（BUG-001）；仓库根残留 19 个临时目录（BUG-002） |
 | 2026-12-25 | `fix/p0-review-bugs`（初次全量回归） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计 | `typecheck` 通过；`npm test` 926/935 通过（3 fail 暴露 BUG-006 Linux `AF_UNIX` 108B 截断，6 platform-skipped）；`deploy:test` 71/71 通过；`leaked_temp_dirs = 0` |
-| 2026-12-25 | `fix/p0-review-bugs`（最终全绿验证） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计（`run_my2ec600_5371eb23`，255.0s） | `typecheck` 通过；`npm test` 154 个测试文件 **929 pass / 0 fail / 6 skipped**（含 `scripts/run-tests.test.mjs` 14/14 与 `p0-review-hardening.test.ts` 3/3）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0` |
+| 2026-12-25 | `fix/p0-review-bugs`（`a8bd03e` 最终全绿验证） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计（`run_my2ec600_5371eb23`，255.0s） | `typecheck` 通过；`npm test` 154 个测试文件 **929 pass / 0 fail / 6 skipped**（含 `scripts/run-tests.test.mjs` 14/14 与 `p0-review-hardening.test.ts` 3/3）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0` |
+| 2026-12-25 | `fix/p1-review-hardening`（并发全量 + 安全回归验证） | `npm run typecheck` (18.5s) + `npm test` (148.4s, `jobs=2`) + `npm run test:security` (130.2s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2etxj5_aab1963d`，总计 300.0s） | `typecheck` 通过；`npm test` 154 文件 **931 pass / 0 fail / 6 skipped**；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**（含 `p0-review-hardening.test.js`）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0`；同口径提速 **33.5%**（255.0s → 169.7s） |

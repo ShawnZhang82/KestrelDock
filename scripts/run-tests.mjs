@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn as spawnChild, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -121,6 +122,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/worker-inference-modes.test.js',
   'unit/release-download-grant.test.js',
   'integration/hub-release-cache.test.js',
+  'unit/p0-review-hardening.test.js',
 ]);
 
 /**
@@ -260,17 +262,197 @@ export function runTestFiles(
   return failed > 0 ? 1 : 0;
 }
 
+export const DEFAULT_MAX_AUTO_JOBS = 4;
+export const MAX_TEST_JOBS = 16;
+
+export function getDefaultJobs() {
+  const cpus =
+    typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  return Math.max(1, Math.min(cpus || 1, DEFAULT_MAX_AUTO_JOBS));
+}
+
+function parsePositiveJobsValue(raw, sourceLabel) {
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${sourceLabel} value '${raw}': expected integer between 1 and ${MAX_TEST_JOBS}`);
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (parsed < 1 || parsed > MAX_TEST_JOBS) {
+    throw new Error(`Invalid ${sourceLabel} value '${raw}': expected integer between 1 and ${MAX_TEST_JOBS}`);
+  }
+  return parsed;
+}
+
+/**
+ * Parse file-level test concurrency from CLI args (--jobs=N, --jobs N, -j N, -jN)
+ * or KDK_TEST_JOBS env var. Defaults to min(availableParallelism, 4).
+ */
+export function parseJobsOption(
+  argv = process.argv.slice(2),
+  env = process.env,
+  defaultJobs = getDefaultJobs(),
+) {
+  let cliValue;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--jobs' || arg === '-j') {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('-')) {
+        throw new Error(`Missing value after ${arg}`);
+      }
+      cliValue = next;
+      i += 1;
+    } else if (arg.startsWith('--jobs=')) {
+      cliValue = arg.slice('--jobs='.length);
+    } else if (/^-j.+$/.test(arg)) {
+      cliValue = arg.slice(2);
+    }
+  }
+  if (cliValue !== undefined) {
+    return parsePositiveJobsValue(cliValue, '--jobs');
+  }
+  if (env?.KDK_TEST_JOBS !== undefined && String(env.KDK_TEST_JOBS).trim() !== '') {
+    return parsePositiveJobsValue(env.KDK_TEST_JOBS, 'KDK_TEST_JOBS');
+  }
+  return defaultJobs;
+}
+
+/**
+ * Run test files concurrently across up to `jobs` isolated worker processes.
+ * Each file receives its own `.kestreldock-test-env-XXXXXX` config + TMPDIR root
+ * and runs internally with `--test-concurrency=1`. Stdout/stderr per file are
+ * buffered and flushed atomically on completion to keep TAP output intact.
+ */
+export async function runTestFilesConcurrent(
+  testFiles,
+  {
+    jobs = getDefaultJobs(),
+    baseEnv = process.env,
+    safeTmpBase = fs.realpathSync(process.cwd()),
+    spawnAsync = spawnChild,
+    cleanup = cleanupFileEnv,
+    writeStdout = (chunk) => process.stdout.write(chunk),
+    writeStderr = (chunk) => process.stderr.write(chunk),
+  } = {},
+) {
+  if (testFiles.length === 0) return 0;
+  const concurrency = Math.max(1, Math.min(jobs, testFiles.length));
+  let nextIndex = 0;
+  let failed = 0;
+  const activeRoots = new Set();
+  const activeChildren = new Set();
+
+  const handleAbortSignal = (signal) => {
+    for (const child of activeChildren) {
+      try {
+        child.kill?.('SIGTERM');
+      } catch {
+        // Best-effort child termination
+      }
+    }
+    for (const root of activeRoots) {
+      try {
+        cleanup(root);
+      } catch {
+        // Best-effort cleanup on abort signal
+      }
+    }
+    activeRoots.clear();
+    process.exitCode = signal === 'SIGINT' ? 130 : 143;
+    process.exit();
+  };
+  process.once('SIGINT', handleAbortSignal);
+  process.once('SIGTERM', handleAbortSignal);
+
+  async function runOne(file) {
+    const { root, env } = createFileEnv(safeTmpBase);
+    activeRoots.add(root);
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    try {
+      const result = await new Promise((resolve) => {
+        let child;
+        try {
+          child = spawnAsync(process.execPath, ['--test', '--test-concurrency=1', file], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...baseEnv, ...env },
+          });
+        } catch (err) {
+          resolve({ thrown: err });
+          return;
+        }
+        activeChildren.add(child);
+        let settled = false;
+        const finish = (outcome) => {
+          if (settled) return;
+          settled = true;
+          activeChildren.delete(child);
+          resolve(outcome);
+        };
+        child.stdout?.on('data', (chunk) => stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))));
+        child.stderr?.on('data', (chunk) => stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))));
+        child.once('error', (err) => finish({ error: err }));
+        child.once('close', (code) => finish({ status: code }));
+      });
+
+      if (stdoutChunks.length > 0) writeStdout(Buffer.concat(stdoutChunks).toString('utf8'));
+      if (stderrChunks.length > 0) writeStderr(Buffer.concat(stderrChunks).toString('utf8'));
+
+      if (result.thrown) {
+        console.error(`[runner] unexpected error for ${file}: ${result.thrown?.message ?? result.thrown}`);
+        failed += 1;
+      } else if (result.error) {
+        console.error(`[runner] spawn error for ${file}: ${result.error.message ?? result.error}`);
+        failed += 1;
+      } else if ((result.status ?? 1) !== 0) {
+        failed += 1;
+      }
+    } finally {
+      activeRoots.delete(root);
+      try {
+        cleanup(root);
+      } catch (err) {
+        console.error(`[runner] cleanup error for ${file}: ${err?.message ?? err}`);
+        failed += 1;
+      }
+    }
+  }
+
+  try {
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (true) {
+        const index = nextIndex;
+        if (index >= testFiles.length) return;
+        nextIndex += 1;
+        await runOne(testFiles[index]);
+      }
+    });
+    await Promise.all(workers);
+  } finally {
+    process.off('SIGINT', handleAbortSignal);
+    process.off('SIGTERM', handleAbortSignal);
+  }
+  return failed > 0 ? 1 : 0;
+}
+
 const isMain =
   process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
   try {
-    const securityMode = process.argv.includes('--security');
+    const argv = process.argv.slice(2);
+    const securityMode = argv.includes('--security');
+    const jobs = parseJobsOption(argv, process.env);
     const testFiles = selectTestFiles({ securityMode });
     if (securityMode) {
       console.log(`[security] Running ${testFiles.length} allowlisted security regression files`);
     }
-    process.exitCode = runTestFiles(testFiles);
+    if (jobs <= 1) {
+      process.exitCode = runTestFiles(testFiles);
+    } else {
+      console.log(`[runner] Running ${testFiles.length} test files with jobs=${jobs}`);
+      process.exitCode = await runTestFilesConcurrent(testFiles, { jobs });
+    }
   } catch (err) {
     console.error(`[runner] ${err?.message ?? err}`);
     process.exitCode = 1;

@@ -17,9 +17,23 @@ describe('Phase 2: Local Web observability dashboard', () => {
   let tmpDir: string;
   let dispatcher: KestrelDockDispatcher | null = null;
   let web: KestrelDockWebServer | null = null;
+  const savedEnv: Record<string, string | undefined> = {};
+  const ISOLATED_ENV_KEYS = [
+    'KESTRELDOCK_USER_ROLES_DIR',
+    'KESTRELDOCK_AGENTS_FILE',
+    'KESTRELDOCK_MCP_SERVERS_FILE',
+    'KESTRELDOCK_BACKENDS_FILE',
+  ] as const;
 
   beforeEach(async () => {
     tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kestreldock-web-'));
+    for (const key of ISOLATED_ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+    }
+    process.env['KESTRELDOCK_USER_ROLES_DIR'] = path.join(tmpDir, 'roles');
+    process.env['KESTRELDOCK_AGENTS_FILE'] = path.join(tmpDir, 'agents.yaml');
+    process.env['KESTRELDOCK_MCP_SERVERS_FILE'] = path.join(tmpDir, 'mcp_servers.yaml');
+    process.env['KESTRELDOCK_BACKENDS_FILE'] = path.join(tmpDir, 'backends.yaml');
   });
 
   afterEach(async () => {
@@ -27,7 +41,11 @@ describe('Phase 2: Local Web observability dashboard', () => {
     web = null;
     dispatcher?.shutdown();
     dispatcher = null;
-    await fsp.rm(tmpDir, { recursive: true, force: true });
+    for (const key of ISOLATED_ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    await fsp.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   it('refuses binding to non-loopback host without allowRemote', () => {
@@ -41,6 +59,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
           paths: {
             ...baseCfg.paths,
             userDataDir: tmpDir,
+            userRolesDir: path.join(tmpDir, 'roles'),
             runsDir: path.join(tmpDir, 'runs'),
             outputsDir: path.join(tmpDir, 'outputs'),
             conversationsDir: path.join(tmpDir, 'conversations'),
@@ -97,6 +116,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
           paths: {
             ...baseCfg.paths,
             userDataDir: tmpDir,
+            userRolesDir: path.join(tmpDir, 'roles'),
             runsDir: path.join(tmpDir, 'runs'),
             outputsDir: path.join(tmpDir, 'outputs'),
             conversationsDir: path.join(tmpDir, 'conversations'),
@@ -966,6 +986,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
           paths: {
             ...baseCfg.paths,
             userDataDir: tmpDir,
+            userRolesDir: path.join(tmpDir, 'roles'),
             runsDir: path.join(tmpDir, 'runs'),
             outputsDir: path.join(tmpDir, 'outputs'),
             conversationsDir: path.join(tmpDir, 'conversations'),
