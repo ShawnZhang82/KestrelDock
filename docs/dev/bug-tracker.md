@@ -118,10 +118,11 @@
   - `dispatcher/core/state-store.ts`（4,588 行）
   - `dispatcher/web/server.ts`（3,945 行）
   - `scripts/run-tests.mjs`（153 个编译测试文件全串行执行，2 核 VPS 约耗时 4+ 分钟）
-- **当前进展（`fix/p1-review-hardening` 已落地部分）**：
+- **当前进展（`fix/p1-review-hardening` + `refactor/web-server-modularization` 已落地部分）**：
   1. **测试并发提速与安全门禁扩充**：在 `scripts/run-tests.mjs` 实现 `parseJobsOption()`（支持 `--jobs=N` / `-j N` / `KDK_TEST_JOBS=N`，默认 `min(availableParallelism, 4)`，1–16 范围 fail-closed 校验）与 `runTestFilesConcurrent()`（文件级并发 + 独立 `TMPDIR` 隔离 + 按文件原子缓冲 stdout/stderr 防 TAP 交错 + `SIGINT`/`SIGTERM` 全子进程终止与临时目录清理）；同时将 `unit/p0-review-hardening.test.js` 纳入 `SECURITY_TEST_FILES` 白名单并补充 `scripts/run-tests.test.mjs` 单测。在 2 核 `kdk-hub` 上同口径全量耗时由 **255.0s** 降至 **169.7s**（提速约 **33.5%**）。
   2. **前端静默吞错治理**：逐一审计 `dispatcher/web/ui.ts` 全部 12 处空 `catch {}`，保留 9 处合理的 `localStorage` / `history.replaceState` 兜底，将 3 处业务错误路径（`task_event` SSE、`snapshot` SSE、`fetchFleetContext`）改为显式 `console.warn('[kdk-dashboard] ...', err)`。
-- **待后续专项推进**：将 `ui.ts`、`web/server.ts`、`state-store.ts`、`dispatcher.ts` 按领域边界逐步拆分为模块化视图、路由与 Repository。
+  3. **`dispatcher/web/server.ts` 模块化 Phase 1**：抽离 `dispatcher/web/http.ts`、`dispatcher/web/auth.ts`（`DashboardAuthManager` + Cookie/CSRF/反代 `Secure`/Tenant 纯函数）、`dispatcher/web/sse.ts`（`SseStreamManager`）及首批 4 个领域路由模块（`routes/system-fleet.ts`、`routes/gateway-projects-sessions.ts`、`routes/nodes.ts`、`routes/tasks-traces.ts`），`server.ts` 从 **3,968 行降至 2,475 行（-37.6%）**，并新增 `tests/unit/web-auth-and-http.test.ts`（7 个单元测试）。
+- **待后续专项推进**：完成 `web/server.ts` Phase 2（拆出 `observability` / `workflows` / `agents` / `roles-workers`），以及 `ui.ts`、`state-store.ts`、`dispatcher.ts` 模块化拆分。
 
 ---
 
@@ -153,4 +154,5 @@
 | 2026-12-25 | `main@e19da1e`（修复前基线） | `npm run typecheck` + `npm test` + `npm run deploy:test` | `typecheck` 通过；`deploy:test` 71/71 通过；`npm test` 捕获 `installer.test.js` 1 项失败（BUG-001）；仓库根残留 19 个临时目录（BUG-002） |
 | 2026-12-25 | `fix/p0-review-bugs`（初次全量回归） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计 | `typecheck` 通过；`npm test` 926/935 通过（3 fail 暴露 BUG-006 Linux `AF_UNIX` 108B 截断，6 platform-skipped）；`deploy:test` 71/71 通过；`leaked_temp_dirs = 0` |
 | 2026-12-25 | `fix/p0-review-bugs`（`a8bd03e` 最终全绿验证） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计（`run_my2ec600_5371eb23`，255.0s） | `typecheck` 通过；`npm test` 154 个测试文件 **929 pass / 0 fail / 6 skipped**（含 `scripts/run-tests.test.mjs` 14/14 与 `p0-review-hardening.test.ts` 3/3）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0` |
-| 2026-12-25 | `fix/p1-review-hardening`（并发全量 + 安全回归验证） | `npm run typecheck` (18.5s) + `npm test` (148.4s, `jobs=2`) + `npm run test:security` (130.2s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2etxj5_aab1963d`，总计 300.0s） | `typecheck` 通过；`npm test` 154 文件 **931 pass / 0 fail / 6 skipped**；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**（含 `p0-review-hardening.test.js`）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0`；同口径提速 **33.5%**（255.0s → 169.7s） |
+| 2026-12-25 | `fix/p1-review-hardening`（`c50edfa` 并发全量 + 安全回归验证） | `npm run typecheck` (18.5s) + `npm test` (148.4s, `jobs=2`) + `npm run test:security` (130.2s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2etxj5_aab1963d`，总计 300.0s） | `typecheck` 通过；`npm test` 154 文件 **931 pass / 0 fail / 6 skipped**；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**（含 `p0-review-hardening.test.js`）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0`；同口径提速 **33.5%**（255.0s → 169.7s） |
+| 2026-12-25 | `refactor/web-server-modularization`（`web/server.ts` Phase 1 拆分验证） | `npm run typecheck` (17.1s) + `npm test` (142.7s, `jobs=2`) + `npm run test:security` (129.6s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2fe1tw_33145d0d`，总计 292.2s） | `typecheck` 通过；`npm test` 155 文件 **938 pass / 0 fail / 6 skipped**（含新增 `web-auth-and-http.test.ts` 7/7）；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0` |

@@ -1,0 +1,254 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { TaskStatus } from '../../core/types.js';
+import { HttpRequestError, readJsonBody, sendJson, type WebRouteContext } from '../http.js';
+
+export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boolean> {
+  const { req, res, method, url, pathname, apiPrincipal, dispatcher, auth, sse } = ctx;
+
+  // /api/traces/:traceId/timeline — parent/child run metadata + event page.
+  const traceTimelineMatch = pathname.match(/^\/api\/traces\/([^/]+)\/timeline$/);
+  if (method === 'GET' && traceTimelineMatch?.[1]) {
+    const traceId = decodeURIComponent(traceTimelineMatch[1]);
+    const limit = Number(url.searchParams.get('limit') ?? '100');
+    const afterId = Number(url.searchParams.get('after_id') ?? '0');
+    const cursor = url.searchParams.get('cursor') ?? undefined;
+    try {
+      sendJson(res, 200, await dispatcher.getTraceTimeline(traceId, limit, afterId, cursor));
+    } catch (error) {
+      sendJson(res, 400, { error: { code: 'invalid_trace_id', message: error instanceof Error ? error.message : 'Invalid trace ID' } });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/tasks') {
+    const role = url.searchParams.get('role') ?? undefined;
+    const status = (url.searchParams.get('status') as TaskStatus | null) ?? undefined;
+    const batchId = url.searchParams.get('batch_id') ?? undefined;
+    const limitRaw = url.searchParams.get('limit');
+    const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 50;
+    const tasks = dispatcher.listTasks({
+      role: role || undefined,
+      status: status || undefined,
+      batchId: batchId || undefined,
+      tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+      limit: Number.isFinite(limit) ? limit : 50,
+    });
+    sendJson(res, 200, { tasks });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/stream') {
+    sse.handleGlobalSse(req, res);
+    return true;
+  }
+
+  // /api/tasks/:runId/stream
+  const streamMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/stream$/);
+  if (method === 'GET' && streamMatch?.[1]) {
+    const runId = decodeURIComponent(streamMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    sse.handleTaskStreamSse(req, res, runId);
+    return true;
+  }
+
+  // /api/tasks/:runId/events (append-only, cursor-paginated audit trail)
+  const auditEventsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/events$/);
+  if (method === 'GET' && auditEventsMatch?.[1]) {
+    const runId = decodeURIComponent(auditEventsMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const limit = Number(url.searchParams.get('limit') ?? '100');
+    const afterId = Number(url.searchParams.get('after_id') ?? '0');
+    const page = await dispatcher.getTaskEvents(runId, limit, afterId);
+    if (!page) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    sendJson(res, 200, page);
+    return true;
+  }
+
+  // /api/tasks/:runId/cancel
+  const cancelMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
+  if (method === 'POST' && cancelMatch?.[1]) {
+    const runId = decodeURIComponent(cancelMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const updated = await dispatcher.cancelTask(runId);
+    if (!updated) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    sendJson(res, 200, { task: updated });
+    return true;
+  }
+
+  // /api/tasks/:runId/diff
+  const diffMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/diff$/);
+  if (method === 'GET' && diffMatch?.[1]) {
+    const runId = decodeURIComponent(diffMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    try {
+      const preview = await dispatcher.getPatchPreview(runId);
+      sendJson(res, 200, preview);
+    } catch (err) {
+      sendJson(res, 404, {
+        error: { code: 'not_found', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  // /api/tasks/:runId/review
+  const reviewMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/review$/);
+  if (method === 'POST' && reviewMatch?.[1]) {
+    const runId = decodeURIComponent(reviewMatch[1]);
+    try {
+      const reviewTask = await dispatcher.requestReviewForWriter(runId);
+      sendJson(res, 200, { review_task: reviewTask });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: {
+          code: 'review_failed',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
+    return true;
+  }
+
+  // /api/tasks/:runId/approve
+  const approveMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/approve$/);
+  if (method === 'POST' && approveMatch?.[1]) {
+    const runId = decodeURIComponent(approveMatch[1]);
+    const body = await readJsonBody(req);
+    const note = typeof body['note'] === 'string' ? body['note'] : undefined;
+    try {
+      const resData = await dispatcher.approveAndMerge(runId, { note });
+      sendJson(res, 200, resData);
+    } catch (err) {
+      sendJson(res, 400, {
+        error: {
+          code: 'approval_failed',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
+    return true;
+  }
+
+  // /api/tasks/:runId/reject
+  const rejectMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/reject$/);
+  if (method === 'POST' && rejectMatch?.[1]) {
+    const runId = decodeURIComponent(rejectMatch[1]);
+    const body = await readJsonBody(req);
+    const note = typeof body['note'] === 'string' ? body['note'] : undefined;
+    try {
+      const task = await dispatcher.rejectPatch(runId, { note });
+      sendJson(res, 200, { task });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: {
+          code: 'rejection_failed',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
+    return true;
+  }
+
+  // /api/tasks/:runId/artifacts/:name/download (raw binary download for .docx/.xlsx/.pptx/.png)
+  const artDlMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)\/download$/);
+  if (method === 'GET' && artDlMatch?.[1] && artDlMatch[2]) {
+    const runId = decodeURIComponent(artDlMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const name = path.basename(decodeURIComponent(artDlMatch[2]));
+    const runDir = path.resolve(dispatcher.stateStore.getRunDir(runId));
+    const target = path.resolve(runDir, 'artifacts', name);
+    if (!target.startsWith(runDir + path.sep) || !fs.existsSync(target)) {
+      sendJson(res, 404, { error: { code: 'artifact_not_found', message: `Artifact not found: ${name}` } });
+      return true;
+    }
+    const ext = path.extname(name).toLowerCase();
+    const mimeByExt: Record<string, string> = {
+      '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.md': 'text/markdown; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.diff': 'text/plain; charset=utf-8',
+    };
+    const mime = mimeByExt[ext] ?? 'application/octet-stream';
+    const isInline = url.searchParams.get('inline') === '1' && mime.startsWith('image/');
+    const data = fs.readFileSync(target);
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': String(data.byteLength),
+      'Cache-Control': 'no-store',
+      ...(isInline
+        ? {}
+        : { 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"` }),
+    });
+    res.end(data);
+    return true;
+  }
+
+  // /api/tasks/:runId/artifacts/:name
+  const artMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)$/);
+  if (method === 'GET' && artMatch?.[1] && artMatch[2]) {
+    const runId = decodeURIComponent(artMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const name = decodeURIComponent(artMatch[2]);
+    const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10) || 0;
+    const maxBytes = Number.parseInt(url.searchParams.get('max_bytes') ?? '65536', 10) || 65536;
+    try {
+      const chunk = await dispatcher.getArtifact(runId, name, offset, maxBytes);
+      sendJson(res, 200, chunk);
+    } catch (err) {
+      sendJson(res, 404, {
+        error: {
+          code: 'artifact_not_found',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      });
+    }
+    return true;
+  }
+
+  // /api/tasks/:runId
+  const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
+  if (method === 'GET' && taskMatch?.[1]) {
+    const runId = decodeURIComponent(taskMatch[1]);
+    const task = auth.getAuthorizedTask(runId, apiPrincipal);
+    if (!task) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const events = dispatcher.stateStore.getEvents(runId, 200);
+    sendJson(res, 200, { task, events });
+    return true;
+  }
+
+  return false;
+}
