@@ -25,7 +25,8 @@ export function renderWorkersViewMarkup(): string {
           <div class="detail-body" id="workerEditorBody">
             <div class="empty">Select a worker on the left, click a quick preset, or click "+ Worker".</div>
           </div>
-        </section>`;
+        </section>
+      </main>`;
 }
 
 export function renderWorkersClientScript(): string {

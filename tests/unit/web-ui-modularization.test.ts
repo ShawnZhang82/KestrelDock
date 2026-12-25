@@ -2,15 +2,22 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { renderDashboardHtml } from '../../dispatcher/web/ui.js';
+import { renderBaseStyles } from '../../dispatcher/web/ui/base-styles.js';
+import { renderI18nDictionaryScript } from '../../dispatcher/web/ui/i18n.js';
+import { renderAgentsClientScript, renderAgentsViewMarkup } from '../../dispatcher/web/ui/views/agents.js';
 import { renderBackendsClientScript, renderBackendsViewMarkup } from '../../dispatcher/web/ui/views/backends.js';
+import { renderIncidentsClientScript, renderIncidentsViewMarkup } from '../../dispatcher/web/ui/views/incidents.js';
 import { renderMcpClientScript, renderMcpViewMarkup } from '../../dispatcher/web/ui/views/mcp.js';
+import { renderMetricsClientScript, renderMetricsViewMarkup } from '../../dispatcher/web/ui/views/metrics.js';
+import { renderNodesClientScript, renderNodesViewMarkup } from '../../dispatcher/web/ui/views/nodes.js';
 import { renderProjectsClientScript, renderProjectsViewMarkup } from '../../dispatcher/web/ui/views/projects.js';
 import { renderRolesClientScript, renderRolesViewMarkup } from '../../dispatcher/web/ui/views/roles.js';
 import { renderStorageClientScript, renderStorageViewMarkup } from '../../dispatcher/web/ui/views/storage.js';
+import { renderTasksClientScript, renderTasksViewMarkup } from '../../dispatcher/web/ui/views/tasks.js';
 import { renderWorkersClientScript, renderWorkersViewMarkup } from '../../dispatcher/web/ui/views/workers.js';
 
-describe('dispatcher/web/ui modular views (Batch 1)', () => {
-  it('exposes valid markup and client scripts for all extracted Batch 1 views', () => {
+describe('dispatcher/web/ui modular shell, views, styles, and i18n (Batch 1-3)', () => {
+  it('exposes balanced <main> markup and client scripts for all 11 extracted views', () => {
     const cases: Array<{
       name: string;
       markup: string;
@@ -19,11 +26,25 @@ describe('dispatcher/web/ui modular views (Batch 1)', () => {
       expectedFn: string;
     }> = [
       {
+        name: 'tasks',
+        markup: renderTasksViewMarkup(),
+        script: renderTasksClientScript(),
+        expectedId: 'id="tasksView"',
+        expectedFn: 'function renderTaskList()',
+      },
+      {
         name: 'projects',
         markup: renderProjectsViewMarkup(),
         script: renderProjectsClientScript(),
         expectedId: 'id="projectsView"',
         expectedFn: 'async function fetchProjects()',
+      },
+      {
+        name: 'nodes',
+        markup: renderNodesViewMarkup(),
+        script: renderNodesClientScript(),
+        expectedId: 'id="nodesView"',
+        expectedFn: 'function renderNodesDetail()',
       },
       {
         name: 'roles',
@@ -60,17 +81,60 @@ describe('dispatcher/web/ui modular views (Batch 1)', () => {
         expectedId: 'id="storageView"',
         expectedFn: 'async function fetchStorage()',
       },
+      {
+        name: 'metrics',
+        markup: renderMetricsViewMarkup(),
+        script: renderMetricsClientScript(),
+        expectedId: 'id="metricsView"',
+        expectedFn: 'async function fetchMetrics()',
+      },
+      {
+        name: 'incidents',
+        markup: renderIncidentsViewMarkup(),
+        script: renderIncidentsClientScript(),
+        expectedId: 'id="incidentsView"',
+        expectedFn: 'async function fetchIncidents(reset)',
+      },
+      {
+        name: 'agents',
+        markup: renderAgentsViewMarkup(),
+        script: renderAgentsClientScript(),
+        expectedId: 'id="agentsView"',
+        expectedFn: 'function renderAgentsView()',
+      },
     ];
 
     for (const c of cases) {
-      assert.ok(c.markup.includes(c.expectedId), `${c.name} markup must contain ${c.expectedId}`);
+      const trimmed = c.markup.trim();
+      assert.ok(trimmed.startsWith('<main '), `${c.name} markup must start with <main>`);
+      assert.ok(trimmed.endsWith('</main>'), `${c.name} markup must end with </main>`);
+      assert.ok(trimmed.includes(c.expectedId), `${c.name} markup must contain ${c.expectedId}`);
       assert.ok(c.script.includes(c.expectedFn), `${c.name} script must contain ${c.expectedFn}`);
     }
   });
 
-  it('renders complete Dashboard HTML with syntactically valid inline JavaScript', () => {
+  it('exports valid base styles and bilingual I18N dictionary script', () => {
+    const css = renderBaseStyles();
+    assert.ok(css.includes(':root {'));
+    assert.ok(css.includes('--rail-bg:'));
+
+    const i18nJs = renderI18nDictionaryScript();
+    const sandbox: Record<string, unknown> = {};
+    assert.doesNotThrow(() => new vm.Script(`${i18nJs}\nthis.__I18N = I18N;`).runInNewContext(sandbox));
+    const dict = sandbox['__I18N'] as { en?: Record<string, unknown>; zh?: Record<string, unknown> };
+    assert.ok(dict && dict.en && dict.zh, 'I18N must define both en and zh dictionaries');
+    assert.ok(Object.keys(dict.en).length > 100);
+    assert.ok(Object.keys(dict.zh).length > 100);
+  });
+
+  it('renders complete Dashboard HTML with balanced <main> tags and syntactically valid inline JavaScript', () => {
     const html = renderDashboardHtml();
     assert.ok(html.startsWith('<!DOCTYPE html>'));
+
+    const openMainCount = (html.match(/<main\b/g) ?? []).length;
+    const closeMainCount = (html.match(/<\/main>/g) ?? []).length;
+    assert.equal(openMainCount, closeMainCount, 'Dashboard HTML must have balanced <main> / </main> tags');
+    assert.equal(openMainCount, 13, 'Dashboard HTML must render all 13 view containers');
 
     for (const viewId of [
       'id="tasksView"',

@@ -19,7 +19,8 @@ export function renderStorageViewMarkup(): string {
           <div class="detail-body" id="storageBody">
             <div class="empty">Loading storage status...</div>
           </div>
-        </section>`;
+        </section>
+      </main>`;
 }
 
 export function renderStorageClientScript(): string {

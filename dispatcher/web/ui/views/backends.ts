@@ -26,7 +26,8 @@ export function renderBackendsViewMarkup(): string {
           <div class="detail-body" id="backendEditorBody">
             <div class="empty">Select a backend on the left, pick a preset, or configure Capability Bindings &amp; Cloud Role Policy.</div>
           </div>
-        </section>`;
+        </section>
+      </main>`;
 }
 
 export function renderBackendsClientScript(): string {
