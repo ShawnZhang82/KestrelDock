@@ -197,6 +197,7 @@ test('workflow-referenced artifacts are skipped and remain downloadable', async 
   createSession();
   addTask('run_1');
   await addArtifact('run_1');
+  stateStore.transitionStatus('run_1', 'succeeded', { artifacts: [] });
   const now = new Date().toISOString();
   stateStore.putWorkflowArtifact({
     schemaVersion: 1,
@@ -315,4 +316,93 @@ test('database failure restores moved files and rethrows session_changed', async
     error instanceof SessionDeletionError && error.code === 'session_changed');
   assert.ok(stateStore.getSession('sess_test', 'tenant-a'));
   assert.equal(await fsp.readFile(path.join(stateStore.getRunDir('run_1'), 'request.json'), 'utf8'), '{}');
+});
+
+
+test('a task reactivated during quarantine aborts the transaction and restores files', async () => {
+  createSession();
+  addTask('run_reactivated');
+  const original = lifecycleManager.quarantineSessionFiles.bind(lifecycleManager);
+  service = new SessionDeletionService({
+    config,
+    stateStore,
+    localNodeId: 'node-local',
+    lifecycleManager: {
+      quarantineSessionFiles: async (sessionId, files) => {
+        const result = await original(sessionId, files);
+        stateStore.transitionStatus('run_reactivated', 'retry_wait');
+        return result;
+      },
+      restore: lifecycleManager.restore.bind(lifecycleManager),
+      recordSessionDeletion: lifecycleManager.recordSessionDeletion.bind(lifecycleManager),
+    },
+  });
+
+  await assert.rejects(service.delete('sess_test', 'all', 'tenant-a'), (error: unknown) =>
+    error instanceof SessionDeletionError && error.code === 'session_changed');
+  assert.ok(stateStore.getSession('sess_test', 'tenant-a'));
+  assert.equal(stateStore.getTask('run_reactivated')?.status, 'retry_wait');
+  assert.equal(await fsp.readFile(path.join(stateStore.getRunDir('run_reactivated'), 'request.json'), 'utf8'), '{}');
+});
+
+test('session_changed preserves the recovery job and reports partial restore honestly', async () => {
+  createSession();
+  addTask('run_restore_partial');
+  const original = lifecycleManager.quarantineSessionFiles.bind(lifecycleManager);
+  let jobId = '';
+  stateStore.deleteSessionOwnedData = () => { throw new Error('session_changed'); };
+  service = new SessionDeletionService({
+    config,
+    stateStore,
+    localNodeId: 'node-local',
+    lifecycleManager: {
+      quarantineSessionFiles: async (sessionId, files) => {
+        const result = await original(sessionId, files);
+        jobId = result.jobId!;
+        return result;
+      },
+      restore: async (id) => ({ jobId: id, restoredCount: 0, failures: [{ path: 'request.json', error: 'target exists' }] }),
+      recordSessionDeletion: lifecycleManager.recordSessionDeletion.bind(lifecycleManager),
+    },
+  });
+
+  await assert.rejects(service.delete('sess_test', 'all', 'tenant-a'), (error: unknown) => {
+    assert.ok(error instanceof SessionDeletionError);
+    assert.equal(error.code, 'session_changed');
+    assert.equal(error.jobId, jobId);
+    assert.match(error.message, /manual recovery|restore failed|requires recovery/i);
+    assert.doesNotMatch(error.message, /files were restored/i);
+    return true;
+  });
+  assert.equal(fs.existsSync(path.join(stateStore.getRunDir('run_restore_partial'), 'request.json')), false);
+});
+
+test('session_changed preserves the recovery job when restore throws', async () => {
+  createSession();
+  addTask('run_restore_throw');
+  const original = lifecycleManager.quarantineSessionFiles.bind(lifecycleManager);
+  let jobId = '';
+  stateStore.deleteSessionOwnedData = () => { throw new Error('session_changed'); };
+  service = new SessionDeletionService({
+    config,
+    stateStore,
+    localNodeId: 'node-local',
+    lifecycleManager: {
+      quarantineSessionFiles: async (sessionId, files) => {
+        const result = await original(sessionId, files);
+        jobId = result.jobId!;
+        return result;
+      },
+      restore: async () => { throw new Error('restore unavailable'); },
+      recordSessionDeletion: lifecycleManager.recordSessionDeletion.bind(lifecycleManager),
+    },
+  });
+
+  await assert.rejects(service.delete('sess_test', 'all', 'tenant-a'), (error: unknown) => {
+    assert.ok(error instanceof SessionDeletionError);
+    assert.equal(error.code, 'session_changed');
+    assert.equal(error.jobId, jobId);
+    assert.match(error.message, /manual recovery|restore failed|requires recovery/i);
+    return true;
+  });
 });

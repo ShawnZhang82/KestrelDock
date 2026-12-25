@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { redactSensitiveText } from '../secret-hygiene.js';
-import type { TaskRecord } from '../types.js';
+import { TERMINAL_TASK_STATUSES, type TaskRecord } from '../types.js';
 import { mapTaskRow, type RawTaskRow } from './sqlite-helpers.js';
 
 export interface SessionRecord {
@@ -303,6 +303,9 @@ export class SessionRepository {
       const currentRunIds = tasks.map((task) => task.runId).sort();
       const expected = [...expectedRunIds].sort();
       if (currentRunIds.length !== expected.length || currentRunIds.some((runId, index) => runId !== expected[index])) {
+        throw new Error('session_changed');
+      }
+      if (tasks.some((task) => !TERMINAL_TASK_STATUSES.has(task.status) || task.approvalStatus === 'pending_approval')) {
         throw new Error('session_changed');
       }
 

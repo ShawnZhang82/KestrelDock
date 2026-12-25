@@ -36,7 +36,7 @@ export interface SessionDeletionResult {
 
 export class SessionDeletionError extends Error {
   constructor(
-    public readonly code: 'session_not_found' | 'session_has_blockers' | 'session_changed' | 'quarantine_failed',
+    public readonly code: 'session_not_found' | 'session_has_blockers' | 'session_changed' | 'quarantine_failed' | 'deletion_failed',
     message: string,
     public readonly jobId?: string,
   ) {
@@ -101,10 +101,12 @@ export class SessionDeletionService {
       throw new SessionDeletionError('quarantine_failed', error instanceof Error ? error.message : String(error));
     }
     if (quarantined.failures.length > 0) {
-      if (quarantined.jobId && quarantined.movedCount > 0) {
-        await this.lifecycleManager.restore(quarantined.jobId);
-      }
-      throw new SessionDeletionError('quarantine_failed', 'One or more session files could not be quarantined', quarantined.jobId ?? undefined);
+      const restored = quarantined.movedCount > 0 ? await this.restoreAfterFailure(quarantined.jobId) : true;
+      throw new SessionDeletionError(
+        'quarantine_failed',
+        `One or more session files could not be quarantined; ${restored ? 'moved files were restored' : 'quarantined files require manual recovery'}`,
+        quarantined.jobId ?? undefined,
+      );
     }
 
     try {
@@ -115,13 +117,16 @@ export class SessionDeletionService {
         tasks.map((task) => task.runId),
       );
     } catch (error) {
-      if (quarantined.jobId && quarantined.movedCount > 0) {
-        await this.lifecycleManager.restore(quarantined.jobId);
-      }
+      const restored = quarantined.movedCount > 0 ? await this.restoreAfterFailure(quarantined.jobId) : true;
+      const recovery = restored ? 'files were restored' : 'quarantined files require manual recovery';
       if (error instanceof Error && error.message === 'session_changed') {
-        throw new SessionDeletionError('session_changed', 'Session tasks changed during deletion; files were restored', quarantined.jobId ?? undefined);
+        throw new SessionDeletionError('session_changed', `Session tasks changed during deletion; ${recovery}`, quarantined.jobId ?? undefined);
       }
-      throw error;
+      throw new SessionDeletionError(
+        'deletion_failed',
+        `Session database deletion failed; ${recovery}`,
+        quarantined.jobId ?? undefined,
+      );
     }
 
     await this.lifecycleManager.recordSessionDeletion({
@@ -144,6 +149,16 @@ export class SessionDeletionService {
     };
   }
 
+  private async restoreAfterFailure(jobId: string | null): Promise<boolean> {
+    if (!jobId) return true;
+    try {
+      const restored = await this.lifecycleManager.restore(jobId);
+      return restored.failures.length === 0;
+    } catch {
+      return false;
+    }
+  }
+
   private evaluate(sessionId: string, mode: SessionDeletionMode, tenantId?: string): EvaluatedSession {
     const session = this.stateStore.getSession(sessionId, tenantId);
     if (!session) throw new SessionDeletionError('session_not_found', `Session not found: ${sessionId}`);
@@ -157,30 +172,21 @@ export class SessionDeletionService {
       blockers.push({ code: 'remote_node' });
     }
 
-    const referencesByUri = new Map<string, Array<{ artifactId: string; runId: string; uri: string; tenantId: string }>>();
-    for (const reference of this.stateStore.listWorkflowArtifactReferences()) {
-      const existing = referencesByUri.get(reference.uri) ?? [];
-      existing.push(reference);
-      referencesByUri.set(reference.uri, existing);
-    }
+    const taskRunIds = new Set(tasks.map((task) => task.runId));
     const sharedPaths = new Set<string>();
     const skippedSharedAssets: SessionDeletionPreview['skippedSharedAssets'] = [];
-    for (const task of tasks) {
-      if (!task.artifactsJson) continue;
+    for (const reference of this.stateStore.listWorkflowArtifactReferences()) {
+      const match = /^kdk:\/\/tasks\/([^/]+)\/artifacts\/([^/]+)$/.exec(reference.uri);
+      if (!match || !taskRunIds.has(match[1]!)) continue;
+      let artifactName: string;
       try {
-        const artifacts = JSON.parse(task.artifactsJson) as Array<{ name?: unknown; relativePath?: unknown }>;
-        if (!Array.isArray(artifacts)) continue;
-        for (const artifact of artifacts) {
-          if (typeof artifact.name !== 'string' || typeof artifact.relativePath !== 'string') continue;
-          const uri = `kdk://tasks/${task.runId}/artifacts/${artifact.name}`;
-          for (const reference of referencesByUri.get(uri) ?? []) {
-            sharedPaths.add(path.resolve(this.stateStore.getRunDir(task.runId), artifact.relativePath));
-            skippedSharedAssets.push({ runId: task.runId, uri, artifactId: reference.artifactId });
-          }
-        }
+        artifactName = decodeURIComponent(match[2]!);
       } catch {
         continue;
       }
+      if (!artifactName || artifactName === '.' || artifactName === '..' || path.basename(artifactName) !== artifactName) continue;
+      sharedPaths.add(path.resolve(this.stateStore.getRunDir(match[1]!), 'artifacts', artifactName));
+      skippedSharedAssets.push({ runId: match[1]!, uri: reference.uri, artifactId: reference.artifactId });
     }
 
     const files = new Map<string, SessionQuarantineFile>();
