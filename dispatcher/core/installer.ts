@@ -160,8 +160,12 @@ export async function installClientIntegration(
     const skillPath = path.join(pluginDir, 'skills', 'kestreldock', 'SKILL.md');
     const rulesPath = path.join(pluginDir, 'rules', 'AGENTS.md');
 
-    const sourceSkillPath = path.join(options.config.projectRoot, 'docs', 'AGENT_SKILL.md');
-    const skillContent = fs.existsSync(sourceSkillPath)
+    const skillCandidates = [
+      path.join(options.config.projectRoot, 'docs', 'integrations', 'AGENT_SKILL.md'),
+      path.join(options.config.projectRoot, 'docs', 'AGENT_SKILL.md'),
+    ];
+    const sourceSkillPath = skillCandidates.find((candidate) => fs.existsSync(candidate));
+    const skillContent = sourceSkillPath
       ? await fsp.readFile(sourceSkillPath, 'utf8')
       : '# KestrelDock Skill\nUse kestreldock MCP tools to dispatch local sub-agents.\n';
 

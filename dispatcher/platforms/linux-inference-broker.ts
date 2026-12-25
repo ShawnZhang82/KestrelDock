@@ -8,6 +8,48 @@ import { registerSecretForRedaction } from '../core/secret-hygiene.js';
 
 const MAX_BROKER_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 120_000;
+const MAX_UNIX_SOCKET_PATH_BYTES = 104;
+
+async function createBrokerSocketDir(
+  requestedParentDir: string,
+): Promise<{ socketDir: string; socketPath: string }> {
+  const candidates: Array<{ parent: string; prefix: string; filename: string }> = [
+    { parent: requestedParentDir, prefix: 'kdk-broker-', filename: 'inference.sock' },
+    { parent: requestedParentDir, prefix: 'kb-', filename: 'i.sock' },
+  ];
+  const fallbackParents = [os.tmpdir(), '/tmp'].filter(
+    (dir, idx, arr) => Boolean(dir) && dir !== requestedParentDir && arr.indexOf(dir) === idx,
+  );
+  for (const fallback of fallbackParents) {
+    candidates.push(
+      { parent: fallback, prefix: 'kdk-broker-', filename: 'inference.sock' },
+      { parent: fallback, prefix: 'kb-', filename: 'i.sock' },
+    );
+  }
+
+  for (const candidate of candidates) {
+    // mkdtemp appends 6 random ASCII characters to the prefix.
+    const estimatedPath = path.join(candidate.parent, `${candidate.prefix}XXXXXX`, candidate.filename);
+    if (Buffer.byteLength(estimatedPath, 'utf8') > MAX_UNIX_SOCKET_PATH_BYTES) {
+      continue;
+    }
+    try {
+      const socketDir = await fsp.mkdtemp(path.join(candidate.parent, candidate.prefix));
+      await fsp.chmod(socketDir, 0o700);
+      const socketPath = path.join(socketDir, candidate.filename);
+      if (Buffer.byteLength(socketPath, 'utf8') <= MAX_UNIX_SOCKET_PATH_BYTES) {
+        return { socketDir, socketPath };
+      }
+      await fsp.rm(socketDir, { recursive: true, force: true }).catch(() => {});
+    } catch {
+      // Try next shorter or writable fallback candidate
+    }
+  }
+
+  throw new Error(
+    `Unable to create Linux inference broker Unix socket within ${MAX_UNIX_SOCKET_PATH_BYTES}-byte AF_UNIX path limit (requested parent: '${requestedParentDir}')`,
+  );
+}
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -162,9 +204,7 @@ export async function startLinuxInferenceBroker(
   registerSecretForRedaction(token);
 
   const parentDir = options.socketParentDir ?? os.tmpdir();
-  const socketDir = await fsp.mkdtemp(path.join(parentDir, 'kdk-broker-'));
-  await fsp.chmod(socketDir, 0o700);
-  const socketPath = path.join(socketDir, 'inference.sock');
+  const { socketDir, socketPath } = await createBrokerSocketDir(parentDir);
 
   const server = http.createServer((req, res) => {
     void handleBrokerRequest(req, res, {

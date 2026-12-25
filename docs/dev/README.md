@@ -21,6 +21,7 @@
 配套工程文档：
 - [开发与测试指南](./development.zh-CN.md)（[English](./development.md)）
 - [开发路线图](./roadmap.md)
+- [Bug 与修复跟踪记录](./bug-tracker.md)
 
 ---
 

@@ -5062,10 +5062,16 @@ export function renderDashboardHtml(): string {
 
     async function previewAgentApiJson(title, url) {
       state.agentsInlinePreviewTitle = title;
+      const safeUrl = kdkSafeSameOriginApiUrl(url);
+      if (!safeUrl) {
+        state.agentsInlinePreviewText = 'Error: blocked unsafe preview URL';
+        renderAgentsView();
+        return;
+      }
       state.agentsInlinePreviewText = t('loading');
       renderAgentsView();
       try {
-        const res = await fetch(url);
+        const res = await fetch(safeUrl);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         state.agentsInlinePreviewText = JSON.stringify(data, null, 2);
@@ -5346,31 +5352,33 @@ export function renderDashboardHtml(): string {
 
         const linksRow = document.createElement('div');
         linksRow.className = 'agents-links-row';
-        if (detail.links && detail.links.trace_timeline) {
+        const safeTraceHref = kdkSafeHref(detail.links && detail.links.trace_timeline);
+        if (safeTraceHref) {
           const tracePreviewBtn = document.createElement('button');
           tracePreviewBtn.type = 'button';
           tracePreviewBtn.className = 'agents-link-pill';
           tracePreviewBtn.textContent = t('agentsPreviewTrace');
-          tracePreviewBtn.addEventListener('click', () => previewAgentApiJson(t('agentsTraceLink'), detail.links.trace_timeline));
+          tracePreviewBtn.addEventListener('click', () => previewAgentApiJson(t('agentsTraceLink'), safeTraceHref));
           linksRow.appendChild(tracePreviewBtn);
           const traceA = document.createElement('a');
           traceA.className = 'agents-link-pill';
-          traceA.href = detail.links.trace_timeline;
+          traceA.href = safeTraceHref;
           traceA.target = '_blank';
           traceA.rel = 'noopener noreferrer';
           traceA.textContent = t('agentsTraceLink') + ' ↗';
           linksRow.appendChild(traceA);
         }
-        if (detail.links && detail.links.quality_report) {
+        const safeQualityHref = kdkSafeHref(detail.links && detail.links.quality_report);
+        if (safeQualityHref) {
           const qPreviewBtn = document.createElement('button');
           qPreviewBtn.type = 'button';
           qPreviewBtn.className = 'agents-link-pill';
           qPreviewBtn.textContent = t('agentsPreviewQuality');
-          qPreviewBtn.addEventListener('click', () => previewAgentApiJson(t('agentsQualityLink'), detail.links.quality_report));
+          qPreviewBtn.addEventListener('click', () => previewAgentApiJson(t('agentsQualityLink'), safeQualityHref));
           linksRow.appendChild(qPreviewBtn);
           const qA = document.createElement('a');
           qA.className = 'agents-link-pill';
-          qA.href = detail.links.quality_report;
+          qA.href = safeQualityHref;
           qA.target = '_blank';
           qA.rel = 'noopener noreferrer';
           qA.textContent = t('agentsQualityLink') + ' ↗';

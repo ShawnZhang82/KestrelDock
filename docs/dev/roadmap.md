@@ -2159,14 +2159,15 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 ## 15. Reference documents and implementation entry points
 
-- Historical Phase 0 calibration baseline: `docs/PHASE0_BASELINE.md`
-- Development and release procedures: `docs/DEVELOPMENT.md`, `docs/DEVELOPMENT.zh-CN.md`
-- Architecture: `docs/ARCHITECTURE.md`
+- Historical Phase 0 calibration baseline: `docs/archive/PHASE0_BASELINE.md`
+- Development and release procedures: `docs/dev/development.md`, `docs/dev/development.zh-CN.md`
+- Architecture & Dev Index: `docs/dev/architecture.md`, `docs/dev/README.md`
+- Bug & Fix Tracker: `docs/dev/bug-tracker.md`
 - Existing node resource profile, health and federation foundations: `dispatcher/core/resource-profile.ts`, `dispatcher/core/worker-health.ts`, `dispatcher/core/node-federation.ts`, `dispatcher/core/scheduler.ts`
-- Agent registry and capabilities: `docs/AGENT_REGISTRY.md`
-- Agent workflows: `docs/AGENT_WORKFLOWS.md`
-- Agent skill guidance: `docs/AGENT_SKILL.md`
-- Agent quality metrics: `docs/AGENT_QUALITY_METRICS.md`
+- Agent registry, runtime and capabilities: `docs/dev/agent-runtime-and-registry.md`
+- Workflow platform design: `docs/dev/workflow-platform-design.md`
+- Agent skill guidance: `docs/integrations/AGENT_SKILL.md`
+- Observability, assets and lifecycle: `docs/dev/observability-assets-and-lifecycle.md`
 - Agent Registry: `dispatcher/core/agent-registry.ts`
 - Capability profile: `dispatcher/core/agent-capability-profile.ts`
 - Agent routing: `dispatcher/core/agent-routing.ts`

@@ -161,6 +161,23 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ba, bb);
 }
 
+const DEFAULT_TRUSTED_PROXY_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const VALID_FORWARDED_HOST_RE = /^[a-z0-9.-]+(?::\d{1,5})?$|^\[[0-9a-f:]+\](?::\d{1,5})?$/i;
+
+export function normalizeRemoteIp(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+}
+
+export function isTrustedProxyRequest(
+  req: IncomingMessage,
+  trustedIps: ReadonlySet<string> = DEFAULT_TRUSTED_PROXY_IPS,
+): boolean {
+  const raw = req.socket?.remoteAddress;
+  if (!raw) return false;
+  return trustedIps.has(raw) || trustedIps.has(normalizeRemoteIp(raw));
+}
+
 function generateMasterToken(): string {
   return `kdk_${randomBytes(32).toString('hex')}`;
 }
@@ -754,6 +771,10 @@ export interface RemoteServerOptions {
   deployment?: Partial<
     Omit<AgentDeploymentHandlerOptions, 'nodeId' | 'scheduleRestart'>
   >;
+  /** Trusted reverse-proxy peer IPs permitted to supply X-Forwarded-* headers (defaults to loopback). */
+  trustedProxies?: string[];
+  /** Explicit CORS origins allowed on OPTIONS preflight (also reads KDK_CORS_ALLOWED_ORIGINS). */
+  corsAllowedOrigins?: string[];
 }
 
 function sendJson(
@@ -926,6 +947,8 @@ export class KestrelDockRemoteServer {
   private readonly editionProfile: ReturnType<typeof getRuntimeEditionProfile>;
   private readonly onRestartRequested?: (meta: RemoteRestartRequestMeta) => void | Promise<void>;
   private readonly deploymentHandler: AgentDeploymentHandler;
+  private readonly trustedProxies: Set<string>;
+  private readonly corsAllowedOrigins: Set<string>;
   private readonly server: http.Server;
   private readonly registeredClients = new Map<string, { redirectUris: string[]; name: string }>();
   private readonly pendingAuthCodes = new Map<string, PendingAuthCode>();
@@ -965,6 +988,23 @@ export class KestrelDockRemoteServer {
         this.scheduleGracefulRestart('deployment_agent', meta.reason, meta.delayMs ?? 500);
       },
     });
+    const configuredTrustedProxies = (process.env['KDK_TRUSTED_PROXIES'] ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    this.trustedProxies = new Set<string>([
+      ...DEFAULT_TRUSTED_PROXY_IPS,
+      ...configuredTrustedProxies,
+      ...(options.trustedProxies ?? []).map((entry) => entry.trim()).filter(Boolean),
+    ]);
+    const configuredCorsOrigins = (process.env['KDK_CORS_ALLOWED_ORIGINS'] ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    this.corsAllowedOrigins = new Set<string>([
+      ...configuredCorsOrigins,
+      ...(options.corsAllowedOrigins ?? []).map((entry) => entry.trim()).filter(Boolean),
+    ]);
     this.explicitToken = options.token?.trim() || undefined;
 
     const mergedWorkspaces = Array.from(
@@ -1058,14 +1098,24 @@ export class KestrelDockRemoteServer {
 
   private resolvePublicOrigin(req: IncomingMessage): string {
     if (this.configuredPublicUrl) return this.configuredPublicUrl;
+    const trusted = isTrustedProxyRequest(req, this.trustedProxies);
+    const rawProto =
+      trusted && typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0]!.trim().toLowerCase()
+        : '';
     const proto =
-      typeof req.headers['x-forwarded-proto'] === 'string'
-        ? req.headers['x-forwarded-proto'].split(',')[0]!.trim()
-        : 'http';
-    const host =
-      typeof req.headers['x-forwarded-host'] === 'string'
+      rawProto === 'https' || rawProto === 'http'
+        ? rawProto
+        : Boolean((req.socket as typeof req.socket & { encrypted?: boolean }).encrypted)
+          ? 'https'
+          : 'http';
+    const rawForwardedHost =
+      trusted && typeof req.headers['x-forwarded-host'] === 'string'
         ? req.headers['x-forwarded-host'].split(',')[0]!.trim()
-        : (req.headers['host'] ?? `${this.host}:${this.boundPort}`);
+        : '';
+    const rawHost =
+      rawForwardedHost || (typeof req.headers['host'] === 'string' ? req.headers['host'].trim() : '');
+    const host = VALID_FORWARDED_HOST_RE.test(rawHost) ? rawHost : `${this.host}:${this.boundPort}`;
     return `${proto}://${host}`;
   }
 
@@ -1238,15 +1288,25 @@ export class KestrelDockRemoteServer {
       const url = new URL(req.url ?? '/', origin);
       const pathname = url.pathname;
 
-      // CORS preflight for browser-based MCP clients
+      // CORS preflight for browser-based MCP clients (explicit allowlist or same-origin only)
       if (method === 'OPTIONS') {
-        res.writeHead(204, {
-          'Access-Control-Allow-Origin': '*',
+        const reqOrigin = typeof req.headers['origin'] === 'string' ? req.headers['origin'].trim() : '';
+        const headers: Record<string, string> = {
           'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
           'Access-Control-Allow-Headers':
             'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, X-KestrelDock-Via, X-KestrelDock-Hop',
           'Access-Control-Max-Age': '600',
-        });
+          Vary: 'Origin',
+        };
+        if (
+          reqOrigin &&
+          (this.corsAllowedOrigins.has('*') ||
+            this.corsAllowedOrigins.has(reqOrigin) ||
+            reqOrigin === origin)
+        ) {
+          headers['Access-Control-Allow-Origin'] = this.corsAllowedOrigins.has('*') ? '*' : reqOrigin;
+        }
+        res.writeHead(204, headers);
         res.end();
         return;
       }

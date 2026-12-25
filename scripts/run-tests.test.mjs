@@ -109,9 +109,11 @@ test('createFileEnv gives each file a distinct, fully isolated config root', () 
       assert.ok(first.env[key].startsWith(first.root), `${key} must live inside its own root`);
       assert.ok(second.env[key].startsWith(second.root), `${key} must live inside its own root`);
     }
-    assert.equal(first.env.TMPDIR, base);
-    assert.equal(first.env.TMP, base);
-    assert.equal(first.env.TEMP, base);
+    assert.equal(first.env.TMPDIR, path.join(first.root, 'tmp'));
+    assert.equal(first.env.TMP, path.join(first.root, 'tmp'));
+    assert.equal(first.env.TEMP, path.join(first.root, 'tmp'));
+    assert.equal(fs.existsSync(first.env.TMPDIR), true);
+    assert.notEqual(first.env.TMPDIR, second.env.TMPDIR);
   } finally {
     cleanupFileEnv(first.root);
     cleanupFileEnv(second.root);
@@ -174,13 +176,14 @@ test('runTestFiles gives each spawn unique per-file config paths and safeTmpBase
     const seenRoots = [];
     for (const call of calls) {
       const env = call.options.env;
-      // TMPDIR/TMP/TEMP must all point at the safe project-local base, never
-      // the system temp directory.
-      assert.equal(env.TMPDIR, base, 'TMPDIR must equal safeTmpBase');
-      assert.equal(env.TMP, base, 'TMP must equal safeTmpBase');
-      assert.equal(env.TEMP, base, 'TEMP must equal safeTmpBase');
-      // Each config path must live inside its own per-file root.
+      // TMPDIR/TMP/TEMP must all point inside the per-file isolated root under
+      // safeTmpBase, never directly to safeTmpBase or the system temp directory.
       const root = path.dirname(env.KESTRELDOCK_AGENTS_FILE);
+      const expectedTmp = path.join(root, 'tmp');
+      assert.equal(env.TMPDIR, expectedTmp, 'TMPDIR must equal per-file tmp dir');
+      assert.equal(env.TMP, expectedTmp, 'TMP must equal per-file tmp dir');
+      assert.equal(env.TEMP, expectedTmp, 'TEMP must equal per-file tmp dir');
+      // Each config path must live inside its own per-file root.
       assert.equal(env.KESTRELDOCK_BACKENDS_FILE, path.join(root, 'backends.yaml'));
       assert.equal(env.KESTRELDOCK_MCP_SERVERS_FILE, path.join(root, 'mcp_servers.yaml'));
       assert.equal(env.KESTRELDOCK_USER_ROLES_DIR, path.join(root, 'roles'));

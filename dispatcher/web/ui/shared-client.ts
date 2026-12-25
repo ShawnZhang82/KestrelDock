@@ -95,5 +95,28 @@ export function renderSharedClientHelpers(): string {
       if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
       return (n / 1073741824).toFixed(2) + ' GB';
     }
+
+    function kdkSafeHref(rawUrl) {
+      if (typeof rawUrl !== 'string') return null;
+      const trimmed = rawUrl.trim();
+      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('\\\\')) return null;
+      if (trimmed.startsWith('/')) return trimmed;
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.href;
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    }
+
+    function kdkSafeSameOriginApiUrl(rawUrl) {
+      if (typeof rawUrl !== 'string') return null;
+      const trimmed = rawUrl.trim();
+      if (!trimmed.startsWith('/api/') || trimmed.startsWith('//')) return null;
+      return trimmed;
+    }
   `;
 }

@@ -7,7 +7,7 @@ import { detectDeviceInfo } from '../core/device-identity.js';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import { PolicyViolationError } from '../core/policy.js';
 import type { OperationsIncidentQuery } from '../core/operations-incidents.js';
-import { GatewayAuthStore } from '../core/remote-server.js';
+import { GatewayAuthStore, isTrustedProxyRequest } from '../core/remote-server.js';
 import { LifecycleManager } from '../core/lifecycle-manager.js';
 import { LifecycleFleetManager } from '../core/lifecycle-fleet-manager.js';
 import { StorageFleetGrowthManager } from '../core/storage-fleet-growth.js';
@@ -98,8 +98,25 @@ function isSameOriginRequest(req: IncomingMessage): boolean {
   }
 }
 
+const WEB_TRUSTED_PROXIES = new Set<string>([
+  '127.0.0.1',
+  '::1',
+  '::ffff:127.0.0.1',
+  ...(process.env['KDK_TRUSTED_PROXIES'] ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean),
+]);
+
 function shouldUseSecureCookie(req: IncomingMessage): boolean {
   if (Boolean((req.socket as typeof req.socket & { encrypted?: boolean }).encrypted)) return true;
+  if (isTrustedProxyRequest(req, WEB_TRUSTED_PROXIES)) {
+    const fwdProto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0]!.trim().toLowerCase()
+        : '';
+    if (fwdProto === 'https') return true;
+  }
   const origin = req.headers.origin;
   if (typeof origin !== 'string' || !isSameOriginRequest(req)) return false;
   try {
@@ -3796,16 +3813,20 @@ export class KestrelDockWebServer {
     res.write(': connected\n\n');
 
     let closed = false;
+    let inFlight = false;
     const pushSnapshot = async () => {
-      if (closed) return;
+      if (closed || inFlight) return;
+      inFlight = true;
       try {
         const status = await this.dispatcher.getStatus();
         const tasks = this.dispatcher.listTasks({ limit: 100 });
-        if (!closed) {
+        if (!closed && !res.writableEnded) {
           res.write(`event: snapshot\ndata: ${JSON.stringify({ status, tasks })}\n\n`);
         }
       } catch {
         // ignore transient poll error while stream is closing
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -3828,7 +3849,8 @@ export class KestrelDockWebServer {
     };
 
     this.activeStreams.add(cleanup);
-    req.once('close', cleanup);
+    res.once('close', cleanup);
+    req.once('aborted', cleanup);
   }
 
   private handleTaskStreamSse(
@@ -3940,6 +3962,7 @@ export class KestrelDockWebServer {
     };
 
     this.activeStreams.add(cleanup);
-    req.once('close', cleanup);
+    res.once('close', cleanup);
+    req.once('aborted', cleanup);
   }
 }

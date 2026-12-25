@@ -2,6 +2,8 @@
 runs/
 workspaces/
 .worktrees/
+.kestreldock-test-env-*/
+kestreldock-int-*/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

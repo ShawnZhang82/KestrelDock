@@ -176,10 +176,12 @@ export function selectTestFiles({ securityMode = false, distTestsRoot = path.res
  */
 export function createFileEnv(safeTmpBase) {
   const root = fs.mkdtempSync(path.join(safeTmpBase, '.kestreldock-test-env-'));
+  const tmpDir = path.join(root, 'tmp');
+  fs.mkdirSync(tmpDir, { recursive: true });
   const env = {
-    TMPDIR: safeTmpBase,
-    TMP: safeTmpBase,
-    TEMP: safeTmpBase,
+    TMPDIR: tmpDir,
+    TMP: tmpDir,
+    TEMP: tmpDir,
     KESTRELDOCK_USER_ROLES_DIR: path.join(root, 'roles'),
     KESTRELDOCK_MCP_SERVERS_FILE: path.join(root, 'mcp_servers.yaml'),
     KESTRELDOCK_AGENTS_FILE: path.join(root, 'agents.yaml'),
@@ -189,7 +191,7 @@ export function createFileEnv(safeTmpBase) {
 }
 
 export function cleanupFileEnv(root) {
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
 /**
@@ -207,30 +209,53 @@ export function runTestFiles(
   } = {},
 ) {
   let failed = 0;
-  for (const file of testFiles) {
-    const { root, env } = createFileEnv(safeTmpBase);
-    try {
-      const res = spawn(process.execPath, ['--test', '--test-concurrency=1', file], {
-        stdio: 'inherit',
-        env: { ...baseEnv, ...env },
-      });
-      if (res.error) {
-        console.error(`[runner] spawn error for ${file}: ${res.error.message ?? res.error}`);
-        failed += 1;
-      } else if ((res.status ?? 1) !== 0) {
-        failed += 1;
-      }
-    } catch (err) {
-      console.error(`[runner] unexpected error for ${file}: ${err?.message ?? err}`);
-      failed += 1;
-    } finally {
+  let activeRoot = null;
+  const handleAbortSignal = (signal) => {
+    if (activeRoot) {
       try {
-        cleanup(root);
+        cleanup(activeRoot);
+      } catch {
+        // Best-effort cleanup on abort signal
+      }
+      activeRoot = null;
+    }
+    process.exitCode = signal === 'SIGINT' ? 130 : 143;
+    process.exit();
+  };
+  process.once('SIGINT', handleAbortSignal);
+  process.once('SIGTERM', handleAbortSignal);
+
+  try {
+    for (const file of testFiles) {
+      const { root, env } = createFileEnv(safeTmpBase);
+      activeRoot = root;
+      try {
+        const res = spawn(process.execPath, ['--test', '--test-concurrency=1', file], {
+          stdio: 'inherit',
+          env: { ...baseEnv, ...env },
+        });
+        if (res.error) {
+          console.error(`[runner] spawn error for ${file}: ${res.error.message ?? res.error}`);
+          failed += 1;
+        } else if ((res.status ?? 1) !== 0) {
+          failed += 1;
+        }
       } catch (err) {
-        console.error(`[runner] cleanup error for ${file}: ${err?.message ?? err}`);
+        console.error(`[runner] unexpected error for ${file}: ${err?.message ?? err}`);
         failed += 1;
+      } finally {
+        activeRoot = null;
+        try {
+          cleanup(root);
+        } catch (err) {
+          console.error(`[runner] cleanup error for ${file}: ${err?.message ?? err}`);
+          failed += 1;
+        }
       }
     }
+  } finally {
+    process.off('SIGINT', handleAbortSignal);
+    process.off('SIGTERM', handleAbortSignal);
   }
   return failed > 0 ? 1 : 0;
 }
