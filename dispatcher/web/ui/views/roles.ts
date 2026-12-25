@@ -32,13 +32,15 @@ export function renderRolesViewMarkup(): string {
 export function renderRolesClientScript(): string {
   return `
     async function fetchGroups() {
-      const [res, mcpRes, wrkRes] = await Promise.all([
+      const [res, mcpRes, wrkRes, sklRes] = await Promise.all([
         fetch('/api/groups'),
         fetch('/api/mcp-servers'),
         fetch('/api/workers'),
+        fetch('/api/skills'),
       ]);
       if (mcpRes.ok) state.mcpData = await mcpRes.json();
       if (wrkRes.ok) state.workersData = await wrkRes.json();
+      if (sklRes && sklRes.ok) state.skillsData = await sklRes.json();
       if (res.ok) {
         state.groupsData = await res.json();
         populateRoleFilter();
@@ -423,6 +425,86 @@ export function renderRolesClientScript(): string {
         syncMcpPolicyWarnings();
         body.appendChild(mcpBox);
 
+        // Shared Role Skills Picker & Preview
+        const skillsBox = el('div', { class: 'mcp-bind-box' });
+        skillsBox.appendChild(el('strong', {}, t('roleSkillsSectionTitle')));
+        skillsBox.appendChild(el('div', { class: 'run-id', style: 'margin-top:3px;' }, t('roleSkillsSectionHint')));
+
+        const catalogSkills = (state.skillsData && state.skillsData.skills) || [];
+        const catalogIds = new Set(catalogSkills.map((sk) => sk.id));
+        const boundSkillSet = new Set((role && role.skills) || []);
+        const skillCheckboxes = [];
+
+        if (catalogSkills.length === 0) {
+          skillsBox.appendChild(el('div', { class: 'run-id', style: 'margin-top:8px;' }, t('roleSkillsNoneFound')));
+        } else {
+          for (const sk of catalogSkills) {
+            const card = el('div', { class: 'mcp-bind-card' });
+            const head = el('div', { class: 'mcp-bind-head' });
+            const left = el('label', { class: 'tool-check', style: 'margin:0;' });
+            const cb = el('input', { type: 'checkbox' });
+            cb.checked = boundSkillSet.has(sk.id);
+            left.appendChild(cb);
+            left.appendChild(el('strong', {}, sk.name));
+            left.appendChild(el('span', { class: 'badge accent' }, sk.ref || (sk.id + '@' + sk.version)));
+            left.appendChild(el('span', { class: 'badge' }, '~' + (sk.estimated_tokens || 0) + ' tok'));
+            if (sk.source === 'user_shared') {
+              left.appendChild(el('span', { class: 'badge warn' }, 'user'));
+            }
+            head.appendChild(left);
+
+            const previewBtn = el('button', { type: 'button', class: 'wf-mini-btn' }, t('roleSkillsPreview'));
+            head.appendChild(previewBtn);
+            card.appendChild(head);
+
+            if (sk.description) {
+              card.appendChild(el('div', { class: 'run-id', style: 'margin-top:4px;' }, sk.description));
+            }
+            if (sk.required_tools && sk.required_tools.length > 0) {
+              card.appendChild(el('div', { class: 'run-id', style: 'margin-top:2px;' }, 'required_tools: ' + sk.required_tools.join(', ')));
+            }
+
+            const previewPre = el('pre', {
+              style: 'display:none;margin-top:8px;max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px;',
+            }, '');
+            previewBtn.addEventListener('click', async () => {
+              if (previewPre.style.display === 'block') {
+                previewPre.style.display = 'none';
+                previewBtn.textContent = t('roleSkillsPreview');
+                return;
+              }
+              if (!previewPre.textContent) {
+                const parts = sk.id.split('/');
+                const sRes = await fetch('/api/skills/' + encodeURIComponent(parts[0]) + '/' + encodeURIComponent(parts[1]));
+                if (sRes.ok) {
+                  const sData = await sRes.json();
+                  previewPre.textContent = (sData.skill && sData.skill.content) || '';
+                } else {
+                  previewPre.textContent = t('msgFailed');
+                }
+              }
+              previewPre.style.display = 'block';
+              previewBtn.textContent = t('roleSkillsHidePreview');
+            });
+            card.appendChild(previewPre);
+            skillsBox.appendChild(card);
+            skillCheckboxes.push({ id: sk.id, cb });
+          }
+        }
+
+        const legacySkills = Array.from(boundSkillSet).filter((s) => !catalogIds.has(s));
+        const legacySkillsInp = el('input', {
+          type: 'text',
+          value: legacySkills.join(', '),
+          style: legacySkills.length > 0 ? 'margin-top:6px;' : 'display:none;',
+          placeholder: 'skills/custom-check',
+        });
+        if (legacySkills.length > 0) {
+          skillsBox.appendChild(el('div', { class: 'run-id', style: 'margin-top:8px;' }, t('roleSkillsLegacyLabel')));
+        }
+        skillsBox.appendChild(legacySkillsInp);
+        body.appendChild(skillsBox);
+
         const soulSec = el('div', { class: 'form-section' });
         soulSec.appendChild(el('div', { class: 'form-section-title' }, t('lblSoul')));
         const soulTa = el('textarea', { class: 'soul-editor' });
@@ -463,6 +545,10 @@ export function renderRolesClientScript(): string {
                 permission_tier: permissionSel.value,
                 tools: toolsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
                 mcp_tools: mcpToolsPayload,
+                skills: Array.from(new Set([
+                  ...skillCheckboxes.filter((item) => item.cb.checked).map((item) => item.id),
+                  ...legacySkillsInp.value.split(',').map((s) => s.trim()).filter(Boolean),
+                ])),
                 timeout_seconds: Number.parseInt(timeoutInp.value, 10) || 240,
                 max_turns: Number.parseInt(turnsInp.value, 10) || 4,
                 queue_priority: Number.parseInt(queuePriorityInp.value, 10) || 0,

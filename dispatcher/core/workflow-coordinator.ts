@@ -979,10 +979,14 @@ export class WorkflowPlatformCoordinator {
         const effectiveRoleId = node.roleId?.trim() || agent?.role;
         const role = effectiveRoleId ? this.deps.roleRegistry.get(effectiveRoleId) : null;
         const cap = role?.capability ? this.deps.capabilityBindings[role.capability] : undefined;
+        const skillRefs = role && role.skillContents.length > 0
+          ? role.skillContents.map((s) => s.ref ?? s.id ?? s.path).sort((a, b) => a.localeCompare(b))
+          : undefined;
         return {
           nodeId: node.id,
           ...(agent ? { agentId: agent.id, agentVersion: agent.version } : node.agentId ? { agentId: node.agentId } : {}),
           ...(effectiveRoleId ? { roleBinding: effectiveRoleId } : {}),
+          ...(skillRefs ? { skillRefs } : {}),
           ...(cap ? { modelId: cap.model_id, backendName: cap.backend } : {}),
           ...(node.timeoutSeconds ? { parameters: { timeoutSeconds: node.timeoutSeconds } } : {}),
         };
@@ -1209,10 +1213,14 @@ export class WorkflowPlatformCoordinator {
         const effectiveRoleId = node.roleId?.trim() || agent?.role;
         const role = effectiveRoleId ? this.deps.roleRegistry.get(effectiveRoleId) : null;
         const cap = role?.capability ? this.deps.capabilityBindings[role.capability] : undefined;
+        const skillRefs = role && role.skillContents.length > 0
+          ? role.skillContents.map((s) => s.ref ?? s.id ?? s.path).sort((a, b) => a.localeCompare(b))
+          : undefined;
         return {
           nodeId: node.id,
           ...(agent ? { agentId: agent.id, agentVersion: agent.version } : node.agentId ? { agentId: node.agentId } : {}),
           ...(effectiveRoleId ? { roleBinding: effectiveRoleId } : {}),
+          ...(skillRefs ? { skillRefs } : {}),
           ...(cap ? { modelId: cap.model_id, backendName: cap.backend } : {}),
           ...(node.timeoutSeconds ? { parameters: { timeoutSeconds: node.timeoutSeconds } } : {}),
         };

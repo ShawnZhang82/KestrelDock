@@ -124,6 +124,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/hub-release-cache.test.js',
   'unit/p0-review-hardening.test.js',
   'unit/session-deletion-service.test.js',
+  'unit/role-skills.test.js',
+  'integration/p32-role-skills-api.test.js',
 ]);
 
 /**
@@ -186,6 +188,7 @@ export function createFileEnv(safeTmpBase) {
     TMP: tmpDir,
     TEMP: tmpDir,
     KESTRELDOCK_USER_ROLES_DIR: path.join(root, 'roles'),
+    KESTRELDOCK_USER_SKILLS_DIR: path.join(root, 'skills'),
     KESTRELDOCK_MCP_SERVERS_FILE: path.join(root, 'mcp_servers.yaml'),
     KESTRELDOCK_AGENTS_FILE: path.join(root, 'agents.yaml'),
     KESTRELDOCK_BACKENDS_FILE: path.join(root, 'backends.yaml'),

@@ -9,7 +9,7 @@ pre_pipeline:
 soul: SOUL.md
 skill_mode: explicit_only
 skills:
-  - roles/office/sheet_analyst/skills/spreadsheet-modeling
+  - office/spreadsheet-modeling
 tools: [read, ls, find, grep, office_read, office_create_xlsx]
 sandbox_profile: readonly_local_only
 write_access: artifacts_only

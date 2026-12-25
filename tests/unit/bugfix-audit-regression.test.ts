@@ -212,9 +212,9 @@ describe('Code Review Audit Bugfix Regressions', () => {
       assert.ok(reviewer.soulContent.includes('Custom Reviewer Soul'));
       assert.ok(
         reviewer.skillContents.some(
-          (sk) => sk.path === 'skills/code-review' && sk.content.length > 0,
+          (sk) => sk.id === 'coding/code-review' && sk.content.length > 0,
         ),
-        'should fall back to built-in roles/coding/reviewer/skills/code-review',
+        'should resolve built-in shared skill coding/code-review',
       );
     } finally {
       fs.rmSync(tmpUserRoles, { recursive: true, force: true });

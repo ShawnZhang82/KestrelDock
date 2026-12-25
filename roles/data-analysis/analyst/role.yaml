@@ -8,7 +8,8 @@ pre_pipeline:
   - tool: local_rag_retrieve
 soul: SOUL.md
 skill_mode: explicit_only
-skills: []
+skills:
+  - office/spreadsheet-modeling
 tools: [read, ls, find, grep, office_read, office_create_xlsx]
 sandbox_profile: readonly_local_only
 write_access: artifacts_only

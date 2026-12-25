@@ -223,6 +223,7 @@ export interface LoadedConfig {
     workspacesDir: string;
     rolesRegistry: string;
     userRolesDir: string;
+    userSkillsDir: string;
     mcpServersFile: string;
     workersFile: string;
     backendsFile?: string;
@@ -469,6 +470,12 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
           (envDataDir
             ? path.join(userDataDir, 'roles')
             : path.join(os.homedir(), '.kestreldock', 'roles')),
+      ),
+      userSkillsDir: path.resolve(
+        process.env['KESTRELDOCK_USER_SKILLS_DIR'] ??
+          (envDataDir
+            ? path.join(userDataDir, 'skills')
+            : path.join(os.homedir(), '.kestreldock', 'skills')),
       ),
       mcpServersFile: path.resolve(
         process.env['KESTRELDOCK_MCP_SERVERS_FILE'] ??

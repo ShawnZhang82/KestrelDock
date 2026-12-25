@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import type { RoleDefinition, RoleGroupDefinition, RoleSource } from './types.js';
+import type { RoleDefinition, RoleGroupDefinition, RoleSkillContent, RoleSource, SkillCatalogEntry } from './types.js';
+import {
+  MAX_ROLE_SKILLS_TOTAL_BYTES,
+  resolveAndLoadRoleSkill,
+  scanSharedSkillsCatalog,
+} from './skills.js';
 import { normalizeWorkerRef, WORKER_REF_RE } from './worker-registry.js';
 
 const PipelineStepSchema = z.object({
@@ -94,6 +99,7 @@ const OverridesFileSchema = z.object({
 
 export interface RoleRegistryLoadOptions {
   userRolesDir?: string;
+  userSkillsDir?: string;
   cloudRolePolicy?: {
     allow_cloud_for_builtin_roles: boolean;
     role_policy_overrides: Record<string, 'local_only' | 'cloud_allowed'>;
@@ -120,6 +126,8 @@ function buildRoleDefinition(params: {
   roleName: string;
   roleDir: string;
   fallbackRoleDir?: string;
+  builtinSharedSkillsDir: string;
+  userSkillsDir?: string;
   projectRoot: string;
   defaultSchemaPath: string;
   entry: z.infer<typeof RoleEntrySchema>;
@@ -132,6 +140,8 @@ function buildRoleDefinition(params: {
     roleName,
     roleDir,
     fallbackRoleDir,
+    builtinSharedSkillsDir,
+    userSkillsDir,
     projectRoot,
     defaultSchemaPath,
     entry,
@@ -176,20 +186,34 @@ function buildRoleDefinition(params: {
   }
   const soulContent = fs.readFileSync(soulPath, 'utf8').trim();
 
-  const skillContents: Array<{ path: string; content: string }> = [];
+  const skillContents: RoleSkillContent[] = [];
+  const roleToolSet = new Set(entry.tools);
+  let totalSkillBytes = 0;
   for (const relSkill of entry.skills) {
-    const resolved = resolveFileInRoleOrProject(roleDir, projectRoot, relSkill, fallbackRoleDir);
-    const skillFile =
-      fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()
-        ? path.join(resolved, 'SKILL.md')
-        : resolved;
-    if (!fs.existsSync(skillFile)) {
-      throw new Error(`Role '${canonicalId}' explicit skill not found: ${skillFile}`);
-    }
-    skillContents.push({
-      path: relSkill,
-      content: fs.readFileSync(skillFile, 'utf8').trim(),
+    const loadedSkill = resolveAndLoadRoleSkill({
+      roleId: canonicalId,
+      ref: relSkill,
+      roleDir,
+      fallbackRoleDir,
+      projectRoot,
+      builtinSharedSkillsDir,
+      userSkillsDir,
     });
+    if (loadedSkill.required_tools && loadedSkill.required_tools.length > 0) {
+      const missingTools = loadedSkill.required_tools.filter((t) => !roleToolSet.has(t));
+      if (missingTools.length > 0) {
+        throw new Error(
+          `Role '${canonicalId}' skill '${loadedSkill.id ?? relSkill}' requires missing tool(s): ${missingTools.join(', ')}`,
+        );
+      }
+    }
+    totalSkillBytes += Buffer.byteLength(loadedSkill.content, 'utf8');
+    if (totalSkillBytes > MAX_ROLE_SKILLS_TOTAL_BYTES) {
+      throw new Error(
+        `Role '${canonicalId}' combined skills exceed max budget (${totalSkillBytes} > ${MAX_ROLE_SKILLS_TOTAL_BYTES} bytes)`,
+      );
+    }
+    skillContents.push(loadedSkill);
   }
 
   let schemaPath: string;
@@ -222,7 +246,11 @@ function buildRoleDefinition(params: {
     .update('\n---SCHEMA---\n')
     .update(schemaRaw);
   for (const sk of skillContents) {
-    roleHasher.update('\n---SKILL---\n').update(sk.path).update(sk.content);
+    roleHasher
+      .update('\n---SKILL---\n')
+      .update(sk.id ?? sk.path)
+      .update(sk.sha256 ?? '')
+      .update(sk.content);
   }
   const configHash = roleHasher.digest('hex');
 
@@ -271,6 +299,8 @@ function buildRoleDefinition(params: {
 
 function scanGroupedRolesDir(params: {
   rootRolesDir: string;
+  builtinSharedSkillsDir: string;
+  userSkillsDir?: string;
   projectRoot: string;
   defaultSchemaPath: string;
   isUserLayer: boolean;
@@ -280,6 +310,8 @@ function scanGroupedRolesDir(params: {
 }): void {
   const {
     rootRolesDir,
+    builtinSharedSkillsDir,
+    userSkillsDir,
     projectRoot,
     defaultSchemaPath,
     isUserLayer,
@@ -291,7 +323,7 @@ function scanGroupedRolesDir(params: {
 
   const groupEntries = fs
     .readdirSync(rootRolesDir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+    .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !d.name.startsWith('_'))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   for (const gDir of groupEntries) {
@@ -412,6 +444,8 @@ function scanGroupedRolesDir(params: {
         roleName,
         roleDir: roleDirPath,
         fallbackRoleDir,
+        builtinSharedSkillsDir,
+        userSkillsDir,
         projectRoot,
         defaultSchemaPath,
         entry: parsedRole,
@@ -430,6 +464,7 @@ export class RoleRegistry {
   private readonly groups = new Map<string, RoleGroupDefinition>();
   private readonly roles = new Map<string, RoleDefinition>();
   private readonly schemas = new Map<string, Record<string, unknown>>();
+  private readonly skillsCatalog: SkillCatalogEntry[];
   public readonly registryHash: string;
 
   constructor(
@@ -437,9 +472,11 @@ export class RoleRegistry {
     schemas: Map<string, Record<string, unknown>>,
     registryHash: string,
     groups?: Map<string, RoleGroupDefinition>,
+    skillsCatalog?: SkillCatalogEntry[],
   ) {
     this.roles = new Map();
     this.schemas = new Map();
+    this.skillsCatalog = skillsCatalog ? [...skillsCatalog] : [];
 
     // Normalize both canonical ("group/name") and legacy bare-name maps passed in tests
     for (const [key, role] of roles.entries()) {
@@ -493,6 +530,13 @@ export class RoleRegistry {
     const groups = new Map<string, RoleGroupDefinition>();
     const roles = new Map<string, RoleDefinition>();
     const schemas = new Map<string, Record<string, unknown>>();
+    const builtinRolesDir = path.dirname(registryPath);
+    const builtinSharedSkillsDir = path.join(builtinRolesDir, '_skills');
+    const userSkillsDir = options.userSkillsDir
+      ? path.resolve(options.userSkillsDir)
+      : process.env['KESTRELDOCK_USER_SKILLS_DIR']
+        ? path.resolve(process.env['KESTRELDOCK_USER_SKILLS_DIR'])
+        : path.join(os.homedir(), '.kestreldock', 'skills');
 
     if (parsedRaw?.version === 3) {
       // Legacy v3 flat registry support
@@ -511,6 +555,8 @@ export class RoleRegistry {
           groupId: 'default',
           roleName,
           roleDir: projectRoot,
+          builtinSharedSkillsDir,
+          userSkillsDir,
           projectRoot,
           defaultSchemaPath,
           entry,
@@ -524,7 +570,6 @@ export class RoleRegistry {
       // Modern v4 grouped directories + user ~/.kestreldock/roles overlay
       const manifest = GroupedRegistryFileSchema.parse(parsedRaw);
       const defaultSchemaPath = path.resolve(projectRoot, manifest.default_schema);
-      const builtinRolesDir = path.dirname(registryPath);
       const userRolesDir = path.resolve(
         options.userRolesDir ??
           process.env['KESTRELDOCK_USER_ROLES_DIR'] ??
@@ -534,6 +579,8 @@ export class RoleRegistry {
       // Layer 1: Built-in groups & roles
       scanGroupedRolesDir({
         rootRolesDir: builtinRolesDir,
+        builtinSharedSkillsDir,
+        userSkillsDir,
         projectRoot,
         defaultSchemaPath,
         isUserLayer: false,
@@ -546,6 +593,8 @@ export class RoleRegistry {
       if (userRolesDir !== builtinRolesDir) {
         scanGroupedRolesDir({
           rootRolesDir: userRolesDir,
+          builtinSharedSkillsDir,
+          userSkillsDir,
           projectRoot,
           defaultSchemaPath,
           isUserLayer: true,
@@ -610,7 +659,21 @@ export class RoleRegistry {
         .update(r.data_policy);
     }
 
-    return new RoleRegistry(roles, schemas, overallHasher.digest('hex'), groups);
+    const skillsCatalog = scanSharedSkillsCatalog({
+      builtinSharedSkillsDir,
+      userSkillsDir,
+    });
+
+    return new RoleRegistry(roles, schemas, overallHasher.digest('hex'), groups, skillsCatalog);
+  }
+
+  public listSkills(): SkillCatalogEntry[] {
+    return this.skillsCatalog.map((entry) => ({
+      ...entry,
+      required_tools: [...entry.required_tools],
+      optional_mcp_servers: [...entry.optional_mcp_servers],
+      tags: [...entry.tags],
+    }));
   }
 
   /**

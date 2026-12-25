@@ -167,6 +167,10 @@ Commands:
     group create <id>         Create a custom user group (--title "..." --description "...")
     group delete <id>         Delete a user-defined custom group
   role <subcommand>           Manage individual roles (list | create | enable | disable | delete | validate)
+  skill <subcommand>          Manage shared role skills (list | show | validate)
+    skill list                List built-in and user shared skills with version, source, tokens, and required tools
+    skill show <domain/name>  Inspect skill metadata and stripped Markdown body
+    skill validate            Validate all shared skills and role-level skill bindings (frontmatter, budgets, tools)
   workflow <subcommand>       Manage versioned P15 Workflows (list | validate | draft | publish | deprecate | rollback | run | inspect | approve)
   hygiene [--dry-run]         Clean stale sandbox temp dirs and orphaned worktrees (--max-age-minutes <n>)
   backup <subcommand>         Lightweight SHA-256-verified SQLite + YAML backup & restore (create | verify | restore)
@@ -178,6 +182,7 @@ Commands:
       --capability <name>     general_research (default) | coding_fast | coding_deep | vision_inspect
       --data-policy <policy>  local_only (default) | cloud_allowed
       --mcp <srv:t1,t2;...>   Bind global MCP server tool allowlists to this role
+      --skills <id1,id2>      Bind shared skill IDs (e.g. office/word-docs,coding/code-review)
       --description <text>    Short role description
     role enable <id>          Enable a role (accepts group/name or short name)
     role disable <id>         Disable a role
@@ -479,6 +484,10 @@ async function cmdRole(
       const [group, name] = target.split('/') as [string, string];
       const existingGroup = dispatcher.registry.getGroup(group);
       const mcpRaw = strFlag(flags, 'mcp');
+      const skillsRaw = strFlag(flags, 'skills');
+      const skills = skillsRaw !== undefined
+        ? skillsRaw.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
       const workerId = strFlag(flags, 'worker');
       const defaultAdapter: WorkerAdapterName = workerId
         ? 'cli_worker'
@@ -523,6 +532,7 @@ async function cmdRole(
         capability,
         data_policy: dataPolicy,
         mcp_tools: mcpTools,
+        ...(skills !== undefined ? { skills } : {}),
         soulContent,
       });
       dispatcher.reloadRegistry();
@@ -554,6 +564,136 @@ async function cmdRole(
     }
     default:
       throw new Error(`Unknown role subcommand: ${sub}`);
+  }
+}
+
+async function cmdSkill(
+  dispatcher: KestrelDockDispatcher,
+  positionals: string[],
+  asJson: boolean,
+): Promise<void> {
+  const sub = positionals[0] ?? 'list';
+  switch (sub) {
+    case 'list': {
+      const skills = dispatcher.roleManager.listSkills().map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        description: entry.description,
+        version: entry.version,
+        ref: entry.ref,
+        source: entry.source,
+        estimated_tokens: entry.estimated_tokens,
+        required_tools: entry.required_tools,
+        optional_mcp_servers: entry.optional_mcp_servers,
+        tags: entry.tags,
+        sha256: entry.sha256,
+      }));
+      if (asJson) {
+        console.log(
+          JSON.stringify(
+            {
+              builtin_skills_dir: dispatcher.roleManager.builtinSharedSkillsDir,
+              user_skills_dir: dispatcher.roleManager.userSkillsDir,
+              skills,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      if (skills.length === 0) {
+        console.log('No shared skills found.');
+        return;
+      }
+      for (const s of skills) {
+        const req = s.required_tools.length > 0 ? s.required_tools.join(',') : '-';
+        console.log(
+          `${s.ref.padEnd(36)} [${s.source}]  ~${String(s.estimated_tokens).padStart(4)} tok  tools=${req}  ${s.sha256.slice(0, 12)}`,
+        );
+      }
+      break;
+    }
+    case 'show': {
+      const skillId = positionals[1]?.trim();
+      if (!skillId) throw new Error('skill show requires <domain/name>');
+      const entry = dispatcher.roleManager.listSkills().find((s) => s.id === skillId);
+      if (!entry) {
+        throw new Error(`Unknown shared skill '${skillId}'. Run \`kdk skill list\` to inspect available skills.`);
+      }
+      const { parseSkillMarkdown } = await import('../core/skills.js');
+      const parsed = parseSkillMarkdown(fs.readFileSync(entry.path, 'utf8'), {
+        requireFrontmatter: entry.source === 'builtin_shared',
+        expectedId: entry.id,
+        sourceLabel: entry.id,
+      });
+      if (asJson) {
+        console.log(
+          JSON.stringify(
+            {
+              id: entry.id,
+              name: entry.name,
+              description: entry.description,
+              version: entry.version,
+              ref: entry.ref,
+              source: entry.source,
+              sha256: entry.sha256,
+              estimated_tokens: entry.estimated_tokens,
+              required_tools: entry.required_tools,
+              optional_mcp_servers: entry.optional_mcp_servers,
+              tags: entry.tags,
+              content: parsed.body,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      console.log(`# ${entry.name} (${entry.ref})`);
+      console.log(`Source: ${entry.source} | ~${entry.estimated_tokens} tokens | sha256:${entry.sha256.slice(0, 12)}`);
+      console.log(`Description: ${entry.description}`);
+      if (entry.required_tools.length > 0) {
+        console.log(`Required tools: ${entry.required_tools.join(', ')}`);
+      }
+      if (entry.optional_mcp_servers.length > 0) {
+        console.log(`Optional MCP servers: ${entry.optional_mcp_servers.join(', ')}`);
+      }
+      console.log(`\n${parsed.body}`);
+      break;
+    }
+    case 'validate': {
+      const reg = dispatcher.roleManager.loadRegistry();
+      const skills = reg.listSkills();
+      const roleBindings = reg.listAll().map((r) => ({
+        role: r.id,
+        skills: r.skills,
+        skill_refs: r.skillContents.map((s) => s.ref ?? s.id ?? s.path),
+        estimated_tokens: r.skillContents.reduce((sum, s) => sum + (s.estimated_tokens ?? 0), 0),
+      }));
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            skills_count: skills.length,
+            bound_roles_count: roleBindings.filter((r) => r.skills.length > 0).length,
+            skills: skills.map((s) => ({
+              id: s.id,
+              ref: s.ref,
+              source: s.source,
+              estimated_tokens: s.estimated_tokens,
+              sha256: s.sha256,
+            })),
+            roles: roleBindings.filter((r) => r.skills.length > 0),
+          },
+          null,
+          2,
+        ),
+      );
+      break;
+    }
+    default:
+      throw new Error(`Unknown skill subcommand: ${sub}`);
   }
 }
 
@@ -1601,6 +1741,10 @@ async function main(): Promise<void> {
         break;
       case 'role':
         await cmdRole(dispatcher, parsed.positionals, parsed.flags, asJson);
+        break;
+      case 'skill':
+      case 'skills':
+        await cmdSkill(dispatcher, parsed.positionals, asJson);
         break;
       case 'mcp-server':
       case 'mcps':

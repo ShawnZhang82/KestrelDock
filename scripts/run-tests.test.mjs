@@ -22,6 +22,7 @@ const ISOLATED_KEYS = [
   'KESTRELDOCK_BACKENDS_FILE',
   'KESTRELDOCK_MCP_SERVERS_FILE',
   'KESTRELDOCK_USER_ROLES_DIR',
+  'KESTRELDOCK_USER_SKILLS_DIR',
 ];
 
 const HUB_RELEASE_CACHE_SECURITY_FILES = [
@@ -194,6 +195,7 @@ test('runTestFiles gives each spawn unique per-file config paths and safeTmpBase
       assert.equal(env.KESTRELDOCK_BACKENDS_FILE, path.join(root, 'backends.yaml'));
       assert.equal(env.KESTRELDOCK_MCP_SERVERS_FILE, path.join(root, 'mcp_servers.yaml'));
       assert.equal(env.KESTRELDOCK_USER_ROLES_DIR, path.join(root, 'roles'));
+      assert.equal(env.KESTRELDOCK_USER_SKILLS_DIR, path.join(root, 'skills'));
       assert.ok(root.startsWith(`${base}${path.sep}`), `per-file root ${root} must live under safeTmpBase`);
       seenRoots.push(root);
     }

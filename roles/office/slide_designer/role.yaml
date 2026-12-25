@@ -9,7 +9,7 @@ pre_pipeline:
 soul: SOUL.md
 skill_mode: explicit_only
 skills:
-  - roles/office/slide_designer/skills/presentation-design
+  - office/presentation-design
 tools: [read, ls, find, grep, office_read, office_create_pptx]
 sandbox_profile: readonly_local_only
 write_access: artifacts_only

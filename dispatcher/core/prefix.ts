@@ -37,10 +37,11 @@ export function buildFrozenPrefixPrompt(options: {
   if (role.skillContents.length > 0) {
     l1Sections.push('', '## Explicit Role Skills');
     const sortedSkills = [...role.skillContents].sort((a, b) =>
-      a.path.localeCompare(b.path),
+      (a.id ?? a.path).localeCompare(b.id ?? b.path),
     );
     for (const sk of sortedSkills) {
-      l1Sections.push(`### Skill: ${sk.path}`, sk.content);
+      const heading = sk.name ?? sk.id ?? sk.path;
+      l1Sections.push(`### Skill: ${heading}`, sk.content);
     }
   }
 

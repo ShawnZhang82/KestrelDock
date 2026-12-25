@@ -609,6 +609,39 @@ export interface RoleGroupDefinition {
   default_sandbox_profile?: SandboxProfile;
 }
 
+export type RoleSkillSource = 'role' | 'builtin_shared' | 'user_shared' | 'project';
+
+export interface RoleSkillContent {
+  path: string;
+  content: string;
+  id?: string;
+  name?: string;
+  description?: string;
+  version?: string;
+  ref?: string;
+  source?: RoleSkillSource;
+  sha256?: string;
+  estimated_tokens?: number;
+  required_tools?: string[];
+  optional_mcp_servers?: string[];
+  tags?: string[];
+}
+
+export interface SkillCatalogEntry {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  ref: string;
+  source: 'builtin_shared' | 'user_shared';
+  sha256: string;
+  estimated_tokens: number;
+  required_tools: string[];
+  optional_mcp_servers: string[];
+  tags: string[];
+  path: string;
+}
+
 export interface RoleDefinition {
   id: string;       // Canonical ID: "<group>/<name>"
   group: string;
@@ -633,7 +666,7 @@ export interface RoleDefinition {
   soulContent: string;
   skill_mode: 'explicit_only';
   skills: string[];
-  skillContents: Array<{ path: string; content: string }>;
+  skillContents: RoleSkillContent[];
   tools: string[];
   mcp_tools: RoleMcpToolBinding[];
   sandbox_profile: SandboxProfile;

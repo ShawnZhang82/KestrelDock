@@ -4,6 +4,10 @@ import path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import type { LoadedConfig } from './config.js';
 import { GroupManifestSchema, RoleEntrySchema, RoleRegistry } from './registry.js';
+import {
+  MAX_ROLE_SKILLS_TOTAL_BYTES,
+  resolveAndLoadRoleSkill,
+} from './skills.js';
 import type {
   DataPolicy,
   RoleDefinition,
@@ -13,6 +17,7 @@ import type {
   WorkerAdapterName,
   WriteAccess,
   PermissionTier,
+  SkillCatalogEntry,
 } from './types.js';
 import type { McpClientPool } from './mcp-client-pool.js';
 import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, normalizeWorkerRef, parseWorkerRef, type WorkerRegistry } from './worker-registry.js';
@@ -54,6 +59,7 @@ export interface SaveRoleInput {
   on_failure_adapter?: WorkerAdapterName;
   tools?: string[];
   mcp_tools?: RoleMcpToolBinding[];
+  skills?: string[];
   sandbox_profile?: SandboxProfile;
   write_access?: WriteAccess;
   permission_tier?: PermissionTier;
@@ -87,8 +93,16 @@ export class RoleManager {
     return this.config.paths.userRolesDir;
   }
 
+  public get userSkillsDir(): string {
+    return this.config.paths.userSkillsDir;
+  }
+
   public get builtinRolesDir(): string {
     return path.dirname(this.config.paths.rolesRegistry);
+  }
+
+  public get builtinSharedSkillsDir(): string {
+    return path.join(this.builtinRolesDir, '_skills');
   }
 
   private get overridesPath(): string {
@@ -98,8 +112,13 @@ export class RoleManager {
   public loadRegistry(): RoleRegistry {
     return RoleRegistry.load(this.config.projectRoot, this.config.paths.rolesRegistry, {
       userRolesDir: this.userRolesDir,
+      userSkillsDir: this.userSkillsDir,
       cloudRolePolicy: this.config.cloudRolePolicy,
     });
+  }
+
+  public listSkills(): SkillCatalogEntry[] {
+    return this.loadRegistry().listSkills();
   }
 
   private async readOverrides(): Promise<OverridesData> {
@@ -231,7 +250,12 @@ export class RoleManager {
       post_pipeline: input.post_pipeline ?? existingRole?.post_pipeline ?? [],
       soul: 'SOUL.md',
       skill_mode: 'explicit_only',
-      skills: existingRole?.skills ? [...existingRole.skills] : [],
+      skills:
+        input.skills !== undefined
+          ? Array.from(new Set(input.skills.map((s) => s.trim()).filter(Boolean)))
+          : existingRole?.skills
+            ? [...existingRole.skills]
+            : [],
       tools: input.tools ?? existingRole?.tools ?? ['read'],
       mcp_tools:
         input.mcp_tools !== undefined ? input.mcp_tools : (existingRole?.mcp_tools ?? []),
@@ -268,13 +292,45 @@ export class RoleManager {
     RoleEntrySchema.parse(roleYamlObj);
 
     const roleDir = path.join(this.userRolesDir, input.group, input.name);
+    const canonicalId = `${input.group}/${input.name}`;
+    const resolvedTools = new Set((roleYamlObj['tools'] as string[] | undefined) ?? []);
+    const resolvedSkills = (roleYamlObj['skills'] as string[] | undefined) ?? [];
+    const fallbackRoleDir = existingRole?.source === 'builtin' || existingRole?.source === 'user_override'
+      ? path.join(this.builtinRolesDir, input.group, input.name)
+      : undefined;
+    let totalSkillBytes = 0;
+    for (const skillRef of resolvedSkills) {
+      const loaded = resolveAndLoadRoleSkill({
+        roleId: canonicalId,
+        ref: skillRef,
+        roleDir,
+        fallbackRoleDir,
+        projectRoot: this.config.projectRoot,
+        builtinSharedSkillsDir: this.builtinSharedSkillsDir,
+        userSkillsDir: this.userSkillsDir,
+      });
+      if (loaded.required_tools && loaded.required_tools.length > 0) {
+        const missing = loaded.required_tools.filter((tool) => !resolvedTools.has(tool));
+        if (missing.length > 0) {
+          throw new Error(
+            `Role '${canonicalId}' skill '${loaded.id ?? skillRef}' requires missing tool(s): ${missing.join(', ')}`,
+          );
+        }
+      }
+      totalSkillBytes += Buffer.byteLength(loaded.content, 'utf8');
+      if (totalSkillBytes > MAX_ROLE_SKILLS_TOTAL_BYTES) {
+        throw new Error(
+          `Role '${canonicalId}' combined skills exceed max budget (${totalSkillBytes} > ${MAX_ROLE_SKILLS_TOTAL_BYTES} bytes)`,
+        );
+      }
+    }
+
     await fsp.mkdir(roleDir, { recursive: true });
     await fsp.writeFile(path.join(roleDir, 'role.yaml'), stringifyYaml(roleYamlObj), 'utf8');
     await fsp.writeFile(path.join(roleDir, 'SOUL.md'), `${soulText}\n`, 'utf8');
 
     // Sync explicit enabled override if present in overrides.yaml
     const ov = await this.readOverrides();
-    const canonicalId = `${input.group}/${input.name}`;
     if (canonicalId in ov.roles && input.enabled !== undefined) {
       ov.roles[canonicalId] = input.enabled;
       await this.writeOverrides(ov);

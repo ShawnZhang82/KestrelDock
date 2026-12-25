@@ -9,7 +9,7 @@ pre_pipeline:
 soul: SOUL.md
 skill_mode: explicit_only
 skills:
-  - skills/code-review
+  - coding/code-review
 tools: [read, grep, find, ls]
 sandbox_profile: readonly_local_only
 write_access: none

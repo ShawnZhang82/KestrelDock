@@ -9,7 +9,10 @@ pre_pipeline:
 soul: SOUL.md
 skill_mode: explicit_only
 skills:
-  - roles/office/gworkspace_assistant/skills/google-workspace
+  - office/google-workspace
+  - office/word-docs
+  - office/spreadsheet-modeling
+  - office/presentation-design
 tools: [read, ls, find, grep, office_read, office_create_docx, office_create_xlsx, office_create_pptx]
 sandbox_profile: readonly_local_only
 write_access: artifacts_only

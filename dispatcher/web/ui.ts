@@ -518,6 +518,7 @@ export function renderDashboardHtml(): string {
       activePairing: null,
       rotatedToken: null,
       groupsData: { user_roles_dir: '', capabilities: [], groups: [] },
+      skillsData: { builtin_skills_dir: '', user_skills_dir: '', skills: [] },
       selectedRoleId: null,
       roleFormMode: 'none', // 'none' | 'edit_role' | 'new_role' | 'new_group'
       roleBanner: null,

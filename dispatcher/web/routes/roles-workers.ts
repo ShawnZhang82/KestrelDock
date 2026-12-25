@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { parseSkillMarkdown } from '../../core/skills.js';
 import type {
   McpNetworkPolicy,
   McpTransportType,
@@ -52,6 +54,8 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
         permission_tier: r.permission_tier ?? 'read',
         tools: r.tools,
         mcp_tools: r.mcp_tools,
+        skills: r.skills,
+        skill_refs: r.skillContents.map((s) => s.ref ?? s.id ?? s.path),
         timeout_seconds: r.timeout_seconds,
         max_turns: r.max_turns,
         idempotent: r.idempotent,
@@ -68,6 +72,72 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
       capabilities: Object.keys(dispatcher.config.capabilityBindings),
       groups,
     });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/skills') {
+    const skills = dispatcher.roleManager.listSkills().map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      description: entry.description,
+      version: entry.version,
+      ref: entry.ref,
+      source: entry.source,
+      sha256: entry.sha256,
+      estimated_tokens: entry.estimated_tokens,
+      required_tools: entry.required_tools,
+      optional_mcp_servers: entry.optional_mcp_servers,
+      tags: entry.tags,
+    }));
+    sendJson(res, 200, {
+      builtin_skills_dir: dispatcher.roleManager.builtinSharedSkillsDir,
+      user_skills_dir: dispatcher.roleManager.userSkillsDir,
+      skills,
+    });
+    return true;
+  }
+
+  const skillItemMatch = pathname.match(/^\/api\/skills\/([^/]+)\/([^/]+)$/);
+  if (method === 'GET' && skillItemMatch?.[1] && skillItemMatch[2]) {
+    const domain = safeDecodePathSegment(skillItemMatch[1]);
+    const name = safeDecodePathSegment(skillItemMatch[2]);
+    if (!domain || !name) {
+      sendJson(res, 400, { error: { code: 'invalid_skill_id', message: 'Invalid skill identifier' } });
+      return true;
+    }
+    const skillId = `${domain}/${name}`;
+    const entry = dispatcher.roleManager.listSkills().find((s) => s.id === skillId);
+    if (!entry) {
+      sendJson(res, 404, { error: { code: 'skill_not_found', message: `Unknown skill '${skillId}'` } });
+      return true;
+    }
+    try {
+      const parsed = parseSkillMarkdown(fs.readFileSync(entry.path, 'utf8'), {
+        requireFrontmatter: entry.source === 'builtin_shared',
+        expectedId: entry.id,
+        sourceLabel: entry.id,
+      });
+      sendJson(res, 200, {
+        skill: {
+          id: entry.id,
+          name: entry.name,
+          description: entry.description,
+          version: entry.version,
+          ref: entry.ref,
+          source: entry.source,
+          sha256: entry.sha256,
+          estimated_tokens: entry.estimated_tokens,
+          required_tools: entry.required_tools,
+          optional_mcp_servers: entry.optional_mcp_servers,
+          tags: entry.tags,
+          content: parsed.body,
+        },
+      });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'invalid_skill', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
     return true;
   }
 
@@ -176,6 +246,9 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
           ? body['tools'].map((t) => String(t).trim()).filter(Boolean)
           : ['read'],
         mcp_tools: parsedMcpTools,
+        skills: Array.isArray(body['skills'])
+          ? body['skills'].map((s) => String(s).trim()).filter(Boolean)
+          : undefined,
         timeout_seconds:
           typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : 240,
         max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : 4,
@@ -250,6 +323,9 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
             ? body['tools'].map((t) => String(t).trim()).filter(Boolean)
             : undefined,
           mcp_tools: parsedMcpTools,
+          skills: Array.isArray(body['skills'])
+            ? body['skills'].map((s) => String(s).trim()).filter(Boolean)
+            : undefined,
           timeout_seconds:
             typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : undefined,
           max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : undefined,
