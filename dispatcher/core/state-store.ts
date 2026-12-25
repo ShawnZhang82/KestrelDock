@@ -499,6 +499,9 @@ export class StateStore {
   public listWorkflowArtifacts(...args: Parameters<WorkflowRepository['listWorkflowArtifacts']>): ReturnType<WorkflowRepository['listWorkflowArtifacts']> {
     return this.workflowRepo.listWorkflowArtifacts(...args);
   }
+  public listWorkflowArtifactReferences(...args: Parameters<WorkflowRepository['listWorkflowArtifactReferences']>): ReturnType<WorkflowRepository['listWorkflowArtifactReferences']> {
+    return this.workflowRepo.listWorkflowArtifactReferences(...args);
+  }
 
   // ---- SessionRepository (P18 First-Class Sessions) ----
 
@@ -517,6 +520,9 @@ export class StateStore {
   public deleteSession(...args: Parameters<SessionRepository['deleteSession']>): ReturnType<SessionRepository['deleteSession']> {
     return this.sessionRepo.deleteSession(...args);
   }
+  public deleteSessionOwnedData(...args: Parameters<SessionRepository['deleteSessionOwnedData']>): ReturnType<SessionRepository['deleteSessionOwnedData']> {
+    return this.sessionRepo.deleteSessionOwnedData(...args);
+  }
   public attachTaskToSession(...args: Parameters<SessionRepository['attachTaskToSession']>): ReturnType<SessionRepository['attachTaskToSession']> {
     return this.sessionRepo.attachTaskToSession(...args);
   }
@@ -528,6 +534,9 @@ export class StateStore {
   }
   public listTasksForSession(...args: Parameters<SessionRepository['listTasksForSession']>): ReturnType<SessionRepository['listTasksForSession']> {
     return this.sessionRepo.listTasksForSession(...args);
+  }
+  public listAllTasksForSession(...args: Parameters<SessionRepository['listAllTasksForSession']>): ReturnType<SessionRepository['listAllTasksForSession']> {
+    return this.sessionRepo.listAllTasksForSession(...args);
   }
   public readSessionTranscript(...args: Parameters<SessionRepository['readSessionTranscript']>): ReturnType<SessionRepository['readSessionTranscript']> {
     return this.sessionRepo.readSessionTranscript(...args);

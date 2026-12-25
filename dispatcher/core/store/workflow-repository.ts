@@ -501,4 +501,16 @@ export class WorkflowRepository {
       .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapWorkflowArtifactRow(r));
   }
+
+  public listWorkflowArtifactReferences(): Array<{ artifactId: string; runId: string; uri: string; tenantId: string }> {
+    const rows = this.db
+      .prepare(`SELECT artifact_id, run_id, uri, tenant_id FROM workflow_artifacts ORDER BY created_at ASC, artifact_id ASC`)
+      .all() as unknown as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      artifactId: String(row['artifact_id']),
+      runId: String(row['run_id']),
+      uri: String(row['uri']),
+      tenantId: String(row['tenant_id']),
+    }));
+  }
 }

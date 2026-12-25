@@ -286,6 +286,44 @@ export class SessionRepository {
     return { deleted: true, sessionId };
   }
 
+  public deleteSessionOwnedData(
+    sessionId: string,
+    mode: 'cleanup' | 'all',
+    tenantId: string | undefined,
+    expectedRunIds: string[],
+  ): { deleted: boolean; sessionId: string; taskCount: number } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.getSession(sessionId, tenantId);
+      if (!existing) {
+        this.db.exec('COMMIT');
+        return { deleted: false, sessionId, taskCount: 0 };
+      }
+      const tasks = this.listAllTasksForSession(sessionId, tenantId);
+      const currentRunIds = tasks.map((task) => task.runId).sort();
+      const expected = [...expectedRunIds].sort();
+      if (currentRunIds.length !== expected.length || currentRunIds.some((runId, index) => runId !== expected[index])) {
+        throw new Error('session_changed');
+      }
+
+      if (mode === 'all') {
+        for (const runId of currentRunIds) {
+          this.db.prepare('DELETE FROM agent_context_entries WHERE run_id = ?').run(runId);
+          this.db.prepare("DELETE FROM metric_samples WHERE subject_kind = 'task' AND subject_id = ?").run(runId);
+          this.db.prepare('DELETE FROM tasks WHERE run_id = ?').run(runId);
+        }
+      } else {
+        this.db.prepare("UPDATE tasks SET session_id = '' WHERE session_id = ?").run(sessionId);
+      }
+      this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
+      this.db.exec('COMMIT');
+      return { deleted: true, sessionId, taskCount: currentRunIds.length };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
   public attachTaskToSession(runId: string, sessionId: string): void {
     const now = new Date().toISOString();
     this.db.prepare('UPDATE tasks SET session_id = ? WHERE run_id = ?').run(sessionId, runId);
@@ -550,6 +588,26 @@ export class SessionRepository {
             .all(sessionId, safeLimit)
     ) as unknown as RawTaskRow[];
     return rows.map((r) => mapTaskRow(r));
+  }
+
+  public listAllTasksForSession(sessionId: string, tenantId?: string): TaskRecord[] {
+    const rows = (
+      tenantId !== undefined
+        ? this.db
+            .prepare(
+              `SELECT * FROM tasks
+               WHERE session_id = ?
+                 AND audit_context_json IS NOT NULL
+                 AND json_valid(audit_context_json)
+                 AND json_extract(audit_context_json, '$.tenantId') = ?
+               ORDER BY created_at ASC, rowid ASC`,
+            )
+            .all(sessionId, tenantId)
+        : this.db
+            .prepare('SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at ASC, rowid ASC')
+            .all(sessionId)
+    ) as unknown as RawTaskRow[];
+    return rows.map((row) => mapTaskRow(row));
   }
 
   public readSessionTranscript(runId: string, createdAt?: string | null): string | null {
