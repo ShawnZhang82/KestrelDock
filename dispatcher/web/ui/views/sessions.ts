@@ -213,6 +213,54 @@ export function renderSessionsClientScript(): string {
       }
     }
 
+    async function deleteSessionWithMode(s, mode) {
+      const zh = state.lang === 'zh';
+      try {
+        const preview = await kdkFetch('/api/sessions/' + encodeURIComponent(s.sessionId) + '/deletion-preview?mode=' + mode);
+        const blockers = Array.isArray(preview.blockers) ? preview.blockers : [];
+        if (!preview.deletable || blockers.length) {
+          const blockerText = blockers.map((item) => item.code + (item.runId ? ':' + item.runId : '')).join(', ');
+          sessState.banner = { kind: 'err', text: (zh ? '当前会话不能删除：' : 'Session cannot be deleted: ') + blockerText };
+          renderSessionDetail();
+          return;
+        }
+        const estimate = (zh ? '任务 ' : 'Tasks ') + preview.taskCount
+          + (zh ? '，文件 ' : ', files ') + preview.fileCount
+          + (zh ? '，字节数 ' : ', bytes ') + preview.totalBytes;
+        if (mode === 'cleanup') {
+          const msg = zh
+            ? ('确认删除会话「' + s.title + '」并隔离其生成文件？\\n' + estimate + '\\n解除关联的任务和事件记录仍会保留。')
+            : ('Delete session "' + s.title + '" and quarantine its generated files?\\n' + estimate + '\\nDetached task and event records remain available.');
+          if (!confirm(msg)) return;
+        } else {
+          const first = zh
+            ? ('确认彻底删除会话「' + s.title + '」？\\n' + estimate + '\\n任务、事件及数据库记录不可恢复；仅隔离文件可在保留期内恢复。')
+            : ('Permanently delete session "' + s.title + '"?\\n' + estimate + '\\nTasks, events, and database records cannot be restored; only quarantined files remain recoverable until purge.');
+          if (!confirm(first)) return;
+          const second = zh
+            ? ('再次确认彻底删除「' + s.title + '」的全部会话数据。')
+            : ('Confirm permanent deletion of all data for "' + s.title + '". This cannot be undone for database records.');
+          if (!confirm(second)) return;
+        }
+        const out = await kdkFetch('/api/sessions/' + encodeURIComponent(s.sessionId) + '?mode=' + mode, { method: 'DELETE' });
+        sessState.selectedId = '';
+        sessState.timeline = null;
+        const jobText = out.quarantineJobId
+          ? ((zh ? '；隔离任务：' : '; quarantine job: ') + out.quarantineJobId)
+          : '';
+        sessState.banner = {
+          kind: 'ok',
+          text: (mode === 'all' ? (zh ? '已彻底删除会话数据。' : 'Permanently deleted session data.') : (zh ? '已删除会话并清理文件。' : 'Deleted session and cleaned files.'))
+            + (zh ? ' 文件数：' : ' Files: ') + out.quarantinedFileCount
+            + (zh ? '，字节数：' : ', bytes: ') + out.quarantinedBytes + jobText,
+        };
+        await fetchSessionsList();
+      } catch (err) {
+        sessState.banner = { kind: 'err', text: String(err.message || err) };
+        renderSessionDetail();
+      }
+    }
+
     function renderSessionDetail() {
       const titleEl = document.getElementById('sessionDetailTitle');
       const subEl = document.getElementById('sessionDetailSub');
@@ -309,20 +357,18 @@ export function renderSessionsClientScript(): string {
       }, s.archived ? (zh ? '恢复' : 'Unarchive') : (zh ? '归档' : 'Archive')));
 
       actionsEl.appendChild(kdkEl('button', {
+        id: 'sessionCleanupDeleteBtn',
         type: 'button',
         class: 'danger',
-        onclick: async () => {
-          const msg = zh
-            ? ('确认删除会话索引「' + s.title + '」？（任务审计历史仍会保留）')
-            : ('Delete session index "' + s.title + '"? (Task audit history is preserved.)');
-          if (!confirm(msg)) return;
-          await kdkFetch('/api/sessions/' + encodeURIComponent(s.sessionId), { method: 'DELETE' });
-          sessState.selectedId = '';
-          sessState.timeline = null;
-          sessState.banner = { kind: 'ok', text: zh ? '已删除会话。' : 'Deleted session.' };
-          await fetchSessionsList();
-        },
-      }, zh ? '删除' : 'Delete'));
+        onclick: () => deleteSessionWithMode(s, 'cleanup'),
+      }, zh ? '删除并清理文件' : 'Delete & Clean Files'));
+
+      actionsEl.appendChild(kdkEl('button', {
+        id: 'sessionPermanentDeleteBtn',
+        type: 'button',
+        class: 'danger',
+        onclick: () => deleteSessionWithMode(s, 'all'),
+      }, zh ? '彻底删除' : 'Permanently Delete'));
 
       if (!turns.length) {
         bodyEl.appendChild(kdkEl('div', { class: 'empty', style: 'margin-bottom:12px;' }, zh ? '此会话尚无任务轮次，可在下方直接派发第一条任务。' : 'No task turns in this session yet. Dispatch one below.'));

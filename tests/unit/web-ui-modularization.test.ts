@@ -12,6 +12,7 @@ import { renderMetricsClientScript, renderMetricsViewMarkup } from '../../dispat
 import { renderNodesClientScript, renderNodesViewMarkup } from '../../dispatcher/web/ui/views/nodes.js';
 import { renderProjectsClientScript, renderProjectsViewMarkup } from '../../dispatcher/web/ui/views/projects.js';
 import { renderRolesClientScript, renderRolesViewMarkup } from '../../dispatcher/web/ui/views/roles.js';
+import { renderSessionsClientScript } from '../../dispatcher/web/ui/views/sessions.js';
 import { renderStorageClientScript, renderStorageViewMarkup } from '../../dispatcher/web/ui/views/storage.js';
 import { renderTasksClientScript, renderTasksViewMarkup } from '../../dispatcher/web/ui/views/tasks.js';
 import { renderWorkersClientScript, renderWorkersViewMarkup } from '../../dispatcher/web/ui/views/workers.js';
@@ -125,6 +126,27 @@ describe('dispatcher/web/ui modular shell, views, styles, and i18n (Batch 1-3)',
     assert.ok(dict && dict.en && dict.zh, 'I18N must define both en and zh dictionaries');
     assert.ok(Object.keys(dict.en).length > 100);
     assert.ok(Object.keys(dict.zh).length > 100);
+  });
+
+  it('provides explicit cleanup and permanent session deletion contracts', () => {
+    const script = renderSessionsClientScript();
+    for (const marker of [
+      'sessionCleanupDeleteBtn',
+      'sessionPermanentDeleteBtn',
+      '/deletion-preview?mode=',
+      "mode === 'cleanup'",
+      "mode === 'all'",
+      '?mode=',
+      "method: 'DELETE'",
+      'quarantineJobId',
+      'quarantinedFileCount',
+      'database records cannot be restored',
+    ]) {
+      assert.ok(script.includes(marker), `Sessions client must contain ${marker}`);
+    }
+    const permanent = script.slice(script.indexOf('sessionPermanentDeleteBtn'));
+    assert.ok(!permanent.includes('Task audit history is preserved'));
+    assert.doesNotThrow(() => new vm.Script(script));
   });
 
   it('renders complete Dashboard HTML with balanced <main> tags and syntactically valid inline JavaScript', () => {
