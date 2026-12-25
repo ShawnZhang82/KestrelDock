@@ -206,6 +206,25 @@ import type {
 } from './types.js';
 import { TERMINAL_TASK_STATUSES } from './types.js';
 
+import {
+  AgentOperationsService,
+  type AgentCatalogEntryView,
+  type AgentRunDetailView,
+  type AgentRunSummaryView,
+} from './dispatcher/agent-operations-service.js';
+import { AgentWorkflowRunner } from './dispatcher/agent-workflow-runner.js';
+import { FleetDeploymentService } from './dispatcher/fleet-deployment-service.js';
+import {
+  WorktreeApprovalService,
+  type PatchPreview,
+} from './dispatcher/worktree-approval-service.js';
+
+export type {
+  AgentCatalogEntryView,
+  AgentRunDetailView,
+  AgentRunSummaryView,
+  PatchPreview,
+};
 const execFileAsync = promisify(execFile);
 
 function readStorageRequirementBytes(inputs: unknown): number | null {
@@ -493,141 +512,6 @@ export interface TaskSummaryView {
   recovery_plan?: PersistedRecoveryPlanRecord | null;
 }
 
-export interface AgentCatalogEntryView {
-  id: string;
-  version: string;
-  active_version: string;
-  role: string;
-  description: string;
-  source: AgentRegistryEntry['source'];
-  enabled: boolean;
-  effective_enabled: boolean;
-  compatible: boolean;
-  compatibility_reason: string | null;
-  deprecated: boolean;
-  rollout_candidate: boolean;
-  versions_count: number;
-  declared_capability: {
-    role: string;
-    adapter: string | null;
-    capability: string | null;
-    backend: string | null;
-    model_id: string | null;
-    permission_tier: string;
-    write_access: string;
-    data_policy: string;
-    sandbox_profile: string;
-    built_in_tools: string[];
-    mcp_tools: Array<{ server: string; allow: string[] }>;
-    max_turns: number | null;
-    max_retries: number | null;
-    timeout_seconds: number | null;
-  };
-  verified_runtime_readiness: {
-    overall_status: AgentCapabilityProfile['overall_status'];
-    verification_requested: boolean;
-    role: AgentCapabilityProfile['verified']['role'] | null;
-    built_in_tools: AgentCapabilityProfile['verified']['built_in_tools'] | null;
-    mcp_tools: AgentCapabilityProfile['verified']['mcp_tools'] | null;
-    worker: AgentCapabilityProfile['verified']['worker'] | null;
-    backend: AgentCapabilityProfile['verified']['backend'] | null;
-    context_limits: AgentCapabilityProfile['verified']['context_limits'] | null;
-  };
-  links: {
-    capabilities: string;
-    quality_report: string;
-    versions: string;
-    runs: string;
-  };
-}
-
-export interface AgentRunSummaryView {
-  run_id: string;
-  agent_id: string | null;
-  agent_version: string | null;
-  role: string;
-  status: TaskStatus;
-  node_id: string;
-  trace_id: string | null;
-  parent_run_id: string | null;
-  created_at: string;
-  started_at: string | null;
-  finished_at: string | null;
-  summary: string | null;
-  error: { code: string; message: string } | null;
-  stop_reason: string | null;
-  turns_used: number | null;
-  tool_calls_used: number | null;
-  tokens_used: number | null;
-  child_runs_count: number;
-  artifacts_count: number;
-  verification_outcome: PersistedVerificationResultRecord['outcome'] | null;
-  recovery_action: PersistedRecoveryPlanRecord['action'] | null;
-  links: {
-    detail: string;
-    trace_timeline: string | null;
-    quality_report: string;
-  };
-}
-
-export interface AgentRunDetailView {
-  run: TaskSummaryView;
-  agent_id: string | null;
-  agent_version: string | null;
-  role: string;
-  status: TaskStatus;
-  node_id: string;
-  trace_id: string | null;
-  parent_run_id: string | null;
-  stop_reason: string | null;
-  contract_summary: {
-    contract_id: string;
-    contract_hash: string;
-    execution_mode: string;
-    placement_scope: string;
-    placement_strategy: string;
-    objective: string | null;
-    acceptance_criteria: string[];
-    budget: Record<string, unknown> | null;
-    permission_scope: Record<string, unknown> | null;
-    frozen_at: string;
-  } | null;
-  plan_summary: PersistedAgentLocalPlanRecord | null;
-  checkpoint: AgentExecutionCheckpointRecord | null;
-  child_runs: Array<{
-    run_id: string;
-    agent_id: string | null;
-    agent_version: string | null;
-    role: string;
-    status: TaskStatus;
-    created_at: string;
-    finished_at: string | null;
-    stop_reason: string | null;
-  }>;
-  artifacts: ArtifactEntry[];
-  verification_result: PersistedVerificationResultRecord | null;
-  recovery_plan: PersistedRecoveryPlanRecord | null;
-  links: {
-    trace_timeline: string | null;
-    quality_report: string;
-    task_events: string;
-  };
-}
-
-export interface PatchPreview {
-  run_id: string;
-  role: string;
-  status: TaskStatus;
-  approval_status: ApprovalStatus | null;
-  approval_note: string | null;
-  approved_at: string | null;
-  review_run_id: string | null;
-  source_workspace: string;
-  worktree_path: string | null;
-  changed_files: string[];
-  patch_diff: string;
-}
-
 function readResourceRequirements(inputs: unknown): {
   minimum_free_memory_bytes?: number;
   minimum_cpu_cores?: number;
@@ -717,8 +601,63 @@ export class KestrelDockDispatcher {
   private readonly executionFabric?: ExecutionFabricHook;
   public readonly workflowCoordinator: WorkflowPlatformCoordinator;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
-  private readonly activeAgentWorkflowRuns = new Map<string, Promise<void>>();
-  private readonly cancelledAgentWorkflows = new Set<string>();
+  private fleetDeploymentService?: FleetDeploymentService;
+  private agentOperationsService?: AgentOperationsService;
+  private agentWorkflowRunner?: AgentWorkflowRunner;
+  private worktreeApprovalService?: WorktreeApprovalService;
+
+  private getFleetDeploymentService(): FleetDeploymentService {
+    if (!this.fleetDeploymentService) {
+      this.fleetDeploymentService = new FleetDeploymentService({
+        config: this.config,
+        deploymentProviders: this.deploymentProviders,
+        nodeFederation: this.nodeFederation,
+        getStatus: (opts) => this.getStatus(opts),
+      });
+    }
+    return this.fleetDeploymentService;
+  }
+
+  private getAgentOperationsService(): AgentOperationsService {
+    if (!this.agentOperationsService) {
+      this.agentOperationsService = new AgentOperationsService({
+        config: this.config,
+        stateStore: this.stateStore,
+        getRegistry: () => this.registry,
+        agentRegistry: this.agentRegistry,
+        getBackends: () => this.backends,
+        mcpPool: this.mcpPool,
+        workerRegistry: this.workerRegistry,
+        formatTaskView: (task) => this.formatTaskView(task),
+      });
+    }
+    return this.agentOperationsService;
+  }
+
+  private getAgentWorkflowRunner(): AgentWorkflowRunner {
+    if (!this.agentWorkflowRunner) {
+      this.agentWorkflowRunner = new AgentWorkflowRunner({
+        stateStore: this.stateStore,
+        nodeFederation: this.nodeFederation,
+        dispatchTask: (req, opts) => this.dispatchTask(req, opts),
+        cancelTask: (runId, audit) => this.cancelTask(runId, audit),
+        waitForTasks: (runIds, mode, timeoutSeconds) => this.waitForTasks(runIds, mode, timeoutSeconds),
+      });
+    }
+    return this.agentWorkflowRunner;
+  }
+
+  private getWorktreeApprovalService(): WorktreeApprovalService {
+    if (!this.worktreeApprovalService) {
+      this.worktreeApprovalService = new WorktreeApprovalService({
+        stateStore: this.stateStore,
+        platform: this.platform,
+        dispatchTask: (req, opts) => this.dispatchTask(req, opts),
+        formatTaskView: (task) => this.formatTaskView(task),
+      });
+    }
+    return this.worktreeApprovalService;
+  }
   private readonly backendHealthStates = new Map<string, boolean>();
   private recoveredRunIds: string[] = [];
   private pidFilePath: string | null = null;
@@ -922,6 +861,10 @@ export class KestrelDockDispatcher {
       },
       this.platform.resources,
     );
+    this.getFleetDeploymentService();
+    this.getAgentOperationsService();
+    this.getAgentWorkflowRunner();
+    this.getWorktreeApprovalService();
   }
 
   /**
@@ -961,84 +904,13 @@ export class KestrelDockDispatcher {
   }
 
   public getRegisteredDeploymentProviders(): readonly string[] {
-    return this.deploymentProviders.map((provider) => provider.provider);
+    return this.getFleetDeploymentService().getRegisteredDeploymentProviders();
   }
 
-  /**
-   * Secret-free transport readiness diagnostic for a registered node.
-   * Distinguishes missing provider, missing/mismatched transport binding,
-   * missing/unresolvable credentials, and disabled/readonly node state.
-   */
-  public diagnoseDeploymentTransport(nodeId: string): {
-    node_id: string;
-    registered_providers: readonly string[];
-    ok: boolean;
-    provider?: string;
-    endpoint_url?: string;
-    reason_code?:
-      | 'node_not_found'
-      | 'node_disabled'
-      | 'node_readonly'
-      | 'missing_transport_binding'
-      | 'provider_unavailable'
-      | 'transport_binding_mismatch'
-      | 'missing_credentials'
-      | 'invalid_endpoint';
-  } {
-    const registeredProviders = this.getRegisteredDeploymentProviders();
-    const node = this.nodeFederation.getNode(nodeId);
-    if (!node) {
-      return { node_id: nodeId, registered_providers: registeredProviders, ok: false, reason_code: 'node_not_found' };
-    }
-    if (!node.enabled) {
-      return { node_id: nodeId, registered_providers: registeredProviders, ok: false, reason_code: 'node_disabled' };
-    }
-    if (node.readonly_only) {
-      return { node_id: nodeId, registered_providers: registeredProviders, ok: false, reason_code: 'node_readonly' };
-    }
-    const binding = node.deployment_transport;
-    if (!binding) {
-      return {
-        node_id: nodeId,
-        registered_providers: registeredProviders,
-        ok: false,
-        reason_code: 'missing_transport_binding',
-      };
-    }
-    if (!registeredProviders.includes(binding.provider)) {
-      return {
-        node_id: nodeId,
-        registered_providers: registeredProviders,
-        ok: false,
-        provider: binding.provider,
-        reason_code: 'provider_unavailable',
-      };
-    }
-    if (binding.provider === 'kdk_agent') {
-      const diag = this.nodeFederation.diagnoseKdkAgentDeploymentEndpoint(binding.control_channel_id, nodeId);
-      if (!diag.ok) {
-        return {
-          node_id: nodeId,
-          registered_providers: registeredProviders,
-          ok: false,
-          provider: binding.provider,
-          reason_code: diag.reasonCode,
-        };
-      }
-      return {
-        node_id: nodeId,
-        registered_providers: registeredProviders,
-        ok: true,
-        provider: binding.provider,
-        endpoint_url: diag.url,
-      };
-    }
-    return {
-      node_id: nodeId,
-      registered_providers: registeredProviders,
-      ok: true,
-      provider: binding.provider,
-    };
+  public diagnoseDeploymentTransport(
+    ...args: Parameters<FleetDeploymentService['diagnoseDeploymentTransport']>
+  ): ReturnType<FleetDeploymentService['diagnoseDeploymentTransport']> {
+    return this.getFleetDeploymentService().diagnoseDeploymentTransport(...args);
   }
 
   private isOtherLiveDispatcherRunning(pidFilePath: string): boolean {
@@ -1288,431 +1160,25 @@ export class KestrelDockDispatcher {
   }
 
   private canUseDeploymentCoreForSsh(nodeId: string): boolean {
-    if (!this.deploymentProviders.some((p) => p.provider === 'ssh')) {
-      return false;
-    }
-    const registeredNodes = this.nodeFederation.listNodes();
-    const profilesPath = path.join(path.dirname(this.config.paths.nodesFile), 'deployment-profiles.yaml');
-    const profileStore = new DeploymentProfileStore(profilesPath);
-    const profile = profileStore.getProfile(nodeId, registeredNodes);
-    if (!profile) return false;
-    const hasHostKey = profile.secret_refs.some((ref) => ref.purpose === 'ssh_host_key');
-    const hasIdentity = profile.secret_refs.some((ref) => ref.purpose === 'ssh_identity');
-    return hasHostKey && hasIdentity;
+    return this.getFleetDeploymentService().canUseDeploymentCoreForSsh(nodeId);
   }
 
-  private resolveDeploymentCoreTarget(params: {
-    nodeId: string;
-    platform: UpgradeTargetPlatform;
-    arch?: string;
-  }) {
-    const registeredNodes = this.nodeFederation.listNodes();
-    const node = registeredNodes.find((n) => n.id === params.nodeId);
-    if (!node) {
-      throw new Error(`Registered node '${params.nodeId}' not found in Hub registry.`);
-    }
-
-    const profilesPath = path.join(path.dirname(this.config.paths.nodesFile), 'deployment-profiles.yaml');
-    const profileStore = new DeploymentProfileStore(profilesPath);
-    const existingProfile = profileStore.getProfile(params.nodeId, registeredNodes);
-
-    const osKey: 'linux' | 'macos' | 'windows' =
-      existingProfile?.platform.os ??
-      (params.platform === 'windows' ? 'windows' : params.platform === 'macos' ? 'macos' : 'linux');
-    const adapterKey: DeploymentProfileV1['adapter'] =
-      existingProfile?.adapter ??
-      (osKey === 'windows'
-        ? 'windows_scheduled_task'
-        : osKey === 'macos'
-          ? 'macos_launchd'
-          : 'linux_systemd');
-    const managerKey: DeploymentProfileV1['install']['service_manager'] =
-      existingProfile?.install.service_manager ??
-      (osKey === 'windows'
-        ? 'scheduled_task'
-        : osKey === 'macos'
-          ? 'launchd'
-          : 'systemd');
-    const serviceName =
-      existingProfile?.install.service_name ??
-      (osKey === 'windows'
-        ? 'KestrelDockServe'
-        : osKey === 'macos'
-          ? 'com.kestreldock.serve'
-          : 'kdk-serve.service');
-    const resolvedRoot = resolveDeploymentInstallRoot(osKey, existingProfile?.install.install_root);
-
-    const effectiveProfile: DeploymentProfileV1 = existingProfile
-      ? {
-          ...existingProfile,
-          install: {
-            ...existingProfile.install,
-            install_root: resolvedRoot.path,
-          },
-        }
-      : {
-          schema_version: 1,
-          node_id: params.nodeId,
-          owner: { scope: 'platform' },
-          deploy_enabled: !node.readonly_only && node.enabled,
-          purpose: 'production',
-          platform: {
-            os: osKey,
-            architecture: params.arch ?? 'x64',
-            runtime: managerKey,
-          },
-          adapter: adapterKey,
-          channel: 'stable',
-          install: {
-            service_name: serviceName,
-            service_manager: managerKey,
-            install_root: resolvedRoot.path,
-          },
-          secret_refs: [],
-        };
-
-    const effectiveNode = node.deployment_transport
-      ? node
-      : {
-          ...node,
-          deployment_transport: {
-            provider: 'kdk_agent' as const,
-            control_channel_id: `federation:${node.id}`,
-          },
-        };
-
-    const binding = resolveTrustedDeploymentTransportBinding(effectiveNode, effectiveProfile);
-    const provider = selectDeploymentTransportProvider(effectiveProfile, binding, this.deploymentProviders);
-    return { profile: effectiveProfile, binding, provider };
+  private upgradeRemoteNodeViaDeploymentCore(
+    ...args: Parameters<FleetDeploymentService['upgradeRemoteNodeViaDeploymentCore']>
+  ): ReturnType<FleetDeploymentService['upgradeRemoteNodeViaDeploymentCore']> {
+    return this.getFleetDeploymentService().upgradeRemoteNodeViaDeploymentCore(...args);
   }
 
-  private buildDeploymentVerificationCallbacks(params: {
-    nodeId: string;
-    providerKind: 'kdk_agent' | 'ssh';
-    releaseId: string;
-    targetVersion: string;
-    expectedCommit: string;
-    previousVersion: string | null;
-    previousCommit: string | null;
-    allowDowngrade: boolean;
-  }): Parameters<DeploymentCore['deployRelease']>[2] {
-    const fullCommitRe = /^[a-f0-9]{40}$/i;
-    const expectedCommitNorm = params.expectedCommit.trim().toLowerCase();
-    return {
-      allowDowngrade: params.allowDowngrade,
-      previousVersion: params.previousVersion,
-      previousCommit: params.previousCommit,
-      waitForPostActivate: async () => {
-        const deadline = Date.now() + 45_000;
-        await new Promise((r) => setTimeout(r, 800));
-        while (Date.now() < deadline) {
-          const probe = await this.nodeFederation
-            .probeNode(params.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
-            .catch(() => null);
-          if (probe?.online && !probe.healthTelemetryInvalid && probe.info) {
-            const runtime = probe.info.deployment_runtime;
-            if (runtime?.last_switch_status === 'rolled_back') {
-              throw new Error(
-                `Node '${params.nodeId}' Watchdog rolled back release '${params.releaseId}': ${runtime.last_switch_reason ?? 'startup_failed'}`,
-              );
-            }
-            const observedCommit =
-              typeof probe.info.git_commit === 'string' ? probe.info.git_commit.trim().toLowerCase() : '';
-            const versionMatches = probe.info.version === params.targetVersion;
-            const commitMatches = fullCommitRe.test(observedCommit) && observedCommit === expectedCommitNorm;
-            const runtimeMatches =
-              params.providerKind !== 'kdk_agent' ||
-              (runtime?.managed === true &&
-                runtime.active_release === params.releaseId &&
-                (runtime.pending_release === null || runtime.pending_release === undefined));
-            if (versionMatches && commitMatches && runtimeMatches) {
-              return;
-            }
-          }
-          await new Promise((r) => setTimeout(r, 1_000));
-        }
-        throw new Error('post_activate_verification_timeout');
-      },
-      waitForPostRollback: async ({ previousVersion, previousCommit, failedReleaseId, failedCommit }) => {
-        const deadline = Date.now() + 45_000;
-        const prevCommitNorm =
-          previousCommit && fullCommitRe.test(previousCommit.trim()) ? previousCommit.trim().toLowerCase() : null;
-        const failedCommitNorm = fullCommitRe.test(failedCommit.trim()) ? failedCommit.trim().toLowerCase() : null;
-        let lastOnline = false;
-        let lastCommit: string | undefined;
-        await new Promise((r) => setTimeout(r, 800));
-        while (Date.now() < deadline) {
-          const probe = await this.nodeFederation
-            .probeNode(params.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
-            .catch(() => null);
-          if (probe?.online && !probe.healthTelemetryInvalid && probe.info) {
-            lastOnline = true;
-            const rawCommit = typeof probe.info.git_commit === 'string' ? probe.info.git_commit.trim().toLowerCase() : '';
-            if (rawCommit) lastCommit = rawCommit;
-            const runtime = probe.info.deployment_runtime;
-            const noPending = runtime?.pending_release === null || runtime?.pending_release === undefined;
-            const notFailedRelease =
-              params.providerKind !== 'kdk_agent' || runtime?.active_release !== failedReleaseId;
-            const versionOk = !previousVersion || probe.info.version === previousVersion;
-            const commitOk = fullCommitRe.test(rawCommit) &&
-              (!failedCommitNorm || rawCommit !== failedCommitNorm) &&
-              (!prevCommitNorm || rawCommit === prevCommitNorm);
-            if (noPending && notFailedRelease && versionOk && commitOk) {
-              return { verified: true, observedCommit: rawCommit, health: 'healthy' };
-            }
-          }
-          await new Promise((r) => setTimeout(r, 1_000));
-        }
-        return {
-          verified: false,
-          ...(lastCommit ? { observedCommit: lastCommit } : {}),
-          health: lastOnline ? 'unhealthy' : 'unknown',
-        };
-      },
-    };
+  private executeFleetRolloutViaDeploymentCore(
+    ...args: Parameters<FleetDeploymentService['executeFleetRolloutViaDeploymentCore']>
+  ): ReturnType<FleetDeploymentService['executeFleetRolloutViaDeploymentCore']> {
+    return this.getFleetDeploymentService().executeFleetRolloutViaDeploymentCore(...args);
   }
 
-  private async upgradeRemoteNodeViaDeploymentCore(params: {
-    nodeId: string;
-    targetTag: string;
-    targetVersion: string;
-    platform: UpgradeTargetPlatform;
-    arch?: string;
-    artifactRef: string;
-    expectedSha256: string;
-    expectedCommit: string;
-    allowDowngrade?: boolean;
-  }): Promise<{ message: string }> {
-    const fullCommitRe = /^[a-f0-9]{40}$/i;
-    const expectedCommit = params.expectedCommit.trim().toLowerCase();
-    if (!fullCommitRe.test(expectedCommit)) {
-      throw new Error(`Invalid expectedCommit for '${params.nodeId}': full 40-char hex commit is required.`);
-    }
-    const target = this.resolveDeploymentCoreTarget({
-      nodeId: params.nodeId,
-      platform: params.platform,
-      arch: params.arch,
-    });
-    const preProbe = await this.nodeFederation
-      .probeNode(params.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
-      .catch(() => null);
-    const previousVersion = preProbe?.info?.version ?? null;
-    const rawPrevCommit = preProbe?.info?.git_commit;
-    const previousCommit =
-      typeof rawPrevCommit === 'string' && fullCommitRe.test(rawPrevCommit.trim())
-        ? rawPrevCommit.trim().toLowerCase()
-        : null;
-
-    const releaseId = params.targetTag.startsWith('v') ? params.targetTag : `v${params.targetVersion}`;
-    const lockManager = new DeploymentLockManager(path.join(this.config.paths.userDataDir, 'deploy-locks'));
-    const core = new DeploymentCore({ lockManager });
-
-    const verifyCallbacks = this.buildDeploymentVerificationCallbacks({
-      nodeId: params.nodeId,
-      providerKind: target.binding.provider,
-      releaseId,
-      targetVersion: params.targetVersion,
-      expectedCommit,
-      previousVersion,
-      previousCommit,
-      allowDowngrade: params.allowDowngrade === true,
-    });
-
-    const outcome = await core.deployRelease(
-      target,
-      {
-        releaseId,
-        artifactRef: params.artifactRef,
-        manifestSha256: params.expectedSha256,
-        artifact: {
-          version: params.targetVersion,
-          gitCommit: expectedCommit,
-          platform: 'any',
-          arch: 'any',
-          sha256: params.expectedSha256,
-        },
-      },
-      {
-        ...verifyCallbacks,
-        runId: `upgrade_${params.nodeId}_${releaseId}`,
-      },
-    );
-
-    if (!outcome.ok) {
-      throw new Error(
-        `DeploymentCore upgrade of '${params.nodeId}' to ${releaseId} failed (${outcome.error_code ?? 'unknown'}; rollback_attempted=${outcome.rollback_attempted}, rollback_verified=${outcome.rollback_verified}).`,
-      );
-    }
-
-    return {
-      message: `Upgraded to ${releaseId} cleanly via DeploymentCore (${target.binding.provider}, adapter=${outcome.adapter}, commit=${expectedCommit.slice(0, 12)}).`,
-    };
-  }
-
-  private async executeFleetRolloutViaDeploymentCore(params: {
-    nodes: Array<{
-      nodeId: string;
-      platform: UpgradeTargetPlatform;
-      arch?: string;
-      deployMethod: 'ssh_release' | 'federation_agent';
-    }>;
-    targetTag: string;
-    targetVersion: string;
-    artifactRef: string;
-    expectedSha256: string;
-    expectedCommit: string;
-    allowDowngrade?: boolean;
-    canaryNodeId?: string;
-    batchSize?: number;
-  }): Promise<RolloutExecutionReport> {
-    const fullCommitRe = /^[a-f0-9]{40}$/i;
-    const expectedCommit = params.expectedCommit.trim().toLowerCase();
-    if (!fullCommitRe.test(expectedCommit)) {
-      throw new Error('Invalid expectedCommit for fleet rollout: full 40-char hex commit is required.');
-    }
-    const releaseId = params.targetTag.startsWith('v') ? params.targetTag : `v${params.targetVersion}`;
-    const lockManager = new DeploymentLockManager(path.join(this.config.paths.userDataDir, 'deploy-locks'));
-    const core = new DeploymentCore({ lockManager });
-    const rolloutController = new DeploymentRolloutController(core);
-
-    const targetsByChannel = new Map<DeploymentProfileV1['channel'], Array<ReturnType<KestrelDockDispatcher['resolveDeploymentCoreTarget']>>>();
-    const prevByNode = new Map<string, { version: string | null; commit: string | null }>();
-    const resolutionErrors: RolloutNodeReport[] = [];
-
-    for (const item of params.nodes) {
-      try {
-        const target = this.resolveDeploymentCoreTarget({
-          nodeId: item.nodeId,
-          platform: item.platform,
-          arch: item.arch,
-        });
-        const preProbe = await this.nodeFederation
-          .probeNode(item.nodeId, { forceRefresh: true, timeoutMs: 4_000 })
-          .catch(() => null);
-        const rawPrevCommit = preProbe?.info?.git_commit;
-        prevByNode.set(item.nodeId, {
-          version: preProbe?.info?.version ?? null,
-          commit:
-            typeof rawPrevCommit === 'string' && fullCommitRe.test(rawPrevCommit.trim())
-              ? rawPrevCommit.trim().toLowerCase()
-              : null,
-        });
-        const list = targetsByChannel.get(target.profile.channel) ?? [];
-        list.push(target);
-        targetsByChannel.set(target.profile.channel, list);
-      } catch (err) {
-        resolutionErrors.push({
-          node_id: item.nodeId,
-          phase: 'canary',
-          channel: 'stable',
-          status: 'failed',
-          version: params.targetVersion,
-          expected_commit: expectedCommit,
-          error_code: err instanceof Error ? err.message.slice(0, 160) : 'target_resolution_failed',
-        });
-      }
-    }
-
-    const channelOrder: DeploymentProfileV1['channel'][] = ['canary', 'beta', 'stable', 'development'];
-    const allReports: RolloutNodeReport[] = [...resolutionErrors];
-    let halted = resolutionErrors.length > 0;
-    let canaryNodeId: string | null = null;
-
-    for (const channel of channelOrder) {
-      const targets = targetsByChannel.get(channel);
-      if (!targets || targets.length === 0) continue;
-      if (halted) {
-        for (const t of targets) {
-          allReports.push({
-            node_id: t.profile.node_id,
-            phase: 'batch',
-            channel,
-            status: 'skipped_fail_stop',
-            version: params.targetVersion,
-            expected_commit: expectedCommit,
-            error_code: 'halted_after_channel_failure',
-          });
-        }
-        continue;
-      }
-
-      const explicitCanary =
-        params.canaryNodeId && targets.some((t) => t.profile.node_id === params.canaryNodeId)
-          ? params.canaryNodeId
-          : undefined;
-      const report = await rolloutController.executeRollout({
-        channel,
-        release: {
-          releaseId,
-          artifactRef: params.artifactRef,
-          manifestSha256: params.expectedSha256,
-          artifact: {
-            version: params.targetVersion,
-            gitCommit: expectedCommit,
-            platform: 'any',
-            arch: 'any',
-            sha256: params.expectedSha256,
-          },
-        },
-        targets,
-        canaryNodeId: explicitCanary,
-        batchSize: params.batchSize ?? 1,
-        runIdPrefix: `upgrade_${releaseId}_${channel}`,
-        getDeployOptions: (target) => {
-          const prev = prevByNode.get(target.profile.node_id) ?? { version: null, commit: null };
-          return this.buildDeploymentVerificationCallbacks({
-            nodeId: target.profile.node_id,
-            providerKind: target.binding.provider,
-            releaseId,
-            targetVersion: params.targetVersion,
-            expectedCommit,
-            previousVersion: prev.version,
-            previousCommit: prev.commit,
-            allowDowngrade: params.allowDowngrade === true,
-          });
-        },
-      });
-      if (!canaryNodeId) canaryNodeId = report.canary_node_id;
-      allReports.push(...report.nodes);
-      if (!report.ok || report.halted_on_failure) {
-        halted = true;
-      }
-    }
-
-    const succeededCount = allReports.filter((r) => r.status === 'succeeded').length;
-    const failedCount = allReports.filter((r) => r.status === 'failed' || r.status === 'channel_mismatch').length;
-    const skippedCount = allReports.filter((r) => r.status === 'skipped_fail_stop').length;
-
-    return {
-      ok: failedCount === 0 && skippedCount === 0,
-      channel: targetsByChannel.size === 1 ? [...targetsByChannel.keys()][0]! : 'stable',
-      release_id: releaseId,
-      version: params.targetVersion,
-      expected_commit: expectedCommit,
-      canary_node_id: canaryNodeId,
-      halted_on_failure: halted,
-      succeeded_count: succeededCount,
-      failed_count: failedCount,
-      skipped_count: skippedCount,
-      nodes: allReports,
-    };
-  }
-
-  public async verifyFleetHealth(options: {
-    forceRefresh?: boolean;
-  } = {}): Promise<FleetHealthVerificationReport> {
-    const status = await this.getStatus({ recordObservations: false, probeToolReadiness: true });
-    const remoteProbes = await this.nodeFederation.probeAllNodes({
-      forceRefresh: options.forceRefresh !== false,
-      enabledOnly: true,
-    });
-    return buildFleetHealthVerification({
-      hubNodeId: this.nodeFederation.localNodeId,
-      localEdition: getRuntimeEditionProfile(),
-      localPressure: status.scheduler.pressureLevel,
-      localWorkerHealth: status.worker_health,
-      remoteProbes,
-    });
+  public verifyFleetHealth(
+    ...args: Parameters<FleetDeploymentService['verifyFleetHealth']>
+  ): ReturnType<FleetDeploymentService['verifyFleetHealth']> {
+    return this.getFleetDeploymentService().verifyFleetHealth(...args);
   }
 
   // ---- Phase 3 (P18): First-Class Sessions & Conversation Hub ----
@@ -2849,758 +2315,120 @@ export class KestrelDockDispatcher {
     });
     return plan;
   }
-
-  /**
-   * P14.6 — Read-only Agent catalog view separating declared capabilities from verified runtime readiness.
-   */
-  public async listAgentCatalogView(
-    options: { enabledOnly?: boolean; verify?: boolean } = {},
-  ): Promise<AgentCatalogEntryView[]> {
-    const agents = this.agentRegistry.listAgents({ enabledOnly: options.enabledOnly });
-    const entries: AgentCatalogEntryView[] = [];
-    for (const agent of agents) {
-      const role = this.registry.get(agent.role);
-      const binding = role?.capability ? this.config.capabilityBindings[role.capability] ?? null : null;
-      const profile = await this.getAgentCapabilityProfile(agent.id, {
-        verify: options.verify === true,
-        version: agent.version,
-      });
-      const versions = this.agentRegistry.listAgentVersions(agent.id);
-      entries.push({
-        id: agent.id,
-        version: agent.version,
-        active_version: agent.version,
-        role: agent.role,
-        description: agent.description,
-        source: agent.source,
-        enabled: agent.enabled,
-        effective_enabled: agent.effective_enabled,
-        compatible: agent.compatible,
-        compatibility_reason: agent.compatibility_reason ?? null,
-        deprecated: Boolean(agent.deprecated),
-        rollout_candidate: Boolean(agent.rollout_candidate),
-        versions_count: versions.length,
-        declared_capability: {
-          role: agent.role,
-          adapter: role?.adapter ?? null,
-          capability: role?.capability ?? null,
-          backend: binding?.backend ?? null,
-          model_id: binding?.model_id ?? null,
-          permission_tier: role?.permission_tier ?? 'read',
-          write_access: role?.write_access ?? 'none',
-          data_policy: role?.data_policy ?? 'local_only',
-          sandbox_profile: role?.sandbox_profile ?? 'readonly_local_only',
-          built_in_tools: role ? [...role.tools] : [],
-          mcp_tools: role ? role.mcp_tools.map((m) => ({ server: m.server, allow: [...m.allow] })) : [],
-          max_turns: role?.max_turns ?? null,
-          max_retries: role?.max_retries ?? null,
-          timeout_seconds: role?.timeout_seconds ?? null,
-        },
-        verified_runtime_readiness: profile
-          ? {
-              overall_status: profile.overall_status,
-              verification_requested: profile.verification_requested,
-              role: profile.verified.role,
-              built_in_tools: profile.verified.built_in_tools,
-              mcp_tools: profile.verified.mcp_tools,
-              worker: profile.verified.worker,
-              backend: profile.verified.backend,
-              context_limits: profile.verified.context_limits,
-            }
-          : {
-              overall_status: 'unavailable',
-              verification_requested: options.verify === true,
-              role: null,
-              built_in_tools: null,
-              mcp_tools: null,
-              worker: null,
-              backend: null,
-              context_limits: null,
-            },
-        links: {
-          capabilities: `/api/agents/${encodeURIComponent(agent.id)}/capabilities?verify=true`,
-          quality_report: `/api/agents/quality?agent_id=${encodeURIComponent(agent.id)}`,
-          versions: `/api/agents/${encodeURIComponent(agent.id)}/versions`,
-          runs: `/api/agents/runs?agent_id=${encodeURIComponent(agent.id)}`,
-        },
-      });
-    }
-    return entries;
+  public listAgentCatalogView(
+    ...args: Parameters<AgentOperationsService['listAgentCatalogView']>
+  ): ReturnType<AgentOperationsService['listAgentCatalogView']> {
+    return this.getAgentOperationsService().listAgentCatalogView(...args);
   }
 
-  /**
-   * P14.6 — Filtered list of Agent runs with plan/checkpoint/verification/recovery summaries and trace/quality links.
-   */
   public listAgentRuns(
-    filter: {
-      agentId?: string;
-      agentVersion?: string;
-      status?: TaskStatus;
-      nodeId?: string;
-      since?: string;
-      until?: string;
-      tenantId?: string;
-      limit?: number;
-    } = {},
-  ): AgentRunSummaryView[] {
-    const requestedLimit = Number.isFinite(filter.limit) ? Math.min(200, Math.max(1, Math.floor(filter.limit!))) : 50;
-    const scanLimit = Math.min(500, Math.max(requestedLimit * 4, 200));
-    const sinceMs = filter.since ? Date.parse(filter.since) : NaN;
-    const untilMs = filter.until ? Date.parse(filter.until) : NaN;
-
-    const tasks = this.stateStore.listTasks({
-      status: filter.status,
-      tenantId: filter.tenantId,
-      limit: scanLimit,
-    });
-
-    const results: AgentRunSummaryView[] = [];
-    for (const task of tasks) {
-      const createdMs = Date.parse(task.createdAt);
-      if (Number.isFinite(sinceMs) && Number.isFinite(createdMs) && createdMs < sinceMs) continue;
-      if (Number.isFinite(untilMs) && Number.isFinite(createdMs) && createdMs > untilMs) continue;
-
-      const view = this.formatTaskView(task);
-      const nodeId = task.auditContext?.originNodeId ?? view.node_id ?? 'local';
-      let resolvedAgentId = view.agent_id ?? task.auditContext?.agentId ?? null;
-      let resolvedAgentVersion = view.agent_version ?? null;
-      if (!resolvedAgentId && task.taskContract) {
-        try {
-          const parsed = JSON.parse(task.taskContract.contractJson) as {
-            selector?: { agentId?: unknown; agentVersion?: unknown };
-          };
-          if (typeof parsed.selector?.agentId === 'string') resolvedAgentId = parsed.selector.agentId;
-          if (!resolvedAgentVersion && typeof parsed.selector?.agentVersion === 'string') {
-            resolvedAgentVersion = parsed.selector.agentVersion;
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (filter.agentId && resolvedAgentId !== filter.agentId) continue;
-      if (filter.agentVersion && resolvedAgentVersion !== filter.agentVersion) continue;
-      if (filter.nodeId && nodeId !== filter.nodeId) continue;
-
-      const traceId = task.auditContext?.traceId ?? null;
-      const children = this.stateStore.listChildTasks(task.runId);
-      const stopReason =
-        task.agentCheckpoint?.stopReason
-        ?? task.errorCode
-        ?? (task.status === 'succeeded' ? 'objective_completed' : null);
-
-      results.push({
-        run_id: task.runId,
-        agent_id: resolvedAgentId,
-        agent_version: resolvedAgentVersion,
-        role: task.role,
-        status: task.status,
-        node_id: nodeId,
-        trace_id: traceId,
-        parent_run_id: task.auditContext?.parentRunId ?? null,
-        created_at: task.createdAt,
-        started_at: task.startedAt,
-        finished_at: task.finishedAt,
-        summary: task.summary,
-        error: view.error,
-        stop_reason: stopReason,
-        turns_used: task.agentCheckpoint?.turnsUsed ?? view.metrics?.turns ?? null,
-        tool_calls_used: task.agentCheckpoint?.toolCallsUsed ?? view.metrics?.toolCalls ?? null,
-        tokens_used: task.agentCheckpoint?.tokensUsed ?? null,
-        child_runs_count: children.length,
-        artifacts_count: view.artifacts.length,
-        verification_outcome: task.verificationResult?.outcome ?? null,
-        recovery_action: task.recoveryPlan?.action ?? null,
-        links: {
-          detail: `/api/agents/runs/${encodeURIComponent(task.runId)}`,
-          trace_timeline: traceId ? `/api/traces/${encodeURIComponent(traceId)}/timeline` : null,
-          quality_report: resolvedAgentId
-            ? `/api/agents/quality?agent_id=${encodeURIComponent(resolvedAgentId)}`
-            : '/api/agents/quality',
-        },
-      });
-
-      if (results.length >= requestedLimit) break;
-    }
-
-    return results;
+    ...args: Parameters<AgentOperationsService['listAgentRuns']>
+  ): ReturnType<AgentOperationsService['listAgentRuns']> {
+    return this.getAgentOperationsService().listAgentRuns(...args);
   }
 
-  /**
-   * P14.6 — Detailed observability view for a single Agent run (plan, turns, tool calls,
-   * child runs, artifacts, budgets, verification evidence, recovery plan, stop reason, links).
-   */
-  public getAgentRunDetail(runId: string, tenantId?: string): AgentRunDetailView | null {
-    const task = this.stateStore.getTask(runId);
-    if (!task) return null;
-    if (tenantId !== undefined && task.auditContext?.tenantId !== tenantId) {
-      return null;
-    }
-    const view = this.formatTaskView(task);
-    const nodeId = task.auditContext?.originNodeId ?? view.node_id ?? 'local';
-    let resolvedAgentId = view.agent_id ?? task.auditContext?.agentId ?? null;
-    let resolvedAgentVersion = view.agent_version ?? null;
-    let contractSummary: AgentRunDetailView['contract_summary'] = null;
-    if (task.taskContract) {
-      let parsed: Record<string, unknown> | null = null;
-      try {
-        parsed = JSON.parse(task.taskContract.contractJson) as Record<string, unknown>;
-      } catch {
-        parsed = null;
-      }
-      const selector = parsed?.['selector'] as Record<string, unknown> | undefined;
-      if (!resolvedAgentId && typeof selector?.['agentId'] === 'string') {
-        resolvedAgentId = selector['agentId'];
-      }
-      if (!resolvedAgentVersion && typeof selector?.['agentVersion'] === 'string') {
-        resolvedAgentVersion = selector['agentVersion'];
-      }
-      contractSummary = {
-        contract_id: task.taskContract.contractId,
-        contract_hash: task.taskContract.contractHash,
-        execution_mode: task.taskContract.executionMode,
-        placement_scope: task.taskContract.placementScope,
-        placement_strategy: task.taskContract.placementStrategy,
-        objective: typeof parsed?.['objective'] === 'string' ? parsed['objective'] : null,
-        acceptance_criteria: Array.isArray(parsed?.['acceptanceCriteria'])
-          ? (parsed!['acceptanceCriteria'] as unknown[]).filter((c): c is string => typeof c === 'string')
-          : [],
-        budget:
-          parsed?.['budget'] && typeof parsed['budget'] === 'object' && !Array.isArray(parsed['budget'])
-            ? (parsed['budget'] as Record<string, unknown>)
-            : null,
-        permission_scope:
-          parsed?.['permissionScope'] && typeof parsed['permissionScope'] === 'object' && !Array.isArray(parsed['permissionScope'])
-            ? (parsed['permissionScope'] as Record<string, unknown>)
-            : null,
-        frozen_at: task.taskContract.frozenAt,
-      };
-    }
-
-    const childRows = this.stateStore
-      .listChildTasks(runId)
-      .filter((child) => tenantId === undefined || child.auditContext?.tenantId === tenantId);
-    const childRuns = childRows.map((child) => {
-      const childView = this.formatTaskView(child);
-      return {
-        run_id: child.runId,
-        agent_id: childView.agent_id ?? child.auditContext?.agentId ?? null,
-        agent_version: childView.agent_version ?? null,
-        role: child.role,
-        status: child.status,
-        created_at: child.createdAt,
-        finished_at: child.finishedAt,
-        stop_reason:
-          child.agentCheckpoint?.stopReason
-          ?? child.errorCode
-          ?? (child.status === 'succeeded' ? 'objective_completed' : null),
-      };
-    });
-
-    const traceId = task.auditContext?.traceId ?? null;
-    const stopReason =
-      task.agentCheckpoint?.stopReason
-      ?? task.errorCode
-      ?? (task.status === 'succeeded' ? 'objective_completed' : null);
-
-    return {
-      run: view,
-      agent_id: resolvedAgentId,
-      agent_version: resolvedAgentVersion,
-      role: task.role,
-      status: task.status,
-      node_id: nodeId,
-      trace_id: traceId,
-      parent_run_id: task.auditContext?.parentRunId ?? null,
-      stop_reason: stopReason,
-      contract_summary: contractSummary,
-      plan_summary: task.agentPlan ?? null,
-      checkpoint: task.agentCheckpoint ?? null,
-      child_runs: childRuns,
-      artifacts: view.artifacts,
-      verification_result: task.verificationResult ?? null,
-      recovery_plan: task.recoveryPlan ?? null,
-      links: {
-        trace_timeline: traceId ? `/api/traces/${encodeURIComponent(traceId)}/timeline` : null,
-        quality_report: resolvedAgentId
-          ? `/api/agents/quality?agent_id=${encodeURIComponent(resolvedAgentId)}`
-          : '/api/agents/quality',
-        task_events: `/api/tasks/${encodeURIComponent(runId)}/events`,
-      },
-    };
+  public getAgentRunDetail(
+    ...args: Parameters<AgentOperationsService['getAgentRunDetail']>
+  ): ReturnType<AgentOperationsService['getAgentRunDetail']> {
+    return this.getAgentOperationsService().getAgentRunDetail(...args);
   }
 
-  public listAgents(options: { enabledOnly?: boolean; explicitOnly?: boolean } = {}): AgentRegistryEntry[] {
-    return this.agentRegistry.listAgents(options);
+  public listAgents(
+    ...args: Parameters<AgentOperationsService['listAgents']>
+  ): ReturnType<AgentOperationsService['listAgents']> {
+    return this.getAgentOperationsService().listAgents(...args);
   }
 
-  public registerAgent(input: unknown): AgentRegistryEntry {
-    return this.agentRegistry.registerAgent(input);
+  public registerAgent(
+    ...args: Parameters<AgentOperationsService['registerAgent']>
+  ): ReturnType<AgentOperationsService['registerAgent']> {
+    return this.getAgentOperationsService().registerAgent(...args);
   }
 
-  public listAgentVersions(agentId: string) {
-    return this.agentRegistry.listAgentVersions(agentId);
+  public listAgentVersions(
+    ...args: Parameters<AgentOperationsService['listAgentVersions']>
+  ): ReturnType<AgentOperationsService['listAgentVersions']> {
+    return this.getAgentOperationsService().listAgentVersions(...args);
   }
 
-  public upsertAgent(input: {
-    id: string;
-    role: string;
-    version?: string;
-    owner?: string;
-    enabled?: boolean;
-    description?: string;
-    compatibility?: { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] };
-    preferred_worker?: string;
-    network_scope?: 'local_only' | 'any';
-  }) {
-    return this.agentRegistry.upsertAgent(input);
+  public upsertAgent(
+    ...args: Parameters<AgentOperationsService['upsertAgent']>
+  ): ReturnType<AgentOperationsService['upsertAgent']> {
+    return this.getAgentOperationsService().upsertAgent(...args);
   }
 
-  public deleteAgent(id: string): { deleted: boolean; id: string } {
-    return this.agentRegistry.deleteAgent(id);
+  public deleteAgent(
+    ...args: Parameters<AgentOperationsService['deleteAgent']>
+  ): ReturnType<AgentOperationsService['deleteAgent']> {
+    return this.getAgentOperationsService().deleteAgent(...args);
   }
 
-  public reloadAgents(): { agent_count: number } {
-    this.agentRegistry.reload(this.registry);
-    return { agent_count: this.agentRegistry.listAgents().length };
+  public reloadAgents(): ReturnType<AgentOperationsService['reloadAgents']> {
+    return this.getAgentOperationsService().reloadAgents();
   }
 
-  public restoreLastAgentBackup(): { restored: boolean; agent_count: number } {
-    const result = this.agentRegistry.restoreLastBackup();
-    return { restored: result.restored, agent_count: result.agentCount };
+  public restoreLastAgentBackup(): ReturnType<AgentOperationsService['restoreLastAgentBackup']> {
+    return this.getAgentOperationsService().restoreLastAgentBackup();
   }
 
   public registerAgentVersion(
-    agentId: string,
-    input: unknown,
-    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
-  ) {
-    const fromVersion = this.agentRegistry.getAgent(agentId)?.version ?? null;
-    const release = this.agentRegistry.registerAgentVersion(agentId, input);
-    this.stateStore.appendAgentRegistryEvent({
-      agentId,
-      action: 'release_registered',
-      actor,
-      fromVersion,
-      toVersion: release.version,
-      reason: 'registered new immutable Agent release',
-      payload: { role: release.role },
-    });
-    return release;
+    ...args: Parameters<AgentOperationsService['registerAgentVersion']>
+  ): ReturnType<AgentOperationsService['registerAgentVersion']> {
+    return this.getAgentOperationsService().registerAgentVersion(...args);
   }
 
   public activateAgentVersion(
-    agentId: string,
-    version: string,
-    reason: string,
-    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
-    allowDeprecated = false,
-  ) {
-    const fromVersion = this.agentRegistry.getAgent(agentId)?.version ?? null;
-    const release = this.agentRegistry.activateAgentVersion(agentId, version, { reason, allowDeprecated });
-    this.stateStore.appendAgentRegistryEvent({
-      agentId,
-      action: 'version_activated',
-      actor,
-      fromVersion,
-      toVersion: version,
-      reason,
-      payload: { role: release.role, allowDeprecated },
-    });
-    return release;
+    ...args: Parameters<AgentOperationsService['activateAgentVersion']>
+  ): ReturnType<AgentOperationsService['activateAgentVersion']> {
+    return this.getAgentOperationsService().activateAgentVersion(...args);
   }
 
   public rollbackAgentVersion(
-    agentId: string,
-    version: string,
-    reason: string,
-    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
-    allowDeprecated = false,
-  ) {
-    const fromVersion = this.agentRegistry.getAgent(agentId)?.version ?? null;
-    const release = this.agentRegistry.activateAgentVersion(agentId, version, { reason, allowDeprecated });
-    this.stateStore.appendAgentRegistryEvent({
-      agentId,
-      action: 'version_rolled_back',
-      actor,
-      fromVersion,
-      toVersion: version,
-      reason,
-      payload: { role: release.role, allowDeprecated },
-    });
-    return release;
+    ...args: Parameters<AgentOperationsService['rollbackAgentVersion']>
+  ): ReturnType<AgentOperationsService['rollbackAgentVersion']> {
+    return this.getAgentOperationsService().rollbackAgentVersion(...args);
   }
 
   public setAgentRolloutPolicy(
-    agentId: string,
-    policy: unknown,
-    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
-  ) {
-    const previous = this.agentRegistry.getAgentRolloutPolicy(agentId) ?? null;
-    const current = this.agentRegistry.setAgentRolloutPolicy(agentId, policy);
-    this.stateStore.appendAgentRegistryEvent({
-      agentId,
-      action: 'rollout_changed',
-      actor,
-      fromVersion: previous?.candidate_version ?? null,
-      toVersion: current?.candidate_version ?? null,
-      reason: 'Agent rollout policy updated',
-      payload: current ? {
-        strategy: current.strategy,
-        candidateVersion: current.candidate_version,
-        percentage: current.strategy === 'percentage' ? current.percentage : null,
-        allowlistCount: current.strategy === 'allowlist' ? current.initiator_ids.length : null,
-      } : { strategy: null },
-    });
-    if (!current) return null;
-    return current.strategy === 'percentage'
-      ? { strategy: current.strategy, candidate_version: current.candidate_version, percentage: current.percentage }
-      : { strategy: current.strategy, candidate_version: current.candidate_version, allowlist_count: current.initiator_ids.length };
+    ...args: Parameters<AgentOperationsService['setAgentRolloutPolicy']>
+  ): ReturnType<AgentOperationsService['setAgentRolloutPolicy']> {
+    return this.getAgentOperationsService().setAgentRolloutPolicy(...args);
   }
 
   public deprecateAgentVersion(
-    agentId: string,
-    version: string,
-    note: string,
-    actor: 'web_api' | 'mcp_client' | 'local_operator' = 'local_operator',
-  ) {
-    const release = this.agentRegistry.deprecateAgentVersion(agentId, version, note);
-    this.stateStore.appendAgentRegistryEvent({
-      agentId,
-      action: 'version_deprecated',
-      actor,
-      fromVersion: version,
-      toVersion: version,
-      reason: note,
-      payload: { role: release.role },
-    });
-    return release;
+    ...args: Parameters<AgentOperationsService['deprecateAgentVersion']>
+  ): ReturnType<AgentOperationsService['deprecateAgentVersion']> {
+    return this.getAgentOperationsService().deprecateAgentVersion(...args);
   }
 
-  public getAgentRegistryEvents(agentId: string, limit = 100, afterId = 0) {
-    return this.stateStore.getAgentRegistryEvents(agentId, limit, afterId);
+  public getAgentRegistryEvents(
+    ...args: Parameters<AgentOperationsService['getAgentRegistryEvents']>
+  ): ReturnType<AgentOperationsService['getAgentRegistryEvents']> {
+    return this.getAgentOperationsService().getAgentRegistryEvents(...args);
   }
 
-  public async getAgentCapabilityProfile(
-    agentId: string,
-    options: { verify?: boolean; version?: string } = {},
-  ): Promise<AgentCapabilityProfile | null> {
-    const agent = options.version
-      ? this.agentRegistry.getAgentVersion(agentId, options.version)
-      : this.agentRegistry.getAgent(agentId);
-    if (!agent) return null;
-    const role = this.registry.get(agent.role);
-    if (!role) return null;
-    const binding = role.capability ? this.config.capabilityBindings[role.capability] ?? null : null;
-    const profile = buildDeclaredAgentCapabilityProfile(agent, role, binding);
-    const verify = options.verify === true;
-    profile.verification_requested = verify;
-
-    for (const tool of role.tools) {
-      try {
-        assertToolPermission(tool, role.permission_tier ?? 'read', 'dispatch_admission');
-        profile.verified.built_in_tools.allowed.push(tool);
-      } catch (error) {
-        profile.verified.built_in_tools.denied.push({
-          name: tool,
-          reason_code: error instanceof PolicyViolationError ? error.code : 'tool_permission_check_failed',
-        });
-      }
-    }
-    if (profile.verified.built_in_tools.allowed.length > 0 && profile.verified.built_in_tools.denied.length === 0) {
-      profile.verified.built_in_tools.status = 'verified';
-    } else if (profile.verified.built_in_tools.allowed.length > 0) {
-      profile.verified.built_in_tools.status = 'partial';
-    } else if (profile.verified.built_in_tools.denied.length > 0) {
-      profile.verified.built_in_tools.status = 'unavailable';
-    }
-
-    const registeredWorkers = (() => {
-      try {
-        return this.workerRegistry.listWorkers();
-      } catch {
-        return [];
-      }
-    })();
-    const workerById = new Map(registeredWorkers.map((entry) => [entry.id, entry]));
-    const allowedWorkerRefs = getRoleAllowedWorkers(role);
-    const eligibleWorkers: NonNullable<AgentCapabilityProfile['verified']['worker']['eligible_workers']> = allowedWorkerRefs.map((ref) => {
-      const parsed = parseWorkerRef(ref);
-      if (parsed.kind === 'builtin') {
-        return {
-          worker_ref: ref,
-          adapter: parsed.adapterName,
-          worker_id: null,
-          available: true,
-          enabled: true,
-          effective_network_policy: 'local_only',
-          reason_code: null,
-        };
-      }
-      const entry = workerById.get(parsed.workerId);
-      if (!entry) {
-        return {
-          worker_ref: ref,
-          adapter: 'cli_worker',
-          worker_id: parsed.workerId,
-          available: false,
-          enabled: false,
-          effective_network_policy: null,
-          reason_code: 'worker_not_registered',
-        };
-      }
-      const networkPolicy = entry.network_policy ?? 'allow_egress';
-      if (role.data_policy === 'local_only' && networkPolicy === 'allow_egress') {
-        return {
-          worker_ref: ref,
-          adapter: 'cli_worker',
-          worker_id: parsed.workerId,
-          available: entry.available,
-          enabled: entry.enabled,
-          effective_network_policy: networkPolicy,
-          reason_code: 'role_data_policy_forbids_egress',
-        };
-      }
-      if (!entry.enabled) {
-        return {
-          worker_ref: ref,
-          adapter: 'cli_worker',
-          worker_id: parsed.workerId,
-          available: entry.available,
-          enabled: false,
-          effective_network_policy: networkPolicy,
-          reason_code: 'worker_disabled',
-        };
-      }
-      if (!entry.available) {
-        return {
-          worker_ref: ref,
-          adapter: 'cli_worker',
-          worker_id: parsed.workerId,
-          available: false,
-          enabled: true,
-          effective_network_policy: networkPolicy,
-          reason_code: 'worker_executable_not_found',
-        };
-      }
-      return {
-        worker_ref: ref,
-        adapter: 'cli_worker',
-        worker_id: parsed.workerId,
-        available: true,
-        enabled: true,
-        effective_network_policy: networkPolicy,
-        reason_code: null,
-      };
-    });
-    profile.verified.worker.eligible_workers = eligibleWorkers;
-
-    if (role.adapter === 'cli_worker') {
-      try {
-        const worker = role.worker_id
-          ? workerById.get(role.worker_id)
-          : undefined;
-        if (!role.worker_id) {
-          profile.verified.worker.status = 'unavailable';
-          profile.verified.worker.reason_code = 'worker_id_not_configured';
-        } else if (!worker) {
-          profile.verified.worker.status = 'unavailable';
-          profile.verified.worker.reason_code = 'worker_not_registered';
-        } else if (!worker.enabled) {
-          profile.verified.worker.status = 'unavailable';
-          profile.verified.worker.reason_code = 'worker_disabled';
-        } else if (!worker.available) {
-          profile.verified.worker.status = 'unavailable';
-          profile.verified.worker.reason_code = 'worker_executable_not_found';
-        } else {
-          profile.verified.worker.status = 'verified';
-          profile.verified.worker.reason_code = null;
-          profile.verified.worker.evidence = 'executable_resolution';
-        }
-      } catch {
-        profile.verified.worker.status = 'unavailable';
-        profile.verified.worker.reason_code = 'worker_registry_unavailable';
-      }
-    } else {
-      profile.verified.worker.status = 'not_required';
-    }
-
-    if (!role.capability) {
-      profile.verified.backend.status = 'not_required';
-      profile.verified.context_limits.status = 'not_required';
-    } else if (!binding) {
-      profile.verified.backend.status = 'unavailable';
-      profile.verified.backend.reason_code = 'capability_binding_missing';
-    } else {
-      const backend = this.backends.get(binding.backend);
-      if (!backend) {
-        profile.verified.backend.status = 'unavailable';
-        profile.verified.backend.reason_code = 'backend_not_configured';
-      } else if (verify && agent.effective_enabled) {
-        try {
-          assertDataPolicyCompliance(role, backend);
-        } catch {
-          profile.verified.backend.status = 'unavailable';
-          profile.verified.backend.reason_code = 'data_policy_backend_mismatch';
-        }
-        if (profile.verified.backend.status !== 'unavailable') {
-          try {
-            const health = await backend.healthCheck();
-            profile.verified.backend.health_ok = health.ok;
-            profile.verified.backend.latency_ms = Number.isFinite(health.latencyMs)
-              ? Math.max(0, health.latencyMs)
-              : null;
-            profile.verified.backend.evidence = 'backend_health_check';
-            if (!health.ok) {
-              profile.verified.backend.status = 'unavailable';
-              profile.verified.backend.reason_code = 'backend_health_failed';
-            } else if (health.models.length === 0) {
-              profile.verified.backend.status = 'partial';
-              profile.verified.backend.reason_code = 'backend_model_list_empty';
-            } else if (!health.models.includes(binding.model_id)) {
-              profile.verified.backend.model_available = false;
-              profile.verified.backend.status = 'unavailable';
-              profile.verified.backend.reason_code = 'model_not_advertised';
-            } else {
-              profile.verified.backend.model_available = true;
-              profile.verified.backend.status = 'verified';
-              profile.verified.backend.reason_code = null;
-            }
-          } catch {
-            profile.verified.backend.status = 'unavailable';
-            profile.verified.backend.reason_code = 'backend_health_check_failed';
-          }
-        }
-      } else if (verify && !agent.effective_enabled) {
-        profile.verified.backend.reason_code = 'agent_disabled_probe_skipped';
-      }
-    }
-
-    if (role.mcp_tools.length === 0) {
-      profile.verified.mcp_tools.status = 'not_required';
-    } else if (verify && agent.effective_enabled) {
-      try {
-        const resolved = await this.mcpPool.resolveToolsForRole(role);
-        const resolvedSet = new Set(resolved.map((tool) => `${tool.serverId}/${tool.toolName}`));
-        profile.verified.mcp_tools.resolved = resolved.map((tool) => tool.qualifiedName);
-        const missing = role.mcp_tools.flatMap((item) => item.allow.includes('*')
-          ? (resolved.some((tool) => tool.serverId === item.server) ? [] : [`${item.server}/*`])
-          : item.allow.filter((toolName) => !resolvedSet.has(`${item.server}/${toolName}`))
-            .map((toolName) => `${item.server}/${toolName}`));
-        profile.verified.mcp_tools.missing = [...new Set(missing)].sort();
-        profile.verified.mcp_tools.evidence = 'live_mcp_discovery';
-        profile.verified.mcp_tools.status = profile.verified.mcp_tools.missing.length === 0
-          ? 'verified'
-          : resolved.length > 0 ? 'partial' : 'unavailable';
-        profile.verified.mcp_tools.reason_code = profile.verified.mcp_tools.missing.length > 0
-          ? 'mcp_binding_tools_missing'
-          : null;
-      } catch (error) {
-        profile.verified.mcp_tools.status = 'unavailable';
-        profile.verified.mcp_tools.reason_code = error instanceof PolicyViolationError
-          ? error.code
-          : 'mcp_discovery_failed';
-      }
-    } else if (verify && !agent.effective_enabled) {
-      profile.verified.mcp_tools.reason_code = 'agent_disabled_probe_skipped';
-    }
-
-    const componentStatuses = [
-      profile.verified.role.status,
-      profile.verified.built_in_tools.status,
-      profile.verified.mcp_tools.status,
-      profile.verified.worker.status,
-      profile.verified.backend.status,
-      profile.verified.context_limits.status,
-    ];
-    profile.overall_status = !agent.effective_enabled || componentStatuses.includes('unavailable')
-      ? 'unavailable'
-      : componentStatuses.every((status) => status === 'verified' || status === 'not_required')
-        ? 'verified'
-        : 'partial';
-    return profile;
+  public getAgentCapabilityProfile(
+    ...args: Parameters<AgentOperationsService['getAgentCapabilityProfile']>
+  ): ReturnType<AgentOperationsService['getAgentCapabilityProfile']> {
+    return this.getAgentOperationsService().getAgentCapabilityProfile(...args);
   }
 
-  public getAgentQualityReport(rawOptions: unknown): AgentQualityReport {
-    const parsed = AgentQualityReportOptionsSchema.safeParse(rawOptions ?? {});
-    if (!parsed.success) {
-      throw new PolicyViolationError('invalid_agent_quality_query', 'Agent quality report options failed validation');
-    }
-    const options = parsed.data;
-    const generatedAt = new Date();
-    const since = new Date(generatedAt.getTime() - options.days * 24 * 60 * 60 * 1000);
-    const page = this.stateStore.listAgentQualitySamples(since.toISOString(), options.limit);
-    return buildAgentQualityReport(page.samples, options, page.truncated, generatedAt);
+  public getAgentQualityReport(
+    ...args: Parameters<AgentOperationsService['getAgentQualityReport']>
+  ): ReturnType<AgentOperationsService['getAgentQualityReport']> {
+    return this.getAgentOperationsService().getAgentQualityReport(...args);
   }
 
-  public async saveWorker(input: SaveWorkerInput): Promise<ExternalWorkerConfig> {
-    const existing = this.workerRegistry.getWorker(input.id);
-    const mode = input.inference_mode ?? existing?.inference_mode;
-    if (mode === 'local_backend') {
-      const backendName = input.backend === null ? undefined : input.backend ?? existing?.backend;
-      const modelId = input.model_id === null ? undefined : input.model_id ?? existing?.model_id;
-      const backend = backendName ? this.config.backends[backendName] : undefined;
-      if (!backend || !modelId) {
-        throw new PolicyViolationError(
-          'invalid_worker_inference',
-          `Local Backend Worker '${input.id}' requires an existing backend and model_id.`,
-        );
-      }
-      if (!backend.is_local) {
-        throw new PolicyViolationError(
-          'invalid_worker_inference',
-          `Worker '${input.id}' requires a local Backend, but '${backendName}' is not local.`,
-        );
-      }
-      if (backend.models !== undefined) {
-        const model = backend.models.find((entry) => entry.id === modelId);
-        if (!model?.enabled) {
-          throw new PolicyViolationError(
-            'invalid_worker_inference',
-            `Worker '${input.id}' model '${modelId}' is not enabled on Backend '${backendName}'.`,
-          );
-        }
-      }
-    }
-    return this.workerRegistry.saveWorker(input);
+  public saveWorker(
+    ...args: Parameters<AgentOperationsService['saveWorker']>
+  ): ReturnType<AgentOperationsService['saveWorker']> {
+    return this.getAgentOperationsService().saveWorker(...args);
   }
 
-  public async planAgentRoute(
-    rawRequirements: unknown,
-    routingContext: { assignmentKey?: string; initiatorId?: string | null } = {},
-  ): Promise<AgentRoutePlan> {
-    const parsed = AgentRoutingRequirementsSchema.safeParse(rawRequirements);
-    if (!parsed.success) {
-      throw new PolicyViolationError('invalid_agent_requirements', 'Agent routing requirements failed schema validation');
-    }
-    const requirements = parsed.data;
-    const matching = this.agentRegistry.listAgents().filter((agent) =>
-      this.agentRegistry.listAgentVersions(agent.id).some((version) =>
-        version.role === requirements.task_class || version.role.split('/')[0] === requirements.task_class,
-      ),
-    ).sort((a, b) => Number(b.effective_enabled) - Number(a.effective_enabled) || a.id.localeCompare(b.id));
-    const candidateLimit = 32;
-    const candidates = matching.slice(0, candidateLimit);
-    const candidatesTruncated = matching.length > candidateLimit;
-    const profiles: AgentCapabilityProfile[] = [];
-    let cursor = 0;
-    const concurrency = Math.min(4, candidates.length);
-    await Promise.all(Array.from({ length: concurrency }, async () => {
-      while (cursor < candidates.length) {
-        const current = candidates[cursor++];
-        if (!current) continue;
-        const resolved = this.agentRegistry.resolveAgentForDispatch(current.id, {
-          assignmentKey: routingContext.assignmentKey,
-          initiatorId: routingContext.initiatorId,
-        });
-        const profile = await this.getAgentCapabilityProfile(current.id, {
-          verify: requirements.verify && resolved?.effective_enabled === true,
-          version: resolved?.version ?? current.version,
-        });
-        if (profile) profiles.push(profile);
-      }
-    }));
-    return buildAgentRoutePlan(profiles, requirements, { candidatesTruncated });
+  public planAgentRoute(
+    ...args: Parameters<AgentOperationsService['planAgentRoute']>
+  ): ReturnType<AgentOperationsService['planAgentRoute']> {
+    return this.getAgentOperationsService().planAgentRoute(...args);
   }
 
   public shutdown(): void {
@@ -5512,489 +4340,46 @@ export class KestrelDockDispatcher {
     };
   }
 
-  private toAgentWorkflowView(record: import('./types.js').AgentWorkflowRecord): AgentWorkflowRecord & {
-    spec: AgentWorkflowSpec | null;
-    execution: AgentWorkflowExecutionResult | null;
-  } {
-    let spec: AgentWorkflowSpec | null = null;
-    try { spec = AgentWorkflowSpecSchema.parse(JSON.parse(record.specJson)); } catch { /* malformed persisted specs fail closed */ }
-    return { ...record, spec, execution: parseAgentWorkflowResult(record.resultJson) };
-  }
-
   public createAgentWorkflow(
-    rawSpec: unknown,
-    auditContext?: Partial<TaskAuditContext>,
-  ): ReturnType<KestrelDockDispatcher['getAgentWorkflow']> {
-    const parsed = AgentWorkflowSpecSchema.safeParse(rawSpec);
-    if (!parsed.success) {
-      throw new PolicyViolationError('invalid_agent_workflow', 'Agent workflow specification failed schema validation');
-    }
-    try { validateAgentWorkflowGraph(parsed.data); } catch (error) {
-      throw new PolicyViolationError('invalid_agent_workflow_graph', error instanceof Error ? error.message : 'Invalid workflow dependency graph');
-    }
-    const workflowId = `wf_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
-    const batchId = `awb_${randomUUID().slice(0, 12)}`;
-    const initial = initialAgentWorkflowResult(parsed.data);
-    this.stateStore.createAgentWorkflow({
-      workflowId,
-      batchId,
-      tenantId: getTenantFilterForPrincipal(auditContext) ?? null,
-      spec: { ...parsed.data },
-      result: initial as unknown as Record<string, unknown>,
-      maxParallel: parsed.data.max_parallel,
-    });
-    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_queued', {
-      nodeCount: parsed.data.nodes.length,
-      dependencyEdgeCount: parsed.data.nodes.reduce((sum, node) => sum + node.depends_on.length, 0),
-      maxParallel: parsed.data.max_parallel,
-      failurePolicy: parsed.data.failure_policy,
-    });
-    this.launchAgentWorkflowRun(workflowId);
-    return this.getAgentWorkflow(workflowId);
+    ...args: Parameters<AgentWorkflowRunner['createAgentWorkflow']>
+  ): ReturnType<AgentWorkflowRunner['createAgentWorkflow']> {
+    return this.getAgentWorkflowRunner().createAgentWorkflow(...args);
   }
 
-  public getAgentWorkflow(workflowId: string, tenantId?: string): (AgentWorkflowRecord & {
-    spec: AgentWorkflowSpec | null;
-    execution: AgentWorkflowExecutionResult | null;
-  }) | null {
-    const record = this.stateStore.getAgentWorkflow(workflowId);
-    if (!record || (tenantId !== undefined && record.tenantId !== tenantId)) return null;
-    return this.toAgentWorkflowView(record);
+  public getAgentWorkflow(
+    ...args: Parameters<AgentWorkflowRunner['getAgentWorkflow']>
+  ): ReturnType<AgentWorkflowRunner['getAgentWorkflow']> {
+    return this.getAgentWorkflowRunner().getAgentWorkflow(...args);
   }
 
-  public listAgentWorkflows(limit = 50, tenantId?: string): Array<AgentWorkflowRecord & {
-    spec: AgentWorkflowSpec | null;
-    execution: AgentWorkflowExecutionResult | null;
-  }> {
-    return this.stateStore.listAgentWorkflows(limit, tenantId).map((record) => this.toAgentWorkflowView(record));
+  public listAgentWorkflows(
+    ...args: Parameters<AgentWorkflowRunner['listAgentWorkflows']>
+  ): ReturnType<AgentWorkflowRunner['listAgentWorkflows']> {
+    return this.getAgentWorkflowRunner().listAgentWorkflows(...args);
   }
 
-  public getAgentWorkflowEvents(workflowId: string, limit = 100, afterId = 0, tenantId?: string) {
-    if (!this.getAgentWorkflow(workflowId, tenantId)) return null;
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
-    const fetched = this.stateStore.getAgentWorkflowEvents(workflowId, safeLimit + 1, afterId);
-    const events = fetched.slice(0, safeLimit);
-    const nextId = events.at(-1)?.id ?? afterId;
-    return {
-      workflow_id: workflowId,
-      events,
-      next_after_id: nextId,
-      has_more: fetched.length > safeLimit,
-    };
+  public getAgentWorkflowEvents(
+    ...args: Parameters<AgentWorkflowRunner['getAgentWorkflowEvents']>
+  ): ReturnType<AgentWorkflowRunner['getAgentWorkflowEvents']> {
+    return this.getAgentWorkflowRunner().getAgentWorkflowEvents(...args);
   }
 
-  public async waitForAgentWorkflow(workflowId: string, timeoutSeconds = 25, tenantId?: string) {
-    if (!this.getAgentWorkflow(workflowId, tenantId)) return null;
-    const running = this.activeAgentWorkflowRuns.get(workflowId);
-    const bounded = Math.max(0, Math.min(300, Number.isFinite(timeoutSeconds) ? timeoutSeconds : 25));
-    if (running && bounded > 0) {
-      let timer: NodeJS.Timeout | undefined;
-      try {
-        await Promise.race([
-          running,
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, bounded * 1000);
-            timer.unref?.();
-          }),
-        ]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    }
-    return this.getAgentWorkflow(workflowId, tenantId);
+  public waitForAgentWorkflow(
+    ...args: Parameters<AgentWorkflowRunner['waitForAgentWorkflow']>
+  ): ReturnType<AgentWorkflowRunner['waitForAgentWorkflow']> {
+    return this.getAgentWorkflowRunner().waitForAgentWorkflow(...args);
   }
 
-  public resumeAgentWorkflow(workflowId: string, tenantId?: string) {
-    if (!this.getAgentWorkflow(workflowId, tenantId)) return null;
-    const record = this.stateStore.getAgentWorkflow(workflowId);
-    if (!record) return null;
-    if (record.status !== 'partial') {
-      throw new PolicyViolationError('workflow_not_resumable', 'Only partial Agent workflows can be explicitly resumed');
-    }
-    const view = this.toAgentWorkflowView(record);
-    if (!view.spec || !view.execution) {
-      throw new PolicyViolationError('workflow_state_invalid', 'Persisted Agent workflow state is invalid');
-    }
-    this.cancelledAgentWorkflows.delete(workflowId);
-    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_resume_requested', {
-      pendingNodes: Object.values(view.execution.nodes).filter((node) => node.status === 'pending').map((node) => node.nodeId),
-      replayExistingChildren: false,
-    });
-    this.launchAgentWorkflowRun(workflowId);
-    return this.getAgentWorkflow(workflowId, tenantId);
+  public resumeAgentWorkflow(
+    ...args: Parameters<AgentWorkflowRunner['resumeAgentWorkflow']>
+  ): ReturnType<AgentWorkflowRunner['resumeAgentWorkflow']> {
+    return this.getAgentWorkflowRunner().resumeAgentWorkflow(...args);
   }
 
-  public async cancelAgentWorkflow(workflowId: string, tenantId?: string) {
-    if (!this.getAgentWorkflow(workflowId, tenantId)) return null;
-    const record = this.stateStore.getAgentWorkflow(workflowId);
-    if (!record) return null;
-    if (['succeeded', 'failed', 'cancelled'].includes(record.status)) return this.getAgentWorkflow(workflowId, tenantId);
-    this.cancelledAgentWorkflows.add(workflowId);
-    const view = this.toAgentWorkflowView(record);
-    const execution: AgentWorkflowExecutionResult = view.execution ?? {
-      version: 1,
-      nodes: {} as Record<string, AgentWorkflowNodeResult>,
-      cancelRequested: true,
-    };
-    execution.cancelRequested = true;
-    this.stateStore.updateAgentWorkflow(workflowId, 'running', {
-      result: execution as unknown as Record<string, unknown>,
-    });
-    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_cancel_requested', {});
-    const active = Object.values(execution.nodes).filter((node) =>
-      node.runId && ['queued', 'running'].includes(node.status),
-    );
-    await Promise.all(active.map((node) => this.cancelTask(node.runId!).catch(() => null)));
-    for (const node of Object.values(execution.nodes)) {
-      if (['pending', 'queued', 'running'].includes(node.status)) {
-        node.status = node.runId ? 'cancelled' : 'blocked';
-        node.errorCode = 'workflow_cancelled';
-        node.finishedAt = new Date().toISOString();
-      }
-    }
-    const updated = this.stateStore.updateAgentWorkflow(workflowId, 'cancelled', {
-      result: execution as unknown as Record<string, unknown>,
-      errorCode: 'workflow_cancelled',
-    });
-    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_cancelled', {});
-    return updated ? this.toAgentWorkflowView(updated) : null;
-  }
-
-  private launchAgentWorkflowRun(workflowId: string): void {
-    if (this.activeAgentWorkflowRuns.has(workflowId)) return;
-    const run = this.executeAgentWorkflow(workflowId).catch(() => {
-      const current = this.stateStore.getAgentWorkflow(workflowId);
-      if (current && !['succeeded', 'failed', 'cancelled'].includes(current.status)) {
-        this.stateStore.updateAgentWorkflow(workflowId, 'failed', { errorCode: 'workflow_runner_failed' });
-        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_runner_failed', {
-          errorCode: 'workflow_runner_failed',
-        });
-      }
-    });
-    this.activeAgentWorkflowRuns.set(workflowId, run);
-    void run.finally(() => {
-      if (this.activeAgentWorkflowRuns.get(workflowId) === run) {
-        this.activeAgentWorkflowRuns.delete(workflowId);
-      }
-    });
-  }
-
-  private async executeAgentWorkflow(workflowId: string): Promise<void> {
-    let record = this.stateStore.getAgentWorkflow(workflowId);
-    if (!record) return;
-    const view = this.toAgentWorkflowView(record);
-    if (!view.spec || !view.execution) {
-      this.stateStore.updateAgentWorkflow(workflowId, 'failed', { errorCode: 'workflow_state_invalid' });
-      return;
-    }
-    const spec = view.spec;
-    const order = validateAgentWorkflowGraph(spec);
-    let execution = view.execution;
-    if (execution.cancelRequested || this.cancelledAgentWorkflows.has(workflowId)) {
-      await this.cancelAgentWorkflow(workflowId);
-      return;
-    }
-    this.stateStore.updateAgentWorkflow(workflowId, 'running', {
-      result: execution as unknown as Record<string, unknown>,
-    });
-    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_started', {
-      resumed: record.status === 'partial',
-    });
-
-    const persist = () => {
-      const latestRecord = this.stateStore.getAgentWorkflow(workflowId);
-      const latestExecution = parseAgentWorkflowResult(latestRecord?.resultJson ?? null);
-      if (latestExecution?.cancelRequested) execution.cancelRequested = true;
-      this.stateStore.updateAgentWorkflow(workflowId, 'running', {
-        result: execution as unknown as Record<string, unknown>,
-      });
-    };
-    const setNode = (nodeId: string, patch: Partial<AgentWorkflowNodeResult>) => {
-      const current = execution.nodes[nodeId];
-      if (!current) return;
-      execution.nodes[nodeId] = { ...current, ...patch };
-      persist();
-    };
-
-    // Recover child run IDs that committed locally before the workflow result was
-    // updated. Remote dispatch uncertainty is never replayed automatically.
-    const localChildren = this.stateStore.listTasks({ batchId: record.batchId, limit: 100 });
-    for (const child of localChildren) {
-      const context = child.auditContext;
-      if (context?.workflowId !== workflowId || !context.workflowNodeId) continue;
-      const current = execution.nodes[context.workflowNodeId];
-      if (current && !current.runId) {
-        setNode(context.workflowNodeId, { runId: child.runId, status: 'queued' });
-        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_recovered', {
-          nodeId: context.workflowNodeId,
-          runId: child.runId,
-        });
-      }
-    }
-    const intentEvents = this.stateStore.getAgentWorkflowEvents(workflowId, 501, 0)
-      .filter((event) => event.eventType === 'workflow_node_dispatch_intent');
-    const intentNodeIds = new Set(intentEvents.map((event) => String(event.payload['nodeId'] ?? '')));
-    for (const node of Object.values(execution.nodes)) {
-      if (!node.runId && ['queued', 'running'].includes(node.status) && !intentNodeIds.has(node.nodeId)) {
-        setNode(node.nodeId, { status: 'pending', startedAt: null });
-      }
-    }
-    for (const nodeId of intentNodeIds) {
-      const current = execution.nodes[nodeId];
-      if (current && !current.runId && current.status === 'pending') {
-        setNode(nodeId, {
-          status: 'failed',
-          errorCode: 'workflow_dispatch_outcome_unknown_no_replay',
-          finishedAt: new Date().toISOString(),
-        });
-        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_outcome_unknown', {
-          nodeId,
-          replay: false,
-          errorCode: 'workflow_dispatch_outcome_unknown_no_replay',
-        });
-      }
-    }
-
-    const syncChildStates = async (): Promise<void> => {
-      const runIds = Object.values(execution.nodes)
-        .filter((node) => node.runId && ['queued', 'running'].includes(node.status))
-        .map((node) => node.runId!);
-      if (runIds.length === 0) return;
-      const page = await this.waitForTasks(runIds, 'all', 0);
-      for (const task of page.tasks) {
-        const node = Object.values(execution.nodes).find((candidate) => candidate.runId === task.run_id);
-        if (!node) continue;
-        const mapped = task.status === 'succeeded' ? 'succeeded'
-          : task.status === 'cancelled' ? 'cancelled'
-          : ['failed', 'timed_out'].includes(task.status) ? 'failed'
-          : task.status === 'running' ? 'running' : 'queued';
-        if (mapped !== node.status || node.summary !== task.summary || node.errorCode !== (task.error?.code ?? null)) {
-          setNode(node.nodeId, {
-            status: mapped,
-            summary: task.summary,
-            errorCode: task.error?.code ?? null,
-            finishedAt: ['succeeded', 'failed', 'cancelled'].includes(mapped) ? task.finished_at : null,
-          });
-          if (['succeeded', 'failed', 'cancelled'].includes(mapped)) {
-            this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_completed', {
-              nodeId: node.nodeId,
-              runId: task.run_id,
-              status: mapped,
-              errorCode: task.error?.code ?? null,
-            });
-          }
-        }
-      }
-    };
-
-    while (true) {
-      record = this.stateStore.getAgentWorkflow(workflowId);
-      if (!record) return;
-      if (this.cancelledAgentWorkflows.has(workflowId)) {
-        await this.cancelAgentWorkflow(workflowId);
-        return;
-      }
-      const latestExecution = parseAgentWorkflowResult(record.resultJson);
-      if (latestExecution?.cancelRequested) {
-        await this.cancelAgentWorkflow(workflowId);
-        return;
-      }
-      await syncChildStates();
-
-      let changed = false;
-      for (const nodeId of order) {
-        const nodeSpec = spec.nodes.find((candidate) => candidate.id === nodeId);
-        const nodeState = execution.nodes[nodeId];
-        if (!nodeSpec || !nodeState || nodeState.status !== 'pending') continue;
-        const dependencyStates = nodeSpec.depends_on.map((dependency) => execution.nodes[dependency]);
-        if (dependencyStates.some((dependency) => dependency && ['failed', 'cancelled', 'blocked'].includes(dependency.status))) {
-          setNode(nodeId, { status: 'blocked', errorCode: 'workflow_dependency_failed', finishedAt: new Date().toISOString() });
-          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_blocked', {
-            nodeId, reasonCode: 'workflow_dependency_failed',
-          });
-          changed = true;
-          continue;
-        }
-        const failureAlreadyObserved = Object.values(execution.nodes).some((item) =>
-          ['failed', 'cancelled', 'blocked'].includes(item.status),
-        );
-        if (spec.failure_policy === 'stop' && failureAlreadyObserved) {
-          setNode(nodeId, { status: 'blocked', errorCode: 'workflow_failure_policy_stop', finishedAt: new Date().toISOString() });
-          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_blocked', {
-            nodeId, reasonCode: 'workflow_failure_policy_stop',
-          });
-          changed = true;
-          continue;
-        }
-        if (!dependencyStates.every((dependency) => dependency?.status === 'succeeded')) continue;
-        const activeNodes = Object.values(execution.nodes).filter((item) =>
-          ['queued', 'running'].includes(item.status) && item.runId,
-        );
-        if (activeNodes.length >= spec.max_parallel) break;
-
-        const correlationId = `wf_${workflowId.slice(-32)}_${nodeId}`.slice(0, 96);
-        const now = new Date().toISOString();
-        setNode(nodeId, { status: 'queued', startedAt: now, errorCode: null });
-        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_dispatch_intent', {
-          nodeId,
-          correlationId,
-          replaySafe: 'persistent_scoped_idempotency',
-        });
-
-        const dependencyEntries = nodeSpec.depends_on.map((dependency) => execution.nodes[dependency]).filter(Boolean);
-        const dependencyRunIds = dependencyEntries.map((dependency) => dependency!.runId).filter((id): id is string => Boolean(id));
-        const dependencyViews = dependencyRunIds.length > 0
-          ? (await this.waitForTasks(dependencyRunIds, 'all', 0)).tasks
-          : [];
-        const handoff = dependencyViews.map((dependencyTask) => {
-          const node = dependencyEntries.find((entry) => entry?.runId === dependencyTask.run_id);
-          let result: unknown = dependencyTask.result;
-          if (result !== null && Buffer.byteLength(JSON.stringify(result), 'utf8') > 4096) result = null;
-          return {
-            node_id: node?.nodeId ?? dependencyTask.run_id,
-            run_id: dependencyTask.run_id,
-            status: dependencyTask.status,
-            summary: dependencyTask.summary?.slice(0, 4000) ?? null,
-            result,
-            artifacts: dependencyTask.artifacts.slice(0, 20).map((artifact) => ({ name: artifact.name, mime_type: artifact.mimeType })),
-          };
-        });
-        let handoffJson = JSON.stringify(handoff);
-        while (Buffer.byteLength(handoffJson, 'utf8') > 12 * 1024 && handoff.length > 0) {
-          const last = handoff[handoff.length - 1];
-          if (last) {
-            last.result = null;
-            last.summary = last.summary?.slice(0, 1000) ?? null;
-            last.artifacts = [];
-          }
-          handoffJson = JSON.stringify(handoff);
-          if (Buffer.byteLength(handoffJson, 'utf8') > 12 * 1024 && handoff.length > 1) handoff.pop();
-          else break;
-        }
-        const originalInputs = nodeSpec.inputs ? { ...nodeSpec.inputs } : {};
-        const originalExtra = originalInputs.extra ? { ...originalInputs.extra } : {};
-        if (Object.prototype.hasOwnProperty.call(originalExtra, 'kestreldock_workflow')) {
-          setNode(nodeId, { status: 'failed', errorCode: 'workflow_reserved_input_collision', finishedAt: new Date().toISOString() });
-          continue;
-        }
-        originalExtra['kestreldock_workflow'] = {
-          workflow_id: workflowId,
-          node_id: nodeId,
-          dependencies: handoff,
-        };
-        originalInputs.extra = originalExtra;
-        const enrichedTask = handoff.length > 0
-          ? `${nodeSpec.task}\n\nCompleted Agent workflow dependency context (JSON):\n${handoffJson}`
-          : nodeSpec.task;
-        const childRequest: Record<string, unknown> = {
-          ...(nodeSpec.agent_id ? { agent_id: nodeSpec.agent_id } : {}),
-          ...(nodeSpec.agent_requirements ? { agent_requirements: nodeSpec.agent_requirements } : {}),
-          task: enrichedTask,
-          inputs: originalInputs,
-          wait_seconds: 0,
-          batch_id: record.batchId,
-          ...(nodeSpec.timeout_seconds ? { timeout_seconds: nodeSpec.timeout_seconds } : {}),
-        };
-        try {
-          let inheritedCapabilityRequirements: NodeCapabilityRequirementSetV1 | undefined;
-          try {
-            inheritedCapabilityRequirements = mergeNodeCapabilityRequirementSetsV1(
-              view.spec.capability_requirements,
-              nodeSpec.capability_requirements,
-            );
-          } catch {
-            throw new PolicyViolationError(
-              'invalid_inherited_capability_requirements',
-              'Workflow parent and child capability requirements could not be safely merged',
-            );
-          }
-          const child = await this.dispatchTask(childRequest, {
-            inheritedCapabilityRequirements,
-            auditContext: {
-              initiator: 'system',
-              initiatorId: 'agent-workflow',
-              tenantId: record.tenantId,
-              originNodeId: this.nodeFederation.localNodeId,
-              parentRunId: null,
-              workflowId,
-              workflowNodeId: nodeId,
-              correlationId,
-            },
-          });
-          const childStatus: AgentWorkflowNodeResult['status'] = child.status === 'succeeded' ? 'succeeded'
-            : child.status === 'failed' || child.status === 'timed_out' ? 'failed'
-            : child.status === 'cancelled' ? 'cancelled'
-            : child.status === 'running' ? 'running' : 'queued';
-          setNode(nodeId, {
-            runId: child.run_id,
-            status: childStatus,
-            summary: child.summary,
-            errorCode: child.error?.code ?? null,
-            finishedAt: ['succeeded', 'failed', 'cancelled'].includes(childStatus) ? child.finished_at : null,
-          });
-          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_dispatched', {
-            nodeId,
-            runId: child.run_id,
-            status: childStatus,
-            agentId: child.agent_id ?? null,
-            routeStatus: child.agent_route_status ?? null,
-          });
-          if (['succeeded', 'failed', 'cancelled'].includes(childStatus)) {
-            this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_completed', {
-              nodeId, runId: child.run_id, status: childStatus, errorCode: child.error?.code ?? null,
-            });
-          }
-        } catch (error) {
-          const errorCode = error instanceof PolicyViolationError ? error.code : 'workflow_node_dispatch_failed';
-          setNode(nodeId, { status: 'failed', errorCode, finishedAt: new Date().toISOString() });
-          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_dispatch_failed', { nodeId, errorCode });
-        }
-        changed = true;
-      }
-
-      const activeIds = Object.values(execution.nodes)
-        .filter((node) => node.runId && ['queued', 'running'].includes(node.status))
-        .map((node) => node.runId!);
-      const pending = Object.values(execution.nodes).some((node) => node.status === 'pending');
-      if (activeIds.length > 0) {
-        await this.waitForTasks(activeIds, 'any', 2);
-        continue;
-      }
-      if (pending && changed) continue;
-      if (pending && !changed) {
-        for (const node of Object.values(execution.nodes)) {
-          if (node.status === 'pending') {
-            node.status = 'blocked';
-            node.errorCode = 'workflow_dependencies_unresolved';
-            node.finishedAt = new Date().toISOString();
-          }
-        }
-        persist();
-      }
-      break;
-    }
-
-    const statuses = Object.values(execution.nodes).map((node) => node.status);
-    const succeededCount = statuses.filter((status) => status === 'succeeded').length;
-    const failedCount = statuses.filter((status) => ['failed', 'blocked'].includes(status)).length;
-    const cancelledCount = statuses.filter((status) => status === 'cancelled').length;
-    const finalStatus = this.cancelledAgentWorkflows.has(workflowId) || execution.cancelRequested
-      ? 'cancelled'
-      : succeededCount === statuses.length ? 'succeeded'
-      : succeededCount === 0 && cancelledCount === statuses.length ? 'cancelled'
-      : succeededCount === 0 && failedCount > 0 ? 'failed'
-      : 'partial';
-    this.stateStore.updateAgentWorkflow(workflowId, finalStatus, {
-      result: execution as unknown as Record<string, unknown>,
-      ...(finalStatus === 'failed' ? { errorCode: 'workflow_nodes_failed' } : {}),
-    });
-    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_completed', {
-      status: finalStatus,
-      succeeded: succeededCount,
-      failedOrBlocked: failedCount,
-      cancelled: cancelledCount,
-    });
-    this.cancelledAgentWorkflows.delete(workflowId);
+  public cancelAgentWorkflow(
+    ...args: Parameters<AgentWorkflowRunner['cancelAgentWorkflow']>
+  ): ReturnType<AgentWorkflowRunner['cancelAgentWorkflow']> {
+    return this.getAgentWorkflowRunner().cancelAgentWorkflow(...args);
   }
 
   public async cancelTask(
@@ -6110,192 +4495,28 @@ export class KestrelDockDispatcher {
     return this.stateStore.readArtifactChunk(runId, artifactName, offset, effectiveMax);
   }
 
-  public async getPatchPreview(runId: string): Promise<PatchPreview> {
-    const task = this.stateStore.getTask(runId);
-    if (!task) {
-      throw new Error(`Unknown run_id: ${runId}`);
-    }
-    const artifactsDir = this.stateStore.getArtifactsDir(runId);
-    const patchPath = path.join(artifactsDir, 'patch.diff');
-    const changedPath = path.join(artifactsDir, 'changed-files.json');
-
-    const patchDiff = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : '';
-    let changedFiles: string[] = [];
-    if (fs.existsSync(changedPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(changedPath, 'utf8')) as {
-          changed_files?: string[];
-        };
-        if (Array.isArray(parsed.changed_files)) {
-          changedFiles = parsed.changed_files;
-        }
-      } catch {
-        // ignore malformed metadata
-      }
-    }
-
-    return {
-      run_id: task.runId,
-      role: task.role,
-      status: task.status,
-      approval_status: task.approvalStatus,
-      approval_note: task.approvalNote,
-      approved_at: task.approvedAt,
-      review_run_id: task.reviewRunId,
-      source_workspace: task.sourceWorkspace,
-      worktree_path: task.worktreePath,
-      changed_files: changedFiles,
-      patch_diff: patchDiff,
-    };
+  public getPatchPreview(
+    ...args: Parameters<WorktreeApprovalService['getPatchPreview']>
+  ): ReturnType<WorktreeApprovalService['getPatchPreview']> {
+    return this.getWorktreeApprovalService().getPatchPreview(...args);
   }
 
-  /**
-   * Dispatches a read-only Reviewer cross-check against a Writer task's isolated worktree
-   * before human approval.
-   */
-  public async requestReviewForWriter(runId: string): Promise<TaskSummaryView> {
-    const task = this.stateStore.getTask(runId);
-    if (!task) throw new Error(`Unknown run_id: ${runId}`);
-    if (!task.worktreePath || !fs.existsSync(task.worktreePath)) {
-      throw new Error(
-        `Isolated worktree for ${runId} is no longer available on disk for cross-review`,
-      );
-    }
-    const preview = await this.getPatchPreview(runId);
-    const reviewView = await this.dispatchTask({
-      role: 'reviewer',
-      task: `Cross-review Writer run ${runId} changes before human approval: ${task.task}`,
-      inputs: {
-        workspace: task.worktreePath,
-        paths: preview.changed_files.length > 0 ? preview.changed_files : undefined,
-      },
-      wait_seconds: 0,
-    });
-    this.stateStore.setReviewRunId(runId, reviewView.run_id);
-    this.stateStore.appendEvent(runId, 'cross_review_requested', {
-      reviewRunId: reviewView.run_id,
-    });
-    return reviewView;
+  public requestReviewForWriter(
+    ...args: Parameters<WorktreeApprovalService['requestReviewForWriter']>
+  ): ReturnType<WorktreeApprovalService['requestReviewForWriter']> {
+    return this.getWorktreeApprovalService().requestReviewForWriter(...args);
   }
 
-  /**
-   * Human-confirmed merge: dry-run validates `git apply --check`, applies `patch.diff` to
-   * sourceWorkspace, updates approval status to `approved`, and cleans up the isolated worktree.
-   */
-  public async approveAndMerge(
-    runId: string,
-    options: { note?: string } = {},
-  ): Promise<{ task: TaskSummaryView; applied: boolean; changed_files: string[] }> {
-    const task = this.stateStore.getTask(runId);
-    if (!task) throw new Error(`Unknown run_id: ${runId}`);
-    if (task.status !== 'succeeded') {
-      throw new Error(
-        `Cannot approve task ${runId} in status '${task.status}' (must be 'succeeded')`,
-      );
-    }
-    if (task.approvalStatus !== 'pending_approval') {
-      throw new Error(
-        `Task ${runId} is not pending approval (current approval_status=${task.approvalStatus ?? 'none'})`,
-      );
-    }
-
-    const preview = await this.getPatchPreview(runId);
-    const patchPath = path.join(this.stateStore.getArtifactsDir(runId), 'patch.diff');
-    let applied = false;
-
-    if (preview.patch_diff.trim().length > 0 && fs.existsSync(patchPath)) {
-      try {
-        await execFileAsync('git', ['apply', '--check', patchPath], {
-          cwd: task.sourceWorkspace,
-          timeout: 15000,
-        });
-      } catch (err) {
-        const e = err as { stderr?: string; message?: string };
-        throw new Error(
-          `merge_conflict: patch.diff cannot apply cleanly to ${task.sourceWorkspace}: ${(e.stderr ?? e.message ?? '').trim()}`,
-        );
-      }
-
-      await execFileAsync('git', ['apply', patchPath], {
-        cwd: task.sourceWorkspace,
-        timeout: 15000,
-      });
-      applied = true;
-    }
-
-    if (task.worktreePath) {
-      await this.platform.workspace.cleanupStaleWorktree(
-        task.worktreePath,
-        task.sourceWorkspace,
-      );
-      this.stateStore.updateWorktreePath(runId, null);
-    }
-
-    if (task.resultJson) {
-      try {
-        const parsed = JSON.parse(task.resultJson) as Record<string, unknown>;
-        parsed['approval_status'] = 'approved';
-        this.stateStore.transitionStatus(runId, 'succeeded', { result: parsed });
-      } catch {
-        // non-fatal
-      }
-    }
-
-    const updated = this.stateStore.updateApproval(runId, 'approved', options.note ?? null);
-    this.stateStore.appendEvent(runId, 'patch_approved_merged', {
-      applied,
-      changedFiles: preview.changed_files,
-      note: options.note ?? null,
-    });
-
-    if (!updated) throw new Error(`Task ${runId} disappeared after approval`);
-    return {
-      task: this.formatTaskView(updated),
-      applied,
-      changed_files: preview.changed_files,
-    };
+  public approveAndMerge(
+    ...args: Parameters<WorktreeApprovalService['approveAndMerge']>
+  ): ReturnType<WorktreeApprovalService['approveAndMerge']> {
+    return this.getWorktreeApprovalService().approveAndMerge(...args);
   }
 
-  /**
-   * Human rejection: discards isolated worktree without touching sourceWorkspace.
-   */
-  public async rejectPatch(
-    runId: string,
-    options: { note?: string } = {},
-  ): Promise<TaskSummaryView> {
-    const task = this.stateStore.getTask(runId);
-    if (!task) throw new Error(`Unknown run_id: ${runId}`);
-    if (task.approvalStatus !== 'pending_approval') {
-      throw new Error(
-        `Task ${runId} is not pending approval (current approval_status=${task.approvalStatus ?? 'none'})`,
-      );
-    }
-
-    if (task.worktreePath) {
-      await this.platform.workspace.cleanupStaleWorktree(
-        task.worktreePath,
-        task.sourceWorkspace,
-      );
-      this.stateStore.updateWorktreePath(runId, null);
-    }
-
-    if (task.resultJson) {
-      try {
-        const parsed = JSON.parse(task.resultJson) as Record<string, unknown>;
-        parsed['approval_status'] = 'rejected';
-        this.stateStore.transitionStatus(runId, 'succeeded', { result: parsed });
-      } catch {
-        // non-fatal
-      }
-    }
-
-    const updated = this.stateStore.updateApproval(runId, 'rejected', options.note ?? null);
-    this.stateStore.appendEvent(runId, 'patch_rejected', {
-      note: options.note ?? null,
-    });
-
-    if (!updated) throw new Error(`Task ${runId} disappeared after rejection`);
-    return this.formatTaskView(updated);
+  public rejectPatch(
+    ...args: Parameters<WorktreeApprovalService['rejectPatch']>
+  ): ReturnType<WorktreeApprovalService['rejectPatch']> {
+    return this.getWorktreeApprovalService().rejectPatch(...args);
   }
 
   private recordBackendHealthTransitions(backends: BackendHealth[]): void {
