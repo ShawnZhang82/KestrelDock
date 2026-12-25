@@ -123,6 +123,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/release-download-grant.test.js',
   'integration/hub-release-cache.test.js',
   'unit/p0-review-hardening.test.js',
+  'unit/session-deletion-service.test.js',
 ]);
 
 /**
