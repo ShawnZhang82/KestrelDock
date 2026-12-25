@@ -56,6 +56,36 @@ import type {
   TaskStatus,
   WorkspaceProvider,
 } from './types.js';
+import { initializeStateStoreSchema } from './store/schema.js';
+import { getAuditDedupeKey, mapTaskRow as mapRow, type RawTaskRow } from './store/sqlite-helpers.js';
+import {
+  MetricsRepository,
+  type MetricSamplePruneReport,
+  type MetricSampleQuery,
+  type StoredMetricSample,
+} from './store/metrics-repository.js';
+import {
+  AgentWorkflowRepository,
+  type AgentRegistryAuditAction,
+  type AgentRegistryAuditEvent,
+  type AgentRegistryAuditEventInput,
+  type AgentWorkflowPatch,
+  type CreateAgentWorkflowInput,
+} from './store/agent-workflow-repository.js';
+import { WorkflowRepository } from './store/workflow-repository.js';
+import { SessionRepository, type SessionRecord } from './store/session-repository.js';
+
+export type {
+  AgentRegistryAuditAction,
+  AgentRegistryAuditEvent,
+  AgentRegistryAuditEventInput,
+  AgentWorkflowPatch,
+  CreateAgentWorkflowInput,
+  MetricSamplePruneReport,
+  MetricSampleQuery,
+  SessionRecord,
+  StoredMetricSample,
+};
 
 const COPY_ON_WRITE_MIN_SIZE_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_ARTIFACT_REDACTION_READ_BYTES = 64 * 1024 * 1024;
@@ -111,26 +141,6 @@ export interface EventMirrorRepairReport {
   failed: number;
 }
 
-export interface MetricSampleQuery {
-  name?: string;
-  subjectKind?: MetricSubjectKind;
-  subjectId?: string;
-  since?: string;
-  until?: string;
-  afterId?: number;
-  limit?: number;
-}
-
-export interface StoredMetricSample {
-  id: number;
-  sample: MetricSampleV1;
-}
-
-export interface MetricSamplePruneReport {
-  expiredDeleted: number;
-  capDeleted: number;
-  totalDeleted: number;
-}
 const TEXT_ARTIFACT_EXTENSIONS = new Set([
   '.txt', '.md', '.log', '.json', '.jsonl', '.yaml', '.yml', '.xml', '.csv', '.tsv',
   '.env', '.pem', '.key', '.conf', '.ini', '.properties', '.toml', '.cfg', '.sh',
@@ -199,43 +209,6 @@ export interface CreateTaskInput {
   sourceWorkspace: string;
 }
 
-export type AgentRegistryAuditAction =
-  | 'release_registered'
-  | 'version_activated'
-  | 'version_rolled_back'
-  | 'rollout_changed'
-  | 'version_deprecated';
-
-export interface AgentRegistryAuditEventInput {
-  agentId: string;
-  action: AgentRegistryAuditAction;
-  actor: 'web_api' | 'mcp_client' | 'local_operator';
-  fromVersion?: string | null;
-  toVersion?: string | null;
-  reason?: string | null;
-  payload?: Record<string, unknown>;
-}
-
-export interface AgentRegistryAuditEvent extends AgentRegistryAuditEventInput {
-  id: number;
-  createdAt: string;
-  payload: Record<string, unknown>;
-}
-
-export interface CreateAgentWorkflowInput {
-  workflowId: string;
-  batchId: string;
-  tenantId?: string | null;
-  spec: Record<string, unknown>;
-  result?: Record<string, unknown> | null;
-  maxParallel: number;
-}
-
-export interface AgentWorkflowPatch {
-  result?: Record<string, unknown> | null;
-  errorCode?: string | null;
-}
-
 export interface AgentQualityTaskSample {
   runId: string;
   role: string;
@@ -275,156 +248,6 @@ export interface ArtifactChunk {
   content: string;
 }
 
-interface RawTaskRow {
-  run_id: string;
-  batch_id: string | null;
-  role: string;
-  status: string;
-  task: string;
-  request_json: string;
-  affinity_key: string;
-  priority: number;
-  attempts: number;
-  max_retries: number;
-  timeout_seconds: number;
-  pid: number | null;
-  pgid: number | null;
-  worktree_path: string | null;
-  source_workspace: string;
-  created_at: string;
-  started_at: string | null;
-  finished_at: string | null;
-  updated_at: string;
-  summary: string | null;
-  result_json: string | null;
-  error_code: string | null;
-  error_message: string | null;
-  audit_json: string | null;
-  audit_context_json: string | null;
-  audit_dedupe_key: string | null;
-  metrics_json: string | null;
-  artifacts_json: string | null;
-  approval_status: string | null;
-  approval_note: string | null;
-  approved_at: string | null;
-  review_run_id: string | null;
-  task_contract_json: string | null;
-  agent_checkpoint_json: string | null;
-  agent_plan_json: string | null;
-  verification_result_json: string | null;
-  recovery_plan_json: string | null;
-}
-
-function getAuditDedupeKey(context: TaskAuditContext): string {
-  return JSON.stringify([
-    context.initiator,
-    context.initiatorId ?? '',
-    context.correlationId,
-  ]);
-}
-
-function mapRow(row: RawTaskRow): TaskRecord {
-  return {
-    runId: row.run_id,
-    batchId: row.batch_id,
-    role: row.role,
-    status: row.status as TaskStatus,
-    task: redactSensitiveText(row.task),
-    requestJson: redactSensitiveJson(row.request_json),
-    affinityKey: row.affinity_key,
-    priority: row.priority,
-    attempts: row.attempts,
-    maxRetries: row.max_retries,
-    timeoutSeconds: row.timeout_seconds,
-    pid: row.pid,
-    pgid: row.pgid,
-    worktreePath: row.worktree_path,
-    sourceWorkspace: row.source_workspace,
-    createdAt: row.created_at,
-    startedAt: row.started_at,
-    finishedAt: row.finished_at,
-    updatedAt: row.updated_at,
-    summary: row.summary ? redactSensitiveText(row.summary) : null,
-    resultJson: row.result_json ? redactSensitiveJson(row.result_json) : null,
-    errorCode: row.error_code,
-    errorMessage: row.error_message ? redactSensitiveText(row.error_message) : null,
-    auditJson: row.audit_json ? redactSensitiveJson(row.audit_json) : null,
-    auditContext: row.audit_context_json
-      ? (JSON.parse(redactSensitiveJson(row.audit_context_json)) as TaskAuditContext)
-      : null,
-    metricsJson: row.metrics_json,
-    artifactsJson: row.artifacts_json ? redactSensitiveJson(row.artifacts_json) : null,
-    approvalStatus: (row.approval_status as ApprovalStatus | null) ?? null,
-    approvalNote: row.approval_note ? redactSensitiveText(row.approval_note) : null,
-    approvedAt: row.approved_at ?? null,
-    reviewRunId: row.review_run_id ?? null,
-    taskContract: row.task_contract_json
-      ? (JSON.parse(redactSensitiveJson(row.task_contract_json)) as PersistedTaskContractRecord)
-      : null,
-    agentCheckpoint: row.agent_checkpoint_json
-      ? (JSON.parse(redactSensitiveJson(row.agent_checkpoint_json)) as AgentExecutionCheckpointRecord)
-      : null,
-    agentPlan: row.agent_plan_json
-      ? (JSON.parse(redactSensitiveJson(row.agent_plan_json)) as PersistedAgentLocalPlanRecord)
-      : null,
-    verificationResult: row.verification_result_json
-      ? (JSON.parse(redactSensitiveJson(row.verification_result_json)) as PersistedVerificationResultRecord)
-      : null,
-    recoveryPlan: row.recovery_plan_json
-      ? (JSON.parse(redactSensitiveJson(row.recovery_plan_json)) as PersistedRecoveryPlanRecord)
-      : null,
-  };
-}
-
-interface RawAgentWorkflowRow {
-  workflow_id: string;
-  batch_id: string;
-  tenant_id: string | null;
-  status: string;
-  spec_json: string;
-  result_json: string | null;
-  error_code: string | null;
-  max_parallel: number;
-  created_at: string;
-  updated_at: string;
-  finished_at: string | null;
-}
-
-function mapAgentWorkflowRow(row: RawAgentWorkflowRow): AgentWorkflowRecord {
-  return {
-    workflowId: row.workflow_id,
-    batchId: row.batch_id,
-    tenantId: row.tenant_id ?? null,
-    status: row.status as AgentWorkflowStatus,
-    specJson: redactSensitiveJson(row.spec_json),
-    resultJson: row.result_json ? redactSensitiveJson(row.result_json) : null,
-    errorCode: row.error_code,
-    maxParallel: row.max_parallel,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    finishedAt: row.finished_at,
-  };
-}
-
-export interface SessionRecord {
-  sessionId: string;
-  title: string;
-  workMode: 'session' | 'project';
-  projectId: string | null;
-  clientId: string | null;
-  tenantId: string | null;
-  defaultNodeId: string | null;
-  tags: string[];
-  summary: string | null;
-  pinned: boolean;
-  archived: boolean;
-  taskCount: number;
-  lastTaskAt: string | null;
-  lastTaskStatus: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export class StateStore {
   private readonly db: DatabaseSync;
   private readonly nodeId: string | null;
@@ -440,6 +263,10 @@ export class StateStore {
   private readonly metricGaugeSampleIntervalMs: number;
   private readonly operationsEventRetentionDays: number;
   private readonly operationsEventMaxEvents: number;
+  private readonly metricsRepo: MetricsRepository;
+  private readonly agentWorkflowRepo: AgentWorkflowRepository;
+  private readonly workflowRepo: WorkflowRepository;
+  private readonly sessionRepo: SessionRepository;
 
   constructor(
     dbPath: string,
@@ -500,526 +327,18 @@ export class StateStore {
     fs.mkdirSync(this.conversationsDir, { recursive: true });
 
     this.db = new DatabaseSync(dbPath);
-    this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
-      PRAGMA foreign_keys = ON;
-
-      CREATE TABLE IF NOT EXISTS tasks (
-        run_id TEXT PRIMARY KEY,
-        batch_id TEXT,
-        role TEXT NOT NULL,
-        status TEXT NOT NULL,
-        task TEXT NOT NULL,
-        request_json TEXT NOT NULL,
-        affinity_key TEXT NOT NULL,
-        priority INTEGER NOT NULL DEFAULT 0,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        max_retries INTEGER NOT NULL DEFAULT 0,
-        timeout_seconds INTEGER NOT NULL,
-        pid INTEGER,
-        pgid INTEGER,
-        worktree_path TEXT,
-        source_workspace TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        started_at TEXT,
-        finished_at TEXT,
-        updated_at TEXT NOT NULL,
-        summary TEXT,
-        result_json TEXT,
-        error_code TEXT,
-        error_message TEXT,
-        audit_json TEXT,
-        audit_context_json TEXT,
-        audit_dedupe_key TEXT,
-        metrics_json TEXT,
-        artifacts_json TEXT,
-        approval_status TEXT,
-        approval_note TEXT,
-        approved_at TEXT,
-        review_run_id TEXT,
-        task_contract_json TEXT,
-        agent_checkpoint_json TEXT,
-        agent_plan_json TEXT,
-        verification_result_json TEXT,
-        recovery_plan_json TEXT
-      );
-
-      CREATE TABLE IF NOT EXISTS agent_context_entries (
-        id TEXT PRIMARY KEY,
-        scope TEXT NOT NULL,
-        tenant_id TEXT,
-        run_id TEXT,
-        agent_id TEXT,
-        workflow_id TEXT,
-        priority INTEGER NOT NULL DEFAULT 0,
-        expires_at TEXT,
-        provenance_json TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_agent_context_run
-        ON agent_context_entries(scope, run_id, priority DESC);
-      CREATE INDEX IF NOT EXISTS idx_agent_context_workflow
-        ON agent_context_entries(scope, workflow_id, priority DESC);
-      CREATE INDEX IF NOT EXISTS idx_agent_context_tenant
-        ON agent_context_entries(tenant_id, scope);
-
-      CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
-      CREATE INDEX IF NOT EXISTS idx_tasks_batch ON tasks(batch_id);
-      CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS task_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        run_id TEXT NOT NULL,
-        ts TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        FOREIGN KEY (run_id) REFERENCES tasks(run_id) ON DELETE CASCADE
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_events_run_id ON task_events(run_id, id);
-      CREATE INDEX IF NOT EXISTS idx_events_trace_id
-        ON task_events(json_extract(payload_json, '$.audit_context.traceId'), id);
-
-      CREATE TABLE IF NOT EXISTS operations_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        tenant_id TEXT,
-        event_key TEXT NOT NULL UNIQUE,
-        source_event_id INTEGER NOT NULL,
-        source_event_type TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        category TEXT NOT NULL,
-        severity TEXT NOT NULL,
-        source TEXT NOT NULL,
-        occurred_at TEXT NOT NULL,
-        occurred_at_ms INTEGER NOT NULL,
-        resource_kind TEXT NOT NULL,
-        resource_id TEXT NOT NULL,
-        run_id TEXT NOT NULL,
-        node_id TEXT NOT NULL,
-        trace_id TEXT,
-        correlation_id TEXT,
-        related_resources_json TEXT NOT NULL,
-        details_json TEXT NOT NULL,
-        event_json TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_operations_events_time ON operations_events(occurred_at_ms DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_events_category_time ON operations_events(category, occurred_at_ms DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_events_severity_time ON operations_events(severity, occurred_at_ms DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_events_type_time ON operations_events(event_type, occurred_at_ms DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_events_source_time ON operations_events(source, occurred_at_ms DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_events_resource_time ON operations_events(resource_kind, resource_id, occurred_at_ms DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_events_run ON operations_events(run_id, id);
-      CREATE INDEX IF NOT EXISTS idx_operations_events_trace ON operations_events(trace_id, id);
-      CREATE INDEX IF NOT EXISTS idx_operations_events_node ON operations_events(node_id, id);
-
-      CREATE TABLE IF NOT EXISTS operations_event_state (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        event_count INTEGER NOT NULL CHECK (event_count >= 0),
-        backfill_complete INTEGER NOT NULL DEFAULT 0,
-        next_source_event_id INTEGER NOT NULL DEFAULT 1
-      );
-      INSERT OR IGNORE INTO operations_event_state (id, event_count, backfill_complete) VALUES (1, 0, 0);
-      UPDATE operations_event_state SET event_count = (SELECT COUNT(*) FROM operations_events) WHERE id = 1;
-      CREATE TRIGGER IF NOT EXISTS trg_operations_events_count_insert
-        AFTER INSERT ON operations_events BEGIN
-          UPDATE operations_event_state SET event_count = event_count + 1 WHERE id = 1;
-        END;
-      CREATE TRIGGER IF NOT EXISTS trg_operations_events_count_delete
-        AFTER DELETE ON operations_events BEGIN
-          UPDATE operations_event_state SET event_count = event_count - 1 WHERE id = 1;
-        END;
-
-      CREATE TABLE IF NOT EXISTS operations_incidents (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        tenant_id TEXT,
-        incident_key TEXT NOT NULL,
-        title_code TEXT NOT NULL,
-        category TEXT NOT NULL,
-        severity TEXT NOT NULL,
-        status TEXT NOT NULL,
-        resource_kind TEXT NOT NULL,
-        resource_id TEXT NOT NULL,
-        run_id TEXT NOT NULL DEFAULT '',
-        node_id TEXT NOT NULL,
-        trace_id TEXT,
-        correlation_id TEXT,
-        first_seen_at TEXT NOT NULL,
-        last_seen_at TEXT NOT NULL,
-        occurrence_count INTEGER NOT NULL CHECK (occurrence_count >= 1),
-        acknowledged_at TEXT,
-        acknowledged_by TEXT,
-        resolved_at TEXT,
-        resolved_by TEXT,
-        resolution_code TEXT,
-        first_event_key TEXT NOT NULL,
-        last_event_key TEXT NOT NULL,
-        evidence_json TEXT NOT NULL
-      );
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_incidents_active_key
-        ON operations_incidents(incident_key) WHERE status IN ('open', 'acknowledged');
-      CREATE INDEX IF NOT EXISTS idx_operations_incidents_status_id ON operations_incidents(status, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_incidents_category_status ON operations_incidents(category, status, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_incidents_severity_status ON operations_incidents(severity, status, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_incidents_resource ON operations_incidents(resource_kind, resource_id, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_incidents_run ON operations_incidents(run_id, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operations_incidents_node ON operations_incidents(node_id, id DESC);
-      CREATE TABLE IF NOT EXISTS operations_incident_state (id INTEGER PRIMARY KEY CHECK (id = 1), backfill_complete INTEGER NOT NULL DEFAULT 0);
-      INSERT OR IGNORE INTO operations_incident_state (id, backfill_complete) VALUES (1, 0);
-
-      CREATE TABLE IF NOT EXISTS operation_proposals (
-        proposal_id TEXT PRIMARY KEY,
-        tenant_id TEXT,
-        proposal_json TEXT NOT NULL,
-        fingerprint TEXT NOT NULL,
-        generated_at TEXT NOT NULL,
-        valid_until TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('proposed', 'approved', 'superseded', 'expired')),
-        approved_by TEXT,
-        approved_at TEXT,
-        policy_version TEXT
-      );
-      CREATE INDEX IF NOT EXISTS idx_operation_proposals_status_time
-        ON operation_proposals(status, generated_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_operation_proposals_expiry
-        ON operation_proposals(valid_until);
-
-      CREATE TABLE IF NOT EXISTS operation_runbook_executions (
-        execution_id TEXT PRIMARY KEY,
-        tenant_id TEXT,
-        proposal_id TEXT NOT NULL,
-        fingerprint TEXT NOT NULL,
-        runbook_id TEXT NOT NULL CHECK (runbook_id = 'set_role_concurrency_limit'),
-        node_id TEXT NOT NULL,
-        role_key TEXT NOT NULL,
-        previous_limit INTEGER NOT NULL,
-        target_limit INTEGER NOT NULL,
-        previous_override INTEGER,
-        approved_by TEXT NOT NULL,
-        executed_by TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('pending', 'applied', 'rolled_back', 'failed')),
-        started_at TEXT NOT NULL,
-        applied_at TEXT,
-        rolled_back_at TEXT,
-        rollback_by TEXT,
-        last_error_code TEXT,
-        UNIQUE(proposal_id, fingerprint)
-      );
-      CREATE INDEX IF NOT EXISTS idx_operation_runbook_executions_status_time
-        ON operation_runbook_executions(status, started_at DESC);
-
-      CREATE TABLE IF NOT EXISTS metric_samples (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        schema_version INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        value REAL NOT NULL,
-        unit TEXT NOT NULL,
-        subject_kind TEXT NOT NULL,
-        subject_id TEXT NOT NULL,
-        sampled_at TEXT NOT NULL,
-        sampled_at_ms INTEGER NOT NULL,
-        sample_bucket_ms INTEGER,
-        source TEXT NOT NULL,
-        confidence TEXT NOT NULL,
-        attribution TEXT NOT NULL,
-        freshness_ttl_ms INTEGER,
-        context_json TEXT
-      );
-      CREATE INDEX IF NOT EXISTS idx_metric_samples_name_time
-        ON metric_samples(name, sampled_at_ms DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_metric_samples_subject_time
-        ON metric_samples(subject_kind, subject_id, sampled_at_ms DESC, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_metric_samples_time
-        ON metric_samples(sampled_at_ms DESC, id DESC);
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_samples_gauge_bucket
-        ON metric_samples(name, subject_kind, subject_id, sample_bucket_ms)
-        WHERE kind = 'gauge';
-
-      CREATE TABLE IF NOT EXISTS metric_sample_state (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        sample_count INTEGER NOT NULL CHECK (sample_count >= 0)
-      );
-      INSERT OR IGNORE INTO metric_sample_state (id, sample_count)
-        SELECT 1, COUNT(*) FROM metric_samples;
-      CREATE TRIGGER IF NOT EXISTS trg_metric_samples_count_insert
-        AFTER INSERT ON metric_samples BEGIN
-          UPDATE metric_sample_state SET sample_count = sample_count + 1 WHERE id = 1;
-        END;
-      CREATE TRIGGER IF NOT EXISTS trg_metric_samples_count_delete
-        AFTER DELETE ON metric_samples BEGIN
-          UPDATE metric_sample_state SET sample_count = sample_count - 1 WHERE id = 1;
-        END;
-
-      CREATE TABLE IF NOT EXISTS agent_workflows (
-        workflow_id TEXT PRIMARY KEY,
-        batch_id TEXT NOT NULL,
-        tenant_id TEXT,
-        status TEXT NOT NULL,
-        spec_json TEXT NOT NULL,
-        result_json TEXT,
-        error_code TEXT,
-        max_parallel INTEGER NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        finished_at TEXT
-      );
-
-      CREATE TABLE IF NOT EXISTS agent_workflow_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        workflow_id TEXT NOT NULL,
-        ts TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        FOREIGN KEY (workflow_id) REFERENCES agent_workflows(workflow_id) ON DELETE CASCADE
-      );
-      CREATE INDEX IF NOT EXISTS idx_agent_workflow_events ON agent_workflow_events(workflow_id, id);
-
-      CREATE TABLE IF NOT EXISTS agent_registry_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        created_at TEXT NOT NULL,
-        agent_id TEXT NOT NULL,
-        action TEXT NOT NULL,
-        actor TEXT NOT NULL,
-        from_version TEXT,
-        to_version TEXT,
-        reason TEXT,
-        payload_json TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_agent_registry_events ON agent_registry_events(agent_id, id);
-
-      CREATE TABLE IF NOT EXISTS workflow_catalog_versions (
-        workflow_id TEXT NOT NULL,
-        version TEXT NOT NULL,
-        state TEXT NOT NULL,
-        active INTEGER NOT NULL DEFAULT 0,
-        tenant_id TEXT,
-        definition_json TEXT NOT NULL,
-        definition_hash TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        validated_at TEXT,
-        published_at TEXT,
-        deprecated_at TEXT,
-        deprecation_reason TEXT,
-        archived_at TEXT,
-        PRIMARY KEY (workflow_id, version)
-      );
-      CREATE INDEX IF NOT EXISTS idx_workflow_catalog_active
-        ON workflow_catalog_versions(workflow_id, active);
-      CREATE INDEX IF NOT EXISTS idx_workflow_catalog_tenant
-        ON workflow_catalog_versions(tenant_id, workflow_id, updated_at DESC);
-
-      CREATE TABLE IF NOT EXISTS workflow_catalog_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        workflow_id TEXT NOT NULL,
-        version TEXT NOT NULL,
-        action TEXT NOT NULL,
-        from_state TEXT,
-        to_state TEXT NOT NULL,
-        actor TEXT NOT NULL,
-        reason TEXT,
-        recorded_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_workflow_catalog_events
-        ON workflow_catalog_events(workflow_id, id);
-
-      CREATE TABLE IF NOT EXISTS workflow_runs (
-        run_id TEXT PRIMARY KEY,
-        workflow_id TEXT NOT NULL,
-        pinned_version TEXT NOT NULL,
-        tenant_id TEXT,
-        trace_id TEXT NOT NULL,
-        parent_run_id TEXT,
-        status TEXT NOT NULL,
-        inputs_json TEXT NOT NULL,
-        snapshot_json TEXT NOT NULL,
-        stages_json TEXT NOT NULL,
-        outputs_json TEXT,
-        error_code TEXT,
-        error_message TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        finished_at TEXT
-      );
-      CREATE INDEX IF NOT EXISTS idx_workflow_runs_wf
-        ON workflow_runs(workflow_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_workflow_runs_tenant
-        ON workflow_runs(tenant_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_workflow_runs_status
-        ON workflow_runs(status, updated_at DESC);
-
-      CREATE TABLE IF NOT EXISTS workflow_run_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        run_id TEXT NOT NULL,
-        workflow_id TEXT NOT NULL,
-        ts TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        FOREIGN KEY (run_id) REFERENCES workflow_runs(run_id) ON DELETE CASCADE
-      );
-      CREATE INDEX IF NOT EXISTS idx_workflow_run_events
-        ON workflow_run_events(run_id, id);
-
-      CREATE TABLE IF NOT EXISTS workflow_artifacts (
-        artifact_id TEXT PRIMARY KEY,
-        role TEXT NOT NULL,
-        uri TEXT NOT NULL,
-        sha256 TEXT NOT NULL,
-        size_bytes INTEGER NOT NULL,
-        mime_type TEXT NOT NULL,
-        producer_json TEXT NOT NULL,
-        workflow_id TEXT NOT NULL,
-        run_id TEXT NOT NULL,
-        stage_id TEXT NOT NULL,
-        version INTEGER NOT NULL,
-        retention_class TEXT NOT NULL,
-        tenant_id TEXT NOT NULL,
-        workspace_id TEXT,
-        data_policy TEXT NOT NULL,
-        trust_zone TEXT NOT NULL,
-        strict_local_only INTEGER NOT NULL DEFAULT 0,
-        parent_artifact_ids_json TEXT NOT NULL,
-        validation_evidence_ids_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_run
-        ON workflow_artifacts(run_id, created_at ASC);
-      CREATE INDEX IF NOT EXISTS idx_workflow_artifacts_tenant
-        ON workflow_artifacts(tenant_id, workflow_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS sessions (
-        session_id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        work_mode TEXT NOT NULL DEFAULT 'session',
-        project_id TEXT NULL,
-        client_id TEXT NULL,
-        tenant_id TEXT NULL,
-        default_node_id TEXT NULL,
-        tags_json TEXT NOT NULL DEFAULT '[]',
-        summary TEXT NULL,
-        pinned INTEGER NOT NULL DEFAULT 0,
-        archived INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_sessions_updated
-        ON sessions(archived, pinned DESC, updated_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_sessions_tenant
-        ON sessions(tenant_id, updated_at DESC);
-    `);
-
-    // Safe forward-compatible migration for existing normalized event state rows.
-    const operationsStateCols = this.db.prepare('PRAGMA table_info(operations_event_state)').all() as unknown as Array<{ name: string }>;
-    if (!operationsStateCols.some((column) => column.name === 'next_source_event_id')) {
-      this.db.exec('ALTER TABLE operations_event_state ADD COLUMN next_source_event_id INTEGER NOT NULL DEFAULT 1');
-    }
-    this.db.exec(`UPDATE operations_event_state SET next_source_event_id = MAX(
-      next_source_event_id,
-      (SELECT COALESCE(MAX(id), 0) + 1 FROM task_events),
-      (SELECT COALESCE(MAX(source_event_id), 0) + 1 FROM operations_events)
-    ) WHERE id = 1`);
-
-    // Safe forward-compatible column migration for existing SQLite databases
-    const cols = this.db.prepare('PRAGMA table_info(tasks)').all() as unknown as Array<{
-      name: string;
-    }>;
-    const colSet = new Set(cols.map((c) => c.name));
-    for (const [col, type] of [
-      ['approval_status', 'TEXT'],
-      ['approval_note', 'TEXT'],
-      ['approved_at', 'TEXT'],
-      ['review_run_id', 'TEXT'],
-      ['audit_context_json', 'TEXT'],
-      ['audit_dedupe_key', 'TEXT'],
-      ['task_contract_json', 'TEXT'],
-      ['agent_checkpoint_json', 'TEXT'],
-      ['agent_plan_json', 'TEXT'],
-      ['verification_result_json', 'TEXT'],
-      ['recovery_plan_json', 'TEXT'],
-      ['session_id', 'TEXT'],
-    ] as const) {
-      if (!colSet.has(col)) {
-        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${type}`);
-      }
-    }
-    this.db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id, created_at ASC)');
-    // Operations resources share the authenticated Gateway Tenant boundary. Older rows
-    // remain platform/unowned unless a normalized event can be linked to a Task whose
-    // persisted audit context contains an explicit Tenant ID. Never infer ownership
-    // from event JSON or caller-controlled resource fields.
-    for (const table of ['operations_events', 'operations_incidents', 'operation_proposals', 'operation_runbook_executions']) {
-      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as unknown as Array<{ name: string }>;
-      if (!columns.some((column) => column.name === 'tenant_id')) {
-        this.db.exec(`ALTER TABLE ${table} ADD COLUMN tenant_id TEXT`);
-      }
-    }
-    this.db.exec(`
-      UPDATE operations_events
-      SET tenant_id = (
-        SELECT json_extract(tasks.audit_context_json, '$.tenantId')
-        FROM tasks WHERE tasks.run_id = operations_events.run_id
-          AND tasks.audit_context_json IS NOT NULL AND json_valid(tasks.audit_context_json)
-      )
-      WHERE tenant_id IS NULL AND run_id <> ''
-    `);
-    this.db.exec(`
-      UPDATE operations_incidents
-      SET tenant_id = (SELECT tenant_id FROM operations_events WHERE event_key = operations_incidents.first_event_key)
-      WHERE tenant_id IS NULL
-    `);
-    // Replace the old global active-incident uniqueness rule with separate platform
-    // and per-Tenant scopes. NULL remains a single platform namespace.
-    this.db.exec(`
-      DROP INDEX IF EXISTS idx_operations_incidents_active_key;
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_incidents_active_platform_key
-        ON operations_incidents(incident_key) WHERE tenant_id IS NULL AND status IN ('open', 'acknowledged');
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_operations_incidents_active_tenant_key
-        ON operations_incidents(tenant_id, incident_key) WHERE tenant_id IS NOT NULL AND status IN ('open', 'acknowledged');
-      CREATE INDEX IF NOT EXISTS idx_operations_events_tenant_id ON operations_events(tenant_id, id);
-      CREATE INDEX IF NOT EXISTS idx_operations_incidents_tenant_id ON operations_incidents(tenant_id, id DESC);
-      CREATE INDEX IF NOT EXISTS idx_operation_proposals_tenant_time ON operation_proposals(tenant_id, generated_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_operation_runbook_executions_tenant_time ON operation_runbook_executions(tenant_id, started_at DESC);
-    `);
-
-    const workflowCols = this.db.prepare('PRAGMA table_info(agent_workflows)').all() as unknown as Array<{ name: string }>;
-    if (!workflowCols.some((column) => column.name === 'tenant_id')) {
-      this.db.exec('ALTER TABLE agent_workflows ADD COLUMN tenant_id TEXT');
-    }
-    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_agent_workflows_tenant_created
-      ON agent_workflows(tenant_id, created_at DESC, workflow_id DESC)`);
-
-    // Backfill contexts from the previous schema only when their scope is unique.
-    // Older batch dispatches could share one correlation across siblings; keep those
-    // legacy rows unkeyed rather than retroactively merging distinct tasks.
-    this.db.exec(`
-      UPDATE tasks AS target
-      SET audit_dedupe_key = json_array(
-        json_extract(target.audit_context_json, '$.initiator'),
-        COALESCE(json_extract(target.audit_context_json, '$.initiatorId'), ''),
-        json_extract(target.audit_context_json, '$.correlationId')
-      )
-      WHERE target.audit_context_json IS NOT NULL
-        AND target.audit_dedupe_key IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM tasks AS other
-          WHERE other.run_id <> target.run_id
-            AND other.audit_context_json IS NOT NULL
-            AND json_extract(other.audit_context_json, '$.initiator') = json_extract(target.audit_context_json, '$.initiator')
-            AND COALESCE(json_extract(other.audit_context_json, '$.initiatorId'), '') = COALESCE(json_extract(target.audit_context_json, '$.initiatorId'), '')
-            AND json_extract(other.audit_context_json, '$.correlationId') = json_extract(target.audit_context_json, '$.correlationId')
-        )
-    `);
-    this.db.exec(
-      'CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_audit_dedupe_key ON tasks(audit_dedupe_key) WHERE audit_dedupe_key IS NOT NULL',
-    );
-    this.db.exec(
-      "CREATE INDEX IF NOT EXISTS idx_tasks_trace_id ON tasks(json_extract(audit_context_json, '$.traceId'), created_at, run_id)",
-    );
+    initializeStateStoreSchema(this.db);
+    this.metricsRepo = new MetricsRepository(this.db, {
+      retentionDays: this.metricSampleRetentionDays,
+      maxSamples: this.metricSampleMaxSamples,
+      gaugeSampleIntervalMs: this.metricGaugeSampleIntervalMs,
+    });
+    this.agentWorkflowRepo = new AgentWorkflowRepository(this.db);
+    this.workflowRepo = new WorkflowRepository(this.db);
+    this.sessionRepo = new SessionRepository(this.db, {
+      nodeId: this.nodeId,
+      getConversationLogPath: (runId, createdAt) => this.getConversationLogPath(runId, createdAt),
+    });
     // Retention is enforced on startup and every metric write; legacy task metrics remain untouched.
     this.pruneMetricSamples(Date.now());
     this.backfillOperationsIncidents();
@@ -2731,204 +2050,23 @@ export class StateStore {
 
   /** Batch append validated samples in one transaction. Gauges coalesce by series/time bucket; counters remain independent observations. */
   public appendMetricSamples(values: readonly unknown[]): Array<{ status: 'inserted' | 'coalesced' | 'rejected'; id?: number }> {
-    const results: Array<{ status: 'inserted' | 'coalesced' | 'rejected'; id?: number }> = values.map(() => ({ status: 'rejected' }));
-    const nowMs = Date.now();
-    const retentionCutoffMs = nowMs - this.metricSampleRetentionDays * 24 * 60 * 60 * 1000;
-    const accepted: Array<{ index: number; sample: MetricSampleV1; sampledAtMs: number; bucketMs: number | null; contextJson: string | null }> = [];
-    values.forEach((value, index) => {
-      const sample = validateMetricSample(value);
-      if (!sample) return;
-      const sampledAtMs = Date.parse(sample.sampledAt);
-      if (sampledAtMs < retentionCutoffMs) return;
-      const bucketMs = sample.kind === 'gauge'
-        ? Math.floor(sampledAtMs / this.metricGaugeSampleIntervalMs) * this.metricGaugeSampleIntervalMs
-        : null;
-      accepted.push({ index, sample, sampledAtMs, bucketMs, contextJson: sample.context ? JSON.stringify(sample.context) : null });
-    });
-    if (accepted.length === 0) return results;
-
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const item of accepted) {
-        const { index, sample, sampledAtMs, bucketMs, contextJson } = item;
-        let id: number;
-        let status: 'inserted' | 'coalesced' = 'inserted';
-        if (sample.kind === 'gauge') {
-          const existing = this.db.prepare(
-            `SELECT id, sampled_at_ms FROM metric_samples
-             WHERE name = ? AND subject_kind = ? AND subject_id = ? AND sample_bucket_ms = ? AND kind = 'gauge'`,
-          ).get(sample.name, sample.subject.kind, sample.subject.id, bucketMs) as { id: number; sampled_at_ms: number } | undefined;
-          if (existing) {
-            id = Number(existing.id);
-            status = 'coalesced';
-            // Out-of-order observations never overwrite a newer sample in the same bucket.
-            if (sampledAtMs >= Number(existing.sampled_at_ms)) {
-              this.db.prepare(`UPDATE metric_samples SET schema_version = ?, value = ?, unit = ?, sampled_at = ?, sampled_at_ms = ?,
-                source = ?, confidence = ?, attribution = ?, freshness_ttl_ms = ?, context_json = ? WHERE id = ?`).run(
-                sample.schemaVersion, sample.value, sample.unit, sample.sampledAt, sampledAtMs,
-                sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson, id,
-              );
-            }
-          } else {
-            const result = this.db.prepare(`INSERT INTO metric_samples (
-              schema_version, name, kind, value, unit, subject_kind, subject_id, sampled_at, sampled_at_ms,
-              sample_bucket_ms, source, confidence, attribution, freshness_ttl_ms, context_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-              sample.schemaVersion, sample.name, sample.kind, sample.value, sample.unit,
-              sample.subject.kind, sample.subject.id, sample.sampledAt, sampledAtMs, bucketMs,
-              sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson,
-            );
-            id = Number(result.lastInsertRowid);
-          }
-        } else {
-          const result = this.db.prepare(`INSERT INTO metric_samples (
-            schema_version, name, kind, value, unit, subject_kind, subject_id, sampled_at, sampled_at_ms,
-            sample_bucket_ms, source, confidence, attribution, freshness_ttl_ms, context_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`).run(
-            sample.schemaVersion, sample.name, sample.kind, sample.value, sample.unit,
-            sample.subject.kind, sample.subject.id, sample.sampledAt, sampledAtMs,
-            sample.source, sample.confidence, sample.attribution, sample.freshnessTtlMs ?? null, contextJson,
-          );
-          id = Number(result.lastInsertRowid);
-        }
-        results[index] = { status, id };
-      }
-      this.pruneMetricSamplesInTransaction(nowMs);
-      this.db.exec('COMMIT');
-      return results;
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
+    return this.metricsRepo.appendMetricSamples(values);
   }
 
   public appendMetricSample(value: unknown): { status: 'inserted' | 'coalesced' | 'rejected'; id?: number } {
-    return this.appendMetricSamples([value])[0] ?? { status: 'rejected' };
-  }
-
-  /** Delete expired samples and enforce the global hard cap, retaining newest observations. */
-  private pruneMetricSamplesInTransaction(nowMs: number): MetricSamplePruneReport {
-    const cutoffMs = nowMs - this.metricSampleRetentionDays * 24 * 60 * 60 * 1000;
-    const expiredDeleted = Number(this.db.prepare('DELETE FROM metric_samples WHERE sampled_at_ms < ?').run(cutoffMs).changes);
-    const countRow = this.db.prepare('SELECT sample_count FROM metric_sample_state WHERE id = 1').get() as { sample_count: number } | undefined;
-    const overflow = Math.max(0, Number(countRow?.sample_count ?? 0) - this.metricSampleMaxSamples);
-    const capDeleted = overflow > 0
-      ? Number(this.db.prepare(`DELETE FROM metric_samples WHERE id IN (
-          SELECT id FROM metric_samples ORDER BY sampled_at_ms ASC, id ASC LIMIT ?
-        )`).run(overflow).changes)
-      : 0;
-    return { expiredDeleted, capDeleted, totalDeleted: expiredDeleted + capDeleted };
+    return this.metricsRepo.appendMetricSample(value);
   }
 
   public pruneMetricSamples(nowMs = Date.now()): MetricSamplePruneReport {
-    if (!Number.isFinite(nowMs)) throw new RangeError('nowMs must be finite');
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const report = this.pruneMetricSamplesInTransaction(nowMs);
-      this.db.exec('COMMIT');
-      return report;
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
+    return this.metricsRepo.pruneMetricSamples(nowMs);
   }
 
-  /** Bounded, ID-cursor query. Filters use validated, parameterized columns only. */
   public listMetricSamples(query: MetricSampleQuery = {}): StoredMetricSample[] {
-    const limit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(query.limit) ? query.limit ?? 100 : 100)));
-    const afterId = Math.max(0, Math.floor(Number.isSafeInteger(query.afterId) && (query.afterId ?? 0) >= 0 ? query.afterId ?? 0 : 0));
-    const clauses = ['id > ?'];
-    const params: Array<string | number> = [afterId];
-    if (query.name !== undefined) {
-      clauses.push('name = ?'); params.push(query.name);
-    }
-    if (query.subjectKind !== undefined) {
-      clauses.push('subject_kind = ?'); params.push(query.subjectKind);
-    }
-    if (query.subjectId !== undefined) {
-      clauses.push('subject_id = ?'); params.push(query.subjectId);
-    }
-    if (query.since !== undefined) {
-      const sinceMs = Date.parse(query.since);
-      if (!Number.isFinite(sinceMs)) throw new RangeError('Invalid metric sample since timestamp');
-      clauses.push('sampled_at_ms >= ?'); params.push(sinceMs);
-    }
-    if (query.until !== undefined) {
-      const untilMs = Date.parse(query.until);
-      if (!Number.isFinite(untilMs)) throw new RangeError('Invalid metric sample until timestamp');
-      clauses.push('sampled_at_ms <= ?'); params.push(untilMs);
-    }
-    params.push(limit);
-    const rows = this.db.prepare(`SELECT id, schema_version, name, kind, value, unit, subject_kind, subject_id,
-      sampled_at, source, confidence, attribution, freshness_ttl_ms, context_json
-      FROM metric_samples WHERE ${clauses.join(' AND ')} ORDER BY id ASC LIMIT ?`).all(...params) as unknown as Array<{
-        id: number; schema_version: number; name: string; kind: string; value: number; unit: string;
-        subject_kind: string; subject_id: string; sampled_at: string; source: string; confidence: string;
-        attribution: string; freshness_ttl_ms: number | null; context_json: string | null;
-      }>;
-    return rows.map((row) => ({
-      id: Number(row.id),
-      sample: {
-        schemaVersion: 1,
-        name: row.name,
-        kind: row.kind as MetricSampleV1['kind'],
-        value: Number(row.value),
-        unit: row.unit as MetricSampleV1['unit'],
-        subject: { kind: row.subject_kind as MetricSampleV1['subject']['kind'], id: row.subject_id },
-        sampledAt: row.sampled_at,
-        source: row.source as MetricSampleV1['source'],
-        confidence: row.confidence as MetricSampleV1['confidence'],
-        attribution: row.attribution as MetricSampleV1['attribution'],
-        ...(row.freshness_ttl_ms !== null ? { freshnessTtlMs: Number(row.freshness_ttl_ms) } : {}),
-        ...(row.context_json ? { context: JSON.parse(redactSensitiveJson(row.context_json)) as MetricSampleV1['context'] } : {}),
-      },
-    }));
+    return this.metricsRepo.listMetricSamples(query);
   }
 
-  /** Return the newest bounded metric observations for dashboard snapshot views. */
   public listLatestMetricSamples(query: MetricSampleQuery = {}): StoredMetricSample[] {
-    const limit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(query.limit) ? query.limit ?? 500 : 500)));
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-    if (query.name !== undefined) { clauses.push('name = ?'); params.push(query.name); }
-    if (query.subjectKind !== undefined) { clauses.push('subject_kind = ?'); params.push(query.subjectKind); }
-    if (query.subjectId !== undefined) { clauses.push('subject_id = ?'); params.push(query.subjectId); }
-    if (query.since !== undefined) {
-      const sinceMs = Date.parse(query.since);
-      if (!Number.isFinite(sinceMs)) throw new RangeError('Invalid metric sample since timestamp');
-      clauses.push('sampled_at_ms >= ?'); params.push(sinceMs);
-    }
-    if (query.until !== undefined) {
-      const untilMs = Date.parse(query.until);
-      if (!Number.isFinite(untilMs)) throw new RangeError('Invalid metric sample until timestamp');
-      clauses.push('sampled_at_ms <= ?'); params.push(untilMs);
-    }
-    params.push(limit);
-    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = this.db.prepare(`SELECT id, schema_version, name, kind, value, unit, subject_kind, subject_id,
-      sampled_at, source, confidence, attribution, freshness_ttl_ms, context_json
-      FROM metric_samples ${where} ORDER BY sampled_at_ms DESC, id DESC LIMIT ?`).all(...params) as unknown as Array<{
-        id: number; schema_version: number; name: string; kind: string; value: number; unit: string;
-        subject_kind: string; subject_id: string; sampled_at: string; source: string; confidence: string;
-        attribution: string; freshness_ttl_ms: number | null; context_json: string | null;
-      }>;
-    return rows.map((row) => ({
-      id: Number(row.id),
-      sample: {
-        schemaVersion: 1,
-        name: row.name,
-        kind: row.kind as MetricSampleV1['kind'],
-        value: Number(row.value),
-        unit: row.unit as MetricSampleV1['unit'],
-        subject: { kind: row.subject_kind as MetricSampleV1['subject']['kind'], id: row.subject_id },
-        sampledAt: row.sampled_at,
-        source: row.source as MetricSampleV1['source'],
-        confidence: row.confidence as MetricSampleV1['confidence'],
-        attribution: row.attribution as MetricSampleV1['attribution'],
-        ...(row.freshness_ttl_ms !== null ? { freshnessTtlMs: Number(row.freshness_ttl_ms) } : {}),
-        ...(row.context_json ? { context: JSON.parse(redactSensitiveJson(row.context_json)) as MetricSampleV1['context'] } : {}),
-      },
-    }));
+    return this.metricsRepo.listLatestMetricSamples(query);
   }
 
   /** Return bounded, non-prompt run metadata for the parent/child timeline of a trace. */
@@ -2984,189 +2122,35 @@ export class StateStore {
   }
 
   public appendAgentRegistryEvent(input: AgentRegistryAuditEventInput): AgentRegistryAuditEvent {
-    if (!/^[a-z][a-z0-9_-]{0,47}$/.test(input.agentId)) throw new Error('Invalid custom Agent ID for registry audit');
-    if (!['web_api', 'mcp_client', 'local_operator'].includes(input.actor)) throw new Error('Invalid Agent registry audit actor');
-    if (!['release_registered', 'version_activated', 'version_rolled_back', 'rollout_changed', 'version_deprecated'].includes(input.action)) {
-      throw new Error('Invalid Agent registry audit action');
-    }
-    const safeReason = input.reason == null ? null : redactSensitiveText(input.reason.trim());
-    if (safeReason !== null && (safeReason.length < 3 || safeReason.length > 512)) {
-      throw new Error('Agent registry audit reason must be 3–512 characters');
-    }
-    const now = new Date().toISOString();
-    const safePayload = redactSensitiveValue(input.payload ?? {}) as Record<string, unknown>;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = this.db.prepare(`
-        INSERT INTO agent_registry_events (
-          created_at, agent_id, action, actor, from_version, to_version, reason, payload_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        now,
-        input.agentId,
-        input.action,
-        input.actor,
-        input.fromVersion ?? null,
-        input.toVersion ?? null,
-        safeReason,
-        JSON.stringify(safePayload),
-      );
-      this.db.exec('COMMIT');
-      return {
-        id: Number(result.lastInsertRowid),
-        createdAt: now,
-        agentId: input.agentId,
-        action: input.action,
-        actor: input.actor,
-        fromVersion: input.fromVersion ?? null,
-        toVersion: input.toVersion ?? null,
-        reason: safeReason,
-        payload: safePayload,
-      };
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
+    return this.agentWorkflowRepo.appendAgentRegistryEvent(input);
   }
 
   public getAgentRegistryEvents(agentId: string, limit = 100, afterId = 0) {
-    if (!/^[a-z][a-z0-9_-]{0,47}$/.test(agentId)) throw new Error('Invalid custom Agent ID for registry audit');
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
-    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
-    const rows = this.db.prepare(`
-      SELECT id, created_at, agent_id, action, actor, from_version, to_version, reason, payload_json
-      FROM agent_registry_events WHERE agent_id = ? AND id > ? ORDER BY id ASC LIMIT ?
-    `).all(agentId, safeAfterId, safeLimit + 1) as unknown as Array<{
-      id: number; created_at: string; agent_id: string; action: AgentRegistryAuditAction;
-      actor: 'web_api' | 'mcp_client' | 'local_operator'; from_version: string | null;
-      to_version: string | null; reason: string | null; payload_json: string;
-    }>;
-    const page = rows.slice(0, safeLimit).map((row) => ({
-      id: Number(row.id),
-      createdAt: row.created_at,
-      agentId: row.agent_id,
-      action: row.action,
-      actor: row.actor,
-      fromVersion: row.from_version,
-      toVersion: row.to_version,
-      reason: row.reason ? redactSensitiveText(row.reason) : null,
-      payload: redactSensitiveValue(JSON.parse(row.payload_json)) as Record<string, unknown>,
-    }));
-    return {
-      events: page,
-      next_after_id: page.at(-1)?.id ?? safeAfterId,
-      has_more: rows.length > safeLimit,
-    };
+    return this.agentWorkflowRepo.getAgentRegistryEvents(agentId, limit, afterId);
   }
 
   public createAgentWorkflow(input: CreateAgentWorkflowInput): AgentWorkflowRecord {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.workflowId)) {
-      throw new Error('Unsafe Agent workflow ID');
-    }
-    if (!Number.isInteger(input.maxParallel) || input.maxParallel < 1 || input.maxParallel > 8) {
-      throw new Error('Agent workflow maxParallel must be between 1 and 8');
-    }
-    const now = new Date().toISOString();
-    const specJson = redactSensitiveJson(JSON.stringify(input.spec));
-    const resultJson = input.result === undefined || input.result === null
-      ? null
-      : redactSensitiveJson(JSON.stringify(input.result));
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.db.prepare(`
-        INSERT INTO agent_workflows (
-          workflow_id, batch_id, tenant_id, status, spec_json, result_json, error_code,
-          max_parallel, created_at, updated_at, finished_at
-        ) VALUES (?, ?, ?, 'queued', ?, ?, NULL, ?, ?, ?, NULL)
-      `).run(input.workflowId, input.batchId, input.tenantId ?? null, specJson, resultJson, input.maxParallel, now, now);
-      this.insertAgentWorkflowEvent(input.workflowId, 'workflow_created', {
-        batchId: input.batchId,
-        maxParallel: input.maxParallel,
-      });
-      this.db.exec('COMMIT');
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
-    const created = this.getAgentWorkflow(input.workflowId);
-    if (!created) throw new Error(`Failed to reload Agent workflow ${input.workflowId}`);
-    return created;
+    return this.agentWorkflowRepo.createAgentWorkflow(input);
   }
 
   public getAgentWorkflow(workflowId: string): AgentWorkflowRecord | null {
-    const row = this.db.prepare('SELECT * FROM agent_workflows WHERE workflow_id = ?')
-      .get(workflowId) as unknown as RawAgentWorkflowRow | undefined;
-    return row ? mapAgentWorkflowRow(row) : null;
+    return this.agentWorkflowRepo.getAgentWorkflow(workflowId);
   }
 
   public listAgentWorkflows(limit = 50, tenantId?: string): AgentWorkflowRecord[] {
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number.isFinite(limit) ? limit : 50)));
-    const rows = tenantId === undefined
-      ? this.db.prepare(
-          'SELECT * FROM agent_workflows ORDER BY created_at DESC, workflow_id DESC LIMIT ?',
-        ).all(safeLimit) as unknown as RawAgentWorkflowRow[]
-      : this.db.prepare(
-          'SELECT * FROM agent_workflows WHERE tenant_id = ? ORDER BY created_at DESC, workflow_id DESC LIMIT ?',
-        ).all(tenantId, safeLimit) as unknown as RawAgentWorkflowRow[];
-    return rows.map(mapAgentWorkflowRow);
+    return this.agentWorkflowRepo.listAgentWorkflows(limit, tenantId);
   }
 
   public updateAgentWorkflow(
-    workflowId: string,
-    status: AgentWorkflowStatus,
-    patch: AgentWorkflowPatch = {},
-  ): AgentWorkflowRecord | null {
-    const existing = this.getAgentWorkflow(workflowId);
-    if (!existing) return null;
-    const now = new Date().toISOString();
-    const terminal = ['succeeded', 'failed', 'cancelled', 'partial'].includes(status);
-    const sets = ['status = ?', 'updated_at = ?'];
-    const params: Array<string | null | number> = [status, now];
-    if (patch.result !== undefined) {
-      sets.push('result_json = ?');
-      params.push(patch.result === null ? null : redactSensitiveJson(JSON.stringify(patch.result)));
-    }
-    if (patch.errorCode !== undefined) {
-      sets.push('error_code = ?');
-      params.push(patch.errorCode);
-    }
-    sets.push('finished_at = ?');
-    params.push(terminal ? now : null);
-    params.push(workflowId);
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.db.prepare(`UPDATE agent_workflows SET ${sets.join(', ')} WHERE workflow_id = ?`).run(...params);
-      this.insertAgentWorkflowEvent(workflowId, 'workflow_status_changed', {
-        from: existing.status,
-        to: status,
-        ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
-      });
-      this.db.exec('COMMIT');
-    } catch (error) {
-      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-      throw error;
-    }
-    return this.getAgentWorkflow(workflowId);
-  }
-
-  private insertAgentWorkflowEvent(
-    workflowId: string,
-    eventType: string,
-    payload: Record<string, unknown>,
-  ): void {
-    const safePayload = redactSensitiveValue(payload) as Record<string, unknown>;
-    this.db.prepare(
-      'INSERT INTO agent_workflow_events (workflow_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?)',
-    ).run(workflowId, new Date().toISOString(), eventType, JSON.stringify(safePayload));
+    ...args: Parameters<AgentWorkflowRepository['updateAgentWorkflow']>
+  ): ReturnType<AgentWorkflowRepository['updateAgentWorkflow']> {
+    return this.agentWorkflowRepo.updateAgentWorkflow(...args);
   }
 
   public appendAgentWorkflowEvent(
-    workflowId: string,
-    eventType: string,
-    payload: Record<string, unknown>,
-  ): void {
-    if (!this.getAgentWorkflow(workflowId)) throw new Error(`Unknown Agent workflow '${workflowId}'`);
-    this.insertAgentWorkflowEvent(workflowId, eventType, payload);
+    ...args: Parameters<AgentWorkflowRepository['appendAgentWorkflowEvent']>
+  ): ReturnType<AgentWorkflowRepository['appendAgentWorkflowEvent']> {
+    return this.agentWorkflowRepo.appendAgentWorkflowEvent(...args);
   }
 
   public getAgentWorkflowEvents(
@@ -3174,53 +2158,11 @@ export class StateStore {
     limit = 100,
     afterId = 0,
   ): AgentWorkflowEvent[] {
-    const safeLimit = Math.max(1, Math.min(501, Math.floor(Number.isFinite(limit) ? limit : 100)));
-    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
-    const rows = this.db.prepare(`
-      SELECT id, ts, event_type, payload_json FROM agent_workflow_events
-      WHERE workflow_id = ? AND id > ? ORDER BY id ASC LIMIT ?
-    `).all(workflowId, safeAfterId, safeLimit) as unknown as Array<{
-      id: number; ts: string; event_type: string; payload_json: string;
-    }>;
-    return rows.map((row) => ({
-      id: Number(row.id),
-      workflowId,
-      ts: row.ts,
-      eventType: row.event_type,
-      payload: redactSensitiveValue(JSON.parse(row.payload_json)) as Record<string, unknown>,
-    }));
+    return this.agentWorkflowRepo.getAgentWorkflowEvents(workflowId, limit, afterId);
   }
 
   public recoverInterruptedAgentWorkflows(): number {
-    const rows = this.db.prepare(
-      "SELECT workflow_id FROM agent_workflows WHERE status IN ('queued', 'running') ORDER BY created_at ASC",
-    ).all() as unknown as Array<{ workflow_id: string }>;
-    let recovered = 0;
-    for (const row of rows) {
-      const existing = this.getAgentWorkflow(row.workflow_id);
-      if (!existing) continue;
-      const now = new Date().toISOString();
-      this.db.exec('BEGIN IMMEDIATE');
-      try {
-        this.db.prepare(`
-          UPDATE agent_workflows SET status = 'partial', error_code = ?, updated_at = ?, finished_at = ?
-          WHERE workflow_id = ? AND status IN ('queued', 'running')
-        `).run('workflow_interrupted_no_replay', now, now, row.workflow_id);
-        this.insertAgentWorkflowEvent(row.workflow_id, 'workflow_recovered_interrupted', {
-          from: existing.status,
-          to: 'partial',
-          errorCode: 'workflow_interrupted_no_replay',
-          replay: false,
-          action: 'explicit_resume_required',
-        });
-        this.db.exec('COMMIT');
-        recovered += 1;
-      } catch (error) {
-        try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
-        throw error;
-      }
-    }
-    return recovered;
+    return this.agentWorkflowRepo.recoverInterruptedAgentWorkflows();
   }
 
   private reconcileEventMirrorForRun(runId: string): boolean {
@@ -3574,149 +2516,41 @@ export class StateStore {
   }
 
   // ============================================================================
-  // P15 Workflow Catalog, Runs & Artifact Lineage Persistence
+  // P15 Workflow Catalog, Runs & Artifact Lineage Persistence (WorkflowRepository)
   // ============================================================================
 
-  private mapWorkflowCatalogRow(row: Record<string, unknown>): PersistedWorkflowVersionRecord {
-    return {
-      schemaVersion: 1,
-      workflowId: String(row['workflow_id']),
-      version: String(row['version']),
-      state: String(row['state']) as WorkflowLifecycleStateRecord,
-      active: Number(row['active']) === 1,
-      tenantId: typeof row['tenant_id'] === 'string' ? row['tenant_id'] : null,
-      definition: JSON.parse(redactSensitiveJson(String(row['definition_json']))) as WorkflowDefinitionRecord,
-      definitionHash: String(row['definition_hash']),
-      createdAt: String(row['created_at']),
-      updatedAt: String(row['updated_at']),
-      validatedAt: typeof row['validated_at'] === 'string' ? row['validated_at'] : null,
-      publishedAt: typeof row['published_at'] === 'string' ? row['published_at'] : null,
-      deprecatedAt: typeof row['deprecated_at'] === 'string' ? row['deprecated_at'] : null,
-      deprecationReason: typeof row['deprecation_reason'] === 'string' ? row['deprecation_reason'] : null,
-      archivedAt: typeof row['archived_at'] === 'string' ? row['archived_at'] : null,
-    };
-  }
-
   public upsertWorkflowCatalogVersion(record: PersistedWorkflowVersionRecord): void {
-    const safeDef = redactSensitiveJson(JSON.stringify(record.definition));
-    this.db
-      .prepare(
-        `INSERT INTO workflow_catalog_versions (
-          workflow_id, version, state, active, tenant_id, definition_json, definition_hash,
-          created_at, updated_at, validated_at, published_at, deprecated_at, deprecation_reason, archived_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(workflow_id, version) DO UPDATE SET
-          state = excluded.state,
-          active = excluded.active,
-          definition_json = excluded.definition_json,
-          definition_hash = excluded.definition_hash,
-          updated_at = excluded.updated_at,
-          validated_at = excluded.validated_at,
-          published_at = excluded.published_at,
-          deprecated_at = excluded.deprecated_at,
-          deprecation_reason = excluded.deprecation_reason,
-          archived_at = excluded.archived_at`,
-      )
-      .run(
-        record.workflowId,
-        record.version,
-        record.state,
-        record.active ? 1 : 0,
-        record.tenantId ?? null,
-        safeDef,
-        record.definitionHash,
-        record.createdAt,
-        record.updatedAt,
-        record.validatedAt ?? null,
-        record.publishedAt ?? null,
-        record.deprecatedAt ?? null,
-        record.deprecationReason ?? null,
-        record.archivedAt ?? null,
-      );
+    this.workflowRepo.upsertWorkflowCatalogVersion(record);
   }
 
   public setActiveWorkflowCatalogVersion(workflowId: string, activeVersion: string): void {
-    const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE workflow_catalog_versions SET active = 0, updated_at = ? WHERE workflow_id = ?')
-      .run(now, workflowId);
-    this.db
-      .prepare('UPDATE workflow_catalog_versions SET active = 1, updated_at = ? WHERE workflow_id = ? AND version = ?')
-      .run(now, workflowId, activeVersion);
+    this.workflowRepo.setActiveWorkflowCatalogVersion(workflowId, activeVersion);
   }
 
   public getWorkflowCatalogVersion(
     workflowId: string,
     version: string,
   ): PersistedWorkflowVersionRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM workflow_catalog_versions WHERE workflow_id = ? AND version = ?')
-      .get(workflowId, version) as Record<string, unknown> | undefined;
-    return row ? this.mapWorkflowCatalogRow(row) : null;
+    return this.workflowRepo.getWorkflowCatalogVersion(workflowId, version);
   }
 
   public getActiveWorkflowCatalogVersion(workflowId: string): PersistedWorkflowVersionRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM workflow_catalog_versions WHERE workflow_id = ? AND active = 1 LIMIT 1')
-      .get(workflowId) as Record<string, unknown> | undefined;
-    return row ? this.mapWorkflowCatalogRow(row) : null;
+    return this.workflowRepo.getActiveWorkflowCatalogVersion(workflowId);
   }
 
   public listWorkflowCatalogVersions(
     workflowId: string,
     tenantId?: string,
   ): PersistedWorkflowVersionRecord[] {
-    const rows = (
-      tenantId !== undefined
-        ? this.db
-            .prepare(
-              'SELECT * FROM workflow_catalog_versions WHERE workflow_id = ? AND tenant_id = ? ORDER BY created_at ASC, version ASC',
-            )
-            .all(workflowId, tenantId)
-        : this.db
-            .prepare(
-              'SELECT * FROM workflow_catalog_versions WHERE workflow_id = ? ORDER BY created_at ASC, version ASC',
-            )
-            .all(workflowId)
-    ) as unknown as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapWorkflowCatalogRow(r));
+    return this.workflowRepo.listWorkflowCatalogVersions(workflowId, tenantId);
   }
 
   public listAllWorkflowCatalogVersions(tenantId?: string): PersistedWorkflowVersionRecord[] {
-    const rows = (
-      tenantId !== undefined
-        ? this.db
-            .prepare(
-              'SELECT * FROM workflow_catalog_versions WHERE tenant_id = ? ORDER BY workflow_id ASC, created_at ASC',
-            )
-            .all(tenantId)
-        : this.db
-            .prepare(
-              'SELECT * FROM workflow_catalog_versions ORDER BY workflow_id ASC, created_at ASC',
-            )
-            .all()
-    ) as unknown as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapWorkflowCatalogRow(r));
+    return this.workflowRepo.listAllWorkflowCatalogVersions(tenantId);
   }
 
   public appendWorkflowCatalogEvent(event: Omit<WorkflowCatalogAuditEventRecord, 'id'>): number {
-    const res = this.db
-      .prepare(
-        `INSERT INTO workflow_catalog_events (
-          workflow_id, version, action, from_state, to_state, actor, reason, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        event.workflowId,
-        event.version,
-        event.action,
-        event.fromState ?? null,
-        event.toState,
-        event.actor,
-        event.reason ? redactSensitiveText(event.reason) : null,
-        event.recordedAt,
-      );
-    return Number(res.lastInsertRowid);
+    return this.workflowRepo.appendWorkflowCatalogEvent(event);
   }
 
   public getWorkflowCatalogEvents(
@@ -3724,187 +2558,33 @@ export class StateStore {
     limit = 100,
     afterId = 0,
   ): WorkflowCatalogAuditEventRecord[] {
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM workflow_catalog_events
-         WHERE workflow_id = ? AND id > ?
-         ORDER BY id ASC LIMIT ?`,
-      )
-      .all(workflowId, Math.max(0, Math.floor(afterId)), safeLimit) as unknown as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: Number(r['id']),
-      workflowId: String(r['workflow_id']),
-      version: String(r['version']),
-      action: String(r['action']) as WorkflowCatalogAuditEventRecord['action'],
-      fromState: typeof r['from_state'] === 'string' ? (r['from_state'] as WorkflowLifecycleStateRecord) : null,
-      toState: String(r['to_state']) as WorkflowLifecycleStateRecord,
-      actor: String(r['actor']),
-      reason: typeof r['reason'] === 'string' ? r['reason'] : null,
-      recordedAt: String(r['recorded_at']),
-    }));
-  }
-
-  private mapWorkflowRunRow(row: Record<string, unknown>): PersistedWorkflowRunRecord {
-    return {
-      runId: String(row['run_id']),
-      workflowId: String(row['workflow_id']),
-      pinnedVersion: String(row['pinned_version']),
-      tenantId: typeof row['tenant_id'] === 'string' ? row['tenant_id'] : null,
-      traceId: String(row['trace_id']),
-      parentRunId: typeof row['parent_run_id'] === 'string' ? row['parent_run_id'] : null,
-      status: String(row['status']) as WorkflowRunStatusRecord,
-      inputs: JSON.parse(redactSensitiveJson(String(row['inputs_json']))) as Record<string, unknown>,
-      snapshot: JSON.parse(redactSensitiveJson(String(row['snapshot_json']))) as PersistedWorkflowRunSnapshotRecord,
-      stages: JSON.parse(redactSensitiveJson(String(row['stages_json']))) as Record<string, WorkflowStageExecutionStateRecord>,
-      outputs:
-        typeof row['outputs_json'] === 'string'
-          ? (JSON.parse(redactSensitiveJson(row['outputs_json'])) as Record<string, unknown>)
-          : null,
-      errorCode: typeof row['error_code'] === 'string' ? row['error_code'] : null,
-      errorMessage: typeof row['error_message'] === 'string' ? redactSensitiveText(row['error_message']) : null,
-      createdAt: String(row['created_at']),
-      updatedAt: String(row['updated_at']),
-      finishedAt: typeof row['finished_at'] === 'string' ? row['finished_at'] : null,
-    };
+    return this.workflowRepo.getWorkflowCatalogEvents(workflowId, limit, afterId);
   }
 
   public createWorkflowRun(record: PersistedWorkflowRunRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO workflow_runs (
-          run_id, workflow_id, pinned_version, tenant_id, trace_id, parent_run_id,
-          status, inputs_json, snapshot_json, stages_json, outputs_json,
-          error_code, error_message, created_at, updated_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        record.runId,
-        record.workflowId,
-        record.pinnedVersion,
-        record.tenantId ?? null,
-        record.traceId,
-        record.parentRunId ?? null,
-        record.status,
-        redactSensitiveJson(JSON.stringify(record.inputs)),
-        redactSensitiveJson(JSON.stringify(record.snapshot)),
-        redactSensitiveJson(JSON.stringify(record.stages)),
-        record.outputs ? redactSensitiveJson(JSON.stringify(record.outputs)) : null,
-        record.errorCode ?? null,
-        record.errorMessage ? redactSensitiveText(record.errorMessage) : null,
-        record.createdAt,
-        record.updatedAt,
-        record.finishedAt ?? null,
-      );
+    this.workflowRepo.createWorkflowRun(record);
   }
 
   public updateWorkflowRun(
-    runId: string,
-    patch: {
-      status?: WorkflowRunStatusRecord;
-      snapshot?: PersistedWorkflowRunSnapshotRecord;
-      stages?: Record<string, WorkflowStageExecutionStateRecord>;
-      outputs?: Record<string, unknown> | null;
-      errorCode?: string | null;
-      errorMessage?: string | null;
-      finishedAt?: string | null;
-    },
-  ): PersistedWorkflowRunRecord | null {
-    const existing = this.getWorkflowRun(runId);
-    if (!existing) return null;
-    const now = new Date().toISOString();
-    const nextStatus = patch.status ?? existing.status;
-    const nextSnapshot = patch.snapshot ?? existing.snapshot;
-    const nextStages = patch.stages ?? existing.stages;
-    const nextOutputs = patch.outputs !== undefined ? patch.outputs : existing.outputs;
-    const nextErrorCode = patch.errorCode !== undefined ? patch.errorCode : existing.errorCode;
-    const nextErrorMessage = patch.errorMessage !== undefined ? patch.errorMessage : existing.errorMessage;
-    const isTerminal = ['succeeded', 'failed', 'cancelled'].includes(nextStatus);
-    const nextFinishedAt =
-      patch.finishedAt !== undefined
-        ? patch.finishedAt
-        : isTerminal
-          ? (existing.finishedAt ?? now)
-          : null;
-
-    this.db
-      .prepare(
-        `UPDATE workflow_runs SET
-          status = ?,
-          snapshot_json = ?,
-          stages_json = ?,
-          outputs_json = ?,
-          error_code = ?,
-          error_message = ?,
-          updated_at = ?,
-          finished_at = ?
-        WHERE run_id = ?`,
-      )
-      .run(
-        nextStatus,
-        redactSensitiveJson(JSON.stringify(nextSnapshot)),
-        redactSensitiveJson(JSON.stringify(nextStages)),
-        nextOutputs ? redactSensitiveJson(JSON.stringify(nextOutputs)) : null,
-        nextErrorCode ?? null,
-        nextErrorMessage ? redactSensitiveText(nextErrorMessage) : null,
-        now,
-        nextFinishedAt,
-        runId,
-      );
-    return this.getWorkflowRun(runId);
+    ...args: Parameters<WorkflowRepository['updateWorkflowRun']>
+  ): ReturnType<WorkflowRepository['updateWorkflowRun']> {
+    return this.workflowRepo.updateWorkflowRun(...args);
   }
 
   public getWorkflowRun(runId: string): PersistedWorkflowRunRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM workflow_runs WHERE run_id = ?')
-      .get(runId) as Record<string, unknown> | undefined;
-    return row ? this.mapWorkflowRunRow(row) : null;
+    return this.workflowRepo.getWorkflowRun(runId);
   }
 
   public listWorkflowRuns(
-    filter: {
-      workflowId?: string;
-      status?: WorkflowRunStatusRecord;
-      tenantId?: string;
-      limit?: number;
-    } = {},
-  ): PersistedWorkflowRunRecord[] {
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-    if (filter.workflowId) {
-      clauses.push('workflow_id = ?');
-      params.push(filter.workflowId);
-    }
-    if (filter.status) {
-      clauses.push('status = ?');
-      params.push(filter.status);
-    }
-    if (filter.tenantId !== undefined) {
-      clauses.push('tenant_id = ?');
-      params.push(filter.tenantId);
-    }
-    const safeLimit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)));
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = this.db
-      .prepare(`SELECT * FROM workflow_runs ${where} ORDER BY created_at DESC, run_id DESC LIMIT ?`)
-      .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapWorkflowRunRow(r));
+    ...args: Parameters<WorkflowRepository['listWorkflowRuns']>
+  ): ReturnType<WorkflowRepository['listWorkflowRuns']> {
+    return this.workflowRepo.listWorkflowRuns(...args);
   }
 
   public appendWorkflowRunEvent(
-    runId: string,
-    workflowId: string,
-    eventType: string,
-    payload: Record<string, unknown>,
-  ): number {
-    const ts = new Date().toISOString();
-    const safePayload = redactSensitiveJson(JSON.stringify(payload));
-    const res = this.db
-      .prepare(
-        'INSERT INTO workflow_run_events (run_id, workflow_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?, ?)',
-      )
-      .run(runId, workflowId, ts, eventType, safePayload);
-    return Number(res.lastInsertRowid);
+    ...args: Parameters<WorkflowRepository['appendWorkflowRunEvent']>
+  ): ReturnType<WorkflowRepository['appendWorkflowRunEvent']> {
+    return this.workflowRepo.appendWorkflowRunEvent(...args);
   }
 
   public getWorkflowRunEvents(
@@ -3912,677 +2592,72 @@ export class StateStore {
     limit = 100,
     afterId = 0,
   ): WorkflowRunEventRecord[] {
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
-    const rows = this.db
-      .prepare(
-        'SELECT * FROM workflow_run_events WHERE run_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
-      )
-      .all(runId, Math.max(0, Math.floor(afterId)), safeLimit) as unknown as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: Number(r['id']),
-      runId: String(r['run_id']),
-      workflowId: String(r['workflow_id']),
-      ts: String(r['ts']),
-      eventType: String(r['event_type']),
-      payload: JSON.parse(redactSensitiveJson(String(r['payload_json']))) as Record<string, unknown>,
-    }));
+    return this.workflowRepo.getWorkflowRunEvents(runId, limit, afterId);
   }
 
   public recoverInterruptedWorkflowRuns(): number {
-    const rows = this.db
-      .prepare("SELECT * FROM workflow_runs WHERE status IN ('queued', 'running')")
-      .all() as unknown as Array<Record<string, unknown>>;
-    let count = 0;
-    const now = new Date().toISOString();
-    for (const row of rows) {
-      const run = this.mapWorkflowRunRow(row);
-      const nextStages = { ...run.stages };
-      for (const [nodeId, stage] of Object.entries(nextStages)) {
-        if (stage.status === 'running') {
-          nextStages[nodeId] = {
-            ...stage,
-            status: stage.dispatchedToWorker ? 'unknown_dispatch_outcome' : 'pending',
-            errorCode: stage.dispatchedToWorker ? 'workflow_interrupted_unknown_outcome' : null,
-            finishedAt: stage.dispatchedToWorker ? now : null,
-          };
-        }
-      }
-      this.updateWorkflowRun(run.runId, {
-        status: 'partial',
-        stages: nextStages,
-        errorCode: 'dispatcher_restarted_workflow_partial',
-        errorMessage: 'Workflow run was interrupted by dispatcher restart and marked partial without automatic replay.',
-      });
-      this.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_run_interrupted', {
-        previousStatus: run.status,
-        replayed: false,
-      });
-      count += 1;
-    }
-    return count;
-  }
-
-  private mapWorkflowArtifactRow(row: Record<string, unknown>): PersistedWorkflowArtifactRecord {
-    return {
-      schemaVersion: 1,
-      artifactId: String(row['artifact_id']),
-      role: String(row['role']) as PersistedWorkflowArtifactRecord['role'],
-      uri: String(row['uri']),
-      sha256: String(row['sha256']),
-      sizeBytes: Number(row['size_bytes']),
-      mimeType: String(row['mime_type']),
-      producer: JSON.parse(String(row['producer_json'])) as PersistedWorkflowArtifactRecord['producer'],
-      workflowId: String(row['workflow_id']),
-      runId: String(row['run_id']),
-      stageId: String(row['stage_id']),
-      version: Number(row['version']),
-      retentionClass: String(row['retention_class']) as PersistedWorkflowArtifactRecord['retentionClass'],
-      tenantId: String(row['tenant_id']),
-      ...(typeof row['workspace_id'] === 'string' ? { workspaceId: row['workspace_id'] } : {}),
-      dataPolicy: String(row['data_policy']) as PersistedWorkflowArtifactRecord['dataPolicy'],
-      trustZone: String(row['trust_zone']) as PersistedWorkflowArtifactRecord['trustZone'],
-      strictLocalOnly: Number(row['strict_local_only']) === 1,
-      parentArtifactIds: JSON.parse(String(row['parent_artifact_ids_json'])) as string[],
-      validationEvidenceIds: JSON.parse(String(row['validation_evidence_ids_json'])) as string[],
-      createdAt: String(row['created_at']),
-    };
+    return this.workflowRepo.recoverInterruptedWorkflowRuns();
   }
 
   public putWorkflowArtifact(artifact: PersistedWorkflowArtifactRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO workflow_artifacts (
-          artifact_id, role, uri, sha256, size_bytes, mime_type, producer_json,
-          workflow_id, run_id, stage_id, version, retention_class, tenant_id,
-          workspace_id, data_policy, trust_zone, strict_local_only,
-          parent_artifact_ids_json, validation_evidence_ids_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        artifact.artifactId,
-        artifact.role,
-        artifact.uri,
-        artifact.sha256,
-        artifact.sizeBytes,
-        artifact.mimeType,
-        redactSensitiveJson(JSON.stringify(artifact.producer)),
-        artifact.workflowId,
-        artifact.runId,
-        artifact.stageId,
-        artifact.version,
-        artifact.retentionClass,
-        artifact.tenantId,
-        artifact.workspaceId ?? null,
-        artifact.dataPolicy,
-        artifact.trustZone,
-        artifact.strictLocalOnly ? 1 : 0,
-        JSON.stringify(artifact.parentArtifactIds),
-        JSON.stringify(artifact.validationEvidenceIds),
-        artifact.createdAt,
-      );
+    this.workflowRepo.putWorkflowArtifact(artifact);
   }
 
   public getWorkflowArtifact(artifactId: string): PersistedWorkflowArtifactRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM workflow_artifacts WHERE artifact_id = ?')
-      .get(artifactId) as Record<string, unknown> | undefined;
-    return row ? this.mapWorkflowArtifactRow(row) : null;
+    return this.workflowRepo.getWorkflowArtifact(artifactId);
   }
 
   public listWorkflowArtifacts(
-    filter: {
-      runId?: string;
-      workflowId?: string;
-      tenantId?: string;
-      limit?: number;
-    } = {},
-  ): PersistedWorkflowArtifactRecord[] {
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-    if (filter.runId) {
-      clauses.push('run_id = ?');
-      params.push(filter.runId);
-    }
-    if (filter.workflowId) {
-      clauses.push('workflow_id = ?');
-      params.push(filter.workflowId);
-    }
-    if (filter.tenantId !== undefined) {
-      clauses.push('tenant_id = ?');
-      params.push(filter.tenantId);
-    }
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 200)));
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = this.db
-      .prepare(`SELECT * FROM workflow_artifacts ${where} ORDER BY created_at ASC, artifact_id ASC LIMIT ?`)
-      .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapWorkflowArtifactRow(r));
+    ...args: Parameters<WorkflowRepository['listWorkflowArtifacts']>
+  ): ReturnType<WorkflowRepository['listWorkflowArtifacts']> {
+    return this.workflowRepo.listWorkflowArtifacts(...args);
   }
 
-  // ---- Phase 3 (P18): First-Class Sessions & Conversation Management ----
+  // ---- Phase 3 (P18): First-Class Sessions & Conversation Management (SessionRepository) ----
 
-  private mapSessionRow(row: Record<string, unknown>): SessionRecord {
-    let tags: string[] = [];
-    try {
-      const parsed = JSON.parse(String(row['tags_json'] ?? '[]'));
-      if (Array.isArray(parsed)) tags = parsed.map((t) => String(t).trim()).filter(Boolean);
-    } catch {
-      tags = [];
-    }
-    return {
-      sessionId: String(row['session_id']),
-      title: String(row['title']),
-      workMode: row['work_mode'] === 'project' ? 'project' : 'session',
-      projectId: typeof row['project_id'] === 'string' && row['project_id'] ? row['project_id'] : null,
-      clientId: typeof row['client_id'] === 'string' && row['client_id'] ? row['client_id'] : null,
-      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
-      defaultNodeId: typeof row['default_node_id'] === 'string' && row['default_node_id'] ? row['default_node_id'] : null,
-      tags,
-      summary: typeof row['summary'] === 'string' && row['summary'] ? row['summary'] : null,
-      pinned: Number(row['pinned'] ?? 0) === 1,
-      archived: Number(row['archived'] ?? 0) === 1,
-      taskCount: Number(row['task_count'] ?? 0),
-      lastTaskAt: typeof row['last_task_at'] === 'string' && row['last_task_at'] ? row['last_task_at'] : null,
-      lastTaskStatus: typeof row['last_task_status'] === 'string' && row['last_task_status'] ? row['last_task_status'] : null,
-      createdAt: String(row['created_at']),
-      updatedAt: String(row['updated_at']),
-    };
-  }
-
-  public createSession(input: {
-    sessionId?: string;
-    title: string;
-    workMode?: 'session' | 'project';
-    projectId?: string | null;
-    clientId?: string | null;
-    tenantId?: string | null;
-    defaultNodeId?: string | null;
-    tags?: string[];
-    summary?: string | null;
-    pinned?: boolean;
-  }): SessionRecord {
-    const title = redactSensitiveText(input.title.trim()).slice(0, 160);
-    if (!title) throw new Error('Session title is required');
-    const sessionId =
-      input.sessionId && /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,79}$/.test(input.sessionId.trim())
-        ? input.sessionId.trim()
-        : `sess_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
-    const now = new Date().toISOString();
-    const workMode: 'session' | 'project' = input.workMode === 'project' || input.projectId ? 'project' : 'session';
-    const tags = Array.isArray(input.tags)
-      ? Array.from(new Set(input.tags.map((t) => String(t).trim()).filter(Boolean))).slice(0, 20)
-      : [];
-    const summary = input.summary ? redactSensitiveText(input.summary.trim()).slice(0, 1000) : null;
-    this.db
-      .prepare(
-        `INSERT INTO sessions (
-          session_id, title, work_mode, project_id, client_id, tenant_id,
-          default_node_id, tags_json, summary, pinned, archived, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-      )
-      .run(
-        sessionId,
-        title,
-        workMode,
-        input.projectId?.trim() || null,
-        input.clientId?.trim() || null,
-        input.tenantId?.trim() || null,
-        input.defaultNodeId?.trim() || null,
-        JSON.stringify(tags),
-        summary,
-        input.pinned ? 1 : 0,
-        now,
-        now,
-      );
-    return this.getSession(sessionId, input.tenantId ?? undefined)!;
+  public createSession(
+    ...args: Parameters<SessionRepository['createSession']>
+  ): ReturnType<SessionRepository['createSession']> {
+    return this.sessionRepo.createSession(...args);
   }
 
   public getSession(sessionId: string, tenantId?: string): SessionRecord | null {
-    const query = tenantId !== undefined
-      ? `SELECT s.*,
-           (SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.session_id) AS task_count,
-           (SELECT MAX(t.created_at) FROM tasks t WHERE t.session_id = s.session_id) AS last_task_at,
-           (SELECT t.status FROM tasks t WHERE t.session_id = s.session_id ORDER BY t.created_at DESC, t.rowid DESC LIMIT 1) AS last_task_status
-         FROM sessions s WHERE s.session_id = ? AND s.tenant_id = ?`
-      : `SELECT s.*,
-           (SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.session_id) AS task_count,
-           (SELECT MAX(t.created_at) FROM tasks t WHERE t.session_id = s.session_id) AS last_task_at,
-           (SELECT t.status FROM tasks t WHERE t.session_id = s.session_id ORDER BY t.created_at DESC, t.rowid DESC LIMIT 1) AS last_task_status
-         FROM sessions s WHERE s.session_id = ?`;
-    const row = (
-      tenantId !== undefined
-        ? this.db.prepare(query).get(sessionId, tenantId)
-        : this.db.prepare(query).get(sessionId)
-    ) as Record<string, unknown> | undefined;
-    return row ? this.mapSessionRow(row) : null;
+    return this.sessionRepo.getSession(sessionId, tenantId);
   }
 
   public listSessions(
-    filter: {
-      workMode?: 'session' | 'project';
-      projectId?: string;
-      clientId?: string;
-      nodeId?: string;
-      localNodeId?: string;
-      archived?: boolean;
-      pinned?: boolean;
-      query?: string;
-      tenantId?: string;
-      limit?: number;
-    } = {},
-  ): SessionRecord[] {
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-    if (filter.tenantId !== undefined) {
-      clauses.push('s.tenant_id = ?');
-      params.push(filter.tenantId);
-    }
-    if (filter.workMode) {
-      clauses.push('s.work_mode = ?');
-      params.push(filter.workMode);
-    }
-    if (filter.projectId) {
-      clauses.push('s.project_id = ?');
-      params.push(filter.projectId);
-    }
-    if (filter.clientId) {
-      clauses.push('s.client_id = ?');
-      params.push(filter.clientId);
-    }
-    if (filter.nodeId && filter.nodeId !== 'all') {
-      const target = filter.nodeId.trim();
-      const localId = (filter.localNodeId ?? this.nodeId ?? '').trim();
-      if (target === 'local' || (localId && target === localId)) {
-        if (localId && localId !== 'local') {
-          clauses.push("(s.default_node_id IS NULL OR s.default_node_id = '' OR s.default_node_id = 'local' OR s.default_node_id = ?)");
-          params.push(localId);
-        } else {
-          clauses.push("(s.default_node_id IS NULL OR s.default_node_id = '' OR s.default_node_id = 'local')");
-        }
-      } else {
-        clauses.push('s.default_node_id = ?');
-        params.push(target);
-      }
-    }
-    if (typeof filter.archived === 'boolean') {
-      clauses.push('s.archived = ?');
-      params.push(filter.archived ? 1 : 0);
-    }
-    if (typeof filter.pinned === 'boolean') {
-      clauses.push('s.pinned = ?');
-      params.push(filter.pinned ? 1 : 0);
-    }
-    if (filter.query && filter.query.trim()) {
-      const like = `%${filter.query.trim()}%`;
-      clauses.push('(s.title LIKE ? OR COALESCE(s.summary, \'\') LIKE ? OR s.tags_json LIKE ? OR s.session_id LIKE ? OR COALESCE(s.client_id, \'\') LIKE ?)');
-      params.push(like, like, like, like, like);
-    }
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const safeLimit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)));
-    const rows = this.db
-      .prepare(
-        `SELECT s.*,
-           (SELECT COUNT(*) FROM tasks t WHERE t.session_id = s.session_id) AS task_count,
-           (SELECT MAX(t.created_at) FROM tasks t WHERE t.session_id = s.session_id) AS last_task_at,
-           (SELECT t.status FROM tasks t WHERE t.session_id = s.session_id ORDER BY t.created_at DESC, t.rowid DESC LIMIT 1) AS last_task_status
-         FROM sessions s ${where}
-         ORDER BY s.archived ASC, s.pinned DESC, s.updated_at DESC, s.session_id DESC
-         LIMIT ?`,
-      )
-      .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapSessionRow(r));
+    ...args: Parameters<SessionRepository['listSessions']>
+  ): ReturnType<SessionRepository['listSessions']> {
+    return this.sessionRepo.listSessions(...args);
   }
 
   public updateSession(
-    sessionId: string,
-    patch: {
-      title?: string;
-      workMode?: 'session' | 'project';
-      projectId?: string | null;
-      defaultNodeId?: string | null;
-      tags?: string[];
-      summary?: string | null;
-      pinned?: boolean;
-      archived?: boolean;
-    },
-    tenantId?: string,
-  ): SessionRecord | null {
-    const existing = this.getSession(sessionId, tenantId);
-    if (!existing) return null;
-    const sets: string[] = ['updated_at = ?'];
-    const params: Array<string | number | null> = [new Date().toISOString()];
-    if (typeof patch.title === 'string') {
-      const cleanTitle = redactSensitiveText(patch.title.trim()).slice(0, 160);
-      if (!cleanTitle) throw new Error('Session title cannot be empty');
-      sets.push('title = ?');
-      params.push(cleanTitle);
-    }
-    if (patch.workMode === 'session' || patch.workMode === 'project') {
-      sets.push('work_mode = ?');
-      params.push(patch.workMode);
-    }
-    if (patch.projectId !== undefined) {
-      sets.push('project_id = ?');
-      params.push(patch.projectId ? patch.projectId.trim() : null);
-    }
-    if (patch.defaultNodeId !== undefined) {
-      sets.push('default_node_id = ?');
-      params.push(patch.defaultNodeId ? patch.defaultNodeId.trim() : null);
-    }
-    if (Array.isArray(patch.tags)) {
-      const cleanTags = Array.from(new Set(patch.tags.map((t) => String(t).trim()).filter(Boolean))).slice(0, 20);
-      sets.push('tags_json = ?');
-      params.push(JSON.stringify(cleanTags));
-    }
-    if (patch.summary !== undefined) {
-      sets.push('summary = ?');
-      params.push(patch.summary ? redactSensitiveText(patch.summary.trim()).slice(0, 1000) : null);
-    }
-    if (typeof patch.pinned === 'boolean') {
-      sets.push('pinned = ?');
-      params.push(patch.pinned ? 1 : 0);
-    }
-    if (typeof patch.archived === 'boolean') {
-      sets.push('archived = ?');
-      params.push(patch.archived ? 1 : 0);
-    }
-    params.push(sessionId);
-    this.db.prepare(`UPDATE sessions SET ${sets.join(', ')} WHERE session_id = ?`).run(...params);
-    return this.getSession(sessionId, tenantId);
+    ...args: Parameters<SessionRepository['updateSession']>
+  ): ReturnType<SessionRepository['updateSession']> {
+    return this.sessionRepo.updateSession(...args);
   }
 
   public deleteSession(sessionId: string, tenantId?: string): { deleted: boolean; sessionId: string } {
-    const existing = this.getSession(sessionId, tenantId);
-    if (!existing) return { deleted: false, sessionId };
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      // Use empty string sentinel so explicitly deleted sessions are not auto-recreated during sync.
-      this.db.prepare("UPDATE tasks SET session_id = '' WHERE session_id = ?").run(sessionId);
-      this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
-      this.db.exec('COMMIT');
-    } catch (err) {
-      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
-      throw err;
-    }
-    return { deleted: true, sessionId };
+    return this.sessionRepo.deleteSession(sessionId, tenantId);
   }
 
   public attachTaskToSession(runId: string, sessionId: string): void {
-    const now = new Date().toISOString();
-    this.db.prepare('UPDATE tasks SET session_id = ? WHERE run_id = ?').run(sessionId, runId);
-    this.db.prepare('UPDATE sessions SET updated_at = ? WHERE session_id = ?').run(now, sessionId);
-  }
-
-  private normalizeSessionSlug(raw: string, fallback: string, maxLen = 24): string {
-    const cleaned = raw
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9._-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, maxLen);
-    return cleaned || fallback;
-  }
-
-  private deriveAutoSessionForTaskRow(
-    row: {
-      run_id: string;
-      request_json: string;
-      audit_context_json: string | null;
-      created_at: string;
-      updated_at: string;
-    },
-    localNodeId?: string,
-  ): {
-    sessionId: string;
-    title: string;
-    workMode: 'session' | 'project';
-    projectId: string | null;
-    clientId: string;
-    tenantId: string | null;
-    defaultNodeId: string;
-    tags: string[];
-    createdAt: string;
-    updatedAt: string;
-  } {
-    let reqObj: Record<string, unknown> = {};
-    try {
-      const parsed = JSON.parse(row.request_json);
-      if (parsed && typeof parsed === 'object') reqObj = parsed as Record<string, unknown>;
-    } catch { /* ignore */ }
-    let auditObj: Record<string, unknown> = {};
-    try {
-      if (row.audit_context_json) {
-        const parsed = JSON.parse(row.audit_context_json);
-        if (parsed && typeof parsed === 'object') auditObj = parsed as Record<string, unknown>;
-      }
-    } catch { /* ignore */ }
-
-    const projectId = typeof reqObj['project'] === 'string' && reqObj['project'].trim() ? reqObj['project'].trim() : null;
-    const rawTargetNode = typeof reqObj['target_node'] === 'string' ? reqObj['target_node'].trim() : '';
-    const originNodeId = typeof auditObj['originNodeId'] === 'string' && auditObj['originNodeId'].trim()
-      ? auditObj['originNodeId'].trim()
-      : '';
-    const fallbackNode = (localNodeId ?? this.nodeId ?? 'local').trim() || 'local';
-    const nodeId =
-      rawTargetNode && rawTargetNode !== 'local' && rawTargetNode !== 'auto'
-        ? rawTargetNode
-        : (originNodeId || fallbackNode);
-
-    const initiator = typeof auditObj['initiator'] === 'string' && auditObj['initiator'].trim()
-      ? auditObj['initiator'].trim()
-      : '';
-    const initiatorId = typeof auditObj['initiatorId'] === 'string' && auditObj['initiatorId'].trim()
-      ? auditObj['initiatorId'].trim()
-      : '';
-    const clientId = initiatorId || initiator || 'local';
-    const tenantId = typeof auditObj['tenantId'] === 'string' && auditObj['tenantId'].trim()
-      ? auditObj['tenantId'].trim()
-      : null;
-    const tenantSuffix = tenantId
-      ? '_' + createHash('sha256').update(tenantId).digest('hex').slice(0, 8)
-      : '';
-    const dateKey = (row.created_at || new Date().toISOString()).slice(0, 10);
-    const nodeSlug = this.normalizeSessionSlug(nodeId, 'local', 18);
-
-    if (projectId) {
-      const projSlug = this.normalizeSessionSlug(projectId, 'project', 24);
-      return {
-        sessionId: `auto_proj_${projSlug}_${nodeSlug}${tenantSuffix}`.slice(0, 80),
-        title: `Project: ${projectId}`,
-        workMode: 'project',
-        projectId,
-        clientId,
-        tenantId,
-        defaultNodeId: nodeId,
-        tags: ['auto', 'project', nodeId],
-        createdAt: row.created_at,
-        updatedAt: row.updated_at || row.created_at,
-      };
-    }
-
-    const clientSlug = this.normalizeSessionSlug(clientId, 'local', 18);
-    const labelMap: Record<string, string> = {
-      mcp: 'MCP',
-      mcp_client: 'MCP',
-      remote_mcp: 'MCP',
-      local_api: 'CLI',
-      cli: 'CLI',
-      web_api: 'Web',
-      workflow: 'Workflow',
-      system: 'System',
-      local: 'Local',
-    };
-    const clientLabel = labelMap[clientId] ?? clientId;
-    return {
-      sessionId: `auto_day_${dateKey}_${nodeSlug}_${clientSlug}${tenantSuffix}`.slice(0, 80),
-      title: `${clientLabel} · ${dateKey}`,
-      workMode: 'session',
-      projectId: null,
-      clientId,
-      tenantId,
-      defaultNodeId: nodeId,
-      tags: ['auto', clientId, nodeId],
-      createdAt: row.created_at,
-      updatedAt: row.updated_at || row.created_at,
-    };
+    this.sessionRepo.attachTaskToSession(runId, sessionId);
   }
 
   public ensureAutoSessionForTask(runId: string, localNodeId?: string): string | null {
-    const row = this.db
-      .prepare(
-        `SELECT run_id, session_id, request_json, audit_context_json, created_at, updated_at
-         FROM tasks WHERE run_id = ?`,
-      )
-      .get(runId) as
-      | {
-          run_id: string;
-          session_id: string | null;
-          request_json: string;
-          audit_context_json: string | null;
-          created_at: string;
-          updated_at: string;
-        }
-      | undefined;
-    if (!row) return null;
-    if (row.session_id !== null) return row.session_id || null;
-
-    const derived = this.deriveAutoSessionForTaskRow(row, localNodeId);
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.db
-        .prepare(
-          `INSERT OR IGNORE INTO sessions (
-            session_id, title, work_mode, project_id, client_id, tenant_id,
-            default_node_id, tags_json, summary, pinned, archived, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, ?, ?)`,
-        )
-        .run(
-          derived.sessionId,
-          derived.title,
-          derived.workMode,
-          derived.projectId,
-          derived.clientId,
-          derived.tenantId,
-          derived.defaultNodeId,
-          JSON.stringify(derived.tags),
-          derived.createdAt,
-          derived.updatedAt,
-        );
-      this.db
-        .prepare('UPDATE tasks SET session_id = ? WHERE run_id = ? AND session_id IS NULL')
-        .run(derived.sessionId, runId);
-      this.db
-        .prepare(
-          `UPDATE sessions
-           SET updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END
-           WHERE session_id = ?`,
-        )
-        .run(derived.updatedAt, derived.updatedAt, derived.sessionId);
-      this.db.exec('COMMIT');
-    } catch (err) {
-      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
-      throw err;
-    }
-    return derived.sessionId;
+    return this.sessionRepo.ensureAutoSessionForTask(runId, localNodeId);
   }
 
   public syncUnlinkedTasksToSessions(localNodeId?: string, maxTasks = 500): number {
-    const hasUnlinked = this.db
-      .prepare('SELECT 1 FROM tasks WHERE session_id IS NULL LIMIT 1')
-      .get();
-    if (!hasUnlinked) return 0;
-
-    const safeMax = Math.max(1, Math.min(2000, Math.floor(maxTasks)));
-    const rows = this.db
-      .prepare(
-        `SELECT run_id, request_json, audit_context_json, created_at, updated_at
-         FROM tasks
-         WHERE session_id IS NULL
-         ORDER BY created_at DESC, rowid DESC
-         LIMIT ?`,
-      )
-      .all(safeMax) as unknown as Array<{
-        run_id: string;
-        request_json: string;
-        audit_context_json: string | null;
-        created_at: string;
-        updated_at: string;
-      }>;
-    if (rows.length === 0) return 0;
-
-    const insertSession = this.db.prepare(
-      `INSERT OR IGNORE INTO sessions (
-        session_id, title, work_mode, project_id, client_id, tenant_id,
-        default_node_id, tags_json, summary, pinned, archived, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, ?, ?)`,
-    );
-    const linkTask = this.db.prepare(
-      'UPDATE tasks SET session_id = ? WHERE run_id = ? AND session_id IS NULL',
-    );
-    const touchSession = this.db.prepare(
-      `UPDATE sessions
-       SET updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END
-       WHERE session_id = ?`,
-    );
-
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      for (const row of rows) {
-        const derived = this.deriveAutoSessionForTaskRow(row, localNodeId);
-        insertSession.run(
-          derived.sessionId,
-          derived.title,
-          derived.workMode,
-          derived.projectId,
-          derived.clientId,
-          derived.tenantId,
-          derived.defaultNodeId,
-          JSON.stringify(derived.tags),
-          derived.createdAt,
-          derived.updatedAt,
-        );
-        linkTask.run(derived.sessionId, row.run_id);
-        touchSession.run(derived.updatedAt, derived.updatedAt, derived.sessionId);
-      }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
-      throw err;
-    }
-    return rows.length;
+    return this.sessionRepo.syncUnlinkedTasksToSessions(localNodeId, maxTasks);
   }
 
   public listTasksForSession(sessionId: string, tenantId?: string, limit = 100): TaskRecord[] {
-    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
-    const rows = (
-      tenantId !== undefined
-        ? this.db
-            .prepare(
-              `SELECT * FROM tasks
-               WHERE session_id = ?
-                 AND audit_context_json IS NOT NULL
-                 AND json_valid(audit_context_json)
-                 AND json_extract(audit_context_json, '$.tenantId') = ?
-               ORDER BY created_at ASC, rowid ASC LIMIT ?`,
-            )
-            .all(sessionId, tenantId, safeLimit)
-        : this.db
-            .prepare('SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?')
-            .all(sessionId, safeLimit)
-    ) as unknown as RawTaskRow[];
-    return rows.map((r) => mapRow(r));
+    return this.sessionRepo.listTasksForSession(sessionId, tenantId, limit);
   }
 
   public readSessionTranscript(runId: string, createdAt?: string | null): string | null {
-    try {
-      const p = this.getConversationLogPath(runId, createdAt);
-      if (!fs.existsSync(p)) return null;
-      const st = fs.lstatSync(p);
-      if (!st.isFile() || st.isSymbolicLink()) return null;
-      const raw = fs.readFileSync(p, 'utf8').slice(0, 65536);
-      return redactSensitiveText(raw);
-    } catch {
-      return null;
-    }
+    return this.sessionRepo.readSessionTranscript(runId, createdAt);
   }
 }

@@ -1,0 +1,504 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { redactSensitiveJson, redactSensitiveText } from '../secret-hygiene.js';
+import type {
+  PersistedWorkflowArtifactRecord,
+  PersistedWorkflowRunRecord,
+  PersistedWorkflowRunSnapshotRecord,
+  PersistedWorkflowVersionRecord,
+  WorkflowCatalogAuditEventRecord,
+  WorkflowDefinitionRecord,
+  WorkflowLifecycleStateRecord,
+  WorkflowRunEventRecord,
+  WorkflowRunStatusRecord,
+  WorkflowStageExecutionStateRecord,
+} from '../workflow-platform-hook.js';
+
+export class WorkflowRepository {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  private mapWorkflowCatalogRow(row: Record<string, unknown>): PersistedWorkflowVersionRecord {
+    return {
+      schemaVersion: 1,
+      workflowId: String(row['workflow_id']),
+      version: String(row['version']),
+      state: String(row['state']) as WorkflowLifecycleStateRecord,
+      active: Number(row['active']) === 1,
+      tenantId: typeof row['tenant_id'] === 'string' ? row['tenant_id'] : null,
+      definition: JSON.parse(redactSensitiveJson(String(row['definition_json']))) as WorkflowDefinitionRecord,
+      definitionHash: String(row['definition_hash']),
+      createdAt: String(row['created_at']),
+      updatedAt: String(row['updated_at']),
+      validatedAt: typeof row['validated_at'] === 'string' ? row['validated_at'] : null,
+      publishedAt: typeof row['published_at'] === 'string' ? row['published_at'] : null,
+      deprecatedAt: typeof row['deprecated_at'] === 'string' ? row['deprecated_at'] : null,
+      deprecationReason: typeof row['deprecation_reason'] === 'string' ? row['deprecation_reason'] : null,
+      archivedAt: typeof row['archived_at'] === 'string' ? row['archived_at'] : null,
+    };
+  }
+
+  public upsertWorkflowCatalogVersion(record: PersistedWorkflowVersionRecord): void {
+    const safeDef = redactSensitiveJson(JSON.stringify(record.definition));
+    this.db
+      .prepare(
+        `INSERT INTO workflow_catalog_versions (
+          workflow_id, version, state, active, tenant_id, definition_json, definition_hash,
+          created_at, updated_at, validated_at, published_at, deprecated_at, deprecation_reason, archived_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(workflow_id, version) DO UPDATE SET
+          state = excluded.state,
+          active = excluded.active,
+          definition_json = excluded.definition_json,
+          definition_hash = excluded.definition_hash,
+          updated_at = excluded.updated_at,
+          validated_at = excluded.validated_at,
+          published_at = excluded.published_at,
+          deprecated_at = excluded.deprecated_at,
+          deprecation_reason = excluded.deprecation_reason,
+          archived_at = excluded.archived_at`,
+      )
+      .run(
+        record.workflowId,
+        record.version,
+        record.state,
+        record.active ? 1 : 0,
+        record.tenantId ?? null,
+        safeDef,
+        record.definitionHash,
+        record.createdAt,
+        record.updatedAt,
+        record.validatedAt ?? null,
+        record.publishedAt ?? null,
+        record.deprecatedAt ?? null,
+        record.deprecationReason ?? null,
+        record.archivedAt ?? null,
+      );
+  }
+
+  public setActiveWorkflowCatalogVersion(workflowId: string, activeVersion: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE workflow_catalog_versions SET active = 0, updated_at = ? WHERE workflow_id = ?')
+      .run(now, workflowId);
+    this.db
+      .prepare('UPDATE workflow_catalog_versions SET active = 1, updated_at = ? WHERE workflow_id = ? AND version = ?')
+      .run(now, workflowId, activeVersion);
+  }
+
+  public getWorkflowCatalogVersion(
+    workflowId: string,
+    version: string,
+  ): PersistedWorkflowVersionRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM workflow_catalog_versions WHERE workflow_id = ? AND version = ?')
+      .get(workflowId, version) as Record<string, unknown> | undefined;
+    return row ? this.mapWorkflowCatalogRow(row) : null;
+  }
+
+  public getActiveWorkflowCatalogVersion(workflowId: string): PersistedWorkflowVersionRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM workflow_catalog_versions WHERE workflow_id = ? AND active = 1 LIMIT 1')
+      .get(workflowId) as Record<string, unknown> | undefined;
+    return row ? this.mapWorkflowCatalogRow(row) : null;
+  }
+
+  public listWorkflowCatalogVersions(
+    workflowId: string,
+    tenantId?: string,
+  ): PersistedWorkflowVersionRecord[] {
+    const rows = (
+      tenantId !== undefined
+        ? this.db
+            .prepare(
+              'SELECT * FROM workflow_catalog_versions WHERE workflow_id = ? AND tenant_id = ? ORDER BY created_at ASC, version ASC',
+            )
+            .all(workflowId, tenantId)
+        : this.db
+            .prepare(
+              'SELECT * FROM workflow_catalog_versions WHERE workflow_id = ? ORDER BY created_at ASC, version ASC',
+            )
+            .all(workflowId)
+    ) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapWorkflowCatalogRow(r));
+  }
+
+  public listAllWorkflowCatalogVersions(tenantId?: string): PersistedWorkflowVersionRecord[] {
+    const rows = (
+      tenantId !== undefined
+        ? this.db
+            .prepare(
+              'SELECT * FROM workflow_catalog_versions WHERE tenant_id = ? ORDER BY workflow_id ASC, created_at ASC',
+            )
+            .all(tenantId)
+        : this.db
+            .prepare(
+              'SELECT * FROM workflow_catalog_versions ORDER BY workflow_id ASC, created_at ASC',
+            )
+            .all()
+    ) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapWorkflowCatalogRow(r));
+  }
+
+  public appendWorkflowCatalogEvent(event: Omit<WorkflowCatalogAuditEventRecord, 'id'>): number {
+    const res = this.db
+      .prepare(
+        `INSERT INTO workflow_catalog_events (
+          workflow_id, version, action, from_state, to_state, actor, reason, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        event.workflowId,
+        event.version,
+        event.action,
+        event.fromState ?? null,
+        event.toState,
+        event.actor,
+        event.reason ? redactSensitiveText(event.reason) : null,
+        event.recordedAt,
+      );
+    return Number(res.lastInsertRowid);
+  }
+
+  public getWorkflowCatalogEvents(
+    workflowId: string,
+    limit = 100,
+    afterId = 0,
+  ): WorkflowCatalogAuditEventRecord[] {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM workflow_catalog_events
+         WHERE workflow_id = ? AND id > ?
+         ORDER BY id ASC LIMIT ?`,
+      )
+      .all(workflowId, Math.max(0, Math.floor(afterId)), safeLimit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r['id']),
+      workflowId: String(r['workflow_id']),
+      version: String(r['version']),
+      action: String(r['action']) as WorkflowCatalogAuditEventRecord['action'],
+      fromState: typeof r['from_state'] === 'string' ? (r['from_state'] as WorkflowLifecycleStateRecord) : null,
+      toState: String(r['to_state']) as WorkflowLifecycleStateRecord,
+      actor: String(r['actor']),
+      reason: typeof r['reason'] === 'string' ? r['reason'] : null,
+      recordedAt: String(r['recorded_at']),
+    }));
+  }
+
+  private mapWorkflowRunRow(row: Record<string, unknown>): PersistedWorkflowRunRecord {
+    return {
+      runId: String(row['run_id']),
+      workflowId: String(row['workflow_id']),
+      pinnedVersion: String(row['pinned_version']),
+      tenantId: typeof row['tenant_id'] === 'string' ? row['tenant_id'] : null,
+      traceId: String(row['trace_id']),
+      parentRunId: typeof row['parent_run_id'] === 'string' ? row['parent_run_id'] : null,
+      status: String(row['status']) as WorkflowRunStatusRecord,
+      inputs: JSON.parse(redactSensitiveJson(String(row['inputs_json']))) as Record<string, unknown>,
+      snapshot: JSON.parse(redactSensitiveJson(String(row['snapshot_json']))) as PersistedWorkflowRunSnapshotRecord,
+      stages: JSON.parse(redactSensitiveJson(String(row['stages_json']))) as Record<string, WorkflowStageExecutionStateRecord>,
+      outputs:
+        typeof row['outputs_json'] === 'string'
+          ? (JSON.parse(redactSensitiveJson(row['outputs_json'])) as Record<string, unknown>)
+          : null,
+      errorCode: typeof row['error_code'] === 'string' ? row['error_code'] : null,
+      errorMessage: typeof row['error_message'] === 'string' ? redactSensitiveText(row['error_message']) : null,
+      createdAt: String(row['created_at']),
+      updatedAt: String(row['updated_at']),
+      finishedAt: typeof row['finished_at'] === 'string' ? row['finished_at'] : null,
+    };
+  }
+
+  public createWorkflowRun(record: PersistedWorkflowRunRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO workflow_runs (
+          run_id, workflow_id, pinned_version, tenant_id, trace_id, parent_run_id,
+          status, inputs_json, snapshot_json, stages_json, outputs_json,
+          error_code, error_message, created_at, updated_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.runId,
+        record.workflowId,
+        record.pinnedVersion,
+        record.tenantId ?? null,
+        record.traceId,
+        record.parentRunId ?? null,
+        record.status,
+        redactSensitiveJson(JSON.stringify(record.inputs)),
+        redactSensitiveJson(JSON.stringify(record.snapshot)),
+        redactSensitiveJson(JSON.stringify(record.stages)),
+        record.outputs ? redactSensitiveJson(JSON.stringify(record.outputs)) : null,
+        record.errorCode ?? null,
+        record.errorMessage ? redactSensitiveText(record.errorMessage) : null,
+        record.createdAt,
+        record.updatedAt,
+        record.finishedAt ?? null,
+      );
+  }
+
+  public updateWorkflowRun(
+    runId: string,
+    patch: {
+      status?: WorkflowRunStatusRecord;
+      snapshot?: PersistedWorkflowRunSnapshotRecord;
+      stages?: Record<string, WorkflowStageExecutionStateRecord>;
+      outputs?: Record<string, unknown> | null;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      finishedAt?: string | null;
+    },
+  ): PersistedWorkflowRunRecord | null {
+    const existing = this.getWorkflowRun(runId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const nextStatus = patch.status ?? existing.status;
+    const nextSnapshot = patch.snapshot ?? existing.snapshot;
+    const nextStages = patch.stages ?? existing.stages;
+    const nextOutputs = patch.outputs !== undefined ? patch.outputs : existing.outputs;
+    const nextErrorCode = patch.errorCode !== undefined ? patch.errorCode : existing.errorCode;
+    const nextErrorMessage = patch.errorMessage !== undefined ? patch.errorMessage : existing.errorMessage;
+    const isTerminal = ['succeeded', 'failed', 'cancelled'].includes(nextStatus);
+    const nextFinishedAt =
+      patch.finishedAt !== undefined
+        ? patch.finishedAt
+        : isTerminal
+          ? (existing.finishedAt ?? now)
+          : null;
+
+    this.db
+      .prepare(
+        `UPDATE workflow_runs SET
+          status = ?,
+          snapshot_json = ?,
+          stages_json = ?,
+          outputs_json = ?,
+          error_code = ?,
+          error_message = ?,
+          updated_at = ?,
+          finished_at = ?
+        WHERE run_id = ?`,
+      )
+      .run(
+        nextStatus,
+        redactSensitiveJson(JSON.stringify(nextSnapshot)),
+        redactSensitiveJson(JSON.stringify(nextStages)),
+        nextOutputs ? redactSensitiveJson(JSON.stringify(nextOutputs)) : null,
+        nextErrorCode ?? null,
+        nextErrorMessage ? redactSensitiveText(nextErrorMessage) : null,
+        now,
+        nextFinishedAt,
+        runId,
+      );
+    return this.getWorkflowRun(runId);
+  }
+
+  public getWorkflowRun(runId: string): PersistedWorkflowRunRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM workflow_runs WHERE run_id = ?')
+      .get(runId) as Record<string, unknown> | undefined;
+    return row ? this.mapWorkflowRunRow(row) : null;
+  }
+
+  public listWorkflowRuns(
+    filter: {
+      workflowId?: string;
+      status?: WorkflowRunStatusRecord;
+      tenantId?: string;
+      limit?: number;
+    } = {},
+  ): PersistedWorkflowRunRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.workflowId) {
+      clauses.push('workflow_id = ?');
+      params.push(filter.workflowId);
+    }
+    if (filter.status) {
+      clauses.push('status = ?');
+      params.push(filter.status);
+    }
+    if (filter.tenantId !== undefined) {
+      clauses.push('tenant_id = ?');
+      params.push(filter.tenantId);
+    }
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)));
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM workflow_runs ${where} ORDER BY created_at DESC, run_id DESC LIMIT ?`)
+      .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapWorkflowRunRow(r));
+  }
+
+  public appendWorkflowRunEvent(
+    runId: string,
+    workflowId: string,
+    eventType: string,
+    payload: Record<string, unknown>,
+  ): number {
+    const ts = new Date().toISOString();
+    const safePayload = redactSensitiveJson(JSON.stringify(payload));
+    const res = this.db
+      .prepare(
+        'INSERT INTO workflow_run_events (run_id, workflow_id, ts, event_type, payload_json) VALUES (?, ?, ?, ?, ?)',
+      )
+      .run(runId, workflowId, ts, eventType, safePayload);
+    return Number(res.lastInsertRowid);
+  }
+
+  public getWorkflowRunEvents(
+    runId: string,
+    limit = 100,
+    afterId = 0,
+  ): WorkflowRunEventRecord[] {
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM workflow_run_events WHERE run_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
+      )
+      .all(runId, Math.max(0, Math.floor(afterId)), safeLimit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r['id']),
+      runId: String(r['run_id']),
+      workflowId: String(r['workflow_id']),
+      ts: String(r['ts']),
+      eventType: String(r['event_type']),
+      payload: JSON.parse(redactSensitiveJson(String(r['payload_json']))) as Record<string, unknown>,
+    }));
+  }
+
+  public recoverInterruptedWorkflowRuns(): number {
+    const rows = this.db
+      .prepare("SELECT * FROM workflow_runs WHERE status IN ('queued', 'running')")
+      .all() as unknown as Array<Record<string, unknown>>;
+    let count = 0;
+    const now = new Date().toISOString();
+    for (const row of rows) {
+      const run = this.mapWorkflowRunRow(row);
+      const nextStages = { ...run.stages };
+      for (const [nodeId, stage] of Object.entries(nextStages)) {
+        if (stage.status === 'running') {
+          nextStages[nodeId] = {
+            ...stage,
+            status: stage.dispatchedToWorker ? 'unknown_dispatch_outcome' : 'pending',
+            errorCode: stage.dispatchedToWorker ? 'workflow_interrupted_unknown_outcome' : null,
+            finishedAt: stage.dispatchedToWorker ? now : null,
+          };
+        }
+      }
+      this.updateWorkflowRun(run.runId, {
+        status: 'partial',
+        stages: nextStages,
+        errorCode: 'dispatcher_restarted_workflow_partial',
+        errorMessage: 'Workflow run was interrupted by dispatcher restart and marked partial without automatic replay.',
+      });
+      this.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_run_interrupted', {
+        previousStatus: run.status,
+        replayed: false,
+      });
+      count += 1;
+    }
+    return count;
+  }
+
+  private mapWorkflowArtifactRow(row: Record<string, unknown>): PersistedWorkflowArtifactRecord {
+    return {
+      schemaVersion: 1,
+      artifactId: String(row['artifact_id']),
+      role: String(row['role']) as PersistedWorkflowArtifactRecord['role'],
+      uri: String(row['uri']),
+      sha256: String(row['sha256']),
+      sizeBytes: Number(row['size_bytes']),
+      mimeType: String(row['mime_type']),
+      producer: JSON.parse(String(row['producer_json'])) as PersistedWorkflowArtifactRecord['producer'],
+      workflowId: String(row['workflow_id']),
+      runId: String(row['run_id']),
+      stageId: String(row['stage_id']),
+      version: Number(row['version']),
+      retentionClass: String(row['retention_class']) as PersistedWorkflowArtifactRecord['retentionClass'],
+      tenantId: String(row['tenant_id']),
+      ...(typeof row['workspace_id'] === 'string' ? { workspaceId: row['workspace_id'] } : {}),
+      dataPolicy: String(row['data_policy']) as PersistedWorkflowArtifactRecord['dataPolicy'],
+      trustZone: String(row['trust_zone']) as PersistedWorkflowArtifactRecord['trustZone'],
+      strictLocalOnly: Number(row['strict_local_only']) === 1,
+      parentArtifactIds: JSON.parse(String(row['parent_artifact_ids_json'])) as string[],
+      validationEvidenceIds: JSON.parse(String(row['validation_evidence_ids_json'])) as string[],
+      createdAt: String(row['created_at']),
+    };
+  }
+
+  public putWorkflowArtifact(artifact: PersistedWorkflowArtifactRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO workflow_artifacts (
+          artifact_id, role, uri, sha256, size_bytes, mime_type, producer_json,
+          workflow_id, run_id, stage_id, version, retention_class, tenant_id,
+          workspace_id, data_policy, trust_zone, strict_local_only,
+          parent_artifact_ids_json, validation_evidence_ids_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        artifact.artifactId,
+        artifact.role,
+        artifact.uri,
+        artifact.sha256,
+        artifact.sizeBytes,
+        artifact.mimeType,
+        redactSensitiveJson(JSON.stringify(artifact.producer)),
+        artifact.workflowId,
+        artifact.runId,
+        artifact.stageId,
+        artifact.version,
+        artifact.retentionClass,
+        artifact.tenantId,
+        artifact.workspaceId ?? null,
+        artifact.dataPolicy,
+        artifact.trustZone,
+        artifact.strictLocalOnly ? 1 : 0,
+        JSON.stringify(artifact.parentArtifactIds),
+        JSON.stringify(artifact.validationEvidenceIds),
+        artifact.createdAt,
+      );
+  }
+
+  public getWorkflowArtifact(artifactId: string): PersistedWorkflowArtifactRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM workflow_artifacts WHERE artifact_id = ?')
+      .get(artifactId) as Record<string, unknown> | undefined;
+    return row ? this.mapWorkflowArtifactRow(row) : null;
+  }
+
+  public listWorkflowArtifacts(
+    filter: {
+      runId?: string;
+      workflowId?: string;
+      tenantId?: string;
+      limit?: number;
+    } = {},
+  ): PersistedWorkflowArtifactRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.runId) {
+      clauses.push('run_id = ?');
+      params.push(filter.runId);
+    }
+    if (filter.workflowId) {
+      clauses.push('workflow_id = ?');
+      params.push(filter.workflowId);
+    }
+    if (filter.tenantId !== undefined) {
+      clauses.push('tenant_id = ?');
+      params.push(filter.tenantId);
+    }
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 200)));
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(`SELECT * FROM workflow_artifacts ${where} ORDER BY created_at ASC, artifact_id ASC LIMIT ?`)
+      .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapWorkflowArtifactRow(r));
+  }
+}
