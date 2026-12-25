@@ -32,12 +32,15 @@
 
 ## 二、KestrelDock 内建 Role 落地规范
 
+> **说明**：下表中的 `reasoning_mode`（`"medium"` / `"off"`）由运行时 **capability 绑定层**（如 `coding_deep`、`coding_fast`、`general_research`、`vision_inspect`）解析，而非直接写在各个 `role.yaml` 中。此外，`general/tool_runner` 与 `ops/deployer` 属于无模型工具型 Role（`tool_worker`），不调用 LLM，因此不在 `SOUL.md` 提示词优化范围内。
+
 | Role 类别 | 代表 Role | 适用原则 | `SOUL.md` 关键模块 |
 | :--- | :--- | :--- | :--- |
-| **代码推理类**（`reasoning_mode: "medium"`） | `coding/reviewer`, `coding/writer`, `coding/tester` | 精准直接 + 并行工具调用 + **Pre-Output Self-Check** | `# Role` → `## Inspection/Execution Rules` → `## Pre-Output Self-Check` → `## Output Format` |
-| **检索与分析类**（`reasoning_mode: "off"`） | `general/researcher`, `coding/scout`, `data-analysis/analyst` | **Strict Grounding** + **1-shot 输出骨架** | `# Role` → `## Grounding/Exploration Rules` → `## Output Format`（附 Markdown 骨架） |
-| **内容与办公类**（`reasoning_mode: "off"`） | `copywriting/*`, `office/doc_assistant`, `office/sheet_analyst`, `office/slide_designer`, `office/gworkspace_assistant`, `video/storyboarder` | **Strict Grounding** + **Verbosity & Tone Control** | `# Role` → `## Rules`（缺失标 `[TBD]`） → `## Output Format` |
+| **代码推理类**（`coding_deep` → `reasoning_mode: "medium"`） | `coding/reviewer`, `coding/writer`, `coding/tester` | 精准直接 + 并行工具调用 + **Pre-Output Self-Check** | `# Role` → `## Inspection/Execution Rules` → `[可选领域规则]` → `## Pre-Output Self-Check` → `## Output Format` |
+| **检索与分析类**（`coding_fast` / `general_research` → `reasoning_mode: "off"`） | `general/researcher`, `coding/scout`, `data-analysis/analyst` | **Strict Grounding** + **1-shot 输出骨架** | `# Role` → `## Grounding/Exploration Rules` → `## Output Format`（附 Markdown 骨架） |
+| **内容与办公类**（`general_research` → `reasoning_mode: "off"`） | `copywriting/*`, `office/doc_assistant`, `office/sheet_analyst`, `office/slide_designer`, `office/gworkspace_assistant`, `video/storyboarder` | **Strict Grounding** + **Verbosity & Tone Control** | `# Role` → `## Rules`（缺失标 `[TBD]`） → `## Output Format` |
 | **多模态审查类**（`vision_inspect`） | `general/ui_inspector`, `office/slide_reviewer`, `video/frame_reviewer` | **Visual Grounding**（仅报截图/帧中真实可见缺陷） | `# Role` → `## Inspection Rules` → `## Output Format` |
+| **工具型 Role**（`tool_worker`，无模型） | `general/tool_runner`, `ops/deployer` | 无需 LLM 提示词优化 | 由 `role.yaml` 与确定性工具定义控制 |
 
 ---
 
