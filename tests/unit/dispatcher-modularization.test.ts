@@ -5,7 +5,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { AgentOperationsService } from '../../dispatcher/core/dispatcher/agent-operations-service.js';
 import { AgentWorkflowRunner } from '../../dispatcher/core/dispatcher/agent-workflow-runner.js';
+import { ExecutionFabricService } from '../../dispatcher/core/dispatcher/execution-fabric-service.js';
 import { FleetDeploymentService } from '../../dispatcher/core/dispatcher/fleet-deployment-service.js';
+import { ObservabilityService } from '../../dispatcher/core/dispatcher/observability-service.js';
 import { WorktreeApprovalService } from '../../dispatcher/core/dispatcher/worktree-approval-service.js';
 import type { LoadedConfig } from '../../dispatcher/core/config.js';
 import type { DeploymentTransportProvider } from '../../dispatcher/core/deployment-transport.js';
@@ -121,5 +123,76 @@ describe('dispatcher/core/dispatcher Batch 1 modular services', () => {
       () => service.rejectPatch('run_missing', { note: 'not needed' }),
       /Unknown run_id: run_missing/,
     );
+  });
+
+  it('ExecutionFabricService persists and deletes scoped context entries and rejects unknown runs for plans', () => {
+    const service = new ExecutionFabricService({
+      stateStore,
+      getRegistry: () => ({ get: () => undefined, list: () => [] }) as never,
+      agentRegistry: { listAgents: () => [] } as never,
+      nodeFederation: { localNodeId: 'kdk-hub-test', listNodes: () => [] } as unknown as NodeFederationManager,
+      dispatchTask: async () => {
+        throw new Error('not called');
+      },
+      formatTaskView: () => {
+        throw new Error('not called');
+      },
+    });
+
+    service.putScopedContext({
+      id: 'ctx_mod_1',
+      scope: 'task',
+      runId: 'run_mod_ctx',
+      tenantId: 'tenant-a',
+      provenance: {
+        sourceKind: 'agent',
+        producerId: 'unit-test',
+        createdAt: new Date().toISOString(),
+        sourceRunId: 'run_mod_ctx',
+      },
+      payload: {
+        kind: 'state_kv',
+        key: 'checkpoint',
+        value: 'v1',
+      },
+    });
+    assert.equal(stateStore.listContextEntries({ runId: 'run_mod_ctx' }).length, 1);
+    assert.equal(service.deleteScopedContext('ctx_mod_1', 'tenant-a'), true);
+    assert.equal(stateStore.listContextEntries({ runId: 'run_mod_ctx' }).length, 0);
+
+    assert.throws(
+      () => service.updateTaskLocalPlan('run_missing', { steps: [] }),
+      /Execution fabric|Unknown run_id/i,
+    );
+  });
+
+  it('ObservabilityService exposes metric definitions, local samples, and trace events', async () => {
+    const service = new ObservabilityService({
+      config: { paths: {}, security: { allowedWorkspaces: [] } } as unknown as LoadedConfig,
+      stateStore,
+      getRegistry: () => ({ get: () => undefined, list: () => [] }) as never,
+      getBackends: () => new Map(),
+      adapters: new Map(),
+      mcpPool: { getStatuses: () => [] } as never,
+      workerRegistry: { listWorkers: () => [] } as never,
+      toolReadinessProber: {} as never,
+      nodeFederation: { localNodeId: 'kdk-hub-test', listNodes: () => [] } as unknown as NodeFederationManager,
+      projectManager: { listProjects: () => [] } as never,
+      scheduler: {} as never,
+      getRecoveredRunIds: () => [],
+    });
+
+    const defs = service.getMetricDefinitions();
+    assert.ok(defs.definitions.length > 0);
+    const samples = service.listMetricSamples({ limit: 10 });
+    assert.equal(samples.scope, 'local_node');
+    assert.deepEqual(samples.samples, []);
+    const latest = service.listLatestMetricSamples({});
+    assert.equal(latest.scope, 'local_node');
+    assert.deepEqual(latest.samples, []);
+    const traceEvents = service.getTraceEvents('trace_nonexistent');
+    assert.deepEqual(traceEvents.events, []);
+    const taskEvents = await service.getTaskEvents('run_nonexistent');
+    assert.equal(taskEvents, null);
   });
 });
