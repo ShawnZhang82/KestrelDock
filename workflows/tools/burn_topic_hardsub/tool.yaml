@@ -1,0 +1,5 @@
+name: burn_topic_hardsub
+description: Optional post-review ffmpeg pass that burns styled Chinese ASS/SRT subtitles permanently onto a 1080p narrated MP4
+runtime: python
+entry: run.py
+timeout_seconds: 300

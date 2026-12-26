@@ -245,6 +245,7 @@ export class WorkflowRepository {
     runId: string,
     patch: {
       status?: WorkflowRunStatusRecord;
+      inputs?: Record<string, unknown>;
       snapshot?: PersistedWorkflowRunSnapshotRecord;
       stages?: Record<string, WorkflowStageExecutionStateRecord>;
       outputs?: Record<string, unknown> | null;
@@ -257,6 +258,7 @@ export class WorkflowRepository {
     if (!existing) return null;
     const now = new Date().toISOString();
     const nextStatus = patch.status ?? existing.status;
+    const nextInputs = patch.inputs ?? existing.inputs;
     const nextSnapshot = patch.snapshot ?? existing.snapshot;
     const nextStages = patch.stages ?? existing.stages;
     const nextOutputs = patch.outputs !== undefined ? patch.outputs : existing.outputs;
@@ -274,6 +276,7 @@ export class WorkflowRepository {
       .prepare(
         `UPDATE workflow_runs SET
           status = ?,
+          inputs_json = ?,
           snapshot_json = ?,
           stages_json = ?,
           outputs_json = ?,
@@ -285,6 +288,7 @@ export class WorkflowRepository {
       )
       .run(
         nextStatus,
+        redactSensitiveJson(JSON.stringify(nextInputs)),
         redactSensitiveJson(JSON.stringify(nextSnapshot)),
         redactSensitiveJson(JSON.stringify(nextStages)),
         nextOutputs ? redactSensitiveJson(JSON.stringify(nextOutputs)) : null,

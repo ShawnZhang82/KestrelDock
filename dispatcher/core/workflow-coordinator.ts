@@ -1491,7 +1491,14 @@ export class WorkflowPlatformCoordinator {
   public approveWorkflowStage(
     runId: string,
     stageId: string,
-    decision: { status: 'approved' | 'rejected'; approverId: string; note?: string },
+    decision: {
+      status: 'approved' | 'rejected';
+      approverId: string;
+      note?: string;
+      decisions?: Record<string, unknown>;
+      redoStages?: string[];
+      inputOverrides?: Record<string, unknown>;
+    },
     options: { tenantId?: string } = {},
   ): PersistedWorkflowRunRecord | null {
     const run = this.getWorkflowRun(runId, options.tenantId);
@@ -1512,6 +1519,77 @@ export class WorkflowPlatformCoordinator {
 
     const now = new Date().toISOString();
     const nextStages = { ...run.stages };
+    const nextInputs = { ...run.inputs };
+
+    // Apply bounded, schema-declared input overrides (e.g. changing TTS voice on redo)
+    if (decision.inputOverrides && typeof decision.inputOverrides === 'object' && !Array.isArray(decision.inputOverrides)) {
+      const declaredFields = run.snapshot.definition.inputSchema?.fields ?? {};
+      for (const [k, v] of Object.entries(decision.inputOverrides)) {
+        if (Object.prototype.hasOwnProperty.call(declaredFields, k)) {
+          nextInputs[k] = v;
+        }
+      }
+    }
+
+    // Optional bounded interactive redo: reset selected upstream stages (e.g. voice/subtitles) and re-pause here
+    const requestedRedo = Array.isArray(decision.redoStages)
+      ? Array.from(new Set(decision.redoStages.filter((id) => typeof id === 'string' && id.trim().length > 0)))
+      : [];
+    if (requestedRedo.length > 0) {
+      const maxApprovalRedos = 3;
+      if (stage.reworkCount >= maxApprovalRedos) {
+        throw new PolicyViolationError(
+          'approval_redo_limit_exceeded',
+          `Approval stage '${stageId}' has reached the maximum interactive redo limit (${maxApprovalRedos}).`,
+        );
+      }
+      const validIds = new Set(run.snapshot.definition.nodes.map((n) => n.id));
+      for (const targetId of requestedRedo) {
+        if (!validIds.has(targetId) || !nextStages[targetId]) {
+          throw new PolicyViolationError('invalid_redo_stage', `Unknown redo stage '${targetId}'`);
+        }
+        const target = nextStages[targetId]!;
+        nextStages[targetId] = {
+          ...target,
+          status: 'pending',
+          output: null,
+          errorCode: null,
+          errorMessage: null,
+          qualityGateResult: null,
+          finishedAt: null,
+        };
+      }
+      nextStages[stageId] = {
+        ...stage,
+        status: 'pending',
+        reworkCount: stage.reworkCount + 1,
+        approvalDecision: {
+          status: 'pending',
+          approverId: decision.approverId.trim(),
+          ...(decision.note ? { note: decision.note } : {}),
+          ...(decision.decisions ? { decisions: { ...decision.decisions } } : {}),
+          decidedAt: now,
+        },
+        finishedAt: null,
+      };
+      this.deps.stateStore.updateWorkflowRun(runId, {
+        status: 'running',
+        inputs: nextInputs,
+        stages: nextStages,
+      });
+      this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_stage_approval_redo', {
+        stageId,
+        approverId: decision.approverId.trim(),
+        redoStages: requestedRedo,
+        reworkCount: stage.reworkCount + 1,
+        ...(decision.inputOverrides ? { inputOverrideKeys: Object.keys(decision.inputOverrides) } : {}),
+        ...(decision.note ? { note: decision.note } : {}),
+      });
+      const opts = this.runOptionsByRunId.get(runId) ?? {};
+      this.launchWorkflowRun(runId, opts);
+      return this.deps.stateStore.getWorkflowRun(runId);
+    }
+
     nextStages[stageId] = {
       ...stage,
       status: 'pending',
@@ -1519,17 +1597,20 @@ export class WorkflowPlatformCoordinator {
         status: decision.status,
         approverId: decision.approverId.trim(),
         ...(decision.note ? { note: decision.note } : {}),
+        ...(decision.decisions ? { decisions: { ...decision.decisions } } : {}),
         decidedAt: now,
       },
     };
     this.deps.stateStore.updateWorkflowRun(runId, {
       status: 'running',
+      inputs: nextInputs,
       stages: nextStages,
     });
     this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_stage_approval_recorded', {
       stageId,
       status: decision.status,
       approverId: decision.approverId.trim(),
+      ...(decision.decisions ? { decisions: decision.decisions } : {}),
       ...(decision.note ? { note: decision.note } : {}),
     });
 
@@ -1945,11 +2026,15 @@ export class WorkflowPlatformCoordinator {
         return { nodeId: node.id, stageState };
       }
 
+      const mergedPureOutput =
+        node.kind === 'approval' && stageState.approvalDecision?.decisions
+          ? { ...(pureRes.output ?? {}), ...stageState.approvalDecision.decisions }
+          : (pureRes.output ?? null);
       stageState = {
         ...stageState,
         attempts: stageState.attempts + 1,
         status: pureRes.status,
-        output: pureRes.output ?? null,
+        output: mergedPureOutput,
         summary: pureRes.summary,
         errorCode: pureRes.status === 'failed' ? pureRes.reasonCode : null,
         errorMessage: pureRes.status === 'failed' ? pureRes.summary : null,

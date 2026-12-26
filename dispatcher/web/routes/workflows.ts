@@ -678,6 +678,15 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
           status: decisionStatus,
           approverId,
           ...(typeof body['note'] === 'string' ? { note: body['note'] } : {}),
+          ...(body['decisions'] && typeof body['decisions'] === 'object' && !Array.isArray(body['decisions'])
+            ? { decisions: body['decisions'] as Record<string, unknown> }
+            : {}),
+          ...(Array.isArray(body['redo_stages'])
+            ? { redoStages: body['redo_stages'].filter((x): x is string => typeof x === 'string') }
+            : {}),
+          ...(body['input_overrides'] && typeof body['input_overrides'] === 'object' && !Array.isArray(body['input_overrides'])
+            ? { inputOverrides: body['input_overrides'] as Record<string, unknown> }
+            : {}),
         },
         { tenantId },
       );

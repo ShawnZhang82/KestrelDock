@@ -357,6 +357,7 @@ export interface WorkflowStageExecutionStateRecord {
     status: 'approved' | 'rejected' | 'pending';
     approverId?: string;
     note?: string;
+    decisions?: Record<string, unknown>;
     decidedAt?: string;
   } | null;
   startedAt: string | null;

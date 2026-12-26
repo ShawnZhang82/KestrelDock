@@ -1326,7 +1326,7 @@ export class KestrelDockDispatcher {
   public approveWorkflowStage(
     runId: string,
     stageId: string,
-    decision: { status: 'approved' | 'rejected'; approverId: string; note?: string },
+    decision: Parameters<WorkflowPlatformCoordinator['approveWorkflowStage']>[2],
     options?: { tenantId?: string },
   ) {
     return this.workflowCoordinator.approveWorkflowStage(runId, stageId, decision, options);
