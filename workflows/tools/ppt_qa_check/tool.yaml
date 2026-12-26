@@ -1,0 +1,9 @@
+name: ppt_qa_check
+description: Deterministic PPTX structural & visual QA check (slide count, topic
+  alignment, embedded charts/diagrams ratio, speaker notes, rasterized non-blank
+  ink check, and slides_preview_grid.png contact sheet).
+runtime: python
+entry: run.py
+timeout_seconds: 120
+created_at: 2026-12-26T06:38:11.188Z
+updated_at: 2026-12-26T06:38:11.188Z

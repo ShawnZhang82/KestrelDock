@@ -28,7 +28,9 @@ function makeFullVideoCandidate(nodeId = 'hub-1') {
     'binary.pdftoppm.available',
     'binary.soffice.available',
     'tool.custom.validate_deck_spec.available',
+    'tool.custom.compile_deck_spec.available',
     'tool.custom.render_topic_deck.available',
+    'tool.custom.ppt_qa_check.available',
     'tool.custom.synth_topic_tts.available',
     'tool.custom.encode_topic_video.available',
     'tool.custom.media_qa_check.available',
@@ -93,7 +95,9 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
             },
           };
         }
+        if (node.id === 'compile_deck_spec') return { status: 'succeeded', output: { spec_path: '/tmp/deck_spec.json', slide_count: 4, charts_count: 2, diagrams_count: 2 } };
         if (node.id === 'render_topic_deck') return { status: 'succeeded', output: { pptx_artifact: '/tmp/deck.pptx' } };
+        if (node.id === 'ppt_qa_check') return { status: 'succeeded', output: { ok: true, checks: { has_visuals: true }, issues: [], slide_count: 4, visual_slides: 4, slides_preview_grid: '/tmp/grid.png', verificationResult: { accepted: true, decisionHash: 'c'.repeat(64), failedChecks: [] } } };
         return { status: 'succeeded', output: {} };
       },
     });
@@ -144,7 +148,9 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
               },
             };
           }
-          if (node.id === 'render_topic_deck') return { status: 'succeeded', output: { pptx_artifact: '/tmp/deck.pptx' } };
+          if (node.id === 'compile_deck_spec') return { status: 'succeeded', output: { spec_path: '/tmp/deck_spec.json', slide_count: 4, charts_count: 2, diagrams_count: 2 } };
+        if (node.id === 'render_topic_deck') return { status: 'succeeded', output: { pptx_artifact: '/tmp/deck.pptx' } };
+        if (node.id === 'ppt_qa_check') return { status: 'succeeded', output: { ok: true, checks: { has_visuals: true }, issues: [], slide_count: 4, visual_slides: 4, slides_preview_grid: '/tmp/grid.png', verificationResult: { accepted: true, decisionHash: 'c'.repeat(64), failedChecks: [] } } };
           if (node.id === 'synth_topic_tts') {
             voicesSeen.push(String(run.inputs['voice'] ?? ''));
             return { status: 'succeeded', output: { audio_dir: '/tmp/audio', subtitles_srt: '/tmp/sub.srt' } };
@@ -216,7 +222,9 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
         if (node.id === 'visual_blueprint') return { status: 'succeeded', output: { summary: 'Visual ok', sections: [{ title: 'V1', content: 'Light' }] } };
         if (node.id === 'validate_deck_spec') return { status: 'succeeded', output: { ok: true, checks: { no_placeholders: true }, issues: [], verificationResult: { accepted: true, decisionHash: 'a'.repeat(64) } } };
         if (node.id === 'review_content_quality') return { status: 'succeeded', output: { summary: '88/100 Pass', sections: [{ title: 'Score', content: '88/100' }] } };
+        if (node.id === 'compile_deck_spec') return { status: 'succeeded', output: { spec_path: '/tmp/deck_spec.json', slide_count: 4, charts_count: 2, diagrams_count: 2 } };
         if (node.id === 'render_topic_deck') return { status: 'succeeded', output: { pptx_artifact: '/tmp/deck.pptx' } };
+        if (node.id === 'ppt_qa_check') return { status: 'succeeded', output: { ok: true, checks: { has_visuals: true }, issues: [], slide_count: 4, visual_slides: 4, slides_preview_grid: '/tmp/grid.png', verificationResult: { accepted: true, decisionHash: 'c'.repeat(64), failedChecks: [] } } };
         if (node.id === 'synth_topic_tts') return { status: 'succeeded', output: { audio_dir: '/tmp/audio', subtitles_srt: '/tmp/sub.srt' } };
         if (node.id === 'encode_topic_video') return { status: 'succeeded', output: { softsub_mp4: '/tmp/soft.mp4', subtitles_srt: '/tmp/sub.srt' } };
         if (node.id === 'media_qa_check') return { status: 'succeeded', output: { ok: true, verificationResult: { accepted: true, decisionHash: 'b'.repeat(64), failedChecks: [] } } };

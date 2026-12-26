@@ -1,0 +1,9 @@
+name: compile_deck_spec
+description: Compile upstream research_outline, quant_data_verify, and
+  visual_blueprint into a run-specific deck_spec.json with charts and diagrams
+  (never falls back to stale workspace specs).
+runtime: python
+entry: run.py
+timeout_seconds: 60
+created_at: 2026-12-26T06:38:10.630Z
+updated_at: 2026-12-26T06:38:10.630Z

@@ -1,421 +1,828 @@
 {
-  "schemaVersion": 1,
-  "workflowId": "topic-to-narrated-video",
-  "name": "Topic-to-Narrated-Video 3-Gate Interactive Benchmark Pipeline",
-  "owner": "kestreldock",
-  "description": "Benchmark P16/P34 fleet-portable workflow with 3 human approval checkpoints (copy_approval -> ppt_approval -> video_review_approval), interactive voice/subtitle redo, optional post-review ASS/SRT hard-subtitle burn-in branch, deterministic spec & ffprobe QA, independent copy_editor review, and persisted quality_gate.",
-  "tags": ["benchmark", "reference", "video", "office", "quality-gated", "hitl", "3-gate", "multi-node"],
-  "inputSchema": {
-    "fields": {
-      "topic": {
-        "type": "string",
-        "required": true,
-        "description": "Core subject of the presentation and narrated video."
-      },
-      "source_brief": {
-        "type": "string",
-        "required": false,
-        "description": "Optional verified facts/source brief injected into research, data, visual, and review prompts so remote nodes with empty workspaces do not emit unresolved placeholders."
-      },
-      "audience": {
-        "type": "string",
-        "required": false,
-        "description": "Target audience level (e.g. beginner, intermediate, executive)."
-      },
-      "slide_count": {
-        "type": "number",
-        "required": false,
-        "description": "Target number of slides (recommended 8-16)."
-      },
-      "visual_style": {
-        "type": "string",
-        "required": false,
-        "description": "Theme key: apple-editorial-light or rapha-dark."
-      },
-      "voice": {
-        "type": "string",
-        "required": false,
-        "description": "Edge-TTS neural voice ID (e.g. zh-CN-YunxiNeural, zh-CN-XiaoxiaoNeural). Can be overridden at video_review_approval during redo."
-      },
-      "subtitle_style": {
-        "type": "string",
-        "required": false,
-        "description": "Optional subtitle wording/style note (can be overridden during redo)."
-      },
-      "burn_hardsub": {
-        "type": "boolean",
-        "required": false,
-        "description": "Default preference for burning hard subtitles; final decision is made at video_review_approval via decisions.burn_hardsub."
-      },
-      "spec_path": {
-        "type": "string",
-        "required": false,
-        "description": "Optional path to a pre-authored deck_spec.json on the render node."
-      }
-    }
-  },
-  "outputSchema": {
-    "fields": {
-      "pptx_deck": {
-        "type": "artifact_ref",
-        "required": true,
-        "description": "Approved 16:9 editable PowerPoint deck."
-      },
-      "softsub_mp4": {
-        "type": "artifact_ref",
-        "required": true,
-        "description": "1080p narrated MP4 with embedded soft subtitles."
-      },
-      "hardsub_mp4": {
-        "type": "artifact_ref",
-        "required": false,
-        "description": "Optional 1080p narrated MP4 with burned-in hard subtitles (generated only when reviewer selects burn_hardsub=true)."
-      },
-      "subtitles_srt": {
-        "type": "artifact_ref",
-        "required": true,
-        "description": "Synchronized SRT subtitle track."
-      }
-    }
-  },
-  "permissionRequirements": {
-    "maxTier": "execute",
-    "requiredDataPolicies": ["local_only", "cloud_allowed"],
-    "allowedTrustZones": ["private_lan", "public_cloud"]
-  },
   "compatibility": {
     "minKdkVersion": "0.9.9"
   },
-  "placement": {
-    "strategy": "per_stage",
-    "scope": "fleet_portable",
-    "roleReadinessPolicy": "auto"
+  "description": "P16/P34 fleet-portable workflow (v4.2) with run-specific deck_spec compilation (compile_deck_spec), deterministic PPT visual/structural QA gate (ppt_qa_check + ppt_qa_gate + slides_preview_grid.png), 3 human approval checkpoints (copy_approval -> ppt_approval -> video_review_approval), interactive voice/subtitle redo, and optional hard-subtitle burn-in.",
+  "edges": [
+    {
+      "from": "research_outline",
+      "to": "validate_deck_spec"
+    },
+    {
+      "from": "quant_data_verify",
+      "to": "validate_deck_spec"
+    },
+    {
+      "from": "visual_blueprint",
+      "to": "validate_deck_spec"
+    },
+    {
+      "from": "validate_deck_spec",
+      "to": "review_content_quality"
+    },
+    {
+      "from": "research_outline",
+      "to": "review_content_quality"
+    },
+    {
+      "from": "quant_data_verify",
+      "to": "review_content_quality"
+    },
+    {
+      "from": "visual_blueprint",
+      "to": "review_content_quality"
+    },
+    {
+      "from": "review_content_quality",
+      "to": "copy_approval"
+    },
+    {
+      "from": "validate_deck_spec",
+      "to": "copy_approval"
+    },
+    {
+      "from": "copy_approval",
+      "to": "compile_deck_spec"
+    },
+    {
+      "from": "research_outline",
+      "to": "compile_deck_spec"
+    },
+    {
+      "from": "quant_data_verify",
+      "to": "compile_deck_spec"
+    },
+    {
+      "from": "visual_blueprint",
+      "to": "compile_deck_spec"
+    },
+    {
+      "from": "compile_deck_spec",
+      "to": "render_topic_deck"
+    },
+    {
+      "from": "render_topic_deck",
+      "to": "ppt_qa_check"
+    },
+    {
+      "from": "compile_deck_spec",
+      "to": "ppt_qa_check"
+    },
+    {
+      "from": "ppt_qa_check",
+      "to": "ppt_qa_gate"
+    },
+    {
+      "from": "ppt_qa_gate",
+      "to": "ppt_approval"
+    },
+    {
+      "from": "render_topic_deck",
+      "to": "ppt_approval"
+    },
+    {
+      "from": "ppt_qa_check",
+      "to": "ppt_approval"
+    },
+    {
+      "from": "ppt_approval",
+      "to": "synth_topic_tts"
+    },
+    {
+      "from": "compile_deck_spec",
+      "to": "synth_topic_tts"
+    },
+    {
+      "from": "render_topic_deck",
+      "to": "encode_topic_video"
+    },
+    {
+      "from": "synth_topic_tts",
+      "to": "encode_topic_video"
+    },
+    {
+      "from": "encode_topic_video",
+      "to": "media_qa_check"
+    },
+    {
+      "from": "render_topic_deck",
+      "to": "media_qa_check"
+    },
+    {
+      "from": "media_qa_check",
+      "to": "final_qa_gate"
+    },
+    {
+      "from": "final_qa_gate",
+      "to": "video_review_approval"
+    },
+    {
+      "condition": "$node.video_review_approval.burn_hardsub == true",
+      "from": "video_review_approval",
+      "to": "burn_final_hardsub"
+    },
+    {
+      "from": "encode_topic_video",
+      "to": "burn_final_hardsub"
+    },
+    {
+      "from": "video_review_approval",
+      "to": "deliverables_artifact"
+    },
+    {
+      "from": "encode_topic_video",
+      "to": "deliverables_artifact"
+    },
+    {
+      "from": "render_topic_deck",
+      "to": "deliverables_artifact"
+    }
+  ],
+  "failurePolicy": "stop",
+  "inputSchema": {
+    "fields": {
+      "audience": {
+        "description": "Target audience level (e.g. beginner, intermediate, executive).",
+        "required": false,
+        "type": "string"
+      },
+      "burn_hardsub": {
+        "description": "Default preference for burning hard subtitles; final decision is made at video_review_approval via decisions.burn_hardsub.",
+        "required": false,
+        "type": "boolean"
+      },
+      "slide_count": {
+        "description": "Target number of slides (recommended 4-12).",
+        "required": false,
+        "type": "number"
+      },
+      "source_brief": {
+        "description": "Optional verified facts/source brief injected into research, data, visual, and review prompts so remote nodes with empty workspaces do not emit unresolved placeholders.",
+        "required": false,
+        "type": "string"
+      },
+      "spec_path": {
+        "description": "Optional path to a pre-authored deck_spec.json on the render node.",
+        "required": false,
+        "type": "string"
+      },
+      "subtitle_style": {
+        "description": "Optional subtitle wording/style note (can be overridden during redo).",
+        "required": false,
+        "type": "string"
+      },
+      "topic": {
+        "description": "Core subject of the presentation and narrated video.",
+        "required": true,
+        "type": "string"
+      },
+      "visual_style": {
+        "description": "Theme key: apple-editorial-light or rapha-dark.",
+        "required": false,
+        "type": "string"
+      },
+      "voice": {
+        "description": "Edge-TTS neural voice ID (e.g. zh-CN-YunxiNeural, zh-CN-XiaoxiaoNeural). Can be overridden at video_review_approval during redo.",
+        "required": false,
+        "type": "string"
+      }
+    }
   },
   "maxParallel": 4,
-  "failurePolicy": "stop",
+  "name": "Topic-to-Narrated-Video 3-Gate Visual-QA Pipeline",
   "nodes": [
     {
-      "id": "research_outline",
-      "kind": "agent",
-      "roleId": "copywriting/drafter",
+      "acceptDegradedFulfillment": false,
+      "dependsOn": [],
       "description": "Research topic and author slide outline plus per-slide spoken narration scripts.",
-      "dependsOn": [],
-      "timeoutSeconds": 300,
-      "maxTurns": 8,
-      "requiredPermissionTier": "write",
-      "acceptDegradedFulfillment": false,
+      "id": "research_outline",
       "inputMappings": {
-        "topic": "$input.topic",
-        "source_brief": "$input.source_brief",
         "audience": "$input.audience",
-        "slide_count": "$input.slide_count"
-      },
-      "outputFields": ["summary", "sections"],
-      "taskPrompt": "Research {{inputs.topic}} for {{inputs.audience}} audience and produce a {{inputs.slide_count}}-slide structured deck specification and natural spoken Chinese narration script for each slide. Ground all product facts, architecture details, and metrics strictly in the provided source brief (if non-empty) and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}"
-    },
-    {
-      "id": "quant_data_verify",
-      "kind": "agent",
-      "roleId": "data-analysis/analyst",
-      "description": "Compile and verify quantitative JSON chart datasets supporting the topic.",
-      "dependsOn": [],
-      "timeoutSeconds": 300,
-      "maxTurns": 8,
-      "requiredPermissionTier": "write",
-      "acceptDegradedFulfillment": false,
-      "inputMappings": {
-        "topic": "$input.topic",
+        "slide_count": "$input.slide_count",
         "source_brief": "$input.source_brief",
-        "slide_count": "$input.slide_count"
+        "topic": "$input.topic"
       },
-      "outputFields": ["summary", "sections"],
-      "taskPrompt": "Compile accurate, self-consistent JSON chart datasets (bar, hbar, line, or stacked) supporting {{inputs.topic}} ({{inputs.slide_count}} slides). Base every number strictly on the provided source brief (if non-empty), note qualitative comparisons explicitly when numerical benchmarks are absent, and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}"
+      "kind": "agent",
+      "maxTurns": 8,
+      "outputFields": [
+        "summary",
+        "sections"
+      ],
+      "requiredPermissionTier": "write",
+      "roleId": "copywriting/drafter",
+      "taskPrompt": "Research {{inputs.topic}} for {{inputs.audience}} audience and produce a {{inputs.slide_count}}-slide structured deck specification and natural spoken Chinese narration script for each slide. Ground all product facts, architecture details, and metrics strictly in the provided source brief (if non-empty) and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}",
+      "timeoutSeconds": 300
     },
     {
-      "id": "visual_blueprint",
-      "kind": "agent",
-      "roleId": "office/slide_designer",
-      "description": "Define editorial visual hierarchy, color theme, and per-slide layout blueprint.",
-      "dependsOn": [],
-      "timeoutSeconds": 300,
-      "maxTurns": 6,
-      "requiredPermissionTier": "write",
       "acceptDegradedFulfillment": false,
+      "dependsOn": [],
+      "description": "Compile and verify quantitative JSON chart datasets supporting the topic.",
+      "id": "quant_data_verify",
       "inputMappings": {
-        "topic": "$input.topic",
+        "slide_count": "$input.slide_count",
+        "source_brief": "$input.source_brief",
+        "topic": "$input.topic"
+      },
+      "kind": "agent",
+      "maxTurns": 8,
+      "outputFields": [
+        "summary",
+        "sections"
+      ],
+      "requiredPermissionTier": "write",
+      "roleId": "data-analysis/analyst",
+      "taskPrompt": "Compile accurate, self-consistent JSON chart datasets (bar, hbar, line, or stacked) supporting {{inputs.topic}} ({{inputs.slide_count}} slides). Base every number strictly on the provided source brief (if non-empty), note qualitative comparisons explicitly when numerical benchmarks are absent, and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}",
+      "timeoutSeconds": 300
+    },
+    {
+      "acceptDegradedFulfillment": false,
+      "dependsOn": [],
+      "description": "Define editorial visual hierarchy, color theme, and per-slide layout blueprint.",
+      "id": "visual_blueprint",
+      "inputMappings": {
+        "slide_count": "$input.slide_count",
         "source_brief": "$input.source_brief",
         "style": "$input.visual_style",
-        "slide_count": "$input.slide_count"
+        "topic": "$input.topic"
       },
-      "outputFields": ["summary", "sections"],
-      "taskPrompt": "Design an editorial layout blueprint ({{inputs.visual_style}}) for {{inputs.slide_count}} slides on {{inputs.topic}}, balancing charts, hero metrics, and whitespace. Use the provided source brief (if non-empty) for slide headings and focal content, and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}"
-    },
-    {
-      "id": "validate_deck_spec",
-      "kind": "worker_tool",
-      "description": "Deterministic pre-review check verifying research/data/visual outputs and absence of placeholders.",
-      "dependsOn": ["research_outline", "quant_data_verify", "visual_blueprint"],
-      "timeoutSeconds": 60,
-      "requiredPermissionTier": "execute",
-      "toolName": "custom_tool_run",
-      "toolArgs": { "name": "validate_deck_spec" },
-      "runtimeDependencies": {
-        "schemaVersion": 1,
-        "customTools": [{ "name": "validate_deck_spec", "runtime": "python" }]
-      },
-      "inputMappings": {
-        "research_summary": "$node.research_outline.summary",
-        "research_sections": "$node.research_outline.sections",
-        "data_summary": "$node.quant_data_verify.summary",
-        "data_sections": "$node.quant_data_verify.sections",
-        "design_summary": "$node.visual_blueprint.summary",
-        "design_sections": "$node.visual_blueprint.sections",
-        "spec_path": "$input.spec_path"
-      },
-      "outputFields": ["ok", "checks", "issues", "verificationResult"]
-    },
-    {
-      "id": "review_content_quality",
       "kind": "agent",
-      "roleId": "copywriting/copy_editor",
-      "description": "Independent copy_editor review scoring narrative coherence, factual consistency, spoken fluency, and audience fit.",
-      "dependsOn": ["validate_deck_spec", "research_outline", "quant_data_verify", "visual_blueprint"],
-      "timeoutSeconds": 180,
-      "maxTurns": 4,
-      "requiredPermissionTier": "read",
-      "acceptDegradedFulfillment": false,
-      "inputMappings": {
-        "topic": "$input.topic",
-        "source_brief": "$input.source_brief",
-        "audience": "$input.audience",
-        "validation_ok": "$node.validate_deck_spec.ok",
-        "validation_issues": "$node.validate_deck_spec.issues",
-        "research_summary": "$node.research_outline.summary",
-        "research_sections": "$node.research_outline.sections",
-        "data_summary": "$node.quant_data_verify.summary",
-        "data_sections": "$node.quant_data_verify.sections",
-        "design_summary": "$node.visual_blueprint.summary",
-        "design_sections": "$node.visual_blueprint.sections"
-      },
-      "outputFields": ["summary", "sections"],
-      "taskPrompt": "Independently review the deck outline, narration scripts, quantitative datasets, visual blueprint, and deterministic validation result for {{inputs.topic}} (audience: {{inputs.audience}}). Check factual consistency against the source brief, narrative coherence, spoken fluency, and audience fit. Include an explicit score (0-100), pass/revise recommendation, and concrete edit notes in your summary and sections.\n\nSource brief:\n{{inputs.source_brief}}"
+      "maxTurns": 6,
+      "outputFields": [
+        "summary",
+        "sections"
+      ],
+      "requiredPermissionTier": "write",
+      "roleId": "office/slide_designer",
+      "taskPrompt": "Design an editorial layout blueprint ({{inputs.visual_style}}) for {{inputs.slide_count}} slides on {{inputs.topic}}, balancing charts, hero metrics, and whitespace. Use the provided source brief (if non-empty) for slide headings and focal content, and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}",
+      "timeoutSeconds": 300
     },
     {
-      "id": "copy_approval",
-      "kind": "approval",
-      "description": "Human Approval #1 (Copywriting): review outline, narration scripts, data, validation result, and editor review before building PPTX.",
-      "dependsOn": ["review_content_quality", "validate_deck_spec"],
-      "approverPolicy": "operator_copy_review",
+      "dependsOn": [
+        "research_outline",
+        "quant_data_verify",
+        "visual_blueprint"
+      ],
+      "description": "Deterministic pre-review check verifying research/data/visual outputs and absence of placeholders.",
+      "id": "validate_deck_spec",
       "inputMappings": {
-        "review_summary": "$node.review_content_quality.summary",
-        "review_sections": "$node.review_content_quality.sections",
-        "validation_ok": "$node.validate_deck_spec.ok",
-        "validation_issues": "$node.validate_deck_spec.issues"
-      }
-    },
-    {
-      "id": "render_topic_deck",
-      "kind": "worker_tool",
-      "description": "Render 300-DPI charts and assemble a 16:9 editorial PPTX from approved copy.",
-      "dependsOn": ["copy_approval", "research_outline", "quant_data_verify", "visual_blueprint"],
-      "timeoutSeconds": 180,
-      "requiredPermissionTier": "execute",
-      "toolName": "custom_tool_run",
-      "toolArgs": { "name": "render_topic_deck" },
-      "runtimeDependencies": {
-        "schemaVersion": 1,
-        "customTools": [{ "name": "render_topic_deck", "runtime": "python" }],
-        "fonts": [{ "family": "Noto Sans CJK SC", "fallbackFamilies": ["PingFang SC", "Microsoft YaHei"] }]
-      },
-      "inputMappings": {
-        "research_summary": "$node.research_outline.summary",
-        "research_sections": "$node.research_outline.sections",
-        "data_summary": "$node.quant_data_verify.summary",
         "data_sections": "$node.quant_data_verify.sections",
-        "design_summary": "$node.visual_blueprint.summary",
+        "data_summary": "$node.quant_data_verify.summary",
         "design_sections": "$node.visual_blueprint.sections",
-        "spec_path": "$input.spec_path"
-      },
-      "outputFields": ["pptx_artifact"]
-    },
-    {
-      "id": "ppt_approval",
-      "kind": "approval",
-      "description": "Human Approval #2 (PPT): review rendered PPTX layout, charts, and typography BEFORE synthesizing TTS voiceovers.",
-      "dependsOn": ["render_topic_deck"],
-      "approverPolicy": "operator_ppt_review",
-      "inputMappings": {
-        "pptx_artifact": "$node.render_topic_deck.pptx_artifact"
-      }
-    },
-    {
-      "id": "synth_topic_tts",
-      "kind": "worker_tool",
-      "description": "Concurrently synthesize per-slide neural voiceover MP3s and subtitle timestamps via edge-tts after PPT approval.",
-      "dependsOn": ["ppt_approval", "research_outline"],
-      "timeoutSeconds": 180,
-      "requiredPermissionTier": "execute",
-      "toolName": "custom_tool_run",
-      "toolArgs": { "name": "synth_topic_tts" },
-      "runtimeDependencies": {
-        "schemaVersion": 1,
-        "customTools": [{ "name": "synth_topic_tts", "runtime": "python" }],
-        "networkEgress": [{ "host": "speech.platform.bing.com", "port": 443, "required": true, "reason": "Edge-TTS neural voice synthesis" }]
-      },
-      "inputMappings": {
-        "research_summary": "$node.research_outline.summary",
+        "design_summary": "$node.visual_blueprint.summary",
         "research_sections": "$node.research_outline.sections",
-        "voice": "$input.voice",
-        "subtitle_style": "$input.subtitle_style",
+        "research_summary": "$node.research_outline.summary",
         "spec_path": "$input.spec_path"
       },
-      "outputFields": ["audio_dir", "subtitles_srt"]
+      "kind": "worker_tool",
+      "outputFields": [
+        "ok",
+        "checks",
+        "issues",
+        "verificationResult"
+      ],
+      "requiredPermissionTier": "execute",
+      "runtimeDependencies": {
+        "customTools": [
+          {
+            "name": "validate_deck_spec",
+            "runtime": "python"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "timeoutSeconds": 60,
+      "toolArgs": {
+        "name": "validate_deck_spec"
+      },
+      "toolName": "custom_tool_run"
     },
     {
-      "id": "encode_topic_video",
-      "kind": "worker_tool",
-      "description": "Rasterize approved PPTX to 1080p PNGs and encode preview MP4 with soft SRT subtitles (hard-sub burn-in deferred until video_review_approval).",
-      "dependsOn": ["render_topic_deck", "synth_topic_tts"],
-      "timeoutSeconds": 600,
-      "requiredPermissionTier": "execute",
-      "toolName": "custom_tool_run",
-      "toolArgs": { "name": "encode_topic_video", "args": { "burn_hardsub": false } },
-      "runtimeDependencies": {
-        "schemaVersion": 1,
-        "customTools": [{ "name": "encode_topic_video", "runtime": "python" }],
-        "binaries": [{ "name": "ffmpeg" }, { "name": "ffprobe" }, { "name": "soffice" }, { "name": "pdftoppm" }],
-        "fonts": [{ "family": "Noto Sans CJK SC", "fallbackFamilies": ["PingFang SC", "Microsoft YaHei"] }]
+      "acceptDegradedFulfillment": false,
+      "dependsOn": [
+        "validate_deck_spec",
+        "research_outline",
+        "quant_data_verify",
+        "visual_blueprint"
+      ],
+      "description": "Independent copy_editor review scoring narrative coherence, factual consistency, spoken fluency, and audience fit.",
+      "id": "review_content_quality",
+      "inputMappings": {
+        "audience": "$input.audience",
+        "data_sections": "$node.quant_data_verify.sections",
+        "data_summary": "$node.quant_data_verify.summary",
+        "design_sections": "$node.visual_blueprint.sections",
+        "design_summary": "$node.visual_blueprint.summary",
+        "research_sections": "$node.research_outline.sections",
+        "research_summary": "$node.research_outline.summary",
+        "source_brief": "$input.source_brief",
+        "topic": "$input.topic",
+        "validation_issues": "$node.validate_deck_spec.issues",
+        "validation_ok": "$node.validate_deck_spec.ok"
       },
+      "kind": "agent",
+      "maxTurns": 4,
+      "outputFields": [
+        "summary",
+        "sections"
+      ],
+      "requiredPermissionTier": "read",
+      "roleId": "copywriting/copy_editor",
+      "taskPrompt": "Independently review the deck outline, narration scripts, quantitative datasets, visual blueprint, and deterministic validation result for {{inputs.topic}} (audience: {{inputs.audience}}). Check factual consistency against the source brief, narrative coherence, spoken fluency, and audience fit. Include an explicit score (0-100), pass/revise recommendation, and concrete edit notes in your summary and sections.\n\nSource brief:\n{{inputs.source_brief}}",
+      "timeoutSeconds": 180
+    },
+    {
+      "approverPolicy": "operator_copy_review",
+      "dependsOn": [
+        "review_content_quality",
+        "validate_deck_spec"
+      ],
+      "description": "Human Approval #1 (Copywriting): review outline, narration scripts, data, validation result, and editor review before building PPTX.",
+      "id": "copy_approval",
+      "inputMappings": {
+        "review_sections": "$node.review_content_quality.sections",
+        "review_summary": "$node.review_content_quality.summary",
+        "validation_issues": "$node.validate_deck_spec.issues",
+        "validation_ok": "$node.validate_deck_spec.ok"
+      },
+      "kind": "approval"
+    },
+    {
+      "dependsOn": [
+        "copy_approval",
+        "research_outline",
+        "quant_data_verify",
+        "visual_blueprint"
+      ],
+      "description": "Compile approved upstream outline, narration, and JSON chart datasets into a run-specific deck_spec.json (no stale workspace fallback).",
+      "id": "compile_deck_spec",
+      "inputMappings": {
+        "data_sections": "$node.quant_data_verify.sections",
+        "design_sections": "$node.visual_blueprint.sections",
+        "research_sections": "$node.research_outline.sections",
+        "spec_path": "$input.spec_path",
+        "topic": "$input.topic",
+        "visual_style": "$input.visual_style"
+      },
+      "kind": "worker_tool",
+      "outputFields": [
+        "spec_path",
+        "slide_count",
+        "charts_count",
+        "diagrams_count"
+      ],
+      "requiredPermissionTier": "execute",
+      "runtimeDependencies": {
+        "customTools": [
+          {
+            "name": "compile_deck_spec",
+            "runtime": "python"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "timeoutSeconds": 60,
+      "toolArgs": {
+        "name": "compile_deck_spec"
+      },
+      "toolName": "custom_tool_run"
+    },
+    {
+      "dependsOn": [
+        "compile_deck_spec"
+      ],
+      "description": "Render 300-DPI charts/diagrams and assemble a 16:9 editorial PPTX from the compiled run-specific deck_spec.json.",
+      "id": "render_topic_deck",
+      "inputMappings": {
+        "spec_path": "$node.compile_deck_spec.spec_path"
+      },
+      "kind": "worker_tool",
+      "outputFields": [
+        "pptx_artifact"
+      ],
+      "requiredPermissionTier": "execute",
+      "runtimeDependencies": {
+        "customTools": [
+          {
+            "name": "render_topic_deck",
+            "runtime": "python"
+          }
+        ],
+        "fonts": [
+          {
+            "fallbackFamilies": [
+              "PingFang SC",
+              "Microsoft YaHei"
+            ],
+            "family": "Noto Sans CJK SC"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "timeoutSeconds": 180,
+      "toolArgs": {
+        "name": "render_topic_deck"
+      },
+      "toolName": "custom_tool_run"
+    },
+    {
+      "dependsOn": [
+        "render_topic_deck",
+        "compile_deck_spec"
+      ],
+      "description": "Deterministic PPTX structural & visual QA: verifies slide count, topic alignment, embedded charts/diagrams density, speaker notes, rasterized non-blank ink check, and generates slides_preview_grid.png.",
+      "id": "ppt_qa_check",
+      "inputMappings": {
+        "expected_slide_count": "$node.compile_deck_spec.slide_count",
+        "expected_topic": "$input.topic",
+        "pptx_artifact": "$node.render_topic_deck.pptx_artifact"
+      },
+      "kind": "worker_tool",
+      "outputFields": [
+        "ok",
+        "checks",
+        "issues",
+        "slide_count",
+        "visual_slides",
+        "slides_preview_grid",
+        "verificationResult"
+      ],
+      "requiredPermissionTier": "execute",
+      "runtimeDependencies": {
+        "binaries": [
+          {
+            "name": "soffice"
+          },
+          {
+            "name": "pdftoppm"
+          }
+        ],
+        "customTools": [
+          {
+            "name": "ppt_qa_check",
+            "runtime": "python"
+          }
+        ],
+        "fonts": [
+          {
+            "fallbackFamilies": [
+              "PingFang SC",
+              "Microsoft YaHei"
+            ],
+            "family": "Noto Sans CJK SC"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "timeoutSeconds": 120,
+      "toolArgs": {
+        "name": "ppt_qa_check"
+      },
+      "toolName": "custom_tool_run"
+    },
+    {
+      "dependsOn": [
+        "ppt_qa_check"
+      ],
+      "description": "Persisted PPT visual & structural QA gate blocking text-only or stale-spec decks before human PPT approval.",
+      "id": "ppt_qa_gate",
+      "inputMappings": {
+        "verificationResult": "$node.ppt_qa_check.verificationResult"
+      },
+      "kind": "quality_gate",
+      "qualityGatePolicy": {
+        "escalateOnReworkExhausted": true,
+        "gateId": "topic_video_ppt_qa",
+        "impactFlags": [],
+        "maxReworkIterations": 1,
+        "requireContentQuality": false,
+        "requireHumanApproval": false,
+        "requireTechnicalValidity": true
+      },
+      "qualityGateValidatorIds": [
+        "ppt_qa_check"
+      ],
+      "requiredPermissionTier": "read"
+    },
+    {
+      "approverPolicy": "operator_ppt_review",
+      "dependsOn": [
+        "ppt_qa_gate",
+        "render_topic_deck",
+        "ppt_qa_check"
+      ],
+      "description": "Human Approval #2 (PPT): review rendered PPTX layout, charts, diagrams, and slides_preview_grid.png BEFORE synthesizing TTS voiceovers.",
+      "id": "ppt_approval",
+      "inputMappings": {
+        "ppt_qa_issues": "$node.ppt_qa_check.issues",
+        "ppt_qa_ok": "$node.ppt_qa_check.ok",
+        "pptx_artifact": "$node.render_topic_deck.pptx_artifact",
+        "slides_preview_grid": "$node.ppt_qa_check.slides_preview_grid"
+      },
+      "kind": "approval"
+    },
+    {
+      "dependsOn": [
+        "ppt_approval",
+        "compile_deck_spec"
+      ],
+      "description": "Concurrently synthesize per-slide neural voiceover MP3s and subtitle timestamps via edge-tts from compiled deck_spec.json after PPT approval.",
+      "id": "synth_topic_tts",
+      "inputMappings": {
+        "spec_path": "$node.compile_deck_spec.spec_path",
+        "subtitle_style": "$input.subtitle_style",
+        "voice": "$input.voice"
+      },
+      "kind": "worker_tool",
+      "outputFields": [
+        "audio_dir",
+        "subtitles_srt"
+      ],
+      "requiredPermissionTier": "execute",
+      "runtimeDependencies": {
+        "customTools": [
+          {
+            "name": "synth_topic_tts",
+            "runtime": "python"
+          }
+        ],
+        "networkEgress": [
+          {
+            "host": "speech.platform.bing.com",
+            "port": 443,
+            "reason": "Edge-TTS neural voice synthesis",
+            "required": true
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "timeoutSeconds": 180,
+      "toolArgs": {
+        "name": "synth_topic_tts"
+      },
+      "toolName": "custom_tool_run"
+    },
+    {
       "capabilityRequirements": {
-        "schemaVersion": 1,
         "hardRequirements": [],
+        "schemaVersion": 1,
         "softPreferences": [
           {
             "key": "cpu.logical_cores",
+            "minimumEvidenceState": "declared",
             "operator": "greater_than_or_equal",
-            "value": 4,
             "unit": "cores",
-            "weight": 80,
-            "minimumEvidenceState": "declared"
+            "value": 4,
+            "weight": 80
           }
         ]
       },
+      "dependsOn": [
+        "render_topic_deck",
+        "synth_topic_tts"
+      ],
+      "description": "Rasterize approved PPTX to 1080p PNGs and encode preview MP4 with soft SRT subtitles (hard-sub burn-in deferred until video_review_approval).",
+      "id": "encode_topic_video",
       "inputMappings": {
-        "pptx_artifact": "$node.render_topic_deck.pptx_artifact",
-        "audio_dir": "$node.synth_topic_tts.audio_dir"
-      },
-      "outputFields": ["softsub_mp4", "subtitles_srt"]
-    },
-    {
-      "id": "media_qa_check",
-      "kind": "worker_tool",
-      "description": "Deterministic post-encode technical QA via ffprobe (1920x1080, A/V streams, sync <= 1.5s, SRT validity).",
-      "dependsOn": ["encode_topic_video", "render_topic_deck"],
-      "timeoutSeconds": 60,
-      "requiredPermissionTier": "execute",
-      "toolName": "custom_tool_run",
-      "toolArgs": { "name": "media_qa_check" },
-      "runtimeDependencies": {
-        "schemaVersion": 1,
-        "customTools": [{ "name": "media_qa_check", "runtime": "python" }],
-        "binaries": [{ "name": "ffprobe" }]
-      },
-      "inputMappings": {
-        "softsub_mp4": "$node.encode_topic_video.softsub_mp4",
-        "subtitles_srt": "$node.encode_topic_video.subtitles_srt",
+        "audio_dir": "$node.synth_topic_tts.audio_dir",
         "pptx_artifact": "$node.render_topic_deck.pptx_artifact"
       },
-      "outputFields": ["ok", "checks", "issues", "verificationResult"]
+      "kind": "worker_tool",
+      "outputFields": [
+        "softsub_mp4",
+        "subtitles_srt"
+      ],
+      "requiredPermissionTier": "execute",
+      "runtimeDependencies": {
+        "binaries": [
+          {
+            "name": "ffmpeg"
+          },
+          {
+            "name": "ffprobe"
+          },
+          {
+            "name": "soffice"
+          },
+          {
+            "name": "pdftoppm"
+          }
+        ],
+        "customTools": [
+          {
+            "name": "encode_topic_video",
+            "runtime": "python"
+          }
+        ],
+        "fonts": [
+          {
+            "fallbackFamilies": [
+              "PingFang SC",
+              "Microsoft YaHei"
+            ],
+            "family": "Noto Sans CJK SC"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "timeoutSeconds": 600,
+      "toolArgs": {
+        "args": {
+          "burn_hardsub": false
+        },
+        "name": "encode_topic_video"
+      },
+      "toolName": "custom_tool_run"
     },
     {
-      "id": "final_qa_gate",
-      "kind": "quality_gate",
-      "description": "Persisted technical QA gate (max 1 bounded rework) before human video review; semantic copy quality is reviewed at copy_approval.",
-      "dependsOn": ["media_qa_check"],
-      "requiredPermissionTier": "read",
-      "qualityGateValidatorIds": ["media_qa_check"],
-      "qualityGatePolicy": {
-        "gateId": "topic_video_final_qa",
-        "requireTechnicalValidity": true,
-        "requireContentQuality": false,
-        "impactFlags": [],
-        "requireHumanApproval": false,
-        "maxReworkIterations": 1,
-        "escalateOnReworkExhausted": true
+      "dependsOn": [
+        "encode_topic_video",
+        "render_topic_deck"
+      ],
+      "description": "Deterministic post-encode technical QA via ffprobe (1920x1080, A/V streams, sync <= 1.5s, SRT validity).",
+      "id": "media_qa_check",
+      "inputMappings": {
+        "pptx_artifact": "$node.render_topic_deck.pptx_artifact",
+        "softsub_mp4": "$node.encode_topic_video.softsub_mp4",
+        "subtitles_srt": "$node.encode_topic_video.subtitles_srt"
       },
+      "kind": "worker_tool",
+      "outputFields": [
+        "ok",
+        "checks",
+        "issues",
+        "verificationResult"
+      ],
+      "requiredPermissionTier": "execute",
+      "runtimeDependencies": {
+        "binaries": [
+          {
+            "name": "ffprobe"
+          }
+        ],
+        "customTools": [
+          {
+            "name": "media_qa_check",
+            "runtime": "python"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "timeoutSeconds": 60,
+      "toolArgs": {
+        "name": "media_qa_check"
+      },
+      "toolName": "custom_tool_run"
+    },
+    {
+      "dependsOn": [
+        "media_qa_check"
+      ],
+      "description": "Persisted technical QA gate (max 1 bounded rework) before human video review; semantic copy quality is reviewed at copy_approval.",
+      "id": "final_qa_gate",
       "inputMappings": {
         "verificationResult": "$node.media_qa_check.verificationResult"
-      }
-    },
-    {
-      "id": "video_review_approval",
-      "kind": "approval",
-      "description": "Human Approval #3 (Video Review): inspect soft-sub preview MP4. Choose redoStages=['synth_topic_tts','encode_topic_video','media_qa_check','final_qa_gate'] with inputOverrides={voice,subtitle_style} to adjust voice/subtitles; approve with decisions={burn_hardsub:true|false} to decide hard-sub burn-in.",
-      "dependsOn": ["final_qa_gate"],
-      "approverPolicy": "operator_video_review"
-    },
-    {
-      "id": "burn_final_hardsub",
-      "kind": "worker_tool",
-      "description": "Optional post-approval ffmpeg pass burning subtitles permanently onto the 1080p MP4 (runs only when video_review_approval sets decisions.burn_hardsub=true).",
-      "dependsOn": ["video_review_approval", "encode_topic_video"],
-      "timeoutSeconds": 300,
-      "requiredPermissionTier": "execute",
-      "toolName": "custom_tool_run",
-      "toolArgs": { "name": "burn_topic_hardsub" },
-      "runtimeDependencies": {
-        "schemaVersion": 1,
-        "customTools": [{ "name": "burn_topic_hardsub", "runtime": "python" }],
-        "binaries": [{ "name": "ffmpeg" }],
-        "fonts": [{ "family": "Noto Sans CJK SC", "fallbackFamilies": ["PingFang SC", "Microsoft YaHei"] }]
       },
+      "kind": "quality_gate",
+      "qualityGatePolicy": {
+        "escalateOnReworkExhausted": true,
+        "gateId": "topic_video_final_qa",
+        "impactFlags": [],
+        "maxReworkIterations": 1,
+        "requireContentQuality": false,
+        "requireHumanApproval": false,
+        "requireTechnicalValidity": true
+      },
+      "qualityGateValidatorIds": [
+        "media_qa_check"
+      ],
+      "requiredPermissionTier": "read"
+    },
+    {
+      "approverPolicy": "operator_video_review",
+      "dependsOn": [
+        "final_qa_gate"
+      ],
+      "description": "Human Approval #3 (Video Review): inspect soft-sub preview MP4. Choose redoStages=['synth_topic_tts','encode_topic_video','media_qa_check','final_qa_gate'] with inputOverrides={voice,subtitle_style} to adjust voice/subtitles; approve with decisions={burn_hardsub:true|false} to decide hard-sub burn-in.",
+      "id": "video_review_approval",
+      "kind": "approval"
+    },
+    {
+      "dependsOn": [
+        "video_review_approval",
+        "encode_topic_video"
+      ],
+      "description": "Optional post-approval ffmpeg pass burning subtitles permanently onto the 1080p MP4 (runs only when video_review_approval sets decisions.burn_hardsub=true).",
+      "id": "burn_final_hardsub",
       "inputMappings": {
         "softsub_mp4": "$node.encode_topic_video.softsub_mp4",
         "subtitles_srt": "$node.encode_topic_video.subtitles_srt"
       },
-      "outputFields": ["hardsub_mp4"]
+      "kind": "worker_tool",
+      "outputFields": [
+        "hardsub_mp4"
+      ],
+      "requiredPermissionTier": "execute",
+      "runtimeDependencies": {
+        "binaries": [
+          {
+            "name": "ffmpeg"
+          }
+        ],
+        "customTools": [
+          {
+            "name": "burn_topic_hardsub",
+            "runtime": "python"
+          }
+        ],
+        "fonts": [
+          {
+            "fallbackFamilies": [
+              "PingFang SC",
+              "Microsoft YaHei"
+            ],
+            "family": "Noto Sans CJK SC"
+          }
+        ],
+        "schemaVersion": 1
+      },
+      "timeoutSeconds": 300,
+      "toolArgs": {
+        "name": "burn_topic_hardsub"
+      },
+      "toolName": "custom_tool_run"
     },
     {
-      "id": "deliverables_artifact",
-      "kind": "artifact",
       "artifactName": "topic_narrated_video_bundle",
+      "dependsOn": [
+        "video_review_approval",
+        "encode_topic_video",
+        "render_topic_deck"
+      ],
       "description": "Register approved PPTX, softsub MP4, SRT subtitles, and approval/QA lineage (hardsub MP4 registered automatically by burn_final_hardsub when executed).",
-      "dependsOn": ["video_review_approval", "encode_topic_video", "render_topic_deck"],
+      "id": "deliverables_artifact",
       "inputMappings": {
         "pptx": "$node.render_topic_deck.pptx_artifact",
         "softsub_mp4": "$node.encode_topic_video.softsub_mp4",
         "srt": "$node.encode_topic_video.subtitles_srt"
       },
-      "outputFields": ["bundle_ref"]
+      "kind": "artifact",
+      "outputFields": [
+        "bundle_ref"
+      ]
     }
   ],
-  "edges": [
-    { "from": "research_outline", "to": "validate_deck_spec" },
-    { "from": "quant_data_verify", "to": "validate_deck_spec" },
-    { "from": "visual_blueprint", "to": "validate_deck_spec" },
-    { "from": "validate_deck_spec", "to": "review_content_quality" },
-    { "from": "research_outline", "to": "review_content_quality" },
-    { "from": "quant_data_verify", "to": "review_content_quality" },
-    { "from": "visual_blueprint", "to": "review_content_quality" },
-    { "from": "review_content_quality", "to": "copy_approval" },
-    { "from": "validate_deck_spec", "to": "copy_approval" },
-    { "from": "copy_approval", "to": "render_topic_deck" },
-    { "from": "research_outline", "to": "render_topic_deck" },
-    { "from": "quant_data_verify", "to": "render_topic_deck" },
-    { "from": "visual_blueprint", "to": "render_topic_deck" },
-    { "from": "render_topic_deck", "to": "ppt_approval" },
-    { "from": "ppt_approval", "to": "synth_topic_tts" },
-    { "from": "research_outline", "to": "synth_topic_tts" },
-    { "from": "render_topic_deck", "to": "encode_topic_video" },
-    { "from": "synth_topic_tts", "to": "encode_topic_video" },
-    { "from": "encode_topic_video", "to": "media_qa_check" },
-    { "from": "render_topic_deck", "to": "media_qa_check" },
-    { "from": "media_qa_check", "to": "final_qa_gate" },
-    { "from": "final_qa_gate", "to": "video_review_approval" },
-    { "from": "video_review_approval", "to": "burn_final_hardsub", "condition": "$node.video_review_approval.burn_hardsub == true" },
-    { "from": "encode_topic_video", "to": "burn_final_hardsub" },
-    { "from": "video_review_approval", "to": "deliverables_artifact" },
-    { "from": "encode_topic_video", "to": "deliverables_artifact" },
-    { "from": "render_topic_deck", "to": "deliverables_artifact" }
-  ]
+  "outputSchema": {
+    "fields": {
+      "hardsub_mp4": {
+        "description": "Optional 1080p narrated MP4 with burned-in hard subtitles (generated only when reviewer selects burn_hardsub=true).",
+        "required": false,
+        "type": "artifact_ref"
+      },
+      "pptx_deck": {
+        "description": "Approved 16:9 editable PowerPoint deck.",
+        "required": true,
+        "type": "artifact_ref"
+      },
+      "softsub_mp4": {
+        "description": "1080p narrated MP4 with embedded soft subtitles.",
+        "required": true,
+        "type": "artifact_ref"
+      },
+      "subtitles_srt": {
+        "description": "Synchronized SRT subtitle track.",
+        "required": true,
+        "type": "artifact_ref"
+      }
+    }
+  },
+  "owner": "kestreldock",
+  "permissionRequirements": {
+    "allowedTrustZones": [
+      "private_lan",
+      "public_cloud"
+    ],
+    "maxTier": "execute",
+    "requiredDataPolicies": [
+      "local_only",
+      "cloud_allowed"
+    ]
+  },
+  "placement": {
+    "roleReadinessPolicy": "auto",
+    "scope": "fleet_portable",
+    "strategy": "per_stage"
+  },
+  "schemaVersion": 1,
+  "tags": [
+    "benchmark",
+    "reference",
+    "video",
+    "office",
+    "quality-gated",
+    "hitl",
+    "3-gate",
+    "visual-qa",
+    "multi-node"
+  ],
+  "workflowId": "topic-to-narrated-video"
 }

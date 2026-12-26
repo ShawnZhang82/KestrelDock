@@ -1,0 +1,8 @@
+name: render_topic_deck
+description: Generic JSON-driven 300-DPI chart & 16:9 editorial PPTX renderer
+  (reads deck_spec.json, outputs presentation.pptx)
+runtime: bash
+entry: run.sh
+timeout_seconds: 120
+created_at: 2026-12-20T13:27:07.380Z
+updated_at: 2026-12-20T13:27:07.380Z

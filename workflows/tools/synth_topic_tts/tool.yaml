@@ -1,0 +1,8 @@
+name: synth_topic_tts
+description: Generic concurrent Edge-TTS neural voiceover synthesizer (reads
+  deck_spec.json, outputs per-slide MP3 + VTT timestamps)
+runtime: bash
+entry: run.sh
+timeout_seconds: 120
+created_at: 2026-12-20T13:27:08.672Z
+updated_at: 2026-12-20T13:27:08.672Z
