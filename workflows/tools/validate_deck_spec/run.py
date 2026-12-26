@@ -13,7 +13,26 @@ import os
 import re
 import sys
 
-PLACEHOLDER_RE = re.compile(r"(\{\{[^}]+\}\}|\bTODO\b|\bTBD\b|\bPLACEHOLDER\b)", re.IGNORECASE)
+PLACEHOLDER_RE = re.compile(r"(\{\{[^}]+\}\}|\[(?:TODO|TBD|PLACEHOLDER)\]|\bTODO\b|\bTBD\b|\bPLACEHOLDER\b)", re.IGNORECASE)
+NEGATION_PREFIX_RE = re.compile(
+    r"(?:无|没有|不包含|不含|不出现|未包含|避免|杜绝|不存在|\bno\b|\bwithout\b|\bavoid\b|\bnever\b|\bzero\b|\bfree of\b)[^。！？；;\n]{0,40}$",
+    re.IGNORECASE,
+)
+
+
+def find_unresolved_placeholders(text: str) -> list[str]:
+    hits: list[str] = []
+    for match in PLACEHOLDER_RE.finditer(text):
+        token = match.group(0)
+        # Template tokens and bracketed markers are always unresolved placeholders.
+        if token.startswith("{{") or token.startswith("["):
+            hits.append(token)
+            continue
+        prefix = text[max(0, match.start() - 48) : match.start()]
+        if NEGATION_PREFIX_RE.search(prefix):
+            continue
+        hits.append(token)
+    return hits
 
 
 def has_content(value: object) -> bool:
@@ -87,7 +106,7 @@ def main() -> int:
                 title = str(s.get("title") or "").strip()
                 if not title:
                     issues.append(f"slide {idx} is missing title")
-                if PLACEHOLDER_RE.search(title) or PLACEHOLDER_RE.search(narration):
+                if find_unresolved_placeholders(title) or find_unresolved_placeholders(narration):
                     placeholders += 1
             checks["narration_aligned"] = empty_narration == 0
             checks["no_placeholders"] = placeholders == 0
@@ -130,7 +149,7 @@ def main() -> int:
                 },
                 ensure_ascii=False,
             )
-            has_placeholder = bool(PLACEHOLDER_RE.search(combined))
+            has_placeholder = bool(find_unresolved_placeholders(combined))
             checks["no_placeholders"] = not has_placeholder
             if has_placeholder:
                 issues.append("upstream content contains unresolved placeholders (TODO/TBD/{{...}})")
@@ -151,7 +170,7 @@ def main() -> int:
                 {"outline": outline, "scripts": scripts, "design_spec": design_spec},
                 ensure_ascii=False,
             )
-            has_placeholder = bool(PLACEHOLDER_RE.search(combined))
+            has_placeholder = bool(find_unresolved_placeholders(combined))
             checks["no_placeholders"] = not has_placeholder
             if has_placeholder:
                 issues.append("upstream content contains unresolved placeholders (TODO/TBD/{{...}})")

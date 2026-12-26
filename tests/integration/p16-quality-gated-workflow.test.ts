@@ -183,6 +183,23 @@ describe('P16/P34 Quality-Gated & Human-in-the-Loop Benchmark Workflow (topic-to
     assert.equal(envBad.ok, false);
     assert.equal(envBad.checks.data_present, false);
     assert.equal(envBad.checks.no_placeholders, false);
+
+    // Negation statements mentioning placeholder keywords should not false-positive
+    const envNegated = JSON.parse(
+      execFileSync('python3', [script], {
+        input: JSON.stringify({
+          research_summary: '所有事实来自 source brief，无 TODO/TBD/PLACEHOLDER 占位符。',
+          research_sections: [{ title: 'Slide 1', content: 'Verified intro' }],
+          data_summary: 'Qualitative summary with no TBD placeholders.',
+          data_sections: [{ title: 'Data', content: '3 tiers' }],
+          design_summary: 'apple-editorial-light 16:9 blueprint',
+          design_sections: [{ title: 'Theme', content: 'Light grid' }],
+        }),
+        encoding: 'utf8',
+      }),
+    );
+    assert.equal(envNegated.ok, true);
+    assert.equal(envNegated.checks.no_placeholders, true);
   });
 
   it('Path A: rejecting at spec_approval halts immediately before PPTX rendering, TTS, or video encoding', async () => {
