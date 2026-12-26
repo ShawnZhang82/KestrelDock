@@ -2002,6 +2002,38 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
+## 11o. P33 — Tighten-Only MCP Scoping (`Role` Ceiling → `Agent` Subset) & Runtime MCP Call Guards
+
+**Status:** Core complete — 2026-12-26 (`P33.1`–`P33.3` implemented and verified across 118 `--security` files; `P33.4` Dashboard Agent Studio MCP subset picker & task-level `constraints.mcp_mode` tracked as follow-up).
+
+**Goal:** eliminate runaway MCP tool-call loops and unnecessary `pi_worker` fallbacks without breaking KestrelDock's core security invariant (Role owns execution grants, `data_policy`, and permission ceilings; Agent can only tighten).
+
+### Work Items
+
+- [x] **P33.1 Runtime MCP call guards & early wrap-up turn (`dispatcher/adapters/generic-agent.ts`):**
+  - Add per-run deterministic MCP call deduplication cache keyed by `(serverId, toolName, canonicalArgs)` so identical retries reuse prior results instead of re-invoking external MCP servers.
+  - Add per-run consecutive-failure circuit breaker (trip after 2 failures for the same `(serverId, toolName)` in one run), guiding the model to switch strategy or converge.
+  - Add soft per-run MCP call ceiling (`Math.max(4, Math.min(24, effectiveRoleMaxTurns * 2))`) that stops extra external MCP calls while leaving built-in deliverable tools (e.g. `office_create_docx`, `office_create_xlsx`) and synthesis available.
+  - Inject a final-tool-turn wrap-up hint when `maxTurns >= 2 && turn === maxTurns - 1` so models stop exploratory research while they can still invoke deliverable tools before the final text-only synthesis fallback.
+- [x] **P33.2 Agent-level tighten-only `mcp_tools` subset (`dispatcher/core/agent-registry.ts`, `dispatcher/core/dispatcher/agent-operations-service.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`):**
+  - Extend `AgentDefinitionSchema` with optional `mcp_tools` (`{ server, allow }[]`) strictly validated as a subset of the bound Role's `mcp_tools` allowlist (`mcp_tools: []` explicitly disables external MCP for lightweight fast-path Agents; omitted preserves Role default).
+  - Apply effective tightened `mcp_tools` when executing an Agent-bound task so `generic_agent` exposes only the narrowed subset and `pi_worker` avoids unnecessary `role_uses_mcp_tools` fallbacks when narrowed to `[]`.
+  - Keep `Role` as the sole owner of `data_policy`, `sandbox_profile`, `permission_tier`, and maximum MCP grant ceiling.
+- [x] **P33.3 Verification & Security Regression Gate (`tests/unit/p33-mcp-scoping-and-guards.test.ts`, `scripts/run-tests.mjs`):**
+  - Verify tighten-only subset resolution, wildcard parent Role handling, `[]` disable path, widening rejection, MCP call deduplication, consecutive-failure circuit breaking, MCP call ceiling, final-tool-turn wrap-up hint, and `pi_worker` no-fallback behavior when narrowed to `[]`.
+  - Register `tests/unit/p33-mcp-scoping-and-guards.test.ts` in `SECURITY_TEST_FILES`.
+- [ ] **P33.4 Dashboard Agent Studio MCP Subset Picker & Task-Level `mcp_mode` *(Follow-up)*:**
+  - Expose Agent `mcp_tools` subset checkboxes in Agent Studio and optional task-level `constraints.mcp_mode: 'none' | 'role_default'`.
+
+### Acceptance
+
+- An Agent cannot widen its Role's `mcp_tools` allowlist (fails closed on save and dispatch).
+- Setting `agent.mcp_tools: []` exposes zero external MCP tools and avoids `pi_worker` `role_uses_mcp_tools` fallback.
+- Identical repeated MCP calls are served from per-run cache; 2 consecutive failures trip the per-tool circuit breaker; hitting the MCP call ceiling stops further external MCP calls without aborting final artifact delivery; final tool turn injects the wrap-up reminder.
+- `npm run typecheck`, `npm run build`, `tests/unit/p33-mcp-scoping-and-guards.test.ts`, `npm run test:runner`, `npm run test:security`, and `git diff --check` pass.
+
+---
+
 ## 12. Dependency and delivery order
 
 The recommended sequence is intentionally conservative and now includes the multi-edition contract and release stages:
@@ -2133,6 +2165,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-26 | P33 Core — Tighten-Only MCP Scoping & Runtime MCP Call Guards (`P33.1`–`P33.3`) | Added per-run MCP duplicate-call cache (`canonicalizeJsonForKey`), 2-failure consecutive circuit breaker, soft per-run MCP call ceiling (`max(4, min(24, maxTurns*2))`) preserving local deliverable tools, and penultimate-turn wrap-up hint in `generic-agent.ts`; added tighten-only `mcp_tools` subset + `narrowRoleMcpTools()` in `agent-registry.ts` and wired it through `agent-operations-service.ts` and `task-execution-engine.ts` (before queueing and inside `executeTask` so `pi_worker` skips `role_uses_mcp_tools` fallback when narrowed to `[]`); promoted `tests/unit/p33-mcp-scoping-and-guards.test.ts` into the 118-file `SECURITY_TEST_FILES` gate. | `npm run typecheck`, `npm run build`, 46/46 targeted tests (`p33-mcp-scoping-and-guards`, `mcp-pool`, `agent-registry`, `agent-capability-profile`, `policy`), `npm run test:runner` (16/16), 118-file `node scripts/run-tests.mjs --security` (exit 0), and `git diff --check` all passed. | `P33.4` (Dashboard Agent Studio MCP subset picker and optional task-level `constraints.mcp_mode`) remains a follow-up. |
 | 2026-12-26 | P32.4 Complete — Skill CLI, REST API, Dashboard Picker & Workflow `skillRefs` Pinning | Added `kdk skill list\|show\|validate` and `kdk role create --skills`; added `GET /api/skills`, `GET /api/skills/:domain/:name`, `skills`/`skill_refs` in `GET /api/groups`, and `skills` binding on `POST/PUT /api/roles`; added atomic pre-write skill validation in `RoleManager.saveRole()`; added bilingual shared-skill checkbox picker + inline preview in Dashboard Roles Manager (`views/roles.ts`); pinned deterministic sorted `skillRefs` (`id@version`) into P15 workflow run snapshot `stageBindings` (formal & ephemeral); promoted `tests/integration/p32-role-skills-api.test.ts` into `SECURITY_TEST_FILES` (117 files). | `npm run typecheck`, `npm run build`, `p32-role-skills-api` (4/4), `role-skills` (6/6), `web-ui-modularization` (4/4), `p28-ephemeral-dag-and-remediation` (2/2), `role-groups` (3/3), `npm run test:runner` (16/16), 117-file `node scripts/run-tests.mjs --security` (exit 0), and `git diff --check` all passed. | Runtime workflow digest-drift blocking (when a skill mutates mid-run across nodes) can be layered atop the pinned snapshot `skillRefs` if needed. |
 | 2026-12-26 | P32 Core — Standardized, Reusable Role Skill System (`P32.1`–`P32.3`, `P32.5`) | Added `dispatcher/core/skills.ts` (`SkillFrontmatterSchema`, `parseSkillMarkdown`, `resolveAndLoadRoleSkill`, `scanSharedSkillsCatalog`) with YAML frontmatter stripping, `realpath` + `containsPath` containment, 16 KiB/32 KiB size bounds, `sha256` digests, and `required_tools` enforcement; updated `prefix.ts` to render semantic `### Skill: <name>` headings; migrated all 5 built-in skills to `roles/_skills/<domain>/<skill>/SKILL.md` with uniform v1 frontmatter, deduplicated `office/google-workspace`, and reused shared skills across `analyst`, `drafter`, `copy_editor`, and `gworkspace_assistant`; added `userSkillsDir`, `RoleRegistry.listSkills()`, `RoleManager.listSkills()`, and `SaveRoleInput.skills`; isolated `KESTRELDOCK_USER_SKILLS_DIR` in `scripts/run-tests.mjs` and promoted `tests/unit/role-skills.test.ts` into the 116-file `SECURITY_TEST_FILES` gate. | `npm run typecheck`, `npm run build`, 43/43 targeted tests (`role-skills`, `bugfix-audit-regression`, `role-prompt-guidelines`, `agent-capability-profile`, `policy`, `role-groups`), `npm run test:runner` (16/16), 116-file `node scripts/run-tests.mjs --security` (exit 0), and `git diff --check` all passed. | `P32.4` (CLI `kdk skill`, Dashboard Agent Studio skill picker/preview, and P15 workflow `skillRefs` runtime digest pinning) remains a follow-up. |
 | 2026-12-25 | Session Hub two-mode deletion and managed asset cleanup | Added explicit `cleanup` and `all` deletion modes with complete session preflight, targeted Lifecycle quarantine, file restore/purge support, exact task-set transaction guards, Tenant isolation, shared Workflow artifact protection, active/pending-approval and remote-node guards, and bilingual two-step Dashboard confirmation. Omitted-mode API deletion remains index-only. | Focused repository, Lifecycle, service, UI, and real P18 HTTP suites passed; `npm run typecheck`, full `npm test`, `npm run test:security`, `npm run deploy:test` (71/71), and `git diff --check` passed. Isolated real HTTP acceptance verified legacy cleanup/permanent modes, active 409, cross-Tenant 404, six-file restore, and six-file final purge using disposable data only. | Cross-node file deletion and asynchronous cleanup remain outside this increment. |

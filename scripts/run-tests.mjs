@@ -126,6 +126,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/session-deletion-service.test.js',
   'unit/role-skills.test.js',
   'integration/p32-role-skills-api.test.js',
+  'unit/p33-mcp-scoping-and-guards.test.js',
 ]);
 
 /**

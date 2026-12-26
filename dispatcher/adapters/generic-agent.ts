@@ -40,6 +40,19 @@ const EXT_BY_IMAGE_MIME: Record<string, string> = {
 };
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
+const MCP_CONSECUTIVE_FAILURE_LIMIT = 2;
+
+function canonicalizeJsonForKey(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeJsonForKey(item)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJsonForKey(obj[k])}`).join(',')}}`;
+}
 
 /**
  * Model-agnostic, Pi-independent WorkerAdapter that communicates directly with
@@ -260,6 +273,11 @@ export class GenericAgentAdapter implements WorkerAdapter {
       ? Math.max(1, Math.min(ctx.role.max_turns, session.limits.maxTurns))
       : Math.max(1, ctx.role.max_turns);
     const maxTurns = openAiTools ? effectiveRoleMaxTurns : 1;
+    const maxMcpCallsPerRun = Math.max(4, Math.min(24, effectiveRoleMaxTurns * 2));
+    let mcpCallsExecuted = 0;
+    const mcpCallCache = new Map<string, string>();
+    const mcpConsecutiveFailures = new Map<string, number>();
+    let wrapUpHintInjected = false;
     const persistCheckpoint = () => {
       if (!session) return;
       try {
@@ -346,6 +364,16 @@ export class GenericAgentAdapter implements WorkerAdapter {
       }
       turnsExecuted = turn;
       const isForcedFinalTurn = Boolean(openAiTools) && maxTurns >= 2 && turn === maxTurns;
+      const isPenultimateToolTurn =
+        Boolean(openAiTools) && maxTurns >= 2 && turn === maxTurns - 1 && !wrapUpHintInjected;
+      if (isPenultimateToolTurn) {
+        wrapUpHintInjected = true;
+        messages.push({
+          role: 'user',
+          content:
+            'You have 1 tool-call turn remaining before final synthesis. Stop exploratory research now and immediately invoke any required deliverable tool (e.g., office_create_docx / office_create_xlsx / office_create_pptx) or produce your final report from the information already gathered.',
+        });
+      }
       const turnTools = isForcedFinalTurn ? undefined : openAiTools;
       const turnReasoningMode = isForcedFinalTurn ? 'off' : ctx.capability.reasoning_mode;
       const backendStartedAt = Date.now();
@@ -574,6 +602,70 @@ export class GenericAgentAdapter implements WorkerAdapter {
         }
 
         const mcpTarget = resolved!;
+        const mcpToolKey = `${mcpTarget.serverId}/${mcpTarget.toolName}`;
+        const failuresSoFar = mcpConsecutiveFailures.get(mcpToolKey) ?? 0;
+        if (failuresSoFar >= MCP_CONSECUTIVE_FAILURE_LIMIT) {
+          const circuitMsg = `MCP tool '${mcpToolKey}' tripped its per-run circuit breaker after ${failuresSoFar} consecutive failures. Do not retry it again; proceed using another tool or finalize your report with what you have.`;
+          session?.finishToolCall(callId, 'denied', Buffer.byteLength(circuitMsg, 'utf8'), Date.now() - start);
+          persistCheckpoint();
+          ctx.onEvent({
+            type: 'mcp_tool_circuit_open',
+            turn,
+            server: mcpTarget.serverId,
+            tool: mcpTarget.toolName,
+            failures: failuresSoFar,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: circuitMsg,
+          });
+          continue;
+        }
+
+        if (mcpCallsExecuted >= maxMcpCallsPerRun) {
+          const capMsg = `Per-run MCP call ceiling reached (${maxMcpCallsPerRun} calls). External MCP calls are paused for the rest of this run; use already-gathered outputs and any required local deliverable tool (e.g., office_create_docx) to finish.`;
+          session?.finishToolCall(callId, 'denied', Buffer.byteLength(capMsg, 'utf8'), Date.now() - start);
+          persistCheckpoint();
+          ctx.onEvent({
+            type: 'mcp_tool_limit_reached',
+            turn,
+            server: mcpTarget.serverId,
+            tool: mcpTarget.toolName,
+            limit: maxMcpCallsPerRun,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: capMsg,
+          });
+          continue;
+        }
+
+        const dedupKey = `${mcpToolKey}:${canonicalizeJsonForKey(parsedArgs)}`;
+        const cachedOutput = mcpCallCache.get(dedupKey);
+        if (cachedOutput !== undefined) {
+          const dedupMsg = `[Cached result from identical '${mcpToolKey}' call earlier in this run — do not repeat unchanged queries.]\n${cachedOutput}`;
+          session?.finishToolCall(callId, 'succeeded', Buffer.byteLength(dedupMsg, 'utf8'), Date.now() - start);
+          persistCheckpoint();
+          ctx.onEvent({
+            type: 'mcp_tool_deduped',
+            turn,
+            server: mcpTarget.serverId,
+            tool: mcpTarget.toolName,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: dedupMsg,
+          });
+          continue;
+        }
+
+        mcpCallsExecuted += 1;
         ctx.onEvent({
           type: 'mcp_tool_call_start',
           turn,
@@ -597,6 +689,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
             ctx.runId, 'tool', mcpToolSubjectId,
             'tool.invocation_count', Date.now() - mcpCallStartedAt, 'tool.execution_ms', 'tool_executor',
           );
+          mcpConsecutiveFailures.set(mcpToolKey, (mcpConsecutiveFailures.get(mcpToolKey) ?? 0) + 1);
           session?.finishToolCall(callId, 'unknown_outcome', 0, Date.now() - start);
           persistCheckpoint();
           throw error;
@@ -605,6 +698,14 @@ export class GenericAgentAdapter implements WorkerAdapter {
           ctx.runId, 'tool', mcpToolSubjectId,
           'tool.invocation_count', callRes.durationMs, 'tool.execution_ms', 'tool_executor',
         );
+        if (callRes.ok) {
+          mcpConsecutiveFailures.set(mcpToolKey, 0);
+          if (!callRes.images || callRes.images.length === 0) {
+            mcpCallCache.set(dedupKey, callRes.text);
+          }
+        } else {
+          mcpConsecutiveFailures.set(mcpToolKey, (mcpConsecutiveFailures.get(mcpToolKey) ?? 0) + 1);
+        }
 
         let toolOutputText = callRes.text;
         if (session) {

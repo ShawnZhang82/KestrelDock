@@ -500,6 +500,7 @@ export class AgentOperationsService {
     compatibility?: { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] };
     preferred_worker?: string;
     network_scope?: 'local_only' | 'any';
+    mcp_tools?: Array<{ server: string; allow: string[] }>;
   }) {
     return this.agentRegistry.upsertAgent(input);
   }

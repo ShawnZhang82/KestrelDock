@@ -4,7 +4,7 @@ import path from 'node:path';
 import { GenericAgentAdapter } from '../../adapters/generic-agent.js';
 import { PiWorkerAdapter } from '../../adapters/pi-worker.js';
 import { runDeterministicTool } from '../../adapters/tool-worker.js';
-import type { AgentRegistry } from '../agent-registry.js';
+import { narrowRoleMcpTools, type AgentRegistry } from '../agent-registry.js';
 import {
   AgentRoutingRequirementsSchema,
   type AgentRoutePlan,
@@ -1326,12 +1326,18 @@ export class TaskExecutionEngine {
       validated.request.constraints?.network_scope,
     );
     // Hard guards: verify MCP bindings and resolve allowed worker + tighten-only network policy before queueing
-    this.mcpPool.assertRoleBindingsAllowed(role);
     const selectedAgent = selectedAgentId
       ? (selectedAgentVersion
           ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)
           : this.agentRegistry.getAgent(selectedAgentId))
       : undefined;
+    const effectiveRole = selectedAgent?.mcp_tools !== undefined
+      ? {
+          ...role,
+          mcp_tools: narrowRoleMcpTools(role.mcp_tools, selectedAgent.mcp_tools, selectedAgent.id),
+        }
+      : role;
+    this.mcpPool.assertRoleBindingsAllowed(effectiveRole);
     const resolvedWorker = this.workerRegistry.resolveWorkerForRole({
       role,
       plannedWorker,
@@ -2125,9 +2131,21 @@ export class TaskExecutionEngine {
         }
       }
 
+      const execAgent = request.agent_id
+        ? (request.agent_version
+            ? this.agentRegistry.getAgentVersion(request.agent_id, request.agent_version)
+            : this.agentRegistry.getAgent(request.agent_id))
+        : undefined;
+      const effectiveExecRole = execAgent?.mcp_tools !== undefined
+        ? {
+            ...role,
+            mcp_tools: narrowRoleMcpTools(role.mcp_tools, execAgent.mcp_tools, execAgent.id),
+          }
+        : role;
+
       const execCtx: WorkerExecutionContext = {
         runId,
-        role,
+        role: effectiveExecRole,
         request,
         workspace,
         runDir,

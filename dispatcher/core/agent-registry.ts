@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { RoleRegistry } from './registry.js';
+import type { RoleMcpToolBinding } from './types.js';
 
 const AGENT_ID_RE = /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/;
 const ROLE_ID_RE = /^[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47}$/;
@@ -20,9 +21,65 @@ export const AgentCompatibilitySchema = z.object({
 const AGENT_WORKER_REF_RE =
   /^(?:builtin:(?:pi|pi_worker|generic_agent|tool_worker|hybrid_two_stage)|[a-z][a-z0-9_-]{0,47})$/;
 
+const AgentMcpToolBindingSchema = z.object({
+  server: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),
+  allow: z.array(z.string().min(1)).min(1),
+}).strict();
+
+/**
+ * Validates and returns the tighten-only intersection of an Agent's optional
+ * mcp_tools subset against its parent Role's mcp_tools allowlist ceiling.
+ * - `undefined`: inherit the Role's full mcp_tools unchanged.
+ * - `[]`: explicitly disable all external MCP tools for this Agent.
+ * - non-empty: every server and tool must be allowed by the parent Role.
+ */
+export function narrowRoleMcpTools(
+  roleMcpTools: readonly RoleMcpToolBinding[],
+  agentMcpTools: readonly RoleMcpToolBinding[] | undefined,
+  agentId?: string,
+): RoleMcpToolBinding[] {
+  if (agentMcpTools === undefined) {
+    return roleMcpTools.map((b) => ({ server: b.server, allow: [...b.allow] }));
+  }
+  if (agentMcpTools.length === 0) {
+    return [];
+  }
+  const roleByServer = new Map<string, Set<string>>();
+  for (const binding of roleMcpTools) {
+    const existing = roleByServer.get(binding.server) ?? new Set<string>();
+    for (const tool of binding.allow) existing.add(tool);
+    roleByServer.set(binding.server, existing);
+  }
+  const narrowed = new Map<string, Set<string>>();
+  const label = agentId ? `Agent '${agentId}'` : 'Agent';
+  for (const binding of agentMcpTools) {
+    const allowedByRole = roleByServer.get(binding.server);
+    if (!allowedByRole) {
+      throw new Error(
+        `${label} cannot widen mcp_tools: server '${binding.server}' is not authorized by its role`,
+      );
+    }
+    const roleAllowsAll = allowedByRole.has('*');
+    const target = narrowed.get(binding.server) ?? new Set<string>();
+    for (const tool of binding.allow) {
+      if (!roleAllowsAll && !allowedByRole.has(tool)) {
+        throw new Error(
+          `${label} cannot widen mcp_tools: tool '${binding.server}/${tool}' is not authorized by its role`,
+        );
+      }
+      target.add(tool);
+    }
+    narrowed.set(binding.server, target);
+  }
+  return Array.from(narrowed.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([server, allowSet]) => ({ server, allow: Array.from(allowSet).sort() }));
+}
+
 /**
  * Agent metadata intentionally contains no execution grants. Tools, permission
  * tiers, data policy, backend selection and write access remain owned by RoleRegistry.
+ * Optional mcp_tools may ONLY narrow (never widen) the parent Role's allowlist.
  */
 export const AgentDefinitionSchema = z.object({
   id: z.string().regex(AGENT_ID_RE),
@@ -36,6 +93,8 @@ export const AgentDefinitionSchema = z.object({
   preferred_worker: z.string().regex(AGENT_WORKER_REF_RE).optional(),
   /** Optional tighten-only network scope; never loosens a local_only role. */
   network_scope: z.enum(['local_only', 'any']).optional(),
+  /** Optional tighten-only MCP subset; [] disables external MCP for this Agent. */
+  mcp_tools: z.array(AgentMcpToolBindingSchema).optional(),
 }).strict();
 
 const AgentRegistryFileV1Schema = z.object({
@@ -212,6 +271,9 @@ export class AgentRegistry {
         const role = this.roleRegistry.get(release.role);
         if (!role || role.id !== release.role) {
           throw new Error(`Agent '${id}@${version}' references unknown canonical role '${release.role}'`);
+        }
+        if (release.mcp_tools !== undefined) {
+          narrowRoleMcpTools(role.mcp_tools, release.mcp_tools, `${id}@${version}`);
         }
       }
       if (!catalog.releases[catalog.active_version]) throw new Error(`Agent '${id}' active_version is missing`);
@@ -455,6 +517,9 @@ export class AgentRegistry {
     if (!role || role.id !== definition.role) {
       throw new Error(`Agent '${definition.id}' references unknown canonical role '${definition.role}'`);
     }
+    if (definition.mcp_tools !== undefined) {
+      narrowRoleMcpTools(role.mcp_tools, definition.mcp_tools, definition.id);
+    }
     const next = new Map(this.catalogs);
     next.set(definition.id, {
       active_version: definition.version,
@@ -483,6 +548,7 @@ export class AgentRegistry {
     compatibility?: { platforms?: ("linux" | "darwin" | "win32")[]; architectures?: string[] };
     preferred_worker?: string;
     network_scope?: "local_only" | "any";
+    mcp_tools?: RoleMcpToolBinding[];
   }): AgentRegistryEntry {
     if (input.id.startsWith("builtin:") || input.id.startsWith("role:")) {
       throw new Error(`Agent ID '${input.id}' uses a reserved namespace`);
@@ -495,6 +561,8 @@ export class AgentRegistry {
       input.preferred_worker !== undefined ? input.preferred_worker : activeExisting?.preferred_worker;
     const networkScope =
       input.network_scope !== undefined ? input.network_scope : activeExisting?.network_scope;
+    const mcpTools =
+      input.mcp_tools !== undefined ? input.mcp_tools : activeExisting?.mcp_tools;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -505,10 +573,14 @@ export class AgentRegistry {
       compatibility: input.compatibility ?? activeExisting?.compatibility ?? {},
       ...(preferredWorker !== undefined ? { preferred_worker: preferredWorker } : {}),
       ...(networkScope !== undefined ? { network_scope: networkScope } : {}),
+      ...(mcpTools !== undefined ? { mcp_tools: mcpTools } : {}),
     });
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {
       throw new Error(`Agent '${definition.id}' references unknown canonical role '${definition.role}'`);
+    }
+    if (definition.mcp_tools !== undefined) {
+      narrowRoleMcpTools(role.mcp_tools, definition.mcp_tools, definition.id);
     }
     const next = new Map(this.catalogs);
     const existingReleases = existing ? { ...existing.releases } : {};
