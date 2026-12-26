@@ -568,7 +568,7 @@ export function buildMcpToolDefinitions(
     },
     {
       name: 'approve_workflow_stage',
-      description: 'Approve or reject a paused approval or quality_gate stage on a P15 Workflow run. Supports v4 interactive decisions (e.g. burn_hardsub), bounded redo_stages, input_overrides (e.g. voice/subtitle_style), and optional wait_seconds to return the next pending_approvals packet inline.',
+      description: 'Approve or reject a paused approval or quality_gate stage on a P15 Workflow run. Supports structured stage decisions, bounded redo_stages, schema-scoped input_overrides, and optional wait_seconds to return the next pending_approvals packet inline.',
       inputSchema: {
         type: 'object',
         required: ['run_id', 'stage_id', 'status'],

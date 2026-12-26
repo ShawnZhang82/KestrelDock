@@ -5,7 +5,7 @@ import { PolicyViolationError } from '../../core/policy.js';
 import { GatewayAuthStore } from '../../core/remote-server.js';
 import { SessionDeletionError } from '../../core/session-deletion-service.js';
 import { redactSensitiveText } from '../../core/secret-hygiene.js';
-import { readJsonBody, sendJson, type WebRouteContext } from '../http.js';
+import { readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
 
 export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, url, pathname, apiPrincipal, dispatcher } = ctx;
@@ -58,7 +58,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
 
   const clientDelMatch = pathname.match(/^\/api\/gateway\/clients\/([^/]+)$/);
   if (method === 'DELETE' && clientDelMatch?.[1]) {
-    const clientId = decodeURIComponent(clientDelMatch[1]);
+    const clientId = safeDecodePathSegment(clientDelMatch[1]);
     const authStore = new GatewayAuthStore(dispatcher.config.paths.gatewayFile);
     const revoked = authStore.revokeOAuthClient(clientId);
     sendJson(res, revoked ? 200 : 404, { revoked, client_id: clientId });
@@ -165,7 +165,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
 
   const projectItemMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
   if (projectItemMatch?.[1]) {
-    const id = decodeURIComponent(projectItemMatch[1]);
+    const id = safeDecodePathSegment(projectItemMatch[1]);
     if (method === 'GET') {
       try {
         const project = dispatcher.projectManager.getProject(id, { tenantId: apiPrincipal?.tenantId });
@@ -288,7 +288,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
       sendJson(res, 400, { error: { code: 'invalid_deletion_mode', message: 'Mode must be cleanup or all' } });
       return true;
     }
-    const sessionId = decodeURIComponent(sessionDeletionPreviewMatch[1]);
+    const sessionId = safeDecodePathSegment(sessionDeletionPreviewMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const preview = dispatcher.previewSessionDeletion(sessionId, mode, tenantId);
     if (!preview) sendJson(res, 404, { error: { code: 'session_not_found', message: `Session not found: ${sessionId}` } });
@@ -298,7 +298,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
 
   const sessionTimelineMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/timeline$/);
   if (method === 'GET' && sessionTimelineMatch?.[1]) {
-    const sessionId = decodeURIComponent(sessionTimelineMatch[1]);
+    const sessionId = safeDecodePathSegment(sessionTimelineMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const timeline = dispatcher.getSessionTimeline(sessionId, tenantId);
     if (!timeline) {
@@ -311,7 +311,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
 
   const sessionDispatchMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/dispatch$/);
   if (method === 'POST' && sessionDispatchMatch?.[1]) {
-    const sessionId = decodeURIComponent(sessionDispatchMatch[1]);
+    const sessionId = safeDecodePathSegment(sessionDispatchMatch[1]);
     const body = await readJsonBody(req);
     try {
       const out = await dispatcher.dispatchInSession(sessionId, body, {
@@ -334,7 +334,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
 
   const sessionPromoteMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/promote$/);
   if (method === 'POST' && sessionPromoteMatch?.[1]) {
-    const sessionId = decodeURIComponent(sessionPromoteMatch[1]);
+    const sessionId = safeDecodePathSegment(sessionPromoteMatch[1]);
     const body = await readJsonBody(req);
     try {
       const out = await dispatcher.promoteSessionToProject(sessionId, {
@@ -358,7 +358,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
 
   const sessionItemMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
   if (sessionItemMatch?.[1]) {
-    const sessionId = decodeURIComponent(sessionItemMatch[1]);
+    const sessionId = safeDecodePathSegment(sessionItemMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     if (method === 'GET') {
       const session = dispatcher.getSession(sessionId, tenantId);

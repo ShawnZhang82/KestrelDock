@@ -1,5 +1,5 @@
 import type { NodeTrustZone } from '../../core/types.js';
-import { readJsonBody, sendJson, type WebRouteContext } from '../http.js';
+import { readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
 
 export async function handleNodesRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, url, pathname, dispatcher } = ctx;
@@ -16,7 +16,7 @@ export async function handleNodesRoutes(ctx: WebRouteContext): Promise<boolean> 
 
   const nodeCircuitResetMatch = pathname.match(/^\/api\/nodes\/([^/]+)\/circuit-reset$/);
   if (method === 'POST' && nodeCircuitResetMatch?.[1]) {
-    const nodeId = decodeURIComponent(nodeCircuitResetMatch[1]);
+    const nodeId = safeDecodePathSegment(nodeCircuitResetMatch[1]);
     const node = dispatcher.nodeFederation.getNode(nodeId);
     if (!node) {
       sendJson(res, 404, { error: { code: 'node_not_found', message: `Compute node not found: ${nodeId}` } });
@@ -29,7 +29,7 @@ export async function handleNodesRoutes(ctx: WebRouteContext): Promise<boolean> 
 
   const nodeTestMatch = pathname.match(/^\/api\/nodes\/([^/]+)\/test$/);
   if (method === 'POST' && nodeTestMatch?.[1]) {
-    const nodeId = decodeURIComponent(nodeTestMatch[1]);
+    const nodeId = safeDecodePathSegment(nodeTestMatch[1]);
     try {
       const probe = await dispatcher.nodeFederation.probeNode(nodeId, {
         forceRefresh: true,
@@ -48,7 +48,7 @@ export async function handleNodesRoutes(ctx: WebRouteContext): Promise<boolean> 
 
   const nodeMatch = pathname.match(/^\/api\/nodes\/([^/]+)$/);
   if (nodeMatch?.[1]) {
-    const nodeId = decodeURIComponent(nodeMatch[1]);
+    const nodeId = safeDecodePathSegment(nodeMatch[1]);
     if (method === 'PUT') {
       const body = await readJsonBody(req);
       try {

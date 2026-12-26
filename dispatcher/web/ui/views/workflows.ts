@@ -49,7 +49,10 @@ export function renderWorkflowsClientScript(): string {
       selectedRun: null,
       runEvents: [],
       runArtifacts: [],
+      approvalContexts: {},
+      approvalFormByStage: {},
       artifactLineage: null,
+      allowBreakingPublish: false,
       validationResult: null,
       banner: null,
       draftJson: '',
@@ -371,6 +374,12 @@ export function renderWorkflowsClientScript(): string {
       defs.appendChild(marker);
       svg.appendChild(defs);
 
+      const edgeCondMap = new Map();
+      for (const e of (Array.isArray(definition && definition.edges) ? definition.edges : [])) {
+        if (e && e.from && e.to && e.condition) {
+          edgeCondMap.set(e.from + '->' + e.to, String(e.condition));
+        }
+      }
       for (const n of nodes) {
         const dst = pos.get(n.id);
         if (!dst) continue;
@@ -382,12 +391,14 @@ export function renderWorkflowsClientScript(): string {
           const x2 = dst.x;
           const y2 = dst.y + boxH / 2;
           const cx = (x1 + x2) / 2;
+          const cond = edgeCondMap.get(dep + '->' + n.id);
           svg.appendChild(kdkSvg('path', {
             d: 'M ' + x1 + ' ' + y1 + ' C ' + cx + ' ' + y1 + ', ' + cx + ' ' + y2 + ', ' + x2 + ' ' + y2,
             fill: 'none',
-            stroke: 'currentColor',
-            'stroke-width': '1.6',
-            opacity: '0.45',
+            stroke: cond ? '#f59e0b' : 'currentColor',
+            'stroke-width': cond ? '2' : '1.6',
+            ...(cond ? { 'stroke-dasharray': '5 3' } : {}),
+            opacity: cond ? '0.85' : '0.45',
             'marker-end': 'url(#wfArrow)',
           }));
         }
@@ -441,7 +452,7 @@ export function renderWorkflowsClientScript(): string {
         }, String(n.id).slice(0, 21)));
         const subInfo = st
           ? tMap('statusLabels', st)
-          : (n.agentId || n.role || n.toolName || n.approverPolicy || n.conditionExpression || n.artifactName || '');
+          : (n.roleId || n.agentId || n.role || n.toolName || n.approverPolicy || n.conditionExpression || n.artifactName || '');
         g.appendChild(kdkSvg('text', {
           x: p.x + 10,
           y: p.y + 41,
@@ -466,7 +477,9 @@ export function renderWorkflowsClientScript(): string {
       try {
         const data = await kdkFetch('/api/workflows/' + encodeURIComponent(workflowId) + '/versions');
         const versions = (data && data.versions) || [];
-        const active = versions.find((v) => v.active) || versions.find((v) => v.status === 'published') || versions[0];
+        const active = versions.find((v) => v.active)
+          || [...versions].reverse().find((v) => (v.state || v.status) === 'published')
+          || versions[versions.length - 1];
         if (active && active.definition) {
           wfState.runTargetDef = active.definition;
           const fields = (active.definition.inputSchema && active.definition.inputSchema.fields) || {};
@@ -529,7 +542,38 @@ export function renderWorkflowsClientScript(): string {
       }
     }
 
-    async function selectWorkflowInCatalog(workflowId) {
+    function bumpPatchSemver(ver) {
+      const parts = String(ver || '1.0.0').split('.').map((n) => Number.parseInt(n, 10));
+      if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+        return parts[0] + '.' + parts[1] + '.' + (parts[2] + 1);
+      }
+      return String(ver || '1.0.0') + '-draft';
+    }
+
+    function loadVersionIntoEditor(verRec, options) {
+      if (!verRec) return;
+      const asNewDraft = options && options.asNewDraft === true;
+      wfState.selectedVersion = verRec.version;
+      wfState.draftWorkflowId = verRec.workflowId;
+      wfState.draftVersion = asNewDraft ? bumpPatchSemver(verRec.version) : verRec.version;
+      wfState.draftJson = JSON.stringify(verRec.definition || {}, null, 2);
+      wfState.selectedStageIndex = 0;
+      wfState.validationResult = null;
+      wfState.runTargetWorkflowId = verRec.workflowId;
+      wfState.runTargetDef = verRec.definition || null;
+      if (asNewDraft) {
+        const zh = state.lang === 'zh';
+        wfState.banner = {
+          kind: 'info',
+          text: zh
+            ? ('已基于 ' + verRec.version + ' 初始化新草稿 ' + wfState.draftVersion + '，修改后点击「保存草稿」。')
+            : ('Initialized new draft ' + wfState.draftVersion + ' from ' + verRec.version + '. Edit and click Save Draft.'),
+        };
+      }
+      renderWorkflowsView();
+    }
+
+    async function selectWorkflowInCatalog(workflowId, preferredVersion) {
       wfState.selectedWorkflowId = workflowId;
       wfState.validationResult = null;
       wfState.banner = null;
@@ -537,14 +581,17 @@ export function renderWorkflowsClientScript(): string {
       try {
         const data = await kdkFetch('/api/workflows/' + encodeURIComponent(workflowId) + '/versions');
         wfState.versions = (data && data.versions) || [];
-        const latest = wfState.versions[0];
-        if (latest) {
-          wfState.selectedVersion = latest.version;
-          wfState.draftWorkflowId = latest.workflowId;
-          wfState.draftVersion = latest.version;
-          wfState.draftJson = JSON.stringify(latest.definition || {}, null, 2);
-          wfState.runTargetWorkflowId = latest.workflowId;
-          wfState.runTargetDef = latest.definition || null;
+        const picked =
+          (preferredVersion && wfState.versions.find((v) => v.version === preferredVersion))
+          || wfState.versions.find((v) => v.active)
+          || wfState.versions[wfState.versions.length - 1];
+        if (picked) {
+          wfState.selectedVersion = picked.version;
+          wfState.draftWorkflowId = picked.workflowId;
+          wfState.draftVersion = picked.version;
+          wfState.draftJson = JSON.stringify(picked.definition || {}, null, 2);
+          wfState.runTargetWorkflowId = picked.workflowId;
+          wfState.runTargetDef = picked.definition || null;
         }
       } catch (err) {
         wfState.banner = { kind: 'err', text: String(err.message || err) };
@@ -555,6 +602,7 @@ export function renderWorkflowsClientScript(): string {
     async function selectWorkflowRun(runId) {
       wfState.selectedRunId = runId;
       wfState.artifactLineage = null;
+      wfState.approvalContexts = {};
       try {
         const [runRes, evRes, artRes] = await Promise.all([
           kdkFetch('/api/workflow-runs/' + encodeURIComponent(runId)),
@@ -564,6 +612,19 @@ export function renderWorkflowsClientScript(): string {
         wfState.selectedRun = runRes.run;
         wfState.runEvents = (evRes && evRes.events) || [];
         wfState.runArtifacts = (artRes && artRes.artifacts) || [];
+        const stages = Array.isArray(wfState.selectedRun && wfState.selectedRun.stages)
+          ? wfState.selectedRun.stages
+          : Object.values((wfState.selectedRun && wfState.selectedRun.stages) || {});
+        const awaitingIds = stages
+          .filter((s) => s && (s.status === 'awaiting_approval' || s.status === 'waiting_approval'))
+          .map((s) => s.stageId || s.id || s.nodeId)
+          .filter(Boolean);
+        await Promise.all(awaitingIds.map(async (sid) => {
+          try {
+            const ctxRes = await kdkFetch('/api/workflow-runs/' + encodeURIComponent(runId) + '/stages/' + encodeURIComponent(sid) + '/approval-context');
+            if (ctxRes && ctxRes.approval) wfState.approvalContexts[sid] = ctxRes.approval;
+          } catch {}
+        }));
       } catch (err) {
         wfState.banner = { kind: 'err', text: String(err.message || err) };
       }
@@ -667,6 +728,22 @@ export function renderWorkflowsClientScript(): string {
         commitWorkflowDef(def, false);
       });
 
+      const roleReadySel = kdkEl('select', {});
+      for (const rr of [
+        ['auto', zh ? '自动角色就绪 (auto)' : 'Auto role readiness (auto)'],
+        ['required', zh ? '强制角色就绪 (required)' : 'Required role readiness (required)'],
+        ['off', zh ? '关闭角色校验 (off)' : 'Off (off)'],
+      ]) {
+        const o = kdkEl('option', { value: rr[0] }, rr[1]);
+        if (((def.placement && def.placement.roleReadinessPolicy) || 'auto') === rr[0]) o.selected = true;
+        roleReadySel.appendChild(o);
+      }
+      roleReadySel.addEventListener('change', () => {
+        def.placement = def.placement || { scope: 'fleet_portable', strategy: 'per_stage' };
+        def.placement.roleReadinessPolicy = roleReadySel.value;
+        commitWorkflowDef(def, false);
+      });
+
       const allowedToolsInp = kdkEl('input', {
         type: 'text',
         value: ((def.permissionRequirements && def.permissionRequirements.allowedTools) || []).join(', '),
@@ -674,7 +751,9 @@ export function renderWorkflowsClientScript(): string {
       });
       allowedToolsInp.addEventListener('change', () => {
         def.permissionRequirements = def.permissionRequirements || { maxTier: 'execute' };
-        def.permissionRequirements.allowedTools = allowedToolsInp.value.split(',').map((s) => s.trim()).filter(Boolean);
+        const parsedTools = allowedToolsInp.value.split(',').map((s) => s.trim()).filter(Boolean);
+        if (parsedTools.length > 0) def.permissionRequirements.allowedTools = parsedTools;
+        else delete def.permissionRequirements.allowedTools;
         commitWorkflowDef(def, false);
       });
 
@@ -690,7 +769,8 @@ export function renderWorkflowsClientScript(): string {
         kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '最大并发阶段数' : 'Max Parallel Stages'), parallelInp),
         kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '节点调度范围' : 'Placement Scope'), scopeSel),
         kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '节点调度策略' : 'Placement Strategy'), stratSel),
-        kdkEl('div', { class: 'cp-field field-full' }, kdkEl('label', {}, zh ? '允许使用的工具（逗号分隔）' : 'Allowed Tools (comma-separated)'), allowedToolsInp),
+        kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '角色就绪策略' : 'Role Readiness Policy'), roleReadySel),
+        kdkEl('div', { class: 'cp-field field-full' }, kdkEl('label', {}, zh ? '允许使用的工具（留空表示不限，逗号分隔）' : 'Allowed Tools (optional, comma-separated)'), allowedToolsInp),
       ));
       rightCard.appendChild(metaSec);
 
@@ -861,6 +941,9 @@ export function renderWorkflowsClientScript(): string {
                       other.dependsOn = other.dependsOn.filter((d) => d !== removedId);
                     }
                   }
+                  if (Array.isArray(def.edges)) {
+                    def.edges = def.edges.filter((e) => e && e.from !== removedId && e.to !== removedId);
+                  }
                   wfState.selectedStageIndex = Math.max(0, Math.min(wfState.selectedStageIndex, nodes.length - 1));
                   commitWorkflowDef(def, true);
                 },
@@ -893,6 +976,33 @@ export function renderWorkflowsClientScript(): string {
             if (Array.isArray(other.dependsOn)) {
               other.dependsOn = other.dependsOn.map((d) => (d === oldId ? nextId : d));
             }
+            if (other.inputMappings && typeof other.inputMappings === 'object') {
+              const oldPrefix = '$node.' + oldId + '.';
+              const newPrefix = '$node.' + nextId + '.';
+              for (const [mk, mv] of Object.entries(other.inputMappings)) {
+                if (typeof mv === 'string' && mv.startsWith(oldPrefix)) {
+                  other.inputMappings[mk] = newPrefix + mv.slice(oldPrefix.length);
+                }
+              }
+            }
+            if (typeof other.taskPrompt === 'string') {
+              other.taskPrompt = other.taskPrompt
+                .split('nodes.' + oldId + '.').join('nodes.' + nextId + '.')
+                .split('$node.' + oldId + '.').join('$node.' + nextId + '.');
+            }
+          }
+          if (Array.isArray(def.edges)) {
+            const oldCondPrefix = '$node.' + oldId + '.';
+            const newCondPrefix = '$node.' + nextId + '.';
+            def.edges = def.edges.map((e) => {
+              if (!e || typeof e !== 'object') return e;
+              return {
+                ...e,
+                from: e.from === oldId ? nextId : e.from,
+                to: e.to === oldId ? nextId : e.to,
+                ...(typeof e.condition === 'string' ? { condition: e.condition.split(oldCondPrefix).join(newCondPrefix) } : {}),
+              };
+            });
           }
           commitWorkflowDef(def, true);
         });
@@ -911,6 +1021,9 @@ export function renderWorkflowsClientScript(): string {
             ...(activeNode.description ? { description: activeNode.description } : {}),
             ...(activeNode.timeoutSeconds ? { timeoutSeconds: activeNode.timeoutSeconds } : {}),
             ...(activeNode.requiredPermissionTier ? { requiredPermissionTier: activeNode.requiredPermissionTier } : {}),
+            ...(activeNode.inputMappings ? { inputMappings: activeNode.inputMappings } : {}),
+            ...(Array.isArray(activeNode.outputFields) ? { outputFields: activeNode.outputFields } : {}),
+            ...(activeNode.runtimeDependencies ? { runtimeDependencies: activeNode.runtimeDependencies } : {}),
           };
           nodes[wfState.selectedStageIndex] = { ...fresh, ...preserved, kind: kindSel.value };
           commitWorkflowDef(def, true);
@@ -966,8 +1079,17 @@ export function renderWorkflowsClientScript(): string {
             const cb = kdkEl('input', { type: 'checkbox', checked: curDeps.has(on.id) });
             cb.addEventListener('change', () => {
               const nextDeps = new Set(Array.isArray(activeNode.dependsOn) ? activeNode.dependsOn : []);
-              if (cb.checked) nextDeps.add(on.id);
-              else nextDeps.delete(on.id);
+              if (cb.checked) {
+                nextDeps.add(on.id);
+                if (Array.isArray(def.edges) && def.edges.length > 0 && !def.edges.some((e) => e && e.from === on.id && e.to === activeNode.id)) {
+                  def.edges.push({ from: on.id, to: activeNode.id });
+                }
+              } else {
+                nextDeps.delete(on.id);
+                if (Array.isArray(def.edges)) {
+                  def.edges = def.edges.filter((e) => !(e && e.from === on.id && e.to === activeNode.id));
+                }
+              }
               activeNode.dependsOn = Array.from(nextDeps);
               commitWorkflowDef(def, true);
             });
@@ -1034,6 +1156,22 @@ export function renderWorkflowsClientScript(): string {
           }
 
           insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '执行 Agent / 角色' : 'Target Agent / Role'), agentSel));
+          const maxTurnsInp = kdkEl('input', { type: 'number', min: '1', max: '50', value: activeNode.maxTurns != null ? String(activeNode.maxTurns) : '', placeholder: zh ? '默认' : 'default' });
+          maxTurnsInp.addEventListener('change', () => {
+            const v = Number.parseInt(maxTurnsInp.value, 10);
+            if (Number.isFinite(v) && v >= 1) activeNode.maxTurns = v;
+            else delete activeNode.maxTurns;
+            commitWorkflowDef(def, false);
+          });
+          const degChk = kdkEl('input', { type: 'checkbox', checked: activeNode.acceptDegradedFulfillment === true });
+          degChk.addEventListener('change', () => {
+            activeNode.acceptDegradedFulfillment = degChk.checked;
+            commitWorkflowDef(def, false);
+          });
+          insp.appendChild(kdkEl('div', { class: 'cp-grid-2' },
+            kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '最大对话轮数 (maxTurns)' : 'Max Turns'), maxTurnsInp),
+            kdkEl('div', { class: 'cp-field', style: 'justify-content:flex-end;' }, kdkEl('label', { class: 'tool-check' }, degChk, zh ? '允许降级交付 (acceptDegradedFulfillment)' : 'Accept degraded fulfillment')),
+          ));
           insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '任务提示词 (taskPrompt)' : 'Task Prompt (taskPrompt)'), promptTa, inputKeys.length ? varRow : null));
         } else if (activeNode.kind === 'worker_tool') {
           const commonTools = ['shell_exec', 'fs_read', 'fs_search', 'git_diff', 'custom_tool_run'];
@@ -1055,8 +1193,22 @@ export function renderWorkflowsClientScript(): string {
               renderWorkflowsView();
             }
           });
+          const rtDepsTa = kdkEl('textarea', { class: 'mono', rows: 4, placeholder: '{"schemaVersion":1,"customTools":[...]}' }, activeNode.runtimeDependencies ? JSON.stringify(activeNode.runtimeDependencies, null, 2) : '');
+          rtDepsTa.addEventListener('change', () => {
+            const raw = rtDepsTa.value.trim();
+            if (!raw) { delete activeNode.runtimeDependencies; commitWorkflowDef(def, false); return; }
+            try {
+              activeNode.runtimeDependencies = JSON.parse(raw);
+              wfState.banner = null;
+              commitWorkflowDef(def, false);
+            } catch (err) {
+              wfState.banner = { kind: 'err', text: (zh ? 'runtimeDependencies JSON 格式无效：' : 'Invalid runtimeDependencies JSON: ') + String(err.message || err) };
+              renderWorkflowsView();
+            }
+          });
           insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '工具名称 (toolName)' : 'Tool Name (toolName)'), toolInp, dl));
           insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '工具参数 (toolArgs JSON)' : 'Tool Arguments (toolArgs JSON)'), argsTa));
+          insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '运行时依赖 (runtimeDependencies JSON，可选)' : 'Runtime Dependencies (JSON, optional)'), rtDepsTa));
         } else if (activeNode.kind === 'approval') {
           const polInp = kdkEl('input', { type: 'text', value: activeNode.approverPolicy || 'operator_manual', placeholder: 'operator_manual' });
           polInp.addEventListener('change', () => {
@@ -1070,7 +1222,21 @@ export function renderWorkflowsClientScript(): string {
             activeNode.qualityGateValidatorIds = valInp.value.split(',').map((s) => s.trim()).filter(Boolean);
             commitWorkflowDef(def, false);
           });
+          const qgPolicyTa = kdkEl('textarea', { class: 'mono', rows: 5, placeholder: '{"gateId":"...","requireTechnicalValidity":true,"maxReworkIterations":1}' }, activeNode.qualityGatePolicy ? JSON.stringify(activeNode.qualityGatePolicy, null, 2) : '');
+          qgPolicyTa.addEventListener('change', () => {
+            const raw = qgPolicyTa.value.trim();
+            if (!raw) { delete activeNode.qualityGatePolicy; commitWorkflowDef(def, false); return; }
+            try {
+              activeNode.qualityGatePolicy = JSON.parse(raw);
+              wfState.banner = null;
+              commitWorkflowDef(def, false);
+            } catch (err) {
+              wfState.banner = { kind: 'err', text: (zh ? 'qualityGatePolicy JSON 格式无效：' : 'Invalid qualityGatePolicy JSON: ') + String(err.message || err) };
+              renderWorkflowsView();
+            }
+          });
           insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '校验器 ID 列表（逗号分隔）' : 'Validator IDs (comma-separated)'), valInp));
+          insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '门控策略 (qualityGatePolicy JSON)' : 'Quality Gate Policy (JSON)'), qgPolicyTa));
         } else if (activeNode.kind === 'condition') {
           const exprInp = kdkEl('input', { type: 'text', value: activeNode.conditionExpression || '', placeholder: 'true' });
           exprInp.addEventListener('change', () => {
@@ -1102,6 +1268,40 @@ export function renderWorkflowsClientScript(): string {
           ));
           insp.appendChild(kdkEl('label', { class: 'tool-check', style: 'width:fit-content;' }, appChk, zh ? '已显式批准该子工作流 (approvedSubworkflow)' : 'Explicitly approved subworkflow'));
         }
+
+        // Common stage dataflow fields: inputMappings & outputFields
+        const mapTa = kdkEl('textarea', {
+          class: 'mono',
+          rows: 4,
+          placeholder: '{"topic":"$input.topic","summary":"$node.prev.summary"}',
+        }, activeNode.inputMappings ? JSON.stringify(activeNode.inputMappings, null, 2) : '');
+        mapTa.addEventListener('change', () => {
+          const raw = mapTa.value.trim();
+          if (!raw) { delete activeNode.inputMappings; commitWorkflowDef(def, false); return; }
+          try {
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Must be a JSON object');
+            activeNode.inputMappings = parsed;
+            wfState.banner = null;
+            commitWorkflowDef(def, false);
+          } catch (err) {
+            wfState.banner = { kind: 'err', text: (zh ? 'inputMappings JSON 无效：' : 'Invalid inputMappings JSON: ') + String(err.message || err) };
+            renderWorkflowsView();
+          }
+        });
+        const outFieldsInp = kdkEl('input', {
+          type: 'text',
+          value: Array.isArray(activeNode.outputFields) ? activeNode.outputFields.join(', ') : '',
+          placeholder: 'summary, sections',
+        });
+        outFieldsInp.addEventListener('change', () => {
+          const arr = outFieldsInp.value.split(',').map((s) => s.trim()).filter(Boolean);
+          if (arr.length > 0) activeNode.outputFields = arr;
+          else delete activeNode.outputFields;
+          commitWorkflowDef(def, false);
+        });
+        insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '输入映射 (inputMappings JSON)' : 'Input Mappings (JSON)'), mapTa));
+        insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '声明输出字段 (outputFields，逗号分隔)' : 'Declared Output Fields (comma-separated)'), outFieldsInp));
       }
       workbench.appendChild(insp);
       stSec.appendChild(workbench);
@@ -1327,7 +1527,7 @@ export function renderWorkflowsClientScript(): string {
               onclick: () => selectWorkflowRun(r.runId),
             },
               kdkEl('div', { class: 'task-row' },
-                kdkEl('strong', {}, r.workflowId + '@' + r.workflowVersion),
+                kdkEl('strong', {}, r.workflowId + '@' + (r.pinnedVersion || r.workflowVersion || '?')),
                 kdkEl('span', { class: 'badge ' + (r.status === 'succeeded' ? 'ok' : (r.status === 'failed' ? 'err' : 'warn')) }, tMap('statusLabels', r.status)),
               ),
               kdkEl('div', { class: 'task-meta' }, r.runId + ' · ' + (r.createdAt || '')),
@@ -1350,7 +1550,7 @@ export function renderWorkflowsClientScript(): string {
             else if (s && s.nodeId) stageMap[s.nodeId] = s.status;
           }
           right.appendChild(kdkEl('div', { class: 'cp-card-title' },
-            kdkEl('span', {}, run.runId + ' (' + run.workflowId + '@' + run.workflowVersion + ')'),
+            kdkEl('span', {}, run.runId + ' (' + run.workflowId + '@' + (run.pinnedVersion || run.workflowVersion || '?') + ')'),
             kdkEl('span', { class: 'badge accent' }, tMap('statusLabels', run.status)),
           ));
           if (run.snapshot && run.snapshot.definition) {
@@ -1396,6 +1596,75 @@ export function renderWorkflowsClientScript(): string {
             const assignedNodeId = s.assignedNodeId || (assignment && assignment.assignedNodeId);
             const fulfillment = s.output && s.output.fulfillment;
             const awaiting = s.status === 'awaiting_approval' || s.status === 'waiting_approval';
+            let approvalPanel = null;
+            if (awaiting) {
+              const aCtx = wfState.approvalContexts[sid] || s.approvalContext || null;
+              const formKey = run.runId + ':' + sid;
+              if (!wfState.approvalFormByStage[formKey]) {
+                wfState.approvalFormByStage[formKey] = {
+                  note: '',
+                  decisionsJson: '',
+                  redoStagesCsv: '',
+                  inputOverridesJson: '',
+                };
+              }
+              const aForm = wfState.approvalFormByStage[formKey];
+              const noteInp = kdkEl('input', { type: 'text', value: aForm.note, placeholder: zh ? '审批备注 / 驳回原因' : 'Approval note / rejection reason' });
+              noteInp.addEventListener('input', () => { aForm.note = noteInp.value; });
+              const decInp = kdkEl('input', { type: 'text', class: 'mono', value: aForm.decisionsJson, placeholder: '{"burn_hardsub": true}' });
+              decInp.addEventListener('input', () => { aForm.decisionsJson = decInp.value; });
+              const redoInp = kdkEl('input', { type: 'text', class: 'mono', value: aForm.redoStagesCsv, placeholder: zh ? '可选重跑阶段（逗号分隔）' : 'Optional redo stages (comma-separated)' });
+              redoInp.addEventListener('input', () => { aForm.redoStagesCsv = redoInp.value; });
+              const ovInp = kdkEl('input', { type: 'text', class: 'mono', value: aForm.inputOverridesJson, placeholder: '{"voice":"zh-CN-XiaoxiaoNeural"}' });
+              ovInp.addEventListener('input', () => { aForm.inputOverridesJson = ovInp.value; });
+
+              const submitApproval = async (decisionStatus) => {
+                try {
+                  const payload = { status: decisionStatus, note: aForm.note || (decisionStatus === 'approved' ? 'approved-in-dashboard' : 'rejected-in-dashboard') };
+                  if (aForm.decisionsJson.trim()) payload.decisions = JSON.parse(aForm.decisionsJson);
+                  const redoList = aForm.redoStagesCsv.split(',').map((x) => x.trim()).filter(Boolean);
+                  if (redoList.length > 0) payload.redo_stages = redoList;
+                  if (aForm.inputOverridesJson.trim()) payload.input_overrides = JSON.parse(aForm.inputOverridesJson);
+                  await kdkFetch('/api/workflow-runs/' + encodeURIComponent(run.runId) + '/stages/' + encodeURIComponent(sid) + '/approve', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                  });
+                  wfState.banner = { kind: decisionStatus === 'approved' ? 'ok' : 'warn', text: (decisionStatus === 'approved' ? (zh ? '已提交审批：' : 'Submitted approval for ') : (zh ? '已驳回阶段：' : 'Rejected stage ')) + sid };
+                  await selectWorkflowRun(run.runId);
+                } catch (err) {
+                  wfState.banner = { kind: 'err', text: String(err.message || err) };
+                  renderWorkflowsView();
+                }
+              };
+
+              approvalPanel = kdkEl('div', { style: 'margin-top:8px;padding-top:8px;border-top:1px solid var(--border);display:grid;gap:8px;' },
+                aCtx ? kdkEl('div', { class: 'run-id', style: 'white-space:pre-wrap;color:var(--text);' },
+                  (zh ? '待审摘要：' : 'Review Summary: ') + String(aCtx.summary || ''),
+                ) : null,
+                aCtx && aCtx.reviewInputs && Object.keys(aCtx.reviewInputs).length > 0
+                  ? kdkEl('details', { open: 'open' },
+                      kdkEl('summary', { style: 'cursor:pointer;font-size:12px;color:var(--muted);' }, zh ? '待审内容详情 (reviewInputs & artifacts)' : 'Review Packet (reviewInputs & artifacts)'),
+                      kdkEl('pre', { class: 'session-transcript', style: 'max-height:260px;' }, JSON.stringify({
+                        reviewInputs: aCtx.reviewInputs,
+                        upstreamSummaries: aCtx.upstreamSummaries,
+                        artifacts: (aCtx.artifacts || []).map((a) => ({ stageId: a.stageId, file: String(a.uri || '').split('/').pop(), sizeBytes: a.sizeBytes, artifactId: a.artifactId })),
+                        redoCandidates: aCtx.availableActions && aCtx.availableActions.redoCandidateStages,
+                      }, null, 2)),
+                    )
+                  : null,
+                kdkEl('div', { class: 'cp-grid-2' },
+                  kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '审批备注 (note)' : 'Note'), noteInp),
+                  kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '决策字段 (decisions JSON，可选)' : 'Decisions JSON (optional)'), decInp),
+                  kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '局部重跑阶段 (redo_stages，可选)' : 'Redo Stages (optional)'), redoInp),
+                  kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '参数覆写 (input_overrides JSON，可选)' : 'Input Overrides JSON (optional)'), ovInp),
+                ),
+                kdkEl('div', { class: 'cp-actions' },
+                  kdkEl('button', { type: 'button', class: 'primary', onclick: () => submitApproval('approved') }, zh ? '批准 / 执行决策' : 'Approve / Submit Decision'),
+                  kdkEl('button', { type: 'button', class: 'danger', onclick: () => submitApproval('rejected') }, zh ? '驳回阶段' : 'Reject Stage'),
+                ),
+              );
+            }
             const stCard = kdkEl('div', { class: 'wf-stage-card', style: 'margin-bottom:8px;' },
               kdkEl('div', { class: 'cp-card-title', style: 'margin-bottom:0;' },
                 kdkEl('span', {}, sid + (assignedNodeId ? ' @ ' + assignedNodeId : '')
@@ -1407,38 +1676,8 @@ export function renderWorkflowsClientScript(): string {
                     : null,
                 ),
               ),
-              awaiting
-                ? kdkEl('div', { class: 'cp-actions' },
-                    kdkEl('button', {
-                      type: 'button',
-                      class: 'primary',
-                      onclick: async () => {
-                        const note = prompt(zh ? '审批备注：' : 'Approval note:', 'approved-in-dashboard') || '';
-                        await kdkFetch('/api/workflow-runs/' + encodeURIComponent(run.runId) + '/stages/' + encodeURIComponent(sid) + '/approve', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ status: 'approved', note }),
-                        });
-                        wfState.banner = { kind: 'ok', text: (zh ? '已批准阶段：' : 'Approved stage ') + sid };
-                        await selectWorkflowRun(run.runId);
-                      },
-                    }, zh ? '批准阶段' : 'Approve Stage'),
-                    kdkEl('button', {
-                      type: 'button',
-                      class: 'danger',
-                      onclick: async () => {
-                        const note = prompt(zh ? '驳回原因：' : 'Rejection reason:', 'rejected-in-dashboard') || '';
-                        await kdkFetch('/api/workflow-runs/' + encodeURIComponent(run.runId) + '/stages/' + encodeURIComponent(sid) + '/approve', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ status: 'rejected', note }),
-                        });
-                        wfState.banner = { kind: 'warn', text: (zh ? '已驳回阶段：' : 'Rejected stage ') + sid };
-                        await selectWorkflowRun(run.runId);
-                      },
-                    }, zh ? '驳回阶段' : 'Reject Stage'),
-                  )
-                : null,
+              s.summary && !awaiting ? kdkEl('div', { class: 'run-id', style: 'margin-top:4px;' }, String(s.summary).slice(0, 220)) : null,
+              approvalPanel,
             );
             right.appendChild(stCard);
           }
@@ -1459,7 +1698,7 @@ export function renderWorkflowsClientScript(): string {
                     renderWorkflowsView();
                   }
                 },
-              }, (zh ? '产物：' : 'Artifact: ') + (a.name || a.artifactId)));
+              }, (zh ? '产物：' : 'Artifact: ') + ((a.stageId ? a.stageId + '/' : '') + (a.name || String(a.uri || '').split('/').pop() || a.artifactId))));
             }
             right.appendChild(artRow);
           }
@@ -1493,31 +1732,48 @@ export function renderWorkflowsClientScript(): string {
               kdkEl('strong', {}, w.workflowId),
               kdkEl('span', { class: 'badge ' + (w.activeVersion ? 'ok' : 'warn') }, w.activeVersion ? 'v' + w.activeVersion : (zh ? '草稿' : 'draft')),
             ),
-            kdkEl('div', { class: 'task-meta' }, (w.name || '') + (zh ? ' · 版本数：' : ' · versions: ') + (w.versionCount || 1)),
+            kdkEl('div', { class: 'task-meta' }, (w.name || '') + (zh ? ' · 版本数：' : ' · versions: ') + (w.versionsCount != null ? w.versionsCount : (w.versionCount || 1))),
           ));
         }
       }
       leftCard.appendChild(catList);
 
       if (wfState.versions.length) {
-        leftCard.appendChild(kdkEl('div', { class: 'cp-card-title' }, kdkEl('span', {}, zh ? '版本历史与发布/回滚' : 'Versions & Publish/Rollback')));
-        for (const v of wfState.versions) {
+        const allowBreakChk = kdkEl('input', { type: 'checkbox', checked: wfState.allowBreakingPublish === true });
+        allowBreakChk.addEventListener('change', () => { wfState.allowBreakingPublish = allowBreakChk.checked; });
+        leftCard.appendChild(kdkEl('div', { class: 'cp-card-title' },
+          kdkEl('span', {}, zh ? '版本历史与发布/回滚' : 'Versions & Publish/Rollback'),
+          kdkEl('label', { class: 'tool-check', style: 'font-size:11px;font-weight:400;' }, allowBreakChk, zh ? '允许破坏性升级' : 'Allow breaking'),
+        ));
+        for (const v of [...wfState.versions].reverse()) {
+          const vState = v.state || v.status || 'draft';
           const verStatusLabel = zh
-            ? (v.status === 'published' ? '已发布' : v.status === 'validated' ? '已校验' : v.status === 'draft' ? '草稿' : v.status)
-            : v.status;
-          leftCard.appendChild(kdkEl('div', { class: 'wf-stage-card', style: 'margin-bottom:6px;' },
+            ? (vState === 'published' ? (v.active ? '已发布(激活)' : '已发布') : vState === 'validated' ? '已校验' : vState === 'draft' ? '草稿' : vState === 'deprecated' ? '已弃用' : vState === 'archived' ? '已归档' : vState)
+            : (v.active ? vState + ' (active)' : vState);
+          const isEditingThis = wfState.draftWorkflowId === v.workflowId && wfState.draftVersion === v.version;
+          leftCard.appendChild(kdkEl('div', { class: 'wf-stage-card', style: 'margin-bottom:6px;' + (isEditingThis ? 'border-color:var(--accent);' : '') },
             kdkEl('div', { class: 'cp-card-title', style: 'margin-bottom:0;' },
               kdkEl('span', {}, v.version),
-              kdkEl('span', { class: 'badge ' + (v.status === 'published' ? 'ok' : 'warn') }, verStatusLabel),
+              kdkEl('span', { class: 'badge ' + (v.active ? 'ok' : (vState === 'published' ? 'accent' : 'warn')) }, verStatusLabel),
             ),
-            kdkEl('div', { class: 'cp-actions' },
-              v.status === 'draft' || v.status === 'validated'
+            kdkEl('div', { class: 'cp-actions', style: 'flex-wrap:wrap;' },
+              kdkEl('button', {
+                type: 'button',
+                onclick: () => loadVersionIntoEditor(v, { asNewDraft: false }),
+              }, zh ? '载入' : 'Load'),
+              vState !== 'draft'
+                ? kdkEl('button', {
+                    type: 'button',
+                    onclick: () => loadVersionIntoEditor(v, { asNewDraft: true }),
+                  }, zh ? '+ 新建草稿' : '+ New Draft')
+                : null,
+              vState === 'draft' || vState === 'validated'
                 ? kdkEl('button', {
                     type: 'button',
                     class: 'primary',
                     onclick: async () => {
                       try {
-                        if (v.status === 'draft') {
+                        if (vState === 'draft') {
                           await kdkFetch('/api/workflows/' + encodeURIComponent(v.workflowId) + '/versions/' + encodeURIComponent(v.version) + '/validate', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -1527,36 +1783,38 @@ export function renderWorkflowsClientScript(): string {
                         await kdkFetch('/api/workflows/' + encodeURIComponent(v.workflowId) + '/versions/' + encodeURIComponent(v.version) + '/publish', {
                           method: 'POST',
                           headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ allow_breaking_upgrade: false }),
+                          body: JSON.stringify({ allow_breaking_upgrade: wfState.allowBreakingPublish === true }),
                         });
                         wfState.banner = { kind: 'ok', text: (zh ? '已发布：' : 'Published ') + v.workflowId + '@' + v.version };
                         await fetchWorkflowsAll();
-                        await selectWorkflowInCatalog(v.workflowId);
+                        await selectWorkflowInCatalog(v.workflowId, v.version);
                       } catch (err) {
                         wfState.banner = { kind: 'err', text: String(err.message || err) };
                         renderWorkflowsView();
                       }
                     },
-                  }, v.status === 'draft' ? (zh ? '校验并发布' : 'Validate & Publish') : (zh ? '发布' : 'Publish'))
-                : kdkEl('button', {
-                    type: 'button',
-                    onclick: async () => {
-                      const reason = prompt(zh ? '请输入回滚原因：' : 'Rollback reason:', 'dashboard-rollback') || 'dashboard-rollback';
-                      try {
-                        await kdkFetch('/api/workflows/' + encodeURIComponent(v.workflowId) + '/rollback', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ version: v.version, reason }),
-                        });
-                        wfState.banner = { kind: 'ok', text: (zh ? '已回滚 ' : 'Rolled back ') + v.workflowId + ' -> ' + v.version };
-                        await fetchWorkflowsAll();
-                        await selectWorkflowInCatalog(v.workflowId);
-                      } catch (err) {
-                        wfState.banner = { kind: 'err', text: String(err.message || err) };
-                        renderWorkflowsView();
-                      }
-                    },
-                  }, zh ? '回滚' : 'Rollback'),
+                  }, vState === 'draft' ? (zh ? '校验并发布' : 'Validate & Publish') : (zh ? '发布' : 'Publish'))
+                : (vState === 'published' || vState === 'deprecated') && !v.active
+                  ? kdkEl('button', {
+                      type: 'button',
+                      onclick: async () => {
+                        const reason = prompt(zh ? '请输入回滚原因：' : 'Rollback reason:', 'dashboard-rollback') || 'dashboard-rollback';
+                        try {
+                          await kdkFetch('/api/workflows/' + encodeURIComponent(v.workflowId) + '/rollback', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ version: v.version, reason }),
+                          });
+                          wfState.banner = { kind: 'ok', text: (zh ? '已回滚 ' : 'Rolled back ') + v.workflowId + ' -> ' + v.version };
+                          await fetchWorkflowsAll();
+                          await selectWorkflowInCatalog(v.workflowId, v.version);
+                        } catch (err) {
+                          wfState.banner = { kind: 'err', text: String(err.message || err) };
+                          renderWorkflowsView();
+                        }
+                      },
+                    }, zh ? '回滚' : 'Rollback')
+                  : null,
               kdkEl('button', {
                 type: 'button',
                 onclick: async () => {
@@ -1640,15 +1898,28 @@ export function renderWorkflowsClientScript(): string {
         }
         def.workflowId = wfState.draftWorkflowId;
         wfState.draftJson = JSON.stringify(def, null, 2);
+        const existingSameVer = wfState.versions.find(
+          (v) => v.workflowId === wfState.draftWorkflowId && v.version === wfState.draftVersion,
+        );
+        const isExistingDraft = existingSameVer && (existingSameVer.state || existingSameVer.status) === 'draft';
         try {
-          await kdkFetch('/api/workflows/' + encodeURIComponent(wfState.draftWorkflowId) + '/drafts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ version: wfState.draftVersion, definition: def }),
-          });
-          wfState.banner = { kind: 'ok', text: (zh ? '已保存草稿：' : 'Created draft ') + wfState.draftWorkflowId + '@' + wfState.draftVersion };
+          if (isExistingDraft) {
+            await kdkFetch('/api/workflows/' + encodeURIComponent(wfState.draftWorkflowId) + '/versions/' + encodeURIComponent(wfState.draftVersion), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ definition: def }),
+            });
+            wfState.banner = { kind: 'ok', text: (zh ? '已更新草稿：' : 'Updated draft ') + wfState.draftWorkflowId + '@' + wfState.draftVersion };
+          } else {
+            await kdkFetch('/api/workflows/' + encodeURIComponent(wfState.draftWorkflowId) + '/drafts', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ version: wfState.draftVersion, definition: def }),
+            });
+            wfState.banner = { kind: 'ok', text: (zh ? '已创建草稿：' : 'Created draft ') + wfState.draftWorkflowId + '@' + wfState.draftVersion };
+          }
           await fetchWorkflowsAll();
-          await selectWorkflowInCatalog(wfState.draftWorkflowId);
+          await selectWorkflowInCatalog(wfState.draftWorkflowId, wfState.draftVersion);
         } catch (err) {
           wfState.banner = { kind: 'err', text: String(err.message || err) };
           renderWorkflowsView();
@@ -1892,7 +2163,9 @@ export function renderWorkflowsClientScript(): string {
                   + (nodeRow.syncableTools && nodeRow.syncableTools.length ? (' | ' + (zh ? '可同步工具：' : 'Syncable tools: ') + nodeRow.syncableTools.join(', ')) : '')
                   + (nodeRow.missingRoles && nodeRow.missingRoles.length ? (' | ' + (zh ? '缺角色：' : 'Missing roles: ') + nodeRow.missingRoles.join(', ')) : '')
                   + (nodeRow.missingBinaries && nodeRow.missingBinaries.length ? (' | ' + (zh ? '缺二进制：' : 'Missing binaries: ') + nodeRow.missingBinaries.join(', ')) : '')
-                  + (nodeRow.workerIssues && nodeRow.workerIssues.length ? (' | ' + (zh ? 'Worker 诊断：' : 'Worker issues: ') + nodeRow.workerIssues.join('; ')) : ''),
+                  + (nodeRow.workerIssues && nodeRow.workerIssues.length
+                    ? (' | ' + (zh ? 'Worker 诊断：' : 'Worker issues: ') + nodeRow.workerIssues.map((wi) => typeof wi === 'string' ? wi : (wi.worker + '(' + wi.state + ')' + (wi.hint ? ': ' + wi.hint : ''))).join('; '))
+                    : ''),
                 ),
               ),
             ));

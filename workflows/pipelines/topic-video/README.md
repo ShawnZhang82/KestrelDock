@@ -64,5 +64,5 @@
 ## 3. Web Dashboard (`kdk web`) 维护边界
 
 访问 `http://127.0.0.1:8787` → **Workflow Studio**：
-- **可直接在 Web UI 完成**：DAG 可视化/JSON 双模式编辑、节点 Prompt 与输入映射修改、实时校验与放置预览、草稿/发布/回滚生命周期管理、表单启动与人工审批（Approve/Reject）、血缘追踪、Fleet Readiness 查看、一键 `sync-tools` 以及 `.kdkwf` 导入导出。
-- **需通过 CLI / MCP 维护**：自定义工具源码（`~/.kestreldock/tools/*/run.*`）与底层 Python 渲染管线（`~/.kestreldock/pipelines/topic-video/*.py`）。
+- **可直接在 Web UI 完成**：DAG 可视化（含条件边虚线标注）/JSON 双模式编辑、节点 Prompt / `inputMappings` / `outputFields` / `qualityGatePolicy` / `runtimeDependencies` 修改、历史版本载入与 `PUT` 草稿原地更新、实时校验与放置预览、草稿/发布（含破坏性升级确认）/回滚生命周期管理、表单启动、内联 `approvalContext` 审批卡片（含 `decisions` / `redo_stages` / `input_overrides`）、血缘追踪、Fleet Readiness 查看、一键 `sync-tools` 以及 `.kdkwf` 导入导出。
+- **需通过 CLI / MCP 或节点部署维护**：自定义工具源码（`~/.kestreldock/tools/*/run.*`）、底层 Python 渲染管线（`~/.kestreldock/pipelines/topic-video/*.py`）及渲染节点 Python `.venv` 环境（注意：`.kdkwf` 工作流包与 `sync-tools` 仅同步工作流定义与单文件自定义工具，跨节点迁移渲染能力时需同步配置目标节点的 `pipelines/topic-video/` 目录与 `.venv`）。

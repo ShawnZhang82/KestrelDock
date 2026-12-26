@@ -156,7 +156,7 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
             return { status: 'succeeded', output: { audio_dir: '/tmp/audio', subtitles_srt: '/tmp/sub.srt' } };
           }
           if (node.id === 'encode_topic_video') return { status: 'succeeded', output: { softsub_mp4: '/tmp/soft.mp4', subtitles_srt: '/tmp/sub.srt' } };
-          if (node.id === 'media_qa_check') return { status: 'succeeded', output: { ok: true, verificationResult: { accepted: true, decisionHash: 'b'.repeat(64), failedChecks: [] } } };
+          if (node.id === 'media_qa_check') return { status: 'succeeded', output: { ok: true, checks: { video_exists: true }, issues: [], verificationResult: { accepted: true, decisionHash: 'b'.repeat(64), failedChecks: [] } } };
           if (node.id === 'burn_final_hardsub') {
             hardsubRuns += 1;
             return { status: 'succeeded', output: { hardsub_mp4: '/tmp/hard.mp4' } };
@@ -227,7 +227,7 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
         if (node.id === 'ppt_qa_check') return { status: 'succeeded', output: { ok: true, checks: { has_visuals: true }, issues: [], slide_count: 4, visual_slides: 4, slides_preview_grid: '/tmp/grid.png', verificationResult: { accepted: true, decisionHash: 'c'.repeat(64), failedChecks: [] } } };
         if (node.id === 'synth_topic_tts') return { status: 'succeeded', output: { audio_dir: '/tmp/audio', subtitles_srt: '/tmp/sub.srt' } };
         if (node.id === 'encode_topic_video') return { status: 'succeeded', output: { softsub_mp4: '/tmp/soft.mp4', subtitles_srt: '/tmp/sub.srt' } };
-        if (node.id === 'media_qa_check') return { status: 'succeeded', output: { ok: true, verificationResult: { accepted: true, decisionHash: 'b'.repeat(64), failedChecks: [] } } };
+        if (node.id === 'media_qa_check') return { status: 'succeeded', output: { ok: true, checks: { video_exists: true }, issues: [], verificationResult: { accepted: true, decisionHash: 'b'.repeat(64), failedChecks: [] } } };
         if (node.id === 'burn_final_hardsub') return { status: 'succeeded', output: { hardsub_mp4: '/tmp/hard.mp4' } };
         return null;
       },
@@ -268,12 +268,122 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
     assert.equal(appCopyPayload.pending_approvals?.[0]?.reviewInputs['pptx_artifact'], '/tmp/deck.pptx');
 
     const appPpt = await callRw('approve_workflow_stage', { run_id: started.runId, stage_id: 'ppt_approval', status: 'approved', wait_seconds: 10 });
-    const appPptPayload = JSON.parse(appPpt.content[0]!.text) as { pending_approvals?: Array<{ stageId: string }> };
+    const appPptPayload = JSON.parse(appPpt.content[0]!.text) as { pending_approvals?: Array<{ stageId: string; reviewInputs: Record<string, unknown> }> };
     assert.equal(appPptPayload.pending_approvals?.[0]?.stageId, 'video_review_approval');
+    assert.equal(appPptPayload.pending_approvals?.[0]?.reviewInputs['softsub_mp4'], '/tmp/soft.mp4');
+    assert.equal(appPptPayload.pending_approvals?.[0]?.reviewInputs['media_qa_ok'], true);
 
     const appVid = await callRw('approve_workflow_stage', { run_id: started.runId, stage_id: 'video_review_approval', status: 'approved', decisions: { burn_hardsub: true }, wait_seconds: 10 });
     const appVidPayload = JSON.parse(appVid.content[0]!.text) as { run: { status: string; stages: Record<string, { status: string }> } };
     assert.equal(appVidPayload.run.status, 'succeeded');
     assert.equal(appVidPayload.run.stages['burn_final_hardsub']?.status, 'succeeded');
+  });
+
+  it('reworkTargetStageIds resets upstream producers on ppt_qa_gate failure, compile_deck_spec filters non-slide sections, and Web Studio + auth paths are aligned', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const os = await import('node:os');
+    const { isTenantScopedApiPath } = await import('../../dispatcher/web/auth.js');
+    const { renderWorkflowsClientScript } = await import('../../dispatcher/web/ui/views/workflows.js');
+
+    assert.equal(isTenantScopedApiPath('GET', '/api/workflow-approvals/pending'), true);
+    assert.equal(isTenantScopedApiPath('GET', '/api/workflow-runs/wfr_1/stages/copy_approval/approval-context'), true);
+    assert.equal(isTenantScopedApiPath('GET', '/api/workflows/templates'), true);
+
+    const uiScript = renderWorkflowsClientScript();
+    assert.ok(uiScript.includes("method: 'PUT'"), 'Web Studio must support PUT draft updates');
+    assert.ok(uiScript.includes('/approval-context'), 'Web Studio must fetch approvalContext');
+    assert.ok(uiScript.includes('r.pinnedVersion'), 'Web Studio must render pinnedVersion');
+    assert.ok(uiScript.includes('w.versionsCount'), 'Web Studio must render versionsCount');
+    assert.ok(uiScript.includes('v.state'), 'Web Studio must read version state');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-compile-spec-'));
+    try {
+      const script = path.join(PROJECT_ROOT, 'workflows', 'tools', 'compile_deck_spec', 'run.py');
+      const out = execFileSync('python3', [script], {
+        env: { ...process.env, KDK_ARTIFACTS_DIR: tmpDir },
+        input: JSON.stringify({
+          topic: 'KestrelDock',
+          slide_count: 2,
+          visual_style: 'apple-editorial-light',
+          research_sections: [
+            { title: 'Overview', content: 'Introductory meta note that is not a slide.' },
+            { title: 'Slide 1 · Architecture', content: '标题：控制平面\n页面要点：跨平台；三层健康\n口播稿：这是第一页。' },
+            { title: 'Slide 2 · Workflow', content: '标题：三门控工作流\n页面要点：文案审批；视频终审\n口播稿：这是第二页。' },
+            { title: 'Speaker References', content: 'Trailing reference note.' },
+          ],
+          data_sections: [
+            { title: 'Charts', content: 'Here is data:\n```json\n{"slides":[{"slide":1,"chart":{"type":"bar","title":"Platforms","labels":["Linux","macOS","Win"],"values":[1,1,1]}}]}\n```\nExtra text.' },
+          ],
+          design_sections: [
+            { title: 'Slide 2 Layout', content: 'Use a horizontal flow pipeline diagram for the 3-gate stages.' },
+          ],
+        }),
+        encoding: 'utf8',
+      });
+      const compiled = JSON.parse(out) as { ok: boolean; slide_count: number; charts_count: number; spec_path: string };
+      assert.equal(compiled.ok, true);
+      assert.equal(compiled.slide_count, 2, 'Should ignore Overview and Speaker References sections');
+      assert.equal(compiled.charts_count, 1);
+      const spec = JSON.parse(fs.readFileSync(compiled.spec_path, 'utf8')) as { slides: Array<{ diagram?: { type?: string } }> };
+      assert.equal(spec.slides[1]?.diagram?.type, 'flow', 'Should apply design_sections flow layout hint');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    harness = await createWorkflowTestHarness();
+    const d = harness.dispatcher;
+    const def = { ...loadV4(), placement: { ...loadV4().placement, roleReadinessPolicy: 'off' as const } };
+    d.createWorkflowDraft(def, '4.2.1');
+    d.validateWorkflowVersion('topic-to-narrated-video', '4.2.1');
+    d.publishWorkflowVersion('topic-to-narrated-video', '4.2.1');
+
+    let compileCalls = 0;
+    let renderCalls = 0;
+    let pptQaCalls = 0;
+    const started = await d.startWorkflowRun('topic-to-narrated-video', {
+      version: '4.2.1',
+      inputs: { topic: 'ReworkTest', audience: 'team', slide_count: 3 },
+      placementCandidates: [makeFullVideoCandidate()],
+      stageExecutorOverride: async ({ node }) => {
+        if (node.id === 'research_outline') return { status: 'succeeded', output: { summary: 'Ok', sections: [{ title: 'Slide 1', content: 'A' }] } };
+        if (node.id === 'quant_data_verify') return { status: 'succeeded', output: { summary: 'Ok', sections: [{ title: 'Data', content: '{}' }] } };
+        if (node.id === 'visual_blueprint') return { status: 'succeeded', output: { summary: 'Ok', sections: [{ title: 'Design', content: 'light' }] } };
+        if (node.id === 'validate_deck_spec') return { status: 'succeeded', output: { ok: true, issues: [], verificationResult: { accepted: true, decisionHash: 'a'.repeat(64) } } };
+        if (node.id === 'review_content_quality') return { status: 'succeeded', output: { summary: '90/100', sections: [{ title: 'Review', content: 'Great' }] } };
+        if (node.id === 'compile_deck_spec') {
+          compileCalls += 1;
+          return { status: 'succeeded', output: { spec_path: '/tmp/deck_spec.json', slide_count: 3, charts_count: 2, diagrams_count: 1 } };
+        }
+        if (node.id === 'render_topic_deck') {
+          renderCalls += 1;
+          return { status: 'succeeded', output: { pptx_artifact: '/tmp/deck.pptx' } };
+        }
+        if (node.id === 'ppt_qa_check') {
+          pptQaCalls += 1;
+          const ok = pptQaCalls >= 2;
+          return {
+            status: 'succeeded',
+            output: {
+              ok,
+              checks: { has_visuals: ok },
+              issues: ok ? [] : ['too few visuals'],
+              slide_count: 3,
+              visual_slides: ok ? 3 : 0,
+              slides_preview_grid: '/tmp/grid.png',
+              verificationResult: { accepted: ok, decisionHash: (ok ? 'd' : 'c').repeat(64), failedChecks: ok ? [] : ['has_visuals'] },
+            },
+          };
+        }
+        return null;
+      },
+    });
+
+    await d.waitForWorkflowRun(started.runId, 10);
+    d.approveWorkflowStage(started.runId, 'copy_approval', { status: 'approved', approverId: 'op' });
+    const atPpt = await d.waitForWorkflowRun(started.runId, 10);
+    assert.equal(atPpt?.stages['ppt_approval']?.status, 'awaiting_approval');
+    assert.equal(compileCalls, 2, 'ppt_qa_gate rework must reset compile_deck_spec');
+    assert.equal(renderCalls, 2, 'ppt_qa_gate rework must reset render_topic_deck');
+    assert.equal(pptQaCalls, 2, 'ppt_qa_gate rework must re-run ppt_qa_check');
   });
 });

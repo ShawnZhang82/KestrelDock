@@ -121,6 +121,8 @@ export interface WorkflowNodeDefinitionRecord {
     requireHumanApproval?: boolean;
     maxReworkIterations?: number;
     escalateOnReworkExhausted?: boolean;
+    /** Explicit upstream stage IDs to reset when bounded rework triggers (defaults to node.dependsOn). */
+    reworkTargetStageIds?: string[];
   };
   approverPolicy?: string;
   artifactName?: string;

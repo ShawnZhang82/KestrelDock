@@ -34,7 +34,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const agentWorkflowEventsMatch = pathname.match(/^\/api\/agent-workflows\/([^/]+)\/events$/);
   if (method === 'GET' && agentWorkflowEventsMatch?.[1]) {
-    const workflowId = decodeURIComponent(agentWorkflowEventsMatch[1]);
+    const workflowId = safeDecodePathSegment(agentWorkflowEventsMatch[1]);
     const page = dispatcher.getAgentWorkflowEvents(
       workflowId,
       Number(url.searchParams.get('limit') ?? 100),
@@ -48,7 +48,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const agentWorkflowActionMatch = pathname.match(/^\/api\/agent-workflows\/([^/]+)\/(wait|resume|cancel)$/);
   if (agentWorkflowActionMatch?.[1] && agentWorkflowActionMatch[2]) {
-    const workflowId = decodeURIComponent(agentWorkflowActionMatch[1]);
+    const workflowId = safeDecodePathSegment(agentWorkflowActionMatch[1]);
     const action = agentWorkflowActionMatch[2];
     if (method === 'POST' && action === 'wait') {
       const workflow = await dispatcher.waitForAgentWorkflow(
@@ -85,7 +85,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
   const agentWorkflowMatch = pathname.match(/^\/api\/agent-workflows\/([^/]+)$/);
   if (method === 'GET' && agentWorkflowMatch?.[1]) {
     const workflow = dispatcher.getAgentWorkflow(
-      decodeURIComponent(agentWorkflowMatch[1]),
+      safeDecodePathSegment(agentWorkflowMatch[1]),
       apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
     );
     if (!workflow) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Agent workflow not found' } });
@@ -313,7 +313,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
   }
 
   if (method === 'GET' && /^\/api\/workflows\/[^/]+\/fleet-readiness$/.test(pathname)) {
-    const workflowId = decodeURIComponent(pathname.split('/')[3] ?? '');
+    const workflowId = safeDecodePathSegment(pathname.split('/')[3] ?? '');
     const version = url.searchParams.get('version') ?? undefined;
     try {
       const report = await dispatcher.getWorkflowFleetReadiness(workflowId, {
@@ -334,7 +334,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
   }
 
   if (method === 'POST' && /^\/api\/workflows\/[^/]+\/sync-tools$/.test(pathname)) {
-    const workflowId = decodeURIComponent(pathname.split('/')[3] ?? '');
+    const workflowId = safeDecodePathSegment(pathname.split('/')[3] ?? '');
     const body = await readJsonBody(req);
     try {
       const result = await dispatcher.syncWorkflowToolsToNodes(workflowId, {
@@ -440,7 +440,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
   const wfDraftsMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/drafts$/);
   if (method === 'POST' && wfDraftsMatch?.[1]) {
     const body = await readJsonBody(req);
-    const workflowId = decodeURIComponent(wfDraftsMatch[1]);
+    const workflowId = safeDecodePathSegment(wfDraftsMatch[1]);
     const version = typeof body['version'] === 'string' ? body['version'] : '';
     const definition = body['definition'];
     try {
@@ -470,7 +470,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
   const wfRollbackMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/rollback$/);
   if (method === 'POST' && wfRollbackMatch?.[1]) {
     const body = await readJsonBody(req);
-    const workflowId = decodeURIComponent(wfRollbackMatch[1]);
+    const workflowId = safeDecodePathSegment(wfRollbackMatch[1]);
     const version = typeof body['version'] === 'string' ? body['version'] : '';
     const reason = typeof body['reason'] === 'string' ? body['reason'] : '';
     try {
@@ -493,7 +493,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
   const wfRunsCreateMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/runs$/);
   if (method === 'POST' && wfRunsCreateMatch?.[1]) {
     const body = await readJsonBody(req);
-    const workflowId = decodeURIComponent(wfRunsCreateMatch[1]);
+    const workflowId = safeDecodePathSegment(wfRunsCreateMatch[1]);
     try {
       const run = await dispatcher.startWorkflowRun(workflowId, {
         version: typeof body['version'] === 'string' ? body['version'] : undefined,
@@ -520,7 +520,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfVersionsMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/versions$/);
   if (method === 'GET' && wfVersionsMatch?.[1]) {
-    const workflowId = decodeURIComponent(wfVersionsMatch[1]);
+    const workflowId = safeDecodePathSegment(wfVersionsMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const versions = dispatcher.listWorkflowVersions(workflowId, tenantId);
     if (versions.length === 0) {
@@ -538,8 +538,8 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
     /^\/api\/workflows\/([^/]+)\/versions\/([^/]+)\/(validate|publish|deprecate|archive)$/,
   );
   if (method === 'POST' && wfVersionActionMatch?.[1] && wfVersionActionMatch[2] && wfVersionActionMatch[3]) {
-    const workflowId = decodeURIComponent(wfVersionActionMatch[1]);
-    const version = decodeURIComponent(wfVersionActionMatch[2]);
+    const workflowId = safeDecodePathSegment(wfVersionActionMatch[1]);
+    const version = safeDecodePathSegment(wfVersionActionMatch[2]);
     const action = wfVersionActionMatch[3];
     const body = await readJsonBody(req);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
@@ -582,8 +582,8 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfVersionItemMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/versions\/([^/]+)$/);
   if (wfVersionItemMatch?.[1] && wfVersionItemMatch[2]) {
-    const workflowId = decodeURIComponent(wfVersionItemMatch[1]);
-    const version = decodeURIComponent(wfVersionItemMatch[2]);
+    const workflowId = safeDecodePathSegment(wfVersionItemMatch[1]);
+    const version = safeDecodePathSegment(wfVersionItemMatch[2]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     if (method === 'GET') {
       const rec = dispatcher.getWorkflowVersion(workflowId, version, tenantId);
@@ -634,7 +634,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfRunEventsMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/events$/);
   if (method === 'GET' && wfRunEventsMatch?.[1]) {
-    const runId = decodeURIComponent(wfRunEventsMatch[1]);
+    const runId = safeDecodePathSegment(wfRunEventsMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const page = dispatcher.getWorkflowRunEvents(
       runId,
@@ -649,7 +649,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfRunArtifactsMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/artifacts$/);
   if (method === 'GET' && wfRunArtifactsMatch?.[1]) {
-    const runId = decodeURIComponent(wfRunArtifactsMatch[1]);
+    const runId = safeDecodePathSegment(wfRunArtifactsMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     if (!dispatcher.getWorkflowRun(runId, tenantId)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
@@ -675,8 +675,8 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfStageApprovalCtxMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/stages\/([^/]+)\/approval-context$/);
   if (method === 'GET' && wfStageApprovalCtxMatch?.[1] && wfStageApprovalCtxMatch?.[2]) {
-    const runId = decodeURIComponent(wfStageApprovalCtxMatch[1]);
-    const stageId = decodeURIComponent(wfStageApprovalCtxMatch[2]);
+    const runId = safeDecodePathSegment(wfStageApprovalCtxMatch[1]);
+    const stageId = safeDecodePathSegment(wfStageApprovalCtxMatch[2]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const approval = dispatcher.getWorkflowApprovalContext(runId, stageId, tenantId);
     if (!approval) {
@@ -689,8 +689,8 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfStageApproveMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/stages\/([^/]+)\/approve$/);
   if (method === 'POST' && wfStageApproveMatch?.[1] && wfStageApproveMatch[2]) {
-    const runId = decodeURIComponent(wfStageApproveMatch[1]);
-    const stageId = decodeURIComponent(wfStageApproveMatch[2]);
+    const runId = safeDecodePathSegment(wfStageApproveMatch[1]);
+    const stageId = safeDecodePathSegment(wfStageApproveMatch[2]);
     const body = await readJsonBody(req);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     try {
@@ -733,7 +733,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfRunActionMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/(wait|resume|cancel)$/);
   if (method === 'POST' && wfRunActionMatch?.[1] && wfRunActionMatch[2]) {
-    const runId = decodeURIComponent(wfRunActionMatch[1]);
+    const runId = safeDecodePathSegment(wfRunActionMatch[1]);
     const action = wfRunActionMatch[2];
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     if (action === 'wait') {
@@ -769,7 +769,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfRunMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)$/);
   if (method === 'GET' && wfRunMatch?.[1]) {
-    const runId = decodeURIComponent(wfRunMatch[1]);
+    const runId = safeDecodePathSegment(wfRunMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const run = dispatcher.getWorkflowRun(runId, tenantId);
     if (!run) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow run not found: ${runId}` } });
@@ -779,7 +779,7 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
 
   const wfArtifactLineageMatch = pathname.match(/^\/api\/workflow-artifacts\/([^/]+)\/lineage$/);
   if (method === 'GET' && wfArtifactLineageMatch?.[1]) {
-    const artifactId = decodeURIComponent(wfArtifactLineageMatch[1]);
+    const artifactId = safeDecodePathSegment(wfArtifactLineageMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const lineage = dispatcher.traceWorkflowArtifactLineage(artifactId, tenantId);
     if (!lineage) sendJson(res, 404, { error: { code: 'not_found', message: `Workflow artifact not found: ${artifactId}` } });

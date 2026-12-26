@@ -1508,9 +1508,12 @@ export class WorkflowPlatformCoordinator {
     const allowedInputOverrideKeys = Object.keys(run.snapshot.definition.inputSchema?.fields ?? {});
 
     const policy = node.approverPolicy ?? 'default';
+    const summaryCandidate = ['summary', 'review_summary', 'message', 'rationale']
+      .map((k) => rawReviewInputs[k])
+      .find((v) => typeof v === 'string' && v.trim().length > 0);
     const summaryText =
-      typeof rawReviewInputs['review_summary'] === 'string' && rawReviewInputs['review_summary'].trim()
-        ? rawReviewInputs['review_summary'].trim().slice(0, 1000)
+      typeof summaryCandidate === 'string'
+        ? summaryCandidate.trim().slice(0, 1000)
         : (stageState.summary ?? `Awaiting human approval under policy '${policy}'.`);
 
     return {
@@ -1716,10 +1719,12 @@ export class WorkflowPlatformCoordinator {
         nextStages[targetId] = {
           ...target,
           status: 'pending',
+          reworkCount: 0,
           output: null,
           errorCode: null,
           errorMessage: null,
           qualityGateResult: null,
+          approvalContext: null,
           finishedAt: null,
         };
       }
@@ -1727,6 +1732,7 @@ export class WorkflowPlatformCoordinator {
         ...stage,
         status: 'pending',
         reworkCount: stage.reworkCount + 1,
+        approvalContext: null,
         approvalDecision: {
           status: 'pending',
           approverId: decision.approverId.trim(),
@@ -1757,6 +1763,7 @@ export class WorkflowPlatformCoordinator {
     nextStages[stageId] = {
       ...stage,
       status: 'pending',
+      approvalContext: null,
       approvalDecision: {
         status: decision.status,
         approverId: decision.approverId.trim(),
@@ -1972,6 +1979,8 @@ export class WorkflowPlatformCoordinator {
               mergedStages[targetId] = {
                 ...targetSt,
                 status: 'pending',
+                output: null,
+                qualityGateResult: null,
                 errorCode: null,
                 errorMessage: null,
                 finishedAt: null,
@@ -2340,7 +2349,11 @@ export class WorkflowPlatformCoordinator {
         return { nodeId: node.id, stageState };
       }
 
-      if (gateResult.nextAction === 'rework' && node.dependsOn.length > 0) {
+      const reworkTargets =
+        Array.isArray(persistedPolicy?.reworkTargetStageIds) && persistedPolicy.reworkTargetStageIds.length > 0
+          ? persistedPolicy.reworkTargetStageIds.filter((id) => Boolean(run.stages[id]) && id !== node.id)
+          : [...node.dependsOn];
+      if (gateResult.nextAction === 'rework' && reworkTargets.length > 0) {
         stageState = {
           ...stageState,
           attempts: stageState.attempts + 1,
@@ -2352,9 +2365,9 @@ export class WorkflowPlatformCoordinator {
           stageId: node.id,
           reworkCount: stageState.reworkCount,
           maxReworkIterations: policy.maxReworkIterations,
-          resetStageIds: [...node.dependsOn],
+          resetStageIds: reworkTargets,
         });
-        return { nodeId: node.id, stageState, reworkResetNodeIds: [...node.dependsOn] };
+        return { nodeId: node.id, stageState, reworkResetNodeIds: reworkTargets };
       }
 
       stageState = {
@@ -2458,7 +2471,7 @@ export class WorkflowPlatformCoordinator {
       );
 
       if (outcome.status === 'succeeded') {
-        if (node.kind === 'agent' && Array.isArray(node.outputFields) && node.outputFields.length > 0) {
+        if ((node.kind === 'agent' || node.kind === 'worker_tool') && Array.isArray(node.outputFields) && node.outputFields.length > 0) {
           const outObj = outcome.output && typeof outcome.output === 'object' ? outcome.output : {};
           const missingFields = node.outputFields.filter(
             (field) => !Object.prototype.hasOwnProperty.call(outObj, field) || outObj[field] === undefined,
@@ -2736,6 +2749,7 @@ export class WorkflowPlatformCoordinator {
         let stageOutput: Record<string, unknown> = res.result ? { ...res.result } : { summary: res.summary };
         let verificationResult = res.verification_result ?? null;
         let customToolTimedOut = false;
+        let hasTypedCustomToolVr = false;
         if (node.toolName === 'custom_tool_run') {
           const stats = stageOutput['stats'];
           if (stats && typeof stats === 'object' && !Array.isArray(stats)) {
@@ -2755,6 +2769,7 @@ export class WorkflowPlatformCoordinator {
                   Boolean(parsedVr) &&
                   typeof parsedVr === 'object' &&
                   typeof (parsedVr as Record<string, unknown>)['accepted'] === 'boolean';
+                if (hasTypedParsedVr) hasTypedCustomToolVr = true;
                 for (const [k, v] of Object.entries(parsedObj)) {
                   if (k === 'tool' || k === 'stats' || k === 'artifacts') continue;
                   if (k === 'verificationResult' && hasTypedParsedVr) {
@@ -2772,13 +2787,29 @@ export class WorkflowPlatformCoordinator {
             }
           }
         }
+        // Fail non-validator custom_tool_run stages when the tool exited non-zero / ok === false.
+        // Validator tools that emit a typed verificationResult remain 'succeeded' so downstream
+        // quality_gate / approval nodes can inspect verificationResult.accepted and trigger rework.
+        const customToolActionFailed =
+          node.toolName === 'custom_tool_run' &&
+          !customToolTimedOut &&
+          !hasTypedCustomToolVr &&
+          stageOutput['ok'] === false;
         const effectiveStatus = customToolTimedOut
           ? 'timed_out'
-          : res.status === 'succeeded'
-            ? 'succeeded'
-            : res.status === 'timed_out'
-              ? 'timed_out'
-              : 'failed';
+          : customToolActionFailed
+            ? 'failed'
+            : res.status === 'succeeded'
+              ? 'succeeded'
+              : res.status === 'timed_out'
+                ? 'timed_out'
+                : 'failed';
+        const customToolErrMsg =
+          typeof stageOutput['error'] === 'string' && stageOutput['error'].trim()
+            ? stageOutput['error'].trim()
+            : typeof stageOutput['summary'] === 'string' && stageOutput['summary'].trim()
+              ? stageOutput['summary'].trim()
+              : 'Custom tool execution failed';
         return this.finalizeStageFulfillment(run, node, {
           status: effectiveStatus,
           output: stageOutput,
@@ -2787,10 +2818,16 @@ export class WorkflowPlatformCoordinator {
           fulfillment: res.fulfillment ?? undefined,
           degradationReason: res.degradation_reason ?? undefined,
           fallbackPlanId: res.fallback_plan_id ?? undefined,
-          errorCode: customToolTimedOut ? 'custom_tool_timeout' : res.error?.code,
+          errorCode: customToolTimedOut
+            ? 'custom_tool_timeout'
+            : customToolActionFailed
+              ? 'custom_tool_failed'
+              : res.error?.code,
           errorMessage: customToolTimedOut
             ? (typeof stageOutput['summary'] === 'string' ? stageOutput['summary'] : 'Custom tool timed out')
-            : res.error?.message,
+            : customToolActionFailed
+              ? customToolErrMsg
+              : res.error?.message,
           verificationResult,
           artifacts: res.artifacts.map((a) => ({
             name: a.name,

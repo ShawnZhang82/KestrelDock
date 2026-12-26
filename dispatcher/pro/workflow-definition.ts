@@ -171,6 +171,8 @@ export interface WorkflowNodeDefinitionV1 {
     requireHumanApproval?: boolean;
     maxReworkIterations?: number;
     escalateOnReworkExhausted?: boolean;
+    /** Explicit upstream stage IDs to reset when bounded rework triggers (defaults to node.dependsOn). */
+    reworkTargetStageIds?: string[];
   };
   approverPolicy?: string;
   artifactName?: string;
@@ -992,6 +994,26 @@ export function validateWorkflowDefinitionV1(
       }
       depsByNode.get(node.id)?.add(dep);
       dependentsByNode.get(dep)?.add(node.id);
+    }
+    const reworkTargets = node.qualityGatePolicy?.reworkTargetStageIds;
+    if (reworkTargets !== undefined) {
+      if (!Array.isArray(reworkTargets) || reworkTargets.length === 0) {
+        issues.push({
+          code: 'invalid_quality_gate_policy',
+          path: `nodes.${node.id}.qualityGatePolicy.reworkTargetStageIds`,
+          message: `qualityGatePolicy.reworkTargetStageIds on '${node.id}' must be a non-empty array of stage IDs.`,
+        });
+      } else {
+        for (const tid of reworkTargets) {
+          if (typeof tid !== 'string' || !nodeMap.has(tid) || tid === node.id) {
+            issues.push({
+              code: 'invalid_quality_gate_policy',
+              path: `nodes.${node.id}.qualityGatePolicy.reworkTargetStageIds`,
+              message: `qualityGatePolicy.reworkTargetStageIds on '${node.id}' references invalid or self stage '${String(tid)}'.`,
+            });
+          }
+        }
+      }
     }
   }
 

@@ -25,27 +25,12 @@ def load_args():
 
 
 def extract_json_blocks(sections):
-    """Extract embedded JSON chart datasets from data_sections."""
+    """Extract embedded JSON chart datasets from data_sections (fenced blocks first, then brace span)."""
     charts_by_slide = {}
     if not isinstance(sections, list):
         return charts_by_slide
-    for sec in sections:
-        content = str(sec.get("content") or "") if isinstance(sec, dict) else str(sec)
-        # Find JSON object starting with { and containing "slides"
-        idx = content.find("{")
-        if idx == -1:
-            continue
-        candidate = content[idx:]
-        # Strip trailing markdown fence if present
-        if "```" in candidate:
-            candidate = candidate.split("```")[0]
-        last_brace = candidate.rfind("}")
-        if last_brace == -1:
-            continue
-        try:
-            parsed = json.loads(candidate[: last_brace + 1])
-        except Exception:
-            continue
+
+    def _consume_parsed(parsed):
         if isinstance(parsed, dict) and isinstance(parsed.get("slides"), list):
             for s in parsed["slides"]:
                 if not isinstance(s, dict):
@@ -55,7 +40,6 @@ def extract_json_blocks(sections):
                 if not chs and isinstance(s.get("chart"), dict):
                     chs = [s.get("chart")]
                 if isinstance(snum, int) and isinstance(chs, list) and chs:
-                    # Pick the first non-stacked or clean chart (prefer bar/hbar/line)
                     chosen = None
                     for c in chs:
                         if isinstance(c, dict) and c.get("type") in ("bar", "hbar", "line"):
@@ -64,7 +48,83 @@ def extract_json_blocks(sections):
                     if chosen is None:
                         chosen = chs[0]
                     charts_by_slide[snum] = chosen
+
+    for sec in sections:
+        content = str(sec.get("content") or "") if isinstance(sec, dict) else str(sec)
+        fenced = re.findall(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", content, flags=re.IGNORECASE)
+        matched_fenced = False
+        for blk in fenced:
+            try:
+                _consume_parsed(json.loads(blk))
+                matched_fenced = True
+            except Exception:
+                continue
+        if matched_fenced:
+            continue
+        idx = content.find("{")
+        if idx == -1:
+            continue
+        candidate = content[idx:]
+        if "```" in candidate:
+            candidate = candidate.split("```")[0]
+        last_brace = candidate.rfind("}")
+        if last_brace == -1:
+            continue
+        try:
+            _consume_parsed(json.loads(candidate[: last_brace + 1]))
+        except Exception:
+            continue
     return charts_by_slide
+
+
+SLIDE_HEADER_RE = re.compile(
+    r"(?:^|\b)(?:slide\s*#?\s*(\d+)|第\s*(\d+)\s*页|幻灯片\s*#?\s*(\d+)|p(\d+)\b)",
+    re.IGNORECASE,
+)
+
+
+def select_slide_sections(sections, expected_count=None):
+    """Prefer explicitly numbered slide sections so overview/notes sections don't inflate slide_count."""
+    if not isinstance(sections, list):
+        return []
+    numbered = []
+    for pos, sec in enumerate(sections):
+        title = str(sec.get("title") or "") if isinstance(sec, dict) else ""
+        m = SLIDE_HEADER_RE.search(title)
+        if m:
+            num = int(next(g for g in m.groups() if g is not None))
+            numbered.append((num, pos, sec))
+    if numbered:
+        numbered.sort(key=lambda t: (t[0], t[1]))
+        chosen = [t[2] for t in numbered]
+    else:
+        chosen = list(sections)
+    if isinstance(expected_count, int) and expected_count > 0 and len(chosen) > expected_count:
+        chosen = chosen[:expected_count]
+    return chosen
+
+
+def extract_design_hints(design_sections):
+    """Extract optional per-slide diagram/layout hints from visual_blueprint sections."""
+    hints = {}
+    if not isinstance(design_sections, list):
+        return hints
+    for idx, sec in enumerate(design_sections, start=1):
+        title = str(sec.get("title") or "") if isinstance(sec, dict) else ""
+        content = str(sec.get("content") or "") if isinstance(sec, dict) else str(sec)
+        m = SLIDE_HEADER_RE.search(title)
+        slide_num = int(next(g for g in m.groups() if g is not None)) if m else idx
+        low = (title + " " + content).lower()
+        dtype = None
+        if any(k in low for k in ("flow", "流程", "管线", "pipeline", "步骤")):
+            dtype = "flow"
+        elif any(k in low for k in ("matrix", "矩阵", "网格", "2x2", "对比", "表格")):
+            dtype = "matrix"
+        elif any(k in low for k in ("architecture", "架构", "分层", "三层", "层")):
+            dtype = "architecture"
+        if dtype:
+            hints[slide_num] = {"diagram_type": dtype}
+    return hints
 
 
 def normalize_chart(chart):
@@ -216,15 +276,26 @@ def main():
     visual_style = str(args.get("visual_style") or "apple-editorial-light").strip()
     research_sections = args.get("research_sections") or []
     data_sections = args.get("data_sections") or []
+    design_sections = args.get("design_sections") or []
+    raw_slide_count = args.get("slide_count")
+    try:
+        expected_slide_count = int(raw_slide_count) if raw_slide_count is not None else None
+    except Exception:
+        expected_slide_count = None
 
     if not isinstance(research_sections, list) or len(research_sections) == 0:
         print(json.dumps({"ok": False, "error": "compile_deck_spec requires non-empty research_sections (refusing stale fallback)."}))
         return 1
 
+    slide_sections = select_slide_sections(research_sections, expected_slide_count)
     charts_by_slide = extract_json_blocks(data_sections)
+    design_hints = extract_design_hints(design_sections)
     slides = []
-    for idx, sec in enumerate(research_sections, start=1):
+    for idx, sec in enumerate(slide_sections, start=1):
         sc = parse_slide_section(sec, idx, topic)
+        hint = design_hints.get(idx)
+        if hint and isinstance(sc.get("diagram"), dict) and hint.get("diagram_type"):
+            sc["diagram"]["type"] = hint["diagram_type"]
         raw_chart = charts_by_slide.get(idx)
         norm_chart = normalize_chart(raw_chart) if raw_chart else None
         if norm_chart:

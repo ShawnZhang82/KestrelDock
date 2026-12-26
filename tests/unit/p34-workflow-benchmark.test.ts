@@ -369,4 +369,107 @@ describe('P34 Workflow Engine Hardening & Benchmark Reference Workflow (P16 real
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('fails non-validator custom_tool_run stages when ok === false instead of silently succeeding', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-p34-toolfail-'));
+    try {
+      const store = new StateStore(path.join(tmp, 'state.sqlite'), path.join(tmp, 'runs'));
+      const roles = RoleRegistry.load(
+        PROJECT_ROOT,
+        path.join(PROJECT_ROOT, 'roles', 'registry.yaml'),
+        { userRolesDir: path.join(tmp, 'roles') },
+      );
+      const agents = new AgentRegistry(roles, path.join(tmp, 'agents.yaml'));
+      const federation = new NodeFederationManager(path.join(tmp, 'nodes.yaml'), { localNodeId: 'hub-local' });
+
+      const coordinator = new WorkflowPlatformCoordinator({
+        stateStore: store,
+        roleRegistry: roles,
+        agentRegistry: agents,
+        nodeFederation: federation,
+        capabilityBindings: {},
+        workflowPlatform: new ProWorkflowPlatformEngine(),
+        collectPlacementCandidates: async () => ({ candidates: [], nodePoolsByNodeId: {} }),
+        dispatchTask: async () => ({
+          run_id: 'task_burn_fail',
+          status: 'succeeded',
+          summary: "Custom tool 'burn_topic_hardsub' exited with code 1.",
+          result: {
+            tool: 'custom_tool_run',
+            ok: false,
+            summary: "Custom tool 'burn_topic_hardsub' exited with code 1.",
+            stats: {
+              timed_out: false,
+              exit_code: 1,
+              stdout_preview: JSON.stringify({ ok: false, error: 'source video not found' }),
+            },
+            artifacts: [],
+          },
+          error: null,
+          artifacts: [],
+        }),
+        cancelTask: async () => null,
+        defaultWorkspace: () => tmp,
+      });
+
+      const def = {
+        schemaVersion: 1 as const,
+        workflowId: 'p34-action-tool-fail',
+        name: 'P34 Action Tool Fail',
+        owner: 'test',
+        description: 'Ensures non-validator custom_tool_run ok=false fails the stage',
+        tags: ['test'],
+        inputSchema: { fields: {} },
+        outputSchema: { fields: {} },
+        permissionRequirements: {
+          maxTier: 'execute' as const,
+          requiredDataPolicies: ['local_only' as const],
+          allowedTrustZones: ['private_lan' as const],
+        },
+        compatibility: { minKdkVersion: '0.9.0' },
+        placement: { strategy: 'per_stage' as const, scope: 'fleet_portable' as const, roleReadinessPolicy: 'off' as const },
+        maxParallel: 1,
+        failurePolicy: 'stop' as const,
+        nodes: [
+          {
+            id: 'burn',
+            kind: 'worker_tool' as const,
+            dependsOn: [],
+            requiredPermissionTier: 'execute' as const,
+            toolName: 'custom_tool_run',
+            toolArgs: { name: 'burn_topic_hardsub' },
+          },
+        ],
+      };
+
+      coordinator.createWorkflowDraft(def, '1.0.0');
+      coordinator.validateWorkflowVersion('p34-action-tool-fail', '1.0.0');
+      coordinator.publishWorkflowVersion('p34-action-tool-fail', '1.0.0');
+
+      const candidate = makeSyntheticCapabilityCandidate({ nodeId: 'hub-local', roles: [] });
+      const snap = candidate.snapshot as { capabilities: Array<Record<string, unknown>>; collectedAt: string; expiresAt: string };
+      snap.capabilities.push({
+        key: 'tool.custom.burn_topic_hardsub.available',
+        temporalClass: 'dynamic',
+        unit: 'none',
+        value: true,
+        evidence: { state: 'verified', source: 'verification_probe', observedAt: snap.collectedAt, expiresAt: snap.expiresAt },
+      });
+
+      const started = await coordinator.startWorkflowRun('p34-action-tool-fail', {
+        version: '1.0.0',
+        inputs: {},
+        placementCandidates: [candidate],
+        maxStageAttempts: 1,
+      });
+      const done = await coordinator.waitForWorkflowRun(started.runId, 10);
+      assert.equal(done?.status, 'failed');
+      assert.equal(done?.stages['burn']?.status, 'failed');
+      assert.equal(done?.stages['burn']?.errorCode, 'custom_tool_failed');
+      assert.equal(done?.stages['burn']?.errorMessage, 'source video not found');
+      store.close();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

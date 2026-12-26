@@ -117,6 +117,14 @@
       "to": "video_review_approval"
     },
     {
+      "from": "encode_topic_video",
+      "to": "video_review_approval"
+    },
+    {
+      "from": "media_qa_check",
+      "to": "video_review_approval"
+    },
+    {
       "condition": "$node.video_review_approval.burn_hardsub == true",
       "from": "video_review_approval",
       "to": "burn_final_hardsub"
@@ -359,6 +367,7 @@
         "data_sections": "$node.quant_data_verify.sections",
         "design_sections": "$node.visual_blueprint.sections",
         "research_sections": "$node.research_outline.sections",
+        "slide_count": "$input.slide_count",
         "spec_path": "$input.spec_path",
         "topic": "$input.topic",
         "visual_style": "$input.visual_style"
@@ -404,7 +413,7 @@
         "customTools": [
           {
             "name": "render_topic_deck",
-            "runtime": "python"
+            "runtime": "bash"
           }
         ],
         "fonts": [
@@ -496,7 +505,12 @@
         "maxReworkIterations": 1,
         "requireContentQuality": false,
         "requireHumanApproval": false,
-        "requireTechnicalValidity": true
+        "requireTechnicalValidity": true,
+        "reworkTargetStageIds": [
+          "compile_deck_spec",
+          "render_topic_deck",
+          "ppt_qa_check"
+        ]
       },
       "qualityGateValidatorIds": [
         "ppt_qa_check"
@@ -542,7 +556,7 @@
         "customTools": [
           {
             "name": "synth_topic_tts",
-            "runtime": "python"
+            "runtime": "bash"
           }
         ],
         "networkEgress": [
@@ -610,7 +624,7 @@
         "customTools": [
           {
             "name": "encode_topic_video",
-            "runtime": "python"
+            "runtime": "bash"
           }
         ],
         "fonts": [
@@ -690,7 +704,11 @@
         "maxReworkIterations": 1,
         "requireContentQuality": false,
         "requireHumanApproval": false,
-        "requireTechnicalValidity": true
+        "requireTechnicalValidity": true,
+        "reworkTargetStageIds": [
+          "encode_topic_video",
+          "media_qa_check"
+        ]
       },
       "qualityGateValidatorIds": [
         "media_qa_check"
@@ -700,10 +718,19 @@
     {
       "approverPolicy": "operator_video_review",
       "dependsOn": [
-        "final_qa_gate"
+        "final_qa_gate",
+        "encode_topic_video",
+        "media_qa_check"
       ],
       "description": "Human Approval #3 (Video Review): inspect soft-sub preview MP4. Choose redoStages=['synth_topic_tts','encode_topic_video','media_qa_check','final_qa_gate'] with inputOverrides={voice,subtitle_style} to adjust voice/subtitles; approve with decisions={burn_hardsub:true|false} to decide hard-sub burn-in.",
       "id": "video_review_approval",
+      "inputMappings": {
+        "media_qa_checks": "$node.media_qa_check.checks",
+        "media_qa_issues": "$node.media_qa_check.issues",
+        "media_qa_ok": "$node.media_qa_check.ok",
+        "softsub_mp4": "$node.encode_topic_video.softsub_mp4",
+        "subtitles_srt": "$node.encode_topic_video.subtitles_srt"
+      },
       "kind": "approval"
     },
     {

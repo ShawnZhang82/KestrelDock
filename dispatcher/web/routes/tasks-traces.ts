@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { TaskStatus } from '../../core/types.js';
-import { HttpRequestError, readJsonBody, sendJson, type WebRouteContext } from '../http.js';
+import { HttpRequestError, readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
 
 export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, url, pathname, apiPrincipal, dispatcher, auth, sse } = ctx;
@@ -9,7 +9,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/traces/:traceId/timeline — parent/child run metadata + event page.
   const traceTimelineMatch = pathname.match(/^\/api\/traces\/([^/]+)\/timeline$/);
   if (method === 'GET' && traceTimelineMatch?.[1]) {
-    const traceId = decodeURIComponent(traceTimelineMatch[1]);
+    const traceId = safeDecodePathSegment(traceTimelineMatch[1]);
     const limit = Number(url.searchParams.get('limit') ?? '100');
     const afterId = Number(url.searchParams.get('after_id') ?? '0');
     const cursor = url.searchParams.get('cursor') ?? undefined;
@@ -46,7 +46,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/stream
   const streamMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/stream$/);
   if (method === 'GET' && streamMatch?.[1]) {
-    const runId = decodeURIComponent(streamMatch[1]);
+    const runId = safeDecodePathSegment(streamMatch[1]);
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
@@ -58,7 +58,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/events (append-only, cursor-paginated audit trail)
   const auditEventsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/events$/);
   if (method === 'GET' && auditEventsMatch?.[1]) {
-    const runId = decodeURIComponent(auditEventsMatch[1]);
+    const runId = safeDecodePathSegment(auditEventsMatch[1]);
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
@@ -77,7 +77,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/cancel
   const cancelMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/cancel$/);
   if (method === 'POST' && cancelMatch?.[1]) {
-    const runId = decodeURIComponent(cancelMatch[1]);
+    const runId = safeDecodePathSegment(cancelMatch[1]);
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
@@ -94,7 +94,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/diff
   const diffMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/diff$/);
   if (method === 'GET' && diffMatch?.[1]) {
-    const runId = decodeURIComponent(diffMatch[1]);
+    const runId = safeDecodePathSegment(diffMatch[1]);
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
@@ -113,7 +113,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/review
   const reviewMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/review$/);
   if (method === 'POST' && reviewMatch?.[1]) {
-    const runId = decodeURIComponent(reviewMatch[1]);
+    const runId = safeDecodePathSegment(reviewMatch[1]);
     try {
       const reviewTask = await dispatcher.requestReviewForWriter(runId);
       sendJson(res, 200, { review_task: reviewTask });
@@ -131,7 +131,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/approve
   const approveMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/approve$/);
   if (method === 'POST' && approveMatch?.[1]) {
-    const runId = decodeURIComponent(approveMatch[1]);
+    const runId = safeDecodePathSegment(approveMatch[1]);
     const body = await readJsonBody(req);
     const note = typeof body['note'] === 'string' ? body['note'] : undefined;
     try {
@@ -151,7 +151,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/reject
   const rejectMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/reject$/);
   if (method === 'POST' && rejectMatch?.[1]) {
-    const runId = decodeURIComponent(rejectMatch[1]);
+    const runId = safeDecodePathSegment(rejectMatch[1]);
     const body = await readJsonBody(req);
     const note = typeof body['note'] === 'string' ? body['note'] : undefined;
     try {
@@ -171,12 +171,12 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/artifacts/:name/download (raw binary download for .docx/.xlsx/.pptx/.png)
   const artDlMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)\/download$/);
   if (method === 'GET' && artDlMatch?.[1] && artDlMatch[2]) {
-    const runId = decodeURIComponent(artDlMatch[1]);
+    const runId = safeDecodePathSegment(artDlMatch[1]);
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
     }
-    const name = path.basename(decodeURIComponent(artDlMatch[2]));
+    const name = path.basename(safeDecodePathSegment(artDlMatch[2]));
     const runDir = path.resolve(dispatcher.stateStore.getRunDir(runId));
     const target = path.resolve(runDir, 'artifacts', name);
     if (!target.startsWith(runDir + path.sep) || !fs.existsSync(target)) {
@@ -214,12 +214,12 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId/artifacts/:name
   const artMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)$/);
   if (method === 'GET' && artMatch?.[1] && artMatch[2]) {
-    const runId = decodeURIComponent(artMatch[1]);
+    const runId = safeDecodePathSegment(artMatch[1]);
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
     }
-    const name = decodeURIComponent(artMatch[2]);
+    const name = safeDecodePathSegment(artMatch[2]);
     const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10) || 0;
     const maxBytes = Number.parseInt(url.searchParams.get('max_bytes') ?? '65536', 10) || 65536;
     try {
@@ -239,7 +239,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   // /api/tasks/:runId
   const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
   if (method === 'GET' && taskMatch?.[1]) {
-    const runId = decodeURIComponent(taskMatch[1]);
+    const runId = safeDecodePathSegment(taskMatch[1]);
     const task = auth.getAuthorizedTask(runId, apiPrincipal);
     if (!task) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });

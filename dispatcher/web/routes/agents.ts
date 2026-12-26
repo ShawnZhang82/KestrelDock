@@ -1,5 +1,5 @@
 import type { TaskStatus } from '../../core/types.js';
-import { readJsonBody, sendJson, type WebRouteContext } from '../http.js';
+import { readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
 
 export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, url, pathname, apiPrincipal, dispatcher } = ctx;
@@ -18,7 +18,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
 
   const agentRunDetailMatch = pathname.match(/^\/api\/agents\/runs\/([^/]+)$/);
   if (method === 'GET' && agentRunDetailMatch?.[1]) {
-    const runId = decodeURIComponent(agentRunDetailMatch[1]);
+    const runId = safeDecodePathSegment(agentRunDetailMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const detail = dispatcher.getAgentRunDetail(runId, tenantId);
     if (!detail) {
@@ -107,7 +107,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
 
   const agentVersionEventsMatch = pathname.match(/^\/api\/agents\/([^/]+)\/version-events$/);
   if (method === 'GET' && agentVersionEventsMatch?.[1]) {
-    const agentId = decodeURIComponent(agentVersionEventsMatch[1]);
+    const agentId = safeDecodePathSegment(agentVersionEventsMatch[1]);
     try {
       sendJson(res, 200, dispatcher.getAgentRegistryEvents(
         agentId,
@@ -122,7 +122,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
 
   const agentVersionsMatch = pathname.match(/^\/api\/agents\/([^/]+)\/versions$/);
   if (agentVersionsMatch?.[1]) {
-    const agentId = decodeURIComponent(agentVersionsMatch[1]);
+    const agentId = safeDecodePathSegment(agentVersionsMatch[1]);
     if (method === 'GET') {
       const versions = dispatcher.listAgentVersions(agentId);
       if (versions.length === 0) sendJson(res, 404, { error: { code: 'agent_not_found', message: 'Agent not found' } });
@@ -143,7 +143,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
 
   const agentVersionActionMatch = pathname.match(/^\/api\/agents\/([^/]+)\/(activate|rollback|rollout|deprecate)$/);
   if (agentVersionActionMatch?.[1] && agentVersionActionMatch[2] && method === 'POST') {
-    const agentId = decodeURIComponent(agentVersionActionMatch[1]);
+    const agentId = safeDecodePathSegment(agentVersionActionMatch[1]);
     const action = agentVersionActionMatch[2];
     const body = await readJsonBody(req);
     try {
@@ -181,7 +181,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
 
   const agentCapabilityMatch = pathname.match(/^\/api\/agents\/([^/]+)\/capabilities$/);
   if (method === 'GET' && agentCapabilityMatch?.[1]) {
-    const agentId = decodeURIComponent(agentCapabilityMatch[1]);
+    const agentId = safeDecodePathSegment(agentCapabilityMatch[1]);
     const profile = await dispatcher.getAgentCapabilityProfile(agentId, {
       verify: url.searchParams.get('verify') === 'true',
       version: url.searchParams.get('version') ?? undefined,
@@ -232,7 +232,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
 
   const agentItemMatch = pathname.match(/^\/api\/agents\/([^/]+)$/);
   if (agentItemMatch?.[1]) {
-    const agentId = decodeURIComponent(agentItemMatch[1]);
+    const agentId = safeDecodePathSegment(agentItemMatch[1]);
     if (method === 'PUT') {
       const body = await readJsonBody(req);
       try {

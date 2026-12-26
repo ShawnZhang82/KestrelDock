@@ -162,7 +162,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
 
   const groupItemMatch = pathname.match(/^\/api\/groups\/([^/]+)$/);
   if (groupItemMatch?.[1]) {
-    const groupId = decodeURIComponent(groupItemMatch[1]);
+    const groupId = safeDecodePathSegment(groupItemMatch[1]);
     if (method === 'PATCH') {
       const body = await readJsonBody(req);
       try {
@@ -270,8 +270,8 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
 
   const roleItemMatch = pathname.match(/^\/api\/roles\/([^/]+)\/([^/]+)$/);
   if (roleItemMatch?.[1] && roleItemMatch[2]) {
-    const groupId = decodeURIComponent(roleItemMatch[1]);
-    const roleName = decodeURIComponent(roleItemMatch[2]);
+    const groupId = safeDecodePathSegment(roleItemMatch[1]);
+    const roleName = safeDecodePathSegment(roleItemMatch[2]);
     const canonicalId = `${groupId}/${roleName}`;
 
     if (method === 'PUT') {
@@ -391,7 +391,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
 
   const workerTestMatch = pathname.match(/^\/api\/workers\/([^/]+)\/test$/);
   if (method === 'POST' && workerTestMatch?.[1]) {
-    const workerId = decodeURIComponent(workerTestMatch[1]);
+    const workerId = safeDecodePathSegment(workerTestMatch[1]);
     try {
       const body = await readJsonBody(req).catch(() => ({} as Record<string, unknown>));
       const live = body['live'] === true || url.searchParams.get('live') === '1' || url.searchParams.get('live') === 'true';
@@ -414,7 +414,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
 
   const workerItemMatch = pathname.match(/^\/api\/workers\/([^/]+)$/);
   if (workerItemMatch?.[1]) {
-    const workerId = decodeURIComponent(workerItemMatch[1]);
+    const workerId = safeDecodePathSegment(workerItemMatch[1]);
     if (method === 'PUT') {
       const body = await readJsonBody(req);
       try {
@@ -511,7 +511,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
 
   const workerBindMatch = pathname.match(/^\/api\/workers\/([^/]+)\/bind$/);
   if (workerBindMatch?.[1] && method === 'POST') {
-    const workerRef = decodeURIComponent(workerBindMatch[1]);
+    const workerRef = safeDecodePathSegment(workerBindMatch[1]);
     try {
       const body = await readJsonBody(req);
       const groups = Array.isArray(body['groups'])
@@ -857,7 +857,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
 
   const mcpTestMatch = pathname.match(/^\/api\/mcp-servers\/([^/]+)\/test$/);
   if (method === 'POST' && mcpTestMatch?.[1]) {
-    const serverId = decodeURIComponent(mcpTestMatch[1]);
+    const serverId = safeDecodePathSegment(mcpTestMatch[1]);
     try {
       const result = await dispatcher.mcpPool.testAndDiscover(serverId);
       sendJson(res, result.ok ? 200 : 400, result);
@@ -875,7 +875,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
 
   const mcpItemMatch = pathname.match(/^\/api\/mcp-servers\/([^/]+)$/);
   if (mcpItemMatch?.[1]) {
-    const serverId = decodeURIComponent(mcpItemMatch[1]);
+    const serverId = safeDecodePathSegment(mcpItemMatch[1]);
     if (method === 'PUT') {
       const body = await readJsonBody(req);
       try {

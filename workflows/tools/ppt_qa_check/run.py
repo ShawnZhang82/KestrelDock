@@ -39,7 +39,10 @@ def main():
     # Ensure we run with the topic-video venv python (which has python-pptx, PIL, numpy)
     venv_py = os.path.expanduser("~/.kestreldock/pipelines/topic-video/.venv/bin/python")
     if os.path.exists(venv_py) and os.path.realpath(sys.executable) != os.path.realpath(venv_py):
-        res = subprocess.run([venv_py, __file__], env=os.environ, capture_output=False)
+        child_env = os.environ.copy()
+        if not child_env.get("KDK_TOOL_ARGS") and not child_env.get("KDK_TOOL_ARGS_JSON") and not sys.stdin.isatty():
+            child_env["KDK_TOOL_ARGS"] = sys.stdin.read()
+        res = subprocess.run([venv_py, __file__], env=child_env, stdin=subprocess.DEVNULL, capture_output=False)
         return res.returncode
 
     import numpy as np
@@ -125,7 +128,7 @@ def main():
     try:
         subprocess.run(
             ["soffice", "--headless", "--convert-to", "pdf", "--outdir", tmpdir, pptx_path],
-            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+            check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
         )
         pdf_files = [f for f in os.listdir(tmpdir) if f.endswith(".pdf")]
         if not pdf_files:
@@ -135,7 +138,7 @@ def main():
             pdf_path = os.path.join(tmpdir, pdf_files[0])
             subprocess.run(
                 ["pdftoppm", "-png", "-r", "120", pdf_path, os.path.join(tmpdir, "slide")],
-                check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
             )
             pngs = sorted([os.path.join(tmpdir, f) for f in os.listdir(tmpdir) if f.endswith(".png")])
             checks["rasterized_ok"] = len(pngs) == slide_count

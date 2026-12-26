@@ -22,13 +22,17 @@ from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.enum.shapes import MSO_SHAPE
 
-# Configure CJK font for Matplotlib
+# Configure CJK font for Matplotlib (Linux / macOS / Windows)
 ZH_FONT_NAME = "Noto Sans CJK SC"
 _registered_zh = []
 for fp in [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
 ]:
     if os.path.exists(fp):
         fm.fontManager.addfont(fp)
