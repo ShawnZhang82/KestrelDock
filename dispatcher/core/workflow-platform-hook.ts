@@ -102,6 +102,10 @@ export interface WorkflowNodeDefinitionRecord {
   roleId?: string;
   agentRequirements?: AgentRoutingRequirementsRequest;
   taskPrompt?: string;
+  /** P34.3: Optional per-stage turn ceiling (tighten-only budget). */
+  maxTurns?: number;
+  /** P34.3: Optional tighten-only MCP server/tool allowlist subset for agent stages. */
+  mcpTools?: Array<{ server: string; allow: string[] }>;
   acceptDegradedFulfillment?: boolean;
   toolName?: string;
   toolArgs?: Record<string, unknown>;

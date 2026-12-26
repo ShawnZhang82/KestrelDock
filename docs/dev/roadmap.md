@@ -1282,52 +1282,24 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
-## 8. P16 — First production Workflow: Video Product Promotion
+## 8. P16 — First Benchmark Reference Workflow: `topic-to-narrated-video@2.0.0` (Realigned with P34)
 
-**Status:** Deprioritized / Queued after system optimization, stability, and Hub control-plane milestones (P17 Hub UX & P19 Track A Stability).
+**Status:** Active (2026-12-26) — realigned from the unbuilt `video.product_promo` draft to **`topic-to-narrated-video@2.0.0`** (`workflows/topic-to-narrated-video.v2.json`) as KestrelDock's first end-to-end fleet-portable benchmark reference workflow, built atop the P34 workflow engine hardening (`{{...}}` interpolation, async polling past the 25s `max_wait_seconds` clamp, single-source `dependsOn`, `runtimeDependencies`-first placement, and deterministic `validate_deck_spec` quality gate). The original `video.product_promo` scenario remains a future follow-on template once `topic-to-narrated-video@2.0.0` proves full benchmark acceptance.
 
-**Goal:** validate the Agent + Workflow model with a real, multi-stage production use case once the multi-node control plane, failover, and stability baseline are hardened. The first template is `video.product_promo`.
+**Goal:** establish a single, version-controlled, fleet-portable reference workflow that demonstrates every KestrelDock layer cleanly — Role + P32 shared Skills, P33 tighten-only MCP/turn budgets, P29 three-tier readiness (`Node Ready / Tool Ready / Worker Ready`), P24 `runtimeDependencies` + custom tool sync, deterministic quality gating, full-duration async polling, and first-class artifact lineage.
 
-### 8.1 Initial scope
+### 8.1 Benchmark architecture (`topic-to-narrated-video@2.0.0`)
 
-- [ ] Define the input contract: product documents/images, product facts, target audience, campaign objective, duration, aspect ratio, language, visual style, platform and brand assets.
-- [ ] Publish a fleet-portable profile wherever only broadly available capabilities are needed, plus capability-constrained profiles for GPU/video-model or licensed-tool requirements.
-- [ ] Define per-stage node requirements so script/review stages can run on general compatible nodes, generation stages on eligible accelerator nodes, and deterministic assembly on nodes with the required media toolchain.
-- [ ] Support both single-node execution for local-data/local-tool scenarios and distributed per-stage execution for approved cross-node asset transfer.
-- [ ] Define output contract: final video, cover/thumbnail, subtitles, script, storyboard, asset manifest and quality report.
-- [ ] Support an initial bounded set of delivery presets, for example website landscape and social vertical.
-- [ ] Keep third-party model/provider integrations behind replaceable adapters.
+- [x] **No hardcoded nodes or whole-host health locks:** removed `allowedNodes: ["kdk-hub"]` and `backend.summary.health == "ready"`; uses `roleId` + `roleReadinessPolicy: "auto"` for inference stages and explicit `runtimeDependencies` (`customTools`, `binaries`, `fonts`, `networkEgress`) for tool stages.
+- [x] **Canonical variable & mapping contracts:** `$input.*` / `$node.*` `inputMappings` aligned with static validator and `{{inputs.*}}` prompt interpolation.
+- [x] **Deterministic pre-render gate:** `validate_deck_spec` (`quality_gate`) verifies outline, narration scripts, datasets, and visual blueprint before entering costly chart/PPTX/TTS/FFmpeg stages.
+- [x] **Long-running execution safety:** `timeoutSeconds: 600` for `encode_topic_video`, executed via async polling (`getTaskAsync`) instead of the 25s `max_wait_seconds` clamp.
+- [x] **Reference file & validation suite:** versioned template at `workflows/topic-to-narrated-video.v2.json`, validated by `tests/unit/p34-workflow-benchmark.test.ts`.
+- [ ] **Live fleet acceptance run *(Follow-on)*:** publish `topic-to-narrated-video@2.0.0` into the Hub catalog, sync custom tool digests across eligible nodes, and execute a full multi-node narrated video run end-to-end.
 
-### 8.2 Production stages
+### 8.2 Future follow-on template (`video.product_promo`)
 
-- [ ] **Brief normalization:** validate customer requirements and extract product facts from supplied source material. Do not invent specifications or claims.
-- [ ] **Script development:** produce narrative, voiceover, on-screen text and timing plan.
-- [ ] **Storyboard:** produce shot list, scene intent, framing, duration, transitions and visual constraints.
-- [ ] **Asset production:** generate or retrieve images, video shots, voice and sound assets. Run independent shots in bounded parallel tasks where possible.
-- [ ] **Assembly:** use deterministic media tooling for timeline, trimming, captions, audio mixing, transitions, rendering and packaging.
-- [ ] **Quality assurance:** combine media metadata checks with visual/audio/content review.
-- [ ] **Bounded rework:** return failed shots or stages to an explicit repair path, with a fixed retry budget.
-- [ ] **Approval and delivery:** require configured approval before final publication or other external side effects; package artifacts and report.
-
-### 8.3 Quality dimensions
-
-- [ ] Technical: resolution, aspect ratio, frame rate, codec, duration, audio stream, file integrity and subtitle timing.
-- [ ] Content: matches the brief, includes required product facts, avoids unsupported claims and has coherent narrative.
-- [ ] Visual: product identity consistency, shot continuity, brand style and unwanted artifacts.
-- [ ] Audio: intelligibility, loudness, clipping, music/voice balance and subtitle/voice alignment.
-- [ ] Delivery: expected file set, naming, checksums and artifact manifest.
-
-### 8.4 Regression and acceptance
-
-- [ ] Create a small, permission-cleared fixture set of product materials and expected output constraints.
-- [ ] Test the Workflow from input validation through final artifact packaging.
-- [ ] Verify that the same published Workflow version follows the same stage graph and contract.
-- [ ] Record model/provider versions, prompt/skill versions, parameters and random seeds when supported.
-- [ ] Compare quality scores and required constraints across runs; do not require byte-identical generative media.
-- [ ] Test provider outage, malformed assets, failed shot generation, QA rejection, retry exhaustion and human approval.
-- [ ] Publish `video.product_promo@1.0.0` only after end-to-end acceptance.
-
-**Acceptance:** a user can submit a product brief and assets, run a versioned workflow, inspect each stage and its evidence, receive a technically valid video package and quality report, and understand any failure or approval requirement.
+- [ ] Reuse the `topic-to-narrated-video@2.0.0` reference patterns to author `video.product_promo@1.0.0` (brief normalization, storyboard, shot generation, timeline assembly, 5 QA dimensions, bounded rework, and approval) when scheduled.
 
 ---
 
@@ -2031,6 +2003,30 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 - Setting `agent.mcp_tools: []` exposes zero external MCP tools and avoids `pi_worker` `role_uses_mcp_tools` fallback.
 - Identical repeated MCP calls are served from per-run cache; 2 consecutive failures trip the per-tool circuit breaker; hitting the MCP call ceiling stops further external MCP calls without aborting final artifact delivery; final tool turn injects the wrap-up reminder.
 - `npm run typecheck`, `npm run build`, `tests/unit/p33-mcp-scoping-and-guards.test.ts`, `npm run test:runner`, `npm run test:security`, and `git diff --check` pass.
+
+---
+
+## 11p. P34 — Workflow Execution Hardening & Benchmark Reference Workflow
+
+**Status:** Core complete — 2026-12-26 (directly unblocks realigned **P16 `topic-to-narrated-video@2.0.0`**; live multi-node narrated-video run remains a follow-on acceptance step).
+
+**Goal:** eliminate the real execution gaps exposed by `topic-to-narrated-video@1.0.0` and run `wfr_mxyu52ce_a3a6f264` — unrendered `{{...}}` templates, the hidden 25s `max_wait_seconds` clamp that marked `running` stages as failed (`dispatched_unknown_replay_blocked`), redundant `edges`/`dependsOn` dual authoring, missing prompt variable / output-contract checks, and lack of stage-level P33 `maxTurns`/`mcpTools` controls.
+
+### Work Items
+
+- [x] **P34.1 Safe template interpolation & async polling (`dispatcher/core/workflow-template.ts`, `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/dispatcher.ts`):**
+  - Implement safe `{{inputs.x}}`, `{{$input.x}}`, `{{x}}`, `{{nodes.<id>.<field>}}`, and `{{$node.<id>.<field>}}` rendering with prototype-traversal blocking and unresolved-token reporting.
+  - Poll `queued`/`running` dispatched tasks asynchronously via `getTaskAsync(runId)` up to full `node.timeoutSeconds` (fixing the 25s `policy.ts` `max_wait_seconds` clamp that killed long-running stages).
+  - Persist `taskRunId` onto `stageState` immediately upon dispatch so future reconcile/resume logic can inspect real remote status.
+- [x] **P34.2 Output contract visibility & static template/mapping validation (`dispatcher/pro/workflow-definition.ts`, `dispatcher/core/workflow-coordinator.ts`):**
+  - Auto-derive `edges` from `dependsOn` when `edges` is omitted (single-source-of-truth `dependsOn`).
+  - Statically validate `{{...}}` prompt template variables and both `$input.*`/`inputs.*` and `$node.*`/`nodes.*` `inputMappings`.
+  - Emit structured `workflow_stage_output_contract_mismatch` events when an agent stage succeeds without returning declared `outputFields`.
+- [x] **P34.3 Stage-level P33 controls (`dispatcher/pro/workflow-definition.ts`, `dispatcher/core/workflow-coordinator.ts`):**
+  - Add optional validated `maxTurns` and tighten-only `mcpTools` fields on `WorkflowNodeDefinitionV1` and capture them in run `stageBindings`.
+- [x] **P34.4 Benchmark reference workflow & verification (`workflows/topic-to-narrated-video.v2.json`, `tests/unit/p34-workflow-benchmark.test.ts`):**
+  - Author fleet-portable `topic-to-narrated-video@2.0.0` (no hardcoded `allowedNodes` or `backend.summary.health == "ready"`, explicit `runtimeDependencies`, deterministic `validate_deck_spec` gate).
+  - Verify end-to-end with unit/integration tests covering template safety, static validation, `edges` auto-derivation, async polling beyond 25s, and full `validateWorkflowDefinitionV1()` acceptance.
 
 ---
 

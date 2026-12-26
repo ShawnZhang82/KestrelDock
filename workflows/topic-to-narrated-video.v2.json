@@ -1,0 +1,270 @@
+{
+  "schemaVersion": 1,
+  "workflowId": "topic-to-narrated-video",
+  "name": "Topic-to-Narrated-Video Benchmark Pipeline",
+  "owner": "kestreldock",
+  "description": "Benchmark P34/P16 fleet-portable multi-node workflow: researches any topic, verifies quantitative datasets, designs an editorial visual blueprint, runs a deterministic deck_spec quality gate, renders charts + 16:9 PPTX, synthesizes concurrent neural voiceovers, encodes a 1080p MP4 with SRT/ASS subtitles, and registers first-class artifacts.",
+  "tags": ["benchmark", "reference", "video", "office", "multi-node"],
+  "inputSchema": {
+    "fields": {
+      "topic": {
+        "type": "string",
+        "required": true,
+        "description": "Core subject of the presentation and narrated video."
+      },
+      "audience": {
+        "type": "string",
+        "required": false,
+        "description": "Target audience level (e.g. beginner, intermediate, executive)."
+      },
+      "slide_count": {
+        "type": "number",
+        "required": false,
+        "description": "Target number of slides (recommended 8-16)."
+      },
+      "visual_style": {
+        "type": "string",
+        "required": false,
+        "description": "Theme key: apple-editorial-light or rapha-dark."
+      },
+      "voice": {
+        "type": "string",
+        "required": false,
+        "description": "Edge-TTS neural voice ID (e.g. zh-CN-YunxiNeural, zh-CN-XiaoxiaoNeural)."
+      },
+      "burn_hardsub": {
+        "type": "boolean",
+        "required": false,
+        "description": "Whether to burn styled Chinese ASS subtitles onto the 1080p video (default true)."
+      },
+      "spec_path": {
+        "type": "string",
+        "required": false,
+        "description": "Optional path to a pre-authored deck_spec.json on the render node."
+      }
+    }
+  },
+  "outputSchema": {
+    "fields": {
+      "pptx_deck": {
+        "type": "artifact_ref",
+        "required": true,
+        "description": "Generated 16:9 editable PowerPoint deck."
+      },
+      "softsub_mp4": {
+        "type": "artifact_ref",
+        "required": true,
+        "description": "1080p narrated MP4 with embedded soft subtitles."
+      },
+      "hardsub_mp4": {
+        "type": "artifact_ref",
+        "required": false,
+        "description": "1080p narrated MP4 with burned-in Chinese ASS subtitles."
+      },
+      "subtitles_srt": {
+        "type": "artifact_ref",
+        "required": true,
+        "description": "Synchronized SRT subtitle track."
+      }
+    }
+  },
+  "permissionRequirements": {
+    "maxTier": "execute",
+    "requiredDataPolicies": ["local_only", "cloud_allowed"],
+    "allowedTrustZones": ["private_lan", "public_cloud"]
+  },
+  "compatibility": {
+    "minKdkVersion": "0.9.9"
+  },
+  "placement": {
+    "strategy": "per_stage",
+    "scope": "fleet_portable",
+    "roleReadinessPolicy": "auto"
+  },
+  "maxParallel": 4,
+  "failurePolicy": "stop",
+  "nodes": [
+    {
+      "id": "research_outline",
+      "kind": "agent",
+      "roleId": "copywriting/drafter",
+      "description": "Research topic and author slide outline plus per-slide spoken narration scripts.",
+      "dependsOn": [],
+      "timeoutSeconds": 300,
+      "maxTurns": 8,
+      "requiredPermissionTier": "write",
+      "acceptDegradedFulfillment": false,
+      "inputMappings": {
+        "topic": "$input.topic",
+        "audience": "$input.audience",
+        "slide_count": "$input.slide_count"
+      },
+      "outputFields": ["outline_md", "narration_scripts"],
+      "taskPrompt": "Research {{inputs.topic}} for {{inputs.audience}} audience and produce a {{inputs.slide_count}}-slide structured deck specification and natural spoken Chinese narration script for each slide."
+    },
+    {
+      "id": "quant_data_verify",
+      "kind": "agent",
+      "roleId": "data-analysis/analyst",
+      "description": "Compile and verify quantitative JSON chart datasets supporting the topic.",
+      "dependsOn": [],
+      "timeoutSeconds": 300,
+      "maxTurns": 8,
+      "requiredPermissionTier": "write",
+      "acceptDegradedFulfillment": false,
+      "inputMappings": {
+        "topic": "$input.topic"
+      },
+      "outputFields": ["chart_datasets_json"],
+      "taskPrompt": "Compile accurate, self-consistent JSON chart datasets (bar, hbar, line, or stacked) supporting {{inputs.topic}}."
+    },
+    {
+      "id": "visual_blueprint",
+      "kind": "agent",
+      "roleId": "office/slide_designer",
+      "description": "Define editorial visual hierarchy, color theme, and per-slide layout blueprint.",
+      "dependsOn": [],
+      "timeoutSeconds": 300,
+      "maxTurns": 6,
+      "requiredPermissionTier": "write",
+      "acceptDegradedFulfillment": false,
+      "inputMappings": {
+        "topic": "$input.topic",
+        "style": "$input.visual_style",
+        "slide_count": "$input.slide_count"
+      },
+      "outputFields": ["design_spec_md"],
+      "taskPrompt": "Design an editorial layout blueprint ({{inputs.visual_style}}) for {{inputs.slide_count}} slides on {{inputs.topic}}, balancing charts, hero metrics, and whitespace."
+    },
+    {
+      "id": "validate_deck_spec",
+      "kind": "quality_gate",
+      "description": "Deterministic gate validating slide count, script alignment, and chart datasets before rendering.",
+      "dependsOn": ["research_outline", "quant_data_verify", "visual_blueprint"],
+      "requiredPermissionTier": "read",
+      "qualityGateValidatorIds": ["schema_present", "deck_spec_consistency"],
+      "inputMappings": {
+        "outline": "$node.research_outline.outline_md",
+        "scripts": "$node.research_outline.narration_scripts",
+        "datasets": "$node.quant_data_verify.chart_datasets_json",
+        "design_spec": "$node.visual_blueprint.design_spec_md"
+      }
+    },
+    {
+      "id": "render_topic_deck",
+      "kind": "worker_tool",
+      "description": "Render 300-DPI charts and assemble a 16:9 editorial PPTX from validated deck specification.",
+      "dependsOn": ["validate_deck_spec", "research_outline", "quant_data_verify", "visual_blueprint"],
+      "timeoutSeconds": 180,
+      "requiredPermissionTier": "execute",
+      "toolName": "custom_tool_run",
+      "toolArgs": {
+        "name": "render_topic_deck"
+      },
+      "runtimeDependencies": {
+        "schemaVersion": 1,
+        "customTools": [
+          { "name": "render_topic_deck", "runtime": "python" }
+        ],
+        "fonts": [
+          { "family": "Noto Sans CJK SC", "fallbackFamilies": ["PingFang SC", "Microsoft YaHei"] }
+        ]
+      },
+      "inputMappings": {
+        "outline": "$node.research_outline.outline_md",
+        "datasets": "$node.quant_data_verify.chart_datasets_json",
+        "design_spec": "$node.visual_blueprint.design_spec_md",
+        "spec_path": "$input.spec_path"
+      },
+      "outputFields": ["pptx_artifact"]
+    },
+    {
+      "id": "synth_topic_tts",
+      "kind": "worker_tool",
+      "description": "Concurrently synthesize per-slide neural voiceover MP3s and timestamps via edge-tts.",
+      "dependsOn": ["validate_deck_spec", "research_outline"],
+      "timeoutSeconds": 180,
+      "requiredPermissionTier": "execute",
+      "toolName": "custom_tool_run",
+      "toolArgs": {
+        "name": "synth_topic_tts"
+      },
+      "runtimeDependencies": {
+        "schemaVersion": 1,
+        "customTools": [
+          { "name": "synth_topic_tts", "runtime": "python" }
+        ],
+        "networkEgress": [
+          { "host": "speech.platform.bing.com", "port": 443, "required": true, "reason": "Edge-TTS neural voice synthesis" }
+        ]
+      },
+      "inputMappings": {
+        "scripts": "$node.research_outline.narration_scripts",
+        "voice": "$input.voice",
+        "spec_path": "$input.spec_path"
+      },
+      "outputFields": ["audio_dir"]
+    },
+    {
+      "id": "encode_topic_video",
+      "kind": "worker_tool",
+      "description": "Rasterize PPTX to 1080p PNGs, parallel encode segments with fades, mux soft SRT, and optionally burn ASS hard subtitles.",
+      "dependsOn": ["render_topic_deck", "synth_topic_tts"],
+      "timeoutSeconds": 600,
+      "requiredPermissionTier": "execute",
+      "toolName": "custom_tool_run",
+      "toolArgs": {
+        "name": "encode_topic_video"
+      },
+      "runtimeDependencies": {
+        "schemaVersion": 1,
+        "customTools": [
+          { "name": "encode_topic_video", "runtime": "python" }
+        ],
+        "binaries": [
+          { "name": "ffmpeg" },
+          { "name": "ffprobe" },
+          { "name": "soffice" },
+          { "name": "pdftoppm" }
+        ],
+        "fonts": [
+          { "family": "Noto Sans CJK SC", "fallbackFamilies": ["PingFang SC", "Microsoft YaHei"] }
+        ]
+      },
+      "capabilityRequirements": {
+        "schemaVersion": 1,
+        "hardRequirements": [],
+        "softPreferences": [
+          {
+            "key": "cpu.logical_cores",
+            "operator": "greater_than_or_equal",
+            "value": 4,
+            "unit": "cores",
+            "weight": 80,
+            "minimumEvidenceState": "declared"
+          }
+        ]
+      },
+      "inputMappings": {
+        "pptx_artifact": "$node.render_topic_deck.pptx_artifact",
+        "audio_dir": "$node.synth_topic_tts.audio_dir",
+        "burn_hardsub": "$input.burn_hardsub"
+      },
+      "outputFields": ["softsub_mp4", "hardsub_mp4", "subtitles_srt"]
+    },
+    {
+      "id": "deliverables_artifact",
+      "kind": "artifact",
+      "artifactName": "topic_narrated_video_bundle",
+      "description": "Register final PPTX, softsub/hardsub 1080p MP4s, and SRT subtitles as first-class workflow artifacts.",
+      "dependsOn": ["encode_topic_video", "render_topic_deck"],
+      "inputMappings": {
+        "pptx": "$node.render_topic_deck.pptx_artifact",
+        "softsub_mp4": "$node.encode_topic_video.softsub_mp4",
+        "hardsub_mp4": "$node.encode_topic_video.hardsub_mp4",
+        "srt": "$node.encode_topic_video.subtitles_srt"
+      },
+      "outputFields": ["bundle_ref"]
+    }
+  ]
+}

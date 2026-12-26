@@ -608,6 +608,7 @@ export class KestrelDockDispatcher {
         return { candidates, nodePoolsByNodeId };
       },
       dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
+      getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
       cancelTask: (runId) => this.cancelTask(runId),
       defaultWorkspace: () =>
         this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))

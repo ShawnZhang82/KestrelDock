@@ -246,5 +246,5 @@ test('fromLegacyAgentWorkflowSpec migrates P11.4 DAG specs into valid WorkflowDe
   assert.equal(validation.ok, true);
   assert.equal(migrated.compatibility.migratedFromLegacySchemaVersion, 1);
   assert.deepEqual(validation.topologicalOrder, ['plan', 'review']);
-  assert.equal(migrated.edges.length, 1);
+  assert.equal(migrated.edges?.length, 1);
 });

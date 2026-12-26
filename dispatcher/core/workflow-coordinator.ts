@@ -33,6 +33,7 @@ import {
   type CustomToolRuntime,
 } from './custom-tools.js';
 import { PolicyViolationError } from './policy.js';
+import { renderWorkflowPromptTemplate } from './workflow-template.js';
 import type { RoleRegistry } from './registry.js';
 import { redactSensitiveText } from './secret-hygiene.js';
 import type { StateStore } from './state-store.js';
@@ -184,6 +185,22 @@ export interface WorkflowCoordinatorDeps {
     verification_result?: PersistedVerificationResultRecord | null;
   }>;
   cancelTask: (runId: string) => Promise<unknown>;
+  getTaskAsync?: (
+    runId: string,
+    auditContext?: Partial<TaskAuditContext>,
+  ) => Promise<{
+    run_id: string;
+    status: string;
+    summary: string | null;
+    result: Record<string, unknown> | null;
+    fulfillment?: TaskFulfillment | null;
+    degradation_reason?: string | null;
+    fallback_plan_id?: string | null;
+    error: { code: string; message: string } | null;
+    artifacts: Array<{ name: string; relativePath: string; mimeType: string; sizeBytes: number; sha256: string }>;
+    verification_result?: PersistedVerificationResultRecord | null;
+  } | null>;
+  taskPollIntervalMs?: number;
   defaultWorkspace: () => string;
   customToolsDir?: string;
 }
@@ -988,7 +1005,15 @@ export class WorkflowPlatformCoordinator {
           ...(effectiveRoleId ? { roleBinding: effectiveRoleId } : {}),
           ...(skillRefs ? { skillRefs } : {}),
           ...(cap ? { modelId: cap.model_id, backendName: cap.backend } : {}),
-          ...(node.timeoutSeconds ? { parameters: { timeoutSeconds: node.timeoutSeconds } } : {}),
+          ...(node.timeoutSeconds || node.maxTurns || node.mcpTools
+            ? {
+                parameters: {
+                  ...(node.timeoutSeconds ? { timeoutSeconds: node.timeoutSeconds } : {}),
+                  ...(node.maxTurns ? { maxTurns: node.maxTurns } : {}),
+                  ...(node.mcpTools ? { mcpTools: node.mcpTools } : {}),
+                },
+              }
+            : {}),
         };
       }
       if (node.kind === 'worker_tool') {
@@ -1222,7 +1247,15 @@ export class WorkflowPlatformCoordinator {
           ...(effectiveRoleId ? { roleBinding: effectiveRoleId } : {}),
           ...(skillRefs ? { skillRefs } : {}),
           ...(cap ? { modelId: cap.model_id, backendName: cap.backend } : {}),
-          ...(node.timeoutSeconds ? { parameters: { timeoutSeconds: node.timeoutSeconds } } : {}),
+          ...(node.timeoutSeconds || node.maxTurns || node.mcpTools
+            ? {
+                parameters: {
+                  ...(node.timeoutSeconds ? { timeoutSeconds: node.timeoutSeconds } : {}),
+                  ...(node.maxTurns ? { maxTurns: node.maxTurns } : {}),
+                  ...(node.mcpTools ? { mcpTools: node.mcpTools } : {}),
+                },
+              }
+            : {}),
         };
       }
       if (node.kind === 'worker_tool') {
@@ -1547,7 +1580,10 @@ export class WorkflowPlatformCoordinator {
     const def = run.snapshot.definition;
     const nodeById = new Map(def.nodes.map((n) => [n.id, n]));
     const incomingEdgesByNode = new Map<string, Array<{ from: string; condition?: string }>>();
-    for (const edge of def.edges) {
+    const effectiveEdges: Array<{ from: string; to: string; condition?: string }> = Array.isArray(def.edges)
+      ? def.edges
+      : def.nodes.flatMap((n) => (n.dependsOn ?? []).map((dep) => ({ from: dep, to: n.id })));
+    for (const edge of effectiveEdges) {
       const list = incomingEdgesByNode.get(edge.to) ?? [];
       list.push({ from: edge.from, ...(edge.condition ? { condition: edge.condition } : {}) });
       incomingEdgesByNode.set(edge.to, list);
@@ -2143,6 +2179,20 @@ export class WorkflowPlatformCoordinator {
       );
 
       if (outcome.status === 'succeeded') {
+        if (node.kind === 'agent' && Array.isArray(node.outputFields) && node.outputFields.length > 0) {
+          const outObj = outcome.output && typeof outcome.output === 'object' ? outcome.output : {};
+          const missingFields = node.outputFields.filter(
+            (field) => !Object.prototype.hasOwnProperty.call(outObj, field) || outObj[field] === undefined,
+          );
+          if (missingFields.length > 0) {
+            this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_output_contract_mismatch', {
+              stageId: node.id,
+              taskRunId: outcome.taskRunId ?? null,
+              missingOutputFields: missingFields,
+              declaredOutputFields: node.outputFields,
+            });
+          }
+        }
         const now = new Date().toISOString();
         const registeredArtifactIds: string[] = [...stageState.artifactIds];
         const parentArtifactIds = node.dependsOn.flatMap((depId) => run.stages[depId]?.artifactIds ?? []);
@@ -2341,15 +2391,49 @@ export class WorkflowPlatformCoordinator {
       ...((run.tenantId ?? null) === null ? { platformOperator: true } : {}),
     };
 
+    const pollUntilTerminal = async (
+      initialRes: Awaited<ReturnType<WorkflowCoordinatorDeps['dispatchTask']>>,
+      timeoutSeconds: number,
+    ): Promise<Awaited<ReturnType<WorkflowCoordinatorDeps['dispatchTask']>>> => {
+      let current = initialRes;
+      if (
+        (current.status !== 'queued' && current.status !== 'running') ||
+        !this.deps.getTaskAsync
+      ) {
+        return current;
+      }
+      const deadlineMs = Date.now() + Math.max(1, timeoutSeconds) * 1000;
+      const pollIntervalMs = Math.max(25, this.deps.taskPollIntervalMs ?? 500);
+      while ((current.status === 'queued' || current.status === 'running') && Date.now() < deadlineMs) {
+        const remainingMs = deadlineMs - Date.now();
+        await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, Math.max(1, remainingMs))));
+        const next = await this.deps.getTaskAsync(current.run_id, auditContext);
+        if (!next) break;
+        current = next;
+      }
+      if (current.status === 'queued' || current.status === 'running') {
+        return {
+          ...current,
+          status: 'timed_out',
+          error: {
+            code: 'workflow_stage_timeout',
+            message: `Workflow stage '${node.id}' exceeded timeoutSeconds=${timeoutSeconds} while task '${current.run_id}' was '${current.status}'.`,
+          },
+        };
+      }
+      return current;
+    };
+
     try {
+      const stageTimeoutSec = Math.max(1, node.timeoutSeconds ?? 30);
       if (node.kind === 'worker_tool') {
-        const res = await this.deps.dispatchTask(
+        const initialRes = await this.deps.dispatchTask(
           {
             role: 'general/tool_runner',
             ...(assignedWorkerRef ? { constraints: { worker: assignedWorkerRef } } : {}),
             ...(isLocal ? {} : { target_node: assignedNodeId }),
             task: node.description ?? `Execute workflow tool stage '${node.id}' (${node.toolName})`,
-            wait_seconds: Math.min(120, node.timeoutSeconds ?? 30),
+            wait_seconds: Math.min(25, stageTimeoutSec),
             inputs: {
               ...(isLocal ? { workspace } : {}),
               tool: node.toolName,
@@ -2358,6 +2442,7 @@ export class WorkflowPlatformCoordinator {
           },
           { auditContext },
         );
+        const res = await pollUntilTerminal(initialRes, stageTimeoutSec);
         return this.finalizeStageFulfillment(run, node, {
           status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
           output: res.result ?? { summary: res.summary },
@@ -2379,14 +2464,24 @@ export class WorkflowPlatformCoordinator {
         });
       }
 
-      // Agent node
+      // Agent node — render {{...}} prompt template safely before dispatch
       const binding = run.snapshot.stageBindings.find((b) => b.nodeId === node.id);
       const roleId = binding?.roleBinding ?? 'general/tool_runner';
+      const rawPrompt = node.taskPrompt ?? node.description ?? node.id;
+      const renderedPrompt = renderWorkflowPromptTemplate(rawPrompt, {
+        inputs: run.inputs,
+        nodes: upstreamOutputs,
+      });
+      const uninterpolatedEntries = Object.entries(mappedInputs).filter(([key]) => {
+        return !renderedPrompt.interpolatedVariables.some(
+          (v) => v === key || v === `inputs.${key}` || v === `$input.${key}`,
+        );
+      });
       const promptSuffix =
-        Object.keys(mappedInputs).length > 0
-          ? `\n\nMapped inputs: ${JSON.stringify(mappedInputs)}`
+        uninterpolatedEntries.length > 0
+          ? `\n\nMapped inputs: ${JSON.stringify(Object.fromEntries(uninterpolatedEntries))}`
           : '';
-      const res = await this.deps.dispatchTask(
+      const initialRes = await this.deps.dispatchTask(
         {
           role: roleId,
           ...(assignedWorkerRef ? { constraints: { worker: assignedWorkerRef } } : {}),
@@ -2394,12 +2489,13 @@ export class WorkflowPlatformCoordinator {
           ...(binding?.agentVersion ? { agent_version: binding.agentVersion } : {}),
           ...(node.agentRequirements ? { agent_requirements: node.agentRequirements } : {}),
           ...(isLocal ? {} : { target_node: assignedNodeId }),
-          task: `${node.taskPrompt ?? node.description ?? node.id}${promptSuffix}`,
-          wait_seconds: Math.min(120, node.timeoutSeconds ?? 30),
+          task: `${renderedPrompt.rendered}${promptSuffix}`,
+          wait_seconds: Math.min(25, stageTimeoutSec),
           inputs: isLocal ? { workspace } : {},
         },
         { auditContext },
       );
+      const res = await pollUntilTerminal(initialRes, stageTimeoutSec);
       return this.finalizeStageFulfillment(run, node, {
         status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
         output: res.result ?? { summary: res.summary },

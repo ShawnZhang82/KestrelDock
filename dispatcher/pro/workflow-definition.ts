@@ -14,6 +14,7 @@ import type {
   AgentRoutingRequirementsRequest,
   PermissionTier,
 } from '../core/types.js';
+import { extractTemplateVariables } from '../core/workflow-template.js';
 import {
   PLACEMENT_SCOPES,
   PLACEMENT_STRATEGIES,
@@ -151,6 +152,10 @@ export interface WorkflowNodeDefinitionV1 {
   roleId?: string;
   agentRequirements?: AgentRoutingRequirementsRequest;
   taskPrompt?: string;
+  /** P34.3: Optional per-stage turn ceiling (tighten-only budget). */
+  maxTurns?: number;
+  /** P34.3: Optional tighten-only MCP server/tool allowlist subset for agent stages. */
+  mcpTools?: Array<{ server: string; allow: string[] }>;
   acceptDegradedFulfillment?: boolean;
   toolName?: string;
   toolArgs?: Record<string, unknown>;
@@ -185,7 +190,7 @@ export interface WorkflowDefinitionV1 {
   maxParallel: number;
   failurePolicy: WorkflowFailurePolicy;
   nodes: WorkflowNodeDefinitionV1[];
-  edges: WorkflowEdgeDefinitionV1[];
+  edges?: WorkflowEdgeDefinitionV1[];
 }
 
 export interface WorkflowValidationIssueV1 {
@@ -660,9 +665,9 @@ export function validateWorkflowDefinitionV1(
     });
   }
 
-  if (!Array.isArray(def.edges)) {
+  if (def.edges !== undefined && !Array.isArray(def.edges)) {
     issues.push({ code: 'invalid_edges', path: 'edges', message: 'edges must be an array.' });
-  } else if (def.edges.length > MAX_WORKFLOW_EDGES) {
+  } else if (Array.isArray(def.edges) && def.edges.length > MAX_WORKFLOW_EDGES) {
     issues.push({
       code: 'max_edges_exceeded',
       path: 'edges',
@@ -707,6 +712,41 @@ export function validateWorkflowDefinitionV1(
     }
 
     // Permission ceiling check
+    if (
+      node.maxTurns !== undefined &&
+      (!Number.isInteger(node.maxTurns) || node.maxTurns < 1 || node.maxTurns > 64)
+    ) {
+      issues.push({
+        code: 'invalid_max_turns',
+        path: `${basePath}.maxTurns`,
+        message: `maxTurns must be an integer between 1 and 64.`,
+      });
+    }
+    if (node.mcpTools !== undefined) {
+      if (!Array.isArray(node.mcpTools)) {
+        issues.push({
+          code: 'invalid_mcp_tools',
+          path: `${basePath}.mcpTools`,
+          message: 'mcpTools must be an array of { server, allow } entries.',
+        });
+      } else {
+        for (let m = 0; m < node.mcpTools.length; m += 1) {
+          const entry = node.mcpTools[m];
+          if (
+            !entry ||
+            !isNonEmptyString(entry.server) ||
+            !Array.isArray(entry.allow) ||
+            !entry.allow.every((tool) => isNonEmptyString(tool))
+          ) {
+            issues.push({
+              code: 'invalid_mcp_tools',
+              path: `${basePath}.mcpTools[${m}]`,
+              message: 'Each mcpTools entry must specify a non-empty server and string[] allow list.',
+            });
+          }
+        }
+      }
+    }
     if (
       node.requiredPermissionTier &&
       PERMISSION_TIER_RANK[node.requiredPermissionTier] > maxWorkflowTierRank
@@ -910,8 +950,29 @@ export function validateWorkflowDefinitionV1(
     }
   }
 
-  for (let i = 0; i < (def.edges ?? []).length; i += 1) {
-    const edge = def.edges[i];
+  // Single-source-of-truth: auto-derive edges from dependsOn when edges is omitted
+  const effectiveEdges: WorkflowEdgeDefinitionV1[] = Array.isArray(def.edges)
+    ? def.edges
+    : (() => {
+        const derived: WorkflowEdgeDefinitionV1[] = [];
+        for (const node of def.nodes ?? []) {
+          for (const dep of node.dependsOn ?? []) {
+            derived.push({ from: dep, to: node.id });
+          }
+        }
+        return derived;
+      })();
+
+  if (effectiveEdges.length > MAX_WORKFLOW_EDGES) {
+    issues.push({
+      code: 'max_edges_exceeded',
+      path: 'edges',
+      message: `Derived workflow edge count (${effectiveEdges.length}) exceeds limit (${MAX_WORKFLOW_EDGES}).`,
+    });
+  }
+
+  for (let i = 0; i < effectiveEdges.length; i += 1) {
+    const edge = effectiveEdges[i];
     if (!edge) continue;
     if (!nodeMap.has(edge.from) || !nodeMap.has(edge.to)) {
       issues.push({
@@ -933,30 +994,69 @@ export function validateWorkflowDefinitionV1(
     dependentsByNode.get(edge.from)?.add(edge.to);
   }
 
-  // Validate inputMappings reference valid $input.<field> or declared upstream dependency
+  // Validate inputMappings and {{...}} prompt template variables against inputSchema / upstream deps
   const inputFieldNames = new Set(Object.keys(def.inputSchema?.fields ?? {}));
   for (const node of def.nodes ?? []) {
-    if (!node.inputMappings) continue;
     const nodeDeps = depsByNode.get(node.id) ?? new Set<string>();
-    for (const [targetKey, sourceExpr] of Object.entries(node.inputMappings)) {
-      if (sourceExpr.startsWith('$input.')) {
-        const field = sourceExpr.slice('$input.'.length);
-        if (!inputFieldNames.has(field)) {
-          issues.push({
-            code: 'unknown_input_schema_mapping',
-            path: `nodes.${node.id}.inputMappings.${targetKey}`,
-            message: `Mapping '${sourceExpr}' references undeclared inputSchema field '${field}'.`,
-          });
+    if (node.inputMappings) {
+      for (const [targetKey, sourceExpr] of Object.entries(node.inputMappings)) {
+        if (sourceExpr.startsWith('$input.') || sourceExpr.startsWith('inputs.')) {
+          const field = sourceExpr.startsWith('$input.')
+            ? sourceExpr.slice('$input.'.length)
+            : sourceExpr.slice('inputs.'.length);
+          if (!inputFieldNames.has(field)) {
+            issues.push({
+              code: 'unknown_input_schema_mapping',
+              path: `nodes.${node.id}.inputMappings.${targetKey}`,
+              message: `Mapping '${sourceExpr}' references undeclared inputSchema field '${field}'.`,
+            });
+          }
+        } else if (sourceExpr.startsWith('$node.') || sourceExpr.startsWith('nodes.')) {
+          const rest = sourceExpr.startsWith('$node.')
+            ? sourceExpr.slice('$node.'.length)
+            : sourceExpr.slice('nodes.'.length);
+          const parts = rest.split('.');
+          const sourceNodeId = parts[0] ?? '';
+          if (!nodeDeps.has(sourceNodeId)) {
+            issues.push({
+              code: 'unlinked_node_mapping',
+              path: `nodes.${node.id}.inputMappings.${targetKey}`,
+              message: `Mapping '${sourceExpr}' references node '${sourceNodeId}' which is not a dependency of '${node.id}'.`,
+            });
+          }
         }
-      } else if (sourceExpr.startsWith('$node.')) {
-        const parts = sourceExpr.slice('$node.'.length).split('.');
-        const sourceNodeId = parts[0] ?? '';
-        if (!nodeDeps.has(sourceNodeId)) {
-          issues.push({
-            code: 'unlinked_node_mapping',
-            path: `nodes.${node.id}.inputMappings.${targetKey}`,
-            message: `Mapping '${sourceExpr}' references node '${sourceNodeId}' which is not a dependency of '${node.id}'.`,
-          });
+      }
+    }
+    if (typeof node.taskPrompt === 'string' && node.taskPrompt.includes('{{')) {
+      for (const token of extractTemplateVariables(node.taskPrompt)) {
+        if (token.startsWith('$input.') || token.startsWith('inputs.')) {
+          const rootField = (token.startsWith('$input.') ? token.slice('$input.'.length) : token.slice('inputs.'.length)).split('.')[0] ?? '';
+          if (inputFieldNames.size > 0 && !inputFieldNames.has(rootField)) {
+            issues.push({
+              code: 'unknown_prompt_variable',
+              path: `nodes.${node.id}.taskPrompt`,
+              message: `Prompt variable '{{${token}}}' references undeclared inputSchema field '${rootField}'.`,
+            });
+          }
+        } else if (token.startsWith('$node.') || token.startsWith('nodes.')) {
+          const rest = token.startsWith('$node.') ? token.slice('$node.'.length) : token.slice('nodes.'.length);
+          const sourceNodeId = rest.split('.')[0] ?? '';
+          if (!nodeDeps.has(sourceNodeId)) {
+            issues.push({
+              code: 'unlinked_prompt_variable',
+              path: `nodes.${node.id}.taskPrompt`,
+              message: `Prompt variable '{{${token}}}' references node '${sourceNodeId}' which is not a dependency of '${node.id}'.`,
+            });
+          }
+        } else {
+          const rootField = token.split('.')[0] ?? '';
+          if (inputFieldNames.size > 0 && !inputFieldNames.has(rootField)) {
+            issues.push({
+              code: 'unknown_prompt_variable',
+              path: `nodes.${node.id}.taskPrompt`,
+              message: `Prompt variable '{{${token}}}' references undeclared inputSchema field '${rootField}'.`,
+            });
+          }
         }
       }
     }
