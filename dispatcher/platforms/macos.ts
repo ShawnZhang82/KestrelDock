@@ -63,8 +63,11 @@ export class MacOSSandboxProvider implements SandboxProvider {
       path.join(os.tmpdir(), `kestreldock-sandbox-${path.basename(runDirReal)}-`),
     );
     await fsp.chmod(sandboxTmpDir, 0o700);
+    // macOS os.tmpdir() commonly resolves through /var -> /private/var, while
+    // Seatbelt matches file-write* rules against canonical kernel paths.
+    const sandboxTmpDirReal = await fsp.realpath(sandboxTmpDir);
 
-    const writablePaths: string[] = [runDirReal, sandboxTmpDir];
+    const writablePaths: string[] = [runDirReal, sandboxTmpDirReal];
 
     if (
       options.profile === 'worktree_rw_no_net' ||
@@ -112,7 +115,7 @@ export class MacOSSandboxProvider implements SandboxProvider {
       await fsp.writeFile(profileFile, profileText, 'utf8');
     } catch (error) {
       await Promise.all([
-        fsp.rm(sandboxTmpDir, { recursive: true, force: true }),
+        fsp.rm(sandboxTmpDirReal, { recursive: true, force: true }),
         fsp.rm(profileFile, { force: true }),
       ]);
       throw error;
@@ -123,15 +126,15 @@ export class MacOSSandboxProvider implements SandboxProvider {
       args: ['-f', profileFile, command, ...args],
       env: sanitizeWorkerEnv({
         ...options.env,
-        TMPDIR: sandboxTmpDir,
-        TMP: sandboxTmpDir,
-        TEMP: sandboxTmpDir,
+        TMPDIR: sandboxTmpDirReal,
+        TMP: sandboxTmpDirReal,
+        TEMP: sandboxTmpDirReal,
       }),
       sandboxed: true,
       sandboxType: `macos_seatbelt_loopback_only:${options.profile}`,
       cleanup: async () => {
         await Promise.all([
-          fsp.rm(sandboxTmpDir, { recursive: true, force: true }),
+          fsp.rm(sandboxTmpDirReal, { recursive: true, force: true }),
           fsp.rm(profileFile, { force: true }),
         ]);
       },

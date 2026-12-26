@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { promisify } from 'node:util';
 import { LinuxBwrapSandboxProvider } from '../../dispatcher/platforms/linux.js';
 import { MacOSSandboxProvider } from '../../dispatcher/platforms/macos.js';
+
+const execFileAsync = promisify(execFile);
 
 const options = (workdir: string, runDir: string) => ({
   profile: 'worktree_rw_no_net' as const,
@@ -35,7 +39,8 @@ describe('Worker sandbox temporary directories', () => {
       assert.ok(!tmpDir.startsWith(`${runDir}${path.sep}`));
       const protectedRunsDir = path.join(os.homedir(), '.kestreldock', 'runs');
       assert.ok(!tmpDir.startsWith(`${protectedRunsDir}${path.sep}`));
-      assert.ok(tmpDir.startsWith(os.tmpdir()));
+      assert.ok(tmpDir.startsWith(await fs.realpath(os.tmpdir())));
+      assert.equal(tmpDir, await fs.realpath(tmpDir));
       const tmpStat = await fs.stat(tmpDir);
       assert.equal(tmpStat.mode & 0o777, 0o700);
       assert.ok(wrapped.sandboxType.includes('loopback_only'));
@@ -44,6 +49,27 @@ describe('Worker sandbox temporary directories', () => {
       assert.ok(profilePath);
       const profile = await fs.readFile(profilePath, 'utf8');
       assert.ok(profile.includes(`(subpath "${tmpDir}")`));
+
+      // Execute a real sandbox-exec mkdtemp check to verify canonical path matching
+      // under macOS symlinks such as /var -> /private/var.
+      const realProbe = await provider.wrapCommand(
+        process.execPath,
+        [
+          '-e',
+          'const fs=require("node:fs"),os=require("node:os"),p=require("node:path");const d=fs.mkdtempSync(p.join(os.tmpdir(),"kdk-sb-write-"));fs.writeFileSync(p.join(d,"ok"),"1");fs.rmSync(d,{recursive:true,force:true});console.log("OK");',
+        ],
+        options(workdir, runDir),
+      );
+      try {
+        const { stdout } = await execFileAsync(realProbe.command, realProbe.args, {
+          env: realProbe.env,
+          timeout: 10000,
+        });
+        assert.equal(stdout.trim(), 'OK');
+      } finally {
+        await realProbe.cleanup?.();
+      }
+
       assert.equal(typeof wrapped.cleanup, 'function');
       await wrapped.cleanup?.();
       await assert.rejects(fs.access(tmpDir));
