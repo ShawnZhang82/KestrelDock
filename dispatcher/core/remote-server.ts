@@ -136,6 +136,7 @@ interface GatewayYamlFile {
   tenancy_mode?: GatewayTenancyMode;
   public_url?: string;
   release_download_base_url?: string;
+  release_download_hosts?: string[];
   require_hub_cache?: boolean;
   allowed_workspaces?: string[];
   pairing_codes?: StoredPairingCode[];
@@ -311,6 +312,23 @@ export class GatewayAuthStore {
     return { baseUrl: undefined, source: 'none', requireHubCache };
   }
 
+  /**
+   * Read-only lookup of persisted Hub release download hosts allowed by this node.
+   */
+  public peekReleaseDownloadHosts(): string[] {
+    if (!fs.existsSync(this.configPath)) return [];
+    try {
+      const parsed = parseYaml(fs.readFileSync(this.configPath, 'utf8')) as Partial<GatewayYamlFile> | null;
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.release_download_hosts)) return [];
+      return parsed.release_download_hosts
+        .filter((h): h is string => typeof h === 'string')
+        .map((h) => h.trim().toLowerCase())
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
   public ensureInitialized(overrides?: {
     nodeId?: string;
     publicUrl?: string;
@@ -341,6 +359,11 @@ export class GatewayAuthStore {
             typeof parsed.release_download_base_url === 'string' && parsed.release_download_base_url.trim()
               ? parsed.release_download_base_url.trim()
               : undefined,
+          release_download_hosts: Array.isArray(parsed.release_download_hosts)
+            ? parsed.release_download_hosts
+                .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                .map((x) => x.trim().toLowerCase())
+            : undefined,
           require_hub_cache: parsed.require_hub_cache === true ? true : undefined,
           allowed_workspaces: Array.isArray(parsed.allowed_workspaces)
             ? parsed.allowed_workspaces.filter((x): x is string => typeof x === 'string')
@@ -1030,6 +1053,7 @@ export class KestrelDockRemoteServer {
       ? getDefaultEditionProfile(options.edition)
       : getRuntimeEditionProfile();
     this.onRestartRequested = options.onRestartRequested;
+    const persistedDownloadHosts = this.authStore.peekReleaseDownloadHosts();
     const configuredDownloadHosts = (process.env['KDK_RELEASE_DOWNLOAD_HOSTS'] ?? '')
       .split(',').map((host) => host.trim().toLowerCase()).filter(Boolean);
     this.deploymentHandler = new AgentDeploymentHandler({
@@ -1038,6 +1062,7 @@ export class KestrelDockRemoteServer {
       currentCommit: getBuildGitCommit() ?? 'unknown',
       allowedDownloadHosts: new Set([
         ...DEFAULT_ALLOWED_DEPLOYMENT_DOWNLOAD_HOSTS,
+        ...persistedDownloadHosts,
         ...configuredDownloadHosts,
       ]),
       ...options.deployment,

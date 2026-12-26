@@ -635,6 +635,25 @@ test('P13.8.7 DeploymentLockManager serializes concurrent deployments and safely
     const lease2 = await locks.acquire('node-a', 'run-2', { nowMs: now + 16_000 });
     await lease2.release();
     await lease.release();
+
+    // Dead owner PID (ESRCH) is diagnosed stale and auto-recovered on acquire()
+    fs.writeFileSync(
+      path.join(root, 'locks', 'node-dead.lock'),
+      JSON.stringify({
+        node_id: 'node-dead',
+        owner_run_id: 'run-dead',
+        pid: 99999999,
+        acquired_at: new Date(now).toISOString(),
+        expires_at: new Date(now + 60_000).toISOString(),
+      }),
+      { mode: 0o600 },
+    );
+    const deadDiag = locks.diagnoseLock('node-dead', now + 1000);
+    assert.equal(deadDiag.stale, true);
+    assert.equal(deadDiag.reason, 'dead_owner');
+    const lease3 = await locks.acquire('node-dead', 'run-live', { nowMs: now + 1000, ttlMs: 10_000 });
+    assert.equal(locks.diagnoseLock('node-dead', now + 2000).reason, 'active');
+    await lease3.release();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

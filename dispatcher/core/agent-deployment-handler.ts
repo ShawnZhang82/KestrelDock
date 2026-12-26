@@ -216,6 +216,50 @@ export function readNodeDeploymentRuntimeInfo(installRoot?: string): NodeDeploym
   }
 }
 
+export async function pruneManagedReleases(
+  releasesDir: string,
+  protectedIds: Iterable<string>,
+  maxKeep = 3,
+): Promise<string[]> {
+  const keepLimit = Math.max(2, Math.floor(maxKeep));
+  const protectedSet = new Set(Array.from(protectedIds).filter((id) => typeof id === 'string' && isSafeReleaseDirName(id)));
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(releasesDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const candidates: Array<{ name: string; fullPath: string; mtimeMs: number }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !isSafeReleaseDirName(entry.name)) continue;
+    const fullPath = path.join(releasesDir, entry.name);
+    try {
+      const stat = await fsp.lstat(fullPath);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+      candidates.push({ name: entry.name, fullPath, mtimeMs: stat.mtimeMs });
+    } catch {
+      continue;
+    }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  const kept = new Set<string>(protectedSet);
+  for (const c of candidates) {
+    if (kept.size >= keepLimit) break;
+    kept.add(c.name);
+  }
+  const removed: string[] = [];
+  for (const c of candidates) {
+    if (kept.has(c.name)) continue;
+    try {
+      await fsp.rm(c.fullPath, { recursive: true, force: true });
+      removed.push(c.name);
+    } catch {
+      // best-effort retention cleanup
+    }
+  }
+  return removed;
+}
+
 export class AgentDeploymentHandler {
   private readonly nodeId: string;
   private readonly expectedControlChannelId: string;
@@ -889,6 +933,12 @@ export class AgentDeploymentHandler {
       currentNorm === expectedNorm;
 
     const healthy = activeMatches && commitMatches;
+    if (healthy && this.installRoot && pointer) {
+      const protectedIds = [releaseId, pointer.active, pointer.pending, pointer.previous].filter(
+        (v): v is string => typeof v === 'string' && v.length > 0,
+      );
+      void pruneManagedReleases(path.join(this.installRoot, 'releases'), protectedIds, 3).catch(() => []);
+    }
     const detailCode = healthy
       ? 'healthy'
       : !activeMatches && !commitMatches

@@ -22,11 +22,21 @@ export interface DeploymentLockRecord {
 export interface StaleLockDiagnosis {
   locked: boolean;
   stale: boolean;
-  reason: 'unlocked' | 'active' | 'expired' | 'corrupt';
+  reason: 'unlocked' | 'active' | 'expired' | 'corrupt' | 'dead_owner';
   record?: DeploymentLockRecord;
 }
 
 const NODE_ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as { code?: string })?.code !== 'ESRCH';
+  }
+}
 
 /**
  * Per-node atomic deployment mutex lock manager with stale-lock diagnosis & safe recovery (P13.8.7).
@@ -70,9 +80,27 @@ export class DeploymentLockManager implements DeploymentLockAcquirer {
     } catch (error) {
       const code = (error as { code?: string })?.code;
       if (code === 'EEXIST') {
-        throw new Error(`node_deploy_locked: '${nodeId}' already has an active deployment lock`);
+        const diagnosis = this.diagnoseLock(nodeId, now);
+        if (diagnosis.locked && diagnosis.stale) {
+          await this.recoverStaleLock(nodeId, { nowMs: now }).catch(() => undefined);
+          try {
+            await fsp.writeFile(filePath, JSON.stringify(record, null, 2) + '\n', {
+              encoding: 'utf8',
+              mode: 0o600,
+              flag: 'wx',
+            });
+          } catch (retryError) {
+            if ((retryError as { code?: string })?.code === 'EEXIST') {
+              throw new Error(`node_deploy_locked: '${nodeId}' already has an active deployment lock`);
+            }
+            throw retryError;
+          }
+        } else {
+          throw new Error(`node_deploy_locked: '${nodeId}' already has an active deployment lock`);
+        }
+      } else {
+        throw error;
       }
-      throw error;
     }
 
     let released = false;
@@ -105,6 +133,9 @@ export class DeploymentLockManager implements DeploymentLockAcquirer {
       }
       if (exp <= nowMs) {
         return { locked: true, stale: true, reason: 'expired', record };
+      }
+      if (!isPidAlive(record.pid)) {
+        return { locked: true, stale: true, reason: 'dead_owner', record };
       }
       return { locked: true, stale: false, reason: 'active', record };
     } catch {

@@ -646,9 +646,56 @@ export function shouldSkipHubForNodeFailure(
   return scope === 'all' && hadFailure && !continueOnNodeFailure;
 }
 
+export async function pruneReleaseCache(
+  cacheRootDir: string,
+  protectedTags: Iterable<string> = [],
+  maxKeep = 3,
+): Promise<string[]> {
+  const keepLimit = Math.max(1, Math.floor(maxKeep));
+  const protectedSet = new Set(Array.from(protectedTags).filter((t) => typeof t === 'string' && RELEASE_TAG_RE.test(t)));
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(cacheRootDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const candidates: Array<{ name: string; fullPath: string; mtimeMs: number }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !RELEASE_TAG_RE.test(entry.name)) continue;
+    const fullPath = path.join(cacheRootDir, entry.name);
+    try {
+      const stat = await fsp.lstat(fullPath);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+      candidates.push({ name: entry.name, fullPath, mtimeMs: stat.mtimeMs });
+    } catch {
+      continue;
+    }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  const kept = new Set<string>(protectedSet);
+  for (const c of candidates) {
+    if (kept.size >= keepLimit) break;
+    kept.add(c.name);
+  }
+  const removed: string[] = [];
+  for (const c of candidates) {
+    if (kept.has(c.name)) continue;
+    try {
+      await fsp.rm(c.fullPath, { recursive: true, force: true });
+      removed.push(c.name);
+    } catch {
+      // best-effort retention cleanup
+    }
+  }
+  return removed;
+}
+
 export function getHubRestartCommand(platform: NodeJS.Platform = process.platform): { command: string; args: string[] } | null {
   if (platform === 'linux') {
-    return { command: 'sh', args: ['-c', 'sleep 2 && systemctl --user restart kdk-serve.service kdk-web.service'] };
+    return {
+      command: 'sh',
+      args: ['-c', 'sleep 2 && systemctl --user restart kdk-serve.service && sleep 2 && systemctl --user restart kdk-web.service'],
+    };
   }
   if (platform === 'darwin') {
     return { command: 'sh', args: ['-c', 'sleep 2 && launchctl kickstart -k "gui/$(id -u)/com.kestreldock.serve"'] };
@@ -1057,6 +1104,7 @@ export class ReleaseUpgradeManager {
       throw new Error(`Invalid gitCommit '${gitCommit}' in manifest '${manifestAsset.name}': expected full 40-char hex commit.`);
     }
 
+    const cacheRootDir = path.join(this.deps.userDataDir, 'release-cache');
     const cachedArtifact = await verifyAndCacheReleaseTarball({
       spec: {
         releaseId: targetTag,
@@ -1066,9 +1114,13 @@ export class ReleaseUpgradeManager {
         tarballUrl: archiveAsset.download_url,
         expectedSha256,
       },
-      cacheRootDir: path.join(this.deps.userDataDir, 'release-cache'),
+      cacheRootDir,
       fetchImpl: this.deps.fetchImpl,
     });
+    const pruned = await pruneReleaseCache(cacheRootDir, [targetTag], 3).catch(() => []);
+    if (pruned.length > 0) {
+      this.pushLog(`Pruned old cached release(s): ${pruned.join(', ')}`);
+    }
     this.pushLog(
       `${cachedArtifact.fromCache ? 'Reused verified cached' : 'Downloaded and cached verified'} release archive ${archiveAsset.name} (commit=${gitCommit.slice(0, 12)})`,
     );

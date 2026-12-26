@@ -10,6 +10,7 @@ import { afterEach, describe, it } from 'node:test';
 import {
   AgentDeploymentHandler,
   DEFAULT_ALLOWED_DEPLOYMENT_DOWNLOAD_HOSTS,
+  pruneManagedReleases,
 } from '../../dispatcher/core/agent-deployment-handler.js';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
@@ -486,12 +487,59 @@ describe('Release manager just-in-time Hub grants', () => {
         source: 'env',
         requireHubCache: false,
       });
+
+      // release_download_hosts persists across ensureInitialized and is returned normalized
+      await fsp.writeFile(
+        gwPath,
+        [
+          'version: 1',
+          'node_id: test-node',
+          'master_token: master-token-value-1234567890',
+          'release_download_hosts:',
+          '  - 100.104.252.87',
+          '  - Hub.Internal.Test ',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      const nodeStore = new GatewayAuthStore(gwPath);
+      assert.deepEqual(nodeStore.peekReleaseDownloadHosts(), ['100.104.252.87', 'hub.internal.test']);
+      const rewritten = nodeStore.ensureInitialized({ publicUrl: 'https://node.example.test' });
+      assert.deepEqual(rewritten.release_download_hosts, ['100.104.252.87', 'hub.internal.test']);
     } finally {
       if (prevUrl === undefined) delete process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL'];
       else process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL'] = prevUrl;
       if (prevReq === undefined) delete process.env['KESTRELDOCK_REQUIRE_HUB_CACHE'];
       else process.env['KESTRELDOCK_REQUIRE_HUB_CACHE'] = prevReq;
       await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('prunes old managed release directories while keeping active/previous and skipping symlinks', async () => {
+    const dir = await fsp.mkdtemp(path.join(PROJECT_ROOT, '.prune-managed-rel-'));
+    try {
+      for (const [id, ageMs] of [
+        ['v0.9.5', 50_000],
+        ['v0.9.6', 40_000],
+        ['v0.9.7', 30_000],
+        ['v0.9.8', 20_000],
+        ['v0.9.9', 10_000],
+      ] as const) {
+        const p = path.join(dir, id);
+        await fsp.mkdir(p, { recursive: true });
+        const t = new Date(Date.now() - ageMs);
+        await fsp.utimes(p, t, t);
+      }
+      await fsp.symlink('/tmp', path.join(dir, 'v0.9.4'));
+
+      const removed = await pruneManagedReleases(dir, ['v0.9.9', 'v0.9.5'], 3);
+      assert.deepEqual(removed.sort(), ['v0.9.6', 'v0.9.7']);
+      assert.equal(fs.existsSync(path.join(dir, 'v0.9.5')), true);
+      assert.equal(fs.existsSync(path.join(dir, 'v0.9.8')), true);
+      assert.equal(fs.existsSync(path.join(dir, 'v0.9.9')), true);
+      assert.equal(fs.lstatSync(path.join(dir, 'v0.9.4')).isSymbolicLink(), true);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
     }
   });
 });

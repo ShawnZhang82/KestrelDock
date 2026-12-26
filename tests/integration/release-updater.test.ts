@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -19,6 +20,7 @@ import {
   checkLatestGitHubRelease,
   filterUpgradeDirtyStatus,
   getHubRestartCommand,
+  pruneReleaseCache,
   shouldSkipHubForNodeFailure,
 } from '../../dispatcher/core/release-updater.js';
 import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
@@ -869,7 +871,37 @@ describe('Release upgrade target and cross-platform regressions', () => {
     assert.equal(getHubRestartCommand('win32'), null);
     const linux = getHubRestartCommand('linux');
     assert.ok(linux);
-    assert.match(linux.args.join(' '), /systemctl --user restart/);
+    assert.match(linux.args.join(' '), /systemctl --user restart kdk-serve\.service && sleep 2 && systemctl --user restart kdk-web\.service/);
+  });
+
+  it('prunes old release-cache directories while keeping protected tags and skipping symlinks', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-prune-cache-'));
+    try {
+      for (const [tag, ageMs] of [
+        ['v0.9.5', 50_000],
+        ['v0.9.6', 40_000],
+        ['v0.9.7', 30_000],
+        ['v0.9.8', 20_000],
+        ['v0.9.9', 10_000],
+      ] as const) {
+        const p = path.join(dir, tag);
+        await fsp.mkdir(p, { recursive: true });
+        const t = new Date(Date.now() - ageMs);
+        await fsp.utimes(p, t, t);
+      }
+      await fsp.mkdir(path.join(dir, 'not-a-tag'), { recursive: true });
+      await fsp.symlink('/tmp', path.join(dir, 'v0.9.4'));
+
+      const removed = await pruneReleaseCache(dir, ['v0.9.5'], 3);
+      assert.deepEqual(removed.sort(), ['v0.9.6', 'v0.9.7']);
+      assert.equal(fs.existsSync(path.join(dir, 'v0.9.5')), true);
+      assert.equal(fs.existsSync(path.join(dir, 'v0.9.8')), true);
+      assert.equal(fs.existsSync(path.join(dir, 'v0.9.9')), true);
+      assert.equal(fs.existsSync(path.join(dir, 'not-a-tag')), true);
+      assert.equal(fs.lstatSync(path.join(dir, 'v0.9.4')).isSymbolicLink(), true);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('keeps default previewUpgrade resilient to GitHub errors while failing closed on explicit targetTag or startUpgrade', async () => {
