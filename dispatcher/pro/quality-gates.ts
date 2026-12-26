@@ -121,7 +121,7 @@ export function evaluateQualityGate(
   } else {
     technicalValidity = 'failed';
     blockingReasons.push(
-      `technical_validity_failed:${input.technicalDecision.failedChecks.join(',') || 'rejected'}`,
+      `technical_validity_failed:${(Array.isArray(input.technicalDecision.failedChecks) ? input.technicalDecision.failedChecks : []).join(',') || 'rejected'}`,
     );
   }
 

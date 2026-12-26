@@ -111,6 +111,17 @@ export interface WorkflowNodeDefinitionRecord {
   toolArgs?: Record<string, unknown>;
   conditionExpression?: string;
   qualityGateValidatorIds?: string[];
+  /** P16/P34: Persisted quality gate policy (survives Hub restarts while awaiting approval). */
+  qualityGatePolicy?: {
+    gateId?: string;
+    requireTechnicalValidity?: boolean;
+    requireContentQuality?: boolean;
+    minContentQualityScore?: number;
+    impactFlags?: Array<'customer_visible' | 'paid' | 'irreversible' | 'high_impact'>;
+    requireHumanApproval?: boolean;
+    maxReworkIterations?: number;
+    escalateOnReworkExhausted?: boolean;
+  };
   approverPolicy?: string;
   artifactName?: string;
   subworkflowId?: string;

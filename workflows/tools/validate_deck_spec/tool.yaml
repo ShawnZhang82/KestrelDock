@@ -1,0 +1,5 @@
+name: validate_deck_spec
+description: Deterministic pre-render validator for topic-to-narrated-video deck specifications (slide alignment, datasets, placeholders, empty sections)
+runtime: python
+entry: run.py
+timeout_seconds: 60

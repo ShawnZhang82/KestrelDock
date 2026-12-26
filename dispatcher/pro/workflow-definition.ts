@@ -161,6 +161,17 @@ export interface WorkflowNodeDefinitionV1 {
   toolArgs?: Record<string, unknown>;
   conditionExpression?: string;
   qualityGateValidatorIds?: string[];
+  /** P16/P34: Persisted quality gate policy (survives Hub restarts while awaiting approval). */
+  qualityGatePolicy?: {
+    gateId?: string;
+    requireTechnicalValidity?: boolean;
+    requireContentQuality?: boolean;
+    minContentQualityScore?: number;
+    impactFlags?: Array<'customer_visible' | 'paid' | 'irreversible' | 'high_impact'>;
+    requireHumanApproval?: boolean;
+    maxReworkIterations?: number;
+    escalateOnReworkExhausted?: boolean;
+  };
   approverPolicy?: string;
   artifactName?: string;
   subworkflowId?: string;
@@ -744,6 +755,40 @@ export function validateWorkflowDefinitionV1(
               message: 'Each mcpTools entry must specify a non-empty server and string[] allow list.',
             });
           }
+        }
+      }
+    }
+    if (node.qualityGatePolicy !== undefined) {
+      const gp = node.qualityGatePolicy;
+      if (!gp || typeof gp !== 'object' || Array.isArray(gp)) {
+        issues.push({
+          code: 'invalid_quality_gate_policy',
+          path: `${basePath}.qualityGatePolicy`,
+          message: 'qualityGatePolicy must be a plain object.',
+        });
+      } else {
+        if (
+          gp.minContentQualityScore !== undefined &&
+          (typeof gp.minContentQualityScore !== 'number' ||
+            !Number.isFinite(gp.minContentQualityScore) ||
+            gp.minContentQualityScore < 0 ||
+            gp.minContentQualityScore > 100)
+        ) {
+          issues.push({
+            code: 'invalid_quality_gate_policy',
+            path: `${basePath}.qualityGatePolicy.minContentQualityScore`,
+            message: 'minContentQualityScore must be a number between 0 and 100.',
+          });
+        }
+        if (
+          gp.maxReworkIterations !== undefined &&
+          (!Number.isInteger(gp.maxReworkIterations) || gp.maxReworkIterations < 0 || gp.maxReworkIterations > 5)
+        ) {
+          issues.push({
+            code: 'invalid_quality_gate_policy',
+            path: `${basePath}.qualityGatePolicy.maxReworkIterations`,
+            message: 'maxReworkIterations must be an integer between 0 and 5.',
+          });
         }
       }
     }

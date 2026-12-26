@@ -1,0 +1,5 @@
+name: media_qa_check
+description: Deterministic ffprobe technical QA validator for rendered 1080p MP4, PPTX, and SRT deliverables
+runtime: python
+entry: run.py
+timeout_seconds: 60

@@ -1969,14 +1969,18 @@ export class WorkflowPlatformCoordinator {
       const now = new Date().toISOString();
       const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs);
       const customPolicy = options.qualityGatePolicies?.[node.id];
+      const persistedPolicy = node.qualityGatePolicy;
       const policy: WorkflowQualityGatePolicyInput = customPolicy ?? {
-        gateId: `gate_${node.id}`,
-        requireTechnicalValidity: true,
-        requireContentQuality: false,
-        impactFlags: [],
-        requireHumanApproval: Boolean(node.approverPolicy),
-        maxReworkIterations: 1,
-        escalateOnReworkExhausted: true,
+        gateId: persistedPolicy?.gateId ?? `gate_${node.id}`,
+        requireTechnicalValidity: persistedPolicy?.requireTechnicalValidity ?? true,
+        requireContentQuality: persistedPolicy?.requireContentQuality ?? false,
+        ...(persistedPolicy?.minContentQualityScore !== undefined
+          ? { minContentQualityScore: persistedPolicy.minContentQualityScore }
+          : {}),
+        impactFlags: persistedPolicy?.impactFlags ?? [],
+        requireHumanApproval: persistedPolicy?.requireHumanApproval ?? Boolean(node.approverPolicy),
+        maxReworkIterations: persistedPolicy?.maxReworkIterations ?? 1,
+        escalateOnReworkExhausted: persistedPolicy?.escalateOnReworkExhausted ?? true,
       };
 
       // Find technical verification decision from upstream dependency or stage override
@@ -1996,13 +2000,20 @@ export class WorkflowPlatformCoordinator {
           semanticEvaluation = over.semanticEvaluation ?? null;
         }
       }
-      if (!technicalDecision) {
+      if (!technicalDecision || !semanticEvaluation) {
         for (const depId of node.dependsOn) {
           const depOut = run.stages[depId]?.output;
-          const candidate = depOut?.['verificationResult'] as PersistedVerificationResultRecord | undefined;
-          if (candidate && typeof candidate === 'object' && typeof candidate.accepted === 'boolean') {
-            technicalDecision = candidate;
-            break;
+          if (!technicalDecision) {
+            const candidate = depOut?.['verificationResult'] as PersistedVerificationResultRecord | undefined;
+            if (candidate && typeof candidate === 'object' && typeof candidate.accepted === 'boolean') {
+              technicalDecision = candidate;
+            }
+          }
+          if (!semanticEvaluation) {
+            const sem = depOut?.['semanticEvaluation'] as WorkflowSemanticQualityInput | undefined;
+            if (sem && typeof sem === 'object' && typeof sem.score === 'number' && typeof sem.status === 'string') {
+              semanticEvaluation = sem;
+            }
           }
         }
       }
@@ -2142,13 +2153,21 @@ export class WorkflowPlatformCoordinator {
     // Agent or worker_tool node — with bounded retry & in-scope failover (P15.3)
     const maxAttempts = Math.max(1, options.maxStageAttempts ?? 2);
     const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs);
-    if (!mapped.ok) {
+    const inputFields = currentSnapshot.definition.inputSchema?.fields ?? {};
+    const hardMissing = mapped.missingReferences.filter((ref) => {
+      const idx = ref.indexOf(':$input.');
+      if (idx < 0) return true;
+      const fieldName = ref.slice(idx + ':$input.'.length);
+      const spec = inputFields[fieldName];
+      return !(spec && spec.required === false);
+    });
+    if (hardMissing.length > 0) {
       stageState = {
         ...stageState,
         attempts: stageState.attempts + 1,
         status: 'failed',
         errorCode: 'missing_mapped_inputs',
-        errorMessage: `Missing mapped inputs: ${mapped.missingReferences.join(', ')}`,
+        errorMessage: `Missing mapped inputs: ${hardMissing.join(', ')}`,
         finishedAt: new Date().toISOString(),
       };
       return { nodeId: node.id, stageState };

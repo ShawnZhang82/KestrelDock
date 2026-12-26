@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Deterministic pre-render validator for topic-to-narrated-video workflows.
+
+Reads JSON payload from stdin or KDK_TOOL_ARGS JSON env var (supports `spec_path`
+or inline `outline`, `scripts`, `datasets`, `design_spec`). Emits structured JSON
+including a standard `verificationResult` (`accepted: true|false`) consumable by
+P15 `quality_gate` stages.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+
+PLACEHOLDER_RE = re.compile(r"(\{\{[^}]+\}\}|\bTODO\b|\bTBD\b|\bPLACEHOLDER\b)", re.IGNORECASE)
+
+
+def load_args() -> dict:
+    raw = os.environ.get("KDK_TOOL_ARGS", "").strip()
+    if not raw and not sys.stdin.isatty():
+        raw = sys.stdin.read().strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def main() -> int:
+    args = load_args()
+    issues: list[str] = []
+    checks: dict[str, bool] = {}
+
+    spec_path = args.get("spec_path")
+    spec: dict | None = None
+    if isinstance(spec_path, str) and spec_path.strip():
+        if not os.path.isfile(spec_path):
+            issues.append(f"spec_path not found: {spec_path}")
+        else:
+            try:
+                with open(spec_path, "r", encoding="utf-8") as fh:
+                    parsed = json.load(fh)
+                if isinstance(parsed, dict):
+                    spec = parsed
+                else:
+                    issues.append("spec_path JSON root must be an object")
+            except Exception as exc:  # noqa: BLE001
+                issues.append(f"failed to parse spec_path JSON: {exc}")
+
+    if spec is not None:
+        slides = spec.get("slides")
+        if not isinstance(slides, list) or len(slides) == 0:
+            issues.append("spec.slides must be a non-empty list")
+            checks["slides_non_empty"] = False
+        else:
+            checks["slides_non_empty"] = True
+            empty_narration = 0
+            placeholders = 0
+            for idx, s in enumerate(slides, start=1):
+                if not isinstance(s, dict):
+                    issues.append(f"slide {idx} must be an object")
+                    continue
+                narration = str(s.get("narration") or s.get("script") or "").strip()
+                if not narration:
+                    empty_narration += 1
+                title = str(s.get("title") or "").strip()
+                if not title:
+                    issues.append(f"slide {idx} is missing title")
+                if PLACEHOLDER_RE.search(title) or PLACEHOLDER_RE.search(narration):
+                    placeholders += 1
+            checks["narration_aligned"] = empty_narration == 0
+            checks["no_placeholders"] = placeholders == 0
+            if empty_narration > 0:
+                issues.append(f"{empty_narration} slide(s) missing narration script")
+            if placeholders > 0:
+                issues.append(f"{placeholders} slide(s) contain unresolved placeholders (TODO/TBD/{{{{...}}}})")
+    else:
+        outline = args.get("outline")
+        scripts = args.get("scripts")
+        datasets = args.get("datasets")
+        design_spec = args.get("design_spec")
+        checks["outline_present"] = bool(outline and str(outline).strip())
+        checks["scripts_present"] = bool(scripts and (isinstance(scripts, list) or str(scripts).strip()))
+        checks["datasets_present"] = bool(datasets is not None and (isinstance(datasets, (list, dict)) or str(datasets).strip()))
+        checks["design_spec_present"] = bool(design_spec and str(design_spec).strip())
+        for key, ok in checks.items():
+            if not ok:
+                issues.append(f"missing required upstream output: {key}")
+
+        combined = json.dumps(
+            {"outline": outline, "scripts": scripts, "design_spec": design_spec},
+            ensure_ascii=False,
+        )
+        has_placeholder = bool(PLACEHOLDER_RE.search(combined))
+        checks["no_placeholders"] = not has_placeholder
+        if has_placeholder:
+            issues.append("upstream content contains unresolved placeholders (TODO/TBD/{{...}})")
+
+        if isinstance(scripts, list) and len(scripts) == 0:
+            checks["scripts_non_empty"] = False
+            issues.append("narration_scripts list is empty")
+
+    accepted = len(issues) == 0
+    digest = hashlib.sha256(
+        json.dumps({"accepted": accepted, "checks": checks, "issues": issues}, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+    result = {
+        "ok": accepted,
+        "checks": checks,
+        "issues": issues,
+        "verificationResult": {
+            "accepted": accepted,
+            "decisionHash": digest,
+            "validator": "validate_deck_spec",
+            "failedChecks": [k for k, v in checks.items() if not v],
+            "reasons": issues,
+        },
+        "summary": (
+            f"Deck spec validation passed ({sum(1 for v in checks.values() if v)}/{len(checks)} checks)."
+            if accepted
+            else f"Deck spec validation failed with {len(issues)} issue(s): {'; '.join(issues[:3])}"
+        ),
+    }
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if accepted else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
