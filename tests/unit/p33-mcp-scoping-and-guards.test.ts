@@ -462,4 +462,136 @@ describe('P33 tighten-only MCP scoping and runtime call guards', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('deduplicates identical read-only workspace calls and caps exploratory loops while leaving deliverable tools unblocked', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-p33-ws-guards-'));
+    const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
+    try {
+      const runDir = path.join(tmpDir, 'runs', 'run_p33_ws');
+      const artifactsDir = path.join(runDir, 'artifacts');
+      fs.mkdirSync(artifactsDir, { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'notes.txt'), 'hello p33', 'utf8');
+      store.createTask({
+        runId: 'run_p33_ws',
+        batchId: null,
+        role: 'copywriting/drafter',
+        task: 'Test workspace guards',
+        requestJson: JSON.stringify({ role: 'copywriting/drafter', task: 'Test workspace guards' }),
+        affinityKey: 'p33_ws',
+        priority: 0,
+        maxRetries: 0,
+        timeoutSeconds: 60,
+        sourceWorkspace: tmpDir,
+      });
+
+      const events: Array<Record<string, unknown>> = [];
+      let turnIndex = 0;
+      const backend: InferenceBackend = {
+        name: 'mock_backend',
+        driver: 'omlx_openai',
+        baseUrl: 'http://127.0.0.1:8800/v1',
+        apiKey: 'mock',
+        isLocal: true,
+        capabilities: {
+          continuous_batching: true,
+          prefix_cache: 'none',
+          dynamic_lora: false,
+          native_grammar: false,
+        },
+        healthCheck: async () => ({
+          ok: true,
+          backend: 'mock_backend',
+          driver: 'omlx_openai',
+          baseUrl: 'http://127.0.0.1:8800/v1',
+          latencyMs: 1,
+          models: ['mock-model'],
+        }),
+        chatCompletion: async () => {
+          turnIndex += 1;
+          if (turnIndex === 1) {
+            // 2 identical ls calls (2nd deduped) + 4 distinct ls calls -> hits cap=4 on non-coding role (max_turns=3 -> max(4, 3)=4)
+            return {
+              content: '',
+              finishReason: 'tool_calls',
+              model: 'mock-model',
+              usage: { promptTokens: 10, completionTokens: 10, cachedTokens: 0, reasoningTokens: 0, totalTokens: 20 },
+              toolCalls: [
+                { id: 'w1', type: 'function' as const, function: { name: 'ls', arguments: '{"path":"."}' } },
+                { id: 'w2', type: 'function' as const, function: { name: 'ls', arguments: '{"path":"."}' } },
+                { id: 'w3', type: 'function' as const, function: { name: 'read', arguments: '{"path":"notes.txt","offset":1,"limit":1}' } },
+                { id: 'w4', type: 'function' as const, function: { name: 'read', arguments: '{"path":"notes.txt","offset":1,"limit":2}' } },
+                { id: 'w5', type: 'function' as const, function: { name: 'read', arguments: '{"path":"notes.txt","offset":1,"limit":3}' } },
+                { id: 'w6', type: 'function' as const, function: { name: 'read', arguments: '{"path":"notes.txt","offset":1,"limit":4}' } },
+              ],
+            };
+          }
+          if (turnIndex === 2) {
+            // Deliverable tool (office_create_docx) must remain allowed even after read-only cap!
+            return {
+              content: '',
+              finishReason: 'tool_calls',
+              model: 'mock-model',
+              usage: { promptTokens: 10, completionTokens: 10, cachedTokens: 0, reasoningTokens: 0, totalTokens: 20 },
+              toolCalls: [
+                {
+                  id: 'w_doc',
+                  type: 'function' as const,
+                  function: {
+                    name: 'office_create_docx',
+                    arguments: JSON.stringify({
+                      filename: 'guard-ok.docx',
+                      title: 'Guard Test',
+                      sections: [{ heading: 'Summary', paragraphs: ['Deliverable still runs after read cap.'] }],
+                    }),
+                  },
+                },
+              ],
+            };
+          }
+          return {
+            content: 'Delivered guard-ok.docx cleanly.',
+            finishReason: 'stop',
+            model: 'mock-model',
+            usage: { promptTokens: 10, completionTokens: 10, cachedTokens: 0, reasoningTokens: 0, totalTokens: 20 },
+          };
+        },
+      };
+
+      const adapter = new GenericAgentAdapter(store);
+      const role = makeRole({
+        tools: ['read', 'ls', 'find', 'grep', 'office_create_docx'],
+        mcp_tools: [],
+        max_turns: 3,
+      });
+      const out = await adapter.execute({
+        runId: 'run_p33_ws',
+        role,
+        request: { role: role.id, task: 'Verify ws guards', inputs: { workspace: tmpDir } },
+        workspace: { workdir: tmpDir, sourcePath: tmpDir, baseRevision: 'HEAD', isDirty: false, isIsolatedWorktree: false, cleanup: async () => {} },
+        runDir,
+        artifactsDir,
+        prePipelineArtifacts: [],
+        prePipelineSummaryText: '',
+        backend,
+        capability: makeCapability(),
+        extractorBackend: backend,
+        extractorCapability: makeCapability(),
+        platform: createGenericPlatformProvider(),
+        structuredOutputMode: 'extract_markdown',
+        resultSchema: {},
+        toolCommandProfiles: {},
+        timeoutMs: 15000,
+        signal: new AbortController().signal,
+        onEvent: (ev) => events.push(ev),
+        onPid: () => {},
+      });
+      assert.equal(out.rawText, 'Delivered guard-ok.docx cleanly.');
+      assert.equal(events.filter((e) => e['type'] === 'workspace_tool_deduped').length, 1);
+      assert.equal(events.filter((e) => e['type'] === 'workspace_tool_limit_reached').length, 1);
+      assert.ok(out.artifacts.some((a) => a.name === 'guard-ok.docx'));
+    } finally {
+      store.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

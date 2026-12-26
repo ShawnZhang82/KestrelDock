@@ -41,6 +41,7 @@ const EXT_BY_IMAGE_MIME: Record<string, string> = {
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const MCP_CONSECUTIVE_FAILURE_LIMIT = 2;
+const READ_ONLY_WORKSPACE_TOOLS = new Set(['find', 'ls', 'grep', 'read', 'office_read']);
 
 function canonicalizeJsonForKey(value: unknown): string {
   if (value === null || typeof value !== 'object') {
@@ -274,9 +275,16 @@ export class GenericAgentAdapter implements WorkerAdapter {
       : Math.max(1, ctx.role.max_turns);
     const maxTurns = openAiTools ? effectiveRoleMaxTurns : 1;
     const maxMcpCallsPerRun = Math.max(4, Math.min(24, effectiveRoleMaxTurns * 2));
+    const maxReadOnlyWsCallsPerRun =
+      ctx.role.group === 'coding' || ctx.role.write_access === 'isolated_worktree'
+        ? Math.max(8, effectiveRoleMaxTurns * 2)
+        : Math.max(4, effectiveRoleMaxTurns);
     let mcpCallsExecuted = 0;
+    let readOnlyWsCallsExecuted = 0;
     const mcpCallCache = new Map<string, string>();
     const mcpConsecutiveFailures = new Map<string, number>();
+    const wsReadSeenKeys = new Set<string>();
+    const wsConsecutiveFailures = new Map<string, number>();
     let wrapUpHintInjected = false;
     const persistCheckpoint = () => {
       if (!session) return;
@@ -533,6 +541,77 @@ export class GenericAgentAdapter implements WorkerAdapter {
         }
 
         if (isWorkspaceTool) {
+          const isReadOnlyWsTool = READ_ONLY_WORKSPACE_TOOLS.has(tc.function.name);
+          if (isReadOnlyWsTool) {
+            const wsFailures = wsConsecutiveFailures.get(tc.function.name) ?? 0;
+            if (wsFailures >= MCP_CONSECUTIVE_FAILURE_LIMIT) {
+              const wsCircuitMsg = `Read-only tool '${tc.function.name}' tripped its per-run circuit breaker after ${wsFailures} consecutive failures. Stop retrying it and proceed with your deliverable tool or final report.`;
+              session?.finishToolCall(callId, 'denied', Buffer.byteLength(wsCircuitMsg, 'utf8'), Date.now() - start);
+              persistCheckpoint();
+              ctx.onEvent({
+                type: 'workspace_tool_circuit_open',
+                turn,
+                tool: tc.function.name,
+                failures: wsFailures,
+              });
+              messages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                name: tc.function.name,
+                content: wsCircuitMsg,
+              });
+              continue;
+            }
+
+            const wsDedupKey = `${tc.function.name}:${canonicalizeJsonForKey(parsedArgs)}`;
+            if (wsReadSeenKeys.has(wsDedupKey)) {
+              const wsDedupMsg = `Identical '${tc.function.name}' call already executed earlier in this run. Reuse the previous result above and do NOT repeat unchanged queries — proceed directly to your deliverable tool (e.g. office_create_docx) or final report.`;
+              session?.finishToolCall(callId, 'succeeded', Buffer.byteLength(wsDedupMsg, 'utf8'), Date.now() - start);
+              persistCheckpoint();
+              await appendRotatingLog(
+                path.join(ctx.runDir, 'worker.log'),
+                `[workspace_tool] tool=${tc.function.name} deduped=true\n`,
+                'utf8', {}, buildWorkerLogCallback(ctx));
+              ctx.onEvent({
+                type: 'workspace_tool_deduped',
+                turn,
+                tool: tc.function.name,
+              });
+              messages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                name: tc.function.name,
+                content: wsDedupMsg,
+              });
+              continue;
+            }
+
+            if (readOnlyWsCallsExecuted >= maxReadOnlyWsCallsPerRun) {
+              const wsCapMsg = `Read-only exploration limit reached (${maxReadOnlyWsCallsPerRun} calls). Stop searching now and immediately invoke any required deliverable tool (e.g. office_create_docx / office_create_xlsx / office_create_pptx) or output your final report from the context already gathered.`;
+              session?.finishToolCall(callId, 'denied', Buffer.byteLength(wsCapMsg, 'utf8'), Date.now() - start);
+              persistCheckpoint();
+              await appendRotatingLog(
+                path.join(ctx.runDir, 'worker.log'),
+                `[workspace_tool] tool=${tc.function.name} limit_reached=true limit=${maxReadOnlyWsCallsPerRun}\n`,
+                'utf8', {}, buildWorkerLogCallback(ctx));
+              ctx.onEvent({
+                type: 'workspace_tool_limit_reached',
+                turn,
+                tool: tc.function.name,
+                limit: maxReadOnlyWsCallsPerRun,
+              });
+              messages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                name: tc.function.name,
+                content: wsCapMsg,
+              });
+              continue;
+            }
+            readOnlyWsCallsExecuted += 1;
+            wsReadSeenKeys.add(wsDedupKey);
+          }
+
           ctx.onEvent({
             type: 'workspace_tool_call_start',
             turn,
@@ -545,6 +624,13 @@ export class GenericAgentAdapter implements WorkerAdapter {
             runId: ctx.runId,
             signal: ctx.signal,
           });
+          if (isReadOnlyWsTool) {
+            if (wsRes.ok) {
+              wsConsecutiveFailures.set(tc.function.name, 0);
+            } else {
+              wsConsecutiveFailures.set(tc.function.name, (wsConsecutiveFailures.get(tc.function.name) ?? 0) + 1);
+            }
+          }
           if (session) {
             const wsBudget = session.finishToolCall(
               callId,
@@ -577,6 +663,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           );
           if (wsRes.ok && (tc.function.name === 'edit' || tc.function.name === 'write')) {
             hasMutatedWorkspace = true;
+            wsReadSeenKeys.clear();
           }
           if (wsRes.artifact) {
             extraArtifacts.push(wsRes.artifact);
