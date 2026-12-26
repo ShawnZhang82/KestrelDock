@@ -140,6 +140,49 @@ describe('P16/P34 Quality-Gated & Human-in-the-Loop Benchmark Workflow (topic-to
     assert.equal(bad.ok, false);
     assert.equal(bad.verificationResult.accepted, false);
     assert.ok(bad.issues.length >= 2);
+
+    // Built-in role envelope mode ({ summary, sections })
+    const envGood = JSON.parse(
+      execFileSync('python3', [script], {
+        input: JSON.stringify({
+          research_summary: '3-slide outline with spoken narration',
+          research_sections: [{ title: 'Slide 1', content: 'Intro' }],
+          data_summary: 'Verified qualitative comparison',
+          data_sections: [{ title: 'Data', content: '3 modules' }],
+          design_summary: 'apple-editorial-light 16:9 blueprint',
+          design_sections: [{ title: 'Theme', content: 'Light grid' }],
+        }),
+        encoding: 'utf8',
+      }),
+    );
+    assert.equal(envGood.ok, true);
+    assert.equal(envGood.verificationResult.accepted, true);
+    assert.equal(envGood.checks.research_present, true);
+    assert.equal(envGood.checks.data_present, true);
+    assert.equal(envGood.checks.design_present, true);
+    assert.equal(envGood.checks.no_placeholders, true);
+
+    let envBadStdout = '';
+    try {
+      execFileSync('python3', [script], {
+        input: JSON.stringify({
+          research_summary: '骨架稿，事实均以 [TBD] 占位',
+          research_sections: [],
+          data_summary: '',
+          data_sections: [],
+          design_summary: 'Layout ready',
+          design_sections: [{ title: 'Layout', content: 'clean' }],
+        }),
+        encoding: 'utf8',
+      });
+      assert.fail('Expected non-zero exit for envelope with [TBD] and empty data');
+    } catch (err) {
+      envBadStdout = String((err as { stdout?: string }).stdout ?? '');
+    }
+    const envBad = JSON.parse(envBadStdout);
+    assert.equal(envBad.ok, false);
+    assert.equal(envBad.checks.data_present, false);
+    assert.equal(envBad.checks.no_placeholders, false);
   });
 
   it('Path A: rejecting at spec_approval halts immediately before PPTX rendering, TTS, or video encoding', async () => {

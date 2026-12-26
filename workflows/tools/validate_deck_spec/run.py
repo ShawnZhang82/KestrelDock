@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Deterministic pre-render validator for topic-to-narrated-video workflows.
 
-Reads JSON payload from stdin or KDK_TOOL_ARGS JSON env var (supports `spec_path`
-or inline `outline`, `scripts`, `datasets`, `design_spec`). Emits structured JSON
-including a standard `verificationResult` (`accepted: true|false`) consumable by
-P15 `quality_gate` stages.
+Reads JSON payload from stdin or KDK_TOOL_ARGS JSON env var (supports `spec_path`,
+built-in role envelope fields `research_summary`/`research_sections`,
+`data_summary`/`data_sections`, `design_summary`/`design_sections`, or legacy inline
+`outline`, `scripts`, `datasets`, `design_spec`). Emits structured JSON including a
+standard `verificationResult` (`accepted: true|false`) consumable by P15 `quality_gate` stages.
 """
 import hashlib
 import json
@@ -13,6 +14,24 @@ import re
 import sys
 
 PLACEHOLDER_RE = re.compile(r"(\{\{[^}]+\}\}|\bTODO\b|\bTBD\b|\bPLACEHOLDER\b)", re.IGNORECASE)
+
+
+def has_content(value: object) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                if str(item.get("content") or item.get("title") or "").strip():
+                    return True
+            elif has_content(item):
+                return True
+        return False
+    if isinstance(value, dict):
+        return len(value) > 0
+    return bool(str(value).strip())
 
 
 def load_args() -> dict:
@@ -77,30 +96,69 @@ def main() -> int:
             if placeholders > 0:
                 issues.append(f"{placeholders} slide(s) contain unresolved placeholders (TODO/TBD/{{{{...}}}})")
     else:
-        outline = args.get("outline")
-        scripts = args.get("scripts")
-        datasets = args.get("datasets")
-        design_spec = args.get("design_spec")
-        checks["outline_present"] = bool(outline and str(outline).strip())
-        checks["scripts_present"] = bool(scripts and (isinstance(scripts, list) or str(scripts).strip()))
-        checks["datasets_present"] = bool(datasets is not None and (isinstance(datasets, (list, dict)) or str(datasets).strip()))
-        checks["design_spec_present"] = bool(design_spec and str(design_spec).strip())
-        for key, ok in checks.items():
-            if not ok:
-                issues.append(f"missing required upstream output: {key}")
-
-        combined = json.dumps(
-            {"outline": outline, "scripts": scripts, "design_spec": design_spec},
-            ensure_ascii=False,
+        envelope_keys = (
+            "research_summary",
+            "research_sections",
+            "data_summary",
+            "data_sections",
+            "design_summary",
+            "design_sections",
         )
-        has_placeholder = bool(PLACEHOLDER_RE.search(combined))
-        checks["no_placeholders"] = not has_placeholder
-        if has_placeholder:
-            issues.append("upstream content contains unresolved placeholders (TODO/TBD/{{...}})")
+        if any(k in args for k in envelope_keys):
+            research_summary = args.get("research_summary")
+            research_sections = args.get("research_sections")
+            data_summary = args.get("data_summary")
+            data_sections = args.get("data_sections")
+            design_summary = args.get("design_summary")
+            design_sections = args.get("design_sections")
 
-        if isinstance(scripts, list) and len(scripts) == 0:
-            checks["scripts_non_empty"] = False
-            issues.append("narration_scripts list is empty")
+            checks["research_present"] = has_content(research_summary) or has_content(research_sections)
+            checks["data_present"] = has_content(data_summary) or has_content(data_sections)
+            checks["design_present"] = has_content(design_summary) or has_content(design_sections)
+            for key, ok in checks.items():
+                if not ok:
+                    issues.append(f"missing required upstream output: {key}")
+
+            combined = json.dumps(
+                {
+                    "research_summary": research_summary,
+                    "research_sections": research_sections,
+                    "data_summary": data_summary,
+                    "data_sections": data_sections,
+                    "design_summary": design_summary,
+                    "design_sections": design_sections,
+                },
+                ensure_ascii=False,
+            )
+            has_placeholder = bool(PLACEHOLDER_RE.search(combined))
+            checks["no_placeholders"] = not has_placeholder
+            if has_placeholder:
+                issues.append("upstream content contains unresolved placeholders (TODO/TBD/{{...}})")
+        else:
+            outline = args.get("outline")
+            scripts = args.get("scripts")
+            datasets = args.get("datasets")
+            design_spec = args.get("design_spec")
+            checks["outline_present"] = bool(outline and str(outline).strip())
+            checks["scripts_present"] = bool(scripts and (isinstance(scripts, list) or str(scripts).strip()))
+            checks["datasets_present"] = bool(datasets is not None and (isinstance(datasets, (list, dict)) or str(datasets).strip()))
+            checks["design_spec_present"] = bool(design_spec and str(design_spec).strip())
+            for key, ok in checks.items():
+                if not ok:
+                    issues.append(f"missing required upstream output: {key}")
+
+            combined = json.dumps(
+                {"outline": outline, "scripts": scripts, "design_spec": design_spec},
+                ensure_ascii=False,
+            )
+            has_placeholder = bool(PLACEHOLDER_RE.search(combined))
+            checks["no_placeholders"] = not has_placeholder
+            if has_placeholder:
+                issues.append("upstream content contains unresolved placeholders (TODO/TBD/{{...}})")
+
+            if isinstance(scripts, list) and len(scripts) == 0:
+                checks["scripts_non_empty"] = False
+                issues.append("narration_scripts list is empty")
 
     accepted = len(issues) == 0
     digest = hashlib.sha256(

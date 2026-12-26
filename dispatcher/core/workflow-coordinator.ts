@@ -2532,6 +2532,17 @@ export class WorkflowPlatformCoordinator {
     try {
       const stageTimeoutSec = Math.max(1, node.timeoutSeconds ?? 30);
       if (node.kind === 'worker_tool') {
+        const dispatchToolArgs: Record<string, unknown> =
+          node.toolName === 'custom_tool_run'
+            ? (() => {
+                const base = { ...(node.toolArgs ?? {}) };
+                const baseNested =
+                  base['args'] && typeof base['args'] === 'object' && !Array.isArray(base['args'])
+                    ? (base['args'] as Record<string, unknown>)
+                    : {};
+                return { ...base, args: { ...baseNested, ...mappedInputs } };
+              })()
+            : { ...(node.toolArgs ?? {}), ...mappedInputs };
         const initialRes = await this.deps.dispatchTask(
           {
             role: 'general/tool_runner',
@@ -2542,23 +2553,55 @@ export class WorkflowPlatformCoordinator {
             inputs: {
               ...(isLocal ? { workspace } : {}),
               tool: node.toolName,
-              tool_args: { ...(node.toolArgs ?? {}), ...mappedInputs },
+              tool_args: dispatchToolArgs,
             },
           },
           { auditContext },
         );
         const res = await pollUntilTerminal(initialRes, stageTimeoutSec);
+        let stageOutput: Record<string, unknown> = res.result ? { ...res.result } : { summary: res.summary };
+        let verificationResult = res.verification_result ?? null;
+        if (node.toolName === 'custom_tool_run') {
+          const stats = stageOutput['stats'];
+          const stdoutPreview =
+            stats && typeof stats === 'object' && !Array.isArray(stats)
+              ? (stats as Record<string, unknown>)['stdout_preview']
+              : undefined;
+          if (typeof stdoutPreview === 'string' && stdoutPreview.trim().startsWith('{')) {
+            try {
+              const parsed = JSON.parse(stdoutPreview) as unknown;
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const parsedObj = parsed as Record<string, unknown>;
+                for (const [k, v] of Object.entries(parsedObj)) {
+                  if (k === 'tool' || k === 'stats' || k === 'artifacts') continue;
+                  if (k === 'summary' || !Object.prototype.hasOwnProperty.call(stageOutput, k)) {
+                    stageOutput[k] = v;
+                  }
+                }
+                if (
+                  !verificationResult &&
+                  parsedObj['verificationResult'] &&
+                  typeof parsedObj['verificationResult'] === 'object'
+                ) {
+                  verificationResult = parsedObj['verificationResult'] as PersistedVerificationResultRecord;
+                }
+              }
+            } catch {
+              // Ignore non-JSON stdout previews from generic custom tools.
+            }
+          }
+        }
         return this.finalizeStageFulfillment(run, node, {
           status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
-          output: res.result ?? { summary: res.summary },
-          summary: res.summary ?? undefined,
+          output: stageOutput,
+          summary: (typeof stageOutput['summary'] === 'string' ? stageOutput['summary'] : res.summary) ?? undefined,
           taskRunId: res.run_id,
           fulfillment: res.fulfillment ?? undefined,
           degradationReason: res.degradation_reason ?? undefined,
           fallbackPlanId: res.fallback_plan_id ?? undefined,
           errorCode: res.error?.code,
           errorMessage: res.error?.message,
-          verificationResult: res.verification_result ?? null,
+          verificationResult,
           artifacts: res.artifacts.map((a) => ({
             name: a.name,
             sha256: a.sha256,
@@ -2573,8 +2616,15 @@ export class WorkflowPlatformCoordinator {
       const binding = run.snapshot.stageBindings.find((b) => b.nodeId === node.id);
       const roleId = binding?.roleBinding ?? 'general/tool_runner';
       const rawPrompt = node.taskPrompt ?? node.description ?? node.id;
+      const inputFields = run.snapshot.definition.inputSchema?.fields ?? {};
+      const templateInputs: Record<string, unknown> = { ...run.inputs };
+      for (const [fieldName, spec] of Object.entries(inputFields)) {
+        if (spec.required === false && !Object.prototype.hasOwnProperty.call(templateInputs, fieldName)) {
+          templateInputs[fieldName] = '';
+        }
+      }
       const renderedPrompt = renderWorkflowPromptTemplate(rawPrompt, {
-        inputs: run.inputs,
+        inputs: templateInputs,
         nodes: upstreamOutputs,
       });
       const uninterpolatedEntries = Object.entries(mappedInputs).filter(([key]) => {

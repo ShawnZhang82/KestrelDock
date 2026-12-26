@@ -61,6 +61,7 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
     assert.equal(res.ok, true, JSON.stringify(res.issues, null, 2));
     const approvals = def.nodes.filter((n) => n.kind === 'approval').map((n) => n.id);
     assert.deepEqual(approvals, ['copy_approval', 'ppt_approval', 'video_review_approval']);
+    assert.ok(def.inputSchema.fields['source_brief'] && def.inputSchema.fields['source_brief'].required === false);
     assert.ok(def.edges?.some((e) => e.from === 'video_review_approval' && e.to === 'burn_final_hardsub' && e.condition === '$node.video_review_approval.burn_hardsub == true'));
   });
 
@@ -68,27 +69,27 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
     harness = await createWorkflowTestHarness();
     const d = harness.dispatcher;
     const def = { ...loadV4(), placement: { ...loadV4().placement, roleReadinessPolicy: 'off' as const } };
-    d.createWorkflowDraft(def, '4.0.0');
-    d.validateWorkflowVersion('topic-to-narrated-video', '4.0.0');
-    d.publishWorkflowVersion('topic-to-narrated-video', '4.0.0');
+    d.createWorkflowDraft(def, '4.1.0');
+    d.validateWorkflowVersion('topic-to-narrated-video', '4.1.0');
+    d.publishWorkflowVersion('topic-to-narrated-video', '4.1.0');
 
     const executed: string[] = [];
     const started = await d.startWorkflowRun('topic-to-narrated-video', {
-      version: '4.0.0',
-      inputs: { topic: 'KestrelDock', audience: 'team', slide_count: 8, visual_style: 'apple-editorial-light' },
+      version: '4.1.0',
+      inputs: { topic: 'KestrelDock', source_brief: 'Verified multi-node platform.', audience: 'team', slide_count: 8, visual_style: 'apple-editorial-light' },
       placementCandidates: [makeFullVideoCandidate()],
       stageExecutorOverride: async ({ node }) => {
         executed.push(node.id);
-        if (node.id === 'research_outline') return { status: 'succeeded', output: { outline_md: '# Deck', narration_scripts: ['Hi'] } };
-        if (node.id === 'quant_data_verify') return { status: 'succeeded', output: { chart_datasets_json: [{ x: 1 }] } };
-        if (node.id === 'visual_blueprint') return { status: 'succeeded', output: { design_spec_md: 'light' } };
-        if (node.id === 'validate_deck_spec') return { status: 'succeeded', output: { ok: true, verificationResult: { accepted: true, decisionHash: 'a'.repeat(64) } } };
+        if (node.id === 'research_outline') return { status: 'succeeded', output: { summary: 'Outline ready', sections: [{ title: 'Slide 1', content: 'Hi' }] } };
+        if (node.id === 'quant_data_verify') return { status: 'succeeded', output: { summary: 'Data ready', sections: [{ title: 'Dataset', content: '[1,2,3]' }] } };
+        if (node.id === 'visual_blueprint') return { status: 'succeeded', output: { summary: 'Light editorial layout', sections: [{ title: 'Theme', content: 'light' }] } };
+        if (node.id === 'validate_deck_spec') return { status: 'succeeded', output: { ok: true, issues: [], verificationResult: { accepted: true, decisionHash: 'a'.repeat(64) } } };
         if (node.id === 'review_content_quality') {
           return {
             status: 'succeeded',
             output: {
-              review_summary: 'Good',
-              semanticEvaluation: { evaluatorAgentId: 'copy_editor', evaluatorRunId: 'e1', score: 86, status: 'passed', rationale: 'Good', evaluatedAt: new Date().toISOString() },
+              summary: 'Good (86/100)',
+              sections: [{ title: 'Review', content: 'Clear and accurate' }],
             },
           };
         }
@@ -119,27 +120,27 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
       harness = await createWorkflowTestHarness();
       const d = harness.dispatcher;
       const def = { ...loadV4(), placement: { ...loadV4().placement, roleReadinessPolicy: 'off' as const } };
-      d.createWorkflowDraft(def, '4.0.0');
-      d.validateWorkflowVersion('topic-to-narrated-video', '4.0.0');
-      d.publishWorkflowVersion('topic-to-narrated-video', '4.0.0');
+      d.createWorkflowDraft(def, '4.1.0');
+      d.validateWorkflowVersion('topic-to-narrated-video', '4.1.0');
+      d.publishWorkflowVersion('topic-to-narrated-video', '4.1.0');
 
       const voicesSeen: string[] = [];
       let hardsubRuns = 0;
       const started = await d.startWorkflowRun('topic-to-narrated-video', {
-        version: '4.0.0',
+        version: '4.1.0',
         inputs: { topic: 'Demo', audience: 'team', slide_count: 6, visual_style: 'rapha-dark', voice: 'zh-CN-YunxiNeural' },
         placementCandidates: [makeFullVideoCandidate()],
         stageExecutorOverride: async ({ node, run }) => {
-          if (node.id === 'research_outline') return { status: 'succeeded', output: { outline_md: '# D', narration_scripts: ['Hi'] } };
-          if (node.id === 'quant_data_verify') return { status: 'succeeded', output: { chart_datasets_json: [{ x: 1 }] } };
-          if (node.id === 'visual_blueprint') return { status: 'succeeded', output: { design_spec_md: 'dark' } };
-          if (node.id === 'validate_deck_spec') return { status: 'succeeded', output: { ok: true, verificationResult: { accepted: true, decisionHash: 'a'.repeat(64) } } };
+          if (node.id === 'research_outline') return { status: 'succeeded', output: { summary: 'Deck', sections: [{ title: 'Slide 1', content: 'Hi' }] } };
+          if (node.id === 'quant_data_verify') return { status: 'succeeded', output: { summary: 'Data', sections: [{ title: 'Metrics', content: '[{x:1}]' }] } };
+          if (node.id === 'visual_blueprint') return { status: 'succeeded', output: { summary: 'Dark theme', sections: [{ title: 'Layout', content: 'dark' }] } };
+          if (node.id === 'validate_deck_spec') return { status: 'succeeded', output: { ok: true, issues: [], verificationResult: { accepted: true, decisionHash: 'a'.repeat(64) } } };
           if (node.id === 'review_content_quality') {
             return {
               status: 'succeeded',
               output: {
-                review_summary: 'Clear',
-                semanticEvaluation: { evaluatorAgentId: 'copy_editor', evaluatorRunId: 'e2', score: 90, status: 'passed', rationale: 'Great', evaluatedAt: new Date().toISOString() },
+                summary: 'Clear (90/100)',
+                sections: [{ title: 'Feedback', content: 'Great' }],
               },
             };
           }

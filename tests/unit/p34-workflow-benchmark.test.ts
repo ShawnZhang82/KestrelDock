@@ -212,4 +212,161 @@ describe('P34 Workflow Engine Hardening & Benchmark Reference Workflow (P16 real
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it('nests custom_tool_run mappedInputs under tool_args.args, merges JSON stdout_preview, and clears omitted optional template vars', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-p34-toolargs-'));
+    try {
+      const store = new StateStore(path.join(tmp, 'state.sqlite'), path.join(tmp, 'runs'));
+      const roles = RoleRegistry.load(
+        PROJECT_ROOT,
+        path.join(PROJECT_ROOT, 'roles', 'registry.yaml'),
+        { userRolesDir: path.join(tmp, 'roles') },
+      );
+      const agents = new AgentRegistry(roles, path.join(tmp, 'agents.yaml'));
+      const federation = new NodeFederationManager(path.join(tmp, 'nodes.yaml'), { localNodeId: 'hub-local' });
+      const seenPrompts: string[] = [];
+      let seenToolArgs: Record<string, unknown> | undefined;
+
+      const coordinator = new WorkflowPlatformCoordinator({
+        stateStore: store,
+        roleRegistry: roles,
+        agentRegistry: agents,
+        nodeFederation: federation,
+        capabilityBindings: {},
+        workflowPlatform: new ProWorkflowPlatformEngine(),
+        collectPlacementCandidates: async () => ({ candidates: [], nodePoolsByNodeId: {} }),
+        dispatchTask: async (rawReq) => {
+          const req = rawReq as { role?: string; task?: string; inputs?: { tool?: string; tool_args?: Record<string, unknown> } };
+          if (req.inputs?.tool === 'custom_tool_run') {
+            seenToolArgs = req.inputs.tool_args;
+            return {
+              run_id: 'task_tool_1',
+              status: 'succeeded',
+              summary: 'done',
+              result: {
+                tool: 'custom_tool_run',
+                ok: true,
+                summary: 'wrapper',
+                stats: {
+                  stdout_preview: JSON.stringify({
+                    ok: true,
+                    checks: { research_present: true },
+                    issues: [],
+                    verificationResult: { accepted: true, decisionHash: 'f'.repeat(64) },
+                    summary: 'Deck spec validation passed (1/1 checks).',
+                  }),
+                },
+                artifacts: [],
+              },
+              error: null,
+              artifacts: [],
+            };
+          }
+          seenPrompts.push(String(req.task ?? ''));
+          return {
+            run_id: 'task_agent_1',
+            status: 'succeeded',
+            summary: 'drafted',
+            result: { summary: 'drafted', sections: [{ title: 'S1', content: 'ok' }] },
+            error: null,
+            artifacts: [],
+          };
+        },
+        cancelTask: async () => {},
+        defaultWorkspace: () => tmp,
+      });
+
+      const def = {
+        schemaVersion: 1 as const,
+        workflowId: 'p34-tool-args-wrap',
+        name: 'P34 Tool Args Wrap',
+        owner: 'test',
+        description: 'Ensures custom_tool_run receives nested args and omitted optional inputs clear cleanly',
+        tags: ['test'],
+        inputSchema: {
+          fields: {
+            topic: { type: 'string' as const, required: true },
+            source_brief: { type: 'string' as const, required: false },
+          },
+        },
+        outputSchema: { fields: {} },
+        permissionRequirements: {
+          maxTier: 'execute' as const,
+          requiredDataPolicies: ['local_only' as const],
+          allowedTrustZones: ['private_lan' as const],
+        },
+        compatibility: { minKdkVersion: '0.9.0' },
+        placement: { strategy: 'per_stage' as const, scope: 'fleet_portable' as const, roleReadinessPolicy: 'off' as const },
+        maxParallel: 1,
+        failurePolicy: 'stop' as const,
+        nodes: [
+          {
+            id: 'draft',
+            kind: 'agent' as const,
+            roleId: 'coding/scout',
+            dependsOn: [],
+            inputMappings: { topic: '$input.topic', source_brief: '$input.source_brief' },
+            outputFields: ['summary', 'sections'],
+            taskPrompt: 'Topic: {{inputs.topic}}\nBrief:{{inputs.source_brief}}',
+          },
+          {
+            id: 'check',
+            kind: 'worker_tool' as const,
+            dependsOn: ['draft'],
+            requiredPermissionTier: 'execute' as const,
+            toolName: 'custom_tool_run',
+            toolArgs: { name: 'validate_deck_spec' },
+            inputMappings: {
+              research_summary: '$node.draft.summary',
+              research_sections: '$node.draft.sections',
+            },
+            outputFields: ['ok', 'checks', 'issues', 'verificationResult'],
+          },
+        ],
+      };
+
+      coordinator.createWorkflowDraft(def, '1.0.0');
+      coordinator.validateWorkflowVersion('p34-tool-args-wrap', '1.0.0');
+      coordinator.publishWorkflowVersion('p34-tool-args-wrap', '1.0.0');
+
+      const candidate = makeSyntheticCapabilityCandidate({
+        nodeId: 'hub-local',
+        roles: ['coding/scout'],
+      });
+      const snap = candidate.snapshot as { capabilities: Array<Record<string, unknown>>; collectedAt: string; expiresAt: string };
+      snap.capabilities.push({
+        key: 'tool.custom.validate_deck_spec.available',
+        temporalClass: 'dynamic',
+        unit: 'none',
+        value: true,
+        evidence: { state: 'verified', source: 'verification_probe', observedAt: snap.collectedAt, expiresAt: snap.expiresAt },
+      });
+
+      const started = await coordinator.startWorkflowRun('p34-tool-args-wrap', {
+        version: '1.0.0',
+        inputs: { topic: 'WrapTest' },
+        placementCandidates: [candidate],
+      });
+
+      const done = await coordinator.waitForWorkflowRun(started.runId, 10);
+      assert.equal(done?.status, 'succeeded', JSON.stringify(done));
+      assert.equal(seenPrompts[0], 'Topic: WrapTest\nBrief:', 'Omitted optional input should render empty without leaking {{...}}');
+      assert.deepEqual(seenToolArgs, {
+        name: 'validate_deck_spec',
+        args: {
+          research_summary: 'drafted',
+          research_sections: [{ title: 'S1', content: 'ok' }],
+        },
+      });
+      assert.equal(done?.stages['check']?.output?.['summary'], 'Deck spec validation passed (1/1 checks).');
+      assert.deepEqual(done?.stages['check']?.output?.['checks'], { research_present: true });
+      assert.equal(
+        (done?.stages['check']?.output?.['verificationResult'] as { accepted?: boolean } | undefined)?.accepted,
+        true,
+      );
+      store.close();
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -12,6 +12,11 @@
         "required": true,
         "description": "Core subject of the presentation and narrated video."
       },
+      "source_brief": {
+        "type": "string",
+        "required": false,
+        "description": "Optional verified facts/source brief injected into research, data, visual, and review prompts so remote nodes with empty workspaces do not emit unresolved placeholders."
+      },
       "audience": {
         "type": "string",
         "required": false,
@@ -101,11 +106,12 @@
       "acceptDegradedFulfillment": false,
       "inputMappings": {
         "topic": "$input.topic",
+        "source_brief": "$input.source_brief",
         "audience": "$input.audience",
         "slide_count": "$input.slide_count"
       },
-      "outputFields": ["outline_md", "narration_scripts"],
-      "taskPrompt": "Research {{inputs.topic}} for {{inputs.audience}} audience and produce a {{inputs.slide_count}}-slide structured deck specification and natural spoken Chinese narration script for each slide."
+      "outputFields": ["summary", "sections"],
+      "taskPrompt": "Research {{inputs.topic}} for {{inputs.audience}} audience and produce a {{inputs.slide_count}}-slide structured deck specification and natural spoken Chinese narration script for each slide. Ground all product facts, architecture details, and metrics strictly in the provided source brief (if non-empty) and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}"
     },
     {
       "id": "quant_data_verify",
@@ -118,10 +124,12 @@
       "requiredPermissionTier": "write",
       "acceptDegradedFulfillment": false,
       "inputMappings": {
-        "topic": "$input.topic"
+        "topic": "$input.topic",
+        "source_brief": "$input.source_brief",
+        "slide_count": "$input.slide_count"
       },
-      "outputFields": ["chart_datasets_json"],
-      "taskPrompt": "Compile accurate, self-consistent JSON chart datasets (bar, hbar, line, or stacked) supporting {{inputs.topic}}."
+      "outputFields": ["summary", "sections"],
+      "taskPrompt": "Compile accurate, self-consistent JSON chart datasets (bar, hbar, line, or stacked) supporting {{inputs.topic}} ({{inputs.slide_count}} slides). Base every number strictly on the provided source brief (if non-empty), note qualitative comparisons explicitly when numerical benchmarks are absent, and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}"
     },
     {
       "id": "visual_blueprint",
@@ -135,16 +143,17 @@
       "acceptDegradedFulfillment": false,
       "inputMappings": {
         "topic": "$input.topic",
+        "source_brief": "$input.source_brief",
         "style": "$input.visual_style",
         "slide_count": "$input.slide_count"
       },
-      "outputFields": ["design_spec_md"],
-      "taskPrompt": "Design an editorial layout blueprint ({{inputs.visual_style}}) for {{inputs.slide_count}} slides on {{inputs.topic}}, balancing charts, hero metrics, and whitespace."
+      "outputFields": ["summary", "sections"],
+      "taskPrompt": "Design an editorial layout blueprint ({{inputs.visual_style}}) for {{inputs.slide_count}} slides on {{inputs.topic}}, balancing charts, hero metrics, and whitespace. Use the provided source brief (if non-empty) for slide headings and focal content, and avoid placeholder tokens such as TODO, TBD, or PLACEHOLDER.\n\nSource brief:\n{{inputs.source_brief}}"
     },
     {
       "id": "validate_deck_spec",
       "kind": "worker_tool",
-      "description": "Deterministic pre-review check verifying slide/narration alignment, datasets, and absence of placeholders.",
+      "description": "Deterministic pre-review check verifying research/data/visual outputs and absence of placeholders.",
       "dependsOn": ["research_outline", "quant_data_verify", "visual_blueprint"],
       "timeoutSeconds": 60,
       "requiredPermissionTier": "execute",
@@ -155,10 +164,12 @@
         "customTools": [{ "name": "validate_deck_spec", "runtime": "python" }]
       },
       "inputMappings": {
-        "outline": "$node.research_outline.outline_md",
-        "scripts": "$node.research_outline.narration_scripts",
-        "datasets": "$node.quant_data_verify.chart_datasets_json",
-        "design_spec": "$node.visual_blueprint.design_spec_md",
+        "research_summary": "$node.research_outline.summary",
+        "research_sections": "$node.research_outline.sections",
+        "data_summary": "$node.quant_data_verify.summary",
+        "data_sections": "$node.quant_data_verify.sections",
+        "design_summary": "$node.visual_blueprint.summary",
+        "design_sections": "$node.visual_blueprint.sections",
         "spec_path": "$input.spec_path"
       },
       "outputFields": ["ok", "checks", "issues", "verificationResult"]
@@ -175,24 +186,31 @@
       "acceptDegradedFulfillment": false,
       "inputMappings": {
         "topic": "$input.topic",
+        "source_brief": "$input.source_brief",
         "audience": "$input.audience",
-        "outline": "$node.research_outline.outline_md",
-        "scripts": "$node.research_outline.narration_scripts",
-        "datasets": "$node.quant_data_verify.chart_datasets_json",
-        "design_spec": "$node.visual_blueprint.design_spec_md"
+        "validation_ok": "$node.validate_deck_spec.ok",
+        "validation_issues": "$node.validate_deck_spec.issues",
+        "research_summary": "$node.research_outline.summary",
+        "research_sections": "$node.research_outline.sections",
+        "data_summary": "$node.quant_data_verify.summary",
+        "data_sections": "$node.quant_data_verify.sections",
+        "design_summary": "$node.visual_blueprint.summary",
+        "design_sections": "$node.visual_blueprint.sections"
       },
-      "outputFields": ["review_summary", "issues", "semanticEvaluation"],
-      "taskPrompt": "Independently review the deck outline, narration scripts, quantitative datasets, and visual blueprint for {{inputs.topic}} (audience: {{inputs.audience}}). Return structured semanticEvaluation (score 0-100, status, rationale)."
+      "outputFields": ["summary", "sections"],
+      "taskPrompt": "Independently review the deck outline, narration scripts, quantitative datasets, visual blueprint, and deterministic validation result for {{inputs.topic}} (audience: {{inputs.audience}}). Check factual consistency against the source brief, narrative coherence, spoken fluency, and audience fit. Include an explicit score (0-100), pass/revise recommendation, and concrete edit notes in your summary and sections.\n\nSource brief:\n{{inputs.source_brief}}"
     },
     {
       "id": "copy_approval",
       "kind": "approval",
-      "description": "Human Approval #1 (Copywriting): review outline, narration scripts, data, and editor score before building PPTX.",
-      "dependsOn": ["review_content_quality"],
+      "description": "Human Approval #1 (Copywriting): review outline, narration scripts, data, validation result, and editor review before building PPTX.",
+      "dependsOn": ["review_content_quality", "validate_deck_spec"],
       "approverPolicy": "operator_copy_review",
       "inputMappings": {
-        "review_summary": "$node.review_content_quality.review_summary",
-        "semanticEvaluation": "$node.review_content_quality.semanticEvaluation"
+        "review_summary": "$node.review_content_quality.summary",
+        "review_sections": "$node.review_content_quality.sections",
+        "validation_ok": "$node.validate_deck_spec.ok",
+        "validation_issues": "$node.validate_deck_spec.issues"
       }
     },
     {
@@ -210,9 +228,12 @@
         "fonts": [{ "family": "Noto Sans CJK SC", "fallbackFamilies": ["PingFang SC", "Microsoft YaHei"] }]
       },
       "inputMappings": {
-        "outline": "$node.research_outline.outline_md",
-        "datasets": "$node.quant_data_verify.chart_datasets_json",
-        "design_spec": "$node.visual_blueprint.design_spec_md",
+        "research_summary": "$node.research_outline.summary",
+        "research_sections": "$node.research_outline.sections",
+        "data_summary": "$node.quant_data_verify.summary",
+        "data_sections": "$node.quant_data_verify.sections",
+        "design_summary": "$node.visual_blueprint.summary",
+        "design_sections": "$node.visual_blueprint.sections",
         "spec_path": "$input.spec_path"
       },
       "outputFields": ["pptx_artifact"]
@@ -242,7 +263,8 @@
         "networkEgress": [{ "host": "speech.platform.bing.com", "port": 443, "required": true, "reason": "Edge-TTS neural voice synthesis" }]
       },
       "inputMappings": {
-        "scripts": "$node.research_outline.narration_scripts",
+        "research_summary": "$node.research_outline.summary",
+        "research_sections": "$node.research_outline.sections",
         "voice": "$input.voice",
         "subtitle_style": "$input.subtitle_style",
         "spec_path": "$input.spec_path"
@@ -308,23 +330,21 @@
     {
       "id": "final_qa_gate",
       "kind": "quality_gate",
-      "description": "Persisted technical + semantic gate (score >= 75, max 1 bounded rework) before human video review.",
-      "dependsOn": ["media_qa_check", "review_content_quality"],
+      "description": "Persisted technical QA gate (max 1 bounded rework) before human video review; semantic copy quality is reviewed at copy_approval.",
+      "dependsOn": ["media_qa_check"],
       "requiredPermissionTier": "read",
-      "qualityGateValidatorIds": ["media_qa_check", "content_review_score"],
+      "qualityGateValidatorIds": ["media_qa_check"],
       "qualityGatePolicy": {
         "gateId": "topic_video_final_qa",
         "requireTechnicalValidity": true,
-        "requireContentQuality": true,
-        "minContentQualityScore": 75,
+        "requireContentQuality": false,
         "impactFlags": [],
         "requireHumanApproval": false,
         "maxReworkIterations": 1,
         "escalateOnReworkExhausted": true
       },
       "inputMappings": {
-        "verificationResult": "$node.media_qa_check.verificationResult",
-        "semanticEvaluation": "$node.review_content_quality.semanticEvaluation"
+        "verificationResult": "$node.media_qa_check.verificationResult"
       }
     },
     {
@@ -378,6 +398,7 @@
     { "from": "quant_data_verify", "to": "review_content_quality" },
     { "from": "visual_blueprint", "to": "review_content_quality" },
     { "from": "review_content_quality", "to": "copy_approval" },
+    { "from": "validate_deck_spec", "to": "copy_approval" },
     { "from": "copy_approval", "to": "render_topic_deck" },
     { "from": "research_outline", "to": "render_topic_deck" },
     { "from": "quant_data_verify", "to": "render_topic_deck" },
@@ -390,7 +411,6 @@
     { "from": "encode_topic_video", "to": "media_qa_check" },
     { "from": "render_topic_deck", "to": "media_qa_check" },
     { "from": "media_qa_check", "to": "final_qa_gate" },
-    { "from": "review_content_quality", "to": "final_qa_gate" },
     { "from": "final_qa_gate", "to": "video_review_approval" },
     { "from": "video_review_approval", "to": "burn_final_hardsub", "condition": "$node.video_review_approval.burn_hardsub == true" },
     { "from": "encode_topic_video", "to": "burn_final_hardsub" },
