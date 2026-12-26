@@ -24,8 +24,8 @@ def find_unresolved_placeholders(text: str) -> list[str]:
     hits: list[str] = []
     for match in PLACEHOLDER_RE.finditer(text):
         token = match.group(0)
-        # Template tokens and bracketed markers are always unresolved placeholders.
-        if token.startswith("{{") or token.startswith("["):
+        # Template tokens like {{...}} are always unresolved placeholders.
+        if token.startswith("{{"):
             hits.append(token)
             continue
         prefix = text[max(0, match.start() - 48) : match.start()]

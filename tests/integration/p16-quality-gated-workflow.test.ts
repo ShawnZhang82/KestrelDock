@@ -184,7 +184,7 @@ describe('P16/P34 Quality-Gated & Human-in-the-Loop Benchmark Workflow (topic-to
     assert.equal(envBad.checks.data_present, false);
     assert.equal(envBad.checks.no_placeholders, false);
 
-    // Negation statements mentioning placeholder keywords should not false-positive
+    // Negation statements mentioning placeholder keywords (including bracketed [TBD]) should not false-positive
     const envNegated = JSON.parse(
       execFileSync('python3', [script], {
         input: JSON.stringify({
@@ -192,7 +192,7 @@ describe('P16/P34 Quality-Gated & Human-in-the-Loop Benchmark Workflow (topic-to
           research_sections: [{ title: 'Slide 1', content: 'Verified intro' }],
           data_summary: 'Qualitative summary with no TBD placeholders.',
           data_sections: [{ title: 'Data', content: '3 tiers' }],
-          design_summary: 'apple-editorial-light 16:9 blueprint',
+          design_summary: '无占位符；无 [TBD] 项。apple-editorial-light 16:9 blueprint',
           design_sections: [{ title: 'Theme', content: 'Light grid' }],
         }),
         encoding: 'utf8',

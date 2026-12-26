@@ -279,7 +279,7 @@
       "timeoutSeconds": 600,
       "requiredPermissionTier": "execute",
       "toolName": "custom_tool_run",
-      "toolArgs": { "name": "encode_topic_video", "burn_hardsub": false },
+      "toolArgs": { "name": "encode_topic_video", "args": { "burn_hardsub": false } },
       "runtimeDependencies": {
         "schemaVersion": 1,
         "customTools": [{ "name": "encode_topic_video", "runtime": "python" }],
