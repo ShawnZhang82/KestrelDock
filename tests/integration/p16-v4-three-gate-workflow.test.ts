@@ -196,4 +196,76 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
       harness = null;
     }
   });
+
+  it('persists compact approvalContext and exposes MCP list_pending_approvals / get_workflow_approval_context / wait_for_workflow_run / approve_workflow_stage', async () => {
+    const { createKestrelDockMcpServer } = await import('../../dispatcher/core/mcp-server.js');
+    harness = await createWorkflowTestHarness();
+    const d = harness.dispatcher;
+    const def = { ...loadV4(), placement: { ...loadV4().placement, roleReadinessPolicy: 'off' as const } };
+    d.createWorkflowDraft(def, '4.1.1');
+    d.validateWorkflowVersion('topic-to-narrated-video', '4.1.1');
+    d.publishWorkflowVersion('topic-to-narrated-video', '4.1.1');
+
+    const started = await d.startWorkflowRun('topic-to-narrated-video', {
+      version: '4.1.1',
+      inputs: { topic: 'ApprovalPacket', audience: 'engineers', slide_count: 3 },
+      placementCandidates: [makeFullVideoCandidate()],
+      stageExecutorOverride: async ({ node }) => {
+        if (node.id === 'research_outline') return { status: 'succeeded', output: { summary: 'Outline ok', sections: [{ title: 'S1', content: 'Body' }] } };
+        if (node.id === 'quant_data_verify') return { status: 'succeeded', output: { summary: 'Data ok', sections: [{ title: 'D1', content: '123' }] } };
+        if (node.id === 'visual_blueprint') return { status: 'succeeded', output: { summary: 'Visual ok', sections: [{ title: 'V1', content: 'Light' }] } };
+        if (node.id === 'validate_deck_spec') return { status: 'succeeded', output: { ok: true, checks: { no_placeholders: true }, issues: [], verificationResult: { accepted: true, decisionHash: 'a'.repeat(64) } } };
+        if (node.id === 'review_content_quality') return { status: 'succeeded', output: { summary: '88/100 Pass', sections: [{ title: 'Score', content: '88/100' }] } };
+        if (node.id === 'render_topic_deck') return { status: 'succeeded', output: { pptx_artifact: '/tmp/deck.pptx' } };
+        if (node.id === 'synth_topic_tts') return { status: 'succeeded', output: { audio_dir: '/tmp/audio', subtitles_srt: '/tmp/sub.srt' } };
+        if (node.id === 'encode_topic_video') return { status: 'succeeded', output: { softsub_mp4: '/tmp/soft.mp4', subtitles_srt: '/tmp/sub.srt' } };
+        if (node.id === 'media_qa_check') return { status: 'succeeded', output: { ok: true, verificationResult: { accepted: true, decisionHash: 'b'.repeat(64), failedChecks: [] } } };
+        if (node.id === 'burn_final_hardsub') return { status: 'succeeded', output: { hardsub_mp4: '/tmp/hard.mp4' } };
+        return null;
+      },
+    });
+
+    const rwMcp = createKestrelDockMcpServer(d, { readOnly: false }) as unknown as {
+      _requestHandlers: Map<string, (req: unknown) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>>;
+    };
+    const roMcp = createKestrelDockMcpServer(d, { readOnly: true }) as unknown as {
+      _requestHandlers: Map<string, (req: unknown) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>>;
+    };
+    const callRw = (name: string, args: Record<string, unknown>) =>
+      rwMcp._requestHandlers.get('tools/call')!({ method: 'tools/call', params: { name, arguments: args } });
+    const callRo = (name: string, args: Record<string, unknown>) =>
+      roMcp._requestHandlers.get('tools/call')!({ method: 'tools/call', params: { name, arguments: args } });
+
+    const waitRes = await callRw('wait_for_workflow_run', { run_id: started.runId, timeout_seconds: 10 });
+    const waitPayload = JSON.parse(waitRes.content[0]!.text) as { run: { status: string; snapshot?: unknown }; pending_approvals?: Array<{ stageId: string; summary: string; reviewInputs: Record<string, unknown>; availableActions: { approve: boolean; reject: boolean; allowedInputOverrideKeys: string[] } }> };
+    assert.equal(waitPayload.run.status, 'awaiting_approval');
+    assert.equal(waitPayload.run.snapshot, undefined, 'wait_for_workflow_run must omit bulky snapshot');
+    assert.equal(waitPayload.pending_approvals?.[0]?.stageId, 'copy_approval');
+    assert.equal(waitPayload.pending_approvals?.[0]?.summary, '88/100 Pass');
+    assert.equal(waitPayload.pending_approvals?.[0]?.reviewInputs['validation_ok'], true);
+    assert.ok(waitPayload.pending_approvals?.[0]?.availableActions.allowedInputOverrideKeys.includes('voice'));
+
+    const listRes = await callRo('list_pending_approvals', { workflow_id: 'topic-to-narrated-video' });
+    const listPayload = JSON.parse(listRes.content[0]!.text) as { approvals: Array<{ runId: string; stageId: string }> };
+    assert.ok(listPayload.approvals.some((a) => a.runId === started.runId && a.stageId === 'copy_approval'));
+
+    const ctxRes = await callRo('get_workflow_approval_context', { run_id: started.runId, stage_id: 'copy_approval' });
+    const ctxPayload = JSON.parse(ctxRes.content[0]!.text) as { approval: { reviewInputs: Record<string, unknown>; upstreamSummaries: Record<string, unknown> } };
+    assert.equal(ctxPayload.approval.reviewInputs['review_summary'], '88/100 Pass');
+    assert.ok(ctxPayload.approval.upstreamSummaries['validate_deck_spec']);
+
+    const appCopy = await callRw('approve_workflow_stage', { run_id: started.runId, stage_id: 'copy_approval', status: 'approved', wait_seconds: 10 });
+    const appCopyPayload = JSON.parse(appCopy.content[0]!.text) as { pending_approvals?: Array<{ stageId: string; reviewInputs: Record<string, unknown> }> };
+    assert.equal(appCopyPayload.pending_approvals?.[0]?.stageId, 'ppt_approval');
+    assert.equal(appCopyPayload.pending_approvals?.[0]?.reviewInputs['pptx_artifact'], '/tmp/deck.pptx');
+
+    const appPpt = await callRw('approve_workflow_stage', { run_id: started.runId, stage_id: 'ppt_approval', status: 'approved', wait_seconds: 10 });
+    const appPptPayload = JSON.parse(appPpt.content[0]!.text) as { pending_approvals?: Array<{ stageId: string }> };
+    assert.equal(appPptPayload.pending_approvals?.[0]?.stageId, 'video_review_approval');
+
+    const appVid = await callRw('approve_workflow_stage', { run_id: started.runId, stage_id: 'video_review_approval', status: 'approved', decisions: { burn_hardsub: true }, wait_seconds: 10 });
+    const appVidPayload = JSON.parse(appVid.content[0]!.text) as { run: { status: string; stages: Record<string, { status: string }> } };
+    assert.equal(appVidPayload.run.status, 'succeeded');
+    assert.equal(appVidPayload.run.stages['burn_final_hardsub']?.status, 'succeeded');
+  });
 });

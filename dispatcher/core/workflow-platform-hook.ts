@@ -337,6 +337,39 @@ export interface PersistedWorkflowRunSnapshotRecord {
   snapshotHash: string;
 }
 
+export interface WorkflowApprovalArtifactSummary {
+  artifactId: string;
+  stageId: string;
+  uri: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  producerNodeId: string;
+}
+
+export interface WorkflowApprovalContextRecord {
+  schemaVersion: 1;
+  runId: string;
+  workflowId: string;
+  workflowVersion: string;
+  stageId: string;
+  approverPolicy: string;
+  description: string | null;
+  summary: string;
+  reviewInputs: Record<string, unknown>;
+  upstreamSummaries: Record<string, { status: WorkflowStageStatusRecord; summary: string | null }>;
+  artifacts: WorkflowApprovalArtifactSummary[];
+  availableActions: {
+    approve: boolean;
+    reject: boolean;
+    supportsRedoStages: boolean;
+    supportsInputOverrides: boolean;
+    allowedInputOverrideKeys: string[];
+    redoCandidateStages: string[];
+  };
+  capturedAt: string;
+}
+
 export interface WorkflowStageExecutionStateRecord {
   nodeId: string;
   kind: WorkflowNodeKindRecord;
@@ -360,6 +393,7 @@ export interface WorkflowStageExecutionStateRecord {
     decisions?: Record<string, unknown>;
     decidedAt?: string;
   } | null;
+  approvalContext?: WorkflowApprovalContextRecord | null;
   startedAt: string | null;
   finishedAt: string | null;
 }

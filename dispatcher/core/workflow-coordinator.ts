@@ -51,6 +51,8 @@ import type {
   PersistedWorkflowRunRecord,
   PersistedWorkflowRunSnapshotRecord,
   PersistedWorkflowVersionRecord,
+  WorkflowApprovalArtifactSummary,
+  WorkflowApprovalContextRecord,
   WorkflowArtifactLineageTraceRecord,
   WorkflowArtifactRetentionDecision,
   WorkflowArtifactRetentionPolicyInput,
@@ -1395,6 +1397,167 @@ export class WorkflowPlatformCoordinator {
     };
   }
 
+  public listPendingWorkflowApprovals(filter?: {
+    workflowId?: string;
+    tenantId?: string;
+    limit?: number;
+  }): WorkflowApprovalContextRecord[] {
+    const runs = this.listWorkflowRuns({
+      workflowId: filter?.workflowId,
+      status: 'awaiting_approval',
+      tenantId: filter?.tenantId,
+      limit: Math.max(1, Math.min(200, filter?.limit ?? 50)),
+    });
+    const out: WorkflowApprovalContextRecord[] = [];
+    for (const run of runs) {
+      for (const node of run.snapshot.definition.nodes) {
+        const st = run.stages[node.id];
+        if (!st || st.status !== 'awaiting_approval') continue;
+        out.push(this.getApprovalContextForRunNode(run, node, st));
+      }
+    }
+    return out;
+  }
+
+  public getWorkflowApprovalContext(
+    runId: string,
+    stageId?: string,
+    tenantId?: string,
+  ): WorkflowApprovalContextRecord | null {
+    const run = this.getWorkflowRun(runId, tenantId);
+    if (!run) return null;
+    const targetNode = stageId
+      ? run.snapshot.definition.nodes.find((n) => n.id === stageId)
+      : run.snapshot.definition.nodes.find((n) => run.stages[n.id]?.status === 'awaiting_approval');
+    if (!targetNode) return null;
+    const st = run.stages[targetNode.id];
+    if (!st) return null;
+    return this.getApprovalContextForRunNode(run, targetNode, st);
+  }
+
+  private truncateApprovalValue(value: unknown, maxStr = 4000, maxDepth = 4, maxItems = 20): unknown {
+    if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
+      return value;
+    }
+    if (typeof value === 'string') {
+      return value.length > maxStr ? `${value.slice(0, maxStr)}… [truncated ${value.length - maxStr} chars]` : value;
+    }
+    if (maxDepth <= 0) {
+      return '[truncated]';
+    }
+    if (Array.isArray(value)) {
+      const sliced = value.slice(0, maxItems).map((item) => this.truncateApprovalValue(item, maxStr, maxDepth - 1, maxItems));
+      if (value.length > maxItems) {
+        sliced.push(`[+${value.length - maxItems} more items]`);
+      }
+      return sliced;
+    }
+    if (typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      const entries = Object.entries(value as Record<string, unknown>);
+      for (const [k, v] of entries.slice(0, 30)) {
+        out[k] = this.truncateApprovalValue(v, maxStr, maxDepth - 1, maxItems);
+      }
+      if (entries.length > 30) {
+        out['_truncatedKeys'] = entries.length - 30;
+      }
+      return out;
+    }
+    return String(value);
+  }
+
+  private buildWorkflowApprovalContext(
+    run: PersistedWorkflowRunRecord,
+    node: WorkflowNodeDefinitionRecord,
+    stageState: WorkflowStageExecutionStateRecord,
+    upstreamOutputs: Record<string, Record<string, unknown>>,
+    extraInputs?: Record<string, unknown>,
+  ): WorkflowApprovalContextRecord {
+    const platform = this.requirePlatform();
+    const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs).resolved;
+    const rawReviewInputs: Record<string, unknown> = { ...mapped, ...(extraInputs ?? {}) };
+    const reviewInputs = this.truncateApprovalValue(rawReviewInputs) as Record<string, unknown>;
+
+    const upstreamSummaries: WorkflowApprovalContextRecord['upstreamSummaries'] = {};
+    for (const depId of node.dependsOn) {
+      const depSt = run.stages[depId];
+      if (!depSt) continue;
+      upstreamSummaries[depId] = {
+        status: depSt.status,
+        summary: depSt.summary ? depSt.summary.slice(0, 1200) : null,
+      };
+    }
+
+    const allRunArtifacts = this.deps.stateStore.listWorkflowArtifacts({ runId: run.runId, limit: 200 });
+    const directDeps = new Set(node.dependsOn);
+    const relevantArtifacts = allRunArtifacts.filter((a) => directDeps.has(a.stageId));
+    const chosenArtifacts = relevantArtifacts.length > 0 ? relevantArtifacts : allRunArtifacts;
+    const artifacts: WorkflowApprovalArtifactSummary[] = chosenArtifacts.slice(0, 40).map((a) => ({
+      artifactId: a.artifactId,
+      stageId: a.stageId,
+      uri: a.uri,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      sha256: a.sha256,
+      producerNodeId: a.producer.nodeId,
+    }));
+
+    const redoCandidateStages = run.snapshot.definition.nodes
+      .filter((n) => n.id !== node.id && run.stages[n.id]?.status === 'succeeded')
+      .map((n) => n.id);
+    const allowedInputOverrideKeys = Object.keys(run.snapshot.definition.inputSchema?.fields ?? {});
+
+    const policy = node.approverPolicy ?? 'default';
+    const summaryText =
+      typeof rawReviewInputs['review_summary'] === 'string' && rawReviewInputs['review_summary'].trim()
+        ? rawReviewInputs['review_summary'].trim().slice(0, 1000)
+        : (stageState.summary ?? `Awaiting human approval under policy '${policy}'.`);
+
+    return {
+      schemaVersion: 1,
+      runId: run.runId,
+      workflowId: run.workflowId,
+      workflowVersion: run.pinnedVersion,
+      stageId: node.id,
+      approverPolicy: policy,
+      description: node.description ?? null,
+      summary: summaryText,
+      reviewInputs,
+      upstreamSummaries,
+      artifacts,
+      availableActions: {
+        approve: true,
+        reject: true,
+        supportsRedoStages: redoCandidateStages.length > 0,
+        supportsInputOverrides: allowedInputOverrideKeys.length > 0,
+        allowedInputOverrideKeys,
+        redoCandidateStages,
+      },
+      capturedAt: new Date().toISOString(),
+    };
+  }
+
+  private getApprovalContextForRunNode(
+    run: PersistedWorkflowRunRecord,
+    node: WorkflowNodeDefinitionRecord,
+    stageState: WorkflowStageExecutionStateRecord,
+  ): WorkflowApprovalContextRecord {
+    if (stageState.approvalContext) {
+      return stageState.approvalContext;
+    }
+    const upstreamOutputs: Record<string, Record<string, unknown>> = {};
+    for (const [id, st] of Object.entries(run.stages)) {
+      if (st.output) upstreamOutputs[id] = st.output;
+    }
+    return this.buildWorkflowApprovalContext(
+      run,
+      node,
+      stageState,
+      upstreamOutputs,
+      stageState.qualityGateResult ? { qualityGateResult: stageState.qualityGateResult } : undefined,
+    );
+  }
+
   public async waitForWorkflowRun(
     runId: string,
     timeoutSeconds = 25,
@@ -1959,15 +2122,20 @@ export class WorkflowPlatformCoordinator {
       const now = new Date().toISOString();
 
       if (node.kind === 'approval' && pureRes.status === 'awaiting_approval') {
+        const approvalContext = this.buildWorkflowApprovalContext(run, node, stageState, upstreamOutputs);
         stageState = {
           ...stageState,
           status: 'awaiting_approval',
           summary: pureRes.summary,
           approvalDecision: { status: 'pending' },
+          approvalContext,
         };
         this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_awaiting_approval', {
           stageId: node.id,
           approverPolicy: node.approverPolicy ?? 'default',
+          summary: approvalContext.summary.slice(0, 500),
+          reviewInputKeys: Object.keys(approvalContext.reviewInputs),
+          artifactCount: approvalContext.artifacts.length,
         });
         return { nodeId: node.id, stageState };
       }
@@ -2151,17 +2319,23 @@ export class WorkflowPlatformCoordinator {
       }
 
       if (gateResult.nextAction === 'await_approval') {
+        const approvalContext = this.buildWorkflowApprovalContext(run, node, stageState, upstreamOutputs, {
+          qualityGateResult: gateResult,
+        });
         stageState = {
           ...stageState,
           status: 'awaiting_approval',
           qualityGateResult: gateResult,
           approvalDecision: { status: 'pending' },
+          approvalContext,
           summary: `Quality gate '${gateResult.gateId}' awaiting human approval.`,
         };
         this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_stage_awaiting_approval', {
           stageId: node.id,
           gateId: gateResult.gateId,
           blockingReasons: [...gateResult.blockingReasons],
+          summary: approvalContext.summary.slice(0, 500),
+          artifactCount: approvalContext.artifacts.length,
         });
         return { nodeId: node.id, stageState };
       }

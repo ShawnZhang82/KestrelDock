@@ -529,8 +529,46 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'wait_for_workflow_run',
+      description: 'Wait briefly for a P15 Workflow run to reach a terminal or awaiting_approval state. When paused for human approval, returns compact pending_approvals review packets inline.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+          timeout_seconds: { type: 'integer', minimum: 0, maximum: 300, default: 25 },
+        },
+      },
+    },
+    {
+      name: 'list_pending_approvals',
+      description: 'List all P15 Workflow stages currently awaiting human approval along with compact review packets (inputs, scores, issues, artifacts, available actions).',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          workflow_id: { type: 'string' },
+          limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+        },
+      },
+    },
+    {
+      name: 'get_workflow_approval_context',
+      description: 'Fetch the compact approval review packet for a paused workflow stage (without dumping the full workflow snapshot), including resolved review inputs, upstream summaries, artifacts, and allowed decision/redo actions.',
+      inputSchema: {
+        type: 'object',
+        required: ['run_id'],
+        additionalProperties: false,
+        properties: {
+          run_id: { type: 'string' },
+          stage_id: { type: 'string' },
+        },
+      },
+    },
+    {
       name: 'approve_workflow_stage',
-      description: 'Approve or reject a paused approval or quality_gate stage on a P15 Workflow run.',
+      description: 'Approve or reject a paused approval or quality_gate stage on a P15 Workflow run. Supports v4 interactive decisions (e.g. burn_hardsub), bounded redo_stages, input_overrides (e.g. voice/subtitle_style), and optional wait_seconds to return the next pending_approvals packet inline.',
       inputSchema: {
         type: 'object',
         required: ['run_id', 'stage_id', 'status'],
@@ -541,6 +579,10 @@ export function buildMcpToolDefinitions(
           status: { type: 'string', enum: ['approved', 'rejected'] },
           approver_id: { type: 'string' },
           note: { type: 'string' },
+          decisions: { type: 'object', additionalProperties: true },
+          redo_stages: { type: 'array', items: { type: 'string' } },
+          input_overrides: { type: 'object', additionalProperties: true },
+          wait_seconds: { type: 'integer', minimum: 0, maximum: 300, default: 0 },
         },
       },
     },
@@ -1807,7 +1849,69 @@ export function createKestrelDockMcpServer(
           const run = waitSec > 0
             ? (await dispatcher.waitForWorkflowRun(started.runId, waitSec, tenantId)) ?? started
             : started;
-          return jsonText({ run });
+          const pendingApprovals =
+            run.status === 'awaiting_approval'
+              ? dispatcher.listPendingWorkflowApprovals({ workflowId: run.workflowId, tenantId })
+                  .filter((a) => a.runId === run.runId)
+              : [];
+          return jsonText({ run, ...(pendingApprovals.length > 0 ? { pending_approvals: pendingApprovals } : {}) });
+        }
+
+        case 'wait_for_workflow_run': {
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const waitSec = typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : 25;
+          const run = runId ? await dispatcher.waitForWorkflowRun(runId, waitSec, tenantId) : null;
+          if (!run) return errorResult('not_found', `Workflow run not found: ${runId}`);
+          const pendingApprovals =
+            run.status === 'awaiting_approval'
+              ? dispatcher.listPendingWorkflowApprovals({ workflowId: run.workflowId, tenantId })
+                  .filter((a) => a.runId === run.runId)
+              : [];
+          const compactStages = Object.fromEntries(
+            Object.entries(run.stages).map(([id, st]) => [
+              id,
+              {
+                status: st.status,
+                assignedNodeId: st.assignedNodeId,
+                summary: st.summary,
+                errorCode: st.errorCode,
+                artifactCount: st.artifactIds.length,
+              },
+            ]),
+          );
+          return jsonText({
+            run: {
+              runId: run.runId,
+              workflowId: run.workflowId,
+              pinnedVersion: run.pinnedVersion,
+              status: run.status,
+              errorCode: run.errorCode,
+              errorMessage: run.errorMessage,
+              stages: compactStages,
+              updatedAt: run.updatedAt,
+            },
+            ...(pendingApprovals.length > 0 ? { pending_approvals: pendingApprovals } : {}),
+          });
+        }
+
+        case 'list_pending_approvals': {
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const approvals = dispatcher.listPendingWorkflowApprovals({
+            workflowId: typeof args['workflow_id'] === 'string' ? args['workflow_id'] : undefined,
+            tenantId,
+            limit: typeof args['limit'] === 'number' ? args['limit'] : 50,
+          });
+          return jsonText({ approvals });
+        }
+
+        case 'get_workflow_approval_context': {
+          const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
+          const stageId = typeof args['stage_id'] === 'string' && args['stage_id'].trim() ? args['stage_id'].trim() : undefined;
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const approval = runId ? dispatcher.getWorkflowApprovalContext(runId, stageId, tenantId) : null;
+          if (!approval) return errorResult('not_found', `Approval context not found for run '${runId}'${stageId ? ` stage '${stageId}'` : ''}`);
+          return jsonText({ approval });
         }
 
         case 'get_workflow_run': {
@@ -1841,7 +1945,7 @@ export function createKestrelDockMcpServer(
           const stageId = typeof args['stage_id'] === 'string' ? args['stage_id'] : '';
           const status = args['status'] === 'rejected' ? 'rejected' : 'approved';
           const tenantId = getMcpTenantFilter(options.auditContext);
-          const run = dispatcher.approveWorkflowStage(
+          const approvedRun = dispatcher.approveWorkflowStage(
             runId,
             stageId,
             {
@@ -1851,10 +1955,29 @@ export function createKestrelDockMcpServer(
                   ? args['approver_id'].trim()
                   : (options.auditContext?.initiatorId ?? 'mcp_operator'),
               ...(typeof args['note'] === 'string' ? { note: args['note'] } : {}),
+              ...(args['decisions'] && typeof args['decisions'] === 'object' && !Array.isArray(args['decisions'])
+                ? { decisions: args['decisions'] as Record<string, unknown> }
+                : {}),
+              ...(Array.isArray(args['redo_stages'])
+                ? { redoStages: args['redo_stages'].filter((x): x is string => typeof x === 'string') }
+                : {}),
+              ...(args['input_overrides'] && typeof args['input_overrides'] === 'object' && !Array.isArray(args['input_overrides'])
+                ? { inputOverrides: args['input_overrides'] as Record<string, unknown> }
+                : {}),
             },
             { tenantId },
           );
-          return run ? jsonText({ run }) : errorResult('not_found', `Workflow run not found: ${runId}`);
+          if (!approvedRun) return errorResult('not_found', `Workflow run not found: ${runId}`);
+          const waitSec = typeof args['wait_seconds'] === 'number' ? args['wait_seconds'] : 0;
+          const run = waitSec > 0
+            ? (await dispatcher.waitForWorkflowRun(runId, waitSec, tenantId)) ?? approvedRun
+            : approvedRun;
+          const pendingApprovals =
+            run.status === 'awaiting_approval'
+              ? dispatcher.listPendingWorkflowApprovals({ workflowId: run.workflowId, tenantId })
+                  .filter((a) => a.runId === run.runId)
+              : [];
+          return jsonText({ run, ...(pendingApprovals.length > 0 ? { pending_approvals: pendingApprovals } : {}) });
         }
 
         case 'export_workflow_bundle': {

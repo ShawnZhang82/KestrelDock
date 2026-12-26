@@ -659,6 +659,34 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
     return true;
   }
 
+  if (method === 'GET' && pathname === '/api/workflow-approvals/pending') {
+    const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+    const workflowId = url.searchParams.get('workflow_id') || undefined;
+    const limit = Number(url.searchParams.get('limit') ?? 50);
+    sendJson(res, 200, {
+      approvals: dispatcher.listPendingWorkflowApprovals({
+        workflowId,
+        tenantId,
+        limit: Number.isFinite(limit) ? limit : 50,
+      }),
+    });
+    return true;
+  }
+
+  const wfStageApprovalCtxMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/stages\/([^/]+)\/approval-context$/);
+  if (method === 'GET' && wfStageApprovalCtxMatch?.[1] && wfStageApprovalCtxMatch?.[2]) {
+    const runId = decodeURIComponent(wfStageApprovalCtxMatch[1]);
+    const stageId = decodeURIComponent(wfStageApprovalCtxMatch[2]);
+    const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+    const approval = dispatcher.getWorkflowApprovalContext(runId, stageId, tenantId);
+    if (!approval) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Approval context not found for ${runId}/${stageId}` } });
+    } else {
+      sendJson(res, 200, { approval });
+    }
+    return true;
+  }
+
   const wfStageApproveMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/stages\/([^/]+)\/approve$/);
   if (method === 'POST' && wfStageApproveMatch?.[1] && wfStageApproveMatch[2]) {
     const runId = decodeURIComponent(wfStageApproveMatch[1]);

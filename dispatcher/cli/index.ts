@@ -2787,6 +2787,22 @@ async function cmdWorkflow(
       console.log(JSON.stringify({ run, events, artifacts }, null, 2));
       return;
     }
+    case 'approvals': {
+      const workflowId = strFlag(flags, 'workflow-id');
+      const limit = strFlag(flags, 'limit') ? Number(strFlag(flags, 'limit')) : 50;
+      const approvals = dispatcher.listPendingWorkflowApprovals({ workflowId, limit });
+      console.log(JSON.stringify({ approvals }, null, 2));
+      return;
+    }
+    case 'approval-context': {
+      const runId = positionals[1];
+      const stageId = positionals[2];
+      if (!runId) throw new Error('workflow approval-context requires <runId> [stageId]');
+      const approval = dispatcher.getWorkflowApprovalContext(runId, stageId);
+      if (!approval) throw new Error(`Approval context not found for ${runId}${stageId ? `/${stageId}` : ''}`);
+      console.log(JSON.stringify({ approval }, null, 2));
+      return;
+    }
     case 'approve': {
       const runId = positionals[1];
       const stageId = positionals[2];
@@ -2794,7 +2810,20 @@ async function cmdWorkflow(
       const status = boolFlag(flags, 'reject') ? 'rejected' : 'approved';
       const approverId = strFlag(flags, 'approver') ?? 'cli_operator';
       const note = strFlag(flags, 'note');
-      const run = dispatcher.approveWorkflowStage(runId, stageId, { status, approverId, note });
+      const decisionsRaw = strFlag(flags, 'decisions');
+      const redoRaw = strFlag(flags, 'redo-stages');
+      const overridesRaw = strFlag(flags, 'input-overrides');
+      const decisions = decisionsRaw ? (JSON.parse(decisionsRaw) as Record<string, unknown>) : undefined;
+      const redoStages = redoRaw ? redoRaw.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+      const inputOverrides = overridesRaw ? (JSON.parse(overridesRaw) as Record<string, unknown>) : undefined;
+      const run = dispatcher.approveWorkflowStage(runId, stageId, {
+        status,
+        approverId,
+        note,
+        decisions,
+        redoStages,
+        inputOverrides,
+      });
       console.log(JSON.stringify({ run }, null, 2));
       return;
     }
@@ -2920,7 +2949,7 @@ async function cmdWorkflow(
       return;
     }
     default:
-      throw new Error(`Unknown workflow subcommand '${sub}' (expected list|validate|draft|publish|deprecate|rollback|run|inspect|approve|export|inspect-bundle|install|uninstall|fleet-readiness|sync-tools|pull-tool)`);
+      throw new Error(`Unknown workflow subcommand '${sub}' (expected list|validate|draft|publish|deprecate|rollback|run|inspect|approvals|approval-context|approve|export|inspect-bundle|install|uninstall|fleet-readiness|sync-tools|pull-tool)`);
   }
 }
 

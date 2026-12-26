@@ -1312,6 +1312,14 @@ export class KestrelDockDispatcher {
     return this.workflowCoordinator.waitForWorkflowRun(runId, timeoutSeconds, tenantId);
   }
 
+  public getWorkflowApprovalContext(runId: string, stageId?: string, tenantId?: string) {
+    return this.workflowCoordinator.getWorkflowApprovalContext(runId, stageId, tenantId);
+  }
+
+  public listPendingWorkflowApprovals(filter?: Parameters<WorkflowPlatformCoordinator['listPendingWorkflowApprovals']>[0]) {
+    return this.workflowCoordinator.listPendingWorkflowApprovals(filter);
+  }
+
   public cancelWorkflowRun(runId: string, tenantId?: string) {
     return this.workflowCoordinator.cancelWorkflowRun(runId, tenantId);
   }
