@@ -125,8 +125,11 @@ describe('P34 Workflow Engine Hardening & Benchmark Reference Workflow (P16 real
         },
         getTaskAsync: async (runId) => {
           polls += 1;
-          if (polls < 2) {
+          if (polls === 1) {
             return { run_id: runId, status: 'running', summary: null, result: null, error: null, artifacts: [] };
+          }
+          if (polls === 2) {
+            return { run_id: runId, status: 'validating', summary: null, result: null, error: null, artifacts: [] };
           }
           return {
             run_id: runId,
@@ -196,7 +199,7 @@ describe('P34 Workflow Engine Hardening & Benchmark Reference Workflow (P16 real
 
       const done = await coordinator.waitForWorkflowRun(started.runId, 10);
       assert.equal(done?.status, 'succeeded', JSON.stringify(done));
-      assert.equal(polls, 2, 'Should poll running task until terminal succeeded state');
+      assert.equal(polls, 3, 'Should poll through running and validating until terminal succeeded state');
       assert.equal(seenPrompts[0], 'Draft outline for KestrelDock P34', 'Should interpolate {{inputs.topic}} without redundant Mapped inputs suffix');
       assert.equal(done?.snapshot.stageBindings[0]?.parameters?.['maxTurns'], 4);
       const events = store.getWorkflowRunEvents(started.runId);

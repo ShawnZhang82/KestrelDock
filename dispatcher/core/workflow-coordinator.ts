@@ -45,6 +45,7 @@ import type {
   TaskAuditContext,
   TaskFulfillment,
 } from './types.js';
+import { TERMINAL_TASK_STATUSES, type TaskStatus } from './types.js';
 import type {
   PersistedWorkflowArtifactRecord,
   PersistedWorkflowRunRecord,
@@ -2501,21 +2502,21 @@ export class WorkflowPlatformCoordinator {
     ): Promise<Awaited<ReturnType<WorkflowCoordinatorDeps['dispatchTask']>>> => {
       let current = initialRes;
       if (
-        (current.status !== 'queued' && current.status !== 'running') ||
+        TERMINAL_TASK_STATUSES.has(current.status as TaskStatus) ||
         !this.deps.getTaskAsync
       ) {
         return current;
       }
       const deadlineMs = Date.now() + Math.max(1, timeoutSeconds) * 1000;
       const pollIntervalMs = Math.max(25, this.deps.taskPollIntervalMs ?? 500);
-      while ((current.status === 'queued' || current.status === 'running') && Date.now() < deadlineMs) {
+      while (!TERMINAL_TASK_STATUSES.has(current.status as TaskStatus) && Date.now() < deadlineMs) {
         const remainingMs = deadlineMs - Date.now();
         await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, Math.max(1, remainingMs))));
         const next = await this.deps.getTaskAsync(current.run_id, auditContext);
         if (!next) break;
         current = next;
       }
-      if (current.status === 'queued' || current.status === 'running') {
+      if (!TERMINAL_TASK_STATUSES.has(current.status as TaskStatus)) {
         return {
           ...current,
           status: 'timed_out',
