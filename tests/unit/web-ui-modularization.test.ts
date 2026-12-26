@@ -12,6 +12,8 @@ import { renderMetricsClientScript, renderMetricsViewMarkup } from '../../dispat
 import { renderNodesClientScript, renderNodesViewMarkup } from '../../dispatcher/web/ui/views/nodes.js';
 import { renderProjectsClientScript, renderProjectsViewMarkup } from '../../dispatcher/web/ui/views/projects.js';
 import { renderRolesClientScript, renderRolesViewMarkup } from '../../dispatcher/web/ui/views/roles.js';
+import { renderCommandCenterClientScript, renderCommandCenterViewMarkup } from '../../dispatcher/web/ui/views/command-center.js';
+import { renderSchedulesClientScript, renderSchedulesViewMarkup } from '../../dispatcher/web/ui/views/schedules.js';
 import { renderSessionsClientScript } from '../../dispatcher/web/ui/views/sessions.js';
 import { renderStorageClientScript, renderStorageViewMarkup } from '../../dispatcher/web/ui/views/storage.js';
 import { renderTasksClientScript, renderTasksViewMarkup } from '../../dispatcher/web/ui/views/tasks.js';
@@ -103,6 +105,20 @@ describe('dispatcher/web/ui modular shell, views, styles, and i18n (Batch 1-3)',
         expectedId: 'id="agentsView"',
         expectedFn: 'function renderAgentsView()',
       },
+      {
+        name: 'schedules',
+        markup: renderSchedulesViewMarkup(),
+        script: renderSchedulesClientScript(),
+        expectedId: 'id="schedulesView"',
+        expectedFn: 'function renderSchedulesView()',
+      },
+      {
+        name: 'command',
+        markup: renderCommandCenterViewMarkup(),
+        script: renderCommandCenterClientScript(),
+        expectedId: 'id="commandView"',
+        expectedFn: 'function renderCommandCenterView()',
+      },
     ];
 
     for (const c of cases) {
@@ -156,7 +172,7 @@ describe('dispatcher/web/ui modular shell, views, styles, and i18n (Batch 1-3)',
     const openMainCount = (html.match(/<main\b/g) ?? []).length;
     const closeMainCount = (html.match(/<\/main>/g) ?? []).length;
     assert.equal(openMainCount, closeMainCount, 'Dashboard HTML must have balanced <main> / </main> tags');
-    assert.equal(openMainCount, 13, 'Dashboard HTML must render all 13 view containers');
+    assert.equal(openMainCount, 15, 'Dashboard HTML must render all 15 view containers');
 
     for (const viewId of [
       'id="tasksView"',
@@ -171,6 +187,8 @@ describe('dispatcher/web/ui modular shell, views, styles, and i18n (Batch 1-3)',
       'id="incidentsView"',
       'id="agentsView"',
       'id="workflowsView"',
+      'id="schedulesView"',
+      'id="commandView"',
       'id="sessionsView"',
     ]) {
       assert.ok(html.includes(viewId), `Dashboard HTML must contain ${viewId}`);

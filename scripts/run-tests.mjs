@@ -127,6 +127,13 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/role-skills.test.js',
   'integration/p32-role-skills-api.test.js',
   'unit/p33-mcp-scoping-and-guards.test.js',
+  'unit/p35-agent-scheduler.test.js',
+  'integration/p35-schedules-api.test.js',
+  'unit/p36-agent-profiles-and-compete.test.js',
+  'unit/p37-blackboard-and-delegation.test.js',
+  'unit/p38-agent-teams-and-arena.test.js',
+  'integration/p38-command-center-api.test.js',
+  'unit/p39-agent-full-customization.test.js',
 ]);
 
 /**

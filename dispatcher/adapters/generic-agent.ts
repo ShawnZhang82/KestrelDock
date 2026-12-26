@@ -234,7 +234,69 @@ export class GenericAgentAdapter implements WorkerAdapter {
       },
     }));
 
-    const combinedToolDefs = [...workspaceToolDefs, ...mcpToolDefs].sort((a, b) =>
+    // P37.1 & P37.2: Expose Shared Blackboard CAS tools & bounded Supervisor delegation tool when hooked
+    const collaborationToolDefs: ChatToolDefinition[] = [];
+    if (ctx.blackboard) {
+      collaborationToolDefs.push(
+        {
+          type: 'function',
+          function: {
+            name: 'blackboard_read',
+            description:
+              'Read the current workflow-scoped Shared Blackboard state and its CAS version number.',
+            parameters: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {},
+            },
+          },
+        },
+        {
+          type: 'function',
+          function: {
+            name: 'blackboard_patch',
+            description:
+              'Atomically patch keys in the workflow Shared Blackboard using optimistic CAS locking (must supply expected_version from blackboard_read).',
+            parameters: {
+              type: 'object',
+              required: ['expected_version', 'entries'],
+              additionalProperties: false,
+              properties: {
+                expected_version: { type: 'integer', minimum: 0 },
+                entries: { type: 'object', additionalProperties: true },
+              },
+            },
+          },
+        },
+      );
+    }
+    if (ctx.delegation) {
+      collaborationToolDefs.push({
+        type: 'function',
+        function: {
+          name: 'delegate_subtask',
+          description:
+            'Delegate a bounded subtask to a specialist Role or Agent through KestrelDock P14.3 policy enforcement (tighten-only scope, bounded depth <= 2).',
+          parameters: {
+            type: 'object',
+            required: ['task'],
+            additionalProperties: false,
+            properties: {
+              role: { type: 'string', description: 'Canonical Role ID (e.g. coding/reviewer, data-analysis/analyst)' },
+              agent_id: { type: 'string', description: 'Optional registered Agent ID' },
+              task: { type: 'string', description: 'Clear bounded subtask objective' },
+              inputs: { type: 'object', additionalProperties: true },
+              wait_seconds: { type: 'integer', minimum: 1, maximum: 120, default: 30 },
+            },
+          },
+        },
+      });
+    }
+    const collaborationToolSet = new Set(collaborationToolDefs.map((d) => d.function.name));
+    let delegationsUsedInRun = 0;
+    const MAX_DELEGATIONS_PER_RUN = 6;
+
+    const combinedToolDefs = [...workspaceToolDefs, ...mcpToolDefs, ...collaborationToolDefs].sort((a, b) =>
       a.function.name.localeCompare(b.function.name),
     );
     const openAiTools: ChatToolDefinition[] | undefined =
@@ -495,8 +557,9 @@ export class GenericAgentAdapter implements WorkerAdapter {
           }, 'waiting_tool');
         }
         const isWorkspaceTool = workspaceToolSet.has(tc.function.name);
+        const isCollaborationTool = collaborationToolSet.has(tc.function.name);
         const resolved = mcpToolMap.get(tc.function.name);
-        if (!isWorkspaceTool && (!resolved || !ctx.mcpPool)) {
+        if (!isWorkspaceTool && !isCollaborationTool && (!resolved || !ctx.mcpPool)) {
           const errText = `Unauthorized or unknown tool '${tc.function.name}'. Only call declared tools.`;
           session?.finishToolCall(callId, 'denied', Buffer.byteLength(errText, 'utf8'), Date.now() - start);
           persistCheckpoint();
@@ -536,6 +599,70 @@ export class GenericAgentAdapter implements WorkerAdapter {
             tool_call_id: tc.id,
             name: tc.function.name,
             content: argParseError,
+          });
+          continue;
+        }
+
+        if (isCollaborationTool) {
+          let resultPayload: Record<string, unknown>;
+          let toolStatus: 'succeeded' | 'denied' | 'failed' = 'succeeded';
+          if (tc.function.name === 'blackboard_read' && ctx.blackboard) {
+            const board = ctx.blackboard.read();
+            resultPayload = board
+              ? { ok: true, blackboard: board }
+              : { ok: false, error: 'Blackboard unavailable for this run.' };
+            if (!board) toolStatus = 'failed';
+          } else if (tc.function.name === 'blackboard_patch' && ctx.blackboard) {
+            const expectedVersion = Number(parsedArgs['expected_version']);
+            const entries =
+              parsedArgs['entries'] && typeof parsedArgs['entries'] === 'object' && !Array.isArray(parsedArgs['entries'])
+                ? (parsedArgs['entries'] as Record<string, unknown>)
+                : {};
+            const patchRes = ctx.blackboard.patch(expectedVersion, entries);
+            resultPayload = patchRes as unknown as Record<string, unknown>;
+            if (!patchRes.ok) toolStatus = patchRes.code === 'namespace_forbidden' ? 'denied' : 'failed';
+          } else if (tc.function.name === 'delegate_subtask' && ctx.delegation) {
+            if (delegationsUsedInRun >= MAX_DELEGATIONS_PER_RUN) {
+              toolStatus = 'denied';
+              resultPayload = {
+                ok: false,
+                decision: 'denied',
+                errorCode: 'delegation_limit_reached',
+                errorMessage: `Per-run delegation limit (${MAX_DELEGATIONS_PER_RUN}) reached.`,
+              };
+            } else {
+              delegationsUsedInRun += 1;
+              const delRes = await ctx.delegation.delegateSubtask({
+                role: typeof parsedArgs['role'] === 'string' ? parsedArgs['role'] : undefined,
+                targetAgentId: typeof parsedArgs['agent_id'] === 'string' ? parsedArgs['agent_id'] : undefined,
+                task: typeof parsedArgs['task'] === 'string' ? parsedArgs['task'] : '',
+                inputs:
+                  parsedArgs['inputs'] && typeof parsedArgs['inputs'] === 'object' && !Array.isArray(parsedArgs['inputs'])
+                    ? (parsedArgs['inputs'] as Record<string, unknown>)
+                    : undefined,
+                waitSeconds: typeof parsedArgs['wait_seconds'] === 'number' ? parsedArgs['wait_seconds'] : 30,
+              });
+              resultPayload = delRes as unknown as Record<string, unknown>;
+              if (!delRes.ok) toolStatus = delRes.decision === 'approved' ? 'failed' : 'denied';
+            }
+          } else {
+            toolStatus = 'denied';
+            resultPayload = { ok: false, error: `Unsupported collaboration tool '${tc.function.name}'.` };
+          }
+          const resultStr = JSON.stringify(resultPayload);
+          session?.finishToolCall(callId, toolStatus, Buffer.byteLength(resultStr, 'utf8'), Date.now() - start);
+          persistCheckpoint();
+          ctx.onEvent({
+            type: 'collaboration_tool_result',
+            turn,
+            tool: tc.function.name,
+            status: toolStatus,
+          });
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: resultStr,
           });
           continue;
         }

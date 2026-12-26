@@ -32,11 +32,55 @@ export type WorkflowPlacementStrategyRecord =
 export type WorkflowNodeKindRecord =
   | 'agent'
   | 'worker_tool'
+  | 'compete'
   | 'condition'
   | 'quality_gate'
   | 'approval'
   | 'artifact'
   | 'subworkflow';
+
+export type WorkflowCompeteStrategyRecord = 'first_verified' | 'judge_best' | 'synthesize';
+
+export interface WorkflowCompeteCandidateRecord {
+  id: string;
+  agentId?: string;
+  roleId?: string;
+  workerRef?: string;
+  personaHint?: string;
+  taskPromptOverride?: string;
+}
+
+export interface WorkflowCompeteConfigRecord {
+  candidates: WorkflowCompeteCandidateRecord[];
+  selectionStrategy: WorkflowCompeteStrategyRecord;
+  judgeAgentId?: string;
+  judgeRoleId?: string;
+  rubric?: string[];
+  maxConcurrent?: number;
+}
+
+export const MAX_WORKFLOW_BLACKBOARD_BYTES = 64 * 1024;
+
+export interface WorkflowBlackboardStateRecord {
+  version: number;
+  data: Record<string, unknown>;
+  updatedAt: string;
+  lastWriterStageId?: string | null;
+}
+
+export interface WorkflowBlackboardPatchResult {
+  ok: boolean;
+  code?: 'not_found' | 'cas_conflict' | 'namespace_forbidden' | 'size_limit_exceeded' | 'invalid_patch';
+  message?: string;
+  blackboard?: WorkflowBlackboardStateRecord;
+}
+
+export interface WorkflowStageReworkFeedbackRecord {
+  round: number;
+  fromGateId: string;
+  blockingReasons: string[];
+  summary?: string | null;
+}
 
 export type WorkflowFailurePolicyRecord = 'stop' | 'continue' | 'fallback';
 
@@ -109,6 +153,10 @@ export interface WorkflowNodeDefinitionRecord {
   acceptDegradedFulfillment?: boolean;
   toolName?: string;
   toolArgs?: Record<string, unknown>;
+  /** P36.2: Multi-agent Best-of-N competition / tournament configuration (kind === 'compete'). */
+  competeConfig?: WorkflowCompeteConfigRecord;
+  /** P37.1: Optional Shared Blackboard key/prefix write allowlist for this stage. */
+  blackboardWriteNamespaces?: string[];
   conditionExpression?: string;
   qualityGateValidatorIds?: string[];
   /** P16/P34: Persisted quality gate policy (survives Hub restarts while awaiting approval). */
@@ -396,6 +444,8 @@ export interface WorkflowStageExecutionStateRecord {
     decidedAt?: string;
   } | null;
   approvalContext?: WorkflowApprovalContextRecord | null;
+  /** P36.2: Maker–Checker revision feedback injected from a downstream quality_gate rework trigger. */
+  reworkFeedback?: WorkflowStageReworkFeedbackRecord | null;
   startedAt: string | null;
   finishedAt: string | null;
 }
@@ -411,6 +461,8 @@ export interface PersistedWorkflowRunRecord {
   inputs: Record<string, unknown>;
   snapshot: PersistedWorkflowRunSnapshotRecord;
   stages: Record<string, WorkflowStageExecutionStateRecord>;
+  /** P37.1: Workflow-scoped Shared Blackboard with CAS version counter (<= 64 KiB). */
+  blackboard?: WorkflowBlackboardStateRecord;
   outputs: Record<string, unknown> | null;
   errorCode: string | null;
   errorMessage: string | null;

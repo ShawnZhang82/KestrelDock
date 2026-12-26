@@ -47,8 +47,19 @@ export interface AgentCatalogEntryView {
   id: string;
   version: string;
   active_version: string;
+  owner: string;
   role: string;
   description: string;
+  compatibility?: AgentRegistryEntry['compatibility'];
+  preferred_worker?: string;
+  network_scope?: 'local_only' | 'any';
+  mcp_tools?: Array<{ server: string; allow: string[] }>;
+  skills?: string[];
+  persona_overlay?: string;
+  reasoning_style?: AgentRegistryEntry['reasoning_style'];
+  model_tier?: AgentRegistryEntry['model_tier'];
+  focus_bias?: string[];
+  memory_namespace?: string;
   source: AgentRegistryEntry['source'];
   enabled: boolean;
   effective_enabled: boolean;
@@ -218,8 +229,21 @@ export class AgentOperationsService {
         id: agent.id,
         version: agent.version,
         active_version: agent.version,
+        owner: agent.owner,
         role: agent.role,
         description: agent.description,
+        compatibility: agent.compatibility,
+        ...(agent.preferred_worker ? { preferred_worker: agent.preferred_worker } : {}),
+        ...(agent.network_scope ? { network_scope: agent.network_scope } : {}),
+        ...(agent.mcp_tools !== undefined
+          ? { mcp_tools: agent.mcp_tools.map((m) => ({ server: m.server, allow: [...m.allow] })) }
+          : {}),
+        ...(agent.skills && agent.skills.length > 0 ? { skills: [...agent.skills] } : {}),
+        ...(agent.persona_overlay ? { persona_overlay: agent.persona_overlay } : {}),
+        ...(agent.reasoning_style ? { reasoning_style: agent.reasoning_style } : {}),
+        ...(agent.model_tier ? { model_tier: agent.model_tier } : {}),
+        ...(agent.focus_bias ? { focus_bias: [...agent.focus_bias] } : {}),
+        ...(agent.memory_namespace ? { memory_namespace: agent.memory_namespace } : {}),
         source: agent.source,
         enabled: agent.enabled,
         effective_enabled: agent.effective_enabled,
@@ -490,18 +514,7 @@ export class AgentOperationsService {
     return this.agentRegistry.listAgentVersions(agentId);
   }
 
-  public upsertAgent(input: {
-    id: string;
-    role: string;
-    version?: string;
-    owner?: string;
-    enabled?: boolean;
-    description?: string;
-    compatibility?: { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] };
-    preferred_worker?: string;
-    network_scope?: 'local_only' | 'any';
-    mcp_tools?: Array<{ server: string; allow: string[] }>;
-  }) {
+  public upsertAgent(input: Parameters<AgentRegistry['upsertAgent']>[0]) {
     return this.agentRegistry.upsertAgent(input);
   }
 

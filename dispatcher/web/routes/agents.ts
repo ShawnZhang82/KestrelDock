@@ -240,6 +240,57 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
           body['compatibility'] && typeof body['compatibility'] === 'object' && !Array.isArray(body['compatibility'])
             ? (body['compatibility'] as { platforms?: ('linux' | 'darwin' | 'win32')[]; architectures?: string[] })
             : undefined;
+        const focusBias = Array.isArray(body['focus_bias'])
+          ? body['focus_bias'].map((x) => String(x).trim()).filter(Boolean)
+          : undefined;
+        const skills = Array.isArray(body['skills'])
+          ? body['skills'].map((x) => String(x).trim()).filter(Boolean)
+          : undefined;
+        const mcpTools: Array<{ server: string; allow: string[] }> | null | undefined =
+          body['mcp_tools'] === null
+            ? null
+            : Array.isArray(body['mcp_tools'])
+              ? (body['mcp_tools'] as Array<{ server: string; allow: string[] }>)
+              : undefined;
+        const reasoningRaw =
+          body['reasoning_style'] === null
+            ? null
+            : typeof body['reasoning_style'] === 'string'
+              ? body['reasoning_style'].trim()
+              : undefined;
+        const reasoningStyle =
+          reasoningRaw === null || reasoningRaw === ''
+            ? null
+            : reasoningRaw === 'balanced' ||
+                reasoningRaw === 'exploratory' ||
+                reasoningRaw === 'conservative' ||
+                reasoningRaw === 'adversarial'
+              ? reasoningRaw
+              : undefined;
+        const tierRaw =
+          body['model_tier'] === null
+            ? null
+            : typeof body['model_tier'] === 'string'
+              ? body['model_tier'].trim()
+              : undefined;
+        const modelTier =
+          tierRaw === null || tierRaw === ''
+            ? null
+            : tierRaw === 'fast' || tierRaw === 'balanced' || tierRaw === 'deep_reasoning'
+              ? tierRaw
+              : undefined;
+        const netScopeRaw =
+          body['network_scope'] === null
+            ? null
+            : typeof body['network_scope'] === 'string'
+              ? body['network_scope'].trim()
+              : undefined;
+        const networkScope =
+          netScopeRaw === null || netScopeRaw === ''
+            ? null
+            : netScopeRaw === 'local_only' || netScopeRaw === 'any'
+              ? netScopeRaw
+              : undefined;
         const agent = dispatcher.upsertAgent({
           id: agentId,
           role: String(body['role'] ?? ''),
@@ -248,6 +299,32 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
           enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
           description: typeof body['description'] === 'string' ? body['description'] : undefined,
           compatibility: compat,
+          ...('preferred_worker' in body
+            ? {
+                preferred_worker:
+                  typeof body['preferred_worker'] === 'string' && body['preferred_worker'].trim()
+                    ? body['preferred_worker'].trim()
+                    : '',
+              }
+            : {}),
+          ...('network_scope' in body ? { network_scope: networkScope } : {}),
+          ...('mcp_tools' in body ? { mcp_tools: mcpTools } : {}),
+          ...(skills !== undefined ? { skills } : {}),
+          ...('persona_overlay' in body
+            ? {
+                persona_overlay:
+                  typeof body['persona_overlay'] === 'string' ? body['persona_overlay'].trim() : '',
+              }
+            : {}),
+          ...('reasoning_style' in body ? { reasoning_style: reasoningStyle } : {}),
+          ...('model_tier' in body ? { model_tier: modelTier } : {}),
+          ...(focusBias !== undefined ? { focus_bias: focusBias } : {}),
+          ...('memory_namespace' in body
+            ? {
+                memory_namespace:
+                  typeof body['memory_namespace'] === 'string' ? body['memory_namespace'].trim() : '',
+              }
+            : {}),
         });
         sendJson(res, 200, { agent });
       } catch (err) {

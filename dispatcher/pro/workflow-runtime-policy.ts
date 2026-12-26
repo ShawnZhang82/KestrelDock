@@ -14,6 +14,7 @@ export const NODE_KIND_DEFAULT_IDEMPOTENCY: Readonly<
 > = Object.freeze({
   agent: 'unknown',
   worker_tool: 'unknown',
+  compete: 'unknown',
   condition: 'idempotent',
   quality_gate: 'idempotent',
   approval: 'idempotent',

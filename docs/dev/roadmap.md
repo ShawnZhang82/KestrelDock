@@ -1994,8 +1994,8 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 - [x] **P33.3 Verification & Security Regression Gate (`tests/unit/p33-mcp-scoping-and-guards.test.ts`, `scripts/run-tests.mjs`):**
   - Verify tighten-only subset resolution, wildcard parent Role handling, `[]` disable path, widening rejection, MCP call deduplication, consecutive-failure circuit breaking, MCP call ceiling, final-tool-turn wrap-up hint, and `pi_worker` no-fallback behavior when narrowed to `[]`.
   - Register `tests/unit/p33-mcp-scoping-and-guards.test.ts` in `SECURITY_TEST_FILES`.
-- [ ] **P33.4 Dashboard Agent Studio MCP Subset Picker & Task-Level `mcp_mode` *(Follow-up)*:**
-  - Expose Agent `mcp_tools` subset checkboxes in Agent Studio and optional task-level `constraints.mcp_mode: 'none' | 'role_default'`.
+- [x] **P33.4 Dashboard Agent Studio MCP Subset Picker *(Delivered in P39.2)*:**
+  - Exposed granular Agent `mcp_tools` mode (`inherit` / `subset` / `none`) and per-server allowlist controls inside Agent Studio, strictly bounded by the parent Role's MCP ceiling.
 
 ### Acceptance
 
@@ -2027,6 +2027,113 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 - [x] **P34.4 Benchmark reference workflow & verification (`workflows/topic-to-narrated-video.v2.json`, `tests/unit/p34-workflow-benchmark.test.ts`):**
   - Author fleet-portable `topic-to-narrated-video@2.0.0` (no hardcoded `allowedNodes` or `backend.summary.health == "ready"`, explicit `runtimeDependencies`, deterministic `validate_deck_spec` gate).
   - Verify end-to-end with unit/integration tests covering template safety, static validation, `edges` auto-derivation, async polling beyond 25s, and full `validateWorkflowDefinitionV1()` acceptance.
+
+---
+
+## 11q. P35 — Resident & Scheduled Agents (Sleep–Wake Trigger Engine, Zero-Token Preflight & Persistent Agent Memory)
+
+**Status:** Complete — 2026-12-26 (verified across 122 `--security` files).
+
+**Goal:** evolve KestrelDock from a purely request-driven dispatcher into a 24/7 digital-worker platform using a **Sleep–Wake** event/schedule architecture (zero idle LLM loops, zero-token deterministic preflight gates, durable SQLite schedules and agent memory/watermarks, daily run/token caps, consecutive-failure circuit breaking, and full REST/MCP/CLI/Dashboard observability).
+
+### Work Items
+
+- [x] **P35.1 Durable SQLite schema & repositories (`dispatcher/core/store/schema.ts`, `dispatcher/core/store/schedule-repository.ts`, `dispatcher/core/state-store.ts`):**
+  - Add `agent_schedules` (cron/interval/event trigger config, target `'agent' | 'workflow'`, optional `preflight_tool`, `memory_namespace`, `overlap_policy`, `misfire_policy`, `max_daily_runs`, `daily_token_budget`, `max_consecutive_failures`, `circuit_state`, `next_run_at`, tenant isolation), `agent_schedule_runs` (bounded execution & preflight-skip audit history), and `agent_memory_entries` (namespaced `cursor` / `episodic` / `semantic` persistent memory with TTL, size/count bounds, and secret redaction).
+- [x] **P35.2 Zero-dependency Cron parser & Sleep–Wake `AgentScheduleService` (`dispatcher/core/cron-parser.ts`, `dispatcher/core/agent-scheduler.ts`, `dispatcher/core/dispatcher.ts`):**
+  - Implement strict 5-field cron validation and next-fire computation (`computeNextCronDate`), rejecting invalid expressions fail-closed.
+  - Build Hub-owned `AgentScheduleService` with unref'd background tick loop, restart-safe `misfire_policy` (`skip_stale` / `run_once`), single-execution overlap guard (`skip` / `cancel_previous`), daily run cap, consecutive-failure circuit breaker + reset, zero-token `preflight_tool` short-circuit (`should_wake: false` → `preflight_skipped`), automatic memory/cursor injection & post-run episodic/cursor persistence, manual `triggerNow()`, and `emitScheduleEvent()` event hooks.
+- [x] **P35.3 REST API, Auth ACL, MCP tools, CLI & Web Dashboard (`dispatcher/web/routes/schedules.ts`, `dispatcher/web/auth.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/core/mcp-tool-groups.ts`, `dispatcher/cli/index.ts`, `dispatcher/web/ui/views/schedules.ts`):**
+  - Expose `/api/schedules` CRUD, trigger, reset-circuit, run history, and `/api/agent-memory/:namespace` endpoints with `safeDecodePathSegment` and tenant isolation.
+  - Register MCP tools (`list_schedules`, `manage_schedule`, `trigger_schedule`, `get_agent_memory`, `put_agent_memory`) in `workflow` group and update `role-groups.test.ts` (81 tools).
+  - Add `kdk schedule` and `kdk memory` CLI subcommands and a dedicated Dashboard view showing schedule state, next wake time, preflight skip rate, circuit breaker controls, manual wake-now, and memory inspector.
+- [x] **P35.4 Verification & security regression gate (`tests/unit/p35-agent-scheduler.test.ts`, `tests/integration/p35-schedules-api.test.ts`, `scripts/run-tests.mjs`):**
+  - Verify cron parsing/invalid syntax rejection, zero-token preflight skip, daily budget cap, consecutive-failure circuit open/reset, overlap policy, memory/cursor persistence & redaction, manual wake-now, and REST/MCP integration.
+
+---
+
+## 11r. P36 — Agent Differentiation Profiles, Multi-Agent Competition (`compete`) & Maker–Checker Feedback Loops
+
+**Status:** Complete — 2026-12-26 (verified across 122 `--security` files).
+
+**Goal:** turn Agents from thin Role aliases into distinct cognitive specialists (`persona_overlay`, `reasoning_style`, `model_tier`, `memory_namespace` — strictly tighten-only over Role permissions) and introduce bounded multi-agent competition (`compete` Best-of-N + deterministic filter + Judge/Synthesizer) and automatic Maker–Checker critic feedback injection, feeding outcomes back into `agent-routing.ts`.
+
+### Work Items
+
+- [x] **P36.1 Differentiated Agent profiles (`dispatcher/core/agent-registry.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`):**
+  - Extend `AgentDefinitionSchema` with optional `persona_overlay` (bounded, tighten-only), `reasoning_style` (`balanced | exploratory | conservative | adversarial`), `model_tier` (`fast | balanced | deep_reasoning`), `focus_bias`, and `memory_namespace` (auto-injecting scoped memory into agent prompts without ever widening Role permissions or `data_policy`).
+- [x] **P36.2 Workflow `compete` node & Maker–Checker feedback injection (`dispatcher/pro/workflow-definition.ts`, `dispatcher/pro/workflow-runtime-policy.ts`, `dispatcher/core/workflow-platform-hook.ts`, `dispatcher/core/workflow-coordinator.ts`):**
+  - Add Workflow node kind `compete` (`candidates[]`, `selectionStrategy: 'first_verified' | 'judge_best' | 'synthesize'`, `judgeAgentId` / `judgeRoleId`, `rubric`, `maxConcurrent`) to run 2–6 heterogeneous candidates in parallel, filter deterministically, and select or synthesize the winning result.
+  - Enhance `quality_gate` rework loops so structured blocking reasons (`reworkFeedback`) are automatically injected into the next rework round's prompt.
+- [x] **P36.3 Competition metrics & quality-weighted routing feedback (`dispatcher/core/agent-routing.ts`):**
+  - Record competition outcomes in `workflow_compete_completed` events and add bounded `[-5, +5]` `computeCompetitionQualityBonuses` + `qualityBonusByAgentId` tie-breaking into `planAgentRoute()` without ever overriding hard capability/security requirements.
+- [x] **P36.4 Verification (`tests/unit/p36-agent-profiles-and-compete.test.ts`, `scripts/run-tests.mjs`):**
+  - Verify tighten-only profile injection, `first_verified` early-stop, `judge_best` & `synthesize` selection, Maker–Checker rework feedback injection, and quality-metric routing bonuses.
+
+---
+
+## 11s. P37 — Shared Blackboard Collaboration & Dynamic Supervisor Delegation
+
+**Status:** Complete — 2026-12-26 (verified across 122 `--security` files).
+
+**Goal:** eliminate parallel stage blind-writing conflicts through a workflow-scoped CAS Shared Blackboard (`blackboard_json`) and unlock runtime bounded delegation (`delegate_subtask`) gated by P14.3 `ProAgentExecutionFabric.evaluateDelegation()`, with full collaboration-tree observability in the Dashboard.
+
+### Work Items
+
+- [x] **P37.1 Workflow Shared Blackboard with CAS optimistic locking (`dispatcher/core/store/schema.ts`, `dispatcher/core/store/workflow-repository.ts`, `dispatcher/core/workflow-coordinator.ts`, `dispatcher/adapters/generic-agent.ts`):**
+  - Persist bounded (`<= 64 KiB`), secret-redacted, versioned `blackboard_json` per workflow run and expose scoped `blackboard_read` / `blackboard_patch` tools (with expected-version CAS conflict detection and per-stage `blackboardWriteNamespaces` allowlists) to parallel agent stages via trusted `DispatchRuntimeOptions`.
+- [x] **P37.2 Runtime Supervisor `delegate_subtask` tool (`dispatcher/adapters/generic-agent.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`, `dispatcher/core/dispatcher.ts`):**
+  - Expose controlled `delegate_subtask` (opt-in via trusted `DispatchRuntimeOptions.allowRuntimeDelegation`, hard per-run cap `<= 6`, enforced by P14.3 `delegateChildTask()` with bounded depth `<= 2`, budget carving, tighten-only scope, and unified `traceId` lineage).
+- [x] **P37.3 Dashboard collaboration tree & blackboard/debate inspector (`dispatcher/web/routes/workflows.ts`, `dispatcher/web/auth.ts`, `dispatcher/web/ui/views/workflows.ts`):**
+  - Expose `GET/PATCH /api/workflow-runs/:runId/blackboard` and `GET /api/workflow-runs/:runId/collaboration` with tenant isolation and render the Collaboration, Competition & Blackboard panel in Workflow Studio.
+- [x] **P37.4 Verification (`tests/unit/p37-blackboard-and-delegation.test.ts`, `scripts/run-tests.mjs`):**
+  - Verify CAS conflict handling, 64 KiB cap, secret redaction, namespace write enforcement, `GenericAgentAdapter` blackboard & delegation tool execution, REST endpoints, and Workflow Studio client script syntax.
+
+---
+
+## 11t. P38 — Dashboard Agent Command Center, Collaborative Workgroups (Teams) & Multi-Team Arena
+
+**Status:** Complete — 2026-12-26 (verified across 124 `--security` files and live `kdk-web` smoke check).
+
+**Goal:** provide a first-class internal Web Dashboard workspace where operators can create/edit/specialize Agents (full P33/P36 controls), converse with and assign tasks to individual Agents or multi-Agent Workgroups via a chat-style console, compose reusable Agent Teams (`collaborative` / `pipeline` / `debate` / `supervisor`), and run head-to-head Multi-Team Arena competitions on the same task with Judge evaluation and human winner selection.
+
+### Work Items
+
+- [x] **P38.1 Full Agent Studio P33/P36 editor (`dispatcher/core/agent-registry.ts`, `dispatcher/web/routes/agents.ts`, `dispatcher/web/ui/views/agent-studio.ts`):**
+  - Persist and expose `persona_overlay`, `reasoning_style`, `model_tier`, `focus_bias`, `memory_namespace`, `preferred_worker`, `network_scope`, and tighten-only `mcp_tools` subset controls in Agent Studio, plus one-click `Chat / Assign Task` jump into Command Center.
+- [x] **P38.2 Durable Agent Teams, Team Runs, Multi-Team Arena & Chat Threads (`dispatcher/core/store/schema.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/agent-team-service.ts`, `dispatcher/core/dispatcher.ts`):**
+  - Add SQLite tables `agent_teams`, `agent_team_runs`, and `agent_chat_messages` with tenant isolation and secret redaction.
+  - Implement `AgentTeamService` supporting 4 coordination modes (`collaborative`, `pipeline`, `debate`, `supervisor`), parallel Multi-Team Arena execution with Judge/deterministic scoring and human winner selection (`pickWinner`), and multi-turn conversational chat threads across single Agents, Teams, and Arenas.
+- [x] **P38.3 REST APIs & Dashboard Command Center UI (`dispatcher/web/routes/teams.ts`, `dispatcher/web/auth.ts`, `dispatcher/web/ui/views/command-center.ts`, `dispatcher/web/ui.ts`, `dispatcher/web/ui/i18n.ts`):**
+  - Expose `/api/teams*`, `/api/team-runs*`, and `/api/agent-chat*` with `safeDecodePathSegment` and tenant ACL.
+  - Add dedicated **Command Center (Agent 对话与团队)** Dashboard view (`Workspace` domain, 15th Dashboard view) integrating Conversational Chat/Dispatch, Visual Workgroup Team Builder, and Side-by-Side Multi-Team Arena comparison.
+- [x] **P38.4 Verification (`tests/unit/p38-agent-teams-and-arena.test.ts`, `tests/integration/p38-command-center-api.test.ts`, `scripts/run-tests.mjs`):**
+  - Verify team CRUD, all coordination modes, parallel multi-team Arena + Judge + human winner pick, multi-turn chat persistence, Agent Studio full profile PUT, and Dashboard client script compilation.
+
+---
+
+## 11u. P39 — Full-Stack Agent Customization in Dashboard (Soul + Base Preview, Agent-Scoped Skills, Granular MCP Subset Picker & Persistent Memory Loop)
+
+**Status:** Complete — 2026-12-26 (verified across unit tests, 125-file `--security` regression gate, and real Chromium E2E with live cross-node memory recall on `mac-m5`).
+
+**Goal:** enable operators creating and editing Agents in the Web Dashboard to configure **Soul overlay (with base Role `SOUL.md` preview)**, **Agent-scoped shared Skills (tool-checked & budget-bounded)**, **granular tighten-only MCP server/tool subsets (closing P33.4)**, and **end-to-end Persistent Memory (inline Memory Inspector + automatic chat/team memory consolidation + cross-node propagation)** without ever widening parent Role permissions.
+
+### Work Items
+
+- [x] **P39.1 Agent-scoped shared Skills (`dispatcher/core/registry.ts`, `dispatcher/core/agent-registry.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`, `dispatcher/core/dispatcher/agent-operations-service.ts`, `dispatcher/web/routes/agents.ts`):**
+  - Added `RoleRegistry.resolveSkillsForRole(role, skillIds)` reusing P32 frontmatter parsing, `required_tools ⊆ role.tools` fail-closed enforcement, and `MAX_ROLE_SKILLS_TOTAL_BYTES` (32 KiB) combined budget.
+  - Extended `AgentDefinitionSchema` with optional `skills?: string[]`, validated on `registerAgent()`/`upsertAgent()`, exposed via `/api/agents/catalog` & `PUT /api/agents/:id`, and merged into `effectiveExecRole.skillContents` at local runtime as well as bounded remote task context in `prepareRemoteDispatch`.
+- [x] **P39.2 Granular MCP subset persistence, Chat/Team Memory Auto-Consolidation & Cross-Node Propagation (`dispatcher/core/agent-registry.ts`, `dispatcher/web/routes/agents.ts`, `dispatcher/core/agent-team-service.ts`, `dispatcher/core/agent-scheduler.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`):**
+  - Supported tri-state `mcp_tools` update semantics (`null` = inherit Role default, `[]` = disable external MCP, `[...]` = tighten-only subset).
+  - Auto-consolidated completed single-Agent chats and Team member runs into the Agent's `memory_namespace` (`episodic` summary + optional `cursor_updates` / `memory_updates` from structured output).
+  - Propagated Hub-side Agent Soul overlay, persistent memory entries, and extra shared skills into federated remote dispatch payloads (while still stripping `agent_id` so remote workers independently enforce canonical Role policy), and fixed platform-wide `tenantId: null` propagation in `AgentTeamService` & `AgentScheduler` so local memory entries are never hidden by synthetic principal-derived tenant IDs.
+- [x] **P39.3 Full-Stack Agent Studio UI (`dispatcher/web/ui/views/agent-studio.ts`):**
+  - Added collapsible read-only base Role `SOUL.md` preview paired with the Agent Soul overlay editor.
+  - Added shared Skill picker (highlighting inherited skills, disabling tool-incompatible skills, with inline Markdown preview).
+  - Added granular MCP subset picker (`inherit` / `subset` / `none`) driven by the bound Role's authorized MCP ceiling.
+  - Added inline **Persistent Memory Manager** panel right inside Agent Studio (list, add `semantic`/`cursor`/`episodic`, delete, and clear entries for the Agent's `memory_namespace`).
+- [x] **P39.4 Verification (`tests/unit/p39-agent-full-customization.test.ts`, `scripts/run-tests.mjs`, live Chromium E2E):**
+  - Verified Agent-level skill tool-check rejection & runtime prompt injection, tri-state MCP subset update, chat memory auto-consolidation, cross-node federated Soul/memory/skill propagation (5/5 unit tests + 125-file `--security` gate), and full real-Chromium Dashboard E2E including live cross-node memory recall on `mac-m5` (`6/6 PASS`, 0 JS/console/HTTP errors).
 
 ---
 
@@ -2102,6 +2209,7 @@ A blocker in Windows or privileged Linux sandbox testing must remain visible. Wh
 26. **Task allocation selects eligible execution pairs, and degradation has explicit fulfillment semantics.** Backend health constrains only model-dependent Workers. Direct deterministic work uses `tool_worker`; reasoning work selects an authorized healthy built-in, CLI, or model-bound Worker through requirement-driven `(node, worker)` planning. When no reasoning Worker remains, automatic `tool_runner` degradation is permitted only inside the original policy/workspace boundary and must report `complete`, `partial`, or `context_only` fulfillment independently of process execution success.
 27. **Role-first ergonomics and ephemeral DAG convergence preserve strict Core/Pro and permission boundaries.** Daily workflows and Dashboard primary views lead with Roles and `(node, worker)` placement while preserving `list_agents` backward compatibility via opt-in `explicit_only` filtering; ephemeral P11.4 DAGs converge onto P15 exclusively through `dispatcher/core/workflow-platform-hook.ts` (never importing Pro modules from Core); declarative Role `fallback_plan` entries remain bounded by Role sandbox/policy ceilings; and Fleet Readiness remediation integrates with P13.6 Advisory Proposals with one-click automation strictly limited to SHA-256-verified P24 `sync_workflow_tools`.
 28. **Node health is explicitly layered into `Node Ready`, `Tool Ready`, and `Worker Ready`.** Control-plane liveness/protocol compatibility (`Node Ready`), verified sandboxed local tool execution (`Tool Ready`), and verified model/CLI inference with result validation (`Worker Ready`) are tracked independently in `readiness_layers`. Passive successful real traffic refreshes verification cheaply to protect API quotas, while broken sandboxes or empty/mismatched inference replies fail closed instead of producing false-positive routing.
+29. **Resident agents run on a bounded Sleep–Wake model, and multi-agent collaboration stays strictly tighten-only.** Always-on agents never run infinite LLM loops; Hub-owned durable schedules/events wake bounded runs only after optional zero-token deterministic preflight checks, budget caps, and circuit-breaker checks, persisting incremental watermarks/memory across runs and routing external side effects through `approvalContext`. Agent differentiation profiles, `compete` tournaments, Shared Blackboards, and runtime `delegate_subtask` calls must remain strictly bounded in depth/budget/size and may never widen Role permissions or `data_policy`.
 
 ## 14. Progress tracking
 
@@ -2124,6 +2232,15 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P28 Role-First Progressive Disclosure, Ephemeral DAG Hook Convergence & Configurable Degradation | `Complete` (2026-12-23; P28.1–P28.5 implemented, verified across 106 `--security` suites, `module-boundaries`, `test:runner` 14/14, typecheck, and build on `kdk-hub`) |
 | P29 Three-Tier Layered Node Readiness (`Node Ready` / `Tool Ready` / `Worker Ready`) | `Complete` (2026-12-24; `P29.1`–`P29.4` implemented, verified across 109 `--security` suites (`685/690` pass, 5 expected platform skips), full `npm test`, `test:runner` 14/14, `deploy:test` 68/68, typecheck, and build on `kdk-hub`) |
 | P30 Explicit Worker Inference Modes & Verified CLI Execution | `Complete` (2026-12-24; explicit KDK/local/self-managed modes, legacy compatibility, model-constrained placement and `allow_partial` degradation, 111-file security gate, full tests, and isolated real-Chrome Dashboard acceptance) |
+| P31 Hub Verified Release Cache & Private-Network Fleet Upgrades | `Complete` (2026-12-25; signed grants, private-network Hub cache, JIT per-node rollout verified across fleet) |
+| P32 Standardized Reusable Role Skill System (`SKILL.md` v1) | `Complete` (2026-12-26; `P32.1`–`P32.5` verified across 117 `--security` suites) |
+| P33 Tighten-Only MCP Scoping & Runtime MCP Call Guards | `Complete` (2026-12-26; `P33.1`–`P33.3` verified across 118 `--security` suites; `P33.4` Dashboard MCP subset picker delivered in P39.2/P39.3) |
+| P34 Workflow Execution Hardening & Benchmark Reference Workflow | `Complete` (2026-12-26; v4.2.1 benchmark workflow live-verified 15/15 + full code review hardening) |
+| P35 Resident & Scheduled Agents (Sleep–Wake Engine & Persistent Memory) | `Complete` (2026-12-26; SQLite schedules/runs/memory, 5-field cron parser, zero-token preflight, daily caps, circuit breaker, REST/5 MCP tools/CLI/Dashboard verified across 122 `--security` suites) |
+| P36 Agent Differentiation Profiles, Multi-Agent `compete` & Maker–Checker Loops | `Complete` (2026-12-26; tighten-only cognitive profiles, `compete` Best-of-N/Judge/Synthesizer node, Maker–Checker rework feedback injection, quality-weighted routing bonuses verified across 122 `--security` suites) |
+| P37 Shared Blackboard Collaboration & Dynamic Supervisor Delegation | `Complete` (2026-12-26; 64 KiB CAS Shared Blackboard, namespace write allowlists, runtime `blackboard_read`/`blackboard_patch` & P14.3-gated `delegate_subtask` tools, `/blackboard` & `/collaboration` REST + Dashboard UI verified across 122 `--security` suites) |
+| P38 Dashboard Agent Command Center, Workgroups (Teams) & Multi-Team Arena | `Complete` (2026-12-26; full P33/P36 Agent Studio, SQLite Teams/Arena/Chat threads, 4 coordination modes, side-by-side Multi-Team Arena + Judge + human winner pick, conversational Agent/Team console verified across 124 `--security` suites) |
+| P39 Full-Stack Agent Customization (Soul, Skills, Granular MCP Subset & Persistent Memory Loop) | `Complete` (2026-12-26; Agent-scoped shared Skills, P33.4 granular MCP subset picker, Soul base preview, inline Persistent Memory Manager, chat/team auto-consolidation & cross-node federated propagation verified across 125 `--security` suites and real Chromium E2E on `mac-m5`) |
 | P12.2 / P13.2 log lifecycle | Complete (2026-12-18) |
 | P12.3 / P13.3 end-to-end tracing | Complete (verified in Section 5 P13.3.1–P13.3.8; trace propagation, cursor retrieval, restart-safe timeline, federated aggregation) |
 | P12.4 / P13.4 unified metrics | Complete (verified in Section 5 P13.4.1–P13.4.8; versioned metric contracts, SQLite retention, Web/MCP/federated queries) |
@@ -2161,6 +2278,9 @@ Update the checkbox and status after each accepted work item. Suggested status v
 
 | Date | Item | Change | Verification | Deferred issues |
 |---|---|---|---|---|
+| 2026-12-26 | P39 — Full-Stack Agent Customization in Dashboard (Soul, Skills, Granular MCP Subset & Persistent Memory Loop) | Added `RoleRegistry.resolveSkillsForRole()` & Agent-scoped `skills?: string[]` with fail-closed `required_tools ⊆ role.tools` and 32 KiB combined budget; added tri-state `mcp_tools` persistence (`null` inherit / `[]` none / `[...]` tighten-only subset) closing `P33.4`; added automatic `episodic` + `cursor_updates`/`memory_updates` memory consolidation in `AgentTeamService`; added bounded cross-node Hub Agent Soul/memory/extra-skill propagation in `TaskExecutionEngine.prepareRemoteDispatch` (preserving canonical Role enforcement on workers) and fixed platform-wide `tenantId: null` propagation in `AgentTeamService` & `AgentScheduler`; upgraded `agent-studio.ts` with read-only Base Role `SOUL.md` preview, Shared Skill picker + Markdown preview, granular MCP subset picker, and inline Persistent Memory Manager; promoted `tests/unit/p39-agent-full-customization.test.ts` into `SECURITY_TEST_FILES` (125 files). | `npm run typecheck`, `npm run build`, `p39-agent-full-customization` (5/5), `p38-agent-teams-and-arena` (4/4), `p35-agent-scheduler` (6/6), `web-ui-modularization` (4/4), 125-file `node scripts/run-tests.mjs --security` (exit 0), `git diff --check`, and real Chromium E2E (`6/6 PASS`, live `mac-m5` federated memory recall verified, 0 JS/console/HTTP errors). | Optional follow-up: per-Agent memory retention TTL / semantic vector retrieval when namespaces grow beyond 12 active entries. |
+| 2026-12-26 | P38 — Dashboard Agent Command Center, Workgroups (Teams) & Multi-Team Arena | Upgraded `AgentRegistry.upsertAgent` / `PUT /api/agents/:id` / `agent-studio.ts` to expose full P33/P36 differentiation fields (`persona_overlay`, `reasoning_style`, `model_tier`, `focus_bias`, `memory_namespace`, `preferred_worker`, `network_scope`, `mcp_tools: []`); added SQLite `agent_teams`, `agent_team_runs`, `agent_chat_messages` + `TeamRepository` + `AgentTeamService` (4 team modes: `collaborative`, `pipeline`, `debate`, `supervisor`, parallel Multi-Team Arena with Judge/human winner selection, and multi-turn conversational threads); added `/api/teams*`, `/api/team-runs*`, `/api/agent-chat*` with tenant ACL; added `command-center.ts` Dashboard view (`Workspace -> Agent Console`, 15th view); promoted 2 new P38 suites into `SECURITY_TEST_FILES` (124 files). | `npm run typecheck`, `npm run build`, `p38-agent-teams-and-arena` (4/4), `p38-command-center-api` (1/1), `web-ui-modularization` (4/4), `module-boundaries` (3/3), 124-file `node scripts/run-tests.mjs --security` (exit 0), `git diff --check`, and live `kdk-web` HTTP smoke checks all passed. | Streaming SSE token-by-token live preview inside Command Center chat bubbles can be added as a UX enhancement. |
+| 2026-12-26 | P35 + P36 + P37 — Resident/Scheduled Agents, Multi-Agent `compete` & Profiles, Shared Blackboard & Runtime Delegation | Delivered P35 (`agent_schedules`, `agent_schedule_runs`, `agent_memory_entries`, `cron-parser.ts`, `AgentScheduleService` with Sleep–Wake zero-token preflight/budget/circuit breaker/memory, `/api/schedules` & `/api/agent-memory`, 5 MCP tools bringing total to 81, `kdk schedule`/`kdk memory`, and Dashboard `Schedules` view), P36 (tighten-only `persona_overlay`/`reasoning_style`/`model_tier`/`focus_bias`/`memory_namespace` on `AgentDefinitionSchema`, Workflow `compete` node with `first_verified`/`judge_best`/`synthesize`, Maker–Checker `reworkFeedback` prompt injection, `computeCompetitionQualityBonuses` in `agent-routing.ts`), and P37 (64 KiB CAS `blackboard_json` with namespace write allowlists, `blackboard_read`/`blackboard_patch` & P14.3-gated `delegate_subtask` tools via trusted `DispatchRuntimeOptions`, `/blackboard` & `/collaboration` REST APIs, and Workflow Studio Collaboration panel). Promoted 4 new P35–P37 test suites into `SECURITY_TEST_FILES` (122 files). | `npm run typecheck`, `npm run build`, `npm run test:runner` (16/16), `p35-agent-scheduler` (6/6), `p35-schedules-api` (1/1), `p36-agent-profiles-and-compete` (4/4), `p37-blackboard-and-delegation` (3/3), `web-ui-modularization` (4/4), `module-boundaries` (3/3), `role-groups` (3/3), 122-file `node scripts/run-tests.mjs --security` (exit 0), and `git diff --check` all passed. | Optional follow-ups: visual Agent Studio inputs for P36 profile fields & `compete` node visual stage editor controls in Workflow Studio. |
 | 2026-12-26 | P33 Core — Tighten-Only MCP Scoping & Runtime MCP Call Guards (`P33.1`–`P33.3`) | Added per-run MCP duplicate-call cache (`canonicalizeJsonForKey`), 2-failure consecutive circuit breaker, soft per-run MCP call ceiling (`max(4, min(24, maxTurns*2))`) preserving local deliverable tools, and penultimate-turn wrap-up hint in `generic-agent.ts`; added tighten-only `mcp_tools` subset + `narrowRoleMcpTools()` in `agent-registry.ts` and wired it through `agent-operations-service.ts` and `task-execution-engine.ts` (before queueing and inside `executeTask` so `pi_worker` skips `role_uses_mcp_tools` fallback when narrowed to `[]`); promoted `tests/unit/p33-mcp-scoping-and-guards.test.ts` into the 118-file `SECURITY_TEST_FILES` gate. | `npm run typecheck`, `npm run build`, 46/46 targeted tests (`p33-mcp-scoping-and-guards`, `mcp-pool`, `agent-registry`, `agent-capability-profile`, `policy`), `npm run test:runner` (16/16), 118-file `node scripts/run-tests.mjs --security` (exit 0), and `git diff --check` all passed. | `P33.4` (Dashboard Agent Studio MCP subset picker and optional task-level `constraints.mcp_mode`) remains a follow-up. |
 | 2026-12-26 | P32.4 Complete — Skill CLI, REST API, Dashboard Picker & Workflow `skillRefs` Pinning | Added `kdk skill list\|show\|validate` and `kdk role create --skills`; added `GET /api/skills`, `GET /api/skills/:domain/:name`, `skills`/`skill_refs` in `GET /api/groups`, and `skills` binding on `POST/PUT /api/roles`; added atomic pre-write skill validation in `RoleManager.saveRole()`; added bilingual shared-skill checkbox picker + inline preview in Dashboard Roles Manager (`views/roles.ts`); pinned deterministic sorted `skillRefs` (`id@version`) into P15 workflow run snapshot `stageBindings` (formal & ephemeral); promoted `tests/integration/p32-role-skills-api.test.ts` into `SECURITY_TEST_FILES` (117 files). | `npm run typecheck`, `npm run build`, `p32-role-skills-api` (4/4), `role-skills` (6/6), `web-ui-modularization` (4/4), `p28-ephemeral-dag-and-remediation` (2/2), `role-groups` (3/3), `npm run test:runner` (16/16), 117-file `node scripts/run-tests.mjs --security` (exit 0), and `git diff --check` all passed. | Runtime workflow digest-drift blocking (when a skill mutates mid-run across nodes) can be layered atop the pinned snapshot `skillRefs` if needed. |
 | 2026-12-26 | P32 Core — Standardized, Reusable Role Skill System (`P32.1`–`P32.3`, `P32.5`) | Added `dispatcher/core/skills.ts` (`SkillFrontmatterSchema`, `parseSkillMarkdown`, `resolveAndLoadRoleSkill`, `scanSharedSkillsCatalog`) with YAML frontmatter stripping, `realpath` + `containsPath` containment, 16 KiB/32 KiB size bounds, `sha256` digests, and `required_tools` enforcement; updated `prefix.ts` to render semantic `### Skill: <name>` headings; migrated all 5 built-in skills to `roles/_skills/<domain>/<skill>/SKILL.md` with uniform v1 frontmatter, deduplicated `office/google-workspace`, and reused shared skills across `analyst`, `drafter`, `copy_editor`, and `gworkspace_assistant`; added `userSkillsDir`, `RoleRegistry.listSkills()`, `RoleManager.listSkills()`, and `SaveRoleInput.skills`; isolated `KESTRELDOCK_USER_SKILLS_DIR` in `scripts/run-tests.mjs` and promoted `tests/unit/role-skills.test.ts` into the 116-file `SECURITY_TEST_FILES` gate. | `npm run typecheck`, `npm run build`, 43/43 targeted tests (`role-skills`, `bugfix-audit-regression`, `role-prompt-guidelines`, `agent-capability-profile`, `policy`, `role-groups`), `npm run test:runner` (16/16), 116-file `node scripts/run-tests.mjs --security` (exit 0), and `git diff --check` all passed. | `P32.4` (CLI `kdk skill`, Dashboard Agent Studio skill picker/preview, and P15 workflow `skillRefs` runtime digest pinning) remains a follow-up. |

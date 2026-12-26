@@ -1,0 +1,319 @@
+import type {
+  AgentTeamMember,
+  ChatTargetKind,
+  TeamCoordinationMode,
+  TeamRunMode,
+} from '../../core/state-store.js';
+import {
+  readJsonBody,
+  safeDecodePathSegment,
+  sendJson,
+  type WebRouteContext,
+} from '../http.js';
+
+function strField(obj: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return undefined;
+}
+
+function optStrOrNull(obj: Record<string, unknown>, ...keys: string[]): string | null | undefined {
+  for (const k of keys) {
+    if (k in obj) {
+      const v = obj[k];
+      if (v === null || v === '') return null;
+      if (typeof v === 'string') return v.trim() || null;
+    }
+  }
+  return undefined;
+}
+
+export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> {
+  const { req, res, method, url, pathname, apiPrincipal, dispatcher } = ctx;
+  const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+
+  // ---- Workgroup Teams CRUD ----
+
+  if (method === 'GET' && pathname === '/api/teams') {
+    const teams = dispatcher.agentTeams.listTeams(tenantId, Number(url.searchParams.get('limit') ?? 100));
+    sendJson(res, 200, { teams });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/teams') {
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const modeRaw = strField(body, 'coordination_mode', 'coordinationMode') ?? 'collaborative';
+      const coordinationMode: TeamCoordinationMode =
+        modeRaw === 'pipeline' || modeRaw === 'debate' || modeRaw === 'supervisor'
+          ? modeRaw
+          : 'collaborative';
+      const members = Array.isArray(body['members']) ? (body['members'] as AgentTeamMember[]) : [];
+      const team = dispatcher.agentTeams.createTeam(
+        {
+          teamId: strField(body, 'team_id', 'teamId'),
+          name: strField(body, 'name') ?? '',
+          description: optStrOrNull(body, 'description'),
+          coordinationMode,
+          leadAgentId: optStrOrNull(body, 'lead_agent_id', 'leadAgentId'),
+          leadRoleId: optStrOrNull(body, 'lead_role_id', 'leadRoleId'),
+          members,
+          sharedInstructions: optStrOrNull(body, 'shared_instructions', 'sharedInstructions'),
+        },
+        tenantId,
+      );
+      sendJson(res, 201, { team });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'invalid_team', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  const teamRunActionMatch = pathname.match(/^\/api\/teams\/([^/]+)\/run$/);
+  if (method === 'POST' && teamRunActionMatch?.[1]) {
+    const teamId = safeDecodePathSegment(teamRunActionMatch[1]);
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const prompt = strField(body, 'prompt', 'task', 'message') ?? '';
+      const teamRun = await dispatcher.agentTeams.runTeamTask(teamId, {
+        prompt,
+        threadId: optStrOrNull(body, 'thread_id', 'threadId'),
+        workspace: strField(body, 'workspace'),
+        targetNode: optStrOrNull(body, 'target_node', 'targetNode'),
+        tenantId,
+      });
+      sendJson(res, 200, { teamRun });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, msg.includes('not found') ? 404 : 400, {
+        error: { code: msg.includes('not found') ? 'team_not_found' : 'team_run_failed', message: msg },
+      });
+    }
+    return true;
+  }
+
+  const teamItemMatch = pathname.match(/^\/api\/teams\/([^/]+)$/);
+  if (teamItemMatch?.[1]) {
+    const teamId = safeDecodePathSegment(teamItemMatch[1]);
+    if (method === 'GET') {
+      const team = dispatcher.agentTeams.getTeam(teamId, tenantId);
+      if (!team) {
+        sendJson(res, 404, { error: { code: 'team_not_found', message: `Team not found: ${teamId}` } });
+      } else {
+        sendJson(res, 200, { team });
+      }
+      return true;
+    }
+    if (method === 'PUT' || method === 'PATCH') {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      try {
+        const modeRaw = strField(body, 'coordination_mode', 'coordinationMode');
+        const updated = dispatcher.agentTeams.updateTeam(
+          teamId,
+          {
+            ...('name' in body ? { name: strField(body, 'name') } : {}),
+            ...('description' in body ? { description: optStrOrNull(body, 'description') } : {}),
+            ...(modeRaw
+              ? {
+                  coordinationMode: (
+                    modeRaw === 'pipeline' || modeRaw === 'debate' || modeRaw === 'supervisor'
+                      ? modeRaw
+                      : 'collaborative'
+                  ) as TeamCoordinationMode,
+                }
+              : {}),
+            ...('lead_agent_id' in body || 'leadAgentId' in body
+              ? { leadAgentId: optStrOrNull(body, 'lead_agent_id', 'leadAgentId') }
+              : {}),
+            ...('lead_role_id' in body || 'leadRoleId' in body
+              ? { leadRoleId: optStrOrNull(body, 'lead_role_id', 'leadRoleId') }
+              : {}),
+            ...(Array.isArray(body['members'])
+              ? { members: body['members'] as AgentTeamMember[] }
+              : {}),
+            ...('shared_instructions' in body || 'sharedInstructions' in body
+              ? { sharedInstructions: optStrOrNull(body, 'shared_instructions', 'sharedInstructions') }
+              : {}),
+          },
+          tenantId,
+        );
+        if (!updated) {
+          sendJson(res, 404, { error: { code: 'team_not_found', message: `Team not found: ${teamId}` } });
+        } else {
+          sendJson(res, 200, { team: updated });
+        }
+      } catch (err) {
+        sendJson(res, 400, {
+          error: { code: 'invalid_team', message: err instanceof Error ? err.message : String(err) },
+        });
+      }
+      return true;
+    }
+    if (method === 'DELETE') {
+      const deleted = dispatcher.agentTeams.deleteTeam(teamId, tenantId);
+      sendJson(
+        res,
+        deleted ? 200 : 404,
+        deleted ? { deleted: true, teamId } : { error: { code: 'team_not_found', message: `Team not found: ${teamId}` } },
+      );
+      return true;
+    }
+  }
+
+  // ---- Team Runs & Multi-Team Arena ----
+
+  if (method === 'GET' && pathname === '/api/team-runs') {
+    const modeParam = url.searchParams.get('mode');
+    const mode: TeamRunMode | undefined =
+      modeParam === 'arena' || modeParam === 'single_team' ? modeParam : undefined;
+    const runs = dispatcher.agentTeams.listTeamRuns({
+      mode,
+      tenantId,
+      limit: Number(url.searchParams.get('limit') ?? 40),
+    });
+    sendJson(res, 200, { runs });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/team-runs/arena') {
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const teamIds = Array.isArray(body['team_ids'])
+        ? body['team_ids'].map((x) => String(x))
+        : Array.isArray(body['teamIds'])
+          ? body['teamIds'].map((x) => String(x))
+          : [];
+      const rubric = Array.isArray(body['rubric'])
+        ? body['rubric'].map((x) => String(x)).filter(Boolean)
+        : undefined;
+      const teamRun = await dispatcher.agentTeams.runTeamArena({
+        teamIds,
+        prompt: strField(body, 'prompt', 'task', 'message') ?? '',
+        rubric,
+        judgeAgentId: optStrOrNull(body, 'judge_agent_id', 'judgeAgentId'),
+        judgeRoleId: optStrOrNull(body, 'judge_role_id', 'judgeRoleId'),
+        threadId: optStrOrNull(body, 'thread_id', 'threadId'),
+        workspace: strField(body, 'workspace'),
+        targetNode: optStrOrNull(body, 'target_node', 'targetNode'),
+        tenantId,
+      });
+      sendJson(res, 200, { teamRun });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, msg.includes('not found') ? 404 : 400, {
+        error: { code: 'arena_failed', message: msg },
+      });
+    }
+    return true;
+  }
+
+  const pickWinnerMatch = pathname.match(/^\/api\/team-runs\/([^/]+)\/pick-winner$/);
+  if (method === 'POST' && pickWinnerMatch?.[1]) {
+    const teamRunId = safeDecodePathSegment(pickWinnerMatch[1]);
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const winnerTeamId = strField(body, 'winner_team_id', 'winnerTeamId');
+    if (!winnerTeamId) {
+      sendJson(res, 400, { error: { code: 'invalid_request', message: 'winner_team_id is required' } });
+      return true;
+    }
+    try {
+      const updated = dispatcher.agentTeams.pickArenaWinner(
+        teamRunId,
+        winnerTeamId,
+        strField(body, 'note'),
+        tenantId,
+      );
+      if (!updated) {
+        sendJson(res, 404, { error: { code: 'team_run_not_found', message: `Team run not found: ${teamRunId}` } });
+      } else {
+        sendJson(res, 200, { teamRun: updated });
+      }
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'pick_winner_failed', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  const teamRunItemMatch = pathname.match(/^\/api\/team-runs\/([^/]+)$/);
+  if (method === 'GET' && teamRunItemMatch?.[1]) {
+    const teamRunId = safeDecodePathSegment(teamRunItemMatch[1]);
+    const teamRun = dispatcher.agentTeams.getTeamRun(teamRunId, tenantId);
+    if (!teamRun) {
+      sendJson(res, 404, { error: { code: 'team_run_not_found', message: `Team run not found: ${teamRunId}` } });
+    } else {
+      sendJson(res, 200, { teamRun });
+    }
+    return true;
+  }
+
+  // ---- Conversational Agent / Team / Arena Chat Console ----
+
+  if (method === 'GET' && pathname === '/api/agent-chat/threads') {
+    const threads = dispatcher.agentTeams.listChatThreads(tenantId, Number(url.searchParams.get('limit') ?? 50));
+    sendJson(res, 200, { threads });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/agent-chat/send') {
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const kindRaw = strField(body, 'target_kind', 'targetKind') ?? 'agent';
+      const targetKind: ChatTargetKind =
+        kindRaw === 'team' ? 'team' : kindRaw === 'arena' ? 'arena' : 'agent';
+      const teamIds = Array.isArray(body['team_ids'])
+        ? body['team_ids'].map((x) => String(x))
+        : Array.isArray(body['teamIds'])
+          ? body['teamIds'].map((x) => String(x))
+          : undefined;
+      const rubric = Array.isArray(body['rubric'])
+        ? body['rubric'].map((x) => String(x)).filter(Boolean)
+        : undefined;
+      const result = await dispatcher.agentTeams.sendChatMessage({
+        threadId: optStrOrNull(body, 'thread_id', 'threadId'),
+        title: optStrOrNull(body, 'title'),
+        targetKind,
+        targetId: strField(body, 'target_id', 'targetId'),
+        teamIds,
+        message: strField(body, 'message', 'prompt', 'content') ?? '',
+        rubric,
+        judgeAgentId: optStrOrNull(body, 'judge_agent_id', 'judgeAgentId'),
+        judgeRoleId: optStrOrNull(body, 'judge_role_id', 'judgeRoleId'),
+        targetNode: optStrOrNull(body, 'target_node', 'targetNode'),
+        workspace: strField(body, 'workspace'),
+        allowRuntimeDelegation:
+          body['allow_runtime_delegation'] === true || body['allowRuntimeDelegation'] === true,
+        tenantId,
+      });
+      sendJson(res, 200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, msg.includes('not found') ? 404 : 400, {
+        error: { code: 'chat_send_failed', message: msg },
+      });
+    }
+    return true;
+  }
+
+  const chatThreadMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)$/);
+  if (chatThreadMatch?.[1]) {
+    const threadId = safeDecodePathSegment(chatThreadMatch[1]);
+    if (method === 'GET') {
+      const messages = dispatcher.agentTeams.listChatMessages(threadId, tenantId, 200);
+      sendJson(res, 200, { threadId, messages });
+      return true;
+    }
+    if (method === 'DELETE') {
+      const deleted = dispatcher.agentTeams.deleteChatThread(threadId, tenantId);
+      sendJson(res, 200, { deleted, threadId });
+      return true;
+    }
+  }
+
+  return false;
+}

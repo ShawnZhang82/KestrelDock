@@ -1,0 +1,971 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { redactSensitiveText } from '../secret-hygiene.js';
+
+export type ScheduleTargetKind = 'agent' | 'workflow';
+export type ScheduleTriggerKind = 'cron' | 'interval' | 'event';
+export type ScheduleOverlapPolicy = 'skip' | 'cancel_previous' | 'allow';
+export type ScheduleMisfirePolicy = 'skip_stale' | 'run_once';
+export type ScheduleCircuitState = 'closed' | 'open';
+
+export type ScheduleRunStatus =
+  | 'preflight_skipped'
+  | 'dispatched'
+  | 'succeeded'
+  | 'failed'
+  | 'budget_blocked'
+  | 'circuit_open'
+  | 'overlap_skipped';
+
+export type ScheduleTriggerReason = 'scheduled' | 'manual' | 'event';
+export type AgentMemoryKind = 'cursor' | 'episodic' | 'semantic';
+
+export const MAX_AGENT_MEMORY_ENTRY_BYTES = 16 * 1024;
+export const MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE = 200;
+export const MAX_SCHEDULE_RUN_HISTORY_PER_SCHEDULE = 200;
+
+const SCHEDULE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,79}$/;
+const MEMORY_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,95}$/;
+const MEMORY_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,95}$/;
+
+export interface AgentScheduleRecord {
+  scheduleId: string;
+  name: string;
+  description: string | null;
+  enabled: boolean;
+  targetKind: ScheduleTargetKind;
+  targetId: string;
+  targetVersion: string | null;
+  taskPrompt: string | null;
+  inputs: Record<string, unknown>;
+  triggerKind: ScheduleTriggerKind;
+  cronExpr: string | null;
+  intervalSeconds: number | null;
+  eventType: string | null;
+  timezone: string;
+  preflightTool: string | null;
+  preflightArgs: Record<string, unknown>;
+  memoryNamespace: string;
+  overlapPolicy: ScheduleOverlapPolicy;
+  misfirePolicy: ScheduleMisfirePolicy;
+  maxDailyRuns: number;
+  dailyTokenBudget: number | null;
+  maxConsecutiveFailures: number;
+  consecutiveFailures: number;
+  circuitState: ScheduleCircuitState;
+  circuitOpenedAt: string | null;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  lastRunId: string | null;
+  lastStatus: string | null;
+  lastPreflightSkippedAt: string | null;
+  tenantId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentScheduleRunRecord {
+  runSeqId: string;
+  scheduleId: string;
+  triggerReason: ScheduleTriggerReason;
+  status: ScheduleRunStatus;
+  preflightResult: Record<string, unknown> | null;
+  dispatchedRunId: string | null;
+  tokensUsed: number;
+  summary: string | null;
+  tenantId: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface AgentScheduleStats {
+  totalRuns7d: number;
+  preflightSkipped7d: number;
+  succeeded7d: number;
+  failed7d: number;
+  tokensUsed7d: number;
+  preflightSkipRate: number;
+}
+
+export interface AgentMemoryEntryRecord {
+  namespace: string;
+  entryKey: string;
+  kind: AgentMemoryKind;
+  value: unknown;
+  summary: string | null;
+  tenantId: string | null;
+  updatedAt: string;
+  expiresAt: string | null;
+}
+
+export interface CreateScheduleRowInput {
+  scheduleId?: string;
+  name: string;
+  description?: string | null;
+  enabled?: boolean;
+  targetKind: ScheduleTargetKind;
+  targetId: string;
+  targetVersion?: string | null;
+  taskPrompt?: string | null;
+  inputs?: Record<string, unknown>;
+  triggerKind: ScheduleTriggerKind;
+  cronExpr?: string | null;
+  intervalSeconds?: number | null;
+  eventType?: string | null;
+  timezone?: string;
+  preflightTool?: string | null;
+  preflightArgs?: Record<string, unknown>;
+  memoryNamespace?: string | null;
+  overlapPolicy?: ScheduleOverlapPolicy;
+  misfirePolicy?: ScheduleMisfirePolicy;
+  maxDailyRuns?: number;
+  dailyTokenBudget?: number | null;
+  maxConsecutiveFailures?: number;
+  nextRunAt?: string | null;
+  tenantId?: string | null;
+}
+
+export interface UpdateScheduleRowPatch {
+  name?: string;
+  description?: string | null;
+  enabled?: boolean;
+  targetKind?: ScheduleTargetKind;
+  targetId?: string;
+  targetVersion?: string | null;
+  taskPrompt?: string | null;
+  inputs?: Record<string, unknown>;
+  triggerKind?: ScheduleTriggerKind;
+  cronExpr?: string | null;
+  intervalSeconds?: number | null;
+  eventType?: string | null;
+  timezone?: string;
+  preflightTool?: string | null;
+  preflightArgs?: Record<string, unknown>;
+  memoryNamespace?: string;
+  overlapPolicy?: ScheduleOverlapPolicy;
+  misfirePolicy?: ScheduleMisfirePolicy;
+  maxDailyRuns?: number;
+  dailyTokenBudget?: number | null;
+  maxConsecutiveFailures?: number;
+  consecutiveFailures?: number;
+  circuitState?: ScheduleCircuitState;
+  circuitOpenedAt?: string | null;
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  lastRunId?: string | null;
+  lastStatus?: string | null;
+  lastPreflightSkippedAt?: string | null;
+}
+
+function safeParseJsonObject(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return {};
+}
+
+function safeParseJsonUnknown(raw: unknown): unknown {
+  if (typeof raw !== 'string') return null;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return raw;
+  }
+}
+
+function redactRecursive(value: unknown, depth = 0): unknown {
+  if (depth > 8) return '[truncated]';
+  if (typeof value === 'string') return redactSensitiveText(value);
+  if (Array.isArray(value)) return value.map((item) => redactRecursive(item, depth + 1));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactRecursive(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function assertValidMemoryNamespace(namespace: string): string {
+  const ns = String(namespace ?? '').trim();
+  if (!MEMORY_NAMESPACE_RE.test(ns)) {
+    throw new Error(
+      `Invalid agent memory namespace '${ns}': must match ${MEMORY_NAMESPACE_RE.source}`,
+    );
+  }
+  return ns;
+}
+
+export function assertValidMemoryKey(key: string): string {
+  const k = String(key ?? '').trim();
+  if (!MEMORY_KEY_RE.test(k)) {
+    throw new Error(`Invalid agent memory key '${k}': must match ${MEMORY_KEY_RE.source}`);
+  }
+  return k;
+}
+
+export class ScheduleRepository {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  private mapScheduleRow(row: Record<string, unknown>): AgentScheduleRecord {
+    const targetKind = row['target_kind'] === 'workflow' ? 'workflow' : 'agent';
+    const triggerKind: ScheduleTriggerKind =
+      row['trigger_kind'] === 'interval'
+        ? 'interval'
+        : row['trigger_kind'] === 'event'
+          ? 'event'
+          : 'cron';
+    const overlapPolicy: ScheduleOverlapPolicy =
+      row['overlap_policy'] === 'cancel_previous'
+        ? 'cancel_previous'
+        : row['overlap_policy'] === 'allow'
+          ? 'allow'
+          : 'skip';
+    const misfirePolicy: ScheduleMisfirePolicy =
+      row['misfire_policy'] === 'run_once' ? 'run_once' : 'skip_stale';
+    const circuitState: ScheduleCircuitState =
+      row['circuit_state'] === 'open' ? 'open' : 'closed';
+
+    return {
+      scheduleId: String(row['schedule_id']),
+      name: String(row['name']),
+      description:
+        typeof row['description'] === 'string' && row['description'] ? row['description'] : null,
+      enabled: Number(row['enabled'] ?? 0) === 1,
+      targetKind,
+      targetId: String(row['target_id']),
+      targetVersion:
+        typeof row['target_version'] === 'string' && row['target_version']
+          ? row['target_version']
+          : null,
+      taskPrompt:
+        typeof row['task_prompt'] === 'string' && row['task_prompt'] ? row['task_prompt'] : null,
+      inputs: safeParseJsonObject(row['inputs_json']),
+      triggerKind,
+      cronExpr: typeof row['cron_expr'] === 'string' && row['cron_expr'] ? row['cron_expr'] : null,
+      intervalSeconds:
+        typeof row['interval_seconds'] === 'number' && Number.isFinite(row['interval_seconds'])
+          ? Number(row['interval_seconds'])
+          : null,
+      eventType:
+        typeof row['event_type'] === 'string' && row['event_type'] ? row['event_type'] : null,
+      timezone: typeof row['timezone'] === 'string' && row['timezone'] ? row['timezone'] : 'UTC',
+      preflightTool:
+        typeof row['preflight_tool'] === 'string' && row['preflight_tool']
+          ? row['preflight_tool']
+          : null,
+      preflightArgs: safeParseJsonObject(row['preflight_args_json']),
+      memoryNamespace: String(row['memory_namespace'] ?? `schedule:${String(row['schedule_id'])}`),
+      overlapPolicy,
+      misfirePolicy,
+      maxDailyRuns: Math.max(1, Number(row['max_daily_runs'] ?? 24)),
+      dailyTokenBudget:
+        typeof row['daily_token_budget'] === 'number' && Number.isFinite(row['daily_token_budget'])
+          ? Number(row['daily_token_budget'])
+          : null,
+      maxConsecutiveFailures: Math.max(1, Number(row['max_consecutive_failures'] ?? 3)),
+      consecutiveFailures: Math.max(0, Number(row['consecutive_failures'] ?? 0)),
+      circuitState,
+      circuitOpenedAt:
+        typeof row['circuit_opened_at'] === 'string' && row['circuit_opened_at']
+          ? row['circuit_opened_at']
+          : null,
+      lastRunAt:
+        typeof row['last_run_at'] === 'string' && row['last_run_at'] ? row['last_run_at'] : null,
+      nextRunAt:
+        typeof row['next_run_at'] === 'string' && row['next_run_at'] ? row['next_run_at'] : null,
+      lastRunId:
+        typeof row['last_run_id'] === 'string' && row['last_run_id'] ? row['last_run_id'] : null,
+      lastStatus:
+        typeof row['last_status'] === 'string' && row['last_status'] ? row['last_status'] : null,
+      lastPreflightSkippedAt:
+        typeof row['last_preflight_skipped_at'] === 'string' && row['last_preflight_skipped_at']
+          ? row['last_preflight_skipped_at']
+          : null,
+      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
+      createdAt: String(row['created_at']),
+      updatedAt: String(row['updated_at']),
+    };
+  }
+
+  private mapScheduleRunRow(row: Record<string, unknown>): AgentScheduleRunRecord {
+    const preflightRaw = row['preflight_result_json'];
+    return {
+      runSeqId: String(row['run_seq_id']),
+      scheduleId: String(row['schedule_id']),
+      triggerReason:
+        row['trigger_reason'] === 'manual'
+          ? 'manual'
+          : row['trigger_reason'] === 'event'
+            ? 'event'
+            : 'scheduled',
+      status: String(row['status']) as ScheduleRunStatus,
+      preflightResult:
+        typeof preflightRaw === 'string' && preflightRaw.trim()
+          ? safeParseJsonObject(preflightRaw)
+          : null,
+      dispatchedRunId:
+        typeof row['dispatched_run_id'] === 'string' && row['dispatched_run_id']
+          ? row['dispatched_run_id']
+          : null,
+      tokensUsed: Math.max(0, Number(row['tokens_used'] ?? 0)),
+      summary: typeof row['summary'] === 'string' && row['summary'] ? row['summary'] : null,
+      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
+      startedAt: String(row['started_at']),
+      finishedAt:
+        typeof row['finished_at'] === 'string' && row['finished_at'] ? row['finished_at'] : null,
+    };
+  }
+
+  private mapMemoryRow(row: Record<string, unknown>): AgentMemoryEntryRecord {
+    const kind: AgentMemoryKind =
+      row['kind'] === 'cursor'
+        ? 'cursor'
+        : row['kind'] === 'semantic'
+          ? 'semantic'
+          : 'episodic';
+    return {
+      namespace: String(row['namespace']),
+      entryKey: String(row['entry_key']),
+      kind,
+      value: safeParseJsonUnknown(row['value_json']),
+      summary: typeof row['summary'] === 'string' && row['summary'] ? row['summary'] : null,
+      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
+      updatedAt: String(row['updated_at']),
+      expiresAt:
+        typeof row['expires_at'] === 'string' && row['expires_at'] ? row['expires_at'] : null,
+    };
+  }
+
+  // ---- Schedules CRUD ----
+
+  public createSchedule(input: CreateScheduleRowInput): AgentScheduleRecord {
+    const name = redactSensitiveText(String(input.name ?? '').trim()).slice(0, 140);
+    if (!name) throw new Error('Schedule name is required');
+    const scheduleId =
+      input.scheduleId && SCHEDULE_ID_RE.test(input.scheduleId.trim())
+        ? input.scheduleId.trim()
+        : `sch_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    const memoryNamespace = assertValidMemoryNamespace(
+      input.memoryNamespace?.trim() || `schedule:${scheduleId}`,
+    );
+
+    this.db
+      .prepare(
+        `INSERT INTO agent_schedules (
+          schedule_id, name, description, enabled, target_kind, target_id, target_version,
+          task_prompt, inputs_json, trigger_kind, cron_expr, interval_seconds, event_type,
+          timezone, preflight_tool, preflight_args_json, memory_namespace,
+          overlap_policy, misfire_policy, max_daily_runs, daily_token_budget,
+          max_consecutive_failures, consecutive_failures, circuit_state, circuit_opened_at,
+          last_run_at, next_run_at, last_run_id, last_status, last_preflight_skipped_at,
+          tenant_id, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, 0, 'closed', NULL,
+          NULL, ?, NULL, NULL, NULL,
+          ?, ?, ?
+        )`,
+      )
+      .run(
+        scheduleId,
+        name,
+        input.description ? redactSensitiveText(input.description.trim()).slice(0, 1000) : null,
+        input.enabled === false ? 0 : 1,
+        input.targetKind,
+        input.targetId.trim(),
+        input.targetVersion?.trim() || null,
+        input.taskPrompt ? input.taskPrompt.slice(0, 8000) : null,
+        JSON.stringify(input.inputs ?? {}),
+        input.triggerKind,
+        input.cronExpr?.trim() || null,
+        input.intervalSeconds ?? null,
+        input.eventType?.trim() || null,
+        input.timezone?.trim() || 'UTC',
+        input.preflightTool?.trim() || null,
+        JSON.stringify(input.preflightArgs ?? {}),
+        memoryNamespace,
+        input.overlapPolicy ?? 'skip',
+        input.misfirePolicy ?? 'skip_stale',
+        Math.max(1, Math.min(1000, Math.round(input.maxDailyRuns ?? 24))),
+        input.dailyTokenBudget != null && Number.isFinite(input.dailyTokenBudget)
+          ? Math.max(100, Math.round(input.dailyTokenBudget))
+          : null,
+        Math.max(1, Math.min(20, Math.round(input.maxConsecutiveFailures ?? 3))),
+        input.nextRunAt ?? null,
+        input.tenantId?.trim() || null,
+        now,
+        now,
+      );
+
+    return this.getSchedule(scheduleId, input.tenantId ?? undefined)!;
+  }
+
+  public getSchedule(scheduleId: string, tenantId?: string): AgentScheduleRecord | null {
+    const row =
+      tenantId !== undefined
+        ? (this.db
+            .prepare('SELECT * FROM agent_schedules WHERE schedule_id = ? AND tenant_id = ?')
+            .get(scheduleId, tenantId) as Record<string, unknown> | undefined)
+        : (this.db
+            .prepare('SELECT * FROM agent_schedules WHERE schedule_id = ?')
+            .get(scheduleId) as Record<string, unknown> | undefined);
+    return row ? this.mapScheduleRow(row) : null;
+  }
+
+  public listSchedules(
+    filter: {
+      tenantId?: string;
+      enabled?: boolean;
+      targetKind?: ScheduleTargetKind;
+      triggerKind?: ScheduleTriggerKind;
+      eventType?: string;
+      limit?: number;
+    } = {},
+  ): AgentScheduleRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.tenantId !== undefined) {
+      conditions.push('tenant_id = ?');
+      params.push(filter.tenantId);
+    }
+    if (filter.enabled !== undefined) {
+      conditions.push('enabled = ?');
+      params.push(filter.enabled ? 1 : 0);
+    }
+    if (filter.targetKind) {
+      conditions.push('target_kind = ?');
+      params.push(filter.targetKind);
+    }
+    if (filter.triggerKind) {
+      conditions.push('trigger_kind = ?');
+      params.push(filter.triggerKind);
+    }
+    if (filter.eventType) {
+      conditions.push('event_type = ?');
+      params.push(filter.eventType);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const limit = Math.max(1, Math.min(500, Math.round(filter.limit ?? 200)));
+    params.push(limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM agent_schedules ${where} ORDER BY updated_at DESC, schedule_id ASC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((row) => this.mapScheduleRow(row));
+  }
+
+  public listDueSchedules(nowIso: string, limit = 50): AgentScheduleRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM agent_schedules
+         WHERE enabled = 1
+           AND circuit_state = 'closed'
+           AND trigger_kind IN ('cron', 'interval')
+           AND next_run_at IS NOT NULL
+           AND next_run_at <= ?
+         ORDER BY next_run_at ASC
+         LIMIT ?`,
+      )
+      .all(nowIso, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+    return rows.map((row) => this.mapScheduleRow(row));
+  }
+
+  public updateSchedule(
+    scheduleId: string,
+    patch: UpdateScheduleRowPatch,
+    tenantId?: string,
+  ): AgentScheduleRecord | null {
+    const existing = this.getSchedule(scheduleId, tenantId);
+    if (!existing) return null;
+
+    const sets: string[] = [];
+    const params: Array<string | number | null> = [];
+    const push = (col: string, val: string | number | null) => {
+      sets.push(`${col} = ?`);
+      params.push(val);
+    };
+
+    if (patch.name !== undefined) {
+      const clean = redactSensitiveText(patch.name.trim()).slice(0, 140);
+      if (!clean) throw new Error('Schedule name must be non-empty');
+      push('name', clean);
+    }
+    if (patch.description !== undefined) {
+      push(
+        'description',
+        patch.description ? redactSensitiveText(patch.description.trim()).slice(0, 1000) : null,
+      );
+    }
+    if (patch.enabled !== undefined) push('enabled', patch.enabled ? 1 : 0);
+    if (patch.targetKind !== undefined) push('target_kind', patch.targetKind);
+    if (patch.targetId !== undefined) push('target_id', patch.targetId.trim());
+    if (patch.targetVersion !== undefined) push('target_version', patch.targetVersion?.trim() || null);
+    if (patch.taskPrompt !== undefined) push('task_prompt', patch.taskPrompt ? patch.taskPrompt.slice(0, 8000) : null);
+    if (patch.inputs !== undefined) push('inputs_json', JSON.stringify(patch.inputs ?? {}));
+    if (patch.triggerKind !== undefined) push('trigger_kind', patch.triggerKind);
+    if (patch.cronExpr !== undefined) push('cron_expr', patch.cronExpr?.trim() || null);
+    if (patch.intervalSeconds !== undefined) push('interval_seconds', patch.intervalSeconds ?? null);
+    if (patch.eventType !== undefined) push('event_type', patch.eventType?.trim() || null);
+    if (patch.timezone !== undefined) push('timezone', patch.timezone.trim() || 'UTC');
+    if (patch.preflightTool !== undefined) push('preflight_tool', patch.preflightTool?.trim() || null);
+    if (patch.preflightArgs !== undefined) push('preflight_args_json', JSON.stringify(patch.preflightArgs ?? {}));
+    if (patch.memoryNamespace !== undefined) {
+      push('memory_namespace', assertValidMemoryNamespace(patch.memoryNamespace));
+    }
+    if (patch.overlapPolicy !== undefined) push('overlap_policy', patch.overlapPolicy);
+    if (patch.misfirePolicy !== undefined) push('misfire_policy', patch.misfirePolicy);
+    if (patch.maxDailyRuns !== undefined) {
+      push('max_daily_runs', Math.max(1, Math.min(1000, Math.round(patch.maxDailyRuns))));
+    }
+    if (patch.dailyTokenBudget !== undefined) {
+      push(
+        'daily_token_budget',
+        patch.dailyTokenBudget != null && Number.isFinite(patch.dailyTokenBudget)
+          ? Math.max(100, Math.round(patch.dailyTokenBudget))
+          : null,
+      );
+    }
+    if (patch.maxConsecutiveFailures !== undefined) {
+      push('max_consecutive_failures', Math.max(1, Math.min(20, Math.round(patch.maxConsecutiveFailures))));
+    }
+    if (patch.consecutiveFailures !== undefined) {
+      push('consecutive_failures', Math.max(0, Math.round(patch.consecutiveFailures)));
+    }
+    if (patch.circuitState !== undefined) push('circuit_state', patch.circuitState);
+    if (patch.circuitOpenedAt !== undefined) push('circuit_opened_at', patch.circuitOpenedAt);
+    if (patch.lastRunAt !== undefined) push('last_run_at', patch.lastRunAt);
+    if (patch.nextRunAt !== undefined) push('next_run_at', patch.nextRunAt);
+    if (patch.lastRunId !== undefined) push('last_run_id', patch.lastRunId);
+    if (patch.lastStatus !== undefined) push('last_status', patch.lastStatus);
+    if (patch.lastPreflightSkippedAt !== undefined) {
+      push('last_preflight_skipped_at', patch.lastPreflightSkippedAt);
+    }
+
+    if (sets.length === 0) return existing;
+
+    push('updated_at', new Date().toISOString());
+    params.push(scheduleId);
+    const whereTenant = tenantId !== undefined ? ' AND tenant_id = ?' : '';
+    if (tenantId !== undefined) params.push(tenantId);
+
+    this.db
+      .prepare(`UPDATE agent_schedules SET ${sets.join(', ')} WHERE schedule_id = ?${whereTenant}`)
+      .run(...params);
+
+    return this.getSchedule(scheduleId, tenantId);
+  }
+
+  public deleteSchedule(scheduleId: string, tenantId?: string): boolean {
+    const existing = this.getSchedule(scheduleId, tenantId);
+    if (!existing) return false;
+    if (tenantId !== undefined) {
+      this.db
+        .prepare('DELETE FROM agent_schedule_runs WHERE schedule_id = ? AND tenant_id = ?')
+        .run(scheduleId, tenantId);
+      const res = this.db
+        .prepare('DELETE FROM agent_schedules WHERE schedule_id = ? AND tenant_id = ?')
+        .run(scheduleId, tenantId);
+      return Number(res.changes ?? 0) > 0;
+    }
+    this.db.prepare('DELETE FROM agent_schedule_runs WHERE schedule_id = ?').run(scheduleId);
+    const res = this.db
+      .prepare('DELETE FROM agent_schedules WHERE schedule_id = ?')
+      .run(scheduleId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  // ---- Schedule Runs ----
+
+  public recordScheduleRun(input: {
+    runSeqId?: string;
+    scheduleId: string;
+    triggerReason: ScheduleTriggerReason;
+    status: ScheduleRunStatus;
+    preflightResult?: Record<string, unknown> | null;
+    dispatchedRunId?: string | null;
+    tokensUsed?: number;
+    summary?: string | null;
+    tenantId?: string | null;
+    startedAt?: string;
+    finishedAt?: string | null;
+  }): AgentScheduleRunRecord {
+    const runSeqId =
+      input.runSeqId ?? `srun_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const startedAt = input.startedAt ?? new Date().toISOString();
+    const safeSummary = input.summary ? redactSensitiveText(input.summary).slice(0, 2000) : null;
+    const safePreflight = input.preflightResult
+      ? JSON.stringify(redactRecursive(input.preflightResult)).slice(0, 8192)
+      : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO agent_schedule_runs (
+          run_seq_id, schedule_id, trigger_reason, status, preflight_result_json,
+          dispatched_run_id, tokens_used, summary, tenant_id, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        runSeqId,
+        input.scheduleId,
+        input.triggerReason,
+        input.status,
+        safePreflight,
+        input.dispatchedRunId ?? null,
+        Math.max(0, Math.round(input.tokensUsed ?? 0)),
+        safeSummary,
+        input.tenantId ?? null,
+        startedAt,
+        input.finishedAt ?? null,
+      );
+
+    // Keep run history bounded per schedule.
+    this.db
+      .prepare(
+        `DELETE FROM agent_schedule_runs
+         WHERE schedule_id = ?
+           AND id NOT IN (
+             SELECT id FROM agent_schedule_runs
+             WHERE schedule_id = ?
+             ORDER BY id DESC
+             LIMIT ?
+           )`,
+      )
+      .run(input.scheduleId, input.scheduleId, MAX_SCHEDULE_RUN_HISTORY_PER_SCHEDULE);
+
+    const row = this.db
+      .prepare('SELECT * FROM agent_schedule_runs WHERE run_seq_id = ?')
+      .get(runSeqId) as Record<string, unknown>;
+    return this.mapScheduleRunRow(row);
+  }
+
+  public updateScheduleRun(
+    runSeqId: string,
+    patch: {
+      status?: ScheduleRunStatus;
+      dispatchedRunId?: string | null;
+      tokensUsed?: number;
+      summary?: string | null;
+      finishedAt?: string | null;
+    },
+  ): AgentScheduleRunRecord | null {
+    const sets: string[] = [];
+    const params: Array<string | number | null> = [];
+    if (patch.status !== undefined) {
+      sets.push('status = ?');
+      params.push(patch.status);
+    }
+    if (patch.dispatchedRunId !== undefined) {
+      sets.push('dispatched_run_id = ?');
+      params.push(patch.dispatchedRunId);
+    }
+    if (patch.tokensUsed !== undefined) {
+      sets.push('tokens_used = ?');
+      params.push(Math.max(0, Math.round(patch.tokensUsed)));
+    }
+    if (patch.summary !== undefined) {
+      sets.push('summary = ?');
+      params.push(patch.summary ? redactSensitiveText(patch.summary).slice(0, 2000) : null);
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push('finished_at = ?');
+      params.push(patch.finishedAt);
+    }
+    if (sets.length === 0) return null;
+    params.push(runSeqId);
+    this.db
+      .prepare(`UPDATE agent_schedule_runs SET ${sets.join(', ')} WHERE run_seq_id = ?`)
+      .run(...params);
+    const row = this.db
+      .prepare('SELECT * FROM agent_schedule_runs WHERE run_seq_id = ?')
+      .get(runSeqId) as Record<string, unknown> | undefined;
+    return row ? this.mapScheduleRunRow(row) : null;
+  }
+
+  public listScheduleRuns(
+    scheduleId: string,
+    options: { tenantId?: string; limit?: number } = {},
+  ): AgentScheduleRunRecord[] {
+    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 50)));
+    const rows =
+      options.tenantId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT * FROM agent_schedule_runs
+               WHERE schedule_id = ? AND tenant_id = ?
+               ORDER BY id DESC LIMIT ?`,
+            )
+            .all(scheduleId, options.tenantId, limit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              `SELECT * FROM agent_schedule_runs
+               WHERE schedule_id = ?
+               ORDER BY id DESC LIMIT ?`,
+            )
+            .all(scheduleId, limit) as Array<Record<string, unknown>>);
+    return rows.map((row) => this.mapScheduleRunRow(row));
+  }
+
+  public countDailyScheduleWakes(scheduleId: string, sinceIso: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM agent_schedule_runs
+         WHERE schedule_id = ?
+           AND started_at >= ?
+           AND status IN ('dispatched', 'succeeded', 'failed')`,
+      )
+      .get(scheduleId, sinceIso) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  public sumDailyScheduleTokens(scheduleId: string, sinceIso: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(tokens_used), 0) AS total FROM agent_schedule_runs
+         WHERE schedule_id = ?
+           AND started_at >= ?`,
+      )
+      .get(scheduleId, sinceIso) as { total?: number } | undefined;
+    return Number(row?.total ?? 0);
+  }
+
+  public getScheduleStats(scheduleId: string, nowMs = Date.now()): AgentScheduleStats {
+    const sinceIso = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           SUM(CASE WHEN status = 'preflight_skipped' THEN 1 ELSE 0 END) AS skipped,
+           SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+           COALESCE(SUM(tokens_used), 0) AS tokens
+         FROM agent_schedule_runs
+         WHERE schedule_id = ? AND started_at >= ?`,
+      )
+      .get(scheduleId, sinceIso) as Record<string, unknown> | undefined;
+    const total = Number(row?.['total'] ?? 0);
+    const skipped = Number(row?.['skipped'] ?? 0);
+    return {
+      totalRuns7d: total,
+      preflightSkipped7d: skipped,
+      succeeded7d: Number(row?.['succeeded'] ?? 0),
+      failed7d: Number(row?.['failed'] ?? 0),
+      tokensUsed7d: Number(row?.['tokens'] ?? 0),
+      preflightSkipRate: total > 0 ? Math.round((skipped / total) * 1000) / 1000 : 0,
+    };
+  }
+
+  // ---- Persistent Agent Memory & Cursors ----
+
+  public putAgentMemoryEntry(input: {
+    namespace: string;
+    entryKey: string;
+    kind?: AgentMemoryKind;
+    value: unknown;
+    summary?: string | null;
+    tenantId?: string | null;
+    expiresAt?: string | null;
+  }): AgentMemoryEntryRecord {
+    const namespace = assertValidMemoryNamespace(input.namespace);
+    const entryKey = assertValidMemoryKey(input.entryKey);
+    const kind: AgentMemoryKind = input.kind ?? 'episodic';
+    const sanitized = redactRecursive(input.value);
+    const valueJson = JSON.stringify(sanitized ?? null);
+    if (Buffer.byteLength(valueJson, 'utf8') > MAX_AGENT_MEMORY_ENTRY_BYTES) {
+      throw new Error(
+        `Agent memory entry '${namespace}/${entryKey}' exceeds max size (${MAX_AGENT_MEMORY_ENTRY_BYTES} bytes)`,
+      );
+    }
+    const summary = input.summary ? redactSensitiveText(input.summary).slice(0, 500) : null;
+    const now = new Date().toISOString();
+
+    this.pruneExpiredAgentMemory(now);
+
+    // Check namespace entry count cap for new keys.
+    const existing = this.db
+      .prepare('SELECT 1 FROM agent_memory_entries WHERE namespace = ? AND entry_key = ?')
+      .get(namespace, entryKey);
+    if (!existing) {
+      const countRow = this.db
+        .prepare('SELECT COUNT(*) AS cnt FROM agent_memory_entries WHERE namespace = ?')
+        .get(namespace) as { cnt?: number } | undefined;
+      const count = Number(countRow?.cnt ?? 0);
+      if (count >= MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE) {
+        // Evict oldest episodic entries first to stay bounded.
+        const evicted = this.db
+          .prepare(
+            `DELETE FROM agent_memory_entries
+             WHERE namespace = ? AND entry_key IN (
+               SELECT entry_key FROM agent_memory_entries
+               WHERE namespace = ? AND kind = 'episodic'
+               ORDER BY updated_at ASC
+               LIMIT ?
+             )`,
+          )
+          .run(namespace, namespace, count - MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE + 1);
+        if (Number(evicted.changes ?? 0) === 0) {
+          throw new Error(
+            `Agent memory namespace '${namespace}' reached cap (${MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE} entries)`,
+          );
+        }
+      }
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO agent_memory_entries (
+          namespace, entry_key, kind, value_json, summary, tenant_id, updated_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(namespace, entry_key) DO UPDATE SET
+          kind = excluded.kind,
+          value_json = excluded.value_json,
+          summary = excluded.summary,
+          tenant_id = COALESCE(excluded.tenant_id, agent_memory_entries.tenant_id),
+          updated_at = excluded.updated_at,
+          expires_at = excluded.expires_at`,
+      )
+      .run(
+        namespace,
+        entryKey,
+        kind,
+        valueJson,
+        summary,
+        input.tenantId?.trim() || null,
+        now,
+        input.expiresAt ?? null,
+      );
+
+    return this.getAgentMemoryEntry(namespace, entryKey, input.tenantId ?? undefined)!;
+  }
+
+  public getAgentMemoryEntry(
+    namespace: string,
+    entryKey: string,
+    tenantId?: string,
+  ): AgentMemoryEntryRecord | null {
+    const now = new Date().toISOString();
+    const row =
+      tenantId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT * FROM agent_memory_entries
+               WHERE namespace = ? AND entry_key = ? AND tenant_id = ?
+                 AND (expires_at IS NULL OR expires_at > ?)`,
+            )
+            .get(namespace, entryKey, tenantId, now) as Record<string, unknown> | undefined)
+        : (this.db
+            .prepare(
+              `SELECT * FROM agent_memory_entries
+               WHERE namespace = ? AND entry_key = ?
+                 AND (expires_at IS NULL OR expires_at > ?)`,
+            )
+            .get(namespace, entryKey, now) as Record<string, unknown> | undefined);
+    return row ? this.mapMemoryRow(row) : null;
+  }
+
+  public listAgentMemoryEntries(
+    namespace: string,
+    options: { kind?: AgentMemoryKind; tenantId?: string; limit?: number } = {},
+  ): AgentMemoryEntryRecord[] {
+    const now = new Date().toISOString();
+    const conditions = ['namespace = ?', '(expires_at IS NULL OR expires_at > ?)'];
+    const params: Array<string | number> = [namespace, now];
+    if (options.kind) {
+      conditions.push('kind = ?');
+      params.push(options.kind);
+    }
+    if (options.tenantId !== undefined) {
+      conditions.push('tenant_id = ?');
+      params.push(options.tenantId);
+    }
+    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 100)));
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM agent_memory_entries
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY updated_at DESC, entry_key ASC
+         LIMIT ?`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((row) => this.mapMemoryRow(row));
+  }
+
+  public listAgentMemoryNamespaces(tenantId?: string): Array<{
+    namespace: string;
+    entryCount: number;
+    lastUpdatedAt: string;
+  }> {
+    const now = new Date().toISOString();
+    const rows =
+      tenantId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT namespace, COUNT(*) AS cnt, MAX(updated_at) AS last_updated
+               FROM agent_memory_entries
+               WHERE tenant_id = ? AND (expires_at IS NULL OR expires_at > ?)
+               GROUP BY namespace
+               ORDER BY last_updated DESC`,
+            )
+            .all(tenantId, now) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              `SELECT namespace, COUNT(*) AS cnt, MAX(updated_at) AS last_updated
+               FROM agent_memory_entries
+               WHERE (expires_at IS NULL OR expires_at > ?)
+               GROUP BY namespace
+               ORDER BY last_updated DESC`,
+            )
+            .all(now) as Array<Record<string, unknown>>);
+    return rows.map((r) => ({
+      namespace: String(r['namespace']),
+      entryCount: Number(r['cnt'] ?? 0),
+      lastUpdatedAt: String(r['last_updated'] ?? ''),
+    }));
+  }
+
+  public deleteAgentMemoryEntry(namespace: string, entryKey: string, tenantId?: string): boolean {
+    const res =
+      tenantId !== undefined
+        ? this.db
+            .prepare(
+              'DELETE FROM agent_memory_entries WHERE namespace = ? AND entry_key = ? AND tenant_id = ?',
+            )
+            .run(namespace, entryKey, tenantId)
+        : this.db
+            .prepare('DELETE FROM agent_memory_entries WHERE namespace = ? AND entry_key = ?')
+            .run(namespace, entryKey);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  public clearAgentMemoryNamespace(namespace: string, tenantId?: string): number {
+    const res =
+      tenantId !== undefined
+        ? this.db
+            .prepare('DELETE FROM agent_memory_entries WHERE namespace = ? AND tenant_id = ?')
+            .run(namespace, tenantId)
+        : this.db.prepare('DELETE FROM agent_memory_entries WHERE namespace = ?').run(namespace);
+    return Number(res.changes ?? 0);
+  }
+
+  public pruneExpiredAgentMemory(nowIso = new Date().toISOString()): number {
+    const res = this.db
+      .prepare('DELETE FROM agent_memory_entries WHERE expires_at IS NOT NULL AND expires_at <= ?')
+      .run(nowIso);
+    return Number(res.changes ?? 0);
+  }
+}

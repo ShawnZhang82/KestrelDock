@@ -34,7 +34,40 @@ import {
   type StoredOperationProposal,
 } from './store/operations-repository.js';
 import { initializeStateStoreSchema } from './store/schema.js';
+import {
+  ScheduleRepository,
+  type AgentMemoryEntryRecord,
+  type AgentMemoryKind,
+  type AgentScheduleRecord,
+  type AgentScheduleRunRecord,
+  type AgentScheduleStats,
+  type CreateScheduleRowInput,
+  type ScheduleCircuitState,
+  type ScheduleMisfirePolicy,
+  type ScheduleOverlapPolicy,
+  type ScheduleRunStatus,
+  type ScheduleTargetKind,
+  type ScheduleTriggerKind,
+  type ScheduleTriggerReason,
+  type UpdateScheduleRowPatch,
+} from './store/schedule-repository.js';
 import { SessionRepository, type SessionRecord } from './store/session-repository.js';
+import {
+  TeamRepository,
+  type AgentChatMessageRecord,
+  type AgentChatThreadSummary,
+  type AgentTeamMember,
+  type AgentTeamRecord,
+  type AgentTeamRunRecord,
+  type ArenaJudgeVerdict,
+  type ChatSenderRole,
+  type ChatTargetKind,
+  type TeamCoordinationMode,
+  type TeamExecutionOutcome,
+  type TeamMemberExecutionResult,
+  type TeamRunMode,
+  type TeamRunStatus,
+} from './store/team-repository.js';
 import {
   TaskRepository,
   type AgentQualityTaskSample,
@@ -50,15 +83,29 @@ export {
 };
 
 export type {
+  AgentChatMessageRecord,
+  AgentChatThreadSummary,
+  AgentMemoryEntryRecord,
+  AgentMemoryKind,
   AgentQualityTaskSample,
   AgentQualityTaskSamplePage,
   AgentRegistryAuditAction,
   AgentRegistryAuditEvent,
   AgentRegistryAuditEventInput,
+  AgentScheduleRecord,
+  AgentScheduleRunRecord,
+  AgentScheduleStats,
+  AgentTeamMember,
+  AgentTeamRecord,
+  AgentTeamRunRecord,
   AgentWorkflowPatch,
+  ArenaJudgeVerdict,
   ArtifactChunk,
   BeginOperationRunbookExecutionResult,
+  ChatSenderRole,
+  ChatTargetKind,
   CreateAgentWorkflowInput,
+  CreateScheduleRowInput,
   CreateTaskInput,
   EventMirrorRepairReport,
   ListTasksFilter,
@@ -66,9 +113,22 @@ export type {
   MetricSampleQuery,
   OperationRunbookExecutionRecord,
   OperationRunbookExecutionStatus,
+  ScheduleCircuitState,
+  ScheduleMisfirePolicy,
+  ScheduleOverlapPolicy,
+  ScheduleRunStatus,
+  ScheduleTargetKind,
+  ScheduleTriggerKind,
+  ScheduleTriggerReason,
   SessionRecord,
   StoredMetricSample,
   StoredOperationProposal,
+  TeamCoordinationMode,
+  TeamExecutionOutcome,
+  TeamMemberExecutionResult,
+  TeamRunMode,
+  TeamRunStatus,
+  UpdateScheduleRowPatch,
 };
 
 export interface StateStoreOptions {
@@ -98,6 +158,8 @@ export class StateStore {
   private readonly agentWorkflowRepo: AgentWorkflowRepository;
   private readonly workflowRepo: WorkflowRepository;
   private readonly sessionRepo: SessionRepository;
+  private readonly scheduleRepo: ScheduleRepository;
+  private readonly teamRepo: TeamRepository;
 
   constructor(
     dbPath: string,
@@ -187,6 +249,8 @@ export class StateStore {
       getConversationLogPath: (runId, createdAt) =>
         this.artifactStore.getConversationLogPath(runId, createdAt),
     });
+    this.scheduleRepo = new ScheduleRepository(this.db);
+    this.teamRepo = new TeamRepository(this.db);
 
     // Retention is enforced on startup and every metric write; legacy task metrics remain untouched.
     this.metricsRepo.pruneMetricSamples(Date.now());
@@ -502,6 +566,9 @@ export class StateStore {
   public listWorkflowArtifactReferences(...args: Parameters<WorkflowRepository['listWorkflowArtifactReferences']>): ReturnType<WorkflowRepository['listWorkflowArtifactReferences']> {
     return this.workflowRepo.listWorkflowArtifactReferences(...args);
   }
+  public patchWorkflowBlackboard(...args: Parameters<WorkflowRepository['patchWorkflowBlackboard']>): ReturnType<WorkflowRepository['patchWorkflowBlackboard']> {
+    return this.workflowRepo.patchWorkflowBlackboard(...args);
+  }
 
   // ---- SessionRepository (P18 First-Class Sessions) ----
 
@@ -540,5 +607,107 @@ export class StateStore {
   }
   public readSessionTranscript(...args: Parameters<SessionRepository['readSessionTranscript']>): ReturnType<SessionRepository['readSessionTranscript']> {
     return this.sessionRepo.readSessionTranscript(...args);
+  }
+
+  // ---- ScheduleRepository (P35 Resident & Scheduled Agents + Persistent Memory) ----
+
+  public createSchedule(...args: Parameters<ScheduleRepository['createSchedule']>): ReturnType<ScheduleRepository['createSchedule']> {
+    return this.scheduleRepo.createSchedule(...args);
+  }
+  public getSchedule(...args: Parameters<ScheduleRepository['getSchedule']>): ReturnType<ScheduleRepository['getSchedule']> {
+    return this.scheduleRepo.getSchedule(...args);
+  }
+  public listSchedules(...args: Parameters<ScheduleRepository['listSchedules']>): ReturnType<ScheduleRepository['listSchedules']> {
+    return this.scheduleRepo.listSchedules(...args);
+  }
+  public listDueSchedules(...args: Parameters<ScheduleRepository['listDueSchedules']>): ReturnType<ScheduleRepository['listDueSchedules']> {
+    return this.scheduleRepo.listDueSchedules(...args);
+  }
+  public updateSchedule(...args: Parameters<ScheduleRepository['updateSchedule']>): ReturnType<ScheduleRepository['updateSchedule']> {
+    return this.scheduleRepo.updateSchedule(...args);
+  }
+  public deleteSchedule(...args: Parameters<ScheduleRepository['deleteSchedule']>): ReturnType<ScheduleRepository['deleteSchedule']> {
+    return this.scheduleRepo.deleteSchedule(...args);
+  }
+  public recordScheduleRun(...args: Parameters<ScheduleRepository['recordScheduleRun']>): ReturnType<ScheduleRepository['recordScheduleRun']> {
+    return this.scheduleRepo.recordScheduleRun(...args);
+  }
+  public updateScheduleRun(...args: Parameters<ScheduleRepository['updateScheduleRun']>): ReturnType<ScheduleRepository['updateScheduleRun']> {
+    return this.scheduleRepo.updateScheduleRun(...args);
+  }
+  public listScheduleRuns(...args: Parameters<ScheduleRepository['listScheduleRuns']>): ReturnType<ScheduleRepository['listScheduleRuns']> {
+    return this.scheduleRepo.listScheduleRuns(...args);
+  }
+  public countDailyScheduleWakes(...args: Parameters<ScheduleRepository['countDailyScheduleWakes']>): ReturnType<ScheduleRepository['countDailyScheduleWakes']> {
+    return this.scheduleRepo.countDailyScheduleWakes(...args);
+  }
+  public sumDailyScheduleTokens(...args: Parameters<ScheduleRepository['sumDailyScheduleTokens']>): ReturnType<ScheduleRepository['sumDailyScheduleTokens']> {
+    return this.scheduleRepo.sumDailyScheduleTokens(...args);
+  }
+  public getScheduleStats(...args: Parameters<ScheduleRepository['getScheduleStats']>): ReturnType<ScheduleRepository['getScheduleStats']> {
+    return this.scheduleRepo.getScheduleStats(...args);
+  }
+  public putAgentMemoryEntry(...args: Parameters<ScheduleRepository['putAgentMemoryEntry']>): ReturnType<ScheduleRepository['putAgentMemoryEntry']> {
+    return this.scheduleRepo.putAgentMemoryEntry(...args);
+  }
+  public getAgentMemoryEntry(...args: Parameters<ScheduleRepository['getAgentMemoryEntry']>): ReturnType<ScheduleRepository['getAgentMemoryEntry']> {
+    return this.scheduleRepo.getAgentMemoryEntry(...args);
+  }
+  public listAgentMemoryEntries(...args: Parameters<ScheduleRepository['listAgentMemoryEntries']>): ReturnType<ScheduleRepository['listAgentMemoryEntries']> {
+    return this.scheduleRepo.listAgentMemoryEntries(...args);
+  }
+  public listAgentMemoryNamespaces(...args: Parameters<ScheduleRepository['listAgentMemoryNamespaces']>): ReturnType<ScheduleRepository['listAgentMemoryNamespaces']> {
+    return this.scheduleRepo.listAgentMemoryNamespaces(...args);
+  }
+  public deleteAgentMemoryEntry(...args: Parameters<ScheduleRepository['deleteAgentMemoryEntry']>): ReturnType<ScheduleRepository['deleteAgentMemoryEntry']> {
+    return this.scheduleRepo.deleteAgentMemoryEntry(...args);
+  }
+  public clearAgentMemoryNamespace(...args: Parameters<ScheduleRepository['clearAgentMemoryNamespace']>): ReturnType<ScheduleRepository['clearAgentMemoryNamespace']> {
+    return this.scheduleRepo.clearAgentMemoryNamespace(...args);
+  }
+  public pruneExpiredAgentMemory(...args: Parameters<ScheduleRepository['pruneExpiredAgentMemory']>): ReturnType<ScheduleRepository['pruneExpiredAgentMemory']> {
+    return this.scheduleRepo.pruneExpiredAgentMemory(...args);
+  }
+
+  // ---- TeamRepository (P38 Agent Workgroups, Arena & Chat Threads) ----
+
+  public createTeam(...args: Parameters<TeamRepository['createTeam']>): ReturnType<TeamRepository['createTeam']> {
+    return this.teamRepo.createTeam(...args);
+  }
+  public getTeam(...args: Parameters<TeamRepository['getTeam']>): ReturnType<TeamRepository['getTeam']> {
+    return this.teamRepo.getTeam(...args);
+  }
+  public listTeams(...args: Parameters<TeamRepository['listTeams']>): ReturnType<TeamRepository['listTeams']> {
+    return this.teamRepo.listTeams(...args);
+  }
+  public updateTeam(...args: Parameters<TeamRepository['updateTeam']>): ReturnType<TeamRepository['updateTeam']> {
+    return this.teamRepo.updateTeam(...args);
+  }
+  public deleteTeam(...args: Parameters<TeamRepository['deleteTeam']>): ReturnType<TeamRepository['deleteTeam']> {
+    return this.teamRepo.deleteTeam(...args);
+  }
+  public createTeamRun(...args: Parameters<TeamRepository['createTeamRun']>): ReturnType<TeamRepository['createTeamRun']> {
+    return this.teamRepo.createTeamRun(...args);
+  }
+  public updateTeamRun(...args: Parameters<TeamRepository['updateTeamRun']>): ReturnType<TeamRepository['updateTeamRun']> {
+    return this.teamRepo.updateTeamRun(...args);
+  }
+  public getTeamRun(...args: Parameters<TeamRepository['getTeamRun']>): ReturnType<TeamRepository['getTeamRun']> {
+    return this.teamRepo.getTeamRun(...args);
+  }
+  public listTeamRuns(...args: Parameters<TeamRepository['listTeamRuns']>): ReturnType<TeamRepository['listTeamRuns']> {
+    return this.teamRepo.listTeamRuns(...args);
+  }
+  public appendChatMessage(...args: Parameters<TeamRepository['appendChatMessage']>): ReturnType<TeamRepository['appendChatMessage']> {
+    return this.teamRepo.appendChatMessage(...args);
+  }
+  public listChatMessages(...args: Parameters<TeamRepository['listChatMessages']>): ReturnType<TeamRepository['listChatMessages']> {
+    return this.teamRepo.listChatMessages(...args);
+  }
+  public listChatThreads(...args: Parameters<TeamRepository['listChatThreads']>): ReturnType<TeamRepository['listChatThreads']> {
+    return this.teamRepo.listChatThreads(...args);
+  }
+  public deleteChatThread(...args: Parameters<TeamRepository['deleteChatThread']>): ReturnType<TeamRepository['deleteChatThread']> {
+    return this.teamRepo.deleteChatThread(...args);
   }
 }

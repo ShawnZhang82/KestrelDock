@@ -139,9 +139,12 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   if (/^\/api\/workflows\/[^/]+\/sync-tools$/.test(pathname) || pathname === '/api/workflows/tools/pull') {
     return method.toUpperCase() === 'POST';
   }
-  if (/^\/api\/workflow-runs\/[^/]+(?:\/(?:events|artifacts))?$/.test(pathname)
+  if (/^\/api\/workflow-runs\/[^/]+(?:\/(?:events|artifacts|blackboard|collaboration))?$/.test(pathname)
       || /^\/api\/workflow-runs\/[^/]+\/stages\/[^/]+\/approval-context$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/workflow-runs\/[^/]+\/blackboard$/.test(pathname)) {
+    return method.toUpperCase() === 'PATCH';
   }
   if (/^\/api\/workflow-runs\/[^/]+\/(?:wait|resume|cancel)$/.test(pathname)
       || /^\/api\/workflow-runs\/[^/]+\/stages\/[^/]+\/approve$/.test(pathname)) {
@@ -161,6 +164,54 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   }
   if (/^\/api\/sessions\/[^/]+\/(?:dispatch|promote)$/.test(pathname)) {
     return method.toUpperCase() === 'POST';
+  }
+  if (pathname === '/api/schedules') {
+    return ['GET', 'HEAD', 'POST'].includes(method.toUpperCase());
+  }
+  if (pathname === '/api/schedules/validate-cron' || pathname === '/api/schedules/events') {
+    return method.toUpperCase() === 'POST';
+  }
+  if (/^\/api\/schedules\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PATCH', 'PUT', 'DELETE'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/schedules\/[^/]+\/runs$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/schedules\/[^/]+\/(?:trigger|reset-circuit)$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
+  if (pathname === '/api/agent-memory') {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-memory\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-memory\/[^/]+\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PUT', 'DELETE'].includes(method.toUpperCase());
+  }
+  if (pathname === '/api/teams') {
+    return ['GET', 'HEAD', 'POST'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/teams\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/teams\/[^/]+\/run$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
+  if (pathname === '/api/team-runs' || /^\/api\/team-runs\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (pathname === '/api/team-runs/arena' || /^\/api\/team-runs\/[^/]+\/pick-winner$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
+  if (pathname === '/api/agent-chat/threads') {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (pathname === '/api/agent-chat/send') {
+    return method.toUpperCase() === 'POST';
+  }
+  if (/^\/api\/agent-chat\/threads\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase());
   }
   return TENANT_SCOPED_API_PATHS.some((pattern) => pattern.test(pathname));
 }

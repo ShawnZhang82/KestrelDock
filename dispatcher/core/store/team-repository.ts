@@ -1,0 +1,685 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { redactSensitiveJson, redactSensitiveText } from '../secret-hygiene.js';
+
+export type TeamCoordinationMode = 'collaborative' | 'pipeline' | 'debate' | 'supervisor';
+export type TeamRunMode = 'single_team' | 'arena';
+export type TeamRunStatus = 'running' | 'succeeded' | 'partial' | 'failed';
+export type ChatTargetKind = 'agent' | 'team' | 'arena';
+export type ChatSenderRole = 'user' | 'assistant' | 'system';
+
+const TEAM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,79}$/;
+
+export interface AgentTeamMember {
+  memberId: string;
+  agentId?: string | null;
+  roleId: string;
+  label?: string | null;
+  responsibility?: string | null;
+  personaHint?: string | null;
+  workerRef?: string | null;
+}
+
+export interface AgentTeamRecord {
+  teamId: string;
+  name: string;
+  description: string | null;
+  coordinationMode: TeamCoordinationMode;
+  leadAgentId: string | null;
+  leadRoleId: string | null;
+  members: AgentTeamMember[];
+  sharedInstructions: string | null;
+  tenantId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamMemberExecutionResult {
+  memberId: string;
+  label: string;
+  agentId: string | null;
+  roleId: string;
+  responsibility: string | null;
+  taskRunId: string | null;
+  status: string;
+  summary: string;
+  output: Record<string, unknown> | null;
+  durationMs: number;
+}
+
+export interface TeamExecutionOutcome {
+  teamId: string;
+  teamName: string;
+  coordinationMode: TeamCoordinationMode;
+  status: 'succeeded' | 'partial' | 'failed';
+  finalSummary: string;
+  finalOutput: Record<string, unknown> | null;
+  durationMs: number;
+  memberResults: TeamMemberExecutionResult[];
+}
+
+export interface ArenaJudgeVerdict {
+  winnerTeamId: string | null;
+  winnerTeamName: string | null;
+  rationale: string;
+  scoresByTeamId: Record<string, number>;
+  judgedBy: 'judge_agent' | 'deterministic' | 'human_operator';
+  decidedAt: string;
+}
+
+export interface AgentTeamRunRecord {
+  teamRunId: string;
+  mode: TeamRunMode;
+  threadId: string | null;
+  prompt: string;
+  teamIds: string[];
+  judgeAgentId: string | null;
+  judgeRoleId: string | null;
+  rubric: string[];
+  status: TeamRunStatus;
+  results: Record<string, TeamExecutionOutcome>;
+  judgeVerdict: ArenaJudgeVerdict | null;
+  humanWinnerTeamId: string | null;
+  humanWinnerNote: string | null;
+  tenantId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+export interface AgentChatMessageRecord {
+  id: number;
+  threadId: string;
+  title: string | null;
+  targetKind: ChatTargetKind;
+  targetId: string;
+  senderRole: ChatSenderRole;
+  senderLabel: string | null;
+  content: string;
+  metadata: Record<string, unknown>;
+  tenantId: string | null;
+  createdAt: string;
+}
+
+export interface AgentChatThreadSummary {
+  threadId: string;
+  title: string;
+  targetKind: ChatTargetKind;
+  targetId: string;
+  messageCount: number;
+  lastMessagePreview: string;
+  lastActivityAt: string;
+}
+
+function safeParseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizeCoordinationMode(val: unknown): TeamCoordinationMode {
+  if (val === 'pipeline' || val === 'debate' || val === 'supervisor') return val;
+  return 'collaborative';
+}
+
+function normalizeMembers(raw: unknown): AgentTeamMember[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AgentTeamMember[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < 12; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const roleId = typeof rec['roleId'] === 'string'
+      ? rec['roleId'].trim()
+      : typeof rec['role_id'] === 'string'
+        ? rec['role_id'].trim()
+        : '';
+    const agentId = typeof rec['agentId'] === 'string'
+      ? rec['agentId'].trim() || null
+      : typeof rec['agent_id'] === 'string'
+        ? rec['agent_id'].trim() || null
+        : null;
+    if (!roleId && !agentId) continue;
+    let memberId =
+      typeof rec['memberId'] === 'string' && rec['memberId'].trim()
+        ? rec['memberId'].trim()
+        : typeof rec['member_id'] === 'string' && rec['member_id'].trim()
+          ? rec['member_id'].trim()
+          : `m${i + 1}`;
+    if (seen.has(memberId)) memberId = `${memberId}_${i + 1}`;
+    seen.add(memberId);
+    out.push({
+      memberId,
+      agentId,
+      roleId: roleId || 'general/researcher',
+      label:
+        typeof rec['label'] === 'string' && rec['label'].trim()
+          ? redactSensitiveText(rec['label'].trim()).slice(0, 80)
+          : null,
+      responsibility:
+        typeof rec['responsibility'] === 'string' && rec['responsibility'].trim()
+          ? redactSensitiveText(rec['responsibility'].trim()).slice(0, 400)
+          : null,
+      personaHint:
+        typeof rec['personaHint'] === 'string' && rec['personaHint'].trim()
+          ? redactSensitiveText(rec['personaHint'].trim()).slice(0, 600)
+          : typeof rec['persona_hint'] === 'string' && rec['persona_hint'].trim()
+            ? redactSensitiveText(rec['persona_hint'].trim()).slice(0, 600)
+            : null,
+      workerRef:
+        typeof rec['workerRef'] === 'string' && rec['workerRef'].trim()
+          ? rec['workerRef'].trim()
+          : typeof rec['worker_ref'] === 'string' && rec['worker_ref'].trim()
+            ? rec['worker_ref'].trim()
+            : null,
+    });
+  }
+  return out;
+}
+
+export class TeamRepository {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
+
+  private mapTeamRow(row: Record<string, unknown>): AgentTeamRecord {
+    return {
+      teamId: String(row['team_id']),
+      name: String(row['name']),
+      description: typeof row['description'] === 'string' && row['description'] ? row['description'] : null,
+      coordinationMode: normalizeCoordinationMode(row['coordination_mode']),
+      leadAgentId:
+        typeof row['lead_agent_id'] === 'string' && row['lead_agent_id'] ? row['lead_agent_id'] : null,
+      leadRoleId:
+        typeof row['lead_role_id'] === 'string' && row['lead_role_id'] ? row['lead_role_id'] : null,
+      members: normalizeMembers(safeParseJson<unknown[]>(row['members_json'], [])),
+      sharedInstructions:
+        typeof row['shared_instructions'] === 'string' && row['shared_instructions']
+          ? row['shared_instructions']
+          : null,
+      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
+      createdAt: String(row['created_at']),
+      updatedAt: String(row['updated_at']),
+    };
+  }
+
+  private mapTeamRunRow(row: Record<string, unknown>): AgentTeamRunRecord {
+    const mode: TeamRunMode = row['mode'] === 'arena' ? 'arena' : 'single_team';
+    const statusRaw = String(row['status'] ?? 'running');
+    const status: TeamRunStatus =
+      statusRaw === 'succeeded' || statusRaw === 'partial' || statusRaw === 'failed'
+        ? statusRaw
+        : 'running';
+    return {
+      teamRunId: String(row['team_run_id']),
+      mode,
+      threadId: typeof row['thread_id'] === 'string' && row['thread_id'] ? row['thread_id'] : null,
+      prompt: String(row['prompt']),
+      teamIds: safeParseJson<string[]>(row['team_ids_json'], []),
+      judgeAgentId:
+        typeof row['judge_agent_id'] === 'string' && row['judge_agent_id']
+          ? row['judge_agent_id']
+          : null,
+      judgeRoleId:
+        typeof row['judge_role_id'] === 'string' && row['judge_role_id']
+          ? row['judge_role_id']
+          : null,
+      rubric: safeParseJson<string[]>(row['rubric_json'], []),
+      status,
+      results: safeParseJson<Record<string, TeamExecutionOutcome>>(row['results_json'], {}),
+      judgeVerdict: safeParseJson<ArenaJudgeVerdict | null>(row['judge_verdict_json'], null),
+      humanWinnerTeamId:
+        typeof row['human_winner_team_id'] === 'string' && row['human_winner_team_id']
+          ? row['human_winner_team_id']
+          : null,
+      humanWinnerNote:
+        typeof row['human_winner_note'] === 'string' && row['human_winner_note']
+          ? row['human_winner_note']
+          : null,
+      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
+      createdAt: String(row['created_at']),
+      updatedAt: String(row['updated_at']),
+      finishedAt:
+        typeof row['finished_at'] === 'string' && row['finished_at'] ? row['finished_at'] : null,
+    };
+  }
+
+  private mapChatRow(row: Record<string, unknown>): AgentChatMessageRecord {
+    const tk = String(row['target_kind'] ?? 'agent');
+    const targetKind: ChatTargetKind = tk === 'team' ? 'team' : tk === 'arena' ? 'arena' : 'agent';
+    const sr = String(row['sender_role'] ?? 'user');
+    const senderRole: ChatSenderRole =
+      sr === 'assistant' ? 'assistant' : sr === 'system' ? 'system' : 'user';
+    return {
+      id: Number(row['id']),
+      threadId: String(row['thread_id']),
+      title: typeof row['title'] === 'string' && row['title'] ? row['title'] : null,
+      targetKind,
+      targetId: String(row['target_id']),
+      senderRole,
+      senderLabel:
+        typeof row['sender_label'] === 'string' && row['sender_label'] ? row['sender_label'] : null,
+      content: String(row['content']),
+      metadata: safeParseJson<Record<string, unknown>>(row['metadata_json'], {}),
+      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
+      createdAt: String(row['created_at']),
+    };
+  }
+
+  // ---- Teams CRUD ----
+
+  public createTeam(input: {
+    teamId?: string;
+    name: string;
+    description?: string | null;
+    coordinationMode?: TeamCoordinationMode;
+    leadAgentId?: string | null;
+    leadRoleId?: string | null;
+    members: AgentTeamMember[];
+    sharedInstructions?: string | null;
+    tenantId?: string | null;
+  }): AgentTeamRecord {
+    const name = redactSensitiveText(String(input.name ?? '').trim()).slice(0, 120);
+    if (!name) throw new Error('Team name is required');
+    const members = normalizeMembers(input.members);
+    if (members.length === 0) {
+      throw new Error('Team must include at least 1 member');
+    }
+    const teamId =
+      input.teamId && TEAM_ID_RE.test(input.teamId.trim())
+        ? input.teamId.trim()
+        : `team_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO agent_teams (
+          team_id, name, description, coordination_mode, lead_agent_id, lead_role_id,
+          members_json, shared_instructions, tenant_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        teamId,
+        name,
+        input.description ? redactSensitiveText(input.description.trim()).slice(0, 1000) : null,
+        normalizeCoordinationMode(input.coordinationMode),
+        input.leadAgentId?.trim() || null,
+        input.leadRoleId?.trim() || null,
+        redactSensitiveJson(JSON.stringify(members)),
+        input.sharedInstructions
+          ? redactSensitiveText(input.sharedInstructions.trim()).slice(0, 4000)
+          : null,
+        input.tenantId?.trim() || null,
+        now,
+        now,
+      );
+    return this.getTeam(teamId, input.tenantId ?? undefined)!;
+  }
+
+  public getTeam(teamId: string, tenantId?: string): AgentTeamRecord | null {
+    const row =
+      tenantId !== undefined
+        ? (this.db
+            .prepare('SELECT * FROM agent_teams WHERE team_id = ? AND tenant_id = ?')
+            .get(teamId, tenantId) as Record<string, unknown> | undefined)
+        : (this.db
+            .prepare('SELECT * FROM agent_teams WHERE team_id = ?')
+            .get(teamId) as Record<string, unknown> | undefined);
+    return row ? this.mapTeamRow(row) : null;
+  }
+
+  public listTeams(tenantId?: string, limit = 100): AgentTeamRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    const rows =
+      tenantId !== undefined
+        ? (this.db
+            .prepare(
+              'SELECT * FROM agent_teams WHERE tenant_id = ? ORDER BY updated_at DESC, team_id ASC LIMIT ?',
+            )
+            .all(tenantId, safeLimit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare('SELECT * FROM agent_teams ORDER BY updated_at DESC, team_id ASC LIMIT ?')
+            .all(safeLimit) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapTeamRow(r));
+  }
+
+  public updateTeam(
+    teamId: string,
+    patch: {
+      name?: string;
+      description?: string | null;
+      coordinationMode?: TeamCoordinationMode;
+      leadAgentId?: string | null;
+      leadRoleId?: string | null;
+      members?: AgentTeamMember[];
+      sharedInstructions?: string | null;
+    },
+    tenantId?: string,
+  ): AgentTeamRecord | null {
+    const existing = this.getTeam(teamId, tenantId);
+    if (!existing) return null;
+    const sets: string[] = [];
+    const params: Array<string | null> = [];
+    if (patch.name !== undefined) {
+      const clean = redactSensitiveText(patch.name.trim()).slice(0, 120);
+      if (!clean) throw new Error('Team name must be non-empty');
+      sets.push('name = ?');
+      params.push(clean);
+    }
+    if (patch.description !== undefined) {
+      sets.push('description = ?');
+      params.push(
+        patch.description ? redactSensitiveText(patch.description.trim()).slice(0, 1000) : null,
+      );
+    }
+    if (patch.coordinationMode !== undefined) {
+      sets.push('coordination_mode = ?');
+      params.push(normalizeCoordinationMode(patch.coordinationMode));
+    }
+    if (patch.leadAgentId !== undefined) {
+      sets.push('lead_agent_id = ?');
+      params.push(patch.leadAgentId?.trim() || null);
+    }
+    if (patch.leadRoleId !== undefined) {
+      sets.push('lead_role_id = ?');
+      params.push(patch.leadRoleId?.trim() || null);
+    }
+    if (patch.members !== undefined) {
+      const members = normalizeMembers(patch.members);
+      if (members.length === 0) throw new Error('Team must include at least 1 member');
+      sets.push('members_json = ?');
+      params.push(redactSensitiveJson(JSON.stringify(members)));
+    }
+    if (patch.sharedInstructions !== undefined) {
+      sets.push('shared_instructions = ?');
+      params.push(
+        patch.sharedInstructions
+          ? redactSensitiveText(patch.sharedInstructions.trim()).slice(0, 4000)
+          : null,
+      );
+    }
+    if (sets.length === 0) return existing;
+    sets.push('updated_at = ?');
+    params.push(new Date().toISOString());
+    params.push(teamId);
+    const whereTenant = tenantId !== undefined ? ' AND tenant_id = ?' : '';
+    if (tenantId !== undefined) params.push(tenantId);
+    this.db.prepare(`UPDATE agent_teams SET ${sets.join(', ')} WHERE team_id = ?${whereTenant}`).run(...params);
+    return this.getTeam(teamId, tenantId);
+  }
+
+  public deleteTeam(teamId: string, tenantId?: string): boolean {
+    const res =
+      tenantId !== undefined
+        ? this.db
+            .prepare('DELETE FROM agent_teams WHERE team_id = ? AND tenant_id = ?')
+            .run(teamId, tenantId)
+        : this.db.prepare('DELETE FROM agent_teams WHERE team_id = ?').run(teamId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  // ---- Team Runs & Arena ----
+
+  public createTeamRun(input: {
+    teamRunId?: string;
+    mode: TeamRunMode;
+    threadId?: string | null;
+    prompt: string;
+    teamIds: string[];
+    judgeAgentId?: string | null;
+    judgeRoleId?: string | null;
+    rubric?: string[];
+    tenantId?: string | null;
+  }): AgentTeamRunRecord {
+    const teamRunId =
+      input.teamRunId ?? `trun_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO agent_team_runs (
+          team_run_id, mode, thread_id, prompt, team_ids_json,
+          judge_agent_id, judge_role_id, rubric_json, status,
+          results_json, judge_verdict_json, human_winner_team_id, human_winner_note,
+          tenant_id, created_at, updated_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', '{}', NULL, NULL, NULL, ?, ?, ?, NULL)`,
+      )
+      .run(
+        teamRunId,
+        input.mode,
+        input.threadId ?? null,
+        redactSensitiveText(input.prompt).slice(0, 12_000),
+        JSON.stringify(input.teamIds),
+        input.judgeAgentId ?? null,
+        input.judgeRoleId ?? null,
+        JSON.stringify(input.rubric ?? []),
+        input.tenantId ?? null,
+        now,
+        now,
+      );
+    return this.getTeamRun(teamRunId, input.tenantId ?? undefined)!;
+  }
+
+  public updateTeamRun(
+    teamRunId: string,
+    patch: {
+      status?: TeamRunStatus;
+      results?: Record<string, TeamExecutionOutcome>;
+      judgeVerdict?: ArenaJudgeVerdict | null;
+      humanWinnerTeamId?: string | null;
+      humanWinnerNote?: string | null;
+      finishedAt?: string | null;
+    },
+    tenantId?: string,
+  ): AgentTeamRunRecord | null {
+    const existing = this.getTeamRun(teamRunId, tenantId);
+    if (!existing) return null;
+    const sets: string[] = [];
+    const params: Array<string | null> = [];
+    if (patch.status !== undefined) {
+      sets.push('status = ?');
+      params.push(patch.status);
+    }
+    if (patch.results !== undefined) {
+      sets.push('results_json = ?');
+      params.push(redactSensitiveJson(JSON.stringify(patch.results)));
+    }
+    if (patch.judgeVerdict !== undefined) {
+      sets.push('judge_verdict_json = ?');
+      params.push(patch.judgeVerdict ? redactSensitiveJson(JSON.stringify(patch.judgeVerdict)) : null);
+    }
+    if (patch.humanWinnerTeamId !== undefined) {
+      sets.push('human_winner_team_id = ?');
+      params.push(patch.humanWinnerTeamId);
+    }
+    if (patch.humanWinnerNote !== undefined) {
+      sets.push('human_winner_note = ?');
+      params.push(
+        patch.humanWinnerNote ? redactSensitiveText(patch.humanWinnerNote).slice(0, 1000) : null,
+      );
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push('finished_at = ?');
+      params.push(patch.finishedAt);
+    }
+    if (sets.length === 0) return existing;
+    sets.push('updated_at = ?');
+    params.push(new Date().toISOString());
+    params.push(teamRunId);
+    const whereTenant = tenantId !== undefined ? ' AND tenant_id = ?' : '';
+    if (tenantId !== undefined) params.push(tenantId);
+    this.db
+      .prepare(`UPDATE agent_team_runs SET ${sets.join(', ')} WHERE team_run_id = ?${whereTenant}`)
+      .run(...params);
+    return this.getTeamRun(teamRunId, tenantId);
+  }
+
+  public getTeamRun(teamRunId: string, tenantId?: string): AgentTeamRunRecord | null {
+    const row =
+      tenantId !== undefined
+        ? (this.db
+            .prepare('SELECT * FROM agent_team_runs WHERE team_run_id = ? AND tenant_id = ?')
+            .get(teamRunId, tenantId) as Record<string, unknown> | undefined)
+        : (this.db
+            .prepare('SELECT * FROM agent_team_runs WHERE team_run_id = ?')
+            .get(teamRunId) as Record<string, unknown> | undefined);
+    return row ? this.mapTeamRunRow(row) : null;
+  }
+
+  public listTeamRuns(
+    filter: { mode?: TeamRunMode; tenantId?: string; limit?: number } = {},
+  ): AgentTeamRunRecord[] {
+    const conditions: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.mode) {
+      conditions.push('mode = ?');
+      params.push(filter.mode);
+    }
+    if (filter.tenantId !== undefined) {
+      conditions.push('tenant_id = ?');
+      params.push(filter.tenantId);
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    params.push(Math.max(1, Math.min(100, Math.round(filter.limit ?? 40))));
+    const rows = this.db
+      .prepare(`SELECT * FROM agent_team_runs ${where} ORDER BY created_at DESC LIMIT ?`)
+      .all(...params) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapTeamRunRow(r));
+  }
+
+  // ---- Chat Messages & Threads ----
+
+  public appendChatMessage(input: {
+    threadId: string;
+    title?: string | null;
+    targetKind: ChatTargetKind;
+    targetId: string;
+    senderRole: ChatSenderRole;
+    senderLabel?: string | null;
+    content: string;
+    metadata?: Record<string, unknown>;
+    tenantId?: string | null;
+  }): AgentChatMessageRecord {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare(
+        `INSERT INTO agent_chat_messages (
+          thread_id, title, target_kind, target_id, sender_role, sender_label,
+          content, metadata_json, tenant_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.threadId.trim(),
+        input.title ? redactSensitiveText(input.title.trim()).slice(0, 120) : null,
+        input.targetKind,
+        input.targetId.trim(),
+        input.senderRole,
+        input.senderLabel ? redactSensitiveText(input.senderLabel.trim()).slice(0, 80) : null,
+        redactSensitiveText(input.content).slice(0, 24_000),
+        redactSensitiveJson(JSON.stringify(input.metadata ?? {})),
+        input.tenantId ?? null,
+        now,
+      );
+    const id = Number(res.lastInsertRowid);
+    const row = this.db
+      .prepare('SELECT * FROM agent_chat_messages WHERE id = ?')
+      .get(id) as Record<string, unknown>;
+    return this.mapChatRow(row);
+  }
+
+  public listChatMessages(
+    threadId: string,
+    options: { tenantId?: string; limit?: number } = {},
+  ): AgentChatMessageRecord[] {
+    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 100)));
+    const rows =
+      options.tenantId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT * FROM agent_chat_messages
+               WHERE thread_id = ? AND tenant_id = ?
+               ORDER BY id ASC LIMIT ?`,
+            )
+            .all(threadId, options.tenantId, limit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              `SELECT * FROM agent_chat_messages
+               WHERE thread_id = ?
+               ORDER BY id ASC LIMIT ?`,
+            )
+            .all(threadId, limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapChatRow(r));
+  }
+
+  public listChatThreads(tenantId?: string, limit = 50): AgentChatThreadSummary[] {
+    const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
+    const rows =
+      tenantId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT
+                 thread_id,
+                 MAX(COALESCE(title, '')) AS title,
+                 MAX(target_kind) AS target_kind,
+                 MAX(target_id) AS target_id,
+                 COUNT(*) AS cnt,
+                 MAX(id) AS last_id,
+                 MAX(created_at) AS last_at
+               FROM agent_chat_messages
+               WHERE tenant_id = ?
+               GROUP BY thread_id
+               ORDER BY last_id DESC
+               LIMIT ?`,
+            )
+            .all(tenantId, safeLimit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              `SELECT
+                 thread_id,
+                 MAX(COALESCE(title, '')) AS title,
+                 MAX(target_kind) AS target_kind,
+                 MAX(target_id) AS target_id,
+                 COUNT(*) AS cnt,
+                 MAX(id) AS last_id,
+                 MAX(created_at) AS last_at
+               FROM agent_chat_messages
+               GROUP BY thread_id
+               ORDER BY last_id DESC
+               LIMIT ?`,
+            )
+            .all(safeLimit) as Array<Record<string, unknown>>);
+
+    return rows.map((r) => {
+      const lastId = Number(r['last_id']);
+      const lastMsg = this.db
+        .prepare('SELECT content, target_kind, target_id FROM agent_chat_messages WHERE id = ?')
+        .get(lastId) as { content?: string; target_kind?: string; target_id?: string } | undefined;
+      const preview = String(lastMsg?.content ?? '').slice(0, 120);
+      const rawTitle = String(r['title'] ?? '').trim();
+      const tk = String(lastMsg?.target_kind ?? r['target_kind'] ?? 'agent');
+      return {
+        threadId: String(r['thread_id']),
+        title: rawTitle || preview.slice(0, 48) || String(r['thread_id']),
+        targetKind: (tk === 'team' ? 'team' : tk === 'arena' ? 'arena' : 'agent') as ChatTargetKind,
+        targetId: String(lastMsg?.target_id ?? r['target_id'] ?? ''),
+        messageCount: Number(r['cnt'] ?? 0),
+        lastMessagePreview: preview,
+        lastActivityAt: String(r['last_at'] ?? ''),
+      };
+    });
+  }
+
+  public deleteChatThread(threadId: string, tenantId?: string): boolean {
+    const res =
+      tenantId !== undefined
+        ? this.db
+            .prepare('DELETE FROM agent_chat_messages WHERE thread_id = ? AND tenant_id = ?')
+            .run(threadId, tenantId)
+        : this.db.prepare('DELETE FROM agent_chat_messages WHERE thread_id = ?').run(threadId);
+    return Number(res.changes ?? 0) > 0;
+  }
+}

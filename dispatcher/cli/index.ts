@@ -1795,6 +1795,127 @@ async function main(): Promise<void> {
       case 'workflows':
         await cmdWorkflow(dispatcher, parsed.positionals, parsed.flags, asJson);
         break;
+      case 'schedule':
+      case 'schedules': {
+        const sub = parsed.positionals[0] ?? 'list';
+        if (sub === 'list') {
+          const schedules = dispatcher.listSchedules();
+          if (asJson) {
+            console.log(JSON.stringify({ schedules }, null, 2));
+          } else if (schedules.length === 0) {
+            console.log('No resident or scheduled agents configured.');
+          } else {
+            for (const s of schedules) {
+              const state = s.circuitState === 'open' ? 'circuit_open' : s.enabled ? 'enabled' : 'paused';
+              const trig = s.triggerKind === 'cron' ? `cron:${s.cronExpr}` : s.triggerKind === 'interval' ? `every:${s.intervalSeconds}s` : `event:${s.eventType}`;
+              console.log(`${s.scheduleId}  [${state}]  ${s.name}  (${s.targetKind}:${s.targetId})  ${trig}  next=${s.nextRunAt ?? '-'}`);
+            }
+          }
+        } else if (sub === 'create') {
+          const name = strFlag(parsed.flags, 'name') ?? parsed.positionals[1];
+          const targetKind = (strFlag(parsed.flags, 'target-kind') === 'workflow' ? 'workflow' : 'agent') as 'agent' | 'workflow';
+          const targetId = strFlag(parsed.flags, 'target') ?? strFlag(parsed.flags, 'target-id');
+          if (!name || !targetId) {
+            throw new Error('Usage: kdk schedule create --name <name> --target <role|agent|workflow> [--target-kind agent|workflow] [--cron "0 9 * * *" | --interval 900 | --event <type>] [--preflight <tool>] [--prompt <text>]');
+          }
+          const cronExpr = strFlag(parsed.flags, 'cron');
+          const intervalStr = strFlag(parsed.flags, 'interval');
+          const eventType = strFlag(parsed.flags, 'event');
+          const triggerKind = eventType ? 'event' : intervalStr ? 'interval' : 'cron';
+          const created = dispatcher.createSchedule({
+            name,
+            targetKind,
+            targetId,
+            triggerKind,
+            cronExpr: triggerKind === 'cron' ? (cronExpr ?? '0 9 * * *') : null,
+            intervalSeconds: triggerKind === 'interval' ? Number(intervalStr) : null,
+            eventType: triggerKind === 'event' ? eventType : null,
+            timezone: strFlag(parsed.flags, 'tz') ?? 'UTC',
+            preflightTool: strFlag(parsed.flags, 'preflight') ?? null,
+            memoryNamespace: strFlag(parsed.flags, 'memory-ns') ?? null,
+            taskPrompt: strFlag(parsed.flags, 'prompt') ?? null,
+          });
+          console.log(JSON.stringify({ schedule: created }, null, 2));
+        } else if (sub === 'enable' || sub === 'disable') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error(`Usage: kdk schedule ${sub} <schedule_id>`);
+          const updated = dispatcher.updateSchedule(id, { enabled: sub === 'enable' });
+          if (!updated) throw new Error(`Schedule not found: ${id}`);
+          console.log(JSON.stringify({ schedule: updated }, null, 2));
+        } else if (sub === 'reset-circuit') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('Usage: kdk schedule reset-circuit <schedule_id>');
+          const updated = dispatcher.resetScheduleCircuit(id);
+          if (!updated) throw new Error(`Schedule not found: ${id}`);
+          console.log(JSON.stringify({ schedule: updated }, null, 2));
+        } else if (sub === 'trigger') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('Usage: kdk schedule trigger <schedule_id> [--skip-preflight]');
+          const run = await dispatcher.triggerScheduleNow(id, {
+            reason: 'manual',
+            skipPreflight: boolFlag(parsed.flags, 'skip-preflight'),
+          });
+          console.log(JSON.stringify({ run }, null, 2));
+        } else if (sub === 'runs') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('Usage: kdk schedule runs <schedule_id>');
+          const runs = dispatcher.listScheduleRuns(id, { limit: Number(strFlag(parsed.flags, 'limit') ?? 30) });
+          console.log(JSON.stringify({ scheduleId: id, runs }, null, 2));
+        } else if (sub === 'delete') {
+          const id = parsed.positionals[1];
+          if (!id) throw new Error('Usage: kdk schedule delete <schedule_id>');
+          const ok = dispatcher.deleteSchedule(id);
+          if (!ok) throw new Error(`Schedule not found: ${id}`);
+          console.log(JSON.stringify({ deleted: true, scheduleId: id }, null, 2));
+        } else {
+          throw new Error(`Unknown schedule subcommand '${sub}'. Use: list | create | enable | disable | trigger | runs | reset-circuit | delete`);
+        }
+        break;
+      }
+      case 'memory': {
+        const sub = parsed.positionals[0] ?? 'list';
+        if (sub === 'list') {
+          const ns = parsed.positionals[1];
+          if (!ns) {
+            console.log(JSON.stringify({ namespaces: dispatcher.listAgentMemoryNamespaces() }, null, 2));
+          } else {
+            console.log(JSON.stringify({ namespace: ns, entries: dispatcher.listAgentMemoryEntries(ns) }, null, 2));
+          }
+        } else if (sub === 'get') {
+          const ns = parsed.positionals[1];
+          const key = parsed.positionals[2];
+          if (!ns || !key) throw new Error('Usage: kdk memory get <namespace> <key>');
+          const entry = dispatcher.getAgentMemoryEntry(ns, key);
+          if (!entry) throw new Error(`Memory entry not found: ${ns}/${key}`);
+          console.log(JSON.stringify({ entry }, null, 2));
+        } else if (sub === 'set') {
+          const ns = parsed.positionals[1];
+          const key = parsed.positionals[2];
+          const rawVal = parsed.positionals[3];
+          if (!ns || !key || rawVal === undefined) {
+            throw new Error('Usage: kdk memory set <namespace> <key> <value_or_json> [--kind cursor|episodic|semantic]');
+          }
+          let val: unknown = rawVal;
+          try {
+            val = JSON.parse(rawVal);
+          } catch {
+            // keep string
+          }
+          const kindRaw = strFlag(parsed.flags, 'kind') ?? 'episodic';
+          const kind = kindRaw === 'cursor' ? 'cursor' : kindRaw === 'semantic' ? 'semantic' : 'episodic';
+          const entry = dispatcher.putAgentMemoryEntry({ namespace: ns, entryKey: key, kind, value: val });
+          console.log(JSON.stringify({ entry }, null, 2));
+        } else if (sub === 'delete') {
+          const ns = parsed.positionals[1];
+          const key = parsed.positionals[2];
+          if (!ns || !key) throw new Error('Usage: kdk memory delete <namespace> <key>');
+          const ok = dispatcher.deleteAgentMemoryEntry(ns, key);
+          console.log(JSON.stringify({ deleted: ok, namespace: ns, key }, null, 2));
+        } else {
+          throw new Error(`Unknown memory subcommand '${sub}'. Use: list | get | set | delete`);
+        }
+        break;
+      }
       case 'hygiene': {
         const dryRun = boolFlag(parsed.flags, 'dry-run');
         const maxAgeMin = strFlag(parsed.flags, 'max-age-minutes');

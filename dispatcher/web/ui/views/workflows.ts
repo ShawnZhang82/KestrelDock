@@ -50,6 +50,7 @@ export function renderWorkflowsClientScript(): string {
       runEvents: [],
       runArtifacts: [],
       approvalContexts: {},
+      runCollaboration: null,
       approvalFormByStage: {},
       artifactLineage: null,
       allowBreakingPublish: false,
@@ -604,14 +605,16 @@ export function renderWorkflowsClientScript(): string {
       wfState.artifactLineage = null;
       wfState.approvalContexts = {};
       try {
-        const [runRes, evRes, artRes] = await Promise.all([
+        const [runRes, evRes, artRes, collabRes] = await Promise.all([
           kdkFetch('/api/workflow-runs/' + encodeURIComponent(runId)),
           kdkFetch('/api/workflow-runs/' + encodeURIComponent(runId) + '/events?limit=100').catch(() => ({ events: [] })),
           kdkFetch('/api/workflow-runs/' + encodeURIComponent(runId) + '/artifacts').catch(() => ({ artifacts: [] })),
+          kdkFetch('/api/workflow-runs/' + encodeURIComponent(runId) + '/collaboration').catch(() => null),
         ]);
         wfState.selectedRun = runRes.run;
         wfState.runEvents = (evRes && evRes.events) || [];
         wfState.runArtifacts = (artRes && artRes.artifacts) || [];
+        wfState.runCollaboration = collabRes;
         const stages = Array.isArray(wfState.selectedRun && wfState.selectedRun.stages)
           ? wfState.selectedRun.stages
           : Object.values((wfState.selectedRun && wfState.selectedRun.stages) || {});
@@ -1704,6 +1707,41 @@ export function renderWorkflowsClientScript(): string {
           }
           if (wfState.artifactLineage) {
             right.appendChild(kdkEl('pre', { class: 'session-transcript' }, JSON.stringify(wfState.artifactLineage, null, 2)));
+          }
+          const collab = wfState.runCollaboration;
+          if (collab && (
+            (collab.blackboard && collab.blackboard.version > 0) ||
+            (Array.isArray(collab.competitions) && collab.competitions.length > 0) ||
+            (Array.isArray(collab.delegations) && collab.delegations.length > 0)
+          )) {
+            const collabCard = kdkEl('div', { class: 'wf-stage-card', style: 'margin-top:10px;' },
+              kdkEl('div', { class: 'cp-card-title' },
+                kdkEl('span', {}, zh ? '多 Agent 协作、竞争与共享黑板 (P36/P37)' : 'Multi-Agent Collaboration, Competition & Blackboard (P36/P37)'),
+                collab.blackboard ? kdkEl('span', { class: 'badge accent' }, 'Blackboard v' + collab.blackboard.version) : null,
+              ),
+            );
+            if (collab.blackboard && collab.blackboard.version > 0) {
+              collabCard.appendChild(kdkEl('div', { class: 'run-id', style: 'margin-bottom:4px;' }, (zh ? '共享黑板状态 (CAS)：' : 'Shared Blackboard (CAS):')));
+              collabCard.appendChild(kdkEl('pre', { class: 'session-transcript', style: 'max-height:180px;' }, JSON.stringify(collab.blackboard.data || {}, null, 2)));
+            }
+            if (Array.isArray(collab.competitions) && collab.competitions.length > 0) {
+              collabCard.appendChild(kdkEl('div', { class: 'run-id', style: 'margin:6px 0 4px;' }, (zh ? '竞争赛马结果：' : 'Competition Tournaments:')));
+              for (const comp of collab.competitions) {
+                collabCard.appendChild(kdkEl('div', { style: 'font-size:12px;margin-bottom:4px;' },
+                  (comp.stageId || '') + ' (' + (comp.strategy || '') + ') -> winner: ' + (comp.winnerCandidateId || 'none')
+                  + (comp.judgeRationale ? ' — ' + String(comp.judgeRationale).slice(0, 140) : ''),
+                ));
+              }
+            }
+            if (Array.isArray(collab.delegations) && collab.delegations.length > 0) {
+              collabCard.appendChild(kdkEl('div', { class: 'run-id', style: 'margin:6px 0 4px;' }, (zh ? '动态委派子任务树：' : 'Delegated Subtasks:')));
+              for (const del of collab.delegations) {
+                collabCard.appendChild(kdkEl('div', { style: 'font-size:12px;margin-bottom:3px;' },
+                  (del.parentRunId || '') + ' -> ' + (del.runId || '') + ' [' + (del.role || '') + ' · ' + (del.status || '') + ']',
+                ));
+              }
+            }
+            right.appendChild(collabCard);
           }
         }
         grid.appendChild(right);

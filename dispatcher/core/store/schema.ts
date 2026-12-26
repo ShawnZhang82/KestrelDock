@@ -416,6 +416,145 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         ON sessions(archived, pinned DESC, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_sessions_tenant
         ON sessions(tenant_id, updated_at DESC);
+
+      -- P35: Resident & Scheduled Agents + Persistent Agent Memory
+      CREATE TABLE IF NOT EXISTS agent_schedules (
+        schedule_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        target_kind TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        target_version TEXT NULL,
+        task_prompt TEXT NULL,
+        inputs_json TEXT NOT NULL DEFAULT '{}',
+        trigger_kind TEXT NOT NULL,
+        cron_expr TEXT NULL,
+        interval_seconds INTEGER NULL,
+        event_type TEXT NULL,
+        timezone TEXT NOT NULL DEFAULT 'UTC',
+        preflight_tool TEXT NULL,
+        preflight_args_json TEXT NOT NULL DEFAULT '{}',
+        memory_namespace TEXT NOT NULL,
+        overlap_policy TEXT NOT NULL DEFAULT 'skip',
+        misfire_policy TEXT NOT NULL DEFAULT 'skip_stale',
+        max_daily_runs INTEGER NOT NULL DEFAULT 24,
+        daily_token_budget INTEGER NULL,
+        max_consecutive_failures INTEGER NOT NULL DEFAULT 3,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        circuit_state TEXT NOT NULL DEFAULT 'closed',
+        circuit_opened_at TEXT NULL,
+        last_run_at TEXT NULL,
+        next_run_at TEXT NULL,
+        last_run_id TEXT NULL,
+        last_status TEXT NULL,
+        last_preflight_skipped_at TEXT NULL,
+        tenant_id TEXT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_schedules_due
+        ON agent_schedules(enabled, circuit_state, next_run_at);
+      CREATE INDEX IF NOT EXISTS idx_agent_schedules_tenant
+        ON agent_schedules(tenant_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_schedules_event
+        ON agent_schedules(enabled, trigger_kind, event_type);
+
+      CREATE TABLE IF NOT EXISTS agent_schedule_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_seq_id TEXT NOT NULL UNIQUE,
+        schedule_id TEXT NOT NULL,
+        trigger_reason TEXT NOT NULL,
+        status TEXT NOT NULL,
+        preflight_result_json TEXT NULL,
+        dispatched_run_id TEXT NULL,
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NULL,
+        tenant_id TEXT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_schedule_runs_sched
+        ON agent_schedule_runs(schedule_id, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agent_memory_entries (
+        namespace TEXT NOT NULL,
+        entry_key TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'episodic',
+        value_json TEXT NOT NULL,
+        summary TEXT NULL,
+        tenant_id TEXT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NULL,
+        PRIMARY KEY (namespace, entry_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_memory_ns
+        ON agent_memory_entries(namespace, kind, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_memory_tenant
+        ON agent_memory_entries(tenant_id, namespace);
+
+      -- P38: Agent Teams (Workgroups), Multi-Team Arena Runs & Command Center Chat Threads
+      CREATE TABLE IF NOT EXISTS agent_teams (
+        team_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NULL,
+        coordination_mode TEXT NOT NULL DEFAULT 'collaborative',
+        lead_agent_id TEXT NULL,
+        lead_role_id TEXT NULL,
+        members_json TEXT NOT NULL DEFAULT '[]',
+        shared_instructions TEXT NULL,
+        tenant_id TEXT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_teams_tenant
+        ON agent_teams(tenant_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agent_team_runs (
+        team_run_id TEXT PRIMARY KEY,
+        mode TEXT NOT NULL DEFAULT 'single_team',
+        thread_id TEXT NULL,
+        prompt TEXT NOT NULL,
+        team_ids_json TEXT NOT NULL DEFAULT '[]',
+        judge_agent_id TEXT NULL,
+        judge_role_id TEXT NULL,
+        rubric_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'running',
+        results_json TEXT NOT NULL DEFAULT '{}',
+        judge_verdict_json TEXT NULL,
+        human_winner_team_id TEXT NULL,
+        human_winner_note TEXT NULL,
+        tenant_id TEXT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_team_runs_tenant
+        ON agent_team_runs(tenant_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agent_chat_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id TEXT NOT NULL,
+        title TEXT NULL,
+        target_kind TEXT NOT NULL DEFAULT 'agent',
+        target_id TEXT NOT NULL,
+        sender_role TEXT NOT NULL,
+        sender_label TEXT NULL,
+        content TEXT NOT NULL,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        tenant_id TEXT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_agent_chat_thread
+        ON agent_chat_messages(thread_id, id ASC);
+      CREATE INDEX IF NOT EXISTS idx_agent_chat_tenant
+        ON agent_chat_messages(tenant_id, id DESC);
     `);
 
     // Safe forward-compatible migration for existing normalized event state rows.
@@ -497,6 +636,12 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     }
     db.exec(`CREATE INDEX IF NOT EXISTS idx_agent_workflows_tenant_created
       ON agent_workflows(tenant_id, created_at DESC, workflow_id DESC)`);
+
+    // P37.1: Forward-compatible migration for workflow Shared Blackboard (CAS optimistic locking)
+    const wfRunCols = db.prepare('PRAGMA table_info(workflow_runs)').all() as unknown as Array<{ name: string }>;
+    if (!wfRunCols.some((column) => column.name === 'blackboard_json')) {
+      db.exec('ALTER TABLE workflow_runs ADD COLUMN blackboard_json TEXT');
+    }
 
     // Backfill contexts from the previous schema only when their scope is unique.
     // Older batch dispatches could share one correlation across siblings; keep those

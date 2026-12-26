@@ -4,7 +4,12 @@ import path from 'node:path';
 import { GenericAgentAdapter } from '../../adapters/generic-agent.js';
 import { PiWorkerAdapter } from '../../adapters/pi-worker.js';
 import { runDeterministicTool } from '../../adapters/tool-worker.js';
-import { narrowRoleMcpTools, type AgentRegistry } from '../agent-registry.js';
+import {
+  buildAgentProfileOverlayText,
+  narrowRoleMcpTools,
+  type AgentDefinition,
+  type AgentRegistry,
+} from '../agent-registry.js';
 import {
   AgentRoutingRequirementsSchema,
   type AgentRoutePlan,
@@ -182,6 +187,14 @@ export interface DispatchRuntimeOptions {
   inheritedCapabilityRequirements?: NodeCapabilityRequirementSetV1;
   /** Optional explicit session ID (e.g. from dispatchInSession) to attach the task directly. */
   sessionId?: string;
+  /** P37.1: Trusted workflow Shared Blackboard binding (never read from untrusted inputs). */
+  blackboardContext?: {
+    workflowRunId: string;
+    stageId?: string | null;
+    writeNamespaces?: readonly string[];
+  };
+  /** P37.2: Trusted opt-in flag enabling runtime P14.3-gated delegate_subtask tool. */
+  allowRuntimeDelegation?: boolean;
 }
 
 const MAX_REMOTE_BATCH_NODE_FANOUT = 8;
@@ -459,6 +472,7 @@ export interface TaskExecutionEngineDeps {
   retryTimers: Map<string, NodeJS.Timeout>;
   isClosed: () => boolean;
   assembleTaskContext: ExecutionFabricService['assembleTaskContext'];
+  delegateChildTask?: ExecutionFabricService['delegateChildTask'];
   planAgentRoute: AgentOperationsService['planAgentRoute'];
   queryNodeCapabilitySnapshot: ObservabilityService['queryNodeCapabilitySnapshot'];
 }
@@ -485,6 +499,7 @@ export class TaskExecutionEngine {
   private readonly retryTimers: Map<string, NodeJS.Timeout>;
   private readonly isClosed: () => boolean;
   private readonly assembleTaskContextFn: TaskExecutionEngineDeps['assembleTaskContext'];
+  private readonly delegateChildTaskFn?: TaskExecutionEngineDeps['delegateChildTask'];
   private readonly planAgentRouteFn: TaskExecutionEngineDeps['planAgentRoute'];
   private readonly queryNodeCapabilitySnapshotFn: TaskExecutionEngineDeps['queryNodeCapabilitySnapshot'];
 
@@ -510,6 +525,7 @@ export class TaskExecutionEngine {
     this.retryTimers = deps.retryTimers;
     this.isClosed = deps.isClosed;
     this.assembleTaskContextFn = deps.assembleTaskContext;
+    this.delegateChildTaskFn = deps.delegateChildTask;
     this.planAgentRouteFn = deps.planAgentRoute;
     this.queryNodeCapabilitySnapshotFn = deps.queryNodeCapabilitySnapshot;
   }
@@ -712,6 +728,8 @@ export class TaskExecutionEngine {
     role: RoleDefinition | undefined,
     dispatchOpts?: DispatchRuntimeOptions,
     plannedWorker?: SelectedRoleWorker,
+    selectedAgent?: AgentDefinition,
+    auditContext?: Partial<TaskAuditContext>,
   ): { remotePayload: Record<string, unknown> } {
     const node = this.nodeFederation.getNode(nodeId);
     if (!node) {
@@ -744,6 +762,56 @@ export class TaskExecutionEngine {
     delete remotePayload['agent_id'];
     delete remotePayload['agent_version'];
     delete remotePayload['agent_requirements'];
+
+    // P39: Propagate Hub-side Agent Soul overlay, persistent memory, and extra shared skills
+    // to remote federated worker nodes in a bounded, tighten-only context block inside `task`.
+    // The remote worker still enforces its own canonical Role tools, sandbox, and data_policy.
+    if (selectedAgent && typeof remotePayload['task'] === 'string' && remotePayload['task'].trim()) {
+      const overlaySections: string[] = [];
+      const memEntries = selectedAgent.memory_namespace
+        ? this.stateStore.listAgentMemoryEntries(selectedAgent.memory_namespace, {
+            tenantId: auditContext?.tenantId ?? undefined,
+            limit: 12,
+          })
+        : [];
+      const profileBlock = buildAgentProfileOverlayText(selectedAgent, memEntries);
+      if (profileBlock) {
+        overlaySections.push(profileBlock);
+      }
+      if (role && selectedAgent.skills && selectedAgent.skills.length > 0) {
+        try {
+          const baseSkillCount = role.skillContents.length;
+          const mergedSkills = this.getRegistry().resolveSkillsForRole(role, selectedAgent.skills);
+          const extraSkills = mergedSkills.slice(baseSkillCount);
+          if (extraSkills.length > 0) {
+            const skillLines: string[] = ['### Agent-Scoped Shared Skills'];
+            let budget = 0;
+            for (const sk of extraSkills) {
+              const header = `#### Skill: ${sk.name ?? sk.id ?? 'skill'}`;
+              const chunk = `${header}\n${sk.content.trim()}`;
+              if (budget + chunk.length > 6000) {
+                const remaining = Math.max(0, 6000 - budget);
+                if (remaining > 120) {
+                  skillLines.push(`${chunk.slice(0, remaining)}\n...(truncated)`);
+                }
+                break;
+              }
+              skillLines.push(chunk);
+              budget += chunk.length;
+            }
+            if (skillLines.length > 1) {
+              overlaySections.push(skillLines.join('\n\n'));
+            }
+          }
+        } catch {
+          // Best-effort: skill compatibility is already enforced fail-closed at Agent registration.
+        }
+      }
+      if (overlaySections.length > 0) {
+        remotePayload['task'] =
+          `${overlaySections.join('\n\n')}\n\n---\n\n### User Request\n${remotePayload['task']}`;
+      }
+    }
 
     if (plannedWorker) {
       const currentConstraints = remotePayload['constraints'];
@@ -978,6 +1046,12 @@ export class TaskExecutionEngine {
       routeStatus: agentRouteStatus,
     };
 
+    const selectedRouteAgent = selectedAgentId
+      ? (selectedAgentVersion
+          ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)
+          : this.agentRegistry.getAgent(selectedAgentId))
+      : undefined;
+
     // Explicit remote node routing (or automatic routing for remote-bound project)
     if (requestedNode && requestedNode !== 'local' && requestedNode !== 'auto') {
       const maybeRole = this.getRegistry().get(roleName.trim());
@@ -986,6 +1060,9 @@ export class TaskExecutionEngine {
         rawRecord,
         maybeRole,
         dispatchOpts,
+        undefined,
+        selectedRouteAgent,
+        auditContext,
       );
       if (batchRoutingState) {
         recordBatchVirtualLoad(batchRoutingState, requestedNode, maybeRole);
@@ -1002,11 +1079,6 @@ export class TaskExecutionEngine {
     }
 
     const role = this.getRegistry().requireEnabled(roleName.trim());
-    const selectedRouteAgent = selectedAgentId
-      ? (selectedAgentVersion
-          ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)
-          : this.agentRegistry.getAgent(selectedAgentId))
-      : undefined;
     const rawConstraints = rawRecord['constraints'];
     const constraintRecord = rawConstraints && typeof rawConstraints === 'object' && !Array.isArray(rawConstraints)
       ? rawConstraints as Record<string, unknown>
@@ -1191,6 +1263,8 @@ export class TaskExecutionEngine {
             role,
             dispatchOpts,
             decision.selectedWorker,
+            selectedRouteAgent,
+            auditContext,
           );
           if (batchRoutingState) {
             recordBatchVirtualLoad(batchRoutingState, decision.target, role);
@@ -1550,6 +1624,8 @@ export class TaskExecutionEngine {
             backend,
             timeoutMs: validated.effectiveTimeoutSeconds * 1000,
             tenantId: auditContext.tenantId ?? null,
+            ...(dispatchOpts.blackboardContext ? { blackboardContext: dispatchOpts.blackboardContext } : {}),
+            ...(dispatchOpts.allowRuntimeDelegation ? { allowRuntimeDelegation: true } : {}),
             signal,
           });
         },
@@ -1928,10 +2004,25 @@ export class TaskExecutionEngine {
     backend?: InferenceBackend;
     timeoutMs: number;
     tenantId?: string | null;
+    blackboardContext?: DispatchRuntimeOptions['blackboardContext'];
+    allowRuntimeDelegation?: boolean;
     signal: AbortSignal;
   }): Promise<void> {
-    const { runId, role, adapter, resolvedWorker, request, workspacePath, capability, backend, timeoutMs, tenantId, signal } =
-      params;
+    const {
+      runId,
+      role,
+      adapter,
+      resolvedWorker,
+      request,
+      workspacePath,
+      capability,
+      backend,
+      timeoutMs,
+      tenantId,
+      blackboardContext,
+      allowRuntimeDelegation,
+      signal,
+    } = params;
     const effectiveAdapterName = resolvedWorker?.adapterName ?? role.adapter;
     const taskStart = Date.now();
     const existingTask = this.stateStore.getTask(runId);
@@ -2136,12 +2227,139 @@ export class TaskExecutionEngine {
             ? this.agentRegistry.getAgentVersion(request.agent_id, request.agent_version)
             : this.agentRegistry.getAgent(request.agent_id))
         : undefined;
-      const effectiveExecRole = execAgent?.mcp_tools !== undefined
+      let effectiveExecRole = execAgent?.mcp_tools !== undefined
         ? {
             ...role,
             mcp_tools: narrowRoleMcpTools(role.mcp_tools, execAgent.mcp_tools, execAgent.id),
           }
         : role;
+
+      // P39.1: Merge validated Agent-scoped shared skills into effective execution Role
+      if (execAgent?.skills && execAgent.skills.length > 0) {
+        const mergedSkills = this.getRegistry().resolveSkillsForRole(effectiveExecRole, execAgent.skills);
+        effectiveExecRole = {
+          ...effectiveExecRole,
+          skills: Array.from(new Set([...effectiveExecRole.skills, ...execAgent.skills])),
+          skillContents: mergedSkills,
+        };
+      }
+
+      // P36.1: Inject tighten-only Agent cognitive profile & persistent memory into context
+      if (execAgent) {
+        const memEntries = execAgent.memory_namespace
+          ? this.stateStore.listAgentMemoryEntries(execAgent.memory_namespace, {
+              tenantId: taskRecordForSession?.auditContext?.tenantId ?? undefined,
+              limit: 12,
+            })
+          : [];
+        const profileBlock = buildAgentProfileOverlayText(execAgent, memEntries);
+        if (profileBlock) {
+          assembledContextText = assembledContextText
+            ? `${profileBlock}\n\n${assembledContextText}`
+            : profileBlock;
+        }
+      }
+
+      // P37.1: Wire workflow Shared Blackboard CAS hook from trusted DispatchRuntimeOptions
+      const wfRunId = blackboardContext?.workflowRunId?.trim() || null;
+      const wfStageId = blackboardContext?.stageId?.trim() || null;
+      const wfBlackboardNamespaces = blackboardContext?.writeNamespaces;
+      const tenantIdForHooks = taskRecordForSession?.auditContext?.tenantId ?? undefined;
+
+      const blackboardHook = wfRunId
+        ? {
+            read: () => {
+              const wfRun = this.stateStore.getWorkflowRun(wfRunId);
+              if (!wfRun || (tenantIdForHooks !== undefined && wfRun.tenantId !== tenantIdForHooks)) return null;
+              return wfRun.blackboard ?? null;
+            },
+            patch: (expectedVersion: number, entries: Record<string, unknown>) => {
+              const res = this.stateStore.patchWorkflowBlackboard(wfRunId, {
+                expectedVersion,
+                entries,
+                writerStageId: wfStageId,
+                allowedNamespaces: wfBlackboardNamespaces,
+                tenantId: tenantIdForHooks,
+              });
+              if (res.ok && res.blackboard) {
+                const wfRun = this.stateStore.getWorkflowRun(wfRunId);
+                if (wfRun && (tenantIdForHooks === undefined || wfRun.tenantId === tenantIdForHooks)) {
+                  this.stateStore.appendWorkflowRunEvent(
+                    wfRunId,
+                    wfRun.workflowId,
+                    'workflow_blackboard_patched',
+                    {
+                      stageId: wfStageId,
+                      version: res.blackboard.version,
+                      keys: Object.keys(entries),
+                    },
+                  );
+                }
+              }
+              return res;
+            },
+          }
+        : undefined;
+
+      // P37.2: Wire bounded runtime Supervisor delegation gated by P14.3 evaluateDelegation()
+      const enableDelegation =
+        Boolean(this.delegateChildTaskFn && taskRecordForSession?.taskContract) &&
+        allowRuntimeDelegation === true;
+      const delegationHook = enableDelegation
+        ? {
+            delegateSubtask: async (input: {
+              role?: string;
+              targetAgentId?: string;
+              task: string;
+              inputs?: Record<string, unknown>;
+              waitSeconds?: number;
+            }) => {
+              try {
+                const delRes = await this.delegateChildTaskFn!(
+                  runId,
+                  {
+                    role: input.role,
+                    targetAgentId: input.targetAgentId,
+                    task: input.task,
+                    inputs: input.inputs as DispatchRequest['inputs'],
+                    delegationAuthorized: true,
+                    policy: { maxDepth: 2, maxTotalChildren: 6 },
+                    wait_seconds: Math.max(1, Math.min(120, input.waitSeconds ?? 30)),
+                  },
+                  {
+                    auditContext: taskRecordForSession?.auditContext ?? undefined,
+                  },
+                );
+                if (delRes.decision !== 'approved' || !delRes.child_task) {
+                  return {
+                    ok: false,
+                    decision: delRes.decision,
+                    errorCode: delRes.issues[0]?.code ?? 'delegation_denied',
+                    errorMessage:
+                      (delRes.escalation_reason ??
+                        delRes.issues.map((i) => i.message).join('; ')) ||
+                      `Delegation ${delRes.decision}`,
+                  };
+                }
+                return {
+                  ok: delRes.child_task.status === 'succeeded',
+                  decision: delRes.decision,
+                  runId: delRes.child_task.run_id,
+                  status: delRes.child_task.status,
+                  summary: delRes.child_task.summary,
+                  result: delRes.child_task.result,
+                };
+              } catch (err) {
+                return {
+                  ok: false,
+                  decision: 'denied' as const,
+                  errorCode: 'delegation_error',
+                  errorMessage: err instanceof Error ? err.message : String(err),
+                };
+              }
+            },
+          }
+        : undefined;
 
       const execCtx: WorkerExecutionContext = {
         runId,
@@ -2167,6 +2385,8 @@ export class TaskExecutionEngine {
         agentRuntimeSession,
         ...(assembledContextText ? { assembledContextText } : {}),
         ...(resolvedWorker ? { resolvedWorker } : {}),
+        ...(blackboardHook ? { blackboard: blackboardHook } : {}),
+        ...(delegationHook ? { delegation: delegationHook } : {}),
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {

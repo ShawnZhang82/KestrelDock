@@ -1096,6 +1096,48 @@ export interface LoopbackModelProxyHook {
   close(): Promise<void>;
 }
 
+export interface BlackboardRuntimeHook {
+  read(): {
+    version: number;
+    data: Record<string, unknown>;
+    updatedAt: string;
+    lastWriterStageId?: string | null;
+  } | null;
+  patch(
+    expectedVersion: number,
+    entries: Record<string, unknown>,
+  ): {
+    ok: boolean;
+    code?: string;
+    message?: string;
+    blackboard?: {
+      version: number;
+      data: Record<string, unknown>;
+      updatedAt: string;
+      lastWriterStageId?: string | null;
+    };
+  };
+}
+
+export interface DelegationRuntimeHook {
+  delegateSubtask(input: {
+    role?: string;
+    targetAgentId?: string;
+    task: string;
+    inputs?: Record<string, unknown>;
+    waitSeconds?: number;
+  }): Promise<{
+    ok: boolean;
+    decision: 'approved' | 'escalated' | 'denied';
+    runId?: string;
+    status?: string;
+    summary?: string | null;
+    result?: Record<string, unknown> | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }>;
+}
+
 export interface WorkerExecutionContext {
   runId: string;
   role: RoleDefinition;
@@ -1125,6 +1167,10 @@ export interface WorkerExecutionContext {
   assembledContextText?: string;
   /** P20: Pre-queue resolved worker & network policy binding for this run. */
   resolvedWorker?: ResolvedWorkerSelection;
+  /** P37.1: Optional Workflow Shared Blackboard CAS hook for parallel stage collaboration. */
+  blackboard?: BlackboardRuntimeHook;
+  /** P37.2: Optional bounded Supervisor delegation hook gated by P14.3 evaluateDelegation(). */
+  delegation?: DelegationRuntimeHook;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;

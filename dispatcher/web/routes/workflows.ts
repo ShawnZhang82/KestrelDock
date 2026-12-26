@@ -673,6 +673,66 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
     return true;
   }
 
+  const wfRunBlackboardMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/blackboard$/);
+  if (wfRunBlackboardMatch?.[1]) {
+    const runId = safeDecodePathSegment(wfRunBlackboardMatch[1]);
+    const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+    if (method === 'GET') {
+      const blackboard = dispatcher.getWorkflowRunBlackboard(runId, tenantId);
+      if (!blackboard) {
+        sendJson(res, 404, { error: { code: 'workflow_run_not_found', message: `Workflow run not found: ${runId}` } });
+      } else {
+        sendJson(res, 200, { runId, blackboard });
+      }
+      return true;
+    }
+    if (method === 'PATCH') {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      const expectedVersion = Number(body['expected_version'] ?? body['expectedVersion']);
+      const entries =
+        body['entries'] && typeof body['entries'] === 'object' && !Array.isArray(body['entries'])
+          ? (body['entries'] as Record<string, unknown>)
+          : null;
+      if (!entries) {
+        sendJson(res, 400, { error: { code: 'invalid_patch', message: 'entries object is required' } });
+        return true;
+      }
+      const patchRes = dispatcher.patchWorkflowRunBlackboard(runId, {
+        expectedVersion,
+        entries,
+        writerStageId: typeof body['writer_stage_id'] === 'string' ? body['writer_stage_id'] : 'web_api',
+        tenantId,
+      });
+      if (!patchRes.ok) {
+        const status =
+          patchRes.code === 'not_found'
+            ? 404
+            : patchRes.code === 'cas_conflict'
+              ? 409
+              : patchRes.code === 'namespace_forbidden'
+                ? 403
+                : 400;
+        sendJson(res, status, { error: { code: patchRes.code ?? 'patch_failed', message: patchRes.message }, blackboard: patchRes.blackboard });
+      } else {
+        sendJson(res, 200, { runId, blackboard: patchRes.blackboard });
+      }
+      return true;
+    }
+  }
+
+  const wfRunCollabMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/collaboration$/);
+  if (method === 'GET' && wfRunCollabMatch?.[1]) {
+    const runId = safeDecodePathSegment(wfRunCollabMatch[1]);
+    const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+    const collaboration = dispatcher.getWorkflowRunCollaboration(runId, tenantId);
+    if (!collaboration) {
+      sendJson(res, 404, { error: { code: 'workflow_run_not_found', message: `Workflow run not found: ${runId}` } });
+    } else {
+      sendJson(res, 200, collaboration);
+    }
+    return true;
+  }
+
   const wfStageApprovalCtxMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)\/stages\/([^/]+)\/approval-context$/);
   if (method === 'GET' && wfStageApprovalCtxMatch?.[1] && wfStageApprovalCtxMatch?.[2]) {
     const runId = safeDecodePathSegment(wfStageApprovalCtxMatch[1]);

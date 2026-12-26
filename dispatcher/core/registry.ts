@@ -6,7 +6,9 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import type { RoleDefinition, RoleGroupDefinition, RoleSkillContent, RoleSource, SkillCatalogEntry } from './types.js';
 import {
+  isCanonicalSkillId,
   MAX_ROLE_SKILLS_TOTAL_BYTES,
+  parseSkillMarkdown,
   resolveAndLoadRoleSkill,
   scanSharedSkillsCatalog,
 } from './skills.js';
@@ -674,6 +676,73 @@ export class RoleRegistry {
       optional_mcp_servers: [...entry.optional_mcp_servers],
       tags: [...entry.tags],
     }));
+  }
+
+  /**
+   * P39.1 — Resolves and validates Agent-scoped canonical shared skills against a bound Role.
+   * Enforces canonical IDs (no arbitrary paths), required_tools ⊆ role.tools, and combined 32 KiB budget.
+   */
+  public resolveSkillsForRole(
+    role: RoleDefinition,
+    extraSkillIds: readonly string[],
+  ): RoleSkillContent[] {
+    const merged: RoleSkillContent[] = [...role.skillContents];
+    if (!extraSkillIds || extraSkillIds.length === 0) return merged;
+
+    const seenIds = new Set<string>(
+      merged.map((s) => s.id).filter((id): id is string => typeof id === 'string' && id.length > 0),
+    );
+    const roleToolSet = new Set(role.tools);
+    let totalBytes = merged.reduce((sum, s) => sum + Buffer.byteLength(s.content, 'utf8'), 0);
+    const catalogById = new Map(this.skillsCatalog.map((e) => [e.id, e]));
+
+    for (const rawId of extraSkillIds) {
+      const skillId = String(rawId ?? '').trim();
+      if (!isCanonicalSkillId(skillId)) {
+        throw new Error(
+          `Agent skill '${skillId}' must be a canonical shared skill ID (e.g. "office/word-docs")`,
+        );
+      }
+      const entry = catalogById.get(skillId);
+      if (!entry) {
+        throw new Error(`Agent references unknown shared skill '${skillId}'`);
+      }
+      if (entry.required_tools.length > 0) {
+        const missing = entry.required_tools.filter((t) => !roleToolSet.has(t));
+        if (missing.length > 0) {
+          throw new Error(
+            `Skill '${skillId}' requires tool(s) not granted to role '${role.id}': ${missing.join(', ')}`,
+          );
+        }
+      }
+      if (seenIds.has(skillId)) continue;
+      const parsed = parseSkillMarkdown(fs.readFileSync(entry.path, 'utf8'), {
+        requireFrontmatter: entry.source === 'builtin_shared',
+        expectedId: entry.id,
+        sourceLabel: entry.id,
+      });
+      const contentBytes = Buffer.byteLength(parsed.body, 'utf8');
+      totalBytes += contentBytes;
+      if (totalBytes > MAX_ROLE_SKILLS_TOTAL_BYTES) {
+        throw new Error(
+          `Combined skills for role '${role.id}' exceed max budget (${totalBytes} > ${MAX_ROLE_SKILLS_TOTAL_BYTES} bytes)`,
+        );
+      }
+      seenIds.add(skillId);
+      merged.push({
+        path: entry.path,
+        content: parsed.body,
+        id: entry.id,
+        name: entry.name,
+        version: entry.version,
+        source: entry.source,
+        sha256: entry.sha256,
+        estimated_tokens: entry.estimated_tokens,
+        required_tools: [...entry.required_tools],
+      });
+    }
+
+    return merged;
   }
 
   /**

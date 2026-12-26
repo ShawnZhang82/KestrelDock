@@ -5,6 +5,8 @@ import type {
   PersistedWorkflowRunRecord,
   PersistedWorkflowRunSnapshotRecord,
   PersistedWorkflowVersionRecord,
+  WorkflowBlackboardPatchResult,
+  WorkflowBlackboardStateRecord,
   WorkflowCatalogAuditEventRecord,
   WorkflowDefinitionRecord,
   WorkflowLifecycleStateRecord,
@@ -12,6 +14,7 @@ import type {
   WorkflowRunStatusRecord,
   WorkflowStageExecutionStateRecord,
 } from '../workflow-platform-hook.js';
+import { MAX_WORKFLOW_BLACKBOARD_BYTES } from '../workflow-platform-hook.js';
 
 export class WorkflowRepository {
   private readonly db: DatabaseSync;
@@ -200,6 +203,15 @@ export class WorkflowRepository {
       inputs: JSON.parse(redactSensitiveJson(String(row['inputs_json']))) as Record<string, unknown>,
       snapshot: JSON.parse(redactSensitiveJson(String(row['snapshot_json']))) as PersistedWorkflowRunSnapshotRecord,
       stages: JSON.parse(redactSensitiveJson(String(row['stages_json']))) as Record<string, WorkflowStageExecutionStateRecord>,
+      blackboard:
+        typeof row['blackboard_json'] === 'string' && row['blackboard_json'].trim()
+          ? (JSON.parse(redactSensitiveJson(String(row['blackboard_json']))) as WorkflowBlackboardStateRecord)
+          : {
+              version: 0,
+              data: {},
+              updatedAt: String(row['updated_at'] ?? row['created_at'] ?? new Date().toISOString()),
+              lastWriterStageId: null,
+            },
       outputs:
         typeof row['outputs_json'] === 'string'
           ? (JSON.parse(redactSensitiveJson(row['outputs_json'])) as Record<string, unknown>)
@@ -213,13 +225,19 @@ export class WorkflowRepository {
   }
 
   public createWorkflowRun(record: PersistedWorkflowRunRecord): void {
+    const initialBlackboard: WorkflowBlackboardStateRecord = record.blackboard ?? {
+      version: 0,
+      data: {},
+      updatedAt: record.createdAt,
+      lastWriterStageId: null,
+    };
     this.db
       .prepare(
         `INSERT INTO workflow_runs (
           run_id, workflow_id, pinned_version, tenant_id, trace_id, parent_run_id,
-          status, inputs_json, snapshot_json, stages_json, outputs_json,
+          status, inputs_json, snapshot_json, stages_json, blackboard_json, outputs_json,
           error_code, error_message, created_at, updated_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.runId,
@@ -232,6 +250,7 @@ export class WorkflowRepository {
         redactSensitiveJson(JSON.stringify(record.inputs)),
         redactSensitiveJson(JSON.stringify(record.snapshot)),
         redactSensitiveJson(JSON.stringify(record.stages)),
+        redactSensitiveJson(JSON.stringify(initialBlackboard)),
         record.outputs ? redactSensitiveJson(JSON.stringify(record.outputs)) : null,
         record.errorCode ?? null,
         record.errorMessage ? redactSensitiveText(record.errorMessage) : null,
@@ -239,6 +258,104 @@ export class WorkflowRepository {
         record.updatedAt,
         record.finishedAt ?? null,
       );
+  }
+
+  /**
+   * P37.1 — Atomic CAS patch for workflow Shared Blackboard (bounded <= 64 KiB, secret-redacted).
+   */
+  public patchWorkflowBlackboard(
+    runId: string,
+    input: {
+      expectedVersion: number;
+      entries: Record<string, unknown>;
+      writerStageId?: string | null;
+      allowedNamespaces?: readonly string[];
+      tenantId?: string;
+    },
+  ): WorkflowBlackboardPatchResult {
+    const existing = this.getWorkflowRun(runId);
+    if (!existing || (input.tenantId !== undefined && existing.tenantId !== input.tenantId)) {
+      return { ok: false, code: 'not_found', message: `Workflow run '${runId}' not found.` };
+    }
+    if (!input.entries || typeof input.entries !== 'object' || Array.isArray(input.entries)) {
+      return { ok: false, code: 'invalid_patch', message: 'Blackboard patch entries must be a plain object.' };
+    }
+    const current: WorkflowBlackboardStateRecord = existing.blackboard ?? {
+      version: 0,
+      data: {},
+      updatedAt: existing.updatedAt,
+      lastWriterStageId: null,
+    };
+    if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion !== current.version) {
+      return {
+        ok: false,
+        code: 'cas_conflict',
+        message: `Blackboard version mismatch: expected ${input.expectedVersion}, current is ${current.version}. Re-read blackboard and retry.`,
+        blackboard: current,
+      };
+    }
+
+    const allowed = Array.isArray(input.allowedNamespaces) && input.allowedNamespaces.length > 0
+      ? input.allowedNamespaces.map((n) => n.trim()).filter(Boolean)
+      : null;
+
+    const nextData: Record<string, unknown> = { ...current.data };
+    for (const [key, val] of Object.entries(input.entries)) {
+      if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        return { ok: false, code: 'invalid_patch', message: `Invalid blackboard key '${key}'.` };
+      }
+      if (allowed && !allowed.some((ns) => key === ns || key.startsWith(`${ns}.`))) {
+        return {
+          ok: false,
+          code: 'namespace_forbidden',
+          message: `Stage '${input.writerStageId ?? 'unknown'}' is not allowed to write blackboard key '${key}' (allowed: ${allowed.join(', ')}).`,
+          blackboard: current,
+        };
+      }
+      if (val === undefined || val === null) {
+        delete nextData[key];
+      } else {
+        nextData[key] = val;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const nextBoard: WorkflowBlackboardStateRecord = {
+      version: current.version + 1,
+      data: nextData,
+      updatedAt: now,
+      lastWriterStageId: input.writerStageId ?? null,
+    };
+    const serialized = redactSensitiveJson(JSON.stringify(nextBoard));
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_WORKFLOW_BLACKBOARD_BYTES) {
+      return {
+        ok: false,
+        code: 'size_limit_exceeded',
+        message: `Shared blackboard exceeds max size (${MAX_WORKFLOW_BLACKBOARD_BYTES} bytes).`,
+        blackboard: current,
+      };
+    }
+
+    const res = this.db
+      .prepare(
+        `UPDATE workflow_runs
+         SET blackboard_json = ?, updated_at = ?
+         WHERE run_id = ?
+           AND ((blackboard_json IS NULL AND ? = 0) OR COALESCE(json_extract(blackboard_json, '$.version'), 0) = ?)`,
+      )
+      .run(serialized, now, runId, input.expectedVersion, input.expectedVersion);
+
+    if (Number(res.changes ?? 0) === 0) {
+      const latest = this.getWorkflowRun(runId)?.blackboard ?? current;
+      return {
+        ok: false,
+        code: 'cas_conflict',
+        message: `Concurrent blackboard update detected; current version is ${latest.version}.`,
+        blackboard: latest,
+      };
+    }
+
+    return { ok: true, blackboard: JSON.parse(serialized) as WorkflowBlackboardStateRecord };
   }
 
   public updateWorkflowRun(

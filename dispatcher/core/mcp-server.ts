@@ -587,6 +587,102 @@ export function buildMcpToolDefinitions(
       },
     },
     {
+      name: 'list_schedules',
+      description: 'List resident & scheduled Agents/Workflows with status, next wake time, circuit breaker state, and 7-day preflight skip stats.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          enabled: { type: 'boolean' },
+          target_kind: { type: 'string', enum: ['agent', 'workflow'] },
+          trigger_kind: { type: 'string', enum: ['cron', 'interval', 'event'] },
+          limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+        },
+      },
+    },
+    {
+      name: 'manage_schedule',
+      description: 'Create, update, enable/disable, reset circuit breaker, or delete a resident/scheduled Agent or Workflow (Sleep–Wake trigger with optional zero-token preflight_tool and persistent memory_namespace).',
+      inputSchema: {
+        type: 'object',
+        required: ['action'],
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['create', 'update', 'delete', 'enable', 'disable', 'reset_circuit', 'runs'] },
+          schedule_id: { type: 'string' },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          enabled: { type: 'boolean' },
+          target_kind: { type: 'string', enum: ['agent', 'workflow'] },
+          target_id: { type: 'string' },
+          target_version: { type: 'string' },
+          task_prompt: { type: 'string' },
+          inputs: { type: 'object', additionalProperties: true },
+          trigger_kind: { type: 'string', enum: ['cron', 'interval', 'event'] },
+          cron_expr: { type: 'string' },
+          interval_seconds: { type: 'integer', minimum: 30, maximum: 2592000 },
+          event_type: { type: 'string' },
+          timezone: { type: 'string', default: 'UTC' },
+          preflight_tool: { type: 'string' },
+          preflight_args: { type: 'object', additionalProperties: true },
+          memory_namespace: { type: 'string' },
+          overlap_policy: { type: 'string', enum: ['skip', 'cancel_previous', 'allow'] },
+          misfire_policy: { type: 'string', enum: ['skip_stale', 'run_once'] },
+          max_daily_runs: { type: 'integer', minimum: 1, maximum: 1000 },
+          daily_token_budget: { type: 'integer', minimum: 100 },
+          max_consecutive_failures: { type: 'integer', minimum: 1, maximum: 20 },
+          limit: { type: 'integer', minimum: 1, maximum: 200 },
+        },
+      },
+    },
+    {
+      name: 'trigger_schedule',
+      description: 'Manually wake a scheduled/resident Agent or Workflow right now (optionally bypassing preflight or circuit breaker).',
+      inputSchema: {
+        type: 'object',
+        required: ['schedule_id'],
+        additionalProperties: false,
+        properties: {
+          schedule_id: { type: 'string' },
+          skip_preflight: { type: 'boolean', default: false },
+          force_bypass_circuit: { type: 'boolean', default: false },
+          event_payload: { type: 'object', additionalProperties: true },
+        },
+      },
+    },
+    {
+      name: 'get_agent_memory',
+      description: 'Read persistent Agent memory entries (cursors, semantic facts, episodic history) by namespace or list all namespaces.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          namespace: { type: 'string' },
+          key: { type: 'string' },
+          kind: { type: 'string', enum: ['cursor', 'episodic', 'semantic'] },
+          limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+        },
+      },
+    },
+    {
+      name: 'put_agent_memory',
+      description: 'Upsert or delete a persistent Agent memory/cursor entry (secret-redacted, size-bounded).',
+      inputSchema: {
+        type: 'object',
+        required: ['namespace', 'key'],
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['put', 'delete'], default: 'put' },
+          namespace: { type: 'string' },
+          key: { type: 'string' },
+          kind: { type: 'string', enum: ['cursor', 'episodic', 'semantic'], default: 'episodic' },
+          value: {},
+          summary: { type: 'string' },
+          expires_at: { type: 'string' },
+        },
+      },
+    },
+    {
       name: 'export_workflow_bundle',
       description: 'Export a versioned P15 Workflow and its referenced custom tools as a sanitized, SHA-256 verified .kdkwf portable bundle for cross-user sharing.',
       inputSchema: {
@@ -1978,6 +2074,204 @@ export function createKestrelDockMcpServer(
                   .filter((a) => a.runId === run.runId)
               : [];
           return jsonText({ run, ...(pendingApprovals.length > 0 ? { pending_approvals: pendingApprovals } : {}) });
+        }
+
+        case 'list_schedules': {
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const schedules = dispatcher.listSchedules({
+            tenantId,
+            ...(typeof args['enabled'] === 'boolean' ? { enabled: args['enabled'] } : {}),
+            ...(args['target_kind'] === 'agent' || args['target_kind'] === 'workflow'
+              ? { targetKind: args['target_kind'] }
+              : {}),
+            ...(args['trigger_kind'] === 'cron' || args['trigger_kind'] === 'interval' || args['trigger_kind'] === 'event'
+              ? { triggerKind: args['trigger_kind'] }
+              : {}),
+            ...(typeof args['limit'] === 'number' ? { limit: args['limit'] } : {}),
+          });
+          return jsonText({
+            scheduler_running: dispatcher.agentScheduler.isRunning(),
+            count: schedules.length,
+            schedules,
+          });
+        }
+
+        case 'manage_schedule': {
+          const action = typeof args['action'] === 'string' ? args['action'] : '';
+          const scheduleId = typeof args['schedule_id'] === 'string' ? args['schedule_id'].trim() : '';
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          try {
+            if (action === 'create') {
+              const schedule = dispatcher.createSchedule(
+                {
+                  ...(scheduleId ? { scheduleId } : {}),
+                  name: typeof args['name'] === 'string' ? args['name'] : '',
+                  ...(typeof args['description'] === 'string' ? { description: args['description'] } : {}),
+                  ...(typeof args['enabled'] === 'boolean' ? { enabled: args['enabled'] } : {}),
+                  targetKind: args['target_kind'] === 'workflow' ? 'workflow' : 'agent',
+                  targetId: typeof args['target_id'] === 'string' ? args['target_id'] : '',
+                  ...(typeof args['target_version'] === 'string' ? { targetVersion: args['target_version'] } : {}),
+                  ...(typeof args['task_prompt'] === 'string' ? { taskPrompt: args['task_prompt'] } : {}),
+                  ...(args['inputs'] && typeof args['inputs'] === 'object' && !Array.isArray(args['inputs'])
+                    ? { inputs: args['inputs'] as Record<string, unknown> }
+                    : {}),
+                  triggerKind:
+                    args['trigger_kind'] === 'interval'
+                      ? 'interval'
+                      : args['trigger_kind'] === 'event'
+                        ? 'event'
+                        : 'cron',
+                  ...(typeof args['cron_expr'] === 'string' ? { cronExpr: args['cron_expr'] } : {}),
+                  ...(typeof args['interval_seconds'] === 'number' ? { intervalSeconds: args['interval_seconds'] } : {}),
+                  ...(typeof args['event_type'] === 'string' ? { eventType: args['event_type'] } : {}),
+                  ...(typeof args['timezone'] === 'string' ? { timezone: args['timezone'] } : {}),
+                  ...(typeof args['preflight_tool'] === 'string' ? { preflightTool: args['preflight_tool'] } : {}),
+                  ...(args['preflight_args'] && typeof args['preflight_args'] === 'object' && !Array.isArray(args['preflight_args'])
+                    ? { preflightArgs: args['preflight_args'] as Record<string, unknown> }
+                    : {}),
+                  ...(typeof args['memory_namespace'] === 'string' ? { memoryNamespace: args['memory_namespace'] } : {}),
+                  ...(args['overlap_policy'] === 'skip' || args['overlap_policy'] === 'cancel_previous' || args['overlap_policy'] === 'allow'
+                    ? { overlapPolicy: args['overlap_policy'] }
+                    : {}),
+                  ...(args['misfire_policy'] === 'skip_stale' || args['misfire_policy'] === 'run_once'
+                    ? { misfirePolicy: args['misfire_policy'] }
+                    : {}),
+                  ...(typeof args['max_daily_runs'] === 'number' ? { maxDailyRuns: args['max_daily_runs'] } : {}),
+                  ...(typeof args['daily_token_budget'] === 'number' ? { dailyTokenBudget: args['daily_token_budget'] } : {}),
+                  ...(typeof args['max_consecutive_failures'] === 'number'
+                    ? { maxConsecutiveFailures: args['max_consecutive_failures'] }
+                    : {}),
+                },
+                tenantId,
+              );
+              return jsonText({ schedule });
+            }
+            if (!scheduleId) return errorResult('invalid_request', 'schedule_id is required');
+            if (action === 'enable' || action === 'disable') {
+              const updated = dispatcher.updateSchedule(scheduleId, { enabled: action === 'enable' }, tenantId);
+              if (!updated) return errorResult('not_found', `Schedule not found: ${scheduleId}`);
+              return jsonText({ schedule: updated });
+            }
+            if (action === 'reset_circuit') {
+              const updated = dispatcher.resetScheduleCircuit(scheduleId, tenantId);
+              if (!updated) return errorResult('not_found', `Schedule not found: ${scheduleId}`);
+              return jsonText({ schedule: updated });
+            }
+            if (action === 'delete') {
+              const deleted = dispatcher.deleteSchedule(scheduleId, tenantId);
+              if (!deleted) return errorResult('not_found', `Schedule not found: ${scheduleId}`);
+              return jsonText({ deleted: true, schedule_id: scheduleId });
+            }
+            if (action === 'runs') {
+              const runs = dispatcher.listScheduleRuns(scheduleId, {
+                tenantId,
+                limit: typeof args['limit'] === 'number' ? args['limit'] : 30,
+              });
+              return jsonText({ schedule_id: scheduleId, runs });
+            }
+            if (action === 'update') {
+              const updated = dispatcher.updateSchedule(
+                scheduleId,
+                {
+                  ...(typeof args['name'] === 'string' ? { name: args['name'] } : {}),
+                  ...(typeof args['description'] === 'string' ? { description: args['description'] } : {}),
+                  ...(typeof args['enabled'] === 'boolean' ? { enabled: args['enabled'] } : {}),
+                  ...(typeof args['task_prompt'] === 'string' ? { taskPrompt: args['task_prompt'] } : {}),
+                  ...(typeof args['cron_expr'] === 'string' ? { cronExpr: args['cron_expr'] } : {}),
+                  ...(typeof args['interval_seconds'] === 'number' ? { intervalSeconds: args['interval_seconds'] } : {}),
+                  ...(typeof args['event_type'] === 'string' ? { eventType: args['event_type'] } : {}),
+                  ...(typeof args['timezone'] === 'string' ? { timezone: args['timezone'] } : {}),
+                  ...(typeof args['preflight_tool'] === 'string' ? { preflightTool: args['preflight_tool'] } : {}),
+                  ...(typeof args['max_daily_runs'] === 'number' ? { maxDailyRuns: args['max_daily_runs'] } : {}),
+                  ...(typeof args['daily_token_budget'] === 'number' ? { dailyTokenBudget: args['daily_token_budget'] } : {}),
+                  ...(typeof args['max_consecutive_failures'] === 'number'
+                    ? { maxConsecutiveFailures: args['max_consecutive_failures'] }
+                    : {}),
+                },
+                tenantId,
+              );
+              if (!updated) return errorResult('not_found', `Schedule not found: ${scheduleId}`);
+              return jsonText({ schedule: updated });
+            }
+            return errorResult('invalid_request', `Unsupported action: ${action}`);
+          } catch (err) {
+            return errorResult('invalid_schedule', err instanceof Error ? err.message : String(err));
+          }
+        }
+
+        case 'trigger_schedule': {
+          const scheduleId = typeof args['schedule_id'] === 'string' ? args['schedule_id'].trim() : '';
+          if (!scheduleId) return errorResult('invalid_request', 'schedule_id is required');
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          try {
+            const run = await dispatcher.triggerScheduleNow(scheduleId, {
+              reason: 'manual',
+              skipPreflight: args['skip_preflight'] === true,
+              forceBypassCircuit: args['force_bypass_circuit'] === true,
+              ...(args['event_payload'] && typeof args['event_payload'] === 'object' && !Array.isArray(args['event_payload'])
+                ? { eventPayload: args['event_payload'] as Record<string, unknown> }
+                : {}),
+              tenantId,
+            });
+            return jsonText({ run, schedule: dispatcher.getSchedule(scheduleId, tenantId) });
+          } catch (err) {
+            return errorResult('trigger_failed', err instanceof Error ? err.message : String(err));
+          }
+        }
+
+        case 'get_agent_memory': {
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const namespace = typeof args['namespace'] === 'string' ? args['namespace'].trim() : '';
+          const key = typeof args['key'] === 'string' ? args['key'].trim() : '';
+          if (!namespace) {
+            return jsonText({ namespaces: dispatcher.listAgentMemoryNamespaces(tenantId) });
+          }
+          if (key) {
+            const entry = dispatcher.getAgentMemoryEntry(namespace, key, tenantId);
+            if (!entry) return errorResult('not_found', `Memory entry not found: ${namespace}/${key}`);
+            return jsonText({ entry });
+          }
+          const entries = dispatcher.listAgentMemoryEntries(namespace, {
+            ...(args['kind'] === 'cursor' || args['kind'] === 'episodic' || args['kind'] === 'semantic'
+              ? { kind: args['kind'] }
+              : {}),
+            tenantId,
+            limit: typeof args['limit'] === 'number' ? args['limit'] : 50,
+          });
+          return jsonText({ namespace, count: entries.length, entries });
+        }
+
+        case 'put_agent_memory': {
+          const tenantId = getMcpTenantFilter(options.auditContext);
+          const namespace = typeof args['namespace'] === 'string' ? args['namespace'].trim() : '';
+          const key = typeof args['key'] === 'string' ? args['key'].trim() : '';
+          const action = args['action'] === 'delete' ? 'delete' : 'put';
+          if (!namespace || !key) {
+            return errorResult('invalid_request', 'namespace and key are required');
+          }
+          try {
+            if (action === 'delete') {
+              const deleted = dispatcher.deleteAgentMemoryEntry(namespace, key, tenantId);
+              return jsonText({ deleted, namespace, key });
+            }
+            const entry = dispatcher.putAgentMemoryEntry({
+              namespace,
+              entryKey: key,
+              kind:
+                args['kind'] === 'cursor'
+                  ? 'cursor'
+                  : args['kind'] === 'semantic'
+                    ? 'semantic'
+                    : 'episodic',
+              value: args['value'] ?? null,
+              summary: typeof args['summary'] === 'string' ? args['summary'] : null,
+              expiresAt: typeof args['expires_at'] === 'string' ? args['expires_at'] : null,
+              tenantId: tenantId ?? null,
+            });
+            return jsonText({ entry });
+          } catch (err) {
+            return errorResult('invalid_memory_entry', err instanceof Error ? err.message : String(err));
+          }
         }
 
         case 'export_workflow_bundle': {

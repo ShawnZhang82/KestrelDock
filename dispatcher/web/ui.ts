@@ -29,6 +29,8 @@ import { renderSharedClientHelpers } from './ui/shared-client.js';
 import { renderAgentStudioClientScript } from './ui/views/agent-studio.js';
 import { renderNodeControlPlaneClientScript } from './ui/views/node-ops.js';
 import { renderSessionsClientScript, renderSessionsViewMarkup } from './ui/views/sessions.js';
+import { renderCommandCenterClientScript, renderCommandCenterViewMarkup } from './ui/views/command-center.js';
+import { renderSchedulesClientScript, renderSchedulesViewMarkup } from './ui/views/schedules.js';
 import { renderWorkflowsClientScript, renderWorkflowsViewMarkup } from './ui/views/workflows.js';
 import { renderBackendsClientScript, renderBackendsViewMarkup } from './ui/views/backends.js';
 import { renderMcpClientScript, renderMcpViewMarkup } from './ui/views/mcp.js';
@@ -185,6 +187,11 @@ export function renderDashboardHtml(): string {
           <span id="navTasksLabel">Tasks Monitor</span>
           <span class="nav-count" id="cntTasks">0</span>
         </button>
+        <button id="navCommand" type="button" class="domain-subtab-btn" data-domain="workspace" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          <span id="navCommandLabel">Agent Console</span>
+          <span class="nav-count" id="cntCommand">0</span>
+        </button>
         <button id="navSessions" type="button" class="domain-subtab-btn" data-domain="workspace" role="tab" aria-selected="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           <span id="navSessionsLabel">Sessions</span>
@@ -206,6 +213,11 @@ export function renderDashboardHtml(): string {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/></svg>
           <span id="navAgentsLabel">Agents</span>
           <span class="nav-count" id="cntAgents">0</span>
+        </button>
+        <button id="navSchedules" type="button" class="domain-subtab-btn" data-domain="studio" role="tab" aria-selected="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span id="navSchedulesLabel">Schedules</span>
+          <span class="nav-count" id="cntSchedules">0</span>
         </button>
         <button id="navRoles" type="button" class="domain-subtab-btn" data-domain="studio" role="tab" aria-selected="false" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -265,6 +277,8 @@ export function renderDashboardHtml(): string {
       ${renderIncidentsViewMarkup()}
       ${renderAgentsViewMarkup()}
       ${renderWorkflowsViewMarkup()}
+      ${renderSchedulesViewMarkup()}
+      ${renderCommandCenterViewMarkup()}
       ${renderSessionsViewMarkup()}
     </div>
   </div>
@@ -666,6 +680,10 @@ export function renderDashboardHtml(): string {
       document.getElementById('navSessionsLabel').textContent = t('navSessions');
       document.getElementById('navAgentsLabel').textContent = t('navAgents');
       document.getElementById('navWorkflowsLabel').textContent = t('navWorkflows');
+      const navSchedulesLbl = document.getElementById('navSchedulesLabel');
+      if (navSchedulesLbl) navSchedulesLbl.textContent = t('navSchedules');
+      const navCommandLbl = document.getElementById('navCommandLabel');
+      if (navCommandLbl) navCommandLbl.textContent = t('navCommand');
       document.getElementById('agentsTitle').textContent = t('agentsTitleText');
       document.getElementById('agentsSubtitle').textContent = t('agentsSubtitleText');
       document.getElementById('agentsTabCatalog').textContent = t('agentsTabCatalogText');
@@ -854,10 +872,12 @@ export function renderDashboardHtml(): string {
 
     const DOMAIN_BY_VIEW = {
       tasks: 'workspace',
+      command: 'workspace',
       sessions: 'workspace',
       projects: 'workspace',
       workflows: 'studio',
       agents: 'studio',
+      schedules: 'studio',
       roles: 'studio',
       nodes: 'nodes',
       backends: 'providers',
@@ -890,9 +910,11 @@ export function renderDashboardHtml(): string {
 
       const views = [
         ['tasks', 'tasksView', 'navTasks'],
+        ['command', 'commandView', 'navCommand'],
         ['sessions', 'sessionsView', 'navSessions'],
         ['agents', 'agentsView', 'navAgents'],
         ['workflows', 'workflowsView', 'navWorkflows'],
+        ['schedules', 'schedulesView', 'navSchedules'],
         ['projects', 'projectsView', 'navProjects'],
         ['nodes', 'nodesView', 'navNodes'],
         ['roles', 'rolesView', 'navRoles'],
@@ -936,12 +958,19 @@ export function renderDashboardHtml(): string {
       } catch {}
       if (mode === 'sessions') {
         fetchSessionsList();
+      } else if (mode === 'command') {
+        fetchAgentsCatalog();
+        fetchGroups();
+        fetchCommandCenterAll();
       } else if (mode === 'agents') {
         fetchAgentsCatalog();
         fetchAgentRuns();
+        if (!state.groupsData) fetchGroups();
         if (!backendsData) fetchBackends(false);
       } else if (mode === 'workflows') {
         fetchWorkflowsAll();
+      } else if (mode === 'schedules') {
+        fetchSchedulesList();
       } else if (mode === 'projects') {
         fetchProjects();
       } else if (mode === 'nodes') {
@@ -1013,9 +1042,13 @@ export function renderDashboardHtml(): string {
       });
     }
     document.getElementById('navTasks').addEventListener('click', () => switchView('tasks'));
+    const navCommandBtnEl = document.getElementById('navCommand');
+    if (navCommandBtnEl) navCommandBtnEl.addEventListener('click', () => switchView('command'));
     document.getElementById('navSessions').addEventListener('click', () => switchView('sessions'));
     document.getElementById('navAgents').addEventListener('click', () => switchView('agents'));
     document.getElementById('navWorkflows').addEventListener('click', () => switchView('workflows'));
+    const navSchedulesBtnEl = document.getElementById('navSchedules');
+    if (navSchedulesBtnEl) navSchedulesBtnEl.addEventListener('click', () => switchView('schedules'));
     document.getElementById('agentsTabCatalog').addEventListener('click', () => { state.agentsSubView = 'catalog'; renderAgentsView(); });
     document.getElementById('agentsTabStudio').addEventListener('click', () => { state.agentsSubView = 'studio'; renderAgentsView(); });
     document.getElementById('agentsTabRoute').addEventListener('click', () => { state.agentsSubView = 'route'; renderAgentsView(); });
@@ -1241,6 +1274,8 @@ export function renderDashboardHtml(): string {
 
     ${renderAgentStudioClientScript()}
     ${renderWorkflowsClientScript()}
+    ${renderSchedulesClientScript()}
+    ${renderCommandCenterClientScript()}
     ${renderNodeControlPlaneClientScript()}
     ${renderSessionsClientScript()}
 

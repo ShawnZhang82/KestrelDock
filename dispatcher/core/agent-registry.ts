@@ -79,8 +79,17 @@ export function narrowRoleMcpTools(
 /**
  * Agent metadata intentionally contains no execution grants. Tools, permission
  * tiers, data policy, backend selection and write access remain owned by RoleRegistry.
- * Optional mcp_tools may ONLY narrow (never widen) the parent Role's allowlist.
+ * Optional mcp_tools and cognitive profile overlays may ONLY narrow or guide — never widen Role permissions.
  */
+export const AGENT_REASONING_STYLES = ['balanced', 'exploratory', 'conservative', 'adversarial'] as const;
+export type AgentReasoningStyle = (typeof AGENT_REASONING_STYLES)[number];
+
+export const AGENT_MODEL_TIERS = ['fast', 'balanced', 'deep_reasoning'] as const;
+export type AgentModelTier = (typeof AGENT_MODEL_TIERS)[number];
+
+const AGENT_MEMORY_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,95}$/;
+const AGENT_SKILL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}\/[a-z0-9][a-z0-9_-]{0,47}$/;
+
 export const AgentDefinitionSchema = z.object({
   id: z.string().regex(AGENT_ID_RE),
   version: z.string().regex(SEMVER_RE),
@@ -95,7 +104,78 @@ export const AgentDefinitionSchema = z.object({
   network_scope: z.enum(['local_only', 'any']).optional(),
   /** Optional tighten-only MCP subset; [] disables external MCP for this Agent. */
   mcp_tools: z.array(AgentMcpToolBindingSchema).optional(),
+  /** P39.1: Optional Agent-scoped shared skills (required_tools must be subset of bound Role tools). */
+  skills: z.array(z.string().regex(AGENT_SKILL_ID_RE)).max(12).optional(),
+  /** P36.1: Optional tighten-only persona & rubric guidance layered atop the bound Role. */
+  persona_overlay: z.string().trim().min(1).max(2000).optional(),
+  /** P36.1: Cognitive style bias for multi-agent differentiation. */
+  reasoning_style: z.enum(AGENT_REASONING_STYLES).optional(),
+  /** P36.1: Preferred model cost/depth tier hint (never violates Role data_policy). */
+  model_tier: z.enum(AGENT_MODEL_TIERS).optional(),
+  /** P36.1: Concise domain/review focus tags (e.g. ["security", "concurrency"]). */
+  focus_bias: z.array(z.string().trim().min(1).max(48)).max(8).optional(),
+  /** P36.1: Persistent P35 agent memory namespace linked to this Agent. */
+  memory_namespace: z.string().regex(AGENT_MEMORY_NAMESPACE_RE).optional(),
 }).strict();
+
+const REASONING_STYLE_DIRECTIVES: Record<AgentReasoningStyle, string> = {
+  balanced: 'Balance rigor, clarity, and execution speed.',
+  exploratory: 'Explore alternative hypotheses, edge cases, and creative trade-offs before converging.',
+  conservative: 'Prioritize minimal risk, strict backward compatibility, and conservative verifiable changes.',
+  adversarial: 'Actively challenge assumptions, hunt for security/correctness flaws, and provide concrete counterexamples.',
+};
+
+/**
+ * P36.1 — Builds a bounded, tighten-only cognitive profile block for prompt context injection.
+ * Never widens Role tools, permission_tier, or data_policy.
+ */
+export function buildAgentProfileOverlayText(
+  agent: Pick<
+    AgentDefinition,
+    'id' | 'persona_overlay' | 'reasoning_style' | 'model_tier' | 'focus_bias' | 'memory_namespace'
+  >,
+  memoryEntries: ReadonlyArray<{
+    entryKey: string;
+    kind: string;
+    value: unknown;
+    summary?: string | null;
+  }> = [],
+): string {
+  const hasProfile =
+    Boolean(agent.persona_overlay) ||
+    Boolean(agent.reasoning_style) ||
+    Boolean(agent.focus_bias && agent.focus_bias.length > 0) ||
+    memoryEntries.length > 0;
+  if (!hasProfile) return '';
+
+  const lines: string[] = [
+    `## Agent Profile: ${agent.id}`,
+    'Safety invariant: This profile refines perspective and reasoning style only; never exceed the bound Role permissions, tools, or data_policy.',
+  ];
+  if (agent.reasoning_style) {
+    lines.push(
+      `- **Reasoning Style (${agent.reasoning_style})**: ${REASONING_STYLE_DIRECTIVES[agent.reasoning_style]}`,
+    );
+  }
+  if (agent.focus_bias && agent.focus_bias.length > 0) {
+    lines.push(`- **Focus Bias**: ${agent.focus_bias.join(', ')}`);
+  }
+  if (agent.persona_overlay) {
+    lines.push('### Persona Guidance');
+    lines.push(agent.persona_overlay);
+  }
+  if (memoryEntries.length > 0) {
+    lines.push(`### Persistent Memory (${agent.memory_namespace ?? agent.id})`);
+    for (const entry of memoryEntries.slice(0, 12)) {
+      const rendered =
+        entry.summary ??
+        (typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value));
+      lines.push(`- [${entry.kind}] **${entry.entryKey}**: ${rendered.slice(0, 260)}`);
+    }
+  }
+  const combined = lines.join('\n');
+  return combined.length > 4500 ? `${combined.slice(0, 4500)}\n...(truncated)` : combined;
+}
 
 const AgentRegistryFileV1Schema = z.object({
   version: z.literal(AGENT_REGISTRY_VERSION_V1),
@@ -520,6 +600,9 @@ export class AgentRegistry {
     if (definition.mcp_tools !== undefined) {
       narrowRoleMcpTools(role.mcp_tools, definition.mcp_tools, definition.id);
     }
+    if (definition.skills && definition.skills.length > 0) {
+      this.roleRegistry.resolveSkillsForRole(role, definition.skills);
+    }
     const next = new Map(this.catalogs);
     next.set(definition.id, {
       active_version: definition.version,
@@ -547,8 +630,14 @@ export class AgentRegistry {
     description?: string;
     compatibility?: { platforms?: ("linux" | "darwin" | "win32")[]; architectures?: string[] };
     preferred_worker?: string;
-    network_scope?: "local_only" | "any";
-    mcp_tools?: RoleMcpToolBinding[];
+    network_scope?: "local_only" | "any" | null;
+    mcp_tools?: RoleMcpToolBinding[] | null;
+    skills?: string[];
+    persona_overlay?: string;
+    reasoning_style?: AgentReasoningStyle | null;
+    model_tier?: AgentModelTier | null;
+    focus_bias?: string[];
+    memory_namespace?: string;
   }): AgentRegistryEntry {
     if (input.id.startsWith("builtin:") || input.id.startsWith("role:")) {
       throw new Error(`Agent ID '${input.id}' uses a reserved namespace`);
@@ -560,9 +649,39 @@ export class AgentRegistry {
     const preferredWorker =
       input.preferred_worker !== undefined ? input.preferred_worker : activeExisting?.preferred_worker;
     const networkScope =
-      input.network_scope !== undefined ? input.network_scope : activeExisting?.network_scope;
+      input.network_scope === null
+        ? undefined
+        : input.network_scope !== undefined
+          ? input.network_scope
+          : activeExisting?.network_scope;
     const mcpTools =
-      input.mcp_tools !== undefined ? input.mcp_tools : activeExisting?.mcp_tools;
+      input.mcp_tools === null
+        ? undefined
+        : input.mcp_tools !== undefined
+          ? input.mcp_tools
+          : activeExisting?.mcp_tools;
+    const skills =
+      input.skills !== undefined
+        ? Array.from(new Set(input.skills.map((s) => s.trim()).filter(Boolean)))
+        : activeExisting?.skills;
+    const personaOverlay =
+      input.persona_overlay !== undefined ? input.persona_overlay : activeExisting?.persona_overlay;
+    const reasoningStyle =
+      input.reasoning_style === null
+        ? undefined
+        : input.reasoning_style !== undefined
+          ? input.reasoning_style
+          : activeExisting?.reasoning_style;
+    const modelTier =
+      input.model_tier === null
+        ? undefined
+        : input.model_tier !== undefined
+          ? input.model_tier
+          : activeExisting?.model_tier;
+    const focusBias =
+      input.focus_bias !== undefined ? input.focus_bias : activeExisting?.focus_bias;
+    const memoryNamespace =
+      input.memory_namespace !== undefined ? input.memory_namespace : activeExisting?.memory_namespace;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -571,9 +690,15 @@ export class AgentRegistry {
       enabled: input.enabled ?? activeExisting?.enabled ?? true,
       description: input.description ?? activeExisting?.description ?? "",
       compatibility: input.compatibility ?? activeExisting?.compatibility ?? {},
-      ...(preferredWorker !== undefined ? { preferred_worker: preferredWorker } : {}),
+      ...(preferredWorker ? { preferred_worker: preferredWorker } : {}),
       ...(networkScope !== undefined ? { network_scope: networkScope } : {}),
       ...(mcpTools !== undefined ? { mcp_tools: mcpTools } : {}),
+      ...(skills && skills.length > 0 ? { skills } : {}),
+      ...(personaOverlay ? { persona_overlay: personaOverlay } : {}),
+      ...(reasoningStyle !== undefined ? { reasoning_style: reasoningStyle } : {}),
+      ...(modelTier !== undefined ? { model_tier: modelTier } : {}),
+      ...(focusBias && focusBias.length > 0 ? { focus_bias: focusBias } : {}),
+      ...(memoryNamespace ? { memory_namespace: memoryNamespace } : {}),
     });
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {
@@ -581,6 +706,9 @@ export class AgentRegistry {
     }
     if (definition.mcp_tools !== undefined) {
       narrowRoleMcpTools(role.mcp_tools, definition.mcp_tools, definition.id);
+    }
+    if (definition.skills && definition.skills.length > 0) {
+      this.roleRegistry.resolveSkillsForRole(role, definition.skills);
     }
     const next = new Map(this.catalogs);
     const existingReleases = existing ? { ...existing.releases } : {};

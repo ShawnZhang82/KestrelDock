@@ -15,7 +15,9 @@ import { handleGatewayProjectsSessionsRoutes } from './routes/gateway-projects-s
 import { handleNodesRoutes } from './routes/nodes.js';
 import { handleObservabilityRoutes } from './routes/observability.js';
 import { handleRolesWorkersRoutes } from './routes/roles-workers.js';
+import { handleSchedulesRoutes } from './routes/schedules.js';
 import { handleSystemFleetRoutes } from './routes/system-fleet.js';
+import { handleTeamsRoutes } from './routes/teams.js';
 import { handleTasksTracesRoutes } from './routes/tasks-traces.js';
 import { handleWorkflowsRoutes } from './routes/workflows.js';
 import { SseStreamManager } from './sse.js';
@@ -40,6 +42,8 @@ const WEB_API_ROUTE_HANDLERS: readonly WebRouteHandler[] = [
   handleGatewayProjectsSessionsRoutes,
   handleNodesRoutes,
   handleWorkflowsRoutes,
+  handleSchedulesRoutes,
+  handleTeamsRoutes,
   handleAgentsRoutes,
   handleRolesWorkersRoutes,
   handleTasksTracesRoutes,

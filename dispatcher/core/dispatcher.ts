@@ -13,6 +13,14 @@ import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
 import { UserBackendStore, normalizeBackendForRuntime, type SaveBackendInput } from './backend-store.js';
 import { AgentRegistry, type AgentRegistryEntry } from './agent-registry.js';
+import {
+  AgentScheduleService,
+  type AgentScheduleView,
+  type CreateAgentScheduleInput,
+  type TriggerScheduleOptions,
+  type UpdateAgentScheduleInput,
+} from './agent-scheduler.js';
+import { AgentTeamService } from './agent-team-service.js';
 import { buildDeclaredAgentCapabilityProfile, type AgentCapabilityProfile } from './agent-capability-profile.js';
 import {
   AgentRoutingRequirementsSchema,
@@ -288,6 +296,8 @@ export class KestrelDockDispatcher {
   private readonly deploymentProviders: readonly DeploymentTransportProvider[];
   private readonly executionFabric?: ExecutionFabricHook;
   public readonly workflowCoordinator: WorkflowPlatformCoordinator;
+  public readonly agentScheduler: AgentScheduleService;
+  public readonly agentTeams: AgentTeamService;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private fleetDeploymentService?: FleetDeploymentService;
   private agentOperationsService?: AgentOperationsService;
@@ -412,6 +422,7 @@ export class KestrelDockDispatcher {
         retryTimers: this.retryTimers,
         isClosed: () => this.closed,
         assembleTaskContext: (...args) => this.assembleTaskContext(...args),
+        delegateChildTask: (...args) => this.getExecutionFabricService().delegateChildTask(...args),
         planAgentRoute: (...args) => this.planAgentRoute(...args),
         queryNodeCapabilitySnapshot: (...args) => this.queryNodeCapabilitySnapshot(...args),
       });
@@ -615,6 +626,53 @@ export class KestrelDockDispatcher {
         ?? this.config.security.allowedWorkspaces[0]
         ?? process.cwd(),
     });
+    this.agentScheduler = new AgentScheduleService({
+      stateStore: this.stateStore,
+      dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
+      getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
+      cancelTask: (runId) => this.cancelTask(runId),
+      startWorkflowRun: (workflowId, opts) => this.startWorkflowRun(workflowId, opts),
+      getWorkflowRun: (runId, tenantId) => this.getWorkflowRun(runId, tenantId),
+      waitForWorkflowRun: (runId, timeoutSeconds, tenantId) =>
+        this.waitForWorkflowRun(runId, timeoutSeconds, tenantId),
+      cancelWorkflowRun: (runId, _reason, tenantId) =>
+        this.cancelWorkflowRun(runId, tenantId),
+      resolveAgentTarget: (targetId) => {
+        const entry = this.agentRegistry.getAgent(targetId);
+        if (entry) {
+          return {
+            roleId: entry.role,
+            agentId: entry.id,
+            ...(entry.memory_namespace ? { memoryNamespace: entry.memory_namespace } : {}),
+          };
+        }
+        return { roleId: targetId };
+      },
+      defaultWorkspace: () =>
+        this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
+        ?? this.config.security.allowedWorkspaces[0]
+        ?? process.cwd(),
+    });
+    this.agentTeams = new AgentTeamService({
+      stateStore: this.stateStore,
+      dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
+      getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
+      resolveAgentTarget: (targetId) => {
+        const entry = this.agentRegistry.getAgent(targetId);
+        if (entry) {
+          return {
+            roleId: entry.role,
+            agentId: entry.id,
+            ...(entry.memory_namespace ? { memoryNamespace: entry.memory_namespace } : {}),
+          };
+        }
+        return { roleId: targetId };
+      },
+      defaultWorkspace: () =>
+        this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
+        ?? this.config.security.allowedWorkspaces[0]
+        ?? process.cwd(),
+    });
     this.scheduler = new TaskScheduler(
       {
         maxQueueSize: this.config.concurrency.max_queue_size,
@@ -762,6 +820,9 @@ export class KestrelDockDispatcher {
     }
     await this.scheduler.refreshResourcePressure(true);
     this.modelProber?.startBackgroundLoop();
+    if (process.env['KDK_DISABLE_SCHEDULER'] !== '1') {
+      this.agentScheduler.start();
+    }
     return { recoveredRunIds: this.recoveredRunIds, recoveredWorkflows, eventMirrors };
   }
 
@@ -1261,6 +1322,78 @@ export class KestrelDockDispatcher {
     return this.workflowCoordinator.startWorkflowRun(workflowId, options);
   }
 
+  // ---- P35: Resident & Scheduled Agents + Persistent Agent Memory ----
+
+  public createSchedule(input: CreateAgentScheduleInput, tenantId?: string): AgentScheduleView {
+    return this.agentScheduler.createSchedule(input, tenantId);
+  }
+
+  public getSchedule(scheduleId: string, tenantId?: string): AgentScheduleView | null {
+    return this.agentScheduler.getSchedule(scheduleId, tenantId);
+  }
+
+  public listSchedules(filter?: Parameters<AgentScheduleService['listSchedules']>[0]): AgentScheduleView[] {
+    return this.agentScheduler.listSchedules(filter);
+  }
+
+  public updateSchedule(
+    scheduleId: string,
+    patch: UpdateAgentScheduleInput,
+    tenantId?: string,
+  ): AgentScheduleView | null {
+    return this.agentScheduler.updateSchedule(scheduleId, patch, tenantId);
+  }
+
+  public deleteSchedule(scheduleId: string, tenantId?: string): boolean {
+    return this.agentScheduler.deleteSchedule(scheduleId, tenantId);
+  }
+
+  public resetScheduleCircuit(scheduleId: string, tenantId?: string): AgentScheduleView | null {
+    return this.agentScheduler.resetCircuit(scheduleId, tenantId);
+  }
+
+  public triggerScheduleNow(scheduleId: string, options?: TriggerScheduleOptions) {
+    return this.agentScheduler.triggerNow(scheduleId, options);
+  }
+
+  public emitScheduleEvent(eventType: string, payload?: Record<string, unknown>, tenantId?: string) {
+    return this.agentScheduler.emitEvent(eventType, payload, tenantId);
+  }
+
+  public listScheduleRuns(
+    scheduleId: string,
+    options?: { tenantId?: string; limit?: number },
+  ) {
+    return this.agentScheduler.listScheduleRuns(scheduleId, options);
+  }
+
+  public listAgentMemoryNamespaces(tenantId?: string) {
+    return this.stateStore.listAgentMemoryNamespaces(tenantId);
+  }
+
+  public listAgentMemoryEntries(
+    namespace: string,
+    options?: Parameters<StateStore['listAgentMemoryEntries']>[1],
+  ) {
+    return this.stateStore.listAgentMemoryEntries(namespace, options);
+  }
+
+  public getAgentMemoryEntry(namespace: string, entryKey: string, tenantId?: string) {
+    return this.stateStore.getAgentMemoryEntry(namespace, entryKey, tenantId);
+  }
+
+  public putAgentMemoryEntry(input: Parameters<StateStore['putAgentMemoryEntry']>[0]) {
+    return this.stateStore.putAgentMemoryEntry(input);
+  }
+
+  public deleteAgentMemoryEntry(namespace: string, entryKey: string, tenantId?: string) {
+    return this.stateStore.deleteAgentMemoryEntry(namespace, entryKey, tenantId);
+  }
+
+  public clearAgentMemoryNamespace(namespace: string, tenantId?: string) {
+    return this.stateStore.clearAgentMemoryNamespace(namespace, tenantId);
+  }
+
   public startEphemeralWorkflowRun(
     rawLegacySpec: unknown,
     options?: Parameters<WorkflowPlatformCoordinator['startEphemeralWorkflowRun']>[1],
@@ -1306,6 +1439,21 @@ export class KestrelDockDispatcher {
 
   public getWorkflowRunEvents(runId: string, limit = 100, afterId = 0, tenantId?: string) {
     return this.workflowCoordinator.getWorkflowRunEvents(runId, limit, afterId, tenantId);
+  }
+
+  public getWorkflowRunBlackboard(runId: string, tenantId?: string) {
+    return this.workflowCoordinator.getWorkflowRunBlackboard(runId, tenantId);
+  }
+
+  public patchWorkflowRunBlackboard(
+    runId: string,
+    input: Parameters<WorkflowPlatformCoordinator['patchWorkflowRunBlackboard']>[1],
+  ) {
+    return this.workflowCoordinator.patchWorkflowRunBlackboard(runId, input);
+  }
+
+  public getWorkflowRunCollaboration(runId: string, tenantId?: string) {
+    return this.workflowCoordinator.getWorkflowRunCollaboration(runId, tenantId);
   }
 
   public waitForWorkflowRun(runId: string, timeoutSeconds = 25, tenantId?: string) {
@@ -1708,6 +1856,7 @@ export class KestrelDockDispatcher {
   public shutdown(): void {
     this.closed = true;
     this.cleanupDispatcherPidFile();
+    this.agentScheduler.stop();
     this.modelProber?.stop();
     if (this.loopbackProxy) {
       void this.loopbackProxy.close().catch(() => {});

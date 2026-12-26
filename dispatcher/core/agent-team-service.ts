@@ -1,0 +1,909 @@
+import { randomUUID } from 'node:crypto';
+import type { ScheduledTaskView } from './agent-scheduler.js';
+import type {
+  AgentChatMessageRecord,
+  AgentChatThreadSummary,
+  AgentTeamMember,
+  AgentTeamRecord,
+  AgentTeamRunRecord,
+  ArenaJudgeVerdict,
+  ChatTargetKind,
+  StateStore,
+  TeamCoordinationMode,
+  TeamExecutionOutcome,
+  TeamMemberExecutionResult,
+} from './state-store.js';
+import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
+
+export interface AgentTeamServiceDeps {
+  stateStore: StateStore;
+  dispatchTask: (
+    rawRequest: Record<string, unknown>,
+    opts?: {
+      auditContext?: Partial<TaskAuditContext>;
+      allowRuntimeDelegation?: boolean;
+    },
+  ) => Promise<ScheduledTaskView>;
+  getTaskAsync: (
+    runId: string,
+    auditContext?: Partial<TaskAuditContext>,
+  ) => Promise<ScheduledTaskView | null>;
+  resolveAgentTarget: (
+    targetId: string,
+  ) => { roleId: string; agentId?: string; memoryNamespace?: string };
+  defaultWorkspace: () => string;
+}
+
+const MAX_CONVERSATION_CONTEXT_CHARS = 4_000;
+const MEMBER_POLL_TIMEOUT_MS = 10 * 60_000;
+
+function extractSummaryFromTask(task: ScheduledTaskView): string {
+  if (task.summary && task.summary.trim()) return task.summary.trim();
+  const res = task.result;
+  if (res && typeof res === 'object') {
+    for (const k of ['summary', 'answer', 'response', 'report', 'text', 'conclusion']) {
+      const v = res[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return JSON.stringify(res, null, 2).slice(0, 3000);
+  }
+  if (task.error?.message) return `Error: ${task.error.message}`;
+  return `Task '${task.run_id}' finished with status '${task.status}'.`;
+}
+
+export class AgentTeamService {
+  private readonly deps: AgentTeamServiceDeps;
+
+  constructor(deps: AgentTeamServiceDeps) {
+    this.deps = deps;
+  }
+
+  // ---- Team CRUD ----
+
+  public createTeam(
+    input: Parameters<StateStore['createTeam']>[0],
+    tenantId?: string,
+  ): AgentTeamRecord {
+    return this.deps.stateStore.createTeam({ ...input, tenantId: tenantId ?? null });
+  }
+
+  public getTeam(teamId: string, tenantId?: string): AgentTeamRecord | null {
+    return this.deps.stateStore.getTeam(teamId, tenantId);
+  }
+
+  public listTeams(tenantId?: string, limit = 100): AgentTeamRecord[] {
+    return this.deps.stateStore.listTeams(tenantId, limit);
+  }
+
+  public updateTeam(
+    teamId: string,
+    patch: Parameters<StateStore['updateTeam']>[1],
+    tenantId?: string,
+  ): AgentTeamRecord | null {
+    return this.deps.stateStore.updateTeam(teamId, patch, tenantId);
+  }
+
+  public deleteTeam(teamId: string, tenantId?: string): boolean {
+    return this.deps.stateStore.deleteTeam(teamId, tenantId);
+  }
+
+  public getTeamRun(teamRunId: string, tenantId?: string): AgentTeamRunRecord | null {
+    return this.deps.stateStore.getTeamRun(teamRunId, tenantId);
+  }
+
+  public listTeamRuns(
+    filter: Parameters<StateStore['listTeamRuns']>[0] = {},
+  ): AgentTeamRunRecord[] {
+    return this.deps.stateStore.listTeamRuns(filter);
+  }
+
+  // ---- Internal task dispatch + poll helper ----
+
+  private async dispatchAndAwaitMember(params: {
+    roleId: string;
+    agentId?: string | null;
+    workerRef?: string | null;
+    targetNode?: string | null;
+    prompt: string;
+    workspace?: string;
+    traceId: string;
+    tenantId?: string | null;
+    allowRuntimeDelegation?: boolean;
+  }): Promise<{ task: ScheduledTaskView; durationMs: number }> {
+    const startMs = Date.now();
+    const auditContext: Partial<TaskAuditContext> = {
+      initiator: 'web_api',
+      initiatorId: 'dashboard-command-center',
+      traceId: params.traceId,
+      tenantId: params.tenantId ?? null,
+      ...(params.tenantId ? {} : { platformOperator: true }),
+    };
+    const constraints: Record<string, unknown> = {};
+    if (params.workerRef) constraints['worker'] = params.workerRef;
+
+    let res = await this.deps.dispatchTask(
+      {
+        role: params.roleId,
+        ...(params.agentId ? { agent_id: params.agentId } : {}),
+        ...(Object.keys(constraints).length > 0 ? { constraints } : {}),
+        ...(params.targetNode && params.targetNode !== 'auto'
+          ? { target_node: params.targetNode }
+          : {}),
+        task: params.prompt,
+        wait_seconds: 25,
+        ...(params.workspace ? { inputs: { workspace: params.workspace } } : {}),
+      },
+      {
+        auditContext,
+        ...(params.allowRuntimeDelegation ? { allowRuntimeDelegation: true } : {}),
+      },
+    );
+
+    const deadline = Date.now() + MEMBER_POLL_TIMEOUT_MS;
+    while (!TERMINAL_TASK_STATUSES.has(res.status as never) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 800));
+      const refreshed = await this.deps.getTaskAsync(res.run_id, auditContext);
+      if (!refreshed) break;
+      res = refreshed;
+    }
+
+    return { task: res, durationMs: Date.now() - startMs };
+  }
+
+  private consolidateAgentMemory(params: {
+    memoryNamespace?: string;
+    taskRunId?: string | null;
+    prompt: string;
+    replySummary: string;
+    result?: Record<string, unknown> | null;
+    tenantId?: string | null;
+  }): void {
+    const ns = params.memoryNamespace?.trim();
+    if (!ns) return;
+    const now = new Date().toISOString();
+    try {
+      const resObj = params.result && typeof params.result === 'object' ? params.result : null;
+      const cursorUpdates =
+        resObj && resObj['cursor_updates'] && typeof resObj['cursor_updates'] === 'object' && !Array.isArray(resObj['cursor_updates'])
+          ? (resObj['cursor_updates'] as Record<string, unknown>)
+          : null;
+      const memoryUpdates =
+        resObj && resObj['memory_updates'] && typeof resObj['memory_updates'] === 'object' && !Array.isArray(resObj['memory_updates'])
+          ? (resObj['memory_updates'] as Record<string, unknown>)
+          : null;
+      if (cursorUpdates) {
+        for (const [k, v] of Object.entries(cursorUpdates)) {
+          try {
+            this.deps.stateStore.putAgentMemoryEntry({
+              namespace: ns,
+              entryKey: k,
+              kind: 'cursor',
+              value: v,
+              tenantId: params.tenantId ?? null,
+            });
+          } catch {}
+        }
+      }
+      if (memoryUpdates) {
+        for (const [k, v] of Object.entries(memoryUpdates)) {
+          try {
+            this.deps.stateStore.putAgentMemoryEntry({
+              namespace: ns,
+              entryKey: k,
+              kind: 'semantic',
+              value: v,
+              tenantId: params.tenantId ?? null,
+            });
+          } catch {}
+        }
+      }
+      const key = params.taskRunId
+        ? `chat_${params.taskRunId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64)}`
+        : `chat_${Date.now().toString(36)}`;
+      this.deps.stateStore.putAgentMemoryEntry({
+        namespace: ns,
+        entryKey: key,
+        kind: 'episodic',
+        value: {
+          prompt: params.prompt.slice(0, 300),
+          summary: params.replySummary.slice(0, 600),
+          taskRunId: params.taskRunId ?? null,
+          recordedAt: now,
+        },
+        summary: `Q: ${params.prompt.slice(0, 120)} -> A: ${params.replySummary.slice(0, 240)}`,
+        tenantId: params.tenantId ?? null,
+      });
+    } catch {
+      // Never fail a chat/team turn over optional memory consolidation
+    }
+  }
+
+  private resolveMemberTarget(member: AgentTeamMember): {
+    roleId: string;
+    agentId: string | null;
+    memoryNamespace?: string;
+  } {
+    if (member.agentId) {
+      const resolved = this.deps.resolveAgentTarget(member.agentId);
+      return {
+        roleId: resolved.roleId,
+        agentId: resolved.agentId ?? member.agentId,
+        memoryNamespace: resolved.memoryNamespace,
+      };
+    }
+    return { roleId: member.roleId, agentId: null };
+  }
+
+  private async executeSingleTeam(
+    team: AgentTeamRecord,
+    prompt: string,
+    options: {
+      traceId: string;
+      workspace?: string;
+      targetNode?: string | null;
+      tenantId?: string | null;
+    },
+  ): Promise<TeamExecutionOutcome> {
+    const teamStart = Date.now();
+    const sharedPrefix = team.sharedInstructions
+      ? `## Team Guidelines (${team.name})\n${team.sharedInstructions}\n\n`
+      : '';
+    const memberResults: TeamMemberExecutionResult[] = [];
+
+    const runMember = async (
+      member: AgentTeamMember,
+      extraContext = '',
+      allowDelegation = false,
+    ): Promise<TeamMemberExecutionResult> => {
+      const target = this.resolveMemberTarget(member);
+      const label = member.label || target.agentId || target.roleId;
+      const roleNote = [
+        `You are acting as member **${label}** in workgroup **${team.name}** (coordination mode: ${team.coordinationMode}).`,
+        member.responsibility ? `Responsibility: ${member.responsibility}` : '',
+        member.personaHint ? `Focus & Perspective: ${member.personaHint}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const fullPrompt = `${sharedPrefix}${roleNote}\n\n${extraContext ? `${extraContext}\n\n` : ''}## Task\n${prompt}`;
+      try {
+        const { task, durationMs } = await this.dispatchAndAwaitMember({
+          roleId: target.roleId,
+          agentId: target.agentId,
+          workerRef: member.workerRef,
+          targetNode: options.targetNode,
+          prompt: fullPrompt,
+          workspace: options.workspace,
+          traceId: options.traceId,
+          tenantId: options.tenantId,
+          allowRuntimeDelegation: allowDelegation,
+        });
+        const memberSummary = extractSummaryFromTask(task);
+        if (task.status === 'succeeded' && target.memoryNamespace) {
+          this.consolidateAgentMemory({
+            memoryNamespace: target.memoryNamespace,
+            taskRunId: task.run_id,
+            prompt,
+            replySummary: memberSummary,
+            result: task.result ?? null,
+            tenantId: options.tenantId ?? null,
+          });
+        }
+        return {
+          memberId: member.memberId,
+          label,
+          agentId: target.agentId,
+          roleId: target.roleId,
+          responsibility: member.responsibility ?? null,
+          taskRunId: task.run_id,
+          status: task.status,
+          summary: memberSummary,
+          output: task.result ?? null,
+          durationMs,
+        };
+      } catch (err) {
+        return {
+          memberId: member.memberId,
+          label,
+          agentId: target.agentId,
+          roleId: target.roleId,
+          responsibility: member.responsibility ?? null,
+          taskRunId: null,
+          status: 'failed',
+          summary: `Dispatch error: ${err instanceof Error ? err.message : String(err)}`,
+          output: null,
+          durationMs: 0,
+        };
+      }
+    };
+
+    if (team.coordinationMode === 'pipeline') {
+      let rollingContext = '';
+      for (const member of team.members) {
+        const res = await runMember(member, rollingContext);
+        memberResults.push(res);
+        rollingContext += `\n### Previous Stage Output (${res.label} — ${res.status})\n${res.summary.slice(0, 2500)}\n`;
+      }
+    } else if (team.coordinationMode === 'debate' && team.members.length >= 2) {
+      // Round 1: Proposer(s)
+      const proposer = team.members[0]!;
+      const proposerRes = await runMember(
+        proposer,
+        'You are the **Advocate / Builder**. Present a concrete, well-reasoned proposal.',
+      );
+      memberResults.push(proposerRes);
+
+      // Round 2: Critic(s) run in parallel against the proposal
+      const critics = team.members.slice(1);
+      const criticContext = `### Proposal by ${proposerRes.label}\n${proposerRes.summary.slice(0, 3000)}\n\nCritically challenge assumptions, spot edge cases/risks, and propose improvements.`;
+      const criticResults = await Promise.all(critics.map((c) => runMember(c, criticContext)));
+      memberResults.push(...criticResults);
+    } else if (team.coordinationMode === 'supervisor') {
+      const rosterLines = team.members.map(
+        (m) => `- ${m.label || m.agentId || m.roleId} (role=${m.roleId}${m.agentId ? `, agent_id=${m.agentId}` : ''}${m.responsibility ? `, duty=${m.responsibility}` : ''})`,
+      );
+      const leadTarget = team.leadAgentId
+        ? this.deps.resolveAgentTarget(team.leadAgentId)
+        : team.leadRoleId
+          ? { roleId: team.leadRoleId, agentId: undefined }
+          : this.resolveMemberTarget(team.members[0]!);
+      const leadMember: AgentTeamMember = {
+        memberId: 'lead',
+        agentId: leadTarget.agentId ?? null,
+        roleId: leadTarget.roleId,
+        label: `Lead (${leadTarget.agentId ?? leadTarget.roleId})`,
+        responsibility: 'Decompose task, delegate subtasks via delegate_subtask when available, and synthesize final answer.',
+      };
+      const leadRes = await runMember(
+        leadMember,
+        `## Available Teammates\n${rosterLines.join('\n')}`,
+        true,
+      );
+      memberResults.push(leadRes);
+    } else {
+      // Default: 'collaborative' — run teammates in parallel waves of up to 4
+      const maxConcurrent = 4;
+      for (let i = 0; i < team.members.length; i += maxConcurrent) {
+        const wave = team.members.slice(i, i + maxConcurrent);
+        const waveResults = await Promise.all(wave.map((m) => runMember(m)));
+        memberResults.push(...waveResults);
+      }
+    }
+
+    const succeededMembers = memberResults.filter((m) => m.status === 'succeeded');
+    let finalSummary = '';
+    let finalOutput: Record<string, unknown> | null = null;
+
+    // Optional Lead Synthesis when multiple members contributed (collaborative / debate)
+    const shouldSynthesize =
+      team.coordinationMode !== 'supervisor' &&
+      team.coordinationMode !== 'pipeline' &&
+      succeededMembers.length >= 2 &&
+      Boolean(team.leadAgentId || team.leadRoleId);
+
+    if (shouldSynthesize) {
+      const leadResolved = team.leadAgentId
+        ? this.deps.resolveAgentTarget(team.leadAgentId)
+        : { roleId: team.leadRoleId!, agentId: undefined };
+      const contributions = succeededMembers
+        .map((m) => `### ${m.label} (${m.roleId})\n${m.summary.slice(0, 3000)}`)
+        .join('\n\n');
+      const synthPrompt = `${sharedPrefix}You are the Lead Synthesizer for team **${team.name}** (${team.coordinationMode}).\nCombine the teammates' findings below into one authoritative, actionable final answer to the original task.\n\n## Original Task\n${prompt}\n\n## Teammate Contributions\n${contributions}`;
+      try {
+        const { task, durationMs } = await this.dispatchAndAwaitMember({
+          roleId: leadResolved.roleId,
+          agentId: leadResolved.agentId ?? null,
+          targetNode: options.targetNode,
+          prompt: synthPrompt,
+          workspace: options.workspace,
+          traceId: options.traceId,
+          tenantId: options.tenantId,
+        });
+        const synthSummary = extractSummaryFromTask(task);
+        memberResults.push({
+          memberId: 'lead_synthesizer',
+          label: `Lead Synthesizer (${leadResolved.agentId ?? leadResolved.roleId})`,
+          agentId: leadResolved.agentId ?? null,
+          roleId: leadResolved.roleId,
+          responsibility: 'Synthesize team deliverable',
+          taskRunId: task.run_id,
+          status: task.status,
+          summary: synthSummary,
+          output: task.result ?? null,
+          durationMs,
+        });
+        if (task.status === 'succeeded') {
+          finalSummary = synthSummary;
+          finalOutput = task.result ?? { summary: synthSummary };
+        }
+      } catch {
+        // Fallback to merged member summaries below
+      }
+    }
+
+    if (!finalSummary) {
+      if (team.coordinationMode === 'pipeline' && memberResults.length > 0) {
+        const last = memberResults[memberResults.length - 1]!;
+        finalSummary = last.summary;
+        finalOutput = last.output ?? { summary: last.summary };
+      } else if (succeededMembers.length === 1) {
+        finalSummary = succeededMembers[0]!.summary;
+        finalOutput = succeededMembers[0]!.output ?? { summary: finalSummary };
+      } else if (succeededMembers.length > 1) {
+        finalSummary = succeededMembers
+          .map((m) => `**${m.label}**: ${m.summary}`)
+          .join('\n\n');
+        finalOutput = {
+          summary: finalSummary,
+          contributions: succeededMembers.map((m) => ({
+            memberId: m.memberId,
+            label: m.label,
+            summary: m.summary,
+          })),
+        };
+      } else {
+        finalSummary =
+          memberResults.map((m) => `${m.label}: ${m.summary}`).join(' | ') ||
+          'All team members failed.';
+      }
+    }
+
+    const status: TeamExecutionOutcome['status'] =
+      succeededMembers.length === 0
+        ? 'failed'
+        : succeededMembers.length < memberResults.filter((m) => m.memberId !== 'lead_synthesizer').length
+          ? 'partial'
+          : 'succeeded';
+
+    return {
+      teamId: team.teamId,
+      teamName: team.name,
+      coordinationMode: team.coordinationMode,
+      status,
+      finalSummary,
+      finalOutput,
+      durationMs: Date.now() - teamStart,
+      memberResults,
+    };
+  }
+
+  public async runTeamTask(
+    teamId: string,
+    input: {
+      prompt: string;
+      threadId?: string | null;
+      workspace?: string;
+      targetNode?: string | null;
+      tenantId?: string;
+    },
+  ): Promise<AgentTeamRunRecord> {
+    const team = this.deps.stateStore.getTeam(teamId, input.tenantId);
+    if (!team) throw new Error(`Team '${teamId}' not found`);
+    if (!input.prompt.trim()) throw new Error('Task prompt is required');
+
+    const runRec = this.deps.stateStore.createTeamRun({
+      mode: 'single_team',
+      threadId: input.threadId ?? null,
+      prompt: input.prompt,
+      teamIds: [team.teamId],
+      tenantId: input.tenantId ?? null,
+    });
+
+    const outcome = await this.executeSingleTeam(team, input.prompt, {
+      traceId: `tr_team_${randomUUID().slice(0, 12)}`,
+      workspace: input.workspace,
+      targetNode: input.targetNode,
+      tenantId: input.tenantId ?? null,
+    });
+
+    return this.deps.stateStore.updateTeamRun(
+      runRec.teamRunId,
+      {
+        status: outcome.status,
+        results: { [team.teamId]: outcome },
+        finishedAt: new Date().toISOString(),
+      },
+      input.tenantId,
+    )!;
+  }
+
+  // ---- Multi-Team Arena (Team A vs Team B vs ...) ----
+
+  public async runTeamArena(input: {
+    teamIds: string[];
+    prompt: string;
+    rubric?: string[];
+    judgeAgentId?: string | null;
+    judgeRoleId?: string | null;
+    threadId?: string | null;
+    workspace?: string;
+    targetNode?: string | null;
+    tenantId?: string;
+  }): Promise<AgentTeamRunRecord> {
+    const uniqueTeamIds = Array.from(new Set(input.teamIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueTeamIds.length < 2 || uniqueTeamIds.length > 4) {
+      throw new Error('Arena competition requires between 2 and 4 distinct teams');
+    }
+    if (!input.prompt.trim()) throw new Error('Arena task prompt is required');
+
+    const teams: AgentTeamRecord[] = [];
+    for (const id of uniqueTeamIds) {
+      const t = this.deps.stateStore.getTeam(id, input.tenantId);
+      if (!t) throw new Error(`Team '${id}' not found`);
+      teams.push(t);
+    }
+
+    const rubric = (input.rubric ?? [])
+      .map((r) => String(r).trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
+    const runRec = this.deps.stateStore.createTeamRun({
+      mode: 'arena',
+      threadId: input.threadId ?? null,
+      prompt: input.prompt,
+      teamIds: uniqueTeamIds,
+      judgeAgentId: input.judgeAgentId ?? null,
+      judgeRoleId: input.judgeRoleId ?? null,
+      rubric,
+      tenantId: input.tenantId ?? null,
+    });
+
+    const traceId = `tr_arena_${randomUUID().slice(0, 12)}`;
+    const outcomes = await Promise.all(
+      teams.map((team) =>
+        this.executeSingleTeam(team, input.prompt, {
+          traceId,
+          workspace: input.workspace,
+          targetNode: input.targetNode,
+          tenantId: input.tenantId ?? null,
+        }),
+      ),
+    );
+
+    const resultsMap: Record<string, TeamExecutionOutcome> = {};
+    for (const o of outcomes) resultsMap[o.teamId] = o;
+
+    const viable = outcomes.filter((o) => o.status !== 'failed');
+    let verdict: ArenaJudgeVerdict | null = null;
+
+    if (viable.length === 1) {
+      const only = viable[0]!;
+      verdict = {
+        winnerTeamId: only.teamId,
+        winnerTeamName: only.teamName,
+        rationale: 'Only team that completed successfully.',
+        scoresByTeamId: Object.fromEntries(
+          outcomes.map((o) => [o.teamId, o.teamId === only.teamId ? 100 : 0]),
+        ),
+        judgedBy: 'deterministic',
+        decidedAt: new Date().toISOString(),
+      };
+    } else if (viable.length >= 2) {
+      // Optional Judge Agent/Role evaluation
+      if (input.judgeAgentId || input.judgeRoleId) {
+        const judgeTarget = input.judgeAgentId
+          ? this.deps.resolveAgentTarget(input.judgeAgentId)
+          : { roleId: input.judgeRoleId!, agentId: undefined };
+        const rubricText =
+          rubric.length > 0
+            ? `\n\nEvaluation Rubric:\n${rubric.map((r, i) => `${i + 1}. ${r}`).join('\n')}`
+            : '\n\nEvaluation Rubric:\n1. Correctness & completeness\n2. Depth & actionability\n3. Clarity & rigor';
+        const submissions = viable
+          .map(
+            (o) =>
+              `### Team "${o.teamName}" (team_id: ${o.teamId}, mode: ${o.coordinationMode}, duration: ${o.durationMs}ms)\n${o.finalSummary.slice(0, 4000)}`,
+          )
+          .join('\n\n');
+        const judgePrompt = `You are an impartial Arena Judge comparing ${viable.length} competing Agent Teams on the exact same task.${rubricText}\n\n## Task\n${input.prompt}\n\n## Team Submissions\n${submissions}\n\nReturn JSON with { "winner_team_id": "<team_id>", "scores": { "<team_id>": <0-100> }, "rationale": "<concise comparison explaining why the winning team performed best>" }.`;
+        try {
+          const { task } = await this.dispatchAndAwaitMember({
+            roleId: judgeTarget.roleId,
+            agentId: judgeTarget.agentId ?? null,
+            prompt: judgePrompt,
+            workspace: input.workspace,
+            traceId,
+            tenantId: input.tenantId ?? null,
+          });
+          if (task.status === 'succeeded' && task.result) {
+            const chosenId = String(
+              task.result['winner_team_id'] ??
+                task.result['winnerTeamId'] ??
+                task.result['winner'] ??
+                '',
+            ).trim();
+            const winnerTeam = viable.find((o) => o.teamId === chosenId);
+            if (winnerTeam) {
+              const rawScores = task.result['scores'];
+              const scores: Record<string, number> = {};
+              for (const o of outcomes) {
+                const sc =
+                  rawScores && typeof rawScores === 'object'
+                    ? Number((rawScores as Record<string, unknown>)[o.teamId])
+                    : NaN;
+                scores[o.teamId] = Number.isFinite(sc)
+                  ? Math.max(0, Math.min(100, Math.round(sc)))
+                  : o.teamId === winnerTeam.teamId
+                    ? 90
+                    : 70;
+              }
+              verdict = {
+                winnerTeamId: winnerTeam.teamId,
+                winnerTeamName: winnerTeam.teamName,
+                rationale:
+                  typeof task.result['rationale'] === 'string' && task.result['rationale'].trim()
+                    ? task.result['rationale'].trim()
+                    : extractSummaryFromTask(task),
+                scoresByTeamId: scores,
+                judgedBy: 'judge_agent',
+                decidedAt: new Date().toISOString(),
+              };
+            }
+          }
+        } catch {
+          // fall back to deterministic scoring below
+        }
+      }
+
+      if (!verdict) {
+        // Deterministic comparison fallback: prefer full succeeded, higher member pass rate, richer output, faster
+        const scored = outcomes.map((o) => {
+          const totalM = Math.max(1, o.memberResults.length);
+          const okM = o.memberResults.filter((m) => m.status === 'succeeded').length;
+          const base = o.status === 'succeeded' ? 70 : o.status === 'partial' ? 45 : 0;
+          const memberBonus = Math.round((okM / totalM) * 20);
+          const richnessBonus = Math.min(10, Math.floor(o.finalSummary.length / 200));
+          return { outcome: o, score: Math.min(100, base + memberBonus + richnessBonus) };
+        });
+        scored.sort((a, b) => b.score - a.score || a.outcome.durationMs - b.outcome.durationMs);
+        const top = scored[0]!;
+        verdict = {
+          winnerTeamId: top.outcome.teamId,
+          winnerTeamName: top.outcome.teamName,
+          rationale: `Deterministic ranking selected '${top.outcome.teamName}' (score ${top.score}/100, ${top.outcome.durationMs}ms). You can also review all outputs side-by-side and pick a winner manually.`,
+          scoresByTeamId: Object.fromEntries(scored.map((s) => [s.outcome.teamId, s.score])),
+          judgedBy: 'deterministic',
+          decidedAt: new Date().toISOString(),
+        };
+      }
+    }
+
+    const overallStatus =
+      viable.length === 0
+        ? 'failed'
+        : viable.length < outcomes.length
+          ? 'partial'
+          : 'succeeded';
+
+    return this.deps.stateStore.updateTeamRun(
+      runRec.teamRunId,
+      {
+        status: overallStatus,
+        results: resultsMap,
+        judgeVerdict: verdict,
+        finishedAt: new Date().toISOString(),
+      },
+      input.tenantId,
+    )!;
+  }
+
+  public pickArenaWinner(
+    teamRunId: string,
+    winnerTeamId: string,
+    note?: string,
+    tenantId?: string,
+  ): AgentTeamRunRecord | null {
+    const existing = this.deps.stateStore.getTeamRun(teamRunId, tenantId);
+    if (!existing) return null;
+    if (!existing.teamIds.includes(winnerTeamId)) {
+      throw new Error(`Team '${winnerTeamId}' did not participate in run '${teamRunId}'`);
+    }
+    const winnerOutcome = existing.results[winnerTeamId];
+    const updatedVerdict: ArenaJudgeVerdict = {
+      winnerTeamId,
+      winnerTeamName: winnerOutcome?.teamName ?? winnerTeamId,
+      rationale:
+        note?.trim() ||
+        `Operator selected '${winnerOutcome?.teamName ?? winnerTeamId}' as the best team.`,
+      scoresByTeamId: existing.judgeVerdict?.scoresByTeamId ?? {},
+      judgedBy: 'human_operator',
+      decidedAt: new Date().toISOString(),
+    };
+    return this.deps.stateStore.updateTeamRun(
+      teamRunId,
+      {
+        humanWinnerTeamId: winnerTeamId,
+        humanWinnerNote: note?.trim() || null,
+        judgeVerdict: updatedVerdict,
+      },
+      tenantId,
+    );
+  }
+
+  // ---- Conversational Chat Console ----
+
+  public listChatThreads(tenantId?: string, limit = 50): AgentChatThreadSummary[] {
+    return this.deps.stateStore.listChatThreads(tenantId, limit);
+  }
+
+  public listChatMessages(threadId: string, tenantId?: string, limit = 100): AgentChatMessageRecord[] {
+    return this.deps.stateStore.listChatMessages(threadId, { tenantId, limit });
+  }
+
+  public deleteChatThread(threadId: string, tenantId?: string): boolean {
+    return this.deps.stateStore.deleteChatThread(threadId, tenantId);
+  }
+
+  private buildConversationContext(threadId: string, tenantId?: string): string {
+    const history = this.deps.stateStore.listChatMessages(threadId, { tenantId, limit: 20 });
+    if (history.length === 0) return '';
+    const recent = history.slice(-6);
+    const lines = ['## Recent Conversation Context'];
+    for (const msg of recent) {
+      const who = msg.senderLabel || msg.senderRole;
+      lines.push(`- **${who}**: ${msg.content.slice(0, 600)}`);
+    }
+    const text = lines.join('\n');
+    return text.length > MAX_CONVERSATION_CONTEXT_CHARS
+      ? `${text.slice(0, MAX_CONVERSATION_CONTEXT_CHARS)}\n...(truncated)`
+      : text;
+  }
+
+  public async sendChatMessage(input: {
+    threadId?: string | null;
+    title?: string | null;
+    targetKind: ChatTargetKind;
+    targetId?: string;
+    teamIds?: string[];
+    message: string;
+    rubric?: string[];
+    judgeAgentId?: string | null;
+    judgeRoleId?: string | null;
+    targetNode?: string | null;
+    workspace?: string;
+    allowRuntimeDelegation?: boolean;
+    tenantId?: string;
+  }): Promise<{
+    threadId: string;
+    userMessage: AgentChatMessageRecord;
+    assistantMessage: AgentChatMessageRecord;
+    task?: ScheduledTaskView;
+    teamRun?: AgentTeamRunRecord;
+  }> {
+    const message = String(input.message ?? '').trim();
+    if (!message) throw new Error('Message content is required');
+    const threadId =
+      input.threadId?.trim() || `chat_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+
+    const targetId =
+      input.targetKind === 'arena'
+        ? (input.teamIds ?? []).join(',')
+        : String(input.targetId ?? '').trim();
+    if (!targetId) {
+      throw new Error(
+        input.targetKind === 'arena'
+          ? 'Select at least 2 teams for an Arena competition'
+          : 'targetId is required',
+      );
+    }
+
+    const priorContext = this.buildConversationContext(threadId, input.tenantId);
+
+    const userMessage = this.deps.stateStore.appendChatMessage({
+      threadId,
+      title: input.title ?? message.slice(0, 60),
+      targetKind: input.targetKind,
+      targetId,
+      senderRole: 'user',
+      senderLabel: 'You',
+      content: message,
+      tenantId: input.tenantId ?? null,
+    });
+
+    const contextualPrompt = priorContext
+      ? `${priorContext}\n\n## Current Request\n${message}`
+      : message;
+
+    if (input.targetKind === 'agent') {
+      const resolved = this.deps.resolveAgentTarget(targetId);
+      const { task } = await this.dispatchAndAwaitMember({
+        roleId: resolved.roleId,
+        agentId: resolved.agentId ?? null,
+        targetNode: input.targetNode,
+        prompt: contextualPrompt,
+        workspace: input.workspace,
+        traceId: `tr_chat_${randomUUID().slice(0, 12)}`,
+        tenantId: input.tenantId ?? null,
+        allowRuntimeDelegation: input.allowRuntimeDelegation === true,
+      });
+      const replyText = extractSummaryFromTask(task);
+      if (task.status === 'succeeded' && resolved.memoryNamespace) {
+        this.consolidateAgentMemory({
+          memoryNamespace: resolved.memoryNamespace,
+          taskRunId: task.run_id,
+          prompt: message,
+          replySummary: replyText,
+          result: task.result ?? null,
+          tenantId: input.tenantId ?? null,
+        });
+      }
+      const assistantMessage = this.deps.stateStore.appendChatMessage({
+        threadId,
+        targetKind: 'agent',
+        targetId,
+        senderRole: 'assistant',
+        senderLabel: resolved.agentId ?? resolved.roleId,
+        content: replyText,
+        metadata: {
+          taskRunId: task.run_id,
+          status: task.status,
+          result: task.result ?? null,
+        },
+        tenantId: input.tenantId ?? null,
+      });
+      return { threadId, userMessage, assistantMessage, task };
+    }
+
+    if (input.targetKind === 'team') {
+      const teamRun = await this.runTeamTask(targetId, {
+        prompt: contextualPrompt,
+        threadId,
+        workspace: input.workspace,
+        targetNode: input.targetNode,
+        tenantId: input.tenantId,
+      });
+      const outcome = teamRun.results[targetId];
+      const assistantMessage = this.deps.stateStore.appendChatMessage({
+        threadId,
+        targetKind: 'team',
+        targetId,
+        senderRole: 'assistant',
+        senderLabel: outcome?.teamName ?? targetId,
+        content: outcome?.finalSummary ?? `Team run ${teamRun.teamRunId} (${teamRun.status})`,
+        metadata: {
+          teamRunId: teamRun.teamRunId,
+          status: teamRun.status,
+          teamOutcome: outcome ?? null,
+        },
+        tenantId: input.tenantId ?? null,
+      });
+      return { threadId, userMessage, assistantMessage, teamRun };
+    }
+
+    // Arena mode
+    const teamIds = input.teamIds && input.teamIds.length >= 2
+      ? input.teamIds
+      : targetId.split(',').map((s) => s.trim()).filter(Boolean);
+    const teamRun = await this.runTeamArena({
+      teamIds,
+      prompt: contextualPrompt,
+      rubric: input.rubric,
+      judgeAgentId: input.judgeAgentId,
+      judgeRoleId: input.judgeRoleId,
+      threadId,
+      workspace: input.workspace,
+      targetNode: input.targetNode,
+      tenantId: input.tenantId,
+    });
+    const verdict = teamRun.judgeVerdict;
+    const content = verdict
+      ? `🏆 Winner: ${verdict.winnerTeamName ?? verdict.winnerTeamId}\n${verdict.rationale}`
+      : `Arena run ${teamRun.teamRunId} completed (${teamRun.status}).`;
+    const assistantMessage = this.deps.stateStore.appendChatMessage({
+      threadId,
+      targetKind: 'arena',
+      targetId: teamIds.join(','),
+      senderRole: 'assistant',
+      senderLabel: 'Multi-Team Arena',
+      content,
+      metadata: {
+        teamRunId: teamRun.teamRunId,
+        mode: 'arena',
+        status: teamRun.status,
+        results: teamRun.results,
+        judgeVerdict: teamRun.judgeVerdict,
+      },
+      tenantId: input.tenantId ?? null,
+    });
+    return { threadId, userMessage, assistantMessage, teamRun };
+  }
+}

@@ -174,6 +174,12 @@ export interface WorkflowCoordinatorDeps {
     options?: {
       auditContext?: Partial<TaskAuditContext>;
       readOnlyMode?: boolean;
+      blackboardContext?: {
+        workflowRunId: string;
+        stageId?: string | null;
+        writeNamespaces?: readonly string[];
+      };
+      allowRuntimeDelegation?: boolean;
     },
   ) => Promise<{
     run_id: string;
@@ -1397,6 +1403,64 @@ export class WorkflowPlatformCoordinator {
     };
   }
 
+  public getWorkflowRunBlackboard(runId: string, tenantId?: string) {
+    const run = this.getWorkflowRun(runId, tenantId);
+    if (!run) return null;
+    return run.blackboard ?? { version: 0, data: {}, updatedAt: run.updatedAt, lastWriterStageId: null };
+  }
+
+  public patchWorkflowRunBlackboard(
+    runId: string,
+    input: {
+      expectedVersion: number;
+      entries: Record<string, unknown>;
+      writerStageId?: string | null;
+      allowedNamespaces?: readonly string[];
+      tenantId?: string;
+    },
+  ) {
+    const res = this.deps.stateStore.patchWorkflowBlackboard(runId, input);
+    if (res.ok && res.blackboard) {
+      const run = this.getWorkflowRun(runId, input.tenantId);
+      if (run) {
+        this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_blackboard_patched', {
+          stageId: input.writerStageId ?? null,
+          version: res.blackboard.version,
+          keys: Object.keys(input.entries),
+        });
+      }
+    }
+    return res;
+  }
+
+  public getWorkflowRunCollaboration(runId: string, tenantId?: string) {
+    const run = this.getWorkflowRun(runId, tenantId);
+    if (!run) return null;
+    const events = this.deps.stateStore.getWorkflowRunEvents(runId, 200, 0);
+    const competitions = events
+      .filter((e) => e.eventType === 'workflow_compete_completed')
+      .map((e) => ({ id: e.id, ts: e.ts, ...e.payload }));
+    const traceRuns = this.deps.stateStore.getTraceRuns(run.traceId);
+    const delegations = traceRuns
+      .filter((t) => Boolean(t.parentRunId))
+      .map((t) => ({
+        runId: t.runId,
+        parentRunId: t.parentRunId ?? null,
+        role: t.role,
+        status: t.status,
+        createdAt: t.createdAt,
+        finishedAt: t.finishedAt ?? null,
+      }));
+    return {
+      runId: run.runId,
+      workflowId: run.workflowId,
+      traceId: run.traceId,
+      blackboard: run.blackboard ?? { version: 0, data: {}, updatedAt: run.updatedAt, lastWriterStageId: null },
+      competitions,
+      delegations,
+    };
+  }
+
   public listPendingWorkflowApprovals(filter?: {
     workflowId?: string;
     tenantId?: string;
@@ -1984,6 +2048,7 @@ export class WorkflowPlatformCoordinator {
                 errorCode: null,
                 errorMessage: null,
                 finishedAt: null,
+                ...(res.reworkFeedback ? { reworkFeedback: res.reworkFeedback } : {}),
               };
             }
           }
@@ -2103,6 +2168,7 @@ export class WorkflowPlatformCoordinator {
     stageState: WorkflowStageExecutionStateRecord;
     updatedSnapshot?: PersistedWorkflowRunSnapshotRecord;
     reworkResetNodeIds?: string[];
+    reworkFeedback?: import('./workflow-platform-hook.js').WorkflowStageReworkFeedbackRecord;
   }> {
     const platform = this.requirePlatform();
     let stageState: WorkflowStageExecutionStateRecord = {
@@ -2367,7 +2433,17 @@ export class WorkflowPlatformCoordinator {
           maxReworkIterations: policy.maxReworkIterations,
           resetStageIds: reworkTargets,
         });
-        return { nodeId: node.id, stageState, reworkResetNodeIds: reworkTargets };
+        return {
+          nodeId: node.id,
+          stageState,
+          reworkResetNodeIds: reworkTargets,
+          reworkFeedback: {
+            round: stageState.reworkCount,
+            fromGateId: gateResult.gateId,
+            blockingReasons: [...gateResult.blockingReasons],
+            summary: stageState.summary,
+          },
+        };
       }
 
       stageState = {
@@ -2421,6 +2497,11 @@ export class WorkflowPlatformCoordinator {
         finishedAt: new Date().toISOString(),
       };
       return { nodeId: node.id, stageState };
+    }
+
+    // P36.2: Multi-agent competition / tournament node ('compete')
+    if (node.kind === 'compete') {
+      return this.executeCompeteStage(run, node, stageState, upstreamOutputs, options);
     }
 
     // Agent or worker_tool node — with bounded retry & in-scope failover (P15.3)
@@ -2625,6 +2706,326 @@ export class WorkflowPlatformCoordinator {
       });
       return { nodeId: node.id, stageState, updatedSnapshot: currentSnapshot };
     }
+  }
+
+  private async executeCompeteStage(
+    run: PersistedWorkflowRunRecord,
+    node: WorkflowNodeDefinitionRecord,
+    initialStageState: WorkflowStageExecutionStateRecord,
+    upstreamOutputs: Record<string, Record<string, unknown>>,
+    options: WorkflowRunStartOptions,
+  ): Promise<{
+    nodeId: string;
+    stageState: WorkflowStageExecutionStateRecord;
+  }> {
+    const platform = this.requirePlatform();
+    const cfg = node.competeConfig;
+    const now = new Date().toISOString();
+    if (!cfg || !Array.isArray(cfg.candidates) || cfg.candidates.length < 2) {
+      return {
+        nodeId: node.id,
+        stageState: {
+          ...initialStageState,
+          attempts: initialStageState.attempts + 1,
+          status: 'failed',
+          errorCode: 'invalid_compete_config',
+          errorMessage: `Compete stage '${node.id}' requires at least 2 candidates.`,
+          finishedAt: now,
+        },
+      };
+    }
+
+    const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs);
+    const inputFields = run.snapshot.definition.inputSchema?.fields ?? {};
+    const templateInputs: Record<string, unknown> = { ...run.inputs };
+    for (const [fieldName, spec] of Object.entries(inputFields)) {
+      if (spec.required === false && !Object.prototype.hasOwnProperty.call(templateInputs, fieldName)) {
+        templateInputs[fieldName] = '';
+      }
+    }
+    const basePrompt = node.taskPrompt ?? node.description ?? node.id;
+    const renderedBase = renderWorkflowPromptTemplate(basePrompt, {
+      inputs: templateInputs,
+      nodes: upstreamOutputs,
+    }).rendered;
+    const reworkFb = run.stages[node.id]?.reworkFeedback;
+    const reworkSuffix =
+      reworkFb && reworkFb.blockingReasons.length > 0
+        ? `\n\n## Revision Feedback from Quality Gate (${reworkFb.fromGateId}, Round ${reworkFb.round})\nAddress every blocking issue below:\n${reworkFb.blockingReasons.map((r) => `- ${r}`).join('\n')}`
+        : '';
+
+    const assignedNodeId = initialStageState.assignedNodeId ?? this.deps.nodeFederation.localNodeId;
+    const maxConcurrent = Math.max(1, Math.min(6, cfg.maxConcurrent ?? 3));
+    const attempt = initialStageState.attempts + 1;
+
+    interface CandidateResult {
+      candidateId: string;
+      agentId?: string;
+      roleId?: string;
+      status: string;
+      verified: boolean;
+      score: number | null;
+      output: Record<string, unknown> | null;
+      summary: string | null;
+      taskRunId: string | null;
+      errorMessage: string | null;
+      durationMs: number;
+    }
+
+    const runCandidate = async (
+      cand: (typeof cfg.candidates)[number],
+    ): Promise<CandidateResult> => {
+      const startMs = Date.now();
+      const resolvedAgent = cand.agentId ? this.deps.agentRegistry.getAgent(cand.agentId) : undefined;
+      const roleId = cand.roleId ?? resolvedAgent?.role ?? 'general/researcher';
+      const candPromptRaw = cand.taskPromptOverride
+        ? renderWorkflowPromptTemplate(cand.taskPromptOverride, {
+            inputs: templateInputs,
+            nodes: upstreamOutputs,
+          }).rendered
+        : renderedBase;
+      const personaSuffix = cand.personaHint ? `\n\n## Candidate Focus\n${cand.personaHint}` : '';
+      const syntheticNode: WorkflowNodeDefinitionRecord = {
+        ...node,
+        id: `${node.id}::${cand.id}`,
+        kind: 'agent',
+        agentId: cand.agentId,
+        roleId,
+        taskPrompt: `${candPromptRaw}${personaSuffix}${reworkSuffix}`,
+      };
+      const outcome = await this.invokeStageExecutor(
+        run,
+        syntheticNode,
+        assignedNodeId,
+        mapped.resolved,
+        upstreamOutputs,
+        attempt,
+        options,
+        cand.workerRef,
+      );
+      const outObj = outcome.output && typeof outcome.output === 'object' ? outcome.output : null;
+      const rawScore = outObj
+        ? (typeof outObj['quality_score'] === 'number'
+            ? outObj['quality_score']
+            : typeof outObj['score'] === 'number'
+              ? outObj['score']
+              : null)
+        : null;
+      const verified =
+        outcome.status === 'succeeded' &&
+        (outcome.verificationResult ? outcome.verificationResult.accepted === true : true);
+      return {
+        candidateId: cand.id,
+        agentId: cand.agentId,
+        roleId,
+        status: outcome.status,
+        verified,
+        score: rawScore,
+        output: outObj,
+        summary: outcome.summary ?? null,
+        taskRunId: outcome.taskRunId ?? null,
+        errorMessage: outcome.errorMessage ?? null,
+        durationMs: Date.now() - startMs,
+      };
+    };
+
+    const results: CandidateResult[] = [];
+    let earlyWinner: CandidateResult | null = null;
+    for (let i = 0; i < cfg.candidates.length; i += maxConcurrent) {
+      const wave = cfg.candidates.slice(i, i + maxConcurrent);
+      const waveResults = await Promise.all(wave.map((cand) => runCandidate(cand)));
+      results.push(...waveResults);
+      if (cfg.selectionStrategy === 'first_verified') {
+        const hit = waveResults.find((r) => r.status === 'succeeded' && r.verified);
+        if (hit) {
+          earlyWinner = hit;
+          break;
+        }
+      }
+    }
+
+    const succeeded = results.filter((r) => r.status === 'succeeded');
+    if (succeeded.length === 0) {
+      this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_compete_completed', {
+        stageId: node.id,
+        selectionStrategy: cfg.selectionStrategy,
+        winnerCandidateId: null,
+        candidates: results.map((r) => ({
+          candidateId: r.candidateId,
+          agentId: r.agentId ?? null,
+          roleId: r.roleId ?? null,
+          status: r.status,
+          verified: r.verified,
+          durationMs: r.durationMs,
+        })),
+      });
+      return {
+        nodeId: node.id,
+        stageState: {
+          ...initialStageState,
+          attempts: attempt,
+          status: 'failed',
+          errorCode: 'compete_no_viable_candidate',
+          errorMessage: `All ${results.length} candidates in compete stage '${node.id}' failed.`,
+          finishedAt: new Date().toISOString(),
+        },
+      };
+    }
+
+    const verifiedPool = succeeded.filter((r) => r.verified);
+    const pool = verifiedPool.length > 0 ? verifiedPool : succeeded;
+    const deterministicBest = [...pool].sort((a, b) => {
+      if (a.verified !== b.verified) return a.verified ? -1 : 1;
+      const sa = a.score ?? -Infinity;
+      const sb = b.score ?? -Infinity;
+      if (sa !== sb) return sb - sa;
+      return a.durationMs - b.durationMs;
+    })[0]!;
+
+    let winner = earlyWinner ?? deterministicBest;
+    let finalOutput: Record<string, unknown> = { ...(winner.output ?? { summary: winner.summary }) };
+    let judgeRationale: string | null = null;
+
+    const judgeRoleId =
+      cfg.judgeRoleId ??
+      (cfg.judgeAgentId ? this.deps.agentRegistry.getAgent(cfg.judgeAgentId)?.role : undefined);
+
+    if (
+      cfg.selectionStrategy === 'judge_best' &&
+      pool.length >= 2 &&
+      (cfg.judgeAgentId || judgeRoleId)
+    ) {
+      const rubricBlock =
+        cfg.rubric && cfg.rubric.length > 0
+          ? `\n\nRubric:\n${cfg.rubric.map((r, idx) => `${idx + 1}. ${r}`).join('\n')}`
+          : '';
+      const candidatesSummary = pool
+        .map(
+          (c, idx) =>
+            `### Candidate ${idx + 1} (id: ${c.candidateId}, verified: ${c.verified})\n${JSON.stringify(c.output ?? { summary: c.summary }).slice(0, 4000)}`,
+        )
+        .join('\n\n');
+      const judgeNode: WorkflowNodeDefinitionRecord = {
+        ...node,
+        id: `${node.id}::judge`,
+        kind: 'agent',
+        agentId: cfg.judgeAgentId,
+        roleId: judgeRoleId ?? 'coding/reviewer',
+        taskPrompt: `You are an independent Judge evaluating ${pool.length} candidate solutions for stage '${node.id}'.${rubricBlock}\n\nReturn JSON with { "winner_id": "<candidate_id>", "rationale": "<concise justification>" }.\n\n${candidatesSummary}`,
+      };
+      const judgeOutcome = await this.invokeStageExecutor(
+        run,
+        judgeNode,
+        assignedNodeId,
+        mapped.resolved,
+        upstreamOutputs,
+        attempt,
+        options,
+      );
+      if (judgeOutcome.status === 'succeeded' && judgeOutcome.output) {
+        const chosenId = String(
+          judgeOutcome.output['winner_id'] ??
+            judgeOutcome.output['selected_candidate_id'] ??
+            judgeOutcome.output['winner'] ??
+            '',
+        ).trim();
+        const matched = pool.find((c) => c.candidateId === chosenId);
+        if (matched) {
+          winner = matched;
+          finalOutput = { ...(winner.output ?? { summary: winner.summary }) };
+        }
+        judgeRationale =
+          typeof judgeOutcome.output['rationale'] === 'string'
+            ? judgeOutcome.output['rationale']
+            : (judgeOutcome.summary ?? null);
+      }
+    } else if (
+      cfg.selectionStrategy === 'synthesize' &&
+      pool.length >= 2 &&
+      (cfg.judgeAgentId || judgeRoleId)
+    ) {
+      const rubricBlock =
+        cfg.rubric && cfg.rubric.length > 0
+          ? `\n\nSynthesis Rubric:\n${cfg.rubric.map((r, idx) => `${idx + 1}. ${r}`).join('\n')}`
+          : '';
+      const candidatesSummary = pool
+        .map(
+          (c, idx) =>
+            `### Candidate ${idx + 1} (id: ${c.candidateId})\n${JSON.stringify(c.output ?? { summary: c.summary }).slice(0, 4000)}`,
+        )
+        .join('\n\n');
+      const synthNode: WorkflowNodeDefinitionRecord = {
+        ...node,
+        id: `${node.id}::synthesizer`,
+        kind: 'agent',
+        agentId: cfg.judgeAgentId,
+        roleId: judgeRoleId ?? winner.roleId ?? 'general/researcher',
+        taskPrompt: `Synthesize the strongest elements from the ${pool.length} candidate solutions below into one cohesive, higher-quality final output for stage '${node.id}'.${rubricBlock}\n\n${candidatesSummary}`,
+      };
+      const synthOutcome = await this.invokeStageExecutor(
+        run,
+        synthNode,
+        assignedNodeId,
+        mapped.resolved,
+        upstreamOutputs,
+        attempt,
+        options,
+      );
+      if (synthOutcome.status === 'succeeded' && synthOutcome.output) {
+        finalOutput = { ...synthOutcome.output };
+        judgeRationale = synthOutcome.summary ?? 'Synthesized best elements across candidates.';
+      }
+    }
+
+    const competeMeta = {
+      strategy: cfg.selectionStrategy,
+      winnerCandidateId: winner.candidateId,
+      winnerAgentId: winner.agentId ?? null,
+      winnerRoleId: winner.roleId ?? null,
+      candidateCount: results.length,
+      succeededCount: succeeded.length,
+      judgeRationale,
+      candidates: results.map((r) => ({
+        candidateId: r.candidateId,
+        agentId: r.agentId ?? null,
+        roleId: r.roleId ?? null,
+        status: r.status,
+        verified: r.verified,
+        score: r.score,
+        won: r.candidateId === winner.candidateId,
+        durationMs: r.durationMs,
+      })),
+    };
+
+    this.deps.stateStore.appendWorkflowRunEvent(
+      run.runId,
+      run.workflowId,
+      'workflow_compete_completed',
+      {
+        stageId: node.id,
+        ...competeMeta,
+      },
+    );
+
+    const finishedAt = new Date().toISOString();
+    return {
+      nodeId: node.id,
+      stageState: {
+        ...initialStageState,
+        attempts: attempt,
+        status: 'succeeded',
+        taskRunId: winner.taskRunId,
+        dispatchedToWorker: true,
+        output: {
+          ...finalOutput,
+          _compete: competeMeta,
+        },
+        summary: `Compete (${cfg.selectionStrategy}) selected '${winner.candidateId}' (${succeeded.length}/${results.length} succeeded).`,
+        errorCode: null,
+        errorMessage: null,
+        finishedAt,
+      },
+    };
   }
 
   private finalizeStageFulfillment(
@@ -2841,7 +3242,7 @@ export class WorkflowPlatformCoordinator {
 
       // Agent node — render {{...}} prompt template safely before dispatch
       const binding = run.snapshot.stageBindings.find((b) => b.nodeId === node.id);
-      const roleId = binding?.roleBinding ?? 'general/tool_runner';
+      const roleId = binding?.roleBinding ?? node.roleId ?? 'general/tool_runner';
       const rawPrompt = node.taskPrompt ?? node.description ?? node.id;
       const inputFields = run.snapshot.definition.inputSchema?.fields ?? {};
       const templateInputs: Record<string, unknown> = { ...run.inputs };
@@ -2863,6 +3264,11 @@ export class WorkflowPlatformCoordinator {
         uninterpolatedEntries.length > 0
           ? `\n\nMapped inputs: ${JSON.stringify(Object.fromEntries(uninterpolatedEntries))}`
           : '';
+      const reworkFb = run.stages[node.id]?.reworkFeedback;
+      const reworkSuffix =
+        reworkFb && reworkFb.blockingReasons.length > 0
+          ? `\n\n## Revision Feedback from Quality Gate (${reworkFb.fromGateId}, Round ${reworkFb.round})\nAddress every blocking issue below in your revised output:\n${reworkFb.blockingReasons.map((r) => `- ${r}`).join('\n')}`
+          : '';
       const initialRes = await this.deps.dispatchTask(
         {
           role: roleId,
@@ -2871,11 +3277,20 @@ export class WorkflowPlatformCoordinator {
           ...(binding?.agentVersion ? { agent_version: binding.agentVersion } : {}),
           ...(node.agentRequirements ? { agent_requirements: node.agentRequirements } : {}),
           ...(isLocal ? {} : { target_node: assignedNodeId }),
-          task: `${renderedPrompt.rendered}${promptSuffix}`,
+          task: `${renderedPrompt.rendered}${promptSuffix}${reworkSuffix}`,
           wait_seconds: Math.min(25, stageTimeoutSec),
           inputs: isLocal ? { workspace } : {},
         },
-        { auditContext },
+        {
+          auditContext,
+          blackboardContext: {
+            workflowRunId: run.runId,
+            stageId: node.id,
+            ...(node.blackboardWriteNamespaces && node.blackboardWriteNamespaces.length > 0
+              ? { writeNamespaces: node.blackboardWriteNamespaces }
+              : {}),
+          },
+        },
       );
       const res = await pollUntilTerminal(initialRes, stageTimeoutSec);
       return this.finalizeStageFulfillment(run, node, {

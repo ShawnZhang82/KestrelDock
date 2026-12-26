@@ -48,6 +48,7 @@ export interface AgentRoutePlan {
 export function assessAgentCandidate(
   profile: AgentCapabilityProfile,
   requirements: AgentRoutingRequirements,
+  options: { qualityBonus?: number } = {},
 ): AgentCandidateMatch {
   const matched: string[] = [];
   const missing: string[] = [];
@@ -195,24 +196,63 @@ export function assessAgentCandidate(
   const status: AgentRouteMatchStatus = hardUnavailable
     ? 'unavailable'
     : missing.length > 0 ? 'partial' : 'exact';
+  const rawBonus = typeof options.qualityBonus === 'number' && Number.isFinite(options.qualityBonus)
+    ? Math.max(-5, Math.min(5, options.qualityBonus))
+    : 0;
+  const effectiveBonus = status === 'exact' || status === 'partial' ? rawBonus : 0;
   return {
     agent_id: profile.agent.id,
     agent_version: profile.agent.version,
     role_id: profile.role.id,
     status,
-    score: matched.length * 10 - missing.length * 3,
+    score: Math.round((matched.length * 10 - missing.length * 3 + effectiveBonus) * 100) / 100,
     matched,
     missing,
     reasons: [...new Set(reasons)],
   };
 }
 
+/**
+ * P36.3 — Derives bounded [-5, +5] routing score adjustments from competition win rates.
+ * Requires >= 2 observations before adjusting score so single outliers don't skew routing.
+ */
+export function computeCompetitionQualityBonuses(
+  outcomes: ReadonlyArray<{ agentId: string; won: boolean }>,
+): Record<string, number> {
+  const tally = new Map<string, { wins: number; total: number }>();
+  for (const item of outcomes) {
+    if (!item.agentId) continue;
+    const entry = tally.get(item.agentId) ?? { wins: 0, total: 0 };
+    entry.total += 1;
+    if (item.won) entry.wins += 1;
+    tally.set(item.agentId, entry);
+  }
+  const bonuses: Record<string, number> = {};
+  for (const [agentId, { wins, total }] of tally.entries()) {
+    if (total < 2) continue;
+    const winRate = wins / total;
+    // Map [0..1] win rate -> [-4..+4], scaled gently by confidence (saturates at 10 matches)
+    const confidence = Math.min(1, total / 10);
+    bonuses[agentId] = Math.round(((winRate - 0.5) * 8 * confidence) * 100) / 100;
+  }
+  return bonuses;
+}
+
 export function planAgentRoute(
   profiles: AgentCapabilityProfile[],
   requirements: AgentRoutingRequirements,
-  options: { candidatesTruncated?: boolean } = {},
+  options: {
+    candidatesTruncated?: boolean;
+    qualityBonusByAgentId?: Readonly<Record<string, number>>;
+  } = {},
 ): AgentRoutePlan {
-  const candidates = profiles.map((profile) => assessAgentCandidate(profile, requirements)).sort((a, b) => {
+  const candidates = profiles
+    .map((profile) =>
+      assessAgentCandidate(profile, requirements, {
+        qualityBonus: options.qualityBonusByAgentId?.[profile.agent.id],
+      }),
+    )
+    .sort((a, b) => {
     const rank: Record<AgentRouteMatchStatus, number> = {
       exact: 0, partial: 1, unavailable: 2, incompatible: 3,
     };

@@ -79,6 +79,7 @@ export interface WorkflowRuntimeDependenciesV1 {
 export const WORKFLOW_NODE_KINDS = [
   'agent',
   'worker_tool',
+  'compete',
   'condition',
   'quality_gate',
   'approval',
@@ -86,6 +87,27 @@ export const WORKFLOW_NODE_KINDS = [
   'subworkflow',
 ] as const;
 export type WorkflowNodeKind = (typeof WORKFLOW_NODE_KINDS)[number];
+
+export const WORKFLOW_COMPETE_STRATEGIES = ['first_verified', 'judge_best', 'synthesize'] as const;
+export type WorkflowCompeteStrategy = (typeof WORKFLOW_COMPETE_STRATEGIES)[number];
+
+export interface WorkflowCompeteCandidateV1 {
+  id: string;
+  agentId?: string;
+  roleId?: string;
+  workerRef?: string;
+  personaHint?: string;
+  taskPromptOverride?: string;
+}
+
+export interface WorkflowCompeteConfigV1 {
+  candidates: WorkflowCompeteCandidateV1[];
+  selectionStrategy: WorkflowCompeteStrategy;
+  judgeAgentId?: string;
+  judgeRoleId?: string;
+  rubric?: string[];
+  maxConcurrent?: number;
+}
 
 export const WORKFLOW_FAILURE_POLICIES = ['stop', 'continue', 'fallback'] as const;
 export type WorkflowFailurePolicy = (typeof WORKFLOW_FAILURE_POLICIES)[number];
@@ -159,6 +181,10 @@ export interface WorkflowNodeDefinitionV1 {
   acceptDegradedFulfillment?: boolean;
   toolName?: string;
   toolArgs?: Record<string, unknown>;
+  /** P36.2: Multi-agent Best-of-N competition configuration (kind === 'compete'). */
+  competeConfig?: WorkflowCompeteConfigV1;
+  /** P37.1: Optional Shared Blackboard key/prefix write allowlist for this stage. */
+  blackboardWriteNamespaces?: string[];
   conditionExpression?: string;
   qualityGateValidatorIds?: string[];
   /** P16/P34: Persisted quality gate policy (survives Hub restarts while awaiting approval). */
@@ -757,6 +783,68 @@ export function validateWorkflowDefinitionV1(
               message: 'Each mcpTools entry must specify a non-empty server and string[] allow list.',
             });
           }
+        }
+      }
+    }
+    if (node.kind === 'compete') {
+      const cc = node.competeConfig;
+      if (!cc || typeof cc !== 'object' || Array.isArray(cc)) {
+        issues.push({
+          code: 'missing_compete_config',
+          path: `${basePath}.competeConfig`,
+          message: `Compete node '${node.id}' must define competeConfig.`,
+        });
+      } else {
+        if (!WORKFLOW_COMPETE_STRATEGIES.includes(cc.selectionStrategy)) {
+          issues.push({
+            code: 'invalid_compete_strategy',
+            path: `${basePath}.competeConfig.selectionStrategy`,
+            message: `Invalid compete selectionStrategy '${String(cc.selectionStrategy)}'.`,
+          });
+        }
+        if (!Array.isArray(cc.candidates) || cc.candidates.length < 2 || cc.candidates.length > 6) {
+          issues.push({
+            code: 'invalid_compete_candidates',
+            path: `${basePath}.competeConfig.candidates`,
+            message: `Compete node '${node.id}' must define between 2 and 6 candidates.`,
+          });
+        } else {
+          const seenIds = new Set<string>();
+          for (let ci = 0; ci < cc.candidates.length; ci += 1) {
+            const cand = cc.candidates[ci];
+            if (!cand || !isNonEmptyString(cand.id) || !NODE_ID_RE.test(cand.id)) {
+              issues.push({
+                code: 'invalid_compete_candidate_id',
+                path: `${basePath}.competeConfig.candidates[${ci}].id`,
+                message: `Compete candidate id at index ${ci} is invalid.`,
+              });
+            } else if (seenIds.has(cand.id)) {
+              issues.push({
+                code: 'duplicate_compete_candidate_id',
+                path: `${basePath}.competeConfig.candidates[${ci}].id`,
+                message: `Duplicate compete candidate id '${cand.id}'.`,
+              });
+            } else {
+              seenIds.add(cand.id);
+            }
+            if (!cand || (!isNonEmptyString(cand.agentId) && !isNonEmptyString(cand.roleId))) {
+              issues.push({
+                code: 'missing_compete_candidate_target',
+                path: `${basePath}.competeConfig.candidates[${ci}]`,
+                message: `Compete candidate '${cand?.id ?? ci}' must specify agentId or roleId.`,
+              });
+            }
+          }
+        }
+        if (
+          cc.maxConcurrent !== undefined &&
+          (!Number.isInteger(cc.maxConcurrent) || cc.maxConcurrent < 1 || cc.maxConcurrent > 6)
+        ) {
+          issues.push({
+            code: 'invalid_compete_concurrency',
+            path: `${basePath}.competeConfig.maxConcurrent`,
+            message: 'competeConfig.maxConcurrent must be an integer between 1 and 6.',
+          });
         }
       }
     }
