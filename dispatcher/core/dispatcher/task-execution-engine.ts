@@ -333,7 +333,7 @@ export interface TaskSummaryView {
   batch_id: string | null;
   role: string;
   status: TaskStatus;
-  fulfillment: TaskFulfillment;
+  fulfillment: TaskFulfillment | null;
   execution_mode: TaskExecutionMode;
   degradation_reason: string | null;
   fallback_plan_id: string | null;
@@ -584,7 +584,7 @@ export class TaskExecutionEngine {
       batch_id: task.batchId,
       role: task.role,
       status: task.status,
-      fulfillment: runAudit?.fulfillment ?? 'complete',
+      fulfillment: runAudit?.fulfillment ?? (task.status === 'succeeded' ? 'complete' : null),
       execution_mode: runAudit?.executionMode ?? 'primary',
       degradation_reason: runAudit?.degradationReason ?? null,
       fallback_plan_id: runAudit?.fallbackPlanId ?? null,

@@ -176,7 +176,7 @@ export interface WorkflowCoordinatorDeps {
     status: string;
     summary: string | null;
     result: Record<string, unknown> | null;
-    fulfillment?: TaskFulfillment;
+    fulfillment?: TaskFulfillment | null;
     degradation_reason?: string | null;
     fallback_plan_id?: string | null;
     error: { code: string; message: string } | null;
@@ -2363,7 +2363,7 @@ export class WorkflowPlatformCoordinator {
           output: res.result ?? { summary: res.summary },
           summary: res.summary ?? undefined,
           taskRunId: res.run_id,
-          fulfillment: res.fulfillment,
+          fulfillment: res.fulfillment ?? undefined,
           degradationReason: res.degradation_reason ?? undefined,
           fallbackPlanId: res.fallback_plan_id ?? undefined,
           errorCode: res.error?.code,
@@ -2405,7 +2405,7 @@ export class WorkflowPlatformCoordinator {
         output: res.result ?? { summary: res.summary },
         summary: res.summary ?? undefined,
         taskRunId: res.run_id,
-        fulfillment: res.fulfillment,
+        fulfillment: res.fulfillment ?? undefined,
         degradationReason: res.degradation_reason ?? undefined,
         fallbackPlanId: res.fallback_plan_id ?? undefined,
         errorCode: res.error?.code,

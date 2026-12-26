@@ -8,6 +8,7 @@ import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import type { InferenceBackend, RunAuditRecord } from '../../dispatcher/core/types.js';
+import { isBackendUnavailableError } from '../../dispatcher/core/zero-model-fallback.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
@@ -190,5 +191,48 @@ describe('P27.5 task fulfillment persistence', () => {
     assert.equal(result.fulfillment, 'partial');
     assert.equal(result.fallback_plan_id, 'verification.partial@1.0.0');
     assert.equal(result.result?.['passed'], false);
+  });
+
+  it('returns null fulfillment for failed tasks without a worker audit record', async () => {
+    const failed = await dispatcher!.dispatchTask({
+      role: 'general/tool_runner',
+      task: 'Run empty command',
+      inputs: { workspace: tmpDir, tool: 'shell_exec', tool_args: {} },
+      wait_seconds: 10,
+    });
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.fulfillment, null);
+    assert.equal(failed.audit, null);
+    const cliEntry = path.resolve(process.cwd(), 'dist', 'dispatcher', 'cli', 'index.js');
+    const output = execFileSync(process.execPath, [cliEntry, 'tasks'], {
+      env: { ...process.env, HOME: tmpDir, KESTRELDOCK_DATA_DIR: tmpDir },
+      encoding: 'utf8',
+    });
+    const row = output.split('\n').find((line) => line.startsWith(failed.run_id));
+    assert.ok(row, 'task list must include the failed run');
+    assert.deepEqual(row.trim().split(/\s+/).slice(0, 4), [failed.run_id, 'failed', '-', failed.role]);
+  });
+
+  it('treats wrong-service nginx HTML HTTP 405 as unavailable while keeping JSON API errors fail-closed', () => {
+    assert.equal(
+      isBackendUnavailableError(
+        new Error("InferenceBackend 'local_primary' error (HTTP 405): <html>\n<head><title>405 Not Allowed</title></head>\n<body>nginx</body></html>"),
+      ),
+      true,
+    );
+    assert.equal(
+      isBackendUnavailableError(
+        new Error("InferenceBackend 'cloud_api' error (HTTP 405): <!doctype html><html>405 Not Allowed</html>"),
+      ),
+      true,
+    );
+    assert.equal(
+      isBackendUnavailableError(new Error("InferenceBackend 'cloud_api' error: Method Not Allowed")),
+      false,
+    );
+    assert.equal(
+      isBackendUnavailableError(new Error("InferenceBackend 'cloud_api' error (HTTP 401): Unauthorized")),
+      false,
+    );
   });
 });

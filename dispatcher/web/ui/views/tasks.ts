@@ -314,7 +314,7 @@ export function renderTasksClientScript(): string {
         const kvs = [
           [t('kvStatus'), tMap('statusLabels', task.status)],
           [t('kvRole'), task.role],
-          [t('kvFulfillment'), tMap('fulfillmentLabels', task.fulfillment || 'complete')],
+          [t('kvFulfillment'), task.fulfillment ? tMap('fulfillmentLabels', task.fulfillment) : '-'],
           [t('kvExecutionMode'), task.execution_mode || 'primary'],
           [t('kvSelectedWorker'), selectedWorkerRef + ' · ' + workerSelectionReason],
           [t('kvFallbackPlan'), task.fallback_plan_id || '-'],

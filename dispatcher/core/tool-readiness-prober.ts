@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { containsPath } from '../platforms/sandbox-paths.js';
 import type {
   ReadinessVerificationSource,
   SandboxProvider,
@@ -214,7 +215,8 @@ export class ToolReadinessProber {
     // 1. Verify temp directory is writable
     let probeDir: string | null = null;
     try {
-      probeDir = await fsp.mkdtemp(path.join(this.tempBaseDir, 'kdk-tool-probe-'));
+      const rawProbeDir = await fsp.mkdtemp(path.join(this.tempBaseDir, 'kdk-tool-probe-'));
+      probeDir = await fsp.realpath(rawProbeDir);
       const touchFile = path.join(probeDir, 'probe.tmp');
       await fsp.writeFile(touchFile, 'ok', 'utf8');
       await fsp.unlink(touchFile);
@@ -226,6 +228,16 @@ export class ToolReadinessProber {
     }
 
     try {
+      // Create disjoint work/run subdirectories so strict sandboxes that reject
+      // overlapping workdir/runDir (e.g. macOS Seatbelt / Linux bwrap) succeed
+      // even when allowedWorkspaces is empty or contains tempBaseDir.
+      const probeRunDir = path.join(probeDir, 'run');
+      const probeFallbackWorkdir = path.join(probeDir, 'work');
+      await Promise.all([
+        fsp.mkdir(probeRunDir, { mode: 0o700 }),
+        fsp.mkdir(probeFallbackWorkdir, { mode: 0o700 }),
+      ]);
+
       // 2. Verify allowed workspace readability (if configured)
       const workspaces = this.getAllowedWorkspaces().filter((w) => typeof w === 'string' && w.trim().length > 0);
       let readableWorkspace: string | null = null;
@@ -235,7 +247,7 @@ export class ToolReadinessProber {
             await fsp.access(ws, fs.constants.R_OK);
             const stat = await fsp.stat(ws);
             if (stat.isDirectory()) {
-              readableWorkspace = ws;
+              readableWorkspace = await fsp.realpath(ws);
               break;
             }
           } catch {
@@ -261,16 +273,25 @@ export class ToolReadinessProber {
       // 4. Execute minimal bounded nonce echo through active SandboxProvider
       const nonce = randomBytes(4).toString('hex');
       const expectedToken = `KDK_TOOL_OK:${nonce}`;
-      const execWorkdir = readableWorkspace ?? probeDir;
-      const wrapped = await this.sandbox.wrapCommand(
-        process.execPath,
-        ['-e', 'process.stdout.write("KDK_TOOL_OK:" + process.argv[1])', nonce],
-        {
-          profile: 'readonly_local_only',
-          workdir: execWorkdir,
-          runDir: probeDir,
-        },
-      );
+      const useWorkspace =
+        readableWorkspace !== null &&
+        !containsPath(readableWorkspace, probeRunDir) &&
+        !containsPath(probeRunDir, readableWorkspace);
+      const execWorkdir = useWorkspace ? readableWorkspace! : probeFallbackWorkdir;
+      let wrapped: Awaited<ReturnType<SandboxProvider['wrapCommand']>>;
+      try {
+        wrapped = await this.sandbox.wrapCommand(
+          process.execPath,
+          ['-e', 'process.stdout.write("KDK_TOOL_OK:" + process.argv[1])', nonce],
+          {
+            profile: 'readonly_local_only',
+            workdir: execWorkdir,
+            runDir: probeRunDir,
+          },
+        );
+      } catch {
+        return fail('tool_sandbox_exec_failed');
+      }
       try {
         const res = await this.execImpl(wrapped.command, wrapped.args, {
           cwd: execWorkdir,

@@ -30,6 +30,8 @@ const BACKEND_UNAVAILABLE_PATTERNS = [
   /failed to fetch/i,
   /connect etimedout/i,
   /und_err_connect_timeout/i,
+  // Wrong-service HTTP server (e.g. nginx serving static HTML on the default LLM port)
+  /error\s*\(HTTP 405\):\s*(?:<!doctype\s+html\b|<html\b|405 not allowed\b)/i,
 ];
 
 /**

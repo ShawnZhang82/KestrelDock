@@ -1398,7 +1398,7 @@ function cmdTasks(
   for (const t of tasks) {
     const dur = t.metrics?.totalMs ? `${t.metrics.totalMs}ms` : '-';
     console.log(
-      `${t.run_id}  ${t.status.padEnd(10)}  ${t.fulfillment.padEnd(12)}  ${t.role.padEnd(11)}  ${dur.padEnd(8)}  ${(t.summary ?? t.error?.message ?? '').slice(0, 72)}`,
+      `${t.run_id}  ${t.status.padEnd(10)}  ${(t.fulfillment ?? '-').padEnd(12)}  ${t.role.padEnd(11)}  ${dur.padEnd(8)}  ${(t.summary ?? t.error?.message ?? '').slice(0, 72)}`,
     );
   }
 }

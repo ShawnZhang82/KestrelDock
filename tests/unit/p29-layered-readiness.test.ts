@@ -9,6 +9,7 @@ import { buildFleetHealthVerification } from '../../dispatcher/core/fleet-ops.js
 import { getDefaultEditionProfile } from '../../dispatcher/core/edition-profile.js';
 import { NodeFederationManager } from '../../dispatcher/core/node-federation.js';
 import { ToolReadinessProber } from '../../dispatcher/core/tool-readiness-prober.js';
+import { canonicalizeSandboxPaths } from '../../dispatcher/platforms/sandbox-paths.js';
 import type {
   BackendConfig,
   CapabilityBinding,
@@ -172,6 +173,57 @@ describe('P29 Three-Tier Layered Node Readiness (Node Ready / Tool Ready / Worke
       assert.equal(missingWsSnap.ok, false);
       assert.equal(missingWsSnap.state, 'unavailable');
       assert.equal(missingWsSnap.reason_code, 'workspace_unreadable');
+
+      // Strict sandbox requiring disjoint workdir/runDir works when allowedWorkspaces is empty or contains tempBaseDir
+      const strictSandbox: SandboxProvider = {
+        name: 'strict_disjoint_sandbox',
+        isAvailable: async () => true,
+        wrapCommand: async (command, args, opts) => {
+          canonicalizeSandboxPaths(opts.workdir, opts.runDir);
+          return {
+            command,
+            args,
+            env: { ...process.env } as Record<string, string>,
+            sandboxed: true,
+            sandboxType: 'strict_disjoint_sandbox',
+          };
+        },
+      };
+      const emptyWsProber = new ToolReadinessProber({
+        sandbox: strictSandbox,
+        getAllowedWorkspaces: () => [],
+        tempBaseDir: tmp,
+      });
+      const emptyWsSnap = await emptyWsProber.probe();
+      assert.equal(emptyWsSnap.ok, true);
+      assert.equal(emptyWsSnap.state, 'verified');
+      assert.equal(emptyWsSnap.sandbox_provider, 'strict_disjoint_sandbox');
+
+      const overlappingWsProber = new ToolReadinessProber({
+        sandbox: strictSandbox,
+        getAllowedWorkspaces: () => [tmp],
+        tempBaseDir: tmp,
+      });
+      const overlappingWsSnap = await overlappingWsProber.probe();
+      assert.equal(overlappingWsSnap.ok, true);
+      assert.equal(overlappingWsSnap.state, 'verified');
+
+      // wrapCommand throw fails closed instead of rejecting to unknown/tool_self_test_not_run
+      const throwingWrapProber = new ToolReadinessProber({
+        sandbox: {
+          name: 'throwing_sandbox',
+          isAvailable: async () => true,
+          wrapCommand: async () => {
+            throw new Error('unexpected wrap failure');
+          },
+        },
+        getAllowedWorkspaces: () => [wsDir],
+        tempBaseDir: tmp,
+      });
+      const throwingSnap = await throwingWrapProber.probe();
+      assert.equal(throwingSnap.ok, false);
+      assert.equal(throwingSnap.state, 'unavailable');
+      assert.equal(throwingSnap.reason_code, 'tool_sandbox_exec_failed');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
