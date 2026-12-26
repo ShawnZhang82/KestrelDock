@@ -112,6 +112,10 @@ export interface UpgradePlanPreview {
   nodes: UpgradeNodePlanEntry[];
   eligible_node_count: number;
   skipped_node_count: number;
+  artifact_source?: 'hub_cache' | 'github_direct';
+  release_download_origin?: string | null;
+  release_download_config_source?: 'env' | 'gateway_yaml' | 'none';
+  require_hub_cache?: boolean;
 }
 
 export interface UpgradeNodeExecutionResult {
@@ -715,6 +719,9 @@ export class ReleaseUpgradeManager {
         canaryNodeId?: string;
         batchSize?: number;
       }) => Promise<RolloutExecutionReport>;
+      releaseDownloadOrigin?: string | null;
+      releaseDownloadConfigSource?: 'env' | 'gateway_yaml' | 'none';
+      requireHubCache?: boolean;
       createHubDownloadUrl?: (params: {
         nodeId: string;
         releaseId: string;
@@ -779,7 +786,7 @@ export class ReleaseUpgradeManager {
     if (release.error && options.targetTag) {
       throw new Error(`Cannot resolve target release: ${release.error}`);
     }
-    return buildOnlineUpgradePlan({
+    const plan = buildOnlineUpgradePlan({
       scope: options.scope ?? 'all',
       targetTag: options.targetTag ?? release.latest_tag,
       targetCommit: options.targetCommit,
@@ -790,6 +797,13 @@ export class ReleaseUpgradeManager {
       probes,
       nodesFilePath: this.deps.nodesFilePath,
     });
+    return {
+      ...plan,
+      artifact_source: this.deps.createHubDownloadUrl ? 'hub_cache' : 'github_direct',
+      release_download_origin: this.deps.releaseDownloadOrigin ?? null,
+      release_download_config_source: this.deps.releaseDownloadConfigSource ?? 'none',
+      require_hub_cache: this.deps.requireHubCache === true,
+    };
   }
 
   private pushLog(line: string): void {
@@ -812,6 +826,7 @@ export class ReleaseUpgradeManager {
     canaryNodeId?: string;
     batchSize?: number;
     allowLegacySshPushScript?: boolean;
+    requireHubCache?: boolean;
   }): Promise<UpgradeJobStatus> {
     if (options.confirm !== true) {
       throw new Error('Explicit confirm=true is required to start a manual upgrade');
@@ -837,6 +852,15 @@ export class ReleaseUpgradeManager {
       if (!targetTag || !RELEASE_TAG_RE.test(targetTag)) {
         throw new Error(`Cannot start upgrade: invalid target release tag '${String(targetTag)}'`);
       }
+      const effectiveRequireHubCache = options.requireHubCache ?? (this.deps.requireHubCache === true);
+      const hasAgentUpgradeNodes = plan.nodes.some(
+        (n) => n.action === 'upgrade' && n.deploy_method === 'federation_agent',
+      );
+      if (effectiveRequireHubCache && !this.deps.createHubDownloadUrl && hasAgentUpgradeNodes) {
+        throw new Error(
+          'Hub release cache is required (require_hub_cache=true), but no release_download_base_url is configured (set KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL or release_download_base_url in gateway.yaml).',
+        );
+      }
 
       const jobId = `upg_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
       this.status = {
@@ -859,6 +883,15 @@ export class ReleaseUpgradeManager {
         error: null,
       };
       this.pushLog(`Started manual upgrade job ${jobId} (scope=${scope}, target=${targetTag})`);
+      if (this.deps.createHubDownloadUrl) {
+        this.pushLog(
+          `Artifact download source: hub_cache (origin=${this.deps.releaseDownloadOrigin ?? 'configured'}, config=${this.deps.releaseDownloadConfigSource ?? 'env'})`,
+        );
+      } else if (hasAgentUpgradeNodes) {
+        this.pushLog(
+          'WARNING: Artifact download source is github_direct (no release_download_base_url configured); nodes behind slow/restricted networks may time out.',
+        );
+      }
 
       void this.runUpgradeJob(plan, {
         force: options.force === true,

@@ -210,7 +210,13 @@ export class KdkAgentDeploymentTransportProvider implements DeploymentTransportP
     }
     try {
       return await this.channel.send(binding.control_channel_id, binding.node_id, operation);
-    } catch {
+    } catch (error) {
+      if (error instanceof DeploymentTransportError && error.code === 'transport_operation_failed') {
+        const safeDetail = error.detail && /^[a-z0-9_.:-]{1,64}$/i.test(error.detail)
+          ? error.detail
+          : undefined;
+        throw new DeploymentTransportError('transport_operation_failed', safeDetail);
+      }
       throw new DeploymentTransportError('transport_operation_failed');
     }
   }

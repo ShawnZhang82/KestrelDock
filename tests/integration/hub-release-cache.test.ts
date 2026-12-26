@@ -416,7 +416,81 @@ describe('Release manager just-in-time Hub grants', () => {
       assert.equal(invalidResults.find((entry) => entry.node_id === 'nanjing-vps')?.status, 'failed');
       assert.equal(invalidResults.find((entry) => entry.node_id === 'shanghai-vps')?.status, 'skipped');
       assert.equal(executeAfterInvalidMint.length, 0);
+
+      // Fail-closed when require_hub_cache=true and Hub download URL is absent (no silent GitHub fallback)
+      const strictMissing = new ReleaseUpgradeManager({
+        projectRoot: PROJECT_ROOT,
+        nodesFilePath: path.join(tmp, 'nodes.yaml'),
+        userDataDir: tmp,
+        listRegisteredNodes: () => [nodes[0]!],
+        probeAllNodes: async () => [probes[0]!],
+        createBackup: async (outDir) => ({ backupDir: outDir }),
+        requireHubCache: true,
+        executeRolloutViaDeploymentCore: async () => {
+          throw new Error('must not fall back to GitHub when require_hub_cache is enabled');
+        },
+        fetchImpl,
+      });
+      const strictPreview = await strictMissing.previewUpgrade({ scope: 'nodes', targetTag: releaseId, targetNodes: ['nanjing-vps'] });
+      assert.equal(strictPreview.artifact_source, 'github_direct');
+      assert.equal(strictPreview.require_hub_cache, true);
+      await assert.rejects(
+        strictMissing.startUpgrade({ scope: 'nodes', targetTag: releaseId, targetNodes: ['nanjing-vps'], confirm: true }),
+        /require_hub_cache=true/,
+      );
     } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('persists and resolves release_download_base_url from gateway.yaml with env precedence', async () => {
+    const tmp = await fsp.mkdtemp(path.join(PROJECT_ROOT, '.hub-gateway-cfg-test-'));
+    const prevUrl = process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL'];
+    const prevReq = process.env['KESTRELDOCK_REQUIRE_HUB_CACHE'];
+    delete process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL'];
+    delete process.env['KESTRELDOCK_REQUIRE_HUB_CACHE'];
+    try {
+      const { GatewayAuthStore } = await import('../../dispatcher/core/remote-server.js');
+      const gwPath = path.join(tmp, 'gateway.yaml');
+      await fsp.writeFile(
+        gwPath,
+        [
+          'version: 1',
+          'node_id: test-hub',
+          'master_token: master-token-value-1234567890',
+          'release_download_base_url: http://100.104.252.87:8790/',
+          'require_hub_cache: true',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      const store = new GatewayAuthStore(gwPath);
+      const fromYaml = store.peekReleaseDownloadConfig();
+      assert.deepEqual(fromYaml, {
+        baseUrl: 'http://100.104.252.87:8790',
+        source: 'gateway_yaml',
+        requireHubCache: true,
+      });
+
+      // ensureInitialized preserves persisted fields on rewrite
+      const initialized = store.ensureInitialized({ publicUrl: 'https://hub.example.test' });
+      assert.equal(initialized.release_download_base_url, 'http://100.104.252.87:8790/');
+      assert.equal(initialized.require_hub_cache, true);
+
+      // Environment variable overrides gateway.yaml
+      process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL'] = 'http://127.0.0.1:9999/';
+      process.env['KESTRELDOCK_REQUIRE_HUB_CACHE'] = 'false';
+      const fromEnv = store.peekReleaseDownloadConfig();
+      assert.deepEqual(fromEnv, {
+        baseUrl: 'http://127.0.0.1:9999',
+        source: 'env',
+        requireHubCache: false,
+      });
+    } finally {
+      if (prevUrl === undefined) delete process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL'];
+      else process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL'] = prevUrl;
+      if (prevReq === undefined) delete process.env['KESTRELDOCK_REQUIRE_HUB_CACHE'];
+      else process.env['KESTRELDOCK_REQUIRE_HUB_CACHE'] = prevReq;
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });

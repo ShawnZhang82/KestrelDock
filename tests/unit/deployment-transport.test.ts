@@ -113,6 +113,33 @@ test('KDK Agent provider sends only the registered control-channel identity and 
   const result = await provider.execute(binding, profile, operation);
   assert.equal(result.accepted, true);
   assert.deepEqual(calls, [['hub-channel:test-node', 'test-node', operation]]);
+
+  // Preserves strict safe detail_code while stripping unsafe/raw error messages
+  const safeFailProvider = new KdkAgentDeploymentTransportProvider({
+    send: async () => {
+      throw new DeploymentTransportError('transport_operation_failed', 'http_502:download_timeout');
+    },
+  });
+  await assert.rejects(
+    safeFailProvider.execute(binding, profile, operation),
+    (error: unknown) =>
+      error instanceof DeploymentTransportError &&
+      error.code === 'transport_operation_failed' &&
+      error.detail === 'http_502:download_timeout',
+  );
+
+  const unsafeFailProvider = new KdkAgentDeploymentTransportProvider({
+    send: async () => {
+      throw new DeploymentTransportError('transport_operation_failed', 'https://secret-token@host/path');
+    },
+  });
+  await assert.rejects(
+    unsafeFailProvider.execute(binding, profile, operation),
+    (error: unknown) =>
+      error instanceof DeploymentTransportError &&
+      error.code === 'transport_operation_failed' &&
+      error.detail === undefined,
+  );
 });
 
 test('rejects malformed SSH endpoint values before invoking the transport driver', async () => {

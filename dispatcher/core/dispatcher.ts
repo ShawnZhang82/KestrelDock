@@ -435,10 +435,12 @@ export class KestrelDockDispatcher {
     this.mcpPool = overrides.mcpPool ?? new McpClientPool(this.config.paths.mcpServersFile);
     this.workerRegistry =
       overrides.workerRegistry ?? new WorkerRegistry(this.config.paths.workersFile);
+    const gatewayAuthStore = new GatewayAuthStore(this.config.paths.gatewayFile);
+    const releaseDownloadCfg = gatewayAuthStore.peekReleaseDownloadConfig();
     this.nodeFederation =
       overrides.nodeFederation ??
       new NodeFederationManager(this.config.paths.nodesFile, {
-        localNodeId: new GatewayAuthStore(this.config.paths.gatewayFile).peekNodeId(),
+        localNodeId: gatewayAuthStore.peekNodeId(),
       });
     this.releaseUpgrader = new ReleaseUpgradeManager({
       projectRoot: this.config.projectRoot,
@@ -447,7 +449,10 @@ export class KestrelDockDispatcher {
       listRegisteredNodes: () => this.nodeFederation.listNodes(),
       probeAllNodes: (opts) => this.nodeFederation.probeAllNodes(opts),
       createBackup: (outDir) => this.createBackup(outDir),
-      ...(process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL']?.trim() ? {
+      releaseDownloadOrigin: releaseDownloadCfg.baseUrl ?? null,
+      releaseDownloadConfigSource: releaseDownloadCfg.source,
+      requireHubCache: releaseDownloadCfg.requireHubCache,
+      ...(releaseDownloadCfg.baseUrl ? {
         createHubDownloadUrl: (params: {
           nodeId: string;
           releaseId: string;
@@ -458,8 +463,8 @@ export class KestrelDockDispatcher {
           if (!node?.enabled || node.deployment_transport?.provider !== 'kdk_agent') {
             throw new Error(`Hub Release download target '${params.nodeId}' is not an enabled KDK Agent node.`);
           }
-          const downloadOrigin = process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL']!.trim().replace(/\/+$/, '');
-          const credential = new GatewayAuthStore(this.config.paths.gatewayFile).getEffectiveMasterToken();
+          const downloadOrigin = releaseDownloadCfg.baseUrl!;
+          const credential = gatewayAuthStore.getEffectiveMasterToken();
           const grant = createReleaseDownloadGrant({
             nodeId: params.nodeId,
             releaseId: params.releaseId,
@@ -913,6 +918,7 @@ export class KestrelDockDispatcher {
     canaryNodeId?: string;
     batchSize?: number;
     allowLegacySshPushScript?: boolean;
+    requireHubCache?: boolean;
   }): Promise<UpgradeJobStatus> {
     return this.releaseUpgrader.startUpgrade(options);
   }

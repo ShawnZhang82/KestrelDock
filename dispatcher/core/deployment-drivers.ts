@@ -311,7 +311,9 @@ export class FederationKdkAgentDeploymentChannel implements KdkAgentDeploymentCh
       return parseTransportResult(text, operation.release_id);
     } catch (error) {
       if (error instanceof DeploymentTransportError) throw error;
-      throw new DeploymentTransportError('transport_operation_failed');
+      const errName = error instanceof Error ? error.name : '';
+      const detail = errName === 'TimeoutError' || errName === 'AbortError' ? 'timeout' : 'fetch_failed';
+      throw new DeploymentTransportError('transport_operation_failed', detail);
     }
   }
 }

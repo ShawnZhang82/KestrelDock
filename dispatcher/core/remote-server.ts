@@ -135,6 +135,8 @@ interface GatewayYamlFile {
   master_token: string;
   tenancy_mode?: GatewayTenancyMode;
   public_url?: string;
+  release_download_base_url?: string;
+  require_hub_cache?: boolean;
   allowed_workspaces?: string[];
   pairing_codes?: StoredPairingCode[];
   issued_tokens?: StoredAccessToken[];
@@ -224,6 +226,20 @@ function normalizeTenantId(value: string): string {
   return 'tenant:' + tenant;
 }
 
+function normalizeReleaseDownloadBaseUrl(raw: string): string {
+  const parsed = new URL(raw.trim());
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('release_download_base_url must use http:// or https://');
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('release_download_base_url must not include credentials, query, or hash');
+  }
+  if (parsed.pathname !== '/' && parsed.pathname !== '') {
+    throw new Error('release_download_base_url must be a bare origin without a path');
+  }
+  return parsed.origin;
+}
+
 export class GatewayAuthStore {
   public readonly configPath: string;
 
@@ -259,6 +275,42 @@ export class GatewayAuthStore {
     return this.defaultNodeId();
   }
 
+  /**
+   * Read-only lookup of the Hub release-cache download configuration.
+   * Precedence: environment variables -> gateway.yaml -> unset.
+   */
+  public peekReleaseDownloadConfig(): {
+    baseUrl: string | undefined;
+    source: 'env' | 'gateway_yaml' | 'none';
+    requireHubCache: boolean;
+  } {
+    const envUrl = process.env['KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL']?.trim();
+    const envReq = process.env['KESTRELDOCK_REQUIRE_HUB_CACHE']?.trim().toLowerCase();
+    let yamlUrl: string | undefined;
+    let yamlReq = false;
+    if (fs.existsSync(this.configPath)) {
+      try {
+        const parsed = parseYaml(fs.readFileSync(this.configPath, 'utf8')) as Partial<GatewayYamlFile> | null;
+        if (parsed && typeof parsed === 'object') {
+          if (typeof parsed.release_download_base_url === 'string' && parsed.release_download_base_url.trim()) {
+            yamlUrl = normalizeReleaseDownloadBaseUrl(parsed.release_download_base_url);
+          }
+          yamlReq = parsed.require_hub_cache === true;
+        }
+      } catch {
+        // Ignore malformed YAML here; callers validating config will surface errors explicitly.
+      }
+    }
+    const requireHubCache = envReq === '1' || envReq === 'true' ? true : envReq === '0' || envReq === 'false' ? false : yamlReq;
+    if (envUrl) {
+      return { baseUrl: normalizeReleaseDownloadBaseUrl(envUrl), source: 'env', requireHubCache };
+    }
+    if (yamlUrl) {
+      return { baseUrl: yamlUrl, source: 'gateway_yaml', requireHubCache };
+    }
+    return { baseUrl: undefined, source: 'none', requireHubCache };
+  }
+
   public ensureInitialized(overrides?: {
     nodeId?: string;
     publicUrl?: string;
@@ -285,6 +337,11 @@ export class GatewayAuthStore {
               ? parsed.tenancy_mode
               : undefined,
           public_url: typeof parsed.public_url === 'string' ? parsed.public_url : undefined,
+          release_download_base_url:
+            typeof parsed.release_download_base_url === 'string' && parsed.release_download_base_url.trim()
+              ? parsed.release_download_base_url.trim()
+              : undefined,
+          require_hub_cache: parsed.require_hub_cache === true ? true : undefined,
           allowed_workspaces: Array.isArray(parsed.allowed_workspaces)
             ? parsed.allowed_workspaces.filter((x): x is string => typeof x === 'string')
             : undefined,
