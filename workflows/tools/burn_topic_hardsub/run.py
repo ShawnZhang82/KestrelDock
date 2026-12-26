@@ -46,6 +46,7 @@ def main() -> int:
     proc = subprocess.run(
         [
             "ffmpeg",
+            "-nostdin",
             "-y",
             "-i",
             src_mp4,
@@ -63,6 +64,7 @@ def main() -> int:
             "+faststart",
             out_mp4,
         ],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=270,

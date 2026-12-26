@@ -2735,8 +2735,12 @@ export class WorkflowPlatformCoordinator {
         const res = await pollUntilTerminal(initialRes, stageTimeoutSec);
         let stageOutput: Record<string, unknown> = res.result ? { ...res.result } : { summary: res.summary };
         let verificationResult = res.verification_result ?? null;
+        let customToolTimedOut = false;
         if (node.toolName === 'custom_tool_run') {
           const stats = stageOutput['stats'];
+          if (stats && typeof stats === 'object' && !Array.isArray(stats)) {
+            customToolTimedOut = (stats as Record<string, unknown>)['timed_out'] === true;
+          }
           const stdoutPreview =
             stats && typeof stats === 'object' && !Array.isArray(stats)
               ? (stats as Record<string, unknown>)['stdout_preview']
@@ -2746,18 +2750,21 @@ export class WorkflowPlatformCoordinator {
               const parsed = JSON.parse(stdoutPreview) as unknown;
               if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                 const parsedObj = parsed as Record<string, unknown>;
+                const parsedVr = parsedObj['verificationResult'];
+                const hasTypedParsedVr =
+                  Boolean(parsedVr) &&
+                  typeof parsedVr === 'object' &&
+                  typeof (parsedVr as Record<string, unknown>)['accepted'] === 'boolean';
                 for (const [k, v] of Object.entries(parsedObj)) {
                   if (k === 'tool' || k === 'stats' || k === 'artifacts') continue;
+                  if (k === 'verificationResult' && hasTypedParsedVr) {
+                    stageOutput[k] = v;
+                    verificationResult = v as PersistedVerificationResultRecord;
+                    continue;
+                  }
                   if (k === 'summary' || !Object.prototype.hasOwnProperty.call(stageOutput, k)) {
                     stageOutput[k] = v;
                   }
-                }
-                if (
-                  !verificationResult &&
-                  parsedObj['verificationResult'] &&
-                  typeof parsedObj['verificationResult'] === 'object'
-                ) {
-                  verificationResult = parsedObj['verificationResult'] as PersistedVerificationResultRecord;
                 }
               }
             } catch {
@@ -2765,16 +2772,25 @@ export class WorkflowPlatformCoordinator {
             }
           }
         }
+        const effectiveStatus = customToolTimedOut
+          ? 'timed_out'
+          : res.status === 'succeeded'
+            ? 'succeeded'
+            : res.status === 'timed_out'
+              ? 'timed_out'
+              : 'failed';
         return this.finalizeStageFulfillment(run, node, {
-          status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
+          status: effectiveStatus,
           output: stageOutput,
           summary: (typeof stageOutput['summary'] === 'string' ? stageOutput['summary'] : res.summary) ?? undefined,
           taskRunId: res.run_id,
           fulfillment: res.fulfillment ?? undefined,
           degradationReason: res.degradation_reason ?? undefined,
           fallbackPlanId: res.fallback_plan_id ?? undefined,
-          errorCode: res.error?.code,
-          errorMessage: res.error?.message,
+          errorCode: customToolTimedOut ? 'custom_tool_timeout' : res.error?.code,
+          errorMessage: customToolTimedOut
+            ? (typeof stageOutput['summary'] === 'string' ? stageOutput['summary'] : 'Custom tool timed out')
+            : res.error?.message,
           verificationResult,
           artifacts: res.artifacts.map((a) => ({
             name: a.name,

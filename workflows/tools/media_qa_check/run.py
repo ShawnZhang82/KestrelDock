@@ -40,6 +40,7 @@ def probe_media(path: str) -> dict:
             "json",
             path,
         ],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=20,
