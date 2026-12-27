@@ -1,3 +1,4 @@
+import { buildApiError } from './api-error';
 export interface AuthSessionState {
   authenticated: boolean;
   mode: 'local' | 'remote';
@@ -482,19 +483,7 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     parsed = { error: { message: text || `HTTP ${res.status}` } };
   }
   if (!res.ok) {
-    const body = parsed as { error?: { message?: string; code?: string; references?: string[] }; issues?: Array<{ message?: string }> };
-    const issueText = Array.isArray(body?.issues)
-      ? body.issues.map((issue) => issue?.message).filter(Boolean).join(' | ')
-      : '';
-    const err = new Error(body?.error?.message || issueText || `Request failed (${res.status})`) as Error & {
-      code?: string;
-      references?: string[];
-      status?: number;
-    };
-    if (body?.error?.code) err.code = body.error.code;
-    if (Array.isArray(body?.error?.references)) err.references = body.error.references;
-    err.status = res.status;
-    throw err;
+    throw buildApiError(parsed, res.status);
   }
   return parsed as T;
 }

@@ -42,22 +42,26 @@ export function McpServerFormModal({ zh, serverId, mcpServers, onClose, onSaved 
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<string | null>(null);
 
+  async function persist() {
+    const serverIdTrim = id.trim();
+    await api.saveMcpServer(serverIdTrim, {
+      enabled,
+      transport,
+      description: description.trim(),
+      command: transport === 'stdio' ? command.trim() : undefined,
+      args: transport === 'stdio' ? args.split(/[\s\n]+/).filter(Boolean) : undefined,
+      url: transport === 'streamable_http' ? url.trim() : undefined,
+      env: transport === 'stdio' ? kvToObj(envText) : undefined,
+      headers: transport === 'streamable_http' ? kvToObj(headersText) : undefined,
+      network_policy: networkPolicy,
+    });
+  }
+
   async function save() {
     setBusy(true);
     setError(null);
     try {
-      const serverIdTrim = id.trim();
-      await api.saveMcpServer(serverIdTrim, {
-        enabled,
-        transport,
-        description: description.trim(),
-        command: transport === 'stdio' ? command.trim() : undefined,
-        args: transport === 'stdio' ? args.split(/[\s\n]+/).filter(Boolean) : undefined,
-        url: transport === 'streamable_http' ? url.trim() : undefined,
-        env: transport === 'stdio' ? kvToObj(envText) : undefined,
-        headers: transport === 'streamable_http' ? kvToObj(headersText) : undefined,
-        network_policy: networkPolicy,
-      });
+      await persist();
       onSaved();
       onClose();
     } catch (err) {
@@ -72,6 +76,8 @@ export function McpServerFormModal({ zh, serverId, mcpServers, onClose, onSaved 
     setTestResult(null);
     setError(null);
     try {
+      await persist();
+      onSaved();
       const res = await api.testMcpServer(id.trim()) as Record<string, unknown>;
       const ok = res['ok'] === true;
       const tools = Array.isArray(res['tools']) ? (res['tools'] as unknown[]).length : 0;

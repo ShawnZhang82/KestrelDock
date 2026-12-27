@@ -133,3 +133,14 @@ test('normalizeChatMessages preserves child_runs and canSubmitDailyAgentChat blo
   assert.equal(canSubmitDailyAgentChat('builtin:coding/scout', chatAgents), false);
   assert.equal(canSubmitDailyAgentChat('deleted_agent', chatAgents), false);
 });
+
+test('buildApiError extracts string error, object error code/references and status', () => {
+  const { buildApiError } = loadPureTsModule('web/src/lib/api-error.ts');
+  const e1 = buildApiError({ ok: false, error: 'server timeout at startup' }, 400);
+  assert.equal(e1.message, 'server timeout at startup');
+  assert.equal(e1.status, 400);
+  const e2 = buildApiError({ error: { code: 'role_in_use', message: 'in use', references: ['a'] } }, 409);
+  assert.equal(e2.message, 'in use');
+  assert.equal(e2.code, 'role_in_use');
+  assert.deepEqual(Array.from(e2.references), ['a']);
+});
