@@ -36,6 +36,7 @@ Open `http://127.0.0.1:8787` in a browser. Language (`中` / `EN`) and theme (`S
 
 ### 3.1 Conversation (default home)
 - Multi-turn threads with tenant isolation and memory consolidation, rename, search, and cleanup.
+- Assistant replies render rich Markdown (headings, bold/italic, lists & task checkboxes, horizontally scrollable tables, syntax-highlighted code blocks with language label and copy button, red/green diff highlighting, blockquotes, safe external links and bare-URL autolinks), with a Copy MD button on the message header; user bubbles remain plain text.
 - `Omni-Composer` supports daily assistants or teams, Single Agent / Team / Compete Arena / Workflow modes, and the `allow_runtime_delegation` toggle.
 - Inline stream cards: workflow stage steppers, 3-gate approval cards, Writer patch Diff cards, and arena result cards; deliverable chips open the right preview drawer (Markdown, code diff, images, native MP4 playback, downloads).
 - Built-in `builtin` subagents never appear as daily chat targets; `general-assistant` is the default general assistant.
