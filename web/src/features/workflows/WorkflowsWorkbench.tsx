@@ -92,10 +92,10 @@ export function WorkflowsWorkbench({
       if (selectedWfId) setSelectedWfId('');
       return;
     }
-    if (!selectedWfId || !workflows.some((w) => w.workflowId === selectedWfId)) {
-      setSelectedWfId(workflows[0]!.workflowId);
+    if (!selectedWfId || !filteredWfs.some((w) => w.workflowId === selectedWfId)) {
+      if (filteredWfs[0]) setSelectedWfId(filteredWfs[0].workflowId);
     }
-  }, [workflows, selectedWfId]);
+  }, [workflows, filteredWfs, selectedWfId]);
 
   async function loadVersions(wfId: string) {
     if (!wfId) {
@@ -315,30 +315,35 @@ export function WorkflowsWorkbench({
             </div>
           )}
 
-          <div class="wb-split">
-            <div class="inline-card">
-              <div class="field-label" style={{ marginBottom: '6px' }}>{zh ? `工作流列表（${filteredWfs.length}）` : `Workflows (${filteredWfs.length})`}</div>
-              <div class="field-stack">
-                <PaginatedItems items={filteredWfs} resetKey={`${query}:${stateFilter}`} renderItem={(w) => (
-                  <button
-                    key={w.workflowId}
-                    type="button"
-                    data-wf-row={w.workflowId}
-                    class={`thread-item ${selectedWfId === w.workflowId ? 'active' : ''}`}
-                    style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }}
-                    onClick={() => setSelectedWfId(w.workflowId)}
-                  >
-                    <strong>{w.name || w.workflowId}</strong>
-                    <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      {w.workflowId} · active: {w.activeVersion ?? (zh ? '无' : 'none')} · v{w.versionsCount ?? Object.keys(w.states ?? {}).length}
-                    </span>
-                  </button>
-                )} />
-                {filteredWfs.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '暂无匹配工作流' : 'No workflows'}</div>}
-              </div>
+          <div class="inline-card" data-wf-tabs-card style={{ padding: '10px 12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+              <div class="field-label">{zh ? `工作流选项卡（${filteredWfs.length}）` : `Workflow Tabs (${filteredWfs.length})`}</div>
+              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '点击选项卡切换工作流，右侧/下方查看详情与版本' : 'Switch workflows with tabs below'}</div>
             </div>
+            <div class="mode-tabs" role="tablist" data-wf-tabs style={{ flexWrap: 'wrap', maxHeight: '180px', overflowY: 'auto' }}>
+              {filteredWfs.map((w) => (
+                <button
+                  key={w.workflowId}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedWfId === w.workflowId}
+                  data-wf-tab={w.workflowId}
+                  data-wf-row={w.workflowId}
+                  class={`mode-tab ${selectedWfId === w.workflowId ? 'active' : ''}`}
+                  style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px', padding: '6px 12px' }}
+                  onClick={() => setSelectedWfId(w.workflowId)}
+                >
+                  <strong style={{ fontSize: '12.5px' }}>{w.name || w.workflowId}</strong>
+                  <span class="mono" style={{ fontSize: '10.5px', opacity: 0.8 }}>
+                    {w.workflowId} · {w.activeVersion ? `v${w.activeVersion}` : (zh ? '草稿' : 'draft')}
+                  </span>
+                </button>
+              ))}
+              {filteredWfs.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '6px 4px' }}>{zh ? '暂无匹配工作流' : 'No workflows'}</div>}
+            </div>
+          </div>
 
-            <div class="field-stack">
+          <div class="field-stack" data-wf-detail-panel>
               {selectedWf ? (
                 <>
                   <div class="inline-card">
@@ -495,7 +500,6 @@ export function WorkflowsWorkbench({
               ) : (
                 <div class="inline-card">{zh ? '选择或新建一个工作流以查看版本' : 'Select or create a workflow'}</div>
               )}
-            </div>
           </div>
         </div>
       )}
