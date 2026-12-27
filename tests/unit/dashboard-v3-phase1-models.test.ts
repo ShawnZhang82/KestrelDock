@@ -139,3 +139,38 @@ test('chat_exposure defaults to mode on create and honors stored exposure on edi
   assert.equal(isSystemOverlayAgentId('role:a/b'), true);
   assert.equal(isSystemOverlayAgentId('my_custom'), false);
 });
+
+test('team form builds create/update bodies with mixed members and mutually exclusive leads', () => {
+  const { emptyTeamFormState, teamSummaryToFormState, buildTeamSaveBody, validateTeamForm } = loadPureTsModule('web/src/features/agents/team-form-model.ts');
+  const s = emptyTeamFormState();
+  assert.ok(validateTeamForm(s));
+  s.name = ' 红队 '; s.leadKind = 'role'; s.leadRefId = 'coding/lead'; s.sharedInstructions = '共享纪律';
+  s.members = [
+    { kind: 'agent', refId: 'custom_a', label: '审查A', responsibility: '找漏洞', personaHint: '' },
+    { memberId: 'custom_m', kind: 'role', refId: 'coding/reviewer', label: '', responsibility: '', personaHint: '严格' },
+  ];
+  assert.equal(validateTeamForm(s), null);
+  const b = buildTeamSaveBody(s) as any;
+  assert.equal(b.team_id, undefined);
+  assert.equal(b.name, '红队');
+  assert.equal(b.lead_role_id, 'coding/lead');
+  assert.equal(b.lead_agent_id, null);
+  assert.equal(b.shared_instructions, '共享纪律');
+  assert.equal(b.members[0].agentId, 'custom_a');
+  assert.equal(b.members[1].roleId, 'coding/reviewer');
+  assert.equal(b.members[1].memberId, 'custom_m');
+  s.leadKind = 'agent'; s.leadRefId = 'lead_agent_x';
+  const b2 = buildTeamSaveBody(s) as any;
+  assert.equal(b2.lead_agent_id, 'lead_agent_x');
+  assert.equal(b2.lead_role_id, null);
+
+  const back = teamSummaryToFormState({
+    id: 't1', name: 'T', mode: 'pipeline', leadRoleId: 'coding/reviewer', sharedInstructions: 'si',
+    members: [{ memberId: 'm1', agentId: null, role: 'coding/reviewer', roleId: 'coding/reviewer', label: 'L', personaHint: 'P' }],
+  });
+  assert.equal(back.coordinationMode, 'pipeline');
+  assert.equal(back.leadKind, 'role');
+  assert.equal(back.members[0].kind, 'role');
+  assert.equal(back.members[0].refId, 'coding/reviewer');
+  assert.equal(back.members[0].personaHint, 'P');
+});

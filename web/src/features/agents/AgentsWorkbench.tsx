@@ -131,7 +131,7 @@ export function AgentsWorkbench({
         />
       )}
       {subTab === 'teams' && (
-        <TeamsPanel zh={zh} agents={agents} teams={teams} onRefresh={onRefresh} />
+        <TeamsPanel zh={zh} agents={agents} roleGroups={roleGroups} teams={teams} onRefresh={onRefresh} />
       )}
       {subTab === 'schedules' && (
         <SchedulesPanel zh={zh} agents={agents} workflows={workflows} schedules={schedules} onRefresh={onRefresh} />
