@@ -22,21 +22,23 @@ function loadPureTsModule(relativePath: string): Record<string, any> {
   return module.exports;
 }
 
-test('Agent action policy keeps built-in Agents read-only and blocks disabled chat', () => {
+test('Agent action policy allows overlay edits and tombstone delete on built-ins while blocking subagent chat', () => {
   const { getAgentActionPolicy } = loadPureTsModule('web/src/features/agents/agent-lifecycle.ts');
   const builtIn = getAgentActionPolicy({ id: 'builtin:coding/scout', source: 'builtin_role', effective_enabled: true });
-  assert.equal(builtIn.canEdit, false);
-  assert.equal(builtIn.canSave, false);
-  assert.equal(builtIn.canDelete, false);
+  assert.equal(builtIn.canEdit, true);
+  assert.equal(builtIn.canSave, true);
+  assert.equal(builtIn.canDelete, true);
   assert.equal(builtIn.canChat, false);
+  assert.equal(builtIn.canResetDefault, true);
   assert.ok(builtIn.reason.length > 0);
   const generalAssistant = getAgentActionPolicy({ id: 'general-assistant', source: 'builtin_role', chat_exposure: 'assistant', effective_enabled: true });
   assert.equal(generalAssistant.canChat, true);
+  assert.equal(generalAssistant.canDelete, false);
 
   const roleAlias = getAgentActionPolicy({ id: 'role:coding/my', source: 'role_alias', effective_enabled: true });
-  assert.equal(roleAlias.canEdit, false);
-  assert.equal(roleAlias.canSave, false);
-  assert.equal(roleAlias.canDelete, false);
+  assert.equal(roleAlias.canEdit, true);
+  assert.equal(roleAlias.canSave, true);
+  assert.equal(roleAlias.canDelete, true);
 
   const disabled = getAgentActionPolicy({ id: 'builtin:ops/deployer', source: 'builtin_role', effective_enabled: false });
   assert.equal(disabled.canChat, false);
@@ -49,7 +51,7 @@ test('Agent action policy keeps built-in Agents read-only and blocks disabled ch
   assert.equal(custom.canChat, true);
 });
 
-test('Agent deletion requires confirmation and blocks built-in deletion without API calls', async () => {
+test('Agent deletion requires confirmation and general-assistant cannot be deleted', async () => {
   const { requestAgentDeletion } = loadPureTsModule('web/src/features/agents/agent-lifecycle.ts');
   const custom = { id: 'custom_scout' };
   const calls: string[] = [];
@@ -64,12 +66,12 @@ test('Agent deletion requires confirmation and blocks built-in deletion without 
   assert.deepEqual(calls, ['custom_scout']);
 
   let confirmationCalls = 0;
-  const builtInResult = await requestAgentDeletion(
-    { id: 'builtin:coding/scout', source: 'builtin_role', effective_enabled: true },
+  const generalResult = await requestAgentDeletion(
+    { id: 'general-assistant', chat_exposure: 'assistant', effective_enabled: true },
     () => { confirmationCalls++; return true; },
     deleteAgent,
   );
-  assert.equal(builtInResult, false);
+  assert.equal(generalResult, false);
   assert.equal(confirmationCalls, 0);
   assert.deepEqual(calls, ['custom_scout']);
 });

@@ -1,0 +1,93 @@
+import type { AgentConfigDetail } from '../../lib/api';
+
+export interface AgentFormSubmitValues {
+  id: string;
+  role: string;
+  description: string;
+  enabled: boolean;
+  chat_exposure: 'assistant' | 'subagent';
+  soul: string;
+  persona_overlay: string;
+  skills: string[];
+  mcp_tools: Array<{ server: string; allow: string[] }>;
+  memory_namespace: string;
+  reasoning_style: string;
+  model_tier: string;
+  focus_bias: string[];
+  preferred_worker: string;
+  network_scope: 'local_only' | 'any' | '';
+  data_policy: 'local_only' | 'cloud_allowed';
+  allowed_workflows: string[];
+  delegation_enabled: boolean;
+  whitelistMode: 'all' | 'selected';
+  allowed_subagents?: string[];
+}
+
+export function agentDetailToFormValues(
+  detail: Partial<AgentConfigDetail>,
+  mode: 'assistant' | 'subagent',
+): AgentFormSubmitValues {
+  const dp = detail.data_policy
+    ?? (detail.id
+      ? (detail.effective_data_policy ?? (mode === 'assistant' ? 'cloud_allowed' : 'local_only'))
+      : (mode === 'assistant' ? 'cloud_allowed' : 'local_only'));
+  const allowedSub = Array.isArray(detail.allowed_subagents)
+    ? [...detail.allowed_subagents]
+    : undefined;
+  return {
+    id: detail.id ?? '',
+    role: detail.role || 'general/researcher',
+    description: detail.description ?? '',
+    enabled: detail.enabled ?? true,
+    chat_exposure: mode,
+    soul: detail.soul ?? '',
+    persona_overlay: detail.persona_overlay ?? '',
+    skills: Array.isArray(detail.skills) ? [...detail.skills] : [],
+    mcp_tools: Array.isArray(detail.mcp_tools)
+      ? detail.mcp_tools.map((m) => ({ server: m.server, allow: [...m.allow] }))
+      : [],
+    memory_namespace: detail.memory_namespace ?? '',
+    reasoning_style: detail.reasoning_style ?? '',
+    model_tier: detail.model_tier ?? '',
+    focus_bias: Array.isArray(detail.focus_bias) ? [...detail.focus_bias] : [],
+    preferred_worker: detail.preferred_worker ?? '',
+    network_scope: detail.network_scope ?? '',
+    data_policy: dp,
+    allowed_workflows: Array.isArray(detail.allowed_workflows) ? [...detail.allowed_workflows] : [],
+    delegation_enabled: detail.delegation_enabled ?? mode === 'assistant',
+    whitelistMode: allowedSub !== undefined ? 'selected' : 'all',
+    allowed_subagents: allowedSub ?? [],
+  };
+}
+
+export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    role: v.role,
+    description: v.description,
+    enabled: v.enabled,
+    chat_exposure: v.chat_exposure,
+    mcp_tools: v.mcp_tools,
+    skills: v.skills,
+    memory_namespace: v.memory_namespace.trim(),
+    data_policy: v.data_policy,
+    delegation_enabled: v.delegation_enabled,
+    allowed_workflows: v.allowed_workflows,
+    focus_bias: v.focus_bias,
+  };
+  const soul = v.soul.trim();
+  if (soul) body['soul'] = soul;
+  else if (isEdit) body['soul'] = null;
+  if (v.persona_overlay.trim()) body['persona_overlay'] = v.persona_overlay.trim();
+  else if (isEdit) body['persona_overlay'] = '';
+  if (v.preferred_worker.trim()) body['preferred_worker'] = v.preferred_worker.trim();
+  else if (isEdit) body['preferred_worker'] = '';
+  if (v.network_scope) body['network_scope'] = v.network_scope;
+  else if (isEdit) body['network_scope'] = null;
+  if (v.reasoning_style) body['reasoning_style'] = v.reasoning_style;
+  else if (isEdit) body['reasoning_style'] = null;
+  if (v.model_tier) body['model_tier'] = v.model_tier;
+  else if (isEdit) body['model_tier'] = null;
+  if (Array.isArray(v.allowed_subagents)) body['allowed_subagents'] = v.allowed_subagents;
+  else if (isEdit) body['allowed_subagents'] = null;
+  return body;
+}

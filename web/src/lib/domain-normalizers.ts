@@ -143,3 +143,13 @@ export function resolveAppendableThreadId(
   if (target.mode === 'team') return thread.targetId === target.teamId ? activeThreadId : undefined;
   return thread.targetId === (target.arenaTeamIds ?? []).join(',') ? activeThreadId : undefined;
 }
+
+export function partitionAgentsByExposure(agents: AgentSummary[]): {
+  assistants: AgentSummary[];
+  subagents: AgentSummary[];
+} {
+  return {
+    assistants: agents.filter((a) => a.chat_exposure === 'assistant'),
+    subagents: agents.filter((a) => a.chat_exposure !== 'assistant'),
+  };
+}

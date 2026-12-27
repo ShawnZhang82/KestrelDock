@@ -1267,3 +1267,65 @@ dialog.cmd-dialog::backdrop {
   background: var(--accent);
   border-radius: var(--radius-pill);
 }
+
+/* Agent workbench shared form & modal primitives */
+.kdk-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(15, 23, 42, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.kdk-modal-card {
+  background: var(--bg-panel, #fff);
+  color: inherit;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
+  padding: 16px;
+  inline-size: min(680px, 96vw);
+  max-block-size: 88dvh;
+  overflow: auto;
+}
+.agent-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.skill-pick-list {
+  max-block-size: 190px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.skill-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mcp-binding-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.child-run-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.child-run-chip {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-rail, transparent);
+}

@@ -112,28 +112,90 @@ export interface AgentSummary {
   memory_namespace?: string | null;
   allowed_workflows?: string[];
   mcp_tools?: Array<{ server: string; allow: string[] }> | null;
+  soul?: string;
+  has_custom_soul?: boolean;
+  has_local_override?: boolean;
+  delegation_enabled?: boolean;
+  allowed_subagents?: string[];
+  data_policy?: 'local_only' | 'cloud_allowed';
+  preferred_worker?: string;
+}
+
+export interface AgentConfigDetail {
+  id: string;
+  version?: string;
+  owner?: string;
+  role: string;
+  enabled?: boolean;
+  description?: string;
+  soul?: string;
+  persona_overlay?: string | null;
+  skills?: string[];
+  mcp_tools?: Array<{ server: string; allow: string[] }>;
+  memory_namespace?: string;
+  reasoning_style?: string;
+  model_tier?: string;
+  focus_bias?: string[];
+  preferred_worker?: string;
+  network_scope?: 'local_only' | 'any';
+  data_policy?: 'local_only' | 'cloud_allowed';
+  effective_data_policy?: 'local_only' | 'cloud_allowed';
+  allowed_workflows?: string[];
+  chat_exposure?: 'assistant' | 'subagent';
+  delegation_enabled?: boolean;
+  allowed_subagents?: string[];
+  source?: string;
+  has_local_override?: boolean;
+}
+
+export interface RoleSummaryInGroup {
+  id: string;
+  group?: string;
+  name: string;
+  description?: string;
+  source?: string;
+  enabled?: boolean;
+  groupEnabled?: boolean;
+  effectiveEnabled?: boolean;
+  capability?: string | null;
+  adapter?: string;
+  worker_id?: string | null;
+  allowed_workers?: string[] | null;
+  default_worker?: string | null;
+  data_policy?: string;
+  write_access?: string;
+  sandbox_profile?: string;
+  permission_tier?: string;
+  tools?: string[];
+  mcp_tools?: Array<{ server: string; allow: string[] }>;
+  skills?: string[];
+  soulContent?: string;
+  timeout_seconds?: number;
+  max_turns?: number;
+  allow_nested_subagents?: boolean;
+  result_schema?: string;
 }
 
 export interface RoleGroupSummary {
   id: string;
   name?: string;
+  title?: string;
   description?: string;
-  roles: Array<{
-    id: string;
-    name: string;
-    description?: string;
-    capability?: string;
-    write_access?: string;
-    sandbox_profile?: string;
-    skills?: string[];
-  }>;
+  enabled?: boolean;
+  default_adapter?: string;
+  default_sandbox_profile?: string;
+  roles: RoleSummaryInGroup[];
 }
 
 export interface SharedSkillSummary {
   id: string;
   name?: string;
   description?: string;
+  version?: string;
+  source?: string;
   required_tools?: string[];
+  optional_mcp_servers?: string[];
+  tags?: string[];
 }
 
 export interface McpServerSummary {
@@ -141,7 +203,16 @@ export interface McpServerSummary {
   name?: string;
   transport?: string;
   enabled?: boolean;
+  description?: string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  network_policy?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
   tools?: string[];
+  connected?: boolean;
+  discovered_tool_count?: number;
 }
 
 export interface AgentMemoryEntry {
@@ -404,11 +475,19 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     parsed = { error: { message: text || `HTTP ${res.status}` } };
   }
   if (!res.ok) {
-    const body = parsed as { error?: { message?: string }; issues?: Array<{ message?: string }> };
+    const body = parsed as { error?: { message?: string; code?: string; references?: string[] }; issues?: Array<{ message?: string }> };
     const issueText = Array.isArray(body?.issues)
       ? body.issues.map((issue) => issue?.message).filter(Boolean).join(' | ')
       : '';
-    throw new Error(body?.error?.message || issueText || `Request failed (${res.status})`);
+    const err = new Error(body?.error?.message || issueText || `Request failed (${res.status})`) as Error & {
+      code?: string;
+      references?: string[];
+      status?: number;
+    };
+    if (body?.error?.code) err.code = body.error.code;
+    if (Array.isArray(body?.error?.references)) err.references = body.error.references;
+    err.status = res.status;
+    throw err;
   }
   return parsed as T;
 }
@@ -424,7 +503,8 @@ export const api = {
 
   getStatus: () => apiJson<StatusSnapshot>('/api/status'),
   getNodes: () => apiJson<{ local?: NodeSummary; nodes?: NodeSummary[] }>('/api/nodes'),
-  getAgentsCatalog: () => apiJson<{ agents?: AgentSummary[] }>('/api/agents/catalog'),
+  getAgentsCatalog: () => apiJson<{ agents?: AgentSummary[]; tombstoned_agent_ids?: string[] }>('/api/agents/catalog'),
+  getAgentConfig: (id: string) => apiJson<{ agent: AgentConfigDetail }>(`/api/agents/${encodeURIComponent(id)}`),
   getTeams: () => apiJson<{ teams?: TeamSummary[] }>('/api/teams'),
   getProjects: () => apiJson<{ projects?: ProjectSummary[] }>('/api/projects'),
   getTasks: () => apiJson<{ tasks?: TaskSummary[] }>('/api/tasks?limit=40'),
@@ -505,9 +585,79 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+  createAgent: (body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>('/api/agents', { method: 'POST', body: JSON.stringify(body) }),
+  restoreAgentDefault: (agentId: string) =>
+    apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}/restore-default`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   deleteAgent: (agentId: string) =>
     apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' }),
-  getRoleGroups: () => apiJson<{ groups?: RoleGroupSummary[] }>('/api/groups'),
+  getRoleGroups: () =>
+    apiJson<{ groups?: RoleGroupSummary[]; tombstoned_role_ids?: string[]; tombstoned_group_ids?: string[] }>('/api/groups'),
+  createRole: (body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>('/api/roles', { method: 'POST', body: JSON.stringify(body) }),
+  saveRole: (group: string, name: string, body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>(`/api/roles/${encodeURIComponent(group)}/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  patchRoleEnabled: (group: string, name: string, enabled: boolean) =>
+    apiJson<Record<string, unknown>>(`/api/roles/${encodeURIComponent(group)}/${encodeURIComponent(name)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteRole: (group: string, name: string) =>
+    apiJson<Record<string, unknown>>(`/api/roles/${encodeURIComponent(group)}/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
+  restoreRole: (group: string, name: string) =>
+    apiJson<Record<string, unknown>>(`/api/roles/${encodeURIComponent(group)}/${encodeURIComponent(name)}/restore-default`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  createGroup: (body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>('/api/groups', { method: 'POST', body: JSON.stringify(body) }),
+  patchGroupEnabled: (groupId: string, enabled: boolean) =>
+    apiJson<Record<string, unknown>>(`/api/groups/${encodeURIComponent(groupId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteGroup: (groupId: string) =>
+    apiJson<Record<string, unknown>>(`/api/groups/${encodeURIComponent(groupId)}`, { method: 'DELETE' }),
+  restoreGroup: (groupId: string) =>
+    apiJson<Record<string, unknown>>(`/api/groups/${encodeURIComponent(groupId)}/restore-default`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  saveSkill: (domain: string, name: string, body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>(`/api/skills/${encodeURIComponent(domain)}/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getSkillDetail: (skillId: string) => {
+    const parts = skillId.split('/').map((p) => encodeURIComponent(p));
+    return apiJson<{ skill: { id: string; name?: string; description?: string; content?: string; required_tools?: string[]; optional_mcp_servers?: string[]; tags?: string[]; source?: string } }>(
+      `/api/skills/${parts.join('/')}`,
+    );
+  },
+  deleteSkill: (domain: string, name: string) =>
+    apiJson<Record<string, unknown>>(`/api/skills/${encodeURIComponent(domain)}/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
+  saveMcpServer: (serverId: string, body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(serverId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  patchMcpServerEnabled: (serverId: string, enabled: boolean) =>
+    apiJson<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(serverId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteMcpServer: (serverId: string) =>
+    apiJson<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(serverId)}`, { method: 'DELETE' }),
   getSkills: () => apiJson<{ skills?: SharedSkillSummary[] }>('/api/skills'),
   getMcpServers: () => apiJson<{ servers?: McpServerSummary[] }>('/api/mcp-servers'),
   getAgentMemory: (namespace: string) =>
@@ -526,6 +676,8 @@ export const api = {
       `/api/agent-memory/${encodeURIComponent(namespace)}/${encodeURIComponent(entryKey)}`,
       { method: 'DELETE' },
     ),
+  clearAgentMemory: (namespace: string) =>
+    apiJson<Record<string, unknown>>(`/api/agent-memory/${encodeURIComponent(namespace)}`, { method: 'DELETE' }),
   createTeam: (body: { name: string; description?: string; coordinationMode: string; members: Array<{ agentId: string }> }) =>
     apiJson<{ team: TeamSummary }>('/api/teams', { method: 'POST', body: JSON.stringify(body) }),
   deleteTeam: (teamId: string) =>

@@ -1,0 +1,437 @@
+import { useMemo, useState } from 'preact/hooks';
+import {
+  api,
+  type AgentConfigDetail,
+  type McpServerSummary,
+  type RoleGroupSummary,
+  type SharedSkillSummary,
+  type WorkflowCatalogSummary,
+} from '../../lib/api';
+import {
+  agentDetailToFormValues,
+  formValuesToUpsertBody,
+  type AgentFormSubmitValues,
+} from './agent-form-payload';
+import { MemoryPanel } from './MemoryPanel';
+import { SkillEditorModal } from './SkillEditorModal';
+import { McpServerFormModal } from './McpServerFormModal';
+
+export { formValuesToUpsertBody };
+export type { AgentFormSubmitValues };
+
+interface AgentConfigFormProps {
+  mode: 'assistant' | 'subagent';
+  initialId?: string;
+  initial: Partial<AgentConfigDetail> | null;
+  baselineSoulContent?: string;
+  lockRole?: boolean;
+  roles: RoleGroupSummary[];
+  skills: SharedSkillSummary[];
+  mcpServers: McpServerSummary[];
+  subagentOptions: Array<{ id: string; description?: string }>;
+  workflows: WorkflowCatalogSummary[];
+  zh: boolean;
+  busy?: boolean;
+  onCatalogsChanged?: () => void;
+  onCancel: () => void;
+  onSubmit: (values: AgentFormSubmitValues) => void;
+}
+
+export function AgentConfigForm({
+  mode,
+  initialId,
+  initial,
+  baselineSoulContent,
+  lockRole,
+  roles,
+  skills,
+  mcpServers,
+  subagentOptions,
+  workflows,
+  zh,
+  busy,
+  onCatalogsChanged,
+  onCancel,
+  onSubmit,
+}: AgentConfigFormProps) {
+  const [v, setV] = useState<AgentFormSubmitValues>(() => agentDetailToFormValues(initial ?? {}, mode));
+  const [mcpDraft, setMcpDraft] = useState<Array<{ server: string; allowText: string }>>(() =>
+    (initial?.mcp_tools ?? []).map((m) => ({ server: m.server, allowText: m.allow.join(', ') })),
+  );
+  const [focusText, setFocusText] = useState(() => (initial?.focus_bias ?? []).join(', '));
+  const [addMcpId, setAddMcpId] = useState('');
+  const [localSkills, setLocalSkills] = useState(skills);
+  const [localMcp, setLocalMcp] = useState(mcpServers);
+  const [skillModal, setSkillModal] = useState<{ open: boolean; skillId?: string }>({ open: false });
+  const [mcpModal, setMcpModal] = useState<{ open: boolean; serverId?: string }>({ open: false });
+  const [activeMemNs, setActiveMemNs] = useState(initialId ? (initial?.memory_namespace ?? '') : '');
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+
+  const roleOptions = useMemo(() => {
+    const out: Array<{ id: string; description?: string; soulContent?: string }> = [];
+    for (const g of roles) {
+      for (const r of g.roles ?? []) out.push({ id: r.id, description: r.description, soulContent: r.soulContent });
+    }
+    return out.sort((a, b) => a.id.localeCompare(b.id));
+  }, [roles]);
+
+  const currentRoleSoul = roleOptions.find((r) => r.id === v.role)?.soulContent ?? baselineSoulContent ?? '';
+  const localSubagents = useMemo(() => {
+    if (subagentOptions.length > 0) return subagentOptions;
+    return [];
+  }, [subagentOptions]);
+
+  function patch(p: Partial<AgentFormSubmitValues>) {
+    setV((prev) => ({ ...prev, ...p }));
+  }
+
+  function toggleArrayItem(arr: string[], item: string, on: boolean): string[] {
+    if (on) return arr.includes(item) ? arr : [...arr, item];
+    return arr.filter((x) => x !== item);
+  }
+
+  const boundMcpServers = new Set(mcpDraft.map((m) => m.server));
+  const policyWarningServers = mcpDraft.filter((m) => {
+    if (v.data_policy !== 'local_only') return false;
+    const s = localMcp.find((srv) => srv.id === m.server);
+    return s ? (s.network_policy ?? 'local_only') !== 'local_only' : false;
+  });
+
+  const idInvalid = !v.id.trim() || !/^[a-z][a-z0-9_-]{0,47}$/.test(v.id.trim());
+
+  return (
+    <div class="inline-card agent-config-form" style={{ marginBottom: '14px' }}>
+      <div class="inline-card-head">
+        <strong>
+          {initialId
+            ? (zh ? `配置 Agent · ${initialId}` : `Edit Agent · ${initialId}`)
+            : (mode === 'assistant' ? (zh ? '新建日常助手' : 'New Daily Assistant') : (zh ? '新建子 Agent' : 'New Subagent'))}
+        </strong>
+        <span class={`status-chip${mode === 'assistant' ? ' accent' : ''}`}>
+          {mode === 'assistant' ? (zh ? '日常对话助手' : 'Daily assistant') : (zh ? '子 Agent（不可直接对话）' : 'Subagent (no direct chat)')}
+        </span>
+      </div>
+
+      {localNotice && <div class="status-chip ok" style={{ margin: '8px 0' }}>{localNotice}</div>}
+
+      <div class="field-stack" style={{ marginTop: '10px' }}>
+        <div class="agent-form-grid">
+          <label class="field-group">
+            <span class="field-label">ID（{zh ? '小写字母开头，仅限 a-z 0-9 _ -' : 'lowercase slug'}）</span>
+            <input
+              class="field-input mono"
+              value={v.id}
+              readOnly={Boolean(initialId)}
+              onInput={(e) => {
+                const id = (e.currentTarget as HTMLInputElement).value;
+                patch({ id });
+                if (!initialId && !v.memory_namespace) patch({ id, memory_namespace: `agent:${id}` });
+              }}
+            />
+            {!initialId && idInvalid && <span style={{ fontSize: '11.5px', color: 'var(--err)' }}>ID 格式不合法或为空</span>}
+          </label>
+          <label class="field-group">
+            <span class="field-label">{zh ? '显示名称 / 描述' : 'Display name / description'}</span>
+            <input class="field-input" value={v.description} onInput={(e) => patch({ description: (e.currentTarget as HTMLInputElement).value })} />
+          </label>
+        </div>
+
+        <label class="field-group">
+          <span class="field-label">{mode === 'subagent' ? (zh ? '绑定 Role 蓝图' : 'Bound Role blueprint') : (zh ? '运行基线 / 模板来源 Role' : 'Baseline / template Role')}</span>
+          <select class="field-select" value={v.role} disabled={lockRole} onChange={(e) => patch({ role: (e.currentTarget as HTMLSelectElement).value })}>
+            {roleOptions.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}
+          </select>
+          <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+            {mode === 'assistant'
+              ? (zh ? '独立助手使用下方自有 Soul、Skill 与 MCP；此处提供安全沙箱与默认 Worker 基线' : 'Uses independent Soul/Skill/MCP below; Role provides sandbox/worker baseline')
+              : (zh ? '子 Agent 执行时绑定该 Role 工具与结果基线' : 'Subagent inherits Role task baseline')}
+          </span>
+        </label>
+
+        <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <input type="checkbox" checked={v.enabled} onChange={(e) => patch({ enabled: (e.currentTarget as HTMLInputElement).checked })} />
+            <span>enabled</span>
+          </label>
+          <label class="field-group" style={{ flex: '1 1 220px' }}>
+            <span class="field-label">data_policy（{zh ? '数据与外网策略' : 'Data policy'}）</span>
+            <select
+              class="field-select"
+              value={v.data_policy}
+              onChange={(e) => {
+                const dp = (e.currentTarget as HTMLSelectElement).value as 'local_only' | 'cloud_allowed';
+                patch({ data_policy: dp, ...(dp === 'local_only' && v.network_scope === 'any' ? { network_scope: 'local_only' } : {}) });
+              }}
+            >
+              <option value="cloud_allowed">cloud_allowed（允许云端模型与外网 MCP）</option>
+              <option value="local_only">local_only（仅本地模型与本地 MCP）</option>
+            </select>
+          </label>
+          <label class="field-group" style={{ flex: '1 1 200px' }}>
+            <span class="field-label">network_scope</span>
+            <select class="field-select" value={v.network_scope} onChange={(e) => patch({ network_scope: (e.currentTarget as HTMLSelectElement).value as 'local_only' | 'any' | '' })}>
+              <option value="">默认</option>
+              <option value="local_only">local_only</option>
+              <option value="any" disabled={v.data_policy === 'local_only'}>any</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="field-group">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+            <span class="field-label">Soul（完整人格指令，{v.soul.length}/12000）</span>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button type="button" class="pill-btn" onClick={() => patch({ soul: currentRoleSoul })}>{zh ? '从当前 Role SOUL 导入' : 'Import Role SOUL'}</button>
+              <button type="button" class="pill-btn" onClick={() => patch({ soul: '' })}>{zh ? '清空（回退 Role 默认）' : 'Clear'}</button>
+            </div>
+          </div>
+          <textarea
+            class="field-textarea"
+            rows={7}
+            maxLength={12000}
+            value={v.soul}
+            placeholder={zh ? '留空则继承所选 Role 的 SOUL.md；填写完整人格指令则替代 Role SOUL。' : 'Leave blank to inherit Role SOUL.md'}
+            onInput={(e) => patch({ soul: (e.currentTarget as HTMLTextAreaElement).value })}
+          />
+        </div>
+
+        <label class="field-group">
+          <span class="field-label">{zh ? '附加微调 persona_overlay（可选，≤2000 字）' : 'Optional persona overlay'}</span>
+          <textarea class="field-textarea" rows={2} maxLength={2000} value={v.persona_overlay} onInput={(e) => patch({ persona_overlay: (e.currentTarget as HTMLTextAreaElement).value })} />
+        </label>
+
+        <div class="field-group">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span class="field-label">Skills（{v.skills.length}/12）</span>
+            <button type="button" class="pill-btn" onClick={() => setSkillModal({ open: true })}>+ {zh ? '新建 / 管理 Skill' : 'New / manage Skill'}</button>
+          </div>
+          <div class="skill-pick-list">
+            {localSkills.map((s) => (
+              <div key={s.id} class="skill-pick-row">
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1, minWidth: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={v.skills.includes(s.id)}
+                    disabled={!v.skills.includes(s.id) && v.skills.length >= 12}
+                    onChange={(e) => patch({ skills: toggleArrayItem(v.skills, s.id, (e.currentTarget as HTMLInputElement).checked) })}
+                  />
+                  <span class="mono" style={{ fontSize: '12px' }}>{s.id}</span>
+                  <span style={{ fontSize: '12px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.description ?? ''}</span>
+                </label>
+                <button type="button" class="pill-btn" style={{ fontSize: '11px' }} onClick={() => setSkillModal({ open: true, skillId: s.id })}>{zh ? '查看/编辑' : 'Edit'}</button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div class="field-group">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+            <span class="field-label">MCP Servers（server + 工具 allow 过滤，逗号分隔）</span>
+            <button type="button" class="pill-btn" onClick={() => setMcpModal({ open: true })}>+ {zh ? '新增 / 管理 MCP Server' : 'New / manage MCP Server'}</button>
+          </div>
+          {mcpDraft.map((m, idx) => (
+            <div key={m.server} class="mcp-binding-row">
+              <span class="mono" style={{ fontWeight: 600 }}>{m.server}</span>
+              <input
+                class="field-input mono"
+                style={{ flex: '1 1 200px' }}
+                value={m.allowText}
+                onInput={(e) => {
+                  const text = (e.currentTarget as HTMLInputElement).value;
+                  setMcpDraft((prev) => prev.map((x, i) => i === idx ? { ...x, allowText: text } : x));
+                }}
+                placeholder="*"
+              />
+              <button type="button" class="pill-btn" onClick={() => setMcpModal({ open: true, serverId: m.server })}>{zh ? 'Server配置' : 'Server'}</button>
+              <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => setMcpDraft((prev) => prev.filter((_, i) => i !== idx))}>✕</button>
+            </div>
+          ))}
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <select class="compact-select" value={addMcpId} onChange={(e) => setAddMcpId((e.currentTarget as HTMLSelectElement).value)}>
+              <option value="">{zh ? '选择要添加的 MCP Server…' : 'Select MCP server…'}</option>
+              {localMcp.filter((s) => !boundMcpServers.has(s.id)).map((s) => (
+                <option key={s.id} value={s.id}>{s.id}{s.network_policy && s.network_policy !== 'local_only' ? ' (egress)' : ''}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              class="pill-btn"
+              disabled={!addMcpId}
+              onClick={() => {
+                setMcpDraft((prev) => [...prev, { server: addMcpId, allowText: '*' }]);
+                setAddMcpId('');
+              }}
+            >
+              + {zh ? '绑定' : 'Bind'}
+            </button>
+          </div>
+          {policyWarningServers.length > 0 && (
+            <div class="status-chip" style={{ color: 'var(--err)' }}>
+              {zh ? `当前 data_policy 为 local_only，不能绑定外网 MCP：${policyWarningServers.map((m) => m.server).join(', ')}` : 'local_only policy conflicts with egress MCP servers'}
+            </div>
+          )}
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">{zh ? '持久记忆 Memory' : 'Memory'}</span>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <input
+              class="field-input mono"
+              style={{ flex: '1 1 220px' }}
+              value={v.memory_namespace}
+              placeholder={`agent:${v.id || 'agent_id'}`}
+              onInput={(e) => patch({ memory_namespace: (e.currentTarget as HTMLInputElement).value })}
+            />
+            <button type="button" class="pill-btn" onClick={() => setActiveMemNs(v.memory_namespace.trim() || `agent:${v.id.trim()}`)}>
+              {zh ? '查看/管理该空间记忆' : 'Load memory'}
+            </button>
+          </div>
+          <span style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{zh ? '留空保存时不自动沉淀长期记忆；建议保持默认 agent:<id>' : 'Leave non-empty for automatic chat memory consolidation'}</span>
+          {activeMemNs && <MemoryPanel namespace={activeMemNs} zh={zh} onNotice={(_tone, text) => setLocalNotice(text)} />}
+        </div>
+
+        {mode === 'assistant' && (
+          <fieldset class="field-group" style={{ border: '1px solid var(--border-subtle)', borderRadius: '8px', padding: '10px' }}>
+            <legend class="field-label" style={{ padding: '0 6px' }}>{zh ? '子 Agent 委派（调用内建/自定义子 Agent）' : 'Subagent delegation'}</legend>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <input type="checkbox" checked={v.delegation_enabled} onChange={(e) => patch({ delegation_enabled: (e.currentTarget as HTMLInputElement).checked })} />
+              <span>{zh ? '允许在日常对话中自主调用子 Agent' : 'Allow autonomous subagent delegation in chat'}</span>
+            </label>
+            {v.delegation_enabled && (
+              <div class="field-stack" style={{ marginTop: '8px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <input type="radio" name="wl-mode" checked={v.whitelistMode === 'all'} onChange={() => patch({ whitelistMode: 'all' })} />
+                  <span>{zh ? '全部可用子 Agent' : 'All available subagents'}</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <input type="radio" name="wl-mode" checked={v.whitelistMode === 'selected'} onChange={() => patch({ whitelistMode: 'selected' })} />
+                  <span>{zh ? '指定白名单（不勾选任何项则实际禁止委派）' : 'Whitelist only'}</span>
+                </label>
+                {v.whitelistMode === 'selected' && (
+                  <div class="skill-pick-list">
+                    {localSubagents.map((s) => (
+                      <label key={s.id} style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '2px 0' }}>
+                        <input
+                          type="checkbox"
+                          checked={(v.allowed_subagents ?? []).includes(s.id)}
+                          onChange={(e) => patch({ allowed_subagents: toggleArrayItem(v.allowed_subagents ?? [], s.id, (e.currentTarget as HTMLInputElement).checked) })}
+                        />
+                        <span class="mono" style={{ fontSize: '12px' }}>{s.id}</span>
+                        <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{s.description ?? ''}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </fieldset>
+        )}
+
+        <details>
+          <summary style={{ cursor: 'pointer', fontSize: '12.5px' }}>{zh ? '高级执行参数（Worker / 推理风格 / Workflow）' : 'Advanced execution options'}</summary>
+          <div class="field-stack" style={{ marginTop: '8px' }}>
+            <label class="field-group">
+              <span class="field-label">preferred_worker</span>
+              <input class="field-input mono" value={v.preferred_worker} onInput={(e) => patch({ preferred_worker: (e.currentTarget as HTMLInputElement).value })} placeholder="pi_worker / generic_agent / ..." />
+            </label>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <label class="field-group" style={{ flex: 1 }}>
+                <span class="field-label">reasoning_style</span>
+                <select class="field-select" value={v.reasoning_style} onChange={(e) => patch({ reasoning_style: (e.currentTarget as HTMLSelectElement).value })}>
+                  <option value="">默认</option>
+                  <option value="balanced">balanced</option>
+                  <option value="exploratory">exploratory</option>
+                  <option value="conservative">conservative</option>
+                  <option value="adversarial">adversarial</option>
+                </select>
+              </label>
+              <label class="field-group" style={{ flex: 1 }}>
+                <span class="field-label">model_tier</span>
+                <select class="field-select" value={v.model_tier} onChange={(e) => patch({ model_tier: (e.currentTarget as HTMLSelectElement).value })}>
+                  <option value="">默认</option>
+                  <option value="fast">fast</option>
+                  <option value="balanced">balanced</option>
+                  <option value="deep_reasoning">deep_reasoning</option>
+                </select>
+              </label>
+            </div>
+            <label class="field-group">
+              <span class="field-label">focus_bias（逗号分隔）</span>
+              <input class="field-input" value={focusText} onInput={(e) => setFocusText((e.currentTarget as HTMLInputElement).value)} />
+            </label>
+            <div class="field-group">
+              <span class="field-label">allowed_workflows</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                {workflows.map((w) => (
+                  <label key={w.workflowId} style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
+                    <input
+                      type="checkbox"
+                      checked={v.allowed_workflows.includes(w.workflowId)}
+                      onChange={(e) => patch({ allowed_workflows: toggleArrayItem(v.allowed_workflows, w.workflowId, (e.currentTarget as HTMLInputElement).checked) })}
+                    />
+                    <span class="mono">{w.workflowId}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+          <button type="button" class="pill-btn" onClick={onCancel}>{zh ? '取消' : 'Cancel'}</button>
+          <button
+            type="button"
+            class="pill-btn primary"
+            disabled={busy || !initialId && idInvalid || !v.role.trim()}
+            onClick={() => {
+              const mcp_tools = mcpDraft
+                .map((m) => ({
+                  server: m.server,
+                  allow: Array.from(new Set(m.allowText.split(',').map((s) => s.trim()).filter(Boolean))),
+                }))
+                .filter((m) => m.allow.length > 0);
+              const bodyValues: AgentFormSubmitValues = {
+                ...v,
+                id: v.id.trim(),
+                focus_bias: focusText.split(',').map((s) => s.trim()).filter(Boolean),
+                mcp_tools,
+                allowed_subagents: v.whitelistMode === 'all' ? undefined : (v.allowed_subagents ?? []),
+              };
+              onSubmit(bodyValues);
+            }}
+          >
+            {busy ? '…' : (zh ? '保存配置' : 'Save')}
+          </button>
+        </div>
+      </div>
+
+      {skillModal.open && (
+        <SkillEditorModal
+          zh={zh}
+          initialSkillId={skillModal.skillId}
+          skills={localSkills}
+          onClose={() => setSkillModal({ open: false })}
+          onSaved={async (newId) => {
+            const res = await api.getSkills();
+            setLocalSkills(res.skills ?? []);
+            if (newId) setV((prev) => ({ ...prev, skills: Array.from(new Set([...prev.skills, newId])).slice(0, 12) }));
+            onCatalogsChanged?.();
+          }}
+        />
+      )}
+      {mcpModal.open && (
+        <McpServerFormModal
+          zh={zh}
+          serverId={mcpModal.serverId}
+          mcpServers={localMcp}
+          onClose={() => setMcpModal({ open: false })}
+          onSaved={async () => {
+            const res = await api.getMcpServers();
+            setLocalMcp(res.servers ?? []);
+            onCatalogsChanged?.();
+          }}
+        />
+      )}
+    </div>
+  );
+}

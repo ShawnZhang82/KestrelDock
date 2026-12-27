@@ -31,6 +31,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/role-blueprint-crud-and-tombstone.test.js',
   'unit/skills-crud-api.test.js',
   'unit/assistant-subagent-delegation.test.js',
+  'unit/agent-workbench-domain.test.js',
   'unit/lifecycle-manager.test.js',
   'unit/lifecycle-policy.test.js',
   'unit/log-manager.test.js',
