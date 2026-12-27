@@ -1,5 +1,5 @@
 import { buildBundleImportBody } from '../features/workflows/workflow-model';
-import { normalizeTeamRunSummaries, normalizeTeamRunSummary } from './domain-normalizers';
+import { normalizeTeamRunSummaries, normalizeTeamRunSummary, normalizeOpenIncidentSummaries, normalizeReleaseCheckPayload } from './domain-normalizers';
 import { buildApiError, shouldReturnProbeBody } from './api-error';
 export interface AuthSessionState {
   authenticated: boolean;
@@ -31,6 +31,18 @@ export interface NodeSummary {
   version?: string;
   priority?: number;
   tags?: string[];
+  title?: string;
+  url?: string;
+  enabled?: boolean;
+  readonly_only?: boolean;
+  trust_zone?: string;
+  allow_private_http?: boolean;
+  default_workspace?: string;
+  timeout_seconds?: number;
+  description?: string;
+  latency_ms?: number;
+  error?: string;
+  info?: Record<string, unknown>;
   circuit?: { state?: string; open?: boolean; failures?: number } | null;
   active_model_workers?: number;
   effective_model_limit?: number;
@@ -664,8 +676,18 @@ export interface TeamSummary {
 export interface ProjectSummary {
   id: string;
   name?: string;
+  title?: string;
+  description?: string;
+  mode?: string;
+  root_path?: string;
   path: string;
+  node_id?: string;
   archived?: boolean;
+  created_at?: string;
+  last_active_at?: string;
+  output_files?: Array<{ name: string; size?: number; mtime?: string }>;
+  context_markdown?: string;
+  exists_locally?: boolean;
 }
 
 export interface TaskSummary {
@@ -678,6 +700,17 @@ export interface TaskSummary {
   created_at?: string;
   finished_at?: string | null;
   artifacts?: Array<{ name: string; mimeType?: string; sizeBytes?: number }>;
+  agent_id?: string;
+  metrics?: Record<string, unknown>;
+  error?: { code?: string; message?: string } | null;
+  result?: unknown;
+  audit?: Record<string, unknown>;
+  worker?: Record<string, unknown>;
+  fulfillment?: string;
+  execution_mode?: string;
+  fallback_plan_id?: string;
+  degradation_reason?: string;
+  [key: string]: unknown;
 }
 
 export interface WorkflowCatalogSummary {
@@ -781,6 +814,116 @@ export interface IncidentSummary {
   summary?: string;
   resourceId?: string;
   updatedAt?: string;
+  titleCode?: string;
+  nodeId?: string;
+  occurrenceCount?: number;
+  lastSeenAt?: string;
+  resource?: { kind?: string; id?: string };
+}
+
+export interface SessionRecordView {
+  sessionId: string;
+  title: string;
+  workMode: 'session' | 'project';
+  projectId: string | null;
+  clientId: string | null;
+  defaultNodeId: string | null;
+  tags: string[];
+  summary: string | null;
+  pinned: boolean;
+  archived: boolean;
+  taskCount: number;
+  lastTaskAt: string | null;
+  lastTaskStatus: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SessionTurnView {
+  runId: string;
+  role: string;
+  task: string;
+  status: string;
+  createdAt: string;
+  finishedAt: string | null;
+  artifacts: unknown[];
+  transcript: string | null;
+}
+
+export interface SessionDeletionPreviewView {
+  sessionId: string;
+  mode: 'cleanup' | 'all';
+  taskCount: number;
+  fileCount: number;
+  totalBytes: number;
+  deletable: boolean;
+  blockers: Array<{ code: string; runId?: string }>;
+  skippedSharedAssets: Array<{ runId: string; uri: string; artifactId: string }>;
+}
+
+export interface SessionDeletionResultView {
+  deleted?: boolean;
+  sessionId?: string;
+  mode?: string;
+  taskCount?: number;
+  quarantineJobId?: string | null;
+  quarantinedFileCount?: number;
+  quarantinedBytes?: number;
+}
+
+export interface IncidentEvidenceView {
+  occurredAt?: string;
+  severity?: string;
+  summaryCode?: string;
+  eventType?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface IncidentDetailView {
+  id: number;
+  titleCode: string;
+  category: string;
+  severity: string;
+  status: string;
+  resource?: { kind?: string; id?: string };
+  nodeId?: string;
+  runId?: string;
+  traceId?: string;
+  correlationId?: string;
+  firstSeenAt?: string;
+  lastSeenAt?: string;
+  occurrenceCount?: number;
+  acknowledgedAt?: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  resolutionCode?: string;
+  evidence?: IncidentEvidenceView[];
+}
+
+export interface MetricSampleView {
+  name: string;
+  kind?: string;
+  value: number;
+  unit: string;
+  subject: { kind: string; id: string };
+  sampledAt: string;
+  source?: string;
+  confidence?: string | number;
+  attribution?: string;
+  freshnessTtlMs?: number;
+}
+
+export interface StoredMetricSampleView {
+  id?: number;
+  sample?: MetricSampleView;
+  name?: string;
+  value?: number;
+}
+
+export interface MetricDefinitionView {
+  name: string;
+  unit?: string;
+  [key: string]: unknown;
 }
 
 export interface ChatThreadSummary {
@@ -895,7 +1038,10 @@ export const api = {
   signOut: () => apiJson<{ ok: boolean }>('/auth/session/end', { method: 'POST' }),
 
   getStatus: () => apiJson<StatusSnapshot>('/api/status'),
-  getNodes: () => apiJson<{ local?: NodeSummary; nodes?: NodeSummary[] }>('/api/nodes'),
+  getNodes: (refresh?: boolean) =>
+    apiJson<{ local?: NodeSummary; nodes?: NodeSummary[]; config_path?: string }>(
+      refresh ? '/api/nodes?refresh=1' : '/api/nodes',
+    ),
   getAgentsCatalog: (verify?: boolean) =>
     apiJson<{ agents?: AgentSummary[]; tombstoned_agent_ids?: string[]; generated_at?: string }>(
       verify ? '/api/agents/catalog?verify=true' : '/api/agents/catalog',
@@ -1309,7 +1455,8 @@ export const api = {
       },
     ),
 
-  getOpenIncidents: () => apiJson<{ incidents?: IncidentSummary[] }>('/api/incidents?status=open'),
+  getOpenIncidents: () =>
+    apiJson<Record<string, unknown>>('/api/incidents?status=open').then((res) => ({ incidents: normalizeOpenIncidentSummaries(res) })),
   getStorageStatus: () => apiJson<StorageStatusSummary>('/api/storage/status'),
   testNode: (nodeId: string) =>
     apiJson<Record<string, unknown>>(`/api/nodes/${encodeURIComponent(nodeId)}/test`, {
@@ -1321,7 +1468,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  checkLatestRelease: () => apiJson<ReleaseCheckResult>('/api/system/release/check'),
+  checkLatestRelease: () =>
+    apiJson<unknown>('/api/system/release/check?refresh=1').then((res) => normalizeReleaseCheckPayload(res) as unknown as ReleaseCheckResult),
   getUpgradeStatus: () => apiJson<{ job?: UpgradeJobStatus | null }>('/api/system/upgrade/status'),
   runSystemUpgrade: (body: {
     scope: 'nodes' | 'hub' | 'all';
@@ -1330,6 +1478,8 @@ export const api = {
     dry_run?: boolean;
     confirm?: boolean;
     continue_on_node_failure?: boolean;
+    force?: boolean;
+    restart_hub_services?: boolean;
   }) =>
     apiJson<{ dry_run?: boolean; plan?: Record<string, unknown>; job?: UpgradeJobStatus }>('/api/system/upgrade', {
       method: 'POST',
@@ -1436,9 +1586,137 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  listTasks: (query = '?limit=100') => apiJson<{ tasks?: TaskSummary[] }>(`/api/tasks${query}`),
+  getTaskDetail: (runId: string) =>
+    apiJson<{ task?: TaskSummary; events?: Array<Record<string, unknown>> }>(`/api/tasks/${encodeURIComponent(runId)}`),
+  cancelTask: (runId: string) =>
+    apiJson<{ task?: TaskSummary }>(`/api/tasks/${encodeURIComponent(runId)}/cancel`, { method: 'POST', body: JSON.stringify({}) }),
+  requestTaskReview: (runId: string) =>
+    apiJson<{ review_task?: TaskSummary }>(`/api/tasks/${encodeURIComponent(runId)}/review`, { method: 'POST', body: JSON.stringify({}) }),
+  getTaskArtifactText: (runId: string, name: string, maxBytes = 65536) =>
+    apiJson<{ content?: string; text?: string; truncated?: boolean }>(
+      `/api/tasks/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}?max_bytes=${maxBytes}`,
+    ),
+  dispatchTask: (body: Record<string, unknown>) =>
+    apiJson<{ task?: { run_id?: string; [k: string]: unknown } }>('/api/dispatch', {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+  listSessions: (query = '') =>
+    apiJson<{ sessions?: SessionRecordView[]; current_node_id?: string; node_filter?: string }>(`/api/sessions${query}`),
+  createSession: (body: Record<string, unknown>) =>
+    apiJson<{ session?: SessionRecordView }>('/api/sessions', { method: 'POST', body: JSON.stringify(body) }),
+  getSessionTimeline: (id: string) =>
+    apiJson<{ session: SessionRecordView; turns: SessionTurnView[] }>(`/api/sessions/${encodeURIComponent(id)}/timeline`),
+  updateSession: (id: string, patch: Record<string, unknown>) =>
+    apiJson<{ session?: SessionRecordView }>(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify(patch),
+    }),
+  promoteSession: (id: string, body: Record<string, unknown>) =>
+    apiJson<{ session?: SessionRecordView; project?: ProjectSummary }>(`/api/sessions/${encodeURIComponent(id)}/promote`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+  dispatchInSession: (id: string, body: Record<string, unknown>) =>
+    apiJson<{ session?: SessionRecordView; task?: TaskSummary }>(`/api/sessions/${encodeURIComponent(id)}/dispatch`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+  getSessionDeletionPreview: (id: string, mode: 'cleanup' | 'all') =>
+    apiJson<SessionDeletionPreviewView>(
+      `/api/sessions/${encodeURIComponent(id)}/deletion-preview?mode=${mode === 'all' ? 'all' : 'cleanup'}`,
+    ),
+  deleteSessionData: (id: string, mode: 'cleanup' | 'all') =>
+    apiJson<SessionDeletionResultView>(
+      `/api/sessions/${encodeURIComponent(id)}?mode=${mode === 'all' ? 'all' : 'cleanup'}`,
+      { method: 'DELETE' },
+    ),
+  listProjects: (includeArchived = true) =>
+    apiJson<{ projects?: ProjectSummary[]; projects_dir?: string; local_node_id?: string; allowed_workspaces?: string[] }>(
+      `/api/projects${includeArchived ? '?all=1' : ''}`,
+    ),
+  getProject: (id: string) =>
+    apiJson<{ project: ProjectSummary }>(`/api/projects/${encodeURIComponent(id)}`),
+  saveProject: (body: Record<string, unknown>) =>
+    apiJson<{ project: ProjectSummary }>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
+  updateProject: (id: string, body: Record<string, unknown>) =>
+    apiJson<{ project: ProjectSummary }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify(body),
+    }),
+  deleteProject: (id: string, deleteFiles = false) =>
+    apiJson<{ deleted?: boolean }>(`/api/projects/${encodeURIComponent(id)}${deleteFiles ? '?delete_files=1' : ''}`, {
+      method: 'DELETE',
+    }),
+  saveNode: (id: string, body: Record<string, unknown>) =>
+    apiJson<{ node?: Record<string, unknown> }>(`/api/nodes/${encodeURIComponent(id)}`, {
+      method: 'PUT', body: JSON.stringify(body),
+    }),
+  patchNodeEnabled: (id: string, enabled: boolean) =>
+    apiJson<{ node?: Record<string, unknown> }>(`/api/nodes/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify({ enabled }),
+    }),
+  deleteNode: (id: string) =>
+    apiJson<Record<string, unknown>>(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getGatewayClients: () => apiJson<{ clients?: Array<Record<string, unknown>> }>('/api/gateway/clients'),
+  createGatewayClient: (body: { name?: string; read_only?: boolean }) =>
+    apiJson<Record<string, unknown>>('/api/gateway/clients', { method: 'POST', body: JSON.stringify(body) }),
+  deleteGatewayClient: (clientId: string) =>
+    apiJson<{ revoked?: boolean; client_id?: string }>(`/api/gateway/clients/${encodeURIComponent(clientId)}`, { method: 'DELETE' }),
+  createGatewayPair: (body: { read_only: boolean; ttl_seconds?: number }) =>
+    apiJson<{ code?: string; read_only?: boolean; platform_operator?: boolean; expires_at?: string; ttl_seconds?: number }>(
+      '/api/gateway/pair', { method: 'POST', body: JSON.stringify(body) },
+    ),
+  rotateGatewayToken: () =>
+    apiJson<{ master_token?: string; node_id?: string }>('/api/gateway/rotate-token', { method: 'POST', body: JSON.stringify({}) }),
+  getHygiene: () => apiJson<Record<string, unknown>>('/api/hygiene'),
+  getFleetContext: (opts?: { nodeId?: string; refresh?: boolean }) => {
+    const params: string[] = [];
+    if (opts?.nodeId) params.push(`node_id=${encodeURIComponent(opts.nodeId)}`);
+    if (opts?.refresh) params.push('refresh=1');
+    return apiJson<Record<string, unknown>>(`/api/fleet/context${params.length ? `?${params.join('&')}` : ''}`);
+  },
+  getFleetVerify: (refresh = true) =>
+    apiJson<Record<string, unknown>>(`/api/fleet/verify${refresh ? '' : '?refresh=0'}`),
+  getFleetSyncPlan: (opts?: { ref?: string; includeDev?: boolean }) => {
+    const params: string[] = [];
+    if (opts?.ref) params.push(`ref=${encodeURIComponent(opts.ref)}`);
+    if (opts?.includeDev) params.push('include_dev=1');
+    return apiJson<{
+      mode?: string;
+      plan?: ({ ref?: string; targets?: Array<Record<string, unknown>>; skipped?: Array<Record<string, unknown>> } & Record<string, unknown>);
+    }>(`/api/fleet/sync/plan${params.length ? `?${params.join('&')}` : ''}`);
+  },
+  getCapabilitySnapshot: (nodeId?: string) =>
+    apiJson<Record<string, unknown>>(`/api/capabilities/snapshot${nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ''}`),
+  getFederatedCapabilities: (limit?: number) =>
+    apiJson<Record<string, unknown>>(`/api/capabilities/federated${limit ? `?limit=${encodeURIComponent(String(limit))}` : ''}`),
+  previewCapabilityMatch: (body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>('/api/capabilities/match', { method: 'POST', body: JSON.stringify(body) }),
+  getIncidents: (query = '') => apiJson<Record<string, unknown>>(`/api/incidents${query}`),
+  getIncidentDetail: (id: number) => apiJson<IncidentDetailView>(`/api/incidents/${encodeURIComponent(String(id))}`),
+  getMetricDefinitions: () => apiJson<{ definitions?: MetricDefinitionView[] }>('/api/metrics/definitions'),
+  getLatestMetrics: (query = '?limit=500') =>
+    apiJson<{ samples?: StoredMetricSampleView[]; node_id?: string; [k: string]: unknown }>(`/api/metrics/latest${query}`),
+  getFederatedMetrics: (query = '?limit=500') =>
+    apiJson<{ samples?: StoredMetricSampleView[]; node_id?: string; [k: string]: unknown }>(`/api/metrics/federated${query}`),
+  getMetricSamples: (query = '?limit=500') =>
+    apiJson<{ samples?: StoredMetricSampleView[]; next_after_id?: number; has_more?: boolean }>(`/api/metrics${query}`),
+  getScalingRecommendations: () => apiJson<Record<string, unknown>>('/api/scaling/recommendations'),
+  getStoragePlan: () => apiJson<Record<string, unknown>>('/api/storage/plan'),
+  getStorageGrowth: (query = '') => apiJson<Record<string, unknown>>(`/api/storage/growth${query}`),
+  createStorageSnapshot: () =>
+    apiJson<{ written?: boolean }>('/api/storage/snapshot', { method: 'POST', body: JSON.stringify({}) }),
+  getAssets: (query = '') => apiJson<Record<string, unknown>>(`/api/assets${query}`),
+  getAssetDuplicates: (query = '?limit=100') => apiJson<Record<string, unknown>>(`/api/assets/duplicates${query}`),
+  verifyAssets: (query = '') => apiJson<Record<string, unknown>>(`/api/assets/verify${query}`),
+  getFleetStorageStatus: () => apiJson<Record<string, unknown>>('/api/storage/fleet/status'),
+  getFleetStoragePlan: () => apiJson<Record<string, unknown>>('/api/storage/fleet/plan'),
+  getFleetStorageGrowth: (query = '?days=365&horizonDays=30') => apiJson<Record<string, unknown>>(`/api/storage/fleet/growth${query}`),
+  evaluateFleetStorageAlerts: () =>
+    apiJson<Record<string, unknown>>('/api/storage/fleet/alerts', { method: 'POST', body: JSON.stringify({}) }),
   getGateway: () => apiJson<Record<string, unknown>>('/api/gateway'),
-  createProject: (body: { id: string; name?: string; path: string }) =>
-    apiJson<Record<string, unknown>>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
+  createProject: (body: { id: string; name?: string; title?: string; path: string; action?: string; description?: string; node_id?: string; git_init?: boolean }) =>
+    apiJson<Record<string, unknown>>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ ...body, title: body.title ?? body.name }),
+    }),
 
   getChatThreads: () => apiJson<{ threads?: ChatThreadSummary[] }>('/api/agent-chat/threads'),
   getChatMessages: (threadId: string) =>

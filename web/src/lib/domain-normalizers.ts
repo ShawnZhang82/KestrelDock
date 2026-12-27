@@ -300,3 +300,77 @@ export function extractChatTeamRunId(m: unknown): string | null {
   const id = meta['teamRunId'];
   return typeof id === 'string' && id.trim() ? id.trim() : null;
 }
+
+function asPlainRecord(v: unknown): Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+export function normalizeOpenIncidentSummaries(payload: unknown): Array<{
+  id: number;
+  severity: string;
+  category: string;
+  status: string;
+  title: string;
+  summary: string;
+  updatedAt?: string;
+  titleCode?: string;
+  nodeId?: string;
+  occurrenceCount?: number;
+  lastSeenAt?: string;
+  resource?: { kind?: string; id?: string };
+}> {
+  const root = asPlainRecord(payload);
+  const rawList = Array.isArray(root['items'])
+    ? root['items']
+    : Array.isArray(root['incidents']) ? root['incidents'] : [];
+  const out: ReturnType<typeof normalizeOpenIncidentSummaries> = [];
+  for (const entry of rawList) {
+    const outer = asPlainRecord(entry);
+    const nested = asPlainRecord(outer['incident']);
+    const inc = Object.keys(nested).length > 0 ? nested : outer;
+    const resource = asPlainRecord(inc['resource']);
+    const id = Number(outer['id'] ?? inc['id'] ?? 0);
+    if (!Number.isFinite(id) || id <= 0) continue;
+    const category = String(inc['category'] ?? 'system');
+    const titleCode = typeof inc['titleCode'] === 'string' && inc['titleCode'] ? inc['titleCode'] : undefined;
+    const title = titleCode || (typeof inc['title'] === 'string' ? inc['title'] : '') || category;
+    const updatedAt = typeof inc['lastSeenAt'] === 'string' ? inc['lastSeenAt'] : typeof inc['updatedAt'] === 'string' ? inc['updatedAt'] : undefined;
+    const summary = typeof inc['summary'] === 'string' && inc['summary']
+      ? inc['summary']
+      : `${category} · ${String(resource['id'] ?? inc['nodeId'] ?? '')}`;
+    const item: {
+      id: number; severity: string; category: string; status: string; title: string; summary: string;
+      updatedAt?: string; titleCode?: string; nodeId?: string; occurrenceCount?: number; lastSeenAt?: string;
+      resource?: { kind?: string; id?: string };
+    } = {
+      id,
+      severity: String(inc['severity'] ?? 'info'),
+      category,
+      status: String(inc['status'] ?? 'open'),
+      title,
+      summary,
+    };
+    if (updatedAt) {
+      item.updatedAt = updatedAt;
+      item.lastSeenAt = updatedAt;
+    }
+    if (titleCode) item.titleCode = titleCode;
+    if (typeof inc['nodeId'] === 'string') item.nodeId = inc['nodeId'];
+    if (typeof inc['occurrenceCount'] === 'number') item.occurrenceCount = inc['occurrenceCount'];
+    if (Object.keys(resource).length > 0) {
+      item.resource = {
+        ...(typeof resource['kind'] === 'string' ? { kind: resource['kind'] } : {}),
+        ...(typeof resource['id'] === 'string' ? { id: resource['id'] } : {}),
+      };
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+export function normalizeReleaseCheckPayload(payload: unknown): Record<string, unknown> {
+  const root = asPlainRecord(payload);
+  const nested = asPlainRecord(root['release']);
+  if (Object.keys(nested).length > 0) return { ...nested };
+  return { ...root };
+}
