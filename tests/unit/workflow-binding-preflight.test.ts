@@ -110,3 +110,17 @@ test('buildApiError includes structured issue details from error.issues and top-
   const e2 = buildApiError({ error: 'plain string err', issues: [{ code: 'x_code', message: 'x msg' }] }, 422);
   assert.ok(e2.message.includes('plain string err') && e2.message.includes('x_code') && e2.message.includes('x msg'));
 });
+
+test('all four new workflow parity suites are promoted into SECURITY_TEST_FILES allowlist', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const mod = (await import(pathToFileURL(path.resolve(process.cwd(), 'scripts/run-tests.mjs')).href)) as { SECURITY_TEST_FILES: readonly string[] };
+  const SECURITY_TEST_FILES = mod.SECURITY_TEST_FILES;
+  for (const rel of [
+    'integration/workflow-hard-delete.test.js',
+    'unit/workflow-binding-preflight.test.js',
+    'integration/workflow-binding-preflight-api.test.js',
+    'unit/workflow-v3-model.test.js',
+  ]) {
+    assert.ok(SECURITY_TEST_FILES.includes(rel), `missing allowlist entry: ${rel}`);
+  }
+});
