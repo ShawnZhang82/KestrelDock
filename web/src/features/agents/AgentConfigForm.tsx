@@ -16,6 +16,7 @@ import {
 import { MemoryPanel } from './MemoryPanel';
 import { SkillEditorModal } from './SkillEditorModal';
 import { McpServerFormModal } from './McpServerFormModal';
+import { AgentVersionPanel } from './AgentVersionPanel';
 
 export { formValuesToUpsertBody };
 export type { AgentFormSubmitValues };
@@ -67,6 +68,7 @@ export function AgentConfigForm({
   const [mcpModal, setMcpModal] = useState<{ open: boolean; serverId?: string }>({ open: false });
   const [activeMemNs, setActiveMemNs] = useState(initialId ? (initial?.memory_namespace ?? '') : '');
   const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [innerTab, setInnerTab] = useState<'basic' | 'versions'>('basic');
 
   const roleOptions = useMemo(() => {
     const out: Array<{ id: string; description?: string; soulContent?: string }> = [];
@@ -100,6 +102,23 @@ export function AgentConfigForm({
 
   const idInvalid = !v.id.trim() || !/^[a-z][a-z0-9_-]{0,47}$/.test(v.id.trim());
   const sysOverlay = isSystemOverlayAgentId(initialId ?? v.id);
+  const canGovernVersions = Boolean(initialId) && !isSystemOverlayAgentId(initialId ?? '') && initial?.source !== 'builtin_role' && initial?.source !== 'role_alias';
+
+  function buildCurrentFormValues(): AgentFormSubmitValues {
+    const mcp_tools = mcpDraft
+      .map((m) => ({
+        server: m.server,
+        allow: Array.from(new Set(m.allowText.split(',').map((x) => x.trim()).filter(Boolean))),
+      }))
+      .filter((m) => m.allow.length > 0);
+    return {
+      ...v,
+      id: v.id.trim(),
+      focus_bias: focusText.split(',').map((x) => x.trim()).filter(Boolean),
+      mcp_tools,
+      allowed_subagents: v.whitelistMode === 'all' ? undefined : (v.allowed_subagents ?? []),
+    };
+  }
 
   return (
     <div class="inline-card agent-config-form" style={{ marginBottom: '14px' }}>
@@ -114,6 +133,24 @@ export function AgentConfigForm({
         </span>
       </div>
 
+      {(canGovernVersions || !initialId) && (
+        <div class="mode-tabs" role="tablist" style={{ marginTop: '10px', alignSelf: 'flex-start' }}>
+          <button type="button" role="tab" aria-selected={innerTab === 'basic'} class={`mode-tab ${innerTab === 'basic' ? 'active' : ''}`} data-agent-inner-tab="basic" onClick={() => setInnerTab('basic')}>
+            {zh ? '基本配置' : 'Basic Config'}
+          </button>
+          {canGovernVersions ? (
+            <button type="button" role="tab" aria-selected={innerTab === 'versions'} class={`mode-tab ${innerTab === 'versions' ? 'active' : ''}`} data-agent-inner-tab="versions" onClick={() => setInnerTab('versions')}>
+              {zh ? '版本治理' : 'Versions'}
+            </button>
+          ) : (
+            <button type="button" role="tab" aria-selected={false} class="mode-tab" data-agent-inner-tab="versions" disabled title="先保存创建 Agent">
+              {zh ? '版本治理（先保存创建 Agent）' : 'Versions (save first)'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {innerTab === 'basic' && (<>
       {localNotice && <div class="status-chip ok" style={{ margin: '8px 0' }}>{localNotice}</div>}
 
       <div class="field-stack" style={{ marginTop: '10px' }}>
@@ -439,33 +476,34 @@ export function AgentConfigForm({
           </div>
         </details>
 
+        {initialId && !sysOverlay && (
+          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+            保存会直接写入并覆盖当前版本号 {v.version}（并重置灰度策略）；如需保留历史版本，请到「版本治理」注册新版本。
+          </div>
+        )}
         <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
           <button type="button" class="pill-btn" onClick={onCancel}>{zh ? '取消' : 'Cancel'}</button>
           <button
             type="button"
             class="pill-btn primary"
-            disabled={busy || !initialId && idInvalid || !v.role.trim()}
-            onClick={() => {
-              const mcp_tools = mcpDraft
-                .map((m) => ({
-                  server: m.server,
-                  allow: Array.from(new Set(m.allowText.split(',').map((s) => s.trim()).filter(Boolean))),
-                }))
-                .filter((m) => m.allow.length > 0);
-              const bodyValues: AgentFormSubmitValues = {
-                ...v,
-                id: v.id.trim(),
-                focus_bias: focusText.split(',').map((s) => s.trim()).filter(Boolean),
-                mcp_tools,
-                allowed_subagents: v.whitelistMode === 'all' ? undefined : (v.allowed_subagents ?? []),
-              };
-              onSubmit(bodyValues);
-            }}
+            disabled={busy || (!initialId && idInvalid) || !v.role.trim()}
+            onClick={() => onSubmit(buildCurrentFormValues())}
           >
             {busy ? '…' : (zh ? '保存配置' : 'Save')}
           </button>
         </div>
       </div>
+      </>)}
+
+      {innerTab === 'versions' && canGovernVersions && initialId && (
+        <AgentVersionPanel
+          zh={zh}
+          agentId={initialId}
+          activeOwner={initial?.owner || v.owner || 'local'}
+          buildFormValues={buildCurrentFormValues}
+          onChanged={onCatalogsChanged}
+        />
+      )}
 
       {skillModal.open && (
         <SkillEditorModal
