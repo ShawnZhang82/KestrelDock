@@ -28,8 +28,10 @@ test('Agent action policy keeps built-in Agents read-only and blocks disabled ch
   assert.equal(builtIn.canEdit, false);
   assert.equal(builtIn.canSave, false);
   assert.equal(builtIn.canDelete, false);
-  assert.equal(builtIn.canChat, true);
+  assert.equal(builtIn.canChat, false);
   assert.ok(builtIn.reason.length > 0);
+  const generalAssistant = getAgentActionPolicy({ id: 'general-assistant', source: 'builtin_role', chat_exposure: 'assistant', effective_enabled: true });
+  assert.equal(generalAssistant.canChat, true);
 
   const roleAlias = getAgentActionPolicy({ id: 'role:coding/my', source: 'role_alias', effective_enabled: true });
   assert.equal(roleAlias.canEdit, false);

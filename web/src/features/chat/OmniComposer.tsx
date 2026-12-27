@@ -7,6 +7,7 @@ import type {
   WorkflowCatalogSummary,
 } from '../../lib/api';
 import { type Lang, t } from '../../lib/i18n';
+import { chatAgentLabel } from '../../lib/domain-normalizers';
 
 export type ComposerMode = 'agent' | 'team' | 'arena' | 'workflow';
 
@@ -79,7 +80,7 @@ export function OmniComposer({
       for (const a of agents) {
         if (a.effective_enabled === false) continue;
         if (`${a.id} ${a.name ?? ''}`.toLowerCase().includes(q)) {
-          options.push({ id: a.id, kind: 'agent', label: a.name || a.id, sub: `Agent · ${a.role ?? a.id}` });
+          options.push({ id: a.id, kind: 'agent', label: chatAgentLabel(a), sub: `Agent · ${a.role ?? a.id}` });
         }
       }
       for (const tm of teams) {
@@ -250,7 +251,7 @@ export function OmniComposer({
                 {agents.length === 0 && <option value="coding/scout">coding/scout</option>}
                 {agents.map((a) => (
                   <option key={a.id} value={a.id} disabled={a.effective_enabled === false}>
-                    {a.name ? `${a.name} (${a.id})` : a.id}{a.effective_enabled === false ? ' · disabled' : ''}
+                    {chatAgentLabel(a)}{chatAgentLabel(a) !== a.id ? ` (${a.id})` : ''}{a.effective_enabled === false ? ' · disabled' : ''}
                   </option>
                 ))}
               </select>

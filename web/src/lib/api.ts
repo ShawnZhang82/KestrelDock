@@ -102,6 +102,7 @@ export interface AgentSummary {
   role?: string;
   source?: string;
   effective_enabled?: boolean;
+  chat_exposure?: 'assistant' | 'subagent';
   description?: string;
   persona_overlay?: string | null;
   reasoning_style?: string | null;

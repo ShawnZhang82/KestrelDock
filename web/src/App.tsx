@@ -7,9 +7,12 @@ import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawe
 import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import {
+  isDailyChatAgent,
   normalizeChatMessages,
   normalizeTeamSummaries,
+  pickDefaultChatAgentId,
   resetForAgentChat,
+  resolveAppendableThreadId,
   resolveThreadTargetAgent,
 } from './lib/domain-normalizers';
 import type { OmniSubmitPayload } from './features/chat/OmniComposer';
@@ -147,7 +150,7 @@ export function App() {
       if (ag.status === 'fulfilled') {
         const list = ag.value.agents ?? [];
         setAgents(list);
-        if (!selectedAgentId && list[0]) setSelectedAgentId(list[0].id);
+        setSelectedAgentId((current) => pickDefaultChatAgentId(current, list));
       }
       if (tm.status === 'fulfilled') setTeams(normalizeTeamSummaries(tm.value.teams));
       if (rg.status === 'fulfilled') setRoleGroups(rg.value.groups ?? []);
@@ -227,6 +230,8 @@ export function App() {
     [nodes],
   );
 
+  const chatAgents = useMemo(() => agents.filter(isDailyChatAgent), [agents]);
+
   const filteredThreads = useMemo(() => {
     const q = threadQuery.trim().toLowerCase();
     if (!q) return threads;
@@ -239,7 +244,7 @@ export function App() {
     setWorkbench('chat');
     setActiveThreadId(threadId);
     const targetAgent = resolveThreadTargetAgent(threads.find((thread) => thread.threadId === threadId));
-    if (targetAgent) setSelectedAgentId(targetAgent);
+    if (targetAgent && chatAgents.some((agent) => agent.id === targetAgent)) setSelectedAgentId(targetAgent);
     setSendError(null);
     try {
       const res = await api.getChatMessages(threadId);
@@ -298,9 +303,13 @@ export function App() {
         return;
       }
 
-      setMessages((prev) => [...prev, { role: 'user', content: payload.text, createdAt: new Date().toISOString() }]);
+      setMessages((prev) => [...prev, { role: 'user', senderLabel: 'You', content: payload.text, createdAt: new Date().toISOString() }]);
+      const appendThreadId = resolveAppendableThreadId(activeThreadId, threads, {
+        ...payload,
+        mode: payload.mode === 'team' ? 'team' : payload.mode === 'arena' ? 'arena' : 'agent',
+      });
       const res = await api.sendChatMessage({
-        ...(activeThreadId ? { thread_id: activeThreadId } : {}),
+        ...(appendThreadId ? { thread_id: appendThreadId } : {}),
         target_kind: payload.mode,
         ...(payload.mode === 'agent' ? { target_id: payload.agentId } : {}),
         ...(payload.mode === 'team' ? { target_id: payload.teamId } : {}),
@@ -596,7 +605,7 @@ export function App() {
           {workbench === 'chat' && (
             <ConversationStage
               lang={lang}
-              agents={agents}
+              agents={chatAgents}
               teams={teams}
               workflows={workflows}
               projects={projects}

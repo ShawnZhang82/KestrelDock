@@ -16,6 +16,8 @@ import type {
   WorkflowRunSummary,
 } from '../lib/api';
 import { type Lang, t } from '../lib/i18n';
+import { getWorkingIndicatorText } from '../lib/chat-status';
+import { chatAgentLabel } from '../lib/domain-normalizers';
 
 interface ConversationStageProps {
   lang: Lang;
@@ -69,6 +71,8 @@ export function ConversationStage({
   onSwitchWorkbench,
 }: ConversationStageProps) {
   const totalInbox = pendingApprovals.length + pendingWriterTasks.length;
+  const selectedAgent = agents.find((agent) => agent.id === selectedAgentId);
+  const working = getWorkingIndicatorText(lang, selectedAgent ? chatAgentLabel(selectedAgent) : selectedAgentId || 'Agent');
 
   return (
     <div class="conv-stage">
@@ -165,6 +169,18 @@ export function ConversationStage({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {sending && (
+            <div class="msg-list" style={{ marginTop: '14px' }}>
+              <div class="msg-bubble assistant working-bubble" role="status" aria-live="polite">
+                <span class="working-spinner" aria-hidden="true" />
+                <div>
+                  <strong>{working.title}</strong>
+                  <div class="msg-body">{working.detail}</div>
+                </div>
+              </div>
             </div>
           )}
 

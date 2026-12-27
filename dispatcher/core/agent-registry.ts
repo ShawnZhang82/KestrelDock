@@ -119,6 +119,7 @@ export const AgentDefinitionSchema = z.object({
   memory_namespace: z.string().regex(AGENT_MEMORY_NAMESPACE_RE).optional(),
   /** P40.2: Optional explicit allowlist of published workflow IDs this Agent may invoke (default disabled fail-closed). */
   allowed_workflows: z.array(z.string().regex(AGENT_ALLOWED_WORKFLOW_ID_RE)).max(16).optional(),
+  chat_exposure: z.enum(['assistant', 'subagent']).optional(),
 }).strict();
 
 const REASONING_STYLE_DIRECTIVES: Record<AgentReasoningStyle, string> = {
@@ -428,6 +429,7 @@ export class AgentRegistry {
     const deprecated = 'deprecated' in definition ? definition.deprecated : false;
     return {
       ...definition,
+      chat_exposure: definition.chat_exposure ?? (source === 'local_registry' ? 'assistant' : 'subagent'),
       source,
       role_enabled: roleEnabled,
       compatible,
@@ -459,6 +461,20 @@ export class AgentRegistry {
           compatibility: {},
         });
         next.set(id, this.buildEntry(definition, isUserRole ? 'role_alias' : 'builtin_role', { activeVersion: '1.0.0' }));
+      }
+      const generalRole = this.roleRegistry.get('general/researcher');
+      const generalAssistant = generalRole ? AgentDefinitionSchema.parse({
+        id: 'general-assistant',
+        version: '1.0.0',
+        owner: 'kestreldock',
+        role: 'general/researcher',
+        enabled: true,
+        description: '通用助手（日常对话）',
+        chat_exposure: 'assistant',
+        compatibility: {},
+      }) : null;
+      if (generalAssistant) {
+        next.set(generalAssistant.id, this.buildEntry(generalAssistant, 'builtin_role', { activeVersion: '1.0.0' }));
       }
       for (const [id, catalog] of this.readLocalCatalogs()) {
         if (next.has(id)) throw new Error(`Agent ID '${id}' conflicts with a built-in Agent`);
@@ -642,6 +658,7 @@ export class AgentRegistry {
     focus_bias?: string[];
     memory_namespace?: string;
     allowed_workflows?: string[] | null;
+    chat_exposure?: 'assistant' | 'subagent' | null;
   }): AgentRegistryEntry {
     if (input.id.startsWith("builtin:") || input.id.startsWith("role:")) {
       throw new Error(`Agent ID '${input.id}' uses a reserved namespace`);
@@ -692,6 +709,8 @@ export class AgentRegistry {
         : input.allowed_workflows !== undefined
           ? Array.from(new Set(input.allowed_workflows.map((w) => w.trim()).filter(Boolean)))
           : activeExisting?.allowed_workflows;
+    const chatExposure =
+      input.chat_exposure !== undefined ? input.chat_exposure ?? undefined : activeExisting?.chat_exposure;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -710,6 +729,7 @@ export class AgentRegistry {
       ...(focusBias && focusBias.length > 0 ? { focus_bias: focusBias } : {}),
       ...(memoryNamespace ? { memory_namespace: memoryNamespace } : {}),
       ...(allowedWorkflows && allowedWorkflows.length > 0 ? { allowed_workflows: allowedWorkflows } : {}),
+      ...(chatExposure ? { chat_exposure: chatExposure } : {}),
     });
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {

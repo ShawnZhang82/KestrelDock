@@ -581,6 +581,35 @@
   color: var(--text-primary);
 }
 
+.working-bubble {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px !important;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  max-inline-size: 560px;
+}
+
+.working-spinner {
+  inline-size: 18px;
+  block-size: 18px;
+  flex-shrink: 0;
+  border: 2px solid var(--border-strong, var(--border-subtle));
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: kdk-working-spin 0.85s linear infinite;
+}
+
+@keyframes kdk-working-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .working-spinner { animation: none; }
+}
+
 /* Omni-Composer */
 .composer-dock {
   padding: 10px 24px 18px;

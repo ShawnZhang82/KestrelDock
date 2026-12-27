@@ -14,6 +14,7 @@ import type {
   TeamExecutionOutcome,
   TeamMemberExecutionResult,
 } from './state-store.js';
+import { PolicyViolationError } from './policy.js';
 import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
 
 export interface AgentTeamServiceDeps {
@@ -31,7 +32,7 @@ export interface AgentTeamServiceDeps {
   ) => Promise<ScheduledTaskView | null>;
   resolveAgentTarget: (
     targetId: string,
-  ) => { roleId: string; agentId?: string; memoryNamespace?: string; allowedWorkflows?: string[] };
+  ) => { roleId: string; agentId?: string; memoryNamespace?: string; allowedWorkflows?: string[]; chatExposure?: 'assistant' | 'subagent' };
   invokeWorkflowForAgent?: (params: {
     agentId: string;
     workflowId: string;
@@ -791,6 +792,14 @@ export class AgentTeamService {
       );
     }
 
+    const resolvedAgent = input.targetKind === 'agent' ? this.deps.resolveAgentTarget(targetId) : undefined;
+    if (resolvedAgent?.chatExposure === 'subagent') {
+      throw new PolicyViolationError(
+        'agent_is_subagent_only',
+        'This Agent is configured as a subagent and can only be invoked by Teams, Workflows, or delegation',
+      );
+    }
+
     const priorContext = this.buildConversationContext(threadId, input.tenantId);
 
     const userMessage = this.deps.stateStore.appendChatMessage({
@@ -809,7 +818,7 @@ export class AgentTeamService {
       : message;
 
     if (input.targetKind === 'agent') {
-      const resolved = this.deps.resolveAgentTarget(targetId);
+      const resolved = resolvedAgent ?? this.deps.resolveAgentTarget(targetId);
       const { task } = await this.dispatchAndAwaitMember({
         roleId: resolved.roleId,
         agentId: resolved.agentId ?? null,

@@ -62,6 +62,7 @@ export interface AgentCatalogEntryView {
   memory_namespace?: string;
   allowed_workflows?: string[];
   source: AgentRegistryEntry['source'];
+  chat_exposure: AgentRegistryEntry['chat_exposure'];
   enabled: boolean;
   effective_enabled: boolean;
   compatible: boolean;
@@ -249,6 +250,7 @@ export class AgentOperationsService {
           ? { allowed_workflows: [...agent.allowed_workflows] }
           : {}),
         source: agent.source,
+        chat_exposure: agent.chat_exposure ?? (agent.source === 'local_registry' ? 'assistant' : 'subagent'),
         enabled: agent.enabled,
         effective_enabled: agent.effective_enabled,
         compatible: agent.compatible,

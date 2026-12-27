@@ -297,6 +297,9 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
             : netScopeRaw === 'local_only' || netScopeRaw === 'any'
               ? netScopeRaw
               : undefined;
+        if ('chat_exposure' in body && body['chat_exposure'] !== null && body['chat_exposure'] !== 'assistant' && body['chat_exposure'] !== 'subagent') {
+          throw new Error('chat_exposure must be "assistant", "subagent", or null');
+        }
         const agent = dispatcher.upsertAgent({
           id: agentId,
           role: String(body['role'] ?? ''),
@@ -332,6 +335,9 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
               }
             : {}),
           ...('allowed_workflows' in body ? { allowed_workflows: allowedWorkflows } : {}),
+          ...('chat_exposure' in body
+            ? { chat_exposure: body['chat_exposure'] as 'assistant' | 'subagent' | null }
+            : {}),
         });
         sendJson(res, 200, { agent });
       } catch (err) {

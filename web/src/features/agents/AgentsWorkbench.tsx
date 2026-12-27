@@ -59,6 +59,7 @@ export function AgentsWorkbench({
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [editId, setEditId] = useState('');
   const [editName, setEditName] = useState('');
+  const [editChatExposure, setEditChatExposure] = useState<'assistant' | 'subagent'>('assistant');
   const [editRole, setEditRole] = useState('coding/reviewer');
   const [editSoul, setEditSoul] = useState('');
   const [editReasoning, setEditReasoning] = useState('');
@@ -112,6 +113,7 @@ export function AgentsWorkbench({
     setSelectedAgentId(ag.id);
     setEditId(ag.id);
     setEditName(agentDisplayName(ag) === ag.id ? '' : agentDisplayName(ag));
+    setEditChatExposure(ag.chat_exposure ?? (ag.source === 'local_registry' ? 'assistant' : 'subagent'));
     setEditRole(ag.role ?? allRoles[0]?.id ?? 'coding/reviewer');
     setEditSoul(ag.persona_overlay ?? '');
     setEditReasoning(ag.reasoning_style ?? '');
@@ -162,6 +164,7 @@ export function AgentsWorkbench({
     setSelectedAgentId('__new__');
     setEditId(`custom_${slug}`);
     setEditName(`Custom ${baseRole.split('/').pop() ?? 'Agent'}`);
+    setEditChatExposure('assistant');
     setEditRole(baseRole);
     setEditSoul('');
     setEditReasoning('balanced');
@@ -181,6 +184,7 @@ export function AgentsWorkbench({
     try {
       await api.upsertAgent(cleanId, {
         description: editName.trim(),
+        chat_exposure: editChatExposure,
         role: editRole,
         persona_overlay: editSoul.trim() || null,
         reasoning_style: editReasoning || null,
@@ -392,7 +396,7 @@ export function AgentsWorkbench({
                 >
                   <strong style={{ fontSize: '13px' }}>{agentDisplayName(ag)}</strong>
                   <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    {ag.role || ag.id}{ag.effective_enabled === false ? (zh ? ' · 已禁用' : ' · disabled') : ''}
+                    {ag.role || ag.id} · {(ag.chat_exposure === 'assistant' || (ag.source === 'local_registry' && ag.chat_exposure !== 'subagent')) ? (zh ? '日常助手' : 'chat') : (zh ? '子 Agent' : 'subagent')}{ag.effective_enabled === false ? (zh ? ' · 已禁用' : ' · disabled') : ''}
                   </span>
                 </button>
               ))}
@@ -431,7 +435,9 @@ export function AgentsWorkbench({
               <div class="status-chip">
                 {activePolicy.reason === 'agent_disabled'
                   ? (zh ? '该 Agent 当前已禁用，无法发起对话。' : 'This Agent is disabled and cannot start a chat.')
-                  : (zh ? '内建 Agent 为只读配置，可查看但不能编辑或删除。' : 'Built-in Agents are read-only and cannot be edited or deleted.')}
+                  : activePolicy.reason === 'subagent_only'
+                    ? (zh ? '该 Agent 仅作为子 Agent 被团队、Workflow 或委派调用。' : 'This Agent is a subagent for Teams, Workflows, or delegation.')
+                    : (zh ? '内建 Agent 为只读配置，可查看但不能编辑或删除。' : 'Built-in Agents are read-only and cannot be edited or deleted.')}
               </div>
             )}
             <fieldset class="field-stack" disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minInlineSize: 0 }}>
@@ -443,6 +449,13 @@ export function AgentsWorkbench({
                 <div class="field-group">
                   <label class="field-label">{zh ? '显示名称' : 'Display Name'}</label>
                   <input class="field-input" value={editName} onInput={(e) => setEditName((e.currentTarget as HTMLInputElement).value)} />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">{zh ? '日常对话类型' : 'Chat Exposure'}</label>
+                  <select class="field-select" value={editChatExposure} onChange={(e) => setEditChatExposure((e.currentTarget as HTMLSelectElement).value as 'assistant' | 'subagent')}>
+                    <option value="assistant">{zh ? '日常对话助手' : 'Daily Assistant'}</option>
+                    <option value="subagent">{zh ? '子 Agent（团队/工作流）' : 'Subagent (Teams/Workflows)'}</option>
+                  </select>
                 </div>
                 <div class="field-group">
                   <label class="field-label">{zh ? '底座角色 (Role)' : 'Base Role'}</label>

@@ -1,3 +1,4 @@
+import { PolicyViolationError } from '../../core/policy.js';
 import type {
   AgentTeamMember,
   ChatTargetKind,
@@ -293,9 +294,13 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       sendJson(res, 200, result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      sendJson(res, msg.includes('not found') ? 404 : 400, {
-        error: { code: 'chat_send_failed', message: msg },
-      });
+      if (err instanceof PolicyViolationError) {
+        sendJson(res, 403, { error: { code: err.code, message: msg } });
+      } else {
+        sendJson(res, msg.includes('not found') ? 404 : 400, {
+          error: { code: 'chat_send_failed', message: msg },
+        });
+      }
     }
     return true;
   }

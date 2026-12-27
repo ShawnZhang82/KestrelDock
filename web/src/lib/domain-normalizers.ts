@@ -66,7 +66,7 @@ export function resetForAgentChat(): { activeThreadId: null; messages: [] } {
 
 export function agentDisplayName(agent: AgentSummary): string {
   const custom = agent.source === 'local_registry' || (!agent.source && !agent.id.startsWith('builtin:') && !agent.id.startsWith('role:'));
-  return (custom ? text(agent.description) : undefined) ?? text(agent.name) ?? agent.id;
+  return (agent.chat_exposure === 'assistant' || custom ? text(agent.description) : undefined) ?? text(agent.name) ?? agent.id;
 }
 
 export function isAgentOptionAvailable(agent: AgentSummary): boolean {
@@ -115,4 +115,31 @@ export function shouldOpenStudioAfterCreate(
   hasDraft: boolean,
 ): boolean {
   return pendingStudioId.length > 0 && pendingStudioId === activeWorkflowId && hasDefinition && hasDraft;
+}
+
+export function isDailyChatAgent(agent: AgentSummary): boolean {
+  return agent.effective_enabled !== false && agent.chat_exposure === 'assistant';
+}
+
+export function pickDefaultChatAgentId(currentId: string, agents: AgentSummary[]): string {
+  const candidates = agents.filter(isDailyChatAgent);
+  if (candidates.some((agent) => agent.id === currentId)) return currentId;
+  return candidates.find((agent) => agent.id === 'general-assistant')?.id ?? candidates[0]?.id ?? '';
+}
+
+export function chatAgentLabel(agent: AgentSummary): string {
+  return agent.id === 'general-assistant' ? '通用助手（日常对话）' : agentDisplayName(agent);
+}
+
+export function resolveAppendableThreadId(
+  activeThreadId: string | null,
+  threads: ChatThreadSummary[],
+  target: { mode: 'agent' | 'team' | 'arena'; agentId?: string; teamId?: string; arenaTeamIds?: string[] },
+): string | undefined {
+  if (!activeThreadId) return undefined;
+  const thread = threads.find((item) => item.threadId === activeThreadId);
+  if (!thread || thread.targetKind !== target.mode) return undefined;
+  if (target.mode === 'agent') return thread.targetId === target.agentId ? activeThreadId : undefined;
+  if (target.mode === 'team') return thread.targetId === target.teamId ? activeThreadId : undefined;
+  return thread.targetId === (target.arenaTeamIds ?? []).join(',') ? activeThreadId : undefined;
 }

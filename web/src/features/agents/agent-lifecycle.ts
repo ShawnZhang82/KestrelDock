@@ -5,7 +5,7 @@ export interface AgentActionPolicy {
   canSave: boolean;
   canDelete: boolean;
   canChat: boolean;
-  reason: '' | 'builtin_read_only' | 'agent_disabled';
+  reason: '' | 'builtin_read_only' | 'agent_disabled' | 'subagent_only';
 }
 
 export function getAgentActionPolicy(agent: AgentSummary): AgentActionPolicy {
@@ -14,12 +14,14 @@ export function getAgentActionPolicy(agent: AgentSummary): AgentActionPolicy {
     || agent.id.startsWith('builtin:')
     || agent.id.startsWith('role:');
   const enabled = agent.effective_enabled !== false;
+  const subagentOnly = agent.chat_exposure === 'subagent' || (agent.chat_exposure === undefined && builtIn);
+  const canChat = enabled && !subagentOnly;
   return {
     canEdit: !builtIn,
     canSave: !builtIn,
     canDelete: !builtIn,
-    canChat: enabled,
-    reason: !enabled ? 'agent_disabled' : builtIn ? 'builtin_read_only' : '',
+    canChat,
+    reason: !enabled ? 'agent_disabled' : subagentOnly ? (builtIn ? 'builtin_read_only' : 'subagent_only') : '',
   };
 }
 

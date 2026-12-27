@@ -646,6 +646,7 @@ export class KestrelDockDispatcher {
           return {
             roleId: entry.role,
             agentId: entry.id,
+            chatExposure: entry.chat_exposure,
             ...(entry.memory_namespace ? { memoryNamespace: entry.memory_namespace } : {}),
           };
         }
@@ -666,6 +667,7 @@ export class KestrelDockDispatcher {
           return {
             roleId: entry.role,
             agentId: entry.id,
+            chatExposure: entry.chat_exposure,
             ...(entry.memory_namespace ? { memoryNamespace: entry.memory_namespace } : {}),
             ...(entry.allowed_workflows && entry.allowed_workflows.length > 0
               ? { allowedWorkflows: [...entry.allowed_workflows] }

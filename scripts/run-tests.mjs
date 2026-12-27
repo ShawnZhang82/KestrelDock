@@ -143,6 +143,9 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/pi-worker-synthesis-and-loop.test.js',
   'unit/dashboard-e2e-domain.test.js',
   'unit/dashboard-e2e-workflow.test.js',
+  'unit/daily-assistant-policy.test.js',
+  'unit/daily-chat-domain.test.js',
+  'unit/chat-working-status.test.js',
 ]);
 
 /**
