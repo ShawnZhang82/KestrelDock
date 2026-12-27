@@ -122,7 +122,7 @@ export function FleetWorkbench({
 
       {subTab === 'incidents' && (
         <div class="field-stack" style={{ gap: '12px' }}>
-          <div class="inline-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+          <div class="inline-card"><div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
             <div>
               <strong>⚠ {zh ? `活跃告警 (${openIncidents.length})` : `Open Incidents (${openIncidents.length})`}</strong>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -132,7 +132,7 @@ export function FleetWorkbench({
               </div>
             </div>
             <span class={`status-chip ${openIncidents.length ? 'warn' : 'ok'}`}>{openIncidents.length ? 'open' : 'clear'}</span>
-          </div>
+          </div></div>
           <IncidentsSection zh={zh} initialOpenIncidents={openIncidents} />
         </div>
       )}

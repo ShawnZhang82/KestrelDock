@@ -274,9 +274,11 @@ export function NodesGatewaySection({
           </div>
         </div>
         <div class="inline-card" style={{ marginTop: '8px', padding: '8px 10px', fontSize: '12px' }}>
-          <strong>本机节点 (Local)</strong>：<span class="mono">{str(localInfo['node_id'])}</span>
-          {localInfo['profile'] ? ` · profile ${String(localInfo['profile'])}` : ''}
-          {localInfo['pressure_level'] ? ` · 压力 ${String(localInfo['pressure_level'])}` : ''}
+          <div>
+            <strong>本机节点 (Local)</strong>：<span class="mono">{str(localInfo['node_id'])}</span>
+            {localInfo['profile'] ? ` · profile ${String(localInfo['profile'])}` : ''}
+            {localInfo['pressure_level'] ? ` · 压力 ${String(localInfo['pressure_level'])}` : ''}
+          </div>
         </div>
         {configPath && <div class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>配置文件: {configPath}</div>}
 
@@ -381,9 +383,9 @@ export function NodesGatewaySection({
             </div>
             {pairResult && (
               <div data-pair-result class="inline-card" style={{ marginTop: '8px', border: '1px solid var(--accent)' }}>
-                <div style={{ fontSize: '12px' }}>
+                <div style={{ fontSize: '12px' }}><div>
                   {pairResult['read_only'] ? '只读 (RO)' : '完整权限 (FULL)'} · 到期: <span class="mono">{str(pairResult['expires_at'])}</span> · TTL {String(pairResult['ttl_seconds'] ?? '?')}s
-                </div>
+                </div></div>
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '6px', flexWrap: 'wrap' }}>
                   <strong class="mono" style={{ fontSize: '18px', letterSpacing: '1px' }}>{str(pairResult['code'], '')}</strong>
                   <button type="button" class="pill-btn" onClick={() => void doCopy('pair', str(pairResult['code'], ''))}>
