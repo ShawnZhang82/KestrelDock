@@ -58,6 +58,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
         skill_refs: r.skillContents.map((s) => s.ref ?? s.id ?? s.path),
         timeout_seconds: r.timeout_seconds,
         max_turns: r.max_turns,
+        allow_nested_subagents: r.allow_nested_subagents,
         idempotent: r.idempotent,
         max_retries: r.max_retries,
         queue_priority: r.queue_priority ?? 0,
@@ -67,7 +68,10 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
         soulContent: r.soulContent,
       })),
     }));
+    const tomb = await dispatcher.roleManager.getTombstonedOverrides();
     sendJson(res, 200, {
+      tombstoned_role_ids: tomb.roles,
+      tombstoned_group_ids: tomb.groups,
       user_roles_dir: dispatcher.roleManager.userRolesDir,
       capabilities: Object.keys(dispatcher.config.capabilityBindings),
       groups,
@@ -160,6 +164,22 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
     return true;
   }
 
+  const groupRestoreMatch = pathname.match(/^\/api\/groups\/([^/]+)\/restore-default$/);
+  if (method === 'POST' && groupRestoreMatch?.[1]) {
+    const groupId = safeDecodePathSegment(groupRestoreMatch[1]);
+    try {
+      const out = await dispatcher.roleManager.restoreDefaultGroup(groupId);
+      dispatcher.reloadRegistry();
+      sendJson(res, 200, out);
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      sendJson(res, code === 'group_not_found' ? 404 : 400, {
+        error: { code: code ?? 'restore_group_failed', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
   const groupItemMatch = pathname.match(/^\/api\/groups\/([^/]+)$/);
   if (groupItemMatch?.[1]) {
     const groupId = safeDecodePathSegment(groupItemMatch[1]);
@@ -185,8 +205,9 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
         dispatcher.reloadRegistry();
         sendJson(res, 200, out);
       } catch (err) {
-        sendJson(res, 400, {
-          error: { code: 'delete_group_failed', message: err instanceof Error ? err.message : String(err) },
+        const code = (err as { code?: string } | null)?.code;
+        sendJson(res, code === 'group_not_empty' ? 409 : 400, {
+          error: { code: code ?? 'delete_group_failed', message: err instanceof Error ? err.message : String(err) },
         });
       }
       return true;
@@ -249,6 +270,8 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
         skills: Array.isArray(body['skills'])
           ? body['skills'].map((s) => String(s).trim()).filter(Boolean)
           : undefined,
+        allow_nested_subagents:
+          typeof body['allow_nested_subagents'] === 'boolean' ? body['allow_nested_subagents'] : undefined,
         timeout_seconds:
           typeof body['timeout_seconds'] === 'number' ? body['timeout_seconds'] : 240,
         max_turns: typeof body['max_turns'] === 'number' ? body['max_turns'] : 4,
@@ -263,6 +286,23 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
     } catch (err) {
       sendJson(res, 400, {
         error: { code: 'invalid_role', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  const roleRestoreMatch = pathname.match(/^\/api\/roles\/([^/]+)\/([^/]+)\/restore-default$/);
+  if (method === 'POST' && roleRestoreMatch?.[1] && roleRestoreMatch[2]) {
+    const groupId = safeDecodePathSegment(roleRestoreMatch[1]);
+    const roleName = safeDecodePathSegment(roleRestoreMatch[2]);
+    try {
+      const out = await dispatcher.roleManager.restoreDefaultRole(groupId, roleName);
+      dispatcher.reloadRegistry();
+      sendJson(res, 200, out);
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      sendJson(res, code === 'not_builtin_role' ? 400 : 400, {
+        error: { code: code ?? 'restore_role_failed', message: err instanceof Error ? err.message : String(err) },
       });
     }
     return true;
@@ -306,6 +346,15 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
           enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
           adapter,
           worker_id: workerId,
+          allowed_workers: Array.isArray(body['allowed_workers'])
+            ? body['allowed_workers'].map((w) => String(w).trim()).filter(Boolean)
+            : undefined,
+          default_worker:
+            typeof body['default_worker'] === 'string' && body['default_worker'].trim()
+              ? body['default_worker'].trim()
+              : undefined,
+          allow_nested_subagents:
+            typeof body['allow_nested_subagents'] === 'boolean' ? body['allow_nested_subagents'] : undefined,
           capability:
             body['capability'] === null || body['capability'] === ''
               ? null
@@ -364,12 +413,33 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
 
     if (method === 'DELETE') {
       try {
+        const refs = dispatcher
+          .listAgents({})
+          .filter(
+            (a) =>
+              a.role === canonicalId &&
+              a.id !== `builtin:${canonicalId}` &&
+              a.id !== `role:${canonicalId}` &&
+              a.id !== 'general-assistant',
+          )
+          .map((a) => a.id);
+        if (refs.length > 0) {
+          sendJson(res, 409, {
+            error: {
+              code: 'role_in_use',
+              message: `Role '${canonicalId}' is referenced by Agents: ${refs.join(', ')}`,
+              references: refs,
+            },
+          });
+          return true;
+        }
         const out = await dispatcher.roleManager.deleteOrRevertRole(groupId, roleName);
         dispatcher.reloadRegistry();
         sendJson(res, 200, out);
       } catch (err) {
-        sendJson(res, 400, {
-          error: { code: 'delete_role_failed', message: err instanceof Error ? err.message : String(err) },
+        const code = (err as { code?: string } | null)?.code;
+        sendJson(res, code === 'role_not_found' ? 404 : 400, {
+          error: { code: code ?? 'delete_role_failed', message: err instanceof Error ? err.message : String(err) },
         });
       }
       return true;

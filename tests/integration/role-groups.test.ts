@@ -309,8 +309,12 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
 
     const revRes = await fetch(`${url}/api/roles/copywriting/drafter`, { method: 'DELETE' });
     assert.equal(revRes.status, 200);
-    const revJson = (await revRes.json()) as { action: string };
-    assert.equal(revJson.action, 'reverted');
+    const revJson = (await revRes.json()) as { action: string; tombstoned?: boolean };
+    assert.equal(revJson.action, 'deleted');
+    assert.equal(revJson.tombstoned, true);
+    assert.equal(dispatcher!.registry.get('copywriting/drafter'), undefined);
+    const restoreRoleRes = await fetch(`${url}/api/roles/copywriting/drafter/restore-default`, { method: 'POST' });
+    assert.equal(restoreRoleRes.status, 200);
     assert.equal(dispatcher!.registry.get('copywriting/drafter')?.source, 'builtin');
 
     // 6. Delete user role and custom group
@@ -320,8 +324,12 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     assert.equal(delGrpRes.status, 200);
     assert.equal(dispatcher!.registry.getGroup('podcast'), undefined);
 
-    // Built-in group deletion MUST be refused
+    // Built-in group deletion tombstones and can be restored to factory
     const badDel = await fetch(`${url}/api/groups/coding`, { method: 'DELETE' });
-    assert.equal(badDel.status, 400);
+    assert.equal(badDel.status, 200);
+    assert.equal(dispatcher!.registry.getGroup('coding'), undefined);
+    const restoreGrpRes = await fetch(`${url}/api/groups/coding/restore-default`, { method: 'POST' });
+    assert.equal(restoreGrpRes.status, 200);
+    assert.ok(dispatcher!.registry.getGroup('coding'));
   });
 });

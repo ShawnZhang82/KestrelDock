@@ -28,6 +28,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/writer-approval.test.js',
   'unit/agent-overlay-and-hierarchy.test.js',
   'unit/agent-hierarchy-routes.test.js',
+  'unit/role-blueprint-crud-and-tombstone.test.js',
   'unit/lifecycle-manager.test.js',
   'unit/lifecycle-policy.test.js',
   'unit/log-manager.test.js',

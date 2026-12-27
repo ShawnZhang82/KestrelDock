@@ -94,10 +94,20 @@ const GroupedRegistryFileSchema = z.object({
   default_schema: z.string().min(1).default('schemas/generic-report.json'),
 });
 
-const OverridesFileSchema = z.object({
-  groups: z.record(z.string(), z.boolean()).default({}),
-  roles: z.record(z.string(), z.boolean()).default({}),
+export const OverrideFlagSchema = z.union([
+  z.boolean(),
+  z.object({ enabled: z.boolean().optional(), deleted: z.boolean().optional() }).strict(),
+]);
+export const OverridesFileSchema = z.object({
+  groups: z.record(z.string(), OverrideFlagSchema).default({}),
+  roles: z.record(z.string(), OverrideFlagSchema).default({}),
 });
+export type OverrideFlagValue = z.infer<typeof OverrideFlagSchema>;
+export function normalizeOverrideEntry(v: OverrideFlagValue | undefined): { enabled?: boolean; deleted?: boolean } {
+  if (typeof v === 'boolean') return { enabled: v };
+  if (v && typeof v === 'object') return { ...(v.enabled !== undefined ? { enabled: v.enabled } : {}), ...(v.deleted !== undefined ? { deleted: v.deleted } : {}) };
+  return {};
+}
 
 export interface RoleRegistryLoadOptions {
   userRolesDir?: string;
@@ -611,17 +621,28 @@ export class RoleRegistry {
       if (fs.existsSync(overridesPath)) {
         const ovRaw = parseYaml(fs.readFileSync(overridesPath, 'utf8'));
         const ov = OverridesFileSchema.parse(ovRaw ?? {});
-        for (const [gid, en] of Object.entries(ov.groups)) {
-          const g = groups.get(gid);
-          if (g) {
-            groups.set(gid, { ...g, enabled: en });
+        const deletedGroups = new Set<string>();
+        for (const [gid, rawFlag] of Object.entries(ov.groups)) {
+          const flag = normalizeOverrideEntry(rawFlag);
+          if (flag.deleted === true) {
+            deletedGroups.add(gid);
+            groups.delete(gid);
+          } else if (typeof flag.enabled === 'boolean') {
+            const g = groups.get(gid);
+            if (g) groups.set(gid, { ...g, enabled: flag.enabled });
           }
         }
-        for (const [rid, en] of Object.entries(ov.roles)) {
-          const r = roles.get(rid);
-          if (r) {
-            roles.set(rid, { ...r, enabled: en });
+        for (const [rid, rawFlag] of Object.entries(ov.roles)) {
+          const flag = normalizeOverrideEntry(rawFlag);
+          if (flag.deleted === true) {
+            roles.delete(rid);
+            continue;
           }
+          const r = roles.get(rid);
+          if (r && typeof flag.enabled === 'boolean') roles.set(rid, { ...r, enabled: flag.enabled });
+        }
+        for (const [rid, r] of Array.from(roles.entries())) {
+          if (deletedGroups.has(r.group)) roles.delete(rid);
         }
       }
 
