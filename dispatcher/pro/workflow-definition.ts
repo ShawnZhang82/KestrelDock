@@ -1467,6 +1467,7 @@ export function resolveWorkflowPlacementV1(
   );
   const candidateSnapshotByNodeId = new Map(candidates.map((c) => [c.nodeId, c.snapshot]));
   const stageRoleIds = new Map<string, string | undefined>();
+  const stageSoftScoreByNode = new Map<string, Map<string, number>>();
 
   for (const node of def.nodes) {
     const nodeDepReqs = compileRuntimeDependenciesToCapabilityRequirementsV1(node.runtimeDependencies);
@@ -1579,6 +1580,10 @@ export function resolveWorkflowPlacementV1(
 
     const stageEvidence = summarizeStageMatch(node.id, match);
     stageEvidence.requirementSnapshot = effectiveReqs;
+    stageSoftScoreByNode.set(
+      node.id,
+      new Map(match.candidates.map((c) => [c.nodeId, c.softPreferenceScorePercent])),
+    );
     const selectedWorker = selectWorkflowStageWorker(
       match.selection ? candidateSnapshotByNodeId.get(match.selection.nodeId) : undefined,
       resolvedRoleId,
@@ -1814,6 +1819,140 @@ export function resolveWorkflowPlacementV1(
         path: 'placement.strategy',
         message: 'No single node satisfies hard capability requirements for all stages.',
       });
+    }
+  } else if (stages.length > 0) {
+    // Capability-aware & wave-aware load spreading for per_stage / multi_node placement:
+    // 1) For single-stage and multi-stage heavy LLM waves (agent / compete / team), prefer
+    //    idle higher-capacity / GPU / higher-RAM nodes over low-spec CPU VPS nodes when soft
+    //    preference scores are tied (avoiding alphabetical bias toward e.g. 1GB 'gcp-us').
+    // 2) Within multi-stage parallel waves, spread stages across distinct eligible nodes
+    //    weighted by live + wave-assigned load ratio (active + queued + assigned) / capacity.
+    const nodeById = new Map(def.nodes.map((n) => [n.id, n]));
+    const depthMemo = new Map<string, number>();
+    const computeWaveDepth = (id: string, visiting = new Set<string>()): number => {
+      const cached = depthMemo.get(id);
+      if (cached !== undefined) return cached;
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      const nd = nodeById.get(id);
+      let d = 0;
+      if (nd && nd.dependsOn.length > 0) {
+        for (const dep of nd.dependsOn) {
+          d = Math.max(d, computeWaveDepth(dep, visiting) + 1);
+        }
+      }
+      visiting.delete(id);
+      depthMemo.set(id, d);
+      return d;
+    };
+
+    const extractNodeComputeProfile = (
+      nodeId: string,
+    ): { capacity: number; active: number; queued: number; hwTierScore: number } => {
+      const snap = candidateSnapshotByNodeId.get(nodeId);
+      const caps = getSnapshotCapabilities(snap);
+      let capacity = 2;
+      let active = 0;
+      let queued = 0;
+      let hasGpu = false;
+      let memGb = 0;
+      let cores = 0;
+      for (const fact of caps) {
+        if (
+          (fact.key === 'worker.slots.model.limit' ||
+            fact.key === 'runtime.scheduler.effective_model_limit' ||
+            fact.key === 'worker.model.concurrency') &&
+          typeof fact.value === 'number' &&
+          fact.value > 0
+        ) {
+          capacity = Math.max(1, Math.round(fact.value));
+        } else if (
+          (fact.key === 'worker.slots.model.active' ||
+            fact.key === 'runtime.scheduler.active_model_workers') &&
+          typeof fact.value === 'number' &&
+          fact.value >= 0
+        ) {
+          active = Math.round(fact.value);
+        } else if (fact.key === 'worker.queue.depth' && typeof fact.value === 'number' && fact.value >= 0) {
+          queued = Math.round(fact.value);
+        } else if (fact.key === 'gpu.present' && fact.value === true) {
+          hasGpu = true;
+        } else if (fact.key === 'memory.total_bytes' && typeof fact.value === 'number' && fact.value > 0) {
+          memGb = Math.round(fact.value / (1024 * 1024 * 1024));
+        } else if (
+          memGb === 0 &&
+          fact.key === 'memory.available_bytes' &&
+          typeof fact.value === 'number' &&
+          fact.value > 0
+        ) {
+          memGb = Math.round(fact.value / (1024 * 1024 * 1024));
+        } else if (fact.key === 'cpu.logical_cores' && typeof fact.value === 'number' && fact.value > 0) {
+          cores = Math.round(fact.value);
+        }
+      }
+      const hwTierScore =
+        (hasGpu ? 1000 : 0) + capacity * 50 + Math.min(memGb, 256) * 2 + Math.min(cores, 64);
+      return { capacity, active, queued, hwTierScore };
+    };
+
+    const waves = new Map<number, WorkflowStagePlacementEvidenceV1[]>();
+    for (const st of stages) {
+      const nd = nodeById.get(st.nodeId);
+      if (!nd) continue;
+      if (nd.kind !== 'agent' && nd.kind !== 'compete' && nd.kind !== 'team') continue;
+      if (st.eligibleNodeIds.length < 2) continue;
+      if (nd.allowedNodes && nd.allowedNodes.length === 1) continue;
+      const wave = computeWaveDepth(st.nodeId);
+      const bucket = waves.get(wave) ?? [];
+      bucket.push(st);
+      waves.set(wave, bucket);
+    }
+
+    for (const waveStages of waves.values()) {
+      const assignedInWave = new Map<string, number>();
+      const isMultiStageWave = waveStages.length >= 2;
+      for (const st of waveStages) {
+        const softMap = stageSoftScoreByNode.get(st.nodeId);
+        const topSoftScore = st.selectedNodeId ? (softMap?.get(st.selectedNodeId) ?? 0) : 0;
+
+        // Preserve original eligible order; for single-stage waves only tie-break among nodes
+        // with the same top explicit softPreference score so explicit softPreferences always win.
+        const rawCandidates = st.selectedNodeId && st.eligibleNodeIds.includes(st.selectedNodeId)
+          ? [st.selectedNodeId, ...st.eligibleNodeIds.filter((id) => id !== st.selectedNodeId)]
+          : [...st.eligibleNodeIds];
+        const orderedCandidates = isMultiStageWave
+          ? rawCandidates
+          : rawCandidates.filter((id) => (softMap?.get(id) ?? 0) >= topSoftScore);
+
+        let bestNodeId = orderedCandidates[0] ?? rawCandidates[0]!;
+        let bestLoadRatio = Number.POSITIVE_INFINITY;
+        let bestAssigned = Number.POSITIVE_INFINITY;
+        let bestHwTier = -1;
+        for (const candId of orderedCandidates) {
+          const assigned = assignedInWave.get(candId) ?? 0;
+          const { capacity, active, queued, hwTierScore } = extractNodeComputeProfile(candId);
+          const loadRatio = (active + queued + assigned) / capacity;
+          const betterLoad = loadRatio < bestLoadRatio - 1e-9;
+          const tiedLoad = Math.abs(loadRatio - bestLoadRatio) <= 1e-9;
+          const betterAssigned = tiedLoad && assigned < bestAssigned;
+          const tiedAssigned = tiedLoad && assigned === bestAssigned;
+          const betterHw = tiedAssigned && hwTierScore > bestHwTier;
+          if (betterLoad || betterAssigned || betterHw) {
+            bestLoadRatio = loadRatio;
+            bestAssigned = assigned;
+            bestHwTier = hwTierScore;
+            bestNodeId = candId;
+          }
+        }
+        assignedInWave.set(bestNodeId, (assignedInWave.get(bestNodeId) ?? 0) + 1);
+        if (bestNodeId !== st.selectedNodeId) {
+          st.selectedNodeId = bestNodeId;
+          const snap = candidateSnapshotByNodeId.get(bestNodeId);
+          const selectedWorker = selectWorkflowStageWorker(snap, stageRoleIds.get(st.nodeId));
+          if (selectedWorker) st.selectedWorker = selectedWorker;
+          else delete st.selectedWorker;
+        }
+      }
     }
   }
 

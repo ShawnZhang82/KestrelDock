@@ -9,7 +9,10 @@ import { AgentTeamService } from '../../dispatcher/core/agent-team-service.js';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
-import type { WorkflowDefinitionV1 } from '../../dispatcher/pro/workflow-definition.js';
+import {
+  resolveWorkflowPlacementV1,
+  type WorkflowDefinitionV1,
+} from '../../dispatcher/pro/workflow-definition.js';
 import { ProWorkflowPlatformEngine } from '../../dispatcher/pro/workflow-platform-engine.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
 import { renderCommandCenterClientScript } from '../../dispatcher/web/ui/views/command-center.js';
@@ -392,6 +395,180 @@ test('BUG-015, BUG-016, BUG-017, BUG-018: local dispatch tenantId=null, prefligh
     assert.ok(!remainingRuns.some((r) => r.startedAt.startsWith('2020-')));
   } finally {
     await server.close();
+    dispatcher.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (prevDisable === undefined) delete process.env['KDK_DISABLE_SCHEDULER'];
+    else process.env['KDK_DISABLE_SCHEDULER'] = prevDisable;
+  }
+});
+
+test('Low-spec VPS & Fleet Workflow Optimization: wave-aware load spreading, queue-aware timeout/auto-cancel, and per-node concurrency pacing', async () => {
+  // 1. Wave-aware load spreading spreads 3 parallel Stage-0 agent nodes across 3 distinct eligible nodes
+  const def3: WorkflowDefinitionV1 = {
+    schemaVersion: 1,
+    workflowId: 'wf-spread-test',
+    name: 'Wave Spread Test',
+    owner: 'qa',
+    description: 'Verifies 3 parallel agent stages spread across gcp-us, mac-m5, tokyo-vps',
+    tags: ['opt'],
+    compatibility: {},
+    maxParallel: 4,
+    inputSchema: { fields: {} },
+    outputSchema: { fields: {} },
+    permissionRequirements: { maxTier: 'read' },
+    placement: { scope: 'fleet_portable', strategy: 'per_stage', roleReadinessPolicy: 'off' },
+    failurePolicy: 'stop',
+    nodes: [
+      { id: 's1', kind: 'agent', roleId: 'coding/reviewer', dependsOn: [], taskPrompt: 'Stage 1' },
+      { id: 's2', kind: 'agent', roleId: 'coding/reviewer', dependsOn: [], taskPrompt: 'Stage 2' },
+      { id: 's3', kind: 'agent', roleId: 'coding/reviewer', dependsOn: [], taskPrompt: 'Stage 3' },
+    ],
+  };
+  const plan = resolveWorkflowPlacementV1(def3, [
+    makeSyntheticCapabilityCandidate({ nodeId: 'gcp-us' }),
+    makeSyntheticCapabilityCandidate({ nodeId: 'mac-m5' }),
+    makeSyntheticCapabilityCandidate({ nodeId: 'tokyo-vps' }),
+  ]);
+  assert.equal(plan.ok, true);
+  const assignedNodes = plan.stages.map((s) => s.selectedNodeId);
+  assert.equal(new Set(assignedNodes).size, 3, `Expected 3 distinct nodes, got ${JSON.stringify(assignedNodes)}`);
+
+  // 1b. Single-stage heavy LLM node prefers GPU/high-RAM node (mac-m5) over alphabetically-first 1GB CPU VPS (gcp-us)
+  const singleStageDef: WorkflowDefinitionV1 = {
+    ...def3,
+    workflowId: 'wf-hw-tiebreak',
+    nodes: [{ id: 'review', kind: 'agent', roleId: 'copywriting/copy_editor', dependsOn: [], taskPrompt: 'Review' }],
+  };
+  const hwPlan = resolveWorkflowPlacementV1(singleStageDef, [
+    makeSyntheticCapabilityCandidate({ nodeId: 'gcp-us', gpu: false, cpuCores: 2, freeMemoryBytes: 1 * 1024 ** 3 }),
+    makeSyntheticCapabilityCandidate({ nodeId: 'mac-m5', gpu: true, cpuCores: 18, freeMemoryBytes: 128 * 1024 ** 3 }),
+    makeSyntheticCapabilityCandidate({ nodeId: 'tokyo-vps', gpu: false, cpuCores: 2, freeMemoryBytes: 2 * 1024 ** 3 }),
+  ]);
+  assert.equal(hwPlan.ok, true);
+  assert.equal(
+    hwPlan.stages[0]?.selectedNodeId,
+    'mac-m5',
+    `Expected GPU/high-RAM mac-m5 over 1GB gcp-us, got ${hwPlan.stages[0]?.selectedNodeId}`,
+  );
+
+  // 2. Per-node low-spec pacing + auto-cancel on real timeout
+  const prevDisable = process.env['KDK_DISABLE_SCHEDULER'];
+  process.env['KDK_DISABLE_SCHEDULER'] = '1';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-vps-opt-'));
+  const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+  const paths = {
+    ...baseCfg.paths,
+    userDataDir: dir,
+    runsDir: path.join(dir, 'runs'),
+    outputsDir: path.join(dir, 'outputs'),
+    conversationsDir: path.join(dir, 'conversations'),
+    workspacesDir: path.join(dir, 'workspaces'),
+    agentsFile: path.join(dir, 'agents.yaml'),
+    nodesFile: path.join(dir, 'nodes.yaml'),
+    gatewayFile: path.join(dir, 'gateway.yaml'),
+    sqliteDb: path.join(dir, 'state.sqlite'),
+  };
+  const dispatcher = new KestrelDockDispatcher(
+    { projectRoot: PROJECT_ROOT },
+    {
+      config: { ...baseCfg, paths },
+      stateStore: new StateStore(paths.sqliteDb, paths.runsDir),
+      workflowPlatform: new ProWorkflowPlatformEngine(),
+    },
+  );
+  try {
+    await dispatcher.init();
+    const localNodeId = dispatcher.nodeFederation.localNodeId;
+
+    // Verify per-node cap <= 2 concurrent heavy stages on a single low-spec node
+    let activeNow = 0;
+    let peakConcurrent = 0;
+    const cancelledRunIds: string[] = [];
+    dispatcher.dispatchTask = (async () => {
+      activeNow += 1;
+      peakConcurrent = Math.max(peakConcurrent, activeNow);
+      await new Promise((r) => setTimeout(r, 80));
+      activeNow -= 1;
+      return {
+        run_id: `run_paced_${Math.random().toString(36).slice(2, 8)}`,
+        role: 'coding/reviewer',
+        status: 'succeeded' as const,
+        summary: 'ok',
+        result: { summary: 'ok' },
+        artifacts: [],
+        started_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+        duration_ms: 80,
+        cost_usd: 0,
+      };
+    }) as unknown as typeof dispatcher.dispatchTask;
+
+    dispatcher.createWorkflowDraft(def3, '1.0.0');
+    dispatcher.validateWorkflowVersion('wf-spread-test', '1.0.0');
+    dispatcher.publishWorkflowVersion('wf-spread-test', '1.0.0');
+    const pacedStart = await dispatcher.startWorkflowRun('wf-spread-test', {
+      version: '1.0.0',
+      inputs: {},
+      placementCandidates: [makeSyntheticCapabilityCandidate({ nodeId: localNodeId })],
+      nodePoolsByNodeId: { [localNodeId]: ['local', 'default'] },
+    });
+    const pacedDone = await dispatcher.waitForWorkflowRun(pacedStart.runId, 15);
+    assert.equal(pacedDone?.status, 'succeeded');
+    assert.ok(peakConcurrent <= 2, `Expected peakConcurrent <= 2 on single node, got ${peakConcurrent}`);
+
+    // Verify real timeout invokes cancelTask to free remote worker slots
+    const timeoutDef: WorkflowDefinitionV1 = {
+      ...def3,
+      workflowId: 'wf-timeout-cancel',
+      name: 'Timeout Cancel Test',
+      nodes: [
+        { id: 'slow1', kind: 'agent', roleId: 'coding/reviewer', dependsOn: [], timeoutSeconds: 1, taskPrompt: 'Slow' },
+      ],
+    };
+    dispatcher.createWorkflowDraft(timeoutDef, '1.0.0');
+    dispatcher.validateWorkflowVersion('wf-timeout-cancel', '1.0.0');
+    dispatcher.publishWorkflowVersion('wf-timeout-cancel', '1.0.0');
+    dispatcher.dispatchTask = (async () => ({
+      run_id: 'run_stuck_remote_1',
+      role: 'coding/reviewer',
+      status: 'running' as const,
+      summary: null,
+      result: null,
+      artifacts: [],
+      started_at: new Date().toISOString(),
+      finished_at: null,
+      duration_ms: 0,
+      cost_usd: 0,
+    })) as unknown as typeof dispatcher.dispatchTask;
+    dispatcher.getTaskAsync = (async () => ({
+      run_id: 'run_stuck_remote_1',
+      role: 'coding/reviewer',
+      status: 'running' as const,
+      summary: null,
+      result: null,
+      artifacts: [],
+      started_at: new Date().toISOString(),
+      finished_at: null,
+      duration_ms: 0,
+      cost_usd: 0,
+    })) as unknown as typeof dispatcher.getTaskAsync;
+    dispatcher.cancelTask = (async (rid: string) => {
+      cancelledRunIds.push(rid);
+      return { cancelled: true };
+    }) as unknown as typeof dispatcher.cancelTask;
+
+    const toStart = await dispatcher.startWorkflowRun('wf-timeout-cancel', {
+      version: '1.0.0',
+      inputs: {},
+      maxStageAttempts: 1,
+      placementCandidates: [makeSyntheticCapabilityCandidate({ nodeId: localNodeId })],
+      nodePoolsByNodeId: { [localNodeId]: ['local', 'default'] },
+    });
+    const toDone = await dispatcher.waitForWorkflowRun(toStart.runId, 15);
+    assert.equal(toDone?.status, 'failed');
+    assert.equal(toDone?.stages['slow1']?.status, 'timed_out');
+    assert.ok(cancelledRunIds.includes('run_stuck_remote_1'), 'Timed-out workflow stage must auto-cancel worker task');
+  } finally {
     dispatcher.shutdown();
     fs.rmSync(dir, { recursive: true, force: true });
     if (prevDisable === undefined) delete process.env['KDK_DISABLE_SCHEDULER'];

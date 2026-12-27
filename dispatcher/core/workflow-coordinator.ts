@@ -2117,8 +2117,41 @@ export class WorkflowPlatformCoordinator {
         break;
       }
 
-      // Execute up to def.maxParallel ready nodes concurrently
-      const batch = readyNodes.slice(0, def.maxParallel);
+      // Execute up to def.maxParallel ready nodes concurrently, with per-node slot pacing
+      // on real hardware so a single low-spec VPS is never flooded beyond its model concurrency ceiling.
+      const batch: WorkflowNodeDefinitionRecord[] = [];
+      if (options.stageExecutorOverride) {
+        batch.push(...readyNodes.slice(0, def.maxParallel));
+      } else {
+        const heavyPerNode = new Map<string, number>();
+        const localNodeId = this.deps.nodeFederation.localNodeId;
+        const perNodeCap = (targetNodeId: string): number => {
+          if (targetNodeId === localNodeId || targetNodeId === 'local') return 2;
+          const configured = this.deps.nodeFederation.getNode(targetNodeId);
+          return configured?.tags?.includes('high_concurrency') ? 4 : 2;
+        };
+        for (const candidateNode of readyNodes) {
+          if (batch.length >= def.maxParallel) break;
+          const isHeavy =
+            candidateNode.kind === 'agent' ||
+            candidateNode.kind === 'compete' ||
+            candidateNode.kind === 'team';
+          if (!isHeavy) {
+            batch.push(candidateNode);
+            continue;
+          }
+          const targetNodeId = stages[candidateNode.id]?.assignedNodeId ?? localNodeId;
+          const currentOnNode = heavyPerNode.get(targetNodeId) ?? 0;
+          if (currentOnNode < perNodeCap(targetNodeId)) {
+            heavyPerNode.set(targetNodeId, currentOnNode + 1);
+            batch.push(candidateNode);
+          }
+        }
+        // Always guarantee forward progress (at least 1 node in batch)
+        if (batch.length === 0 && readyNodes.length > 0) {
+          batch.push(readyNodes[0]!);
+        }
+      }
       const batchResults = await Promise.all(
         batch.map((node) => this.executeSingleStage(run!, node, options)),
       );
@@ -2737,7 +2770,24 @@ export class WorkflowPlatformCoordinator {
       }
 
       // Stage did not succeed -> evaluate bounded retry / in-scope failover via P15.3 policy
-      const idempotencyClass = options.stageIdempotencyOverrides?.[node.id];
+      let idempotencyClass = options.stageIdempotencyOverrides?.[node.id];
+      if (!idempotencyClass && node.kind === 'agent') {
+        // Pure zero-side-effect roles (no external MCP tools, and either write_access='none'
+        // OR isolated per-run artifacts_only explicitly declared idempotent=true in role.yaml)
+        // can safely fail over to an idle backup node if a low-spec VPS times out or stalls.
+        const boundAgent = node.agentId ? this.deps.agentRegistry.getAgent(node.agentId) : undefined;
+        const resolvedRoleId = boundAgent?.role ?? node.roleId;
+        const roleDef = resolvedRoleId ? this.deps.roleRegistry.get(resolvedRoleId) : undefined;
+        const noExternalMcp = !roleDef?.mcp_tools || roleDef.mcp_tools.length === 0;
+        const safeIsolatedRole =
+          roleDef &&
+          noExternalMcp &&
+          (roleDef.write_access === 'none' ||
+            (roleDef.write_access === 'artifacts_only' && roleDef.idempotent === true));
+        if (safeIsolatedRole) {
+          idempotencyClass = 'idempotent';
+        }
+      }
       const strictPinned =
         Boolean(options.strictPinnedNodes?.includes(node.id))
         || options.dataLocality === 'strict_local';
@@ -3500,22 +3550,57 @@ export class WorkflowPlatformCoordinator {
       ) {
         return current;
       }
-      const deadlineMs = Date.now() + Math.max(1, timeoutSeconds) * 1000;
+      // Queue-aware deadline + validating tail grace + auto-cancel on real timeout:
+      // 1) While a task is still 'queued' on a busy/low-spec VPS, do not burn its execution timeout
+      //    (bounded by queueAllowanceMs so a wedged queue still terminates cleanly).
+      // 2) Once the task enters 'running', start the execution timer for timeoutSeconds.
+      // 3) If the task has already reached 'validating' (inference finished) when timeoutSeconds
+      //    expires, grant up to 60s tail grace (when timeoutSeconds >= 10) instead of discarding valid work.
+      const execBudgetMs = Math.max(1, timeoutSeconds) * 1000;
+      const queueAllowanceMs = timeoutSeconds >= 10 ? Math.min(600_000, execBudgetMs * 2) : execBudgetMs;
+      const validatingGraceMs = timeoutSeconds >= 10 ? Math.min(120_000, execBudgetMs) : 0;
+      const pollStartMs = Date.now();
+      let execStartedAtMs: number | null = current.status === 'queued' ? null : pollStartMs;
       const pollIntervalMs = Math.max(25, this.deps.taskPollIntervalMs ?? 500);
-      while (!TERMINAL_TASK_STATUSES.has(current.status as TaskStatus) && Date.now() < deadlineMs) {
-        const remainingMs = deadlineMs - Date.now();
+
+      const computeRemainingMs = (nowMs: number, status: string): number => {
+        if (execStartedAtMs === null) {
+          return pollStartMs + queueAllowanceMs - nowMs;
+        }
+        const effectiveBudget = status === 'validating' ? execBudgetMs + validatingGraceMs : execBudgetMs;
+        return execStartedAtMs + effectiveBudget - nowMs;
+      };
+
+      while (!TERMINAL_TASK_STATUSES.has(current.status as TaskStatus)) {
+        const nowMs = Date.now();
+        if (current.status !== 'queued' && execStartedAtMs === null) {
+          execStartedAtMs = nowMs;
+        }
+        const remainingMs = computeRemainingMs(nowMs, current.status);
+        if (remainingMs <= 0) break;
         await new Promise((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, Math.max(1, remainingMs))));
         const next = await this.deps.getTaskAsync(current.run_id, auditContext);
         if (!next) break;
         current = next;
+        if (current.status !== 'queued' && execStartedAtMs === null) {
+          execStartedAtMs = Date.now();
+        }
       }
+
       if (!TERMINAL_TASK_STATUSES.has(current.status as TaskStatus)) {
+        // Best-effort cancel remote/local zombie task to free low-spec VPS worker slots immediately
+        try {
+          await this.deps.cancelTask(current.run_id);
+        } catch {
+          // Best-effort cleanup
+        }
+        const waitedSec = Math.round((Date.now() - pollStartMs) / 1000);
         return {
           ...current,
           status: 'timed_out',
           error: {
             code: 'workflow_stage_timeout',
-            message: `Workflow stage '${node.id}' exceeded timeoutSeconds=${timeoutSeconds} while task '${current.run_id}' was '${current.status}'.`,
+            message: `Workflow stage '${node.id}' exceeded timeoutSeconds=${timeoutSeconds} (waited ${waitedSec}s) while task '${current.run_id}' was '${current.status}'.`,
           },
         };
       }
