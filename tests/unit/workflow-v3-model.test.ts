@@ -204,3 +204,15 @@ test('buildApiError attaches runIds, references and code', () => {
   assert.equal(err.code, 'workflow_runs_active');
   assert.deepEqual(Array.from(err.runIds ?? []), ['r1']);
 });
+
+test('studioJsonParse normalizes missing defaults and rejects non-node docs; serialize roundtrips', () => {
+  const { studioJsonParse, studioJsonSerialize } = model();
+  const ok = studioJsonParse('{"workflowId":"a.b","nodes":[{"id":"n1"}]}');
+  assert.equal(ok.ok, true);
+  assert.ok(ok.doc.inputSchema?.fields !== undefined);
+  assert.deepEqual(Array.from(ok.doc.nodes[0].dependsOn), []);
+  const round = studioJsonParse(studioJsonSerialize(ok.doc));
+  assert.equal(round.ok, true);
+  assert.equal(studioJsonParse('{"nodes":"bad"}').ok, false);
+  assert.equal(studioJsonParse('{bad').ok, false);
+});
