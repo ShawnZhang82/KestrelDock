@@ -1,0 +1,648 @@
+export interface AuthSessionState {
+  authenticated: boolean;
+  mode: 'local' | 'remote';
+  clientId?: string;
+  tenantId?: string | null;
+}
+
+export interface StatusSnapshot {
+  version?: string;
+  profile?: string;
+  pressure?: string;
+  scheduler?: {
+    activeModelWorkers?: number;
+    effectiveModelLimit?: number;
+    activeToolWorkers?: number;
+    maxToolWorkers?: number;
+    queuedTotal?: number;
+  };
+  backends?: Array<{ name: string; ok?: boolean; enabled?: boolean }>;
+  sandbox?: string;
+}
+
+export interface NodeSummary {
+  id: string;
+  online?: boolean;
+  version?: string;
+  priority?: number;
+  tags?: string[];
+  circuit?: { state?: string; open?: boolean; failures?: number } | null;
+  active_model_workers?: number;
+  effective_model_limit?: number;
+  device?: {
+    platform?: string;
+    cpu_cores?: number;
+    memory_total_gb?: number;
+    gpu_hint?: string;
+  };
+  deployment_runtime?: {
+    managed?: boolean;
+    active_release?: string | null;
+  };
+  readiness_layers?: {
+    node?: { status?: string };
+    tool?: { status?: string };
+    worker?: { status?: string };
+  };
+}
+
+export interface ReleaseCheckResult {
+  current_version?: string;
+  latest_tag?: string | null;
+  update_available?: boolean;
+  release_url?: string | null;
+}
+
+export interface UpgradeJobStatus {
+  job_id?: string;
+  state?: string;
+  scope?: string;
+  target_tag?: string;
+  current_step?: string;
+  started_at?: string;
+  finished_at?: string | null;
+  node_results?: Array<{ node_id: string; status: string; message?: string }>;
+  logs?: string[];
+  error?: string | null;
+}
+
+export interface BackendSummary {
+  name: string;
+  driver?: string;
+  base_url?: string;
+  is_local?: boolean;
+  enabled?: boolean;
+  has_api_key?: boolean;
+  api_key_masked?: string;
+  ok?: boolean;
+  models?: string[];
+}
+
+export interface WorkerSummary {
+  id: string;
+  name?: string;
+  protocol?: string;
+  inference_mode?: string;
+  enabled?: boolean;
+  auth_state?: string;
+  state?: string;
+}
+
+export interface StorageStatusSummary {
+  pressure?: string;
+  disk?: { used_percent?: number; available_bytes?: number; total_bytes?: number };
+  totals?: { total_bytes?: number; runs_bytes?: number; outputs_bytes?: number };
+}
+
+export interface AgentSummary {
+  id: string;
+  name?: string;
+  role?: string;
+  description?: string;
+  persona_overlay?: string | null;
+  reasoning_style?: string | null;
+  model_tier?: string | null;
+  network_scope?: string | null;
+  skills?: string[];
+  memory_namespace?: string | null;
+  allowed_workflows?: string[];
+  mcp_tools?: Array<{ server: string; allow: string[] }> | null;
+}
+
+export interface RoleGroupSummary {
+  id: string;
+  name?: string;
+  description?: string;
+  roles: Array<{
+    id: string;
+    name: string;
+    description?: string;
+    capability?: string;
+    write_access?: string;
+    sandbox_profile?: string;
+    skills?: string[];
+  }>;
+}
+
+export interface SharedSkillSummary {
+  id: string;
+  name?: string;
+  description?: string;
+  required_tools?: string[];
+}
+
+export interface McpServerSummary {
+  id: string;
+  name?: string;
+  transport?: string;
+  enabled?: boolean;
+  tools?: string[];
+}
+
+export interface AgentMemoryEntry {
+  namespace: string;
+  entryKey: string;
+  kind: 'episodic' | 'semantic' | 'cursor';
+  value: unknown;
+  summary?: string | null;
+  updatedAt?: string;
+}
+
+export interface TeamRunSummary {
+  runId: string;
+  kind?: string;
+  mode?: string;
+  status: string;
+  prompt?: string;
+  teamId?: string;
+  teamIds?: string[];
+  winnerTeamId?: string | null;
+  createdAt?: string;
+  results?: Array<{
+    teamId: string;
+    teamName?: string;
+    summary?: string;
+    output?: string;
+    score?: number;
+  }>;
+}
+
+export interface ScheduleSummary {
+  scheduleId: string;
+  name: string;
+  description?: string | null;
+  enabled: boolean;
+  targetKind: 'agent' | 'workflow';
+  targetId: string;
+  taskPrompt?: string | null;
+  triggerKind: 'cron' | 'interval' | 'event';
+  cronExpr?: string | null;
+  intervalSeconds?: number | null;
+  timezone?: string;
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  consecutiveFailures?: number;
+}
+
+export interface WorkflowNodeDef {
+  id: string;
+  kind: 'agent' | 'worker_tool' | 'team' | 'compete' | 'quality_gate' | 'approval' | 'artifact' | 'subworkflow';
+  description?: string;
+  dependsOn: string[];
+  roleId?: string;
+  agentId?: string;
+  toolName?: string;
+  taskPrompt?: string;
+  timeoutSeconds?: number;
+  approverPolicy?: string;
+  teamConfig?: { teamId: string; modeOverride?: string };
+}
+
+export interface WorkflowDefinitionDoc {
+  schemaVersion: number;
+  workflowId: string;
+  name: string;
+  owner?: string;
+  description?: string;
+  tags?: string[];
+  maxParallel?: number;
+  failurePolicy?: string;
+  inputSchema?: { fields?: Record<string, { type?: string; required?: boolean; default?: unknown; description?: string }> };
+  placement?: { scope?: string; strategy?: string; allowedNodes?: string[] };
+  nodes: WorkflowNodeDef[];
+  edges?: Array<{ from: string; to: string }>;
+}
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  description?: string;
+  mode: string;
+  members?: Array<{ agentId: string; role?: string }>;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name?: string;
+  path: string;
+  archived?: boolean;
+}
+
+export interface TaskSummary {
+  run_id: string;
+  role: string;
+  status: string;
+  node_id?: string;
+  summary?: string | null;
+  approval_status?: string | null;
+  created_at?: string;
+  finished_at?: string | null;
+  artifacts?: Array<{ name: string; mimeType?: string; sizeBytes?: number }>;
+}
+
+export interface WorkflowCatalogSummary {
+  workflowId: string;
+  name?: string;
+  latestPublishedVersion?: string | null;
+  latestVersion?: string | null;
+  description?: string;
+}
+
+export interface WorkflowApprovalContext {
+  summary?: string;
+  approverPolicy?: string;
+  stageId?: string;
+  description?: string;
+  reviewInputs?: {
+    review_sections?: Array<{ title: string; content: string }>;
+    validation_issues?: string[];
+    validation_ok?: boolean;
+  };
+  artifacts?: Array<{
+    artifactId: string;
+    stageId: string;
+    uri: string;
+    mimeType?: string;
+    sizeBytes?: number;
+    producerNodeId?: string;
+  }>;
+  availableActions?: {
+    approve?: boolean;
+    reject?: boolean;
+    supportsRedoStages?: boolean;
+    redoCandidateStages?: string[];
+    allowedInputOverrideKeys?: string[];
+  };
+}
+
+export interface WorkflowStageRecord {
+  nodeId: string;
+  kind: string;
+  status: string;
+  assignedNodeId?: string;
+  taskRunId?: string | null;
+  summary?: string | null;
+  errorMessage?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  approvalContext?: WorkflowApprovalContext | null;
+}
+
+export interface WorkflowRunSummary {
+  runId: string;
+  workflowId: string;
+  workflowVersion?: string;
+  status: string;
+  startedAt?: string;
+  finishedAt?: string | null;
+  stages?: Record<string, WorkflowStageRecord>;
+}
+
+export interface WorkflowArtifactRecord {
+  artifactId: string;
+  stageId: string;
+  uri: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  producerNodeId?: string;
+}
+
+export interface PendingApprovalItem {
+  runId: string;
+  workflowId: string;
+  workflowVersion?: string;
+  stageId: string;
+  approverPolicy?: string;
+  summary?: string;
+  approvalContext?: WorkflowApprovalContext | null;
+}
+
+export interface IncidentSummary {
+  id: number;
+  severity: string;
+  category: string;
+  status: string;
+  title?: string;
+  summary?: string;
+  resourceId?: string;
+  updatedAt?: string;
+}
+
+export interface ChatThreadSummary {
+  threadId: string;
+  title?: string;
+  targetKind?: string;
+  targetId?: string;
+  updatedAt?: string;
+  messageCount?: number;
+}
+
+export interface LinkedWorkflowRef {
+  runId: string;
+  workflowId: string;
+  status: string;
+  awaitingApprovalStage?: string | null;
+  summary?: string;
+}
+
+export interface ChatMessageItem {
+  id?: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  createdAt?: string;
+  runId?: string | null;
+  metadata?: {
+    linkedWorkflows?: LinkedWorkflowRef[];
+    teamRunId?: string;
+  };
+  linkedWorkflows?: LinkedWorkflowRef[];
+}
+
+export interface ParsedTaskArtifactUri {
+  taskRunId: string;
+  name: string;
+}
+
+export function parseArtifactUri(uri: string): ParsedTaskArtifactUri | null {
+  const m = /^kdk:\/\/tasks\/([^/]+)\/artifacts\/(.+)$/.exec(uri.trim());
+  if (!m?.[1] || !m[2]) return null;
+  return { taskRunId: m[1], name: m[2] };
+}
+
+export function artifactDownloadUrl(taskRunId: string, name: string, inline = false): string {
+  const base = `/api/tasks/${encodeURIComponent(taskRunId)}/artifacts/${encodeURIComponent(name)}/download`;
+  return inline ? `${base}?inline=1` : base;
+}
+
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  let parsed: unknown = {};
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { error: { message: text || `HTTP ${res.status}` } };
+  }
+  if (!res.ok) {
+    const errObj = (parsed as { error?: { message?: string } })?.error;
+    throw new Error(errObj?.message || `Request failed (${res.status})`);
+  }
+  return parsed as T;
+}
+
+export const api = {
+  getSession: () => apiJson<AuthSessionState>('/auth/session'),
+  login: (token: string) =>
+    apiJson<{ ok: boolean }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  signOut: () => apiJson<{ ok: boolean }>('/auth/session/end', { method: 'POST' }),
+
+  getStatus: () => apiJson<StatusSnapshot>('/api/status'),
+  getNodes: () => apiJson<{ local?: NodeSummary; nodes?: NodeSummary[] }>('/api/nodes'),
+  getAgentsCatalog: () => apiJson<{ agents?: AgentSummary[] }>('/api/agents/catalog'),
+  getTeams: () => apiJson<{ teams?: TeamSummary[] }>('/api/teams'),
+  getProjects: () => apiJson<{ projects?: ProjectSummary[] }>('/api/projects'),
+  getTasks: () => apiJson<{ tasks?: TaskSummary[] }>('/api/tasks?limit=40'),
+  getTaskDiff: (runId: string) =>
+    apiJson<{ diff?: string; changed_files?: string[]; patch?: string; summary?: string }>(
+      `/api/tasks/${encodeURIComponent(runId)}/diff`,
+    ),
+  approveTask: (runId: string, note: string) =>
+    apiJson<Record<string, unknown>>(`/api/tasks/${encodeURIComponent(runId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+  rejectTask: (runId: string, note: string) =>
+    apiJson<Record<string, unknown>>(`/api/tasks/${encodeURIComponent(runId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+  getArtifactText: (runId: string, name: string) =>
+    apiJson<{ content?: string; text?: string; truncated?: boolean; sizeBytes?: number }>(
+      `/api/tasks/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}?max_bytes=131072`,
+    ),
+
+  getWorkflows: () => apiJson<{ workflows?: WorkflowCatalogSummary[] }>('/api/workflows'),
+  getWorkflowVersion: (workflowId: string, version: string) =>
+    apiJson<{ version?: { definition?: WorkflowDefinitionDoc; status?: string; version?: string }; definition?: WorkflowDefinitionDoc }>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}`,
+    ),
+  validateWorkflowDefinition: (definition: WorkflowDefinitionDoc) =>
+    apiJson<{ ok: boolean; issues?: Array<{ code: string; path?: string; message: string }> }>('/api/workflows/validate', {
+      method: 'POST',
+      body: JSON.stringify({ definition }),
+    }),
+  createWorkflowDraft: (workflowId: string, version: string, definition: WorkflowDefinitionDoc) =>
+    apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}/drafts`, {
+      method: 'POST',
+      body: JSON.stringify({ version, definition }),
+    }),
+  publishWorkflowVersion: (workflowId: string, version: string) =>
+    apiJson<Record<string, unknown>>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}/publish`,
+      { method: 'POST', body: JSON.stringify({ allow_breaking_upgrade: true }) },
+    ),
+  getWorkflowFleetReadiness: (workflowId: string, version?: string) =>
+    apiJson<Record<string, unknown>>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/fleet-readiness${version ? `?version=${encodeURIComponent(version)}` : ''}`,
+    ),
+  syncWorkflowTools: (workflowId: string) =>
+    apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}/sync-tools`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  inspectWorkflowBundle: (bundle: unknown) =>
+    apiJson<Record<string, unknown>>('/api/workflows/bundles/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ bundle }),
+    }),
+  importWorkflowBundle: (bundle: unknown, confirmInstallTools = false) =>
+    apiJson<Record<string, unknown>>('/api/workflows/bundles/import', {
+      method: 'POST',
+      body: JSON.stringify({ bundle, confirm_install_tools: confirmInstallTools }),
+    }),
+  upsertAgent: (agentId: string, body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteAgent: (agentId: string) =>
+    apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' }),
+  getRoleGroups: () => apiJson<{ groups?: RoleGroupSummary[] }>('/api/groups'),
+  getSkills: () => apiJson<{ skills?: SharedSkillSummary[] }>('/api/skills'),
+  getMcpServers: () => apiJson<{ servers?: McpServerSummary[] }>('/api/mcp-servers'),
+  getAgentMemory: (namespace: string) =>
+    apiJson<{ entries?: AgentMemoryEntry[] }>(`/api/agent-memory/${encodeURIComponent(namespace)}`),
+  putAgentMemory: (
+    namespace: string,
+    entryKey: string,
+    payload: { kind: 'episodic' | 'semantic' | 'cursor'; value: unknown; summary?: string },
+  ) =>
+    apiJson<{ entry: AgentMemoryEntry }>(
+      `/api/agent-memory/${encodeURIComponent(namespace)}/${encodeURIComponent(entryKey)}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+    ),
+  deleteAgentMemory: (namespace: string, entryKey: string) =>
+    apiJson<{ deleted: boolean }>(
+      `/api/agent-memory/${encodeURIComponent(namespace)}/${encodeURIComponent(entryKey)}`,
+      { method: 'DELETE' },
+    ),
+  createTeam: (body: { name: string; description?: string; mode: string; members: Array<{ agentId: string }> }) =>
+    apiJson<{ team: TeamSummary }>('/api/teams', { method: 'POST', body: JSON.stringify(body) }),
+  deleteTeam: (teamId: string) =>
+    apiJson<Record<string, unknown>>(`/api/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' }),
+  runTeam: (teamId: string, prompt: string) =>
+    apiJson<Record<string, unknown>>(`/api/teams/${encodeURIComponent(teamId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    }),
+  getTeamRuns: () => apiJson<{ runs?: TeamRunSummary[] }>('/api/team-runs?limit=20'),
+  runArena: (teamIds: string[], prompt: string) =>
+    apiJson<Record<string, unknown>>('/api/team-runs/arena', {
+      method: 'POST',
+      body: JSON.stringify({ team_ids: teamIds, prompt }),
+    }),
+  pickArenaWinner: (runId: string, winnerTeamId: string) =>
+    apiJson<Record<string, unknown>>(`/api/team-runs/${encodeURIComponent(runId)}/pick-winner`, {
+      method: 'POST',
+      body: JSON.stringify({ winner_team_id: winnerTeamId }),
+    }),
+  getSchedules: () => apiJson<{ schedules?: ScheduleSummary[] }>('/api/schedules'),
+  createSchedule: (body: Record<string, unknown>) =>
+    apiJson<{ schedule: ScheduleSummary }>('/api/schedules', { method: 'POST', body: JSON.stringify(body) }),
+  updateSchedule: (scheduleId: string, patch: Record<string, unknown>) =>
+    apiJson<{ schedule: ScheduleSummary }>(`/api/schedules/${encodeURIComponent(scheduleId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteSchedule: (scheduleId: string) =>
+    apiJson<Record<string, unknown>>(`/api/schedules/${encodeURIComponent(scheduleId)}`, { method: 'DELETE' }),
+  triggerSchedule: (scheduleId: string) =>
+    apiJson<Record<string, unknown>>(`/api/schedules/${encodeURIComponent(scheduleId)}/trigger`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  getWorkflowRuns: () => apiJson<{ runs?: WorkflowRunSummary[] }>('/api/workflow-runs?limit=25'),
+  getWorkflowRun: (runId: string) =>
+    apiJson<{ run: WorkflowRunSummary }>(`/api/workflow-runs/${encodeURIComponent(runId)}`),
+  getWorkflowRunArtifacts: (runId: string) =>
+    apiJson<{ artifacts?: WorkflowArtifactRecord[] }>(
+      `/api/workflow-runs/${encodeURIComponent(runId)}/artifacts`,
+    ),
+  getPendingWorkflowApprovals: () =>
+    apiJson<{ approvals?: PendingApprovalItem[] }>('/api/workflow-approvals/pending'),
+  startWorkflowRun: (workflowId: string, inputs: Record<string, unknown>, version?: string) =>
+    apiJson<{ run: WorkflowRunSummary }>(`/api/workflows/${encodeURIComponent(workflowId)}/runs`, {
+      method: 'POST',
+      body: JSON.stringify({ ...(version ? { version } : {}), inputs }),
+    }),
+  approveWorkflowStage: (
+    runId: string,
+    stageId: string,
+    status: 'approved' | 'rejected',
+    note: string,
+    options?: { redoStages?: string[]; inputOverrides?: Record<string, unknown> },
+  ) =>
+    apiJson<{ run: WorkflowRunSummary }>(
+      `/api/workflow-runs/${encodeURIComponent(runId)}/stages/${encodeURIComponent(stageId)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          status,
+          approver_id: 'dashboard-v3-operator',
+          note,
+          ...(options?.redoStages?.length ? { redo_stages: options.redoStages } : {}),
+          ...(options?.inputOverrides ? { input_overrides: options.inputOverrides } : {}),
+        }),
+      },
+    ),
+
+  getOpenIncidents: () => apiJson<{ incidents?: IncidentSummary[] }>('/api/incidents?status=open'),
+  getStorageStatus: () => apiJson<StorageStatusSummary>('/api/storage/status'),
+  testNode: (nodeId: string) =>
+    apiJson<Record<string, unknown>>(`/api/nodes/${encodeURIComponent(nodeId)}/test`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  resetNodeCircuit: (nodeId: string) =>
+    apiJson<Record<string, unknown>>(`/api/nodes/${encodeURIComponent(nodeId)}/circuit-reset`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  checkLatestRelease: () => apiJson<ReleaseCheckResult>('/api/system/release/check'),
+  getUpgradeStatus: () => apiJson<{ job?: UpgradeJobStatus | null }>('/api/system/upgrade/status'),
+  runSystemUpgrade: (body: {
+    scope: 'nodes' | 'hub' | 'all';
+    target_tag?: string;
+    target_nodes?: string[];
+    dry_run?: boolean;
+    confirm?: boolean;
+    continue_on_node_failure?: boolean;
+  }) =>
+    apiJson<{ dry_run?: boolean; plan?: Record<string, unknown>; job?: UpgradeJobStatus }>('/api/system/upgrade', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getBackends: () => apiJson<{ backends?: BackendSummary[] }>('/api/backends'),
+  testBackend: (name: string) =>
+    apiJson<Record<string, unknown>>(`/api/backends/${encodeURIComponent(name)}/test`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  probeBackendModels: (name: string) =>
+    apiJson<Record<string, unknown>>(`/api/backends/${encodeURIComponent(name)}/models/probe`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  getWorkers: () => apiJson<{ workers?: WorkerSummary[]; pi?: Record<string, unknown> }>('/api/workers'),
+  testWorker: (id: string) =>
+    apiJson<Record<string, unknown>>(`/api/workers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  testMcpServer: (id: string) =>
+    apiJson<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  getGateway: () => apiJson<Record<string, unknown>>('/api/gateway'),
+  createProject: (body: { id: string; name?: string; path: string }) =>
+    apiJson<Record<string, unknown>>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
+
+  getChatThreads: () => apiJson<{ threads?: ChatThreadSummary[] }>('/api/agent-chat/threads'),
+  getChatMessages: (threadId: string) =>
+    apiJson<{ messages?: ChatMessageItem[] }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`),
+  deleteChatThread: (threadId: string) =>
+    apiJson<{ deleted: boolean }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`, {
+      method: 'DELETE',
+    }),
+  sendChatMessage: (payload: {
+    thread_id?: string;
+    target_kind: 'agent' | 'team' | 'arena';
+    target_id?: string;
+    team_ids?: string[];
+    message: string;
+    target_node?: string;
+    workspace?: string;
+  }) =>
+    apiJson<{
+      thread_id?: string;
+      threadId?: string;
+      thread?: { threadId?: string };
+      message?: ChatMessageItem;
+      reply?: ChatMessageItem;
+    }>('/api/agent-chat/send', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+};

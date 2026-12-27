@@ -132,8 +132,8 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
   it('serves modular Dashboard v2 HTML with valid JS, Agent/Workflow Studio APIs, Node Circuit Reset & Sync Plan, and Session Hub lifecycle', async () => {
     const { baseUrl, dispatcher: current } = await setup(false);
 
-    // Phase 0: Modular Dashboard UI markup & syntax compilation
-    const htmlRes = await fetch(baseUrl);
+    // Phase 0: Modular Dashboard v2 HTML markup & syntax compilation (available at /legacy)
+    const htmlRes = await fetch(`${baseUrl}/legacy`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     for (const marker of [

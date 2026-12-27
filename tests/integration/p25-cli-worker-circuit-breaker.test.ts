@@ -193,7 +193,7 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
     fs.unlinkSync(flagFile);
 
     // 5. Verify Dashboard HTML includes P25 UI controls (protocol, proxy, auth_check 7 fields, L3 live smoke, workerIssues)
-    const htmlRes = await fetch(`${baseUrl}/`);
+    const htmlRes = await fetch(`${baseUrl}/legacy`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('Live Smoke Test (L3)'));

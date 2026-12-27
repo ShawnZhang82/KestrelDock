@@ -361,7 +361,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
     assert.equal(task.status, 'succeeded');
 
     // 1. HTML dashboard (includes left rail, theme switch, bilingual ZH/EN, Nodes & Remote, Quick Dispatch, and valid JS)
-    const htmlRes = await fetch(`${url}/`);
+    const htmlRes = await fetch(`${url}/legacy`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('KestrelDock'));

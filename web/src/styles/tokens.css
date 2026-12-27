@@ -1,0 +1,98 @@
+/* KestrelDock Dashboard v3 — Conversation-First Precision Design Tokens */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces: refined graphite dark & warm alabaster light */
+  --bg-canvas: light-dark(#f8f9fb, #0d1016);
+  --bg-rail: light-dark(#f1f3f6, #090b10);
+  --bg-surface: light-dark(#ffffff, #141821);
+  --bg-surface-2: light-dark(#f3f5f8, #1a1f2b);
+  --bg-hover: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.055));
+  --bg-active: light-dark(rgba(37, 99, 235, 0.09), rgba(96, 165, 250, 0.14));
+  --bg-glass: light-dark(rgba(255, 255, 255, 0.84), rgba(18, 22, 31, 0.86));
+
+  /* Hairline borders */
+  --border-subtle: light-dark(rgba(15, 23, 42, 0.075), rgba(255, 255, 255, 0.075));
+  --border-default: light-dark(rgba(15, 23, 42, 0.12), rgba(255, 255, 255, 0.12));
+  --border-strong: light-dark(rgba(15, 23, 42, 0.22), rgba(255, 255, 255, 0.22));
+
+  /* Typography colors */
+  --text-primary: light-dark(#0f172a, #f1f5f9);
+  --text-secondary: light-dark(#334155, #cbd5e1);
+  --text-muted: light-dark(#64748b, #8b95a7);
+
+  /* Brand & semantic accents */
+  --accent: light-dark(#2563eb, #60a5fa);
+  --accent-strong: light-dark(#1d4ed8, #3b82f6);
+  --accent-fg: light-dark(#ffffff, #08101e);
+
+  --ok: light-dark(#15803d, #4ade80);
+  --ok-soft: light-dark(rgba(22, 163, 74, 0.10), rgba(74, 222, 128, 0.14));
+  --warn: light-dark(#b45309, #fbbf24);
+  --warn-soft: light-dark(rgba(217, 119, 6, 0.11), rgba(251, 191, 36, 0.14));
+  --err: light-dark(#be123c, #fb7185);
+  --err-soft: light-dark(rgba(225, 29, 72, 0.10), rgba(251, 113, 133, 0.15));
+
+  /* Elevation */
+  --shadow-sm: light-dark(0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(0, 0, 0, 0.35));
+  --shadow-md: light-dark(0 10px 28px rgba(15, 23, 42, 0.10), 0 14px 36px rgba(0, 0, 0, 0.55));
+  --shadow-lg: light-dark(0 24px 56px rgba(15, 23, 42, 0.16), 0 28px 64px rgba(0, 0, 0, 0.72));
+
+  /* Type & geometry */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  --rail-width: 256px;
+  --rail-collapsed-width: 60px;
+  --topbar-height: 48px;
+  --drawer-width: 440px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  block-size: 100dvh;
+  inline-size: 100%;
+  overflow: hidden;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button, input, textarea, select {
+  font: inherit;
+  color: inherit;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

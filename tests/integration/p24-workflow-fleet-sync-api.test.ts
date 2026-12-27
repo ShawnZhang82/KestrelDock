@@ -159,7 +159,7 @@ describe('P24 Workflow Fleet Readiness, Sync-Tools & Pull-Tool REST + MCP API', 
     assert.equal(pullErr.error?.code, 'cannot_pull_from_local_node');
 
     // 4. Dashboard HTML renders the P24 Fleet Readiness & Tool Collaboration panel
-    const htmlRes = await fetch(`${baseUrl}/`);
+    const htmlRes = await fetch(`${baseUrl}/legacy`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('Fleet Readiness & Tool Collaboration (P24)'));

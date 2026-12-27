@@ -114,7 +114,7 @@ describe('P17.5 Hub Node Switcher & P19 Track A Fleet Sync/Verify', () => {
     });
 
     // 1. Dashboard HTML includes Hub Node Switcher & valid inline JS
-    const htmlRes = await fetch(baseUrl);
+    const htmlRes = await fetch(`${baseUrl}/legacy`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('id="hubNodeSwitcher"'));

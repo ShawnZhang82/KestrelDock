@@ -25,8 +25,11 @@
     "scripts/windows"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && npm run build:web",
+    "build:web": "vite build",
+    "dev:web": "vite",
+    "typecheck": "tsc --noEmit -p tsconfig.json && npm run typecheck:web",
+    "typecheck:web": "tsc --noEmit -p web/tsconfig.json",
     "clean": "rm -rf dist",
     "test": "npm run build && node --test scripts/run-tests.test.mjs && node scripts/run-tests.mjs",
     "test:security": "npm run build && node --test scripts/run-tests.test.mjs && node scripts/run-tests.mjs --security",
@@ -55,7 +58,10 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@preact/preset-vite": "^2.10.6",
     "@types/node": "^22.15.0",
-    "typescript": "^5.8.3"
+    "preact": "^11.3.0",
+    "typescript": "^5.8.3",
+    "vite": "^8.4.6"
   }
 }

@@ -162,6 +162,7 @@ export function renderDashboardHtml(): string {
           <div id="backendBadges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
         </div>
         <div class="topbar-right">
+          <a id="openDashboardV3Link" href="/" class="badge accent" style="text-decoration:none;cursor:pointer;" title="Switch to Conversation-First Dashboard v3">✨ Dashboard v3</a>
           <button id="releaseUpdateBadge" type="button" class="badge accent" hidden title="Open Release & Upgrade panel" style="cursor:pointer;"></button>
           <span id="dashboardSessionBadge" class="session-badge" hidden></span>
           <button id="dashboardSignOutBtn" type="button" hidden>Sign out</button>

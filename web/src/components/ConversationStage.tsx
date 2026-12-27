@@ -1,0 +1,195 @@
+import {
+  type ArtifactPreviewTarget,
+  WorkflowStepperCard,
+  WriterDiffCard,
+} from '../features/chat/InlineCards';
+import { OmniComposer, type OmniSubmitPayload } from '../features/chat/OmniComposer';
+import type {
+  AgentSummary,
+  ChatMessageItem,
+  NodeSummary,
+  PendingApprovalItem,
+  ProjectSummary,
+  TaskSummary,
+  TeamSummary,
+  WorkflowCatalogSummary,
+  WorkflowRunSummary,
+} from '../lib/api';
+import { type Lang, t } from '../lib/i18n';
+
+interface ConversationStageProps {
+  lang: Lang;
+  agents: AgentSummary[];
+  teams: TeamSummary[];
+  workflows: WorkflowCatalogSummary[];
+  projects: ProjectSummary[];
+  nodes: NodeSummary[];
+  messages: ChatMessageItem[];
+  pendingApprovals: PendingApprovalItem[];
+  pendingWriterTasks: TaskSummary[];
+  recentRuns: WorkflowRunSummary[];
+  selectedAgentId: string;
+  selectedNodeId: string;
+  sending: boolean;
+  sendError: string | null;
+  onSelectAgent: (id: string) => void;
+  onSelectNode: (id: string) => void;
+  onSubmitOmni: (payload: OmniSubmitPayload) => void;
+  onInspectRun: (run: WorkflowRunSummary) => void;
+  onInspectRunById: (runId: string) => void;
+  onInspectWriter: (task: TaskSummary) => void;
+  onPreviewArtifact: (art: ArtifactPreviewTarget) => void;
+  onOpenInbox: () => void;
+  onSwitchWorkbench: (wb: 'workflows' | 'agents' | 'fleet') => void;
+}
+
+export function ConversationStage({
+  lang,
+  agents,
+  teams,
+  workflows,
+  projects,
+  nodes,
+  messages,
+  pendingApprovals,
+  pendingWriterTasks,
+  recentRuns,
+  selectedAgentId,
+  selectedNodeId,
+  sending,
+  sendError,
+  onSelectAgent,
+  onSelectNode,
+  onSubmitOmni,
+  onInspectRun,
+  onInspectRunById,
+  onInspectWriter,
+  onPreviewArtifact,
+  onOpenInbox,
+  onSwitchWorkbench,
+}: ConversationStageProps) {
+  const totalInbox = pendingApprovals.length + pendingWriterTasks.length;
+
+  return (
+    <div class="conv-stage">
+      <div class="conv-scroll">
+        <div class="conv-inner">
+          {totalInbox > 0 && (
+            <div class="inline-card warn">
+              <div class="inline-card-head">
+                <span class="inline-card-title">
+                  <span class="dot warn" />
+                  {t(lang, 'pendingApprovals')} ({totalInbox})
+                </span>
+                <button type="button" class="pill-btn primary" onClick={onOpenInbox}>
+                  {t(lang, 'openInDrawer')}
+                </button>
+              </div>
+              <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+                {[
+                  ...pendingApprovals.map((a) => `${a.workflowId} · ${a.stageId}`),
+                  ...pendingWriterTasks.map((tk) => `Writer · ${tk.run_id}`),
+                ].join('  ·  ')}
+              </div>
+            </div>
+          )}
+
+          {messages.length === 0 ? (
+            <>
+              <div class="hero-welcome">
+                <h1 class="hero-title">{t(lang, 'heroTitle')}</h1>
+                <p class="hero-sub">{t(lang, 'heroSub')}</p>
+              </div>
+
+              <div class="quick-chips">
+                <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench('agents')}>
+                  <span class="quick-chip-title">{t(lang, 'quick1Title')}</span>
+                  <span class="quick-chip-desc">{t(lang, 'quick1Desc')}</span>
+                </button>
+                <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench('workflows')}>
+                  <span class="quick-chip-title">{t(lang, 'quick2Title')}</span>
+                  <span class="quick-chip-desc">{t(lang, 'quick2Desc')}</span>
+                </button>
+                <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench('fleet')}>
+                  <span class="quick-chip-title">{t(lang, 'quick3Title')}</span>
+                  <span class="quick-chip-desc">{t(lang, 'quick3Desc')}</span>
+                </button>
+              </div>
+
+              {pendingWriterTasks.slice(0, 2).map((tk) => (
+                <WriterDiffCard key={tk.run_id} lang={lang} task={tk} onInspectWriter={onInspectWriter} />
+              ))}
+
+              {recentRuns.slice(0, 3).map((run) => (
+                <WorkflowStepperCard
+                  key={run.runId}
+                  lang={lang}
+                  run={run}
+                  onInspectRun={onInspectRun}
+                  onPreviewArtifact={onPreviewArtifact}
+                />
+              ))}
+            </>
+          ) : (
+            <div class="msg-list">
+              {messages.map((m, idx) => {
+                const linked = m.linkedWorkflows ?? m.metadata?.linkedWorkflows ?? [];
+                return (
+                  <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : 'assistant'}`}>
+                    <div class="msg-meta">
+                      <strong>{m.role === 'user' ? 'You' : selectedAgentId || 'Agent'}</strong>
+                      {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
+                    </div>
+                    <div class="msg-body">{m.content}</div>
+                    {linked.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
+                        {linked.map((lw) => (
+                          <div key={lw.runId} class={`inline-card ${lw.awaitingApprovalStage ? 'warn' : ''}`} style={{ padding: '10px 12px' }}>
+                            <div class="inline-card-head">
+                              <span class="inline-card-title" style={{ fontSize: '12.5px' }}>
+                                ⚡ {lw.workflowId} · <span class="mono">{lw.runId}</span>
+                              </span>
+                              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                <span class={`status-chip ${lw.awaitingApprovalStage ? 'warn' : lw.status === 'succeeded' ? 'ok' : 'accent'}`}>
+                                  {lw.awaitingApprovalStage ? `⏸ ${lw.awaitingApprovalStage}` : lw.status}
+                                </span>
+                                <button type="button" class="pill-btn" onClick={() => onInspectRunById(lw.runId)}>
+                                  {t(lang, 'openInDrawer')}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {sendError && (
+            <div class="inline-card" style={{ borderColor: 'var(--err)', color: 'var(--err)', fontSize: '13px' }}>
+              {sendError}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <OmniComposer
+        lang={lang}
+        agents={agents}
+        teams={teams}
+        workflows={workflows}
+        projects={projects}
+        nodes={nodes}
+        selectedAgentId={selectedAgentId}
+        selectedNodeId={selectedNodeId}
+        sending={sending}
+        onSelectAgent={onSelectAgent}
+        onSelectNode={onSelectNode}
+        onSubmit={onSubmitOmni}
+      />
+    </div>
+  );
+}

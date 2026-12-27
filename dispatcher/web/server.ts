@@ -21,6 +21,7 @@ import { handleTeamsRoutes } from './routes/teams.js';
 import { handleTasksTracesRoutes } from './routes/tasks-traces.js';
 import { handleWorkflowsRoutes } from './routes/workflows.js';
 import { SseStreamManager } from './sse.js';
+import { resolveWebDistDir, serveDashboardV3Static } from './static-assets.js';
 import { KESTRELDOCK_FAVICON_SVG, renderDashboardHtml } from './ui.js';
 
 export interface WebServerOptions {
@@ -126,13 +127,44 @@ export class KestrelDockWebServer {
         if (!apiPrincipal) return;
       }
 
-      if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+      if (method === 'GET' && (pathname === '/legacy' || pathname === '/legacy/')) {
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
         });
         res.end(renderDashboardHtml());
         return;
+      }
+
+      if (method === 'GET' && (pathname === '/v3' || pathname === '/v3/')) {
+        res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/v3/')) {
+        if (serveDashboardV3Static(res, pathname, '/v3')) {
+          return;
+        }
+      }
+
+      if (
+        (method === 'GET' || method === 'HEAD') &&
+        (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/assets/'))
+      ) {
+        if (resolveWebDistDir()) {
+          if (serveDashboardV3Static(res, pathname, '/')) {
+            return;
+          }
+        }
+        if (pathname === '/' || pathname === '/index.html') {
+          res.writeHead(200, {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          });
+          res.end(method === 'HEAD' ? undefined : renderDashboardHtml());
+          return;
+        }
       }
 
       if (method === 'GET' && (pathname === '/favicon.svg' || pathname === '/favicon.ico')) {

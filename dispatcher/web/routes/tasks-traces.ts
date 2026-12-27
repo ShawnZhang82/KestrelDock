@@ -192,12 +192,21 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
       '.jpg': 'image/jpeg',
       '.jpeg': 'image/jpeg',
       '.webp': 'image/webp',
+      '.mp4': 'video/mp4',
+      '.webm': 'video/webm',
+      '.srt': 'text/plain; charset=utf-8',
+      '.vtt': 'text/vtt; charset=utf-8',
+      '.pdf': 'application/pdf',
+      '.txt': 'text/plain; charset=utf-8',
+      '.log': 'text/plain; charset=utf-8',
       '.md': 'text/markdown; charset=utf-8',
       '.json': 'application/json; charset=utf-8',
       '.diff': 'text/plain; charset=utf-8',
     };
     const mime = mimeByExt[ext] ?? 'application/octet-stream';
-    const isInline = url.searchParams.get('inline') === '1' && mime.startsWith('image/');
+    const isInline =
+      url.searchParams.get('inline') === '1' &&
+      (mime.startsWith('image/') || mime.startsWith('video/'));
     const data = fs.readFileSync(target);
     res.writeHead(200, {
       'Content-Type': mime,

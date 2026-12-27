@@ -60,8 +60,15 @@ describe('Dashboard browser authentication and sessions', () => {
     const page = await fetch(baseUrl);
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.match(html, /dashboardAuthGate/);
-    assert.match(html, /dashboardSignOutBtn/);
+    const jsMatch = html.match(/src="\.\/(assets\/app-[^"]+\.js)"/);
+    if (jsMatch?.[1]) {
+      const appJs = await (await fetch(`${baseUrl}/${jsMatch[1]}`)).text();
+      assert.match(appJs, /dashboardAuthGate/);
+      assert.match(appJs, /dashboardSignOutBtn/);
+    } else {
+      assert.match(html, /dashboardAuthGate/);
+      assert.match(html, /dashboardSignOutBtn/);
+    }
 
     const noSession = await fetch(`${baseUrl}/auth/session`);
     assert.deepEqual(await noSession.json(), { authenticated: false, mode: 'remote' });

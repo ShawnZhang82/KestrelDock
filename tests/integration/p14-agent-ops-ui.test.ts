@@ -67,7 +67,7 @@ describe('P14.6 Agent Operations and Observability API + Dashboard UI', () => {
     await startServer({ allowRemote: false });
 
     // 1. Dashboard HTML includes P14.6 Agents view & valid inline JS
-    const htmlRes = await fetch(baseUrl);
+    const htmlRes = await fetch(`${baseUrl}/legacy`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes('id="navAgents"'));

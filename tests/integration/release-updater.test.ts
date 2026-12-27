@@ -246,7 +246,7 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
     );
 
     // 1. Dashboard HTML includes #releaseUpdateBadge and valid JS
-    const html = await (await fetch(baseUrl)).text();
+    const html = await (await fetch(`${baseUrl}/legacy`)).text();
     assert.ok(html.includes('id="releaseUpdateBadge"'));
     const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
     assert.ok(scriptMatch?.[1]);
