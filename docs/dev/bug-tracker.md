@@ -381,6 +381,14 @@
 - **根因**：后端完全没有 workflow 目录 `DELETE` 路由/仓储方法；v3 Studio 只改少量节点字段且只写 `roleId`（丢失 v2 的 Agent 选择），无版本历史/回滚/弃用/归档/元数据与 Schema 编辑、原生 JSON 模式、运行 Resume/Cancel/事件/血缘/协作和完整审批参数；模板与 Bundle 向导功能缺失；`importWorkflowBundle` 错发 `confirm_install_tools`（后端读 `install_tools`）且 `publishWorkflowVersion` 硬编码 `allow_breaking_upgrade: true`；schema 校验不检查 `agentId`/`roleId` 是否真实存在/启用。
 - **修复**：全链路新增硬删除目录接口（active 版本、非终态运行含 `partial`、入站 `subworkflow` 引用 409 保护 + 租户隔离，保留历史运行快照与 `version_deleted` 审计事件）；协调器统一执行器绑定预检（`agentId` 限存在/启用/`subagent`，`roleId` 存在/启用，`subworkflowId` 存在，`compete` 候选/裁判同规则；草稿保存放行、validate 返回 `ok:false`、publish 422/409 拒绝，覆盖 HTTP/MCP/CLI）；v3 原生 Preact 四标签工作台（目录与编辑 + 全功能 Studio、运行与审批控制台 + 完整审批表单与根级运行详情模态框、模板与 JSON/3 步 Bundle 导入向导、集群 Fleet 表格与 dry-run 同步/拉取），Inbox/Drawer 可一键打开运行控制台，移除工作流页旧版跳转链接。
 
+### BUG-039：v3 编辑 Role / MCP / Agent 配置时静默放宽权限或清空已有字段（P1 · Fixed）
+- **根因**：(1) `RolesPanel` 把 `mcp_tools` 简化为 server 逗号文本并在每次保存时统一写成 `allow: ['*']`，覆盖原有按工具白名单并放宽权限；(2) `McpServerFormModal` 不传 `cwd`，而后端 `saveServer` 对 `cwd` 无 `existing` 回退，点“保存”或“测试连接”（内部先 persist）都会把 stdio MCP 的 `cwd` 清空；同时弹窗未暴露并发/超时字段；(3) `PUT /api/agents/:id` 的详情接口 `getAgentConfigView` 未返回 `compatibility`，而 v3 表单总是发送 `compatibility` 对象，编辑任意自定义 Agent 描述都会清空其平台/架构限制（独立审查发现，Phase 1 新增代码前已写入 `compatibility` 发送逻辑）；(4) Role 表单未暴露 `queue_priority` / `max_concurrent_tasks`，Agent 表单未暴露 `owner` / `version` / `compatibility` 且固定 `chat_exposure` 不可切换。
+- **修复**：抽出纯模型 `role-form-model.ts`、`mcp-server-form-model.ts` 并单测锁定（非 `*` allow 原样保留、空 allow 按后端 `parseMcpToolsField` 规则省略而不放大；MCP `cwd` 与并发/超时全部随保存与测试发送，args 改为 v2 逗号分隔保护含空格参数）；新增 `RoleMcpBindingsEditor` 支持从 `cached_tools` 勾选与自定义工具；后端 `getAgentConfigView` 补返回 `compatibility` 并配真实 `AgentOperationsService.getAgentConfigView` + `upsertAgent` 往返测试；补齐 Agent `owner`/`version`/`compatibility` 与带确认的 `chat_exposure` 层级切换；Settings Worker 测试拆分为真实 L1/L2（`{}`）与 L3 冒烟（`{ live: true }`），消除假 L3 标签误导。
+
+### BUG-040：v3 TeamsPanel 团队运行字段错配导致结果列不渲染，且团队/擂台/定时缺少 v2 核心编辑能力（P1 · Fixed）
+- **根因**：`GET /api/team-runs` 返回原始 `AgentTeamRunRecord[]`（`teamRunId`、`results` 为按 teamId 键控的对象字典），而前端 `TeamRunSummary` 类型与 `TeamsPanel` 却按 `runId` 和数组 `results` 读取，导致列表 key 与详情入口为 `undefined`、结果列永不渲染；同时团队不能 PUT 编辑/配置组长与共享纪律，Arena 不能指定裁判与 rubric，定时任务无编辑弹窗与 interval/event 触发，对话缺运行时委派开关与内嵌审批/竞技场卡片。
+- **修复**：在 `domain-normalizers.ts` 增加 `normalizeTeamRunSummary` / `normalizeTeamRunSummaries` 并在 `api.getTeamRuns`/`getTeamRun` 边界归一化；重写 `TeamsPanel` 支持完整创建/编辑（含 Agent 或 Role 成员、组长、sharedInstructions、label/responsibility/personaHint、排序）、Arena 裁判与 rubric、单团队任务运行；新增 `ArenaRunDetailModal`（裁判评语/分数/成员轨迹/原始输出/人工选优胜备注）；重写 `SchedulesPanel` 支持完整创建与 PATCH 编辑、cron 校验、interval/event、重置熔断、运行记录摘要与记忆查看；对话新增 `allow_runtime_delegation` 与内嵌审批/竞技场卡片及共享详情弹窗。
+
 ---
 
 ## 3. 验证记录
