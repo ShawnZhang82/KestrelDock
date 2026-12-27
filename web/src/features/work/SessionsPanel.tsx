@@ -2,7 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type NodeSummary, type SessionRecordView } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
 import { SessionDetailModal } from './SessionDetailPanel';
-import { buildSessionCreateBody, buildSessionsQuery, type SessionFilterMode } from './work-models';
+import { PaginationBar } from '../../components/PaginationBar';
+import { buildSessionCreateBody, buildSessionsQuery, paginateItems, type SessionFilterMode } from './work-models';
 
 function defaultSessionTitle(): string {
   return `Daily Session ${new Date().toISOString().slice(0, 10)}`;
@@ -25,6 +26,8 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const [newTitle, setNewTitle] = useState(() => defaultSessionTitle());
   const [newMode, setNewMode] = useState<'session' | 'project'>('session');
@@ -35,7 +38,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
   const [createErr, setCreateErr] = useState<string | null>(null);
 
   async function loadList() {
-    const built = buildSessionsQuery({ nodeScope, filterMode, query: appliedQuery, limit: 100 });
+    const built = buildSessionsQuery({ nodeScope, filterMode, query: appliedQuery, limit: 200 });
     if (!built.ok) return;
     setBusy(true);
     try {
@@ -50,6 +53,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
   }
 
   useEffect(() => {
+    setPage(1);
     void loadList();
   }, [nodeScope, filterMode, appliedQuery]);
 
@@ -88,6 +92,8 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
       setCreateBusy(false);
     }
   }
+
+  const paged = paginateItems(sessions, page, pageSize);
 
   const nodeOptions = Array.from(new Set([
     ...nodes.map((n) => n.id),
@@ -133,7 +139,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
       {notice && <div class={`status-chip ${notice.tone}`} data-sessions-notice style={{ whiteSpace: 'normal' }}>{notice.text}</div>}
 
       <div class="inline-card" style={{ padding: 0, overflow: 'hidden' }} data-sessions-table>
-        <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
+        <div>
           <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12px' }}>
             <colgroup><col style={{ width: '27%' }} /><col style={{ width: '8%' }} /><col style={{ width: '11%' }} /><col style={{ width: '17%' }} /><col style={{ width: '5%' }} /><col style={{ width: '10%' }} /><col style={{ width: '14%' }} /><col style={{ width: '76px' }} /></colgroup>
             <thead>
@@ -144,10 +150,10 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
               </tr>
             </thead>
             <tbody>
-              {sessions.length === 0 && (
+              {paged.rows.length === 0 && (
                 <tr><td colSpan={8} style={{ padding: '18px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? '加载中…' : '当前筛选条件下暂无会话。'}</td></tr>
               )}
-              {sessions.map((s) => (
+              {paged.rows.map((s) => (
                 <tr
                   key={s.sessionId}
                   data-session-card={s.sessionId}
@@ -180,6 +186,14 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          total={paged.total}
+          page={paged.page}
+          pageSize={paged.pageSize}
+          totalPages={paged.totalPages}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => { setPageSize(sz); setPage(1); }}
+        />
       </div>
 
       {createOpen && (

@@ -2,9 +2,11 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type RoleGroupSummary, type StatusSnapshot, type TaskSummary } from '../../lib/api';
 import { QuickDispatchModal } from './QuickDispatchModal';
 import { TaskDetailModal } from './TaskDetailModal';
+import { PaginationBar } from '../../components/PaginationBar';
 import {
   TASK_STATUS_FILTER_OPTIONS,
   filterTasksClientSide,
+  paginateItems,
   summarizeTaskLine,
 } from './work-models';
 
@@ -20,6 +22,8 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
   const [statusFilter, setStatusFilter] = useState('');
   const [query, setQuery] = useState('');
   const [timeWindow, setTimeWindow] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [nodeFilter, setNodeFilter] = useState(initialNodeFilter);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -47,6 +51,10 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
   }, []);
 
   useEffect(() => {
+    setPage(1);
+  }, [roleFilter, statusFilter, query, nodeFilter, timeWindow]);
+
+  useEffect(() => {
     if (!autoRefresh) return;
     const id = window.setInterval(() => { void loadList(); }, 5000);
     return () => window.clearInterval(id);
@@ -67,6 +75,8 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
   const winMs = timeWindow ? Number(timeWindow) : undefined;
   let filtered = filterTasksClientSide(tasks, { role: roleFilter, status: statusFilter, query, ...(winMs ? { timeWindowMs: winMs } : {}) });
   if (nodeFilter.trim()) filtered = filtered.filter((t) => (t.node_id || '').includes(nodeFilter.trim()));
+
+  const paged = paginateItems(filtered, page, pageSize);
 
   const scheduler = rec(status?.['scheduler']);
   const roleQueues = Array.isArray(scheduler['roleQueues']) ? (scheduler['roleQueues'] as Array<Record<string, unknown>>) : [];
@@ -165,7 +175,7 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
       {error && <div class="status-chip err">{error}</div>}
 
       <div class="inline-card" style={{ padding: 0, overflow: 'hidden' }} data-tasks-table>
-        <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
+        <div>
           <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12px' }}>
             <colgroup><col style={{ width: '14%' }} /><col style={{ width: '10%' }} /><col style={{ width: '9%' }} /><col style={{ width: '11%' }} /><col style={{ width: '8%' }} /><col style={{ width: '8%' }} /><col /><col style={{ width: '76px' }} /></colgroup>
             <thead>
@@ -176,10 +186,10 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
               </tr>
             </thead>
             <tbody>
-              {filtered.length === 0 && (
+              {paged.rows.length === 0 && (
                 <tr><td colSpan={8} style={{ padding: '18px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? '加载中…' : '当前筛选条件下没有匹配的任务'}</td></tr>
               )}
-              {filtered.map((t) => {
+              {paged.rows.map((t) => {
                 const dur = rec(t.metrics)['totalMs'];
                 const line = summarizeTaskLine(t);
                 return (
@@ -216,6 +226,14 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          total={paged.total}
+          page={paged.page}
+          pageSize={paged.pageSize}
+          totalPages={paged.totalPages}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => { setPageSize(sz); setPage(1); }}
+        />
       </div>
 
       {selectedRunId && (

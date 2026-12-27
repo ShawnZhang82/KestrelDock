@@ -341,3 +341,29 @@ test('filterTasksClientSide supports optional time-window filter with determinis
   const out = filterTasksClientSide(tasks as any, { timeWindowMs: 3600000, nowMs: now } as any);
   assert.deepEqual(Array.from(out.map((t: any) => t.run_id)), ['recent']);
 });
+
+test('paginateItems slices rows, computes totalPages and clamps out-of-range pages', () => {
+  const { paginateItems } = loadPureTsModule('web/src/features/work/work-models.ts');
+  const items = Array.from({ length: 45 }, (_, i) => `item_${i + 1}`);
+  const p1 = paginateItems(items, 1, 20);
+  assert.equal(p1.rows.length, 20);
+  assert.equal(p1.rows[0], 'item_1');
+  assert.equal(p1.totalPages, 3);
+  assert.equal(p1.total, 45);
+
+  const p3 = paginateItems(items, 3, 20);
+  assert.equal(p3.rows.length, 5);
+  assert.equal(p3.rows[0], 'item_41');
+
+  const tooHigh = paginateItems(items, 99, 20);
+  assert.equal(tooHigh.page, 3);
+  assert.equal(tooHigh.rows.length, 5);
+
+  const zeroPage = paginateItems(items, 0, 20);
+  assert.equal(zeroPage.page, 1);
+
+  const empty = paginateItems([], 5, 20);
+  assert.deepEqual(Array.from(empty.rows), []);
+  assert.equal(empty.totalPages, 1);
+  assert.equal(empty.page, 1);
+});
