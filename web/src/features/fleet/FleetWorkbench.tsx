@@ -8,6 +8,8 @@ import {
   type StorageStatusSummary,
   type UpgradeJobStatus,
 } from '../../lib/api';
+import { normalizeStorageStatus } from '../../lib/dashboard-data';
+import { probeNode } from './fleet-actions';
 import type { Lang } from '../../lib/i18n';
 
 interface FleetWorkbenchProps {
@@ -58,7 +60,7 @@ export function FleetWorkbench({
     ]).then(([up, st]) => {
       if (!alive) return;
       if (up.status === 'fulfilled') setUpgradeJob(up.value.job ?? null);
-      if (st.status === 'fulfilled') setStorage(st.value);
+      if (st.status === 'fulfilled') setStorage(normalizeStorageStatus(st.value));
     });
     return () => {
       alive = false;
@@ -80,12 +82,13 @@ export function FleetWorkbench({
   }, [upgradeJob?.state, onRefresh]);
 
   async function handleTestNode(nodeId: string) {
+    const node = nodes.find((candidate) => candidate.id === nodeId);
+    if (!node) return;
     setBusyKey(`test:${nodeId}`);
     setNotice(null);
     try {
-      await api.testNode(nodeId);
+      await probeNode(node, api, onRefresh);
       setNotice({ tone: 'ok', text: zh ? `节点 ${nodeId} 探活完成` : `Probed node ${nodeId}` });
-      onRefresh();
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Probe failed' });
     } finally {
@@ -221,14 +224,16 @@ export function FleetWorkbench({
                       >
                         {zh ? '探活' : 'Probe'}
                       </button>
-                      <button
-                        type="button"
-                        class="pill-btn"
-                        disabled={busyKey === `reset:${node.id}`}
-                        onClick={() => void handleResetCircuit(node.id)}
-                      >
-                        {zh ? '复位熔断' : 'Reset'}
-                      </button>
+                      {!node.local && (
+                        <button
+                          type="button"
+                          class="pill-btn"
+                          disabled={busyKey === `reset:${node.id}`}
+                          onClick={() => void handleResetCircuit(node.id)}
+                        >
+                          {zh ? '复位熔断' : 'Reset'}
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

@@ -11,6 +11,7 @@ import {
   type TeamSummary,
   type WorkflowCatalogSummary,
 } from '../../lib/api';
+import { getAgentActionPolicy, requestAgentDeletion } from './agent-lifecycle';
 import type { Lang } from '../../lib/i18n';
 
 interface AgentsWorkbenchProps {
@@ -100,6 +101,11 @@ export function AgentsWorkbench({
     () => agents.find((a) => a.id === selectedAgentId) ?? agents[0] ?? null,
     [agents, selectedAgentId],
   );
+  const activePolicy = useMemo(
+    () => selectedAgentId === '__new__' || !activeAgent ? null : getAgentActionPolicy(activeAgent),
+    [activeAgent, selectedAgentId],
+  );
+  const readOnly = activePolicy?.canEdit === false;
 
   function loadAgentIntoForm(ag: AgentSummary) {
     setSelectedAgentId(ag.id);
@@ -168,7 +174,7 @@ export function AgentsWorkbench({
 
   async function handleSaveAgent() {
     const cleanId = editId.trim();
-    if (!cleanId) return;
+    if (!cleanId || activePolicy?.canSave === false) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -194,10 +200,17 @@ export function AgentsWorkbench({
   }
 
   async function handleDeleteAgent(id: string) {
+    const agent = agents.find((candidate) => candidate.id === id);
+    if (!agent) return;
     setBusy(true);
     setNotice(null);
     try {
-      await api.deleteAgent(id);
+      const deleted = await requestAgentDeletion(
+        agent,
+        (agentId) => window.confirm(zh ? `确定永久删除 Agent「${agentId}」吗？` : `Permanently delete Agent "${agentId}"?`),
+        api.deleteAgent,
+      );
+      if (!deleted) return;
       setEditId('');
       setSelectedAgentId('');
       setNotice({ tone: 'ok', text: zh ? `已删除 Agent: ${id}` : `Deleted Agent: ${id}` });
@@ -372,7 +385,7 @@ export function AgentsWorkbench({
                 >
                   <strong style={{ fontSize: '13px' }}>{ag.name || ag.id}</strong>
                   <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    {ag.role || ag.id}
+                    {ag.role || ag.id}{ag.effective_enabled === false ? (zh ? ' · 已禁用' : ' · disabled') : ''}
                   </span>
                 </button>
               ))}
@@ -383,29 +396,38 @@ export function AgentsWorkbench({
             <div class="inline-card-head">
               <strong>{selectedAgentId === '__new__' ? (zh ? '新建自定义 Agent' : 'New Custom Agent') : editId || 'Agent'}</strong>
               <div style={{ display: 'flex', gap: '6px' }}>
-                {editId && selectedAgentId !== '__new__' && (
-                  <>
-                    <button type="button" class="pill-btn" onClick={() => onChatWithAgent(editId)}>
-                      💬 {zh ? '发起对话' : 'Chat'}
-                    </button>
-                    <button
-                      type="button"
-                      class="pill-btn"
-                      style={{ color: 'var(--err)' }}
-                      disabled={busy}
-                      onClick={() => void handleDeleteAgent(editId)}
-                    >
-                      {zh ? '删除' : 'Delete'}
-                    </button>
-                  </>
+                {editId && selectedAgentId !== '__new__' && activePolicy?.canChat && (
+                  <button type="button" class="pill-btn" onClick={() => onChatWithAgent(editId)}>
+                    💬 {zh ? '发起对话' : 'Chat'}
+                  </button>
                 )}
-                <button type="button" class="pill-btn primary" disabled={busy || !editId.trim()} onClick={() => void handleSaveAgent()}>
-                  {zh ? '保存配置' : 'Save Agent'}
-                </button>
+                {editId && selectedAgentId !== '__new__' && activePolicy?.canDelete && (
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    style={{ color: 'var(--err)' }}
+                    disabled={busy}
+                    onClick={() => void handleDeleteAgent(editId)}
+                  >
+                    {zh ? '删除' : 'Delete'}
+                  </button>
+                )}
+                {activePolicy?.canSave !== false && (
+                  <button type="button" class="pill-btn primary" disabled={busy || !editId.trim()} onClick={() => void handleSaveAgent()}>
+                    {zh ? '保存配置' : 'Save Agent'}
+                  </button>
+                )}
               </div>
             </div>
 
-            <div class="field-stack">
+            {activePolicy?.reason && (
+              <div class="status-chip">
+                {activePolicy.reason === 'agent_disabled'
+                  ? (zh ? '该 Agent 当前已禁用，无法发起对话。' : 'This Agent is disabled and cannot start a chat.')
+                  : (zh ? '内建 Agent 为只读配置，可查看但不能编辑或删除。' : 'Built-in Agents are read-only and cannot be edited or deleted.')}
+              </div>
+            )}
+            <fieldset class="field-stack" disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minInlineSize: 0 }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
                 <div class="field-group">
                   <label class="field-label">Agent ID</label>
@@ -557,7 +579,7 @@ export function AgentsWorkbench({
                   </div>
                 </details>
               )}
-            </div>
+            </fieldset>
           </div>
         </div>
       )}

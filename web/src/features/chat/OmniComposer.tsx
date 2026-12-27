@@ -77,6 +77,7 @@ export function OmniComposer({
     const options: MentionOption[] = [];
     if (trigger === '@') {
       for (const a of agents) {
+        if (a.effective_enabled === false) continue;
         if (`${a.id} ${a.name ?? ''}`.toLowerCase().includes(q)) {
           options.push({ id: a.id, kind: 'agent', label: a.name || a.id, sub: `Agent · ${a.role ?? a.id}` });
         }
@@ -133,7 +134,8 @@ export function OmniComposer({
     draft.trim().length > 0 &&
     (mode !== 'arena' || arenaTeamIds.length >= 2) &&
     (mode !== 'team' || Boolean(effectiveTeamId)) &&
-    (mode !== 'workflow' || Boolean(effectiveWorkflowId));
+    (mode !== 'workflow' || Boolean(effectiveWorkflowId)) &&
+    (mode !== 'agent' || agents.find((agent) => agent.id === selectedAgentId)?.effective_enabled !== false);
 
   function handleSend() {
     if (!canSend) return;
@@ -247,7 +249,9 @@ export function OmniComposer({
               >
                 {agents.length === 0 && <option value="coding/scout">coding/scout</option>}
                 {agents.map((a) => (
-                  <option key={a.id} value={a.id}>{a.name ? `${a.name} (${a.id})` : a.id}</option>
+                  <option key={a.id} value={a.id} disabled={a.effective_enabled === false}>
+                    {a.name ? `${a.name} (${a.id})` : a.id}{a.effective_enabled === false ? ' · disabled' : ''}
+                  </option>
                 ))}
               </select>
             )}

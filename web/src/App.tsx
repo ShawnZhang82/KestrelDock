@@ -5,6 +5,7 @@ import { ConversationStage } from './components/ConversationStage';
 import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
 import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
+import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import type { OmniSubmitPayload } from './features/chat/OmniComposer';
 import { FleetWorkbench } from './features/fleet/FleetWorkbench';
 import { SettingsWorkbench } from './features/settings/SettingsWorkbench';
@@ -29,6 +30,8 @@ import {
   type WorkflowCatalogSummary,
   type WorkflowRunSummary,
 } from './lib/api';
+import { mergeStatusSnapshot, normalizeNodesResponse, normalizeStatusSnapshot } from './lib/dashboard-data';
+import { subscribeStatusSnapshots } from './lib/status-stream';
 import { detectLang, type Lang, t } from './lib/i18n';
 
 type ThemeMode = 'system' | 'light' | 'dark';
@@ -130,12 +133,10 @@ export function App() {
         api.getOpenIncidents(),
         api.getChatThreads(),
       ]);
-      if (st.status === 'fulfilled') setStatus(st.value);
+      const nextStatus = st.status === 'fulfilled' ? normalizeStatusSnapshot(st.value) : null;
+      if (nextStatus) setStatus(nextStatus);
       if (nd.status === 'fulfilled') {
-        const list: NodeSummary[] = [];
-        if (nd.value.local) list.push(nd.value.local);
-        if (Array.isArray(nd.value.nodes)) list.push(...nd.value.nodes);
-        setNodes(list);
+        setNodes(normalizeNodesResponse(nd.value, nextStatus ?? undefined));
       }
       if (ag.status === 'fulfilled') {
         const list = ag.value.agents ?? [];
@@ -178,16 +179,15 @@ export function App() {
   useEffect(() => {
     if (!auth?.authenticated) return;
     let es: EventSource | null = null;
+    let unsubscribeSnapshots: (() => void) | null = null;
     let lastRefreshAt = 0;
     try {
       es = new EventSource('/api/stream');
       es.onopen = () => setSseConnected(true);
       es.onerror = () => setSseConnected(false);
-      es.onmessage = (ev) => {
+      unsubscribeSnapshots = subscribeStatusSnapshots(es, (data) => {
         setSseConnected(true);
-        try {
-          const data = JSON.parse(ev.data) as { status?: StatusSnapshot; tasks?: TaskSummary[] };
-          if (data.status) setStatus(data.status);
+        if (data.status) setStatus((current) => mergeStatusSnapshot(current, data.status!));
           if (Array.isArray(data.tasks)) setTasks(data.tasks);
           const now = Date.now();
           if (now - lastRefreshAt > 8000) {
@@ -197,15 +197,13 @@ export function App() {
               if (pa.status === 'fulfilled') setPendingApprovals(pa.value.approvals ?? []);
             });
           }
-        } catch {
-          // ignore keepalive frames
-        }
-      };
+      });
     } catch {
       setSseConnected(false);
     }
     const timer = window.setInterval(() => void refreshAll(), 20000);
     return () => {
+      unsubscribeSnapshots?.();
       es?.close();
       window.clearInterval(timer);
     };
@@ -639,6 +637,8 @@ export function App() {
               mcpServers={mcpServers}
               schedules={schedules}
               onChatWithAgent={(agentId) => {
+                const agent = agents.find((candidate) => candidate.id === agentId);
+                if (agent && !getAgentActionPolicy(agent).canChat) return;
                 setSelectedAgentId(agentId);
                 setWorkbench('chat');
               }}

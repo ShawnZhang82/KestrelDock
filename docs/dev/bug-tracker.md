@@ -2,8 +2,8 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **当前修复分支**：`fix/install-security-extraction`（BUG-021–BUG-023 已修复，完整自动化、实机服务与真实中文提取验证证据见第 3 节）
-> - **近期合入基线**：`refactor/dispatcher-batch3` 已完成 `dispatcher.ts` Batch 1–3 并关闭 BUG-008；BUG-011–BUG-019 已在 `main` 完成安全与稳定性加固，BUG-020 继续独立跟踪。
+> - **当前修复分支**：`fix/dashboard-v3-functional`（BUG-024–BUG-028 已修复，全量自动化与真实 Chrome 验收证据见第 3 节）
+> - **近期合入基线**：BUG-021–BUG-023 已于 `ab5a1ca` 合入 `main` 并完成安装、依赖与中文提取加固；BUG-020 继续独立跟踪。
 
 ---
 
@@ -34,6 +34,11 @@
 | **BUG-021** | P1 | 构建 / 安装 | 锁文件固定 113 个不可解析的腾讯云镜像 URL，标准 `npm ci` 全新安装失败 | **Fixed** | `fix/install-security-extraction` · `package-lock.json` |
 | **BUG-022** | P1 | 依赖安全 | Zod、Hono 与 Dashboard 构建链存在 8 个 npm audit 受影响包（3 高危、4 中危、1 低危） | **Fixed** | `fix/install-security-extraction` · `package.json`, `package-lock.json`, Zod Schema 迁移 |
 | **BUG-023** | P2 | 结果正确性 | 中文 Worker 报告经二次结构化提取可能变为英文，Schema 修复重试丢失原报告上下文 | **Fixed** | `fix/install-security-extraction` · `dispatcher/core/schema-validator.ts` |
+| **BUG-024** | P1 | Dashboard / Fleet | 本地节点 `node_id` 被误读为 `id`，名称和版本为 `—`，探活请求指向 `/api/nodes/undefined/test` | **Fixed** | `fix/dashboard-v3-functional` · `web/src/lib/dashboard-data.ts`, `web/src/App.tsx` |
+| **BUG-025** | P1 | Dashboard / Storage | 存储接口 `filesystem`/`roots` 字段与 UI `disk`/`totals` 读取不一致，全部数值显示 `-` | **Fixed** | `fix/dashboard-v3-functional` · `web/src/lib/dashboard-data.ts`, `FleetWorkbench.tsx` |
+| **BUG-026** | P1 | Dashboard / Telemetry | readiness `state` 与 scheduler 活动字段映射错误，三层健康和工具槽位指标失真 | **Fixed** | `fix/dashboard-v3-functional` · `web/src/lib/dashboard-data.ts`, `FleetHealthPopover.tsx` |
+| **BUG-027** | P1 | Dashboard / Agent | 内建 Agent 与禁用 Agent 的生命周期状态未约束编辑、删除和对话入口 | **Fixed** | `fix/dashboard-v3-functional` · `web/src/features/agents/agent-lifecycle.ts`, `AgentsWorkbench.tsx`, `OmniComposer.tsx` |
+| **BUG-028** | P1 | Dashboard / 删除安全 | 自定义 Agent 删除未二次确认，点击后直接调用删除 API | **Fixed** | `fix/dashboard-v3-functional` · `agent-lifecycle.ts`, `AgentsWorkbench.tsx` |
 
 ---
 
@@ -291,10 +296,48 @@
 
 ---
 
+### BUG-024：Dashboard 本地节点身份映射导致探活失效（P1 · Fixed）
+
+- **发现位置**：`web/src/lib/api.ts` 的 `NodeSummary`、`web/src/App.tsx` 节点装载与 `FleetWorkbench` 操作按钮。
+- **根因**：`/api/nodes` 的本地节点使用 `node_id`，新版 UI 只读取 `id`，导致节点身份为空并拼接 `/api/nodes/undefined/test`。
+- **修复方案**：在前端数据边界归一化 `node_id`/`id`，保留远端节点既有 `id`，不改变 REST 响应。
+- **验证**：真实 mac-m5 payload 单测及完整测试通过；真实 Chrome 探活结果在第 3 节记录。
+
+### BUG-025：Dashboard 存储指标字段漂移（P1 · Fixed）
+
+- **发现位置**：`web/src/lib/api.ts` 的 `StorageStatusSummary` 与 `FleetWorkbench` 存储卡片。
+- **根因**：接口返回 `filesystem.usedPercent/freeBytes/level` 和 `roots.*.bytes`，UI 却读取不存在的 `disk`/`totals` 字段。
+- **修复方案**：归一化磁盘占用、剩余空间、压力级别，并汇总 runs/outputs/conversations 字节数；无测量数据时继续显示空值。
+- **验证**：47.2% 占用、非零可用空间及 319,410,937 运行字节 fixture 通过，完整测试通过。
+
+### BUG-026：Dashboard 三层健康与调度指标失真（P1 · Fixed）
+
+- **发现位置**：`StatusSnapshot`、`FleetHealthPopover` 与 Fleet 三层健康矩阵。
+- **根因**：实际 readiness 位于 `worker_health.readiness_layers` 且字段为 `state`；调度活动字段为 `activeModel/activeTool/activeToolLimit`，与 UI 命名不一致。
+- **修复方案**：将 readiness 归一化为 `status` 并附加到本地节点；将调度字段归一化为 UI 既有字段，保留其他 camelCase 变体。
+- **验证**：verified/reachable_unverified readiness 与 `0/6` 工具槽位 fixture 通过，完整测试通过。
+
+### BUG-027：Agent 生命周期状态未约束 Dashboard 操作（P1 · Fixed）
+
+- **发现位置**：`AgentSummary`、`AgentsWorkbench`、`App` 与 `OmniComposer`。
+- **根因**：UI 忽略 `source` 和 `effective_enabled`，导致内建 Agent 可编辑/删除、禁用 Agent 可选择对话。
+- **修复方案**：集中实现 `getAgentActionPolicy`，内建配置只读，禁用角色在列表、工作台、快捷提及和发送路径均禁止对话，并显示原因。
+- **验证**：内建只读、禁用角色拒绝对话及普通自定义 Agent 兼容测试通过；真实 Chrome 控件状态在第 3 节记录。
+
+### BUG-028：自定义 Agent 删除缺少确认（P1 · Fixed）
+
+- **发现位置**：`AgentsWorkbench.handleDeleteAgent`。
+- **根因**：点击删除后直接调用 `api.deleteAgent`，没有确认或内建保护。
+- **修复方案**：使用 `requestAgentDeletion` 统一检查操作策略，弹出包含精确 Agent ID 的确认框，确认后仅调用一次 API；取消或内建对象均为零调用。
+- **验证**：取消、接受、内建拒绝三条路径的精确调用次数测试通过，并纳入 `SECURITY_TEST_FILES`。
+
+---
+
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-27 | `fix/dashboard-v3-functional`（未提交工作树，基线 `ab5a1ca`） | `npm run typecheck`、Vite build、Dashboard 数据/Agent/SSE/探活回归、`npm test`、`npm run test:security`、`git diff --check`；隔离 Chrome 复测 Fleet、探活、Popover 与 Agent 控件 | BUG-024–BUG-028 **Fixed**。全量 1073 pass / 0 fail / 6 预期跳过，安全门禁 807 pass / 0 fail / 5 预期跳过；本地 `mac-m5` 与 v0.11.0 正确显示，三层健康为 ready/verified/reachable_unverified，工具槽位 `0/6`，存储 47.3% / 980.1 GB / 302 MB；本地探活成功且无 HTTP 错误，内建配置只读，禁用 Agent 无对话入口，取消/内建删除均为零 API 调用 |
 | 2026-12-27 | `fix/install-security-extraction`（未提交工作树，基线 `0404e0b`） | 标准 `npm ci`、`npm audit`、`npm run typecheck`、`npm test`、`npm run test:security`、`git diff --check`；mac-m5 KDK/Web 健康与静态资源检查；真实中文 Scout `run_my59dk4t_cdaed6f4` | BUG-021–BUG-023 **Fixed**。标准安装与构建通过，`npm audit` 0 漏洞；全量 1066 pass / 0 fail / 6 预期跳过，安全门禁 800 pass / 0 fail / 5 预期跳过；KDK/Web 与哈希前端资源均 HTTP 200；真实 Scout 原始报告及结构化结果均为中文，路径与行号保留 |
 | 2026-12-25 | `main@e19da1e`（修复前基线） | `npm run typecheck` + `npm test` + `npm run deploy:test` | `typecheck` 通过；`deploy:test` 71/71 通过；`npm test` 捕获 `installer.test.js` 1 项失败（BUG-001）；仓库根残留 19 个临时目录（BUG-002） |
 | 2026-12-25 | `fix/p0-review-bugs`（初次全量回归） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计 | `typecheck` 通过；`npm test` 926/935 通过（3 fail 暴露 BUG-006 Linux `AF_UNIX` 108B 截断，6 platform-skipped）；`deploy:test` 71/71 通过；`leaked_temp_dirs = 0` |

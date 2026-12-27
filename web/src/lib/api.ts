@@ -18,10 +18,12 @@ export interface StatusSnapshot {
   };
   backends?: Array<{ name: string; ok?: boolean; enabled?: boolean }>;
   sandbox?: string;
+  readiness_layers?: NodeSummary['readiness_layers'];
 }
 
 export interface NodeSummary {
   id: string;
+  local?: boolean;
   online?: boolean;
   version?: string;
   priority?: number;
@@ -98,6 +100,8 @@ export interface AgentSummary {
   id: string;
   name?: string;
   role?: string;
+  source?: string;
+  effective_enabled?: boolean;
   description?: string;
   persona_overlay?: string | null;
   reasoning_style?: string | null;

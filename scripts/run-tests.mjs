@@ -138,6 +138,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/p40-synergy-api.test.js',
   'unit/p40-review-bugfixes.test.js',
   'integration/p41-dashboard-v3.test.js',
+  'unit/dashboard-v3-data-contracts.test.js',
+  'unit/dashboard-v3-agent-lifecycle.test.js',
 ]);
 
 /**
