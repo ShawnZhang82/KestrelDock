@@ -12,6 +12,7 @@ import { FleetWorkbench } from './features/fleet/FleetWorkbench';
 import { SettingsWorkbench, type SettingsTab } from './features/settings/SettingsWorkbench';
 import { WorkflowsWorkbench } from './features/workflows/WorkflowsWorkbench';
 import { WorkflowRunDetailModal } from './features/workflows/WorkflowRunDetailModal';
+import { ArenaRunDetailModal } from './components/ArenaRunDetailModal';
 import {
   api,
   type AgentSummary,
@@ -55,6 +56,7 @@ export function App() {
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [workbench, setWorkbench] = useState<WorkbenchId>('chat');
   const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: SettingsTab; nonce: number } | undefined>(undefined);
+  const [activeTeamRunId, setActiveTeamRunId] = useState<string | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [fleetPopoverOpen, setFleetPopoverOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerPayload>(null);
@@ -316,6 +318,7 @@ export function App() {
         message: payload.text,
         ...(payload.nodeId && payload.nodeId !== 'auto' ? { target_node: payload.nodeId } : {}),
         ...(payload.workspace ? { workspace: payload.workspace } : {}),
+        ...(payload.allowRuntimeDelegation ? { allow_runtime_delegation: true } : {}),
       });
       const tid = res.thread_id ?? res.threadId ?? res.thread?.threadId ?? activeThreadId;
       if (tid) {
@@ -331,6 +334,15 @@ export function App() {
     } finally {
       setSending(false);
     }
+  }
+
+  async function handleChatStageDecision(runId: string, stageId: string, decision: 'approved' | 'rejected', note: string) {
+    await api.approveWorkflowStage(runId, stageId, decision, note);
+    if (activeThreadId) {
+      const reloaded = await api.getChatMessages(activeThreadId);
+      if (reloaded.messages) setMessages(normalizeChatMessages(reloaded.messages));
+    }
+    void refreshAll();
   }
 
   const openInboxDrawer = useCallback(() => {
@@ -626,6 +638,8 @@ export function App() {
               onPreviewArtifact={(artifact) => setDrawer({ kind: 'artifact', artifact })}
               onOpenInbox={openInboxDrawer}
               onSwitchWorkbench={(wb) => setWorkbench(wb)}
+              onWorkflowStageDecision={handleChatStageDecision}
+              onOpenTeamRun={(id) => setActiveTeamRunId(id)}
             />
           )}
 
@@ -715,6 +729,15 @@ export function App() {
           onClose={() => setActiveWorkflowRunDetailId(null)}
           onChanged={() => void refreshAll()}
           onPreviewArtifact={(art) => { setActiveWorkflowRunDetailId(null); setDrawer({ kind: 'artifact', artifact: art }); }}
+        />
+      )}
+
+      {activeTeamRunId && (
+        <ArenaRunDetailModal
+          zh={lang === 'zh'}
+          runId={activeTeamRunId}
+          onClose={() => setActiveTeamRunId(null)}
+          onChanged={() => void refreshAll()}
         />
       )}
 

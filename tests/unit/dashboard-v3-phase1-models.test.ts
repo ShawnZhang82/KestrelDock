@@ -194,3 +194,12 @@ test('schedule model builds cron/interval/event payloads and rejects bad JSON be
   assert.equal(back.memoryNamespace, 'ns_sched');
   assert.ok(back.inputsText.includes('"a"'));
 });
+
+test('extractChatTeamRunId reads non-empty teamRunId from message metadata only', () => {
+  const { extractChatTeamRunId } = loadPureTsModule('web/src/lib/domain-normalizers.ts');
+  assert.equal(extractChatTeamRunId({ metadata: { teamRunId: 'tr_1' } }), 'tr_1');
+  assert.equal(extractChatTeamRunId({ metadata: {} }), null);
+  assert.equal(extractChatTeamRunId({}), null);
+  assert.equal(extractChatTeamRunId({ metadata: { teamRunId: '' } }), null);
+  assert.equal(extractChatTeamRunId(null), null);
+});

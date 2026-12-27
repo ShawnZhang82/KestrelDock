@@ -20,6 +20,7 @@ export interface OmniSubmitPayload {
   workflowId: string;
   nodeId: string;
   workspace?: string;
+  allowRuntimeDelegation: boolean;
 }
 
 interface OmniComposerProps {
@@ -66,6 +67,7 @@ export function OmniComposer({
   const [arenaTeamIds, setArenaTeamIds] = useState<string[]>([]);
   const [workflowId, setWorkflowId] = useState<string>('');
   const [projectPath, setProjectPath] = useState<string>('');
+  const [allowRuntimeDelegation, setAllowRuntimeDelegation] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const effectiveTeamId = teamId || teams[0]?.id || '';
@@ -153,6 +155,7 @@ export function OmniComposer({
       workflowId: effectiveWorkflowId,
       nodeId: selectedNodeId,
       ...(projectPath ? { workspace: projectPath } : {}),
+      allowRuntimeDelegation,
     });
   }
 
@@ -324,6 +327,21 @@ export function OmniComposer({
                 <option key={p.id} value={p.path}># {p.name || p.id}</option>
               ))}
             </select>
+
+            {mode !== 'workflow' && (
+              <label
+                style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                title={lang === 'zh' ? '允许本次对话在运行时调用其获准的子 Agent' : 'Allow runtime subagent delegation for this message'}
+              >
+                <input
+                  type="checkbox"
+                  data-allow-delegation="1"
+                  checked={allowRuntimeDelegation}
+                  onChange={(e) => setAllowRuntimeDelegation((e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span>{lang === 'zh' ? '允许运行时委派' : 'Allow delegation'}</span>
+              </label>
+            )}
           </div>
 
           <button

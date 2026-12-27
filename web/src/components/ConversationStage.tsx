@@ -17,7 +17,8 @@ import type {
 } from '../lib/api';
 import { type Lang, t } from '../lib/i18n';
 import { getWorkingIndicatorText } from '../lib/chat-status';
-import { chatAgentLabel } from '../lib/domain-normalizers';
+import { chatAgentLabel, extractChatTeamRunId } from '../lib/domain-normalizers';
+import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
 
 interface ConversationStageProps {
   lang: Lang;
@@ -43,6 +44,8 @@ interface ConversationStageProps {
   onPreviewArtifact: (art: ArtifactPreviewTarget) => void;
   onOpenInbox: () => void;
   onSwitchWorkbench: (wb: 'workflows' | 'agents' | 'fleet') => void;
+  onWorkflowStageDecision?: (runId: string, stageId: string, decision: 'approved' | 'rejected', note: string) => Promise<void>;
+  onOpenTeamRun?: (teamRunId: string) => void;
 }
 
 export function ConversationStage({
@@ -69,6 +72,8 @@ export function ConversationStage({
   onPreviewArtifact,
   onOpenInbox,
   onSwitchWorkbench,
+  onWorkflowStageDecision,
+  onOpenTeamRun,
 }: ConversationStageProps) {
   const totalInbox = pendingApprovals.length + pendingWriterTasks.length;
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId);
@@ -157,24 +162,25 @@ export function ConversationStage({
                     {linked.length > 0 && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
                         {linked.map((lw) => (
-                          <div key={lw.runId} class={`inline-card ${lw.awaitingApprovalStage ? 'warn' : ''}`} style={{ padding: '10px 12px' }}>
-                            <div class="inline-card-head">
-                              <span class="inline-card-title" style={{ fontSize: '12.5px' }}>
-                                ⚡ {lw.workflowId} · <span class="mono">{lw.runId}</span>
-                              </span>
-                              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                                <span class={`status-chip ${lw.awaitingApprovalStage ? 'warn' : lw.status === 'succeeded' ? 'ok' : 'accent'}`}>
-                                  {lw.awaitingApprovalStage ? `⏸ ${lw.awaitingApprovalStage}` : lw.status}
-                                </span>
-                                <button type="button" class="pill-btn" onClick={() => onInspectRunById(lw.runId)}>
-                                  {t(lang, 'openInDrawer')}
-                                </button>
-                              </div>
-                            </div>
-                          </div>
+                          <InlineWorkflowLinkedCard
+                            key={lw.runId}
+                            lang={lang}
+                            runId={lw.runId}
+                            workflowId={lw.workflowId}
+                            status={lw.status}
+                            awaitingApprovalStage={lw.awaitingApprovalStage}
+                            onOpenDrawer={() => onInspectRunById(lw.runId)}
+                            onDecision={(r, st, d, n) => onWorkflowStageDecision ? onWorkflowStageDecision(r, st, d, n) : Promise.resolve()}
+                          />
                         ))}
                       </div>
                     )}
+                    {(() => {
+                      const teamRunId = extractChatTeamRunId(m);
+                      return teamRunId ? (
+                        <InlineArenaChatCard zh={lang === 'zh'} teamRunId={teamRunId} onOpenDetail={(id) => onOpenTeamRun?.(id)} />
+                      ) : null;
+                    })()}
                   </div>
                 );
               })}

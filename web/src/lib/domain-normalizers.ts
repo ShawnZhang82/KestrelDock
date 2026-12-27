@@ -294,3 +294,9 @@ export function attachChildRunsToLastAssistant(
 export function canSubmitDailyAgentChat(agentId: string, chatAgents: AgentSummary[]): boolean {
   return chatAgents.some((a) => a.id === agentId);
 }
+
+export function extractChatTeamRunId(m: unknown): string | null {
+  const meta = record(record(m)['metadata']);
+  const id = meta['teamRunId'];
+  return typeof id === 'string' && id.trim() ? id.trim() : null;
+}
