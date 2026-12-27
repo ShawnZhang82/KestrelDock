@@ -134,7 +134,8 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
 
       <div class="inline-card" style={{ padding: 0, overflow: 'hidden' }} data-sessions-table>
         <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+          <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12px' }}>
+            <colgroup><col style={{ width: '27%' }} /><col style={{ width: '8%' }} /><col style={{ width: '11%' }} /><col style={{ width: '17%' }} /><col style={{ width: '5%' }} /><col style={{ width: '10%' }} /><col style={{ width: '14%' }} /><col style={{ width: '76px' }} /></colgroup>
             <thead>
               <tr style={{ textAlign: 'left' }}>
                 {['标题 / 会话 ID', '模式', '最近状态', '客户端 · 默认节点', '轮次', '项目', '最后更新', ''].map((h) => (
@@ -167,7 +168,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
                     ) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
                     {s.archived && <span class="status-chip warn" style={{ marginLeft: '4px' }}>已归档</span>}
                   </td>
-                  <td class="mono" style={{ padding: '8px 10px', fontSize: '11px', whiteSpace: 'nowrap' }}>{s.clientId || 'local'} · {s.defaultNodeId || currentNodeId || 'local'}</td>
+                  <td class="mono" style={{ padding: '8px 10px', fontSize: '11px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.clientId || 'local'} · {s.defaultNodeId || currentNodeId || 'local'}</td>
                   <td style={{ padding: '8px 10px' }}>{s.taskCount}</td>
                   <td class="mono" style={{ padding: '8px 10px', fontSize: '11px', maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.projectId || '—'}</td>
                   <td class="mono" style={{ padding: '8px 10px', fontSize: '11px', whiteSpace: 'nowrap' }}>{s.updatedAt ? s.updatedAt.replace('T', ' ').slice(0, 19) : '—'}</td>

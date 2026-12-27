@@ -166,7 +166,8 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
 
       <div class="inline-card" style={{ padding: 0, overflow: 'hidden' }} data-tasks-table>
         <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+          <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12px' }}>
+            <colgroup><col style={{ width: '14%' }} /><col style={{ width: '10%' }} /><col style={{ width: '9%' }} /><col style={{ width: '11%' }} /><col style={{ width: '8%' }} /><col style={{ width: '8%' }} /><col /><col style={{ width: '76px' }} /></colgroup>
             <thead>
               <tr style={{ textAlign: 'left' }}>
                 {['Run ID', '角色 / 角色组', '状态', '审批 / 履约', '节点', '耗时', '摘要', ''].map((h) => (
@@ -191,8 +192,8 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
                     onMouseEnter={(e) => { (e.currentTarget as HTMLTableRowElement).style.background = 'var(--bg-hover)'; }}
                     onMouseLeave={(e) => { (e.currentTarget as HTMLTableRowElement).style.background = ''; }}
                   >
-                    <td class="mono" style={{ padding: '8px 10px', whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '11px' }}>{t.run_id}</td>
-                    <td class="mono" style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>{t.role}</td>
+                    <td class="mono" style={{ padding: '8px 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '11px' }} title={t.run_id}>{t.run_id}</td>
+                    <td class="mono" style={{ padding: '8px 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.role}>{t.role}</td>
                     <td style={{ padding: '8px 10px' }}>
                       <span class={`status-chip ${t.status === 'succeeded' ? 'ok' : t.status === 'failed' || t.status === 'timed_out' ? 'err' : 'warn'}`}>{t.status}</span>
                     </td>
