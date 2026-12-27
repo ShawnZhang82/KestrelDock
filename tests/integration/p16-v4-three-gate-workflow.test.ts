@@ -279,22 +279,14 @@ describe('P16 v4.0.0 — 3 Human Approvals (Copy -> PPT -> Video), Voice/Subtitl
     assert.equal(appVidPayload.run.stages['burn_final_hardsub']?.status, 'succeeded');
   });
 
-  it('reworkTargetStageIds resets upstream producers on ppt_qa_gate failure, compile_deck_spec filters non-slide sections, and Web Studio + auth paths are aligned', async () => {
+  it('reworkTargetStageIds resets upstream producers on ppt_qa_gate failure, compile_deck_spec filters non-slide sections, and auth paths are aligned', async () => {
     const { execFileSync } = await import('node:child_process');
     const os = await import('node:os');
     const { isTenantScopedApiPath } = await import('../../dispatcher/web/auth.js');
-    const { renderWorkflowsClientScript } = await import('../../dispatcher/web/ui/views/workflows.js');
 
     assert.equal(isTenantScopedApiPath('GET', '/api/workflow-approvals/pending'), true);
     assert.equal(isTenantScopedApiPath('GET', '/api/workflow-runs/wfr_1/stages/copy_approval/approval-context'), true);
     assert.equal(isTenantScopedApiPath('GET', '/api/workflows/templates'), true);
-
-    const uiScript = renderWorkflowsClientScript();
-    assert.ok(uiScript.includes("method: 'PUT'"), 'Web Studio must support PUT draft updates');
-    assert.ok(uiScript.includes('/approval-context'), 'Web Studio must fetch approvalContext');
-    assert.ok(uiScript.includes('r.pinnedVersion'), 'Web Studio must render pinnedVersion');
-    assert.ok(uiScript.includes('w.versionsCount'), 'Web Studio must render versionsCount');
-    assert.ok(uiScript.includes('v.state'), 'Web Studio must read version state');
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-compile-spec-'));
     try {

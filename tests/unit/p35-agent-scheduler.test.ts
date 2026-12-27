@@ -10,7 +10,6 @@ import {
   validateCronExpression,
 } from '../../dispatcher/core/cron-parser.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
-import { renderSchedulesClientScript } from '../../dispatcher/web/ui/views/schedules.js';
 
 function createTempStore(): { store: StateStore; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-p35-unit-'));
@@ -306,9 +305,4 @@ test('P35.5 overlap policy skips concurrent wake and event triggers fire matchin
   } finally {
     cleanup();
   }
-});
-
-test('P35.6 schedules Dashboard client script compiles cleanly', () => {
-  const script = renderSchedulesClientScript();
-  assert.doesNotThrow(() => new Function(script));
 });

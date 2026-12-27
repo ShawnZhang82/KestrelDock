@@ -16,7 +16,6 @@ import type { RoleDefinition } from '../../dispatcher/core/types.js';
 import { buildNodeWorkerHealthProfile } from '../../dispatcher/core/worker-health.js';
 import { WorkerRegistry } from '../../dispatcher/core/worker-registry.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
-import { renderDashboardHtml } from '../../dispatcher/web/ui.js';
 
 const REPO_ROOT = process.cwd();
 const BUILTIN_ROLES_DIR = path.join(REPO_ROOT, 'roles');
@@ -250,15 +249,7 @@ test('P20.4: RoleManager bulk bind/unbind writes user overlay only and preserves
   }
 });
 
-test('P20.4: POST /api/workers/:id/bind updates roles/groups and dashboard UI script parses cleanly', async () => {
-  const html = renderDashboardHtml();
-  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1] ?? '');
-  assert.ok(scripts.length > 0, 'dashboard HTML should contain script blocks');
-  for (const src of scripts) {
-    assert.doesNotThrow(() => new Function(src), 'dashboard client JS must have valid syntax');
-  }
-  assert.ok(html.includes('/bind'), 'dashboard UI should wire /api/workers/:id/bind');
-
+test('P20.4: POST /api/workers/:id/bind updates roles/groups', async () => {
   const tmpHome = await makeTempDir('kdk-p20-4-web-');
   const prevHome = process.env['KDK_HOME'];
   process.env['KDK_HOME'] = tmpHome;

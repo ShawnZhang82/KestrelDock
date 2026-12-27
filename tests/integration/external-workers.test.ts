@@ -11,7 +11,6 @@ import { StateStore } from '../../dispatcher/core/state-store.js';
 import type { InferenceBackend } from '../../dispatcher/core/types.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
-import { renderDashboardHtml } from '../../dispatcher/web/ui.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -284,15 +283,7 @@ fs.writeFileSync(outFile, payload, 'utf8');
     assert.ok(events.some((e) => e.eventType === 'worker_fallback'));
   });
 
-  it('enforces local_only vs allow_egress policy, blocks worker_id override, and serves /api/workers + valid UI JS', async () => {
-    // Verify Dashboard HTML inline script compiles cleanly
-    const html = renderDashboardHtml();
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch?.[1]);
-    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
-    assert.ok(html.includes('id="navWorkers"'));
-    assert.ok(html.includes('Worker 引擎'));
-
+  it('enforces local_only vs allow_egress policy, blocks worker_id override, and serves /api/workers', async () => {
     dispatcher = createDispatcher();
     await dispatcher.init();
 

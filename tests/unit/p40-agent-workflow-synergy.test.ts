@@ -11,9 +11,6 @@ import {
   type WorkflowDefinitionV1,
 } from '../../dispatcher/pro/workflow-definition.js';
 import { ProWorkflowPlatformEngine } from '../../dispatcher/pro/workflow-platform-engine.js';
-import { renderAgentStudioClientScript } from '../../dispatcher/web/ui/views/agent-studio.js';
-import { renderCommandCenterClientScript } from '../../dispatcher/web/ui/views/command-center.js';
-import { renderWorkflowsClientScript } from '../../dispatcher/web/ui/views/workflows.js';
 import { makeSyntheticCapabilityCandidate } from '../helpers/workflow-harness.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
@@ -506,10 +503,4 @@ test('P40.3 Workflow team stage validates config, blocks permission escalation f
     if (prevDisable === undefined) delete process.env['KDK_DISABLE_SCHEDULER'];
     else process.env['KDK_DISABLE_SCHEDULER'] = prevDisable;
   }
-});
-
-test('P40.4 Updated Agent Studio, Command Center, and Workflows UI client scripts compile cleanly', () => {
-  assert.doesNotThrow(() => new Function(renderAgentStudioClientScript()));
-  assert.doesNotThrow(() => new Function(renderCommandCenterClientScript()));
-  assert.doesNotThrow(() => new Function(renderWorkflowsClientScript()));
 });

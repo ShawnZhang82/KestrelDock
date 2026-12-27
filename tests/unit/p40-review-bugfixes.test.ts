@@ -15,7 +15,6 @@ import {
 } from '../../dispatcher/pro/workflow-definition.js';
 import { ProWorkflowPlatformEngine } from '../../dispatcher/pro/workflow-platform-engine.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
-import { renderCommandCenterClientScript } from '../../dispatcher/web/ui/views/command-center.js';
 import { makeSyntheticCapabilityCandidate } from '../helpers/workflow-harness.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
@@ -272,7 +271,7 @@ test('BUG-013 & BUG-014 Chat threads enforce tenant ownership, valid thread_id, 
   }
 });
 
-test('BUG-015, BUG-016, BUG-017, BUG-018: local dispatch tenantId=null, preflight local pin, Command Center kdkFetch, and periodic pruning', async () => {
+test('BUG-015, BUG-016, BUG-018: local dispatch tenantId=null, preflight local pin, and periodic pruning', async () => {
   const prevDisable = process.env['KDK_DISABLE_SCHEDULER'];
   process.env['KDK_DISABLE_SCHEDULER'] = '1';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-bug015-018-'));
@@ -357,12 +356,6 @@ test('BUG-015, BUG-016, BUG-017, BUG-018: local dispatch tenantId=null, prefligh
     });
     await schedSvc.triggerNow(sch.scheduleId, { reason: 'manual' });
     assert.equal((preflightReq as Record<string, unknown> | null)?.['target_node'], 'local');
-
-    // BUG-017: Command Center approval & refresh use kdkFetch (no raw fetch('/api/workflow-runs/...'))
-    const cmdJs = renderCommandCenterClientScript();
-    assert.doesNotMatch(cmdJs, /fetch\(['"]\/api\/workflow-runs\//);
-    assert.match(cmdJs, /kdkFetch\(['"]\/api\/workflow-runs\//);
-    assert.doesNotThrow(() => new Function(cmdJs));
 
     // BUG-018: Hourly maintenance prunes expired memory & aged schedule/team runs
     store.putAgentMemoryEntry({

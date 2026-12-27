@@ -16,7 +16,6 @@ import type {
 import { ProWorkflowPlatformEngine } from '../../dispatcher/pro/workflow-platform-engine.js';
 import type { WorkflowDefinitionV1 } from '../../dispatcher/pro/workflow-definition.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
-import { renderWorkflowsClientScript } from '../../dispatcher/web/ui/views/workflows.js';
 import { makeSyntheticCapabilityCandidate } from '../helpers/workflow-harness.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
@@ -322,8 +321,4 @@ test('P37.2 GenericAgentAdapter exposes blackboard_read/patch and delegate_subta
     tmpStore.close();
     fs.rmSync(tmpWork, { recursive: true, force: true });
   }
-});
-
-test('P37.3 Workflow Studio client script with Collaboration & Blackboard card compiles cleanly', () => {
-  assert.doesNotThrow(() => new Function(renderWorkflowsClientScript()));
 });

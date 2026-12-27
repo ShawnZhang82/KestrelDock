@@ -8,7 +8,7 @@ import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { ProWorkflowPlatformEngine } from '../../dispatcher/pro/workflow-platform-engine.js';
-import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
+import { KestrelDockWebServer, type WebServerOptions } from '../../dispatcher/web/server.js';
 import { DASHBOARD_V3_CSP, serveDashboardV3Static } from '../../dispatcher/web/static-assets.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
@@ -109,11 +109,48 @@ test('P41.1 Dashboard v3 serves Vite+Preact dist/web static bundle with strict C
     assert.equal(dlVid.status, 200);
     assert.match(dlVid.headers.get('content-disposition') ?? '', /attachment; filename="demo\.mp4"/);
 
-    // 6. Legacy v2 at /legacy includes link back to / (Dashboard v3)
-    const legacyRes = await fetch(`${started.url}/legacy`);
-    assert.equal(legacyRes.status, 200);
-    const legacyHtml = await legacyRes.text();
-    assert.ok(legacyHtml.includes('id="openDashboardV3Link"'), 'Expected legacy topbar link to Dashboard v3');
+    // 6. Legacy v2 is retired: /legacy redirects to / (302, never serves legacy HTML)
+    for (const legacyPath of ['/legacy', '/legacy/']) {
+      const legacyRes = await fetch(`${started.url}${legacyPath}`, { redirect: 'manual' });
+      assert.equal(legacyRes.status, 302);
+      assert.equal(legacyRes.headers.get('location'), '/');
+      const legacyBody = await legacyRes.text();
+      assert.ok(!legacyBody.includes('openDashboardV3Link'), `${legacyPath} must not serve legacy HTML shell`);
+    }
+    assert.ok(html.includes('<div id="root">'), 'Expected v3 root div in / HTML');
+    assert.ok(!html.includes('openDashboardV3Link'), '/ must never include legacy v2 shell markers');
+
+    const favRes = await fetch(`${started.url}/favicon.svg`);
+    assert.equal(favRes.status, 200);
+    assert.match(favRes.headers.get('content-type') ?? '', /image\/svg\+xml/);
+    assert.match(await favRes.text(), /^<svg/);
+
+    // 6b. Missing Vite dist returns 503 plain build instruction instead of legacy HTML fallback
+    const missingDistServer = new KestrelDockWebServer(dispatcher, {
+      host: '127.0.0.1',
+      port: 0,
+      allowRemote: false,
+      dashboardDistDir: path.join(dir, 'nonexistent-vite-dist'),
+    } as WebServerOptions);
+    const missingStarted = await missingDistServer.start();
+    try {
+      for (const p of ['/', '/index.html']) {
+        const r = await fetch(`${missingStarted.url}${p}`);
+        assert.equal(r.status, 503, `${p} without Vite dist must return 503`);
+        assert.match(await r.text(), /Dashboard v3 assets not built\. Run npm run build\./);
+      }
+      const headRes = await fetch(`${missingStarted.url}/`, { method: 'HEAD' });
+      assert.equal(headRes.status, 503);
+      assert.equal(await headRes.text(), '');
+      const legacyOnMissing = await fetch(`${missingStarted.url}/legacy`, { redirect: 'manual' });
+      assert.equal(legacyOnMissing.status, 302);
+      assert.equal(legacyOnMissing.headers.get('location'), '/');
+      const v3OnMissing = await fetch(`${missingStarted.url}/v3`, { redirect: 'manual' });
+      assert.equal(v3OnMissing.status, 302);
+      assert.equal(v3OnMissing.headers.get('location'), '/');
+    } finally {
+      await missingDistServer.close();
+    }
 
     // 6. Symlink escaping webDistDir is strictly blocked (403)
     const fakeDist = path.join(dir, 'fake-dist');

@@ -192,20 +192,10 @@ describe('P25 Integration: Workers REST API, Live Smoke Circuit Breaker, Federat
     assert.equal(dispatcher!.workerRegistry.getExecutionVerification('p25_demo_cli'), null);
     fs.unlinkSync(flagFile);
 
-    // 5. Verify Dashboard HTML includes P25 UI controls (protocol, proxy, auth_check 7 fields, L3 live smoke, workerIssues)
-    const htmlRes = await fetch(`${baseUrl}/legacy`);
-    assert.equal(htmlRes.status, 200);
-    const html = await htmlRes.text();
-    assert.ok(html.includes('Live Smoke Test (L3)'));
-    assert.ok(html.includes('Execution Protocol (P25.6)'));
-    assert.ok(html.includes('Route via Node Loopback Proxy (P25.3)'));
-    assert.ok(html.includes('Auth & Layered Readiness Probe (P25.2 auth_check)'));
-    assert.ok(html.includes('acp_args'));
-    assert.ok(html.includes('env_any'));
-    assert.ok(html.includes('files_any'));
-    assert.ok(html.includes('status_command'));
-    assert.ok(html.includes('cache_ttl_ms'));
-    assert.ok(html.includes('nodeRow.workerIssues'));
+    // 5. Legacy /legacy bookmark redirects to v3 root (P25 UI now in v3 bundle)
+    const htmlRes = await fetch(`${baseUrl}/legacy`, { redirect: 'manual' });
+    assert.equal(htmlRes.status, 302);
+    assert.equal(htmlRes.headers.get('location'), '/');
 
     // 6. Clearing auth_check via auth_check: null removes explicit auth_check cleanly
     const clearRes = await fetch(`${baseUrl}/api/workers/p25_demo_cli`, {

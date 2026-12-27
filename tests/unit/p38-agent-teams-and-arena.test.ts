@@ -6,8 +6,6 @@ import test from 'node:test';
 import { AgentTeamService } from '../../dispatcher/core/agent-team-service.js';
 import type { ScheduledTaskView } from '../../dispatcher/core/agent-scheduler.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
-import { renderAgentStudioClientScript } from '../../dispatcher/web/ui/views/agent-studio.js';
-import { renderCommandCenterClientScript } from '../../dispatcher/web/ui/views/command-center.js';
 
 function createTempStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-p38-unit-'));
@@ -210,9 +208,4 @@ test('P38.3 Conversational chat persists multi-turn history and injects prior co
   } finally {
     cleanup();
   }
-});
-
-test('P38.4 Command Center & upgraded Agent Studio client scripts compile cleanly', () => {
-  assert.doesNotThrow(() => new Function(renderCommandCenterClientScript()));
-  assert.doesNotThrow(() => new Function(renderAgentStudioClientScript()));
 });

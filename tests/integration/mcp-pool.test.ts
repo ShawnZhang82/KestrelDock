@@ -16,7 +16,6 @@ import { StateStore } from '../../dispatcher/core/state-store.js';
 import type { ChatCompletionRequest, InferenceBackend } from '../../dispatcher/core/types.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
-import { renderDashboardHtml } from '../../dispatcher/web/ui.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -556,16 +555,8 @@ describe('Global MCP Client Pool, Tool Allowlists, Multi-Turn Calling & Web UI',
     );
   });
 
-  it('serves /api/mcp-servers CRUD + test endpoints and renders valid bilingual Dashboard JS', async () => {
-    // 1. Validate Dashboard HTML inline script compiles cleanly with zero JS syntax errors
-    const html = renderDashboardHtml();
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch?.[1], 'Dashboard HTML should contain an inline <script>');
-    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
-    assert.ok(html.includes('id="navMcp"'));
-    assert.ok(html.includes('MCP 服务'));
-
-    // 2. Test Web Server MCP APIs
+  it('serves /api/mcp-servers CRUD + test endpoints and serves backend data', async () => {
+    // Test Web Server MCP APIs
     const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
     const store = new StateStore(path.join(tmpDir, 'state.sqlite'), path.join(tmpDir, 'runs'));
     dispatcher = new KestrelDockDispatcher(

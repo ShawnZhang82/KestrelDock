@@ -306,8 +306,8 @@ test('storage growth and assets query builders validate bounds and kinds', () =>
   assert.ok(m.buildDuplicatesQuery({ limit: 20 }).query.includes('limit=20'));
 });
 
-test('P4-C residual check: v2 workflows.ts static API prefixes all represented in web/src', () => {
-  const v2w = fs.readFileSync('dispatcher/web/ui/views/workflows.ts', 'utf8');
+test('P4B v3 workflows API usage covers core workflow routes and legacy view modules are absent', () => {
+  assert.equal(fs.existsSync('dispatcher/web/ui/views/workflows.ts'), false);
   const walk = (dir: string): string[] => {
     const out: string[] = [];
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -318,11 +318,9 @@ test('P4-C residual check: v2 workflows.ts static API prefixes all represented i
     return out;
   };
   const webText = walk('web/src').join('\n');
-  const prefixes = new Set<string>();
-  for (const m of v2w.matchAll(/\/api\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?/g)) prefixes.add(m[0]);
-  const missing = [...prefixes].filter((p) => !webText.includes(p));
-  assert.deepEqual(missing, [], `Missing v2 workflow API prefixes in v3: ${missing.join(', ')}`);
-  assert.ok(webText.includes('/api/fleet/context'), 'Hub context endpoint added');
+  for (const route of ['/api/workflows', '/api/workflows/templates', '/fleet-readiness', '/sync-tools', '/api/workflows/tools/pull', '/api/fleet/context']) {
+    assert.ok(webText.includes(route), `Expected v3 web/src to reference ${route}`);
+  }
 });
 
 test('readFleetSummaryCounts reads real backend total_nodes/online_nodes field names', () => {

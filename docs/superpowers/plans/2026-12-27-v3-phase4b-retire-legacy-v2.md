@@ -14,31 +14,38 @@
 - Do not delete valuable non-UI domain/service test coverage: for mixed test files remove only legacy HTML/JS string assertions/VM client-script blocks and preserve API/domain assertions. Never touch live user data (no real threads/workflows/keys modified).
 - TDD on every production behavior change: write/change test first, run and watch it fail for expected assertion reason (avoid TS type errors blocking RED by casting new options until implemented), implement minimal code, run and watch pass, then run task test command.
 
-### Task 1: Retire `/legacy` HTML serving, add 503 missing-assets response, relocate favicon, delete `dispatcher/web/ui*`
+### Task 1: Retire `/legacy` HTML serving, add 503 missing-assets response, relocate favicon, delete `dispatcher/web/ui*`, and mechanically decouple legacy tests
+
+**Why coupled**: `tsconfig.json` compiles `dispatcher` and `tests` together; deleting `dispatcher/web/ui*` before removing test imports breaks `tsc` and prevents building `dist/web`. Therefore mechanical test decoupling belongs in the same task/commit as deleting `ui*`.
 
 **Files**:
-- Modify: `dispatcher/web/server.ts`, `dispatcher/web/static-assets.ts`
-- Delete: `dispatcher/web/ui.ts`, `dispatcher/web/ui/**`
-- Test: `tests/integration/p41-dashboard-v3.test.ts`, `tests/unit/dashboard-v3-retire-legacy.test.ts` (new, add to `scripts/run-tests.mjs` `SECURITY_TEST_FILES`)
+- Modify: `dispatcher/web/server.ts`, `dispatcher/web/static-assets.ts`, `scripts/run-tests.mjs`
+- Delete: `dispatcher/web/ui.ts`, `dispatcher/web/ui/**`, `tests/unit/web-ui-modularization.test.ts` (pure legacy shell string tests — verify/remove from `SECURITY_TEST_FILES` if listed)
+- Tests to edit (remove legacy `ui*` imports, legacy HTML/script-only `it`/`test`/`describe` blocks and fake-DOM legacy script blocks; replace `/legacy` fetches with `/legacy` 302 or `GET /` v3 HTML / REST API assertions while KEEPING all non-UI backend domain/API tests in those files):
+  - Unit: `tests/unit/p0-review-hardening.test.ts`, `p28-role-first-and-fallback.test.ts`, `p29-layered-readiness.test.ts`, `p35-agent-scheduler.test.ts`, `p37-blackboard-and-delegation.test.ts`, `p38-agent-teams-and-arena.test.ts`, `p39-agent-full-customization.test.ts`, `p40-agent-workflow-synergy.test.ts`, `p40-review-bugfixes.test.ts`, `dashboard-v3-phase4a-work-fleet.test.ts`
+  - Integration: `tests/integration/external-workers.test.ts`, `mcp-pool.test.ts`, `p16-v4-three-gate-workflow.test.ts`, `p20-fleet-and-bulk-bind.test.ts`, `p22-probing-and-pi-proxy.test.ts`, `p27-observability.test.ts`, `projects.test.ts`, `release-updater.test.ts`, `p17-hub-node-switcher-and-fleet.test.ts`, `web.test.ts`, `p25-cli-worker-circuit-breaker.test.ts`, `p24-workflow-fleet-sync-api.test.ts`, `p14-agent-ops-ui.test.ts`, `p18-dashboard-control-plane-v2.test.ts`
+  - Leave unrelated matches untouched: `tests/unit/deployment-profile.test.ts` (`/legacy SSH/SCP`), `tests/unit/role-skills.test.ts` (`legacy_role`).
+- Test files for this task: `tests/integration/p41-dashboard-v3.test.ts`, `tests/unit/dashboard-v3-retire-legacy.test.ts` (new, added to `SECURITY_TEST_FILES`)
 
 **Steps**:
-1. Write RED assertions in `p41-dashboard-v3.test.ts`:
-   - `/legacy` and `/legacy/` with `{ redirect: 'manual' }` return 302 and `location === '/'`, body contains no `openDashboardV3Link` or legacy HTML shell.
-   - `/` HTML contains `<div id="root">` and compiled `app-*.js` asset.
-   - `/favicon.svg` returns 200 `image/svg+xml` matching `<svg`.
-   - Second `KestrelDockWebServer` instance with `{ dashboardDistDir: path.join(dir, 'missing-vite-dist') } as WebServerOptions` (cast until option implemented): `GET /` and `GET /index.html` return 503 containing `Dashboard v3 assets not built. Run npm run build.`; `HEAD /` returns 503 with empty body; `/legacy` still returns 302 to `/` on that instance; `/v3` still 302 to `/`.
-2. Write new `tests/unit/dashboard-v3-retire-legacy.test.ts` with assertions:
-   - `fs.existsSync('dispatcher/web/ui.ts') === false` and `fs.existsSync('dispatcher/web/ui') === false`.
-   - `dispatcher/web/server.ts` source does not include `./ui.js` or `renderDashboardHtml`; `dispatcher/web/static-assets.ts` exports `KESTRELDOCK_FAVICON_SVG` containing `<svg`.
-   - `dispatcher/web/` non-test files never import `dispatcher/web/ui` (walk `dispatcher/**/*.ts`).
-3. Add `unit/dashboard-v3-retire-legacy.test.js` to `SECURITY_TEST_FILES` in `scripts/run-tests.mjs`. Run `npm run build`, then run `node --test dist/tests/integration/p41-dashboard-v3.test.js dist/tests/unit/dashboard-v3-retire-legacy.test.js` and confirm expected failures (302 vs 200, 503 vs 200, missing `ui.ts` still exists, `/legacy` strings still present).
-4. Implement GREEN:
-   - Copy `KESTRELDOCK_FAVICON_SVG` verbatim from `ui.ts` into `dispatcher/web/static-assets.ts` and export it.
-   - `server.ts`: import `KESTRELDOCK_FAVICON_SVG` from `./static-assets.js` and drop `./ui.js`; add `dashboardDistDir?: string` to `WebServerOptions` and store `private readonly dashboardDistDir?: string`; route `GET`/`HEAD` `/legacy` and `/legacy/` to `302` `Location: /` `Cache-Control: no-store` with empty body; when `resolveWebDistDir(this.dashboardDistDir)` is falsy for `/` or `/index.html`, write `503` HTML headers and `Dashboard v3 assets not built. Run npm run build.` message (empty body for `HEAD`).
-   - Confirm `grep -rn "web/ui" dispatcher` shows no remaining imports outside `ui*` itself, then `rm -rf dispatcher/web/ui.ts dispatcher/web/ui` and clean compiled stale `dist/dispatcher/web/ui*` (or `npm run clean && npm run build`).
-   - Remove `as WebServerOptions` cast if `dashboardDistDir` typed, run `npm run typecheck` and targeted tests GREEN.
+1. Write RED tests in `p41-dashboard-v3.test.ts` (already done and verified failing: `/legacy` 200 !== 302; `ui.ts` exists true !== false):
+   - `/legacy` and `/legacy/` `{ redirect: 'manual' }` → 302 `location: '/'`, body lacks `openDashboardV3Link`.
+   - `/` HTML has `<div id="root">` and lacks `openDashboardV3Link`.
+   - `/favicon.svg` 200 `image/svg+xml` starting `<svg`.
+   - Second server with `{ dashboardDistDir: missingPath } as WebServerOptions` → `GET /` and `GET /index.html` 503 matching `Dashboard v3 assets not built. Run npm run build.`; `HEAD /` 503 empty body; `/legacy` 302 `/`; `/v3` 302 `/`.
+   - New `dashboard-v3-retire-legacy.test.ts` asserts `ui.ts`/`ui/` absent, `server.ts` has no `./ui.js`/`renderDashboardHtml`, `static-assets.ts` exports `KESTRELDOCK_FAVICON_SVG`, and no `dispatcher/**/*.ts` imports legacy ui modules. Added `'unit/dashboard-v3-retire-legacy.test.js'` to `SECURITY_TEST_FILES`.
+2. Mechanical test decoupling (before building):
+   - For every listed test file, inspect usages around `render*` imports / `fetch(.../legacy)`. Remove `web/ui` imports and delete ONLY pure legacy HTML/JS string `test`/`it` blocks or legacy script VM helpers that are no longer referenced (remove unused helper functions/imports so `tsc` has zero unused locals if enabled — check tsconfig `noUnusedLocals`).
+   - For integration tests fetching `/legacy` to get `<script>` or markup but also running backend API assertions in the same `it`: replace legacy fetch with `GET /` asserting `<div id="root">` (or `/legacy` 302) and drop the inline-script regex/syntax blocks, keeping all HTTP API assertions and server assertions intact.
+   - In `dashboard-v3-phase4a-work-fleet.test.ts` replace `fs.readFileSync('dispatcher/web/ui/views/workflows.ts')` v2 parity assertion with v3-only assertion on `web/src` workflow API usage (and `ui/views` absent).
+   - Delete `tests/unit/web-ui-modularization.test.ts`; remove `'unit/web-ui-modularization.test.js'` from `scripts/run-tests.mjs` if present.
+3. Implement server GREEN (already scripted in implementation steps):
+   - Move `KESTRELDOCK_FAVICON_SVG` verbatim into `static-assets.ts` and export; `server.ts` imports `DASHBOARD_V3_CSP, KESTRELDOCK_FAVICON_SVG, resolveWebDistDir, serveDashboardV3Static` from `./static-assets.js`, drops `./ui.js`.
+   - `WebServerOptions.dashboardDistDir?: string` stored on instance; `/legacy` + `/legacy/` GET/HEAD → 302 `Location: /` empty body; missing Vite dist for `/` or `/index.html` → 503 HTML with `Dashboard v3 assets not built. Run npm run build.` (`Content-Security-Policy: DASHBOARD_V3_CSP`, empty body on HEAD); `/v3` redirect and `/v3/*` static unchanged.
+   - Delete `dispatcher/web/ui.ts` and `dispatcher/web/ui/`. Run `npm run clean && npm run build` and `npm run typecheck`.
+4. Run targeted verification: `node --test` on `p41-dashboard-v3`, `dashboard-v3-retire-legacy`, and every modified legacy-coupled test file (all must pass; record summary). Commit Task 1 changes + plan amendment.
 
-Expected: `p41-dashboard-v3` and `dashboard-v3-retire-legacy` pass. Commit: `refactor(web): retire legacy v2 HTML shell routes and files`.
+Expected: clean build succeeds without `ui*`, `dist/dispatcher/web/ui*` absent, targeted tests pass. Commit: `refactor(web): retire legacy v2 UI shell routes and decouple tests`.
 
 ### Task 2: Remove frontend `/legacy` links, Settings `projects` tab, unused legacy i18n, and legacy copy
 
@@ -57,26 +64,16 @@ Expected: `p41-dashboard-v3` and `dashboard-v3-retire-legacy` pass. Commit: `ref
 
 Expected: typecheck + retire-legacy unit test pass. Commit: `feat(web): remove all legacy links, settings projects tab, and legacy i18n`.
 
-### Task 3: Migrate and clean legacy-coupled tests (all test files referencing `web/ui` or fetching `/legacy`)
+### Task 3: Audit migrated test diffs for preserved domain coverage, security allowlist integrity, and full-suite gate
 
-**Files** (explicit inventory from grep):
-- Pure legacy UI test file to remove entirely: `tests/unit/web-ui-modularization.test.ts` (verify not in `SECURITY_TEST_FILES`; if listed remove entry).
-- 17 import/fs coupling files: `tests/unit/p0-review-hardening.test.ts`, `p28-role-first-and-fallback.test.ts`, `p29-layered-readiness.test.ts`, `p35-agent-scheduler.test.ts`, `p37-blackboard-and-delegation.test.ts`, `p38-agent-teams-and-arena.test.ts`, `p39-agent-full-customization.test.ts`, `p40-agent-workflow-synergy.test.ts`, `p40-review-bugfixes.test.ts`, `dashboard-v3-phase4a-work-fleet.test.ts`; `tests/integration/external-workers.test.ts`, `mcp-pool.test.ts`, `p16-v4-three-gate-workflow.test.ts`, `p20-fleet-and-bulk-bind.test.ts`, `p22-probing-and-pi-proxy.test.ts`, `p27-observability.test.ts`, `projects.test.ts`.
-- Integration tests fetching `/legacy`: `tests/integration/release-updater.test.ts`, `p17-hub-node-switcher-and-fleet.test.ts`, `web.test.ts`, `p25-cli-worker-circuit-breaker.test.ts`, `p24-workflow-fleet-sync-api.test.ts`, `p14-agent-ops-ui.test.ts`, `p18-dashboard-control-plane-v2.test.ts` (and `p41` already done in Task 1).
-- Leave unrelated matches untouched: `tests/unit/deployment-profile.test.ts` (`/legacy SSH\/SCP migration is disabled`), `tests/unit/role-skills.test.ts` (`legacy_role`).
-- Modify `scripts/run-tests.mjs` only if a removed test file is listed in `SECURITY_TEST_FILES` (all kept file names in `SECURITY_TEST_FILES` must remain present and passing).
+**Files**: tests migrated in Task 1, `scripts/run-tests.mjs` (`SECURITY_TEST_FILES`), `tests/unit/module-boundaries.test.ts` (verify no `web/ui` rules — already checked clean).
 
 **Steps**:
-1. Run `npm run clean && npm run build` (clean removes compiled deleted `ui` modules). Inspect each of the above files' actual usages (`grep -n -B 5 -A 25` around `render*` / `/legacy` / `ui/views`).
-2. For each file, edit minimally:
-   - Remove imports of `dispatcher/web/ui*` and remove `describe`/`it`/`test` cases that solely assert legacy HTML/script strings or evaluate legacy client scripts in fake DOM.
-   - Where a block mixes domain assertions with legacy string extraction (`fetch('/legacy')` then `.text()` regex), keep the server/API setup and replace HTML assertions with real v3 REST API assertions or `GET /` serving compiled v3 HTML (`<div id="root">`, `app-*.js` asset script tag, no legacy `openDashboardV3Link`).
-   - If legacy client JS test covered a pure rule also implemented in `web/src` v3 pure models (e.g. Role `mcp_tools` binding, workflow binding preflight, etc.), prefer testing the existing v3 pure model or backend API instead of duplicating helper code. If no equivalent exists and coverage is pure UI JS, delete only that UI test block (do not move 1300-line legacy strings into repo).
-   - In `dashboard-v3-phase4a-work-fleet.test.ts` replace the `fs.readFileSync('dispatcher/web/ui/views/workflows.ts')` v2-prefix parity check with a v3-only assertion that `web/src` workflow components reference expected workflow API endpoints and no legacy views file exists.
-   - Update `web-ui-modularization.test.ts` deletion (or rewrite it to assert v3 `web/src` module boundaries? Simpler per spec: legacy modular shell file deleted; v3 module boundaries covered by existing `module-boundaries.test.ts` and `dashboard-v3-retire-legacy.test.ts`).
-3. Run `npm run build` and `grep -rn "web/ui" tests/` (must be zero except none) and `grep -rn "/legacy" tests/` (only allowed in `p41`/`dashboard-v3-retire-legacy` redirect assertions, `deployment-profile` SSH error message, and docs comments). Run `node --test` on every modified test file (or full `npm test`) and ensure 0 failures.
+1. Review `git show --stat HEAD~1` and diffs of each migrated test file from Task 1: verify NO valuable backend domain/service/API assertions were deleted only because they sat near a legacy HTML assertion. If any domain check was dropped and lacks equivalent coverage elsewhere, restore it as a direct REST/core API test (RED: temporarily break target behavior mentally? Use genuine assertion against live server — run and verify pass on real backend). Also verify `web-ui-modularization.test.ts` removal is listed in ledger as intentional pure-legacy-shell removal.
+2. Verify `SECURITY_TEST_FILES` integrity: run `node -e` script asserting every entry in `SECURITY_TEST_FILES` maps to an existing file under `dist/tests/` after `npm run build`, and that `scripts/run-tests.mjs` no longer lists `web-ui-modularization`. Check `tests/unit/scripts/run-tests` (`scripts/run-tests.test.mjs`) passes (`node --test scripts/run-tests.test.mjs`).
+3. Run full `npm test` (on branch BEFORE Task 4 docs? Task 2 not merged yet if doing Task 3 after Task 2 — order Tasks 1 → 2 → 3 so frontend `/legacy` test expectations also pass in full suite). Expected: `npm test` all pass with expected skips. Run `npm run test:security` — all pass.
 
-Expected: all modified test files pass; `SECURITY_TEST_FILES` has no missing files. Commit: `test: migrate legacy UI test coupling to v3 and backend API assertions`.
+Expected: `npm test` and `npm run test:security` both exit 0. Commit any audit fixes: `test: verify legacy test migration coverage and security gate`.
 
 ### Task 4: Update user/dev docs for 6 v3 workbenches and close v3-replace-v2 roadmap
 

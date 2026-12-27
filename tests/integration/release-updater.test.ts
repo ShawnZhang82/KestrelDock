@@ -245,12 +245,15 @@ describe('GitHub Latest Release Checker & Dynamic Online-Node Manual Upgrade', (
       { mode: 0o600 },
     );
 
-    // 1. Dashboard HTML includes #releaseUpdateBadge and valid JS
-    const html = await (await fetch(`${baseUrl}/legacy`)).text();
-    assert.ok(html.includes('id="releaseUpdateBadge"'));
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch?.[1]);
-    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
+    // 1. Legacy /legacy redirects to / and root serves v3 shell
+    const legacyRes = await fetch(`${baseUrl}/legacy`, { redirect: 'manual' });
+    assert.equal(legacyRes.status, 302);
+    assert.equal(legacyRes.headers.get('location'), '/');
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const rootHtml = await htmlRes.text();
+    assert.ok(rootHtml.includes('<div id="root">'));
+    assert.ok(rootHtml.includes('/assets/app-'));
 
     // 2. GET /api/system/release/check detects v9.9.9 and filters evil asset URL
     const relRes = await fetch(`${baseUrl}/api/system/release/check?refresh=1`);
