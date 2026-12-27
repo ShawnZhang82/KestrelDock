@@ -594,7 +594,6 @@ export function App() {
               <span class={`dot ${sseConnected ? 'ok' : 'warn'}`} />
               <span class="tabular">{onlineNodesCount}/{nodes.length || 1} {t(lang, 'fleetReady')}</span>
             </button>
-            <a class="pill-btn" href="/legacy">{t(lang, 'legacyLink')}</a>
             {auth?.mode === 'remote' && (
               <button
                 id="dashboardSignOutBtn"
@@ -727,7 +726,6 @@ export function App() {
             <SettingsWorkbench
               lang={lang}
               mcpServers={mcpServers}
-              projects={projects}
               onRefresh={() => void refreshAll()}
               requestedTab={settingsTabRequest}
             />

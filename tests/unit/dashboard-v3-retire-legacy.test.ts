@@ -29,3 +29,25 @@ test('P4B legacy v2 UI modules are deleted and server has no legacy shell depend
     assert.ok(!src.includes('web/ui/') && !src.includes('web/ui.js') && !src.includes("from './ui.js'"), `${file} must not import legacy dashboard ui modules`);
   }
 });
+
+test('P4B v3 frontend has zero /legacy links, legacy i18n keys, and Settings only holds 3 tabs', () => {
+  const forbidden = ['/legacy', 'legacyLink', 'phasePreviewNote', 'openLegacyWorkbench'];
+  for (const file of walkFiles('web/src', /\.(ts|tsx)$/)) {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const token of forbidden) {
+      assert.ok(!src.includes(token), `${file} must not contain ${token}`);
+    }
+  }
+
+  const settingsSrc = fs.readFileSync('web/src/features/settings/SettingsWorkbench.tsx', 'utf8');
+  assert.ok(settingsSrc.includes("export type SettingsTab = 'models' | 'workers' | 'mcp';"), 'SettingsTab must only be models | workers | mcp');
+  assert.ok(!settingsSrc.includes("['projects',"), 'Settings must not render legacy projects tab entry');
+  assert.ok(!settingsSrc.includes('projects: ProjectSummary[]'), 'SettingsWorkbench props must not require legacy projects prop');
+
+  const i18nSrc = fs.readFileSync('web/src/lib/i18n.ts', 'utf8');
+  assert.ok(i18nSrc.includes("wbFleet: '节点与运维'"), 'zh wbFleet label must match spec 节点与运维');
+
+  const appSrc = fs.readFileSync('web/src/App.tsx', 'utf8');
+  const swTag = appSrc.slice(appSrc.indexOf('<SettingsWorkbench'), appSrc.indexOf('/>', appSrc.indexOf('<SettingsWorkbench')));
+  assert.ok(!swTag.includes('projects={projects}'), 'App must not pass legacy projects prop to SettingsWorkbench');
+});

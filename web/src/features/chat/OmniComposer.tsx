@@ -212,7 +212,7 @@ export function OmniComposer({
             <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{t(lang, 'selectTeamsArena')}</span>
             {teams.length < 2 ? (
               <span style={{ fontSize: '12px', color: 'var(--warn)' }}>
-                {lang === 'zh' ? '请先在旧版或智能体工作台创建至少 2 个团队' : 'Create at least 2 teams first'}
+                {lang === 'zh' ? '请先在「智能体与团队 → 团队」创建至少 2 个团队' : 'Create at least 2 teams first'}
               </span>
             ) : (
               teams.map((tm) => (
