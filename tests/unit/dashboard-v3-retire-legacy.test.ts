@@ -51,3 +51,20 @@ test('P4B v3 frontend has zero /legacy links, legacy i18n keys, and Settings onl
   const swTag = appSrc.slice(appSrc.indexOf('<SettingsWorkbench'), appSrc.indexOf('/>', appSrc.indexOf('<SettingsWorkbench')));
   assert.ok(!swTag.includes('projects={projects}'), 'App must not pass legacy projects prop to SettingsWorkbench');
 });
+
+test('P4B v3 renders without raw innerHTML and security allowlist has all compiled test files', () => {
+  for (const file of walkFiles('web/src', /\.(ts|tsx)$/)) {
+    const src = fs.readFileSync(file, 'utf8');
+    assert.ok(!src.includes('dangerouslySetInnerHTML'), `${file} must not use dangerouslySetInnerHTML`);
+    assert.ok(!/\.innerHTML\s*=/.test(src), `${file} must not assign innerHTML directly`);
+  }
+
+  const runnerSrc = fs.readFileSync('scripts/run-tests.mjs', 'utf8');
+  const block = runnerSrc.slice(runnerSrc.indexOf('export const SECURITY_TEST_FILES = Object.freeze(['), runnerSrc.indexOf(']);'));
+  assert.ok(!block.includes('web-ui-modularization'), 'security allowlist must not reference removed web-ui-modularization test');
+  const entries = [...block.matchAll(/'([^']+\.test\.js)'/g)].map((m) => m[1]!);
+  assert.ok(entries.includes('unit/dashboard-v3-retire-legacy.test.js'), 'retire-legacy test must be security-allowlisted');
+  for (const rel of entries) {
+    assert.ok(fs.existsSync(path.join('dist/tests', rel)), `Security allowlist compiled file missing: dist/tests/${rel}`);
+  }
+});
