@@ -344,6 +344,7 @@ export interface TaskSummary {
 
 export interface WorkflowCatalogSummary {
   workflowId: string;
+  versionsCount?: number;
   name?: string;
   activeVersion?: string | null;
   latestPublishedVersion?: string | null;

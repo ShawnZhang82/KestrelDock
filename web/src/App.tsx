@@ -11,6 +11,7 @@ import type { OmniSubmitPayload } from './features/chat/OmniComposer';
 import { FleetWorkbench } from './features/fleet/FleetWorkbench';
 import { SettingsWorkbench } from './features/settings/SettingsWorkbench';
 import { WorkflowsWorkbench } from './features/workflows/WorkflowsWorkbench';
+import { WorkflowRunDetailModal } from './features/workflows/WorkflowRunDetailModal';
 import {
   api,
   type AgentSummary,
@@ -56,6 +57,7 @@ export function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [fleetPopoverOpen, setFleetPopoverOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerPayload>(null);
+  const [activeWorkflowRunDetailId, setActiveWorkflowRunDetailId] = useState<string | null>(null);
 
   const [auth, setAuth] = useState<AuthSessionState | null>(null);
   const [authError, setAuthError] = useState('');
@@ -633,8 +635,10 @@ export function App() {
               runs={runs}
               teams={teams}
               roleGroups={roleGroups}
+              agents={agents}
               onInspectRun={(run) => setDrawer({ kind: 'workflow_run', run })}
               onPreviewArtifact={(artifact) => setDrawer({ kind: 'artifact', artifact })}
+              onOpenRunDetail={(runId) => { setDrawer(null); setActiveWorkflowRunDetailId(runId); }}
               onRefresh={() => void refreshAll()}
             />
           )}
@@ -693,9 +697,20 @@ export function App() {
             onNavigateDrawer={(next) => setDrawer(next)}
             onOpenFleet={() => setWorkbench('fleet')}
             onRefresh={() => void refreshAll()}
+            onOpenWorkflowRunDetail={(runId) => { setDrawer(null); setActiveWorkflowRunDetailId(runId); }}
           />
         </div>
       </div>
+
+      {activeWorkflowRunDetailId && (
+        <WorkflowRunDetailModal
+          runId={activeWorkflowRunDetailId}
+          zh={lang === 'zh'}
+          onClose={() => setActiveWorkflowRunDetailId(null)}
+          onChanged={() => void refreshAll()}
+          onPreviewArtifact={(art) => { setActiveWorkflowRunDetailId(null); setDrawer({ kind: 'artifact', artifact: art }); }}
+        />
+      )}
 
       <CommandPalette
         open={cmdOpen}

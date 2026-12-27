@@ -32,6 +32,7 @@ interface InspectorDrawerProps {
   onNavigateDrawer: (next: DrawerPayload) => void;
   onOpenFleet: () => void;
   onRefresh: () => void;
+  onOpenWorkflowRunDetail?: (runId: string) => void;
 }
 
 function ColoredDiff({ text }: { text: string }) {
@@ -58,6 +59,7 @@ export function InspectorDrawer({
   onNavigateDrawer,
   onOpenFleet,
   onRefresh,
+  onOpenWorkflowRunDetail,
 }: InspectorDrawerProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -315,6 +317,11 @@ export function InspectorDrawer({
                             >
                               ✕ {t(lang, 'reject')}
                             </button>
+                            {onOpenWorkflowRunDetail && (
+                              <button type="button" class="pill-btn" onClick={() => onOpenWorkflowRunDetail(item.runId)}>
+                                {lang === 'zh' ? '详情/控制台' : 'Run Console'}
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -431,6 +438,13 @@ export function InspectorDrawer({
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                 {payload.run.workflowId}@{resolveWorkflowPinnedVersion(payload.run)}
               </div>
+              {onOpenWorkflowRunDetail && (
+                <div style={{ marginTop: '8px' }}>
+                  <button type="button" class="pill-btn" onClick={() => onOpenWorkflowRunDetail(payload.run.runId)}>
+                    {lang === 'zh' ? '在运行控制台打开' : 'Open in Run Console'}
+                  </button>
+                </div>
+              )}
               {runArtifacts.length > 0 && (
                 <>
                   <div class="rail-section-title" style={{ padding: '4px 0 0' }}>{t(lang, 'deliverables')}</div>
