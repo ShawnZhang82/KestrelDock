@@ -13,7 +13,7 @@ KestrelDock (`kdk` / `kestreldock`) documentation is organized by audience so us
 | Document | Description |
 | --- | --- |
 | [Getting Started](./user/getting-started.md) ([中文](./user/getting-started.zh-CN.md)) | Install KestrelDock, verify local health, and connect your first MCP client. |
-| [Web Dashboard Guide](./user/dashboard-guide.md) ([中文](./user/dashboard-guide.zh-CN.md)) | Use the Control Plane UI: Command Center, Sessions, Agent Studio, Schedules, Workflow Studio, Node Ops, Models, Workers, and Release Updater. |
+| [Web Dashboard Guide](./user/dashboard-guide.md) ([中文](./user/dashboard-guide.zh-CN.md)) | Use the v3 Control Plane UI across its 6 workspaces: Conversation, Work & Tasks, Workflows, Agents & Teams, Models & Settings, and Nodes & Ops. |
 | [Models & External Workers](./user/models-and-workers.md) ([中文](./user/models-and-workers.zh-CN.md)) | Configure local/cloud multi-key model pools, external CLI/ACP agents, inference modes, and 3-tier `Node/Tool/Worker` readiness. |
 | [Roles & Workflows](./user/roles-and-workflows.md) ([中文](./user/roles-and-workflows.zh-CN.md)) | Use built-in domain roles, standardized shared skills (`roles/_skills/`), custom Agents, multi-agent teams, Writer approval, DAG workflows, `.kdkwf` bundles, and tool sync. |
 | [Multi-Node Federation](./user/multi-node-federation.md) ([中文](./user/multi-node-federation.zh-CN.md)) | Connect macOS, Linux, and Windows compute nodes over Tailscale/LAN. |
@@ -35,7 +35,7 @@ KestrelDock (`kdk` / `kestreldock`) documentation is organized by audience so us
 | [Workflow Platform, Approvals & Fleet Scheduling](./dev/workflow-platform-design.md) | P11.4/P15 DAG engine, 3-gate approvals & `team` stages, P21 `.kdkwf` bundles, P24 adaptive placement/tool sync, and `v0.11.0` hardware/wave spreading & low-spec VPS pacing. |
 | [Federation & Fleet Deployment](./dev/federation-and-deployment.md) | Star-topology federation, capability matching, P13.8/P26 `DeploymentCore`, `active-release.json` Watchdog, and signed Hub release cache. |
 | [Sandboxes & Cross-Platform Providers](./dev/sandboxes-and-platforms.md) | macOS Seatbelt, Linux unprivileged `bwrap` + inference broker, Windows `windows_restricted` Job Objects, Docker fail-closed, and path hardening. |
-| [Observability, Assets, Lifecycle & Web UI](./dev/observability-assets-and-lifecycle.md) | Tracing, metrics, incidents, guarded ops runbooks, Run Data Assets, retention/backup, and modular Dashboard v2 (REST routers + Command Center + 17 views). |
+| [Observability, Assets, Lifecycle & Web UI](./dev/observability-assets-and-lifecycle.md) | Tracing, metrics, incidents, guarded ops runbooks, Run Data Assets, retention/backup, and Dashboard v3 static serving + modular REST routers (`web/src` Preact frontend). |
 | [Prompt Engineering Guidelines](./dev/prompt-engineering-guidelines.md) | Design rules for `roles/*/SOUL.md`, shared skills, and custom Agent prompts (Chinese). |
 | [Development & Release Guide](./dev/development.md) ([中文](./dev/development.zh-CN.md)) | Local build, test suites, 128-file security gates, and maintainer release flow. |
 | [Unified Development Roadmap](./dev/roadmap.md) | Complete milestone history (P0–P40) and remaining open-work inventory. |
@@ -67,7 +67,7 @@ KestrelDock（`kdk` / `kestreldock`）文档按**受众与用途**分为四层�
 | 文档 | 说明 |
 | --- | --- |
 | [快速开始](./user/getting-started.zh-CN.md)（[EN](./user/getting-started.md)） | 安装 CLI、首次运行体检、接入本地 MCP 客户端。 |
-| [Web Dashboard 使用指南](./user/dashboard-guide.zh-CN.md)（[EN](./user/dashboard-guide.md)） | 控制平面界面全览：指挥中心、会话中心、全栈 Agent 工作室、定时任务、工作流工作室、节点巡检、模型与 Worker 配置、在线升级。 |
+| [Web Dashboard 使用指南](./user/dashboard-guide.zh-CN.md)（[EN](./user/dashboard-guide.md)） | v3 控制平面全览：对话、任务与工作、工作流、智能体与团队、模型与设置、节点与运维六大工作区及分页/选项卡交互。 |
 | [模型后端与外部 Worker 指南](./user/models-and-workers.zh-CN.md)（[EN](./user/models-and-workers.md)） | 配置本地/云端多 Key 模型池、挂载外部 CLI/ACP 工具、推理模式选择与三层健康（`Node/Tool/Worker Ready`）。 |
 | [角色与工作流实战手册](./user/roles-and-workflows.zh-CN.md)（[EN](./user/roles-and-workflows.md)） | 7 组 18 个内置角色、共享技能库（`roles/_skills/`）、自定义 Agent、多 Agent 协作、Writer 审批流、DAG 编排与 `.kdkwf` 分享。 |
 | [多节点联邦部署](./user/multi-node-federation.zh-CN.md)（[EN](./user/multi-node-federation.md)） | 跨 macOS / Linux / Windows 节点组网、注册、路由与安全边界。 |
@@ -89,7 +89,7 @@ KestrelDock（`kdk` / `kestreldock`）文档按**受众与用途**分为四层�
 | [工作流平台、审批门禁与弹性调度](./dev/workflow-platform-design.md) | P11.4/P15 工作流引擎、三门禁审批与 `team` 阶段、P21 `.kdkwf`、P24 工具协同及 `v0.11.0` 硬件波次调度/低配 VPS 并发节流。 |
 | [节点联邦与集群托管升级设计](./dev/federation-and-deployment.md) | 星型联邦鉴权、能力匹配、P13.8/P26 `DeploymentCore`、`active-release.json` Watchdog 与签名 Hub 缓存分发。 |
 | [跨平台沙箱与 OS 抽象设计](./dev/sandboxes-and-platforms.md) | macOS Seatbelt、Linux 非特权 `bwrap` + 推理代理、Windows Job Object、Docker fail-closed 与路径/软链防逃逸。 |
-| [可观测性、数据资产、生命周期与 Web UI](./dev/observability-assets-and-lifecycle.md) | 链路追踪、统一指标、事件告警与受控运维、数据资产、保留隔离/备份与模块化 Dashboard（10 路由 + 17 视图 + 指挥中心）。 |
+| [可观测性、数据资产、生命周期与 Web UI](./dev/observability-assets-and-lifecycle.md) | 链路追踪、统一指标、事件告警与受控运维、数据资产、保留隔离/备份与 Dashboard v3 静态服务（10 个 REST 路由模块 + `web/src` Preact 工作台前端）。 |
 | [提示词编写规范与 SOUL.md 指南](./dev/prompt-engineering-guidelines.md) | Google 2026 提示词工程原则在 KestrelDock 内置 Role 与自定义 Agent 中的落地规范。 |
 | [本地开发与发布指南](./dev/development.zh-CN.md)（[EN](./dev/development.md)） | 开发构建、全量与 128 项安全回归门禁、`ship` / `release` 发版流程。 |
 | [统一研发路线图](./dev/roadmap.md) | 完整阶段演进记录（P0–P40）与待开发项清单。 |

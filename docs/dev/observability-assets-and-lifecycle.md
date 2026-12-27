@@ -39,21 +39,16 @@
 | `dispatcher/core/runtime-hygiene.ts` | 运行态卫生巡检（孤儿锁、陈旧临时文件、失效缓存自清理） |
 | `dispatcher/core/backup-manager.ts` | 配置、状态库与角色资产的本地快照备份与一致性恢复 |
 
-### 1.3 模块化 Web Dashboard（`dispatcher/web/` — 36 文件）
+### 1.3 Web Dashboard 服务端与 v3 静态前端（`dispatcher/web/` — 15 文件 + `web/src/`）
 
-- **HTTP 服务、鉴权、SSE 与外壳（5 文件）**：
-  - `dispatcher/web/server.ts`（`KestrelDockWebServer` 主入口与路由分发）
-  - `dispatcher/web/auth.ts`（Bearer 鉴权、平台管理员 ACL 与多租户范围校验）
-  - `dispatcher/web/http.ts`（统一 JSON/流式响应、路径安全解码与错误映射）
-  - `dispatcher/web/sse.ts`（实时事件推送 SSE 通道）
-  - `dispatcher/web/ui.ts`（Dashboard 双语壳层、导航装配与节点切换器）
+- **HTTP 服务、鉴权、SSE 与静态资产托管（5 文件）**：
+  - `dispatcher/web/server.ts`（`KestrelDockWebServer` 主入口：托管 `dist/web/` 静态产物、严格 CSP 与防穿越校验；缺 Vite 产物时 `/` 返回 503 提示构建；`/legacy` 仅 302 重定向到 `/`）
+  - `dispatcher/web/static-assets.ts`（静态文件安全解析、MIME/CSP/缓存头与 `KESTRELDOCK_FAVICON_SVG`）
+  - `dispatcher/web/auth.ts`（Bearer 鉴权、平台管理员 ACL 与多租户范围校验）、`dispatcher/web/http.ts`（JSON/流式响应与错误映射）、`dispatcher/web/sse.ts`（SSE 实时通道）
 - **模块化 REST 路由（`dispatcher/web/routes/` — 10 文件）**：
-  - `agents.ts`（Agent CRUD / 版本 / 记忆 / 对话线程）、`gateway-projects-sessions.ts`（会话/项目/网关与安全删除）、`nodes.ts`（联邦节点、熔断复位与能力匹配）、`observability.ts`（事件/事故/指标/日志/存储）、`roles-workers.ts`（角色、共享技能、模型后端与外部 Worker）、`schedules.ts`（常驻 Agent 定时任务）、`system-fleet.ts`（系统状态、Hub 托管升级与集群同步）、`tasks-traces.ts`（任务流、追踪与 Writer 补丁审批）、`teams.ts`（多 Agent 团队协作/竞争与黑板）、`workflows.ts`（工作流编排、运行、三门禁审批、`.kdkwf` 导入导出与工具同步）
-- **前端公共基础设施（`dispatcher/web/ui/` — 4 文件）**：
-  - `shared-client.ts`（统一 `kdkFetch` 鉴权客户端与 DOM 工具）、`i18n.ts`（中英双语词典）、`base-styles.ts`、`styles.ts`
-- **双语业务视图模块（`dispatcher/web/ui/views/` — 17 文件）**：
-  - 核心工作区：`command-center.ts`（指挥中心：对话式任务/内联工作流审批/团队协同竞争）、`sessions.ts`、`agent-studio.ts`、`workflows.ts`、`node-ops.ts`
-  - 细粒度管理子视图：`agents.ts`、`roles.ts`、`schedules.ts`、`tasks.ts`、`projects.ts`、`nodes.ts`、`backends.ts`、`workers.ts`、`mcp.ts`、`metrics.ts`、`incidents.ts`、`storage.ts`
+  - `agents.ts`、`gateway-projects-sessions.ts`、`nodes.ts`、`observability.ts`、`roles-workers.ts`、`schedules.ts`、`system-fleet.ts`、`tasks-traces.ts`、`teams.ts`、`workflows.ts`
+- **v3 前端源码（`web/src/`）**：
+  - `App.tsx`（六大工作区壳层、路由导航、Hub 上下文横幅、SSE 状态流）；`features/{chat,work,workflows,agents,settings,fleet}/`（各工作台原生 Preact 组件）；`components/PaginationBar.tsx`（共享分页 Hook/组件）；`lib/api.ts`（REST 客户端）与 `lib/pagination.ts`（纯分页模型）。旧 `dispatcher/web/ui*` 已删除。
 
 ---
 
@@ -98,4 +93,4 @@ flowchart LR
 | 磁盘占用持续升高未触发自动清理 | `dispatcher/core/lifecycle-manager.ts`, `lifecycle-policy.ts`, `storage-snapshot.ts` | 检查当前 `DiskPressureLevel` 阈值与保留豁免规则是否覆盖了全部目录 |
 | `kdk doctor` 某项报告与 Dashboard 显示不一致 | `dispatcher/core/diagnostics.ts`, `worker-health.ts`, `dispatcher/web/server.ts` | 检查是否为探活缓存 TTL 尚未过期，或前端未拉取最新 `/api/...` 状态快照 |
 | 导出 `.kdkwf` 在 Web 端被拒绝（`Bundle export blocked by security sanitizer`） | `dispatcher/web/server.ts`, `dispatcher/pro/workflow-bundle.ts`, `secret-hygiene.ts` | 工作流或自定义工具中包含疑似硬编码凭据或不安全路径，先按脱敏提示清理 |
-| Dashboard 左侧/某视图按钮无响应或渲染异常 | `dispatcher/web/ui/views/*.ts`, `ui/shared-client.ts` | 核对对应视图脚本调用的 API 路由与 `server.ts` 响应 JSON 字段是否同步 |
+| Dashboard 左侧/某视图按钮无响应或渲染异常 | `web/src/features/<workbench>/`, `web/src/lib/api.ts`, `dispatcher/web/routes/*.ts` | 核对 Preact 面板调用的 `api.ts` 方法与后端 REST 路由响应字段是否同步（先用浏览器 DevTools/Network 检查失败请求） |

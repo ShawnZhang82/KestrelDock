@@ -1,12 +1,17 @@
-# Web Dashboard Control Plane Guide
+# Web Dashboard Guide (v3 Control Plane)
 
 [English](./dashboard-guide.md) | [简体中文](./dashboard-guide.zh-CN.md) · [← Documentation Index](../README.md)
 
-The KestrelDock Web Dashboard is a zero-bundler bilingual control plane for managing sessions, roles, agents, workflows, model pools, external workers, federated nodes, and fleet upgrades.
+The KestrelDock Web Dashboard is a bilingual control plane built at compile time with **Vite + Preact + TypeScript** into pure static assets (`dist/web/`). Nodes serve static files and REST APIs directly, with **zero runtime frontend build tooling**.
+
+Legacy v2 has been fully retired: `dispatcher/web/ui*` source files have been removed and `/` serves only v3. `/legacy` (and `/legacy/`) returns `302 Location: /` solely for old bookmarks and never renders legacy HTML. If `dist/web/index.html` is missing (for example after a fresh source checkout before building), `/` returns `503` instructing `npm run build` (run `npm run build` in a source checkout). `/v3` and `/v3/` also redirect `302` to `/`.
 
 ## 1. Launch and Access
 
 ```bash
+# In a source checkout, build backend and static web bundle first
+npm run build
+
 # Default local loopback (recommended for personal use)
 kdk web
 
@@ -14,63 +19,72 @@ kdk web
 kdk web --port 8787
 ```
 
-Open `http://127.0.0.1:8787` in your browser. Use the language toggle in the top bar to switch between **English** and **简体中文** at any time.
+Open `http://127.0.0.1:8787` in a browser. Language (`中` / `EN`) and theme (`System` / `Light` / `Dark`) switches sit at the bottom of the left rail.
 
-> **Security note:** Keep `kdk web` bound to `127.0.0.1` and access remote Hubs over SSH port forwarding (`ssh -L 8787:127.0.0.1:8787 user@hub`) or an authenticated tunnel. When remote access (`allowRemote=true`) is enabled, `/api/*` endpoints enforce Bearer authentication and platform-operator ACLs.
+> **Security:** Keep `kdk web` bound to `127.0.0.1` and reach remote Hubs via SSH port forwarding (`ssh -L 8787:127.0.0.1:8787 user@hub`) or a controlled tunnel. With `allowRemote=true`, all `/api/*` requests enforce Bearer authentication and platform-admin ACLs. Static pages are served with a strict CSP (`script-src 'self'`) and `nosniff`.
 
-## 2. Top Bar & Hub Node Switcher
+## 2. Navigation and Common UI Conventions
 
-- **Hub Node Switcher**: Switch between **Fleet Overview** and any registered federated node (`kdk-hub`, Linux VPS nodes, Windows nodes, macOS nodes) to inspect live health, capabilities, metrics, and logs. Changing the selected node is strictly a view context — it never changes authorization or permissions.
-- **Release Update Badge**: Automatically shows an indicator when a newer GitHub Release is available.
+- **Left rail**: Top actions include **New chat**, **Action Inbox** (unified approval badge), and chat threads. Under **Workbenches** are five workbench buttons — **Work & Tasks**, **Workflows**, **Agents & Teams**, **Nodes & Ops (`节点与运维` / `Fleet Ops`)**, **Models & Settings** — plus Conversation at the top for **six top-level workspaces**.
+- **Top bar**: Current workspace title, global search / jump (`⌘K` command palette), and the fleet health popover on the right. There are no links to legacy v2 anywhere.
+- **Lists and pagination**:
+  - Detail tables and card lists share a pagination bar (total count, visible range, current/total pages, First/Prev/Next/Last, page sizes `10 / 20 / 50 / 100`, **default 10 per page**). Changing filters or search resets to page 1.
+  - **Workflow catalog** and **Projects** use **tab switching**: each workflow/project is a selectable tab and the selected item's detail renders directly below (no sidebar list and no project pagination bar).
+- **Hub node context linkage**: Choosing a specific node in **Nodes & Ops → Nodes & Gateway → Hub Node Context Switcher** shows a global context banner and auto-filters **Sessions** and **Agents & Teams → Ops & Quality → Agent Runs** by that `node_id` (clearable from the banner).
 
-## 3. Navigation Domains
+## 3. Six Workspaces in Detail
 
-### Command Center (`Command Center`)
-- Interactive workspace for conversing directly with persistent Agents over multi-turn chat threads (with tenant-isolated history and automatic memory consolidation).
-- Launch and compare **Multi-Agent Teams** (`sequential`, `parallel`, `debate`) or **Compete** head-to-head team runs against the same goal, sharing structured state through the cross-node **Blackboard**.
-- When an Agent invokes an allowlisted published workflow (`invoke_workflow`), inspect status and **Approve / Reject** human-in-the-loop gates inline inside the chat timeline.
+### 3.1 Conversation (default home)
+- Multi-turn threads with tenant isolation and memory consolidation, rename, search, and cleanup.
+- `Omni-Composer` supports daily assistants or teams, Single Agent / Team / Compete Arena / Workflow modes, and the `allow_runtime_delegation` toggle.
+- Inline stream cards: workflow stage steppers, 3-gate approval cards, Writer patch Diff cards, and arena result cards; deliverable chips open the right preview drawer (Markdown, code diff, images, native MP4 playback, downloads).
+- Built-in `builtin` subagents never appear as daily chat targets; `general-assistant` is the default general assistant.
 
-### Sessions (`Session Hub`)
-- Groups work into **Pinned**, **Daily Sessions**, **Project Sessions**, and **Archived**.
-- Click any session to inspect its conversational timeline, task run status, fulfillment badges (`complete`, `partial`, `context_only`), and generated artifacts.
-- Use **Continue in Session** to dispatch follow-up tasks with session context, or **Promote to Project** to convert a daily session into a dedicated workspace project under `~/.kestreldock/projects/`.
-- **Delete & Clean Files** removes the session and quarantines its run files, artifacts, output mirrors, logs, and transcripts while retaining detached task/event records. **Permanently Delete** also removes session-owned database records; those records cannot be restored.
-- Both deletion modes preview task/file/byte counts, reject active or pending-approval work, and preserve project sources and workflow-referenced artifacts. Files enter the existing Lifecycle quarantine and can be restored until the configured purge expiry. Sessions pinned to another node reject file cleanup rather than claiming remote deletion.
+### 3.2 Work & Tasks (`任务与工作`)
+Three tabs: `Tasks` | `Sessions` | `Projects` (中文 `任务监控 | 会话管理 | 项目`).
 
-### Roles & Agents (`Agent Studio` & `Schedules`)
-- **Role-First Workspace**: Browse all 7 built-in domain groups (18 roles), standardized shared skills (`roles/_skills/`), and user-defined roles in `~/.kestreldock/roles/`, inspecting permission tier, sandbox profile, `data_policy`, and bound worker allowlists.
-- **Full-Stack Custom Agents**: Create or promote any role into a versioned custom Agent with dedicated **Soul** instructions, extra skills, **Agent-level MCP bindings** (with per-tool call budgets), **persistent memory** (`episodic`/`semantic`/`procedural` viewer & editor), and **allowlisted workflows** (`allowed_workflows`).
-- **Resident Schedules (`Schedules`)**: Configure recurring cron, interval, or one-shot resident Agent jobs with execution history and on-demand manual triggers.
-- **Governance Panel** *(collapsible)*: Manage Agent SemVer releases (`register`, `activate`, `rollback`, `deprecate`), configure staged rollout cohorts, and test routing decisions with the interactive **Route Simulator**.
+- **Tasks**: Compact table (10 rows/page default) with role, status, node, time-window filters, keyword search, manual or 5s auto-refresh, collapsible queue fairness and worker scaling cards, and Quick Dispatch modal. Clicking a row opens a 5-tab detail modal (Overview & Result, Diff & Approval with note/review/cancel/approve/reject, Events with SSE stream, Worker Log snapshot + live stream, Artifacts preview/download).
+- **Sessions**: Node scope (current/all/specific), mode filters (`active`/`pinned`/`session`/`project`/`archived`), debounced search, manual session creation, and paginated table (default 10). Session detail modal provides turn timeline, inline rename, pin, archive, promote to project, follow-up dispatch, and **two-mode safe deletion** (`cleanup` default file quarantine preserving audit rows, or `all` requiring preview with no blockers and full-title confirmation).
+- **Projects**: **Project tabs** above (with search and show/hide archived toggle), and an inline detail panel below for the selected project: edit/save title & description, archive/unarchive, dispatch task in project, Outputs list, `PROJECT.md` context, remove/unbind (keep files), and `delete files` for local managed projects. Create (`create` with optional `git_init`) and Attach (`attach`) flows are built in.
 
-### Workflows (`Workflow Studio`)
-- Browse built-in templates and published workflows, or visually author/edit multi-stage DAGs including `agent`, `worker_tool`, `team` (native multi-agent collaboration), `quality_gate`, and `approval` nodes.
-- Inspect the auto-laid-out **SVG DAG** graph, validate stage contracts in real time, and manage `draft → publish → rollback` versions.
-- **Fleet Readiness & Tool Sync**: View per-node dependency diffs (`binary.*`, `tool.custom.*`, `font.cjk`, worker readiness), sync Hub custom tools to nodes (`sync-tools`), or pull node-developed tools back to Hub (`pull-tool`).
-- **Share & Import (`.kdkwf`)**: Export secret-scanned portable bundles or import external bundles through the 3-step quarantine review wizard (code inspection → egress review → capability preflight).
-- **Run Console & 3-Gate Approvals**: Submit parameterized runs (with automatic hardware/wave-aware placement and low-spec VPS concurrency pacing), track per-stage worker/fulfillment badges, inspect artifact lineage, and review rich `approvalContext` payloads to approve, reject, trigger `redo_stages`, or apply `input_overrides`.
+### 3.3 Workflows (`工作流`)
+Four tabs: Catalog & Studio, Runs & Approvals, Templates & Import/Export, Fleet & Tools.
 
-### Nodes & Upgrades (`Node Ops`)
-1. **Health & Circuits**: View every node's online status, version drift, circuit breaker state, and **3-Tier Readiness Badges**:
-   - **Node**: `Ready` / `Degraded` / `Offline`
-   - **Tool**: `Verified` / `Degraded` / `Busy` / `Unavailable` / `Untested`
-   - **Worker**: `Verified` / `Unverified` / `Degraded` / `Unavailable` / `Not Required`
-   - Reset tripped circuit breakers with one click (**Reset Circuit & Re-probe**).
-2. **Release Upgrade**: Check latest GitHub Release, preview the per-node rollout plan (`federation_agent` vs protected dev nodes), and execute confirmed canary/fleet upgrades.
-3. **Sync Plan & Capabilities**: Preview fleet sync plans, inspect `NodeCapabilitySnapshotV1` probes, and run the interactive **Capability Matcher** against your fleet.
+- **Catalog & Studio**: Search + state filter narrows a **workflow tab grid** (switch workflows by tabs, no list pagination). Below are the workflow header (Edit in Studio, Delete Workflow guarded by active/non-terminal/subworkflow rules), paginated version history (default 10/page: draft validate/publish, published rollback/deprecate/archive/export sanitized Bundle, version delete, `allow_breaking` and sanitize toggles), and collapsed catalog audit events.
+- **Studio**: Full visual editor (stage list, SVG DAG, property inspector for all node kinds including subagent/role bindings, JSON mode, draft save/validate/publish).
+- **Runs & Approvals**: Parameterized run launcher (form or JSON inputs, published/draft version selection), filtered runs list (paginated default 10), and detail modal with stages/nodes, events, artifacts & lineage, Resume/Cancel, and full approval form (`note`, `decisions`, `input_overrides`, `redo_stages`).
+- **Templates & Import/Export**: Template cards (paginated default 10, load into Studio), JSON import/export, and the 3-step `.kdkwf` Bundle import wizard (`install_tools`, conflict policy, egress/dependency preflight).
+- **Fleet & Tools**: Fleet Readiness tables (paginated default 10), `sync-tools` dry-run/apply, and pulling node custom tools back to Hub.
 
-### Models & Workers
-- **Models & API Keys**: Configure `~/.kestreldock/backends.yaml` (`0600`), add multi-key pools (NVIDIA NIM, Groq, OpenAI-compatible, oMLX, vLLM, Ollama), toggle individual models on/off, configure fallback chains, and trigger on-demand inference verification probes.
-- **External Workers**: Register and configure external CLI/ACP agents (Claude Code, Codex, Kimi, Hermes, Gemini CLI), choose inference modes (`kdk_backend`, `local_backend`, `self_managed_cloud`), view L1/L2/ACP auth status & cooldown timers, and run on-demand **L3 Live Smoke Tests**.
+### 3.4 Agents & Teams (`智能体与团队`)
+Layering: **Daily Assistants → Subagents (internal executors) → Role Blueprints**, plus Teams, Schedules, and Ops & Quality. Main card lists paginate at 10 per page by default (Role blueprints paginate per group).
 
-### Tasks, Approvals & Operations
-- **Tasks & Writer Approvals**: Inspect diffs (`patch.diff`) from isolated worktree Writer runs and click **Approve** or **Reject**.
-- **Operations & Incidents**: View deduplicated operational incidents, structured logs, metrics, and guarded remediation proposals.
+- **Daily Agents**: Pinned system `general-assistant` plus custom assistant cards. Configure Soul, Skills (with preview), tri-state MCP binding, memory namespace & `MemoryPanel`, `data_policy`, `owner`, `compatibility`. The Version Governance internal tab handles registration (locked owner, no auto-activation), activate/rollback/deprecate with 3–512 char reason, percentage/allowlist rollouts, and paginated audit events.
+- **Subagents**: Role-derived and custom subagent cards with configure/remove/delete and restore of tombstoned built-ins; subagents cannot be chatted with directly.
+- **Role Blueprints**: Grouped cards (paginated per group, default 10) with Group/Role CRUD, enable/disable, tombstone restore, SOUL, adapter, sandbox/permission tier, concurrency/priority, worker bindings, Skill preview, exact MCP tool subset whitelist editing (never widened to `*`), capability-binding jump to highlighted Settings slots, spawn subagent, and template-to-assistant.
+- **Teams**: Team CRUD (coordination mode, agent/role members, lead, shared instructions, labels), run single-team tasks, and Compete Arena (judge model, rubric, parallel teams, Arena detail modal with human winner pick) plus paginated team runs (default 10).
+- **Schedules**: Agent/workflow targets, cron/interval/event triggers, timezone, overlap/misfire policies, daily/token/circuit limits, preflight tools, memory namespace, cron presets/validation, run-now, reset circuit, pause/enable, delete, run history, and memory viewer.
+- **Ops & Quality**: Four sub-tabs — `Agent Runs` (filters, paginated table, rich detail modal), `Catalog` (`verify=true`, search, capability profile modal, links to Runs and Quality), `Quality Report` (paginated cohort table), and `Route Simulator` (real `task_class`/`required_tools` schema, paginated candidate results).
 
-## Related Guides
+### 3.5 Models & Settings (`模型与设置`)
+Exactly three tabs: **Models** | **Workers** | **MCP** (`模型池` | `外部 Worker` | `MCP`). The old Settings `projects` tab is removed: projects live in **Work & Tasks → Projects**, and Gateway tokens/pairing/OAuth clients live in **Nodes & Ops → Nodes & Gateway**. Card lists and model catalog rows paginate at 10 per page by default.
+
+- **Models**: 7 backend presets plus custom local/OpenAI-compatible backends; full editor modal (masked password placeholders never prefilled, blank keeps existing secret, multi-key pool rotation, `api_key_env`/`is_local` roundtrip), test connection, profile override reset, model catalog merge/filter/toggle/probe/quick slot bind, and full capability bindings + `allow_cloud_for_builtin_roles`.
+- **Workers**: Full CLI/ACP CRUD and presets, `inference_mode` invariants (`kdk_backend`/`local_backend`/`self_managed_cloud`), `env` and `auth_check` roundtrip, enable toggle, separate L1/L2 check and L3 live smoke test, and bulk group/role bind/unbind.
+- **MCP**: Full server CRUD with presets, `stdio`/`streamable_http` settings, `cwd`/`env`/`headers`, `network_policy`, concurrency/timeout/`idle_ttl` bounds, enable toggle, test & tool discovery, and expandable `cached_tools` viewer.
+
+### 3.6 Nodes & Ops (`节点与运维`)
+Four tabs: Nodes & Gateway, Upgrade & Sync, Incidents, Metrics & Storage.
+
+- **Nodes & Gateway**: Three-tier health matrix (Node/Tool/Worker badges, hardware, slot utilization, probe and circuit reset, paginated 10), remote node registration list (paginated 10, `?refresh=1`, CRUD, blank-token omission, enable/disable), Hub node context switcher, Gateway summary, tokenless `kdk serve` command copy, pairing codes, ack-gated token rotation, and OAuth clients (paginated 10, one-time `client_secret` display on create, revoke).
+- **Upgrade & Sync**: Upgrade wizard (`scope`, `target_tag`, `force`, multi-node targets, hub restart, continue-on-failure), Dry-Run node plan table (paginated 10), explicit ack-gated real upgrade (`confirm:true` only after checkbox, 202 job polling survives tab switches), per-node results (paginated 10), release check & notes, Fleet Verify, Sync Plan, capability snapshots, and Placement Matcher (real `requirement_set` schema, paginated candidates).
+- **Incidents**: Real open-incident summary, read-only incident center with filters, table paginated at 10 per page plus cursor-based Load More for older pages, detail modal with `evidence[]`, and Hygiene report card.
+- **Metrics & Storage**: Local/Federated scope, metric-name filter, SVG sparklines, sample table paginated at 10, history and scaling recommendation loaders; storage pressure overview, capacity alert evaluation, per-node capacity cards, cleanup dry-run candidates (paginated), 7d/30d growth & custom horizon/forecast queries, snapshot capture, asset summary/query/integrity verify/duplicate audit.
+
+## 4. Related Guides
 
 - [Getting Started](./getting-started.md)
-- [Models & External Workers](./models-and-workers.md)
-- [Roles & Workflows](./roles-and-workflows.md)
-- [Upgrade & Release Management](./upgrade-management.md)
+- [Models and External Workers](./models-and-workers.md)
+- [Roles and Workflows](./roles-and-workflows.md)
+- [Upgrade Management](./upgrade-management.md)
 - [Troubleshooting](./troubleshooting.md)
