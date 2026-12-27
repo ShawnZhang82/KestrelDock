@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type {
   AgentSummary,
   McpServerSummary,
@@ -28,6 +28,8 @@ interface AgentsWorkbenchProps {
   onChatWithAgent: (agentId: string) => void;
   onRefresh: () => void;
   onOpenCapabilityBinding?: (capability: string) => void;
+  externalNodeId?: string | null;
+  nodeContextNonce?: number;
 }
 
 type AgentsSubTab = 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules' | 'ops';
@@ -44,9 +46,14 @@ export function AgentsWorkbench({
   onChatWithAgent,
   onRefresh,
   onOpenCapabilityBinding,
+  externalNodeId = null,
+  nodeContextNonce = 0,
 }: AgentsWorkbenchProps) {
   const zh = lang === 'zh';
   const [subTab, setSubTab] = useState<AgentsSubTab>('assistants');
+  useEffect(() => {
+    if (externalNodeId && nodeContextNonce) setSubTab('ops');
+  }, [nodeContextNonce]);
   const [subPrefill, setSubPrefill] = useState<{ roleId?: string; nonce: number }>({ nonce: 0 });
   const [asstTemplate, setAsstTemplate] = useState<{ roleId?: string; nonce: number }>({ nonce: 0 });
 
@@ -139,7 +146,7 @@ export function AgentsWorkbench({
         <SchedulesPanel zh={zh} agents={agents} workflows={workflows} schedules={schedules} onRefresh={onRefresh} />
       )}
       {subTab === 'ops' && (
-        <AgentOpsPanel lang={lang} roleGroups={roleGroups} />
+        <AgentOpsPanel lang={lang} roleGroups={roleGroups} externalNodeId={externalNodeId} nodeContextNonce={nodeContextNonce} />
       )}
     </div>
   );

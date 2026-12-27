@@ -56,6 +56,7 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [workbench, setWorkbench] = useState<WorkbenchId>('chat');
+  const [hubContextNode, setHubContextNode] = useState<{ nodeId: string | null; nonce: number }>({ nodeId: null, nonce: 0 });
   const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: SettingsTab; nonce: number; highlightCapability?: string } | undefined>(undefined);
   const [activeTeamRunId, setActiveTeamRunId] = useState<string | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -690,11 +691,24 @@ export function App() {
                 setSettingsTabRequest((prev) => ({ tab: 'models', nonce: (prev?.nonce ?? 0) + 1, highlightCapability: capability }));
                 setWorkbench('settings');
               }}
+              externalNodeId={hubContextNode.nodeId}
+              nodeContextNonce={hubContextNode.nonce}
             />
           )}
 
+          {hubContextNode.nodeId && (
+            <div class="status-chip accent" data-hub-context-banner style={{ marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <span>节点上下文过滤已激活：{hubContextNode.nodeId === 'all' ? '全部节点' : hubContextNode.nodeId}（会话管理与 Agent Runs 自动按此过滤）</span>
+              <span style={{ display: 'flex', gap: '6px' }}>
+                <button type="button" class="pill-btn" onClick={() => setWorkbench('work')}>去会话管理</button>
+                <button type="button" class="pill-btn" onClick={() => setWorkbench('agents')}>去 Agent Runs</button>
+                <button type="button" class="pill-btn" data-clear-hub-context onClick={() => setHubContextNode({ nodeId: null, nonce: Date.now() })}>清除过滤</button>
+              </span>
+            </div>
+          )}
+
           {workbench === 'work' && (
-            <WorkWorkbench lang={lang} />
+            <WorkWorkbench lang={lang} externalNodeId={hubContextNode.nodeId} nodeContextNonce={hubContextNode.nonce} />
           )}
 
           {workbench === 'fleet' && (
@@ -704,6 +718,8 @@ export function App() {
               nodes={nodes}
               openIncidents={openIncidents}
               onRefresh={() => void refreshAll()}
+              activeHubContextNodeId={hubContextNode.nodeId}
+              onSetHubContextNode={(nodeId) => setHubContextNode({ nodeId, nonce: Date.now() })}
             />
           )}
 

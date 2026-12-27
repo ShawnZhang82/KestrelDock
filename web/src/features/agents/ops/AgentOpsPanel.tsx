@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { RoleGroupSummary } from '../../../lib/api';
 import type { Lang } from '../../../lib/i18n';
 import { AgentCatalogSection } from './AgentCatalogSection';
@@ -9,15 +9,27 @@ import { AgentRunsSection, DEFAULT_RUNS_FILTER, type AgentRunsFilterState } from
 
 type OpsSubTab = 'runs' | 'catalog' | 'quality' | 'route';
 
-export function AgentOpsPanel({ lang, roleGroups }: { lang: Lang; roleGroups: RoleGroupSummary[] }) {
+export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeContextNonce = 0 }: {
+  lang: Lang;
+  roleGroups: RoleGroupSummary[];
+  externalNodeId?: string | null;
+  nodeContextNonce?: number;
+}) {
   const zh = lang === 'zh';
   const [subTab, setSubTab] = useState<OpsSubTab>('runs');
-  const [runsFilter, setRunsFilter] = useState<AgentRunsFilterState>(DEFAULT_RUNS_FILTER);
+  const [runsFilter, setRunsFilter] = useState<AgentRunsFilterState>(() => ({ ...DEFAULT_RUNS_FILTER, ...(externalNodeId && externalNodeId !== 'all' ? { node_id: externalNodeId } : {}) }));
   const [runsQueryNonce, setRunsQueryNonce] = useState(1);
   const [qualityAgentId, setQualityAgentId] = useState('');
   const [qualityReportUrl, setQualityReportUrl] = useState('');
   const [qualityQueryNonce, setQualityQueryNonce] = useState(1);
   const [viewingRunId, setViewingRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!nodeContextNonce) return;
+    setRunsFilter((prev) => ({ ...prev, node_id: externalNodeId && externalNodeId !== 'all' ? externalNodeId : '' }));
+    setSubTab('runs');
+    setRunsQueryNonce((n) => n + 1);
+  }, [nodeContextNonce]);
 
   function handleShowRuns(agentId: string) {
     setRunsFilter({ ...DEFAULT_RUNS_FILTER, agent_id: agentId });

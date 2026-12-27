@@ -305,3 +305,22 @@ test('storage growth and assets query builders validate bounds and kinds', () =>
   assert.equal(m.buildDuplicatesQuery({ limit: 600 }).ok, false);
   assert.ok(m.buildDuplicatesQuery({ limit: 20 }).query.includes('limit=20'));
 });
+
+test('P4-C residual check: v2 workflows.ts static API prefixes all represented in web/src', () => {
+  const v2w = fs.readFileSync('dispatcher/web/ui/views/workflows.ts', 'utf8');
+  const walk = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) out.push(...walk(full));
+      else if (/\.(ts|tsx)$/.test(e.name)) out.push(fs.readFileSync(full, 'utf8'));
+    }
+    return out;
+  };
+  const webText = walk('web/src').join('\n');
+  const prefixes = new Set<string>();
+  for (const m of v2w.matchAll(/\/api\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?/g)) prefixes.add(m[0]);
+  const missing = [...prefixes].filter((p) => !webText.includes(p));
+  assert.deepEqual(missing, [], `Missing v2 workflow API prefixes in v3: ${missing.join(', ')}`);
+  assert.ok(webText.includes('/api/fleet/context'), 'Hub context endpoint added');
+});
