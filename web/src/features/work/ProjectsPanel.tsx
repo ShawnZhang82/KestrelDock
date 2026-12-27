@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type NodeSummary, type ProjectSummary } from '../../lib/api';
 import { QuickDispatchModal } from './QuickDispatchModal';
 import { buildProjectPatchBody, buildProjectSaveBody, canDeleteProjectFiles } from './work-models';
-import { PaginatedItems } from '../../components/PaginationBar';
 
 export function ProjectsPanel({ zh }: { zh: boolean }) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -26,6 +25,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
   const [formBusy, setFormBusy] = useState(false);
 
   const [detail, setDetail] = useState<ProjectSummary | null>(null);
+  const [selectedId, setSelectedId] = useState('');
   const [dTitle, setDTitle] = useState('');
   const [dDesc, setDDesc] = useState('');
   const [detailErr, setDetailErr] = useState<string | null>(null);
@@ -133,11 +133,29 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
   }
 
   const q = search.trim().toLowerCase();
-  const visible = projects.filter((p) => {
+  const visible = useMemo(() => projects.filter((p) => {
     if (!showArchived && p.archived) return false;
     if (q && !`${p.id} ${p.title || ''} ${p.root_path || p.path}`.toLowerCase().includes(q)) return false;
     return true;
-  });
+  }), [projects, showArchived, search]);
+
+  async function selectProject(id: string) {
+    setSelectedId(id);
+    await openDetail(id);
+  }
+
+  useEffect(() => {
+    if (visible.length === 0) {
+      if (selectedId) {
+        setSelectedId('');
+        setDetail(null);
+      }
+      return;
+    }
+    if (!visible.some((proj) => proj.id === selectedId)) {
+      void selectProject(visible[0]!.id);
+    }
+  }, [visible, selectedId]);
 
   return (
     <div class="field-stack" data-projects-panel style={{ gap: '12px' }}>
@@ -162,20 +180,42 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
 
       {notice && <div class={`status-chip ${notice.tone}`} data-projects-notice style={{ whiteSpace: 'normal' }}>{notice.text}</div>}
 
-      <div class="grid-cards">
-        <PaginatedItems items={visible} resetKey={`${showArchived}:${search}`} renderItem={(p) => (
-          <div key={p.id} class="entity-card" data-project-card={p.id} style={{ cursor: 'pointer' }} onClick={() => void openDetail(p.id)}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-              <strong>{p.title || p.id}</strong>
-              <div style={{ display: 'flex', gap: '4px' }}>
-                <span class={`status-chip ${p.mode === 'managed' ? 'accent' : ''}`}>{p.mode || 'managed'}</span>
-                {p.archived && <span class="status-chip warn">已归档</span>}
-              </div>
-            </div>
-            <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{p.id} · node: {p.node_id || localNodeId || 'local'}</div>
-            <div class="mono" style={{ fontSize: '11.5px', overflowWrap: 'anywhere' }}>{p.root_path || p.path}</div>
-          </div>
-        )} />
+      <div class="inline-card" data-project-tabs-card style={{ padding: '10px 12px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+          <div class="field-label">项目选项卡（{visible.length}）</div>
+          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>点击选项卡切换项目，在下方查看与编辑详情</div>
+        </div>
+        <div role="tablist" data-project-tabs style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '8px', maxHeight: '260px', overflowY: 'auto' }}>
+          {visible.map((p) => {
+            const isSel = selectedId === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                role="tab"
+                aria-selected={isSel}
+                data-project-tab={p.id}
+                data-project-card={p.id}
+                class={`mode-tab ${isSel ? 'active' : ''}`}
+                style={{
+                  display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', padding: '8px 12px',
+                  borderRadius: '10px', border: `1px solid ${isSel ? 'var(--accent)' : 'var(--border-default)'}`,
+                  background: isSel ? 'var(--bg-active)' : 'var(--bg-surface-2)', textAlign: 'left',
+                }}
+                onClick={() => void selectProject(p.id)}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: '12.5px' }}>{p.title || p.id}</strong>
+                  <span class={`status-chip ${p.mode === 'managed' ? 'accent' : ''}`}>{p.mode || 'managed'}</span>
+                  {p.archived && <span class="status-chip warn">已归档</span>}
+                </div>
+                <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{p.id} · node: {p.node_id || localNodeId || 'local'}</span>
+                <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{p.root_path || p.path}</span>
+              </button>
+            );
+          })}
+          {visible.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '6px 4px', gridColumn: '1 / -1' }}>暂无匹配项目</div>}
+        </div>
       </div>
 
       {formMode && (
@@ -235,11 +275,10 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
       )}
 
       {detail && (
-        <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setDetail(null); }}>
-          <div class="kdk-modal-card" data-project-detail-modal data-project-id={detail.id} style={{ maxWidth: '820px', width: '94vw', maxHeight: '88vh', overflowY: 'auto', background: 'var(--bg-surface)' }}>
+        <div class="inline-card" data-project-detail-panel data-project-detail-modal data-project-id={detail.id} style={{ padding: '14px 16px' }}>
             <div class="inline-card-head">
               <strong class="mono">项目详情 · {detail.title || detail.id}</strong>
-              <button type="button" class="pill-btn" onClick={() => setDetail(null)}>✕</button>
+              <span class="status-chip accent">当前选项卡: {detail.id}</span>
             </div>
             {detailErr && <div class="status-chip err" style={{ display: 'block', marginTop: '8px' }}>{detailErr}</div>}
             <div class="field-stack" style={{ marginTop: '10px' }}>
@@ -305,7 +344,6 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
                 )}
               </div>
             </div>
-          </div>
         </div>
       )}
 
