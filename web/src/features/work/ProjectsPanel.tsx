@@ -1,0 +1,321 @@
+import { useEffect, useState } from 'preact/hooks';
+import { api, type NodeSummary, type ProjectSummary } from '../../lib/api';
+import { QuickDispatchModal } from './QuickDispatchModal';
+import { buildProjectPatchBody, buildProjectSaveBody, canDeleteProjectFiles } from './work-models';
+
+export function ProjectsPanel({ zh }: { zh: boolean }) {
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectsDir, setProjectsDir] = useState('');
+  const [localNodeId, setLocalNodeId] = useState('');
+  const [allowedWorkspaces, setAllowedWorkspaces] = useState<string[]>([]);
+  const [nodes, setNodes] = useState<NodeSummary[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [search, setSearch] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
+
+  const [formMode, setFormMode] = useState<'create' | 'attach' | null>(null);
+  const [fPath, setFPath] = useState('');
+  const [fTitle, setFTitle] = useState('');
+  const [fId, setFId] = useState('');
+  const [fNode, setFNode] = useState('');
+  const [fGitInit, setFGitInit] = useState(false);
+  const [fDesc, setFDesc] = useState('');
+  const [formErr, setFormErr] = useState<string | null>(null);
+  const [formBusy, setFormBusy] = useState(false);
+
+  const [detail, setDetail] = useState<ProjectSummary | null>(null);
+  const [dTitle, setDTitle] = useState('');
+  const [dDesc, setDDesc] = useState('');
+  const [detailErr, setDetailErr] = useState<string | null>(null);
+  const [detailBusy, setDetailBusy] = useState(false);
+  const [dispatchProjectId, setDispatchProjectId] = useState<string | null>(null);
+
+  async function load() {
+    setBusy(true);
+    const [pj, nd] = await Promise.allSettled([api.listProjects(true), api.getNodes(false)]);
+    if (pj.status === 'fulfilled') {
+      setProjects(pj.value.projects ?? []);
+      setProjectsDir(pj.value.projects_dir ?? '');
+      setLocalNodeId(pj.value.local_node_id ?? '');
+      setAllowedWorkspaces(pj.value.allowed_workspaces ?? []);
+    } else {
+      setNotice({ tone: 'err', text: pj.reason instanceof Error ? pj.reason.message : String(pj.reason) });
+    }
+    if (nd.status === 'fulfilled') setNodes(nd.value.nodes ?? []);
+    setBusy(false);
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function openDetail(id: string) {
+    setDetailErr(null);
+    try {
+      const res = await api.getProject(id);
+      setDetail(res.project);
+      setDTitle(res.project.title || res.project.id);
+      setDDesc(res.project.description || '');
+    } catch (err) {
+      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  function openForm(mode: 'create' | 'attach') {
+    setFormMode(mode);
+    setFPath('');
+    setFTitle('');
+    setFId('');
+    setFNode('');
+    setFGitInit(false);
+    setFDesc('');
+    setFormErr(null);
+  }
+
+  async function submitForm() {
+    const built = buildProjectSaveBody({ action: formMode || 'create', id: fId, title: fTitle, path: fPath, description: fDesc, nodeId: fNode, gitInit: fGitInit });
+    if (!built.ok) {
+      setFormErr(built.error);
+      return;
+    }
+    setFormBusy(true);
+    setFormErr(null);
+    try {
+      const res = await api.saveProject(built.body);
+      setFormMode(null);
+      setNotice({ tone: 'ok', text: `已${formMode === 'attach' ? '关联' : '创建'}项目: ${res.project?.id ?? ''}` });
+      await load();
+      if (res.project?.id) await openDetail(res.project.id);
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFormBusy(false);
+    }
+  }
+
+  async function patchDetail(extra: Record<string, unknown> = {}) {
+    if (!detail) return;
+    setDetailBusy(true);
+    setDetailErr(null);
+    try {
+      const res = await api.updateProject(detail.id, extra);
+      setDetail(res.project);
+      setDTitle(res.project.title || res.project.id);
+      setDDesc(res.project.description || '');
+      await load();
+    } catch (err) {
+      setDetailErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetailBusy(false);
+    }
+  }
+
+  async function removeDetail(deleteFiles: boolean) {
+    if (!detail) return;
+    const msg = deleteFiles
+      ? `危险操作：确认永久删除项目 ${detail.id} 及其磁盘目录 ${detail.root_path || detail.path}？`
+      : `确认从注册表移除/解绑项目 ${detail.id}（不会删除磁盘目录文件）？`;
+    if (!window.confirm(msg)) return;
+    setDetailBusy(true);
+    setDetailErr(null);
+    try {
+      await api.deleteProject(detail.id, deleteFiles);
+      setDetail(null);
+      setNotice({ tone: 'ok', text: deleteFiles ? `已删除项目及目录 ${detail.id}` : `已移除项目注册 ${detail.id}` });
+      await load();
+    } catch (err) {
+      setDetailErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetailBusy(false);
+    }
+  }
+
+  const q = search.trim().toLowerCase();
+  const visible = projects.filter((p) => {
+    if (!showArchived && p.archived) return false;
+    if (q && !`${p.id} ${p.title || ''} ${p.root_path || p.path}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  return (
+    <div class="field-stack" data-projects-panel style={{ gap: '12px' }}>
+      <div class="inline-card">
+        <div class="inline-card-head">
+          <strong>项目管理 ({projects.length})</strong>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            <button type="button" class="pill-btn" data-toggle-archived onClick={() => setShowArchived(!showArchived)}>
+              {showArchived ? '隐藏已归档' : '显示已归档'}
+            </button>
+            <button type="button" class="pill-btn" disabled={busy} onClick={() => void load()}>{busy ? '刷新中…' : '刷新'}</button>
+            <button type="button" class="pill-btn" data-open-attach-project onClick={() => openForm('attach')}>+ 关联目录 (Attach)</button>
+            <button type="button" class="pill-btn primary" data-open-create-project onClick={() => openForm('create')}>+ 新建项目</button>
+          </div>
+        </div>
+        <input type="search" class="field-input" style={{ marginTop: '8px' }} value={search} placeholder="按标题 / ID / 路径过滤" onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)} />
+        <div class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>
+          {projectsDir ? `默认目录: ${projectsDir} · ` : ''}本机节点: {localNodeId || '—'}
+          {allowedWorkspaces.length ? ` · 允许工作区根: ${allowedWorkspaces.join(', ')}` : ''}
+        </div>
+      </div>
+
+      {notice && <div class={`status-chip ${notice.tone}`} data-projects-notice style={{ whiteSpace: 'normal' }}>{notice.text}</div>}
+
+      <div class="grid-cards">
+        {visible.map((p) => (
+          <div key={p.id} class="entity-card" data-project-card={p.id} style={{ cursor: 'pointer' }} onClick={() => void openDetail(p.id)}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <strong>{p.title || p.id}</strong>
+              <div style={{ display: 'flex', gap: '4px' }}>
+                <span class={`status-chip ${p.mode === 'managed' ? 'accent' : ''}`}>{p.mode || 'managed'}</span>
+                {p.archived && <span class="status-chip warn">已归档</span>}
+              </div>
+            </div>
+            <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{p.id} · node: {p.node_id || localNodeId || 'local'}</div>
+            <div class="mono" style={{ fontSize: '11.5px', overflowWrap: 'anywhere' }}>{p.root_path || p.path}</div>
+          </div>
+        ))}
+      </div>
+
+      {formMode && (
+        <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setFormMode(null); }}>
+          <div class="kdk-modal-card" data-project-form-modal style={{ maxWidth: '720px', width: '94vw', background: 'var(--bg-surface)' }}>
+            <div class="inline-card-head">
+              <strong>{formMode === 'attach' ? '关联已有目录 (Attach)' : '新建项目 (Create)'}</strong>
+              <button type="button" class="pill-btn" onClick={() => setFormMode(null)}>✕</button>
+            </div>
+            {formErr && <div class="status-chip err" style={{ display: 'block', marginTop: '8px' }}>{formErr}</div>}
+            <div class="field-stack" style={{ marginTop: '10px' }}>
+              <label class="field-group">
+                <span class="field-label">Path（{formMode === 'attach' ? '必填，已存在的本地目录路径' : '可选，不填用默认项目目录'}）</span>
+                <input class="field-input mono" data-field="proj-path" value={fPath} onInput={(e) => setFPath((e.currentTarget as HTMLInputElement).value)} placeholder="/Volumes/Data/Workspace/my-project" />
+              </label>
+              <div class="agent-form-grid">
+                <label class="field-group">
+                  <span class="field-label">Title 标题</span>
+                  <input class="field-input" data-field="proj-title" value={fTitle} onInput={(e) => setFTitle((e.currentTarget as HTMLInputElement).value)} placeholder="My Project" />
+                </label>
+                <label class="field-group">
+                  <span class="field-label">Id（可选 slug）</span>
+                  <input class="field-input mono" data-field="proj-id" value={fId} onInput={(e) => setFId((e.currentTarget as HTMLInputElement).value)} placeholder="my-project" />
+                </label>
+                <label class="field-group">
+                  <span class="field-label">Node 所属节点</span>
+                  <select class="field-select" value={fNode} onChange={(e) => setFNode((e.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">{localNodeId || 'local'}（本机默认）</option>
+                    {nodes.filter((n) => n.enabled !== false).map((n) => (
+                      <option key={n.id} value={n.id}>{n.id} ({n.online === false ? 'offline' : 'online'})</option>
+                    ))}
+                  </select>
+                </label>
+                {formMode === 'create' && (
+                  <label class="field-group">
+                    <span class="field-label">git_init 初始化 Git</span>
+                    <select class="field-select" value={fGitInit ? 'true' : 'false'} onChange={(e) => setFGitInit((e.currentTarget as HTMLSelectElement).value === 'true')}>
+                      <option value="false">No</option>
+                      <option value="true">Yes</option>
+                    </select>
+                  </label>
+                )}
+              </div>
+              <label class="field-group">
+                <span class="field-label">Description 描述</span>
+                <textarea class="field-textarea" rows={3} value={fDesc} onInput={(e) => setFDesc((e.currentTarget as HTMLTextAreaElement).value)} />
+              </label>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button type="button" class="pill-btn" onClick={() => setFormMode(null)}>取消</button>
+                <button type="button" class="pill-btn primary" data-submit-project-form disabled={formBusy} onClick={() => void submitForm()}>
+                  {formBusy ? '提交中…' : (formMode === 'attach' ? '关联目录' : '创建项目')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {detail && (
+        <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setDetail(null); }}>
+          <div class="kdk-modal-card" data-project-detail-modal data-project-id={detail.id} style={{ maxWidth: '820px', width: '94vw', maxHeight: '88vh', overflowY: 'auto', background: 'var(--bg-surface)' }}>
+            <div class="inline-card-head">
+              <strong class="mono">项目详情 · {detail.title || detail.id}</strong>
+              <button type="button" class="pill-btn" onClick={() => setDetail(null)}>✕</button>
+            </div>
+            {detailErr && <div class="status-chip err" style={{ display: 'block', marginTop: '8px' }}>{detailErr}</div>}
+            <div class="field-stack" style={{ marginTop: '10px' }}>
+              <div class="agent-form-grid" style={{ fontSize: '12px' }}>
+                <div>mode: <span class="mono">{detail.mode || '—'}</span></div>
+                <div>node_id: <span class="mono">{detail.node_id || 'local'}</span></div>
+                <div>目录状态: {detail.exists_locally === false ? '目录缺失 (missing)' : '存在/远端'}</div>
+                <div>created_at: <span class="mono">{detail.created_at || '—'}</span></div>
+                <div>last_active_at: <span class="mono">{detail.last_active_at || '—'}</span></div>
+              </div>
+              <div class="mono" style={{ fontSize: '12px' }}>root_path: {detail.root_path || detail.path}</div>
+              <label class="field-group">
+                <span class="field-label">Title</span>
+                <input class="field-input" data-field="proj-detail-title" value={dTitle} onInput={(e) => setDTitle((e.currentTarget as HTMLInputElement).value)} />
+              </label>
+              <label class="field-group">
+                <span class="field-label">Description</span>
+                <textarea class="field-textarea" rows={3} value={dDesc} onInput={(e) => setDDesc((e.currentTarget as HTMLTextAreaElement).value)} />
+              </label>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  class="pill-btn primary"
+                  data-save-project-detail
+                  disabled={detailBusy}
+                  onClick={() => {
+                    const built = buildProjectPatchBody({ title: dTitle, description: dDesc });
+                    if (!built.ok) { setDetailErr(built.error); return; }
+                    void patchDetail(built.body);
+                  }}
+                >
+                  保存信息
+                </button>
+                {!detail.archived && (
+                  <button type="button" class="pill-btn" onClick={() => setDispatchProjectId(detail.id)}>在此项目中派发任务</button>
+                )}
+                <button type="button" class="pill-btn" disabled={detailBusy} onClick={() => void patchDetail({ archived: !detail.archived })}>
+                  {detail.archived ? '取消归档' : '归档'}
+                </button>
+              </div>
+
+              <div class="inline-card">
+                <strong style={{ fontSize: '12.5px' }}>Outputs ({detail.output_files?.length ?? 0})</strong>
+                {(detail.output_files ?? []).length === 0 ? (
+                  <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>暂无输出文件</div>
+                ) : (
+                  (detail.output_files ?? []).map((f) => (
+                    <div key={f.name} class="mono" style={{ fontSize: '11.5px' }}>{f.name}{typeof f.size === 'number' ? ` — ${f.size} B` : ''}{f.mtime ? ` · ${f.mtime}` : ''}</div>
+                  ))
+                )}
+              </div>
+              <div class="inline-card">
+                <strong style={{ fontSize: '12.5px' }}>PROJECT.md 上下文</strong>
+                <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', maxHeight: '220px', overflowY: 'auto' }}>{detail.context_markdown || '（无上下文文件）'}</pre>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end', borderTop: '1px solid var(--border-subtle)', paddingTop: '10px' }}>
+                <button type="button" class="pill-btn" disabled={detailBusy} onClick={() => void removeDetail(false)}>移除/解绑项目（保留磁盘目录）</button>
+                {canDeleteProjectFiles(detail, localNodeId) && (
+                  <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={detailBusy} onClick={() => void removeDetail(true)}>
+                    删除项目及磁盘文件
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {dispatchProjectId && (
+        <QuickDispatchModal
+          zh={zh}
+          initialProjectId={dispatchProjectId}
+          onClose={() => setDispatchProjectId(null)}
+          onDispatched={(runId) => setNotice({ tone: 'ok', text: `已派发任务${runId ? `: ${runId}` : ''}` })}
+        />
+      )}
+    </div>
+  );
+}

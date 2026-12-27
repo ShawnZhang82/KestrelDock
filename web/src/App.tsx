@@ -9,6 +9,7 @@ import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat } from './lib/domain-normalizers';
 import type { OmniSubmitPayload } from './features/chat/OmniComposer';
 import { FleetWorkbench } from './features/fleet/FleetWorkbench';
+import { WorkWorkbench } from './features/work/WorkWorkbench';
 import { SettingsWorkbench, type SettingsTab } from './features/settings/SettingsWorkbench';
 import { WorkflowsWorkbench } from './features/workflows/WorkflowsWorkbench';
 import { WorkflowRunDetailModal } from './features/workflows/WorkflowRunDetailModal';
@@ -38,7 +39,7 @@ import { subscribeStatusSnapshots } from './lib/status-stream';
 import { detectLang, type Lang, t } from './lib/i18n';
 
 type ThemeMode = 'system' | 'light' | 'dark';
-type WorkbenchId = 'chat' | 'workflows' | 'agents' | 'fleet' | 'settings';
+type WorkbenchId = 'chat' | 'work' | 'workflows' | 'agents' | 'fleet' | 'settings';
 
 function readInitialTheme(): ThemeMode {
   try {
@@ -372,6 +373,7 @@ export function App() {
         group: 'Action',
         onSelect: openInboxDrawer,
       },
+      { id: 'nav-work', label: t(lang, 'wbWork'), group: 'Workbench', onSelect: () => setWorkbench('work') },
       { id: 'nav-wf', label: t(lang, 'wbWorkflows'), group: 'Workbench', onSelect: () => setWorkbench('workflows') },
       { id: 'nav-ag', label: t(lang, 'wbAgents'), group: 'Workbench', onSelect: () => setWorkbench('agents') },
       { id: 'nav-fl', label: t(lang, 'wbFleet'), group: 'Workbench', onSelect: () => setWorkbench('fleet') },
@@ -511,6 +513,10 @@ export function App() {
 
         <div class="rail-workbenches">
           <div class="rail-section-title" style={{ paddingTop: '2px' }}>{t(lang, 'workbenches')}</div>
+          <button type="button" class={`rail-nav-item ${workbench === 'work' ? 'active' : ''}`} onClick={() => setWorkbench('work')}>
+            <span>🗂</span>
+            <span class="rail-label">{t(lang, 'wbWork')}</span>
+          </button>
           <button type="button" class={`rail-nav-item ${workbench === 'workflows' ? 'active' : ''}`} onClick={() => setWorkbench('workflows')}>
             <span>⚡</span>
             <span class="rail-label">{t(lang, 'wbWorkflows')}</span>
@@ -560,7 +566,9 @@ export function App() {
             <span class="topbar-crumb">
               {workbench === 'chat'
                 ? t(lang, 'wbChat')
-                : workbench === 'workflows'
+                : workbench === 'work'
+                  ? t(lang, 'wbWork')
+                  : workbench === 'workflows'
                   ? t(lang, 'wbWorkflows')
                   : workbench === 'agents'
                     ? t(lang, 'wbAgents')
@@ -683,6 +691,10 @@ export function App() {
                 setWorkbench('settings');
               }}
             />
+          )}
+
+          {workbench === 'work' && (
+            <WorkWorkbench lang={lang} />
           )}
 
           {workbench === 'fleet' && (
