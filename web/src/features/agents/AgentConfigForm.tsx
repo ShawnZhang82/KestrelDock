@@ -69,6 +69,7 @@ export function AgentConfigForm({
   const [activeMemNs, setActiveMemNs] = useState(initialId ? (initial?.memory_namespace ?? '') : '');
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [innerTab, setInnerTab] = useState<'basic' | 'versions'>('basic');
+  const [versionsEverOpened, setVersionsEverOpened] = useState(false);
 
   const roleOptions = useMemo(() => {
     const out: Array<{ id: string; description?: string; soulContent?: string }> = [];
@@ -139,7 +140,7 @@ export function AgentConfigForm({
             {zh ? '基本配置' : 'Basic Config'}
           </button>
           {canGovernVersions ? (
-            <button type="button" role="tab" aria-selected={innerTab === 'versions'} class={`mode-tab ${innerTab === 'versions' ? 'active' : ''}`} data-agent-inner-tab="versions" onClick={() => setInnerTab('versions')}>
+            <button type="button" role="tab" aria-selected={innerTab === 'versions'} class={`mode-tab ${innerTab === 'versions' ? 'active' : ''}`} data-agent-inner-tab="versions" onClick={() => { setInnerTab('versions'); setVersionsEverOpened(true); }}>
               {zh ? '版本治理' : 'Versions'}
             </button>
           ) : (
@@ -302,6 +303,20 @@ export function AgentConfigForm({
             <span class="field-label">MCP Servers（server + 工具 allow 过滤，逗号分隔）</span>
             <button type="button" class="pill-btn" onClick={() => setMcpModal({ open: true })}>+ {zh ? '新增 / 管理 MCP Server' : 'New / manage MCP Server'}</button>
           </div>
+          <label class="field-group" style={{ marginBottom: '6px' }}>
+            <span class="field-label">MCP 授权方式 (mcp_tools_mode)</span>
+            <select class="field-select" data-field="mcp-tools-mode" value={v.mcp_tools_mode ?? 'inherit'} onChange={(e) => patch({ mcp_tools_mode: (e.currentTarget as HTMLSelectElement).value as 'inherit' | 'custom' | 'none' })}>
+              <option value="inherit">inherit — 继承 Role 的 MCP 权限（不额外收窄）</option>
+              <option value="custom">custom — 自定义 MCP 子集（下方指定 server 与工具）</option>
+              <option value="none">none — 禁用所有外部 MCP（显式 mcp_tools: []）</option>
+            </select>
+          </label>
+          {(v.mcp_tools_mode ?? 'inherit') === 'inherit' && (
+            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '6px' }}>
+              当前继承 Role 的 MCP 配置；普通保存会发送 mcp_tools=null（后端恢复继承），注册新版本会省略 mcp_tools 键。切到 custom 后下方列表才会生效。
+            </div>
+          )}
+          {(v.mcp_tools_mode ?? 'inherit') !== 'inherit' && (<>
           {mcpDraft.map((m, idx) => (
             <div key={m.server} class="mcp-binding-row">
               <span class="mono" style={{ fontWeight: 600 }}>{m.server}</span>
@@ -332,6 +347,7 @@ export function AgentConfigForm({
               disabled={!addMcpId}
               onClick={() => {
                 setMcpDraft((prev) => [...prev, { server: addMcpId, allowText: '*' }]);
+                patch({ mcp_tools_mode: 'custom' });
                 setAddMcpId('');
               }}
             >
@@ -343,6 +359,7 @@ export function AgentConfigForm({
               {zh ? `当前 data_policy 为 local_only，不能绑定外网 MCP：${policyWarningServers.map((m) => m.server).join(', ')}` : 'local_only policy conflicts with egress MCP servers'}
             </div>
           )}
+          </>)}
         </div>
 
         <div class="field-group">
@@ -495,14 +512,16 @@ export function AgentConfigForm({
       </div>
       </>)}
 
-      {innerTab === 'versions' && canGovernVersions && initialId && (
-        <AgentVersionPanel
-          zh={zh}
-          agentId={initialId}
-          activeOwner={initial?.owner || v.owner || 'local'}
-          buildFormValues={buildCurrentFormValues}
-          onChanged={onCatalogsChanged}
-        />
+      {canGovernVersions && initialId && versionsEverOpened && (
+        <div style={{ display: innerTab === 'versions' ? 'block' : 'none' }} data-version-panel-wrapper>
+          <AgentVersionPanel
+            zh={zh}
+            agentId={initialId}
+            activeOwner={initial?.owner || v.owner || 'local'}
+            buildFormValues={buildCurrentFormValues}
+            onChanged={onCatalogsChanged}
+          />
+        </div>
       )}
 
       {skillModal.open && (

@@ -252,3 +252,60 @@ test('buildRouteSimulatorBody sends exact backend schema fields and never v2 bro
   assert.equal(fmt.fmtMs(null), '—');
   assert.equal(fmt.fmtMs(123.4), '123ms');
 });
+
+test('mcp_tools inherit vs none vs custom maps to exact wire values on PUT and register POST', () => {
+  const { buildRegisterVersionPayload } = loadPureTsModule('web/src/features/agents/version-governance-model.ts');
+  const { agentDetailToFormValues, formValuesToUpsertBody } = loadPureTsModule('web/src/features/agents/agent-form-payload.ts');
+
+  const inheritForm = agentDetailToFormValues({ id: 'inh_a', mcp_tools: undefined } as any, 'assistant');
+  assert.equal(inheritForm.mcp_tools_mode, 'inherit');
+  const putInherit = formValuesToUpsertBody(inheritForm, true);
+  assert.equal(putInherit.mcp_tools, null); // backend upsertAgent converts null -> undefined (inherit)
+  const regInherit = buildRegisterVersionPayload(inheritForm, 'local', '1.0.1');
+  assert.equal(regInherit.ok, true);
+  assert.equal('mcp_tools' in regInherit.body, false); // strict schema optional omit = inherit
+  assert.equal(AgentDefinitionSchema.safeParse(regInherit.body).success, true);
+
+  const noneForm = agentDetailToFormValues({ id: 'none_a', mcp_tools: [] } as any, 'assistant');
+  assert.equal(noneForm.mcp_tools_mode, 'none');
+  const regNone = buildRegisterVersionPayload(noneForm, 'local', '1.0.1');
+  assert.equal(regNone.ok, true);
+  assert.deepEqual(Array.from(regNone.body.mcp_tools), []);
+  assert.deepEqual(Array.from(formValuesToUpsertBody(noneForm, true).mcp_tools), []);
+
+  const customForm = { ...sampleFormValues({ mcp_tools: [] }), mcp_tools_mode: 'custom' };
+  assert.equal(buildRegisterVersionPayload(customForm as any, 'local', '1.0.1').ok, false);
+
+  const customValid = { ...sampleFormValues({ mcp_tools: [{ server: 'ctx7', allow: ['query-docs'] }] }), mcp_tools_mode: 'custom' };
+  const regCustom = buildRegisterVersionPayload(customValid as any, 'local', '1.0.2');
+  assert.equal(regCustom.ok, true);
+  assert.equal(regCustom.body.mcp_tools.length, 1);
+  assert.equal(formValuesToUpsertBody({ ...inheritForm, mcp_tools_mode: 'custom' } as any, true).mcp_tools.length, 0);
+});
+
+test('buildRegisterVersionPayload pre-validates architecture regex, focus_bias and allowed_workflows bounds', () => {
+  const { buildRegisterVersionPayload } = loadPureTsModule('web/src/features/agents/version-governance-model.ts');
+  assert.equal(buildRegisterVersionPayload({ ...sampleFormValues(), compatibility_architectures: 'ARM64' } as any, 'o', '1.0.1').ok, false);
+  assert.equal(buildRegisterVersionPayload({ ...sampleFormValues(), focus_bias: ['x'.repeat(49)] } as any, 'o', '1.0.1').ok, false);
+  assert.equal(buildRegisterVersionPayload({ ...sampleFormValues(), focus_bias: Array.from({ length: 9 }, (_, i) => 't' + i) } as any, 'o', '1.0.1').ok, false);
+  assert.equal(buildRegisterVersionPayload({ ...sampleFormValues(), allowed_workflows: Array.from({ length: 17 }, (_, i) => 'wf_' + i) } as any, 'o', '1.0.1').ok, false);
+  assert.equal(buildRegisterVersionPayload({ ...sampleFormValues(), allowed_workflows: ['Bad Workflow!'] } as any, 'o', '1.0.1').ok, false);
+});
+
+test('rollout form draft survives plain refresh and version registration, resets on mount/action/save', () => {
+  const { shouldReloadRolloutFormOnRefresh } = loadPureTsModule('web/src/features/agents/version-governance-model.ts');
+  assert.equal(shouldReloadRolloutFormOnRefresh('mount'), true);
+  assert.equal(shouldReloadRolloutFormOnRefresh('version-action'), true);
+  assert.equal(shouldReloadRolloutFormOnRefresh('rollout-saved'), true);
+  assert.equal(shouldReloadRolloutFormOnRefresh('refresh'), false);
+  assert.equal(shouldReloadRolloutFormOnRefresh('register'), false);
+});
+
+test('candidateRolloutVersions excludes incompatible candidates that would always 409', () => {
+  const { candidateRolloutVersions } = loadPureTsModule('web/src/features/agents/version-governance-model.ts');
+  const versions = [
+    { version: '1.1.0', active: false, enabled: true, deprecated: false, compatible: true },
+    { version: '1.2.0', active: false, enabled: true, deprecated: false, compatible: false },
+  ];
+  assert.deepEqual(Array.from(candidateRolloutVersions(versions)), ['1.1.0']);
+});

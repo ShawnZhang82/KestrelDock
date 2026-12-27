@@ -54,16 +54,10 @@ export function buildRegisterVersionPayload(
 
   const owner = activeOwner.trim() || v.owner.trim() || 'local';
   const architectures = Array.from(new Set(v.compatibility_architectures.split(',').map((s) => s.trim()).filter(Boolean)));
-  const platforms = v.compatibility_platforms.filter((p) => p === 'linux' || p === 'darwin' || p === 'win32');
-  const mcpTools: Array<{ server: string; allow: string[] }> = [];
-  for (const m of v.mcp_tools) {
-    const server = m.server.trim();
-    const allow = Array.from(new Set(m.allow.map((a) => a.trim()).filter(Boolean)));
-    if (!server || allow.length === 0) continue;
-    if (!MCP_SERVER_RE.test(server)) return { ok: false, error: `MCP Server 名称 '${server}' 不合法` };
-    mcpTools.push({ server, allow });
+  for (const arch of architectures) {
+    if (!/^[a-z0-9_]{1,16}$/.test(arch)) return { ok: false, error: `架构 '${arch}' 无效（需小写字母/数字/下划线，1–16 字符，如 arm64 / x64）` };
   }
-
+  const platforms = v.compatibility_platforms.filter((p) => p === 'linux' || p === 'darwin' || p === 'win32');
   const body: Record<string, unknown> = {
     id: v.id.trim(),
     version: ver,
@@ -75,8 +69,29 @@ export function buildRegisterVersionPayload(
     chat_exposure: v.chat_exposure,
     delegation_enabled: Boolean(v.delegation_enabled),
     data_policy: v.data_policy,
-    mcp_tools: mcpTools,
   };
+
+  if (v.mcp_tools_mode === 'inherit') {
+    // Omit mcp_tools key: AgentDefinitionSchema optional omission means inherit Role MCP ([] would disable all).
+  } else if (v.mcp_tools_mode === 'none') {
+    body['mcp_tools'] = [];
+  } else {
+    const mcpTools: Array<{ server: string; allow: string[] }> = [];
+    for (const row of v.mcp_tools) {
+      const server = row.server.trim();
+      const allow = Array.from(new Set(row.allow.map((a) => a.trim()).filter(Boolean)));
+      if (!server || allow.length === 0) continue;
+      if (!MCP_SERVER_RE.test(server)) return { ok: false, error: `MCP Server 名称 '${server}' 不合法` };
+      mcpTools.push({ server, allow });
+    }
+    if (v.mcp_tools_mode === 'custom' && mcpTools.length === 0) {
+      return { ok: false, error: '自定义 MCP 子集模式下未添加有效 Server；如需继承 Role MCP 请切到 inherit，如需禁用请选 none' };
+    }
+    body['mcp_tools'] = mcpTools;
+  }
+
+  if (v.persona_overlay.trim().length > 2000) return { ok: false, error: 'persona_overlay 不能超过 2000 字符' };
+  if (v.soul.trim().length > 12000) return { ok: false, error: 'soul 不能超过 12000 字符' };
 
   const pw = v.preferred_worker.trim();
   if (pw) {
@@ -84,19 +99,26 @@ export function buildRegisterVersionPayload(
     body['preferred_worker'] = pw;
   }
   if (v.network_scope === 'local_only' || v.network_scope === 'any') body['network_scope'] = v.network_scope;
-  const skills = v.skills.map((s) => s.trim()).filter(Boolean).slice(0, 12);
-  if (skills.length > 0) body['skills'] = Array.from(new Set(skills));
+  const skills = Array.from(new Set(v.skills.map((s) => s.trim()).filter(Boolean)));
+  if (skills.length > 12) return { ok: false, error: 'skills 最多绑定 12 个' };
+  if (skills.length > 0) body['skills'] = skills;
   if (v.persona_overlay.trim()) body['persona_overlay'] = v.persona_overlay.trim();
   if (v.reasoning_style.trim()) body['reasoning_style'] = v.reasoning_style.trim();
   if (v.model_tier.trim()) body['model_tier'] = v.model_tier.trim();
-  const focus = v.focus_bias.map((s) => s.trim()).filter(Boolean).slice(0, 8);
+  const focus = Array.from(new Set(v.focus_bias.map((s) => s.trim()).filter(Boolean)));
+  if (focus.length > 8) return { ok: false, error: 'focus_bias 最多 8 个标签' };
+  if (focus.some((f) => f.length > 48)) return { ok: false, error: 'focus_bias 单个标签不能超过 48 个字符' };
   if (focus.length > 0) body['focus_bias'] = focus;
   if (v.memory_namespace.trim()) {
     if (!MEMORY_NS_RE.test(v.memory_namespace.trim())) return { ok: false, error: 'memory_namespace 格式不合法' };
     body['memory_namespace'] = v.memory_namespace.trim();
   }
-  const workflows = v.allowed_workflows.map((s) => s.trim()).filter(Boolean);
-  if (workflows.length > 0) body['allowed_workflows'] = Array.from(new Set(workflows));
+  const workflows = Array.from(new Set(v.allowed_workflows.map((s) => s.trim()).filter(Boolean)));
+  if (workflows.length > 16) return { ok: false, error: 'allowed_workflows 最多 16 个' };
+  for (const wf of workflows) {
+    if (!/^[a-z0-9][a-z0-9._-]{1,63}$/.test(wf)) return { ok: false, error: `allowed_workflows 中的 '${wf}' ID 格式无效` };
+  }
+  if (workflows.length > 0) body['allowed_workflows'] = workflows;
   if (v.soul.trim()) body['soul'] = v.soul.trim();
   if (v.whitelistMode === 'selected') {
     body['allowed_subagents'] = (v.allowed_subagents ?? []).map((s) => s.trim()).filter(Boolean);
@@ -130,12 +152,18 @@ export function rolloutPolicyToFormState(
   };
 }
 
+export function shouldReloadRolloutFormOnRefresh(
+  reason: 'mount' | 'refresh' | 'register' | 'version-action' | 'rollout-saved',
+): boolean {
+  return reason !== 'refresh' && reason !== 'register';
+}
+
 export function candidateRolloutVersions(
-  versions?: Array<Pick<AgentVersionItem, 'version' | 'active' | 'enabled' | 'deprecated'>>,
+  versions?: Array<Pick<AgentVersionItem, 'version' | 'active' | 'enabled' | 'deprecated'> & { compatible?: boolean }>,
   currentCandidate?: string,
 ): string[] {
   const list = (versions ?? [])
-    .filter((v) => !v.active && v.enabled && !v.deprecated)
+    .filter((v) => !v.active && v.enabled && !v.deprecated && v.compatible !== false)
     .map((v) => v.version)
     .sort((a, b) => a.localeCompare(b));
   if (currentCandidate && !list.includes(currentCandidate) && (versions ?? []).some((v) => v.version === currentCandidate)) {

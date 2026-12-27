@@ -12,6 +12,7 @@ import {
   buildVersionActionBody,
   candidateRolloutVersions,
   rolloutPolicyToFormState,
+  shouldReloadRolloutFormOnRefresh,
   type RolloutFormState,
 } from './version-governance-model';
 
@@ -50,7 +51,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
   const [highlightNewVersion, setHighlightNewVersion] = useState('');
   const [rolloutError, setRolloutError] = useState<string | null>(null);
 
-  async function loadAll() {
+  async function loadAll(reason: 'mount' | 'refresh' | 'register' | 'version-action' | 'rollout-saved' = 'refresh') {
     setLoading(true);
     setLoadError(null);
     const [vRes, eRes] = await Promise.allSettled([
@@ -62,8 +63,10 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
       const pol = vRes.value.rollout ?? null;
       setVersions(vs);
       setRollout(pol);
-      const defaultCand = vs.find((v) => !v.active && v.enabled && !v.deprecated)?.version ?? '';
-      setRolloutForm(rolloutPolicyToFormState(pol, pol ? '' : defaultCand));
+      if (shouldReloadRolloutFormOnRefresh(reason)) {
+        const defaultCand = vs.find((v) => !v.active && v.enabled && !v.deprecated && v.compatible)?.version ?? '';
+        setRolloutForm(rolloutPolicyToFormState(pol, pol ? '' : defaultCand));
+      }
     } else {
       setLoadError(vRes.reason instanceof Error ? vRes.reason.message : String(vRes.reason));
     }
@@ -75,7 +78,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
   }
 
   useEffect(() => {
-    void loadAll();
+    void loadAll('mount');
   }, [agentId]);
 
   function openAction(kind: VersionActionKind, item: AgentVersionItem) {
@@ -113,7 +116,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
       });
       setPendingAction(null);
       setReasonText('');
-      await loadAll();
+      await loadAll('version-action');
       onChanged?.();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -134,7 +137,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
     try {
       await api.registerAgentVersion(agentId, built.body);
       const vTrim = newVersion.trim();
-      await loadAll();
+      await loadAll('register');
       setHighlightNewVersion(vTrim);
       setNewVersion('');
       setNotice({
@@ -162,7 +165,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
     setBusyKey('rollout');
     try {
       await api.setAgentRollout(agentId, built.body.policy);
-      await loadAll();
+      await loadAll('rollout-saved');
       setNotice({ tone: 'ok', text: zh ? '灰度策略已保存' : 'Rollout policy saved' });
       onChanged?.();
     } catch (err) {

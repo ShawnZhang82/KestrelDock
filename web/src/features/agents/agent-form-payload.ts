@@ -14,6 +14,7 @@ export interface AgentFormSubmitValues {
   persona_overlay: string;
   skills: string[];
   mcp_tools: Array<{ server: string; allow: string[] }>;
+  mcp_tools_mode?: 'inherit' | 'custom' | 'none';
   memory_namespace: string;
   reasoning_style: string;
   model_tier: string;
@@ -60,6 +61,7 @@ export function agentDetailToFormValues(
     mcp_tools: Array.isArray(detail.mcp_tools)
       ? detail.mcp_tools.map((m) => ({ server: m.server, allow: [...m.allow] }))
       : [],
+    mcp_tools_mode: !Array.isArray(detail.mcp_tools) ? 'inherit' : detail.mcp_tools.length === 0 ? 'none' : 'custom',
     memory_namespace: detail.memory_namespace ?? '',
     reasoning_style: detail.reasoning_style ?? '',
     model_tier: detail.model_tier ?? '',
@@ -112,5 +114,7 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
   else if (isEdit) body['model_tier'] = null;
   if (Array.isArray(v.allowed_subagents)) body['allowed_subagents'] = v.allowed_subagents;
   else if (isEdit) body['allowed_subagents'] = null;
+  if (v.mcp_tools_mode === 'inherit') body['mcp_tools'] = null;
+  else if (v.mcp_tools_mode === 'none') body['mcp_tools'] = [];
   return body;
 }
