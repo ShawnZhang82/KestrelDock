@@ -66,8 +66,13 @@ export interface NodeSummary {
 export interface ReleaseCheckResult {
   current_version?: string;
   latest_tag?: string | null;
+  latest_version?: string | null;
   update_available?: boolean;
   release_url?: string | null;
+  release_notes?: string | null;
+  repo?: string;
+  published_at?: string | null;
+  error?: string | null;
 }
 
 export interface UpgradeJobStatus {
