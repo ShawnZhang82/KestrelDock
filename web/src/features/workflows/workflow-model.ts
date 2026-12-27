@@ -393,11 +393,11 @@ export function renameSchemaField(
 }
 
 export function stageEntries(
-  run: { stages?: Record<string, { nodeId?: string; status: string; [k: string]: unknown }> } | null | undefined,
+  run: { stages?: Record<string, { nodeId?: string; status: string } | undefined> } | null | undefined,
   nodeOrder?: string[],
 ): Array<{ stageId: string; nodeId: string; status: string; data: Record<string, unknown> }> {
   const list = Object.entries(run?.stages ?? {}).map(([key, st]) => {
-    const data = (st ?? { status: 'pending' }) as Record<string, unknown>;
+    const data = { ...(st ?? { status: 'pending' }) } as Record<string, unknown>;
     const id = typeof data['nodeId'] === 'string' && data['nodeId'] ? data['nodeId'] : key;
     return { stageId: id, nodeId: id, status: String(data['status'] ?? 'pending'), data };
   });

@@ -1329,3 +1329,7 @@ dialog.cmd-dialog::backdrop {
   border: 1px solid var(--border-subtle);
   background: var(--bg-rail, transparent);
 }
+
+.kdk-modal-wide {
+  inline-size: min(1100px, 96vw);
+}
