@@ -12,6 +12,7 @@ import {
   type WorkflowCatalogSummary,
 } from '../../lib/api';
 import { getAgentActionPolicy, requestAgentDeletion } from './agent-lifecycle';
+import { agentDisplayName, buildCreateTeamPayload, isAgentOptionAvailable } from '../../lib/domain-normalizers';
 import type { Lang } from '../../lib/i18n';
 
 interface AgentsWorkbenchProps {
@@ -110,7 +111,7 @@ export function AgentsWorkbench({
   function loadAgentIntoForm(ag: AgentSummary) {
     setSelectedAgentId(ag.id);
     setEditId(ag.id);
-    setEditName(ag.name ?? '');
+    setEditName(agentDisplayName(ag) === ag.id ? '' : agentDisplayName(ag));
     setEditRole(ag.role ?? allRoles[0]?.id ?? 'coding/reviewer');
     setEditSoul(ag.persona_overlay ?? '');
     setEditReasoning(ag.reasoning_style ?? '');
@@ -179,7 +180,7 @@ export function AgentsWorkbench({
     setNotice(null);
     try {
       await api.upsertAgent(cleanId, {
-        name: editName.trim() || cleanId,
+        description: editName.trim(),
         role: editRole,
         persona_overlay: editSoul.trim() || null,
         reasoning_style: editReasoning || null,
@@ -256,15 +257,18 @@ export function AgentsWorkbench({
   }
 
   async function handleCreateTeam() {
-    if (!newTeamName.trim() || newTeamMembers.length === 0) return;
+    const validMembers = newTeamMembers.filter((agentId) => {
+      const agent = agents.find((candidate) => candidate.id === agentId);
+      return agent ? isAgentOptionAvailable(agent) : false;
+    });
+    if (!newTeamName.trim() || validMembers.length === 0) {
+      setNotice({ tone: 'err', text: zh ? '请至少选择一个可用的 Agent' : 'Select at least one available Agent' });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
-      await api.createTeam({
-        name: newTeamName.trim(),
-        mode: newTeamMode,
-        members: newTeamMembers.map((agentId) => ({ agentId })),
-      });
+      await api.createTeam(buildCreateTeamPayload(newTeamName.trim(), newTeamMode, validMembers));
       setNewTeamName('');
       setNewTeamMembers([]);
       setNotice({ tone: 'ok', text: zh ? '已创建协作团队' : 'Created team' });
@@ -308,7 +312,10 @@ export function AgentsWorkbench({
   }
 
   async function handleCreateSchedule() {
-    const tid = schedTargetId || (schedTargetKind === 'agent' ? agents[0]?.id : workflows[0]?.workflowId) || '';
+    const requestedAgent = agents.find((agent) => agent.id === schedTargetId && isAgentOptionAvailable(agent));
+    const tid = schedTargetKind === 'agent'
+      ? (requestedAgent?.id ?? agents.find(isAgentOptionAvailable)?.id ?? '')
+      : (workflows.some((wf) => wf.workflowId === schedTargetId) ? schedTargetId : workflows[0]?.workflowId ?? '');
     if (!schedName.trim() || !tid) return;
     setBusy(true);
     setNotice(null);
@@ -383,7 +390,7 @@ export function AgentsWorkbench({
                   style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }}
                   onClick={() => loadAgentIntoForm(ag)}
                 >
-                  <strong style={{ fontSize: '13px' }}>{ag.name || ag.id}</strong>
+                  <strong style={{ fontSize: '13px' }}>{agentDisplayName(ag)}</strong>
                   <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
                     {ag.role || ag.id}{ag.effective_enabled === false ? (zh ? ' · 已禁用' : ' · disabled') : ''}
                   </span>
@@ -394,7 +401,7 @@ export function AgentsWorkbench({
 
           <div class="inline-card">
             <div class="inline-card-head">
-              <strong>{selectedAgentId === '__new__' ? (zh ? '新建自定义 Agent' : 'New Custom Agent') : editId || 'Agent'}</strong>
+              <strong>{selectedAgentId === '__new__' ? (zh ? '新建自定义 Agent' : 'New Custom Agent') : (activeAgent ? agentDisplayName(activeAgent) : editId || 'Agent')}</strong>
               <div style={{ display: 'flex', gap: '6px' }}>
                 {editId && selectedAgentId !== '__new__' && activePolicy?.canChat && (
                   <button type="button" class="pill-btn" onClick={() => onChatWithAgent(editId)}>
@@ -611,9 +618,10 @@ export function AgentsWorkbench({
                     key={ag.id}
                     type="button"
                     class={`team-chip ${on ? 'selected' : ''}`}
+                    disabled={!isAgentOptionAvailable(ag)}
                     onClick={() => setNewTeamMembers((prev) => (on ? prev.filter((x) => x !== ag.id) : [...prev, ag.id]))}
                   >
-                    {on ? '✓' : '+'} {ag.name || ag.id}
+                    {on ? '✓' : '+'} {agentDisplayName(ag)}{!isAgentOptionAvailable(ag) ? (zh ? ' · 已禁用' : ' · disabled') : ''}
                   </button>
                 );
               })}
@@ -723,9 +731,13 @@ export function AgentsWorkbench({
                 <option value="workflow">Workflow</option>
               </select>
               <select class="field-select" value={schedTargetId} onChange={(e) => setSchedTargetId((e.currentTarget as HTMLSelectElement).value)}>
-                {(schedTargetKind === 'agent' ? agents.map((a) => a.id) : workflows.map((w) => w.workflowId)).map((id) => (
-                  <option key={id} value={id}>{id}</option>
-                ))}
+                {schedTargetKind === 'agent'
+                  ? agents.map((agent) => (
+                    <option key={agent.id} value={agent.id} disabled={!isAgentOptionAvailable(agent)}>
+                      {agentDisplayName(agent)}{!isAgentOptionAvailable(agent) ? (zh ? '（已禁用）' : ' (disabled)') : ''}
+                    </option>
+                  ))
+                  : workflows.map((wf) => <option key={wf.workflowId} value={wf.workflowId}>{wf.workflowId}</option>)}
               </select>
               <input class="field-input mono" value={schedCron} onInput={(e) => setSchedCron((e.currentTarget as HTMLInputElement).value)} placeholder="0 9 * * *" />
             </div>
@@ -758,7 +770,7 @@ export function AgentsWorkbench({
                     <strong>{sc.name}</strong>
                     <span class="status-chip">{sc.targetKind}:{sc.targetId}</span>
                     <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                      {sc.cronExpr || `${sc.intervalSeconds}s`}
+                      {sc.cronExpr || `${sc.intervalSeconds}s`} · {sc.enabled ? (zh ? '启用' : 'enabled') : (zh ? '暂停' : 'paused')} · {zh ? '下次' : 'next'}: {sc.nextRunAt || '-'} · {zh ? '最近' : 'last'}: {sc.lastStatus || '-'}
                     </span>
                   </div>
                   {sc.taskPrompt && <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px' }}>{sc.taskPrompt}</div>}

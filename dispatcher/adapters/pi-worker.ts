@@ -446,6 +446,9 @@ export class PiWorkerAdapter implements WorkerAdapter {
       workspace: ctx.workspace,
       prePipelineSummaryText: ctx.prePipelineSummaryText,
     });
+    const piUserPrompt = ctx.assembledContextText
+      ? `${frozen.userPrompt}\n\n${ctx.assembledContextText}`
+      : frozen.userPrompt;
 
     // Write isolated ephemeral pi agent config pointing strictly to the resolved backend.
     // When loopbackProxy is attached, route through 127.0.0.1:<ephemeralPort> with a per-run
@@ -523,7 +526,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
       piArgs.push('--no-tools');
     }
 
-    piArgs.push('--system-prompt', frozen.systemPrompt, '-p', frozen.userPrompt);
+    piArgs.push('--system-prompt', frozen.systemPrompt, '-p', piUserPrompt);
 
     let allowLoopbackPort: number | undefined;
     if (proxySession) {
@@ -767,7 +770,8 @@ export class PiWorkerAdapter implements WorkerAdapter {
                 role: 'user',
                 content:
                   `Execution stopped early because ${stopTrigger} before a final summary was written. ` +
-                  `Synthesize the best possible concise final report now based strictly on the observed tool results and evidence below (do not invent unread paths or facts; note any remaining gaps under Open Questions).\n\n${traceSummary}`,
+                  `Synthesize the best possible concise final report now based strictly on the observed tool results and evidence below (do not invent unread paths or facts; note any remaining gaps under Open Questions).\n\n${traceSummary}` +
+                  (ctx.assembledContextText ? `\n\n${ctx.assembledContextText}` : ''),
               },
             ],
             reasoningMode: 'off',

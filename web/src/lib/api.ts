@@ -185,6 +185,7 @@ export interface ScheduleSummary {
   timezone?: string;
   lastRunAt?: string | null;
   nextRunAt?: string | null;
+  lastStatus?: string | null;
   consecutiveFailures?: number;
 }
 
@@ -247,8 +248,10 @@ export interface TaskSummary {
 export interface WorkflowCatalogSummary {
   workflowId: string;
   name?: string;
+  activeVersion?: string | null;
   latestPublishedVersion?: string | null;
   latestVersion?: string | null;
+  states?: Record<string, string>;
   description?: string;
 }
 
@@ -296,6 +299,7 @@ export interface WorkflowRunSummary {
   runId: string;
   workflowId: string;
   workflowVersion?: string;
+  pinnedVersion?: string;
   status: string;
   startedAt?: string;
   finishedAt?: string | null;
@@ -350,8 +354,11 @@ export interface LinkedWorkflowRef {
 }
 
 export interface ChatMessageItem {
-  id?: string;
+  id?: string | number;
   role: 'user' | 'assistant' | 'system';
+  senderRole?: string;
+  senderLabel?: string;
+  targetId?: string;
   content: string;
   createdAt?: string;
   runId?: string | null;
@@ -396,8 +403,11 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     parsed = { error: { message: text || `HTTP ${res.status}` } };
   }
   if (!res.ok) {
-    const errObj = (parsed as { error?: { message?: string } })?.error;
-    throw new Error(errObj?.message || `Request failed (${res.status})`);
+    const body = parsed as { error?: { message?: string }; issues?: Array<{ message?: string }> };
+    const issueText = Array.isArray(body?.issues)
+      ? body.issues.map((issue) => issue?.message).filter(Boolean).join(' | ')
+      : '';
+    throw new Error(body?.error?.message || issueText || `Request failed (${res.status})`);
   }
   return parsed as T;
 }
@@ -442,10 +452,24 @@ export const api = {
       `/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}`,
     ),
   validateWorkflowDefinition: (definition: WorkflowDefinitionDoc) =>
-    apiJson<{ ok: boolean; issues?: Array<{ code: string; path?: string; message: string }> }>('/api/workflows/validate', {
+    apiJson<{ ok?: boolean; issues?: Array<{ code?: string; path?: string; message: string }>; validation?: { ok: boolean; issues?: Array<{ path?: string; message: string }> } }>('/api/workflows/validate', {
       method: 'POST',
       body: JSON.stringify({ definition }),
     }),
+  getWorkflowVersions: (workflowId: string) =>
+    apiJson<{ versions?: Array<{ version?: string; state?: string }> }>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/versions`,
+    ),
+  updateWorkflowDraft: (workflowId: string, version: string, definition: WorkflowDefinitionDoc) =>
+    apiJson<Record<string, unknown>>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}`,
+      { method: 'PUT', body: JSON.stringify({ definition }) },
+    ),
+  validateWorkflowVersion: (workflowId: string, version: string) =>
+    apiJson<{ validation?: { ok: boolean; issues?: Array<{ path?: string; message: string }> } }>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}/validate`,
+      { method: 'POST', body: '{}' },
+    ),
   createWorkflowDraft: (workflowId: string, version: string, definition: WorkflowDefinitionDoc) =>
     apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}/drafts`, {
       method: 'POST',
@@ -501,7 +525,7 @@ export const api = {
       `/api/agent-memory/${encodeURIComponent(namespace)}/${encodeURIComponent(entryKey)}`,
       { method: 'DELETE' },
     ),
-  createTeam: (body: { name: string; description?: string; mode: string; members: Array<{ agentId: string }> }) =>
+  createTeam: (body: { name: string; description?: string; coordinationMode: string; members: Array<{ agentId: string }> }) =>
     apiJson<{ team: TeamSummary }>('/api/teams', { method: 'POST', body: JSON.stringify(body) }),
   deleteTeam: (teamId: string) =>
     apiJson<Record<string, unknown>>(`/api/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' }),

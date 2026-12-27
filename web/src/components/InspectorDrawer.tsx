@@ -11,6 +11,7 @@ import {
   type WorkflowRunSummary,
 } from '../lib/api';
 import { type Lang, t } from '../lib/i18n';
+import { resolveWorkflowPinnedVersion } from '../features/workflows/workflow-actions';
 
 export type DrawerPayload =
   | { kind: 'workflow_run'; run: WorkflowRunSummary }
@@ -428,7 +429,7 @@ export function InspectorDrawer({
                 </span>
               </div>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                {payload.run.workflowId}@{payload.run.workflowVersion ?? 'latest'}
+                {payload.run.workflowId}@{resolveWorkflowPinnedVersion(payload.run)}
               </div>
               {runArtifacts.length > 0 && (
                 <>

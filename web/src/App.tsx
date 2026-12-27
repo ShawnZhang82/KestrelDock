@@ -6,6 +6,12 @@ import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
 import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
+import {
+  normalizeChatMessages,
+  normalizeTeamSummaries,
+  resetForAgentChat,
+  resolveThreadTargetAgent,
+} from './lib/domain-normalizers';
 import type { OmniSubmitPayload } from './features/chat/OmniComposer';
 import { FleetWorkbench } from './features/fleet/FleetWorkbench';
 import { SettingsWorkbench } from './features/settings/SettingsWorkbench';
@@ -143,7 +149,7 @@ export function App() {
         setAgents(list);
         if (!selectedAgentId && list[0]) setSelectedAgentId(list[0].id);
       }
-      if (tm.status === 'fulfilled') setTeams(tm.value.teams ?? []);
+      if (tm.status === 'fulfilled') setTeams(normalizeTeamSummaries(tm.value.teams));
       if (rg.status === 'fulfilled') setRoleGroups(rg.value.groups ?? []);
       if (sk.status === 'fulfilled') setSkills(sk.value.skills ?? []);
       if (mc.status === 'fulfilled') setMcpServers(mc.value.servers ?? []);
@@ -232,10 +238,12 @@ export function App() {
   async function selectThread(threadId: string) {
     setWorkbench('chat');
     setActiveThreadId(threadId);
+    const targetAgent = resolveThreadTargetAgent(threads.find((thread) => thread.threadId === threadId));
+    if (targetAgent) setSelectedAgentId(targetAgent);
     setSendError(null);
     try {
       const res = await api.getChatMessages(threadId);
-      setMessages(res.messages ?? []);
+      setMessages(normalizeChatMessages(res.messages));
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Failed to load messages');
     }
@@ -305,7 +313,7 @@ export function App() {
       if (tid) {
         setActiveThreadId(tid);
         const reloaded = await api.getChatMessages(tid);
-        if (reloaded.messages) setMessages(reloaded.messages);
+        if (reloaded.messages) setMessages(normalizeChatMessages(reloaded.messages));
       } else if (res.reply) {
         setMessages((prev) => [...prev, res.reply!]);
       }
@@ -639,6 +647,9 @@ export function App() {
               onChatWithAgent={(agentId) => {
                 const agent = agents.find((candidate) => candidate.id === agentId);
                 if (agent && !getAgentActionPolicy(agent).canChat) return;
+                const reset = resetForAgentChat();
+                setActiveThreadId(reset.activeThreadId);
+                setMessages(reset.messages);
                 setSelectedAgentId(agentId);
                 setWorkbench('chat');
               }}
@@ -667,7 +678,12 @@ export function App() {
 
           <InspectorDrawer
             lang={lang}
-            payload={drawer}
+            payload={drawer?.kind === 'inbox' ? {
+              kind: 'inbox',
+              workflowApprovals: pendingApprovals,
+              writerTasks: pendingWriterTasks,
+              openIncidents,
+            } : drawer}
             onClose={() => setDrawer(null)}
             onNavigateDrawer={(next) => setDrawer(next)}
             onOpenFleet={() => setWorkbench('fleet')}

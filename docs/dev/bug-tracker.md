@@ -2,8 +2,8 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **当前修复分支**：`fix/dashboard-v3-functional`（BUG-024–BUG-028 已修复，全量自动化与真实 Chrome 验收证据见第 3 节）
-> - **近期合入基线**：BUG-021–BUG-023 已于 `ab5a1ca` 合入 `main` 并完成安装、依赖与中文提取加固；BUG-020 继续独立跟踪。
+> - **当前修复分支**：`fix/dashboard-agent-workflow-e2e`（BUG-029–BUG-034 端到端修复；Computer Use 验收证据见第 3 节）
+> - **近期合入基线**：BUG-024–BUG-028 已于 `335d096` 合入并推送；BUG-021–BUG-023 已于 `ab5a1ca` 合入；BUG-020 继续独立跟踪。
 
 ---
 
@@ -39,6 +39,12 @@
 | **BUG-026** | P1 | Dashboard / Telemetry | readiness `state` 与 scheduler 活动字段映射错误，三层健康和工具槽位指标失真 | **Fixed** | `fix/dashboard-v3-functional` · `web/src/lib/dashboard-data.ts`, `FleetHealthPopover.tsx` |
 | **BUG-027** | P1 | Dashboard / Agent | 内建 Agent 与禁用 Agent 的生命周期状态未约束编辑、删除和对话入口 | **Fixed** | `fix/dashboard-v3-functional` · `web/src/features/agents/agent-lifecycle.ts`, `AgentsWorkbench.tsx`, `OmniComposer.tsx` |
 | **BUG-028** | P1 | Dashboard / 删除安全 | 自定义 Agent 删除未二次确认，点击后直接调用删除 API | **Fixed** | `fix/dashboard-v3-functional` · `agent-lifecycle.ts`, `AgentsWorkbench.tsx` |
+| **BUG-029** | P1 | Dashboard / 会话状态 | `senderRole` 未映射导致用户消息显示为 assistant；跨 Agent 发起对话继承旧线程 | **Fixed** | `domain-normalizers.ts`, `App.tsx`, `ConversationStage.tsx` |
+| **BUG-030** | P1 | Agent / 上下文与名称 | 自定义显示名称 `name` 被后端忽略；`pi_worker` 不消费 `assembledContextText` 导致 Persona/记忆未注入 | **Fixed** | `domain-normalizers.ts`, `AgentsWorkbench.tsx`, `pi-worker.ts` |
+| **BUG-031** | P1 | Dashboard / 团队映射 | 团队 `teamId/coordinationMode` 被误读为 `id/mode`，团队选择、删除和 Arena 值失效 | **Fixed** | `domain-normalizers.ts`, `AgentsWorkbench.tsx` |
+| **BUG-032** | P1 | Workflow / 生命周期 | 校验响应解包错误、发布跳过版本 validate、目录误读 `latestPublishedVersion` 导致选择 draft 并运行失败 | **Fixed** | `workflow-actions.ts`, `WorkflowsWorkbench.tsx`, `api.ts` |
+| **BUG-033** | P2 | Workflow / Bundle 与 Inbox | 导出包装不能直接导入；审批后抽屉仍保留静态待审批卡片；运行版本显示 `latest` | **Fixed** | `workflow-actions.ts`, `App.tsx`, `InspectorDrawer.tsx` |
+| **BUG-034** | P2 | Dashboard / 功能缺口 | 新版无从零新建 Workflow 入口；团队/定时选择含禁用项；定时卡片缺少运行状态和下次触发信息 | **Fixed** | `domain-normalizers.ts`, `WorkflowsWorkbench.tsx`, `AgentsWorkbench.tsx` |
 
 ---
 
@@ -333,10 +339,35 @@
 
 ---
 
+### BUG-029：会话消息角色与跨 Agent 线程隔离（P1 · Fixed）
+- **根因**：消息类型只读取 `role`，后端提供 `senderRole`；选择线程不更新目标 Agent；`onChatWithAgent` 未清空旧线程状态。
+- **修复**：新增 `normalizeChatMessages` 与 `resetForAgentChat`，消息样式和标签使用 `role/senderLabel`，选线程同步 Agent，跨 Agent 发起新会话清空旧状态。
+
+### BUG-030：自定义 Agent 显示名称与 `pi_worker` 上下文注入（P1 · Fixed）
+- **根因**：后端使用 `description` 字段保存描述而 UI 发送 `name`；`assembledContextText` 只在 `generic_agent` 被消费。
+- **修复**：自定义显示名映射到 `description`；`pi_worker` 主提示词和优雅停止合成提示词均接入 `assembledContextText`。fake-pi 实测两处 marker 各出现一次。
+
+### BUG-031：团队 API 字段映射（P1 · Fixed）
+- **根因**：后端字段为 `teamId/coordinationMode/roleId`，前端类型和组件使用 `id/mode/role`。
+- **修复**：在 App 边界统一 `normalizeTeamSummaries`，使团队会话选择、删除、Arena 和成员显示使用真实 ID。
+
+### BUG-032：Workflow 校验、发布与版本选择（P1 · Fixed）
+- **根因**：校验接口返回嵌套 `validation`，发布前未执行版本 validate，目录无 `latestPublishedVersion` 而回退到 draft `latestVersion`。
+- **修复**：`saveAndPublishWorkflowDraft` 按新增 create 或已有 draft PUT 更新后执行 validate 再 publish；失败校验和已存在非 draft 版本绝不调用 publish；版本优先选择 published 的 `activeVersion`。
+
+### BUG-033：Bundle 往返与动态 Action Inbox（P2 · Fixed）
+- **修复**：导出链接使用 `?download=1` 原始 bundle，导入兼容解包外层；错误文本包含后端 issues；抽屉每次渲染从当前审批状态派生 Inbox 内容；运行详情使用 `pinnedVersion`。
+
+### BUG-034：新建入口、禁用项与定时可见性（P2 · Fixed）
+- **修复**：新增从零创建 draft 并打开 Studio 的表单；团队/定时目标过滤禁用 Agent；定时卡片显示 Cron、启停状态、下次触发和最近运行状态。
+
+---
+
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-27 | `fix/dashboard-agent-workflow-e2e`（未提交工作树，基线 `335d096`） | 类型检查、构建、fake-pi 与领域生命周期回归、`npm test`、`npm run test:security`、`git diff --check`；Kimi Computer Use 真实 Chrome 全流程 | BUG-029–BUG-034 **Fixed**。全量 1084 pass / 0 fail / 6 预期跳过，安全门禁 823 pass / 0 fail / 5 预期跳过；用户气泡 `user`/`You` 与助手标签正确、刷新线程目标保持 Scout；跨 Agent 新对话清空旧线程；自定义显示名称写入 `description`；`pi_worker` 直接回答持久记忆 `珊瑚橙 Coral-88`；`pipeline` 团队模式和 `teamId` 选择及团队会话成功；从零新建自动打开 Studio、校验并发布 `1.0.1`、运行审批后动态移除 Inbox 卡片、运行详情显示 `1.0.1`、产物预览与原始 bundle 往返通过；禁用项、定时状态、删除确认取消与接受均通过。测试配置全部清理为 0 |
 | 2026-12-27 | `fix/dashboard-v3-functional`（未提交工作树，基线 `ab5a1ca`） | `npm run typecheck`、Vite build、Dashboard 数据/Agent/SSE/探活回归、`npm test`、`npm run test:security`、`git diff --check`；隔离 Chrome 复测 Fleet、探活、Popover 与 Agent 控件 | BUG-024–BUG-028 **Fixed**。全量 1073 pass / 0 fail / 6 预期跳过，安全门禁 807 pass / 0 fail / 5 预期跳过；本地 `mac-m5` 与 v0.11.0 正确显示，三层健康为 ready/verified/reachable_unverified，工具槽位 `0/6`，存储 47.3% / 980.1 GB / 302 MB；本地探活成功且无 HTTP 错误，内建配置只读，禁用 Agent 无对话入口，取消/内建删除均为零 API 调用 |
 | 2026-12-27 | `fix/install-security-extraction`（未提交工作树，基线 `0404e0b`） | 标准 `npm ci`、`npm audit`、`npm run typecheck`、`npm test`、`npm run test:security`、`git diff --check`；mac-m5 KDK/Web 健康与静态资源检查；真实中文 Scout `run_my59dk4t_cdaed6f4` | BUG-021–BUG-023 **Fixed**。标准安装与构建通过，`npm audit` 0 漏洞；全量 1066 pass / 0 fail / 6 预期跳过，安全门禁 800 pass / 0 fail / 5 预期跳过；KDK/Web 与哈希前端资源均 HTTP 200；真实 Scout 原始报告及结构化结果均为中文，路径与行号保留 |
 | 2026-12-25 | `main@e19da1e`（修复前基线） | `npm run typecheck` + `npm test` + `npm run deploy:test` | `typecheck` 通过；`deploy:test` 71/71 通过；`npm test` 捕获 `installer.test.js` 1 项失败（BUG-001）；仓库根残留 19 个临时目录（BUG-002） |

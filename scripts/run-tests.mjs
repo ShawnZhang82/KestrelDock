@@ -140,6 +140,9 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/p41-dashboard-v3.test.js',
   'unit/dashboard-v3-data-contracts.test.js',
   'unit/dashboard-v3-agent-lifecycle.test.js',
+  'unit/pi-worker-synthesis-and-loop.test.js',
+  'unit/dashboard-e2e-domain.test.js',
+  'unit/dashboard-e2e-workflow.test.js',
 ]);
 
 /**

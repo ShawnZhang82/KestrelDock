@@ -9,6 +9,14 @@ import {
   type WorkflowRunSummary,
 } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
+import { buildNewWorkflowDefinition, shouldOpenStudioAfterCreate } from '../../lib/domain-normalizers';
+import {
+  isWorkflowVersionPublished,
+  resolveWorkflowRunVersion,
+  saveAndPublishWorkflowDraft,
+  unwrapBundleInput,
+  unwrapWorkflowValidation,
+} from './workflow-actions';
 import { type ArtifactPreviewTarget, WorkflowStepperCard } from '../chat/InlineCards';
 
 interface WorkflowsWorkbenchProps {
@@ -116,13 +124,17 @@ export function WorkflowsWorkbench({
   const [readinessJson, setReadinessJson] = useState<string | null>(null);
   const [importText, setImportText] = useState('');
   const [importInspect, setImportInspect] = useState<string | null>(null);
+  const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
+  const [newWorkflowId, setNewWorkflowId] = useState('');
+  const [newWorkflowName, setNewWorkflowName] = useState('');
+  const [pendingStudioId, setPendingStudioId] = useState('');
 
   const activeWf = useMemo(() => {
     const found = workflows.find((w) => w.workflowId === selectedId);
     return found ?? workflows[0] ?? null;
   }, [selectedId, workflows]);
 
-  const activeVersion = activeWf?.latestPublishedVersion ?? activeWf?.latestVersion ?? '1.0.0';
+  const activeVersion = resolveWorkflowRunVersion(activeWf) || '1.0.0';
 
   const allRoleIds = useMemo(() => {
     const out: string[] = [];
@@ -166,6 +178,13 @@ export function WorkflowsWorkbench({
     };
   }, [activeWf?.workflowId, activeVersion]);
 
+  useEffect(() => {
+    if (shouldOpenStudioAfterCreate(pendingStudioId, activeWf?.workflowId ?? '', Boolean(defDoc), Boolean(draftDoc))) {
+      setStudioMode(true);
+      setPendingStudioId('');
+    }
+  }, [activeWf?.workflowId, defDoc, draftDoc, pendingStudioId]);
+
   const filteredWfs = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return workflows;
@@ -179,8 +198,32 @@ export function WorkflowsWorkbench({
     [activeWf, runs],
   );
 
+  async function handleCreateNewWorkflow() {
+    const id = newWorkflowId.trim();
+    if (!id) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api.createWorkflowDraft(id, '1.0.0', buildNewWorkflowDefinition(id, newWorkflowName.trim() || id));
+      setSelectedId(id);
+      setPendingStudioId(id);
+      setNewWorkflowOpen(false);
+      setNewWorkflowId('');
+      setNewWorkflowName('');
+      onRefresh();
+    } catch (err) {
+      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Create workflow failed' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleLaunchRun() {
     if (!activeWf) return;
+    if (!isWorkflowVersionPublished(activeWf, activeVersion)) {
+      setNotice({ tone: 'err', text: zh ? `版本 ${activeVersion} 尚未发布，请先在 Studio 校验并发布` : `Version ${activeVersion} is not published; validate and publish it in Studio first` });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -278,11 +321,11 @@ export function WorkflowsWorkbench({
     if (!draftDoc) return;
     setBusy(true);
     try {
-      const res = await api.validateWorkflowDefinition(draftDoc);
-      if (res.ok) {
+      const validation = unwrapWorkflowValidation(await api.validateWorkflowDefinition(draftDoc));
+      if (validation.ok) {
         setNotice({ tone: 'ok', text: zh ? 'DAG 与契约校验通过 ✓' : 'DAG & schema validation passed ✓' });
       } else {
-        setNotice({ tone: 'err', text: (res.issues ?? []).map((i) => `${i.path ?? ''}: ${i.message}`).join(' | ') || 'Validation failed' });
+        setNotice({ tone: 'err', text: validation.issues.map((i) => `${i.path ?? ''}: ${i.message}`).join(' | ') || 'Validation failed' });
       }
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Validate failed' });
@@ -297,9 +340,8 @@ export function WorkflowsWorkbench({
     setNotice(null);
     try {
       const ver = draftVersion.trim() || bumpPatch(activeVersion);
-      await api.createWorkflowDraft(activeWf.workflowId, ver, draftDoc);
+      await saveAndPublishWorkflowDraft(api, activeWf.workflowId, ver, draftDoc, publish);
       if (publish) {
-        await api.publishWorkflowVersion(activeWf.workflowId, ver);
         setNotice({ tone: 'ok', text: zh ? `已保存并发布 ${activeWf.workflowId}@${ver}` : `Saved & published ${activeWf.workflowId}@${ver}` });
       } else {
         setNotice({ tone: 'ok', text: zh ? `已保存草稿 ${activeWf.workflowId}@${ver}` : `Saved draft ${activeWf.workflowId}@${ver}` });
@@ -316,7 +358,7 @@ export function WorkflowsWorkbench({
     setBusy(true);
     setNotice(null);
     try {
-      const parsed = JSON.parse(importText);
+      const parsed = unwrapBundleInput(importText);
       const res = await api.inspectWorkflowBundle(parsed);
       setImportInspect(JSON.stringify(res, null, 2).slice(0, 3000));
     } catch (err) {
@@ -330,7 +372,7 @@ export function WorkflowsWorkbench({
     setBusy(true);
     setNotice(null);
     try {
-      const parsed = JSON.parse(importText);
+      const parsed = unwrapBundleInput(importText);
       await api.importWorkflowBundle(parsed, false);
       setNotice({ tone: 'ok', text: zh ? '已安全导入 .kdkwf 工作流草稿' : 'Imported .kdkwf workflow draft safely' });
       setImportText('');
@@ -611,6 +653,9 @@ export function WorkflowsWorkbench({
           </div>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" class="pill-btn" disabled={busy} onClick={() => setNewWorkflowOpen((open) => !open)}>
+            + {zh ? '新建工作流' : 'New Workflow'}
+          </button>
           {activeWf && defDoc && (
             <button type="button" class="pill-btn primary" onClick={() => setStudioMode(true)}>
               ✎ {zh ? '可视化 DAG 编排' : 'Visual DAG Studio'}
@@ -621,6 +666,18 @@ export function WorkflowsWorkbench({
       </div>
 
       {notice && <div class={`status-chip ${notice.tone}`}>{notice.text}</div>}
+
+      {newWorkflowOpen && (
+        <div class="inline-card">
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <input class="field-input mono" value={newWorkflowId} onInput={(e) => setNewWorkflowId((e.currentTarget as HTMLInputElement).value)} placeholder={zh ? 'Workflow ID（如 kdk.my_flow）' : 'Workflow ID (e.g. kdk.my_flow)'} />
+            <input class="field-input" value={newWorkflowName} onInput={(e) => setNewWorkflowName((e.currentTarget as HTMLInputElement).value)} placeholder={zh ? '显示名称（可选）' : 'Display name (optional)'} />
+            <button type="button" class="pill-btn primary" disabled={busy || !newWorkflowId.trim()} onClick={() => void handleCreateNewWorkflow()}>
+              {zh ? '创建并打开 Studio' : 'Create & open Studio'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div class="wb-split">
         {/* Left Catalog */}
@@ -691,7 +748,7 @@ export function WorkflowsWorkbench({
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                   <a
                     class="pill-btn"
-                    href={`/api/workflows/${encodeURIComponent(activeWf.workflowId)}/versions/${encodeURIComponent(activeVersion)}/bundle`}
+                    href={`/api/workflows/${encodeURIComponent(activeWf.workflowId)}/versions/${encodeURIComponent(activeVersion)}/bundle?download=1`}
                     download={`${activeWf.workflowId}-${activeVersion}.kdkwf`}
                   >
                     ↓ .kdkwf

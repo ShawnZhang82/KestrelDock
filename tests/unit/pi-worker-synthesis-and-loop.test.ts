@@ -132,9 +132,12 @@ test('PiWorkerAdapter aborts repetitive tool loop early and injects bounded tool
 
   // Fake pi binary that loops read/grep on package.json without emitting assistant text
   const fakePiPath = path.join(tmpDir, 'fake-pi.mjs');
+  const argvCapturePath = path.join(tmpDir, 'argv.json');
   fs.writeFileSync(
     fakePiPath,
     `#!/usr/bin/env node
+import fs from 'node:fs';
+fs.writeFileSync(${JSON.stringify(argvCapturePath)}, JSON.stringify(process.argv));
 const lines = [
   JSON.stringify({ type: 'turn_start' }),
   JSON.stringify({ type: 'tool_execution_start', toolCallId: 'c1', toolName: 'read', args: { path: 'package.json', limit: 20 } }),
@@ -245,6 +248,7 @@ setTimeout(() => process.exit(0), 1500);
     resultSchema: { type: 'object' },
     prePipelineArtifacts: [],
     prePipelineSummaryText: '',
+    assembledContextText: 'PERSONA_MEMORY_MARKER_Lagoon42',
     platform: {
       ...createGenericPlatformProvider(),
       sandbox: {
@@ -279,6 +283,12 @@ setTimeout(() => process.exit(0), 1500);
     assert.ok(capturedSynthesisPrompt.includes('Observed tool results (bounded):'));
     assert.ok(capturedSynthesisPrompt.includes('"name":"kestreldock"'));
     assert.ok(capturedSynthesisPrompt.includes('"version":"0.9.2"'));
+    const capturedArgv = JSON.parse(fs.readFileSync(argvCapturePath, 'utf8')) as string[];
+    const promptIndex = capturedArgv.indexOf('-p');
+    const primaryPrompt = promptIndex >= 0 ? capturedArgv[promptIndex + 1] ?? '' : '';
+    const marker = 'PERSONA_MEMORY_MARKER_Lagoon42';
+    assert.equal(primaryPrompt.split(marker).length - 1, 1, 'primary -p prompt must include assembled context once');
+    assert.equal(capturedSynthesisPrompt.split(marker).length - 1, 1, 'synthesis prompt must include assembled context once');
     assert.ok(out.rawText.includes('0.9.2'));
     assert.ok((out.metrics.turns ?? 0) < role.max_turns, 'should abort before hitting max_turns (14)');
   } finally {

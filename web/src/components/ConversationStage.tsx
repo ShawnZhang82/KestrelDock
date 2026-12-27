@@ -135,9 +135,9 @@ export function ConversationStage({
               {messages.map((m, idx) => {
                 const linked = m.linkedWorkflows ?? m.metadata?.linkedWorkflows ?? [];
                 return (
-                  <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : 'assistant'}`}>
+                  <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : m.role}`}>
                     <div class="msg-meta">
-                      <strong>{m.role === 'user' ? 'You' : selectedAgentId || 'Agent'}</strong>
+                      <strong>{m.role === 'user' ? (m.senderLabel || 'You') : (m.senderLabel ?? m.targetId ?? selectedAgentId ?? 'Agent')}</strong>
                       {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
                     </div>
                     <div class="msg-body">{m.content}</div>
