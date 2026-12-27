@@ -14,6 +14,7 @@ import { SubagentsPanel } from './SubagentsPanel';
 import { RolesPanel } from './RolesPanel';
 import { TeamsPanel } from './TeamsPanel';
 import { SchedulesPanel } from './SchedulesPanel';
+import { AgentOpsPanel } from './ops/AgentOpsPanel';
 
 interface AgentsWorkbenchProps {
   lang: Lang;
@@ -29,7 +30,7 @@ interface AgentsWorkbenchProps {
   onOpenCapabilityBinding?: (capability: string) => void;
 }
 
-type AgentsSubTab = 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules';
+type AgentsSubTab = 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules' | 'ops';
 
 export function AgentsWorkbench({
   lang,
@@ -69,6 +70,7 @@ export function AgentsWorkbench({
             ['roles', zh ? `Role 蓝图 (${roleCount})` : `Role Blueprints (${roleCount})`],
             ['teams', zh ? `团队 (${teams.length})` : `Teams (${teams.length})`],
             ['schedules', zh ? `定时任务 (${schedules.length})` : `Schedules (${schedules.length})`],
+            ['ops', zh ? '运行与质量' : 'Ops & Quality'],
           ] as const).map(([id, lbl]) => (
             <button
               key={id}
@@ -135,6 +137,9 @@ export function AgentsWorkbench({
       )}
       {subTab === 'schedules' && (
         <SchedulesPanel zh={zh} agents={agents} workflows={workflows} schedules={schedules} onRefresh={onRefresh} />
+      )}
+      {subTab === 'ops' && (
+        <AgentOpsPanel lang={lang} roleGroups={roleGroups} />
       )}
     </div>
   );
