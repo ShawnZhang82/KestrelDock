@@ -1,18 +1,19 @@
 import { useState } from 'preact/hooks';
 import { api, type McpServerSummary } from '../../lib/api';
-import { buildMcpServerSaveBody, mcpServerToFormState } from './mcp-server-form-model';
+import { buildMcpServerSaveBody, mcpFormStateFromPreset, mcpServerToFormState, type McpPresetLike } from './mcp-server-form-model';
 
 interface McpServerFormModalProps {
   zh: boolean;
   serverId?: string;
+  preset?: McpPresetLike | null;
   mcpServers: McpServerSummary[];
   onClose: () => void;
   onSaved: () => void;
 }
 
-export function McpServerFormModal({ zh, serverId, mcpServers, onClose, onSaved }: McpServerFormModalProps) {
+export function McpServerFormModal({ zh, serverId, preset, mcpServers, onClose, onSaved }: McpServerFormModalProps) {
   const existing = serverId ? mcpServers.find((s) => s.id === serverId) : undefined;
-  const [form, setForm] = useState(() => mcpServerToFormState(existing));
+  const [form, setForm] = useState(() => (serverId ? mcpServerToFormState(existing) : preset ? mcpFormStateFromPreset(preset) : mcpServerToFormState()));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -75,9 +76,9 @@ export function McpServerFormModal({ zh, serverId, mcpServers, onClose, onSaved 
 
   return (
     <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div class="kdk-modal-card">
+      <div class="kdk-modal-card" data-mcp-form>
         <div class="inline-card-head">
-          <strong>{serverId ? (zh ? `配置 MCP Server · ${serverId}` : `MCP Server · ${serverId}`) : (zh ? '新增 MCP Server' : 'New MCP Server')}</strong>
+          <strong>{serverId ? (zh ? `配置 MCP Server · ${serverId}` : `MCP Server · ${serverId}`) : (preset ? (zh ? `新增 MCP Server（预设 ${preset.title || preset.id}）` : `New MCP Server (${preset.title || preset.id})`) : (zh ? '新增 MCP Server' : 'New MCP Server'))}</strong>
           <button type="button" class="pill-btn" onClick={onClose}>✕</button>
         </div>
         {error && <div class="status-chip" style={{ color: 'var(--err)', margin: '8px 0' }}>{error}</div>}
@@ -110,7 +111,7 @@ export function McpServerFormModal({ zh, serverId, mcpServers, onClose, onSaved 
                 <input class="field-input mono" value={form.command} onInput={(e) => patch({ command: (e.currentTarget as HTMLInputElement).value })} placeholder="node" />
               </label>
               <label class="field-group">
-                <span class="field-label">Args（{zh ? '逗号分隔，参数内的空格会保留' : 'comma-separated; spaces inside an arg are preserved'}）</span>
+                <span class="field-label">Args（{zh ? '逗号或换行分隔，参数内的空格会保留；含逗号参数可每行一个' : 'comma/newline-separated; spaces inside an arg are preserved'}）</span>
                 <input class="field-input mono" value={form.argsText} onInput={(e) => patch({ argsText: (e.currentTarget as HTMLInputElement).value })} placeholder="-y, my-mcp-package" />
               </label>
               <label class="field-group">
@@ -137,15 +138,15 @@ export function McpServerFormModal({ zh, serverId, mcpServers, onClose, onSaved 
           <div class="agent-form-grid">
             <label class="field-group">
               <span class="field-label">max_concurrency</span>
-              <input type="number" min={1} class="field-input mono" value={form.maxConcurrency} onInput={(e) => patch({ maxConcurrency: Number((e.currentTarget as HTMLInputElement).value) })} />
+              <input type="number" min={1} class="field-input mono" value={form.maxConcurrency} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ maxConcurrency: v === '' ? '' : Number(v) }); }} />
             </label>
             <label class="field-group">
               <span class="field-label">tool_timeout_seconds</span>
-              <input type="number" min={1} class="field-input mono" value={form.toolTimeoutSeconds} onInput={(e) => patch({ toolTimeoutSeconds: Number((e.currentTarget as HTMLInputElement).value) })} />
+              <input type="number" min={1} class="field-input mono" value={form.toolTimeoutSeconds} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ toolTimeoutSeconds: v === '' ? '' : Number(v) }); }} />
             </label>
             <label class="field-group">
               <span class="field-label">idle_ttl_seconds</span>
-              <input type="number" min={0} class="field-input mono" value={form.idleTtlSeconds} onInput={(e) => patch({ idleTtlSeconds: Number((e.currentTarget as HTMLInputElement).value) })} />
+              <input type="number" min={0} class="field-input mono" value={form.idleTtlSeconds} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ idleTtlSeconds: v === '' ? '' : Number(v) }); }} />
             </label>
           </div>
           <label class="field-group">

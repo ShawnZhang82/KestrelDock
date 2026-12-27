@@ -302,3 +302,48 @@ test('worker preset prefill and collectWorkerBindings / buildWorkerBindPayload b
   const bp = buildWorkerBindPayload(['g1', 'g1', ' '], ['r1'], true, false);
   assert.deepEqual(JSON.parse(JSON.stringify(bp)), { groups: ['g1'], roles: ['r1'], set_default: true, unbind: false });
 });
+
+test('mcp idle_ttl blank resets to 600 while explicit 0 stays 0 and other blanks reset to defaults', () => {
+  const { mcpServerToFormState, buildMcpServerSaveBody } = loadPureTsModule('web/src/features/agents/mcp-server-form-model.ts');
+  const st = mcpServerToFormState({ id: 'x', transport: 'stdio', command: 'node' } as any);
+  st.maxConcurrency = '';
+  st.toolTimeoutSeconds = '';
+  st.idleTtlSeconds = '';
+  const blankBody = buildMcpServerSaveBody(st);
+  assert.equal(blankBody.max_concurrency, 2);
+  assert.equal(blankBody.tool_timeout_seconds, 180);
+  assert.equal(blankBody.idle_ttl_seconds, 600);
+
+  st.idleTtlSeconds = 0;
+  assert.equal(buildMcpServerSaveBody(st).idle_ttl_seconds, 0);
+  st.idleTtlSeconds = -5;
+  assert.equal(buildMcpServerSaveBody(st).idle_ttl_seconds, 600);
+});
+
+test('mcp preset prefill, comma-safe args roundtrip and transport switch never leak stdio fields', () => {
+  const { mcpFormStateFromPreset, buildMcpServerSaveBody, parseArgsText, formatMcpArgsText } = loadPureTsModule('web/src/features/agents/mcp-server-form-model.ts');
+  const preset = {
+    id: 'blender_x', title: 'Blender MCP', description: 'local blender',
+    config: {
+      transport: 'stdio', command: 'uvx', args: ['--from', 'blender mcp pkg', 'pkg --with, comma'], network_policy: 'local_only',
+      max_concurrency: 1, tool_timeout_seconds: 300, idle_ttl_seconds: 900, description: 'local blender preset',
+    },
+  };
+  const st = mcpFormStateFromPreset(preset as any);
+  assert.equal(st.id, 'blender_x');
+  assert.equal(st.maxConcurrency, 1);
+  assert.equal(st.toolTimeoutSeconds, 300);
+  const body = buildMcpServerSaveBody(st);
+  assert.deepEqual(JSON.parse(JSON.stringify(body.args)), preset.config.args);
+  assert.deepEqual(Array.from(parseArgsText('--foo, bar baz')), ['--foo', 'bar baz']);
+  assert.deepEqual(Array.from(parseArgsText(formatMcpArgsText(['--foo', 'bar, baz', 'c\\nd']))), ['--foo', 'bar, baz', 'c\\nd']);
+
+  st.transport = 'streamable_http';
+  st.url = ' https://mcp.example.com/mcp ';
+  st.envText = '';
+  const httpBody = buildMcpServerSaveBody(st);
+  assert.equal(httpBody.command, undefined);
+  assert.equal(httpBody.cwd, undefined);
+  assert.equal(httpBody.env, undefined);
+  assert.equal(httpBody.url, 'https://mcp.example.com/mcp');
+});

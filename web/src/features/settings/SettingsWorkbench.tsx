@@ -9,6 +9,7 @@ import {
 import type { Lang } from '../../lib/i18n';
 import { ModelsSettingsPanel } from './models/ModelsSettingsPanel';
 import { WorkersSettingsPanel } from './workers/WorkersSettingsPanel';
+import { McpServersManager } from './mcp/McpServersManager';
 
 interface SettingsWorkbenchProps {
   lang: Lang;
@@ -59,20 +60,6 @@ export function SettingsWorkbench({
       setHighlightCapability(requestedTab.highlightCapability ?? '');
     }
   }, [requestedTab?.nonce]);
-
-  async function handleTestMcp(id: string) {
-    setBusyKey(`mcp:${id}`);
-    setNotice(null);
-    try {
-      await api.testMcpServer(id);
-      setNotice({ tone: 'ok', text: zh ? `MCP Server ${id} 连接测试通过` : `MCP server ${id} test succeeded` });
-      onRefresh();
-    } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'MCP test failed' });
-    } finally {
-      setBusyKey(null);
-    }
-  }
 
   async function handleAddProject() {
     if (!newProjId.trim() || !newProjPath.trim()) return;
@@ -138,30 +125,7 @@ export function SettingsWorkbench({
         <WorkersSettingsPanel lang={lang} onNotify={(tone, text) => setNotice({ tone, text })} />
       )}
 
-      {tab === 'mcp' && (
-        <div class="grid-cards">
-          {mcpServers.length === 0 ? (
-            <div class="inline-card" style={{ color: 'var(--text-muted)', fontSize: '13px' }}>
-              {zh ? '尚未配置下游 MCP Server。' : 'No downstream MCP servers configured.'}
-            </div>
-          ) : (
-            mcpServers.map((srv) => (
-              <div key={srv.id} class="entity-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                  <strong>{srv.name || srv.id}</strong>
-                  <span class={`status-chip ${srv.enabled === false ? '' : 'ok'}`}>{srv.transport || 'stdio'}</span>
-                </div>
-                <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{srv.id}</div>
-                <div>
-                  <button type="button" class="pill-btn" disabled={busyKey === `mcp:${srv.id}`} onClick={() => void handleTestMcp(srv.id)}>
-                    {zh ? '测试连接' : 'Test Connection'}
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+      {tab === 'mcp' && <McpServersManager lang={lang} onRefresh={onRefresh} />}
 
       {tab === 'projects' && (
         <div class="field-stack" style={{ gap: '14px' }}>
