@@ -128,7 +128,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
     if (method === 'GET') {
       const versions = dispatcher.listAgentVersions(agentId);
       if (versions.length === 0) sendJson(res, 404, { error: { code: 'agent_not_found', message: 'Agent not found' } });
-      else sendJson(res, 200, { versions });
+      else sendJson(res, 200, { versions, rollout: dispatcher.agentRegistry.getAgentRolloutPolicy(agentId) ?? null });
       return true;
     }
     if (method === 'POST') {

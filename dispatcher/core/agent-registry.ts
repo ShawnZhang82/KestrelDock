@@ -307,6 +307,8 @@ export interface AgentVersionView {
   compatibility_reason: string | null;
   rollout_candidate: boolean;
   rollout_strategy: 'percentage' | 'allowlist' | null;
+  deprecation_note?: string | null;
+  owner?: string;
 }
 export interface AgentRegistryEntry extends AgentDefinition {
   source: 'builtin_role' | 'role_alias' | 'local_registry';
@@ -763,6 +765,7 @@ export class AgentRegistry {
         agent_id: id, version: '1.0.0', role: builtin.role, active: true,
         deprecated: false, enabled: builtin.enabled, compatible: builtin.compatible,
         compatibility_reason: builtin.compatibility_reason, rollout_candidate: false, rollout_strategy: null,
+        deprecation_note: null, owner: builtin.owner,
       }];
     }
     const catalog = this.catalogs.get(id);
@@ -781,6 +784,8 @@ export class AgentRegistry {
         compatibility_reason: entry.compatibility_reason,
         rollout_candidate: catalog.rollout?.candidate_version === version,
         rollout_strategy: catalog.rollout && catalog.rollout.candidate_version === version ? catalog.rollout.strategy : null,
+        deprecation_note: release.deprecation_note ?? null,
+        owner: release.owner,
       };
     });
   }

@@ -273,6 +273,131 @@ export interface AgentSummary {
   allowed_subagents?: string[];
   data_policy?: 'local_only' | 'cloud_allowed';
   preferred_worker?: string;
+  version?: string;
+  active_version?: string;
+  owner?: string;
+  enabled?: boolean;
+  compatible?: boolean;
+  compatibility_reason?: string | null;
+  deprecated?: boolean;
+  rollout_candidate?: boolean;
+  versions_count?: number;
+  compatibility?: { platforms?: string[]; architectures?: string[] };
+  declared_capability?: { backend?: string | null; model_id?: string | null; capability?: string | null; adapter?: string | null; permission_tier?: string } & Record<string, unknown>;
+  verified_runtime_readiness?: { overall_status?: string; verification_requested?: boolean } & Record<string, unknown>;
+  links?: { capabilities: string; quality_report: string; versions: string; runs: string };
+}
+
+export interface AgentVersionItem {
+  agent_id: string;
+  version: string;
+  role: string;
+  active: boolean;
+  deprecated: boolean;
+  enabled: boolean;
+  compatible: boolean;
+  compatibility_reason: string | null;
+  rollout_candidate: boolean;
+  rollout_strategy: 'percentage' | 'allowlist' | null;
+  deprecation_note?: string | null;
+  owner?: string;
+}
+
+export type AgentRolloutPolicyInfo =
+  | { strategy: 'percentage'; candidate_version: string; percentage: number; salt?: string }
+  | { strategy: 'allowlist'; candidate_version: string; initiator_ids: string[] };
+
+export interface AgentVersionEventItem {
+  id: number;
+  createdAt: string;
+  agentId: string;
+  action: string;
+  actor: string;
+  fromVersion: string | null;
+  toVersion: string | null;
+  reason: string | null;
+  payload?: Record<string, unknown>;
+}
+
+export interface AgentRunSummaryItem {
+  run_id: string;
+  agent_id: string | null;
+  agent_version: string | null;
+  role: string;
+  status: string;
+  node_id: string;
+  trace_id: string | null;
+  parent_run_id: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  summary: string | null;
+  error?: { code: string; message: string } | null;
+  stop_reason: string | null;
+  turns_used: number | null;
+  tool_calls_used: number | null;
+  tokens_used: number | null;
+  child_runs_count: number;
+  artifacts_count: number;
+  verification_outcome?: string | null;
+}
+
+export interface AgentRunDetailData {
+  status?: string;
+  role?: string;
+  agent_id?: string | null;
+  agent_version?: string | null;
+  node_id?: string;
+  trace_id?: string | null;
+  parent_run_id?: string | null;
+  stop_reason?: string | null;
+  run?: Record<string, unknown>;
+  contract_summary?: (Record<string, unknown> & { objective?: string | null; acceptance_criteria?: string[] }) | null;
+  plan_summary?: Record<string, unknown> | null;
+  checkpoint?: Record<string, unknown> | null;
+  child_runs?: Array<{
+    run_id: string;
+    agent_id: string | null;
+    agent_version: string | null;
+    role: string;
+    status: string;
+    created_at: string;
+    finished_at: string | null;
+    stop_reason: string | null;
+  }>;
+  artifacts?: Array<{ name: string; mimeType?: string; sizeBytes?: number }>;
+  verification_result?: Record<string, unknown> | null;
+  recovery_plan?: Record<string, unknown> | null;
+  links?: { trace_timeline: string | null; quality_report: string; task_events: string };
+}
+
+export interface AgentQualityCohortItem {
+  cohort: {
+    agent_id: string;
+    agent_version: string;
+    role_id: string;
+    role_group: string;
+    difficulty_band: string;
+  };
+  sample_size: number;
+  completed_tasks: number;
+  status_counts: { succeeded: number; failed: number; timed_out: number; cancelled: number };
+  success_rate: number | null;
+  failure_rate: number | null;
+  latency_ms?: { total_p50?: number | null; total_p95?: number | null; runtime_p50?: number | null; runtime_p95?: number | null } & Record<string, unknown>;
+}
+
+export interface AgentQualityReportData {
+  generated_at?: string;
+  window?: { days: number; since: string; until: string };
+  minimum_sample_size?: number;
+  scanned_agent_tasks?: number;
+  included_terminal_tasks?: number;
+  samples_truncated?: boolean;
+  cohorts?: AgentQualityCohortItem[];
+  evidence_sources?: string[];
+  limitations?: string[];
+  [key: string]: unknown;
 }
 
 export interface AgentConfigDetail {
@@ -771,7 +896,10 @@ export const api = {
 
   getStatus: () => apiJson<StatusSnapshot>('/api/status'),
   getNodes: () => apiJson<{ local?: NodeSummary; nodes?: NodeSummary[] }>('/api/nodes'),
-  getAgentsCatalog: () => apiJson<{ agents?: AgentSummary[]; tombstoned_agent_ids?: string[] }>('/api/agents/catalog'),
+  getAgentsCatalog: (verify?: boolean) =>
+    apiJson<{ agents?: AgentSummary[]; tombstoned_agent_ids?: string[]; generated_at?: string }>(
+      verify ? '/api/agents/catalog?verify=true' : '/api/agents/catalog',
+    ),
   getAgentConfig: (id: string) => apiJson<{ agent: AgentConfigDetail }>(`/api/agents/${encodeURIComponent(id)}`),
   getTeams: () => apiJson<{ teams?: TeamSummary[] }>('/api/teams'),
   getProjects: () => apiJson<{ projects?: ProjectSummary[] }>('/api/projects'),
@@ -903,6 +1031,67 @@ export const api = {
     }),
   deleteAgent: (agentId: string) =>
     apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' }),
+  getAgentVersions: (agentId: string) =>
+    apiJson<{ versions: AgentVersionItem[]; rollout?: AgentRolloutPolicyInfo | null }>(
+      `/api/agents/${encodeURIComponent(agentId)}/versions`,
+    ),
+  registerAgentVersion: (agentId: string, body: Record<string, unknown>) =>
+    apiJson<{ release?: Record<string, unknown> }>(`/api/agents/${encodeURIComponent(agentId)}/versions`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  activateAgentVersion: (agentId: string, body: { version: string; reason: string; allow_deprecated?: boolean }) =>
+    apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}/activate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  rollbackAgentVersion: (agentId: string, body: { version: string; reason: string; allow_deprecated?: boolean }) =>
+    apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deprecateAgentVersion: (agentId: string, body: { version: string; note: string }) =>
+    apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}/deprecate`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  setAgentRollout: (agentId: string, policy: Record<string, unknown> | null) =>
+    apiJson<{ policy?: AgentRolloutPolicyInfo | null }>(`/api/agents/${encodeURIComponent(agentId)}/rollout`, {
+      method: 'POST',
+      body: JSON.stringify({ policy }),
+    }),
+  getAgentVersionEvents: (agentId: string, opts?: { limit?: number; after_id?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts?.after_id !== undefined) params.set('after_id', String(opts.after_id));
+    const qs = params.toString();
+    return apiJson<{ events?: AgentVersionEventItem[]; next_after_id?: number; has_more?: boolean }>(
+      `/api/agents/${encodeURIComponent(agentId)}/version-events${qs ? `?${qs}` : ''}`,
+    );
+  },
+  getAgentCapabilities: (agentId: string, opts?: { verify?: boolean; version?: string }) => {
+    const params = new URLSearchParams();
+    if (opts?.verify) params.set('verify', 'true');
+    if (opts?.version) params.set('version', opts.version);
+    const qs = params.toString();
+    return apiJson<Record<string, unknown>>(
+      `/api/agents/${encodeURIComponent(agentId)}/capabilities${qs ? `?${qs}` : ''}`,
+    );
+  },
+  getAgentRuns: (query?: string) =>
+    apiJson<{ runs?: AgentRunSummaryItem[]; total?: number }>(`/api/agents/runs${query ?? ''}`),
+  getAgentRunDetail: (runId: string) =>
+    apiJson<{ detail: AgentRunDetailData }>(`/api/agents/runs/${encodeURIComponent(runId)}`),
+  getAgentQualityReport: (pathOrQuery?: string) => {
+    const q = pathOrQuery ?? '';
+    const url = q.startsWith('/api/agents/quality') ? q : `/api/agents/quality${q}`;
+    return apiJson<AgentQualityReportData>(url);
+  },
+  planAgentRoute: (body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>('/api/agents/route', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getRoleGroups: () =>
     apiJson<{ groups?: RoleGroupSummary[]; tombstoned_role_ids?: string[]; tombstoned_group_ids?: string[]; capabilities?: string[] }>('/api/groups'),
   createRole: (body: Record<string, unknown>) =>
