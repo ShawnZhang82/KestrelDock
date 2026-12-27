@@ -370,6 +370,9 @@ describe('P24 Adaptive Role-Readiness Placement & Federated Tool Collaboration',
       localNodeId: 'kdk-hub',
     });
     const roleRegistry = new RoleRegistry(new Map(), new Map(), 'p24-test-roles');
+    // Partial role stub map is empty in this placement unit test; provide role lookup for preflight fixture role
+    (roleRegistry as unknown as { get: (id: string) => unknown }).get = (id: string) =>
+      id === 'copywriting/drafter' ? { id: 'copywriting/drafter', enabled: true, groupEnabled: true } : undefined;
     const coordinator = new WorkflowPlatformCoordinator({
       stateStore: store,
       roleRegistry,

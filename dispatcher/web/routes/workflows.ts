@@ -422,8 +422,10 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
     const body = await readJsonBody(req);
     try {
       const def = body['definition'] !== undefined ? body['definition'] : body;
+      const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
       const result = await dispatcher.validateWorkflowDefinition(def, {
         resolvePlacement: body['resolve_placement'] === true || url.searchParams.get('resolve_placement') === 'true',
+        ...(tenantId !== undefined ? { tenantId } : {}),
       });
       sendJson(res, 200, result);
     } catch (err) {
@@ -595,13 +597,20 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
         });
       }
     } catch (err) {
+      const code = err instanceof PolicyViolationError ? err.code : 'workflow_version_action_failed';
       const statusCode =
-        err instanceof PolicyViolationError && err.code === 'workflow_not_found' ? 404 : 409;
+        code === 'workflow_not_found' ? 404 :
+        code === 'workflow_agent_binding_invalid' ? 422 : 409;
+      const issues = Array.isArray((err as { issues?: unknown[] } | null)?.issues)
+        ? (err as { issues: unknown[] }).issues
+        : undefined;
       sendJson(res, statusCode, {
         error: {
-          code: err instanceof PolicyViolationError ? err.code : 'workflow_version_action_failed',
+          code,
           message: err instanceof Error ? err.message : String(err),
+          ...(issues ? { issues } : {}),
         },
+        ...(issues ? { issues } : {}),
       });
     }
     return true;

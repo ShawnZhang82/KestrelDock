@@ -1,3 +1,4 @@
+import { collectWorkflowBindingIssues, type WorkflowBindingPreflightDeps } from './workflow-binding-preflight.js';
 /**
  * Core-owned P15 Workflow Platform Coordinator (P15.1–P15.5).
  *
@@ -405,6 +406,30 @@ export class WorkflowPlatformCoordinator {
   // P15.1 — Definition Validation, Placement Preflight & Legacy Migration
   // ============================================================================
 
+  private bindingPreflightDeps(tenantId?: string): WorkflowBindingPreflightDeps {
+    return {
+      getAgent: (id) => this.deps.agentRegistry.getAgent(id),
+      getRole: (id) => this.deps.roleRegistry.get(id),
+      hasWorkflowVersion: (workflowId, version) =>
+        version !== undefined
+          ? Boolean(this.getWorkflowVersion(workflowId, version, tenantId))
+          : this.listWorkflowVersions(workflowId, tenantId).length > 0,
+    };
+  }
+
+  private validateDefinitionWithBindings(rawDef: unknown, tenantId?: string): WorkflowValidationOutcome {
+    const base = this.requirePlatform().validateDefinition(rawDef);
+    const bindingIssues = collectWorkflowBindingIssues(
+      rawDef && typeof rawDef === 'object' ? (rawDef as { nodes?: Array<Record<string, unknown>> }) : undefined,
+      this.bindingPreflightDeps(tenantId),
+    );
+    return {
+      ...base,
+      ok: base.ok && bindingIssues.length === 0,
+      issues: [...base.issues, ...bindingIssues],
+    };
+  }
+
   public async validateWorkflowDefinition(
     rawDef: unknown,
     options: {
@@ -412,13 +437,14 @@ export class WorkflowPlatformCoordinator {
       placementCandidates?: readonly NodeCapabilityMatchCandidateV1[];
       nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
       nowMs?: number;
+      tenantId?: string;
     } = {},
   ): Promise<{
     validation: WorkflowValidationOutcome;
     placement?: WorkflowPlacementResolutionRecord;
   }> {
     const platform = this.requirePlatform();
-    const validation = platform.validateDefinition(rawDef);
+    const validation = this.validateDefinitionWithBindings(rawDef, options.tenantId);
     if (!validation.ok || !options.resolvePlacement) {
       return { validation };
     }
@@ -734,7 +760,7 @@ export class WorkflowPlatformCoordinator {
     version: string,
     options: { tenantId?: string; actor?: string } = {},
   ): { record: PersistedWorkflowVersionRecord; validation: WorkflowValidationOutcome } {
-    const platform = this.requirePlatform();
+    this.requirePlatform();
     const existing = this.requireCatalogVersion(workflowId, version, options.tenantId);
     if (existing.state !== 'draft') {
       throw new PolicyViolationError(
@@ -742,11 +768,14 @@ export class WorkflowPlatformCoordinator {
         `Only 'draft' versions can be validated (current state: '${existing.state}')`,
       );
     }
-    const validation = platform.validateDefinition(existing.definition);
+    const validation = this.validateDefinitionWithBindings(existing.definition, options.tenantId);
     if (!validation.ok) {
-      throw new PolicyViolationError(
-        'workflow_validation_failed',
-        `Workflow '${workflowId}@${version}' failed validation: ${validation.issues.map((i) => i.code).join(', ')}`,
+      throw Object.assign(
+        new PolicyViolationError(
+          'workflow_validation_failed',
+          `Workflow '${workflowId}@${version}' failed validation: ${validation.issues.map((i) => i.code).join(', ')}`,
+        ),
+        { issues: validation.issues },
       );
     }
     this.assertWorkflowTeamStagesValid(existing.definition, options.tenantId);
@@ -786,6 +815,19 @@ export class WorkflowPlatformCoordinator {
       );
     }
     this.assertWorkflowTeamStagesValid(existing.definition, options.tenantId);
+    const publishBindingIssues = collectWorkflowBindingIssues(
+      existing.definition as unknown as { nodes?: Array<Record<string, unknown>> },
+      this.bindingPreflightDeps(options.tenantId),
+    );
+    if (publishBindingIssues.length > 0) {
+      throw Object.assign(
+        new PolicyViolationError(
+          'workflow_agent_binding_invalid',
+          `Workflow binding preflight failed: ${publishBindingIssues.map((i) => i.code).join(', ')}`,
+        ),
+        { issues: publishBindingIssues },
+      );
+    }
     let compatibility: WorkflowCompatibilityOutcome | undefined;
     const currentActive = this.deps.stateStore.getActiveWorkflowCatalogVersion(workflowId);
     if (currentActive) {

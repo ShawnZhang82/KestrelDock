@@ -64,6 +64,7 @@ test('P40.1 Cross-node Blackboard snapshot injection, Hub CAS merge with namespa
     dispatcher.upsertAgent({
       id: 'p40_wf_agent',
       role: 'coding/reviewer',
+      chat_exposure: 'subagent',
       persona_overlay: 'Capture architectural decisions carefully.',
       memory_namespace: 'agent:p40_wf_agent',
     });
