@@ -22,6 +22,10 @@ export interface AgentFormSubmitValues {
   preferred_worker: string;
   network_scope: 'local_only' | 'any' | '';
   data_policy: 'local_only' | 'cloud_allowed';
+  model_backend: string;
+  model_id: string;
+  extra_tools: string[];
+  max_turns: number | '';
   allowed_workflows: string[];
   delegation_enabled: boolean;
   whitelistMode: 'all' | 'selected';
@@ -55,7 +59,7 @@ export function agentDetailToFormValues(
       ? [...detail.compatibility!.platforms!]
       : [],
     compatibility_architectures: (detail.compatibility?.architectures ?? []).join(', '),
-    soul: detail.soul ?? '',
+    soul: detail.soul ?? (detail.id === 'general-assistant' ? (detail.effective_soul ?? '') : ''),
     persona_overlay: detail.persona_overlay ?? '',
     skills: Array.isArray(detail.skills) ? [...detail.skills] : [],
     mcp_tools: Array.isArray(detail.mcp_tools)
@@ -69,6 +73,10 @@ export function agentDetailToFormValues(
     preferred_worker: detail.preferred_worker ?? '',
     network_scope: detail.network_scope ?? '',
     data_policy: dp,
+    model_backend: detail.model_backend ?? '',
+    model_id: detail.model_id ?? '',
+    extra_tools: Array.isArray(detail.extra_tools) ? [...detail.extra_tools] : [],
+    max_turns: typeof detail.max_turns === 'number' ? detail.max_turns : '',
     allowed_workflows: Array.isArray(detail.allowed_workflows) ? [...detail.allowed_workflows] : [],
     delegation_enabled: detail.delegation_enabled ?? mode === 'assistant',
     whitelistMode: allowedSub !== undefined ? 'selected' : 'all',
@@ -80,6 +88,16 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
   const architectures = Array.from(
     new Set(v.compatibility_architectures.split(',').map((s) => s.trim()).filter(Boolean)),
   );
+  const mb = (v.model_backend ?? '').trim();
+  const mi = (v.model_id ?? '').trim();
+  if (Boolean(mb) !== Boolean(mi)) {
+    throw new Error('model_backend 与 model_id 需同时填写（或同时留空继承 Role 模型槽位）');
+  }
+  if (v.max_turns !== '' && v.max_turns !== undefined) {
+    if (typeof v.max_turns !== 'number' || !Number.isInteger(v.max_turns) || v.max_turns < 1 || v.max_turns > 40) {
+      throw new Error('max_turns 必须为 1–40 的整数');
+    }
+  }
   const body: Record<string, unknown> = {
     role: v.role,
     description: v.description,
@@ -95,6 +113,8 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
     skills: v.skills,
     memory_namespace: v.memory_namespace.trim(),
     data_policy: v.data_policy,
+    extra_tools: Array.isArray(v.extra_tools) ? [...v.extra_tools] : [],
+    max_turns: v.max_turns !== '' && v.max_turns !== undefined ? v.max_turns : null,
     delegation_enabled: v.delegation_enabled,
     allowed_workflows: v.allowed_workflows,
     focus_bias: v.focus_bias,
@@ -114,6 +134,13 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
   else if (isEdit) body['model_tier'] = null;
   if (Array.isArray(v.allowed_subagents)) body['allowed_subagents'] = v.allowed_subagents;
   else if (isEdit) body['allowed_subagents'] = null;
+  if (mb && mi) {
+    body['model_backend'] = mb;
+    body['model_id'] = mi;
+  } else if (isEdit) {
+    body['model_backend'] = null;
+    body['model_id'] = null;
+  }
   if (v.mcp_tools_mode === 'inherit') body['mcp_tools'] = null;
   else if (v.mcp_tools_mode === 'none') body['mcp_tools'] = [];
   return body;

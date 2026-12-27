@@ -201,3 +201,32 @@ test('local assistant PUT clears soul/role fallback and rejects invalid data_pol
     ctx.cleanup();
   }
 });
+
+test('general-assistant PUT/GET roundtrips model override, extra_tools and max_turns and rejects invalid values', async () => {
+  const ctx = setupFakeDispatcher();
+  try {
+    const put = routeContext('PUT', '/api/agents/general-assistant', {
+      model_backend: 'local_primary', model_id: 'model-ga-x', extra_tools: ['office_create_docx'], max_turns: 25,
+    });
+    await handleAgentsRoutes(put.makeCtx(ctx.fake));
+    assert.equal(put.payload.status, 200, put.payload.text);
+
+    const get = routeContext('GET', '/api/agents/general-assistant');
+    await handleAgentsRoutes(get.makeCtx(ctx.fake));
+    const agent = JSON.parse(get.payload.text).agent as Record<string, unknown>;
+    assert.equal(agent['model_backend'], 'local_primary');
+    assert.equal(agent['model_id'], 'model-ga-x');
+    assert.equal(agent['max_turns'], 25);
+    assert.deepEqual(agent['extra_tools'], ['office_create_docx']);
+
+    const badPair = routeContext('PUT', '/api/agents/general-assistant', { model_backend: null });
+    await handleAgentsRoutes(badPair.makeCtx(ctx.fake));
+    assert.equal(badPair.payload.status, 400);
+
+    const badTurns = routeContext('PUT', '/api/agents/general-assistant', { max_turns: 100 });
+    await handleAgentsRoutes(badTurns.makeCtx(ctx.fake));
+    assert.equal(badTurns.payload.status, 400);
+  } finally {
+    ctx.cleanup();
+  }
+});

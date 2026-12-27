@@ -1188,7 +1188,7 @@ export interface WorkerExecutionContext {
   loopbackProxy?: LoopbackModelProxyHook;
   platform: PlatformProvider;
   structuredOutputMode: StructuredOutputMode;
-  resultSchema: Record<string, unknown>;
+  resultSchema?: Record<string, unknown>;
   toolCommandProfiles?: Record<
     string,
     { allow_auto_detect: boolean; commands: Record<string, string[]> }

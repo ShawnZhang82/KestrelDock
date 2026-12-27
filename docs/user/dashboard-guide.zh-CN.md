@@ -59,7 +59,7 @@ kdk web --port 8787
 ### 3.4 智能体与团队（`智能体与团队`）
 分层模型：**日常助手层（可直接对话）→ 子 Agent 层（供助手/团队/工作流调用）→ Role 蓝图层（底层蓝图）**，外加团队、定时任务与运行质量治理。各主要卡片列表分页默认每页 10 条（Role 蓝图按分组各自分页）。
 
-- **日常 Agent**：固定置顶的系统通用助手 `general-assistant`（可配置/恢复默认）+ 自定义日常助手卡片。新建助手可绑定 Role 基线并独立配置 Soul、Skills（预览 SKILL.md）、MCP 三态模式（继承 Role / 自定义子集 / 关闭）、持久记忆命名空间与 `MemoryPanel` 条目管理、`data_policy`、`owner`、`compatibility` 等。`AgentConfigForm` 内「版本治理」视图用于自定义版本注册（锁定 owner、不自动激活）、激活/回滚/废弃（3–512 字原因）、percentage/allowlist 灰度发布与审计事件查看（分页默认 10 条）。
+- **日常 Agent**：固定置顶的系统通用助手 `general-assistant`（可配置/恢复默认）+ 自定义日常助手卡片。`general-assistant` 默认拥有独立的通用助手 Soul（直接发挥模型知识与推理、遇时效性问题主动联网搜索并附来源链接、执行命令/写代码任务优先委派子 Agent，不再使用本地文献研究员的引用模板）、默认 `max_turns: 20` 以及 Office 文档读取与 Word/Excel/PPT 生成工具（可在 overlay 覆盖或恢复默认）。所有日常/子 Agent 表单都提供「独立模型绑定」控件（`model_backend` + `model_id` 成对填写，支持后端下模型下拉提示与一键清除；绑定非本地后端前强制检查生效 `data_policy`，`local_only` 拦截外网后端），可在不改动共享 Role 模型槽位的前提下单独给通用助手换更强模型（仅本机执行生效；跨节点远端派发会剥离 Agent 绑定而使用远端默认槽位）；另有「附加工作区工具」勾选与 `max_turns`（1–40）覆盖（仅对独立运行的 Agent 生效，`write`/`edit` 仍需基线写权限，`shell` 永不内进程开放）。注意表单中的 `model_tier` 仅为画像标签，真正换模型请使用「独立模型绑定」。日常助手 MCP 授权选 `custom` 后可绑定任意符合 `data_policy` 的 MCP 服务（含网页搜索）。新建助手可绑定 Role 基线并独立配置 Soul、Skills（预览 SKILL.md）、MCP 三态模式（继承 Role / 自定义子集 / 关闭）、持久记忆命名空间与 `MemoryPanel` 条目管理、`data_policy`、`owner`、`compatibility` 等。`AgentConfigForm` 内「版本治理」视图用于自定义版本注册（锁定 owner、不自动激活）、激活/回滚/废弃（3–512 字原因）、percentage/allowlist 灰度发布与审计事件查看（分页默认 10 条）。
 - **子 Agent**：系统派生与自定义子 Agent 卡片（标注 Role 派生/自定义实例/已定制覆盖/已停用），支持配置、移除/删除与在折叠区恢复已移除的内置子 Agent；子 Agent 不可被日常对话直接调用。
 - **Role 蓝图**：按领域分组展示蓝图卡片（每组分页默认 10 条），支持 Group/Role 新建、编辑、启停、删除（`role_in_use` 引用保护）与恢复默认；可编辑 SOUL、`adapter`、`data_policy`、沙箱与权限档位、并发/优先级、`worker_id`、Skill 勾选与预览、MCP 工具子集白名单（精确保留非 `*` 白名单不放宽）与「前往能力绑定」跳转模型设置高亮槽位；可从 Role 派生子 Agent 或作为模板新建日常助手。
 - **团队**：团队卡片列表支持创建/编辑（协调模式、成员 Agent 或 Role、组长、共享纪律与成员标签/职责）与运行单团队任务；擂台赛区可指定裁判与评分 rubric，对比多个团队同题方案并查看裁判评语、成员输出和人工选优；团队运行记录分页默认 10 条。
@@ -71,7 +71,7 @@ kdk web --port 8787
 
 - **模型池**：7 个后端预设与自定义 OpenAI 兼容/本地后端；完整编辑弹窗（API Key 密码框不回填掩码、留空保留原密钥、`api_key_env`/`is_local` 精确往返、多 Key 池增删改与启停策略）；连接测试、Profile override 恢复默认；模型目录合并/过滤/单模型启停/单模型与批量探活/快速绑定能力槽位；完整能力绑定（backend/model/推理模式/fallbacks）与 `allow_cloud_for_builtin_roles` 开关。
 - **外部 Worker**：CLI/ACP Worker 完整 CRUD 与预设预填、`inference_mode`（`kdk_backend`/`local_backend`/`self_managed_cloud`）及耦合网络策略不变量、`env` 与 `auth_check` 完整配置、启停切换、独立 L1/L2 检查与 L3 真实冒烟测试按钮、组/角色批量绑定与解绑（含默认 Worker 设置与当前绑定徽标）。
-- **MCP**：MCP Server 完整管理（预设新建、`stdio`/`streamable_http` 参数、cwd/env/headers、`network_policy`、并发/超时/`idle_ttl` 边界）、启停、测试连接并刷新工具缓存、`cached_tools` 工具名与描述展开查看。
+- **MCP**：MCP Server 完整管理（预设新建、`stdio`/`streamable_http` 参数、cwd/env/headers、`network_policy`、并发/超时/`idle_ttl` 边界）、启停、测试连接并刷新工具缓存、`cached_tools` 工具名与描述展开查看。预设栏内置三个联网搜索预设：**DuckDuckGo Web Search（免 Key）**（`uvx duckduckgo-mcp-server`，工具 `search`/`fetch_content`/`expand_link`，超时 120 秒便于首次拉包）、**Tavily** 与 **Brave Search**（后两者选预设后弹窗顶部会显示 API Key `env` 填写提示）。搜索类服务为 `allow_egress`，绑定到助手的 `custom` MCP 前确保其 `data_policy` 为 `cloud_allowed`；保存后先点「测试连接」发现工具再授权即可。
 
 ### 3.6 节点与运维（`节点与运维`）
 四个子标签：`节点与网关` | `升级与同步` | `告警与事件` | `指标与存储`。

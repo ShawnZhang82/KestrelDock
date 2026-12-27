@@ -364,7 +364,7 @@ function buildSchemaCompatibleFallbackResult(
   artifacts: ArtifactEntry[],
   notes: string[],
 ): Record<string, unknown> {
-  const schemaTitle = String(ctx.resultSchema['title'] ?? '');
+  const schemaTitle = String(ctx.resultSchema?.['title'] ?? '');
   const artifactNames = artifacts.map((a) => a.name);
 
   switch (schemaTitle) {

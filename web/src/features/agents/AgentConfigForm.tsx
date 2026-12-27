@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
   api,
   type AgentConfigDetail,
+  type BackendSummary,
   type McpServerSummary,
   type RoleGroupSummary,
   type SharedSkillSummary,
@@ -70,6 +71,15 @@ export function AgentConfigForm({
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [innerTab, setInnerTab] = useState<'basic' | 'versions'>('basic');
   const [versionsEverOpened, setVersionsEverOpened] = useState(false);
+  const [modelBackends, setModelBackends] = useState<BackendSummary[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    api.getBackends()
+      .then((res) => { if (alive) setModelBackends(res.backends ?? []); })
+      .catch(() => { if (alive) setModelBackends([]); });
+    return () => { alive = false; };
+  }, []);
 
   const roleOptions = useMemo(() => {
     const out: Array<{ id: string; description?: string; soulContent?: string }> = [];
@@ -427,6 +437,96 @@ export function AgentConfigForm({
               <span class="field-label">preferred_worker</span>
               <input class="field-input mono" value={v.preferred_worker} onInput={(e) => patch({ preferred_worker: (e.currentTarget as HTMLInputElement).value })} placeholder="pi_worker / generic_agent / ..." />
             </label>
+            <div class="inline-card" data-agent-model-override style={{ gap: '8px', marginBottom: '8px' }}>
+              <div class="field-label">独立模型绑定（{zh ? '可选，留空继承 Role 模型槽位；不影响共享槽位' : 'Optional agent model override'}）</div>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{zh ? '仅在本机执行该 Agent 任务时生效；跨节点远端派发会按架构剥离 Agent 绑定（使用远端节点默认模型槽位）。' : 'Applies to local agent execution; remote cross-node dispatch strips agent pins.'}</div>
+              <div class="agent-form-grid">
+                <label class="field-group">
+                  <span class="field-label">model_backend（推理后端）</span>
+                  <select
+                    class="field-select"
+                    data-field="model-backend"
+                    value={v.model_backend}
+                    onChange={(e) => {
+                      const nb = (e.currentTarget as HTMLSelectElement).value;
+                      patch({ model_backend: nb, model_id: nb ? v.model_id : '' });
+                    }}
+                  >
+                    <option value="">{zh ? '继承 Role 模型槽位（默认）' : 'Inherit Role capability slot'}</option>
+                    {modelBackends.map((b) => <option key={b.name} value={b.name}>{b.name}{b.is_local === false ? ' (cloud)' : ''}</option>)}
+                  </select>
+                </label>
+                <label class="field-group">
+                  <span class="field-label">model_id（模型 ID）</span>
+                  <input
+                    class="field-input mono"
+                    list="agent-model-override-list"
+                    data-field="model-id"
+                    value={v.model_id}
+                    placeholder={v.model_backend ? (zh ? '选择或输入该后端下的模型 ID' : 'Model ID') : 'model_id'}
+                    onInput={(e) => patch({ model_id: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <datalist id="agent-model-override-list">
+                    {(modelBackends.find((b) => b.name === v.model_backend)?.models ?? []).map((m) => <option key={m.id} value={m.id} />)}
+                  </datalist>
+                </label>
+              </div>
+              {(v.model_backend || v.model_id) && (
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button type="button" class="pill-btn" data-clear-model-override onClick={() => patch({ model_backend: '', model_id: '' })}>{zh ? '清除模型覆盖（继承 Role 槽位）' : 'Clear override'}</button>
+                  {Boolean(v.model_backend) !== Boolean(v.model_id.trim()) && (
+                    <span style={{ fontSize: '11.5px', color: 'var(--err)' }}>{zh ? 'model_backend 与 model_id 需同时填写' : 'Both backend and model_id required'}</span>
+                  )}
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <label class="field-group" style={{ maxWidth: '200px', flex: '1 1 160px' }}>
+                  <span class="field-label">max_turns（{zh ? '工具循环最大轮数 1–40' : 'max tool-loop turns'}）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    class="field-input mono"
+                    data-field="max-turns"
+                    value={v.max_turns}
+                    placeholder={zh ? '默认' : 'default'}
+                    onInput={(e) => {
+                      const raw = (e.currentTarget as HTMLInputElement).value;
+                      patch({ max_turns: raw === '' ? '' : Number(raw) });
+                    }}
+                  />
+                </label>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', flex: '1 1 260px' }}>
+                  {zh ? '留空使用基线默认轮数；助手独立运行时 max_turns 生效，子 Agent 非独立基线仍受 Role 限制。' : 'Blank keeps baseline default.'}
+                </div>
+              </div>
+              <div>
+                <div class="field-label" style={{ marginBottom: '4px' }}>{zh ? '附加工作区工具（合并进 Role 基础工具与 Skill 工具）' : 'Extra workspace tools'}</div>
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                  {([
+                    ['office_read', 'office_read'],
+                    ['office_create_docx', '生成 Word'],
+                    ['office_create_xlsx', '生成 Excel'],
+                    ['office_create_pptx', '生成 PPT'],
+                    ['write', 'write (需写权限)'],
+                    ['edit', 'edit (需写权限)'],
+                  ] as const).map(([id, label]) => (
+                    <label key={id} style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
+                      <input
+                        type="checkbox"
+                        data-extra-tool={id}
+                        checked={v.extra_tools.includes(id)}
+                        onChange={(e) => {
+                          const checked = (e.currentTarget as HTMLInputElement).checked;
+                          patch({ extra_tools: checked ? [...v.extra_tools, id] : v.extra_tools.filter((x) => x !== id) });
+                        }}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <label class="field-group" style={{ flex: 1 }}>
                 <span class="field-label">reasoning_style</span>

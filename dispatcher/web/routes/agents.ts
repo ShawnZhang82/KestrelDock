@@ -385,6 +385,10 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
           ...('data_policy' in body
             ? { data_policy: (body['data_policy'] ?? null) as 'local_only' | 'cloud_allowed' | null }
             : {}),
+          ...('model_backend' in body ? { model_backend: body['model_backend'] as string | null } : {}),
+          ...('model_id' in body ? { model_id: body['model_id'] as string | null } : {}),
+          ...('extra_tools' in body ? { extra_tools: body['extra_tools'] as string[] | null } : {}),
+          ...('max_turns' in body ? { max_turns: body['max_turns'] as number | null } : {}),
         });
         if (systemTarget) {
           sendJson(res, 200, dispatcher.getAgentConfig(agentId) ?? { agent });

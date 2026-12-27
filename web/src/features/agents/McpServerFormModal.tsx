@@ -83,6 +83,11 @@ export function McpServerFormModal({ zh, serverId, preset, mcpServers, onClose, 
         </div>
         {error && <div class="status-chip" style={{ color: 'var(--err)', margin: '8px 0' }}>{error}</div>}
         {testResult && <div class="status-chip accent" style={{ margin: '8px 0', display: 'block' }}>{testResult}</div>}
+        {preset?.envHints && preset.envHints.length > 0 && (
+          <div class="status-chip accent" data-preset-env-hints style={{ display: 'block', marginTop: '8px', whiteSpace: 'pre-wrap' }}>
+            {zh ? '密钥提示：' : 'Key hints: '}{preset.envHints.join('\n')}
+          </div>
+        )}
         <div class="field-stack" style={{ marginTop: '10px' }}>
           <label class="field-group">
             <span class="field-label">Server ID</span>

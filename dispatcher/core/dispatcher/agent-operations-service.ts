@@ -42,7 +42,7 @@ import {
   type SaveWorkerInput,
   type WorkerRegistry,
 } from '../worker-registry.js';
-import { getEffectiveDelegationConfig } from '../agent-effective-config.js';
+import { GENERAL_ASSISTANT_DEFAULT_SOUL, getEffectiveDelegationConfig } from '../agent-effective-config.js';
 
 export interface AgentCatalogEntryView {
   id: string;
@@ -567,12 +567,17 @@ export class AgentOperationsService {
         ...(d.preferred_worker ? { preferred_worker: d.preferred_worker } : {}),
         ...(d.network_scope ? { network_scope: d.network_scope } : {}),
         ...(d.data_policy ? { data_policy: d.data_policy } : {}),
+        ...(d.model_backend ? { model_backend: d.model_backend } : {}),
+        ...(d.model_id ? { model_id: d.model_id } : {}),
+        ...(d.extra_tools ? { extra_tools: [...d.extra_tools] } : {}),
+        ...(d.max_turns !== undefined ? { max_turns: d.max_turns } : {}),
         ...(d.allowed_workflows !== undefined ? { allowed_workflows: [...d.allowed_workflows] } : {}),
         chat_exposure: d.chat_exposure ?? (full.source === 'local_registry' ? 'assistant' : 'subagent'),
         delegation_enabled: delegation.enabled,
         ...(delegation.allowedSubagents !== undefined ? { allowed_subagents: delegation.allowedSubagents } : {}),
         data_policy_inherited: !d.data_policy,
         effective_data_policy: d.data_policy ?? role?.data_policy,
+        effective_soul: d.soul ?? (d.id === 'general-assistant' ? GENERAL_ASSISTANT_DEFAULT_SOUL : (role?.soulContent ?? '')),
         source: full.source,
         has_local_override: full.has_local_override,
       },

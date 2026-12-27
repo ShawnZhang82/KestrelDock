@@ -23,6 +23,7 @@ export interface McpPresetLike {
   category?: string;
   description?: string;
   config?: Record<string, unknown>;
+  envHints?: string[];
 }
 
 function kv(text: string): Record<string, string> | undefined {
