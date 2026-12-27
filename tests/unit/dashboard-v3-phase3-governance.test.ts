@@ -167,3 +167,88 @@ test('allowlist rollout dedupes and validates IDs, candidate versions exclude in
   ];
   assert.deepEqual(Array.from(candidateRolloutVersions(versions as any)), ['1.1.0']);
 });
+
+test('buildAgentRunsQuery validates status, limit and since and normalizeAgentRunSummary computes duration', () => {
+  const { buildAgentRunsQuery, normalizeAgentRunSummary, RUN_STATUS_OPTIONS } = loadPureTsModule('web/src/features/agents/ops/ops-model.ts');
+  assert.equal(RUN_STATUS_OPTIONS.length, 9);
+  const res = buildAgentRunsQuery({ agent_id: 'a1', agent_version: '1.0.0', status: 'succeeded', node_id: 'mac-m5', since: '2026-12-27T10:00:00.000Z', limit: 20 });
+  assert.equal(res.ok, true);
+  const sp = new URLSearchParams(res.query);
+  assert.equal(sp.get('agent_id'), 'a1');
+  assert.equal(sp.get('agent_version'), '1.0.0');
+  assert.equal(sp.get('status'), 'succeeded');
+  assert.equal(sp.get('node_id'), 'mac-m5');
+  assert.equal(sp.get('since'), '2026-12-27T10:00:00.000Z');
+  assert.equal(sp.get('limit'), '20');
+
+  assert.equal(buildAgentRunsQuery({ status: 'bogus' }).ok, false);
+  assert.equal(buildAgentRunsQuery({ limit: 500 }).ok, false);
+  assert.equal(buildAgentRunsQuery({ limit: 0 }).ok, false);
+  assert.equal(buildAgentRunsQuery({ since: 'not-a-date' }).ok, false);
+  assert.equal(buildAgentRunsQuery({}).query, '');
+
+  const norm = normalizeAgentRunSummary({
+    run_id: 'r1', agent_id: null, agent_version: null, role: 'general/researcher', status: 'succeeded', node_id: 'local',
+    trace_id: null, parent_run_id: null, created_at: '2026-12-27T10:00:00.000Z', started_at: '2026-12-27T10:00:01.000Z', finished_at: '2026-12-27T10:00:03.500Z',
+    summary: 'done', stop_reason: 'objective_completed', turns_used: 2, tool_calls_used: 3, tokens_used: 100, child_runs_count: 1, artifacts_count: 2,
+  } as any);
+  assert.equal(norm.runId, 'r1');
+  assert.equal(norm.agentId, '—');
+  assert.equal(norm.agentVersion, '—');
+  assert.equal(norm.durationMs, 2500);
+  assert.equal(norm.childRunsCount, 1);
+  assert.equal(normalizeAgentRunSummary({ run_id: 'r2', started_at: '2026-12-27T10:00:01Z', finished_at: null } as any).durationMs, null);
+});
+
+test('buildQualityQuery enforces schema bounds (min_sample 5-100, limit 100-5000, days 1-365) and enums', () => {
+  const { buildQualityQuery, DIFFICULTY_BANDS } = loadPureTsModule('web/src/features/agents/ops/ops-model.ts');
+  assert.deepEqual(Array.from(DIFFICULTY_BANDS), ['low', 'medium', 'high', 'unclassified']);
+  assert.deepEqual(JSON.parse(JSON.stringify(buildQualityQuery({}))), { ok: true, query: '' });
+  assert.equal(buildQualityQuery({ min_sample_size: 2 }).ok, false);
+  assert.equal(buildQualityQuery({ min_sample_size: 200 }).ok, false);
+  assert.equal(buildQualityQuery({ limit: 50 }).ok, false);
+  assert.equal(buildQualityQuery({ days: 0 }).ok, false);
+  assert.equal(buildQualityQuery({ days: 400 }).ok, false);
+  assert.equal(buildQualityQuery({ difficulty_band: 'hard' }).ok, false);
+  assert.equal(buildQualityQuery({ task_class: 'Bad Class' }).ok, false);
+  const ok = buildQualityQuery({ agent_id: 'my_a', days: 7, min_sample_size: 5, limit: 100, difficulty_band: 'medium', task_class: 'coding' });
+  assert.equal(ok.ok, true);
+  const sp = new URLSearchParams(ok.query);
+  assert.equal(sp.get('agent_id'), 'my_a');
+  assert.equal(sp.get('days'), '7');
+  assert.equal(sp.get('min_sample_size'), '5');
+  assert.equal(sp.get('limit'), '100');
+  assert.equal(sp.get('difficulty_band'), 'medium');
+});
+
+test('buildRouteSimulatorBody sends exact backend schema fields and never v2 broken keys', () => {
+  const { buildRouteSimulatorBody } = loadPureTsModule('web/src/features/agents/ops/ops-model.ts');
+  const res = buildRouteSimulatorBody({
+    task_class: 'coding/reviewer', requiredToolsText: 'fs_read, git_diff, fs_read', backend: 'bk1', model_id: 'm1',
+    min_context_tokens: 4096, min_output_tokens: 1024, allow_partial: true, verify: true,
+  });
+  assert.equal(res.ok, true);
+  const b = res.body;
+  assert.equal(b.task_class, 'coding/reviewer');
+  assert.deepEqual(Array.from(b.required_tools), ['fs_read', 'git_diff']);
+  assert.equal(b.backend, 'bk1');
+  assert.equal(b.model_id, 'm1');
+  assert.equal(b.min_context_tokens, 4096);
+  assert.equal(b.min_output_tokens, 1024);
+  assert.equal(b.allow_partial, true);
+  assert.equal(b.verify, true);
+  assert.equal('role' in b, false);
+  assert.equal('maxPermissionTier' in b, false);
+  assert.equal('requiredTools' in b, false);
+
+  assert.equal(buildRouteSimulatorBody({ task_class: '' }).ok, false);
+  assert.equal(buildRouteSimulatorBody({ task_class: 'Coding' }).ok, false);
+  assert.equal(buildRouteSimulatorBody({ task_class: 'a b' }).ok, false);
+  assert.equal(buildRouteSimulatorBody({ task_class: 'coding', min_context_tokens: 0 }).ok, false);
+  assert.equal(buildRouteSimulatorBody({ task_class: 'general' }).ok, true);
+  const fmt = loadPureTsModule('web/src/features/agents/ops/ops-model.ts');
+  assert.equal(fmt.fmtPct(0.85), '85.0%');
+  assert.equal(fmt.fmtPct(null), '—');
+  assert.equal(fmt.fmtMs(null), '—');
+  assert.equal(fmt.fmtMs(123.4), '123ms');
+});
