@@ -1,5 +1,6 @@
 import fs from 'node:fs';
-import { parseSkillMarkdown } from '../../core/skills.js';
+import { parseSkillMarkdown, scanSharedSkillsCatalog } from '../../core/skills.js';
+import { deleteUserSkill, upsertUserSkill } from '../../core/user-skill-store.js';
 import type {
   McpNetworkPolicy,
   McpTransportType,
@@ -140,6 +141,85 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
     } catch (err) {
       sendJson(res, 400, {
         error: { code: 'invalid_skill', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  if (method === 'PUT' && skillItemMatch?.[1] && skillItemMatch[2]) {
+    const domain = safeDecodePathSegment(skillItemMatch[1]);
+    const name = safeDecodePathSegment(skillItemMatch[2]);
+    try {
+      const builtinSkillIds = new Set(
+        scanSharedSkillsCatalog({
+          builtinSharedSkillsDir: dispatcher.roleManager.builtinSharedSkillsDir,
+        }).map((s) => s.id),
+      );
+      const out = upsertUserSkill({
+        userSkillsDir: dispatcher.roleManager.userSkillsDir,
+        builtinSharedSkillsDir: dispatcher.roleManager.builtinSharedSkillsDir,
+        domain,
+        name,
+        input: await readJsonBody(req),
+        builtinSkillIds,
+      });
+      dispatcher.reloadRegistry();
+      sendJson(res, 200, { skill: out });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'invalid_skill', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  if (method === 'DELETE' && skillItemMatch?.[1] && skillItemMatch[2]) {
+    const domain = safeDecodePathSegment(skillItemMatch[1]);
+    const name = safeDecodePathSegment(skillItemMatch[2]);
+    const skillId = `${domain}/${name}`;
+    try {
+      const builtinSkillIds = new Set(
+        scanSharedSkillsCatalog({
+          builtinSharedSkillsDir: dispatcher.roleManager.builtinSharedSkillsDir,
+        }).map((s) => s.id),
+      );
+      const userSkillPath = `${dispatcher.roleManager.userSkillsDir}/${domain}/${name}/SKILL.md`;
+      if (fs.existsSync(userSkillPath) && !builtinSkillIds.has(skillId)) {
+        const refs: string[] = [];
+        for (const r of dispatcher.roleManager.loadRegistry().listAll()) {
+          if (Array.isArray(r.skills) && r.skills.includes(skillId)) refs.push(`role:${r.id}`);
+        }
+        for (const a of dispatcher.listAgents()) {
+          if (Array.isArray(a.skills) && a.skills.includes(skillId)) refs.push(`agent:${a.id}`);
+        }
+        if (refs.length > 0) {
+          sendJson(res, 409, {
+            error: {
+              code: 'skill_in_use',
+              message: `Skill '${skillId}' is referenced by: ${refs.join(', ')}`,
+              references: refs,
+            },
+          });
+          return true;
+        }
+      }
+      const out = deleteUserSkill({
+        userSkillsDir: dispatcher.roleManager.userSkillsDir,
+        domain,
+        name,
+        builtinSkillIds,
+      });
+      if (!out.deleted) {
+        sendJson(res, 404, {
+          error: { code: 'user_skill_not_found', message: `No user skill '${skillId}' exists` },
+        });
+        return true;
+      }
+      dispatcher.reloadRegistry();
+      sendJson(res, 200, out);
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'delete_skill_failed', message: err instanceof Error ? err.message : String(err) },
       });
     }
     return true;
