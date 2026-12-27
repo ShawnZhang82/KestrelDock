@@ -1,3 +1,12 @@
+export function shouldReturnProbeBody(parsed: unknown, status: number): boolean {
+  return Boolean(
+    status >= 400 &&
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      typeof (parsed as { ok?: unknown }).ok === 'boolean',
+  );
+}
+
 export function buildApiError(parsed: unknown, status: number): Error {
   const body = (parsed ?? {}) as {
     error?: string | { message?: string; code?: string; references?: string[]; runIds?: string[]; issues?: unknown[] };

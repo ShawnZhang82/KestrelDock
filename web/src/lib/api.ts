@@ -1,6 +1,6 @@
 import { buildBundleImportBody } from '../features/workflows/workflow-model';
 import { normalizeTeamRunSummaries, normalizeTeamRunSummary } from './domain-normalizers';
-import { buildApiError } from './api-error';
+import { buildApiError, shouldReturnProbeBody } from './api-error';
 export interface AuthSessionState {
   authenticated: boolean;
   mode: 'local' | 'remote';
@@ -71,22 +71,144 @@ export interface UpgradeJobStatus {
   error?: string | null;
 }
 
+export interface BackendModelEntrySummary {
+  id: string;
+  label?: string;
+  enabled?: boolean;
+  priority?: number;
+  supports_tools?: boolean;
+  max_context_tokens?: number;
+  max_output_tokens?: number;
+}
+
+export interface BackendApiKeyView {
+  id: string;
+  label?: string;
+  enabled?: boolean;
+  has_api_key?: boolean;
+  api_key_masked?: string;
+  api_key_env?: string | null;
+  api_key_env_set?: boolean;
+  rpm_limit?: number | null;
+}
+
+export interface BackendHealthInfo {
+  ok?: boolean;
+  backend?: string;
+  driver?: string;
+  baseUrl?: string;
+  latencyMs?: number;
+  models?: string[];
+  error?: string;
+}
+
+export interface BackendProbeConfigView {
+  enabled?: boolean;
+  interval_seconds?: number;
+  skip_if_recently_used_sec?: number;
+  check_tool_calling?: boolean;
+  timeout_ms?: number;
+}
+
+export interface ModelHealthSnapshotView {
+  backend: string;
+  model_id: string;
+  enabled?: boolean;
+  status?: string;
+  latency_ms?: number | null;
+  supports_tools?: boolean | null;
+  circuit_state?: string;
+  error?: string | null;
+  verification_state?: string;
+}
+
+export interface KeyHealthSnapshotView {
+  backend: string;
+  key_id: string;
+  label?: string;
+  enabled?: boolean;
+  status?: string;
+  cooldown_until?: string | null;
+  consecutive_failures?: number;
+  last_error?: string | null;
+}
+
+export interface CapabilityFallbackView {
+  backend: string;
+  model_id: string;
+  reasoning_mode?: string;
+  thinking_budget?: number;
+  max_context_tokens?: number;
+  max_output_tokens?: number;
+}
+
+export interface CapabilityBindingView {
+  backend: string;
+  model_id: string;
+  reasoning_mode?: string;
+  max_context_tokens?: number;
+  max_output_tokens?: number;
+  thinking_budget?: number;
+  fallbacks?: CapabilityFallbackView[];
+}
+
+export interface BackendTestResult {
+  ok?: boolean;
+  backend?: string;
+  driver?: string;
+  baseUrl?: string;
+  latencyMs?: number;
+  models?: string[];
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface McpServerPresetSummary {
+  id: string;
+  title?: string;
+  category?: string;
+  description?: string;
+  envHints?: string[];
+  config?: Record<string, unknown>;
+}
+
+export interface WorkerPresetSummary {
+  id: string;
+  title?: string;
+  description?: string;
+  envHints?: string[];
+  config?: Record<string, unknown>;
+}
+
 export interface BackendSummary {
   name: string;
   driver?: string;
   base_url?: string;
+  health_check?: string;
   is_local?: boolean;
   enabled?: boolean;
   has_api_key?: boolean;
   api_key_masked?: string;
+  api_key_env?: string | null;
+  api_key_env_set?: boolean;
+  api_keys?: BackendApiKeyView[];
+  key_strategy?: 'round_robin' | 'failover' | string;
+  compat?: { send_chat_template_kwargs?: boolean; send_response_format?: boolean };
+  probe?: BackendProbeConfigView;
+  models?: BackendModelEntrySummary[];
+  source?: 'profile' | 'user' | 'override' | string;
+  health?: BackendHealthInfo | null;
+  capabilities?: Record<string, unknown>;
   ok?: boolean;
-  models?: string[];
 }
 
 export interface WorkerSummary {
   id: string;
   name?: string;
   title?: string;
+  description?: string;
+  command?: string;
+  args?: string[];
   protocol?: string;
   inference_mode?: string;
   enabled?: boolean;
@@ -94,6 +216,32 @@ export interface WorkerSummary {
   state?: string;
   auth_hint?: string;
   circuit_expires_at?: string | null;
+  prompt_mode?: 'arg' | 'stdin' | string;
+  output_mode?: 'text' | 'claude_json' | 'codex_jsonl' | string;
+  env?: Record<string, string>;
+  auth_check?: {
+    acp_args?: string[];
+    acp_timeout_ms?: number;
+    env_any?: string[];
+    files_any?: string[];
+    status_command?: string[];
+    cache_ttl_ms?: number;
+    auth_hint?: string;
+  } | null;
+  backend?: string | null;
+  model_id?: string | null;
+  use_node_backend_proxy?: boolean;
+  network_policy?: string;
+  use_os_sandbox?: boolean;
+  fallback_to_builtin?: boolean;
+  fallback_on_error?: boolean;
+  timeout_seconds?: number;
+  available?: boolean;
+  resolved_path?: string | null;
+  requires_backend?: boolean;
+  execution_verified_at?: string;
+  execution_verification_state?: string;
+  acp_default_model?: string;
 }
 
 export interface StorageStatusSummary {
@@ -227,6 +375,8 @@ export interface McpServerSummary {
   tool_timeout_seconds?: number;
   idle_ttl_seconds?: number;
   cached_tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
+  in_flight?: number;
+  last_tested_at?: string;
 }
 
 export interface AgentMemoryEntry {
@@ -586,6 +736,29 @@ async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   return parsed as T;
 }
 
+async function apiJsonResult<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  let parsed: unknown = {};
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { error: { message: text || `HTTP ${res.status}` } };
+  }
+  if (!res.ok && !shouldReturnProbeBody(parsed, res.status)) {
+    throw buildApiError(parsed, res.status);
+  }
+  return parsed as T;
+}
+
 export const api = {
   getSession: () => apiJson<AuthSessionState>('/auth/session'),
   login: (token: string) =>
@@ -794,7 +967,10 @@ export const api = {
   deleteMcpServer: (serverId: string) =>
     apiJson<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(serverId)}`, { method: 'DELETE' }),
   getSkills: () => apiJson<{ skills?: SharedSkillSummary[] }>('/api/skills'),
-  getMcpServers: () => apiJson<{ servers?: McpServerSummary[] }>('/api/mcp-servers'),
+  getMcpServers: () =>
+    apiJson<{ servers?: McpServerSummary[]; presets?: McpServerPresetSummary[]; config_path?: string }>(
+      '/api/mcp-servers',
+    ),
   getAgentMemory: (namespace: string) =>
     apiJson<{ entries?: AgentMemoryEntry[] }>(`/api/agent-memory/${encodeURIComponent(namespace)}`),
   putAgentMemory: (
@@ -969,31 +1145,104 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getBackends: () =>
+  getBackends: (probe?: boolean) =>
     apiJson<{
       backends?: BackendSummary[];
-      capability_bindings?: Record<string, { backend: string; model_id?: string; model?: string; reasoning_mode?: string; fallbacks?: Array<{ backend: string; model_id?: string }> }>;
+      capability_bindings?: Record<string, CapabilityBindingView>;
       allow_cloud_for_builtin_roles?: boolean;
+      role_policy_overrides?: Record<string, string>;
       available_drivers?: string[];
-    }>('/api/backends'),
-  testBackend: (name: string) =>
-    apiJson<Record<string, unknown>>(`/api/backends/${encodeURIComponent(name)}/test`, {
+      config_path?: string;
+      pool_health?: { keys?: KeyHealthSnapshotView[]; models?: ModelHealthSnapshotView[] };
+      builtin_roles?: Array<{ id: string; name?: string; capability?: string | null; data_policy?: string }>;
+    }>(probe ? '/api/backends?probe=1' : '/api/backends'),
+  createBackend: (body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>('/api/backends', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  saveBackend: (name: string, body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>(`/api/backends/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteBackend: (name: string) =>
+    apiJson<{ removed?: boolean; fell_back_to_profile?: boolean }>(
+      `/api/backends/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+  saveBackendConfig: (body: {
+    allow_cloud_for_builtin_roles?: boolean;
+    capability_bindings?: Record<string, unknown>;
+  }) =>
+    apiJson<Record<string, unknown>>('/api/backends/config', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  testBackend: (name: string): Promise<BackendTestResult> =>
+    apiJsonResult<BackendTestResult>(`/api/backends/${encodeURIComponent(name)}/test`, {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  probeBackendModels: (name: string) =>
-    apiJson<Record<string, unknown>>(`/api/backends/${encodeURIComponent(name)}/models/probe`, {
+  testBackendDraft: (body: Record<string, unknown>): Promise<BackendTestResult> =>
+    apiJsonResult<BackendTestResult>('/api/backends/test', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(body),
     }),
-  getWorkers: () => apiJson<{ workers?: WorkerSummary[]; pi?: Record<string, unknown> }>('/api/workers'),
+  probeBackendModels: (name: string, modelId?: string) =>
+    apiJson<{
+      summary?: {
+        probed?: number;
+        results?: Array<{ model_id?: string; status?: string; latency_ms?: number | null }>;
+      };
+      pool_health?: { keys?: KeyHealthSnapshotView[]; models?: ModelHealthSnapshotView[] };
+    }>(`/api/backends/${encodeURIComponent(name)}/models/probe`, {
+      method: 'POST',
+      body: JSON.stringify(modelId ? { model_id: modelId, force: true, check_tools: true } : { force: true, check_tools: true }),
+    }),
+  setBackendModelEnabled: (name: string, modelId: string, enabled: boolean) =>
+    apiJson<Record<string, unknown>>(
+      `/api/backends/${encodeURIComponent(name)}/models/${encodeURIComponent(modelId)}`,
+      { method: 'PATCH', body: JSON.stringify({ enabled }) },
+    ),
+  setBackendKeyEnabled: (name: string, keyId: string, enabled: boolean) =>
+    apiJson<Record<string, unknown>>(
+      `/api/backends/${encodeURIComponent(name)}/keys/${encodeURIComponent(keyId)}`,
+      { method: 'PATCH', body: JSON.stringify({ enabled }) },
+    ),
+  getWorkers: () =>
+    apiJson<{
+      workers?: WorkerSummary[];
+      pi?: Record<string, unknown>;
+      presets?: WorkerPresetSummary[];
+      config_path?: string;
+    }>('/api/workers'),
+  saveWorker: (id: string, body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>(`/api/workers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  patchWorkerEnabled: (id: string, enabled: boolean) =>
+    apiJson<Record<string, unknown>>(`/api/workers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteWorker: (id: string) =>
+    apiJson<Record<string, unknown>>(`/api/workers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  bindWorker: (id: string, body: { groups: string[]; roles: string[]; set_default: boolean; unbind: boolean }) =>
+    apiJson<{ updated_groups?: Array<{ id: string }>; updated_roles?: Array<{ id: string }> }>(
+      `/api/workers/${encodeURIComponent(id)}/bind`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   testWorker: (id: string, options?: { live?: boolean }) =>
-    apiJson<Record<string, unknown>>(`/api/workers/${encodeURIComponent(id)}/test`, {
+    apiJsonResult<Record<string, unknown>>(`/api/workers/${encodeURIComponent(id)}/test`, {
       method: 'POST',
       body: JSON.stringify(options?.live ? { live: true } : {}),
     }),
   testMcpServer: (id: string) =>
-    apiJson<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(id)}/test`, {
+    apiJsonResult<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(id)}/test`, {
       method: 'POST',
       body: JSON.stringify({}),
     }),
