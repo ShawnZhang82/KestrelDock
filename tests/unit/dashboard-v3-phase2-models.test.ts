@@ -194,3 +194,111 @@ test('mergeModelRows merges configured, discovered, pool health and extra ids wi
   const filtered = mergeModelRows(bk as any, pool as any, ['mExtra'], 'EXTRA');
   assert.deepEqual(Array.from(filtered.map((r: any) => r.id)), ['mExtra']);
 });
+
+test('worker form roundtrips auth_check, env and args with spaces without dropping fields', () => {
+  const { workerToFormState, buildWorkerSavePayload } = loadPureTsModule('web/src/features/settings/workers/worker-form-model.ts');
+  const w = workerToFormState({
+    id: 'my_wk', title: 'My Worker', description: 'desc', command: 'node', args: ['-e', 'console.log(1, 2)', '{prompt}'],
+    enabled: true, protocol: 'cli', prompt_mode: 'arg', output_mode: 'text',
+    inference_mode: 'local_backend', backend: 'lb1', model_id: 'local-m', network_policy: 'local_only',
+    timeout_seconds: 420, use_node_backend_proxy: false, use_os_sandbox: true, fallback_to_builtin: false, fallback_on_error: true,
+    env: { FOO: 'bar baz', EMPTY_OK: '1' },
+    auth_check: {
+      acp_args: ['acp', '--flag'], acp_timeout_ms: 8000, env_any: ['TOKEN_A', 'TOKEN_B'], files_any: ['~/.cfg'],
+      status_command: ['auth', 'status'], cache_ttl_ms: 120000, auth_hint: 'run login',
+    },
+  } as any);
+  assert.equal(w.acpArgsText, 'acp, --flag');
+  const body = buildWorkerSavePayload(w);
+  assert.equal(body.timeout_seconds, 420);
+  assert.deepEqual(JSON.parse(JSON.stringify(body.args)), ['-e', 'console.log(1, 2)', '{prompt}']);
+  assert.deepEqual(JSON.parse(JSON.stringify(body.env)), { FOO: 'bar baz', EMPTY_OK: '1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(body.auth_check)), {
+    acp_args: ['acp', '--flag'], acp_timeout_ms: 8000, env_any: ['TOKEN_A', 'TOKEN_B'], files_any: ['~/.cfg'],
+    status_command: ['auth', 'status'], cache_ttl_ms: 120000, auth_hint: 'run login',
+  });
+  assert.equal(body.inference_mode, 'local_backend');
+  assert.equal(body.backend, 'lb1');
+  assert.equal(body.model_id, 'local-m');
+});
+
+test('worker inference mode switching clears stale bindings and enforces coupled invariants', () => {
+  const { workerToFormState, applyWorkerInferenceModeChange, buildWorkerSavePayload } = loadPureTsModule('web/src/features/settings/workers/worker-form-model.ts');
+  let f = workerToFormState({ id: 'wk1', command: 'mycli', inference_mode: 'local_backend', backend: 'lb', model_id: 'm', network_policy: 'local_only' } as any);
+  f = applyWorkerInferenceModeChange(f, 'kdk_backend');
+  const kdkBody = buildWorkerSavePayload(f);
+  assert.equal(kdkBody.inference_mode, 'kdk_backend');
+  assert.equal(kdkBody.use_node_backend_proxy, true);
+  assert.equal(kdkBody.backend, null);
+  assert.equal(kdkBody.model_id, null);
+
+  f = workerToFormState({ id: 'wk1', command: 'mycli', inference_mode: 'local_backend', backend: 'lb', model_id: 'm', network_policy: 'local_only' } as any);
+  f = applyWorkerInferenceModeChange(f, 'self_managed_cloud');
+  const cloudBody = buildWorkerSavePayload(f);
+  assert.equal(cloudBody.network_policy, 'allow_egress');
+  assert.equal(cloudBody.backend, null);
+  assert.equal(cloudBody.model_id, null);
+
+  f = { ...workerToFormState({ id: 'wk1', command: 'mycli' } as any), inferenceMode: 'local_backend' as const, backend: 'b', modelId: 'm', networkPolicy: 'allow_egress' as const };
+  assert.equal(buildWorkerSavePayload(f).network_policy, 'local_only');
+
+  const legacy = { ...workerToFormState({ id: 'wk_old', command: 'mycli', inference_mode: 'unclassified_legacy' } as any) };
+  const legacyBody = buildWorkerSavePayload(legacy);
+  assert.equal('inference_mode' in legacyBody, false);
+});
+
+test('validateWorkerFormState enforces required fields, inference choice and id pattern', () => {
+  const { validateWorkerFormState, workerToFormState } = loadPureTsModule('web/src/features/settings/workers/worker-form-model.ts');
+  const base = { ...workerToFormState({ id: 'good_wk', command: 'node' } as any), inferenceMode: 'self_managed_cloud' as const };
+  assert.equal(validateWorkerFormState(base, { isNew: true }), null);
+  assert.equal(typeof validateWorkerFormState({ ...base, inferenceMode: '' }, { isNew: true }), 'string');
+  assert.equal(typeof validateWorkerFormState({ ...base, inferenceMode: 'local_backend', modelId: '' }, { isNew: false }), 'string');
+  assert.equal(typeof validateWorkerFormState({ ...base, id: 'Bad_Id' }, { isNew: true }), 'string');
+  assert.equal(typeof validateWorkerFormState({ ...base, id: '_bad' }, { isNew: true }), 'string');
+  assert.equal(typeof validateWorkerFormState({ ...base, command: ' ' }, { isNew: false }), 'string');
+  assert.equal(typeof validateWorkerFormState({ ...base, inferenceMode: 'unclassified_legacy' }, { isNew: true }), 'string');
+});
+
+test('worker cleared env and auth_check send explicit empty/clear values and filter out-of-range ms', () => {
+  const { workerToFormState, buildWorkerSavePayload } = loadPureTsModule('web/src/features/settings/workers/worker-form-model.ts');
+  const f = workerToFormState({
+    id: 'wk_clear', command: 'mycli', inference_mode: 'self_managed_cloud',
+    env: { OLD: '1' }, auth_check: { env_any: ['OLD_ENV'], auth_hint: 'old' },
+  } as any);
+  f.envText = '';
+  f.envAnyText = '';
+  f.authHint = '';
+  const body = buildWorkerSavePayload(f);
+  assert.deepEqual(JSON.parse(JSON.stringify(body.env)), {});
+  assert.equal(body.auth_check, null);
+
+  f.acpArgsText = 'acp';
+  f.acpTimeoutMs = 200;
+  f.cacheTtlMs = 500;
+  const b2 = buildWorkerSavePayload(f);
+  assert.deepEqual(JSON.parse(JSON.stringify(b2.auth_check)), { acp_args: ['acp'] });
+});
+
+test('worker preset prefill and collectWorkerBindings / buildWorkerBindPayload behave as specified', () => {
+  const { workerToFormState, collectWorkerBindings, buildWorkerBindPayload } = loadPureTsModule('web/src/features/settings/workers/worker-form-model.ts');
+  const pf = workerToFormState(null, {
+    command: 'claude', args: ['-p', '{prompt}'], output_mode: 'claude_json',
+    auth_check: { env_any: ['ANTHROPIC_API_KEY'], auth_hint: 'claude login' },
+    network_policy: 'allow_egress',
+  });
+  assert.equal(pf.command, 'claude');
+  assert.equal(pf.outputMode, 'claude_json');
+  assert.equal(pf.envAnyText, 'ANTHROPIC_API_KEY');
+  assert.equal(pf.authHint, 'claude login');
+
+  const groups = [
+    { id: 'coding', default_allowed_workers: ['wk1'], roles: [{ id: 'coding/reviewer', name: 'reviewer', allowed_workers: ['wk1', 'other'] }, { id: 'coding/scout', name: 'scout', allowed_workers: ['other'] }] },
+    { id: 'general', default_allowed_workers: ['other'], roles: [{ id: 'general/researcher', name: 'researcher', allowed_workers: ['wk1'] }] },
+  ];
+  const b = collectWorkerBindings('wk1', groups as any);
+  assert.deepEqual(JSON.parse(JSON.stringify(b)), {
+    boundGroups: ['coding'], defaultGroups: ['coding'], boundRoles: ['coding/reviewer', 'general/researcher'],
+  });
+  const bp = buildWorkerBindPayload(['g1', 'g1', ' '], ['r1'], true, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(bp)), { groups: ['g1'], roles: ['r1'], set_default: true, unbind: false });
+});
