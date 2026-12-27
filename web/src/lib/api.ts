@@ -341,6 +341,7 @@ export interface RoleGroupSummary {
   enabled?: boolean;
   default_adapter?: string;
   default_sandbox_profile?: string;
+  default_allowed_workers?: string[];
   roles: RoleSummaryInGroup[];
 }
 

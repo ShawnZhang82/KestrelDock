@@ -8,6 +8,7 @@ import {
 } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
 import { ModelsSettingsPanel } from './models/ModelsSettingsPanel';
+import { WorkersSettingsPanel } from './workers/WorkersSettingsPanel';
 
 interface SettingsWorkbenchProps {
   lang: Lang;
@@ -58,22 +59,6 @@ export function SettingsWorkbench({
       setHighlightCapability(requestedTab.highlightCapability ?? '');
     }
   }, [requestedTab?.nonce]);
-
-  async function handleTestWorker(id: string, live: boolean) {
-    setBusyKey(live ? `wk-l3:${id}` : `wk-l12:${id}`);
-    setNotice(null);
-    try {
-      const res = await api.testWorker(id, { live });
-      const cmd = typeof res['command'] === 'string' ? res['command'] : '';
-      const label = live ? (zh ? 'L3 真实冒烟' : 'L3 live smoke') : (zh ? 'L1/L2 配置检查' : 'L1/L2 check');
-      setNotice({ tone: 'ok', text: `${label} ${id} 通过${cmd ? ` · ${cmd}` : ''}` });
-      void loadSettingsData();
-    } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Worker test failed' });
-    } finally {
-      setBusyKey(null);
-    }
-  }
 
   async function handleTestMcp(id: string) {
     setBusyKey(`mcp:${id}`);
@@ -150,45 +135,7 @@ export function SettingsWorkbench({
       )}
 
       {tab === 'workers' && (
-        <div class="grid-cards">
-          {workers.length === 0 ? (
-            <div class="inline-card" style={{ color: 'var(--text-muted)', fontSize: '13px' }}>
-              {zh ? '尚未注册外部 CLI/ACP Worker，可在旧版高级页一键从预设添加。' : 'No external CLI/ACP workers registered yet.'}
-            </div>
-          ) : (
-            workers.map((wk) => (
-              <div key={wk.id} class="entity-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                  <strong>{wk.name || wk.id}</strong>
-                  <span class={`status-chip ${wk.state === 'ready' ? 'ok' : wk.state === 'unavailable' ? 'err' : 'warn'}`}>
-                    {wk.state || wk.auth_state || 'configured'}
-                  </span>
-                </div>
-                <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                  {wk.protocol || 'cli'} · {wk.inference_mode || 'default'}
-                </div>
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    class="pill-btn"
-                    disabled={busyKey === `wk-l12:${wk.id}` || busyKey === `wk-l3:${wk.id}`}
-                    onClick={() => void handleTestWorker(wk.id, false)}
-                  >
-                    {zh ? 'L1/L2 检查' : 'L1/L2 Check'}
-                  </button>
-                  <button
-                    type="button"
-                    class="pill-btn"
-                    disabled={busyKey === `wk-l12:${wk.id}` || busyKey === `wk-l3:${wk.id}`}
-                    onClick={() => void handleTestWorker(wk.id, true)}
-                  >
-                    {busyKey === `wk-l3:${wk.id}` ? '… ' : '▶ '}{zh ? 'L3 真实冒烟' : 'L3 Live Smoke'}
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+        <WorkersSettingsPanel lang={lang} onNotify={(tone, text) => setNotice({ tone, text })} />
       )}
 
       {tab === 'mcp' && (
