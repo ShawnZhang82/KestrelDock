@@ -7,7 +7,7 @@ import type {
   WorkflowCatalogSummary,
 } from '../../lib/api';
 import { type Lang, t } from '../../lib/i18n';
-import { chatAgentLabel } from '../../lib/domain-normalizers';
+import { buildComposerProjectOptions, chatAgentLabel } from '../../lib/domain-normalizers';
 
 export type ComposerMode = 'agent' | 'team' | 'arena' | 'workflow';
 
@@ -72,6 +72,7 @@ export function OmniComposer({
 
   const effectiveTeamId = teamId || teams[0]?.id || '';
   const effectiveWorkflowId = workflowId || workflows[0]?.workflowId || '';
+  const projectOptions = useMemo(() => buildComposerProjectOptions(projects), [projects]);
 
   // Detect trailing @, /, or # mention token for lightweight autocomplete
   const mentionState = useMemo(() => {
@@ -104,14 +105,14 @@ export function OmniComposer({
         }
       }
     } else if (trigger === '#') {
-      for (const p of projects.filter((pr) => !pr.archived)) {
-        if (`${p.id} ${p.name ?? ''} ${p.path}`.toLowerCase().includes(q)) {
-          options.push({ id: p.path, kind: 'project', label: p.name || p.id, sub: p.path });
+      for (const o of projectOptions) {
+        if (`${o.projectId} ${o.label} ${o.sub}`.toLowerCase().includes(q)) {
+          options.push({ id: o.id, kind: 'project', label: o.label, sub: o.sub });
         }
       }
     }
     return { trigger, rawToken: `${trigger}${m[2] ?? ''}`, options: options.slice(0, 8) };
-  }, [agents, draft, projects, teams, workflows]);
+  }, [agents, draft, projectOptions, teams, workflows]);
 
   function applyMention(opt: MentionOption) {
     setDraft((prev) => prev.replace(/(?:^|\s)[@/#][^\s]*$/, (match) => (match.startsWith(' ') ? ' ' : '')));
@@ -201,8 +202,8 @@ export function OmniComposer({
           </div>
 
           {projectPath && (
-            <span class="status-chip accent" style={{ cursor: 'pointer' }} onClick={() => setProjectPath('')} title="Remove workspace">
-              # {projects.find((p) => p.path === projectPath)?.name || projectPath.split('/').pop()} ✕
+            <span class="status-chip accent" style={{ cursor: 'pointer' }} onClick={() => setProjectPath('')} title={projectPath}>
+              # {projectOptions.find((o) => o.id === projectPath)?.label || projectPath.split('/').filter(Boolean).pop() || projectPath} ✕
             </span>
           )}
         </div>
@@ -323,8 +324,8 @@ export function OmniComposer({
               onChange={(e) => setProjectPath((e.currentTarget as HTMLSelectElement).value)}
             >
               <option value="">{t(lang, 'noProject')}</option>
-              {projects.filter((p) => !p.archived).map((p) => (
-                <option key={p.id} value={p.path}># {p.name || p.id}</option>
+              {projectOptions.map((o) => (
+                <option key={o.projectId} value={o.id}># {o.label}</option>
               ))}
             </select>
 
