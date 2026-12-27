@@ -32,7 +32,7 @@ export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeCon
   }, [nodeContextNonce]);
 
   function handleShowRuns(agentId: string) {
-    setRunsFilter({ ...DEFAULT_RUNS_FILTER, agent_id: agentId });
+    setRunsFilter({ ...DEFAULT_RUNS_FILTER, node_id: externalNodeId && externalNodeId !== 'all' ? externalNodeId : '', agent_id: agentId });
     setRunsQueryNonce((n) => n + 1);
     setSubTab('runs');
   }

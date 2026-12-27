@@ -19,6 +19,7 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [query, setQuery] = useState('');
+  const [timeWindow, setTimeWindow] = useState('');
   const [nodeFilter, setNodeFilter] = useState(initialNodeFilter);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -63,7 +64,8 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
     }
   }
 
-  let filtered = filterTasksClientSide(tasks, { role: roleFilter, status: statusFilter, query });
+  const winMs = timeWindow ? Number(timeWindow) : undefined;
+  let filtered = filterTasksClientSide(tasks, { role: roleFilter, status: statusFilter, query, ...(winMs ? { timeWindowMs: winMs } : {}) });
   if (nodeFilter.trim()) filtered = filtered.filter((t) => (t.node_id || '').includes(nodeFilter.trim()));
 
   const scheduler = rec(status?.['scheduler']);
@@ -109,6 +111,15 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
           <label class="field-group">
             <span class="field-label">搜索 (Run ID / 摘要)</span>
             <input type="search" class="field-input" value={query} placeholder="输入关键词过滤" onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)} />
+          </label>
+          <label class="field-group">
+            <span class="field-label">时间窗 (created_at)</span>
+            <select class="field-select" data-field="task-filter-window" value={timeWindow} onChange={(e) => setTimeWindow((e.currentTarget as HTMLSelectElement).value)}>
+              <option value="">全部时间窗</option>
+              <option value={String(3600000)}>最近 1 小时</option>
+              <option value={String(86400000)}>最近 24 小时</option>
+              <option value={String(604800000)}>最近 7 天</option>
+            </select>
           </label>
         </div>
         <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>显示 {filtered.length} / {tasks.length} 个任务（拉取最近 limit=100）</div>

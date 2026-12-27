@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type NodeSummary, type StatusSnapshot } from '../../../lib/api';
 import { HealthMatrixCard } from '../HealthMatrixCard';
 import { NodeFormModal } from './NodeFormModal';
-import { buildClientCreateBody, buildGatewayServeCommand, buildPairBody } from '../fleet-models';
+import { buildClientCreateBody, buildGatewayServeCommand, buildPairBody, readFleetSummaryCounts } from '../fleet-models';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -335,8 +335,8 @@ export function NodesGatewaySection({
           <div style={{ fontSize: '12px' }}>
             当前上下文目标: <span class="mono">{str(fleetContext['selected_node_id'])}</span>
             {Object.keys(fcSummary).length > 0 && (
-              <span style={{ marginLeft: '10px', color: 'var(--text-muted)' }}>
-                总数 {String(fcSummary['total'] ?? '—')} · 在线 {String(fcSummary['online'] ?? '—')} · 离线 {String(fcSummary['offline'] ?? '—')} · 熔断 {String(fcSummary['open_circuits'] ?? '—')}
+              <span data-fleet-summary-counts style={{ marginLeft: '10px', color: 'var(--text-muted)' }}>
+                {(() => { const c = readFleetSummaryCounts(fcSummary); return `总数 ${c.total} · 在线 ${c.online} · 离线 ${c.offline} · 熔断 ${c.openCircuits}`; })()}
               </span>
             )}
           </div>

@@ -24,14 +24,20 @@ export function isTaskCancellable(status: string): boolean {
 
 export function filterTasksClientSide(
   tasks: TaskSummary[],
-  f: { role?: string; status?: string; query?: string },
+  f: { role?: string; status?: string; query?: string; timeWindowMs?: number; nowMs?: number },
 ): TaskSummary[] {
   const role = (f.role ?? '').trim();
   const status = (f.status ?? '').trim();
   const q = (f.query ?? '').trim().toLowerCase();
+  const win = typeof f.timeWindowMs === 'number' && f.timeWindowMs > 0 ? f.timeWindowMs : null;
+  const nowMs = f.nowMs ?? Date.now();
   return tasks.filter((t) => {
     if (role && t.role !== role && t.role.split('/').pop() !== role) return false;
     if (status && t.status !== status) return false;
+    if (win) {
+      const ts = t.created_at ? Date.parse(t.created_at) : NaN;
+      if (Number.isFinite(ts) && ts < nowMs - win) return false;
+    }
     if (q) {
       const hay = `${t.run_id} ${t.role} ${t.summary ?? ''} ${t.agent_id ?? ''}`.toLowerCase();
       if (!hay.includes(q)) return false;

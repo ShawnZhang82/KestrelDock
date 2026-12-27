@@ -292,10 +292,25 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
           )}
 
           {detailTab === 'log' && (
-            <div>
-              <pre class="mono" data-worker-log-pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', background: 'var(--bg-canvas)', padding: '10px', borderRadius: '6px', maxHeight: '58vh', overflowY: 'auto' }}>
-                {(logText || liveLog) ? `${logText}${liveLog}` : logError ? '暂无该任务的 Worker 日志' : '加载中…'}
-              </pre>
+            <div class="field-stack" style={{ gap: '8px' }}>
+              {!logText && !liveLog ? (
+                <pre class="mono" data-worker-log-pre style={{ whiteSpace: 'pre-wrap', fontSize: '11.5px' }}>{logError ? '暂无该任务的 Worker 日志' : '加载中…'}</pre>
+              ) : (
+                <>
+                  {logText && (
+                    <div>
+                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>日志快照（文件起始最多前 64 KB）</div>
+                      <pre class="mono" data-worker-log-pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', background: 'var(--bg-canvas)', padding: '10px', borderRadius: '6px', maxHeight: '36vh', overflowY: 'auto' }}>{logText}</pre>
+                    </div>
+                  )}
+                  {liveLog && (
+                    <div>
+                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>实时追加输出（本次连接后流式到达，不与上方快照拼接以免遗漏/重复行）</div>
+                      <pre class="mono" data-worker-log-live style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', background: 'var(--bg-canvas)', padding: '10px', borderRadius: '6px', maxHeight: '28vh', overflowY: 'auto' }}>{liveLog}</pre>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
 

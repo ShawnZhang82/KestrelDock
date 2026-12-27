@@ -151,6 +151,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
             <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
               {s.clientId || 'local'} · node: {s.defaultNodeId || currentNodeId || 'local'} · turns: {s.taskCount}
               {s.projectId ? ` · project: ${s.projectId}` : ''}
+              {s.updatedAt ? ` · 更新: ${s.updatedAt}` : ''}
             </div>
             <div class="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>{s.sessionId}</div>
           </div>

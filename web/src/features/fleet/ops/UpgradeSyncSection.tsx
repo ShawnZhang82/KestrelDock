@@ -46,6 +46,7 @@ export function UpgradeSyncSection({
   const [releaseInfo, setReleaseInfo] = useState<ReleaseCheckResult | null>(null);
   const [dryPlan, setDryPlan] = useState<Record<string, unknown> | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [upgradeAck, setUpgradeAck] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
 
@@ -75,14 +76,14 @@ export function UpgradeSyncSection({
     }
   }
 
-  async function submitUpgrade(dryRun: boolean) {
+  async function submitUpgrade(dryRun: boolean, confirmed = false) {
     const built = buildUpgradeBody({
       scope,
       targetTag,
       targetNodes: selectedTargets,
       force,
       dryRun,
-      confirm: dryRun ? undefined : true,
+      confirm: dryRun ? undefined : confirmed,
       restartHubServices: restartHub,
       continueOnNodeFailure: continueOnFail,
     });
@@ -213,7 +214,7 @@ export function UpgradeSyncSection({
           <button type="button" class="pill-btn" data-dry-run-upgrade disabled={busyKey !== null || upgradeJob?.state === 'running'} onClick={() => void submitUpgrade(true)}>
             {busyKey === 'dry-run' ? '生成演练计划中…' : '演练计划 (Dry-Run)'}
           </button>
-          <button type="button" class="pill-btn primary" data-open-live-upgrade disabled={upgradeJob?.state === 'running'} onClick={() => setConfirmOpen(true)}>
+          <button type="button" class="pill-btn primary" data-open-live-upgrade disabled={upgradeJob?.state === 'running'} onClick={() => { setUpgradeAck(false); setConfirmOpen(true); }}>
             {upgradeJob?.state === 'running' ? '有升级任务正在运行…' : '执行托管升级'}
           </button>
         </div>
@@ -327,9 +328,13 @@ export function UpgradeSyncSection({
               <li>force 重装: <span>{String(force)}</span></li>
               <li>指定节点: <span>{selectedTargets.length ? selectedTargets.join(', ') : '按 scope 自动选择'}</span></li>
             </ul>
+            <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '12.5px' }}>
+              <input type="checkbox" data-upgrade-ack checked={upgradeAck} onChange={(e) => setUpgradeAck((e.currentTarget as HTMLInputElement).checked)} />
+              <span>我确认本次为真实升级操作（非演练），目标版本与范围无误</span>
+            </label>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '12px' }}>
               <button type="button" class="pill-btn" data-cancel-live-upgrade-2 onClick={() => setConfirmOpen(false)}>取消</button>
-              <button type="button" class="pill-btn primary" data-confirm-live-upgrade disabled={busyKey === 'upgrade'} onClick={() => void submitUpgrade(false)}>
+              <button type="button" class="pill-btn primary" data-confirm-live-upgrade disabled={!upgradeAck || busyKey === 'upgrade'} onClick={() => void submitUpgrade(false, upgradeAck)}>
                 {busyKey === 'upgrade' ? '启动中…' : '确认执行升级'}
               </button>
             </div>

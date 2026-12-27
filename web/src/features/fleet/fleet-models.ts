@@ -540,3 +540,16 @@ export function buildDuplicatesQuery(f: { limit?: number | ''; runId?: string })
   pairs.push(['limit', String(limit)]);
   return { ok: true, query: pairsToQuery(pairs) };
 }
+
+export function readFleetSummaryCounts(summary: Record<string, unknown>): { total: string; online: string; offline: string; openCircuits: string } {
+  const val = (primary: string, fallback: string): string => {
+    const v = summary[primary] ?? summary[fallback];
+    return v !== undefined && v !== null ? String(v) : '—';
+  };
+  return {
+    total: val('total_nodes', 'total'),
+    online: val('online_nodes', 'online'),
+    offline: val('offline_nodes', 'offline'),
+    openCircuits: summary['open_circuits'] !== undefined && summary['open_circuits'] !== null ? String(summary['open_circuits']) : '—',
+  };
+}

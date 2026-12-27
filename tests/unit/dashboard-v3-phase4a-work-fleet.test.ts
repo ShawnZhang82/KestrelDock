@@ -324,3 +324,20 @@ test('P4-C residual check: v2 workflows.ts static API prefixes all represented i
   assert.deepEqual(missing, [], `Missing v2 workflow API prefixes in v3: ${missing.join(', ')}`);
   assert.ok(webText.includes('/api/fleet/context'), 'Hub context endpoint added');
 });
+
+test('readFleetSummaryCounts reads real backend total_nodes/online_nodes field names', () => {
+  const { readFleetSummaryCounts } = loadPureTsModule('web/src/features/fleet/fleet-models.ts');
+  const c = readFleetSummaryCounts({ total_nodes: 4, online_nodes: 3, offline_nodes: 1, open_circuits: 2 });
+  assert.deepEqual(JSON.parse(JSON.stringify(c)), { total: '4', online: '3', offline: '1', openCircuits: '2' });
+});
+
+test('filterTasksClientSide supports optional time-window filter with deterministic nowMs', () => {
+  const { filterTasksClientSide } = loadPureTsModule('web/src/features/work/work-models.ts');
+  const now = Date.parse('2026-12-27T12:00:00.000Z');
+  const tasks = [
+    { run_id: 'recent', role: 'a', status: 'succeeded', created_at: '2026-12-27T11:30:00.000Z' },
+    { run_id: 'old', role: 'a', status: 'succeeded', created_at: '2026-12-26T11:00:00.000Z' },
+  ];
+  const out = filterTasksClientSide(tasks as any, { timeWindowMs: 3600000, nowMs: now } as any);
+  assert.deepEqual(Array.from(out.map((t: any) => t.run_id)), ['recent']);
+});
