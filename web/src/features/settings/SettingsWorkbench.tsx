@@ -76,12 +76,14 @@ export function SettingsWorkbench({
     }
   }
 
-  async function handleTestWorker(id: string) {
-    setBusyKey(`wk:${id}`);
+  async function handleTestWorker(id: string, live: boolean) {
+    setBusyKey(live ? `wk-l3:${id}` : `wk-l12:${id}`);
     setNotice(null);
     try {
-      await api.testWorker(id);
-      setNotice({ tone: 'ok', text: zh ? `外部 Worker ${id} L3 冒烟验证完成` : `Worker ${id} smoke test completed` });
+      const res = await api.testWorker(id, { live });
+      const cmd = typeof res['command'] === 'string' ? res['command'] : '';
+      const label = live ? (zh ? 'L3 真实冒烟' : 'L3 live smoke') : (zh ? 'L1/L2 配置检查' : 'L1/L2 check');
+      setNotice({ tone: 'ok', text: `${label} ${id} 通过${cmd ? ` · ${cmd}` : ''}` });
       void loadSettingsData();
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Worker test failed' });
@@ -203,9 +205,22 @@ export function SettingsWorkbench({
                 <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                   {wk.protocol || 'cli'} · {wk.inference_mode || 'default'}
                 </div>
-                <div>
-                  <button type="button" class="pill-btn" disabled={busyKey === `wk:${wk.id}`} onClick={() => void handleTestWorker(wk.id)}>
-                    ▶ {zh ? 'L3 冒烟测试' : 'L3 Smoke Test'}
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    disabled={busyKey === `wk-l12:${wk.id}` || busyKey === `wk-l3:${wk.id}`}
+                    onClick={() => void handleTestWorker(wk.id, false)}
+                  >
+                    {zh ? 'L1/L2 检查' : 'L1/L2 Check'}
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    disabled={busyKey === `wk-l12:${wk.id}` || busyKey === `wk-l3:${wk.id}`}
+                    onClick={() => void handleTestWorker(wk.id, true)}
+                  >
+                    {busyKey === `wk-l3:${wk.id}` ? '… ' : '▶ '}{zh ? 'L3 真实冒烟' : 'L3 Live Smoke'}
                   </button>
                 </div>
               </div>

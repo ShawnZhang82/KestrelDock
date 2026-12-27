@@ -83,3 +83,42 @@ test('agentDetailToFormValues and formValuesToUpsertBody roundtrip owner, versio
   assert.equal(dflt.version, '1.0.0');
   assert.equal(dflt.owner, 'local');
 });
+
+test('role mcp_tools and scheduling fields never silently widen or drop on save', () => {
+  const { roleToFormState, buildRoleSaveBody } = loadPureTsModule('web/src/features/agents/role-form-model.ts');
+  const f = roleToFormState('coding', 'scout', {
+    adapter: 'generic_agent', soulContent: 'SOUL',
+    mcp_tools: [{ server: 'ctx7', allow: ['resolve-library-id', 'query-docs'] }],
+    queue_priority: -5, max_concurrent_tasks: 3,
+  } as any);
+  f.description = 'only desc changed';
+  f.mcp_tools.push({ server: 'empty_srv', allow: [] });
+  const body = buildRoleSaveBody(f);
+  assert.deepEqual(JSON.parse(JSON.stringify(body.mcp_tools)), [{ server: 'ctx7', allow: ['resolve-library-id', 'query-docs'] }]);
+  assert.equal(body.queue_priority, -5);
+  assert.equal(body.max_concurrent_tasks, 3);
+  f.max_concurrent_tasks = '';
+  assert.equal(buildRoleSaveBody(f).max_concurrent_tasks, null);
+  f.max_concurrent_tasks = '2.6';
+  assert.equal(buildRoleSaveBody(f).max_concurrent_tasks, 3);
+});
+
+test('MCP form roundtrips cwd, concurrency/timeouts and args containing spaces', () => {
+  const { mcpServerToFormState, buildMcpServerSaveBody } = loadPureTsModule('web/src/features/agents/mcp-server-form-model.ts');
+  const st = mcpServerToFormState({
+    id: 'fs_srv', transport: 'stdio', command: 'node', args: ['--config', '/my dir/cfg.json'],
+    cwd: '/my work/dir', max_concurrency: 8, tool_timeout_seconds: 30, idle_ttl_seconds: 45,
+    network_policy: 'local_only', enabled: true,
+  } as any);
+  const body = buildMcpServerSaveBody(st);
+  assert.equal(body.cwd, '/my work/dir');
+  assert.equal(body.max_concurrency, 8);
+  assert.equal(body.tool_timeout_seconds, 30);
+  assert.equal(body.idle_ttl_seconds, 45);
+  assert.deepEqual(Array.from(body.args), ['--config', '/my dir/cfg.json']);
+  const fresh = buildMcpServerSaveBody(mcpServerToFormState({ id: 'n', transport: 'streamable_http', url: 'https://x.test/mcp' } as any));
+  assert.equal(fresh.max_concurrency, 2);
+  assert.equal(fresh.tool_timeout_seconds, 180);
+  assert.equal(fresh.idle_ttl_seconds, 600);
+  assert.equal(fresh.cwd, undefined);
+});

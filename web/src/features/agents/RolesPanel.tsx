@@ -7,6 +7,8 @@ import {
   type RoleSummaryInGroup,
   type SharedSkillSummary,
 } from '../../lib/api';
+import { buildRoleSaveBody, roleToFormState, type RoleFormState } from './role-form-model';
+import { RoleMcpBindingsEditor } from './RoleMcpBindingsEditor';
 
 interface RolesPanelProps {
   zh: boolean;
@@ -19,68 +21,23 @@ interface RolesPanelProps {
   onRefresh: () => void;
 }
 
-interface RoleFormState {
-  group: string;
-  name: string;
-  description: string;
-  adapter: string;
-  capability: string;
-  data_policy: string;
-  worker_id: string;
-  allowed_workers: string;
-  default_worker: string;
-  tools: string;
-  skills: string;
-  mcp_servers: string;
-  sandbox_profile: string;
-  write_access: string;
-  permission_tier: string;
-  timeout_seconds: number;
-  max_turns: number;
-  allow_nested_subagents: boolean;
-  enabled: boolean;
-  soulContent: string;
-}
-
 function csv(s: string): string[] {
   return Array.from(new Set(s.split(',').map((x) => x.trim()).filter(Boolean)));
-}
-
-function roleToForm(groupId: string, name: string, r: Partial<RoleSummaryInGroup>): RoleFormState {
-  return {
-    group: groupId,
-    name,
-    description: r.description ?? '',
-    adapter: r.adapter ?? 'generic_agent',
-    capability: r.capability ?? '',
-    data_policy: r.data_policy ?? 'local_only',
-    worker_id: r.worker_id ?? '',
-    allowed_workers: (r.allowed_workers ?? []).join(', '),
-    default_worker: r.default_worker ?? '',
-    tools: (r.tools ?? ['read']).join(', '),
-    skills: (r.skills ?? []).join(', '),
-    mcp_servers: (r.mcp_tools ?? []).map((m) => m.server).join(', '),
-    sandbox_profile: r.sandbox_profile ?? 'readonly_local_only',
-    write_access: r.write_access ?? 'artifacts_only',
-    permission_tier: r.permission_tier ?? 'read',
-    timeout_seconds: r.timeout_seconds ?? 240,
-    max_turns: r.max_turns ?? 4,
-    allow_nested_subagents: r.allow_nested_subagents ?? false,
-    enabled: r.enabled ?? true,
-    soulContent: r.soulContent ?? '',
-  };
 }
 
 export function RolesPanel({
   zh,
   roleGroups,
   agents,
+  skills,
+  mcpServers,
   onSpawnSubagent,
   onCreateAssistantFromRole,
   onRefresh,
 }: RolesPanelProps) {
   const [groups, setGroups] = useState<RoleGroupSummary[]>(roleGroups);
   const [tombRoles, setTombRoles] = useState<string[]>([]);
+  const [workers, setWorkers] = useState<Array<{ id: string; title?: string; name?: string }>>([]);
   const [tombGroups, setTombGroups] = useState<string[]>([]);
   const [roleForm, setRoleForm] = useState<{ edit: boolean; state: RoleFormState } | null>(null);
   const [newGroup, setNewGroup] = useState<{ open: boolean; id: string; title: string; description: string }>({
@@ -101,6 +58,9 @@ export function RolesPanel({
 
   useEffect(() => {
     reloadGroups().catch(() => undefined);
+    api.getWorkers()
+      .then((res) => setWorkers((res.workers ?? []) as Array<{ id: string; title?: string; name?: string }>))
+      .catch(() => setWorkers([]));
   }, []);
 
   const totalRoles = useMemo(() => groups.reduce((n, g) => n + (g.roles?.length ?? 0), 0), [groups]);
@@ -114,28 +74,7 @@ export function RolesPanel({
     }
     setBusy(true);
     setNotice(null);
-    const body: Record<string, unknown> = {
-      group: s.group.trim(),
-      name: s.name.trim(),
-      description: s.description.trim(),
-      enabled: s.enabled,
-      adapter: s.adapter,
-      worker_id: s.worker_id.trim() || undefined,
-      allowed_workers: csv(s.allowed_workers),
-      default_worker: s.default_worker.trim() || undefined,
-      capability: s.capability.trim() || null,
-      data_policy: s.data_policy,
-      tools: csv(s.tools),
-      mcp_tools: csv(s.mcp_servers).map((server) => ({ server, allow: ['*'] })),
-      skills: csv(s.skills),
-      sandbox_profile: s.sandbox_profile,
-      write_access: s.write_access,
-      permission_tier: s.permission_tier,
-      timeout_seconds: Number(s.timeout_seconds) || 240,
-      max_turns: Number(s.max_turns) || 4,
-      allow_nested_subagents: s.allow_nested_subagents,
-      soulContent: s.soulContent.trim(),
-    };
+    const body = buildRoleSaveBody(s);
     try {
       if (roleForm.edit) await api.saveRole(s.group, s.name, body);
       else await api.createRole(body);
@@ -207,7 +146,7 @@ export function RolesPanel({
           <button
             type="button"
             class="pill-btn primary"
-            onClick={() => setRoleForm({ edit: false, state: roleToForm(groups[0]?.id ?? 'custom', '', {}) })}
+            onClick={() => setRoleForm({ edit: false, state: roleToFormState(groups[0]?.id ?? 'custom', '', {}) })}
           >
             ＋ {zh ? '新建蓝图' : 'New Blueprint'}
           </button>
@@ -288,7 +227,16 @@ export function RolesPanel({
           <div class="agent-form-grid">
             <label class="field-group">
               <span class="field-label">worker_id</span>
-              <input class="field-input mono" value={roleForm.state.worker_id} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, worker_id: (e.currentTarget as HTMLInputElement).value } } : p)} />
+              {roleForm.state.adapter === 'cli_worker' ? (
+                <select class="field-select" value={roleForm.state.worker_id} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, worker_id: (e.currentTarget as HTMLSelectElement).value } } : p)}>
+                  <option value="">{zh ? '默认' : 'default'}</option>
+                  {Array.from(new Set([...(roleForm.state.worker_id ? [roleForm.state.worker_id] : []), ...workers.map((w) => w.id)])).map((wid) => (
+                    <option key={wid} value={wid}>{wid}</option>
+                  ))}
+                </select>
+              ) : (
+                <input class="field-input mono" value={roleForm.state.worker_id} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, worker_id: (e.currentTarget as HTMLInputElement).value } } : p)} />
+              )}
             </label>
             <label class="field-group">
               <span class="field-label">allowed_workers</span>
@@ -305,12 +253,15 @@ export function RolesPanel({
           </div>
           <div class="field-group">
             <span class="field-label">skills（canonical ID，逗号分隔）</span>
-            <input class="field-input mono" value={roleForm.state.skills} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, skills: (e.currentTarget as HTMLInputElement).value } } : p)} />
+            <input class="field-input mono" value={roleForm.state.skills.join(', ')} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, skills: csv((e.currentTarget as HTMLInputElement).value) } } : p)} />
           </div>
-          <div class="field-group">
-            <span class="field-label">MCP servers（server ID 逗号分隔，allow 默认全部工具）</span>
-            <input class="field-input mono" value={roleForm.state.mcp_servers} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, mcp_servers: (e.currentTarget as HTMLInputElement).value } } : p)} />
-          </div>
+          <RoleMcpBindingsEditor
+            zh={zh}
+            bindings={roleForm.state.mcp_tools}
+            mcpServers={mcpServers}
+            dataPolicy={roleForm.state.data_policy}
+            onChange={(mcp_tools) => setRoleForm((p) => p ? { ...p, state: { ...p.state, mcp_tools } } : p)}
+          />
           <div class="agent-form-grid">
             <label class="field-group">
               <span class="field-label">sandbox_profile</span>
@@ -339,6 +290,14 @@ export function RolesPanel({
             <label class="field-group">
               <span class="field-label">max_turns</span>
               <input type="number" class="field-input mono" value={roleForm.state.max_turns} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, max_turns: Number((e.currentTarget as HTMLInputElement).value) } } : p)} />
+            </label>
+            <label class="field-group">
+              <span class="field-label">queue_priority（-10..10）</span>
+              <input type="number" min={-10} max={10} class="field-input mono" value={roleForm.state.queue_priority} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, queue_priority: Number((e.currentTarget as HTMLInputElement).value) } } : p)} />
+            </label>
+            <label class="field-group">
+              <span class="field-label">{zh ? 'max_concurrent_tasks（留空不限）' : 'max_concurrent_tasks (blank=default)'}</span>
+              <input class="field-input mono" placeholder={zh ? '留空 = 不限/默认' : 'blank = default'} value={roleForm.state.max_concurrent_tasks} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, max_concurrent_tasks: (e.currentTarget as HTMLInputElement).value } } : p)} />
             </label>
           </div>
           <div style={{ display: 'flex', gap: '16px' }}>
@@ -377,7 +336,7 @@ export function RolesPanel({
               <button
                 type="button"
                 class="pill-btn"
-                onClick={() => setRoleForm({ edit: false, state: roleToForm(g.id, '', {}) })}
+                onClick={() => setRoleForm({ edit: false, state: roleToFormState(g.id, '', {}) })}
               >
                 ＋ {zh ? '在此分组新建蓝图' : 'Add role'}
               </button>
@@ -430,7 +389,7 @@ export function RolesPanel({
                   {r.source === 'user_override' ? ` · ${zh ? '已覆盖内置' : 'overridden'}` : ''}
                 </div>
                 <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '4px' }}>
-                  <button type="button" class="pill-btn" onClick={() => { const [grp, nm] = r.id.split('/', 2); setRoleForm({ edit: true, state: roleToForm(grp!, nm!, r) }); }}>
+                  <button type="button" class="pill-btn" onClick={() => { const [grp, nm] = r.id.split('/', 2); setRoleForm({ edit: true, state: roleToFormState(grp!, nm!, r) }); }}>
                     {zh ? '编辑' : 'Edit'}
                   </button>
                   <button type="button" class="pill-btn" onClick={() => void toggleRole(r)}>{r.enabled ? (zh ? '停用' : 'Disable') : (zh ? '启用' : 'Enable')}</button>

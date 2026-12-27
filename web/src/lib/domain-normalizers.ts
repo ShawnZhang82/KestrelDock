@@ -53,8 +53,8 @@ export function normalizeTeamSummaries(input: unknown): TeamSummary[] {
         agentId,
         ...(role ? { role } : {}),
         ...(roleId ? { roleId } : {}),
-        ...(m['label'] === null || m['label'] !== undefined ? { label: (m['label'] as string | null | undefined) } : {}),
-        ...(m['responsibility'] === null || m['responsibility'] !== undefined ? { responsibility: (m['responsibility'] as string | null | undefined) } : {}),
+        ...(m['label'] !== undefined ? { label: m['label'] as string | null } : {}),
+        ...(m['responsibility'] !== undefined ? { responsibility: m['responsibility'] as string | null } : {}),
         ...(m['personaHint'] !== undefined || m['persona_hint'] !== undefined
           ? { personaHint: ((m['personaHint'] ?? m['persona_hint']) as string | null | undefined) }
           : {}),
