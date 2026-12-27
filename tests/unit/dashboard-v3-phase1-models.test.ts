@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+function loadPureTsModule(relativePath: string): Record<string, any> {
+  const filename = path.resolve(process.cwd(), relativePath);
+  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+    fileName: filename,
+  }).outputText;
+  const module = { exports: {} as Record<string, any> };
+  const context = vm.createContext({
+    module,
+    exports: module.exports,
+    require: (id: string) => {
+      throw new Error(`Unexpected runtime import in pure module: ${id}`);
+    },
+  });
+  new vm.Script(output, { filename }).runInContext(context);
+  return module.exports;
+}
+
+test('normalizeTeamSummaries preserves lead, shared instructions and member metadata', () => {
+  const { normalizeTeamSummaries } = loadPureTsModule('web/src/lib/domain-normalizers.ts');
+  const teams = normalizeTeamSummaries([{
+    teamId: 'team_1', name: 'R', coordinationMode: 'supervisor',
+    description: 'desc', leadAgentId: 'lead_a', leadRoleId: null, sharedInstructions: 'rule',
+    members: [{ memberId: 'm1', agentId: 'custom_a', roleId: 'general/researcher', label: 'A', responsibility: 'res', personaHint: 'hint' },
+              { memberId: 'm2', agentId: null, roleId: 'coding/reviewer', label: 'Rev' }],
+  }]);
+  assert.equal(teams[0].leadAgentId, 'lead_a');
+  assert.equal(teams[0].sharedInstructions, 'rule');
+  assert.equal(teams[0].members.length, 2);
+  assert.equal(teams[0].members[0].label, 'A');
+  assert.equal(teams[0].members[0].responsibility, 'res');
+  assert.equal(teams[0].members[1].agentId, null);
+  assert.equal(teams[0].members[1].role, 'coding/reviewer');
+});
+
+test('normalizeTeamRunSummary converts results dict to array, runId and winner precedence', () => {
+  const { normalizeTeamRunSummary, normalizeTeamRunSummaries } = loadPureTsModule('web/src/lib/domain-normalizers.ts');
+  const raw = {
+    teamRunId: 'trun_42', mode: 'arena', status: 'succeeded', prompt: 'P', teamIds: ['t1', 't2'], rubric: ['speed'],
+    results: {
+      t1: { teamId: 't1', teamName: 'Alpha', status: 'succeeded', finalSummary: 'S1', durationMs: 120, memberResults: [{ memberId: 'm1', summary: 'ok', status: 'succeeded', roleId: 'general/researcher' }] },
+      t2: { teamId: 't2', teamName: 'Beta', status: 'succeeded', finalSummary: 'S2' },
+    },
+    judgeVerdict: { winnerTeamId: 't2', winnerTeamName: 'Beta', rationale: 'better', scoresByTeamId: { t1: 7, t2: 9 }, judgedBy: 'judge_agent' },
+    humanWinnerTeamId: 't1', humanWinnerNote: 'human prefers t1', createdAt: '2026-12-27T00:00:00Z',
+  };
+  const n = normalizeTeamRunSummary(raw);
+  assert.equal(n.runId, 'trun_42');
+  assert.equal(n.results.length, 2);
+  assert.equal(n.results[0].summary, 'S1');
+  assert.equal(n.results[0].score, 7);
+  assert.equal(n.results[1].score, 9);
+  assert.equal(n.results[0].memberResults[0].summary, 'ok');
+  assert.equal(n.winnerTeamId, 't1');
+  assert.equal(normalizeTeamRunSummaries([raw, { status: 'broken' }]).length, 1);
+  const judgedOnly = normalizeTeamRunSummary({ ...raw, humanWinnerTeamId: null });
+  assert.equal(judgedOnly.winnerTeamId, 't2');
+});
+
+test('agentDetailToFormValues and formValuesToUpsertBody roundtrip owner, version, compatibility', () => {
+  const { agentDetailToFormValues, formValuesToUpsertBody } = loadPureTsModule('web/src/features/agents/agent-form-payload.ts');
+  const f = agentDetailToFormValues({
+    id: 'my_a', version: '1.2.3', owner: 'team-x', role: 'coding/scout',
+    compatibility: { platforms: ['darwin', 'linux'], architectures: ['arm64'] },
+  }, 'subagent');
+  assert.equal(f.version, '1.2.3');
+  assert.equal(f.owner, 'team-x');
+  assert.deepEqual(Array.from(f.compatibility_platforms), ['darwin', 'linux']);
+  assert.equal(f.compatibility_architectures, 'arm64');
+  const body = formValuesToUpsertBody(f, true);
+  assert.equal(body.version, '1.2.3');
+  assert.equal(body.owner, 'team-x');
+  assert.deepEqual(Array.from(body.compatibility.platforms), ['darwin', 'linux']);
+  assert.deepEqual(Array.from(body.compatibility.architectures), ['arm64']);
+  const dflt = agentDetailToFormValues({ id: 'new_a' }, 'assistant');
+  assert.equal(dflt.version, '1.0.0');
+  assert.equal(dflt.owner, 'local');
+});

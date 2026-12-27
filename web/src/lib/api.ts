@@ -1,4 +1,5 @@
 import { buildBundleImportBody } from '../features/workflows/workflow-model';
+import { normalizeTeamRunSummaries, normalizeTeamRunSummary } from './domain-normalizers';
 import { buildApiError } from './api-error';
 export interface AuthSessionState {
   authenticated: boolean;
@@ -85,11 +86,14 @@ export interface BackendSummary {
 export interface WorkerSummary {
   id: string;
   name?: string;
+  title?: string;
   protocol?: string;
   inference_mode?: string;
   enabled?: boolean;
   auth_state?: string;
   state?: string;
+  auth_hint?: string;
+  circuit_expires_at?: string | null;
 }
 
 export interface StorageStatusSummary {
@@ -148,6 +152,7 @@ export interface AgentConfigDetail {
   allowed_subagents?: string[];
   source?: string;
   has_local_override?: boolean;
+  compatibility?: { platforms?: string[]; architectures?: string[] };
 }
 
 export interface RoleSummaryInGroup {
@@ -175,6 +180,8 @@ export interface RoleSummaryInGroup {
   timeout_seconds?: number;
   max_turns?: number;
   allow_nested_subagents?: boolean;
+  queue_priority?: number;
+  max_concurrent_tasks?: number | null;
   result_schema?: string;
 }
 
@@ -215,6 +222,11 @@ export interface McpServerSummary {
   tools?: string[];
   connected?: boolean;
   discovered_tool_count?: number;
+  cwd?: string;
+  max_concurrency?: number;
+  tool_timeout_seconds?: number;
+  idle_ttl_seconds?: number;
+  cached_tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
 }
 
 export interface AgentMemoryEntry {
@@ -226,6 +238,29 @@ export interface AgentMemoryEntry {
   updatedAt?: string;
 }
 
+export interface TeamRunMemberResultView {
+  memberId: string;
+  label?: string | null;
+  agentId?: string | null;
+  roleId?: string;
+  status?: string;
+  summary?: string;
+  durationMs?: number;
+  taskRunId?: string | null;
+}
+
+export interface TeamRunOutcomeView {
+  teamId: string;
+  teamName?: string;
+  status?: string;
+  summary: string;
+  output?: string;
+  finalOutput?: Record<string, unknown> | null;
+  score?: number;
+  durationMs?: number;
+  memberResults?: TeamRunMemberResultView[];
+}
+
 export interface TeamRunSummary {
   runId: string;
   kind?: string;
@@ -234,15 +269,20 @@ export interface TeamRunSummary {
   prompt?: string;
   teamId?: string;
   teamIds?: string[];
+  rubric?: string[];
   winnerTeamId?: string | null;
+  humanWinnerTeamId?: string | null;
+  humanWinnerNote?: string | null;
+  judgeVerdict?: {
+    winnerTeamId?: string | null;
+    winnerTeamName?: string | null;
+    rationale?: string;
+    scoresByTeamId?: Record<string, number>;
+    judgedBy?: string;
+  } | null;
   createdAt?: string;
-  results?: Array<{
-    teamId: string;
-    teamName?: string;
-    summary?: string;
-    output?: string;
-    score?: number;
-  }>;
+  updatedAt?: string;
+  results?: TeamRunOutcomeView[];
 }
 
 export interface ScheduleSummary {
@@ -261,6 +301,17 @@ export interface ScheduleSummary {
   nextRunAt?: string | null;
   lastStatus?: string | null;
   consecutiveFailures?: number;
+  targetVersion?: string | null;
+  inputs?: Record<string, unknown>;
+  eventType?: string | null;
+  overlapPolicy?: 'skip' | 'allow' | 'cancel_previous';
+  misfirePolicy?: 'skip_stale' | 'run_once';
+  maxDailyRuns?: number;
+  dailyTokenBudget?: number | null;
+  maxConsecutiveFailures?: number;
+  memoryNamespace?: string | null;
+  preflightTool?: string | null;
+  preflightArgs?: Record<string, unknown>;
 }
 
 export interface WorkflowNodeDef {
@@ -320,7 +371,18 @@ export interface TeamSummary {
   name: string;
   description?: string;
   mode: string;
-  members?: Array<{ agentId: string; role?: string }>;
+  leadAgentId?: string | null;
+  leadRoleId?: string | null;
+  sharedInstructions?: string | null;
+  members?: Array<{
+    memberId?: string;
+    agentId?: string | null;
+    role?: string;
+    roleId?: string;
+    label?: string | null;
+    responsibility?: string | null;
+    personaHint?: string | null;
+  }>;
 }
 
 export interface ProjectSummary {
@@ -668,7 +730,7 @@ export const api = {
   deleteAgent: (agentId: string) =>
     apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}`, { method: 'DELETE' }),
   getRoleGroups: () =>
-    apiJson<{ groups?: RoleGroupSummary[]; tombstoned_role_ids?: string[]; tombstoned_group_ids?: string[] }>('/api/groups'),
+    apiJson<{ groups?: RoleGroupSummary[]; tombstoned_role_ids?: string[]; tombstoned_group_ids?: string[]; capabilities?: string[] }>('/api/groups'),
   createRole: (body: Record<string, unknown>) =>
     apiJson<Record<string, unknown>>('/api/roles', { method: 'POST', body: JSON.stringify(body) }),
   saveRole: (group: string, name: string, body: Record<string, unknown>) =>
@@ -751,25 +813,40 @@ export const api = {
     ),
   clearAgentMemory: (namespace: string) =>
     apiJson<Record<string, unknown>>(`/api/agent-memory/${encodeURIComponent(namespace)}`, { method: 'DELETE' }),
-  createTeam: (body: { name: string; description?: string; coordinationMode: string; members: Array<{ agentId: string }> }) =>
+  createTeam: (body: Record<string, unknown>) =>
     apiJson<{ team: TeamSummary }>('/api/teams', { method: 'POST', body: JSON.stringify(body) }),
+  updateTeam: (teamId: string, body: Record<string, unknown>) =>
+    apiJson<{ team: TeamSummary }>(`/api/teams/${encodeURIComponent(teamId)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  getTeam: (teamId: string) =>
+    apiJson<{ team: TeamSummary }>(`/api/teams/${encodeURIComponent(teamId)}`),
   deleteTeam: (teamId: string) =>
     apiJson<Record<string, unknown>>(`/api/teams/${encodeURIComponent(teamId)}`, { method: 'DELETE' }),
   runTeam: (teamId: string, prompt: string) =>
-    apiJson<Record<string, unknown>>(`/api/teams/${encodeURIComponent(teamId)}/run`, {
+    apiJson<{ teamRun?: { teamRunId?: string; [key: string]: unknown }; [key: string]: unknown }>(`/api/teams/${encodeURIComponent(teamId)}/run`, {
       method: 'POST',
       body: JSON.stringify({ prompt }),
     }),
-  getTeamRuns: () => apiJson<{ runs?: TeamRunSummary[] }>('/api/team-runs?limit=20'),
-  runArena: (teamIds: string[], prompt: string) =>
-    apiJson<Record<string, unknown>>('/api/team-runs/arena', {
+  getTeamRuns: () =>
+    apiJson<{ runs?: unknown[] }>('/api/team-runs?limit=40').then((res) => ({ runs: normalizeTeamRunSummaries(res.runs) })),
+  getTeamRun: (runId: string) =>
+    apiJson<{ teamRun: unknown }>(`/api/team-runs/${encodeURIComponent(runId)}`).then((res) => ({
+      teamRun: normalizeTeamRunSummary(res.teamRun),
+    })),
+  runArena: (teamIds: string[], prompt: string, options?: { rubric?: string[]; judge_agent_id?: string; judge_role_id?: string }) =>
+    apiJson<{ teamRun?: { teamRunId?: string; [key: string]: unknown } }>('/api/team-runs/arena', {
       method: 'POST',
-      body: JSON.stringify({ team_ids: teamIds, prompt }),
+      body: JSON.stringify({
+        team_ids: teamIds,
+        prompt,
+        ...(options?.rubric?.length ? { rubric: options.rubric } : {}),
+        ...(options?.judge_agent_id ? { judge_agent_id: options.judge_agent_id } : {}),
+        ...(options?.judge_role_id ? { judge_role_id: options.judge_role_id } : {}),
+      }),
     }),
-  pickArenaWinner: (runId: string, winnerTeamId: string) =>
+  pickArenaWinner: (runId: string, winnerTeamId: string, note?: string) =>
     apiJson<Record<string, unknown>>(`/api/team-runs/${encodeURIComponent(runId)}/pick-winner`, {
       method: 'POST',
-      body: JSON.stringify({ winner_team_id: winnerTeamId }),
+      body: JSON.stringify({ winner_team_id: winnerTeamId, ...(note?.trim() ? { note: note.trim() } : {}) }),
     }),
   getSchedules: () => apiJson<{ schedules?: ScheduleSummary[] }>('/api/schedules'),
   createSchedule: (body: Record<string, unknown>) =>
@@ -785,6 +862,23 @@ export const api = {
     apiJson<Record<string, unknown>>(`/api/schedules/${encodeURIComponent(scheduleId)}/trigger`, {
       method: 'POST',
       body: JSON.stringify({}),
+    }),
+  getSchedule: (scheduleId: string) =>
+    apiJson<{ schedule?: ScheduleSummary; runs?: Array<Record<string, unknown>> }>(`/api/schedules/${encodeURIComponent(scheduleId)}`),
+  resetScheduleCircuit: (scheduleId: string) =>
+    apiJson<Record<string, unknown>>(`/api/schedules/${encodeURIComponent(scheduleId)}/reset-circuit`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  validateScheduleCron: (cronExpr: string, timezone?: string) =>
+    apiJson<{ valid: boolean; nextRunAt?: string; error?: string }>('/api/schedules/validate-cron', {
+      method: 'POST',
+      body: JSON.stringify({ cron_expr: cronExpr, timezone: timezone || 'UTC' }),
+    }),
+  emitScheduleEvent: (eventType: string, payload?: Record<string, unknown>) =>
+    apiJson<{ triggeredCount?: number; runs?: Array<Record<string, unknown>> }>('/api/schedules/events', {
+      method: 'POST',
+      body: JSON.stringify({ event_type: eventType, payload: payload ?? {} }),
     }),
   getWorkflowRuns: (limit = 25, status?: string, workflowId?: string) =>
     apiJson<{ runs?: WorkflowRunSummary[] }>(
@@ -875,7 +969,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getBackends: () => apiJson<{ backends?: BackendSummary[] }>('/api/backends'),
+  getBackends: () =>
+    apiJson<{
+      backends?: BackendSummary[];
+      capability_bindings?: Record<string, { backend: string; model_id?: string; model?: string; reasoning_mode?: string; fallbacks?: Array<{ backend: string; model_id?: string }> }>;
+      allow_cloud_for_builtin_roles?: boolean;
+      available_drivers?: string[];
+    }>('/api/backends'),
   testBackend: (name: string) =>
     apiJson<Record<string, unknown>>(`/api/backends/${encodeURIComponent(name)}/test`, {
       method: 'POST',
@@ -887,10 +987,10 @@ export const api = {
       body: JSON.stringify({}),
     }),
   getWorkers: () => apiJson<{ workers?: WorkerSummary[]; pi?: Record<string, unknown> }>('/api/workers'),
-  testWorker: (id: string) =>
+  testWorker: (id: string, options?: { live?: boolean }) =>
     apiJson<Record<string, unknown>>(`/api/workers/${encodeURIComponent(id)}/test`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(options?.live ? { live: true } : {}),
     }),
   testMcpServer: (id: string) =>
     apiJson<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(id)}/test`, {
@@ -916,6 +1016,7 @@ export const api = {
     message: string;
     target_node?: string;
     workspace?: string;
+    allow_runtime_delegation?: boolean;
   }) =>
     apiJson<{
       thread_id?: string;

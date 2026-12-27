@@ -2,6 +2,9 @@ import type {
   AgentSummary,
   ChatMessageItem,
   ChatThreadSummary,
+  TeamRunMemberResultView,
+  TeamRunOutcomeView,
+  TeamRunSummary,
   TeamSummary,
   WorkflowDefinitionDoc,
 } from './api';
@@ -42,18 +45,134 @@ export function normalizeTeamSummaries(input: unknown): TeamSummary[] {
     const rawMembers = Array.isArray(source['members']) ? source['members'] : [];
     const members = rawMembers.map((member) => {
       const m = record(member);
-      const agentId = text(m['agentId']) ?? '';
-      const role = text(m['role']) ?? text(m['roleId']);
-      return { agentId, ...(role ? { role } : {}) };
+      const agentId = text(m['agentId']) ?? null;
+      const roleId = text(m['roleId']);
+      const role = text(m['role']) ?? roleId;
+      return {
+        ...(text(m['memberId']) ? { memberId: text(m['memberId']) } : {}),
+        agentId,
+        ...(role ? { role } : {}),
+        ...(roleId ? { roleId } : {}),
+        ...(m['label'] === null || m['label'] !== undefined ? { label: (m['label'] as string | null | undefined) } : {}),
+        ...(m['responsibility'] === null || m['responsibility'] !== undefined ? { responsibility: (m['responsibility'] as string | null | undefined) } : {}),
+        ...(m['personaHint'] !== undefined || m['persona_hint'] !== undefined
+          ? { personaHint: ((m['personaHint'] ?? m['persona_hint']) as string | null | undefined) }
+          : {}),
+      };
     });
+    const leadAgentId = source['leadAgentId'] !== undefined ? source['leadAgentId'] : source['lead_agent_id'];
+    const leadRoleId = source['leadRoleId'] !== undefined ? source['leadRoleId'] : source['lead_role_id'];
+    const sharedInstructions = source['sharedInstructions'] !== undefined ? source['sharedInstructions'] : source['shared_instructions'];
     return {
       id: text(source['id']) ?? text(source['teamId']) ?? '',
       name: text(source['name']) ?? text(source['teamId']) ?? '',
       mode: text(source['mode']) ?? text(source['coordinationMode']) ?? 'collaborative',
       ...(text(source['description']) ? { description: text(source['description']) } : {}),
+      ...(leadAgentId !== undefined ? { leadAgentId: (leadAgentId as string | null | undefined) ?? null } : {}),
+      ...(leadRoleId !== undefined ? { leadRoleId: (leadRoleId as string | null | undefined) ?? null } : {}),
+      ...(sharedInstructions !== undefined ? { sharedInstructions: (sharedInstructions as string | null | undefined) ?? null } : {}),
       members,
     };
   }).filter((team) => team.id.length > 0);
+}
+
+export function normalizeTeamRunSummary(input: unknown): TeamRunSummary {
+  const source = record(input);
+  const runId = text(source['runId']) ?? text(source['teamRunId']) ?? '';
+  const jvRaw = source['judgeVerdict'];
+  const jv = record(jvRaw);
+  const scores = record(jv['scoresByTeamId']);
+  const scoresOut: Record<string, number> = {};
+  for (const [k, v] of Object.entries(scores)) {
+    if (typeof v === 'number' && Number.isFinite(v)) scoresOut[k] = v;
+  }
+  const judgeVerdict = jvRaw && typeof jvRaw === 'object' && !Array.isArray(jvRaw)
+    ? {
+        ...(jv['winnerTeamId'] !== undefined ? { winnerTeamId: (jv['winnerTeamId'] as string | null) } : {}),
+        ...(jv['winnerTeamName'] !== undefined ? { winnerTeamName: (jv['winnerTeamName'] as string | null) } : {}),
+        ...(text(jv['rationale']) ? { rationale: text(jv['rationale']) } : {}),
+        ...(Object.keys(scoresOut).length > 0 ? { scoresByTeamId: scoresOut } : {}),
+        ...(text(jv['judgedBy']) ? { judgedBy: text(jv['judgedBy']) } : {}),
+      }
+    : null;
+
+  const normalizeOutcome = (raw: unknown, fallbackTeamId?: string): TeamRunOutcomeView | null => {
+    const r = record(raw);
+    const teamId = text(r['teamId']) ?? text(fallbackTeamId) ?? '';
+    if (!teamId) return null;
+    const scoreFromMap = scoresOut[teamId];
+    const score = typeof scoreFromMap === 'number'
+      ? scoreFromMap
+      : (typeof r['score'] === 'number' && Number.isFinite(r['score']) ? r['score'] as number : undefined);
+    const summary = text(r['finalSummary']) ?? text(r['summary']) ?? text(r['output']) ?? '';
+    const rawMembers = Array.isArray(r['memberResults']) ? r['memberResults'] : undefined;
+    const memberResults: TeamRunMemberResultView[] | undefined = rawMembers?.map((mr) => {
+      const m = record(mr);
+      return {
+        memberId: text(m['memberId']) ?? '',
+        ...(m['label'] !== undefined ? { label: m['label'] as string | null } : {}),
+        ...(m['agentId'] !== undefined ? { agentId: m['agentId'] as string | null } : {}),
+        ...(text(m['roleId']) ? { roleId: text(m['roleId']) } : {}),
+        ...(text(m['status']) ? { status: text(m['status']) } : {}),
+        ...(text(m['summary']) ? { summary: text(m['summary']) } : {}),
+        ...(typeof m['durationMs'] === 'number' ? { durationMs: m['durationMs'] } : {}),
+        ...(m['taskRunId'] !== undefined ? { taskRunId: m['taskRunId'] as string | null } : {}),
+      };
+    });
+    return {
+      teamId,
+      ...(text(r['teamName']) ? { teamName: text(r['teamName']) } : {}),
+      ...(text(r['status']) ? { status: text(r['status']) } : {}),
+      summary,
+      ...(r['finalOutput'] !== undefined ? { finalOutput: r['finalOutput'] as Record<string, unknown> | null } : {}),
+      ...(score !== undefined ? { score } : {}),
+      ...(typeof r['durationMs'] === 'number' ? { durationMs: r['durationMs'] } : {}),
+      ...(memberResults ? { memberResults } : {}),
+      ...(text(r['output']) && r['output'] !== summary ? { output: text(r['output']) } : {}),
+    };
+  };
+
+  const rawResults = source['results'];
+  let results: TeamRunOutcomeView[] = [];
+  if (rawResults && typeof rawResults === 'object' && !Array.isArray(rawResults)) {
+    results = Object.entries(rawResults as Record<string, unknown>)
+      .map(([k, v]) => normalizeOutcome(v, k))
+      .filter((x): x is TeamRunOutcomeView => x !== null);
+  } else if (Array.isArray(rawResults)) {
+    results = rawResults
+      .map((v) => normalizeOutcome(v))
+      .filter((x): x is TeamRunOutcomeView => x !== null);
+  }
+
+  const winnerTeamId = text(source['humanWinnerTeamId'])
+    ?? text(jv['winnerTeamId'])
+    ?? text(source['winnerTeamId'])
+    ?? null;
+  const mode = text(source['mode']);
+  const teamIds = Array.isArray(source['teamIds']) ? source['teamIds'].map(String).filter(Boolean) : undefined;
+  const rubric = Array.isArray(source['rubric']) ? source['rubric'].map(String).filter(Boolean) : undefined;
+
+  return {
+    runId,
+    ...(mode ? { mode, kind: mode } : {}),
+    status: text(source['status']) ?? 'unknown',
+    ...(text(source['prompt']) ? { prompt: text(source['prompt']) } : {}),
+    ...(text(source['teamId']) ? { teamId: text(source['teamId']) } : {}),
+    ...(teamIds ? { teamIds } : {}),
+    ...(rubric ? { rubric } : {}),
+    winnerTeamId,
+    ...(source['humanWinnerTeamId'] !== undefined ? { humanWinnerTeamId: (source['humanWinnerTeamId'] as string | null) } : {}),
+    ...(source['humanWinnerNote'] !== undefined ? { humanWinnerNote: (source['humanWinnerNote'] as string | null) } : {}),
+    ...(judgeVerdict ? { judgeVerdict } : {}),
+    ...(text(source['createdAt']) ? { createdAt: text(source['createdAt']) } : {}),
+    ...(text(source['updatedAt']) ? { updatedAt: text(source['updatedAt']) } : {}),
+    results,
+  };
+}
+
+export function normalizeTeamRunSummaries(input: unknown): TeamRunSummary[] {
+  if (!Array.isArray(input)) return [];
+  return input.map(normalizeTeamRunSummary).filter((r) => r.runId.length > 0);
 }
 
 export function resolveThreadTargetAgent(thread: ChatThreadSummary | undefined): string | null {

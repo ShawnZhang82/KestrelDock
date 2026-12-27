@@ -6,6 +6,10 @@ export interface AgentFormSubmitValues {
   description: string;
   enabled: boolean;
   chat_exposure: 'assistant' | 'subagent';
+  version: string;
+  owner: string;
+  compatibility_platforms: string[];
+  compatibility_architectures: string;
   soul: string;
   persona_overlay: string;
   skills: string[];
@@ -21,6 +25,10 @@ export interface AgentFormSubmitValues {
   delegation_enabled: boolean;
   whitelistMode: 'all' | 'selected';
   allowed_subagents?: string[];
+}
+
+export function isSystemOverlayAgentId(id: string): boolean {
+  return id === 'general-assistant' || id.startsWith('builtin:') || id.startsWith('role:');
 }
 
 export function agentDetailToFormValues(
@@ -40,6 +48,12 @@ export function agentDetailToFormValues(
     description: detail.description ?? '',
     enabled: detail.enabled ?? true,
     chat_exposure: mode,
+    version: detail.version || '1.0.0',
+    owner: detail.owner || 'local',
+    compatibility_platforms: Array.isArray(detail.compatibility?.platforms)
+      ? [...detail.compatibility!.platforms!]
+      : [],
+    compatibility_architectures: (detail.compatibility?.architectures ?? []).join(', '),
     soul: detail.soul ?? '',
     persona_overlay: detail.persona_overlay ?? '',
     skills: Array.isArray(detail.skills) ? [...detail.skills] : [],
@@ -61,11 +75,20 @@ export function agentDetailToFormValues(
 }
 
 export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean): Record<string, unknown> {
+  const architectures = Array.from(
+    new Set(v.compatibility_architectures.split(',').map((s) => s.trim()).filter(Boolean)),
+  );
   const body: Record<string, unknown> = {
     role: v.role,
     description: v.description,
     enabled: v.enabled,
     chat_exposure: v.chat_exposure,
+    version: v.version.trim() || '1.0.0',
+    owner: v.owner.trim() || 'local',
+    compatibility: {
+      ...(v.compatibility_platforms.length ? { platforms: v.compatibility_platforms } : {}),
+      ...(architectures.length ? { architectures } : {}),
+    },
     mcp_tools: v.mcp_tools,
     skills: v.skills,
     memory_namespace: v.memory_namespace.trim(),
