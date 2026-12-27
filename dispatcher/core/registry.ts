@@ -745,6 +745,52 @@ export class RoleRegistry {
     return merged;
   }
 
+  public resolveSkillsIndependent(
+    baseTools: readonly string[],
+    skillIds: readonly string[],
+  ): { skills: RoleSkillContent[]; grantedTools: string[] } {
+    const resolved: RoleSkillContent[] = [];
+    const seenIds = new Set<string>();
+    const requiredToolSet = new Set<string>(baseTools);
+    let totalBytes = 0;
+    const catalogById = new Map(this.skillsCatalog.map((e) => [e.id, e]));
+
+    for (const rawId of skillIds) {
+      const skillId = String(rawId ?? '').trim();
+      if (!isCanonicalSkillId(skillId)) {
+        throw new Error(`Agent skill '${skillId}' must be a canonical shared skill ID (e.g. "office/word-docs")`);
+      }
+      const entry = catalogById.get(skillId);
+      if (!entry) {
+        throw new Error(`Agent references unknown shared skill '${skillId}'`);
+      }
+      for (const t of entry.required_tools) requiredToolSet.add(t);
+      if (seenIds.has(skillId)) continue;
+      const parsed = parseSkillMarkdown(fs.readFileSync(entry.path, 'utf8'), {
+        requireFrontmatter: entry.source === 'builtin_shared',
+        expectedId: entry.id,
+        sourceLabel: entry.id,
+      });
+      totalBytes += Buffer.byteLength(parsed.body, 'utf8');
+      if (totalBytes > MAX_ROLE_SKILLS_TOTAL_BYTES) {
+        throw new Error(`Combined Agent skills exceed max budget (${totalBytes} > ${MAX_ROLE_SKILLS_TOTAL_BYTES} bytes)`);
+      }
+      seenIds.add(skillId);
+      resolved.push({
+        path: entry.path,
+        content: parsed.body,
+        id: entry.id,
+        name: entry.name,
+        version: entry.version,
+        source: entry.source,
+        sha256: entry.sha256,
+        estimated_tokens: entry.estimated_tokens,
+        required_tools: [...entry.required_tools],
+      });
+    }
+    return { skills: resolved, grantedTools: Array.from(requiredToolSet) };
+  }
+
   /**
    * Resolves a role by canonical ID ("coding/scout") or unambiguous short name ("scout").
    */

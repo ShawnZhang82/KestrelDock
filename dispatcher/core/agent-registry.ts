@@ -5,6 +5,8 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { RoleRegistry } from './registry.js';
 import type { RoleMcpToolBinding } from './types.js';
+import { isSystemOverlayAgentId, resolveEffectiveAgentRuntime } from './agent-effective-config.js';
+export { isSystemOverlayAgentId } from './agent-effective-config.js';
 
 const AGENT_ID_RE = /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/;
 const ROLE_ID_RE = /^[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47}$/;
@@ -120,6 +122,57 @@ export const AgentDefinitionSchema = z.object({
   /** P40.2: Optional explicit allowlist of published workflow IDs this Agent may invoke (default disabled fail-closed). */
   allowed_workflows: z.array(z.string().regex(AGENT_ALLOWED_WORKFLOW_ID_RE)).max(16).optional(),
   chat_exposure: z.enum(['assistant', 'subagent']).optional(),
+  soul: z.string().trim().min(1).max(12000).optional(),
+  delegation_enabled: z.boolean().optional(),
+  allowed_subagents: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
+  data_policy: z.enum(['local_only', 'cloud_allowed']).optional(),
+}).strict();
+
+const AgentOverlayEntrySchema = z.object({
+  hidden: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+  description: z.string().max(512).optional(),
+  preferred_worker: z.string().regex(AGENT_WORKER_REF_RE).optional(),
+  network_scope: z.enum(['local_only', 'any']).optional(),
+  mcp_tools: z.array(AgentMcpToolBindingSchema).optional(),
+  skills: z.array(z.string().regex(AGENT_SKILL_ID_RE)).max(12).optional(),
+  persona_overlay: z.string().trim().min(1).max(2000).optional(),
+  soul: z.string().trim().min(1).max(12000).optional(),
+  reasoning_style: z.enum(AGENT_REASONING_STYLES).optional(),
+  model_tier: z.enum(AGENT_MODEL_TIERS).optional(),
+  focus_bias: z.array(z.string().trim().min(1).max(48)).max(8).optional(),
+  memory_namespace: z.string().regex(AGENT_MEMORY_NAMESPACE_RE).optional(),
+  allowed_workflows: z.array(z.string().regex(AGENT_ALLOWED_WORKFLOW_ID_RE)).max(16).optional(),
+  delegation_enabled: z.boolean().optional(),
+  allowed_subagents: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
+  data_policy: z.enum(['local_only', 'cloud_allowed']).optional(),
+}).strict();
+
+type StoredAgentOverlay = z.infer<typeof AgentOverlayEntrySchema>;
+
+const AgentOverlayPatchSchema = z.object({
+  hidden: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+  description: z.string().max(512).optional(),
+  preferred_worker: z.string().regex(AGENT_WORKER_REF_RE).nullable().optional(),
+  network_scope: z.enum(['local_only', 'any']).nullable().optional(),
+  mcp_tools: z.array(AgentMcpToolBindingSchema).nullable().optional(),
+  skills: z.array(z.string().regex(AGENT_SKILL_ID_RE)).max(12).nullable().optional(),
+  persona_overlay: z.string().max(2000).nullable().optional(),
+  soul: z.string().max(12000).nullable().optional(),
+  reasoning_style: z.enum(AGENT_REASONING_STYLES).nullable().optional(),
+  model_tier: z.enum(AGENT_MODEL_TIERS).nullable().optional(),
+  focus_bias: z.array(z.string().trim().min(1).max(48)).max(8).nullable().optional(),
+  memory_namespace: z.string().max(96).nullable().optional(),
+  allowed_workflows: z.array(z.string().regex(AGENT_ALLOWED_WORKFLOW_ID_RE)).max(16).nullable().optional(),
+  delegation_enabled: z.boolean().nullable().optional(),
+  allowed_subagents: z.array(z.string().trim().min(1).max(128)).max(64).nullable().optional(),
+  data_policy: z.enum(['local_only', 'cloud_allowed']).nullable().optional(),
+}).strict();
+
+const AgentOverlayFileSchema = z.object({
+  version: z.literal(1),
+  overlays: z.record(z.string(), AgentOverlayEntrySchema).default({}),
 }).strict();
 
 const REASONING_STYLE_DIRECTIVES: Record<AgentReasoningStyle, string> = {
@@ -266,11 +319,20 @@ export interface AgentRegistryEntry extends AgentDefinition {
   rollout_candidate?: boolean;
   rollout_strategy?: 'percentage' | 'allowlist' | null;
   rollout_percentage?: number | null;
+  has_local_override?: boolean;
 }
+
+export type ValidateMcpBindingsFn = (
+  subjectId: string,
+  dataPolicy: 'local_only' | 'cloud_allowed',
+  bindings: RoleMcpToolBinding[],
+) => void;
 
 export interface AgentRegistryRuntime {
   platform?: NodeJS.Platform;
   architecture?: string;
+  overlaysPath?: string;
+  validateMcpBindings?: ValidateMcpBindingsFn;
 }
 
 export interface AgentRegistryListOptions {
@@ -288,7 +350,13 @@ interface AgentCatalogRecord {
 export class AgentRegistry {
   public readonly configPath: string;
   private roleRegistry: RoleRegistry;
-  private readonly runtime: Required<AgentRegistryRuntime>;
+  private readonly runtime: {
+    platform: NodeJS.Platform;
+    architecture: string;
+    overlaysPath: string;
+    validateMcpBindings?: ValidateMcpBindingsFn;
+  };
+  private tombstonedIds = new Set<string>();
   private entries = new Map<string, AgentRegistryEntry>();
   private catalogs = new Map<string, AgentCatalogRecord>();
 
@@ -298,6 +366,8 @@ export class AgentRegistry {
     this.runtime = {
       platform: runtime.platform ?? process.platform,
       architecture: runtime.architecture ?? process.arch,
+      overlaysPath: runtime.overlaysPath ?? path.join(path.dirname(this.configPath), 'agent-overlays.yaml'),
+      ...(runtime.validateMcpBindings ? { validateMcpBindings: runtime.validateMcpBindings } : {}),
     };
     this.reload();
   }
@@ -356,9 +426,15 @@ export class AgentRegistry {
         if (!role || role.id !== release.role) {
           throw new Error(`Agent '${id}@${version}' references unknown canonical role '${release.role}'`);
         }
-        if (release.mcp_tools !== undefined) {
-          narrowRoleMcpTools(role.mcp_tools, release.mcp_tools, `${id}@${version}`);
-        }
+        resolveEffectiveAgentRuntime({
+          role,
+          agent: release,
+          chatExposure: release.chat_exposure ?? 'assistant',
+          independent: true,
+          subjectId: `${id}@${version}`,
+          roleRegistry: this.roleRegistry,
+          validateMcpBindings: this.runtime.validateMcpBindings,
+        });
       }
       if (!catalog.releases[catalog.active_version]) throw new Error(`Agent '${id}' active_version is missing`);
       if (catalog.rollout) {
@@ -410,7 +486,7 @@ export class AgentRegistry {
   private buildEntry(
     definition: AgentDefinition | AgentReleaseDefinition,
     source: AgentRegistryEntry['source'],
-    metadata: { activeVersion?: string; rollout?: AgentRolloutPolicy | null } = {},
+    metadata: { activeVersion?: string; rollout?: AgentRolloutPolicy | null; hasLocalOverride?: boolean } = {},
   ): AgentRegistryEntry {
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {
@@ -440,41 +516,117 @@ export class AgentRegistry {
       rollout_candidate: metadata.rollout?.candidate_version === definition.version,
       rollout_strategy: metadata.rollout ? metadata.rollout.strategy : null,
       rollout_percentage: metadata.rollout?.strategy === 'percentage' ? metadata.rollout.percentage : null,
+      has_local_override: metadata.hasLocalOverride ?? false,
     };
+  }
+
+  private computeBaseSystemDefinition(id: string): { definition: AgentDefinition; source: AgentRegistryEntry['source'] } | null {
+    if (id === 'general-assistant') {
+      const allEnabled = this.roleRegistry.listAll({ enabledOnly: true });
+      const preferred = this.roleRegistry.get('general/researcher');
+      const chosen =
+        preferred && preferred.enabled && preferred.groupEnabled
+          ? preferred
+          : allEnabled.filter((r) => r.group === 'general').sort((a, b) => a.id.localeCompare(b.id))[0] ?? allEnabled[0];
+      if (!chosen) return null;
+      return {
+        source: 'builtin_role',
+        definition: AgentDefinitionSchema.parse({
+          id: 'general-assistant',
+          version: '1.0.0',
+          owner: 'kestreldock',
+          role: chosen.id,
+          enabled: true,
+          description: '通用助手（日常对话）',
+          chat_exposure: 'assistant',
+          compatibility: {},
+        }),
+      };
+    }
+    const sep = id.indexOf(':');
+    const roleId = sep >= 0 ? id.slice(sep + 1) : '';
+    const role = this.roleRegistry.get(roleId);
+    if (!role || role.id !== roleId) return null;
+    const isUserRole = id.startsWith('role:');
+    return {
+      source: isUserRole ? 'role_alias' : 'builtin_role',
+      definition: AgentDefinitionSchema.parse({
+        id,
+        version: '1.0.0',
+        owner: role.source === 'builtin' ? 'kestreldock' : 'local',
+        role: role.id,
+        enabled: true,
+        description: role.description,
+        chat_exposure: 'subagent',
+        compatibility: {},
+      }),
+    };
+  }
+
+  private mergeOverlayFields(base: AgentDefinition, overlay: Record<string, unknown>): AgentDefinition {
+    const merged: Record<string, unknown> = { ...base };
+    for (const [k, v] of Object.entries(overlay)) {
+      if (k === 'hidden' || v === undefined) continue;
+      merged[k] = v;
+    }
+    merged['id'] = base.id;
+    merged['role'] = base.role;
+    merged['chat_exposure'] = base.chat_exposure ?? 'subagent';
+    return AgentDefinitionSchema.parse(merged);
   }
 
   public reload(roleRegistry: RoleRegistry = this.roleRegistry): void {
     this.roleRegistry = roleRegistry;
     const next = new Map<string, AgentRegistryEntry>();
     const catalogs = new Map<string, AgentCatalogRecord>();
+    const tombstoned = new Set<string>();
+    const overlays = this.readOverlays();
     try {
       for (const role of roleRegistry.listAll()) {
         const isUserRole = role.source === 'user';
         const id = `${isUserRole ? 'role' : 'builtin'}:${role.id}`;
-        const definition = AgentDefinitionSchema.parse({
-          id,
-          version: '1.0.0',
-          owner: role.source === 'builtin' ? 'kestreldock' : 'local',
-          role: role.id,
-          enabled: true,
-          description: role.description,
-          compatibility: {},
+        const base = this.computeBaseSystemDefinition(id);
+        if (!base) continue;
+        const ov = overlays[id];
+        if (ov?.hidden === true) {
+          tombstoned.add(id);
+          continue;
+        }
+        const definition = ov ? this.mergeOverlayFields(base.definition, ov) : base.definition;
+        resolveEffectiveAgentRuntime({
+          role,
+          agent: definition,
+          chatExposure: 'subagent',
+          independent: Boolean(ov),
+          subjectId: id,
+          roleRegistry: this.roleRegistry,
+          validateMcpBindings: this.runtime.validateMcpBindings,
         });
-        next.set(id, this.buildEntry(definition, isUserRole ? 'role_alias' : 'builtin_role', { activeVersion: '1.0.0' }));
+        next.set(id, this.buildEntry(definition, base.source, {
+          activeVersion: '1.0.0',
+          hasLocalOverride: Boolean(ov && Object.keys(ov).length > 0),
+        }));
       }
-      const generalRole = this.roleRegistry.get('general/researcher');
-      const generalAssistant = generalRole ? AgentDefinitionSchema.parse({
-        id: 'general-assistant',
-        version: '1.0.0',
-        owner: 'kestreldock',
-        role: 'general/researcher',
-        enabled: true,
-        description: '通用助手（日常对话）',
-        chat_exposure: 'assistant',
-        compatibility: {},
-      }) : null;
-      if (generalAssistant) {
-        next.set(generalAssistant.id, this.buildEntry(generalAssistant, 'builtin_role', { activeVersion: '1.0.0' }));
+      const gaBase = this.computeBaseSystemDefinition('general-assistant');
+      if (gaBase) {
+        const gaOv = overlays['general-assistant'];
+        const gaDef = gaOv ? this.mergeOverlayFields(gaBase.definition, gaOv) : gaBase.definition;
+        const gaRole = this.roleRegistry.get(gaDef.role);
+        if (gaRole) {
+          resolveEffectiveAgentRuntime({
+            role: gaRole,
+            agent: gaDef,
+            chatExposure: 'assistant',
+            independent: true,
+            subjectId: 'general-assistant',
+            roleRegistry: this.roleRegistry,
+            validateMcpBindings: this.runtime.validateMcpBindings,
+          });
+        }
+        next.set(gaDef.id, this.buildEntry(gaDef, 'builtin_role', {
+          activeVersion: '1.0.0',
+          hasLocalOverride: Boolean(gaOv && Object.keys(gaOv).length > 0),
+        }));
       }
       for (const [id, catalog] of this.readLocalCatalogs()) {
         if (next.has(id)) throw new Error(`Agent ID '${id}' conflicts with a built-in Agent`);
@@ -488,9 +640,11 @@ export class AgentRegistry {
       }
       this.entries = next;
       this.catalogs = catalogs;
+      this.tombstonedIds = tombstoned;
     } catch (error) {
       this.entries = new Map();
       this.catalogs = new Map();
+      this.tombstonedIds = new Set();
       throw error;
     }
   }
@@ -616,12 +770,15 @@ export class AgentRegistry {
     if (!role || role.id !== definition.role) {
       throw new Error(`Agent '${definition.id}' references unknown canonical role '${definition.role}'`);
     }
-    if (definition.mcp_tools !== undefined) {
-      narrowRoleMcpTools(role.mcp_tools, definition.mcp_tools, definition.id);
-    }
-    if (definition.skills && definition.skills.length > 0) {
-      this.roleRegistry.resolveSkillsForRole(role, definition.skills);
-    }
+    resolveEffectiveAgentRuntime({
+      role,
+      agent: definition,
+      chatExposure: definition.chat_exposure ?? 'assistant',
+      independent: true,
+      subjectId: definition.id,
+      roleRegistry: this.roleRegistry,
+      validateMcpBindings: this.runtime.validateMcpBindings,
+    });
     const next = new Map(this.catalogs);
     next.set(definition.id, {
       active_version: definition.version,
@@ -640,9 +797,125 @@ export class AgentRegistry {
    * Direct create-or-update for personal/small-team workflows without requiring
    * immutable SemVer bumps or separate activation calls.
    */
+  public upsertAgentOverlay(id: string, patch: unknown): AgentRegistryEntry | null {
+    if (!isSystemOverlayAgentId(id)) {
+      throw new Error(`Agent '${id}' is a local Agent; update it via upsertAgent without system prefix`);
+    }
+    const cleanPatch = AgentOverlayPatchSchema.parse(patch);
+    if (id === 'general-assistant' && cleanPatch.hidden === true) {
+      const err = new Error('general-assistant cannot be deleted or hidden') as Error & { code?: string };
+      err.code = 'builtin_general_assistant_protected';
+      throw err;
+    }
+    const overlays = this.readOverlays();
+    const nextEntry: Record<string, unknown> = { ...(overlays[id] ?? {}) };
+    for (const [k, v] of Object.entries(cleanPatch)) {
+      if (v === undefined) continue;
+      if (
+        v === null ||
+        ((k === 'soul' || k === 'persona_overlay' || k === 'memory_namespace') && v === '')
+      ) {
+        delete nextEntry[k];
+      } else {
+        nextEntry[k] = v;
+      }
+    }
+    if (id === 'general-assistant') delete nextEntry['hidden'];
+    const base = this.computeBaseSystemDefinition(id);
+    if (!base && cleanPatch.hidden !== true) {
+      throw new Error(`System Agent '${id}' base role is not available`);
+    }
+    if (cleanPatch.hidden !== true && base) {
+      const merged = this.mergeOverlayFields(base.definition, nextEntry);
+      const role = this.roleRegistry.get(merged.role);
+      if (!role) throw new Error(`Agent '${id}' references unknown canonical role '${merged.role}'`);
+      resolveEffectiveAgentRuntime({
+        role,
+        agent: merged,
+        chatExposure: merged.chat_exposure ?? 'subagent',
+        independent: true,
+        subjectId: id,
+        roleRegistry: this.roleRegistry,
+        validateMcpBindings: this.runtime.validateMcpBindings,
+      });
+    }
+    if (Object.keys(nextEntry).length === 0) delete overlays[id];
+    else overlays[id] = AgentOverlayEntrySchema.parse(nextEntry);
+    this.writeOverlays(overlays);
+    this.reload();
+    return this.getAgent(id) ?? null;
+  }
+
+  public resetAgentOverride(id: string): { reset: boolean; id: string } {
+    if (!isSystemOverlayAgentId(id)) {
+      throw new Error(`Agent '${id}' is a local registry Agent and has no system override`);
+    }
+    const overlays = this.readOverlays();
+    const had = id in overlays;
+    delete overlays[id];
+    this.writeOverlays(overlays);
+    this.reload();
+    return { reset: had, id };
+  }
+
+  public getTombstonedAgentIds(): string[] {
+    return Array.from(this.tombstonedIds).sort();
+  }
+
+  public getEffectiveAgentDefinition(
+    id: string,
+  ): { definition: AgentDefinition; source: AgentRegistryEntry['source']; has_local_override: boolean } | null {
+    const entry = this.getAgent(id);
+    if (!entry) return null;
+    return {
+      definition: AgentDefinitionSchema.strip().parse(entry),
+      source: entry.source,
+      has_local_override: entry.has_local_override ?? false,
+    };
+  }
+
+  private readOverlays(): Record<string, StoredAgentOverlay> {
+    if (!fs.existsSync(this.runtime.overlaysPath)) return {};
+    try {
+      const raw = parseYaml(fs.readFileSync(this.runtime.overlaysPath, 'utf8')) as unknown;
+      const outer = z.object({ version: z.literal(1), overlays: z.record(z.string(), z.unknown()).default({}) }).strict().safeParse(raw ?? { version: 1, overlays: {} });
+      if (!outer.success) {
+        console.warn(`Ignoring invalid Agent overlays file: ${outer.error.message}`);
+        return {};
+      }
+      const result: Record<string, StoredAgentOverlay> = {};
+      for (const [id, value] of Object.entries(outer.data.overlays)) {
+        const parsed = AgentOverlayEntrySchema.safeParse(value);
+        if (!parsed.success) {
+          console.warn(`Skipping invalid Agent overlay for '${id}': ${parsed.error.message}`);
+          continue;
+        }
+        result[id] = parsed.data;
+      }
+      return result;
+    } catch (error) {
+      console.warn(`Failed to read Agent overlays: ${error instanceof Error ? error.message : String(error)}`);
+      return {};
+    }
+  }
+
+  private writeOverlays(overlays: Record<string, StoredAgentOverlay>): void {
+    const parsed = AgentOverlayFileSchema.parse({ version: 1, overlays });
+    const parent = path.dirname(this.runtime.overlaysPath);
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    const tmpPath = `${this.runtime.overlaysPath}.tmp-${randomUUID()}`;
+    try {
+      fs.writeFileSync(tmpPath, stringifyYaml(parsed), { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, this.runtime.overlaysPath);
+    } catch (error) {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+      throw error;
+    }
+  }
+
   public upsertAgent(input: {
     id: string;
-    role: string;
+    role?: string;
     version?: string;
     owner?: string;
     enabled?: boolean;
@@ -651,18 +924,33 @@ export class AgentRegistry {
     preferred_worker?: string;
     network_scope?: "local_only" | "any" | null;
     mcp_tools?: RoleMcpToolBinding[] | null;
-    skills?: string[];
-    persona_overlay?: string;
+    skills?: string[] | null;
+    persona_overlay?: string | null;
     reasoning_style?: AgentReasoningStyle | null;
     model_tier?: AgentModelTier | null;
     focus_bias?: string[];
-    memory_namespace?: string;
+    memory_namespace?: string | null;
     allowed_workflows?: string[] | null;
     chat_exposure?: 'assistant' | 'subagent' | null;
+    soul?: string | null;
+    delegation_enabled?: boolean | null;
+    allowed_subagents?: string[] | null;
+    data_policy?: 'local_only' | 'cloud_allowed' | null;
   }): AgentRegistryEntry {
-    if (input.id.startsWith("builtin:") || input.id.startsWith("role:")) {
-      throw new Error(`Agent ID '${input.id}' uses a reserved namespace`);
+    if (isSystemOverlayAgentId(input.id)) {
+      const patch: Record<string, unknown> = {};
+      for (const key of [
+        'enabled', 'description', 'preferred_worker', 'network_scope', 'mcp_tools', 'skills',
+        'persona_overlay', 'memory_namespace', 'allowed_workflows', 'reasoning_style',
+        'model_tier', 'focus_bias', 'soul', 'delegation_enabled', 'allowed_subagents', 'data_policy',
+      ] as const) {
+        if (input[key] !== undefined) patch[key] = input[key];
+      }
+      const updated = this.upsertAgentOverlay(input.id, patch);
+      if (!updated) throw new Error(`System Agent '${input.id}' is not visible after overlay update`);
+      return updated;
     }
+    if (!/^[a-z][a-z0-9_-]{0,47}$/.test(input.id)) throw new Error(`Invalid custom Agent ID '${input.id}'`);
     const existing = this.catalogs.get(input.id);
     const activeExisting = existing ? existing.releases[existing.active_version] : undefined;
     const version = input.version ?? existing?.active_version ?? "1.0.0";
@@ -682,11 +970,14 @@ export class AgentRegistry {
           ? input.mcp_tools
           : activeExisting?.mcp_tools;
     const skills =
-      input.skills !== undefined
-        ? Array.from(new Set(input.skills.map((s) => s.trim()).filter(Boolean)))
-        : activeExisting?.skills;
-    const personaOverlay =
+      input.skills === null
+        ? undefined
+        : input.skills !== undefined
+          ? Array.from(new Set(input.skills.map((s) => s.trim()).filter(Boolean)))
+          : activeExisting?.skills;
+    const personaOverlayRaw =
       input.persona_overlay !== undefined ? input.persona_overlay : activeExisting?.persona_overlay;
+    const personaOverlay = personaOverlayRaw && personaOverlayRaw.trim() ? personaOverlayRaw : undefined;
     const reasoningStyle =
       input.reasoning_style === null
         ? undefined
@@ -701,8 +992,9 @@ export class AgentRegistry {
           : activeExisting?.model_tier;
     const focusBias =
       input.focus_bias !== undefined ? input.focus_bias : activeExisting?.focus_bias;
-    const memoryNamespace =
+    const memoryNamespaceRaw =
       input.memory_namespace !== undefined ? input.memory_namespace : activeExisting?.memory_namespace;
+    const memoryNamespace = memoryNamespaceRaw && memoryNamespaceRaw.trim() ? memoryNamespaceRaw.trim() : undefined;
     const allowedWorkflows =
       input.allowed_workflows === null
         ? undefined
@@ -711,11 +1003,25 @@ export class AgentRegistry {
           : activeExisting?.allowed_workflows;
     const chatExposure =
       input.chat_exposure !== undefined ? input.chat_exposure ?? undefined : activeExisting?.chat_exposure;
+    const soulRaw = input.soul !== undefined ? input.soul : activeExisting?.soul;
+    const soul = soulRaw && soulRaw.trim() ? soulRaw.trim() : undefined;
+    const delegationEnabled =
+      input.delegation_enabled !== undefined
+        ? input.delegation_enabled ?? undefined
+        : activeExisting?.delegation_enabled;
+    const allowedSubagents =
+      input.allowed_subagents !== undefined
+        ? input.allowed_subagents === null
+          ? undefined
+          : Array.from(new Set(input.allowed_subagents.map((s) => s.trim()).filter(Boolean)))
+        : activeExisting?.allowed_subagents;
+    const dataPolicy =
+      input.data_policy !== undefined ? input.data_policy ?? undefined : activeExisting?.data_policy;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
       owner,
-      role: input.role,
+      role: (input.role ?? '').trim() || activeExisting?.role || '',
       enabled: input.enabled ?? activeExisting?.enabled ?? true,
       description: input.description ?? activeExisting?.description ?? "",
       compatibility: input.compatibility ?? activeExisting?.compatibility ?? {},
@@ -730,20 +1036,26 @@ export class AgentRegistry {
       ...(memoryNamespace ? { memory_namespace: memoryNamespace } : {}),
       ...(allowedWorkflows && allowedWorkflows.length > 0 ? { allowed_workflows: allowedWorkflows } : {}),
       ...(chatExposure ? { chat_exposure: chatExposure } : {}),
+      ...(soul ? { soul } : {}),
+      ...(delegationEnabled !== undefined ? { delegation_enabled: delegationEnabled } : {}),
+      ...(allowedSubagents !== undefined ? { allowed_subagents: allowedSubagents } : {}),
+      ...(dataPolicy ? { data_policy: dataPolicy } : {}),
     });
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {
       throw new Error(`Agent '${definition.id}' references unknown canonical role '${definition.role}'`);
     }
-    if (definition.mcp_tools !== undefined) {
-      narrowRoleMcpTools(role.mcp_tools, definition.mcp_tools, definition.id);
-    }
-    if (definition.skills && definition.skills.length > 0) {
-      this.roleRegistry.resolveSkillsForRole(role, definition.skills);
-    }
+    resolveEffectiveAgentRuntime({
+      role,
+      agent: definition,
+      chatExposure: definition.chat_exposure ?? 'assistant',
+      independent: true,
+      subjectId: definition.id,
+      roleRegistry: this.roleRegistry,
+      validateMcpBindings: this.runtime.validateMcpBindings,
+    });
     const next = new Map(this.catalogs);
     const existingReleases = existing ? { ...existing.releases } : {};
-    // Keep owner consistent across existing releases when updated in-place
     for (const key of Object.keys(existingReleases)) {
       if (existingReleases[key] && existingReleases[key].owner !== definition.owner) {
         existingReleases[key] = { ...existingReleases[key], owner: definition.owner };
@@ -765,13 +1077,22 @@ export class AgentRegistry {
     return updated;
   }
 
-  public deleteAgent(id: string): { deleted: boolean; id: string } {
+  public deleteAgent(id: string): { deleted: boolean; id: string; tombstoned?: boolean } {
     const trimmed = id.trim();
     if (!trimmed) {
       throw new Error('Agent ID is required');
     }
-    if (trimmed.startsWith('builtin:') || trimmed.startsWith('role:')) {
-      throw new Error(`Cannot delete built-in or reserved Agent '${trimmed}'`);
+    if (trimmed === 'general-assistant') {
+      const err = new Error('The built-in general-assistant cannot be deleted; use restore-default to reset it') as Error & { code?: string };
+      err.code = 'builtin_general_assistant_protected';
+      throw err;
+    }
+    if (isSystemOverlayAgentId(trimmed)) {
+      if (!this.entries.has(trimmed) && !this.tombstonedIds.has(trimmed)) {
+        return { deleted: false, id: trimmed };
+      }
+      this.upsertAgentOverlay(trimmed, { hidden: true });
+      return { deleted: true, id: trimmed, tombstoned: true };
     }
     if (!this.catalogs.has(trimmed)) {
       return { deleted: false, id: trimmed };

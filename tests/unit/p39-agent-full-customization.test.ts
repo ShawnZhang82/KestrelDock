@@ -83,16 +83,20 @@ test('P39.1 Agent-scoped skills validate required_tools fail-closed and merge in
     });
     assert.match(prefix.systemPrompt, /### Skill:/);
 
-    // Binding a skill whose required_tools are NOT granted to a read-only role fails closed
+    // Implicit Role-bound skill resolution still fails closed when required_tools exceed Role tools
+    const reviewerRole = dispatcher.registry.get('coding/reviewer');
+    assert.ok(reviewerRole);
     assert.throws(
-      () =>
-        dispatcher.upsertAgent({
-          id: 'p39_bad_skill_agent',
-          role: 'coding/reviewer',
-          skills: ['office/word-docs'],
-        }),
+      () => dispatcher.registry.resolveSkillsForRole(reviewerRole, ['office/word-docs']),
       /requires tool\(s\) not granted/,
     );
+    // Explicit local Agent skills may bring their required_tools into the independent skill grant union
+    const independentSkillAgent = dispatcher.upsertAgent({
+      id: 'p39_independent_skill_agent',
+      role: 'coding/reviewer',
+      skills: ['office/word-docs'],
+    });
+    assert.deepEqual(independentSkillAgent.skills, ['office/word-docs']);
 
     // Path traversal or non-canonical skill ref fails closed
     assert.throws(
