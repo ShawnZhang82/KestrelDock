@@ -145,3 +145,163 @@ test('session create/dispatch/patch/promote and project save/patch guards work a
   assert.equal(m.canDeleteProjectFiles({ mode: 'attached' }, 'mac-m5'), false);
   assert.equal(m.buildProjectPatchBody({ title: ' ', description: '' }).ok, false);
 });
+import { validateNodeCapabilityRequirementSetV1 } from '../../dispatcher/core/node-capability-requirements.js';
+
+test('node form save body omits blank token and unknown optional fields to preserve backend values', () => {
+  const m = loadPureTsModule('web/src/features/fleet/fleet-models.ts');
+  const st = m.nodeToFormState({ id: 'node_b', title: 'B', url: 'http://192.168.1.20:8790', enabled: true, trust_zone: 'private_lan', priority: 10, readonly_only: false } as any);
+  assert.equal(st.allowPrivateHttp, 'keep');
+  assert.equal(st.token, '');
+  const res = m.buildNodeSaveBody(st, true);
+  assert.equal(res.ok, true);
+  const body = res.body;
+  assert.equal('token' in body, false);
+  assert.equal('allow_private_http' in body, false);
+  assert.equal('default_workspace' in body, false);
+  assert.equal('timeout_seconds' in body, false);
+  assert.equal('description' in body, false);
+  assert.equal(body.url, 'http://192.168.1.20:8790');
+  assert.deepEqual(JSON.parse(JSON.stringify(body.tags)), []);
+
+  st.token = '  new-token-xyz  ';
+  st.allowPrivateHttp = 'yes';
+  const withToken = m.buildNodeSaveBody(st, true).body;
+  assert.equal(withToken.token, 'new-token-xyz');
+  assert.equal(withToken.allow_private_http, true);
+
+  for (const badId of ['local', 'auto', 'Bad_ID', '_x']) {
+    assert.equal(m.buildNodeSaveBody({ ...st, id: badId }, false).ok, false);
+  }
+  assert.equal(m.buildNodeSaveBody({ ...st, priority: 200 }, true).ok, false);
+  assert.equal(m.buildNodeSaveBody({ ...st, timeoutSeconds: 2 }, true).ok, false);
+  assert.equal(m.buildNodeSaveBody({ ...st, trustZone: 'other' }, true).ok, false);
+  assert.equal(m.buildNodeSaveBody({ ...st, url: '' }, true).ok, false);
+
+  const fresh = m.nodeToFormState(null);
+  const fb = m.buildNodeSaveBody({ ...fresh, id: 'n_new', url: 'https://node.example.com' }, false).body;
+  assert.equal(fb.allow_private_http, false);
+  assert.equal('token' in fb, false);
+});
+
+test('gateway serve command, pair body and upgrade body enforce exact contracts', () => {
+  const m = loadPureTsModule('web/src/features/fleet/fleet-models.ts');
+  const cmd = m.buildGatewayServeCommand({ node_id: 'mac-m5', allowed_workspaces: ['/w1', '/w2'], public_url: 'https://hub.example.com' });
+  assert.equal(cmd, 'kdk serve --port 8790 --node-id mac-m5 --allow-workspace "/w1,/w2" --public-url https://hub.example.com');
+  assert.ok(!cmd.includes('token'));
+
+  assert.deepEqual(JSON.parse(JSON.stringify(m.buildPairBody(true, 300).body)), { read_only: true, ttl_seconds: 300 });
+  assert.equal(m.buildPairBody(true, 1).ok, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(m.buildClientCreateBody('  ', false))), { name: 'gemini-web', read_only: false });
+
+  const dry = m.buildUpgradeBody({ scope: 'nodes', targetTag: 'v0.12.0', dryRun: true, force: true });
+  assert.equal(dry.ok, true);
+  assert.equal(dry.body.dry_run, true);
+  assert.equal('confirm' in dry.body, false);
+  assert.equal(dry.body.force, true);
+
+  assert.equal(m.buildUpgradeBody({ scope: 'nodes', dryRun: false, confirm: false }).ok, false);
+  const live = m.buildUpgradeBody({ scope: 'all', dryRun: false, confirm: true });
+  assert.equal(live.ok, true);
+  assert.equal(live.body.confirm, true);
+  assert.equal(live.body.restart_hub_services, true);
+  assert.equal(m.buildUpgradeBody({ scope: 'everything', dryRun: true }).ok, false);
+});
+
+test('buildCapabilityMatchBody produces canonical units/operators verified by real validateNodeCapabilityRequirementSetV1', () => {
+  const m = loadPureTsModule('web/src/features/fleet/fleet-models.ts');
+  const validCases = [
+    { key: 'worker.slots.model.limit', operator: 'greater_than_or_equal', valueText: '4' },
+    { key: 'gpu.present', operator: 'equals', valueText: 'true' },
+    { key: 'gpu.present', operator: 'not_equals', valueText: 'false' },
+    { key: 'node.trust_zone', operator: 'equals', valueText: 'private_lan' },
+    { key: 'platform.os', operator: 'contains', valueText: 'linux' },
+    { key: 'tool.fs_read.capabilities', operator: 'includes', valueText: 'read' },
+    { key: 'tool.fs_read.available', operator: 'exists', valueText: '' },
+    { key: 'node.trust_zone', operator: 'equals', valueText: 'private_lan', weight: 5 },
+  ];
+  for (const c of validCases) {
+    const res = m.buildCapabilityMatchBody(c as any);
+    assert.equal(res.ok, true, `${c.key} build failed: ${!res.ok ? res.error : ''}`);
+    assert.deepEqual(Object.keys(res.body).sort(), ['limit', 'requirement_set']);
+    const rs = JSON.parse(JSON.stringify(res.body.requirement_set));
+    assert.equal(validateNodeCapabilityRequirementSetV1(rs), true, `Schema failed for ${c.key} ${c.operator}: ${JSON.stringify(rs)}`);
+    if ((c as any).weight !== undefined) {
+      assert.equal(rs.softPreferences.length, 1);
+      assert.equal(rs.softPreferences[0].unit, 'none');
+    } else {
+      assert.equal(rs.hardRequirements.length, 1);
+    }
+  }
+  const unitCheck = m.buildCapabilityMatchBody({ key: 'worker.slots.model.limit', operator: 'greater_than_or_equal', valueText: '4' });
+  assert.equal(unitCheck.body.requirement_set.hardRequirements[0].unit, 'count');
+
+  assert.equal(m.buildCapabilityMatchBody({ key: 'gpu.present', operator: 'equals', valueText: 'yes' }).ok, false);
+  assert.equal(m.buildCapabilityMatchBody({ key: 'gpu.present', operator: 'equals', valueText: '' }).ok, false);
+  assert.equal(m.buildCapabilityMatchBody({ key: 'platform.os', operator: 'includes', valueText: 'x' }).ok, false);
+  assert.equal(m.buildCapabilityMatchBody({ key: 'gpu.present', operator: 'gte', valueText: '1' }).ok, false);
+  assert.equal(m.buildCapabilityMatchBody({ key: 'gpu.present', operator: 'exists', weight: 0 }).ok, false);
+  assert.equal(m.buildCapabilityMatchBody({ key: 'gpu.present', operator: 'exists', limit: 50 }).ok, false);
+  assert.equal(m.buildCapabilityMatchBody({ key: 'unknown.key.xyz', operator: 'exists' }).ok, false);
+});
+
+test('incidents query validation and nested page normalizer work', () => {
+  const m = loadPureTsModule('web/src/features/fleet/fleet-models.ts');
+  const q = m.buildIncidentsQuery({}).query;
+  assert.ok(q.includes('limit=100'));
+  assert.equal(m.buildIncidentsQuery({ status: 'bogus' }).ok, false);
+  assert.equal(m.buildIncidentsQuery({ limit: 1000 }).ok, false);
+  assert.equal(m.buildIncidentsQuery({ category: 'hack' }).ok, false);
+  const okQ = m.buildIncidentsQuery({ status: 'open', severity: 'critical', resourceId: 'node-1', afterId: 12, limit: 50 }).query;
+  assert.ok(okQ.includes('status=open') && okQ.includes('severity=critical') && okQ.includes('resource_id=node-1') && okQ.includes('after_id=12'));
+
+  const page = m.normalizeIncidentsPage({
+    items: [{ id: 3, incident: { id: 3, titleCode: 'node_offline', category: 'node', severity: 'warning', status: 'open', nodeId: 'n', lastSeenAt: '2026-12-27T00:00:00Z', resource: { kind: 'node', id: 'n' }, occurrenceCount: 2, evidence: [{ summaryCode: 'lost', occurredAt: '2026-12-27T00:00:00Z' }] } }],
+    nextAfterId: 3,
+    hasMore: true,
+  });
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0].titleCode, 'node_offline');
+  assert.equal(page.items[0].id, 3);
+  assert.equal(page.items[0].evidence.length, 1);
+  assert.equal(page.nextAfterId, 3);
+  assert.equal(page.hasMore, true);
+});
+
+test('metric unwrap, freshness, formatting and sparkline never produce NaN', () => {
+  const m = loadPureTsModule('web/src/features/fleet/fleet-models.ts');
+  const base = { name: 'cpu', value: 2, unit: 'percent', subject: { kind: 'node', id: 'n1' }, sampledAt: '2026-12-27T00:00:10.000Z', freshnessTtlMs: 30000 };
+  const unwrapped = m.unwrapMetricSample({ id: 1, sample: base });
+  assert.equal(unwrapped.name, 'cpu');
+  assert.equal(m.metricFreshness(base, Date.parse('2026-12-27T00:00:20.000Z')), 'fresh');
+  assert.equal(m.metricFreshness(base, Date.parse('2026-12-27T00:01:00.000Z')), 'stale');
+  assert.equal(m.metricFreshness({ ...base, freshnessTtlMs: 0 }, 1000), 'unknown');
+  assert.equal(m.formatMetricValue({ value: 1073741824, unit: 'bytes' }), '1.00 GiB');
+  assert.equal(m.formatMetricValue({ value: 42.34, unit: 'percent' }), '42.3%');
+
+  assert.equal(m.buildSparklinePoints([]), '');
+  for (const vals of [[5, 5, 5], [7], [1, 2, 3]]) {
+    const pts = m.buildSparklinePoints(vals);
+    assert.ok(!pts.includes('NaN') && !pts.includes('Infinity'), `bad points: ${pts}`);
+  }
+  const grouped = m.groupMetricSeries([
+    { id: 1, sample: { ...base, sampledAt: '2026-12-27T00:00:30Z', value: 3 } },
+    { id: 2, sample: { ...base, sampledAt: '2026-12-27T00:00:20Z', value: 1 } },
+    { id: 3, sample: { ...base, name: 'other', sampledAt: '2026-12-27T00:00:25Z' } },
+  ], 'cpu');
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].samples.length, 2);
+  assert.equal(grouped[0].samples[0].value, 1);
+});
+
+test('storage growth and assets query builders validate bounds and kinds', () => {
+  const m = loadPureTsModule('web/src/features/fleet/fleet-models.ts');
+  assert.equal(m.buildStorageGrowthQuery(7, 30).query, '?days=7&horizonDays=30');
+  assert.equal(m.buildStorageGrowthQuery(400).ok, false);
+  assert.equal(m.buildStorageGrowthQuery(7, 0).ok, false);
+  assert.equal(m.buildAssetsQuery({ kind: 'bad_kind' }).ok, false);
+  const aq = m.buildAssetsQuery({ kind: 'artifact', runId: 'r1' }).query;
+  assert.ok(aq.includes('limit=250') && aq.includes('offset=0') && aq.includes('kind=artifact') && aq.includes('runId=r1'));
+  assert.equal(m.buildAssetsQuery({ limit: 5000 }).ok, false);
+  assert.equal(m.buildDuplicatesQuery({ limit: 600 }).ok, false);
+  assert.ok(m.buildDuplicatesQuery({ limit: 20 }).query.includes('limit=20'));
+});
