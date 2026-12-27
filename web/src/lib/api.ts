@@ -439,6 +439,13 @@ export interface ChatMessageItem {
     teamRunId?: string;
   };
   linkedWorkflows?: LinkedWorkflowRef[];
+  child_runs?: Array<{
+    run_id: string;
+    role: string;
+    agent_id: string | null;
+    status: string;
+    summary: string | null;
+  }>;
 }
 
 export interface ParsedTaskArtifactUri {
@@ -822,6 +829,7 @@ export const api = {
       thread?: { threadId?: string };
       message?: ChatMessageItem;
       reply?: ChatMessageItem;
+      child_runs?: ChatMessageItem['child_runs'];
     }>('/api/agent-chat/send', {
       method: 'POST',
       body: JSON.stringify(payload),

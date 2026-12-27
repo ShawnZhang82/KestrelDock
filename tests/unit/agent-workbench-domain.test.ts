@@ -105,3 +105,31 @@ test('agent form payload mapper handles defaults, whitelist modes and explicit c
   assert.equal('soul' in createBody, false);
   assert.deepEqual(Array.from(createBody.allowed_subagents as unknown[]), []);
 });
+
+test('attachChildRunsToLastAssistant attaches badges only to last assistant without mutating input', () => {
+  const { attachChildRunsToLastAssistant } = loadPureTsModule('web/src/lib/domain-normalizers.ts');
+  const input: Array<Record<string, any>> = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: 'a1' },
+    { role: 'user', content: 'q2' },
+    { role: 'assistant', content: 'a2' },
+  ];
+  const runs = [{ run_id: 'c1', role: 'coding/scout', agent_id: 'builtin:coding/scout', status: 'succeeded', summary: 'ok' }];
+  const out = attachChildRunsToLastAssistant(input, runs);
+  assert.notEqual(out, input);
+  assert.equal(out[1].child_runs, undefined);
+  assert.equal(out[3].child_runs.length, 1);
+  assert.equal(input[3]?.child_runs, undefined);
+  assert.equal(attachChildRunsToLastAssistant(input, []), input);
+});
+
+test('normalizeChatMessages preserves child_runs and canSubmitDailyAgentChat blocks non-daily targets', () => {
+  const { normalizeChatMessages, canSubmitDailyAgentChat } = loadPureTsModule('web/src/lib/domain-normalizers.ts');
+  const runs = [{ run_id: 'c1', role: 'coding/scout', agent_id: 'x', status: 'succeeded', summary: 'ok' }];
+  const norm = normalizeChatMessages([{ role: 'assistant', content: 'hi', child_runs: runs }]);
+  assert.equal(norm[0].child_runs.length, 1);
+  const chatAgents = [{ id: 'general-assistant', chat_exposure: 'assistant', effective_enabled: true }];
+  assert.equal(canSubmitDailyAgentChat('general-assistant', chatAgents), true);
+  assert.equal(canSubmitDailyAgentChat('builtin:coding/scout', chatAgents), false);
+  assert.equal(canSubmitDailyAgentChat('deleted_agent', chatAgents), false);
+});

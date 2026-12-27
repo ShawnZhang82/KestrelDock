@@ -1,0 +1,216 @@
+import { useEffect, useState } from 'preact/hooks';
+import {
+  api,
+  type AgentConfigDetail,
+  type AgentSummary,
+  type RoleGroupSummary,
+  type SharedSkillSummary,
+  type McpServerSummary,
+  type WorkflowCatalogSummary,
+} from '../../lib/api';
+import { partitionAgentsByExposure, chatAgentLabel } from '../../lib/domain-normalizers';
+import { getAgentActionPolicy } from './agent-lifecycle';
+import { formValuesToUpsertBody, type AgentFormSubmitValues } from './agent-form-payload';
+import { AgentConfigForm } from './AgentConfigForm';
+
+interface AssistantsPanelProps {
+  zh: boolean;
+  agents: AgentSummary[];
+  roleGroups: RoleGroupSummary[];
+  skills: SharedSkillSummary[];
+  mcpServers: McpServerSummary[];
+  workflows: WorkflowCatalogSummary[];
+  templateRoleId?: string;
+  templateNonce?: number;
+  onChatWithAgent: (id: string) => void;
+  onRefresh: () => void;
+}
+
+function findTemplate(roleGroups: RoleGroupSummary[], roleId?: string) {
+  if (!roleId) return undefined;
+  for (const g of roleGroups) {
+    const found = (g.roles ?? []).find((r) => r.id === roleId);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+export function AssistantsPanel({
+  zh,
+  agents,
+  roleGroups,
+  skills,
+  mcpServers,
+  workflows,
+  templateRoleId,
+  templateNonce,
+  onChatWithAgent,
+  onRefresh,
+}: AssistantsPanelProps) {
+  const [editing, setEditing] = useState<{ initialId?: string; initial: Partial<AgentConfigDetail> } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
+
+  const assistants = partitionAgentsByExposure(agents).assistants;
+  const generalAssistant = assistants.find((a) => a.id === 'general-assistant');
+  const customAssistants = assistants.filter((a) => a.id !== 'general-assistant');
+
+  function openCreateFromTemplate(roleId?: string) {
+    const tpl = findTemplate(roleGroups, roleId);
+    setEditing({
+      initial: tpl
+        ? {
+            role: tpl.id,
+            data_policy: (tpl.data_policy as 'local_only' | 'cloud_allowed') ?? 'local_only',
+            soul: tpl.soulContent ?? '',
+            skills: tpl.skills ?? [],
+            mcp_tools: tpl.mcp_tools ?? [],
+          }
+        : { role: 'general/researcher', data_policy: 'cloud_allowed' },
+    });
+  }
+
+  useEffect(() => {
+    if (templateRoleId && templateNonce) openCreateFromTemplate(templateRoleId);
+  }, [templateNonce]);
+
+  async function openEdit(id: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.getAgentConfig(id);
+      setEditing({ initialId: id, initial: res.agent });
+    } catch (err) {
+      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSubmit(values: AgentFormSubmitValues) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const isEdit = Boolean(editing?.initialId);
+      const body = formValuesToUpsertBody(values, isEdit);
+      if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
+      await api.upsertAgent(values.id, body);
+      setEditing(null);
+      setNotice({ tone: 'ok', text: zh ? `已保存日常助手：${values.id}` : `Saved assistant: ${values.id}` });
+      onRefresh();
+    } catch (err) {
+      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeAgent(a: AgentSummary) {
+    const label = a.description || a.id;
+    if (!window.confirm(zh ? `确定删除自定义助手「${label}」？历史聊天记录将保留。` : `Delete assistant "${label}"? Chat history is preserved.`)) return;
+    setBusy(true);
+    try {
+      await api.deleteAgent(a.id);
+      if (editing?.initialId === a.id) setEditing(null);
+      setNotice({ tone: 'ok', text: zh ? `已删除：${a.id}` : `Deleted: ${a.id}` });
+      onRefresh();
+    } catch (err) {
+      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetDefault(id: string) {
+    if (!window.confirm(zh ? `恢复 ${id} 的出厂默认配置？当前自定义 Soul/Skill/MCP 覆盖将被清除。` : `Reset ${id} to factory defaults?`)) return;
+    try {
+      await api.restoreAgentDefault(id);
+      if (editing?.initialId === id) await openEdit(id);
+      onRefresh();
+    } catch (err) {
+      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  function renderCard(a: AgentSummary) {
+    const policy = getAgentActionPolicy(a);
+    return (
+      <div key={a.id} class="entity-card" data-agent-id={a.id}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+          <strong>{chatAgentLabel(a)}</strong>
+          <div style={{ display: 'flex', gap: '4px' }}>
+            {a.id === 'general-assistant' && <span class="status-chip accent">系统通用助手</span>}
+            {a.effective_enabled === false && <span class="status-chip">已停用</span>}
+            {a.has_local_override && <span class="status-chip ok">已定制</span>}
+          </div>
+        </div>
+        <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{a.id}</div>
+        <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+          {a.has_custom_soul ? (zh ? '自定义 Soul' : 'Custom Soul') : (zh ? '继承基线 Role SOUL' : 'Role SOUL')} · MCP {(a.mcp_tools ?? []).length} · Skills {(a.skills ?? []).length} · {a.data_policy ?? ''}
+        </div>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+          <button type="button" class="pill-btn primary" disabled={!policy.canChat} onClick={() => onChatWithAgent(a.id)}>
+            {zh ? '去对话' : 'Chat'}
+          </button>
+          <button type="button" class="pill-btn" disabled={busy} onClick={() => void openEdit(a.id)}>
+            {zh ? '配置' : 'Configure'}
+          </button>
+          {policy.canResetDefault && (
+            <button type="button" class="pill-btn" onClick={() => void resetDefault(a.id)}>
+              {zh ? '恢复默认' : 'Reset'}
+            </button>
+          )}
+          {policy.canDelete && (
+            <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => void removeAgent(a)}>
+              {zh ? '删除' : 'Delete'}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div class="field-stack" style={{ gap: '14px' }}>
+      {notice && <div class={`status-chip ${notice.tone}`}>{notice.text}</div>}
+      <div class="inline-card-head">
+        <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+          {zh ? '日常助手可直接对话，拥有独立 Soul、Skill、MCP 与记忆，并可按需委派子 Agent。' : 'Assistants you can chat with directly; they can delegate subagents.'}
+        </div>
+        <button type="button" class="pill-btn primary" onClick={() => openCreateFromTemplate()}>
+          ＋ {zh ? '新建日常助手' : 'New Daily Assistant'}
+        </button>
+      </div>
+
+      {editing && (
+        <AgentConfigForm
+          key={`${editing.initialId ?? '__new__'}`}
+          mode="assistant"
+          initialId={editing.initialId}
+          initial={editing.initial}
+          roles={roleGroups}
+          skills={skills}
+          mcpServers={mcpServers}
+          subagentOptions={partitionAgentsByExposure(agents).subagents.map((s) => ({ id: s.id, description: s.description }))}
+          workflows={workflows}
+          zh={zh}
+          busy={busy}
+          onCatalogsChanged={onRefresh}
+          onCancel={() => setEditing(null)}
+          onSubmit={(v) => void handleSubmit(v)}
+        />
+      )}
+
+      {generalAssistant && (
+        <div>
+          <div class="field-label" style={{ marginBottom: '6px' }}>{zh ? '系统通用助手' : 'System General Assistant'}</div>
+          <div class="grid-cards">{renderCard(generalAssistant)}</div>
+        </div>
+      )}
+      <div>
+        <div class="field-label" style={{ marginBottom: '6px' }}>{zh ? `我的自定义助手（${customAssistants.length}）` : `My Custom Assistants (${customAssistants.length})`}</div>
+        <div class="grid-cards">{customAssistants.map(renderCard)}</div>
+      </div>
+    </div>
+  );
+}

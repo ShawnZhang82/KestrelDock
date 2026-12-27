@@ -6,15 +6,7 @@ import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
 import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
-import {
-  isDailyChatAgent,
-  normalizeChatMessages,
-  normalizeTeamSummaries,
-  pickDefaultChatAgentId,
-  resetForAgentChat,
-  resolveAppendableThreadId,
-  resolveThreadTargetAgent,
-} from './lib/domain-normalizers';
+import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat } from './lib/domain-normalizers';
 import type { OmniSubmitPayload } from './features/chat/OmniComposer';
 import { FleetWorkbench } from './features/fleet/FleetWorkbench';
 import { SettingsWorkbench } from './features/settings/SettingsWorkbench';
@@ -283,6 +275,10 @@ export function App() {
   }
 
   async function handleOmniSubmit(payload: OmniSubmitPayload) {
+    if (payload.mode === 'agent' && !canSubmitDailyAgentChat(payload.agentId, chatAgents)) {
+      setSendError(lang === 'zh' ? '当前选择的日常助手不可用，请重新选择或新建助手' : 'Selected daily assistant is unavailable; choose or create an assistant first');
+      return;
+    }
     setSending(true);
     setSendError(null);
     try {
@@ -322,9 +318,9 @@ export function App() {
       if (tid) {
         setActiveThreadId(tid);
         const reloaded = await api.getChatMessages(tid);
-        if (reloaded.messages) setMessages(normalizeChatMessages(reloaded.messages));
+        if (reloaded.messages) setMessages(attachChildRunsToLastAssistant(normalizeChatMessages(reloaded.messages), res.child_runs));
       } else if (res.reply) {
-        setMessages((prev) => [...prev, res.reply!]);
+        setMessages((prev) => attachChildRunsToLastAssistant([...prev, res.reply!], res.child_runs));
       }
       void refreshAll();
     } catch (err) {

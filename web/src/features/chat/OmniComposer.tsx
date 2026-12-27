@@ -35,6 +35,7 @@ interface OmniComposerProps {
   onSelectAgent: (id: string) => void;
   onSelectNode: (id: string) => void;
   onSubmit: (payload: OmniSubmitPayload) => void;
+  onOpenAgentsManage?: () => void;
 }
 
 interface MentionOption {
@@ -57,6 +58,7 @@ export function OmniComposer({
   onSelectAgent,
   onSelectNode,
   onSubmit,
+  onOpenAgentsManage,
 }: OmniComposerProps) {
   const [mode, setMode] = useState<ComposerMode>('agent');
   const [draft, setDraft] = useState('');
@@ -136,7 +138,7 @@ export function OmniComposer({
     (mode !== 'arena' || arenaTeamIds.length >= 2) &&
     (mode !== 'team' || Boolean(effectiveTeamId)) &&
     (mode !== 'workflow' || Boolean(effectiveWorkflowId)) &&
-    (mode !== 'agent' || agents.find((agent) => agent.id === selectedAgentId)?.effective_enabled !== false);
+    (mode !== 'agent' || agents.some((agent) => agent.id === selectedAgentId && agent.effective_enabled !== false));
 
   function handleSend() {
     if (!canSend) return;
@@ -145,7 +147,7 @@ export function OmniComposer({
     onSubmit({
       mode,
       text,
-      agentId: selectedAgentId || agents[0]?.id || 'coding/scout',
+      agentId: selectedAgentId || agents[0]?.id || '',
       teamId: effectiveTeamId,
       arenaTeamIds,
       workflowId: effectiveWorkflowId,
@@ -241,6 +243,16 @@ export function OmniComposer({
 
         <div class="composer-toolbar">
           <div class="composer-selectors">
+            {mode === 'agent' && agents.length === 0 && (
+              <div class="status-chip" style={{ display: 'flex', gap: '8px', alignItems: 'center', padding: '8px 10px', marginBottom: '8px' }}>
+                <span>{lang === 'zh' ? '当前没有启用的日常助手，日常对话已暂停。' : 'No enabled daily assistant available; chat is paused.'}</span>
+                {onOpenAgentsManage && (
+                  <button type="button" class="pill-btn primary" onClick={onOpenAgentsManage}>
+                    {lang === 'zh' ? '前往日常 Agent 管理' : 'Manage assistants'}
+                  </button>
+                )}
+              </div>
+            )}
             {mode === 'agent' && (
               <select
                 class="compact-select"

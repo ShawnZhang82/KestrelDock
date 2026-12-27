@@ -145,6 +145,15 @@ export function ConversationStage({
                       {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
                     </div>
                     <div class="msg-body">{m.content}</div>
+                    {m.role === 'assistant' && m.child_runs && m.child_runs.length > 0 && (
+                      <div class="child-run-chip-list">
+                        {m.child_runs.map((c) => (
+                          <span key={c.run_id} class="child-run-chip" title={c.summary ?? c.run_id}>
+                            {lang === 'zh' ? '子 Agent · ' : 'Subagent · '}{c.role} · {c.status === 'succeeded' ? '✓' : c.status}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {linked.length > 0 && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
                         {linked.map((lw) => (
@@ -205,6 +214,7 @@ export function ConversationStage({
         onSelectAgent={onSelectAgent}
         onSelectNode={onSelectNode}
         onSubmit={onSubmitOmni}
+        onOpenAgentsManage={() => onSwitchWorkbench('agents')}
       />
     </div>
   );

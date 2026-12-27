@@ -153,3 +153,25 @@ export function partitionAgentsByExposure(agents: AgentSummary[]): {
     subagents: agents.filter((a) => a.chat_exposure !== 'assistant'),
   };
 }
+
+export type SubagentRunBadge = NonNullable<ChatMessageItem['child_runs']>[number];
+
+export function attachChildRunsToLastAssistant(
+  messages: ChatMessageItem[],
+  childRuns: ChatMessageItem['child_runs'],
+): ChatMessageItem[] {
+  if (!childRuns || childRuns.length === 0) return messages;
+  let lastIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'assistant') {
+      lastIdx = i;
+      break;
+    }
+  }
+  if (lastIdx < 0) return messages;
+  return messages.map((m, i) => (i === lastIdx ? { ...m, child_runs: childRuns } : m));
+}
+
+export function canSubmitDailyAgentChat(agentId: string, chatAgents: AgentSummary[]): boolean {
+  return chatAgents.some((a) => a.id === agentId);
+}
