@@ -17,6 +17,7 @@ import type {
 } from '../lib/api';
 import { type Lang, t } from '../lib/i18n';
 import { getWorkingIndicatorText } from '../lib/chat-status';
+import { MarkdownCopyButton, MarkdownMessage } from './MarkdownMessage';
 import { chatAgentLabel, extractChatTeamRunId } from '../lib/domain-normalizers';
 import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
 
@@ -148,8 +149,11 @@ export function ConversationStage({
                     <div class="msg-meta">
                       <strong>{m.role === 'user' ? (m.senderLabel || 'You') : (m.senderLabel ?? m.targetId ?? selectedAgentId ?? 'Agent')}</strong>
                       {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
+                      {m.role !== 'user' && <MarkdownCopyButton text={m.content} zh={lang !== 'en'} />}
                     </div>
-                    <div class="msg-body">{m.content}</div>
+                    {m.role === 'user'
+                      ? <div class="msg-body">{m.content}</div>
+                      : <div class="msg-body md-msg-body"><MarkdownMessage text={m.content} lang={lang} /></div>}
                     {m.role === 'assistant' && m.child_runs && m.child_runs.length > 0 && (
                       <div class="child-run-chip-list">
                         {m.child_runs.map((c) => (
