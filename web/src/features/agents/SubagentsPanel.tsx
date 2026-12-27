@@ -75,16 +75,18 @@ export function SubagentsPanel({
   }
 
   async function handleSubmit(values: AgentFormSubmitValues) {
+    if (editing?.initialId && values.chat_exposure !== (editing.initial?.chat_exposure ?? 'subagent')) {
+      if (!window.confirm(zh ? `确定将该 Agent 切换到「${values.chat_exposure === 'assistant' ? '日常助手' : '子 Agent'}」层级吗？` : 'Switch this Agent chat_exposure layer?')) return;
+    }
     setBusy(true);
     setNotice(null);
     try {
       const isEdit = Boolean(editing?.initialId);
       const body = formValuesToUpsertBody(values, isEdit);
-      body['chat_exposure'] = 'subagent';
       if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
       await api.upsertAgent(values.id, body);
       setEditing(null);
-      setNotice({ tone: 'ok', text: zh ? `已保存子 Agent：${values.id}（不可直接对话，供上层助手与团队调用）` : `Saved subagent: ${values.id}` });
+      setNotice({ tone: 'ok', text: values.chat_exposure === 'subagent' ? (zh ? `已保存子 Agent：${values.id}（不可直接对话，供上层助手与团队调用）` : `Saved subagent: ${values.id}`) : (zh ? `已保存日常助手（已移入日常 Agent 页签）：${values.id}` : `Saved assistant: ${values.id}`) });
       onRefresh();
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });

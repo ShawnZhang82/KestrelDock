@@ -88,6 +88,9 @@ export function AssistantsPanel({
   }
 
   async function handleSubmit(values: AgentFormSubmitValues) {
+    if (editing?.initialId && values.chat_exposure !== (editing.initial?.chat_exposure ?? 'assistant')) {
+      if (!window.confirm(zh ? `确定将该 Agent 切换到「${values.chat_exposure === 'assistant' ? '日常助手' : '子 Agent'}」层级吗？` : 'Switch this Agent chat_exposure layer?')) return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -96,7 +99,7 @@ export function AssistantsPanel({
       if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
       await api.upsertAgent(values.id, body);
       setEditing(null);
-      setNotice({ tone: 'ok', text: zh ? `已保存日常助手：${values.id}` : `Saved assistant: ${values.id}` });
+      setNotice({ tone: 'ok', text: values.chat_exposure === 'assistant' ? (zh ? `已保存日常助手：${values.id}` : `Saved assistant: ${values.id}`) : (zh ? `已保存子 Agent（已移入子 Agent 页签）：${values.id}` : `Saved subagent: ${values.id}`) });
       onRefresh();
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });

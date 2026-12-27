@@ -47,7 +47,7 @@ export function agentDetailToFormValues(
     role: detail.role || 'general/researcher',
     description: detail.description ?? '',
     enabled: detail.enabled ?? true,
-    chat_exposure: mode,
+    chat_exposure: detail.chat_exposure ?? mode,
     version: detail.version || '1.0.0',
     owner: detail.owner || 'local',
     compatibility_platforms: Array.isArray(detail.compatibility?.platforms)

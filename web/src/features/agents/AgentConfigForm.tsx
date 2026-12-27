@@ -10,6 +10,7 @@ import {
 import {
   agentDetailToFormValues,
   formValuesToUpsertBody,
+  isSystemOverlayAgentId,
   type AgentFormSubmitValues,
 } from './agent-form-payload';
 import { MemoryPanel } from './MemoryPanel';
@@ -98,6 +99,7 @@ export function AgentConfigForm({
   });
 
   const idInvalid = !v.id.trim() || !/^[a-z][a-z0-9_-]{0,47}$/.test(v.id.trim());
+  const sysOverlay = isSystemOverlayAgentId(initialId ?? v.id);
 
   return (
     <div class="inline-card agent-config-form" style={{ marginBottom: '14px' }}>
@@ -105,10 +107,10 @@ export function AgentConfigForm({
         <strong>
           {initialId
             ? (zh ? `配置 Agent · ${initialId}` : `Edit Agent · ${initialId}`)
-            : (mode === 'assistant' ? (zh ? '新建日常助手' : 'New Daily Assistant') : (zh ? '新建子 Agent' : 'New Subagent'))}
+            : (v.chat_exposure === 'assistant' ? (zh ? '新建日常助手' : 'New Daily Assistant') : (zh ? '新建子 Agent' : 'New Subagent'))}
         </strong>
-        <span class={`status-chip${mode === 'assistant' ? ' accent' : ''}`}>
-          {mode === 'assistant' ? (zh ? '日常对话助手' : 'Daily assistant') : (zh ? '子 Agent（不可直接对话）' : 'Subagent (no direct chat)')}
+        <span class={`status-chip${v.chat_exposure === 'assistant' ? ' accent' : ''}`}>
+          {v.chat_exposure === 'assistant' ? (zh ? '日常对话助手' : 'Daily assistant') : (zh ? '子 Agent（不可直接对话）' : 'Subagent (no direct chat)')}
         </span>
       </div>
 
@@ -135,6 +137,40 @@ export function AgentConfigForm({
             <input class="field-input" value={v.description} onInput={(e) => patch({ description: (e.currentTarget as HTMLInputElement).value })} />
           </label>
         </div>
+
+        {sysOverlay ? (
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+            {zh ? '系统内建/覆盖 Agent：版本、owner 与层级由系统管理。' : 'System overlay Agent: version, owner and exposure are system-managed.'}
+          </div>
+        ) : (
+          <div class="field-stack" style={{ gap: '6px' }}>
+            <div class="agent-form-grid">
+              <label class="field-group">
+                <span class="field-label">owner</span>
+                <input class="field-input mono" value={v.owner} onInput={(e) => patch({ owner: (e.currentTarget as HTMLInputElement).value })} placeholder="local" />
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{zh ? '跨版本注册不可变' : 'Immutable across registered versions'}</span>
+              </label>
+              <label class="field-group">
+                <span class="field-label">version（{initialId ? (zh ? '当前激活版本' : 'active version') : 'SemVer'}）</span>
+                <input class="field-input mono" value={v.version} disabled={Boolean(initialId)} onInput={(e) => patch({ version: (e.currentTarget as HTMLInputElement).value })} placeholder="1.0.0" />
+              </label>
+              <label class="field-group">
+                <span class="field-label">{zh ? '使用层级（chat_exposure）' : 'Layer (chat_exposure)'}</span>
+                <select class="field-select" value={v.chat_exposure} onChange={(e) => patch({ chat_exposure: (e.currentTarget as HTMLSelectElement).value as 'assistant' | 'subagent' })}>
+                  <option value="assistant">{zh ? '日常助手 assistant（可直接对话）' : 'Daily assistant (direct chat)'}</option>
+                  <option value="subagent">{zh ? '子 Agent subagent（供上层调用）' : 'Subagent (invoked by others)'}</option>
+                </select>
+              </label>
+            </div>
+            {initialId && (
+              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                {zh
+                  ? `提示：保存会直接更新并启用版本 ${v.version}，并清空该 Agent 的灰度 rollout 策略；切换使用层级后 Agent 会出现在对应页签。`
+                  : 'Saving updates and activates the current version and clears rollout policy.'}
+              </div>
+            )}
+          </div>
+        )}
 
         <label class="field-group">
           <span class="field-label">{mode === 'subagent' ? (zh ? '绑定 Role 蓝图' : 'Bound Role blueprint') : (zh ? '运行基线 / 模板来源 Role' : 'Baseline / template Role')}</span>
@@ -290,7 +326,7 @@ export function AgentConfigForm({
           {activeMemNs && <MemoryPanel namespace={activeMemNs} zh={zh} onNotice={(_tone, text) => setLocalNotice(text)} />}
         </div>
 
-        {mode === 'assistant' && (
+        {v.chat_exposure === 'assistant' && (
           <fieldset class="field-group" style={{ border: '1px solid var(--border-subtle)', borderRadius: '8px', padding: '10px' }}>
             <legend class="field-label" style={{ padding: '0 6px' }}>{zh ? '子 Agent 委派（调用内建/自定义子 Agent）' : 'Subagent delegation'}</legend>
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -355,6 +391,32 @@ export function AgentConfigForm({
                 </select>
               </label>
             </div>
+            {!sysOverlay && (
+              <div class="field-group">
+                <span class="field-label">compatibility（{zh ? '平台与架构限制，留空不限' : 'platform/arch limits'}）</span>
+                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                  {['linux', 'darwin', 'win32'].map((plat) => (
+                    <label key={plat} style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={v.compatibility_platforms.includes(plat)}
+                        onChange={(e) => patch({
+                          compatibility_platforms: toggleArrayItem(v.compatibility_platforms, plat, (e.currentTarget as HTMLInputElement).checked),
+                        })}
+                      />
+                      <span class="mono">{plat}</span>
+                    </label>
+                  ))}
+                </div>
+                <input
+                  class="field-input mono"
+                  style={{ marginTop: '4px' }}
+                  placeholder="architectures: arm64, x64"
+                  value={v.compatibility_architectures}
+                  onInput={(e) => patch({ compatibility_architectures: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </div>
+            )}
             <label class="field-group">
               <span class="field-label">focus_bias（逗号分隔）</span>
               <input class="field-input" value={focusText} onInput={(e) => setFocusText((e.currentTarget as HTMLInputElement).value)} />

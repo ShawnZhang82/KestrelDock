@@ -129,3 +129,13 @@ test('formatCapabilityBindingLabel formats model_id, model fallback and reasonin
   assert.equal(formatCapabilityBindingLabel({ backend: 'b1', model: 'm2', reasoning_mode: 'high' }), 'b1 :: m2 (high)');
   assert.equal(formatCapabilityBindingLabel(undefined), '');
 });
+
+test('chat_exposure defaults to mode on create and honors stored exposure on edit; overlay ids recognized', () => {
+  const { agentDetailToFormValues, isSystemOverlayAgentId } = loadPureTsModule('web/src/features/agents/agent-form-payload.ts');
+  assert.equal(agentDetailToFormValues({}, 'subagent').chat_exposure, 'subagent');
+  assert.equal(agentDetailToFormValues({ chat_exposure: 'assistant' }, 'subagent').chat_exposure, 'assistant');
+  assert.equal(isSystemOverlayAgentId('general-assistant'), true);
+  assert.equal(isSystemOverlayAgentId('builtin:x'), true);
+  assert.equal(isSystemOverlayAgentId('role:a/b'), true);
+  assert.equal(isSystemOverlayAgentId('my_custom'), false);
+});
