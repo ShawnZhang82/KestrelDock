@@ -1,5 +1,6 @@
 import type { TaskStatus } from '../../core/types.js';
 import { readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
+import { isSystemOverlayAgentId } from '../../core/agent-registry.js';
 
 export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, url, pathname, apiPrincipal, dispatcher } = ctx;
@@ -11,6 +12,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
     });
     sendJson(res, 200, {
       agents,
+      tombstoned_agent_ids: dispatcher.getTombstonedAgentIds(),
       generated_at: new Date().toISOString(),
     });
     return true;
@@ -230,9 +232,29 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
     return true;
   }
 
+  const agentRestoreMatch = pathname.match(/^\/api\/agents\/([^/]+)\/restore-default$/);
+  if (method === 'POST' && agentRestoreMatch?.[1]) {
+    const agentId = safeDecodePathSegment(agentRestoreMatch[1]);
+    try {
+      const out = dispatcher.restoreAgentDefault(agentId);
+      sendJson(res, 200, out);
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'invalid_agent', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
   const agentItemMatch = pathname.match(/^\/api\/agents\/([^/]+)$/);
   if (agentItemMatch?.[1]) {
     const agentId = safeDecodePathSegment(agentItemMatch[1]);
+    if (method === 'GET') {
+      const view = dispatcher.getAgentConfig(agentId);
+      if (!view) sendJson(res, 404, { error: { code: 'agent_not_found', message: `Agent '${agentId}' not found` } });
+      else sendJson(res, 200, view);
+      return true;
+    }
     if (method === 'PUT') {
       const body = await readJsonBody(req);
       try {
@@ -300,9 +322,22 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
         if ('chat_exposure' in body && body['chat_exposure'] !== null && body['chat_exposure'] !== 'assistant' && body['chat_exposure'] !== 'subagent') {
           throw new Error('chat_exposure must be "assistant", "subagent", or null');
         }
+        if ('data_policy' in body && body['data_policy'] !== null && body['data_policy'] !== 'local_only' && body['data_policy'] !== 'cloud_allowed') {
+          throw new Error('data_policy must be "local_only", "cloud_allowed", or null');
+        }
+        if ('allowed_subagents' in body && body['allowed_subagents'] !== null && !Array.isArray(body['allowed_subagents'])) {
+          throw new Error('allowed_subagents must be an array or null');
+        }
+        if ('delegation_enabled' in body && body['delegation_enabled'] !== null && typeof body['delegation_enabled'] !== 'boolean') {
+          throw new Error('delegation_enabled must be a boolean or null');
+        }
+        const allowedSubagents = Array.isArray(body['allowed_subagents'])
+          ? body['allowed_subagents'].map((x) => String(x).trim()).filter(Boolean)
+          : null;
+        const systemTarget = isSystemOverlayAgentId(agentId);
         const agent = dispatcher.upsertAgent({
           id: agentId,
-          role: String(body['role'] ?? ''),
+          role: systemTarget ? '' : String(body['role'] ?? '').trim(),
           version: typeof body['version'] === 'string' && body['version'].trim() ? body['version'].trim() : undefined,
           owner: typeof body['owner'] === 'string' && body['owner'].trim() ? body['owner'].trim() : undefined,
           enabled: typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined,
@@ -335,11 +370,27 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
               }
             : {}),
           ...('allowed_workflows' in body ? { allowed_workflows: allowedWorkflows } : {}),
-          ...('chat_exposure' in body
+          ...('chat_exposure' in body && !systemTarget
             ? { chat_exposure: body['chat_exposure'] as 'assistant' | 'subagent' | null }
             : {}),
+          ...('soul' in body
+            ? { soul: typeof body['soul'] === 'string' ? body['soul'].trim() : null }
+            : {}),
+          ...('delegation_enabled' in body
+            ? { delegation_enabled: (body['delegation_enabled'] ?? null) as boolean | null }
+            : {}),
+          ...('allowed_subagents' in body
+            ? { allowed_subagents: allowedSubagents }
+            : {}),
+          ...('data_policy' in body
+            ? { data_policy: (body['data_policy'] ?? null) as 'local_only' | 'cloud_allowed' | null }
+            : {}),
         });
-        sendJson(res, 200, { agent });
+        if (systemTarget) {
+          sendJson(res, 200, dispatcher.getAgentConfig(agentId) ?? { agent });
+        } else {
+          sendJson(res, 200, { agent });
+        }
       } catch (err) {
         sendJson(res, 400, {
           error: { code: 'invalid_agent', message: err instanceof Error ? err.message : String(err) },
@@ -352,9 +403,16 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
         const out = dispatcher.deleteAgent(agentId);
         sendJson(res, out.deleted ? 200 : 404, out);
       } catch (err) {
-        sendJson(res, 400, {
-          error: { code: 'delete_agent_failed', message: err instanceof Error ? err.message : String(err) },
-        });
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'builtin_general_assistant_protected') {
+          sendJson(res, 409, {
+            error: { code, message: err instanceof Error ? err.message : String(err) },
+          });
+        } else {
+          sendJson(res, 400, {
+            error: { code: 'delete_agent_failed', message: err instanceof Error ? err.message : String(err) },
+          });
+        }
       }
       return true;
     }

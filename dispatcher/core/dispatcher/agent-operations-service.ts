@@ -42,6 +42,7 @@ import {
   type SaveWorkerInput,
   type WorkerRegistry,
 } from '../worker-registry.js';
+import { getEffectiveDelegationConfig } from '../agent-effective-config.js';
 
 export interface AgentCatalogEntryView {
   id: string;
@@ -63,6 +64,11 @@ export interface AgentCatalogEntryView {
   allowed_workflows?: string[];
   source: AgentRegistryEntry['source'];
   chat_exposure: AgentRegistryEntry['chat_exposure'];
+  has_local_override?: boolean;
+  has_custom_soul?: boolean;
+  delegation_enabled?: boolean;
+  allowed_subagents?: string[];
+  data_policy?: 'local_only' | 'cloud_allowed';
   enabled: boolean;
   effective_enabled: boolean;
   compatible: boolean;
@@ -251,6 +257,13 @@ export class AgentOperationsService {
           : {}),
         source: agent.source,
         chat_exposure: agent.chat_exposure ?? (agent.source === 'local_registry' ? 'assistant' : 'subagent'),
+        has_local_override: agent.has_local_override ?? false,
+        has_custom_soul: Boolean(agent.soul && agent.soul.trim()),
+        delegation_enabled: getEffectiveDelegationConfig(agent).enabled,
+        ...(getEffectiveDelegationConfig(agent).allowedSubagents !== undefined
+          ? { allowed_subagents: [...getEffectiveDelegationConfig(agent).allowedSubagents!] }
+          : {}),
+        data_policy: agent.data_policy ?? role?.data_policy,
         enabled: agent.enabled,
         effective_enabled: agent.effective_enabled,
         compatible: agent.compatible,
@@ -524,8 +537,49 @@ export class AgentOperationsService {
     return this.agentRegistry.upsertAgent(input);
   }
 
-  public deleteAgent(id: string): { deleted: boolean; id: string } {
+  public deleteAgent(id: string): { deleted: boolean; id: string; tombstoned?: boolean } {
     return this.agentRegistry.deleteAgent(id);
+  }
+
+  public getAgentConfigView(id: string): { agent: Record<string, unknown> } | null {
+    const full = this.agentRegistry.getEffectiveAgentDefinition(id);
+    if (!full) return null;
+    const d = full.definition;
+    const role = this.getRegistry().get(d.role);
+    const delegation = getEffectiveDelegationConfig(d);
+    return {
+      agent: {
+        id: d.id,
+        version: d.version,
+        owner: d.owner,
+        role: d.role,
+        enabled: d.enabled,
+        description: d.description,
+        ...(d.soul ? { soul: d.soul } : {}),
+        ...(d.persona_overlay ? { persona_overlay: d.persona_overlay } : {}),
+        ...(d.skills !== undefined ? { skills: [...d.skills] } : {}),
+        ...(d.mcp_tools !== undefined ? { mcp_tools: d.mcp_tools.map((m) => ({ server: m.server, allow: [...m.allow] })) } : {}),
+        ...(d.memory_namespace ? { memory_namespace: d.memory_namespace } : {}),
+        ...(d.reasoning_style ? { reasoning_style: d.reasoning_style } : {}),
+        ...(d.model_tier ? { model_tier: d.model_tier } : {}),
+        ...(d.focus_bias ? { focus_bias: [...d.focus_bias] } : {}),
+        ...(d.preferred_worker ? { preferred_worker: d.preferred_worker } : {}),
+        ...(d.network_scope ? { network_scope: d.network_scope } : {}),
+        ...(d.data_policy ? { data_policy: d.data_policy } : {}),
+        ...(d.allowed_workflows !== undefined ? { allowed_workflows: [...d.allowed_workflows] } : {}),
+        chat_exposure: d.chat_exposure ?? (full.source === 'local_registry' ? 'assistant' : 'subagent'),
+        delegation_enabled: delegation.enabled,
+        ...(delegation.allowedSubagents !== undefined ? { allowed_subagents: delegation.allowedSubagents } : {}),
+        data_policy_inherited: !d.data_policy,
+        effective_data_policy: d.data_policy ?? role?.data_policy,
+        source: full.source,
+        has_local_override: full.has_local_override,
+      },
+    };
+  }
+
+  public listTombstonedAgentIds(): string[] {
+    return this.agentRegistry.getTombstonedAgentIds();
   }
 
   public reloadAgents(): { agent_count: number } {

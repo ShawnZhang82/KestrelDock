@@ -519,6 +519,14 @@ export class KestrelDockDispatcher {
     this.agentRegistry = new AgentRegistry(
       this.registry,
       process.env['KESTRELDOCK_AGENTS_FILE'] ?? path.join(this.config.paths.userDataDir, 'agents.yaml'),
+      {
+        validateMcpBindings: (subjectId, dataPolicy, bindings) =>
+          this.mcpPool.assertRoleBindingsAllowed({
+            id: subjectId,
+            data_policy: dataPolicy,
+            mcp_tools: bindings,
+          } as import('./types.js').RoleDefinition),
+      },
     );
     this.stateStore =
       overrides.stateStore ??
@@ -1963,6 +1971,19 @@ export class KestrelDockDispatcher {
     ...args: Parameters<AgentOperationsService['upsertAgent']>
   ): ReturnType<AgentOperationsService['upsertAgent']> {
     return this.getAgentOperationsService().upsertAgent(...args);
+  }
+
+  public getAgentConfig(id: string) {
+    return this.getAgentOperationsService().getAgentConfigView(id);
+  }
+
+  public restoreAgentDefault(id: string) {
+    const r = this.agentRegistry.resetAgentOverride(id);
+    return { reset: r.reset, id: r.id, agent: this.getAgentConfig(id) };
+  }
+
+  public getTombstonedAgentIds(): string[] {
+    return this.agentRegistry.getTombstonedAgentIds();
   }
 
   public deleteAgent(
