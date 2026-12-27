@@ -35,7 +35,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
   const [createErr, setCreateErr] = useState<string | null>(null);
 
   async function loadList() {
-    const built = buildSessionsQuery({ nodeScope, filterMode, query: appliedQuery });
+    const built = buildSessionsQuery({ nodeScope, filterMode, query: appliedQuery, limit: 100 });
     if (!built.ok) return;
     setBusy(true);
     try {
@@ -132,30 +132,53 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
 
       {notice && <div class={`status-chip ${notice.tone}`} data-sessions-notice style={{ whiteSpace: 'normal' }}>{notice.text}</div>}
 
-      <div class="grid-cards">
-        {sessions.length === 0 && (
-          <div class="inline-card" style={{ color: 'var(--text-muted)', fontSize: '13px' }}>当前筛选条件下暂无会话。</div>
-        )}
-        {sessions.map((s) => (
-          <div key={s.sessionId} class="entity-card" data-session-card={s.sessionId} style={{ cursor: 'pointer' }} onClick={() => setSelectedId(s.sessionId)}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <strong>{s.pinned ? '★ ' : ''}{s.title}</strong>
-              <span class="status-chip accent">{s.workMode === 'project' ? 'project' : 'session'}</span>
-            </div>
-            <div style={{ display: 'flex', gap: '5px', marginTop: '4px' }}>
-              {s.lastTaskStatus && (
-                <span class={`status-chip ${s.lastTaskStatus === 'succeeded' ? 'ok' : s.lastTaskStatus === 'failed' || s.lastTaskStatus === 'timed_out' ? 'err' : 'warn'}`}>{s.lastTaskStatus}</span>
+      <div class="inline-card" style={{ padding: 0, overflow: 'hidden' }} data-sessions-table>
+        <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+            <thead>
+              <tr style={{ textAlign: 'left' }}>
+                {['标题 / 会话 ID', '模式', '最近状态', '客户端 · 默认节点', '轮次', '项目', '最后更新', ''].map((h) => (
+                  <th key={h} style={{ position: 'sticky', top: 0, background: 'var(--bg-surface-2)', padding: '9px 10px', borderBottom: '1px solid var(--border-default)', whiteSpace: 'nowrap', zIndex: 1 }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {sessions.length === 0 && (
+                <tr><td colSpan={8} style={{ padding: '18px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? '加载中…' : '当前筛选条件下暂无会话。'}</td></tr>
               )}
-              {s.archived && <span class="status-chip warn">archived</span>}
-            </div>
-            <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-              {s.clientId || 'local'} · node: {s.defaultNodeId || currentNodeId || 'local'} · turns: {s.taskCount}
-              {s.projectId ? ` · project: ${s.projectId}` : ''}
-              {s.updatedAt ? ` · 更新: ${s.updatedAt}` : ''}
-            </div>
-            <div class="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>{s.sessionId}</div>
-          </div>
-        ))}
+              {sessions.map((s) => (
+                <tr
+                  key={s.sessionId}
+                  data-session-card={s.sessionId}
+                  data-session-row={s.sessionId}
+                  style={{ cursor: 'pointer', borderBottom: '1px solid var(--border-subtle)' }}
+                  onClick={() => setSelectedId(s.sessionId)}
+                  onMouseEnter={(e) => { (e.currentTarget as HTMLTableRowElement).style.background = 'var(--bg-hover)'; }}
+                  onMouseLeave={(e) => { (e.currentTarget as HTMLTableRowElement).style.background = ''; }}
+                >
+                  <td style={{ padding: '8px 10px', maxWidth: '280px' }}>
+                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }} title={s.title}>{s.pinned ? '★ ' : ''}{s.title}</div>
+                    <div class="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.sessionId}</div>
+                  </td>
+                  <td style={{ padding: '8px 10px' }}><span class="status-chip accent">{s.workMode === 'project' ? 'project' : 'session'}</span></td>
+                  <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                    {s.lastTaskStatus ? (
+                      <span class={`status-chip ${s.lastTaskStatus === 'succeeded' ? 'ok' : s.lastTaskStatus === 'failed' || s.lastTaskStatus === 'timed_out' ? 'err' : 'warn'}`}>{s.lastTaskStatus}</span>
+                    ) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                    {s.archived && <span class="status-chip warn" style={{ marginLeft: '4px' }}>已归档</span>}
+                  </td>
+                  <td class="mono" style={{ padding: '8px 10px', fontSize: '11px', whiteSpace: 'nowrap' }}>{s.clientId || 'local'} · {s.defaultNodeId || currentNodeId || 'local'}</td>
+                  <td style={{ padding: '8px 10px' }}>{s.taskCount}</td>
+                  <td class="mono" style={{ padding: '8px 10px', fontSize: '11px', maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.projectId || '—'}</td>
+                  <td class="mono" style={{ padding: '8px 10px', fontSize: '11px', whiteSpace: 'nowrap' }}>{s.updatedAt ? s.updatedAt.replace('T', ' ').slice(0, 19) : '—'}</td>
+                  <td style={{ padding: '8px 10px', textAlign: 'right' }}>
+                    <button type="button" class="pill-btn" onClick={(e) => { e.stopPropagation(); setSelectedId(s.sessionId); }}>详情</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {createOpen && (

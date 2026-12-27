@@ -164,25 +164,57 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
 
       {error && <div class="status-chip err">{error}</div>}
 
-      <div class="grid-cards">
-        {filtered.map((t) => {
-          const dur = rec(t.metrics)['totalMs'];
-          return (
-            <div key={t.run_id} class="entity-card" data-task-card={t.run_id} onClick={() => setSelectedRunId(t.run_id)} style={{ cursor: 'pointer' }}>
-              <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <span class="status-chip accent">{t.role}</span>
-                <span class={`status-chip ${t.status === 'succeeded' ? 'ok' : t.status === 'failed' || t.status === 'timed_out' ? 'err' : 'warn'}`}>{t.status}</span>
-                {t.fulfillment && t.fulfillment !== 'complete' && <span class="status-chip warn">{t.fulfillment}</span>}
-                {t.approval_status && <span class={`status-chip ${t.approval_status === 'approved' ? 'ok' : t.approval_status === 'rejected' ? 'err' : 'warn'}`}>{t.approval_status}</span>}
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', gap: '6px' }} class="mono">
-                <span>{t.run_id}</span>
-                {typeof dur === 'number' && <span>{dur}ms</span>}
-              </div>
-              <div style={{ fontSize: '12.5px' }}>{summarizeTaskLine(t)}</div>
-            </div>
-          );
-        })}
+      <div class="inline-card" style={{ padding: 0, overflow: 'hidden' }} data-tasks-table>
+        <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+            <thead>
+              <tr style={{ textAlign: 'left' }}>
+                {['Run ID', '角色 / 角色组', '状态', '审批 / 履约', '节点', '耗时', '摘要', ''].map((h) => (
+                  <th key={h} style={{ position: 'sticky', top: 0, background: 'var(--bg-surface-2)', padding: '9px 10px', borderBottom: '1px solid var(--border-default)', whiteSpace: 'nowrap', zIndex: 1 }}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 && (
+                <tr><td colSpan={8} style={{ padding: '18px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? '加载中…' : '当前筛选条件下没有匹配的任务'}</td></tr>
+              )}
+              {filtered.map((t) => {
+                const dur = rec(t.metrics)['totalMs'];
+                const line = summarizeTaskLine(t);
+                return (
+                  <tr
+                    key={t.run_id}
+                    data-task-card={t.run_id}
+                    data-task-row={t.run_id}
+                    onClick={() => setSelectedRunId(t.run_id)}
+                    style={{ cursor: 'pointer', borderBottom: '1px solid var(--border-subtle)' }}
+                    onMouseEnter={(e) => { (e.currentTarget as HTMLTableRowElement).style.background = 'var(--bg-hover)'; }}
+                    onMouseLeave={(e) => { (e.currentTarget as HTMLTableRowElement).style.background = ''; }}
+                  >
+                    <td class="mono" style={{ padding: '8px 10px', whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '11px' }}>{t.run_id}</td>
+                    <td class="mono" style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>{t.role}</td>
+                    <td style={{ padding: '8px 10px' }}>
+                      <span class={`status-chip ${t.status === 'succeeded' ? 'ok' : t.status === 'failed' || t.status === 'timed_out' ? 'err' : 'warn'}`}>{t.status}</span>
+                    </td>
+                    <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                      {t.approval_status && (
+                        <span class={`status-chip ${t.approval_status === 'approved' ? 'ok' : t.approval_status === 'rejected' ? 'err' : 'warn'}`}>{t.approval_status}</span>
+                      )}
+                      {t.fulfillment && t.fulfillment !== 'complete' && <span class="status-chip warn" style={{ marginLeft: '4px' }}>{t.fulfillment}</span>}
+                      {!t.approval_status && (!t.fulfillment || t.fulfillment === 'complete') && <span style={{ color: 'var(--text-muted)' }}>—</span>}
+                    </td>
+                    <td class="mono" style={{ padding: '8px 10px', fontSize: '11.5px', whiteSpace: 'nowrap' }}>{t.node_id || 'local'}</td>
+                    <td class="mono" style={{ padding: '8px 10px', fontSize: '11.5px', whiteSpace: 'nowrap' }}>{typeof dur === 'number' ? `${dur}ms` : '—'}</td>
+                    <td style={{ padding: '8px 10px', maxWidth: '380px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={line}>{line}</td>
+                    <td style={{ padding: '8px 10px', textAlign: 'right' }}>
+                      <button type="button" class="pill-btn" onClick={(e) => { e.stopPropagation(); setSelectedRunId(t.run_id); }}>详情</button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {selectedRunId && (
