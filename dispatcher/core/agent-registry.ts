@@ -89,6 +89,7 @@ export type AgentModelTier = (typeof AGENT_MODEL_TIERS)[number];
 
 const AGENT_MEMORY_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,95}$/;
 const AGENT_SKILL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}\/[a-z0-9][a-z0-9_-]{0,47}$/;
+const AGENT_ALLOWED_WORKFLOW_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 export const AgentDefinitionSchema = z.object({
   id: z.string().regex(AGENT_ID_RE),
@@ -116,6 +117,8 @@ export const AgentDefinitionSchema = z.object({
   focus_bias: z.array(z.string().trim().min(1).max(48)).max(8).optional(),
   /** P36.1: Persistent P35 agent memory namespace linked to this Agent. */
   memory_namespace: z.string().regex(AGENT_MEMORY_NAMESPACE_RE).optional(),
+  /** P40.2: Optional explicit allowlist of published workflow IDs this Agent may invoke (default disabled fail-closed). */
+  allowed_workflows: z.array(z.string().regex(AGENT_ALLOWED_WORKFLOW_ID_RE)).max(16).optional(),
 }).strict();
 
 const REASONING_STYLE_DIRECTIVES: Record<AgentReasoningStyle, string> = {
@@ -638,6 +641,7 @@ export class AgentRegistry {
     model_tier?: AgentModelTier | null;
     focus_bias?: string[];
     memory_namespace?: string;
+    allowed_workflows?: string[] | null;
   }): AgentRegistryEntry {
     if (input.id.startsWith("builtin:") || input.id.startsWith("role:")) {
       throw new Error(`Agent ID '${input.id}' uses a reserved namespace`);
@@ -682,6 +686,12 @@ export class AgentRegistry {
       input.focus_bias !== undefined ? input.focus_bias : activeExisting?.focus_bias;
     const memoryNamespace =
       input.memory_namespace !== undefined ? input.memory_namespace : activeExisting?.memory_namespace;
+    const allowedWorkflows =
+      input.allowed_workflows === null
+        ? undefined
+        : input.allowed_workflows !== undefined
+          ? Array.from(new Set(input.allowed_workflows.map((w) => w.trim()).filter(Boolean)))
+          : activeExisting?.allowed_workflows;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -699,6 +709,7 @@ export class AgentRegistry {
       ...(modelTier !== undefined ? { model_tier: modelTier } : {}),
       ...(focusBias && focusBias.length > 0 ? { focus_bias: focusBias } : {}),
       ...(memoryNamespace ? { memory_namespace: memoryNamespace } : {}),
+      ...(allowedWorkflows && allowedWorkflows.length > 0 ? { allowed_workflows: allowedWorkflows } : {}),
     });
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {

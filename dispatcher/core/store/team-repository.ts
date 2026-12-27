@@ -564,6 +564,19 @@ export class TeamRepository {
     metadata?: Record<string, unknown>;
     tenantId?: string | null;
   }): AgentChatMessageRecord {
+    const threadId = input.threadId.trim();
+    if (!/^[a-zA-Z0-9._:-]{1,96}$/.test(threadId)) {
+      throw new Error(`Invalid chat thread_id '${threadId}'`);
+    }
+    const normalizedTenant = input.tenantId ?? null;
+    // BUG-013: Prevent cross-tenant thread_id collision/pollution fail-closed
+    const existingOwner = this.db
+      .prepare('SELECT tenant_id FROM agent_chat_messages WHERE thread_id = ? LIMIT 1')
+      .get(threadId) as { tenant_id?: string | null } | undefined;
+    if (existingOwner && (existingOwner.tenant_id ?? null) !== normalizedTenant) {
+      throw new Error(`Chat thread '${threadId}' belongs to another tenant scope`);
+    }
+
     const now = new Date().toISOString();
     const res = this.db
       .prepare(
@@ -573,7 +586,7 @@ export class TeamRepository {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        input.threadId.trim(),
+        threadId,
         input.title ? redactSensitiveText(input.title.trim()).slice(0, 120) : null,
         input.targetKind,
         input.targetId.trim(),
@@ -581,7 +594,7 @@ export class TeamRepository {
         input.senderLabel ? redactSensitiveText(input.senderLabel.trim()).slice(0, 80) : null,
         redactSensitiveText(input.content).slice(0, 24_000),
         redactSensitiveJson(JSON.stringify(input.metadata ?? {})),
-        input.tenantId ?? null,
+        normalizedTenant,
         now,
       );
     const id = Number(res.lastInsertRowid);
@@ -610,6 +623,38 @@ export class TeamRepository {
               `SELECT * FROM agent_chat_messages
                WHERE thread_id = ?
                ORDER BY id ASC LIMIT ?`,
+            )
+            .all(threadId, limit) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapChatRow(r));
+  }
+
+  /**
+   * BUG-014: Fetch the true most recent N messages in chronological order so long
+   * threads (>20 messages) never lose recent conversation context.
+   */
+  public listRecentChatMessages(
+    threadId: string,
+    options: { tenantId?: string; limit?: number } = {},
+  ): AgentChatMessageRecord[] {
+    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 20)));
+    const rows =
+      options.tenantId !== undefined
+        ? (this.db
+            .prepare(
+              `SELECT * FROM (
+                 SELECT * FROM agent_chat_messages
+                 WHERE thread_id = ? AND tenant_id = ?
+                 ORDER BY id DESC LIMIT ?
+               ) ORDER BY id ASC`,
+            )
+            .all(threadId, options.tenantId, limit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              `SELECT * FROM (
+                 SELECT * FROM agent_chat_messages
+                 WHERE thread_id = ?
+                 ORDER BY id DESC LIMIT ?
+               ) ORDER BY id ASC`,
             )
             .all(threadId, limit) as Array<Record<string, unknown>>);
     return rows.map((r) => this.mapChatRow(r));
@@ -681,5 +726,18 @@ export class TeamRepository {
             .run(threadId, tenantId)
         : this.db.prepare('DELETE FROM agent_chat_messages WHERE thread_id = ?').run(threadId);
     return Number(res.changes ?? 0) > 0;
+  }
+
+  /**
+   * BUG-018: Bound `agent_team_runs` table growth by pruning finished runs older than `maxAgeDays`.
+   */
+  public pruneOldTeamRuns(options: { nowMs?: number; maxAgeDays?: number } = {}): number {
+    const nowMs = options.nowMs ?? Date.now();
+    const maxAgeDays = Math.max(1, Math.round(options.maxAgeDays ?? 30));
+    const cutoffIso = new Date(nowMs - maxAgeDays * 86_400_000).toISOString();
+    const res = this.db
+      .prepare("DELETE FROM agent_team_runs WHERE status <> 'running' AND created_at < ?")
+      .run(cutoffIso);
+    return Number(res.changes ?? 0);
   }
 }

@@ -80,6 +80,7 @@ export const WORKFLOW_NODE_KINDS = [
   'agent',
   'worker_tool',
   'compete',
+  'team',
   'condition',
   'quality_gate',
   'approval',
@@ -87,6 +88,16 @@ export const WORKFLOW_NODE_KINDS = [
   'subworkflow',
 ] as const;
 export type WorkflowNodeKind = (typeof WORKFLOW_NODE_KINDS)[number];
+
+export const WORKFLOW_TEAM_STAGE_MODES = ['collaborative', 'pipeline', 'debate', 'supervisor'] as const;
+export type WorkflowTeamStageMode = (typeof WORKFLOW_TEAM_STAGE_MODES)[number];
+
+export interface WorkflowTeamStageConfigV1 {
+  teamId: string;
+  modeOverride?: WorkflowTeamStageMode;
+  targetNode?: string;
+  maxDurationSeconds?: number;
+}
 
 export const WORKFLOW_COMPETE_STRATEGIES = ['first_verified', 'judge_best', 'synthesize'] as const;
 export type WorkflowCompeteStrategy = (typeof WORKFLOW_COMPETE_STRATEGIES)[number];
@@ -183,6 +194,8 @@ export interface WorkflowNodeDefinitionV1 {
   toolArgs?: Record<string, unknown>;
   /** P36.2: Multi-agent Best-of-N competition configuration (kind === 'compete'). */
   competeConfig?: WorkflowCompeteConfigV1;
+  /** P40.3: Multi-agent Workgroup (Team) stage configuration (kind === 'team'). */
+  teamConfig?: WorkflowTeamStageConfigV1;
   /** P37.1: Optional Shared Blackboard key/prefix write allowlist for this stage. */
   blackboardWriteNamespaces?: string[];
   conditionExpression?: string;
@@ -846,6 +859,51 @@ export function validateWorkflowDefinitionV1(
             message: 'competeConfig.maxConcurrent must be an integer between 1 and 6.',
           });
         }
+      }
+    }
+    if (node.kind === 'team') {
+      const tc = node.teamConfig;
+      if (!tc || typeof tc !== 'object' || Array.isArray(tc)) {
+        issues.push({
+          code: 'missing_team_config',
+          path: `${basePath}.teamConfig`,
+          message: `Team node '${node.id}' must define teamConfig.`,
+        });
+      } else {
+        if (!isNonEmptyString(tc.teamId) || tc.teamId.trim().length > 96) {
+          issues.push({
+            code: 'invalid_team_id',
+            path: `${basePath}.teamConfig.teamId`,
+            message: `Team node '${node.id}' requires a valid teamConfig.teamId.`,
+          });
+        }
+        if (
+          tc.modeOverride !== undefined &&
+          !WORKFLOW_TEAM_STAGE_MODES.includes(tc.modeOverride)
+        ) {
+          issues.push({
+            code: 'invalid_team_mode_override',
+            path: `${basePath}.teamConfig.modeOverride`,
+            message: `Invalid teamConfig.modeOverride '${String(tc.modeOverride)}'.`,
+          });
+        }
+        if (
+          tc.maxDurationSeconds !== undefined &&
+          (!Number.isInteger(tc.maxDurationSeconds) || tc.maxDurationSeconds < 5 || tc.maxDurationSeconds > 3600)
+        ) {
+          issues.push({
+            code: 'invalid_team_max_duration',
+            path: `${basePath}.teamConfig.maxDurationSeconds`,
+            message: 'teamConfig.maxDurationSeconds must be an integer between 5 and 3600.',
+          });
+        }
+      }
+      if (!isNonEmptyString(node.taskPrompt)) {
+        issues.push({
+          code: 'missing_team_task_prompt',
+          path: `${basePath}.taskPrompt`,
+          message: `Team node '${node.id}' requires a non-empty taskPrompt.`,
+        });
       }
     }
     if (node.qualityGatePolicy !== undefined) {

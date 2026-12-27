@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { consolidateAgentMemoryEntry } from './agent-memory-consolidator.js';
 import type { ScheduledTaskView } from './agent-scheduler.js';
 import type {
   AgentChatMessageRecord,
@@ -30,7 +31,41 @@ export interface AgentTeamServiceDeps {
   ) => Promise<ScheduledTaskView | null>;
   resolveAgentTarget: (
     targetId: string,
-  ) => { roleId: string; agentId?: string; memoryNamespace?: string };
+  ) => { roleId: string; agentId?: string; memoryNamespace?: string; allowedWorkflows?: string[] };
+  invokeWorkflowForAgent?: (params: {
+    agentId: string;
+    workflowId: string;
+    inputs?: Record<string, unknown>;
+    waitSeconds?: number;
+    auditContext?: Partial<TaskAuditContext>;
+  }) => Promise<{
+    ok: boolean;
+    decision: 'approved' | 'denied';
+    run_id?: string;
+    workflow_id?: string;
+    status?: string;
+    awaiting_approval_stage?: string | null;
+    approval_context?: Record<string, unknown> | null;
+    outputs?: Record<string, unknown> | null;
+    summary?: string | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }>;
+  getWorkflowRunSummaryForAgent?: (params: {
+    runId: string;
+    tenantId?: string;
+  }) => Promise<{
+    ok: boolean;
+    run_id?: string;
+    workflow_id?: string;
+    status?: string;
+    stages?: Record<string, { status: string; summary?: string | null }>;
+    awaiting_approval_stage?: string | null;
+    approval_context?: Record<string, unknown> | null;
+    outputs?: Record<string, unknown> | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }>;
   defaultWorkspace: () => string;
 }
 
@@ -109,6 +144,8 @@ export class AgentTeamService {
     traceId: string;
     tenantId?: string | null;
     allowRuntimeDelegation?: boolean;
+    workflowNestingDepth?: number;
+    workflowCallStack?: readonly string[];
   }): Promise<{ task: ScheduledTaskView; durationMs: number }> {
     const startMs = Date.now();
     const auditContext: Partial<TaskAuditContext> = {
@@ -117,6 +154,12 @@ export class AgentTeamService {
       traceId: params.traceId,
       tenantId: params.tenantId ?? null,
       ...(params.tenantId ? {} : { platformOperator: true }),
+      ...(params.workflowNestingDepth !== undefined
+        ? { workflowNestingDepth: params.workflowNestingDepth }
+        : {}),
+      ...(params.workflowCallStack && params.workflowCallStack.length > 0
+        ? { workflowCallStack: [...params.workflowCallStack] }
+        : {}),
     };
     const constraints: Record<string, unknown> = {};
     if (params.workerRef) constraints['worker'] = params.workerRef;
@@ -157,65 +200,18 @@ export class AgentTeamService {
     replySummary: string;
     result?: Record<string, unknown> | null;
     tenantId?: string | null;
+    source?: 'chat' | 'team';
   }): void {
-    const ns = params.memoryNamespace?.trim();
-    if (!ns) return;
-    const now = new Date().toISOString();
-    try {
-      const resObj = params.result && typeof params.result === 'object' ? params.result : null;
-      const cursorUpdates =
-        resObj && resObj['cursor_updates'] && typeof resObj['cursor_updates'] === 'object' && !Array.isArray(resObj['cursor_updates'])
-          ? (resObj['cursor_updates'] as Record<string, unknown>)
-          : null;
-      const memoryUpdates =
-        resObj && resObj['memory_updates'] && typeof resObj['memory_updates'] === 'object' && !Array.isArray(resObj['memory_updates'])
-          ? (resObj['memory_updates'] as Record<string, unknown>)
-          : null;
-      if (cursorUpdates) {
-        for (const [k, v] of Object.entries(cursorUpdates)) {
-          try {
-            this.deps.stateStore.putAgentMemoryEntry({
-              namespace: ns,
-              entryKey: k,
-              kind: 'cursor',
-              value: v,
-              tenantId: params.tenantId ?? null,
-            });
-          } catch {}
-        }
-      }
-      if (memoryUpdates) {
-        for (const [k, v] of Object.entries(memoryUpdates)) {
-          try {
-            this.deps.stateStore.putAgentMemoryEntry({
-              namespace: ns,
-              entryKey: k,
-              kind: 'semantic',
-              value: v,
-              tenantId: params.tenantId ?? null,
-            });
-          } catch {}
-        }
-      }
-      const key = params.taskRunId
-        ? `chat_${params.taskRunId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64)}`
-        : `chat_${Date.now().toString(36)}`;
-      this.deps.stateStore.putAgentMemoryEntry({
-        namespace: ns,
-        entryKey: key,
-        kind: 'episodic',
-        value: {
-          prompt: params.prompt.slice(0, 300),
-          summary: params.replySummary.slice(0, 600),
-          taskRunId: params.taskRunId ?? null,
-          recordedAt: now,
-        },
-        summary: `Q: ${params.prompt.slice(0, 120)} -> A: ${params.replySummary.slice(0, 240)}`,
-        tenantId: params.tenantId ?? null,
-      });
-    } catch {
-      // Never fail a chat/team turn over optional memory consolidation
-    }
+    consolidateAgentMemoryEntry({
+      stateStore: this.deps.stateStore,
+      memoryNamespace: params.memoryNamespace,
+      source: params.source ?? 'chat',
+      runId: params.taskRunId ?? null,
+      prompt: params.prompt,
+      replySummary: params.replySummary,
+      result: params.result ?? null,
+      tenantId: params.tenantId ?? null,
+    });
   }
 
   private resolveMemberTarget(member: AgentTeamMember): {
@@ -242,6 +238,8 @@ export class AgentTeamService {
       workspace?: string;
       targetNode?: string | null;
       tenantId?: string | null;
+      workflowNestingDepth?: number;
+      workflowCallStack?: readonly string[];
     },
   ): Promise<TeamExecutionOutcome> {
     const teamStart = Date.now();
@@ -276,6 +274,8 @@ export class AgentTeamService {
           traceId: options.traceId,
           tenantId: options.tenantId,
           allowRuntimeDelegation: allowDelegation,
+          workflowNestingDepth: options.workflowNestingDepth,
+          workflowCallStack: options.workflowCallStack,
         });
         const memberSummary = extractSummaryFromTask(task);
         if (task.status === 'succeeded' && target.memoryNamespace) {
@@ -474,11 +474,15 @@ export class AgentTeamService {
       workspace?: string;
       targetNode?: string | null;
       tenantId?: string;
+      modeOverride?: TeamCoordinationMode;
+      workflowNestingDepth?: number;
+      workflowCallStack?: readonly string[];
     },
   ): Promise<AgentTeamRunRecord> {
     const team = this.deps.stateStore.getTeam(teamId, input.tenantId);
     if (!team) throw new Error(`Team '${teamId}' not found`);
     if (!input.prompt.trim()) throw new Error('Task prompt is required');
+    const effectiveTeam = input.modeOverride ? { ...team, coordinationMode: input.modeOverride } : team;
 
     const runRec = this.deps.stateStore.createTeamRun({
       mode: 'single_team',
@@ -488,11 +492,13 @@ export class AgentTeamService {
       tenantId: input.tenantId ?? null,
     });
 
-    const outcome = await this.executeSingleTeam(team, input.prompt, {
+    const outcome = await this.executeSingleTeam(effectiveTeam, input.prompt, {
       traceId: `tr_team_${randomUUID().slice(0, 12)}`,
       workspace: input.workspace,
       targetNode: input.targetNode,
       tenantId: input.tenantId ?? null,
+      workflowNestingDepth: input.workflowNestingDepth,
+      workflowCallStack: input.workflowCallStack,
     });
 
     return this.deps.stateStore.updateTeamRun(
@@ -734,9 +740,8 @@ export class AgentTeamService {
   }
 
   private buildConversationContext(threadId: string, tenantId?: string): string {
-    const history = this.deps.stateStore.listChatMessages(threadId, { tenantId, limit: 20 });
-    if (history.length === 0) return '';
-    const recent = history.slice(-6);
+    const recent = this.deps.stateStore.listRecentChatMessages(threadId, { tenantId, limit: 6 });
+    if (recent.length === 0) return '';
     const lines = ['## Recent Conversation Context'];
     for (const msg of recent) {
       const who = msg.senderLabel || msg.senderRole;
@@ -815,7 +820,7 @@ export class AgentTeamService {
         tenantId: input.tenantId ?? null,
         allowRuntimeDelegation: input.allowRuntimeDelegation === true,
       });
-      const replyText = extractSummaryFromTask(task);
+      let replyText = extractSummaryFromTask(task);
       if (task.status === 'succeeded' && resolved.memoryNamespace) {
         this.consolidateAgentMemory({
           memoryNamespace: resolved.memoryNamespace,
@@ -826,6 +831,96 @@ export class AgentTeamService {
           tenantId: input.tenantId ?? null,
         });
       }
+
+      // P40.2: Collect workflows invoked via local `invoke_workflow` tool OR execute
+      // Hub-validated `invoke_workflow_request` returned from a remote federated worker.
+      const linkedWorkflows: Array<{
+        runId: string;
+        workflowId: string;
+        status: string;
+        awaitingApprovalStage?: string | null;
+        approvalContext?: Record<string, unknown> | null;
+        summary?: string | null;
+      }> = [];
+      const seenWfRunIds = new Set<string>();
+      if (this.deps.getWorkflowRunSummaryForAgent && task.run_id) {
+        try {
+          const evs = this.deps.stateStore.getEvents(task.run_id, 200);
+          for (const ev of evs) {
+            if (ev.eventType !== 'workflow_invoked') continue;
+            const wfRunId = typeof ev.payload['workflowRunId'] === 'string' ? ev.payload['workflowRunId'] : '';
+            if (!wfRunId || seenWfRunIds.has(wfRunId)) continue;
+            seenWfRunIds.add(wfRunId);
+            const live = await this.deps.getWorkflowRunSummaryForAgent({
+              runId: wfRunId,
+              tenantId: input.tenantId,
+            });
+            if (live.ok && live.run_id) {
+              linkedWorkflows.push({
+                runId: live.run_id,
+                workflowId: live.workflow_id ?? String(ev.payload['workflowId'] ?? ''),
+                status: live.status ?? String(ev.payload['status'] ?? 'running'),
+                awaitingApprovalStage: live.awaiting_approval_stage ?? null,
+                approvalContext: live.approval_context ?? null,
+              });
+            }
+          }
+        } catch {
+          // Best-effort linked workflow lookup
+        }
+      }
+      if (
+        task.status === 'succeeded' &&
+        resolved.agentId &&
+        resolved.allowedWorkflows &&
+        resolved.allowedWorkflows.length > 0 &&
+        this.deps.invokeWorkflowForAgent &&
+        task.result &&
+        typeof task.result === 'object'
+      ) {
+        const rawReq = (task.result as Record<string, unknown>)['invoke_workflow_request'];
+        if (rawReq && typeof rawReq === 'object' && !Array.isArray(rawReq)) {
+          const reqObj = rawReq as Record<string, unknown>;
+          const wfId = typeof reqObj['workflow_id'] === 'string' ? reqObj['workflow_id'].trim() : '';
+          if (wfId) {
+            const wfInputs =
+              reqObj['inputs'] && typeof reqObj['inputs'] === 'object' && !Array.isArray(reqObj['inputs'])
+                ? (reqObj['inputs'] as Record<string, unknown>)
+                : {};
+            const waitSec = typeof reqObj['wait_seconds'] === 'number' ? reqObj['wait_seconds'] : 25;
+            const invRes = await this.deps.invokeWorkflowForAgent({
+              agentId: resolved.agentId,
+              workflowId: wfId,
+              inputs: wfInputs,
+              waitSeconds: waitSec,
+              auditContext: {
+                initiator: 'web_api',
+                initiatorId: 'dashboard-command-center',
+                parentRunId: task.run_id,
+                tenantId: input.tenantId ?? null,
+                ...(input.tenantId ? {} : { platformOperator: true }),
+              },
+            });
+            if (invRes.ok && invRes.run_id && !seenWfRunIds.has(invRes.run_id)) {
+              seenWfRunIds.add(invRes.run_id);
+              linkedWorkflows.push({
+                runId: invRes.run_id,
+                workflowId: invRes.workflow_id ?? wfId,
+                status: invRes.status ?? 'running',
+                awaitingApprovalStage: invRes.awaiting_approval_stage ?? null,
+                approvalContext: invRes.approval_context ?? null,
+                summary: invRes.summary ?? null,
+              });
+              if (invRes.status === 'awaiting_approval') {
+                replyText += `\n\n⏸ Workflow \`${invRes.workflow_id ?? wfId}\` (\`${invRes.run_id}\`) is awaiting approval at stage \`${invRes.awaiting_approval_stage ?? 'approval'}\`.`;
+              } else {
+                replyText += `\n\n▶ Workflow \`${invRes.workflow_id ?? wfId}\` (\`${invRes.run_id}\`) status: \`${invRes.status}\`.`;
+              }
+            }
+          }
+        }
+      }
+
       const assistantMessage = this.deps.stateStore.appendChatMessage({
         threadId,
         targetKind: 'agent',
@@ -837,6 +932,7 @@ export class AgentTeamService {
           taskRunId: task.run_id,
           status: task.status,
           result: task.result ?? null,
+          ...(linkedWorkflows.length > 0 ? { linkedWorkflows } : {}),
         },
         tenantId: input.tenantId ?? null,
       });

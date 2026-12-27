@@ -492,6 +492,72 @@ export function renderCommandCenterClientScript(): string {
           if (!isUser && meta.taskRunId) {
             bubble.appendChild(kdkEl('div', { class: 'run-id', style: 'margin-top:6px;' }, 'Task: ' + meta.taskRunId + ' · ' + (meta.status || '')));
           }
+          if (!isUser && Array.isArray(meta.linkedWorkflows) && meta.linkedWorkflows.length > 0) {
+            for (const lwf of meta.linkedWorkflows) {
+              const wfCard = kdkEl('div', {
+                style: 'margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-soft);',
+              });
+              const statusText = String(lwf.status || 'running');
+              const isAwaiting = statusText === 'awaiting_approval' && lwf.awaitingApprovalStage;
+              wfCard.appendChild(kdkEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' },
+                kdkEl('div', { style: 'font-weight:600;font-size:12px;' },
+                  '🔀 ' + (lwf.workflowId || 'workflow') + ' · ' + (lwf.runId || '')),
+                kdkEl('span', { class: isAwaiting ? 'badge warn' : statusText === 'succeeded' ? 'badge ok' : 'badge' }, statusText),
+              ));
+              if (lwf.summary) {
+                wfCard.appendChild(kdkEl('div', { class: 'muted', style: 'font-size:12px;margin-top:4px;white-space:pre-wrap;' }, String(lwf.summary).slice(0, 360)));
+              }
+              if (isAwaiting) {
+                const apprSummary = (lwf.approvalContext && (lwf.approvalContext.summary || lwf.approvalContext.prompt)) || '';
+                if (apprSummary) {
+                  wfCard.appendChild(kdkEl('div', { style: 'font-size:12px;margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--surface);border:1px solid var(--border);white-space:pre-wrap;' },
+                    String(apprSummary).slice(0, 500)));
+                }
+                const actRow = kdkEl('div', { style: 'display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;' });
+                const runAction = async (decision) => {
+                  try {
+                    await kdkFetch('/api/workflow-runs/' + encodeURIComponent(lwf.runId) + '/stages/' + encodeURIComponent(lwf.awaitingApprovalStage) + '/approve', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ status: decision, approver_id: 'command-center-operator', note: decision === 'approved' ? 'Approved inline from Command Center' : 'Rejected inline from Command Center' }),
+                    });
+                    lwf.status = decision === 'approved' ? 'running' : 'cancelled';
+                    cmdState.banner = { kind: 'ok', text: (zh ? '已提交审批决定：' : 'Submitted approval decision: ') + decision + ' (' + lwf.runId + ')' };
+                    renderCommandCenterView();
+                  } catch (err) {
+                    cmdState.banner = { kind: 'err', text: String(err.message || err) };
+                    renderCommandCenterView();
+                  }
+                };
+                actRow.appendChild(kdkEl('button', { type: 'button', class: 'primary', onclick: () => runAction('approved') }, zh ? '✅ 通过审批' : '✅ Approve'));
+                actRow.appendChild(kdkEl('button', { type: 'button', class: 'danger', onclick: () => runAction('rejected') }, zh ? '❌ 驳回' : '❌ Reject'));
+                wfCard.appendChild(actRow);
+              }
+              const refreshRow = kdkEl('div', { style: 'margin-top:6px;' },
+                kdkEl('button', {
+                  type: 'button',
+                  style: 'font-size:11px;padding:3px 8px;',
+                  onclick: async () => {
+                    try {
+                      const r = await kdkFetch('/api/workflow-runs/' + encodeURIComponent(lwf.runId));
+                      const live = r.run || r;
+                      if (live && live.status) {
+                        lwf.status = live.status;
+                        const aw = Object.values(live.stages || {}).find((s) => s && s.status === 'awaiting_approval');
+                        lwf.awaitingApprovalStage = aw ? aw.nodeId : null;
+                        renderCommandCenterView();
+                      }
+                    } catch (err) {
+                      cmdState.banner = { kind: 'err', text: String(err.message || err) };
+                      renderCommandCenterView();
+                    }
+                  },
+                }, zh ? '↻ 刷新工作流状态' : '↻ Refresh Workflow'),
+              );
+              wfCard.appendChild(refreshRow);
+              bubble.appendChild(wfCard);
+            }
+          }
           if (!isUser && meta.teamOutcome && Array.isArray(meta.teamOutcome.memberResults)) {
             const det = kdkEl('details', { style: 'margin-top:8px;font-size:12px;' },
               kdkEl('summary', { style: 'cursor:pointer;color:var(--muted);' },

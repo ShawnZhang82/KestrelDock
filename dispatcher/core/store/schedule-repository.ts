@@ -792,31 +792,33 @@ export class ScheduleRepository {
     }
     const summary = input.summary ? redactSensitiveText(input.summary).slice(0, 500) : null;
     const now = new Date().toISOString();
+    const tenantIdVal = input.tenantId?.trim() || null;
+    const tenantScope = tenantIdVal ?? '';
 
     this.pruneExpiredAgentMemory(now);
 
-    // Check namespace entry count cap for new keys.
+    // Check tenant-scoped namespace entry count cap for new keys.
     const existing = this.db
-      .prepare('SELECT 1 FROM agent_memory_entries WHERE namespace = ? AND entry_key = ?')
-      .get(namespace, entryKey);
+      .prepare('SELECT 1 FROM agent_memory_entries WHERE tenant_scope = ? AND namespace = ? AND entry_key = ?')
+      .get(tenantScope, namespace, entryKey);
     if (!existing) {
       const countRow = this.db
-        .prepare('SELECT COUNT(*) AS cnt FROM agent_memory_entries WHERE namespace = ?')
-        .get(namespace) as { cnt?: number } | undefined;
+        .prepare('SELECT COUNT(*) AS cnt FROM agent_memory_entries WHERE tenant_scope = ? AND namespace = ?')
+        .get(tenantScope, namespace) as { cnt?: number } | undefined;
       const count = Number(countRow?.cnt ?? 0);
       if (count >= MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE) {
-        // Evict oldest episodic entries first to stay bounded.
+        // Evict oldest episodic entries strictly within the caller's tenant_scope.
         const evicted = this.db
           .prepare(
             `DELETE FROM agent_memory_entries
-             WHERE namespace = ? AND entry_key IN (
+             WHERE tenant_scope = ? AND namespace = ? AND entry_key IN (
                SELECT entry_key FROM agent_memory_entries
-               WHERE namespace = ? AND kind = 'episodic'
+               WHERE tenant_scope = ? AND namespace = ? AND kind = 'episodic'
                ORDER BY updated_at ASC
                LIMIT ?
              )`,
           )
-          .run(namespace, namespace, count - MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE + 1);
+          .run(tenantScope, namespace, tenantScope, namespace, count - MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE + 1);
         if (Number(evicted.changes ?? 0) === 0) {
           throw new Error(
             `Agent memory namespace '${namespace}' reached cap (${MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE} entries)`,
@@ -828,28 +830,34 @@ export class ScheduleRepository {
     this.db
       .prepare(
         `INSERT INTO agent_memory_entries (
-          namespace, entry_key, kind, value_json, summary, tenant_id, updated_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(namespace, entry_key) DO UPDATE SET
+          tenant_scope, namespace, entry_key, kind, value_json, summary, tenant_id, updated_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_scope, namespace, entry_key) DO UPDATE SET
           kind = excluded.kind,
           value_json = excluded.value_json,
           summary = excluded.summary,
-          tenant_id = COALESCE(excluded.tenant_id, agent_memory_entries.tenant_id),
           updated_at = excluded.updated_at,
           expires_at = excluded.expires_at`,
       )
       .run(
+        tenantScope,
         namespace,
         entryKey,
         kind,
         valueJson,
         summary,
-        input.tenantId?.trim() || null,
+        tenantIdVal,
         now,
         input.expiresAt ?? null,
       );
 
-    return this.getAgentMemoryEntry(namespace, entryKey, input.tenantId ?? undefined)!;
+    const savedRow = this.db
+      .prepare(
+        `SELECT * FROM agent_memory_entries
+         WHERE tenant_scope = ? AND namespace = ? AND entry_key = ?`,
+      )
+      .get(tenantScope, namespace, entryKey) as Record<string, unknown> | undefined;
+    return savedRow ? this.mapMemoryRow(savedRow) : this.getAgentMemoryEntry(namespace, entryKey, tenantIdVal ?? undefined)!;
   }
 
   public getAgentMemoryEntry(
@@ -863,15 +871,17 @@ export class ScheduleRepository {
         ? (this.db
             .prepare(
               `SELECT * FROM agent_memory_entries
-               WHERE namespace = ? AND entry_key = ? AND tenant_id = ?
+               WHERE tenant_scope = ? AND namespace = ? AND entry_key = ?
                  AND (expires_at IS NULL OR expires_at > ?)`,
             )
-            .get(namespace, entryKey, tenantId, now) as Record<string, unknown> | undefined)
+            .get(tenantId, namespace, entryKey, now) as Record<string, unknown> | undefined)
         : (this.db
             .prepare(
               `SELECT * FROM agent_memory_entries
                WHERE namespace = ? AND entry_key = ?
-                 AND (expires_at IS NULL OR expires_at > ?)`,
+                 AND (expires_at IS NULL OR expires_at > ?)
+               ORDER BY (tenant_scope = '') DESC, updated_at DESC
+               LIMIT 1`,
             )
             .get(namespace, entryKey, now) as Record<string, unknown> | undefined);
     return row ? this.mapMemoryRow(row) : null;
@@ -889,7 +899,7 @@ export class ScheduleRepository {
       params.push(options.kind);
     }
     if (options.tenantId !== undefined) {
-      conditions.push('tenant_id = ?');
+      conditions.push('tenant_scope = ?');
       params.push(options.tenantId);
     }
     const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 100)));
@@ -943,9 +953,9 @@ export class ScheduleRepository {
       tenantId !== undefined
         ? this.db
             .prepare(
-              'DELETE FROM agent_memory_entries WHERE namespace = ? AND entry_key = ? AND tenant_id = ?',
+              'DELETE FROM agent_memory_entries WHERE tenant_scope = ? AND namespace = ? AND entry_key = ?',
             )
-            .run(namespace, entryKey, tenantId)
+            .run(tenantId, namespace, entryKey)
         : this.db
             .prepare('DELETE FROM agent_memory_entries WHERE namespace = ? AND entry_key = ?')
             .run(namespace, entryKey);
@@ -956,8 +966,8 @@ export class ScheduleRepository {
     const res =
       tenantId !== undefined
         ? this.db
-            .prepare('DELETE FROM agent_memory_entries WHERE namespace = ? AND tenant_id = ?')
-            .run(namespace, tenantId)
+            .prepare('DELETE FROM agent_memory_entries WHERE tenant_scope = ? AND namespace = ?')
+            .run(tenantId, namespace)
         : this.db.prepare('DELETE FROM agent_memory_entries WHERE namespace = ?').run(namespace);
     return Number(res.changes ?? 0);
   }
@@ -967,5 +977,47 @@ export class ScheduleRepository {
       .prepare('DELETE FROM agent_memory_entries WHERE expires_at IS NOT NULL AND expires_at <= ?')
       .run(nowIso);
     return Number(res.changes ?? 0);
+  }
+
+  /**
+   * BUG-018: Bound `agent_schedule_runs` table growth by pruning entries older than
+   * `maxAgeDays` (default 30) and capping retained runs per schedule (`maxPerSchedule`, default 200).
+   */
+  public pruneOldScheduleRuns(options: {
+    nowMs?: number;
+    maxAgeDays?: number;
+    maxPerSchedule?: number;
+  } = {}): number {
+    const nowMs = options.nowMs ?? Date.now();
+    const maxAgeDays = Math.max(1, Math.round(options.maxAgeDays ?? 30));
+    const maxPerSchedule = Math.max(10, Math.round(options.maxPerSchedule ?? 200));
+    const cutoffIso = new Date(nowMs - maxAgeDays * 86_400_000).toISOString();
+    let deleted = Number(
+      this.db
+        .prepare('DELETE FROM agent_schedule_runs WHERE started_at < ?')
+        .run(cutoffIso).changes ?? 0,
+    );
+    const overCap = this.db
+      .prepare(
+        `SELECT schedule_id FROM agent_schedule_runs
+         GROUP BY schedule_id
+         HAVING COUNT(*) > ?`,
+      )
+      .all(maxPerSchedule) as Array<{ schedule_id: string }>;
+    for (const row of overCap) {
+      const res = this.db
+        .prepare(
+          `DELETE FROM agent_schedule_runs
+           WHERE schedule_id = ? AND id NOT IN (
+             SELECT id FROM agent_schedule_runs
+             WHERE schedule_id = ?
+             ORDER BY started_at DESC, id DESC
+             LIMIT ?
+           )`,
+        )
+        .run(row.schedule_id, row.schedule_id, maxPerSchedule);
+      deleted += Number(res.changes ?? 0);
+    }
+    return deleted;
   }
 }

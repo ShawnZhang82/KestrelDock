@@ -33,11 +33,19 @@ export type WorkflowNodeKindRecord =
   | 'agent'
   | 'worker_tool'
   | 'compete'
+  | 'team'
   | 'condition'
   | 'quality_gate'
   | 'approval'
   | 'artifact'
   | 'subworkflow';
+
+export interface WorkflowTeamStageConfigRecord {
+  teamId: string;
+  modeOverride?: 'collaborative' | 'pipeline' | 'debate' | 'supervisor';
+  targetNode?: string;
+  maxDurationSeconds?: number;
+}
 
 export type WorkflowCompeteStrategyRecord = 'first_verified' | 'judge_best' | 'synthesize';
 
@@ -155,6 +163,8 @@ export interface WorkflowNodeDefinitionRecord {
   toolArgs?: Record<string, unknown>;
   /** P36.2: Multi-agent Best-of-N competition / tournament configuration (kind === 'compete'). */
   competeConfig?: WorkflowCompeteConfigRecord;
+  /** P40.3: Multi-agent Workgroup (Team) stage configuration (kind === 'team'). */
+  teamConfig?: WorkflowTeamStageConfigRecord;
   /** P37.1: Optional Shared Blackboard key/prefix write allowlist for this stage. */
   blackboardWriteNamespaces?: string[];
   conditionExpression?: string;

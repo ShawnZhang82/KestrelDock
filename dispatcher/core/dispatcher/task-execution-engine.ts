@@ -4,6 +4,7 @@ import path from 'node:path';
 import { GenericAgentAdapter } from '../../adapters/generic-agent.js';
 import { PiWorkerAdapter } from '../../adapters/pi-worker.js';
 import { runDeterministicTool } from '../../adapters/tool-worker.js';
+import { buildRemoteBlackboardContextText } from '../agent-memory-consolidator.js';
 import {
   buildAgentProfileOverlayText,
   narrowRoleMcpTools,
@@ -333,6 +334,19 @@ function normalizeTaskAuditContext(
     parentRunId: safeAuditValue(input?.parentRunId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     workflowId: safeAuditValue(input?.workflowId, 128, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
     workflowNodeId: safeAuditValue(input?.workflowNodeId, 48, /^[a-z][a-z0-9_-]{0,47}$/),
+    ...(typeof input?.workflowNestingDepth === 'number' &&
+    Number.isSafeInteger(input.workflowNestingDepth) &&
+    input.workflowNestingDepth >= 0 &&
+    input.workflowNestingDepth <= 8
+      ? { workflowNestingDepth: input.workflowNestingDepth }
+      : {}),
+    ...(Array.isArray(input?.workflowCallStack)
+      ? {
+          workflowCallStack: input.workflowCallStack
+            .filter((w): w is string => typeof w === 'string' && /^[a-z0-9][a-z0-9._-]{1,63}$/.test(w))
+            .slice(0, 8),
+        }
+      : {}),
     agentId: safeAuditValue(input?.agentId, 128, /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/),
   };
 }
@@ -473,6 +487,40 @@ export interface TaskExecutionEngineDeps {
   isClosed: () => boolean;
   assembleTaskContext: ExecutionFabricService['assembleTaskContext'];
   delegateChildTask?: ExecutionFabricService['delegateChildTask'];
+  invokeWorkflowForAgent?: (params: {
+    agentId: string;
+    workflowId: string;
+    inputs?: Record<string, unknown>;
+    waitSeconds?: number;
+    auditContext?: Partial<TaskAuditContext>;
+  }) => Promise<{
+    ok: boolean;
+    decision: 'approved' | 'denied';
+    run_id?: string;
+    workflow_id?: string;
+    status?: string;
+    awaiting_approval_stage?: string | null;
+    approval_context?: Record<string, unknown> | null;
+    outputs?: Record<string, unknown> | null;
+    summary?: string | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }>;
+  getWorkflowRunSummaryForAgent?: (params: {
+    runId: string;
+    tenantId?: string;
+  }) => Promise<{
+    ok: boolean;
+    run_id?: string;
+    workflow_id?: string;
+    status?: string;
+    stages?: Record<string, { status: string; summary?: string | null }>;
+    awaiting_approval_stage?: string | null;
+    approval_context?: Record<string, unknown> | null;
+    outputs?: Record<string, unknown> | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }>;
   planAgentRoute: AgentOperationsService['planAgentRoute'];
   queryNodeCapabilitySnapshot: ObservabilityService['queryNodeCapabilitySnapshot'];
 }
@@ -500,6 +548,8 @@ export class TaskExecutionEngine {
   private readonly isClosed: () => boolean;
   private readonly assembleTaskContextFn: TaskExecutionEngineDeps['assembleTaskContext'];
   private readonly delegateChildTaskFn?: TaskExecutionEngineDeps['delegateChildTask'];
+  private readonly invokeWorkflowForAgentFn?: TaskExecutionEngineDeps['invokeWorkflowForAgent'];
+  private readonly getWorkflowRunSummaryForAgentFn?: TaskExecutionEngineDeps['getWorkflowRunSummaryForAgent'];
   private readonly planAgentRouteFn: TaskExecutionEngineDeps['planAgentRoute'];
   private readonly queryNodeCapabilitySnapshotFn: TaskExecutionEngineDeps['queryNodeCapabilitySnapshot'];
 
@@ -526,6 +576,8 @@ export class TaskExecutionEngine {
     this.isClosed = deps.isClosed;
     this.assembleTaskContextFn = deps.assembleTaskContext;
     this.delegateChildTaskFn = deps.delegateChildTask;
+    this.invokeWorkflowForAgentFn = deps.invokeWorkflowForAgent;
+    this.getWorkflowRunSummaryForAgentFn = deps.getWorkflowRunSummaryForAgent;
     this.planAgentRouteFn = deps.planAgentRoute;
     this.queryNodeCapabilitySnapshotFn = deps.queryNodeCapabilitySnapshot;
   }
@@ -763,48 +815,78 @@ export class TaskExecutionEngine {
     delete remotePayload['agent_version'];
     delete remotePayload['agent_requirements'];
 
-    // P39: Propagate Hub-side Agent Soul overlay, persistent memory, and extra shared skills
-    // to remote federated worker nodes in a bounded, tighten-only context block inside `task`.
+    // P39 + P40.1: Propagate Hub-side Agent Soul overlay, persistent memory, extra shared skills,
+    // and read-only Shared Workflow Blackboard snapshot to remote federated worker nodes in a
+    // bounded, tighten-only context block inside `task`.
     // The remote worker still enforces its own canonical Role tools, sandbox, and data_policy.
-    if (selectedAgent && typeof remotePayload['task'] === 'string' && remotePayload['task'].trim()) {
+    if (typeof remotePayload['task'] === 'string' && remotePayload['task'].trim()) {
       const overlaySections: string[] = [];
-      const memEntries = selectedAgent.memory_namespace
-        ? this.stateStore.listAgentMemoryEntries(selectedAgent.memory_namespace, {
-            tenantId: auditContext?.tenantId ?? undefined,
-            limit: 12,
-          })
-        : [];
-      const profileBlock = buildAgentProfileOverlayText(selectedAgent, memEntries);
-      if (profileBlock) {
-        overlaySections.push(profileBlock);
-      }
-      if (role && selectedAgent.skills && selectedAgent.skills.length > 0) {
-        try {
-          const baseSkillCount = role.skillContents.length;
-          const mergedSkills = this.getRegistry().resolveSkillsForRole(role, selectedAgent.skills);
-          const extraSkills = mergedSkills.slice(baseSkillCount);
-          if (extraSkills.length > 0) {
-            const skillLines: string[] = ['### Agent-Scoped Shared Skills'];
-            let budget = 0;
-            for (const sk of extraSkills) {
-              const header = `#### Skill: ${sk.name ?? sk.id ?? 'skill'}`;
-              const chunk = `${header}\n${sk.content.trim()}`;
-              if (budget + chunk.length > 6000) {
-                const remaining = Math.max(0, 6000 - budget);
-                if (remaining > 120) {
-                  skillLines.push(`${chunk.slice(0, remaining)}\n...(truncated)`);
+      if (selectedAgent) {
+        const memEntries = selectedAgent.memory_namespace
+          ? this.stateStore.listAgentMemoryEntries(selectedAgent.memory_namespace, {
+              tenantId: auditContext?.tenantId ?? undefined,
+              limit: 12,
+            })
+          : [];
+        const profileBlock = buildAgentProfileOverlayText(selectedAgent, memEntries);
+        if (profileBlock) {
+          overlaySections.push(profileBlock);
+        }
+        if (role && selectedAgent.skills && selectedAgent.skills.length > 0) {
+          try {
+            const baseSkillCount = role.skillContents.length;
+            const mergedSkills = this.getRegistry().resolveSkillsForRole(role, selectedAgent.skills);
+            const extraSkills = mergedSkills.slice(baseSkillCount);
+            if (extraSkills.length > 0) {
+              const skillLines: string[] = ['### Agent-Scoped Shared Skills'];
+              let budget = 0;
+              for (const sk of extraSkills) {
+                const header = `#### Skill: ${sk.name ?? sk.id ?? 'skill'}`;
+                const chunk = `${header}\n${sk.content.trim()}`;
+                if (budget + chunk.length > 6000) {
+                  const remaining = Math.max(0, 6000 - budget);
+                  if (remaining > 120) {
+                    skillLines.push(`${chunk.slice(0, remaining)}\n...(truncated)`);
+                  }
+                  break;
                 }
-                break;
+                skillLines.push(chunk);
+                budget += chunk.length;
               }
-              skillLines.push(chunk);
-              budget += chunk.length;
+              if (skillLines.length > 1) {
+                overlaySections.push(skillLines.join('\n\n'));
+              }
             }
-            if (skillLines.length > 1) {
-              overlaySections.push(skillLines.join('\n\n'));
-            }
+          } catch {
+            // Best-effort: skill compatibility is already enforced fail-closed at Agent registration.
+          }
+        }
+        if (selectedAgent.allowed_workflows && selectedAgent.allowed_workflows.length > 0) {
+          overlaySections.push(
+            [
+              '### Allowlisted Workflow Triggers (Hub-Enforced)',
+              `- Authorized published workflows: ${selectedAgent.allowed_workflows.join(', ')}`,
+              '- If the user asks to launch one of these workflows and no local `invoke_workflow` tool is mounted on this worker, include `"invoke_workflow_request": { "workflow_id": "<id>", "inputs": { ... }, "wait_seconds": 25 }` in your structured JSON output; Hub will validate the allowlist, start the workflow, and surface any approval gate directly to the operator.',
+            ].join('\n'),
+          );
+        }
+      }
+      const remoteBbRunId = dispatchOpts?.blackboardContext?.workflowRunId?.trim();
+      if (remoteBbRunId) {
+        try {
+          const wfRun = this.stateStore.getWorkflowRun(remoteBbRunId);
+          const tenantFilter = auditContext?.tenantId ?? undefined;
+          const visibleRun =
+            wfRun && (tenantFilter === undefined || wfRun.tenantId === tenantFilter) ? wfRun : null;
+          const bbText = buildRemoteBlackboardContextText(
+            visibleRun?.blackboard ?? null,
+            dispatchOpts?.blackboardContext?.writeNamespaces,
+          );
+          if (bbText) {
+            overlaySections.push(bbText);
           }
         } catch {
-          // Best-effort: skill compatibility is already enforced fail-closed at Agent registration.
+          // Best-effort snapshot injection
         }
       }
       if (overlaySections.length > 0) {
@@ -2361,6 +2443,48 @@ export class TaskExecutionEngine {
           }
         : undefined;
 
+      // P40.2: Wire fail-closed allowlisted workflow invocation hook only when Agent declares allowed_workflows
+      const allowedWorkflowsForExec = execAgent?.allowed_workflows ?? [];
+      const workflowInvocationHook =
+        execAgent &&
+        allowedWorkflowsForExec.length > 0 &&
+        this.invokeWorkflowForAgentFn &&
+        this.getWorkflowRunSummaryForAgentFn
+          ? {
+              allowedWorkflows: [...allowedWorkflowsForExec],
+              invokeWorkflow: async (input: {
+                workflowId: string;
+                inputs?: Record<string, unknown>;
+                waitSeconds?: number;
+              }) => {
+                const res = await this.invokeWorkflowForAgentFn!({
+                  agentId: execAgent.id,
+                  workflowId: input.workflowId,
+                  inputs: input.inputs,
+                  waitSeconds: input.waitSeconds,
+                  auditContext: {
+                    ...(taskRecordForSession?.auditContext ?? {}),
+                    parentRunId: runId,
+                  },
+                });
+                if (res.ok && res.run_id) {
+                  this.stateStore.appendEvent(runId, 'workflow_invoked', {
+                    workflowRunId: res.run_id,
+                    workflowId: res.workflow_id ?? input.workflowId,
+                    status: res.status ?? 'running',
+                    awaitingApprovalStage: res.awaiting_approval_stage ?? null,
+                  });
+                }
+                return res;
+              },
+              getWorkflowRun: async (targetWfRunId: string) =>
+                this.getWorkflowRunSummaryForAgentFn!({
+                  runId: targetWfRunId,
+                  tenantId: tenantIdForHooks,
+                }),
+            }
+          : undefined;
+
       const execCtx: WorkerExecutionContext = {
         runId,
         role: effectiveExecRole,
@@ -2387,6 +2511,7 @@ export class TaskExecutionEngine {
         ...(resolvedWorker ? { resolvedWorker } : {}),
         ...(blackboardHook ? { blackboard: blackboardHook } : {}),
         ...(delegationHook ? { delegation: delegationHook } : {}),
+        ...(workflowInvocationHook ? { workflowInvocation: workflowInvocationHook } : {}),
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {

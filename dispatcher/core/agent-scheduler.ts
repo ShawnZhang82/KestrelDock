@@ -207,6 +207,7 @@ export class AgentScheduleService {
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
   private stopped = false;
+  private lastMaintenanceAtMs = 0;
   private readonly inFlightBySchedule = new Map<
     string,
     { runSeqId: string; targetKind: ScheduleTargetKind; dispatchedRunId?: string }
@@ -598,6 +599,7 @@ export class AgentScheduleService {
     const res = await this.deps.dispatchTask(
       {
         role: 'general/tool_runner',
+        target_node: 'local',
         task: `Preflight check for schedule '${schedule.name}' (${toolName})`,
         wait_seconds: 25,
         inputs: {
@@ -670,6 +672,18 @@ export class AgentScheduleService {
     this.ticking = true;
     const results: AgentScheduleRunRecord[] = [];
     try {
+      // BUG-018: Hourly best-effort maintenance to prune expired memories and aged schedule/team run logs
+      const nowMs = now.getTime();
+      if (nowMs - this.lastMaintenanceAtMs >= 3_600_000) {
+        this.lastMaintenanceAtMs = nowMs;
+        try {
+          this.deps.stateStore.pruneExpiredAgentMemory(now.toISOString());
+          this.deps.stateStore.pruneOldScheduleRuns({ nowMs });
+          this.deps.stateStore.pruneOldTeamRuns({ nowMs });
+        } catch {
+          // Maintenance must never interrupt scheduling ticks
+        }
+      }
       const due = this.deps.stateStore.listDueSchedules(now.toISOString(), 50);
       for (const schedule of due) {
         if (this.stopped) break;

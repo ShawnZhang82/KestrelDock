@@ -423,6 +423,8 @@ export class KestrelDockDispatcher {
         isClosed: () => this.closed,
         assembleTaskContext: (...args) => this.assembleTaskContext(...args),
         delegateChildTask: (...args) => this.getExecutionFabricService().delegateChildTask(...args),
+        invokeWorkflowForAgent: (params) => this.invokeWorkflowForAgent(params),
+        getWorkflowRunSummaryForAgent: (params) => this.getWorkflowRunSummaryForAgent(params),
         planAgentRoute: (...args) => this.planAgentRoute(...args),
         queryNodeCapabilitySnapshot: (...args) => this.queryNodeCapabilitySnapshot(...args),
       });
@@ -621,6 +623,7 @@ export class KestrelDockDispatcher {
       dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
       getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
       cancelTask: (runId) => this.cancelTask(runId),
+      runTeamTask: (teamId, opts) => this.agentTeams.runTeamTask(teamId, opts),
       defaultWorkspace: () =>
         this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
         ?? this.config.security.allowedWorkspaces[0]
@@ -664,10 +667,15 @@ export class KestrelDockDispatcher {
             roleId: entry.role,
             agentId: entry.id,
             ...(entry.memory_namespace ? { memoryNamespace: entry.memory_namespace } : {}),
+            ...(entry.allowed_workflows && entry.allowed_workflows.length > 0
+              ? { allowedWorkflows: [...entry.allowed_workflows] }
+              : {}),
           };
         }
         return { roleId: targetId };
       },
+      invokeWorkflowForAgent: (params) => this.invokeWorkflowForAgent(params),
+      getWorkflowRunSummaryForAgent: (params) => this.getWorkflowRunSummaryForAgent(params),
       defaultWorkspace: () =>
         this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
         ?? this.config.security.allowedWorkspaces[0]
@@ -1112,10 +1120,12 @@ export class KestrelDockDispatcher {
     options: {
       initiator?: import('./types.js').TaskInitiator;
       initiatorId?: string;
-      tenantId?: string;
+      tenantId?: string | null;
+      platformOperator?: boolean;
     } = {},
   ) {
-    const session = this.stateStore.getSession(sessionId, options.tenantId);
+    const tenantFilter = options.tenantId ?? undefined;
+    const session = this.stateStore.getSession(sessionId, tenantFilter);
     if (!session) {
       throw new PolicyViolationError('session_not_found', `Session not found: ${sessionId}`);
     }
@@ -1142,13 +1152,14 @@ export class KestrelDockDispatcher {
       auditContext: {
         initiator: options.initiator ?? 'web_api',
         initiatorId: options.initiatorId ?? 'local-dashboard',
-        ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+        tenantId: options.tenantId ?? null,
+        ...(options.tenantId ? {} : { platformOperator: options.platformOperator ?? true }),
       },
     });
     if (view?.run_id) {
       this.stateStore.attachTaskToSession(view.run_id, sessionId);
     }
-    return { session: this.stateStore.getSession(sessionId, options.tenantId), task: view };
+    return { session: this.stateStore.getSession(sessionId, tenantFilter), task: view };
   }
 
   public async promoteSessionToProject(
@@ -1392,6 +1403,179 @@ export class KestrelDockDispatcher {
 
   public clearAgentMemoryNamespace(namespace: string, tenantId?: string) {
     return this.stateStore.clearAgentMemoryNamespace(namespace, tenantId);
+  }
+
+  /**
+   * P40.2 — Fail-closed Agent -> Workflow invocation gate shared by local `invoke_workflow`
+   * tool calls and Hub-validated federated remote `invoke_workflow_request` handoffs.
+   */
+  public async invokeWorkflowForAgent(params: {
+    agentId: string;
+    workflowId: string;
+    inputs?: Record<string, unknown>;
+    waitSeconds?: number;
+    auditContext?: Partial<TaskAuditContext>;
+  }): Promise<{
+    ok: boolean;
+    decision: 'approved' | 'denied';
+    run_id?: string;
+    workflow_id?: string;
+    status?: string;
+    awaiting_approval_stage?: string | null;
+    approval_context?: Record<string, unknown> | null;
+    outputs?: Record<string, unknown> | null;
+    summary?: string | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }> {
+    const MAX_WORKFLOW_NESTING_DEPTH = 2;
+    const wfId = String(params.workflowId ?? '').trim();
+    if (!wfId) {
+      return {
+        ok: false,
+        decision: 'denied',
+        errorCode: 'invalid_workflow_id',
+        errorMessage: 'workflow_id is required.',
+      };
+    }
+    const agent = this.agentRegistry.getAgent(params.agentId);
+    const allowlist = agent?.allowed_workflows ?? [];
+    if (!agent || allowlist.length === 0 || !allowlist.includes(wfId)) {
+      return {
+        ok: false,
+        decision: 'denied',
+        errorCode: 'workflow_not_allowlisted',
+        errorMessage: `Agent '${params.agentId}' is not authorized to invoke workflow '${wfId}'.`,
+      };
+    }
+    const currentDepth = params.auditContext?.workflowNestingDepth ?? 0;
+    if (currentDepth >= MAX_WORKFLOW_NESTING_DEPTH) {
+      return {
+        ok: false,
+        decision: 'denied',
+        errorCode: 'workflow_nesting_depth_exceeded',
+        errorMessage: `Workflow nesting depth limit (${MAX_WORKFLOW_NESTING_DEPTH}) reached.`,
+      };
+    }
+    const callStack = params.auditContext?.workflowCallStack ?? [];
+    if (callStack.includes(wfId)) {
+      return {
+        ok: false,
+        decision: 'denied',
+        errorCode: 'workflow_recursion_cycle_blocked',
+        errorMessage: `Recursive workflow invocation cycle detected for '${wfId}'.`,
+      };
+    }
+
+    const tenantId = params.auditContext?.tenantId ?? null;
+    const tenantFilter = tenantId ?? undefined;
+    const versions = this.workflowCoordinator.listWorkflowVersions(wfId, tenantFilter);
+    const published = versions.find((v) => v.state === 'published');
+    if (!published) {
+      return {
+        ok: false,
+        decision: 'denied',
+        errorCode: 'workflow_not_published',
+        errorMessage: `Published workflow '${wfId}' was not found in caller tenant scope.`,
+      };
+    }
+
+    try {
+      let run = await this.startWorkflowRun(wfId, {
+        version: published.version,
+        inputs: params.inputs ?? {},
+        tenantId,
+        traceId: params.auditContext?.traceId,
+        parentRunId: params.auditContext?.parentRunId ?? null,
+        depth: currentDepth + 1,
+        workflowCallStack: [...callStack, wfId],
+      });
+      const waitSec = Math.max(0, Math.min(60, Math.round(params.waitSeconds ?? 25)));
+      const deadline = Date.now() + waitSec * 1000;
+      const stopStates = new Set(['succeeded', 'failed', 'cancelled', 'awaiting_approval']);
+      while (!stopStates.has(run.status) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 500));
+        const latest = this.getWorkflowRun(run.runId, tenantFilter);
+        if (!latest) break;
+        run = latest;
+      }
+      const awaitingStage = Object.values(run.stages).find((s) => s.status === 'awaiting_approval');
+      let approvalContext: Record<string, unknown> | null = null;
+      if (awaitingStage) {
+        try {
+          const ctx = this.getWorkflowApprovalContext(run.runId, awaitingStage.nodeId, tenantFilter);
+          approvalContext = ctx ? (ctx as unknown as Record<string, unknown>) : null;
+        } catch {
+          approvalContext = null;
+        }
+      }
+      return {
+        ok: run.status !== 'failed' && run.status !== 'cancelled',
+        decision: 'approved',
+        run_id: run.runId,
+        workflow_id: run.workflowId,
+        status: run.status,
+        awaiting_approval_stage: awaitingStage?.nodeId ?? null,
+        approval_context: approvalContext,
+        outputs: run.outputs ?? null,
+        summary: `Workflow '${run.workflowId}' (${run.runId}) -> ${run.status}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        decision: 'approved',
+        errorCode: 'workflow_invocation_failed',
+        errorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public async getWorkflowRunSummaryForAgent(params: {
+    runId: string;
+    tenantId?: string;
+  }): Promise<{
+    ok: boolean;
+    run_id?: string;
+    workflow_id?: string;
+    status?: string;
+    stages?: Record<string, { status: string; summary?: string | null }>;
+    awaiting_approval_stage?: string | null;
+    approval_context?: Record<string, unknown> | null;
+    outputs?: Record<string, unknown> | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }> {
+    const run = this.getWorkflowRun(params.runId, params.tenantId);
+    if (!run) {
+      return {
+        ok: false,
+        errorCode: 'workflow_run_not_found',
+        errorMessage: `Workflow run '${params.runId}' not found.`,
+      };
+    }
+    const awaitingStage = Object.values(run.stages).find((s) => s.status === 'awaiting_approval');
+    let approvalContext: Record<string, unknown> | null = null;
+    if (awaitingStage) {
+      try {
+        const ctx = this.getWorkflowApprovalContext(run.runId, awaitingStage.nodeId, params.tenantId);
+        approvalContext = ctx ? (ctx as unknown as Record<string, unknown>) : null;
+      } catch {
+        approvalContext = null;
+      }
+    }
+    const stages = Object.fromEntries(
+      Object.entries(run.stages).map(([k, v]) => [k, { status: v.status, summary: v.summary ?? null }]),
+    );
+    return {
+      ok: true,
+      run_id: run.runId,
+      workflow_id: run.workflowId,
+      status: run.status,
+      stages,
+      awaiting_approval_stage: awaitingStage?.nodeId ?? null,
+      approval_context: approvalContext,
+      outputs: run.outputs ?? null,
+    };
   }
 
   public startEphemeralWorkflowRun(

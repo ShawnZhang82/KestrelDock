@@ -60,6 +60,7 @@ export interface AgentCatalogEntryView {
   model_tier?: AgentRegistryEntry['model_tier'];
   focus_bias?: string[];
   memory_namespace?: string;
+  allowed_workflows?: string[];
   source: AgentRegistryEntry['source'];
   enabled: boolean;
   effective_enabled: boolean;
@@ -244,6 +245,9 @@ export class AgentOperationsService {
         ...(agent.model_tier ? { model_tier: agent.model_tier } : {}),
         ...(agent.focus_bias ? { focus_bias: [...agent.focus_bias] } : {}),
         ...(agent.memory_namespace ? { memory_namespace: agent.memory_namespace } : {}),
+        ...(agent.allowed_workflows && agent.allowed_workflows.length > 0
+          ? { allowed_workflows: [...agent.allowed_workflows] }
+          : {}),
         source: agent.source,
         enabled: agent.enabled,
         effective_enabled: agent.effective_enabled,

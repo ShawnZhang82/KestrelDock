@@ -668,6 +668,9 @@ export class StateStore {
   public pruneExpiredAgentMemory(...args: Parameters<ScheduleRepository['pruneExpiredAgentMemory']>): ReturnType<ScheduleRepository['pruneExpiredAgentMemory']> {
     return this.scheduleRepo.pruneExpiredAgentMemory(...args);
   }
+  public pruneOldScheduleRuns(...args: Parameters<ScheduleRepository['pruneOldScheduleRuns']>): ReturnType<ScheduleRepository['pruneOldScheduleRuns']> {
+    return this.scheduleRepo.pruneOldScheduleRuns(...args);
+  }
 
   // ---- TeamRepository (P38 Agent Workgroups, Arena & Chat Threads) ----
 
@@ -704,10 +707,16 @@ export class StateStore {
   public listChatMessages(...args: Parameters<TeamRepository['listChatMessages']>): ReturnType<TeamRepository['listChatMessages']> {
     return this.teamRepo.listChatMessages(...args);
   }
+  public listRecentChatMessages(...args: Parameters<TeamRepository['listRecentChatMessages']>): ReturnType<TeamRepository['listRecentChatMessages']> {
+    return this.teamRepo.listRecentChatMessages(...args);
+  }
   public listChatThreads(...args: Parameters<TeamRepository['listChatThreads']>): ReturnType<TeamRepository['listChatThreads']> {
     return this.teamRepo.listChatThreads(...args);
   }
   public deleteChatThread(...args: Parameters<TeamRepository['deleteChatThread']>): ReturnType<TeamRepository['deleteChatThread']> {
     return this.teamRepo.deleteChatThread(...args);
+  }
+  public pruneOldTeamRuns(...args: Parameters<TeamRepository['pruneOldTeamRuns']>): ReturnType<TeamRepository['pruneOldTeamRuns']> {
+    return this.teamRepo.pruneOldTeamRuns(...args);
   }
 }

@@ -20,6 +20,16 @@
 | **BUG-008** | P1 | 架构债务 | 核心模块单文件过度膨胀（前 9 文件占 ~40% 代码）、前端业务静默空 `catch {}`、全量测试串行耗时较长 | **Fixed** | `fix/p1-review-hardening` 完成测试并发与前端静默 `catch` 治理；`web/server.ts`（3,968→178 行，-95.5%）、`web/ui.ts`（9,050→1,275 行，-85.9%）、`state-store.ts`（4,588→535 行，-88.3%）与 `dispatcher.ts`（7,870→1,955 行，-75.2%）四大核心模块全部完成模块化拆分并合入 `main` |
 | **BUG-009** | P1 | 现网运维 | 集群节点版本三代共存（0.9.4/0.9.5/0.9.6）、`mac-m5` 未托管、Linux 节点 `pi_worker` 降级、残留测试角色 `fair_queue_test/priority_worker` | **Closed** | 2026-12-25 用户确认版本与宿主机清理完成；`mac-m5` 非托管及默认不安装 `pi` 均为既定策略 |
 | **BUG-010** | P1 | 测试隔离 | `tests/integration/web.test.ts` 未隔离 `userRolesDir` 及配置环境变量，单跑测试会向真实 `~/.kestreldock/roles/` 写入 `fair_queue_test/priority_worker` | **Fixed** | `fix/p1-review-hardening` · `tests/integration/web.test.ts` |
+| **BUG-011** | P0 | 安全 / 多租户 | `agent_memory_entries` 主键缺失租户维度，多租户模式存在跨租户覆盖、窃权与 LRU 驱逐 | **Fixed** | `dispatcher/core/store/schema.ts`, `dispatcher/core/store/schedule-repository.ts`, `tests/unit/p40-review-bugfixes.test.ts` |
+| **BUG-012** | P0 | 安全 / 防递归 | Workflow `kind: 'team'` 阶段未透传 `workflowNestingDepth` / `workflowCallStack`，可绕过 P40.2 嵌套深度与循环防呆 | **Fixed** | `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/agent-team-service.ts`, `tests/unit/p40-review-bugfixes.test.ts` |
+| **BUG-013** | P0 | 安全 / 多租户 | `agent_chat_messages` 未校验自定义 `thread_id` 格式与租户归属，存在跨租户线程 ID 碰撞与串扰风险 | **Fixed** | `dispatcher/core/store/team-repository.ts`, `tests/unit/p40-review-bugfixes.test.ts` |
+| **BUG-014** | P1 | 功能缺陷 | `buildConversationContext()` 调用 `ORDER BY id ASC LIMIT 20` 后 `.slice(-6)`，导致超过 20 条消息的长对话上下文永久卡死在第 15–20 条 | **Fixed** | `dispatcher/core/store/team-repository.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/agent-team-service.ts` |
+| **BUG-015** | P1 | 功能缺陷 | `POST /api/dispatch` 与 `POST /api/sessions/:id/dispatch` 在本地/平台模式漏传 `tenantId: null` 与 `platformOperator: true`，导致任务误入合成租户读不到本地持久记忆 | **Fixed** | `dispatcher/web/routes/agents.ts`, `dispatcher/web/routes/gateway-projects-sessions.ts`, `dispatcher/core/dispatcher.ts` |
+| **BUG-016** | P1 | 跨节点稳定性 | `AgentScheduleService.executeDefaultPreflight` 未固定 `target_node: 'local'` 却硬传 Hub 本地 `workspace`，卸载到异构节点时触发路径拒收 | **Fixed** | `dispatcher/core/agent-scheduler.ts`, `tests/unit/p40-review-bugfixes.test.ts` |
+| **BUG-017** | P1 | 前端正确性 | Command Center 内联审批与刷新按钮直接 `fetch()` 未校验 `res.ok`，失败时 UI 仍乐观置绿 | **Fixed** | `dispatcher/web/ui/views/command-center.ts`, `tests/unit/p40-review-bugfixes.test.ts` |
+| **BUG-018** | P2 | 运维存储 | P35/P38 新增 SQLite 表（`agent_schedule_runs`、`agent_team_runs`、`agent_memory_entries` 过期行）缺少周期性自动清理 | **Fixed** | `dispatcher/core/store/schedule-repository.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/agent-scheduler.ts` |
+| **BUG-019** | P2 | 发布校验 | Workflow `kind: 'team'` 仅在运行时校验 Team 存在性与权限上限，发布期（`publishWorkflowVersion`）未提前阻断 | **Fixed** | `dispatcher/core/workflow-coordinator.ts`, `tests/unit/p40-agent-workflow-synergy.test.ts` |
+| **BUG-020** | P2 | 架构债务 | 核心模块单文件复杂度回升（`workflow-coordinator.ts` 4.9k、`mcp-server.ts` 3.3k、`task-execution-engine.ts` 3.3k），需在后续独立重构窗口拆分 | **Tracked** | `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts` |
 
 ---
 
@@ -162,6 +172,94 @@
 
 ---
 
+### BUG-011：`agent_memory_entries` 主键缺失租户维度，多租户模式存在跨租户覆盖、窃权与 LRU 驱逐（P0 · Fixed）
+
+- **发现位置**：`dispatcher/core/store/schema.ts:482-492`、`dispatcher/core/store/schedule-repository.ts:809-856`
+- **根因**：`agent_memory_entries` 主键为 `(namespace, entry_key)`，未纳入 `tenant_id`；`ON CONFLICT(namespace, entry_key) DO UPDATE` 与 200 条上限 LRU 驱逐均未按租户隔离，租户 B 可覆盖、篡改并驱逐租户 A 在同名命名空间下的记忆条目。
+- **修复方案**：引入非空规范租户键 `tenant_scope TEXT NOT NULL DEFAULT ''` 并通过前向兼容事务迁移将主键升级为 `(tenant_scope, namespace, entry_key)`；所有读写、计数上限与 LRU 驱逐严格按 `tenant_scope` 隔离。
+- **验证证据**：`tests/unit/p40-review-bugfixes.test.ts` 验证旧表无缝迁移、跨租户同名键共存与 205 条写入零跨租户驱逐。
+
+---
+
+### BUG-012：Workflow `kind: 'team'` 阶段未透传嵌套深度与调用栈，可绕过 P40.2 防递归门禁（P0 · Fixed）
+
+- **发现位置**：`dispatcher/core/workflow-coordinator.ts:3197-3218`、`dispatcher/core/agent-team-service.ts:114-120, 457-484`
+- **根因**：`executeTeamStage()` 调用 `runTeamTask()` 时未传入 `depth` 与 `workflowCallStack`，导致 Team 成员派发任务时 `workflowNestingDepth` 重置为 `0`、`workflowCallStack` 为空，携带 `allowed_workflows` 的成员 Agent 可触发无限递归调用。
+- **修复方案**：在 `runTeamTask` / `executeSingleTeam` / `dispatchAndAwaitMember` 增加受信任参数 `workflowNestingDepth` / `workflowCallStack`，并由 `executeTeamStage` 透传当前深度与调用栈。
+- **验证证据**：`tests/unit/p40-review-bugfixes.test.ts` 验证 `team` 阶段成员任务 `auditContext` 完整继承 `workflowNestingDepth` 与 `workflowCallStack`。
+
+---
+
+### BUG-013：`agent_chat_messages` 未校验自定义 `thread_id` 格式与租户归属（P0 · Fixed）
+
+- **发现位置**：`dispatcher/core/agent-team-service.ts:769-795`、`dispatcher/core/store/team-repository.ts:565-600`
+- **根因**：`sendChatMessage()` 直接向调用方传入的 `thread_id` 写入消息，未校验 `thread_id` 格式及该线程是否已归属其他租户，存在跨租户线程 ID 碰撞与平台视图聚合串扰风险。
+- **修复方案**：在 `TeamRepository.appendChatMessage` 中校验 `thread_id` 格式（`^[a-zA-Z0-9._:-]{1,96}$`），并在写入前 fail-closed 校验已有线程的 `tenant_id` 归属一致性。
+- **验证证据**：`tests/unit/p40-review-bugfixes.test.ts` 验证非法 `thread_id` 与跨租户追加均被拒绝。
+
+---
+
+### BUG-014：长对话（>20 条消息）历史上下文永久卡死在第 15–20 条（P1 · Fixed）
+
+- **发现位置**：`dispatcher/core/agent-team-service.ts:727-737`、`dispatcher/core/store/team-repository.ts:602-621`
+- **根因**：`buildConversationContext()` 调用 `listChatMessages(..., { limit: 20 })`（`ORDER BY id ASC LIMIT 20`）再 `.slice(-6)`，导致消息总数超过 20 后永远无法读取最新对话。
+- **修复方案**：在 `TeamRepository` / `StateStore` 新增 `listRecentChatMessages()`（子查询 `ORDER BY id DESC LIMIT ?` 再外层升序），供 `buildConversationContext()` 始终提取最新 6 条消息。
+- **验证证据**：`tests/unit/p40-review-bugfixes.test.ts` 验证 26 条消息会话准确注入第 21–26 条且不含第 15 条旧消息。
+
+---
+
+### BUG-015：`POST /api/dispatch` 与 `POST /api/sessions/:id/dispatch` 漏传 `tenantId: null` 导致读不到本地 Agent 持久记忆（P1 · Fixed）
+
+- **发现位置**：`dispatcher/web/routes/agents.ts:360-368`、`dispatcher/web/routes/gateway-projects-sessions.ts:317-322`、`dispatcher/core/dispatcher.ts:1117-1160`
+- **根因**：本地/平台态传入 `initiatorId: 'local-dashboard'` / `'local'` 且 `tenantId: undefined`，触发 `normalizeTaskAuditContext` 推导出合成租户 `tenant:local-dashboard` / `tenant:local`，无法命中 `tenant_id IS NULL` 的本地记忆条目。
+- **修复方案**：在 `agents.ts`、`gateway-projects-sessions.ts` 及 `KestrelDockDispatcher.dispatchInSession()` 统一按平台态显式传入 `tenantId: null` 与 `platformOperator: true`。
+- **验证证据**：`tests/unit/p40-review-bugfixes.test.ts` 实测 `POST /api/dispatch` 与 `POST /api/sessions/:id/dispatch` 均输出 `tenantId: null, platformOperator: true`。
+
+---
+
+### BUG-016：常驻调度器零 Token Preflight 强传 Hub 本地 `workspace` 路径未固定本地节点（P1 · Fixed）
+
+- **发现位置**：`dispatcher/core/agent-scheduler.ts:599-611`
+- **根因**：`executeDefaultPreflight` 派发 `general/tool_runner` 时未设置 `target_node: 'local'`，但注入了 Hub 本地路径 `this.deps.defaultWorkspace()`，卸载到异构节点时触发路径拒收并误触熔断。
+- **修复方案**：在 `executeDefaultPreflight` 中显式固定 `target_node: 'local'`。
+- **验证证据**：`tests/unit/p40-review-bugfixes.test.ts` 验证 Preflight 请求携带 `target_node: 'local'`。
+
+---
+
+### BUG-017：Command Center 内联审批按钮未校验 HTTP 响应状态码（P1 · Fixed）
+
+- **发现位置**：`dispatcher/web/ui/views/command-center.ts:517-555`
+- **根因**：直接使用 `fetch(...)` 且未检查 `res.ok`，审批接口返回 `409`/`403`/`500` 时仍乐观置绿。
+- **修复方案**：将内联审批与工作流状态刷新均改为 `kdkFetch(...)`，错误时显式展示错误横幅且不篡改卡片状态。
+- **验证证据**：`tests/unit/p40-review-bugfixes.test.ts` 与 `web-ui-modularization.test.js`（4/4）通过。
+
+---
+
+### BUG-018：P35/P38 新增 SQLite 表缺少周期性自动清理（P2 · Fixed）
+
+- **发现位置**：`dispatcher/core/store/schedule-repository.ts`、`dispatcher/core/store/team-repository.ts`、`dispatcher/core/agent-scheduler.ts`
+- **根因**：`agent_schedule_runs`、`agent_team_runs` 无保留期裁剪，`pruneExpiredAgentMemory()` 仅在写操作时被动触发。
+- **修复方案**：新增 `pruneOldScheduleRuns()`（30 天 + 单 schedule 200 条上限）与 `pruneOldTeamRuns()`（30 天非运行中记录），并在 `AgentScheduleService.tick()` 接入每小时节流维护清理过期记忆与历史运行表。
+- **验证证据**：`tests/unit/p40-review-bugfixes.test.ts` 验证过期记忆与超期 schedule/team 运行记录自动裁剪。
+
+---
+
+### BUG-019：Workflow `kind: 'team'` 仅在运行时校验 Team 存在性与权限上限，发布期未提前阻断（P2 · Fixed）
+
+- **发现位置**：`dispatcher/core/workflow-coordinator.ts:675-755`
+- **根因**：`validateWorkflowVersion()` / `publishWorkflowVersion()` 仅调用静态 `validateDefinition()`，未预检 `kind: 'team'` 指向的 Team 是否存在、租户一致且所有成员角色权限不超过 `maxTier`。
+- **修复方案**：新增 `assertWorkflowTeamStagesValid()`，在 `validateWorkflowVersion()` 与 `publishWorkflowVersion()` 提前 fail-closed 校验，同时保留运行时 `executeTeamStage()` 二次校验防发布后 Team 变更提权。
+- **验证证据**：`tests/unit/p40-agent-workflow-synergy.test.ts` 同时验证发布前阻断与发布后篡改 Team 时的运行时防御。
+
+---
+
+### BUG-020：超大核心文件复杂度债务（P2 · Tracked）
+
+- **发现位置**：`dispatcher/core/workflow-coordinator.ts`（4,902 行）、`dispatcher/core/mcp-server.ts`（3,336 行）、`dispatcher/core/dispatcher/task-execution-engine.ts`（3,332 行）
+- **规划**：在后续独立重构窗口将 `workflow-coordinator.ts` 阶段执行器与 `mcp-server.ts` 工具注册按领域拆分，避免与功能修复混杂。
+
+---
+
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
@@ -179,3 +277,4 @@
 | 2026-12-25 | `refactor/dispatcher-modularization`（`da005a9` Batch 1 服务拆分验证） | `npm run typecheck` + `npm run build` + 定点测试（`run_my2qmort_ac805989`, 41.2s）+ `npm test` (147.6s, `jobs=2`) + `npm run test:security` (132.5s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2qnt3w_01e63492`, 282.9s） | `typecheck`/`build` 通过；定点测试 16/16 通过（`agent-capability-profile.test.js` 9/9 + 新增 `dispatcher-modularization.test.js` 4/4 + `module-boundaries.test.js` 3/3）；`npm test` 158 文件 **954 pass / 0 fail / 6 skipped**；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0`；`dispatcher.ts` 瘦身至 **6,091 行（-22.6%）** |
 | 2026-12-25 | `refactor/dispatcher-batch2`（`ca93996` Batch 2 服务拆分验证） | `npm run typecheck` (17.3s) + `npm run build` (21.8s) + 定点测试 (3.9s) + `npm test` (143.0s, `jobs=2`) + `npm run test:security` (130.5s, `jobs=2`) + `npm run deploy:test` (2.9s) + 临时目录审计（`run_my2ra622_30c83fa0`, 319.5s） | `typecheck`/`build` 通过；定点测试（`dispatcher.test.js` + `dispatcher-modularization.test.js` 6/6 + `module-boundaries.test.js` 3/3）20 pass / 0 fail / 1 skipped；`npm test` 158 文件 **956 pass / 0 fail / 6 skipped**；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0`；`dispatcher.ts` 瘦身至 **4,658 行（累计 -40.8%）** |
 | 2026-12-25 | `refactor/dispatcher-batch3`（`dispatcher.ts` Batch 3 全量薄壳门面验证 · BUG-008 收官） | `npm run typecheck` (17.5s) + `npm run build` (22.1s) + 定点测试 (3.9s) + `npm test` (147.0s, `jobs=2`) + `npm run test:security` (135.4s, `jobs=2`) + `npm run deploy:test` (2.8s) + 临时目录审计（`run_my2rnhir_42ba95e4`, 328.8s） | `typecheck`/`build` 通过；定点测试（`dispatcher.test.js` + `dispatcher-modularization.test.js` 7/7 + `module-boundaries.test.js` 3/3）21 pass / 0 fail / 1 skipped；`npm test` 158 文件 **957 pass / 0 fail / 6 skipped**；`test:security` 115 文件 **727 pass / 0 fail / 5 skipped**；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0`；`dispatcher.ts` 瘦身至 **1,955 行（-75.2%）** |
+| 2026-12-27 | `main`（P40 + BUG-011–BUG-019 全量安全与稳定性加固） | `npm run typecheck` + `npm run build` + `p40-review-bugfixes` (4/4) + `p40-agent-workflow-synergy` (4/4) + `p40-synergy-api` (1/1) + `web-ui-modularization` (4/4) + `node scripts/run-tests.mjs --security`（128 文件）+ `npm run test:runner`（16/16）+ `git diff --check` | 全部 9 项缺陷（3 P0 + 4 P1 + 2 P2）一次性修复完毕，128 文件安全门禁与新增回归测试全部通过，`BUG-020` 登记为独立架构重构跟踪项 |

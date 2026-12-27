@@ -292,9 +292,48 @@ export class GenericAgentAdapter implements WorkerAdapter {
         },
       });
     }
+    if (ctx.workflowInvocation && ctx.workflowInvocation.allowedWorkflows.length > 0) {
+      collaborationToolDefs.push(
+        {
+          type: 'function',
+          function: {
+            name: 'invoke_workflow',
+            description:
+              `Start an allowlisted published KestrelDock workflow (allowed: ${ctx.workflowInvocation.allowedWorkflows.join(', ')}). Stops early and returns approval_context if the workflow pauses at an operator approval gate.`,
+            parameters: {
+              type: 'object',
+              required: ['workflow_id'],
+              additionalProperties: false,
+              properties: {
+                workflow_id: { type: 'string', description: 'Published workflow ID from the Agent allowlist' },
+                inputs: { type: 'object', additionalProperties: true },
+                wait_seconds: { type: 'integer', minimum: 0, maximum: 60, default: 25 },
+              },
+            },
+          },
+        },
+        {
+          type: 'function',
+          function: {
+            name: 'get_workflow_run',
+            description: 'Inspect the current status, stage summaries, and any pending approval packet for a workflow run.',
+            parameters: {
+              type: 'object',
+              required: ['run_id'],
+              additionalProperties: false,
+              properties: {
+                run_id: { type: 'string', description: 'Workflow run ID returned by invoke_workflow' },
+              },
+            },
+          },
+        },
+      );
+    }
     const collaborationToolSet = new Set(collaborationToolDefs.map((d) => d.function.name));
     let delegationsUsedInRun = 0;
     const MAX_DELEGATIONS_PER_RUN = 6;
+    let workflowInvocationsUsedInRun = 0;
+    const MAX_WORKFLOW_INVOCATIONS_PER_RUN = 4;
 
     const combinedToolDefs = [...workspaceToolDefs, ...mcpToolDefs, ...collaborationToolDefs].sort((a, b) =>
       a.function.name.localeCompare(b.function.name),
@@ -645,6 +684,33 @@ export class GenericAgentAdapter implements WorkerAdapter {
               resultPayload = delRes as unknown as Record<string, unknown>;
               if (!delRes.ok) toolStatus = delRes.decision === 'approved' ? 'failed' : 'denied';
             }
+          } else if (tc.function.name === 'invoke_workflow' && ctx.workflowInvocation) {
+            if (workflowInvocationsUsedInRun >= MAX_WORKFLOW_INVOCATIONS_PER_RUN) {
+              toolStatus = 'denied';
+              resultPayload = {
+                ok: false,
+                decision: 'denied',
+                errorCode: 'workflow_invocation_limit_reached',
+                errorMessage: `Per-run workflow invocation limit (${MAX_WORKFLOW_INVOCATIONS_PER_RUN}) reached.`,
+              };
+            } else {
+              workflowInvocationsUsedInRun += 1;
+              const wfRes = await ctx.workflowInvocation.invokeWorkflow({
+                workflowId: typeof parsedArgs['workflow_id'] === 'string' ? parsedArgs['workflow_id'].trim() : '',
+                inputs:
+                  parsedArgs['inputs'] && typeof parsedArgs['inputs'] === 'object' && !Array.isArray(parsedArgs['inputs'])
+                    ? (parsedArgs['inputs'] as Record<string, unknown>)
+                    : undefined,
+                waitSeconds: typeof parsedArgs['wait_seconds'] === 'number' ? parsedArgs['wait_seconds'] : 25,
+              });
+              resultPayload = wfRes as unknown as Record<string, unknown>;
+              if (!wfRes.ok) toolStatus = wfRes.decision === 'approved' ? 'failed' : 'denied';
+            }
+          } else if (tc.function.name === 'get_workflow_run' && ctx.workflowInvocation) {
+            const wfRunId = typeof parsedArgs['run_id'] === 'string' ? parsedArgs['run_id'].trim() : '';
+            const statusRes = await ctx.workflowInvocation.getWorkflowRun(wfRunId);
+            resultPayload = statusRes as unknown as Record<string, unknown>;
+            if (!statusRes.ok) toolStatus = 'failed';
           } else {
             toolStatus = 'denied';
             resultPayload = { ok: false, error: `Unsupported collaboration tool '${tc.function.name}'.` };

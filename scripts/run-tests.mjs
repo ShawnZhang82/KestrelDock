@@ -134,6 +134,9 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p38-agent-teams-and-arena.test.js',
   'integration/p38-command-center-api.test.js',
   'unit/p39-agent-full-customization.test.js',
+  'unit/p40-agent-workflow-synergy.test.js',
+  'integration/p40-synergy-api.test.js',
+  'unit/p40-review-bugfixes.test.js',
 ]);
 
 /**

@@ -1138,6 +1138,39 @@ export interface DelegationRuntimeHook {
   }>;
 }
 
+export interface WorkflowInvocationRuntimeHook {
+  readonly allowedWorkflows: readonly string[];
+  invokeWorkflow(input: {
+    workflowId: string;
+    inputs?: Record<string, unknown>;
+    waitSeconds?: number;
+  }): Promise<{
+    ok: boolean;
+    decision: 'approved' | 'denied';
+    run_id?: string;
+    workflow_id?: string;
+    status?: string;
+    awaiting_approval_stage?: string | null;
+    approval_context?: Record<string, unknown> | null;
+    outputs?: Record<string, unknown> | null;
+    summary?: string | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }>;
+  getWorkflowRun(runId: string): Promise<{
+    ok: boolean;
+    run_id?: string;
+    workflow_id?: string;
+    status?: string;
+    stages?: Record<string, { status: string; summary?: string | null }>;
+    awaiting_approval_stage?: string | null;
+    approval_context?: Record<string, unknown> | null;
+    outputs?: Record<string, unknown> | null;
+    errorCode?: string;
+    errorMessage?: string;
+  }>;
+}
+
 export interface WorkerExecutionContext {
   runId: string;
   role: RoleDefinition;
@@ -1171,6 +1204,8 @@ export interface WorkerExecutionContext {
   blackboard?: BlackboardRuntimeHook;
   /** P37.2: Optional bounded Supervisor delegation hook gated by P14.3 evaluateDelegation(). */
   delegation?: DelegationRuntimeHook;
+  /** P40.2: Optional allowlisted workflow invocation hook (only wired when Agent declares allowed_workflows). */
+  workflowInvocation?: WorkflowInvocationRuntimeHook;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;
@@ -1250,6 +1285,9 @@ export interface TaskAuditContext {
   parentRunId: string | null;
   workflowId?: string | null;
   workflowNodeId?: string | null;
+  /** P40.2: Trusted nesting depth and call stack for Agent <-> Workflow cycle & depth guards. */
+  workflowNestingDepth?: number;
+  workflowCallStack?: string[];
   agentId?: string | null;
 }
 

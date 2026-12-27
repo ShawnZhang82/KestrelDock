@@ -317,7 +317,8 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
       const out = await dispatcher.dispatchInSession(sessionId, body, {
         initiator: 'web_api',
         initiatorId: apiPrincipal?.clientId ?? 'local-dashboard',
-        tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
+        tenantId: apiPrincipal?.platformWide || !apiPrincipal ? null : (apiPrincipal.tenantId ?? null),
+        ...(apiPrincipal?.platformWide || !apiPrincipal ? { platformOperator: true } : {}),
       });
       sendJson(res, 202, out);
     } catch (err) {

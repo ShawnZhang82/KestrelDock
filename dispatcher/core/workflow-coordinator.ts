@@ -11,6 +11,11 @@
  * logic through the injected WorkflowPlatformHook interface.
  */
 import crypto, { randomUUID } from 'node:crypto';
+import {
+  buildRemoteBlackboardContextText,
+  consolidateAgentMemoryEntry,
+  extractBlackboardPatchesFromOutput,
+} from './agent-memory-consolidator.js';
 import type { AgentRegistry } from './agent-registry.js';
 import {
   AgentWorkflowSpecSchema,
@@ -145,6 +150,7 @@ export interface WorkflowRunStartOptions {
   traceId?: string;
   parentRunId?: string | null;
   depth?: number;
+  workflowCallStack?: readonly string[];
   workspace?: string;
   placementCandidates?: readonly NodeCapabilityMatchCandidateV1[];
   nodePoolsByNodeId?: Readonly<Record<string, readonly string[]>>;
@@ -210,6 +216,42 @@ export interface WorkflowCoordinatorDeps {
     verification_result?: PersistedVerificationResultRecord | null;
   } | null>;
   taskPollIntervalMs?: number;
+  /** P40.3: Optional runner for Workflow `kind: 'team'` stages backed by AgentTeamService. */
+  runTeamTask?: (
+    teamId: string,
+    options: {
+      prompt: string;
+      workspace?: string;
+      targetNode?: string | null;
+      tenantId?: string;
+      modeOverride?: 'collaborative' | 'pipeline' | 'debate' | 'supervisor';
+      workflowNestingDepth?: number;
+      workflowCallStack?: readonly string[];
+    },
+  ) => Promise<{
+    teamRunId: string;
+    status: string;
+    results: Record<
+      string,
+      {
+        teamId: string;
+        teamName: string;
+        coordinationMode: string;
+        status: string;
+        finalSummary: string;
+        memberResults: Array<{
+          memberId: string;
+          label: string;
+          agentId: string | null;
+          roleId: string;
+          taskRunId: string | null;
+          status: string;
+          summary: string;
+          output?: Record<string, unknown> | null;
+        }>;
+      }
+    >;
+  }>;
   defaultWorkspace: () => string;
   customToolsDir?: string;
 }
@@ -632,6 +674,61 @@ export class WorkflowPlatformCoordinator {
     return updated;
   }
 
+  /**
+   * BUG-019: Fail-closed verification of all `kind: 'team'` stages (existence, tenant
+   * ownership, and Role permission ceiling <= workflow maxTier) shared by validate,
+   * publish, and runtime execution.
+   */
+  private assertWorkflowTeamStagesValid(
+    definition: WorkflowDefinitionRecord,
+    tenantId?: string,
+  ): void {
+    const PERM_RANK: Record<string, number> = {
+      read: 0,
+      write: 1,
+      execute: 2,
+      deploy: 3,
+      admin: 4,
+    };
+    const maxTier = definition.permissionRequirements?.maxTier ?? 'read';
+    const maxRank = PERM_RANK[maxTier] ?? 0;
+    for (const node of definition.nodes) {
+      if (node.kind !== 'team') continue;
+      const teamId = node.teamConfig?.teamId?.trim();
+      if (!teamId) {
+        throw new PolicyViolationError(
+          'missing_team_config',
+          `Team stage '${node.id}' requires teamConfig.teamId.`,
+        );
+      }
+      const team = this.deps.stateStore.getTeam(teamId, tenantId);
+      if (!team) {
+        throw new PolicyViolationError(
+          'team_not_found',
+          `Team stage '${node.id}' references unknown or inaccessible team '${teamId}'.`,
+        );
+      }
+      for (const member of team.members) {
+        const boundAgent = member.agentId ? this.deps.agentRegistry.getAgent(member.agentId) : undefined;
+        const roleId = boundAgent?.role ?? member.roleId;
+        const role = this.deps.roleRegistry.get(roleId);
+        if (!role) {
+          throw new PolicyViolationError(
+            'team_member_role_unknown',
+            `Team '${team.name}' member '${member.label}' references unknown role '${roleId}'.`,
+          );
+        }
+        const memberRank = PERM_RANK[role.permission_tier ?? 'read'] ?? 99;
+        if (memberRank > maxRank) {
+          throw new PolicyViolationError(
+            'team_permission_tier_exceeded',
+            `Team '${team.name}' member '${member.label}' role '${roleId}' has permission_tier='${role.permission_tier}' exceeding workflow maxTier='${maxTier}'.`,
+          );
+        }
+      }
+    }
+  }
+
   public validateWorkflowVersion(
     workflowId: string,
     version: string,
@@ -652,6 +749,7 @@ export class WorkflowPlatformCoordinator {
         `Workflow '${workflowId}@${version}' failed validation: ${validation.issues.map((i) => i.code).join(', ')}`,
       );
     }
+    this.assertWorkflowTeamStagesValid(existing.definition, options.tenantId);
     const now = new Date().toISOString();
     const validated: PersistedWorkflowVersionRecord = {
       ...existing,
@@ -687,6 +785,7 @@ export class WorkflowPlatformCoordinator {
         `Only 'validated' versions can be published (current state: '${existing.state}')`,
       );
     }
+    this.assertWorkflowTeamStagesValid(existing.definition, options.tenantId);
     let compatibility: WorkflowCompatibilityOutcome | undefined;
     const currentActive = this.deps.stateStore.getActiveWorkflowCatalogVersion(workflowId);
     if (currentActive) {
@@ -2504,6 +2603,11 @@ export class WorkflowPlatformCoordinator {
       return this.executeCompeteStage(run, node, stageState, upstreamOutputs, options);
     }
 
+    // P40.3: Multi-agent Workgroup (Team) stage ('team')
+    if (node.kind === 'team') {
+      return this.executeTeamStage(run, node, stageState, upstreamOutputs, options);
+    }
+
     // Agent or worker_tool node — with bounded retry & in-scope failover (P15.3)
     const maxAttempts = Math.max(1, options.maxStageAttempts ?? 2);
     const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs);
@@ -3028,6 +3132,241 @@ export class WorkflowPlatformCoordinator {
     };
   }
 
+  /**
+   * P40.3 — Executes a Workflow `kind: 'team'` stage by delegating to AgentTeamService
+   * after enforcing fail-closed team existence, Tenant ownership, and Role permission ceiling.
+   */
+  private async executeTeamStage(
+    run: PersistedWorkflowRunRecord,
+    node: WorkflowNodeDefinitionRecord,
+    initialStageState: WorkflowStageExecutionStateRecord,
+    upstreamOutputs: Record<string, Record<string, unknown>>,
+    options: WorkflowRunStartOptions,
+  ): Promise<{ nodeId: string; stageState: WorkflowStageExecutionStateRecord }> {
+    const tc = node.teamConfig;
+    const assignedNodeId = initialStageState.assignedNodeId ?? this.deps.nodeFederation.localNodeId;
+    if (!tc?.teamId) {
+      return {
+        nodeId: node.id,
+        stageState: {
+          ...initialStageState,
+          attempts: initialStageState.attempts + 1,
+          status: 'failed',
+          errorCode: 'missing_team_config',
+          errorMessage: `Team stage '${node.id}' has no teamConfig.teamId.`,
+          finishedAt: new Date().toISOString(),
+        },
+      };
+    }
+
+    const platform = this.requirePlatform();
+    const mapped = platform.resolveNodeInputs(node, run.inputs, upstreamOutputs);
+    const renderedPrompt = renderWorkflowPromptTemplate(
+      node.taskPrompt ?? `Execute team stage '${node.id}'`,
+      {
+        inputs: { ...run.inputs, ...mapped.resolved },
+        nodes: upstreamOutputs,
+      },
+    );
+
+    if (options.stageExecutorOverride) {
+      const overridden = await options.stageExecutorOverride({
+        run,
+        node,
+        assignedNodeId,
+        mappedInputs: mapped.resolved,
+        upstreamOutputs,
+        attempt: initialStageState.attempts + 1,
+      });
+      if (overridden) {
+        const finalized = this.finalizeStageFulfillment(run, node, overridden);
+        return {
+          nodeId: node.id,
+          stageState: {
+            ...initialStageState,
+            attempts: initialStageState.attempts + 1,
+            assignedNodeId,
+            status: finalized.status,
+            output: finalized.output ?? null,
+            summary: finalized.summary ?? null,
+            errorCode: finalized.errorCode ?? null,
+            errorMessage: finalized.errorMessage ?? null,
+            finishedAt: new Date().toISOString(),
+          },
+        };
+      }
+    }
+
+    const tenantFilter = run.tenantId ?? undefined;
+    const team = this.deps.stateStore.getTeam(tc.teamId, tenantFilter);
+    if (!team) {
+      return {
+        nodeId: node.id,
+        stageState: {
+          ...initialStageState,
+          attempts: initialStageState.attempts + 1,
+          status: 'failed',
+          errorCode: 'team_not_found',
+          errorMessage: `Team '${tc.teamId}' not found in caller tenant scope.`,
+          finishedAt: new Date().toISOString(),
+        },
+      };
+    }
+
+    // Fail-closed permission ceiling: every team member's Role permission_tier must be <= workflow maxTier
+    const PERM_RANK: Record<string, number> = {
+      read: 0,
+      write: 1,
+      execute: 2,
+      deploy: 3,
+      admin: 4,
+    };
+    const maxTier = run.snapshot.definition.permissionRequirements?.maxTier ?? 'read';
+    const maxRank = PERM_RANK[maxTier] ?? 0;
+    for (const member of team.members) {
+      const boundAgent = member.agentId ? this.deps.agentRegistry.getAgent(member.agentId) : undefined;
+      const roleId = boundAgent?.role ?? member.roleId;
+      const role = this.deps.roleRegistry.get(roleId);
+      if (!role) {
+        return {
+          nodeId: node.id,
+          stageState: {
+            ...initialStageState,
+            attempts: initialStageState.attempts + 1,
+            status: 'failed',
+            errorCode: 'team_member_role_unknown',
+            errorMessage: `Team '${team.name}' member '${member.label}' references unknown role '${roleId}'.`,
+            finishedAt: new Date().toISOString(),
+          },
+        };
+      }
+      const memberRank = PERM_RANK[role.permission_tier ?? 'read'] ?? 99;
+      if (memberRank > maxRank) {
+        return {
+          nodeId: node.id,
+          stageState: {
+            ...initialStageState,
+            attempts: initialStageState.attempts + 1,
+            status: 'failed',
+            errorCode: 'team_permission_tier_exceeded',
+            errorMessage: `Team '${team.name}' member '${member.label}' role '${roleId}' has permission_tier='${role.permission_tier}' exceeding workflow maxTier='${maxTier}'.`,
+            finishedAt: new Date().toISOString(),
+          },
+        };
+      }
+    }
+
+    if (!this.deps.runTeamTask) {
+      return {
+        nodeId: node.id,
+        stageState: {
+          ...initialStageState,
+          attempts: initialStageState.attempts + 1,
+          status: 'failed',
+          errorCode: 'team_runner_unavailable',
+          errorMessage: 'AgentTeamService is not wired into WorkflowCoordinator.',
+          finishedAt: new Date().toISOString(),
+        },
+      };
+    }
+
+    const latestRun = this.deps.stateStore.getWorkflowRun(run.runId);
+    const bbSnapshot = buildRemoteBlackboardContextText(
+      latestRun?.blackboard ?? null,
+      node.blackboardWriteNamespaces,
+    );
+    const teamPrompt = bbSnapshot
+      ? `${bbSnapshot}\n\n---\n\n${renderedPrompt.rendered}`
+      : renderedPrompt.rendered;
+
+    const teamCallStack = Array.from(
+      new Set([...(options.workflowCallStack ?? []), run.workflowId]),
+    );
+    try {
+      const teamRun = await this.deps.runTeamTask(team.teamId, {
+        prompt: teamPrompt,
+        workspace: options.workspace,
+        targetNode: tc.targetNode ?? null,
+        tenantId: tenantFilter,
+        modeOverride: tc.modeOverride,
+        workflowNestingDepth: options.depth ?? 0,
+        workflowCallStack: teamCallStack,
+      });
+      const outcome = teamRun.results[team.teamId];
+      const succeeded = teamRun.status === 'succeeded' && outcome?.status === 'succeeded';
+
+      if (succeeded && outcome) {
+        const mergedPatches: Record<string, unknown> = {};
+        for (const m of outcome.memberResults) {
+          const p = extractBlackboardPatchesFromOutput(m.output ?? null);
+          if (p) Object.assign(mergedPatches, p);
+        }
+        const stageOutput: Record<string, unknown> = {
+          summary: outcome.finalSummary,
+          teamRunId: teamRun.teamRunId,
+          teamId: team.teamId,
+          teamName: team.name,
+          coordinationMode: outcome.coordinationMode,
+          members: outcome.memberResults.map((m) => ({
+            label: m.label,
+            agentId: m.agentId,
+            roleId: m.roleId,
+            status: m.status,
+            summary: m.summary,
+          })),
+          ...(Object.keys(mergedPatches).length > 0 ? { blackboard_patches: mergedPatches } : {}),
+        };
+        const finalized = this.finalizeStageFulfillment(run, node, {
+          status: 'succeeded',
+          output: stageOutput,
+          summary: outcome.finalSummary,
+        });
+        return {
+          nodeId: node.id,
+          stageState: {
+            ...initialStageState,
+            attempts: initialStageState.attempts + 1,
+            assignedNodeId,
+            status: finalized.status,
+            output: finalized.output ?? stageOutput,
+            summary: finalized.summary ?? outcome.finalSummary,
+            errorCode: null,
+            errorMessage: null,
+            finishedAt: new Date().toISOString(),
+          },
+        };
+      }
+
+      return {
+        nodeId: node.id,
+        stageState: {
+          ...initialStageState,
+          attempts: initialStageState.attempts + 1,
+          assignedNodeId,
+          status: 'failed',
+          output: outcome ? { summary: outcome.finalSummary, teamRunId: teamRun.teamRunId } : null,
+          summary: outcome?.finalSummary ?? `Team '${team.name}' failed (${teamRun.status}).`,
+          errorCode: 'team_stage_failed',
+          errorMessage: `Team '${team.name}' run '${teamRun.teamRunId}' finished with status '${teamRun.status}'.`,
+          finishedAt: new Date().toISOString(),
+        },
+      };
+    } catch (err) {
+      return {
+        nodeId: node.id,
+        stageState: {
+          ...initialStageState,
+          attempts: initialStageState.attempts + 1,
+          assignedNodeId,
+          status: 'failed',
+          errorCode: 'team_stage_error',
+          errorMessage: err instanceof Error ? err.message : String(err),
+          finishedAt: new Date().toISOString(),
+        },
+      };
+    }
+  }
+
   private finalizeStageFulfillment(
     run: PersistedWorkflowRunRecord,
     node: WorkflowNodeDefinitionRecord,
@@ -3045,6 +3384,67 @@ export class WorkflowPlatformCoordinator {
         accepted: node.acceptDegradedFulfillment === true,
       });
     }
+
+    // P40.1: Hub-authoritative CAS merge of optional `blackboard_patches` returned by
+    // remote (or local) workflow Agent stages, enforcing node.blackboardWriteNamespaces + 64 KiB cap.
+    if (finalized.status === 'succeeded' && finalized.output) {
+      const patches = extractBlackboardPatchesFromOutput(finalized.output);
+      if (patches) {
+        const tenantFilter = run.tenantId ?? undefined;
+        let merged = false;
+        let lastError: string | undefined;
+        for (let attemptIdx = 0; attemptIdx < 3; attemptIdx++) {
+          const latestRun = this.deps.stateStore.getWorkflowRun(run.runId);
+          const expectedVersion = latestRun?.blackboard?.version ?? 0;
+          const patchRes = this.deps.stateStore.patchWorkflowBlackboard(run.runId, {
+            expectedVersion,
+            entries: patches,
+            writerStageId: node.id,
+            allowedNamespaces: node.blackboardWriteNamespaces,
+            tenantId: tenantFilter,
+          });
+          if (patchRes.ok && patchRes.blackboard) {
+            this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_blackboard_patched', {
+              stageId: node.id,
+              version: patchRes.blackboard.version,
+              keys: Object.keys(patches),
+              source: 'stage_output_merge',
+            });
+            merged = true;
+            break;
+          }
+          lastError = patchRes.message ?? patchRes.code;
+          if (patchRes.code !== 'cas_conflict') break;
+        }
+        if (!merged && lastError) {
+          this.deps.stateStore.appendWorkflowRunEvent(run.runId, run.workflowId, 'workflow_blackboard_patch_rejected', {
+            stageId: node.id,
+            keys: Object.keys(patches),
+            reason: lastError,
+          });
+        }
+      }
+    }
+
+    // P40.1: Auto-consolidate completed workflow Agent stage outcomes back into bound Agent memory_namespace
+    if (finalized.status === 'succeeded' && node.agentId) {
+      const boundAgent = this.deps.agentRegistry.getAgent(node.agentId);
+      if (boundAgent?.memory_namespace) {
+        consolidateAgentMemoryEntry({
+          stateStore: this.deps.stateStore,
+          memoryNamespace: boundAgent.memory_namespace,
+          source: 'workflow',
+          runId: finalized.taskRunId ?? run.runId,
+          workflowId: run.workflowId,
+          stageId: node.id,
+          prompt: node.taskPrompt ?? `${run.workflowId}/${node.id}`,
+          replySummary: finalized.summary ?? JSON.stringify(finalized.output ?? {}).slice(0, 260),
+          result: finalized.output ?? null,
+          tenantId: run.tenantId ?? null,
+        });
+      }
+    }
+
     return finalized;
   }
 
@@ -3072,11 +3472,16 @@ export class WorkflowPlatformCoordinator {
 
     const isLocal = assignedNodeId === this.deps.nodeFederation.localNodeId || assignedNodeId === 'local';
     const workspace = options.workspace ?? this.deps.defaultWorkspace();
+    const stageCallStack = Array.from(
+      new Set([...(options.workflowCallStack ?? []), run.workflowId]),
+    );
     const auditContext: Partial<TaskAuditContext> = {
       traceId: run.traceId,
       parentRunId: run.runId,
       workflowId: run.workflowId,
       workflowNodeId: node.id,
+      workflowNestingDepth: options.depth ?? 0,
+      workflowCallStack: stageCallStack,
       tenantId: run.tenantId,
       initiator: 'system',
       initiatorId: `workflow:${run.workflowId}`,

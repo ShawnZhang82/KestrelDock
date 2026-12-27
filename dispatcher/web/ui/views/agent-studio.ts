@@ -20,6 +20,8 @@ export function renderAgentStudioClientScript(): string {
       showImplicitAliases: false,
       sharedSkills: [],
       sharedSkillsLoaded: false,
+      publishedWorkflows: [],
+      publishedWorkflowsLoaded: false,
       skillPreview: null, // { id, name, content }
       memoryEntries: [],
       memoryLoading: false,
@@ -41,6 +43,7 @@ export function renderAgentStudioClientScript(): string {
         persona_overlay: '',
         memory_namespace: '',
         skills: [],
+        allowed_workflows: [],
         mcp_mode: 'inherit', // 'inherit' | 'subset' | 'none'
         mcp_subset: {}, // { [server]: { enabled: boolean, allowText: string } }
       },
@@ -80,6 +83,24 @@ export function renderAgentStudioClientScript(): string {
         agentStudioState.sharedSkillsLoaded = true;
       } catch {
         agentStudioState.sharedSkills = [];
+      }
+    }
+
+    async function ensurePublishedWorkflowsLoadedForAgentStudio() {
+      if (agentStudioState.publishedWorkflowsLoaded) return;
+      try {
+        const res = await kdkFetch('/api/workflows');
+        const list = Array.isArray(res.workflows) ? res.workflows : [];
+        agentStudioState.publishedWorkflows = list
+          .filter((w) => w && (w.workflowId || w.id))
+          .map((w) => ({
+            id: w.workflowId || w.id,
+            name: w.name || w.title || w.workflowId || w.id,
+            publishedVersion: w.publishedVersion || w.latestPublishedVersion || w.version || '',
+          }));
+        agentStudioState.publishedWorkflowsLoaded = true;
+      } catch {
+        agentStudioState.publishedWorkflows = [];
       }
     }
 
@@ -170,6 +191,7 @@ export function renderAgentStudioClientScript(): string {
           persona_overlay: agent.persona_overlay || '',
           memory_namespace: agent.memory_namespace || '',
           skills: Array.isArray(agent.skills) ? [...agent.skills] : [],
+          allowed_workflows: Array.isArray(agent.allowed_workflows) ? [...agent.allowed_workflows] : [],
           mcp_mode: mcpDraft.mcp_mode,
           mcp_subset: mcpDraft.mcp_subset,
         };
@@ -195,12 +217,14 @@ export function renderAgentStudioClientScript(): string {
           persona_overlay: '',
           memory_namespace: '',
           skills: [],
+          allowed_workflows: [],
           mcp_mode: mcpDraft.mcp_mode,
           mcp_subset: mcpDraft.mcp_subset,
         };
       }
       Promise.all([
         ensureSharedSkillsLoadedForAgentStudio(),
+        ensurePublishedWorkflowsLoadedForAgentStudio(),
         loadAgentVersionsForStudio(agentStudioState.selectedId),
         loadAgentMemoryForStudio(agentStudioState.draft.memory_namespace),
       ]).then(() => renderAgentStudioPanel());
@@ -210,8 +234,11 @@ export function renderAgentStudioClientScript(): string {
       const container = document.getElementById('agentsBody');
       if (!container) return;
 
-      if (!agentStudioState.sharedSkillsLoaded) {
-        ensureSharedSkillsLoadedForAgentStudio().then(() => {
+      if (!agentStudioState.sharedSkillsLoaded || !agentStudioState.publishedWorkflowsLoaded) {
+        Promise.all([
+          ensureSharedSkillsLoadedForAgentStudio(),
+          ensurePublishedWorkflowsLoadedForAgentStudio(),
+        ]).then(() => {
           if (state.viewMode === 'agents' && state.agentsSubView === 'studio') {
             renderAgentStudioPanel();
           }
@@ -542,6 +569,9 @@ export function renderAgentStudioClientScript(): string {
           persona_overlay: personaInp.value.trim(),
           memory_namespace: memNsInp.value.trim(),
           skills: Array.isArray(draft.skills) ? draft.skills : [],
+          allowed_workflows: Array.isArray(draft.allowed_workflows) && draft.allowed_workflows.length > 0
+            ? draft.allowed_workflows
+            : null,
           mcp_tools: mcpToolsPayload,
           compatibility: {
             ...(platforms.length ? { platforms } : {}),
@@ -549,6 +579,49 @@ export function renderAgentStudioClientScript(): string {
           },
         };
       };
+
+      // P40.4: Allowlisted Workflows picker (Agent -> Workflow controlled invocation)
+      const selectedWfSet = new Set(Array.isArray(draft.allowed_workflows) ? draft.allowed_workflows : []);
+      const wfPickerBox = kdkEl('div', {
+        style: 'border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--bg-soft);',
+      },
+        kdkEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;' },
+          kdkEl('span', { style: 'font-weight:600;font-size:12px;' },
+            zh ? '🔀 允许触发的已发布工作流 (allowed_workflows · P40.2)' : '🔀 Allowed Workflows (invoke_workflow · P40.2)'),
+          kdkEl('span', { class: 'muted', style: 'font-size:11px;' },
+            selectedWfSet.size + (zh ? ' 项已授权' : ' authorized')),
+        ),
+        kdkEl('div', { class: 'muted', style: 'font-size:11px;margin-bottom:6px;' },
+          zh
+            ? '默认禁用（fail-closed）。勾选后，该 Agent 可在对话或任务中主动发起对应已发布 Workflow，并在审批节点将审批卡片带回指挥台。'
+            : 'Disabled by default (fail-closed). Checked workflows can be launched by this Agent with inline approval cards in Command Center.'),
+      );
+      if (agentStudioState.publishedWorkflows.length === 0) {
+        wfPickerBox.appendChild(kdkEl('div', { class: 'muted', style: 'font-size:12px;' },
+          zh ? '暂无已发布工作流。' : 'No published workflows available.'));
+      } else {
+        const wfListEl = kdkEl('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;' });
+        for (const wf of agentStudioState.publishedWorkflows) {
+          const chk = kdkEl('input', {
+            type: 'checkbox',
+            id: 'agWf_' + wf.id.replace(/[^a-zA-Z0-9_-]/g, '_'),
+            checked: selectedWfSet.has(wf.id),
+            disabled: isBuiltin,
+          });
+          chk.addEventListener('change', () => {
+            const next = new Set(Array.isArray(draft.allowed_workflows) ? draft.allowed_workflows : []);
+            if (chk.checked) next.add(wf.id);
+            else next.delete(wf.id);
+            draft.allowed_workflows = Array.from(next);
+            renderAgentStudioPanel();
+          });
+          wfListEl.appendChild(kdkEl('label', {
+            class: 'tool-check',
+            style: 'font-size:12px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);',
+          }, chk, ' ' + wf.id));
+        }
+        wfPickerBox.appendChild(wfListEl);
+      }
 
       const form = kdkEl('div', { class: 'cp-form-stack' },
         kdkEl('div', { class: 'cp-grid-2' },
@@ -572,6 +645,7 @@ export function renderAgentStudioClientScript(): string {
         ),
         skillsBox,
         mcpBox,
+        wfPickerBox,
         kdkEl('div', { class: 'cp-grid-2' },
           kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdWorker' }, zh ? '首选 Worker（可选）' : 'Preferred Worker (optional)'), workerInp),
           kdkEl('div', { class: 'cp-field' }, kdkEl('label', { for: 'agEdNetScope' }, zh ? '网络边界收紧' : 'Network Scope (tighten-only)'), netScopeSel),

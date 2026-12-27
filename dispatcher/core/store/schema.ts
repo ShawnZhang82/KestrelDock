@@ -480,6 +480,7 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         ON agent_schedule_runs(schedule_id, started_at DESC);
 
       CREATE TABLE IF NOT EXISTS agent_memory_entries (
+        tenant_scope TEXT NOT NULL DEFAULT '',
         namespace TEXT NOT NULL,
         entry_key TEXT NOT NULL,
         kind TEXT NOT NULL DEFAULT 'episodic',
@@ -488,11 +489,9 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         tenant_id TEXT NULL,
         updated_at TEXT NOT NULL,
         expires_at TEXT NULL,
-        PRIMARY KEY (namespace, entry_key)
+        PRIMARY KEY (tenant_scope, namespace, entry_key)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_agent_memory_ns
-        ON agent_memory_entries(namespace, kind, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_agent_memory_tenant
         ON agent_memory_entries(tenant_id, namespace);
 
@@ -642,6 +641,41 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     if (!wfRunCols.some((column) => column.name === 'blackboard_json')) {
       db.exec('ALTER TABLE workflow_runs ADD COLUMN blackboard_json TEXT');
     }
+
+    // BUG-011: Forward-compatible migration for tenant-partitioned agent_memory_entries PK
+    const memCols = db.prepare('PRAGMA table_info(agent_memory_entries)').all() as unknown as Array<{ name: string }>;
+    if (memCols.length > 0 && !memCols.some((column) => column.name === 'tenant_scope')) {
+      db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE agent_memory_entries_v2 (
+          tenant_scope TEXT NOT NULL DEFAULT '',
+          namespace TEXT NOT NULL,
+          entry_key TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'episodic',
+          value_json TEXT NOT NULL,
+          summary TEXT NULL,
+          tenant_id TEXT NULL,
+          updated_at TEXT NOT NULL,
+          expires_at TEXT NULL,
+          PRIMARY KEY (tenant_scope, namespace, entry_key)
+        );
+        INSERT OR REPLACE INTO agent_memory_entries_v2 (
+          tenant_scope, namespace, entry_key, kind, value_json, summary, tenant_id, updated_at, expires_at
+        )
+        SELECT
+          COALESCE(tenant_id, ''), namespace, entry_key, kind, value_json, summary, tenant_id, updated_at, expires_at
+        FROM agent_memory_entries;
+        DROP TABLE agent_memory_entries;
+        ALTER TABLE agent_memory_entries_v2 RENAME TO agent_memory_entries;
+        COMMIT;
+      `);
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_agent_memory_ns_scoped
+        ON agent_memory_entries(tenant_scope, namespace, kind, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agent_memory_tenant
+        ON agent_memory_entries(tenant_id, namespace);
+    `);
 
     // Backfill contexts from the previous schema only when their scope is unique.
     // Older batch dispatches could share one correlation across siblings; keep those

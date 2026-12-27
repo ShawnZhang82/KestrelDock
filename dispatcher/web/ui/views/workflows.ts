@@ -189,6 +189,8 @@ export function renderWorkflowsClientScript(): string {
         ? {
             agent: 'Agent 任务',
             worker_tool: '工具执行',
+            compete: '多 Agent 竞优',
+            team: '工作组协同',
             approval: '人工审批',
             human_approval: '人工审批',
             quality_gate: '质量门禁',
@@ -199,6 +201,8 @@ export function renderWorkflowsClientScript(): string {
         : {
             agent: 'Agent Task',
             worker_tool: 'Worker Tool',
+            compete: 'Agent Compete',
+            team: 'Agent Team',
             approval: 'Approval Gate',
             human_approval: 'Approval Gate',
             quality_gate: 'Quality Gate',
@@ -214,6 +218,8 @@ export function renderWorkflowsClientScript(): string {
       const prefixMap = {
         agent: 'agent',
         worker_tool: 'tool',
+        compete: 'compete',
+        team: 'team',
         approval: 'approval',
         quality_gate: 'gate',
         condition: 'cond',
@@ -408,6 +414,8 @@ export function renderWorkflowsClientScript(): string {
       const kindStroke = {
         agent: '#3b82f6',
         worker_tool: '#10b981',
+        compete: '#f97316',
+        team: '#6366f1',
         approval: '#f59e0b',
         human_approval: '#f59e0b',
         quality_gate: '#8b5cf6',
@@ -1011,7 +1019,7 @@ export function renderWorkflowsClientScript(): string {
         });
 
         const kindSel = kdkEl('select', {});
-        for (const kd of ['agent', 'worker_tool', 'approval', 'quality_gate', 'condition', 'artifact', 'subworkflow']) {
+        for (const kd of ['agent', 'worker_tool', 'compete', 'team', 'approval', 'quality_gate', 'condition', 'artifact', 'subworkflow']) {
           const o = kdkEl('option', { value: kd }, wfKindLabel(kd) + ' (' + kd + ')');
           if (activeNode.kind === kd) o.selected = true;
           kindSel.appendChild(o);
@@ -1212,6 +1220,34 @@ export function renderWorkflowsClientScript(): string {
           insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '工具名称 (toolName)' : 'Tool Name (toolName)'), toolInp, dl));
           insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '工具参数 (toolArgs JSON)' : 'Tool Arguments (toolArgs JSON)'), argsTa));
           insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '运行时依赖 (runtimeDependencies JSON，可选)' : 'Runtime Dependencies (JSON, optional)'), rtDepsTa));
+        } else if (activeNode.kind === 'team') {
+          const tc = activeNode.teamConfig || (activeNode.teamConfig = { teamId: '' });
+          const teamIdInp = kdkEl('input', { type: 'text', value: tc.teamId || '', placeholder: 'team_...' });
+          teamIdInp.addEventListener('change', () => {
+            tc.teamId = teamIdInp.value.trim();
+            commitWorkflowDef(def, true);
+          });
+          const modeSel = kdkEl('select', {});
+          modeSel.appendChild(kdkEl('option', { value: '' }, zh ? '继承工作组默认模式' : 'Inherit team default'));
+          for (const md of ['collaborative', 'pipeline', 'debate', 'supervisor']) {
+            modeSel.appendChild(kdkEl('option', { value: md }, md));
+          }
+          modeSel.value = tc.modeOverride || '';
+          modeSel.addEventListener('change', () => {
+            if (modeSel.value) tc.modeOverride = modeSel.value;
+            else delete tc.modeOverride;
+            commitWorkflowDef(def, false);
+          });
+          const teamPromptTa = kdkEl('textarea', { rows: 4, placeholder: zh ? '工作组协同任务提示词（支持 {{inputs.*}}）' : 'Team stage prompt (supports {{inputs.*}})' }, activeNode.taskPrompt || '');
+          teamPromptTa.addEventListener('change', () => {
+            activeNode.taskPrompt = teamPromptTa.value;
+            commitWorkflowDef(def, false);
+          });
+          insp.appendChild(kdkEl('div', { class: 'cp-grid-2' },
+            kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '工作组 ID (teamConfig.teamId)' : 'Team ID (teamConfig.teamId)'), teamIdInp),
+            kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '协同模式覆盖 (modeOverride)' : 'Mode Override'), modeSel),
+          ));
+          insp.appendChild(kdkEl('div', { class: 'cp-field' }, kdkEl('label', {}, zh ? '工作组任务提示词 (taskPrompt)' : 'Team Task Prompt'), teamPromptTa));
         } else if (activeNode.kind === 'approval') {
           const polInp = kdkEl('input', { type: 'text', value: activeNode.approverPolicy || 'operator_manual', placeholder: 'operator_manual' });
           polInp.addEventListener('change', () => {

@@ -246,6 +246,12 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
         const skills = Array.isArray(body['skills'])
           ? body['skills'].map((x) => String(x).trim()).filter(Boolean)
           : undefined;
+        const allowedWorkflows: string[] | null | undefined =
+          body['allowed_workflows'] === null
+            ? null
+            : Array.isArray(body['allowed_workflows'])
+              ? body['allowed_workflows'].map((x) => String(x).trim()).filter(Boolean)
+              : undefined;
         const mcpTools: Array<{ server: string; allow: string[] }> | null | undefined =
           body['mcp_tools'] === null
             ? null
@@ -325,6 +331,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
                   typeof body['memory_namespace'] === 'string' ? body['memory_namespace'].trim() : '',
               }
             : {}),
+          ...('allowed_workflows' in body ? { allowed_workflows: allowedWorkflows } : {}),
         });
         sendJson(res, 200, { agent });
       } catch (err) {
@@ -354,7 +361,12 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
       const view = await dispatcher.dispatchTask(body, {
         auditContext: {
           initiator: 'web_api',
-          initiatorId: 'local-dashboard',
+          initiatorId:
+            apiPrincipal && apiPrincipal.clientId && apiPrincipal.clientId !== 'local'
+              ? apiPrincipal.clientId
+              : 'local-dashboard',
+          tenantId: apiPrincipal?.platformWide || !apiPrincipal ? null : (apiPrincipal.tenantId ?? null),
+          ...(apiPrincipal?.platformWide || !apiPrincipal ? { platformOperator: true } : {}),
           ...(typeof idempotencyHeader === 'string' ? { correlationId: idempotencyHeader } : {}),
         },
       });
