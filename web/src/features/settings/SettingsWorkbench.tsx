@@ -13,7 +13,7 @@ interface SettingsWorkbenchProps {
   mcpServers: McpServerSummary[];
   projects: ProjectSummary[];
   onRefresh: () => void;
-  requestedTab?: { tab: SettingsTab; nonce: number };
+  requestedTab?: { tab: SettingsTab; nonce: number; highlightCapability?: string };
 }
 
 export type SettingsTab = 'models' | 'workers' | 'mcp' | 'projects';
@@ -27,6 +27,7 @@ export function SettingsWorkbench({
 }: SettingsWorkbenchProps) {
   const zh = lang === 'zh';
   const [tab, setTab] = useState<SettingsTab>('models');
+  const [highlightCapability, setHighlightCapability] = useState('');
   const [backends, setBackends] = useState<BackendSummary[]>([]);
   const [workers, setWorkers] = useState<WorkerSummary[]>([]);
   const [gateway, setGateway] = useState<Record<string, unknown> | null>(null);
@@ -51,7 +52,10 @@ export function SettingsWorkbench({
   }, []);
 
   useEffect(() => {
-    if (requestedTab) setTab(requestedTab.tab);
+    if (requestedTab) {
+      setTab(requestedTab.tab);
+      setHighlightCapability(requestedTab.highlightCapability ?? '');
+    }
   }, [requestedTab?.nonce]);
 
   async function handleTestBackend(name: string) {
@@ -163,6 +167,10 @@ export function SettingsWorkbench({
       </div>
 
       {notice && <div class={`status-chip ${notice.tone}`}>{notice.text}</div>}
+
+      {tab === 'models' && highlightCapability && (
+        <div class="status-chip accent" data-highlight-capability={highlightCapability}>{zh ? `目标能力绑定：${highlightCapability}` : `Target capability binding: ${highlightCapability}`}</div>
+      )}
 
       {tab === 'models' && (
         <div class="grid-cards">

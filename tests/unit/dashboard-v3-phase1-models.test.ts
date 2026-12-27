@@ -4,6 +4,11 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import os from 'node:os';
+import { AgentRegistry } from '../../dispatcher/core/agent-registry.js';
+import { loadConfig } from '../../dispatcher/core/config.js';
+import { RoleRegistry } from '../../dispatcher/core/registry.js';
+import { AgentOperationsService } from '../../dispatcher/core/dispatcher/agent-operations-service.js';
 
 function loadPureTsModule(relativePath: string): Record<string, any> {
   const filename = path.resolve(process.cwd(), relativePath);
@@ -202,4 +207,47 @@ test('extractChatTeamRunId reads non-empty teamRunId from message metadata only'
   assert.equal(extractChatTeamRunId({}), null);
   assert.equal(extractChatTeamRunId({ metadata: { teamRunId: '' } }), null);
   assert.equal(extractChatTeamRunId(null), null);
+});
+
+test('real getAgentConfigView returns compatibility and description-only edit roundtrips it via upsertAgent', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-p1-compat-'));
+  try {
+    const base = loadConfig({ projectRoot: process.cwd() });
+    const roles = RoleRegistry.load(process.cwd(), base.paths.rolesRegistry, { userRolesDir: path.join(tmp, 'user-roles') });
+    const registry = new AgentRegistry(roles, path.join(tmp, 'agents.yaml'), { overlaysPath: path.join(tmp, 'agent-overlays.yaml') });
+    registry.upsertAgent({
+      id: 'compat_agent', role: 'general/researcher', version: '1.0.0', owner: 'local',
+      compatibility: { platforms: ['darwin'], architectures: ['arm64'] },
+      soul: 'Soul baseline',
+    });
+    const view = AgentOperationsService.prototype.getAgentConfigView.call(
+      { agentRegistry: registry, getRegistry: () => roles },
+      'compat_agent',
+    );
+    assert.ok(view?.agent, 'view exists');
+    assert.deepEqual(JSON.parse(JSON.stringify(view!.agent['compatibility'])), { platforms: ['darwin'], architectures: ['arm64'] });
+
+    const { agentDetailToFormValues, formValuesToUpsertBody } = loadPureTsModule('web/src/features/agents/agent-form-payload.ts');
+    const form = agentDetailToFormValues(view!.agent as any, 'assistant');
+    form.description = 'only description edited in UI';
+    const body = formValuesToUpsertBody(form, true);
+    registry.upsertAgent({ id: 'compat_agent', ...(body as any) });
+    assert.deepEqual(JSON.parse(JSON.stringify(registry.getAgent('compat_agent')?.compatibility)), { platforms: ['darwin'], architectures: ['arm64'] });
+
+    // Explicit clear should still work when user empties the fields
+    const cleared = formValuesToUpsertBody({ ...form, compatibility_platforms: [], compatibility_architectures: '' }, true);
+    registry.upsertAgent({ id: 'compat_agent', ...(cleared as any) });
+    const afterClear = (registry.getAgent('compat_agent')?.compatibility ?? {}) as { platforms?: string[]; architectures?: string[] };
+    assert.equal((afterClear.platforms ?? []).length, 0);
+    assert.equal((afterClear.architectures ?? []).length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('formatScheduleRunErrorSummary surfaces error or summary text from run records', () => {
+  const { formatScheduleRunErrorSummary } = loadPureTsModule('web/src/features/agents/schedule-form-model.ts');
+  assert.equal(formatScheduleRunErrorSummary({ status: 'failed', summary: 'preflight timeout: boom' }), 'preflight timeout: boom');
+  assert.equal(formatScheduleRunErrorSummary({ status: 'failed', error: 'err field', summary: 'sum' }), 'err field');
+  assert.equal(formatScheduleRunErrorSummary({ status: 'succeeded', summary: '' }), '');
 });

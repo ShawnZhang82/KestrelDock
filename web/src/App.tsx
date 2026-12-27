@@ -55,7 +55,7 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [workbench, setWorkbench] = useState<WorkbenchId>('chat');
-  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: SettingsTab; nonce: number } | undefined>(undefined);
+  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: SettingsTab; nonce: number; highlightCapability?: string } | undefined>(undefined);
   const [activeTeamRunId, setActiveTeamRunId] = useState<string | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [fleetPopoverOpen, setFleetPopoverOpen] = useState(false);
@@ -678,8 +678,8 @@ export function App() {
                 setWorkbench('chat');
               }}
               onRefresh={() => void refreshAll()}
-              onOpenCapabilityBinding={() => {
-                setSettingsTabRequest((prev) => ({ tab: 'models', nonce: (prev?.nonce ?? 0) + 1 }));
+              onOpenCapabilityBinding={(capability) => {
+                setSettingsTabRequest((prev) => ({ tab: 'models', nonce: (prev?.nonce ?? 0) + 1, highlightCapability: capability }));
                 setWorkbench('settings');
               }}
             />

@@ -150,3 +150,12 @@ export function buildScheduleBody(v: ScheduleFormValues): Record<string, unknown
     preflight_args: preflightArgs,
   };
 }
+
+export function formatScheduleRunErrorSummary(r: Record<string, unknown>): string {
+  const err = typeof r['error'] === 'string' ? r['error'].trim() : '';
+  if (err) return err;
+  const errMsg = typeof r['errorMessage'] === 'string' ? r['errorMessage'].trim() : '';
+  if (errMsg) return errMsg;
+  const summary = typeof r['summary'] === 'string' ? r['summary'].trim() : '';
+  return summary || '';
+}

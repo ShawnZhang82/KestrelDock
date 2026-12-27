@@ -552,6 +552,7 @@ export class AgentOperationsService {
         id: d.id,
         version: d.version,
         owner: d.owner,
+        ...(d.compatibility ? { compatibility: d.compatibility } : {}),
         role: d.role,
         enabled: d.enabled,
         description: d.description,

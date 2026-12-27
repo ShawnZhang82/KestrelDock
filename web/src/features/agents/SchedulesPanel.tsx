@@ -10,6 +10,7 @@ import { MemoryPanel } from './MemoryPanel';
 import {
   buildScheduleBody,
   emptyScheduleFormValues,
+  formatScheduleRunErrorSummary,
   scheduleToFormValues,
   type ScheduleFormValues,
 } from './schedule-form-model';
@@ -388,13 +389,16 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
             <strong style={{ fontSize: '12.5px' }}>{zh ? `最近运行记录（${detail.runs.length}）` : `Recent runs (${detail.runs.length})`}</strong>
             <div class="field-stack" style={{ gap: '4px', marginTop: '6px' }}>
               {detail.runs.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '暂无运行记录' : 'No runs yet'}</div>}
-              {detail.runs.map((r, i) => (
-                <div key={i} class="node-health-row" style={{ fontSize: '12px' }}>
-                  <span class="mono">{String(r['status'] ?? r['last_status'] ?? '-')}</span>
-                  <span class="mono">{String(r['startedAt'] ?? r['started_at'] ?? r['createdAt'] ?? r['scheduled_for'] ?? '')}</span>
-                  {(r['error'] || r['errorMessage']) ? <span style={{ color: 'var(--err)' }}>{String(r['error'] ?? r['errorMessage'])}</span> : <span />}
-                </div>
-              ))}
+              {detail.runs.map((r, i) => {
+                const errText = formatScheduleRunErrorSummary(r);
+                return (
+                  <div key={i} class="node-health-row" style={{ fontSize: '12px' }}>
+                    <span class="mono">{String(r['status'] ?? '-')}</span>
+                    <span class="mono">{String(r['startedAt'] ?? r['createdAt'] ?? '')}</span>
+                    {errText ? <span style={{ color: r['status'] === 'failed' ? 'var(--err)' : 'var(--text-muted)' }}>{errText.slice(0, 300)}</span> : <span />}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
