@@ -153,3 +153,52 @@ test('MCP_SERVER_PRESETS includes three egress web search presets with valid con
   assert.ok((byId.get('tavily_search')!.envHints ?? []).some((h) => h.includes('TAVILY_API_KEY')));
   assert.ok((byId.get('brave_search')!.envHints ?? []).some((h) => h.includes('BRAVE_API_KEY')));
 });
+
+test('applyAgentModelOverride overrides model/backend cleanly and enforces data_policy compliance', async () => {
+  const modPath = '../../dispatcher/core/agent-model-override.js';
+  const mod = (await import(modPath).catch(() => ({}))) as {
+    applyAgentModelOverride?: (args: Record<string, unknown>) => { capability?: Record<string, unknown>; backend?: Record<string, unknown> };
+  };
+  assert.equal(typeof mod.applyAgentModelOverride, 'function', 'applyAgentModelOverride must be exported from agent-model-override.ts');
+  const fn = mod.applyAgentModelOverride!;
+
+  const baseCap = {
+    capability: 'general_research', backend: 'local_bk', model_id: 'base-model', adapter: null,
+    reasoning_mode: 'medium', thinking_budget: 2048, max_context_tokens: 65536, max_output_tokens: 8192,
+  };
+  const baseBk = { name: 'local_bk', isLocal: true } as any;
+  const cloudBk = { name: 'cloud_bk', isLocal: false, baseUrl: 'https://api.example.com/v1' } as any;
+  const otherLocalBk = { name: 'local_bk2', isLocal: true } as any;
+  const backends: Record<string, unknown> = { cloud_bk: cloudBk, local_bk2: otherLocalBk };
+  const resolveBackend = (n: string) => backends[n] as never;
+
+  const noOverride = fn({ baseCapability: baseCap, baseBackend: baseBk, agent: {}, role: { name: 'r', data_policy: 'local_only' }, resolveBackend });
+  assert.equal(noOverride.capability, baseCap);
+  assert.equal(noOverride.backend, baseBk);
+
+  assert.throws(
+    () => fn({ baseCapability: baseCap, baseBackend: baseBk, agent: { model_backend: 'missing_bk', model_id: 'm' }, role: { name: 'r', data_policy: 'cloud_allowed' }, resolveBackend }),
+    (e: unknown) => (e as { code?: string }).code === 'unknown_model_backend',
+  );
+  assert.throws(
+    () => fn({ baseCapability: baseCap, baseBackend: baseBk, agent: { model_backend: 'cloud_bk', model_id: 'gpt-x' }, role: { name: 'r', data_policy: 'local_only' }, resolveBackend }),
+    (e: unknown) => (e as { code?: string }).code === 'data_policy_violation',
+  );
+  assert.throws(
+    () => fn({ baseCapability: baseCap, baseBackend: baseBk, agent: { model_backend: 'cloud_bk' }, role: { name: 'r', data_policy: 'cloud_allowed' }, resolveBackend }),
+    /model_backend|model_id/,
+  );
+
+  const overridden = fn({ baseCapability: baseCap, baseBackend: baseBk, agent: { model_backend: 'cloud_bk', model_id: 'gpt-x' }, role: { name: 'r', data_policy: 'cloud_allowed' }, resolveBackend });
+  assert.equal(overridden.backend, cloudBk);
+  assert.equal(overridden.capability?.model_id, 'gpt-x');
+  assert.equal(overridden.capability?.backend, 'cloud_bk');
+  assert.equal(overridden.capability?.reasoning_mode, 'medium');
+  assert.equal(overridden.capability?.thinking_budget, 2048);
+  assert.equal(overridden.capability?.max_output_tokens, 8192);
+  assert.equal(baseCap.model_id, 'base-model', 'original base capability must not be mutated');
+
+  const localOver = fn({ baseCapability: baseCap, baseBackend: baseBk, agent: { model_backend: 'local_bk2', model_id: 'local-m2' }, role: { name: 'r', data_policy: 'local_only' }, resolveBackend });
+  assert.equal(localOver.backend, otherLocalBk);
+  assert.equal(localOver.capability?.model_id, 'local-m2');
+});

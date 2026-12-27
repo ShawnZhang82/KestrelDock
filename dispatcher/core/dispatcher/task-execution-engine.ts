@@ -1,4 +1,5 @@
 import { resolveEffectiveAgentRuntime, buildPreQueueEffectiveRole } from '../agent-effective-config.js';
+import { applyAgentModelOverride } from '../agent-model-override.js';
 import { createRuntimeDelegationHook } from './delegation-runtime.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -1487,7 +1488,7 @@ export class TaskExecutionEngine {
     });
     validated.request.agent_route_status = agentRouteStatus ?? undefined;
 
-    const { capability, backend } = this.resolveCapability(
+    let { capability, backend } = this.resolveCapability(
       role,
       validated.request.constraints?.network_scope,
     );
@@ -1501,6 +1502,13 @@ export class TaskExecutionEngine {
       ? buildPreQueueEffectiveRole(role, selectedAgent, this.getRegistry())
       : role;
     this.mcpPool.assertRoleBindingsAllowed(effectiveRole);
+    ({ capability, backend } = applyAgentModelOverride({
+      baseCapability: capability,
+      baseBackend: backend,
+      agent: selectedAgent ?? {},
+      role: effectiveRole,
+      resolveBackend: (name) => this.getBackends().get(name),
+    }));
     const resolvedWorker = this.workerRegistry.resolveWorkerForRole({
       role: effectiveRole,
       plannedWorker,
@@ -2345,6 +2353,7 @@ export class TaskExecutionEngine {
           mcp_tools: runtime.mcpTools,
           pre_pipeline: runtime.prePipeline,
           tools: runtime.tools,
+          max_turns: runtime.maxTurns,
           soulContent: runtime.soulContent,
           skills: Array.from(new Set([...role.skills, ...(execAgent.skills ?? [])])),
           skillContents: runtime.skills,
