@@ -51,7 +51,7 @@ function ModelCatalogItem(props: {
   const effectiveCap = slots.includes(cap) ? cap : (slots[0] ?? 'coding_fast');
 
   return (
-    <div data-model-row={row.id} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', borderBottom: '1px solid var(--border)', fontSize: '12px' }}>
+    <div data-model-row={row.id} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', borderBottom: '1px solid var(--border-default)', fontSize: '12px' }}>
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
         <input type="checkbox" checked={row.enabled} disabled={busy} title={zh ? '启用/禁用该模型' : 'Enable/disable model'} onChange={(e) => onToggle(row.id, (e.currentTarget as HTMLInputElement).checked)} />
         <span class="mono" style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{row.id}</span>
@@ -458,38 +458,39 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
                 data-capability-row={cap}
                 data-highlighted={highlighted ? 'true' : undefined}
                 style={{
-                  padding: '10px', borderRadius: '8px', border: highlighted ? '2px solid var(--accent)' : '1px solid var(--border)',
+                  padding: '10px', borderRadius: '8px', border: highlighted ? '2px solid var(--accent)' : '1px solid var(--border-default)',
                   background: highlighted ? 'var(--bg-active)' : undefined,
-                  display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', alignItems: 'end',
                 }}
               >
-                <div style={{ fontSize: '12.5px' }}>
-                  <div class="mono" style={{ fontWeight: 600, marginBottom: '4px' }}>{cap}</div>
-                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>backend</span>
-                  <select class="field-select" value={d.backend} onChange={(e) => patchDraft(cap, { backend: (e.currentTarget as HTMLSelectElement).value })}>
-                    <option value="">—</option>
-                    {d.backend && !backends.some((b) => b.name === d.backend) && <option value={d.backend}>{d.backend}</option>}
-                    {backends.map((b) => <option key={b.name} value={b.name}>{b.name}</option>)}
-                  </select>
+                <div class="mono" style={{ fontWeight: 600, fontSize: '12.5px', marginBottom: '8px' }}>{cap}</div>
+                <div style={{ display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', alignItems: 'start' }}>
+                  <label style={{ fontSize: '12px' }}>
+                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>backend</span>
+                    <select class="field-select" value={d.backend} onChange={(e) => patchDraft(cap, { backend: (e.currentTarget as HTMLSelectElement).value })}>
+                      <option value="">—</option>
+                      {d.backend && !backends.some((b) => b.name === d.backend) && <option value={d.backend}>{d.backend}</option>}
+                      {backends.map((b) => <option key={b.name} value={b.name}>{b.name}</option>)}
+                    </select>
+                  </label>
+                  <label style={{ fontSize: '12px' }}>
+                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>model_id</span>
+                    <input class="field-input mono" list={datalistId} value={d.model_id} placeholder="model_id" onInput={(e) => patchDraft(cap, { model_id: (e.currentTarget as HTMLInputElement).value })} />
+                    <datalist id={datalistId}>{backendModels.map((m) => <option key={m} value={m} />)}</datalist>
+                  </label>
+                  <label style={{ fontSize: '12px' }}>
+                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>reasoning_mode</span>
+                    <select class="field-select" value={d.reasoning_mode} onChange={(e) => patchDraft(cap, { reasoning_mode: (e.currentTarget as HTMLSelectElement).value as CapabilityBindingDraft['reasoning_mode'] })}>
+                      <option value="off">off</option>
+                      <option value="low">low</option>
+                      <option value="medium">medium</option>
+                      <option value="high">high</option>
+                    </select>
+                  </label>
+                  <label style={{ fontSize: '12px' }}>
+                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>fallbacks（backend :: model_id 每行一条）</span>
+                    <textarea class="field-textarea mono" rows={2} value={d.fallbacksText} placeholder="backend :: model_id" onInput={(e) => patchDraft(cap, { fallbacksText: (e.currentTarget as HTMLTextAreaElement).value })} />
+                  </label>
                 </div>
-                <label style={{ fontSize: '12px' }}>
-                  <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>model_id</span>
-                  <input class="field-input mono" list={datalistId} value={d.model_id} placeholder="model_id（留空则不绑定该槽位）" onInput={(e) => patchDraft(cap, { model_id: (e.currentTarget as HTMLInputElement).value })} />
-                  <datalist id={datalistId}>{backendModels.map((m) => <option key={m} value={m} />)}</datalist>
-                </label>
-                <label style={{ fontSize: '12px' }}>
-                  <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>reasoning_mode</span>
-                  <select class="field-select" value={d.reasoning_mode} onChange={(e) => patchDraft(cap, { reasoning_mode: (e.currentTarget as HTMLSelectElement).value as CapabilityBindingDraft['reasoning_mode'] })}>
-                    <option value="off">off</option>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
-                  </select>
-                </label>
-                <label style={{ fontSize: '12px' }}>
-                  <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>fallbacks（backend :: model_id 每行一条）</span>
-                  <textarea class="field-textarea mono" rows={2} value={d.fallbacksText} placeholder="backend :: model_id" onInput={(e) => patchDraft(cap, { fallbacksText: (e.currentTarget as HTMLTextAreaElement).value })} />
-                </label>
               </div>
             );
           })}
@@ -519,7 +520,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
             {zh ? '暂无已发现模型。点击后端卡片「测试连接」发现模型，或点击上方「探测全部已启用模型」/「全部探测」。' : 'No discovered models yet. Use Test on a backend card or Probe Enabled Models.'}
           </div>
         ) : (
-          <div style={{ border: '1px solid var(--border)', borderRadius: '8px', overflow: 'hidden', maxHeight: '420px', overflowY: 'auto' }}>
+          <div style={{ border: '1px solid var(--border-default)', borderRadius: '8px', overflow: 'hidden', maxHeight: '420px', overflowY: 'auto' }}>
             {catalogRows.map((row) => (
               <ModelCatalogItem
                 key={row.id}

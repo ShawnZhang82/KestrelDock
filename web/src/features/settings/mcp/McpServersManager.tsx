@@ -159,7 +159,7 @@ export function McpServersManager({ lang, onRefresh }: McpServersManagerProps) {
                 </button>
               </div>
               {expanded && (
-                <div data-mcp-tools={s.id} style={{ fontSize: '11.5px', maxHeight: '180px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: '6px', padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <div data-mcp-tools={s.id} style={{ fontSize: '11.5px', maxHeight: '180px', overflowY: 'auto', border: '1px solid var(--border-default)', borderRadius: '6px', padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   {tools.length === 0 ? (
                     <span style={{ color: 'var(--text-muted)' }}>{zh ? '暂无缓存工具列表，点击「测试连接」发现工具后刷新。' : 'No cached tools yet. Run Test to discover tools.'}</span>
                   ) : (

@@ -71,7 +71,7 @@ export function WorkerBindModal({ zh, worker, groups, onClose, onSaved }: Worker
               {groups.map((g) => {
                 const bound = summary.boundGroups.includes(g.id);
                 return (
-                  <label key={g.id} data-bind-group={g.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', padding: '4px 8px', border: '1px solid var(--border)', borderRadius: '6px', cursor: 'pointer' }}>
+                  <label key={g.id} data-bind-group={g.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', padding: '4px 8px', border: '1px solid var(--border-default)', borderRadius: '6px', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
                       checked={selectedGroups.includes(g.id)}
@@ -90,7 +90,7 @@ export function WorkerBindModal({ zh, worker, groups, onClose, onSaved }: Worker
               {groups.flatMap((g) => (g.roles ?? []).map((r) => {
                 const bound = summary.boundRoles.includes(r.id);
                 return (
-                  <label key={r.id} data-bind-role={r.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', padding: '3px 7px', border: '1px solid var(--border)', borderRadius: '6px', cursor: 'pointer' }}>
+                  <label key={r.id} data-bind-role={r.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11.5px', padding: '3px 7px', border: '1px solid var(--border-default)', borderRadius: '6px', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
                       checked={selectedRoles.includes(r.id)}

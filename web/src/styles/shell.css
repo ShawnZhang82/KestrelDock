@@ -1280,7 +1280,7 @@ dialog.cmd-dialog::backdrop {
   padding: 20px;
 }
 .kdk-modal-card {
-  background: var(--bg-panel, #fff);
+  background: var(--bg-surface);
   color: inherit;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;

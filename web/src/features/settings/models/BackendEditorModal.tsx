@@ -207,7 +207,7 @@ export function BackendEditorModal({ zh, backend, preset, drivers, onClose, onSa
             )}
             <div class="field-stack" style={{ marginTop: '8px', gap: '8px' }}>
               {form.apiKeys.map((row, idx) => (
-                <div key={idx} data-key-row={idx} style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', padding: '8px', border: '1px solid var(--border)', borderRadius: '8px' }}>
+                <div key={idx} data-key-row={idx} style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', padding: '8px', border: '1px solid var(--border-default)', borderRadius: '8px' }}>
                   <input class="field-input mono" style={{ flex: '1 1 110px', minWidth: '100px' }} value={row.id} placeholder="key id" title="Key ID" onInput={(e) => patchKeyRow(idx, { id: (e.currentTarget as HTMLInputElement).value })} />
                   <input class="field-input" style={{ flex: '1 1 110px', minWidth: '100px' }} value={row.label} placeholder={zh ? '标签 label' : 'Label'} onInput={(e) => patchKeyRow(idx, { label: (e.currentTarget as HTMLInputElement).value })} />
                   <input type="password" class="field-input mono" autoComplete="new-password" style={{ flex: '1 1 160px', minWidth: '140px' }} value={row.apiKey} placeholder={row.existingMask ? (zh ? `留空保留 (${row.existingMask})` : `Keep (${row.existingMask})`) : (zh ? 'API Key（明文或留空）' : 'API Key')} onInput={(e) => patchKeyRow(idx, { apiKey: (e.currentTarget as HTMLInputElement).value })} />
