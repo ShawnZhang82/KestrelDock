@@ -7,6 +7,7 @@ import type {
   TeamRunSummary,
   TeamSummary,
   WorkflowDefinitionDoc,
+  ProjectSummary,
 } from './api';
 
 function record(value: unknown): Record<string, unknown> {
@@ -373,4 +374,57 @@ export function normalizeReleaseCheckPayload(payload: unknown): Record<string, u
   const nested = asPlainRecord(root['release']);
   if (Object.keys(nested).length > 0) return { ...nested };
   return { ...root };
+}
+
+
+export function projectWorkspacePath(p: { root_path?: string | null; path?: string | null } | null | undefined): string {
+  if (!p || typeof p !== 'object') return '';
+  if (typeof p.root_path === 'string' && p.root_path.trim()) return p.root_path.trim();
+  if (typeof p.path === 'string' && p.path.trim()) return p.path.trim();
+  return '';
+}
+
+export function normalizeProjectSummary(raw: Record<string, unknown>): ProjectSummary {
+  const rec = raw && typeof raw === 'object' ? raw : {};
+  const ws = projectWorkspacePath(rec as { root_path?: string; path?: string });
+  const title = typeof rec['title'] === 'string' && rec['title'].trim() ? rec['title'].trim() : '';
+  const nameField = typeof rec['name'] === 'string' && rec['name'].trim() ? rec['name'].trim() : '';
+  const id = typeof rec['id'] === 'string' ? rec['id'] : '';
+  const name = nameField || title || id || ws;
+  return {
+    ...(rec as unknown as ProjectSummary),
+    root_path: ws,
+    path: ws,
+    name,
+  };
+}
+
+export function normalizeProjectSummaries(input: unknown): ProjectSummary[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => normalizeProjectSummary(item));
+}
+
+export interface ComposerProjectOption {
+  id: string;
+  projectId: string;
+  label: string;
+  sub: string;
+}
+
+export function buildComposerProjectOptions(
+  projects: ReadonlyArray<{ id: string; title?: string; name?: string; root_path?: string | null; path?: string | null; archived?: boolean }>,
+): ComposerProjectOption[] {
+  const out: ComposerProjectOption[] = [];
+  for (const p of projects ?? []) {
+    if (!p || p.archived) continue;
+    const ws = projectWorkspacePath(p);
+    if (!ws) continue;
+    const label = (typeof p.title === 'string' && p.title.trim())
+      || (typeof p.name === 'string' && p.name.trim())
+      || String(p.id ?? ws);
+    out.push({ id: ws, projectId: String(p.id ?? ''), label, sub: ws });
+  }
+  return out;
 }

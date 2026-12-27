@@ -409,6 +409,12 @@
 
 ---
 
+### BUG-045：对话选择项目后发送消息报项目路径不存在（P1 · Fixed）
+- **根因**：`ProjectManager.listProjects` 摘要只返回 `root_path` 与 `title`（无 `path`/`name` 字段），而前端 `OmniComposer` 的项目下拉、`#` 项目提及与选中标签三处仍读旧字段 `p.path`/`p.name`：`<option value={undefined}>` 在浏览器里回退用选项文本（如 `"# hikyuu-strategy"`）作 value，提交 `workspace: "# hikyuu-strategy"`（或 `"null"`），后端 `validateDispatchRequest` 按目录路径 `path.resolve` 解析并报 `invalid_workspace: Workspace path does not exist or is not a directory`。
+- **修复**：在 `domain-normalizers.ts` 新增纯函数 `projectWorkspacePath`（`root_path` 优先、`path` 回退并去空白）、`normalizeProjectSummary`/`normalizeProjectSummaries`（补齐一致的 `root_path`/`path` 与 `name`）与 `buildComposerProjectOptions`（只输出非空真实绝对路径、标签取 `title || name || id`，过滤归档与无路径项目）；`api.listProjects`/`api.getProject` 统一归一化并把 `ProjectSummary.path` 类型修正为可选；`OmniComposer` 下拉、`#` 提及与选中芯片全部改用 `buildComposerProjectOptions`，保证发送的 `workspace` 永远是真实项目根目录。新增 `tests/unit/chat-project-workspace.test.ts`（VM 纯模型测试）并纳入 `SECURITY_TEST_FILES`。
+
+---
+
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |

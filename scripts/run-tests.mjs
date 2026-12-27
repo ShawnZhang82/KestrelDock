@@ -22,6 +22,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/dashboard-v3-retire-legacy.test.js',
   'unit/general-assistant-enhancement.test.js',
   'unit/markdown-rendering.test.js',
+  'unit/chat-project-workspace.test.js',
   'integration/agent-quality-store.test.js',
   'integration/general-assistant-chat.test.js',
   'integration/agent-registry-audit.test.js',

@@ -1,5 +1,5 @@
 import { buildBundleImportBody } from '../features/workflows/workflow-model';
-import { normalizeTeamRunSummaries, normalizeTeamRunSummary, normalizeOpenIncidentSummaries, normalizeReleaseCheckPayload } from './domain-normalizers';
+import { normalizeTeamRunSummaries, normalizeTeamRunSummary, normalizeOpenIncidentSummaries, normalizeReleaseCheckPayload, normalizeProjectSummaries, normalizeProjectSummary } from './domain-normalizers';
 import { buildApiError, shouldReturnProbeBody } from './api-error';
 export interface AuthSessionState {
   authenticated: boolean;
@@ -690,7 +690,7 @@ export interface ProjectSummary {
   description?: string;
   mode?: string;
   root_path?: string;
-  path: string;
+  path?: string;
   node_id?: string;
   archived?: boolean;
   created_at?: string;
@@ -1641,9 +1641,12 @@ export const api = {
   listProjects: (includeArchived = true) =>
     apiJson<{ projects?: ProjectSummary[]; projects_dir?: string; local_node_id?: string; allowed_workspaces?: string[] }>(
       `/api/projects${includeArchived ? '?all=1' : ''}`,
-    ),
+    ).then((res) => ({ ...res, projects: normalizeProjectSummaries(res.projects) })),
   getProject: (id: string) =>
-    apiJson<{ project: ProjectSummary }>(`/api/projects/${encodeURIComponent(id)}`),
+    apiJson<{ project: ProjectSummary }>(`/api/projects/${encodeURIComponent(id)}`).then((res) => ({
+      ...res,
+      project: res.project ? normalizeProjectSummary(res.project as unknown as Record<string, unknown>) : res.project,
+    })),
   saveProject: (body: Record<string, unknown>) =>
     apiJson<{ project: ProjectSummary }>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
   updateProject: (id: string, body: Record<string, unknown>) =>
