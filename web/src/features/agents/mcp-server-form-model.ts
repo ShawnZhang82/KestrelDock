@@ -46,7 +46,13 @@ export function formatKvLines(obj: Record<string, string> | undefined): string {
 
 export function formatMcpArgsText(args: string[]): string {
   if (args.some((a) => a.includes('\n'))) return JSON.stringify(args);
-  if (args.some((a) => a.includes(','))) return args.join('\n');
+  if (args.some((a) => a.includes(','))) {
+    const joined = args.join('\n');
+    const reparsed = parseArgsText(joined);
+    const exact = joined.includes('\n') && reparsed.length === args.length && reparsed.every((v, i) => v === args[i]);
+    if (exact) return joined;
+    return JSON.stringify(args);
+  }
   return args.join(', ');
 }
 
@@ -120,8 +126,8 @@ export function buildMcpServerSaveBody(s: McpServerFormState): Record<string, un
     url: !isStdio ? s.url.trim() : undefined,
     headers: !isStdio ? kv(s.headersText) : undefined,
     network_policy: s.networkPolicy,
-    max_concurrency: Number.isFinite(maxConcNum) && maxConcNum > 0 ? Math.max(1, Math.round(maxConcNum)) : 2,
-    tool_timeout_seconds: Number.isFinite(toolTimeoutNum) && toolTimeoutNum > 0 ? Math.max(1, Math.round(toolTimeoutNum)) : 180,
-    idle_ttl_seconds: Number.isFinite(idleTtlNum) && idleTtlNum >= 0 ? Math.max(0, Math.round(idleTtlNum)) : 600,
+    max_concurrency: Number.isFinite(maxConcNum) ? Math.min(32, Math.max(1, Math.round(maxConcNum))) : 2,
+    tool_timeout_seconds: Number.isFinite(toolTimeoutNum) ? Math.min(3600, Math.max(5, Math.round(toolTimeoutNum))) : 180,
+    idle_ttl_seconds: Number.isFinite(idleTtlNum) ? Math.min(86400, Math.max(10, Math.round(idleTtlNum))) : 600,
   };
 }

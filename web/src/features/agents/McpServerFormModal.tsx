@@ -137,16 +137,16 @@ export function McpServerFormModal({ zh, serverId, preset, mcpServers, onClose, 
           )}
           <div class="agent-form-grid">
             <label class="field-group">
-              <span class="field-label">max_concurrency</span>
-              <input type="number" min={1} class="field-input mono" value={form.maxConcurrency} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ maxConcurrency: v === '' ? '' : Number(v) }); }} />
+              <span class="field-label">max_concurrency (1–32)</span>
+              <input type="number" min={1} max={32} class="field-input mono" value={form.maxConcurrency} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ maxConcurrency: v === '' ? '' : Number(v) }); }} />
             </label>
             <label class="field-group">
-              <span class="field-label">tool_timeout_seconds</span>
-              <input type="number" min={1} class="field-input mono" value={form.toolTimeoutSeconds} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ toolTimeoutSeconds: v === '' ? '' : Number(v) }); }} />
+              <span class="field-label">tool_timeout_seconds (5–3600)</span>
+              <input type="number" min={5} max={3600} class="field-input mono" value={form.toolTimeoutSeconds} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ toolTimeoutSeconds: v === '' ? '' : Number(v) }); }} />
             </label>
             <label class="field-group">
-              <span class="field-label">idle_ttl_seconds</span>
-              <input type="number" min={0} class="field-input mono" value={form.idleTtlSeconds} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ idleTtlSeconds: v === '' ? '' : Number(v) }); }} />
+              <span class="field-label">idle_ttl_seconds (10–86400，清空为 600)</span>
+              <input type="number" min={10} max={86400} class="field-input mono" value={form.idleTtlSeconds} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ idleTtlSeconds: v === '' ? '' : Number(v) }); }} />
             </label>
           </div>
           <label class="field-group">

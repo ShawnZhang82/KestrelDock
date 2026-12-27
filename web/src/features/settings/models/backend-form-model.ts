@@ -439,3 +439,29 @@ export function mergeModelRows(
   }
   return out;
 }
+
+export function findBlankedBoundSlots(
+  previousBindings: Record<string, CapabilityBindingView> | undefined,
+  drafts: Record<string, CapabilityBindingDraft>,
+): string[] {
+  const out: string[] = [];
+  for (const [cap, prev] of Object.entries(previousBindings ?? {})) {
+    if (!prev || !prev.backend?.trim() || !prev.model_id?.trim()) continue;
+    const d = drafts[cap];
+    if (!d || !d.backend.trim() || !d.model_id.trim()) out.push(cap);
+  }
+  return out.sort();
+}
+
+export function syncDraftForCapability(
+  drafts: Record<string, CapabilityBindingDraft>,
+  capability: string,
+  serverBindings: Record<string, CapabilityBindingView>,
+): Record<string, CapabilityBindingDraft> {
+  const b = serverBindings[capability];
+  if (!b) {
+    return { ...drafts, [capability]: { backend: '', model_id: '', reasoning_mode: 'off', fallbacksText: '' } };
+  }
+  const mapped = bindingsToDraftMap({ [capability]: b }, [capability]);
+  return { ...drafts, [capability]: mapped[capability]! };
+}

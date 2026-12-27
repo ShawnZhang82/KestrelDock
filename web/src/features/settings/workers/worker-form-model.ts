@@ -92,9 +92,17 @@ export function workerToFormState(
   };
 }
 
+function roundtripsExact(parsed: string[], original: string[]): boolean {
+  return parsed.length === original.length && parsed.every((v, i) => v === original[i]);
+}
+
 export function formatWorkerArgsText(args: string[]): string {
   if (args.some((a) => a.includes('\n'))) return JSON.stringify(args);
-  if (args.some((a) => a.includes(','))) return args.join('\n');
+  if (args.some((a) => a.includes(','))) {
+    const joined = args.join('\n');
+    if (joined.includes('\n') && roundtripsExact(parseWorkerArgsText(joined), args)) return joined;
+    return JSON.stringify(args);
+  }
   return args.join(', ');
 }
 
@@ -149,7 +157,7 @@ export function validateWorkerFormState(s: WorkerFormState, opts: { isNew: boole
   }
   if (!s.command.trim()) return '请填写执行命令 command';
   const t = s.timeoutSeconds === '' ? 300 : Number(s.timeoutSeconds);
-  if (!Number.isFinite(t) || t < 1) return 'timeout_seconds 必须为 ≥1 的数字';
+  if (!Number.isFinite(t) || t < 10 || t > 3600) return 'timeout_seconds 必须在 10–3600 秒之间';
   if (opts.isNew && (s.inferenceMode === '' || s.inferenceMode === 'unclassified_legacy')) {
     return '新建 Worker 必须选择推理模式 (kdk_backend / local_backend / self_managed_cloud)';
   }
@@ -169,7 +177,7 @@ export function buildWorkerSavePayload(s: WorkerFormState): Record<string, unkno
     protocol: s.protocol === 'acp' ? 'acp' : 'cli',
     prompt_mode: s.promptMode === 'stdin' ? 'stdin' : 'arg',
     output_mode: s.outputMode,
-    timeout_seconds: s.timeoutSeconds === '' ? 300 : Math.max(1, Math.round(Number(s.timeoutSeconds) || 300)),
+    timeout_seconds: s.timeoutSeconds === '' ? 300 : Math.min(3600, Math.max(10, Math.round(Number(s.timeoutSeconds) || 300))),
     use_node_backend_proxy: Boolean(s.useNodeBackendProxy),
     network_policy: s.networkPolicy === 'local_only' ? 'local_only' : 'allow_egress',
     use_os_sandbox: Boolean(s.useOsSandbox),
@@ -199,21 +207,21 @@ export function buildWorkerSavePayload(s: WorkerFormState): Record<string, unkno
   }
 
   const auth: Record<string, unknown> = {};
-  const acpArgs = parseCsvList(s.acpArgsText);
+  const acpArgs = parseCsvList(s.acpArgsText).slice(0, 16);
   if (acpArgs.length > 0) auth['acp_args'] = acpArgs;
   if (s.acpTimeoutMs !== '' && Number.isFinite(Number(s.acpTimeoutMs)) && Number(s.acpTimeoutMs) >= 500) {
-    auth['acp_timeout_ms'] = Math.round(Number(s.acpTimeoutMs));
+    auth['acp_timeout_ms'] = Math.min(15000, Math.round(Number(s.acpTimeoutMs)));
   }
-  const envAny = parseCsvList(s.envAnyText);
+  const envAny = parseCsvList(s.envAnyText).slice(0, 16);
   if (envAny.length > 0) auth['env_any'] = envAny;
-  const filesAny = parseCsvList(s.filesAnyText);
+  const filesAny = parseCsvList(s.filesAnyText).slice(0, 16);
   if (filesAny.length > 0) auth['files_any'] = filesAny;
-  const statusCmd = parseCsvList(s.statusCommandText);
+  const statusCmd = parseCsvList(s.statusCommandText).slice(0, 16);
   if (statusCmd.length > 0) auth['status_command'] = statusCmd;
   if (s.cacheTtlMs !== '' && Number.isFinite(Number(s.cacheTtlMs)) && Number(s.cacheTtlMs) >= 1000) {
-    auth['cache_ttl_ms'] = Math.round(Number(s.cacheTtlMs));
+    auth['cache_ttl_ms'] = Math.min(900000, Math.round(Number(s.cacheTtlMs)));
   }
-  if (s.authHint.trim()) auth['auth_hint'] = s.authHint.trim();
+  if (s.authHint.trim()) auth['auth_hint'] = s.authHint.trim().slice(0, 200);
   body['auth_check'] = Object.keys(auth).length > 0 ? auth : null;
 
   return body;

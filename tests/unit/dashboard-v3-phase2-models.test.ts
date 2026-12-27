@@ -303,7 +303,7 @@ test('worker preset prefill and collectWorkerBindings / buildWorkerBindPayload b
   assert.deepEqual(JSON.parse(JSON.stringify(bp)), { groups: ['g1'], roles: ['r1'], set_default: true, unbind: false });
 });
 
-test('mcp idle_ttl blank resets to 600 while explicit 0 stays 0 and other blanks reset to defaults', () => {
+test('mcp numeric fields reset blanks to defaults and clamp to real backend zod bounds', () => {
   const { mcpServerToFormState, buildMcpServerSaveBody } = loadPureTsModule('web/src/features/agents/mcp-server-form-model.ts');
   const st = mcpServerToFormState({ id: 'x', transport: 'stdio', command: 'node' } as any);
   st.maxConcurrency = '';
@@ -315,9 +315,13 @@ test('mcp idle_ttl blank resets to 600 while explicit 0 stays 0 and other blanks
   assert.equal(blankBody.idle_ttl_seconds, 600);
 
   st.idleTtlSeconds = 0;
-  assert.equal(buildMcpServerSaveBody(st).idle_ttl_seconds, 0);
-  st.idleTtlSeconds = -5;
-  assert.equal(buildMcpServerSaveBody(st).idle_ttl_seconds, 600);
+  assert.equal(buildMcpServerSaveBody(st).idle_ttl_seconds, 10);
+  st.idleTtlSeconds = 100000;
+  assert.equal(buildMcpServerSaveBody(st).idle_ttl_seconds, 86400);
+  st.maxConcurrency = 99;
+  assert.equal(buildMcpServerSaveBody(st).max_concurrency, 32);
+  st.toolTimeoutSeconds = 2;
+  assert.equal(buildMcpServerSaveBody(st).tool_timeout_seconds, 5);
 });
 
 test('mcp preset prefill, comma-safe args roundtrip and transport switch never leak stdio fields', () => {
@@ -346,4 +350,68 @@ test('mcp preset prefill, comma-safe args roundtrip and transport switch never l
   assert.equal(httpBody.cwd, undefined);
   assert.equal(httpBody.env, undefined);
   assert.equal(httpBody.url, 'https://mcp.example.com/mcp');
+});
+
+test('single argument containing a comma roundtrips losslessly in worker and MCP formatters', () => {
+  const { formatWorkerArgsText, parseWorkerArgsText } = loadPureTsModule('web/src/features/settings/workers/worker-form-model.ts');
+  const { formatMcpArgsText, parseArgsText } = loadPureTsModule('web/src/features/agents/mcp-server-form-model.ts');
+  for (const args of [['console.log(1, 2)'], [', leading comma'], ['--flag=a,b']]) {
+    const wt = formatWorkerArgsText(args);
+    assert.deepEqual(JSON.parse(JSON.stringify(parseWorkerArgsText(wt))), args);
+    const mt = formatMcpArgsText(args);
+    assert.deepEqual(JSON.parse(JSON.stringify(parseArgsText(mt))), args);
+  }
+});
+
+test('worker timeout_seconds and auth_check numeric values align to backend zod bounds', () => {
+  const { workerToFormState, buildWorkerSavePayload, validateWorkerFormState } = loadPureTsModule('web/src/features/settings/workers/worker-form-model.ts');
+  const f = workerToFormState({ id: 'wk_bounds', command: 'mycli', inference_mode: 'self_managed_cloud' } as any);
+  f.timeoutSeconds = 5;
+  assert.equal(typeof validateWorkerFormState(f, { isNew: false }), 'string');
+  assert.equal(buildWorkerSavePayload(f).timeout_seconds >= 10, true);
+  f.timeoutSeconds = 5000;
+  assert.equal(typeof validateWorkerFormState(f, { isNew: false }), 'string');
+  assert.equal(buildWorkerSavePayload(f).timeout_seconds <= 3600, true);
+
+  f.timeoutSeconds = 300;
+  f.acpArgsText = Array.from({ length: 20 }, (_, i) => `a${i}`).join(',');
+  f.acpTimeoutMs = 20000;
+  f.cacheTtlMs = 99999999;
+  f.authHint = 'x'.repeat(250);
+  const b = buildWorkerSavePayload(f);
+  assert.equal(b.auth_check.acp_args.length, 16);
+  assert.equal(b.auth_check.acp_timeout_ms, 15000);
+  assert.equal(b.auth_check.cache_ttl_ms, 900000);
+  assert.equal(b.auth_check.auth_hint.length, 200);
+});
+
+test('findBlankedBoundSlots flags previously bound slots left blank in drafts', () => {
+  const { findBlankedBoundSlots } = loadPureTsModule('web/src/features/settings/models/backend-form-model.ts');
+  const prev = {
+    coding_fast: { backend: 'b1', model_id: 'm1' },
+    coding_deep: { backend: 'b2', model_id: 'm2' },
+    vision_inspect: { backend: 'b3', model_id: 'm3' },
+  };
+  const drafts = {
+    coding_fast: { backend: '', model_id: '', reasoning_mode: 'off', fallbacksText: '' },
+    coding_deep: { backend: 'b2', model_id: 'newM', reasoning_mode: 'off', fallbacksText: '' },
+    vision_inspect: { backend: 'b3', model_id: '   ', reasoning_mode: 'off', fallbacksText: '' },
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(findBlankedBoundSlots(prev as any, drafts as any))), ['coding_fast', 'vision_inspect']);
+});
+
+test('syncDraftForCapability refreshes only the quick-bound slot draft and preserves other unsaved edits', () => {
+  const { syncDraftForCapability } = loadPureTsModule('web/src/features/settings/models/backend-form-model.ts');
+  const drafts = {
+    coding_fast: { backend: 'b1', model_id: 'unsaved_local_edit', reasoning_mode: 'off', fallbacksText: '' },
+    coding_deep: { backend: 'b2', model_id: 'oldM', reasoning_mode: 'medium', fallbacksText: '' },
+  };
+  const serverBindings = {
+    coding_deep: { backend: 'b9', model_id: 'quickBoundM', reasoning_mode: 'high', fallbacks: [{ backend: 'fb', model_id: 'f1' }] },
+  };
+  const next = syncDraftForCapability(drafts as any, 'coding_deep', serverBindings as any);
+  assert.equal(next.coding_fast.model_id, 'unsaved_local_edit');
+  assert.equal(next.coding_deep.model_id, 'quickBoundM');
+  assert.equal(next.coding_deep.backend, 'b9');
+  assert.equal(next.coding_deep.reasoning_mode, 'high');
 });

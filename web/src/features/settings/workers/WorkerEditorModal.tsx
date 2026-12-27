@@ -95,8 +95,8 @@ export function WorkerEditorModal({ zh, worker, preset, backends, onClose, onSav
               <input class="field-input mono" value={form.command} data-field="worker-command" placeholder="claude / codex / node" onInput={(e) => patch({ command: (e.currentTarget as HTMLInputElement).value })} />
             </label>
             <label class="field-group">
-              <span class="field-label">timeout_seconds</span>
-              <input type="number" min={1} class="field-input mono" value={form.timeoutSeconds} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ timeoutSeconds: v === '' ? '' : Number(v) }); }} />
+              <span class="field-label">timeout_seconds (10–3600)</span>
+              <input type="number" min={10} max={3600} class="field-input mono" value={form.timeoutSeconds} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ timeoutSeconds: v === '' ? '' : Number(v) }); }} />
             </label>
           </div>
 
@@ -215,7 +215,7 @@ export function WorkerEditorModal({ zh, worker, preset, backends, onClose, onSav
                 <input class="field-input mono" value={form.acpArgsText} onInput={(e) => patch({ acpArgsText: (e.currentTarget as HTMLInputElement).value })} placeholder="acp" />
               </label>
               <label class="field-group">
-                <span class="field-label">acp_timeout_ms（≥500）</span>
+                <span class="field-label">acp_timeout_ms（500–15000）</span>
                 <input type="number" class="field-input mono" value={form.acpTimeoutMs} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ acpTimeoutMs: v === '' ? '' : Number(v) }); }} placeholder="5000" />
               </label>
               <label class="field-group">
@@ -231,7 +231,7 @@ export function WorkerEditorModal({ zh, worker, preset, backends, onClose, onSav
                 <input class="field-input mono" value={form.statusCommandText} onInput={(e) => patch({ statusCommandText: (e.currentTarget as HTMLInputElement).value })} placeholder="auth, status" />
               </label>
               <label class="field-group">
-                <span class="field-label">cache_ttl_ms（≥1000）</span>
+                <span class="field-label">cache_ttl_ms（1000–900000）</span>
                 <input type="number" class="field-input mono" value={form.cacheTtlMs} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; patch({ cacheTtlMs: v === '' ? '' : Number(v) }); }} placeholder="300000" />
               </label>
             </div>

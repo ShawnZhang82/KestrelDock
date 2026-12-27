@@ -15,7 +15,9 @@ import {
   bindingsToDraftMap,
   buildBindingsSavePayload,
   capabilitySlots,
+  findBlankedBoundSlots,
   mergeModelRows,
+  syncDraftForCapability,
   type BackendPreset,
   type CapabilityBindingDraft,
   type ModelCatalogRow,
@@ -158,11 +160,12 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
     }
   }
 
-  async function refreshModelsOnly() {
+  async function refreshModelsOnly(): Promise<Record<string, CapabilityBindingView> | null> {
     try {
       const res = await api.getBackends(false);
+      const cb = res.capability_bindings ?? {};
       setBackends(res.backends ?? []);
-      setCapabilityBindings(res.capability_bindings ?? {});
+      setCapabilityBindings(cb);
       setPoolModels(res.pool_health?.models ?? []);
       setPoolKeys(res.pool_health?.keys ?? []);
       setDiscoveredExtra((prev) => {
@@ -172,8 +175,10 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
         }
         return next;
       });
+      return cb;
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
+      return null;
     }
   }
 
@@ -236,10 +241,20 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
 
   async function handleSaveBindings() {
     setBusyKey('save-bindings');
+    const blankedSlots = findBlankedBoundSlots(capabilityBindings, drafts);
     try {
       await api.saveBackendConfig(buildBindingsSavePayload(drafts, allowCloudDraft));
-      notify('ok', zh ? '能力绑定与云端策略已保存' : 'Capability bindings and cloud policy saved');
       await loadAll(false, true);
+      if (blankedSlots.length > 0) {
+        notify(
+          'accent',
+          (zh
+            ? '有效绑定与云端策略已保存；注意：后端合并接口不支持通过留空解绑以下已绑定槽位，它们保持原绑定（如需解绑请改绑到其它后端/模型）：'
+            : 'Saved, but the merge-only API does not unbind blanked slots; these keep their existing binding: ') + blankedSlots.join(', '),
+        );
+      } else {
+        notify('ok', zh ? '能力绑定与云端策略已保存' : 'Capability bindings and cloud policy saved');
+      }
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     } finally {
@@ -302,7 +317,8 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
         capability_bindings: body.capability_bindings,
         allow_cloud_for_builtin_roles: fresh.allow_cloud_for_builtin_roles === true,
       });
-      await refreshModelsOnly();
+      const updated = await refreshModelsOnly();
+      if (updated) setDrafts((prev) => syncDraftForCapability(prev, cap, updated));
       return { tone: 'ok', text: zh ? `已将 ${cap} 绑定到 ${backendName} :: ${modelId}` : `Bound ${cap} to ${backendName} :: ${modelId}` };
     } catch (err) {
       return { tone: 'err', text: err instanceof Error ? err.message : String(err) };
@@ -427,6 +443,9 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
           <span class="mono">allow_cloud_for_builtin_roles</span>
           <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>{zh ? '（允许内建 Role 使用云端模型；需与 Role data_policy 一致）' : ''}</span>
         </label>
+        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+          {zh ? '提示：后端接口按槽位键合并保存，留空不会解绑已存在的槽位；如需更换请改选其它后端/模型。' : 'Note: bindings merge by slot key; leaving a bound slot blank does not unbind it.'}
+        </div>
         <div class="field-stack" style={{ gap: '8px' }}>
           {Object.entries(drafts).map(([cap, d]) => {
             const highlighted = highlightCapability === cap;
