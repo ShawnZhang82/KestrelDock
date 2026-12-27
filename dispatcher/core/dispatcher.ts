@@ -1,3 +1,4 @@
+import { getEffectiveDelegationConfig } from './agent-effective-config.js';
 import { execFile } from 'node:child_process';
 import { buildWorkerLogCallback } from './worker-log.js';
 import { appendRotatingLog } from './log-manager.js';
@@ -423,6 +424,7 @@ export class KestrelDockDispatcher {
         isClosed: () => this.closed,
         assembleTaskContext: (...args) => this.assembleTaskContext(...args),
         delegateChildTask: (...args) => this.getExecutionFabricService().delegateChildTask(...args),
+        dispatchChildTaskFn: (request, opts) => this.dispatchTask(request, opts),
         invokeWorkflowForAgent: (params) => this.invokeWorkflowForAgent(params),
         getWorkflowRunSummaryForAgent: (params) => this.getWorkflowRunSummaryForAgent(params),
         planAgentRoute: (...args) => this.planAgentRoute(...args),
@@ -651,10 +653,13 @@ export class KestrelDockDispatcher {
       resolveAgentTarget: (targetId) => {
         const entry = this.agentRegistry.getAgent(targetId);
         if (entry) {
+          const dcfg = getEffectiveDelegationConfig(entry);
           return {
             roleId: entry.role,
             agentId: entry.id,
             chatExposure: entry.chat_exposure,
+            delegationEnabled: dcfg.enabled,
+            ...(dcfg.allowedSubagents !== undefined ? { allowedSubagents: [...dcfg.allowedSubagents] } : {}),
             ...(entry.memory_namespace ? { memoryNamespace: entry.memory_namespace } : {}),
           };
         }
@@ -672,10 +677,13 @@ export class KestrelDockDispatcher {
       resolveAgentTarget: (targetId) => {
         const entry = this.agentRegistry.getAgent(targetId);
         if (entry) {
+          const dcfg = getEffectiveDelegationConfig(entry);
           return {
             roleId: entry.role,
             agentId: entry.id,
             chatExposure: entry.chat_exposure,
+            delegationEnabled: dcfg.enabled,
+            ...(dcfg.allowedSubagents !== undefined ? { allowedSubagents: [...dcfg.allowedSubagents] } : {}),
             ...(entry.memory_namespace ? { memoryNamespace: entry.memory_namespace } : {}),
             ...(entry.allowed_workflows && entry.allowed_workflows.length > 0
               ? { allowedWorkflows: [...entry.allowed_workflows] }

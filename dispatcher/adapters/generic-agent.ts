@@ -271,26 +271,50 @@ export class GenericAgentAdapter implements WorkerAdapter {
       );
     }
     if (ctx.delegation) {
-      collaborationToolDefs.push({
-        type: 'function',
-        function: {
-          name: 'delegate_subtask',
-          description:
-            'Delegate a bounded subtask to a specialist Role or Agent through KestrelDock P14.3 policy enforcement (tighten-only scope, bounded depth <= 2).',
-          parameters: {
-            type: 'object',
-            required: ['task'],
-            additionalProperties: false,
-            properties: {
-              role: { type: 'string', description: 'Canonical Role ID (e.g. coding/reviewer, data-analysis/analyst)' },
-              agent_id: { type: 'string', description: 'Optional registered Agent ID' },
-              task: { type: 'string', description: 'Clear bounded subtask objective' },
-              inputs: { type: 'object', additionalProperties: true },
-              wait_seconds: { type: 'integer', minimum: 1, maximum: 120, default: 30 },
+      if (ctx.delegationSubagentsOnly) {
+        const candidateText = (ctx.delegationCandidates ?? [])
+          .map((c) => `${c.id} [${c.role}]: ${c.description}`)
+          .join(' | ');
+        collaborationToolDefs.push({
+          type: 'function',
+          function: {
+            name: 'delegate_subtask',
+            description: `Delegate a bounded subtask to an allowed KestrelDock Subagent. Available Subagent agent_id values: ${candidateText || '(none)'}`,
+            parameters: {
+              type: 'object',
+              required: ['agent_id', 'task'],
+              additionalProperties: false,
+              properties: {
+                agent_id: { type: 'string', description: 'Target Subagent ID from the allowed candidate list' },
+                task: { type: 'string', description: 'Clear bounded subtask objective' },
+                inputs: { type: 'object', additionalProperties: true },
+                wait_seconds: { type: 'integer', minimum: 1, maximum: 120, default: 30 },
+              },
             },
           },
-        },
-      });
+        });
+      } else {
+        collaborationToolDefs.push({
+          type: 'function',
+          function: {
+            name: 'delegate_subtask',
+            description:
+              'Delegate a bounded subtask to a specialist Role or Agent through KestrelDock P14.3 policy enforcement (tighten-only scope, bounded depth <= 2).',
+            parameters: {
+              type: 'object',
+              required: ['task'],
+              additionalProperties: false,
+              properties: {
+                role: { type: 'string', description: 'Canonical Role ID (e.g. coding/reviewer, data-analysis/analyst)' },
+                agent_id: { type: 'string', description: 'Optional registered Agent ID' },
+                task: { type: 'string', description: 'Clear bounded subtask objective' },
+                inputs: { type: 'object', additionalProperties: true },
+                wait_seconds: { type: 'integer', minimum: 1, maximum: 120, default: 30 },
+              },
+            },
+          },
+        });
+      }
     }
     if (ctx.workflowInvocation && ctx.workflowInvocation.allowedWorkflows.length > 0) {
       collaborationToolDefs.push(
@@ -668,6 +692,19 @@ export class GenericAgentAdapter implements WorkerAdapter {
                 decision: 'denied',
                 errorCode: 'delegation_limit_reached',
                 errorMessage: `Per-run delegation limit (${MAX_DELEGATIONS_PER_RUN}) reached.`,
+              };
+            } else if (
+              ctx.delegationSubagentsOnly &&
+              (typeof parsedArgs['agent_id'] !== 'string' ||
+                !parsedArgs['agent_id'].trim() ||
+                (ctx.delegationCandidates && !ctx.delegationCandidates.some((c) => c.id === parsedArgs['agent_id'])))
+            ) {
+              toolStatus = 'denied';
+              resultPayload = {
+                ok: false,
+                decision: 'denied',
+                errorCode: 'delegation_not_allowed',
+                errorMessage: 'agent_id must be one of the allowed Subagent candidates.',
               };
             } else {
               delegationsUsedInRun += 1;

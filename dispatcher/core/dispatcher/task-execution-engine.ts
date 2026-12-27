@@ -1,3 +1,5 @@
+import { resolveEffectiveAgentRuntime } from '../agent-effective-config.js';
+import { createRuntimeDelegationHook } from './delegation-runtime.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -196,6 +198,8 @@ export interface DispatchRuntimeOptions {
   };
   /** P37.2: Trusted opt-in flag enabling runtime P14.3-gated delegate_subtask tool. */
   allowRuntimeDelegation?: boolean;
+  delegationAllowedSubagents?: string[];
+  delegationTargetMode?: 'subagents_only' | 'team_members';
 }
 
 const MAX_REMOTE_BATCH_NODE_FANOUT = 8;
@@ -487,6 +491,10 @@ export interface TaskExecutionEngineDeps {
   isClosed: () => boolean;
   assembleTaskContext: ExecutionFabricService['assembleTaskContext'];
   delegateChildTask?: ExecutionFabricService['delegateChildTask'];
+  dispatchChildTaskFn?: (
+    request: Record<string, unknown>,
+    opts: DispatchRuntimeOptions,
+  ) => Promise<{ run_id: string; status: string; summary?: string | null; result?: Record<string, unknown> | null }>;
   invokeWorkflowForAgent?: (params: {
     agentId: string;
     workflowId: string;
@@ -548,6 +556,7 @@ export class TaskExecutionEngine {
   private readonly isClosed: () => boolean;
   private readonly assembleTaskContextFn: TaskExecutionEngineDeps['assembleTaskContext'];
   private readonly delegateChildTaskFn?: TaskExecutionEngineDeps['delegateChildTask'];
+  private readonly dispatchChildTaskFn?: TaskExecutionEngineDeps['dispatchChildTaskFn'];
   private readonly invokeWorkflowForAgentFn?: TaskExecutionEngineDeps['invokeWorkflowForAgent'];
   private readonly getWorkflowRunSummaryForAgentFn?: TaskExecutionEngineDeps['getWorkflowRunSummaryForAgent'];
   private readonly planAgentRouteFn: TaskExecutionEngineDeps['planAgentRoute'];
@@ -576,6 +585,7 @@ export class TaskExecutionEngine {
     this.isClosed = deps.isClosed;
     this.assembleTaskContextFn = deps.assembleTaskContext;
     this.delegateChildTaskFn = deps.delegateChildTask;
+    this.dispatchChildTaskFn = deps.dispatchChildTaskFn;
     this.invokeWorkflowForAgentFn = deps.invokeWorkflowForAgent;
     this.getWorkflowRunSummaryForAgentFn = deps.getWorkflowRunSummaryForAgent;
     this.planAgentRouteFn = deps.planAgentRoute;
@@ -1487,11 +1497,24 @@ export class TaskExecutionEngine {
           ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)
           : this.agentRegistry.getAgent(selectedAgentId))
       : undefined;
-    const effectiveRole = selectedAgent?.mcp_tools !== undefined
-      ? {
-          ...role,
-          mcp_tools: narrowRoleMcpTools(role.mcp_tools, selectedAgent.mcp_tools, selectedAgent.id),
-        }
+    const effectiveRole = selectedAgent
+      ? (() => {
+          const indep = selectedAgent.source === 'local_registry' || selectedAgent.chat_exposure === 'assistant' || selectedAgent.has_local_override;
+          if (!indep) {
+            return selectedAgent.mcp_tools !== undefined
+              ? { ...role, mcp_tools: narrowRoleMcpTools(role.mcp_tools, selectedAgent.mcp_tools, selectedAgent.id) }
+              : role;
+          }
+          const rt = resolveEffectiveAgentRuntime({
+            role,
+            agent: selectedAgent,
+            chatExposure: selectedAgent.chat_exposure ?? 'subagent',
+            independent: true,
+            subjectId: selectedAgent.id,
+            roleRegistry: this.getRegistry(),
+          });
+          return { ...role, data_policy: rt.dataPolicy, mcp_tools: rt.mcpTools };
+        })()
       : role;
     this.mcpPool.assertRoleBindingsAllowed(effectiveRole);
     const resolvedWorker = this.workerRegistry.resolveWorkerForRole({
@@ -1708,6 +1731,10 @@ export class TaskExecutionEngine {
             tenantId: auditContext.tenantId ?? null,
             ...(dispatchOpts.blackboardContext ? { blackboardContext: dispatchOpts.blackboardContext } : {}),
             ...(dispatchOpts.allowRuntimeDelegation ? { allowRuntimeDelegation: true } : {}),
+            ...(dispatchOpts.delegationAllowedSubagents !== undefined
+              ? { delegationAllowedSubagents: [...dispatchOpts.delegationAllowedSubagents] }
+              : {}),
+            ...(dispatchOpts.delegationTargetMode ? { delegationTargetMode: dispatchOpts.delegationTargetMode } : {}),
             signal,
           });
         },
@@ -2088,6 +2115,8 @@ export class TaskExecutionEngine {
     tenantId?: string | null;
     blackboardContext?: DispatchRuntimeOptions['blackboardContext'];
     allowRuntimeDelegation?: boolean;
+    delegationAllowedSubagents?: string[];
+    delegationTargetMode?: 'subagents_only' | 'team_members';
     signal: AbortSignal;
   }): Promise<void> {
     const {
@@ -2103,6 +2132,8 @@ export class TaskExecutionEngine {
       tenantId,
       blackboardContext,
       allowRuntimeDelegation,
+      delegationAllowedSubagents,
+      delegationTargetMode = 'team_members',
       signal,
     } = params;
     const effectiveAdapterName = resolvedWorker?.adapterName ?? role.adapter;
@@ -2309,21 +2340,32 @@ export class TaskExecutionEngine {
             ? this.agentRegistry.getAgentVersion(request.agent_id, request.agent_version)
             : this.agentRegistry.getAgent(request.agent_id))
         : undefined;
-      let effectiveExecRole = execAgent?.mcp_tools !== undefined
-        ? {
-            ...role,
-            mcp_tools: narrowRoleMcpTools(role.mcp_tools, execAgent.mcp_tools, execAgent.id),
-          }
-        : role;
-
-      // P39.1: Merge validated Agent-scoped shared skills into effective execution Role
-      if (execAgent?.skills && execAgent.skills.length > 0) {
-        const mergedSkills = this.getRegistry().resolveSkillsForRole(effectiveExecRole, execAgent.skills);
+      let effectiveExecRole: RoleDefinition = role;
+      if (execAgent) {
+        const independentAgent = Boolean(
+          execAgent.source === 'local_registry' || execAgent.chat_exposure === 'assistant' || execAgent.has_local_override,
+        );
+        const runtime = resolveEffectiveAgentRuntime({
+          role,
+          agent: execAgent,
+          chatExposure: execAgent.chat_exposure ?? 'subagent',
+          independent: independentAgent,
+          subjectId: execAgent.id,
+          roleRegistry: this.getRegistry(),
+          validateMcpBindings: (sid, dp, binds) =>
+            this.mcpPool.assertRoleBindingsAllowed({ ...role, id: sid, data_policy: dp, mcp_tools: binds }),
+        });
         effectiveExecRole = {
-          ...effectiveExecRole,
-          skills: Array.from(new Set([...effectiveExecRole.skills, ...execAgent.skills])),
-          skillContents: mergedSkills,
+          ...role,
+          data_policy: runtime.dataPolicy,
+          mcp_tools: runtime.mcpTools,
+          pre_pipeline: runtime.prePipeline,
+          tools: runtime.tools,
+          soulContent: runtime.soulContent,
+          skills: Array.from(new Set([...role.skills, ...(execAgent.skills ?? [])])),
+          skillContents: runtime.skills,
         };
+        this.mcpPool.assertRoleBindingsAllowed(effectiveExecRole);
       }
 
       // P36.1: Inject tighten-only Agent cognitive profile & persistent memory into context
@@ -2383,65 +2425,23 @@ export class TaskExecutionEngine {
           }
         : undefined;
 
-      // P37.2: Wire bounded runtime Supervisor delegation gated by P14.3 evaluateDelegation()
-      const enableDelegation =
-        Boolean(this.delegateChildTaskFn && taskRecordForSession?.taskContract) &&
-        allowRuntimeDelegation === true;
-      const delegationHook = enableDelegation
-        ? {
-            delegateSubtask: async (input: {
-              role?: string;
-              targetAgentId?: string;
-              task: string;
-              inputs?: Record<string, unknown>;
-              waitSeconds?: number;
-            }) => {
-              try {
-                const delRes = await this.delegateChildTaskFn!(
-                  runId,
-                  {
-                    role: input.role,
-                    targetAgentId: input.targetAgentId,
-                    task: input.task,
-                    inputs: input.inputs as DispatchRequest['inputs'],
-                    delegationAuthorized: true,
-                    policy: { maxDepth: 2, maxTotalChildren: 6 },
-                    wait_seconds: Math.max(1, Math.min(120, input.waitSeconds ?? 30)),
-                  },
-                  {
-                    auditContext: taskRecordForSession?.auditContext ?? undefined,
-                  },
-                );
-                if (delRes.decision !== 'approved' || !delRes.child_task) {
-                  return {
-                    ok: false,
-                    decision: delRes.decision,
-                    errorCode: delRes.issues[0]?.code ?? 'delegation_denied',
-                    errorMessage:
-                      (delRes.escalation_reason ??
-                        delRes.issues.map((i) => i.message).join('; ')) ||
-                      `Delegation ${delRes.decision}`,
-                  };
-                }
-                return {
-                  ok: delRes.child_task.status === 'succeeded',
-                  decision: delRes.decision,
-                  runId: delRes.child_task.run_id,
-                  status: delRes.child_task.status,
-                  summary: delRes.child_task.summary,
-                  result: delRes.child_task.result,
-                };
-              } catch (err) {
-                return {
-                  ok: false,
-                  decision: 'denied' as const,
-                  errorCode: 'delegation_error',
-                  errorMessage: err instanceof Error ? err.message : String(err),
-                };
-              }
-            },
-          }
-        : undefined;
+      const delegationBundle = createRuntimeDelegationHook({
+        runId,
+        agentRegistry: this.agentRegistry,
+        roleRegistry: this.getRegistry(),
+        stateStore: this.stateStore,
+        mode: delegationTargetMode,
+        ...(delegationAllowedSubagents !== undefined ? { allowedSubagents: delegationAllowedSubagents } : {}),
+        parentDataPolicy: effectiveExecRole.data_policy ?? role.data_policy,
+        ...(execAgent?.id ? { selfAgentId: execAgent.id } : {}),
+        ...(taskRecordForSession?.auditContext ? { auditContext: taskRecordForSession.auditContext } : {}),
+        parentTaskContract: taskRecordForSession?.taskContract ?? undefined,
+        delegateChildTaskFn: this.delegateChildTaskFn
+          ? (parentRunId, input, opts) => this.delegateChildTaskFn!(parentRunId, input as never, opts)
+          : undefined,
+        dispatchChildTaskFn: this.dispatchChildTaskFn,
+      });
+      const delegationHook = allowRuntimeDelegation === true && delegationBundle.enabled ? delegationBundle.hook : undefined;
 
       // P40.2: Wire fail-closed allowlisted workflow invocation hook only when Agent declares allowed_workflows
       const allowedWorkflowsForExec = execAgent?.allowed_workflows ?? [];
@@ -2510,7 +2510,14 @@ export class TaskExecutionEngine {
         ...(assembledContextText ? { assembledContextText } : {}),
         ...(resolvedWorker ? { resolvedWorker } : {}),
         ...(blackboardHook ? { blackboard: blackboardHook } : {}),
-        ...(delegationHook ? { delegation: delegationHook } : {}),
+        ...(delegationHook
+          ? {
+              delegation: delegationHook,
+              ...(delegationTargetMode === 'subagents_only'
+                ? { delegationSubagentsOnly: true, delegationCandidates: delegationBundle.candidates }
+                : {}),
+            }
+          : {}),
         ...(workflowInvocationHook ? { workflowInvocation: workflowInvocationHook } : {}),
         timeoutMs,
         signal,

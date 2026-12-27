@@ -424,18 +424,21 @@ export class PiWorkerAdapter implements WorkerAdapter {
 
     // If a pi_worker role also explicitly binds external MCP tools, delegate to generic_agent
     // since pi runs with --no-mcp for sandbox isolation.
-    if (ctx.role.mcp_tools && ctx.role.mcp_tools.length > 0 && this.fallbackAdapter) {
-      const msg = `[pi_worker] Role '${ctx.role.id}' binds external MCP tools; delegating to generic_agent (with workspace tools + MCP pool) because pi runs with --no-mcp.\n`;
+    if (((ctx.role.mcp_tools && ctx.role.mcp_tools.length > 0) || ctx.delegation) && this.fallbackAdapter) {
+      const reason = ctx.delegation ? 'delegation_requires_generic_loop' : 'role_uses_mcp_tools';
+      const msg = ctx.delegation
+        ? `[pi_worker] Agent run enables subagent delegation; delegating to generic_agent so delegate_subtask runs inside the tool loop.\n`
+        : `[pi_worker] Role '${ctx.role.id}' binds external MCP tools; delegating to generic_agent (with workspace tools + MCP pool) because pi runs with --no-mcp.\n`;
       await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8', {}, buildWorkerLogCallback(ctx));
       ctx.onEvent({
         type: 'worker_fallback',
         from: 'pi_worker',
         to: 'generic_agent',
-        reason: 'role_uses_mcp_tools',
+        reason,
       });
       return this.fallbackAdapter.execute(ctx, {
         enableWorkspaceTools: true,
-        fallbackFrom: 'pi_worker_mcp',
+        fallbackFrom: ctx.delegation ? 'pi_worker_delegation' : 'pi_worker_mcp',
       });
     }
 

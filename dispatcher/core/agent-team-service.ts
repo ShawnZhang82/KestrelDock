@@ -24,6 +24,8 @@ export interface AgentTeamServiceDeps {
     opts?: {
       auditContext?: Partial<TaskAuditContext>;
       allowRuntimeDelegation?: boolean;
+      delegationAllowedSubagents?: string[];
+      delegationTargetMode?: 'subagents_only' | 'team_members';
     },
   ) => Promise<ScheduledTaskView>;
   getTaskAsync: (
@@ -32,7 +34,15 @@ export interface AgentTeamServiceDeps {
   ) => Promise<ScheduledTaskView | null>;
   resolveAgentTarget: (
     targetId: string,
-  ) => { roleId: string; agentId?: string; memoryNamespace?: string; allowedWorkflows?: string[]; chatExposure?: 'assistant' | 'subagent' };
+  ) => {
+    roleId: string;
+    agentId?: string;
+    memoryNamespace?: string;
+    allowedWorkflows?: string[];
+    chatExposure?: 'assistant' | 'subagent';
+    delegationEnabled?: boolean;
+    allowedSubagents?: string[];
+  };
   invokeWorkflowForAgent?: (params: {
     agentId: string;
     workflowId: string;
@@ -145,6 +155,8 @@ export class AgentTeamService {
     traceId: string;
     tenantId?: string | null;
     allowRuntimeDelegation?: boolean;
+    delegationAllowedSubagents?: string[];
+    delegationTargetMode?: 'subagents_only' | 'team_members';
     workflowNestingDepth?: number;
     workflowCallStack?: readonly string[];
   }): Promise<{ task: ScheduledTaskView; durationMs: number }> {
@@ -180,6 +192,10 @@ export class AgentTeamService {
       {
         auditContext,
         ...(params.allowRuntimeDelegation ? { allowRuntimeDelegation: true } : {}),
+        ...(params.delegationAllowedSubagents !== undefined
+          ? { delegationAllowedSubagents: [...params.delegationAllowedSubagents] }
+          : {}),
+        ...(params.delegationTargetMode ? { delegationTargetMode: params.delegationTargetMode } : {}),
       },
     );
 
@@ -774,6 +790,13 @@ export class AgentTeamService {
     assistantMessage: AgentChatMessageRecord;
     task?: ScheduledTaskView;
     teamRun?: AgentTeamRunRecord;
+    child_runs?: Array<{
+      run_id: string;
+      role: string;
+      agent_id: string | null;
+      status: string;
+      summary: string | null;
+    }>;
   }> {
     const message = String(input.message ?? '').trim();
     if (!message) throw new Error('Message content is required');
@@ -827,7 +850,15 @@ export class AgentTeamService {
         workspace: input.workspace,
         traceId: `tr_chat_${randomUUID().slice(0, 12)}`,
         tenantId: input.tenantId ?? null,
-        allowRuntimeDelegation: input.allowRuntimeDelegation === true,
+        allowRuntimeDelegation:
+          resolved.chatExposure === 'assistant'
+            ? resolved.delegationEnabled !== false &&
+              (resolved.allowedSubagents === undefined || resolved.allowedSubagents.length > 0)
+            : input.allowRuntimeDelegation === true,
+        ...(resolved.chatExposure === 'assistant' ? { delegationTargetMode: 'subagents_only' as const } : {}),
+        ...(resolved.allowedSubagents !== undefined && resolved.chatExposure === 'assistant'
+          ? { delegationAllowedSubagents: [...resolved.allowedSubagents] }
+          : {}),
       });
       let replyText = extractSummaryFromTask(task);
       if (task.status === 'succeeded' && resolved.memoryNamespace) {
@@ -945,7 +976,22 @@ export class AgentTeamService {
         },
         tenantId: input.tenantId ?? null,
       });
-      return { threadId, userMessage, assistantMessage, task };
+      const childRecords = typeof this.deps.stateStore.listChildTasks === 'function' ? this.deps.stateStore.listChildTasks(task.run_id) : [];
+      const childRuns = childRecords.map((c) => {
+        let agentId: string | null = null;
+        try {
+          const parsed = JSON.parse(c.requestJson) as Record<string, unknown>;
+          if (typeof parsed['agent_id'] === 'string') agentId = parsed['agent_id'];
+        } catch { /* ignore malformed request json */ }
+        return {
+          run_id: c.runId,
+          role: c.role,
+          agent_id: agentId,
+          status: c.status,
+          summary: c.summary ?? null,
+        };
+      });
+      return { threadId, userMessage, assistantMessage, task, child_runs: childRuns };
     }
 
     if (input.targetKind === 'team') {

@@ -1204,6 +1204,9 @@ export interface WorkerExecutionContext {
   blackboard?: BlackboardRuntimeHook;
   /** P37.2: Optional bounded Supervisor delegation hook gated by P14.3 evaluateDelegation(). */
   delegation?: DelegationRuntimeHook;
+  /** Daily-assistant subagent-only delegation mode and candidate list for delegate_subtask tool schema. */
+  delegationSubagentsOnly?: boolean;
+  delegationCandidates?: ReadonlyArray<{ id: string; role: string; description: string }>;
   /** P40.2: Optional allowlisted workflow invocation hook (only wired when Agent declares allowed_workflows). */
   workflowInvocation?: WorkflowInvocationRuntimeHook;
   timeoutMs: number;

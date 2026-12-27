@@ -118,14 +118,20 @@ describe('P33 tighten-only MCP scoping and runtime call guards', () => {
     );
   });
 
-  it('AgentRegistry rejects widening mcp_tools on upsertAgent and allows [] disable', () => {
+  it('AgentRegistry allows independent MCP on explicit local Agents with pool validator, keeps narrowRoleMcpTools ceiling and [] disable', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-p33-reg-'));
     try {
       const role = makeRole({
         mcp_tools: [{ server: 'context7', allow: ['query-docs'] }],
       });
       const roleRegistry = new RoleRegistry(new Map([[role.id, role]]), new Map(), 'p33-hash');
-      const agentRegistry = new AgentRegistry(roleRegistry, path.join(tmpDir, 'agents.yaml'));
+      const agentRegistry = new AgentRegistry(roleRegistry, path.join(tmpDir, 'agents.yaml'), {
+        validateMcpBindings: (_id, _dp, binds) => {
+          for (const b of binds) {
+            if (b.server !== 'context7' && b.server !== 'fetch') throw new Error('mcp_server_not_found');
+          }
+        },
+      });
 
       const fast = agentRegistry.upsertAgent({
         id: 'fast_drafter',
@@ -134,14 +140,16 @@ describe('P33 tighten-only MCP scoping and runtime call guards', () => {
       });
       assert.deepEqual(fast.mcp_tools, []);
 
+      assert.throws(() => narrowRoleMcpTools(role.mcp_tools, [{ server: 'fetch', allow: ['fetch'] }]), /not authorized by its role/i);
+      const wider = agentRegistry.upsertAgent({
+        id: 'independent_drafter',
+        role: role.id,
+        mcp_tools: [{ server: 'fetch', allow: ['fetch'] }],
+      });
+      assert.equal(wider.mcp_tools?.[0]?.server, 'fetch');
       assert.throws(
-        () =>
-          agentRegistry.upsertAgent({
-            id: 'bad_drafter',
-            role: role.id,
-            mcp_tools: [{ server: 'fetch', allow: ['fetch'] }],
-          }),
-        /not authorized by its role/i,
+        () => agentRegistry.upsertAgent({ id: 'unknown_mcp_agent', role: role.id, mcp_tools: [{ server: 'unknown_srv', allow: ['*'] }] }),
+        /mcp_server_not_found/,
       );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
