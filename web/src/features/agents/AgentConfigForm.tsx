@@ -129,9 +129,12 @@ export function AgentConfigForm({
             ? (zh ? `配置 Agent · ${initialId}` : `Edit Agent · ${initialId}`)
             : (v.chat_exposure === 'assistant' ? (zh ? '新建日常助手' : 'New Daily Assistant') : (zh ? '新建子 Agent' : 'New Subagent'))}
         </strong>
-        <span class={`status-chip${v.chat_exposure === 'assistant' ? ' accent' : ''}`}>
-          {v.chat_exposure === 'assistant' ? (zh ? '日常对话助手' : 'Daily assistant') : (zh ? '子 Agent（不可直接对话）' : 'Subagent (no direct chat)')}
-        </span>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <span class={`status-chip${v.chat_exposure === 'assistant' ? ' accent' : ''}`}>
+            {v.chat_exposure === 'assistant' ? (zh ? '日常对话助手' : 'Daily assistant') : (zh ? '子 Agent（不可直接对话）' : 'Subagent (no direct chat)')}
+          </span>
+          <button type="button" class="pill-btn" data-close-agent-form title={zh ? '关闭编辑器' : 'Close editor'} onClick={onCancel}>✕</button>
+        </div>
       </div>
 
       {(canGovernVersions || !initialId) && (
