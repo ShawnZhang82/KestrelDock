@@ -1,4 +1,5 @@
 import type { NodeSummary } from '../../lib/api';
+import { PaginationControls, usePagination } from '../../components/PaginationBar';
 
 function tierTone(st?: string): string {
   if (!st) return '';
@@ -16,6 +17,7 @@ export function HealthMatrixCard({ zh, nodes, busyKey, onProbe, onResetCircuit }
   onProbe: (node: NodeSummary) => void;
   onResetCircuit: (node: NodeSummary) => void;
 }) {
+  const pg = usePagination(nodes, 10);
   return (
     <div class="fleet-matrix-wrap" data-health-matrix>
       <table class="fleet-matrix">
@@ -31,7 +33,7 @@ export function HealthMatrixCard({ zh, nodes, busyKey, onProbe, onResetCircuit }
           </tr>
         </thead>
         <tbody>
-          {nodes.map((node) => {
+          {pg.rows.map((node) => {
             const layers = node.readiness_layers;
             const nSt = layers?.node?.status ?? (node.online === false ? 'offline' : 'ready');
             const tSt = layers?.tool?.status ?? '-';
@@ -81,6 +83,7 @@ export function HealthMatrixCard({ zh, nodes, busyKey, onProbe, onResetCircuit }
           })}
         </tbody>
       </table>
+      <PaginationControls p={pg} />
     </div>
   );
 }

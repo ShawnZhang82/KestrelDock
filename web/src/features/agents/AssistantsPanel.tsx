@@ -12,6 +12,7 @@ import { partitionAgentsByExposure, chatAgentLabel } from '../../lib/domain-norm
 import { getAgentActionPolicy } from './agent-lifecycle';
 import { formValuesToUpsertBody, type AgentFormSubmitValues } from './agent-form-payload';
 import { AgentConfigForm } from './AgentConfigForm';
+import { PaginatedItems } from '../../components/PaginationBar';
 
 interface AssistantsPanelProps {
   zh: boolean;
@@ -212,7 +213,7 @@ export function AssistantsPanel({
       )}
       <div>
         <div class="field-label" style={{ marginBottom: '6px' }}>{zh ? `我的自定义助手（${customAssistants.length}）` : `My Custom Assistants (${customAssistants.length})`}</div>
-        <div class="grid-cards">{customAssistants.map(renderCard)}</div>
+        <div class="grid-cards"><PaginatedItems items={customAssistants} renderItem={renderCard} /></div>
       </div>
     </div>
   );

@@ -22,6 +22,7 @@ import {
   type CapabilityBindingDraft,
   type ModelCatalogRow,
 } from './backend-form-model';
+import { PaginatedItems, PaginationControls, usePagination } from '../../../components/PaginationBar';
 
 interface ModelsSettingsPanelProps {
   lang: Lang;
@@ -334,6 +335,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
     ? mergeModelRows(catalogBackend, poolModels, discoveredExtra[catalogBackend.name], modelFilter)
     : [];
   const slots = capabilitySlots(capabilityBindings);
+  const catalogPg = usePagination(catalogRows, 10, [catalogBackend?.name ?? '', modelFilter]);
 
   return (
     <div class="field-stack" data-models-settings-panel style={{ gap: '14px' }}>
@@ -361,7 +363,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
       </div>
 
       <div class="grid-cards">
-        {backends.map((bk) => {
+        <PaginatedItems items={backends} renderItem={(bk) => {
           const bKeys = poolKeys.filter((k) => k.backend === bk.name);
           const testRes = cardResults[bk.name];
           const isProfileOnly = bk.source === 'profile';
@@ -421,7 +423,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
               </div>
             </div>
           );
-        })}
+        }} />
       </div>
 
       <div class="inline-card" data-capability-bindings-panel style={{ gap: '10px' }}>
@@ -515,13 +517,13 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
             </button>
           </div>
         </div>
-        {catalogRows.length === 0 ? (
+        {catalogPg.total === 0 ? (
           <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', padding: '10px 0' }}>
             {zh ? '暂无已发现模型。点击后端卡片「测试连接」发现模型，或点击上方「探测全部已启用模型」/「全部探测」。' : 'No discovered models yet. Use Test on a backend card or Probe Enabled Models.'}
           </div>
         ) : (
-          <div style={{ border: '1px solid var(--border-default)', borderRadius: '8px', overflow: 'hidden', maxHeight: '420px', overflowY: 'auto' }}>
-            {catalogRows.map((row) => (
+          <div style={{ border: '1px solid var(--border-default)', borderRadius: '8px', overflow: 'hidden' }}>
+            {catalogPg.rows.map((row) => (
               <ModelCatalogItem
                 key={row.id}
                 zh={zh}
@@ -534,6 +536,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
                 onBind={(cap, mid) => (catalogBackend ? handleQuickBind(cap, mid, catalogBackend.name) : Promise.resolve({ tone: 'err', text: 'no backend' }))}
               />
             ))}
+            <PaginationControls p={catalogPg} />
           </div>
         )}
       </div>

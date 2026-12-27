@@ -8,6 +8,7 @@ import {
 } from '../../lib/api';
 import { resolveWorkflowRunVersion } from './workflow-actions';
 import { buildRunInputsFromForm, workflowDefinitionFromVersionRes } from './workflow-model';
+import { PaginationControls, usePagination } from '../../components/PaginationBar';
 
 interface WorkflowRunConsoleProps {
   zh: boolean;
@@ -42,6 +43,7 @@ export function WorkflowRunConsole({
   const [statusFilter, setStatusFilter] = useState('all');
   const [wfFilter, setWfFilter] = useState('');
   const [limit, setLimit] = useState(25);
+  const runsPg = usePagination(runsData, 10, [statusFilter, wfFilter, limit]);
 
   const subagentIds = new Set((agents ?? []).filter((a) => a.chat_exposure === 'subagent').map((a) => a.id));
   const legacyAgentBinding = Boolean(agents && agents.length > 0) && (launchDef?.nodes ?? []).some(
@@ -222,7 +224,7 @@ export function WorkflowRunConsole({
           </div>
         </div>
         <div class="field-stack" style={{ marginTop: '8px' }}>
-          {runsData.map((r) => (
+          {runsPg.rows.map((r) => (
             <div key={r.runId} class="node-health-row" data-run-id={r.runId}>
               <div style={{ minWidth: 0 }}>
                 <strong>{r.workflowId}</strong>
@@ -235,6 +237,7 @@ export function WorkflowRunConsole({
           ))}
           {runsData.length === 0 && <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? '无匹配的运行记录' : 'No matching runs'}</div>}
         </div>
+        <PaginationControls p={runsPg} standalone />
       </div>
     </div>
   );

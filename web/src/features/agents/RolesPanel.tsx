@@ -11,6 +11,7 @@ import { buildRoleSaveBody, roleToFormState, type RoleFormState } from './role-f
 import { RoleMcpBindingsEditor } from './RoleMcpBindingsEditor';
 import { formatCapabilityBindingLabel } from './role-form-model';
 import { SkillPreviewModal } from '../../components/SkillPreviewModal';
+import { PaginatedItems } from '../../components/PaginationBar';
 
 interface RolesPanelProps {
   zh: boolean;
@@ -450,7 +451,7 @@ export function RolesPanel({
             </div>
           </div>
           <div class="grid-cards" style={{ marginTop: '10px' }}>
-            {(g.roles ?? []).map((r) => (
+            <PaginatedItems items={g.roles ?? []} resetKey={g.id} renderItem={(r) => (
               <div key={r.id} class="entity-card" data-role-id={r.id}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
                   <strong class="mono" style={{ fontSize: '12.5px' }}>{r.id}</strong>
@@ -476,7 +477,7 @@ export function RolesPanel({
                   <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => void deleteRole(r)}>{zh ? '删除' : 'Delete'}</button>
                 </div>
               </div>
-            ))}
+            )} />
           </div>
         </div>
       ))}

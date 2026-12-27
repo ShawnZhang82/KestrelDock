@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type NodeSummary, type WorkflowCatalogSummary } from '../../lib/api';
 import { resolveWorkflowRunVersion } from './workflow-actions';
 import { bumpPatchSemver, collectRecordTables } from './workflow-model';
+import { PaginationControls, usePagination } from '../../components/PaginationBar';
 
 interface WorkflowFleetPanelProps {
   zh: boolean;
@@ -142,25 +143,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
                 ))}
               </div>
             )}
-            {tables.map((t) => (
-              <div key={t.title} style={{ overflowX: 'auto' }}>
-                <div class="field-label">{t.title}（{t.rows.length}）</div>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', marginTop: '4px' }}>
-                  <thead>
-                    <tr>
-                      {Object.keys(t.rows[0] ?? {}).map((col) => <th key={col} style={{ textAlign: 'left', padding: '4px 6px', borderBottom: '1px solid var(--border-subtle)' }}>{col}</th>)}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {t.rows.map((row, ri) => (
-                      <tr key={ri}>
-                        {Object.values(row).map((cell, ci) => <td key={ci} style={{ padding: '4px 6px', borderBottom: '1px solid var(--border-subtle)', verticalAlign: 'top' }}>{cell}</td>)}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ))}
+            {tables.map((t) => <FleetTable key={t.title} title={t.title} rows={t.rows} />)}
             <details>
               <summary style={{ cursor: 'pointer', fontSize: '12px' }}>原始 JSON</summary>
               <pre style={{ fontSize: '11.5px', maxHeight: '260px', overflow: 'auto' }}>{JSON.stringify(readiness, null, 2).slice(0, 12000)}</pre>
@@ -236,6 +219,30 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
         </div>
         {pullResult && <pre style={{ fontSize: '11.5px', maxHeight: '240px', overflow: 'auto', marginTop: '8px' }}>{pullResult}</pre>}
       </div>
+    </div>
+  );
+}
+
+function FleetTable({ title, rows }: { title: string; rows: Array<Record<string, string>> }) {
+  const pg = usePagination(rows, 10, [title]);
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <div class="field-label">{title}（{rows.length}）</div>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', marginTop: '4px' }}>
+        <thead>
+          <tr>
+            {Object.keys(rows[0] ?? {}).map((col) => <th key={col} style={{ textAlign: 'left', padding: '4px 6px', borderBottom: '1px solid var(--border-subtle)' }}>{col}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {pg.rows.map((row, ri) => (
+            <tr key={ri}>
+              {Object.values(row).map((cell, ci) => <td key={ci} style={{ padding: '4px 6px', borderBottom: '1px solid var(--border-subtle)', verticalAlign: 'top' }}>{cell}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <PaginationControls p={pg} standalone />
     </div>
   );
 }

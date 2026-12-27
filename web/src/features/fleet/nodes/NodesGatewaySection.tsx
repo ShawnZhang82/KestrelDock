@@ -3,6 +3,7 @@ import { api, type NodeSummary, type StatusSnapshot } from '../../../lib/api';
 import { HealthMatrixCard } from '../HealthMatrixCard';
 import { NodeFormModal } from './NodeFormModal';
 import { buildClientCreateBody, buildGatewayServeCommand, buildPairBody, readFleetSummaryCounts } from '../fleet-models';
+import { PaginatedItems } from '../../../components/PaginationBar';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -284,7 +285,7 @@ export function NodesGatewaySection({
 
         <div class="field-stack" style={{ marginTop: '10px', gap: '8px' }}>
           {remoteNodes.length === 0 && <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>尚未注册远端算力节点（本机独立运行）。</div>}
-          {remoteNodes.map((n) => (
+          <PaginatedItems items={remoteNodes} renderItem={(n) => (
             <div key={n.id} class="entity-card" data-remote-node={n.id} style={{ gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                 <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -313,7 +314,7 @@ export function NodesGatewaySection({
                 <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busyKey !== null} onClick={() => void handleDeleteNode(n)}>删除</button>
               </div>
             </div>
-          ))}
+          )} />
         </div>
       </div>
 
@@ -418,7 +419,7 @@ export function NodesGatewaySection({
             <div style={{ marginTop: '12px', borderTop: '1px solid var(--border-subtle)', paddingTop: '10px' }}>
               <strong style={{ fontSize: '13px' }}>OAuth 客户端 ({clients.length})</strong>
               <div class="field-stack" style={{ marginTop: '6px', gap: '6px' }}>
-                {clients.map((c, i) => {
+                <PaginatedItems items={clients} renderItem={(c, i) => {
                   const cid = str(c['client_id'], '');
                   return (
                     <div key={cid || i} data-oauth-client={cid} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '12px', alignItems: 'center' }}>
@@ -429,7 +430,7 @@ export function NodesGatewaySection({
                       <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void handleRevokeClient(cid)}>撤销</button>
                     </div>
                   );
-                })}
+                }} />
               </div>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginTop: '8px' }}>
                 <input class="field-input mono" style={{ maxWidth: '200px' }} value={newClientName} onInput={(e) => setNewClientName((e.currentTarget as HTMLInputElement).value)} placeholder="客户端名称" />

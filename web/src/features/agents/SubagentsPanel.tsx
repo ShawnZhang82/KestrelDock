@@ -12,6 +12,7 @@ import { partitionAgentsByExposure } from '../../lib/domain-normalizers';
 import { getAgentActionPolicy } from './agent-lifecycle';
 import { formValuesToUpsertBody, type AgentFormSubmitValues } from './agent-form-payload';
 import { AgentConfigForm } from './AgentConfigForm';
+import { PaginatedItems } from '../../components/PaginationBar';
 
 interface SubagentsPanelProps {
   zh: boolean;
@@ -163,7 +164,7 @@ export function SubagentsPanel({
       )}
 
       <div class="grid-cards">
-        {subagents.map((a) => {
+        <PaginatedItems items={subagents} renderItem={(a) => {
           const policy = getAgentActionPolicy(a);
           const sys = isSystemId(a.id);
           return (
@@ -195,7 +196,7 @@ export function SubagentsPanel({
               </div>
             </div>
           );
-        })}
+        }} />
       </div>
 
       {tombstoned.length > 0 && (

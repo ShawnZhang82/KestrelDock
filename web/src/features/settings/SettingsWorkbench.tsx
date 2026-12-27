@@ -10,6 +10,7 @@ import type { Lang } from '../../lib/i18n';
 import { ModelsSettingsPanel } from './models/ModelsSettingsPanel';
 import { WorkersSettingsPanel } from './workers/WorkersSettingsPanel';
 import { McpServersManager } from './mcp/McpServersManager';
+import { PaginatedItems } from '../../components/PaginationBar';
 
 interface SettingsWorkbenchProps {
   lang: Lang;
@@ -141,12 +142,15 @@ export function SettingsWorkbench({
               </button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              {projects.filter((p) => !p.archived).map((p) => (
-                <div key={p.id} class="node-health-row">
-                  <strong class="mono">{p.name || p.id}</strong>
-                  <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{p.path}</span>
-                </div>
-              ))}
+              <PaginatedItems
+                items={projects.filter((p) => !p.archived)}
+                renderItem={(p) => (
+                  <div key={p.id} class="node-health-row">
+                    <strong class="mono">{p.name || p.id}</strong>
+                    <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{p.path}</span>
+                  </div>
+                )}
+              />
             </div>
           </div>
 

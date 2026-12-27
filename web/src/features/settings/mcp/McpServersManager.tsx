@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type McpServerPresetSummary, type McpServerSummary } from '../../../lib/api';
 import type { Lang } from '../../../lib/i18n';
 import { McpServerFormModal } from '../../agents/McpServerFormModal';
+import { PaginatedItems } from '../../../components/PaginationBar';
 
 interface McpServersManagerProps {
   lang: Lang;
@@ -120,7 +121,7 @@ export function McpServersManager({ lang, onRefresh }: McpServersManagerProps) {
             {zh ? '尚未配置下游 MCP Server。可点击上方预设或「+ 新增 MCP Server」。' : 'No downstream MCP servers configured.'}
           </div>
         )}
-        {servers.map((s) => {
+        <PaginatedItems items={servers} renderItem={(s) => {
           const tools = s.cached_tools ?? [];
           const toolCount = s.discovered_tool_count ?? tools.length;
           const expanded = expandedTools[s.id] === true;
@@ -181,7 +182,7 @@ export function McpServersManager({ lang, onRefresh }: McpServersManagerProps) {
               </div>
             </div>
           );
-        })}
+        }} />
       </div>
 
       {configPath && <div class="mono" data-mcp-config-path style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>配置文件: {configPath}</div>}

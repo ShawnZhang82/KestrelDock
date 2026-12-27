@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import { api, type NodeSummary, type ReleaseCheckResult, type StatusSnapshot, type UpgradeJobStatus } from '../../../lib/api';
 import { buildUpgradeBody } from '../fleet-models';
 import { CapabilityMatchCard } from './CapabilityMatchCard';
+import { PaginatedItems, PaginationControls, usePagination } from '../../../components/PaginationBar';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -137,6 +138,7 @@ export function UpgradeSyncSection({
 
   const remoteNodeOpts = nodes.filter((n) => !n.local);
   const planNodes = Array.isArray(dryPlan?.['nodes']) ? (dryPlan!['nodes'] as Array<Record<string, unknown>>) : [];
+  const planPg = usePagination(planNodes, 10, [dryPlan]);
   const syncPlan = syncData ? (syncData['plan'] ? rec(syncData['plan']) : syncData) : null;
 
   return (
@@ -230,7 +232,7 @@ export function UpgradeSyncSection({
                 <table style={{ width: '100%', fontSize: '12px', borderCollapse: 'collapse' }}>
                   <thead><tr style={{ textAlign: 'left' }}><th>节点</th><th>当前版本</th><th>动作</th><th>原因</th></tr></thead>
                   <tbody>
-                    {planNodes.map((n, i) => (
+                    {planPg.rows.map((n, i) => (
                       <tr key={`${str(n['node_id'])}-${i}`} data-plan-node={str(n['node_id'], '')} style={{ borderTop: '1px solid var(--border-subtle)' }}>
                         <td class="mono" style={{ padding: '5px 6px' }}>{str(n['node_id'])}</td>
                         <td class="mono">{str(n['current_version'])}</td>
@@ -240,6 +242,7 @@ export function UpgradeSyncSection({
                     ))}
                   </tbody>
                 </table>
+                <PaginationControls p={planPg} />
               </div>
             )}
             <details style={{ marginTop: '6px' }}><summary style={{ cursor: 'pointer', fontSize: '11.5px' }}>原始演练 JSON</summary><JsonPre value={dryPlan} /></details>
@@ -255,13 +258,13 @@ export function UpgradeSyncSection({
             </div>
             {upgradeJob.node_results && upgradeJob.node_results.length > 0 && (
               <div class="field-stack" style={{ marginTop: '6px', gap: '4px' }}>
-                {upgradeJob.node_results.map((nr) => (
+                <PaginatedItems items={upgradeJob.node_results} renderItem={(nr) => (
                   <div key={nr.node_id} class="node-health-row">
                     <span class="mono">{nr.node_id}</span>
                     <span class={`status-chip ${nr.status === 'succeeded' ? 'ok' : nr.status === 'failed' ? 'err' : nr.status === 'running' ? 'accent' : ''}`}>{nr.status}</span>
                     {nr.message && <span style={{ fontSize: '11.5px' }}>{nr.message}</span>}
                   </div>
-                ))}
+                )} />
               </div>
             )}
             {upgradeJob.logs && upgradeJob.logs.length > 0 && (

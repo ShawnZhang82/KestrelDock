@@ -8,6 +8,7 @@ import {
   metricFreshness,
   unwrapMetricSample,
 } from '../fleet-models';
+import { PaginationControls, usePagination } from '../../../components/PaginationBar';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -99,7 +100,7 @@ export function MetricsSection({ zh }: { zh: boolean }) {
     }
   }
 
-  const recent = unwrapped.slice(0, 100);
+  const recentPg = usePagination(unwrapped, 10, [selectedName, useFederated]);
   const recommendations = Array.isArray(scaling?.['recommendations']) ? (scaling!['recommendations'] as Array<Record<string, unknown>>) : [];
 
   return (
@@ -162,7 +163,7 @@ export function MetricsSection({ zh }: { zh: boolean }) {
       </div>
 
       <div class="inline-card">
-        <strong style={{ fontSize: '13px' }}>最近样本表（最多显示前 100 条）</strong>
+        <strong style={{ fontSize: '13px' }}>最近样本表（分页显示已加载的 {unwrapped.length} 条样本）</strong>
         <div style={{ overflowX: 'auto', marginTop: '8px' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px' }}>
             <thead>
@@ -171,7 +172,7 @@ export function MetricsSection({ zh }: { zh: boolean }) {
               </tr>
             </thead>
             <tbody>
-              {recent.map((s, i) => {
+              {recentPg.rows.map((s, i) => {
                 const f = metricFreshness(s, nowMs);
                 return (
                   <tr key={i} style={{ borderTop: '1px solid var(--border-subtle)' }}>
@@ -188,6 +189,7 @@ export function MetricsSection({ zh }: { zh: boolean }) {
             </tbody>
           </table>
         </div>
+        <PaginationControls p={recentPg} standalone />
       </div>
 
       <details class="inline-card">

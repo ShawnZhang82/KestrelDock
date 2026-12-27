@@ -3,6 +3,7 @@ import { api, type WorkflowDefinitionDoc } from '../../lib/api';
 import { unwrapBundleInput } from './workflow-actions';
 import { studioJsonParse } from './workflow-model';
 import { WorkflowDag } from './WorkflowDag';
+import { PaginatedItems } from '../../components/PaginationBar';
 
 interface WorkflowTemplatesPanelProps {
   zh: boolean;
@@ -90,7 +91,7 @@ export function WorkflowTemplatesPanel({ zh, onLoadInStudio, onOpenCatalogWorkfl
           <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '点击载入后可在 Studio 修改 workflowId / 版本再保存，不会覆盖模板' : 'Loads into Studio as editable draft'}</span>
         </div>
         <div class="grid-cards" style={{ marginTop: '10px' }}>
-          {templates.map((t, idx) => (
+          <PaginatedItems items={templates} renderItem={(t, idx) => (
             <div key={t.id ?? idx} class="entity-card">
               <strong>{t.title || t.name || t.id}</strong>
               {t.version && <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>v{t.version} · {t.id}</div>}
@@ -109,7 +110,7 @@ export function WorkflowTemplatesPanel({ zh, onLoadInStudio, onOpenCatalogWorkfl
                 {zh ? '载入模板到 Studio' : 'Load into Studio'}
               </button>
             </div>
-          ))}
+          )} />
         </div>
       </div>
 

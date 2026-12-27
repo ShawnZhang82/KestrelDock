@@ -2,11 +2,10 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type RoleGroupSummary, type StatusSnapshot, type TaskSummary } from '../../lib/api';
 import { QuickDispatchModal } from './QuickDispatchModal';
 import { TaskDetailModal } from './TaskDetailModal';
-import { PaginationBar } from '../../components/PaginationBar';
+import { PaginationControls, usePagination } from '../../components/PaginationBar';
 import {
   TASK_STATUS_FILTER_OPTIONS,
   filterTasksClientSide,
-  paginateItems,
   summarizeTaskLine,
 } from './work-models';
 
@@ -22,8 +21,6 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
   const [statusFilter, setStatusFilter] = useState('');
   const [query, setQuery] = useState('');
   const [timeWindow, setTimeWindow] = useState('');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
   const [nodeFilter, setNodeFilter] = useState(initialNodeFilter);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -51,10 +48,6 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
   }, []);
 
   useEffect(() => {
-    setPage(1);
-  }, [roleFilter, statusFilter, query, nodeFilter, timeWindow]);
-
-  useEffect(() => {
     if (!autoRefresh) return;
     const id = window.setInterval(() => { void loadList(); }, 5000);
     return () => window.clearInterval(id);
@@ -76,7 +69,7 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
   let filtered = filterTasksClientSide(tasks, { role: roleFilter, status: statusFilter, query, ...(winMs ? { timeWindowMs: winMs } : {}) });
   if (nodeFilter.trim()) filtered = filtered.filter((t) => (t.node_id || '').includes(nodeFilter.trim()));
 
-  const paged = paginateItems(filtered, page, pageSize);
+  const paged = usePagination(filtered, 10, [roleFilter, statusFilter, query, nodeFilter, timeWindow]);
 
   const scheduler = rec(status?.['scheduler']);
   const roleQueues = Array.isArray(scheduler['roleQueues']) ? (scheduler['roleQueues'] as Array<Record<string, unknown>>) : [];
@@ -226,14 +219,7 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
             </tbody>
           </table>
         </div>
-        <PaginationBar
-          total={paged.total}
-          page={paged.page}
-          pageSize={paged.pageSize}
-          totalPages={paged.totalPages}
-          onPageChange={setPage}
-          onPageSizeChange={(sz) => { setPageSize(sz); setPage(1); }}
-        />
+        <PaginationControls p={paged} />
       </div>
 
       {selectedRunId && (

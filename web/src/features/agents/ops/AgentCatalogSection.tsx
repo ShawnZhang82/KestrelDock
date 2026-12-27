@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type AgentSummary } from '../../../lib/api';
+import { PaginatedItems } from '../../../components/PaginationBar';
 
 interface AgentCatalogSectionProps {
   zh: boolean;
@@ -76,7 +77,7 @@ export function AgentCatalogSection({ zh, onShowRuns, onShowQuality }: AgentCata
       {error && <div class="status-chip err" style={{ whiteSpace: 'normal' }}>{error}</div>}
 
       <div class="field-stack" style={{ gap: '8px' }}>
-        {filtered.map((a) => (
+        <PaginatedItems items={filtered} resetKey={filterText} renderItem={(a) => (
           <div key={a.id} class="inline-card" data-catalog-row={a.id} style={{ gap: '8px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -103,7 +104,7 @@ export function AgentCatalogSection({ zh, onShowRuns, onShowQuality }: AgentCata
               {a.declared_capability?.backend ? ` · 绑定: ${a.declared_capability.backend}${a.declared_capability.model_id ? ` :: ${a.declared_capability.model_id}` : ''}` : ''}
             </div>
           </div>
-        ))}
+        )} />
       </div>
 
       {capModal && (

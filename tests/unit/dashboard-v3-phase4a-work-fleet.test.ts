@@ -343,7 +343,7 @@ test('filterTasksClientSide supports optional time-window filter with determinis
 });
 
 test('paginateItems slices rows, computes totalPages and clamps out-of-range pages', () => {
-  const { paginateItems } = loadPureTsModule('web/src/features/work/work-models.ts');
+  const { paginateItems } = loadPureTsModule('web/src/lib/pagination.ts');
   const items = Array.from({ length: 45 }, (_, i) => `item_${i + 1}`);
   const p1 = paginateItems(items, 1, 20);
   assert.equal(p1.rows.length, 20);
@@ -366,4 +366,15 @@ test('paginateItems slices rows, computes totalPages and clamps out-of-range pag
   assert.deepEqual(Array.from(empty.rows), []);
   assert.equal(empty.totalPages, 1);
   assert.equal(empty.page, 1);
+});
+
+test('paginateItems defaults to page size 10 when omitted', () => {
+  const { paginateItems } = loadPureTsModule('web/src/lib/pagination.ts');
+  const items = Array.from({ length: 25 }, (_, i) => i + 1);
+  const p1 = paginateItems(items, 1, undefined as unknown as number);
+  assert.equal(p1.pageSize, 10);
+  assert.equal(p1.rows.length, 10);
+  assert.equal(p1.totalPages, 3);
+  const p3 = paginateItems(items, 3, undefined as unknown as number);
+  assert.deepEqual(Array.from(p3.rows), [21, 22, 23, 24, 25]);
 });

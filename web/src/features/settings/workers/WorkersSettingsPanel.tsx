@@ -10,6 +10,7 @@ import type { Lang } from '../../../lib/i18n';
 import { WorkerBindModal } from './WorkerBindModal';
 import { WorkerEditorModal } from './WorkerEditorModal';
 import { collectWorkerBindings } from './worker-form-model';
+import { PaginatedItems } from '../../../components/PaginationBar';
 
 interface WorkersSettingsPanelProps {
   lang: Lang;
@@ -137,7 +138,7 @@ export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelPro
             {zh ? '尚未注册外部 Worker。可点击上方预设一键预填，或点击「+ 新增 Worker」手动配置。' : 'No external workers registered yet.'}
           </div>
         )}
-        {workers.map((w) => {
+        <PaginatedItems items={workers} renderItem={(w) => {
           const cb = collectWorkerBindings(w.id, groups);
           const tRes = testResults[w.id];
           const state = w.state || w.auth_state || (w.enabled === false ? 'disabled' : 'configured');
@@ -190,7 +191,7 @@ export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelPro
               </div>
             </div>
           );
-        })}
+        }} />
       </div>
 
       {editing && (

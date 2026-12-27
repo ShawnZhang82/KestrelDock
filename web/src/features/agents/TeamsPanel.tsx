@@ -8,6 +8,7 @@ import {
 } from '../../lib/api';
 import { agentDisplayName, isAgentOptionAvailable } from '../../lib/domain-normalizers';
 import { ArenaRunDetailModal } from '../../components/ArenaRunDetailModal';
+import { PaginatedItems } from '../../components/PaginationBar';
 import {
   buildTeamSaveBody,
   emptyTeamFormState,
@@ -261,7 +262,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
       )}
 
       <div class="grid-cards">
-        {teams.map((tm) => (
+        <PaginatedItems items={teams} renderItem={(tm) => (
           <div key={tm.id} class="entity-card" data-team-id={tm.id}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
               <strong>{tm.name}</strong>
@@ -329,7 +330,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
               </div>
             )}
           </div>
-        ))}
+        )} />
       </div>
 
       <div class="inline-card">
@@ -364,7 +365,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
           </div>
         </div>
 
-        {teamRuns.slice(0, 10).map((tr) => (
+        <PaginatedItems items={teamRuns} renderItem={(tr) => (
           <div key={tr.runId} class="inline-card" style={{ background: 'var(--bg-canvas)', marginTop: '8px' }} data-team-run-id={tr.runId}>
             <div class="inline-card-head">
               <span class="mono" style={{ fontSize: '12px' }}>{tr.runId} · {tr.status}</span>
@@ -382,7 +383,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
               </div>
             )}
           </div>
-        ))}
+        )} />
       </div>
 
       {detailRunId && (

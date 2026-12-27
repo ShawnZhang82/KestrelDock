@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api } from '../../../lib/api';
 import { ASSET_KINDS, buildAssetsQuery, buildDuplicatesQuery, buildStorageGrowthQuery } from '../fleet-models';
+import { PaginatedItems } from '../../../components/PaginationBar';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -161,7 +162,7 @@ export function StorageSection({ zh }: { zh: boolean }) {
         </div>
         <div style={{ fontSize: '12px', marginTop: '4px' }}>当前告警 {activeAlerts.length} 条 · pendingCount: {String(alerts?.['pendingCount'] ?? 0)}</div>
         <div class="field-stack" style={{ marginTop: '8px', gap: '6px' }}>
-          {activeAlerts.map((a, i) => (
+          <PaginatedItems items={activeAlerts} renderItem={(a, i) => (
             <div key={i} class="inline-card" style={{ padding: '8px' }}>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                 <span class={`status-chip ${a['severity'] === 'critical' ? 'err' : 'warn'}`}>{String(a['severity'])}</span>
@@ -170,7 +171,7 @@ export function StorageSection({ zh }: { zh: boolean }) {
               </div>
               <div style={{ fontSize: '12px', marginTop: '4px' }}>{String(a['message'] ?? '')}</div>
             </div>
-          ))}
+          )} />
           {activeAlerts.length === 0 && alerts && <div style={{ fontSize: '12px', color: 'var(--ok)' }}>当前无活跃容量告警。</div>}
         </div>
       </div>
@@ -181,7 +182,7 @@ export function StorageSection({ zh }: { zh: boolean }) {
           <div class="inline-card" style={{ padding: '8px', fontSize: '12px' }}>
             本机节点 {String(fleetStatus?.['localNodeId'] ?? 'local')}: {JSON.stringify(fleetStatus?.['localStorageCapacity'] ?? {}).slice(0, 200)}
           </div>
-          {fleetNodes.map((n, i) => {
+          <PaginatedItems items={fleetNodes} renderItem={(n, i) => {
             const cap = rec(n['storageCapacity']);
             const sched = rec(n['scheduling']);
             const h = rec(n['health']);
@@ -199,7 +200,7 @@ export function StorageSection({ zh }: { zh: boolean }) {
                 <JsonDetails label="查看该节点完整存储与 worker 详情" value={n} />
               </div>
             );
-          })}
+          }} />
         </div>
       </div>
 
@@ -211,10 +212,10 @@ export function StorageSection({ zh }: { zh: boolean }) {
           </div>
         )}
         {localPlanCandidates.length > 0 && (
-          <div style={{ maxHeight: '180px', overflowY: 'auto', marginTop: '6px', fontSize: '11.5px' }} class="mono">
-            {localPlanCandidates.slice(0, 30).map((c, i) => (
+          <div style={{ marginTop: '6px', fontSize: '11.5px' }} class="mono">
+            <PaginatedItems items={localPlanCandidates} renderItem={(c, i) => (
               <div key={i}>{String(c['kind'])} · {String(c['relativePath'])} · {fmtBytes(c['sizeBytes'])}</div>
-            ))}
+            )} />
           </div>
         )}
         <JsonDetails label="查看完整 Fleet Plan JSON" value={fleetPlan} />

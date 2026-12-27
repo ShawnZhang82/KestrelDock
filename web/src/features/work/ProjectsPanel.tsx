@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type NodeSummary, type ProjectSummary } from '../../lib/api';
 import { QuickDispatchModal } from './QuickDispatchModal';
 import { buildProjectPatchBody, buildProjectSaveBody, canDeleteProjectFiles } from './work-models';
+import { PaginatedItems } from '../../components/PaginationBar';
 
 export function ProjectsPanel({ zh }: { zh: boolean }) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -162,7 +163,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
       {notice && <div class={`status-chip ${notice.tone}`} data-projects-notice style={{ whiteSpace: 'normal' }}>{notice.text}</div>}
 
       <div class="grid-cards">
-        {visible.map((p) => (
+        <PaginatedItems items={visible} resetKey={`${showArchived}:${search}`} renderItem={(p) => (
           <div key={p.id} class="entity-card" data-project-card={p.id} style={{ cursor: 'pointer' }} onClick={() => void openDetail(p.id)}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
               <strong>{p.title || p.id}</strong>
@@ -174,7 +175,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
             <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{p.id} · node: {p.node_id || localNodeId || 'local'}</div>
             <div class="mono" style={{ fontSize: '11.5px', overflowWrap: 'anywhere' }}>{p.root_path || p.path}</div>
           </div>
-        ))}
+        )} />
       </div>
 
       {formMode && (

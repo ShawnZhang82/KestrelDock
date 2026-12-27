@@ -6,6 +6,7 @@ import {
   type AgentVersionItem,
 } from '../../lib/api';
 import type { AgentFormSubmitValues } from './agent-form-payload';
+import { PaginationControls, usePagination } from '../../components/PaginationBar';
 import {
   buildRegisterVersionPayload,
   buildRolloutPolicyBody,
@@ -49,6 +50,8 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
   const [newVersion, setNewVersion] = useState('');
   const [registerError, setRegisterError] = useState<string | null>(null);
   const [highlightNewVersion, setHighlightNewVersion] = useState('');
+  const versionsPg = usePagination(versions, 10);
+  const eventsPg = usePagination(events, 10);
   const [rolloutError, setRolloutError] = useState<string | null>(null);
 
   async function loadAll(reason: 'mount' | 'refresh' | 'register' | 'version-action' | 'rollout-saved' = 'refresh') {
@@ -209,7 +212,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
           {zh ? `版本 owner 锁定为 ${activeOwner || 'local'}；激活或回滚会重置当前灰度策略。` : `Owner locked to ${activeOwner || 'local'}.`}
         </div>
         <div class="field-stack" style={{ marginTop: '10px', gap: '8px' }}>
-          {versions.map((v) => {
+          {versionsPg.rows.map((v) => {
             const isHighlight = highlightNewVersion === v.version;
             return (
               <div
@@ -267,6 +270,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
             );
           })}
         </div>
+        <PaginationControls p={versionsPg} standalone />
 
         {pendingAction && (
           <div data-version-action-form style={{ marginTop: '10px', padding: '10px', border: '1px solid var(--border-default)', borderRadius: '8px', background: 'var(--bg-surface)' }}>
@@ -362,9 +366,9 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
             )}
           </div>
         </div>
-        <div class="field-stack" style={{ marginTop: '8px', gap: '4px', maxHeight: '280px', overflowY: 'auto' }}>
+        <div class="field-stack" style={{ marginTop: '8px', gap: '4px' }}>
           {events.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>暂无审计事件记录</div>}
-          {events.map((e) => (
+          {eventsPg.rows.map((e) => (
             <div key={e.id} data-event-row={e.id} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '11.5px', padding: '5px 0', borderBottom: '1px solid var(--border-subtle)' }}>
               <span class="mono" style={{ color: 'var(--text-muted)' }}>{e.createdAt}</span>
               <span class="status-chip accent">{e.action}</span>
@@ -374,6 +378,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
             </div>
           ))}
         </div>
+        <PaginationControls p={eventsPg} standalone />
       </div>
     </div>
   );

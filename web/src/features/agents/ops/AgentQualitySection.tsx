@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type AgentQualityReportData } from '../../../lib/api';
 import { DIFFICULTY_BANDS, buildQualityQuery, fmtMs, fmtPct } from './ops-model';
+import { PaginationControls, usePagination } from '../../../components/PaginationBar';
 
 interface AgentQualitySectionProps {
   zh: boolean;
@@ -31,6 +32,7 @@ export function AgentQualitySection({ zh, presetAgentId = '', presetReportUrl = 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [usedUrl, setUsedUrl] = useState('');
+  const cohortPg = usePagination(report?.cohorts ?? [], 10, [usedUrl]);
 
   async function executeQuery(pathOrQuery: string) {
     setBusy(true);
@@ -138,7 +140,7 @@ export function AgentQualitySection({ zh, presetAgentId = '', presetReportUrl = 
                     </tr>
                   </thead>
                   <tbody>
-                    {report.cohorts!.map((c, i) => (
+                    {cohortPg.rows.map((c, i) => (
                       <tr key={`${c.cohort.agent_id}-${c.cohort.agent_version}-${i}`} data-quality-cohort style={{ borderTop: '1px solid var(--border-subtle)' }}>
                         <td class="mono" style={{ padding: '6px 8px' }}>{c.cohort.agent_id}@{c.cohort.agent_version}</td>
                         <td class="mono" style={{ padding: '6px 8px' }}>{c.cohort.role_id} / {c.cohort.difficulty_band}</td>
@@ -150,6 +152,7 @@ export function AgentQualitySection({ zh, presetAgentId = '', presetReportUrl = 
                     ))}
                   </tbody>
                 </table>
+                <PaginationControls p={cohortPg} />
               </div>
             )}
           </div>

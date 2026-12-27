@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type AgentMemoryEntry } from '../../lib/api';
+import { PaginationControls, usePagination } from '../../components/PaginationBar';
 
 interface MemoryPanelProps {
   namespace: string;
@@ -82,11 +83,12 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
     }
   }
 
+  const shown = kindFilter === 'all' ? entries : entries.filter((m) => m.kind === kindFilter);
+  const pg = usePagination(shown, 10, [kindFilter, namespace]);
+
   if (!namespace.trim()) {
     return <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{zh ? '未填写记忆命名空间（自动记忆沉淀已关闭）' : 'No memory namespace set (auto-consolidation disabled)'}</div>;
   }
-
-  const shown = kindFilter === 'all' ? entries : entries.filter((m) => m.kind === kindFilter);
 
   return (
     <div class="field-stack">
@@ -119,7 +121,7 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
           + {zh ? '写入' : 'Put'}
         </button>
       </div>
-      {shown.map((m) => (
+      {pg.rows.map((m) => (
         <div key={m.entryKey} class="node-health-row">
           <div style={{ minWidth: 0 }}>
             <span class="mono" style={{ fontWeight: 600 }}>{m.entryKey}</span>
@@ -131,6 +133,7 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
           <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => void removeEntry(m.entryKey)}>✕</button>
         </div>
       ))}
+      <PaginationControls p={pg} standalone />
     </div>
   );
 }

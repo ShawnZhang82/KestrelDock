@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type IncidentDetailView, type IncidentSummary } from '../../../lib/api';
 import { INCIDENT_CATEGORIES, INCIDENT_SEVERITIES, INCIDENT_STATUSES, buildIncidentsQuery, normalizeIncidentsPage } from '../fleet-models';
+import { PaginationControls, usePagination } from '../../../components/PaginationBar';
 
 function sevTone(s?: string): string {
   if (s === 'critical' || s === 'error') return 'err';
@@ -52,6 +53,8 @@ export function IncidentsSection({ zh, initialOpenIncidents: _initialOpen }: { z
   useEffect(() => {
     void load(true);
   }, []);
+
+  const itemsPg = usePagination(items, 10);
 
   async function openDetail(id: number) {
     setError(null);
@@ -129,10 +132,10 @@ export function IncidentsSection({ zh, initialOpenIncidents: _initialOpen }: { z
               </tr>
             </thead>
             <tbody>
-              {items.length === 0 && (
+              {itemsPg.total === 0 && (
                 <tr><td colSpan={8} style={{ padding: '14px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? '加载中…' : '当前筛选下无告警事件'}</td></tr>
               )}
-              {items.map((it) => (
+              {itemsPg.rows.map((it) => (
                 <tr key={it.id} data-incident-row={it.id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
                   <td style={{ padding: '7px 8px' }}>
                     <button type="button" class="pill-btn" data-incident-open={it.id} onClick={() => void openDetail(it.id)}>{it.titleCode}</button>
@@ -149,6 +152,7 @@ export function IncidentsSection({ zh, initialOpenIncidents: _initialOpen }: { z
             </tbody>
           </table>
         </div>
+        <PaginationControls p={itemsPg} />
         {pageInfo.hasMore && (
           <div style={{ padding: '8px', textAlign: 'center', borderTop: '1px solid var(--border-subtle)' }}>
             <button type="button" class="pill-btn" disabled={busy} onClick={() => void load(false)}>加载更多 (after_id)</button>

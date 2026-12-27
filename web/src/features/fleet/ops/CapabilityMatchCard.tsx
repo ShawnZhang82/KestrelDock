@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { api } from '../../../lib/api';
 import { CAPABILITY_OPERATORS, EVIDENCE_STATES, buildCapabilityMatchBody, resolveCapabilityKeyMeta } from '../fleet-models';
+import { PaginatedItems } from '../../../components/PaginationBar';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -119,7 +120,7 @@ export function CapabilityMatchCard({ zh }: { zh: boolean }) {
             {' '}· 拒绝 ({arr(result['rejectedNodeIds']).length}): {Array.isArray(result['rejectedNodeIds']) ? (result['rejectedNodeIds'] as unknown[]).slice(0, 10).map(String).join(', ') : ''}
           </div>
           <div class="field-stack" style={{ gap: '4px' }}>
-            {candidates.map((c, i) => (
+            <PaginatedItems items={candidates} renderItem={(c, i) => (
               <div key={i} data-match-candidate style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', fontSize: '12px', padding: '5px 0', borderBottom: '1px solid var(--border-subtle)' }}>
                 <span class="mono" style={{ fontWeight: 600 }}>{str(c['nodeId'])}</span>
                 <span class={`status-chip ${c['status'] === 'eligible' ? 'ok' : 'err'}`}>{str(c['status'])}</span>
@@ -129,7 +130,7 @@ export function CapabilityMatchCard({ zh }: { zh: boolean }) {
                   <span style={{ color: 'var(--text-muted)' }}>{(c['reasonCodes'] as unknown[]).map(String).join(', ')}</span>
                 )}
               </div>
-            ))}
+            )} />
           </div>
           <details>
             <summary style={{ cursor: 'pointer', fontSize: '12px' }}>原始匹配 JSON</summary>

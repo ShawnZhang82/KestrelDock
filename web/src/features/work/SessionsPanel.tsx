@@ -2,8 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type NodeSummary, type SessionRecordView } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
 import { SessionDetailModal } from './SessionDetailPanel';
-import { PaginationBar } from '../../components/PaginationBar';
-import { buildSessionCreateBody, buildSessionsQuery, paginateItems, type SessionFilterMode } from './work-models';
+import { PaginationControls, usePagination } from '../../components/PaginationBar';
+import { buildSessionCreateBody, buildSessionsQuery, type SessionFilterMode } from './work-models';
 
 function defaultSessionTitle(): string {
   return `Daily Session ${new Date().toISOString().slice(0, 10)}`;
@@ -26,8 +26,6 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
 
   const [newTitle, setNewTitle] = useState(() => defaultSessionTitle());
   const [newMode, setNewMode] = useState<'session' | 'project'>('session');
@@ -53,7 +51,6 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
   }
 
   useEffect(() => {
-    setPage(1);
     void loadList();
   }, [nodeScope, filterMode, appliedQuery]);
 
@@ -93,7 +90,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
     }
   }
 
-  const paged = paginateItems(sessions, page, pageSize);
+  const paged = usePagination(sessions, 10, [nodeScope, filterMode, appliedQuery]);
 
   const nodeOptions = Array.from(new Set([
     ...nodes.map((n) => n.id),
@@ -186,14 +183,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
             </tbody>
           </table>
         </div>
-        <PaginationBar
-          total={paged.total}
-          page={paged.page}
-          pageSize={paged.pageSize}
-          totalPages={paged.totalPages}
-          onPageChange={setPage}
-          onPageSizeChange={(sz) => { setPageSize(sz); setPage(1); }}
-        />
+        <PaginationControls p={paged} />
       </div>
 
       {createOpen && (

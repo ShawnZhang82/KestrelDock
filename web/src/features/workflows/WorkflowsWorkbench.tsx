@@ -15,6 +15,7 @@ import { WorkflowStudio } from './WorkflowStudio';
 import { WorkflowRunConsole } from './WorkflowRunConsole';
 import { WorkflowTemplatesPanel } from './WorkflowTemplatesPanel';
 import { WorkflowFleetPanel } from './WorkflowFleetPanel';
+import { PaginatedItems } from '../../components/PaginationBar';
 
 interface WorkflowsWorkbenchProps {
   lang: Lang;
@@ -318,7 +319,7 @@ export function WorkflowsWorkbench({
             <div class="inline-card">
               <div class="field-label" style={{ marginBottom: '6px' }}>{zh ? `工作流列表（${filteredWfs.length}）` : `Workflows (${filteredWfs.length})`}</div>
               <div class="field-stack">
-                {filteredWfs.map((w) => (
+                <PaginatedItems items={filteredWfs} resetKey={`${query}:${stateFilter}`} renderItem={(w) => (
                   <button
                     key={w.workflowId}
                     type="button"
@@ -332,7 +333,7 @@ export function WorkflowsWorkbench({
                       {w.workflowId} · active: {w.activeVersion ?? (zh ? '无' : 'none')} · v{w.versionsCount ?? Object.keys(w.states ?? {}).length}
                     </span>
                   </button>
-                ))}
+                )} />
                 {filteredWfs.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '暂无匹配工作流' : 'No workflows'}</div>}
               </div>
             </div>
@@ -412,7 +413,7 @@ export function WorkflowsWorkbench({
                     )}
 
                     <div class="field-stack" style={{ marginTop: '8px' }}>
-                      {versionsData.slice().reverse().map((v) => {
+                      <PaginatedItems items={versionsData.slice().reverse()} resetKey={selectedWfId} renderItem={(v) => {
                         const isActive = typeof v.active === 'boolean' ? v.active : v.version === catalogActive;
                         const bundleHref = `/api/workflows/${encodeURIComponent(selectedWfId)}/versions/${encodeURIComponent(v.version ?? '')}/bundle?sanitize=${sanitizeExport ? 'true' : 'false'}&download=1`;
                         return (
@@ -475,7 +476,7 @@ export function WorkflowsWorkbench({
                             </div>
                           </div>
                         );
-                      })}
+                      }} />
                       {versionsData.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '暂无版本记录' : 'No versions'}</div>}
                     </div>
 

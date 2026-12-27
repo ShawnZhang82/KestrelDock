@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type AgentRunSummaryItem } from '../../../lib/api';
 import { RUN_STATUS_OPTIONS, buildAgentRunsQuery, fmtMs, normalizeAgentRunSummary } from './ops-model';
+import { PaginationControls, usePagination } from '../../../components/PaginationBar';
 
 export interface AgentRunsFilterState {
   agent_id: string;
@@ -64,6 +65,7 @@ export function AgentRunsSection({ zh, filter, onFilterChange, queryNonce, onOpe
   }, [queryNonce]);
 
   const normalized = runs.map(normalizeAgentRunSummary);
+  const runsPg = usePagination(normalized, 10, [queryNonce]);
 
   return (
     <div class="field-stack" data-agent-runs-section style={{ gap: '12px' }}>
@@ -121,10 +123,10 @@ export function AgentRunsSection({ zh, filter, onFilterChange, queryNonce, onOpe
               </tr>
             </thead>
             <tbody>
-              {normalized.length === 0 && (
+              {runsPg.total === 0 && (
                 <tr><td colSpan={9} style={{ padding: '14px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? '加载中…' : (zh ? '当前筛选条件下无 Agent 运行记录' : 'No agent runs match')}</td></tr>
               )}
-              {normalized.map((r) => (
+              {runsPg.rows.map((r) => (
                 <tr key={r.runId} data-run-row={r.runId} style={{ cursor: 'pointer' }} onClick={() => onOpenRun(r.runId)}>
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)', whiteSpace: 'nowrap' }}>{r.runId}</td>
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)', whiteSpace: 'nowrap' }}>{r.agentId}{r.agentVersion !== '—' ? `@${r.agentVersion}` : ''}</td>
@@ -142,6 +144,7 @@ export function AgentRunsSection({ zh, filter, onFilterChange, queryNonce, onOpe
             </tbody>
           </table>
         </div>
+        <PaginationControls p={runsPg} />
       </div>
     </div>
   );

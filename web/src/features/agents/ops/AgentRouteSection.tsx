@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { PaginatedItems } from '../../../components/PaginationBar';
 import { api, type BackendSummary, type RoleGroupSummary } from '../../../lib/api';
 import { buildRouteSimulatorBody } from './ops-model';
 
@@ -173,7 +174,7 @@ export function AgentRouteSection({ zh, roleGroups }: AgentRouteSectionProps) {
             </div>
           </div>
 
-          {(plan.candidates ?? []).map((c) => (
+          <PaginatedItems items={plan.candidates ?? []} renderItem={(c) => (
             <div key={`${c.agent_id}@${c.agent_version}`} class="inline-card" data-route-candidate style={{ gap: '6px' }}>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                 <strong class="mono">{c.agent_id}@{c.agent_version}</strong>
@@ -185,7 +186,7 @@ export function AgentRouteSection({ zh, roleGroups }: AgentRouteSectionProps) {
               {c.missing?.length > 0 && <div style={{ fontSize: '11.5px' }}>missing: <span style={{ color: 'var(--warn)' }}>{c.missing.join(', ')}</span></div>}
               {c.reasons?.length > 0 && <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{c.reasons.join(' · ')}</div>}
             </div>
-          ))}
+          )} />
 
           <details>
             <summary style={{ cursor: 'pointer', fontSize: '12.5px' }}>{zh ? '原始路由计划 JSON' : 'Raw route plan JSON'}</summary>
