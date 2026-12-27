@@ -2267,8 +2267,6 @@ export class TaskExecutionEngine {
           { source: request.agent_id ? 'agent' : 'worker' },
         );
       }
-      const resultSchema = this.getRegistry().getSchema(role.id);
-      const extractor = this.resolveExtractor(role);
 
       // P14.4 — Assemble bounded, tenant-isolated task/agent/workflow context before execution
       let assembledContextText: string | undefined;
@@ -2360,6 +2358,11 @@ export class TaskExecutionEngine {
         };
         this.mcpPool.assertRoleBindingsAllowed(effectiveExecRole);
       }
+      const isIndependentAssistantChat = Boolean(
+        execAgent && (execAgent.chat_exposure ?? 'subagent') === 'assistant',
+      );
+      const resultSchema = isIndependentAssistantChat ? undefined : this.getRegistry().getSchema(role.id);
+      const extractor = resultSchema ? this.resolveExtractor(role) : undefined;
 
       // P36.1: Inject tighten-only Agent cognitive profile & persistent memory into context
       if (execAgent) {
@@ -2489,8 +2492,8 @@ export class TaskExecutionEngine {
         prePipelineSummaryText,
         backend,
         capability,
-        extractorBackend: extractor.backend,
-        extractorCapability: extractor.capability,
+        extractorBackend: extractor?.backend,
+        extractorCapability: extractor?.capability,
         ...(this.loopbackProxy ? { loopbackProxy: this.loopbackProxy } : {}),
         platform: this.platform,
         structuredOutputMode: this.config.dispatcher.structuredOutputMode,
@@ -2576,7 +2579,7 @@ export class TaskExecutionEngine {
           isBackendUnavailableError(execErr);
 
         if (canTryZeroModelFallback) {
-          const checkBackend = backend ?? extractor.backend;
+          const checkBackend = backend ?? extractor?.backend;
           const health = checkBackend ? await checkBackend.healthCheck() : { ok: false };
           if (!health.ok) {
             const origMsg = execErr instanceof Error ? execErr.message : String(execErr);
@@ -2620,8 +2623,8 @@ export class TaskExecutionEngine {
           }
 
           const genericAdapter = this.adapters.get('generic_agent');
-          const fbBackend = backend ?? extractor.backend;
-          const fbCapability = capability ?? extractor.capability;
+          const fbBackend = backend ?? extractor?.backend;
+          const fbCapability = capability ?? extractor?.capability;
           if (!(genericAdapter instanceof GenericAgentAdapter) || !fbBackend || !fbCapability) {
             throw execErr;
           }
@@ -2776,21 +2779,31 @@ export class TaskExecutionEngine {
         };
       }
 
-      const validation = await this.validator.validateOrExtract({
-        roleName: role.name,
-        schema: resultSchema,
-        rawText: workerOutput.rawText,
-        preParsed,
-        extractorBackend:
-          this.config.dispatcher.structuredOutputMode === 'extract_markdown'
-            ? extractor.backend
-            : undefined,
-        extractorCapability:
-          this.config.dispatcher.structuredOutputMode === 'extract_markdown'
-            ? extractor.capability
-            : undefined,
-        signal,
-      });
+      const assistantText = workerOutput.rawText.trim();
+      const validation: {
+        valid: boolean;
+        data?: Record<string, unknown>;
+        errors?: string[];
+        usedExtractor: boolean;
+      } = resultSchema
+        ? await this.validator.validateOrExtract({
+            roleName: role.name,
+            schema: resultSchema,
+            rawText: workerOutput.rawText,
+            preParsed,
+            extractorBackend:
+              this.config.dispatcher.structuredOutputMode === 'extract_markdown'
+                ? extractor?.backend
+                : undefined,
+            extractorCapability:
+              this.config.dispatcher.structuredOutputMode === 'extract_markdown'
+                ? extractor?.capability
+                : undefined,
+            signal,
+          })
+        : assistantText
+          ? { valid: true, data: { summary: assistantText }, usedExtractor: false }
+          : { valid: false, errors: ['Assistant produced an empty response'], usedExtractor: false };
 
       // Grounding check: for LLM-generated reviewer/scout/tester outputs, reject fabricated/hallucinated file paths
       const isRepoGroundedRole =

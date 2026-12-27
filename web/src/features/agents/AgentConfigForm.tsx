@@ -439,6 +439,7 @@ export function AgentConfigForm({
             </label>
             <div class="inline-card" data-agent-model-override style={{ gap: '8px', marginBottom: '8px' }}>
               <div class="field-label">独立模型绑定（{zh ? '可选，留空继承 Role 模型槽位；不影响共享槽位' : 'Optional agent model override'}）</div>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{zh ? '仅在本机执行该 Agent 任务时生效；跨节点远端派发会按架构剥离 Agent 绑定（使用远端节点默认模型槽位）。' : 'Applies to local agent execution; remote cross-node dispatch strips agent pins.'}</div>
               <div class="agent-form-grid">
                 <label class="field-group">
                   <span class="field-label">model_backend（推理后端）</span>
