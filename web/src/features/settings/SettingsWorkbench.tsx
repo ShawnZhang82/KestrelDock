@@ -7,6 +7,7 @@ import {
   type WorkerSummary,
 } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
+import { ModelsSettingsPanel } from './models/ModelsSettingsPanel';
 
 interface SettingsWorkbenchProps {
   lang: Lang;
@@ -57,34 +58,6 @@ export function SettingsWorkbench({
       setHighlightCapability(requestedTab.highlightCapability ?? '');
     }
   }, [requestedTab?.nonce]);
-
-  async function handleTestBackend(name: string) {
-    setBusyKey(`bk:${name}`);
-    setNotice(null);
-    try {
-      await api.testBackend(name);
-      setNotice({ tone: 'ok', text: zh ? `模型后端 ${name} 连通性测试通过` : `Backend ${name} test succeeded` });
-      void loadSettingsData();
-    } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Backend test failed' });
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  async function handleProbeModels(name: string) {
-    setBusyKey(`probe:${name}`);
-    setNotice(null);
-    try {
-      await api.probeBackendModels(name);
-      setNotice({ tone: 'ok', text: zh ? `已刷新 ${name} 模型列表与探活状态` : `Probed models for ${name}` });
-      void loadSettingsData();
-    } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Model probe failed' });
-    } finally {
-      setBusyKey(null);
-    }
-  }
 
   async function handleTestWorker(id: string, live: boolean) {
     setBusyKey(live ? `wk-l3:${id}` : `wk-l12:${id}`);
@@ -168,37 +141,12 @@ export function SettingsWorkbench({
 
       {notice && <div class={`status-chip ${notice.tone}`}>{notice.text}</div>}
 
-      {tab === 'models' && highlightCapability && (
-        <div class="status-chip accent" data-highlight-capability={highlightCapability}>{zh ? `目标能力绑定：${highlightCapability}` : `Target capability binding: ${highlightCapability}`}</div>
-      )}
-
       {tab === 'models' && (
-        <div class="grid-cards">
-          {backends.map((bk) => (
-            <div key={bk.name} class="entity-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center' }}>
-                <strong class="mono">{bk.name}</strong>
-                <span class={`status-chip ${bk.ok === false ? 'err' : 'ok'}`}>
-                  {bk.is_local ? 'local' : 'cloud'} · {bk.driver ?? 'compat'}
-                </span>
-              </div>
-              <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>
-                {bk.base_url || '—'}
-              </div>
-              {bk.api_key_masked && (
-                <div class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Key: {bk.api_key_masked}</div>
-              )}
-              <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
-                <button type="button" class="pill-btn" disabled={busyKey === `bk:${bk.name}`} onClick={() => void handleTestBackend(bk.name)}>
-                  {zh ? '测试连通' : 'Test'}
-                </button>
-                <button type="button" class="pill-btn" disabled={busyKey === `probe:${bk.name}`} onClick={() => void handleProbeModels(bk.name)}>
-                  {zh ? '探活模型' : 'Probe Models'}
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+        <ModelsSettingsPanel
+          lang={lang}
+          highlightCapability={highlightCapability}
+          onNotify={(tone, text) => setNotice({ tone, text })}
+        />
       )}
 
       {tab === 'workers' && (
