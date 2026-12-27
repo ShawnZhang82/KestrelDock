@@ -318,19 +318,25 @@ export function WorkflowsWorkbench({
           <div class="inline-card" data-wf-tabs-card style={{ padding: '10px 12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
               <div class="field-label">{zh ? `工作流选项卡（${filteredWfs.length}）` : `Workflow Tabs (${filteredWfs.length})`}</div>
-              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '点击选项卡切换工作流，右侧/下方查看详情与版本' : 'Switch workflows with tabs below'}</div>
+              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '点击选项卡切换工作流，在下方查看详情与版本' : 'Switch workflows with tabs below'}</div>
             </div>
-            <div class="mode-tabs" role="tablist" data-wf-tabs style={{ flexWrap: 'wrap', maxHeight: '180px', overflowY: 'auto' }}>
-              {filteredWfs.map((w) => (
+            <div role="tablist" data-wf-tabs style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '8px', maxHeight: '240px', overflowY: 'auto' }}>
+              {filteredWfs.map((w) => {
+                const isSel = selectedWfId === w.workflowId;
+                return (
                 <button
                   key={w.workflowId}
                   type="button"
                   role="tab"
-                  aria-selected={selectedWfId === w.workflowId}
+                  aria-selected={isSel}
                   data-wf-tab={w.workflowId}
                   data-wf-row={w.workflowId}
-                  class={`mode-tab ${selectedWfId === w.workflowId ? 'active' : ''}`}
-                  style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px', padding: '6px 12px' }}
+                  class={`mode-tab ${isSel ? 'active' : ''}`}
+                  style={{
+                    display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '3px', padding: '8px 12px',
+                    borderRadius: '10px', border: `1px solid ${isSel ? 'var(--accent)' : 'var(--border-default)'}`,
+                    background: isSel ? 'var(--bg-active)' : 'var(--bg-surface-2)', textAlign: 'left',
+                  }}
                   onClick={() => setSelectedWfId(w.workflowId)}
                 >
                   <strong style={{ fontSize: '12.5px' }}>{w.name || w.workflowId}</strong>
@@ -338,7 +344,8 @@ export function WorkflowsWorkbench({
                     {w.workflowId} · {w.activeVersion ? `v${w.activeVersion}` : (zh ? '草稿' : 'draft')}
                   </span>
                 </button>
-              ))}
+                );
+              })}
               {filteredWfs.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '6px 4px' }}>{zh ? '暂无匹配工作流' : 'No workflows'}</div>}
             </div>
           </div>
