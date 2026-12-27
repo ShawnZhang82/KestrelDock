@@ -31,7 +31,7 @@
 | **多 Agent 协作、竞争与常驻定时任务** | 原生支持多 Agent 编排（`sequential` / `parallel` / `debate` / `compete` 竞争择优模式）、跨节点共享 **Blackboard（黑板）** 与 Hub CAS 合并，以及基于 Cron / 间隔 / 单次的常驻 Agent 定时调度（`AgentScheduleService`）。 |
 | **多 Key 模型池与外部 CLI/ACP Worker** | 统一接入本地引擎（`oMLX`、`vLLM`、`llama.cpp`、`Ollama`）和云端 API（NVIDIA NIM、Groq、OpenAI 兼容接口），支持多 Key 轮换冷却、有序兜底回退链与省配额推理验真；同时可挂载外部 CLI/ACP 工具（Claude Code、Codex、Kimi、Hermes、Gemini CLI）。 |
 | **可视化工作流、三门禁审批与低配 VPS 弹性调度** | 在 Workflow Studio 编排多阶段版本化 DAG 工作流（支持原生 `team` 阶段、质量门禁、带上下文推送的人工审批与 `redo_stages` 返工）；内置硬件与波次感知调度、低配 VPS 并发节流、排队感知超时、`validating` 宽限与自动取消僵尸任务，支持脱敏 `.kdkwf` 分享包与工具同步（`sync-tools` / `pull-tool`）。 |
-| **Web Dashboard 控制平面与指挥中心** | 零前端构建依赖的双语看板（`kdk web`，`http://127.0.0.1:8787`），提供 **Command Center 指挥中心**（对话式指派 Agent、内联触发工作流与审批、多团队协同/竞争）、会话中心、全栈 Agent 工作室、定时任务、工作流工作室、节点运维（`Node / Tool / Worker` 三层健康）、模型与外部 Worker 管理及一键在线升级。 |
+| **Web Dashboard 控制平面** | 构建期由 Vite + Preact + TypeScript 编译的静态双语看板（`dist/web/`，由 `kdk web` 托管在 `http://127.0.0.1:8787`，节点运行零构建依赖），包含 **6 个一级工作区**：**对话**（多轮线程、内联工作流/Writer 审批、团队/Arena 卡片与产物抽屉）、**任务与工作**（任务/会话分页表格、两档安全删除、项目选项卡）、**工作流**（工作流选项卡、可视化 DAG Studio、运行审批、模板/Bundle、集群同步）、**智能体与团队**（日常助手、子 Agent、Role 蓝图、团队、定时任务、版本治理与运行质量）、**模型与设置**（模型池/Key 池、外部 Worker、MCP）与**节点与运维**（三层健康矩阵、节点 CRUD、Gateway/OAuth、升级、告警、指标与存储）。旧版 v2 已退役（`/legacy` 302 跳转 `/`）。 |
 | **多节点联邦与安全集群升级** | 通过 Tailscale/内网联邦 macOS、Linux、Windows 算力节点，支持并发批量扇出、签名工件流式下载、Hub 缓存内网分发升级以及崩溃时本地 Watchdog 自动回滚。 |
 | **跨平台沙箱与安全红线** | 原生支持 macOS Seatbelt、Linux 非特权 `bwrap` + 推理代理、Windows Job Object `windows_restricted` 与严格 fail-closed Docker。代码写入类任务（Writer）强制运行在隔离 Git worktree，审查批准后才合入；多租户 SQLite 与记忆隔离严格执行 fail-closed。 |
 
@@ -73,7 +73,7 @@ kdk fleet verify    # 巡检全网联邦节点在线状态、版本与三层就�
 
 ### 真实用户与运维手册（[`docs/user/`](./docs/README.md#一真实用户与运维手册docsuser)）
 - [快速开始](./docs/user/getting-started.zh-CN.md) — 安装、首次启动与接入 MCP 客户端
-- [Web Dashboard 使用指南](./docs/user/dashboard-guide.zh-CN.md) — 指挥中心、会话管理、Agent 工作室、定时任务、工作流、节点巡检与在线升级
+- [Web Dashboard 使用指南](./docs/user/dashboard-guide.zh-CN.md) — v3 六大工作区全览（对话、任务与工作、工作流、智能体与团队、模型与设置、节点与运维）
 - [模型后端与外部 Worker 指南](./docs/user/models-and-workers.zh-CN.md) — 多 Key 模型池、CLI/ACP 接入、推理模式与三层健康状态
 - [角色与工作流实战手册](./docs/user/roles-and-workflows.zh-CN.md) — 内置角色、共享技能、多 Agent 协作、Writer 审批流、DAG 编排与 `.kdkwf` 分享
 - [多节点联邦部署](./docs/user/multi-node-federation.zh-CN.md) — Hub/节点拓扑、Tailscale 与 [Cloudflare/Tailscale 公网 Hub 指南](./docs/user/cloudflare-tailscale-hub.md)

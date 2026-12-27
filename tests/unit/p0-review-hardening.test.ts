@@ -3,7 +3,6 @@ import fsp from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { loadConfig } from '../../dispatcher/core/config.js';
@@ -14,8 +13,6 @@ import {
 } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
-import { renderSharedClientHelpers } from '../../dispatcher/web/ui/shared-client.js';
-import { renderDashboardHtml } from '../../dispatcher/web/ui.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -128,32 +125,5 @@ describe('P0 review security hardening regressions', () => {
     assert.equal(badFwd.status, 200);
     const badMeta = (await badFwd.json()) as { resource: string };
     assert.equal(badMeta.resource, `${baseUrl}/mcp`);
-  });
-
-  it('blocks unsafe javascript:, data:, and protocol-relative URLs in Dashboard client helpers', () => {
-    const helpersJs = renderSharedClientHelpers();
-    const sandbox: Record<string, unknown> = {
-      window: { location: { origin: 'http://127.0.0.1:8787' } },
-      URL,
-    };
-    vm.runInNewContext(helpersJs, sandbox);
-    const kdkSafeHref = sandbox['kdkSafeHref'] as (u: unknown) => string | null;
-    const kdkSafeSameOriginApiUrl = sandbox['kdkSafeSameOriginApiUrl'] as (u: unknown) => string | null;
-
-    assert.equal(kdkSafeHref('/api/tasks/123'), '/api/tasks/123');
-    assert.equal(kdkSafeHref('https://example.com/trace'), 'https://example.com/trace');
-    assert.equal(kdkSafeHref('javascript:alert(1)'), null);
-    assert.equal(kdkSafeHref('  JavaScript:alert(1)'), null);
-    assert.equal(kdkSafeHref('data:text/html,<script>alert(1)</script>'), null);
-    assert.equal(kdkSafeHref('//evil.example/phish'), null);
-
-    assert.equal(kdkSafeSameOriginApiUrl('/api/traces/abc'), '/api/traces/abc');
-    assert.equal(kdkSafeSameOriginApiUrl('https://evil.example/api/traces/abc'), null);
-    assert.equal(kdkSafeSameOriginApiUrl('//evil.example/api/traces/abc'), null);
-    assert.equal(kdkSafeSameOriginApiUrl('/not-api/foo'), null);
-
-    const html = renderDashboardHtml();
-    assert.ok(html.includes('kdkSafeHref('));
-    assert.ok(html.includes('kdkSafeSameOriginApiUrl('));
   });
 });

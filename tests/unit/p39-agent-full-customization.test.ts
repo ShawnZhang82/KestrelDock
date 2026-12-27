@@ -9,7 +9,6 @@ import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { buildFrozenPrefixPrompt } from '../../dispatcher/core/prefix.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
-import { renderAgentStudioClientScript } from '../../dispatcher/web/ui/views/agent-studio.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -213,10 +212,6 @@ test('P39.2 Chat completion auto-consolidates episodic summary, cursor_updates, 
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('P39.3 Full-Stack Agent Studio client script compiles cleanly', () => {
-  assert.doesNotThrow(() => new Function(renderAgentStudioClientScript()));
 });
 
 test('P39.4 Cross-node federated dispatch propagates Hub Agent Soul, persistent memory, and extra skills without leaking agent_id', async () => {

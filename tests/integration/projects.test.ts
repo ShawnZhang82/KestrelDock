@@ -11,7 +11,6 @@ import { GatewayAuthStore, KestrelDockRemoteServer } from '../../dispatcher/core
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
-import { renderDashboardHtml } from '../../dispatcher/web/ui.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -992,15 +991,7 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     }
   });
 
-  it('serves full Web /api/projects CRUD (create, attach, get, patch, archive/unarchive, delete) and valid bilingual Projects UI', async () => {
-    const html = renderDashboardHtml();
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch?.[1]);
-    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
-    assert.ok(html.includes('id="navProjects"'));
-    assert.ok(html.includes('id="projectsView"'));
-    assert.ok(html.includes('项目目录'));
-
+  it('serves full Web /api/projects CRUD (create, attach, get, patch, archive/unarchive, delete)', async () => {
     const web = new KestrelDockWebServer(dispatcher!, { host: '127.0.0.1', port: 0 });
     const info = await web.start();
     try {

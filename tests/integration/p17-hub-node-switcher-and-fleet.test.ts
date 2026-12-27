@@ -113,15 +113,11 @@ describe('P17.5 Hub Node Switcher & P19 Track A Fleet Sync/Verify', () => {
       enabled: false,
     });
 
-    // 1. Dashboard HTML includes Hub Node Switcher & valid inline JS
-    const htmlRes = await fetch(`${baseUrl}/legacy`);
+    // 1. Dashboard v3 shell served at / and /legacy redirects
+    const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.ok(html.includes('id="hubNodeSwitcher"'));
-    assert.ok(html.includes('id="hubNodeContextBanner"'));
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch?.[1]);
-    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
+    assert.ok(html.includes('<div id="root">'));
 
     // 2. /api/fleet/context supports all, local, remote peer, and 404 for unknown node
     const allCtx = (await (await fetch(`${baseUrl}/api/fleet/context?node_id=all`)).json()) as {

@@ -265,7 +265,7 @@ export function WorkflowsWorkbench({
         <div>
           <strong style={{ fontSize: '16px' }}>{zh ? '工作流运行与编排' : 'Workflows — Studio & Runs'}</strong>
           <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-            {zh ? '在 v3 内完成工作流编辑、版本发布/回滚/删除、运行审批与导入导出，无需切换旧版' : 'Complete workflow editing, versioning, runs and bundles in v3'}
+            {zh ? '完成工作流编辑、版本发布/回滚/删除、运行审批与导入导出' : 'Complete workflow editing, versioning, runs and bundles in v3'}
           </div>
         </div>
         <div class="mode-tabs" role="tablist">

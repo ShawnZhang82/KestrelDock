@@ -22,7 +22,6 @@ import type {
 } from '../../dispatcher/core/types.js';
 import { evaluateRoleWorkerCandidate } from '../../dispatcher/core/worker-candidates.js';
 import { buildNodeWorkerHealthProfile } from '../../dispatcher/core/worker-health.js';
-import { renderNodeControlPlaneClientScript } from '../../dispatcher/web/ui/views/node-ops.js';
 
 function makeFakeBackend(
   name: string,
@@ -510,7 +509,7 @@ describe('P29 Three-Tier Layered Node Readiness (Node Ready / Tool Ready / Worke
       });
       assert.equal(decision.target, 'peer-verified', 'Verified inference peer should outrank unverified local node');
 
-      // Fleet verification projects readiness_layers cleanly and Dashboard UI renders 3-tier badges
+      // Fleet verification projects readiness_layers cleanly
       const fleetReport = buildFleetHealthVerification({
         hubNodeId: 'hub-local',
         localEdition: getDefaultEditionProfile('pro'),
@@ -519,9 +518,6 @@ describe('P29 Three-Tier Layered Node Readiness (Node Ready / Tool Ready / Worke
         remoteProbes: [],
       });
       assert.equal(fleetReport.nodes[0]?.readiness_layers?.worker.state, 'verified');
-      const uiScript = renderNodeControlPlaneClientScript();
-      assert.ok(uiScript.includes('readiness_layers'), 'node-ops UI should render readiness_layers badges');
-      assert.ok(uiScript.includes('推理已验真'), 'node-ops UI should include Chinese Worker verified badge label');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

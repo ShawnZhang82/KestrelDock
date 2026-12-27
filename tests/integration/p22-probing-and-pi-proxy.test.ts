@@ -22,7 +22,6 @@ import type { BackendConfig, RoleDefinition } from '../../dispatcher/core/types.
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 import { createRuntimeDispatcher } from '../../dispatcher/runtime.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
-import { renderDashboardHtml } from '../../dispatcher/web/ui.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -478,14 +477,5 @@ console.log(JSON.stringify({
     });
     assert.equal(tenantProbe.status, 403);
 
-    // 7. Rendered Dashboard HTML inline JS compiles cleanly
-    const html = renderDashboardHtml();
-    assert.match(html, /nvidia_nim/);
-    assert.match(html, /beKeyStrategy/);
-    const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-    assert.ok(scriptMatches.length > 0);
-    for (const m of scriptMatches) {
-      assert.doesNotThrow(() => new Function(m[1]!), 'Dashboard inline JS must have valid syntax');
-    }
   });
 });

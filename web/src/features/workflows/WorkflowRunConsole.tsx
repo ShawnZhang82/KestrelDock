@@ -174,7 +174,7 @@ export function WorkflowRunConsole({
 
         {legacyAgentBinding && (
           <div class="status-chip" style={{ display: 'block', marginTop: '8px' }}>
-            {zh ? '提示：该版本包含非子 Agent 的旧 agentId 绑定（旧版兼容仍可运行）；重新编辑发布时请改用子 Agent 或 Role。' : 'This version binds a non-subagent legacy agentId.'}
+            {zh ? '提示：该版本绑定了非子 Agent 的兼容 agentId（仍可运行）；重新编辑发布时请改用子 Agent 或 Role。' : 'This version binds a non-subagent legacy agentId.'}
           </div>
         )}
 

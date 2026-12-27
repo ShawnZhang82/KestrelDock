@@ -1,7 +1,7 @@
 # KestrelDock 研发设计总索引与排障定位表（v0.11.0）
 
 > **目标**：帮助开发者和 AI 协作者在 **30 秒内** 从任意“故障症状 / 错误码 / 功能需求”精确定位到设计原理文档与真实源码文件。
-> 本索引完整覆盖 `dispatcher/` 下全部 **188 个 TypeScript 源码文件**（100% 映射，无遗漏）。
+> 本索引按目录归属映射 `dispatcher/` 源码文件（`dispatcher/web/` 已随 Phase 4B 更新为精确 15 文件清单，其余子目录计数沿用历史索引，实际文件数以代码树为准）。全量 v3 前端源码在 `web/src/`。
 
 ---
 
@@ -47,11 +47,11 @@
 | 节点 `deployment_runtime.managed = false` 或托管升级失败 | [多节点联邦与发布](./federation-and-deployment.md) | `dispatcher/core/deployment-{core,profile,migration,rollout}.ts`, `dispatcher/core/dispatcher/fleet-deployment-service.ts` |
 | 内网节点从 Hub 拉取缓存发布包报 `403`/超时 | [多节点联邦与发布](./federation-and-deployment.md) | `dispatcher/core/release-download-grant.ts`, `release-updater.ts` |
 | 产物下载失败 / 会话清理拒绝 / 磁盘高水位未回收 | [可观测性与生命周期](./observability-assets-and-lifecycle.md) | `dispatcher/core/{run-asset-registry,artifact-download-token,lifecycle-manager,session-deletion-service}.ts` |
-| Web Dashboard / Command Center 视图或 API 路由报错 | [可观测性与生命周期](./observability-assets-and-lifecycle.md) | `dispatcher/web/server.ts`, `dispatcher/web/routes/*.ts`, `dispatcher/web/ui/views/{command-center,agent-studio,workflows,node-ops}.ts` |
+| Web Dashboard / Command Center 视图或 API 路由报错 | [可观测性与生命周期](./observability-assets-and-lifecycle.md) | `dispatcher/web/server.ts`, `dispatcher/web/routes/*.ts`, `web/src/App.tsx`, `web/src/features/`（各工作台 Preact 面板） |
 
 ---
 
-## 3. 全量 188 个源码文件归属索引（按目录字母序）
+## 3. 源码文件归属索引（按目录字母序）
 
 ### 3.1 `dispatcher/` 根入口与 `dispatcher/cli/`（2 文件）
 - `dispatcher/runtime.ts` → [调度器、安全边界与入口层](./dispatcher-and-security.md)
@@ -108,12 +108,13 @@
   - `dispatcher/pro/workflow-runtime-policy.ts`
   - `dispatcher/pro/workflow-versioning.ts`
 
-### 3.6 `dispatcher/web/`（36 文件）
-全部归属 → [可观测性、数据资产、生命周期与 Web Dashboard](./observability-assets-and-lifecycle.md)：
-- **核心 HTTP / 鉴权 / SSE（5 文件）**：`dispatcher/web/auth.ts`, `dispatcher/web/http.ts`, `dispatcher/web/server.ts`, `dispatcher/web/sse.ts`, `dispatcher/web/ui.ts`
+### 3.6 `dispatcher/web/`（15 文件）+ 前端静态源码 `web/`
+
+`dispatcher/web/` 下现有 **15 个 TypeScript 文件**，全部归属 → [可观测性、数据资产、生命周期与 Web Dashboard](./observability-assets-and-lifecycle.md)：
+- **核心 HTTP / 鉴权 / SSE / 静态托管（5 文件）**：`dispatcher/web/auth.ts`, `dispatcher/web/http.ts`, `dispatcher/web/server.ts`, `dispatcher/web/sse.ts`, `dispatcher/web/static-assets.ts`
 - **模块化 REST 路由（`dispatcher/web/routes/` — 10 文件）**：`dispatcher/web/routes/agents.ts`, `dispatcher/web/routes/gateway-projects-sessions.ts`, `dispatcher/web/routes/nodes.ts`, `dispatcher/web/routes/observability.ts`, `dispatcher/web/routes/roles-workers.ts`, `dispatcher/web/routes/schedules.ts`, `dispatcher/web/routes/system-fleet.ts`, `dispatcher/web/routes/tasks-traces.ts`, `dispatcher/web/routes/teams.ts`, `dispatcher/web/routes/workflows.ts`
-- **前端公共脚本、国际化与样式（`dispatcher/web/ui/` — 4 文件）**：`dispatcher/web/ui/base-styles.ts`, `dispatcher/web/ui/i18n.ts`, `dispatcher/web/ui/shared-client.ts`, `dispatcher/web/ui/styles.ts`
-- **业务视图模块（`dispatcher/web/ui/views/` — 17 文件）**：`dispatcher/web/ui/views/agent-studio.ts`, `dispatcher/web/ui/views/agents.ts`, `dispatcher/web/ui/views/backends.ts`, `dispatcher/web/ui/views/command-center.ts`, `dispatcher/web/ui/views/incidents.ts`, `dispatcher/web/ui/views/mcp.ts`, `dispatcher/web/ui/views/metrics.ts`, `dispatcher/web/ui/views/node-ops.ts`, `dispatcher/web/ui/views/nodes.ts`, `dispatcher/web/ui/views/projects.ts`, `dispatcher/web/ui/views/roles.ts`, `dispatcher/web/ui/views/schedules.ts`, `dispatcher/web/ui/views/sessions.ts`, `dispatcher/web/ui/views/storage.ts`, `dispatcher/web/ui/views/tasks.ts`, `dispatcher/web/ui/views/workers.ts`, `dispatcher/web/ui/views/workflows.ts`
+
+Dashboard v3 前端源码位于 `web/src/`（Vite + Preact + TypeScript，构建输出到 `dist/web/` 由 `server.ts` 托管；旧 `dispatcher/web/ui.ts` 与 `dispatcher/web/ui/` 已在 Phase 4B 删除）。
 
 ### 3.7 `dispatcher/core/`（112 文件：顶层 94 + `dispatcher/` 7 + `store/` 11）
 

@@ -129,35 +129,18 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
     };
   }
 
-  it('serves modular Dashboard v2 HTML with valid JS, Agent/Workflow Studio APIs, Node Circuit Reset & Sync Plan, and Session Hub lifecycle', async () => {
+  it('serves Dashboard v3 shell, Agent/Workflow Studio APIs, Node Circuit Reset & Sync Plan, and Session Hub lifecycle', async () => {
     const { baseUrl, dispatcher: current } = await setup(false);
 
-    // Phase 0: Modular Dashboard v2 HTML markup & syntax compilation (available at /legacy)
-    const htmlRes = await fetch(`${baseUrl}/legacy`);
+    // Phase 0: Dashboard v3 shell served at / and /legacy bookmark redirects to /
+    const legacyRedir = await fetch(`${baseUrl}/legacy`, { redirect: 'manual' });
+    assert.equal(legacyRedir.status, 302);
+    assert.equal(legacyRedir.headers.get('location'), '/');
+    const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    for (const marker of [
-      'id="navDomainWorkspace"',
-      'id="navDomainStudio"',
-      'id="navNodes"',
-      'id="navDomainProviders"',
-      'id="navDomainObservability"',
-      'id="domainSubTabs"',
-      'id="railCollapseBtn"',
-      'function esc(str)',
-      'id="navSessions"',
-      'id="navWorkflows"',
-      'id="sessionsView"',
-      'id="workflowsView"',
-      'id="agentsTabStudio"',
-      'id="agentsTabRoute"',
-      'id="nodesFleetOpsPanel"',
-    ]) {
-      assert.ok(html.includes(marker), `Dashboard HTML must contain ${marker}`);
-    }
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch?.[1]);
-    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
+    assert.ok(html.includes('<div id="root">'));
+    assert.ok(html.includes('assets/app-'));
 
     // Phase 1a: Agent Studio PUT /api/agents/:id + DELETE /api/agents/:id
     const upsertRes = await fetch(`${baseUrl}/api/agents/custom_ops_helper`, {

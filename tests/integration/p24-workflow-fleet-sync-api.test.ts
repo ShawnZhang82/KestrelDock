@@ -158,14 +158,10 @@ describe('P24 Workflow Fleet Readiness, Sync-Tools & Pull-Tool REST + MCP API', 
     const pullErr = (await pullRes.json()) as { error?: { code?: string } };
     assert.equal(pullErr.error?.code, 'cannot_pull_from_local_node');
 
-    // 4. Dashboard HTML renders the P24 Fleet Readiness & Tool Collaboration panel
-    const htmlRes = await fetch(`${baseUrl}/legacy`);
-    assert.equal(htmlRes.status, 200);
-    const html = await htmlRes.text();
-    assert.ok(html.includes('Fleet Readiness & Tool Collaboration (P24)'));
-    assert.ok(html.includes('/fleet-readiness'));
-    assert.ok(html.includes('/sync-tools'));
-    assert.ok(html.includes('/api/workflows/tools/pull'));
+    // 4. Legacy /legacy bookmark redirects to v3 root (P24 panel in v3 bundle)
+    const htmlRes = await fetch(`${baseUrl}/legacy`, { redirect: 'manual' });
+    assert.equal(htmlRes.status, 302);
+    assert.equal(htmlRes.headers.get('location'), '/');
 
     // 5. MCP tool group registration & read-only guard enforcement
     assert.ok(MCP_TOOL_GROUPS.workflow.includes('get_workflow_fleet_readiness'));

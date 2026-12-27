@@ -94,7 +94,6 @@ export function FleetWorkbench({
             ))}
           </div>
           <button type="button" class="pill-btn" onClick={onRefresh}>↻ {zh ? '刷新状态' : 'Refresh'}</button>
-          <a class="pill-btn" href="/legacy#nodes">{zh ? '旧版运维页 ↗' : 'Legacy Ops ↗'}</a>
         </div>
       </div>
 

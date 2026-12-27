@@ -12,8 +12,6 @@ import {
 import { buildFleetReadinessAdvisoryProposals } from '../../dispatcher/core/operation-proposals.js';
 import { RoleRegistry } from '../../dispatcher/core/registry.js';
 import { resolveRoleFallbackPlan } from '../../dispatcher/core/role-fallback-plans.js';
-import { renderAgentStudioClientScript } from '../../dispatcher/web/ui/views/agent-studio.js';
-import { renderWorkflowsClientScript } from '../../dispatcher/web/ui/views/workflows.js';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -52,17 +50,6 @@ test('P28.1: AgentRegistry.listAgents preserves default catalog and supports opt
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
-
-test('P28.1: Dashboard views include Role-First Promote bar, collapsible Governance panel, and roleId-first stage defaults', () => {
-  const agentStudioJs = renderAgentStudioClientScript();
-  assert.ok(agentStudioJs.includes('Promote Role → Agent'));
-  assert.ok(agentStudioJs.includes('governanceExpanded'));
-  assert.ok(agentStudioJs.includes("kdkEl('details'"));
-
-  const workflowsJs = renderWorkflowsClientScript();
-  assert.ok(workflowsJs.includes("bindingKind: 'role'"));
-  assert.ok(workflowsJs.includes('roleId: firstChoice.value'));
 });
 
 test('P28.2: filterMcpToolDefinitions can hide legacy P11.4 agent workflow tools while preserving group taxonomy', () => {

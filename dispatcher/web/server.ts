@@ -21,14 +21,14 @@ import { handleTeamsRoutes } from './routes/teams.js';
 import { handleTasksTracesRoutes } from './routes/tasks-traces.js';
 import { handleWorkflowsRoutes } from './routes/workflows.js';
 import { SseStreamManager } from './sse.js';
-import { resolveWebDistDir, serveDashboardV3Static } from './static-assets.js';
-import { KESTRELDOCK_FAVICON_SVG, renderDashboardHtml } from './ui.js';
+import { DASHBOARD_V3_CSP, KESTRELDOCK_FAVICON_SVG, resolveWebDistDir, serveDashboardV3Static } from './static-assets.js';
 
 export interface WebServerOptions {
   host?: string;
   port?: number;
   allowRemote?: boolean;
   sseIntervalMs?: number;
+  dashboardDistDir?: string;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
@@ -58,6 +58,7 @@ export class KestrelDockWebServer {
   private readonly auth: DashboardAuthManager;
   private readonly sse: SseStreamManager;
   private readonly server: http.Server;
+  private readonly dashboardDistDir?: string;
 
   constructor(dispatcher: KestrelDockDispatcher, options: WebServerOptions = {}) {
     this.dispatcher = dispatcher;
@@ -75,6 +76,7 @@ export class KestrelDockWebServer {
       dispatcher: this.dispatcher,
       sseIntervalMs: options.sseIntervalMs ?? 1500,
     });
+    this.dashboardDistDir = options.dashboardDistDir;
 
     if (!options.allowRemote && !LOOPBACK_HOSTS.has(this.host)) {
       throw new Error(
@@ -127,12 +129,9 @@ export class KestrelDockWebServer {
         if (!apiPrincipal) return;
       }
 
-      if (method === 'GET' && (pathname === '/legacy' || pathname === '/legacy/')) {
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-        });
-        res.end(renderDashboardHtml());
+      if ((method === 'GET' || method === 'HEAD') && (pathname === '/legacy' || pathname === '/legacy/')) {
+        res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
+        res.end();
         return;
       }
 
@@ -152,17 +151,18 @@ export class KestrelDockWebServer {
         (method === 'GET' || method === 'HEAD') &&
         (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/assets/'))
       ) {
-        if (resolveWebDistDir()) {
-          if (serveDashboardV3Static(res, pathname, '/')) {
+        if (resolveWebDistDir(this.dashboardDistDir)) {
+          if (serveDashboardV3Static(res, pathname, '/', this.dashboardDistDir)) {
             return;
           }
         }
         if (pathname === '/' || pathname === '/index.html') {
-          res.writeHead(200, {
+          res.writeHead(503, {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
+            'Content-Security-Policy': DASHBOARD_V3_CSP,
           });
-          res.end(method === 'HEAD' ? undefined : renderDashboardHtml());
+          res.end(method === 'HEAD' ? undefined : '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>KestrelDock Dashboard</title></head><body><p>Dashboard v3 assets not built. Run npm run build.</p></body></html>');
           return;
         }
       }

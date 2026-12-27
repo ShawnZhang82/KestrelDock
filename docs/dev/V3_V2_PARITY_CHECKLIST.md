@@ -1,11 +1,11 @@
 # V3 全量替代 v2 — P4A 逐项功能对齐与人工验收清单（P4-Checkpoint 交付物）
 
-> **文档状态**：P4A（P4-A + P4-B + P4-C）已合并本地 `main`（分支基线 `3fedd42`，功能合入至 `099ee1e`，后续 UX/存储并行加载/视觉小修至最新本地 `main`）。**当前停在 spec 规定的人工浏览器验收硬卡点：旧版代码、`/legacy` 路由、`/legacy` 链接以及 Settings `projects` tab 均完整保留未删。** 只有操作员亲手在浏览器确认下表后明确批准，才允许进入 Phase 4B 删除旧版。
+> **文档状态（已归档为完成记录）**：P4A 已合并本地 `main` 并通过操作员亲手浏览器验收（验收期间按反馈完成 UX 调整：全站列表分页默认每页 10 条，任务/会话为紧凑表格，工作流与项目选择器改为选项卡切换，无项目分页条）；操作员随后明确下达继续 Phase 4B 指令。**Phase 4B 现已全部执行完毕**：`dispatcher/web/ui.ts` 与 `dispatcher/web/ui/` 已删除，`/legacy` 仅 302 跳 `/`，缺 Vite 产物时 `/` 返回 503，全部前端 `/legacy` 链接、Settings `projects` tab 与旧版 i18n 键均已移除。下文 §2 的 `dispatcher/web/ui/views/` 列仅作历史对照索引保留。
 
 ## 1. 验收标准与范围说明
 
 - **对齐标准（spec §6.11）**：功能、字段、筛选、搜索、时间窗与刷新/轮询选项对齐 v2；具体布局、卡片样式、内联 SVG 图表与表格呈现采用 v3 原生组件自由设计。
-- **6 个顶层工作台**：`对话`、`任务与工作`（本次新增）、`工作流`、`智能体与团队`、`模型与设置`、`节点与运维`。旧版链接（顶栏 `旧版 v2`、Settings `高级编辑 (旧版) ↗`、Fleet `旧版运维页 ↗` 等）在验收期保留作对照入口，Phase 4B 才删除。
+- **6 个顶层工作区**：`对话`、`任务与工作`、`工作流`、`智能体与团队`、`模型与设置`、`节点与运维`（侧栏标签已同步为 `节点与运维`）。所有旧版链接已在 Phase 4B 删除，`/legacy` 仅作 302 书签重定向。
 
 ## 2. 17 个 v2 视图模块 → v3 对照总表
 
@@ -42,29 +42,14 @@
 5. **原生表单替代 `window.prompt`**：会话改名、新建会话、升级项目标题、版本操作 reason/note、灰度配置等均改为原生内联输入或表单弹窗（风格统一、可预校验）。`window.confirm` 仍用于破坏性操作确认（沿用 v3 既有约定）。
 6. **告警页保持只读**：后端没有 acknowledge/resolve REST 路由，v2 也是只读，因此 v3 不伪造确认/解决按钮。
 7. **工作流动态 Agent DAG（`/api/agent-workflows`）**：核实 v2 `workflows.ts`/`ui.ts` 并未引用该组接口（属后端 Agent DAG 执行 API），不纳入 v2 页面强制对齐范围；任务/子 Agent 执行记录可在 `任务监控` 与 `运行与质量 → Agent Runs` 查看。
-8. **旧版保留承诺**：所有 `/legacy` 链接、`/legacy` 路由、`dispatcher/web/ui.ts` 与 `dispatcher/web/ui/`、Settings `projects` tab 在本阶段原样保留，方便你随时对照。
+8. **Phase 4B 退役完成（更新）**：验收期内保留的旧版对照物现已按 spec 全部移除（旧版代码已删，`/legacy` 302 → `/`），以下为历史验收记录归档。
 
-## 4. 操作员亲手验收建议步骤（硬卡点）
+## 4. 验收与 Phase 4B 执行结果（已完成）
 
-服务已在本机重启并运行最新构建：**http://127.0.0.1:8787/**（本地回环免登录；新 bundle 已生效）。
-
-1. **总览与导航**：左侧工作台列表应有 5 个工作台项（任务与工作、工作流、智能体与团队、算力集群、模型与设置）+ 顶部对话/新建对话；确认右上角 `旧版 v2` 仍可点开作对照（对照完直接关闭旧标签页，不点旧版内的新操作以免误改）。
-2. **任务与工作 → 任务监控**：点几条不同状态任务，在详情弹窗里切 5 个标签；有 pending_approval 补丁时可查看 Diff（如不确认识别可先不点批准/拒绝）；展开队列公平性/扩缩容卡；试 `+ 快速派发任务` 打开弹窗查看字段后取消。
-3. **任务与工作 → 会话管理**：切换左侧节点范围/分组/归档筛选；新建一个自己的临时测试会话，在详情里改名、置顶/取消、查看删除面板——**重点体验**：切换 `cleanup` / `all` 两个 radio 会重新拉预览，`all` 不输标题确认按钮灰着；最后在确认面板点“取消删除”（不必真删）。确认原有会话列表没被动到。
-4. **任务与工作 → 项目**：查看现有 3 个项目卡（截图基线中 `hikyuu-strategy`、`kestreldock`、`hybridrobot-websit`），点一个项目打开详情查看标题/描述编辑框、Outputs、PROJECT.md 和底部移除/解绑按钮后关闭。
-5. **智能体与团队 → 日常 Agent / 子 Agent → 配置**：找一个自定义 Agent（无自定义 Agent 可新建一个试完删除）在 `基本配置 / 版本治理` 间切换，确认 MCP 三态选择、保存覆盖提示、版本治理表与灰度/事件区；再到 `运行与质量` 四个子标签（Runs / Catalog / 质量报告 / 路由模拟器）各点一次（Catalog 点“查看 Runs”和“质量报告”测试联动）。
-6. **模型与设置**：`模型池`、`外部 Worker`、`MCP` 三个 tab 各点开一次卡片编辑弹窗看预填和标签（只看不保存或用一次性测试项），确认旧 `项目与网关` tab 与 `高级编辑 (旧版) ↗` 链接仍在（等 P4B 统一清理）。
-7. **算力集群（节点与运维）**：四个子标签逐一检查：
-   - `节点与网关`：健康矩阵、远端节点区、Hub 节点上下文切换器（选 `'all'` 外的一个节点看是否出现顶部紫色上下文条，再到会话管理或 Agent Runs 看是否已自动过滤，然后点顶部“清除过滤”）、Gateway 卡片与配对码生成（**勿点最终确认轮换 Token**）。
-   - `升级与同步`：点 `演练计划 (Dry-Run)`（安全只读）看节点计划表；点 `执行托管升级` 弹确认窗（**可验证未勾选确认时按钮禁用，随后点取消**）；可点 Placement Matcher 直接运行默认 `node.trust_zone` 条件查看结果。
-   - `告警与事件`：顶部显示真实活跃告警数（本阶段验收时约 43 条，不再恒为 0），点几行标题看详情证据。
-   - `指标与存储`：指标折线与样本表渲染；向下滚看存储告警、各节点容量、清理计划预览、7/30 天增长；可点一次“运行只读重复资产审计”和“查询资产列表”验证。
-
-## 5. Phase 4B 待执行范围（必须收到操作员明确批准后才启动）
-
-- 删除 `dispatcher/web/ui.ts`、`dispatcher/web/ui/`（全部 17 视图脚本与样式/shared-client）；清理 `dist` 旧编译产物（`npm run clean && npm run build`）。
-- `server.ts`：`/legacy`（含 `/legacy/`）改为 `302 Location: /`；`/` 缺 Vite 产物时返回 503 提示 `npm run build`（保留 `/v3` → `/` 重定向与 `/v3/` 静态服务）；把 favicon 常量挪到 `dispatcher/web/static-assets.ts`，断开 `./ui.js` import。
-- 删除全部前端旧版跳转链接（顶栏 `旧版 v2`、Settings `高级编辑 (旧版) ↗`、Settings `/legacy#nodes` 链接、Fleet `旧版运维页 ↗`），移除 Settings 旧 `projects` tab（保留 `模型池 | 外部 Worker | MCP` 三 tab，项目统一在 `任务与工作 → 项目`），清理未用 i18n key（`legacyLink`），确认 `web/src` grep 不到 `/legacy`。
-- 迁移测试：约 17 个 import 旧版 render 函数的测试文件与约 10 个请求 `/legacy` 抠 HTML/script 断言的集成测试——保留非 UI 领域逻辑断言改写为 core/domain API 测试，删纯旧版 HTML 字符串断言；更新 `p41-dashboard-v3.test.ts` 断言 `/legacy` 302 与 `/` 无旧版链接；更新 `tests/unit/module-boundaries.test.ts` 与测试 allowlist。
-- 文档清理：更新 `docs/user/dashboard-guide.md` 与中英版本、`README.md` / `README.zh-CN.md`、`docs/dev/roadmap.md`、`docs/dev/bug-tracker.md`（历史 changelog 保留历史记录，不篡改过去事件），去掉现行操作指南中的 `/legacy` 指引。
-- 全量回归：`npm run clean && npm run build`、`npm run typecheck`、`npm test`、`npm run test:security` 全绿，重启本机 `kdk web` 做 6 工作台浏览器 E2E 后合并本地 `main`（仍不 push 除非操作员要求）。
+- **人工验收**：操作员已在 `http://127.0.0.1:8787/` 亲手验收并提出三轮调整（任务/会话表格列表、明细列表分页、全站分页默认每页 10 条、工作流目录改为选项卡切换、项目页改为选项卡切换且去掉分页条），随后明确指令进入 Phase 4 后续阶段（Phase 4B）。
+- **Phase 4B 落地内容**（分支 `phase4b-retire-v2`，提交 `7fdefeb`、`a399941`、`5516392`）：
+  1. `dispatcher/web/ui.ts` 与 `dispatcher/web/ui/`（22 个源码文件）已删除，clean 构建后 `dist/dispatcher/web/ui*` 亦不存在；`server.ts` 不再 import `./ui.js`，`KESTRELDOCK_FAVICON_SVG` 由 `static-assets.ts` 导出。
+  2. `GET`/`HEAD` `/legacy` 与 `/legacy/` 返回 `302 Location: /`（空体，绝不渲染旧 HTML）；缺 Vite 产物时 `/` 与 `/index.html` 返回 `503`（带 `DASHBOARD_V3_CSP` 与 `Dashboard v3 assets not built. Run npm run build.` 提示，`HEAD` 空体）；`/v3` → `/` 302 与 `/v3/*` 静态服务保留。
+  3. 前端 `/legacy` 链接（顶栏 `旧版 v2`、Settings `高级编辑 (旧版) ↗`、`/legacy#nodes`、Fleet `旧版运维页 ↗`）全部删除；Settings 精简为 `models | workers | mcp` 三标签并移除 `projects` prop；i18n 清理 `legacyLink`、`phasePreviewNote`、`openLegacyWorkbench`；`web/src` 单测断言零 `/legacy` 字符串。
+  4. 测试迁移与覆盖保护：26 个旧版耦合测试文件完成解耦；15 个集成测试文件 `test/it` 数量零减少（仅替换内嵌 HTML 断言为 v3/302 断言）；新增 `tests/unit/dashboard-v3-retire-legacy.test.ts`（3 个守卫用例，含零 `innerHTML` XSS 结构守卫与 `SECURITY_TEST_FILES` 编译文件存在性校验）并加入安全门禁；删除纯旧版字符串测试 `web-ui-modularization.test.ts`。
+  5. 文档更新：`dashboard-guide` 中英双版按 6 工作区重写，`README` 中英、`docs/README.md`、`docs/dev/README.md`、`observability-assets-and-lifecycle.md`、`roadmap.md`（P4B 标记完成、移出待验收表）、`bug-tracker.md`（新增 BUG-044）均已同步。

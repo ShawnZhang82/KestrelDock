@@ -66,17 +66,11 @@ describe('P14.6 Agent Operations and Observability API + Dashboard UI', () => {
   it('serves bilingual Agents observability UI, separates declared capability from verified readiness, filters runs, and links trace/quality APIs', async () => {
     await startServer({ allowRemote: false });
 
-    // 1. Dashboard HTML includes P14.6 Agents view & valid inline JS
-    const htmlRes = await fetch(`${baseUrl}/legacy`);
+    // 1. Dashboard v3 shell served at / (Agents view now in v3 workbench)
+    const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.ok(html.includes('id="navAgents"'));
-    assert.ok(html.includes('id="agentsView"'));
-    assert.ok(html.includes('id="agentsTabCatalog"'));
-    assert.ok(html.includes('id="agentsTabRuns"'));
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch?.[1], 'Main dashboard <script> block should exist');
-    assert.doesNotThrow(() => new Function(scriptMatch![1]!));
+    assert.ok(html.includes('<div id="root">'));
 
     // 2. Register an Agent and inspect /api/agents/catalog?verify=true
     dispatcher!.registerAgent({
