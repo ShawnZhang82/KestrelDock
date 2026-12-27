@@ -47,6 +47,7 @@
 | **BUG-034** | P2 | Dashboard / 功能缺口 | 新版无从零新建 Workflow 入口；团队/定时选择含禁用项；定时卡片缺少运行状态和下次触发信息 | **Fixed** | `domain-normalizers.ts`, `WorkflowsWorkbench.tsx`, `AgentsWorkbench.tsx` |
 | **BUG-035** | P1 | 会话反馈 | 发送问题后缺少即时“消息已发送 / Agent 正在工作”反馈，用户无法确认是否发出 | **Fixed** | `ConversationStage.tsx`, `chat-status.ts`, `shell.css` |
 | **BUG-036** | P1 | Agent / 产品定位 | 内建角色子 Agent 出现在日常对话并作为默认目标，可直接发起会话 | **Fixed** | `agent-registry.ts`, `agent-team-service.ts`, `domain-normalizers.ts`, `App.tsx` |
+| **BUG-037** | P1 | Agent 分层 / 工作台 | Role 蓝图只读不可管理、内建子 Agent 不可覆盖/删除、自定义助手无独立 Soul/MCP/Skill 且日常聊天不能委派子 Agent | **Fixed** | `agent-registry.ts`, `agent-effective-config.ts`, `delegation-runtime.ts`, `role-manager.ts`, `user-skill-store.ts`, `AgentsWorkbench.tsx` |
 
 ---
 
@@ -371,12 +372,17 @@
 - **根因**：目录将所有角色派生 Agent 和用户自定义 Agent 混入同一聊天选择器，默认取列表第一个 `builtin:` Agent。
 - **修复**：引入有效 `chat_exposure`（内建角色默认 `subagent`，本地助手默认 `assistant`），新增专用 `general-assistant`（`general/researcher`）作为默认通用助手；日常选择器仅显示启用的 `assistant`；直接对话后端在写消息前拒绝子 Agent；团队/Workflow 子 Agent 调用保持不变。
 
+### BUG-037：智能体与团队缺少两层治理、专属配置与子 Agent 委派（P1 · Fixed）
+- **根因**：Role 蓝图仅在 Dashboard 展示只读卡片；`builtin:`/`role:` 子 Agent 被硬编码禁止修改/删除；`general-assistant` 硬编码锁定；自定义 Agent 只有 2000 字 `persona_overlay` 且 MCP/Skill 受 Role 上限收窄；日常聊天未给助手注入子 Agent 委派工具（`delegate_subtask` 仅 supervisor lead 且仅 Pro Fabric 支持）。
+- **修复**：引入 `chat_exposure` 分层 + `agent-overlays.yaml` 覆盖/墓碑存储（内置子 Agent 可改可删可恢复，`general-assistant` 可改可恢复不可删）；Role/Group 完整 CRUD + 墓碑删除/恢复 + `role_in_use` 409 引用保护；Agent 新增 `soul`/`data_policy`/`delegation_enabled`/`allowed_subagents` 字段与独立 MCP/Skill 合成；新增用户 Skill PUT/DELETE API 与前端编辑器；日常对话为助手开启白名单约束的 `delegate_subtask`（限 `subagent` 目标、深度≤2/子任务≤6，含非 Pro Core 兜底和 `pi_worker`→`generic_agent` 回退）并展示 `child_runs` 标签；工作台重构为 5 标签（日常 Agent / 子 Agent / Role 蓝图 / 团队 / 定时任务）。
+
 ---
 
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-27 | `feat/agent-hierarchy-workbench`（基线 `77f41a3`） | `npm run typecheck`、`npm run build`、`npm test`、`npm run test:security`、`git diff --check`；独立子代理整体代码审查 + 1 轮修复 | 全量 **1123 pass / 0 fail / 6 预期跳过**（190 文件），安全门禁 **862 pass / 0 fail / 5 预期跳过**（143 文件）；修复审查发现的 Critical #1（分组删除引用保护 + `reload` 孤儿角色容错且磁盘记录不丢）和 Important #2（Worker 路由传入 `effectiveRole.data_policy`）；实机 Chrome 验收见任务报告 |
 | 2026-12-27 | `feat/daily-assistant-working-indicator`（未提交工作树，基线 `dfbd296`） | `npm run typecheck`、`npm run build`、`npm test`、`npm run test:security`、`git diff --check`；Kimi Computer Use 真实 Chrome 验收 | BUG-035–BUG-036 **Fixed**。全量 1093 pass / 0 fail / 6 预期跳过，安全门禁 832 pass / 0 fail / 5 预期跳过；延迟 1.5s 时 180ms 内即渲染用户气泡与 `role="status"` 工作气泡，失败 500ms 内移除并显示错误；日常选择器仅含 `general-assistant`（无 `builtin:`/`role:`）；自定义助手 `custom_daily_regression` 可创建对话，切换为 `subagent` 后从日常选择器隐藏且直接对话返回 HTTP 403 `agent_is_subagent_only`（线程数不变），在 Team 中两个子 Agent 均正常执行；测试线程/团队/助手已全部清理为 0 |
 | 2026-12-27 | `fix/dashboard-agent-workflow-e2e`（未提交工作树，基线 `335d096`） | 类型检查、构建、fake-pi 与领域生命周期回归、`npm test`、`npm run test:security`、`git diff --check`；Kimi Computer Use 真实 Chrome 全流程 | BUG-029–BUG-034 **Fixed**。全量 1084 pass / 0 fail / 6 预期跳过，安全门禁 823 pass / 0 fail / 5 预期跳过；用户气泡 `user`/`You` 与助手标签正确、刷新线程目标保持 Scout；跨 Agent 新对话清空旧线程；自定义显示名称写入 `description`；`pi_worker` 直接回答持久记忆 `珊瑚橙 Coral-88`；`pipeline` 团队模式和 `teamId` 选择及团队会话成功；从零新建自动打开 Studio、校验并发布 `1.0.1`、运行审批后动态移除 Inbox 卡片、运行详情显示 `1.0.1`、产物预览与原始 bundle 往返通过；禁用项、定时状态、删除确认取消与接受均通过。测试配置全部清理为 0 |
 | 2026-12-27 | `fix/dashboard-v3-functional`（未提交工作树，基线 `ab5a1ca`） | `npm run typecheck`、Vite build、Dashboard 数据/Agent/SSE/探活回归、`npm test`、`npm run test:security`、`git diff --check`；隔离 Chrome 复测 Fleet、探活、Popover 与 Agent 控件 | BUG-024–BUG-028 **Fixed**。全量 1073 pass / 0 fail / 6 预期跳过，安全门禁 807 pass / 0 fail / 5 预期跳过；本地 `mac-m5` 与 v0.11.0 正确显示，三层健康为 ready/verified/reachable_unverified，工具槽位 `0/6`，存储 47.3% / 980.1 GB / 302 MB；本地探活成功且无 HTTP 错误，内建配置只读，禁用 Agent 无对话入口，取消/内建删除均为零 API 调用 |
