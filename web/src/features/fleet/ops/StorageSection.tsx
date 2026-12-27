@@ -65,29 +65,19 @@ export function StorageSection({ zh }: { zh: boolean }) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
 
-  async function loadAll() {
-    setBusyKey('load-all');
-    setNotice(null);
-    const [fs, fp, a1, g7, g30, fg] = await Promise.allSettled([
-      api.getFleetStorageStatus(),
-      api.getFleetStoragePlan(),
-      api.getAssets('?limit=1'),
-      api.getStorageGrowth('?days=7'),
-      api.getStorageGrowth('?days=30'),
-      api.getFleetStorageGrowth('?days=365&horizonDays=30'),
-    ]);
-    if (fs.status === 'fulfilled') setFleetStatus(fs.value);
-    if (fp.status === 'fulfilled') setFleetPlan(fp.value);
-    if (a1.status === 'fulfilled') setAssetSummary(rec(a1.value['summary']));
-    if (g7.status === 'fulfilled') setGrowth7(g7.value);
-    if (g30.status === 'fulfilled') setGrowth30(g30.value);
-    if (fg.status === 'fulfilled') setFleetGrowth(fg.value);
-    setBusyKey(null);
-    try {
-      const al = await api.evaluateFleetStorageAlerts();
-      setAlerts(al);
-    } catch (err) {
-      setNotice({ tone: 'err', text: `读取容量告警失败: ${err instanceof Error ? err.message : String(err)}` });
+  function loadAll() {
+    // Each card fetches and renders independently so one slow remote probe never blocks the rest or the refresh button.
+    const tasks: Array<Promise<unknown>> = [
+      api.getFleetStorageStatus().then((v) => setFleetStatus(v)),
+      api.getFleetStoragePlan().then((v) => setFleetPlan(v)),
+      api.getAssets('?limit=1').then((v) => setAssetSummary(rec(v['summary']))),
+      api.getStorageGrowth('?days=7').then((v) => setGrowth7(v)),
+      api.getStorageGrowth('?days=30').then((v) => setGrowth30(v)),
+      api.getFleetStorageGrowth('?days=365&horizonDays=30').then((v) => setFleetGrowth(v)),
+      api.evaluateFleetStorageAlerts().then((v) => setAlerts(v)),
+    ];
+    for (const t of tasks) {
+      t.catch((err) => setNotice({ tone: 'err', text: `存储数据加载失败: ${err instanceof Error ? err.message : String(err)}` }));
     }
   }
 
@@ -153,7 +143,7 @@ export function StorageSection({ zh }: { zh: boolean }) {
         <div class="inline-card-head">
           <strong>存储与容量控制面 (Fleet Storage)</strong>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void loadAll()}>{busyKey === 'load-all' ? '加载中…' : '刷新全部'}</button>
+            <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void loadAll()}>{'刷新全部'}</button>
             <button type="button" class="pill-btn primary" data-capture-snapshot disabled={busyKey !== null} onClick={() => void captureSnapshot()}>记录今日存储快照</button>
           </div>
         </div>
