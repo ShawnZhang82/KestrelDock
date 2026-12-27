@@ -1,3 +1,4 @@
+import { buildBundleImportBody } from '../features/workflows/workflow-model';
 import { buildApiError } from './api-error';
 export interface AuthSessionState {
   authenticated: boolean;
@@ -264,16 +265,35 @@ export interface ScheduleSummary {
 
 export interface WorkflowNodeDef {
   id: string;
-  kind: 'agent' | 'worker_tool' | 'team' | 'compete' | 'quality_gate' | 'approval' | 'artifact' | 'subworkflow';
+  kind: 'agent' | 'worker_tool' | 'team' | 'compete' | 'quality_gate' | 'approval' | 'artifact' | 'subworkflow' | 'condition';
   description?: string;
   dependsOn: string[];
   roleId?: string;
   agentId?: string;
-  toolName?: string;
+  agentRequirements?: Record<string, unknown>;
   taskPrompt?: string;
-  timeoutSeconds?: number;
+  maxTurns?: number;
+  mcpTools?: Array<{ server: string; allow: string[] }>;
+  acceptDegradedFulfillment?: boolean;
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  runtimeDependencies?: Record<string, unknown>;
+  competeConfig?: Record<string, unknown>;
+  teamConfig?: { teamId: string; modeOverride?: string; targetNode?: string };
+  blackboardWriteNamespaces?: string[];
+  conditionExpression?: string;
+  qualityGateValidatorIds?: string[];
+  qualityGatePolicy?: Record<string, unknown>;
   approverPolicy?: string;
-  teamConfig?: { teamId: string; modeOverride?: string };
+  artifactName?: string;
+  subworkflowId?: string;
+  subworkflowVersion?: string;
+  approvedSubworkflow?: boolean;
+  timeoutSeconds?: number;
+  failurePolicy?: string;
+  requiredPermissionTier?: string;
+  inputMappings?: Record<string, string>;
+  outputFields?: string[];
 }
 
 export interface WorkflowDefinitionDoc {
@@ -286,9 +306,13 @@ export interface WorkflowDefinitionDoc {
   maxParallel?: number;
   failurePolicy?: string;
   inputSchema?: { fields?: Record<string, { type?: string; required?: boolean; default?: unknown; description?: string }> };
-  placement?: { scope?: string; strategy?: string; allowedNodes?: string[] };
+  outputSchema?: { fields?: Record<string, { type?: string; required?: boolean; description?: string }> };
+  permissionRequirements?: { maxTier?: string; allowedTools?: string[]; requireHumanApprovalForWrites?: boolean };
+  compatibility?: { minKdkVersion?: string };
+  placement?: { scope?: string; strategy?: string; roleReadinessPolicy?: string; allowedNodes?: string[] };
+  runtimeDependencies?: Record<string, unknown>;
   nodes: WorkflowNodeDef[];
-  edges?: Array<{ from: string; to: string }>;
+  edges?: Array<{ from: string; to: string; condition?: string }>;
 }
 
 export interface TeamSummary {
@@ -366,6 +390,7 @@ export interface WorkflowStageRecord {
   startedAt?: string | null;
   finishedAt?: string | null;
   approvalContext?: WorkflowApprovalContext | null;
+  fulfillment?: string | null;
 }
 
 export interface WorkflowRunSummary {
@@ -377,6 +402,16 @@ export interface WorkflowRunSummary {
   startedAt?: string;
   finishedAt?: string | null;
   stages?: Record<string, WorkflowStageRecord>;
+  snapshot?: {
+    definition?: WorkflowDefinitionDoc;
+    pinnedVersion?: string;
+    placementSnapshot?: { stageAssignments?: Record<string, Record<string, unknown>> };
+  };
+  inputs?: Record<string, unknown>;
+  outputs?: Record<string, unknown> | null;
+  createdAt?: string;
+  updatedAt?: string;
+  errorMessage?: string | null;
 }
 
 export interface WorkflowArtifactRecord {
@@ -528,14 +563,19 @@ export const api = {
     apiJson<{ version?: { definition?: WorkflowDefinitionDoc; status?: string; version?: string }; definition?: WorkflowDefinitionDoc }>(
       `/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}`,
     ),
-  validateWorkflowDefinition: (definition: WorkflowDefinitionDoc) =>
-    apiJson<{ ok?: boolean; issues?: Array<{ code?: string; path?: string; message: string }>; validation?: { ok: boolean; issues?: Array<{ path?: string; message: string }> } }>('/api/workflows/validate', {
+  validateWorkflowDefinition: (definition: WorkflowDefinitionDoc, resolvePlacement = false) =>
+    apiJson<{ ok?: boolean; issues?: Array<{ code?: string; path?: string; message: string }>; validation?: { ok: boolean; issues?: Array<{ code?: string; path?: string; message: string }> } }>(`/api/workflows/validate${resolvePlacement ? '?resolve_placement=true' : ''}`, {
       method: 'POST',
-      body: JSON.stringify({ definition }),
+      body: JSON.stringify({ definition, resolve_placement: resolvePlacement }),
     }),
   getWorkflowVersions: (workflowId: string) =>
-    apiJson<{ versions?: Array<{ version?: string; state?: string }> }>(
-      `/api/workflows/${encodeURIComponent(workflowId)}/versions`,
+    apiJson<{
+      versions?: Array<{ version?: string; state?: string; active?: boolean; definition?: WorkflowDefinitionDoc; updatedAt?: string }>;
+      events?: Array<{ id: number; action: string; version: string; fromState?: string | null; toState?: string; actor?: string; reason?: string | null; recordedAt?: string }>;
+    }>(`/api/workflows/${encodeURIComponent(workflowId)}/versions`),
+  getWorkflowVersionFull: (workflowId: string, version: string) =>
+    apiJson<{ version: { version: string; state: string; active?: boolean; definition?: WorkflowDefinitionDoc } }>(
+      `/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}`,
     ),
   updateWorkflowDraft: (workflowId: string, version: string, definition: WorkflowDefinitionDoc) =>
     apiJson<Record<string, unknown>>(
@@ -552,29 +592,65 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ version, definition }),
     }),
-  publishWorkflowVersion: (workflowId: string, version: string) =>
+  publishWorkflowVersion: (workflowId: string, version: string, allowBreakingUpgrade = false) =>
     apiJson<Record<string, unknown>>(
       `/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}/publish`,
-      { method: 'POST', body: JSON.stringify({ allow_breaking_upgrade: true }) },
+      { method: 'POST', body: JSON.stringify({ allow_breaking_upgrade: allowBreakingUpgrade }) },
     ),
+  deleteWorkflowVersion: (workflowId: string, version: string) =>
+    apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}`, {
+      method: 'DELETE',
+    }),
+  deleteWorkflow: (workflowId: string) =>
+    apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}`, { method: 'DELETE' }),
+  rollbackWorkflowVersion: (workflowId: string, version: string, reason: string) =>
+    apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ version, reason }),
+    }),
+  deprecateWorkflowVersion: (workflowId: string, version: string, reason: string) =>
+    apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}/deprecate`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  archiveWorkflowVersion: (workflowId: string, version: string) =>
+    apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(version)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   getWorkflowFleetReadiness: (workflowId: string, version?: string) =>
     apiJson<Record<string, unknown>>(
       `/api/workflows/${encodeURIComponent(workflowId)}/fleet-readiness${version ? `?version=${encodeURIComponent(version)}` : ''}`,
     ),
-  syncWorkflowTools: (workflowId: string) =>
+  syncWorkflowTools: (workflowId: string, options?: { version?: string; dry_run?: boolean; overwrite?: boolean }) =>
     apiJson<Record<string, unknown>>(`/api/workflows/${encodeURIComponent(workflowId)}/sync-tools`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify({ ...(options ?? {}) }),
     }),
+  pullWorkflowTool: (body: Record<string, unknown>) =>
+    apiJson<Record<string, unknown>>('/api/workflows/tools/pull', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getWorkflowTemplates: () =>
+    apiJson<{ templates?: Array<{ id?: string; title?: string; name?: string; description?: string; version?: string; definition?: WorkflowDefinitionDoc }> }>('/api/workflows/templates'),
   inspectWorkflowBundle: (bundle: unknown) =>
     apiJson<Record<string, unknown>>('/api/workflows/bundles/inspect', {
       method: 'POST',
       body: JSON.stringify({ bundle }),
     }),
-  importWorkflowBundle: (bundle: unknown, confirmInstallTools = false) =>
+  importWorkflowBundle: (
+    bundle: unknown,
+    optionsOrConfirm?: boolean | {
+      install_tools?: boolean;
+      conflict_policy?: 'fail' | 'rename_id' | 'bump_version' | 'skip';
+      override_workflow_id?: string;
+      dry_run?: boolean;
+    },
+  ) =>
     apiJson<Record<string, unknown>>('/api/workflows/bundles/import', {
       method: 'POST',
-      body: JSON.stringify({ bundle, confirm_install_tools: confirmInstallTools }),
+      body: JSON.stringify(buildBundleImportBody(bundle, optionsOrConfirm)),
     }),
   upsertAgent: (agentId: string, body: Record<string, unknown>) =>
     apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}`, {
@@ -709,7 +785,34 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  getWorkflowRuns: () => apiJson<{ runs?: WorkflowRunSummary[] }>('/api/workflow-runs?limit=25'),
+  getWorkflowRuns: (limit = 25, status?: string, workflowId?: string) =>
+    apiJson<{ runs?: WorkflowRunSummary[] }>(
+      `/api/workflow-runs?limit=${limit}${status && status !== 'all' ? `&status=${encodeURIComponent(status)}` : ''}${workflowId ? `&workflow_id=${encodeURIComponent(workflowId)}` : ''}`,
+    ),
+  getWorkflowEvents: (runId: string, limit = 100) =>
+    apiJson<{ events?: Array<{ id?: number; eventType?: string; ts?: string; payload?: Record<string, unknown> }> }>(
+      `/api/workflow-runs/${encodeURIComponent(runId)}/events?limit=${limit}`,
+    ),
+  getWorkflowApprovalContext: (runId: string, stageId: string) =>
+    apiJson<{ approval?: Record<string, unknown> }>(
+      `/api/workflow-runs/${encodeURIComponent(runId)}/stages/${encodeURIComponent(stageId)}/approval-context`,
+    ),
+  resumeWorkflowRun: (runId: string) =>
+    apiJson<{ run: WorkflowRunSummary }>(`/api/workflow-runs/${encodeURIComponent(runId)}/resume`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  cancelWorkflowRun: (runId: string) =>
+    apiJson<{ run: WorkflowRunSummary }>(`/api/workflow-runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  getWorkflowRunCollaboration: (runId: string) =>
+    apiJson<{ blackboard?: unknown; competitions?: unknown; delegations?: unknown }>(
+      `/api/workflow-runs/${encodeURIComponent(runId)}/collaboration`,
+    ),
+  getWorkflowArtifactLineage: (artifactId: string) =>
+    apiJson<{ lineage?: unknown }>(`/api/workflow-artifacts/${encodeURIComponent(artifactId)}/lineage`),
   getWorkflowRun: (runId: string) =>
     apiJson<{ run: WorkflowRunSummary }>(`/api/workflow-runs/${encodeURIComponent(runId)}`),
   getWorkflowRunArtifacts: (runId: string) =>
@@ -728,7 +831,7 @@ export const api = {
     stageId: string,
     status: 'approved' | 'rejected',
     note: string,
-    options?: { redoStages?: string[]; inputOverrides?: Record<string, unknown> },
+    options?: { redoStages?: string[]; inputOverrides?: Record<string, unknown>; decisions?: Record<string, unknown> },
   ) =>
     apiJson<{ run: WorkflowRunSummary }>(
       `/api/workflow-runs/${encodeURIComponent(runId)}/stages/${encodeURIComponent(stageId)}/approve`,
@@ -740,6 +843,7 @@ export const api = {
           note,
           ...(options?.redoStages?.length ? { redo_stages: options.redoStages } : {}),
           ...(options?.inputOverrides ? { input_overrides: options.inputOverrides } : {}),
+          ...(options?.decisions ? { decisions: options.decisions } : {}),
         }),
       },
     ),

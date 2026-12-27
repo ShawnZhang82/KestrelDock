@@ -7,6 +7,7 @@ import type {
 export interface WorkflowValidationIssue {
   path?: string;
   message: string;
+  code?: string;
 }
 
 export interface WorkflowPublishApi {
@@ -14,7 +15,7 @@ export interface WorkflowPublishApi {
   createWorkflowDraft: (workflowId: string, version: string, definition: WorkflowDefinitionDoc) => Promise<unknown>;
   updateWorkflowDraft: (workflowId: string, version: string, definition: WorkflowDefinitionDoc) => Promise<unknown>;
   validateWorkflowVersion: (workflowId: string, version: string) => Promise<unknown>;
-  publishWorkflowVersion: (workflowId: string, version: string) => Promise<unknown>;
+  publishWorkflowVersion: (workflowId: string, version: string, allowBreakingUpgrade?: boolean) => Promise<unknown>;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -31,6 +32,7 @@ export function unwrapWorkflowValidation(res: unknown): { ok: boolean; issues: W
     const issue = record(item);
     return {
       ...(typeof issue['path'] === 'string' ? { path: issue['path'] } : {}),
+      ...(typeof issue['code'] === 'string' ? { code: issue['code'] } : {}),
       message: typeof issue['message'] === 'string' ? issue['message'] : String(item),
     };
   });
@@ -56,6 +58,7 @@ export async function saveAndPublishWorkflowDraft(
   version: string,
   doc: WorkflowDefinitionDoc,
   publish = true,
+  allowBreakingUpgrade = false,
 ): Promise<void> {
   const listed = record(await api.getWorkflowVersions(workflowId));
   const versions = Array.isArray(listed['versions']) ? listed['versions'] : [];
@@ -64,7 +67,7 @@ export async function saveAndPublishWorkflowDraft(
     throw new Error(`Version ${workflowId}@${version} already exists in state '${String(existing['state'])}'`);
   }
   if (existing?.['state'] === 'validated') {
-    if (publish) await api.publishWorkflowVersion(workflowId, version);
+    if (publish) await api.publishWorkflowVersion(workflowId, version, allowBreakingUpgrade);
     return;
   }
   if (existing) await api.updateWorkflowDraft(workflowId, version, doc);
@@ -75,7 +78,7 @@ export async function saveAndPublishWorkflowDraft(
   if (!validation.ok) {
     throw new Error(validation.issues.map((issue) => issue.message).join(' | ') || 'Workflow validation failed');
   }
-  await api.publishWorkflowVersion(workflowId, version);
+  await api.publishWorkflowVersion(workflowId, version, allowBreakingUpgrade);
 }
 
 export function unwrapBundleInput(text: string): unknown {

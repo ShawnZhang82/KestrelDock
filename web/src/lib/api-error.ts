@@ -1,7 +1,9 @@
 export function buildApiError(parsed: unknown, status: number): Error {
   const body = (parsed ?? {}) as {
-    error?: string | { message?: string; code?: string; references?: string[]; issues?: unknown[] };
+    error?: string | { message?: string; code?: string; references?: string[]; runIds?: string[]; issues?: unknown[] };
     issues?: unknown[];
+    references?: string[];
+    runIds?: string[];
   };
   const errObj = typeof body.error === 'object' && body.error !== null ? body.error : undefined;
   const errStr = typeof body.error === 'string' ? body.error : '';
@@ -22,10 +24,14 @@ export function buildApiError(parsed: unknown, status: number): Error {
   const err = new Error(message) as Error & {
     code?: string;
     references?: string[];
+    runIds?: string[];
     status?: number;
   };
   if (errObj?.code) err.code = errObj.code;
-  if (Array.isArray(errObj?.references)) err.references = errObj.references;
+  const refs = Array.isArray(errObj?.references) ? errObj.references : Array.isArray(body.references) ? body.references : undefined;
+  if (Array.isArray(refs)) err.references = refs;
+  const rids = Array.isArray(errObj?.runIds) ? errObj.runIds : Array.isArray(body.runIds) ? body.runIds : undefined;
+  if (Array.isArray(rids)) err.runIds = rids;
   err.status = status;
   return err;
 }
