@@ -290,3 +290,17 @@ test('buildPreQueueEffectiveRole tightens data_policy for worker routing while p
   assert.equal(eff.data_policy, 'local_only');
   assert.deepEqual(eff.allowed_workers, ['generic_agent']);
 });
+
+test('system overlay clears preferred_worker via empty string or null without zod regex rejection', () => {
+  const ctx = setup();
+  try {
+    const registry = ctx.makeRegistry();
+    registry.upsertAgentOverlay('builtin:coding/scout', { preferred_worker: 'generic_agent' });
+    assert.equal(registry.getAgent('builtin:coding/scout')?.preferred_worker, 'generic_agent');
+    assert.doesNotThrow(() => registry.upsertAgent({ id: 'builtin:coding/scout', role: '', preferred_worker: '', soul: 'X' }));
+    assert.equal(registry.getAgent('builtin:coding/scout')?.preferred_worker, undefined);
+    assert.equal(registry.getAgent('builtin:coding/scout')?.soul, 'X');
+  } finally {
+    fs.rmSync(ctx.tmp, { recursive: true, force: true });
+  }
+});

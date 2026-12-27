@@ -833,7 +833,13 @@ export class AgentRegistry {
     if (!isSystemOverlayAgentId(id)) {
       throw new Error(`Agent '${id}' is a local Agent; update it via upsertAgent without system prefix`);
     }
-    const cleanPatch = AgentOverlayPatchSchema.parse(patch);
+    const normalizedPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
+      ? { ...(patch as Record<string, unknown>) }
+      : patch;
+    if (normalizedPatch && typeof normalizedPatch === 'object' && (normalizedPatch as Record<string, unknown>)['preferred_worker'] === '') {
+      (normalizedPatch as Record<string, unknown>)['preferred_worker'] = null;
+    }
+    const cleanPatch = AgentOverlayPatchSchema.parse(normalizedPatch);
     if (id === 'general-assistant' && cleanPatch.hidden === true) {
       const err = new Error('general-assistant cannot be deleted or hidden') as Error & { code?: string };
       err.code = 'builtin_general_assistant_protected';
