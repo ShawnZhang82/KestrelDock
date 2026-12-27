@@ -1,16 +1,17 @@
 # 可观测性、数据资产、生命周期与 Web Dashboard 设计
 
 > **适用场景**：排查日志/指标缺失、运维事件与事故聚合异常、受控运维提案（Runbook）拦截、运行产物下载鉴权失败、磁盘压力清理/隔离回收、备份恢复，以及 Web Dashboard v2 前后端接口与视图问题。
-> 本文合并并升级了原 `LIFECYCLE.md` 与 `DATA_ASSETS.md` 的设计内容，完整覆盖至 `v0.9.6`。
+> 本文合并并升级了原 `LIFECYCLE.md` 与 `DATA_ASSETS.md` 的设计内容，完整覆盖至 `v0.11.0`（含模块化 Web REST 路由拆分、Command Center、全栈 Agent Studio 与 17 个双语业务视图）。
 
 ---
 
-## 1. 模块边界与源码清单（29 个文件）
+## 1. 模块边界与源码清单（58 个文件）
 
-### 1.1 日志、指标、诊断、压测与运维事件/提案（`dispatcher/core/` — 9 文件）
+### 1.1 日志、指标、诊断、压测与运维事件/提案（`dispatcher/core/` — 10 文件）
 
 | 源码文件 | 核心职责 |
 | :--- | :--- |
+| `dispatcher/core/dispatcher/observability-service.ts` | Dispatcher 拆分的观测聚合服务（节点/资源/健康快照组装、指标查询、日志与追踪入口） |
 | `dispatcher/core/log-manager.ts` | 结构化日志轮转、级别过滤、按任务/模块检索与脱敏落盘 |
 | `dispatcher/core/metrics.ts` | 调度吞吐、延迟分位、错误率、后端/节点健康指标采集与聚合 |
 | `dispatcher/core/diagnostics.ts` | `kdk doctor` 综合自检编排（环境、沙箱、后端探活、ToolReady、角色与联邦检查） |
@@ -38,18 +39,21 @@
 | `dispatcher/core/runtime-hygiene.ts` | 运行态卫生巡检（孤儿锁、陈旧临时文件、失效缓存自清理） |
 | `dispatcher/core/backup-manager.ts` | 配置、状态库与角色资产的本地快照备份与一致性恢复 |
 
-### 1.3 模块化 Web Dashboard v2（`dispatcher/web/` — 8 文件）
+### 1.3 模块化 Web Dashboard（`dispatcher/web/` — 36 文件）
 
-| 源码文件 | 核心职责 |
-| :--- | :--- |
-| `dispatcher/web/server.ts` | `KestrelDockWebServer`：Dashboard REST API、SSE/轮询状态端点、产物签名流式下载、`.kdkwf` 导入导出与安全清洗校验 |
-| `dispatcher/web/ui.ts` | Dashboard 页面外壳与左侧四合一精简导航组装入口 |
-| `dispatcher/web/ui/shared-client.ts` | 前端共享 API 客户端、错误处理、通用状态与组件工具函数 |
-| `dispatcher/web/ui/styles.ts` | Dashboard 统一视觉主题、布局与响应式样式表 |
-| `dispatcher/web/ui/views/node-ops.ts` | **Nodes & Ops 视图**：节点拓扑、三层就绪明细、模型池启停与探活、GitHub 最新版本检查与一键托管升级 |
-| `dispatcher/web/ui/views/sessions.ts` | **Sessions & Tasks 视图**：实时任务流、日志追踪、`coding/writer` Diff 审阅与审批合并、产物下载 |
-| `dispatcher/web/ui/views/agent-studio.ts` | **Agent Studio 视图**：角色组与 18 角色目录、自定义角色编辑器、外部 Worker 注册与 `inference_mode` 配置 |
-| `dispatcher/web/ui/views/workflows.ts` | **Workflows 视图**：工作流目录、版本管理、DAG 编排/运行监控、`.kdkwf` 导入导出与跨节点工具同步 |
+- **HTTP 服务、鉴权、SSE 与外壳（5 文件）**：
+  - `dispatcher/web/server.ts`（`KestrelDockWebServer` 主入口与路由分发）
+  - `dispatcher/web/auth.ts`（Bearer 鉴权、平台管理员 ACL 与多租户范围校验）
+  - `dispatcher/web/http.ts`（统一 JSON/流式响应、路径安全解码与错误映射）
+  - `dispatcher/web/sse.ts`（实时事件推送 SSE 通道）
+  - `dispatcher/web/ui.ts`（Dashboard 双语壳层、导航装配与节点切换器）
+- **模块化 REST 路由（`dispatcher/web/routes/` — 10 文件）**：
+  - `agents.ts`（Agent CRUD / 版本 / 记忆 / 对话线程）、`gateway-projects-sessions.ts`（会话/项目/网关与安全删除）、`nodes.ts`（联邦节点、熔断复位与能力匹配）、`observability.ts`（事件/事故/指标/日志/存储）、`roles-workers.ts`（角色、共享技能、模型后端与外部 Worker）、`schedules.ts`（常驻 Agent 定时任务）、`system-fleet.ts`（系统状态、Hub 托管升级与集群同步）、`tasks-traces.ts`（任务流、追踪与 Writer 补丁审批）、`teams.ts`（多 Agent 团队协作/竞争与黑板）、`workflows.ts`（工作流编排、运行、三门禁审批、`.kdkwf` 导入导出与工具同步）
+- **前端公共基础设施（`dispatcher/web/ui/` — 4 文件）**：
+  - `shared-client.ts`（统一 `kdkFetch` 鉴权客户端与 DOM 工具）、`i18n.ts`（中英双语词典）、`base-styles.ts`、`styles.ts`
+- **双语业务视图模块（`dispatcher/web/ui/views/` — 17 文件）**：
+  - 核心工作区：`command-center.ts`（指挥中心：对话式任务/内联工作流审批/团队协同竞争）、`sessions.ts`、`agent-studio.ts`、`workflows.ts`、`node-ops.ts`
+  - 细粒度管理子视图：`agents.ts`、`roles.ts`、`schedules.ts`、`tasks.ts`、`projects.ts`、`nodes.ts`、`backends.ts`、`workers.ts`、`mcp.ts`、`metrics.ts`、`incidents.ts`、`storage.ts`
 
 ---
 

@@ -1,4 +1,4 @@
-# KestrelDock 系统总架构设计（v0.9.6）
+# KestrelDock 系统总架构设计（v0.11.0）
 
 > **定位**：面向 KestrelDock 研发与维护者的总览架构文档。需要按模块或错误码直接定位源码时，请配合查阅 [研发设计总索引与排障定位表](./README.md)。
 
@@ -21,28 +21,28 @@ KestrelDock 是一个面向多端、多节点、多模型后端的受控 AI 任�
 
 ## 2. 总体分层与代码目录边界（Core / Backends / Pro / Web）
 
-截至 `v0.9.6`，`dispatcher/` 下共 135 个 TypeScript 源码文件，按职责划分为 7 个一级目录：
+截至 `v0.11.0`，`dispatcher/` 下共 188 个 TypeScript 源码文件，按职责划分为 7 个一级目录（其中 `core/` 下进一步按子服务 `core/dispatcher/` 与 SQLite 仓储 `core/store/` 分层，`web/` 下按 `routes/` 与 `ui/views/` 模块化拆分）：
 
 ```mermaid
 flowchart TD
-    Entry["入口层: CLI / MCP Server / Remote HTTPS+OAuth / Web Dashboard"] --> Core["核心编排层: dispatcher/core/ (87 files) + runtime.ts"]
+    Entry["入口层: CLI / MCP Server / Remote HTTPS+OAuth / Web Dashboard"] --> Core["核心编排层: dispatcher/core/ (112 files: 94 core + 7 services + 11 store repos) + runtime.ts"]
     Core --> Backends["推理路由层: dispatcher/backends/ (6 files)"]
     Core --> Adapters["执行器层: dispatcher/adapters/ (9 files)"]
     Core --> Platforms["跨平台沙箱层: dispatcher/platforms/ (9 files)"]
     Core --> Pro["Pro 引擎层: dispatcher/pro/ (14 files)"]
-    Entry --> Web["Web 控制台层: dispatcher/web/ (8 files)"]
+    Entry --> Web["Web 控制台层: dispatcher/web/ (36 files: 5 core + 10 routes + 4 ui + 17 views)"]
     Core <--> Federation["多节点联邦 / 能力匹配 / Hub 托管发布"]
 ```
 
 | 目录 | 文件数 | 核心职责 | 对应的详细设计文档 |
 | :--- | :---: | :--- | :--- |
 | `dispatcher/cli/` + `runtime.ts` | 2 | CLI 子命令路由与统一运行时组装启动 | [调度器、安全边界与入口层](./dispatcher-and-security.md) |
-| `dispatcher/core/` | 87 | 调度器、策略门禁、角色与 Agent 注册、工作流协调、三层健康、联邦、部署编排、可观测与生命周期 | 按专题拆入 5 份子系统设计文档（见 [总索引](./README.md)） |
+| `dispatcher/core/`（含 `dispatcher/`、`store/`） | 112 | 调度器子服务、SQLite 仓储分层、策略门禁、角色/共享 Skill、Agent 协作与常驻定时、工作流协调、三层健康、联邦、部署编排、可观测与生命周期 | 按专题拆入 5 份子系统设计文档（见 [总索引](./README.md)） |
 | `dispatcher/backends/` | 6 | 推理协议适配器、弹性多模型路由、主动探活、本机回环代理 | [模型后端、Worker 路由与三层就绪](./worker-routing-and-readiness.md) |
 | `dispatcher/adapters/` | 9 | 内置/外部 Worker 适配器与确定性工具集（Workspace / OOXML / Ops） | [模型后端、Worker 路由与三层就绪](./worker-routing-and-readiness.md) |
 | `dispatcher/platforms/` | 9 | Linux/macOS/Windows/Docker 沙箱提供器、路径穿越防御、沙箱清理 | [跨平台沙箱与操作系统抽象](./sandboxes-and-platforms.md) |
-| `dispatcher/pro/` | 14 | Agent Execution Fabric（P14）与 Workflow Platform Engine（P15/P21） | [Agent 运行时与注册表](./agent-runtime-and-registry.md)、[工作流平台设计](./workflow-platform-design.md) |
-| `dispatcher/web/` | 8 | 模块化 Web Dashboard HTTP 服务与前端 4 视图（`node-ops` / `sessions` / `agent-studio` / `workflows`） | [可观测性、数据资产与生命周期](./observability-assets-and-lifecycle.md) |
+| `dispatcher/pro/` | 14 | Agent Execution Fabric（P14）与 Workflow Platform Engine（P15/P21/P40） | [Agent 运行时与协作调度](./agent-runtime-and-registry.md)、[工作流平台设计](./workflow-platform-design.md) |
+| `dispatcher/web/`（含 `routes/`、`ui/views/`） | 36 | 模块化 Web Dashboard HTTP 服务、10 个 REST 路由模块与 17 个双语视图（含 Command Center、Agent Studio、Schedules、Workflows、Node Ops） | [可观测性、数据资产与生命周期](./observability-assets-and-lifecycle.md) |
 
 ---
 
@@ -107,7 +107,7 @@ sequenceDiagram
 
 ## 6. 各子系统详细设计文档导航
 
-- [研发设计总索引与排障定位表（135 源码文件全映射）](./README.md)
+- [研发设计总索引与排障定位表（188 源码文件全映射）](./README.md)
 - [调度器、安全边界与入口层设计](./dispatcher-and-security.md)
 - [模型后端、Worker 路由与三层就绪设计](./worker-routing-and-readiness.md)
 - [Agent 运行时、注册表与 Execution Fabric 设计](./agent-runtime-and-registry.md)

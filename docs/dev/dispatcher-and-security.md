@@ -4,34 +4,56 @@
 
 ---
 
-## 1. 模块边界与源码清单（24 个文件）
+## 1. 模块边界与源码清单（39 个文件）
+
+### 1.1 入口、策略、角色/技能、MCP 与核心调度（26 文件）
 
 | 源码文件 | 核心职责 | 关键导出 / 入口 |
 | :--- | :--- | :--- |
 | `dispatcher/runtime.ts` | 运行时总装配入口：初始化配置、状态存储、后端路由、平台沙箱、调度器、Pro Hook | `createRuntime` / 启动装配逻辑 |
 | `dispatcher/cli/index.ts` | `kdk` 全部 CLI 子命令解析、参数校验与输出格式化 | `main` / 子命令分发器 |
-| `dispatcher/core/dispatcher.ts` | 核心调度器 `KestrelDockDispatcher`：单任务派发、批量并发扇出 `dispatch_batch`、补丁审批、角色/运行视图 | `KestrelDockDispatcher`, `DispatcherOverrides`, `PatchPreview` |
+| `dispatcher/core/dispatcher.ts` | 核心调度门面 `KestrelDockDispatcher`：组装子服务、对外暴露任务派发、批量并发扇出 `dispatch_batch`、审批与管理视图 | `KestrelDockDispatcher`, `DispatcherOverrides`, `PatchPreview` |
+| `dispatcher/core/dispatcher/task-execution-engine.ts` | 单任务执行内核：准备上下文/沙箱/模型路由、运行 Adapter、`extract_markdown` 结构化提取、Agent 级 MCP 预算与 `invoke_workflow` 工具执行 | `TaskExecutionEngine` |
+| `dispatcher/core/dispatcher/worktree-approval-service.ts` | `coding/writer` 补丁审阅、批准合入、驳回与 worktree 清理服务 | `WorktreeApprovalService` |
 | `dispatcher/core/policy.ts` | 核心安全门禁：工具权限层级、Shell 命令白/黑名单、工作区路径合法性、禁用覆盖校验、数据合规 | `validateDispatchRequest`, `assertToolPermission`, `assertShellCommandPermission`, `assertWorkspaceAllowed`, `assertNoForbiddenOverrides`, `assertDataPolicyCompliance`, `PolicyViolationError` |
 | `dispatcher/core/registry.ts` | 项目、角色、工具与节点元数据总注册表 | 注册表查询与解析接口 |
-| `dispatcher/core/role-manager.ts` | 角色生命周期管理：扫描 `roles/`、加载 `role.yaml` / `SOUL.md` / `SKILL.md`、合并能力映射 | `RoleManager` |
+| `dispatcher/core/role-manager.ts` | 角色生命周期管理：扫描 `roles/`、加载 `role.yaml` / `SOUL.md`、绑定共享 `skills` 并校验所需工具（fail-closed） | `RoleManager` |
 | `dispatcher/core/role-layers.ts` | 三层角色叠加解析（内置 `<install>/roles` < 用户 `~/.kestreldock/roles` < 项目 `.kestreldock/roles`） | 分层合并与冲突覆盖规则 |
+| `dispatcher/core/skills.ts` | **P32 标准化共享技能引擎**：解析 `roles/_skills/**/SKILL.md` v1 Frontmatter、路径穿越/软链拦截、工具前置条件强校验与 L1 提示词安全注入 | `loadSharedSkills`, `resolveRoleSkills` |
+| `dispatcher/core/session-deletion-service.ts` | 会话安全删除与文件隔离清理服务（预览任务/文件/字节数、拒绝活跃/待审批任务、保留项目源码与工作流引用产物） | `SessionDeletionService` |
 | `dispatcher/core/scheduler.ts` | 任务并发队列、优先级/槽位控制、超时与取消管理 | 任务队列调度器 |
 | `dispatcher/core/prefix.ts` | 提示词前缀构造与 KV-Cache 友好装配（静态系统段前置，动态任务段后置） | 前缀构建函数 |
-| `dispatcher/core/schema-validator.ts` | JSON Schema 校验器：用于角色 `output_schema`、工作流阶段契约与外部入参验证 | Schema 编译与校验 |
+| `dispatcher/core/schema-validator.ts` | JSON Schema 校验器与 `extract_markdown` 结构化提取器 | Schema 编译与 `validateOrExtract` |
 | `dispatcher/core/secret-hygiene.ts` | 敏感凭据扫描与自动打码（API Key / Bearer / Private Key / OAuth Secret） | 脱敏过滤器 |
 | `dispatcher/core/tenant-scope.ts` | 多租户作用域边界与跨项目/跨节点访问隔离校验 | Tenant Scope 校验器 |
 | `dispatcher/core/edition-profile.ts` | `lite` / `standard` / `pro` 发行版能力矩阵与联邦协议版本协商 | `getRuntimeEditionProfile`, `resolveRuntimeModules`, `negotiateProtocolVersion` |
-| `dispatcher/core/mcp-server.ts` | 本地 stdio MCP Server：暴露 KestrelDock 工具给 Claude Code / Cursor / Antigravity 等宿主 | MCP Tool 注册与处理 |
+| `dispatcher/core/mcp-server.ts` | 本地 stdio MCP Server：暴露 KestrelDock 任务、Agent、工作流、定时任务、记忆与运维工具给宿主 | MCP Tool 注册与处理 |
 | `dispatcher/core/mcp-tool-groups.ts` | MCP 工具分组与按配置按需裁剪（降低客户端上下文 Token 占用） | 工具组定义与过滤 |
-| `dispatcher/core/mcp-client-pool.ts` | 下游外部 MCP Server 连接池（供角色调用外部 MCP 工具，如 Google Workspace 等） | MCP 客户端复用池 |
+| `dispatcher/core/mcp-client-pool.ts` | 下游外部 MCP Server 连接池（供 Agent 级绑定的外部 MCP 工具按预算调用） | MCP 客户端复用池 |
 | `dispatcher/core/remote-server.ts` | 远端 HTTPS MCP / REST / OAuth 2.0 授权服务（含 30 天 Refresh Token 与短期 Auth Token 签发） | Remote HTTP Server + OAuth Handler |
 | `dispatcher/core/project-manager.ts` | 已注册项目管理、Git 仓库探测、`coding/writer` 独立 `git worktree` 创建与合并/清理 | `ProjectManager` |
-| `dispatcher/core/state-store.ts` | SQLite / 本地持久化状态存储（任务记录、审批状态、会话元数据、运行历史） | `StateStore` |
+| `dispatcher/core/state-store.ts` | 持久化状态存储门面 `StateStore`（聚合 `dispatcher/core/store/*` 各领域仓储） | `StateStore` |
 | `dispatcher/core/task-recovery.ts` | 进程异常退出后的孤儿任务检测、状态收敛与 worktree 清理恢复 | 启动期恢复流程 |
 | `dispatcher/core/config.ts` | `~/.kestreldock/config.yaml` 解析、默认值补齐、环境变量覆盖与热更新校验 | 配置加载器 |
 | `dispatcher/core/installer.ts` | 本机目录初始化、配置模板生成与服务/环境自检引导 | 初始化安装辅助 |
-| `dispatcher/core/types.ts` | 全局核心 TypeScript 类型定义（Task / Role / Backend / Node / Policy / Fulfillment） | 共享契约类型 |
+| `dispatcher/core/types.ts` | 全局核心 TypeScript 类型定义（Task / Role / Agent / Backend / Node / Policy / Fulfillment） | 共享契约类型 |
 | `dispatcher/core/version.ts` | 版本号读取与语义化版本比较工具 | `KDK_VERSION` / semver helper |
+
+### 1.2 SQLite 持久化仓储分层（`dispatcher/core/store/` — 11 文件）
+
+| 源码文件 | 核心职责 |
+| :--- | :--- |
+| `dispatcher/core/store/schema.ts` | SQLite 表结构初始化、增量迁移（含 `BUG-011` `agent_memory_entries` 租户分区主键迁移）与索引维护 |
+| `dispatcher/core/store/sqlite-helpers.ts` | WAL 模式配置、事务封装与参数绑定工具 |
+| `dispatcher/core/store/task-repository.ts` | `tasks` / `task_events` 读写、状态迁移与活跃任务查询 |
+| `dispatcher/core/store/session-repository.ts` | 会话元数据、对话线程（`agent_chat_threads` / `agent_chat_messages`）租户归属校验与倒序分页 |
+| `dispatcher/core/store/artifact-store.ts` | 任务产物落盘、摘要哈希计算与安全路径读取 |
+| `dispatcher/core/store/agent-workflow-repository.ts` | P11.4 临时 DAG 工作流持久化与事件分页 |
+| `dispatcher/core/store/workflow-repository.ts` | P15 工作流目录版本、运行态快照、审批记录、产物血缘持久化 |
+| `dispatcher/core/store/schedule-repository.ts` | P35 常驻 Agent 定时任务定义与执行历史仓储 |
+| `dispatcher/core/store/team-repository.ts` | P36–P40 多 Agent 团队会话、共享 Blackboard（CAS 乐观锁）与租户隔离持久化记忆（`agent_memory_entries`） |
+| `dispatcher/core/store/metrics-repository.ts` | 统一指标采样点与窗口聚合存储 |
+| `dispatcher/core/store/operations-repository.ts` | 运维事件、事故单、修复提案与 Runbook 执行记录持久化 |
 
 ---
 

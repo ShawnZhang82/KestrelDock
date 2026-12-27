@@ -8,7 +8,7 @@ KestrelDock 通过 **角色组与角色（Role Groups & Roles）** 定义“谁�
 
 ## 1. 内置角色组与角色一览
 
-KestrelDock v0.9.6 内置 **7 个角色组、18 个开箱即用角色**：
+KestrelDock v0.11.0 内置 **7 个角色组、18 个开箱即用角色与 5 个标准化共享技能（`roles/_skills/`）**：
 
 | 角色组 | 内置角色 | 典型场景 | 沙箱与权限特征 |
 | :--- | :--- | :--- | :--- |
@@ -40,9 +40,15 @@ kdk doctor
 
 每个角色目录包含：
 
-- `role.yaml`：元数据（`name`、`group`、`description`）、逻辑能力（`capability`，如 `reasoning` / `fast_coding` / `vision` / `tool_only`）、权限等级（`permission_level`）、允许工具列表、首选 Worker 以及可选 `fallback` / `output_schema`。
-- `SOUL.md`：角色系统提示词（职责边界、约束、输出规范）。
-- `skills/<skill-name>/SKILL.md`（可选）：按需挂载的领域技能说明。
+- `role.yaml`：元数据（`name`、`group`、`description`）、逻辑能力（`capability`，如 `reasoning` / `fast_coding` / `vision` / `tool_only`）、权限等级（`permission_level`）、允许工具列表、引用的共享技能 `skills`（对应 `roles/_skills/<domain>/<skill>/SKILL.md`，加载时 fail-closed 校验所需工具）、`idempotent` 幂等标记、首选 Worker 以及可选 `fallback` / `output_schema`。
+- `SOUL.md`：角色系统提示词（职责边界、约束、输出规范，详见 [提示词编写规范](../dev/prompt-engineering-guidelines.md)）。
+- 标准化可复用技能集中维护在 `roles/_skills/`（用户自定义覆盖目录 `~/.kestreldock/roles/_skills/`），采用 v1 Frontmatter，消除跨角色重复拷贝。
+
+### 自定义 Agent、Agent 级 MCP 与多 Agent 协同
+
+- **Agent 级 MCP 绑定**：外部 MCP 工具与调用次数预算绑定在 **Agent 层**（`~/.kestreldock/agents.yaml` 或 Dashboard **Agent Studio**），与底层 Role 解耦，避免共享角色跨任务触发 MCP 限流。
+- **持久化记忆与常驻定时**：每个 Agent 可配置租户隔离的 `memory_namespace`（`episodic` / `semantic` / `procedural`），并通过 `Schedules` 执行 Cron / 固定间隔 / 单次定时任务。
+- **团队协作、竞争与工作流双向协同**：支持将多个 Agent 编排为 `sequential` / `parallel` / `debate` / `compete` 团队并通过跨节点 **Blackboard（黑板）** 共享中间结论；工作流支持原生 `kind: 'team'` 阶段，Agent 也可在白名单（`allowed_workflows`）内触发已发布工作流并在 **Command Center** 内联审批。
 
 你可以通过 CLI 查看合并后的最终角色配置，或在 Web Dashboard 的 **Agent Studio** 中可视化编辑：
 
@@ -79,9 +85,9 @@ kdk approve <task_id>
 
 工作流将多个角色阶段与工具阶段组织为有向无环图（DAG），具备以下核心能力：
 
-- **阶段契约与产物传递**：上游阶段的结构化输出与产物文件路径自动注入下游阶段。
-- **质量门禁（Quality Gates）**：支持逐阶段 Schema 校验、审查角色复核与失败重试/降级策略。
-- **跨节点自适应调度**：无需在工作流中硬编码具体节点名；调度器根据节点的 **Role 就绪度**、**Tool 就绪度** 以及 **宿主机能力需求**（例如 `ffmpeg`、`soffice`、`pdftoppm`、`font.cjk`、内存/GPU）自动匹配可执行节点。
+- **阶段契约、产物传递与三门禁人工审批**：上游阶段的结构化输出与产物路径自动注入下游；人工 `approval` 阶段自动生成结构化 `approvalContext`（可推送至云端主 Agent 或 Web 控制台），支持放行、驳回、指定阶段返工（`redo_stages`）及参数覆盖（`input_overrides`）。
+- **质量门禁与原生 `team` 阶段**：支持逐阶段 Schema 校验、审查角色复核、多 Agent `team` 协作阶段及有界重试/降级策略。
+- **硬件/波次感知调度与低配 VPS 弹性容错（`v0.11.0`）**：调度器按 **Role 就绪度**、**Tool 就绪度** 与 **宿主机能力需求**（`ffmpeg`、`soffice`、`pdftoppm`、`font.cjk`、GPU/内存）动态匹配节点；并行重型 LLM 波次按硬件规格与模型槽位负载自动打散至不同节点，单低配节点默认限流并发 `<= 2`，远端排队与 `validating` 结构化提取阶段享有独立宽限，真超时自动取消远端任务并允许无外部 MCP 的 `idempotent: true` 角色安全故障转移。
 
 ### 常用工作流 CLI 命令
 

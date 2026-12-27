@@ -8,7 +8,7 @@ KestrelDock organizes AI work around **Role Groups & Roles** (who executes and w
 
 ## 1. Built-In Role Groups & Roles
 
-KestrelDock v0.9.6 ships with **7 Role Groups and 18 Built-in Roles**:
+KestrelDock v0.11.0 ships with **7 Role Groups, 18 Built-in Roles, and 5 Standardized Shared Skills (`roles/_skills/`)**:
 
 | Group | Roles | Typical Use Case | Sandbox / Permission Profile |
 | :--- | :--- | :--- | :--- |
@@ -40,9 +40,15 @@ KestrelDock loads roles in layered order so you can customize or add roles witho
 
 Each role directory contains:
 
-- `role.yaml` — metadata (`name`, `group`, `description`), `capability` (`reasoning` / `fast_coding` / `vision` / `tool_only`), `permission_level`, `allowed_tools`, `worker` preference, and optional `fallback` / `output_schema`.
-- `SOUL.md` — system prompt defining persona, constraints, and output contract.
-- `skills/<skill-name>/SKILL.md` (optional) — reusable domain instructions loaded on demand.
+- `role.yaml` — metadata (`name`, `group`, `description`), `capability` (`reasoning` / `fast_coding` / `vision` / `tool_only`), `permission_level`, `allowed_tools`, `skills` (referencing shared skills under `roles/_skills/<domain>/<skill>/SKILL.md` with fail-closed tool validation), `idempotent`, `worker` preference, and optional `fallback` / `output_schema`.
+- `SOUL.md` — system prompt defining persona, constraints, and output contract (see [Prompt Engineering Guidelines](../dev/prompt-engineering-guidelines.md)).
+- Shared reusable skills live in `roles/_skills/` (user overrides in `~/.kestreldock/roles/_skills/`) with v1 frontmatter, eliminating duplicated per-role skill copies.
+
+### Custom Agents, Agent-Level MCP & Multi-Agent Collaboration
+
+- **Agent-Level MCP Binding**: External MCP servers and tool budgets bind at the **Agent** layer (`~/.kestreldock/agents.yaml` or Dashboard **Agent Studio**) rather than globally on shared Roles, preventing cross-task tool call exhaustion.
+- **Persistent Memory & Resident Schedules**: Each custom Agent can own an isolated `memory_namespace` (`episodic` / `semantic` / `procedural`) and run on recurring cron/interval schedules (`AgentScheduleService`).
+- **Teams, Compete & Workflow Synergy**: Group multiple Agents into `sequential` / `parallel` / `debate` / `compete` teams sharing a cross-node **Blackboard**, embed teams directly inside workflows via `kind: 'team'` stages, or allowlist specific published workflows (`allowed_workflows`) for Agents to trigger from **Command Center**.
 
 Create or scaffold a custom role via CLI or the Dashboard **Agent Studio**:
 
@@ -80,9 +86,9 @@ You can also inspect diffs and approve/reject patches in the **Sessions & Tasks*
 
 Workflows combine multiple roles and tool stages into a directed acyclic graph (DAG) with:
 
-- **Stage contracts & artifact handoff**: Downstream stages automatically receive typed outputs and artifact paths from upstream stages.
-- **Quality gates**: Optional schema validation, reviewer verification, or retry/fallback policies per stage.
-- **Adaptive multi-node placement**: Instead of hardcoding a node name, stages match candidate nodes by **Role readiness**, **Tool readiness**, and **Host capability requirements** (e.g., `ffmpeg`, `soffice`, `pdftoppm`, `font.cjk`, GPU/RAM).
+- **Stage contracts, artifact handoff & 3-gate approvals**: Downstream stages automatically receive typed outputs and artifact paths from upstream stages; human `approval` stages capture rich `approvalContext` payloads and support `redo_stages` and `input_overrides`.
+- **Quality gates & native `team` stages**: Support schema validation, reviewer verification, multi-agent `team` stages, and bounded retry/fallback policies per stage.
+- **Hardware/wave-aware placement & low-spec VPS resilience (`v0.11.0`)**: Stages match candidate nodes by **Role readiness**, **Tool readiness**, and **Host capability requirements** (`ffmpeg`, `soffice`, `pdftoppm`, `font.cjk`, GPU/RAM), spread parallel heavy LLM waves across distinct idle nodes weighted by hardware tier and model slot load, pace per-node heavy concurrency (`<= 2` on low-spec VPS), isolate queue wait and `validating` extraction grace from execution timeouts, auto-cancel timed-out remote tasks, and safely fail over zero-MCP `idempotent: true` roles.
 
 ### CLI Workflow Commands
 

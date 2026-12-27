@@ -4,7 +4,7 @@
 
 ---
 
-## 1. 模块边界与源码清单（25 个源码文件 + `scripts/deploy/`）
+## 1. 模块边界与源码清单（26 个源码文件 + `scripts/deploy/`）
 
 ### 1.1 多节点联邦与身份信任（`dispatcher/core/` — 4 文件）
 
@@ -27,10 +27,11 @@
 | `dispatcher/core/node-capability-query.ts` | 面向 CLI / MCP / Dashboard 的集群能力查询接口 |
 | `dispatcher/core/resource-profile.ts` | 宿主机硬件资源档位画像（低配 VPS / 标准开发机 / 高算力 GPU 节点）与并发槽位建议 |
 
-### 1.3 Hub 托管部署、发布更新与集群滚动升级（`dispatcher/core/` — 13 文件）
+### 1.3 Hub 托管部署、发布更新与集群滚动升级（`dispatcher/core/` — 15 文件）
 
 | 源码文件 | 核心职责 |
 | :--- | :--- |
+| `dispatcher/core/dispatcher/fleet-deployment-service.ts` | Dispatcher 拆分的集群部署与升级编排门面服务（聚合预检、滚动升级与发布状态查询） |
 | `dispatcher/core/fleet-ops.ts` | 集群运维视图与在线节点发现（消除早期脚本硬编码固定 VPS 列表的问题） |
 | `dispatcher/core/deployment-core.ts` | `DeploymentCore`（P26 核心）：统一部署状态机、部署锁租约（`DeploymentLockLease`）与逐阶段审计记录（`DeploymentAuditRecord`） |
 | `dispatcher/core/deployment-profile.ts` | 节点托管运行态画像（`deployment_runtime.managed`、目录布局、Watchdog 状态、当前激活版本） |

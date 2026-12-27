@@ -1913,7 +1913,7 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 - [x] **P30.4 Explicit model placement & degradation boundary:** validated `agent_requirements.backend`/`model_id` propagate into `(node, worker)` hard filtering; `allow_partial` controls whether an exhausted model requirement may use the declared `tool_runner` fallback with non-complete fulfillment, while disallowed degradation performs no fallback execution.
 - [x] **P30.5 Guided Dashboard & validation:** add mode-specific Backend/model, proxy, network, and authentication controls; built-in Pi explains Role-bound local/cloud inference; REST/YAML callers may omit the new mode while Dashboard creation requires an explicit choice.
 
-**Design and plan:** `docs/superpowers/specs/2026-12-24-worker-inference-modes-design.md` and `docs/superpowers/plans/2026-12-24-worker-inference-modes.md`.
+**Design and plan:** `docs/archive/superpowers/specs/2026-12-24-worker-inference-modes-design.md` and `docs/archive/superpowers/plans/2026-12-24-worker-inference-modes.md`.
 
 ---
 
@@ -1930,7 +1930,7 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 - [x] **P31.3 Just-in-time per-node distribution:** `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` enables fresh node-specific URLs immediately before each one-node rollout; existing GitHub grouping/redirect behavior remains unchanged when disabled.
 - [x] **P31.4 Security and acceptance:** register focused suites, sync operator documentation, run complete deterministic gates, and verify isolated loopback plus operator-approved Nanjing/Shanghai bootstrap and upgrade without requiring GitHub access on those nodes. *(Completed 2026-12-25: full `npm test` and 71 deployment tests passed; Nanjing `upg_my27oxgs_8007a120` and Shanghai `upg_my27ptgl_34534a44` completed through Hub-signed private downloads with exact commit `a136d1d5d280710d4ad305fd04f204146ea31b6b`, healthy managed runtimes, available previous-release entrypoints, and final `already_up_to_date` dry-runs. Also fixed macOS AppleDouble archive and dangling CLI symlink bootstrap regressions.)*
 
-**Design and plan:** `docs/superpowers/specs/2026-12-24-hub-release-cache-design.md` and `docs/superpowers/plans/2026-12-24-hub-release-cache.md`.
+**Design and plan:** `docs/archive/superpowers/specs/2026-12-24-hub-release-cache-design.md` and `docs/archive/superpowers/plans/2026-12-24-hub-release-cache.md`.
 
 ---
 

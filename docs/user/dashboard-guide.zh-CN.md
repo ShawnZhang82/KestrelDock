@@ -25,6 +25,11 @@ kdk web --port 8787
 
 ## 3. 核心功能区一览
 
+### 指挥中心（`Command Center`）
+- 与自定义 Agent 进行多轮对话式任务指派（租户隔离的对话线程，对话结束后自动归纳沉淀持久化记忆）。
+- 一键编排 **多 Agent 协作团队（Team：`sequential` / `parallel` / `debate`）** 或发起 **多团队竞争择优（`compete`）**，通过跨节点共享 **Blackboard（黑板）** 协同收敛结果。
+- 当 Agent 在对话中触发白名单内的已发布工作流时，可直接在对话流中查看运行进展并点击 **内联审批（通过 / 驳回）**。
+
 ### 会话中心（`Sessions`）
 - 按 **置顶（Pinned）**、**日常会话（Daily）**、**项目会话（Project）**、**已归档（Archived）** 分组管理任务历史。
 - 点击任意会话可查看完整任务时间线、完成度徽标（`complete` / `partial` / `context_only`）与产物预览。
@@ -32,17 +37,18 @@ kdk web --port 8787
 - **删除并清理文件**会删除会话，并将运行文件、产物、输出镜像、日志和对话记录移入隔离区，同时保留解除关联的任务与事件记录。**彻底删除**还会删除会话拥有的数据库记录，这些数据库记录不可恢复。
 - 两种模式都会预检任务数、文件数和字节数，拒绝包含活跃或待审批任务的会话，并保护项目源码及被 Workflow 引用的产物。文件在 Lifecycle 配置的保留期内可恢复，到期后才清除。对于绑定其他节点的会话，文件清理会返回冲突，不会声称已删除远端文件。
 
-### 角色与 Agent 工作室（`Agent Studio`）
-- **Role 优先视图**：默认展示 7 大内置领域分组（18 个角色）及 `~/.kestreldock/roles/` 自定义角色，一眼查看权限等级、沙箱档位、`data_policy` 及允许的 Worker 列表。
-- **Promote Role → Agent**：需要 SemVer 版本锁定、灰度放量或回滚时，可一键将 Role 提升为受控 Agent。
+### 角色、Agent 工作室与定时调度（`Agent Studio` & `Schedules`）
+- **Role 优先视图**：默认展示 7 大内置领域分组（18 个角色）、标准化共享技能库（`roles/_skills/`）及 `~/.kestreldock/roles/` 自定义角色，一眼查看权限等级、沙箱档位、`data_policy` 及允许的 Worker 列表。
+- **全栈自定义 Agent**：可将任意 Role 提升或新建为受控 Agent，独立配置 **Soul 提示词**、额外共享技能、**Agent 级 MCP 绑定与调用预算**、**持久化记忆（`episodic`/`semantic`/`procedural` 查看与编辑）** 以及 **允许触发的工作流白名单（`allowed_workflows`）**。
+- **常驻定时任务（`Schedules`）**：配置 Cron / 固定间隔 / 单次触发的常驻 Agent 日常巡检与周期任务，支持手动立即触发与历史追踪。
 - **治理面板（可折叠）**：管理自定义 Agent 的版本发布（`register` / `activate` / `rollback` / `deprecate`）、灰度策略，并使用 **路由模拟器（Route Simulator）** 提前测试路由命中结果。
 
 ### 工作流工作室（`Workflow Studio`）
-- 浏览内置模板与已发布工作流，以规范 Role（`node.roleId`）为入口编排多阶段 DAG。
+- 浏览内置模板与已发布工作流，可视化编排与编辑包含 `agent`、`worker_tool`、`team`（原生多 Agent 协作）、`quality_gate` 与 `approval` 节点的多阶段 DAG。
 - 内置自动布局 **SVG 拓扑图**、实时契约校验以及 `draft → publish → rollback` 版本生命周期控制。
 - **集群就绪与工具协同**：查看各节点缺失依赖（`binary.*`、`tool.custom.*`、`font.cjk`、Worker 就绪状态），一键将 Hub 自定义工具增量同步到节点（`sync-tools`），或把节点开发的新工具回流到 Hub（`pull-tool`）。
 - **`.kdkwf` 分享与隔离导入**：导出自动脱敏的工作流包，并通过三步隔离审核向导（源码检查 → 外网访问检查 → 依赖预检）安全导入他人分享的工作流。
-- **运行控制台**：提交参数化运行、查看各阶段实际执行 Worker 与完成度、追踪工件血缘，并对需要人工审批的节点点击 **通过（Approve）** 或 **驳回（Reject）**。
+- **运行控制台与三门禁审批**：提交参数化运行（内置硬件/波次感知调度与低配 VPS 并发节流）、查看各阶段实际执行节点与完成度、追踪工件血缘，并基于结构化 `approvalContext` 预览审批材料，支持 **通过**、**驳回**、指定阶段返工（`redo_stages`）及参数覆盖（`input_overrides`）。
 
 ### 节点运维与升级（`Node Ops`）
 1. **健康与熔断器（Health & Circuits）**：展示每个节点的在线状态、版本漂移、熔断状态以及 **三层健康徽标**：

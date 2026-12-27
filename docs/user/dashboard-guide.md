@@ -25,6 +25,11 @@ Open `http://127.0.0.1:8787` in your browser. Use the language toggle in the top
 
 ## 3. Navigation Domains
 
+### Command Center (`Command Center`)
+- Interactive workspace for conversing directly with persistent Agents over multi-turn chat threads (with tenant-isolated history and automatic memory consolidation).
+- Launch and compare **Multi-Agent Teams** (`sequential`, `parallel`, `debate`) or **Compete** head-to-head team runs against the same goal, sharing structured state through the cross-node **Blackboard**.
+- When an Agent invokes an allowlisted published workflow (`invoke_workflow`), inspect status and **Approve / Reject** human-in-the-loop gates inline inside the chat timeline.
+
 ### Sessions (`Session Hub`)
 - Groups work into **Pinned**, **Daily Sessions**, **Project Sessions**, and **Archived**.
 - Click any session to inspect its conversational timeline, task run status, fulfillment badges (`complete`, `partial`, `context_only`), and generated artifacts.
@@ -32,17 +37,18 @@ Open `http://127.0.0.1:8787` in your browser. Use the language toggle in the top
 - **Delete & Clean Files** removes the session and quarantines its run files, artifacts, output mirrors, logs, and transcripts while retaining detached task/event records. **Permanently Delete** also removes session-owned database records; those records cannot be restored.
 - Both deletion modes preview task/file/byte counts, reject active or pending-approval work, and preserve project sources and workflow-referenced artifacts. Files enter the existing Lifecycle quarantine and can be restored until the configured purge expiry. Sessions pinned to another node reject file cleanup rather than claiming remote deletion.
 
-### Roles & Agents (`Agent Studio`)
-- **Role-First Workspace**: Browse all 7 built-in domain groups (18 roles) and user-defined roles in `~/.kestreldock/roles/`, inspect their permission tier, sandbox profile, `data_policy`, and bound worker allowlists.
-- **Promote Role → Agent**: Promote any role into a versioned custom Agent when you need SemVer release pinning, canary percentage rollouts, or rollback.
+### Roles & Agents (`Agent Studio` & `Schedules`)
+- **Role-First Workspace**: Browse all 7 built-in domain groups (18 roles), standardized shared skills (`roles/_skills/`), and user-defined roles in `~/.kestreldock/roles/`, inspecting permission tier, sandbox profile, `data_policy`, and bound worker allowlists.
+- **Full-Stack Custom Agents**: Create or promote any role into a versioned custom Agent with dedicated **Soul** instructions, extra skills, **Agent-level MCP bindings** (with per-tool call budgets), **persistent memory** (`episodic`/`semantic`/`procedural` viewer & editor), and **allowlisted workflows** (`allowed_workflows`).
+- **Resident Schedules (`Schedules`)**: Configure recurring cron, interval, or one-shot resident Agent jobs with execution history and on-demand manual triggers.
 - **Governance Panel** *(collapsible)*: Manage Agent SemVer releases (`register`, `activate`, `rollback`, `deprecate`), configure staged rollout cohorts, and test routing decisions with the interactive **Route Simulator**.
 
 ### Workflows (`Workflow Studio`)
-- Browse built-in templates and published workflows, or create multi-stage DAGs starting from canonical `Role` bindings (`node.roleId`).
+- Browse built-in templates and published workflows, or visually author/edit multi-stage DAGs including `agent`, `worker_tool`, `team` (native multi-agent collaboration), `quality_gate`, and `approval` nodes.
 - Inspect the auto-laid-out **SVG DAG** graph, validate stage contracts in real time, and manage `draft → publish → rollback` versions.
 - **Fleet Readiness & Tool Sync**: View per-node dependency diffs (`binary.*`, `tool.custom.*`, `font.cjk`, worker readiness), sync Hub custom tools to nodes (`sync-tools`), or pull node-developed tools back to Hub (`pull-tool`).
 - **Share & Import (`.kdkwf`)**: Export secret-scanned portable bundles or import external bundles through the 3-step quarantine review wizard (code inspection → egress review → capability preflight).
-- **Run Console**: Submit parameterized runs, track per-stage worker/fulfillment badges, inspect artifact lineage, and approve or reject human-in-the-loop quality gates.
+- **Run Console & 3-Gate Approvals**: Submit parameterized runs (with automatic hardware/wave-aware placement and low-spec VPS concurrency pacing), track per-stage worker/fulfillment badges, inspect artifact lineage, and review rich `approvalContext` payloads to approve, reject, trigger `redo_stages`, or apply `input_overrides`.
 
 ### Nodes & Upgrades (`Node Ops`)
 1. **Health & Circuits**: View every node's online status, version drift, circuit breaker state, and **3-Tier Readiness Badges**:

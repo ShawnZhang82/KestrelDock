@@ -27,12 +27,13 @@
 
 | Area | What You Can Do |
 | --- | --- |
-| **Built-in & Custom Roles** | 7 built-in domain groups (18 roles across `coding`, `copywriting`, `data-analysis`, `general`, `office`, `ops`, `video`) plus local overlays in `~/.kestreldock/roles/`. Each role owns its tool allowlist, permission tier, sandbox profile, and `local_only` / `cloud_allowed` policy. |
+| **Built-in Roles, Shared Skills & Agent Studio** | 7 built-in domain groups (18 roles across `coding`, `copywriting`, `data-analysis`, `general`, `office`, `ops`, `video`) + standardized reusable skills (`roles/_skills/`) + local overlays in `~/.kestreldock/roles/`. Customize persistent Agents with dedicated Soul prompts, extra skills, Agent-level MCP bindings with call budgets, persistent memory (`episodic`/`semantic`/`procedural`), and allowlisted workflow triggers. |
+| **Multi-Agent Teams, Compete & Resident Schedules** | Orchestrate multi-agent collaboration (`sequential`, `parallel`, `debate`, and `compete` modes) backed by a cross-node shared **Blackboard** with Hub CAS merge, or schedule resident recurring/cron/one-shot agent runs (`AgentScheduleService`). |
 | **Model Pools & External CLI/ACP Workers** | Connect local runtimes (`oMLX`, `vLLM`, `llama.cpp`, `Ollama`) and cloud APIs (NVIDIA NIM, Groq, OpenAI-compatible) with multi-key rotation, fallback chains, and quota-safe inference verification. Plug in external CLI/ACP agents (Claude Code, Codex, Kimi, Hermes, Gemini CLI) with explicit inference modes and circuit breaking. |
-| **Workflow Studio & Portable Bundles** | Author versioned multi-stage DAG workflows with SVG visualization, quality gates, human approvals, adaptive capability-based node placement, sanitized `.kdkwf` bundle sharing, and Hub↔node custom tool sync (`sync-tools` / `pull-tool`). |
-| **Web Dashboard Control Plane** | Zero-bundler bilingual UI (`kdk web`, `http://127.0.0.1:8787`) covering Sessions, Agent/Role Studio, Workflow Studio, Node Control Plane (3-tier `Node / Tool / Worker` readiness), Models & API Keys, External Workers, and GitHub Release Upgrades. |
+| **Workflow Studio, 3-Gate Approvals & Fleet Resilience** | Author versioned multi-stage DAG workflows (including native `team` stages, quality gates, and human approvals with rich `approvalContext` push + `redo_stages` / `input_overrides`), hardware/wave-aware placement & low-spec VPS concurrency pacing, sanitized `.kdkwf` bundle sharing, and Hub↔node custom tool sync (`sync-tools` / `pull-tool`). |
+| **Web Dashboard Control Plane & Command Center** | Zero-bundler bilingual UI (`kdk web`, `http://127.0.0.1:8787`) featuring **Command Center** (interactive agent chat threads, inline workflow launches & approvals, multi-team/compete runs), Sessions, Full-Stack Agent Studio, Schedules, Workflow Studio, Node Ops (3-tier `Node / Tool / Worker` readiness), Models & API Keys, External Workers, and GitHub Release Upgrades. |
 | **Multi-Node Federation & Safe Fleet Upgrades** | Federate macOS, Linux, and Windows machines over Tailscale/LAN with concurrent `dispatch_batch` fan-out, signed artifact streaming, Hub-cached offline/intranet release distribution, and Watchdog self-healing rollback. |
-| **Cross-Platform Sandboxing & Safety** | Native OS isolation across macOS (Seatbelt), Linux (unprivileged `bwrap` + inference broker), Windows (`windows_restricted` Win32 Job Objects), and fail-closed Docker. Writer changes always run in isolated Git worktrees requiring human review and approval. |
+| **Cross-Platform Sandboxing & Safety** | Native OS isolation across macOS (Seatbelt), Linux (unprivileged `bwrap` + inference broker), Windows (`windows_restricted` Win32 Job Objects), and fail-closed Docker. Writer changes always run in isolated Git worktrees requiring human review and approval; multi-tenant SQLite & memory boundaries are strictly enforced. |
 
 ## Quick Install
 
@@ -70,18 +71,19 @@ kdk fleet verify    # Verify federated nodes, versions, and 3-tier health
 
 Full catalog: **[Documentation Index (`docs/README.md`)](./docs/README.md)**
 
-### For Users & Operators ([`docs/user/`](./docs/README.md#user--operator-guides))
+### For Users & Operators ([`docs/user/`](./docs/README.md#1-user--operator-guides-docsuser))
 - [Getting Started](./docs/user/getting-started.md) — installation, first run, and MCP client setup
-- [Web Dashboard Guide](./docs/user/dashboard-guide.md) — Sessions, Role/Agent Studio, Workflow Studio, Node Ops, and upgrades
+- [Web Dashboard Guide](./docs/user/dashboard-guide.md) — Command Center, Sessions, Agent Studio, Schedules, Workflow Studio, Node Ops, and upgrades
 - [Models & External Workers](./docs/user/models-and-workers.md) — multi-key model pools, CLI/ACP workers, inference modes, and 3-tier health
-- [Roles & Workflows](./docs/user/roles-and-workflows.md) — built-in roles, Writer approval flow, DAG workflows, and `.kdkwf` bundles
+- [Roles & Workflows](./docs/user/roles-and-workflows.md) — built-in roles, shared skills, multi-agent teams, Writer approval flow, DAG workflows, and `.kdkwf` bundles
 - [Multi-Node Federation](./docs/user/multi-node-federation.md) — Hub/node setup, Tailscale, and [Cloudflare/Tailscale Hub Guide](./docs/user/cloudflare-tailscale-hub.md)
 - [Upgrade & Release Management](./docs/user/upgrade-management.md) — canary rollout, Hub cache, offline bootstrap, and Watchdog rollback
 - [CLI Reference](./docs/user/cli-reference.md) · [Configuration](./docs/user/configuration.md) · [Troubleshooting](./docs/user/troubleshooting.md)
 
 ### For Developers & Maintainers ([`docs/dev/`](./docs/dev/README.md))
-- [Engineering Design Index](./docs/dev/README.md) — module-by-module bug-hunting & source map (all 135 source modules)
+- [Engineering Design Index](./docs/dev/README.md) — module-by-module bug-hunting & source map (all 188 source modules, `v0.11.0`)
 - [System Architecture](./docs/dev/architecture.md) — layered architecture, editions, security boundaries, and task lifecycle
-- [Development & Release Guide](./docs/dev/development.md) — building, testing, security gates, and publishing releases
-- [Unified Roadmap](./docs/dev/roadmap.md) — completed milestones and remaining open work
+- [Development & Release Guide](./docs/dev/development.md) — building, testing, 128-file security gates, and publishing releases
+- [Prompt Engineering Guidelines](./docs/dev/prompt-engineering-guidelines.md) — `SOUL.md` & role/agent prompt design conventions
+- [Unified Roadmap](./docs/dev/roadmap.md) · [Bug Tracker](./docs/dev/bug-tracker.md)
 - [AI Host Skill (`AGENT_SKILL.md`)](./docs/integrations/AGENT_SKILL.md) — orchestration instructions for primary MCP agents
