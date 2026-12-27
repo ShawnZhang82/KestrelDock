@@ -174,3 +174,23 @@ test('team form builds create/update bodies with mixed members and mutually excl
   assert.equal(back.members[0].refId, 'coding/reviewer');
   assert.equal(back.members[0].personaHint, 'P');
 });
+
+test('schedule model builds cron/interval/event payloads and rejects bad JSON before request', () => {
+  const { emptyScheduleFormValues, buildScheduleBody, scheduleToFormValues } = loadPureTsModule('web/src/features/agents/schedule-form-model.ts');
+  const v = { ...emptyScheduleFormValues(), name: 'S', targetId: 'a1', triggerKind: 'interval', intervalSeconds: '120', timezone: 'Asia/Shanghai' };
+  const b = buildScheduleBody(v);
+  assert.equal(b.trigger_kind, 'interval');
+  assert.equal(b.interval_seconds, 120);
+  assert.equal(b.timezone, 'Asia/Shanghai');
+  v.triggerKind = 'event'; v.eventType = 'git_commit';
+  assert.equal(buildScheduleBody(v).event_type, 'git_commit');
+  assert.throws(() => buildScheduleBody({ ...v, inputsText: '{bad json' }), /JSON/);
+  assert.throws(() => buildScheduleBody({ ...v, inputsText: '[1,2]' }), /JSON/);
+  const vIntBad = { ...emptyScheduleFormValues(), name: 'I', targetId: 'a1', triggerKind: 'interval', intervalSeconds: '0' };
+  assert.throws(() => buildScheduleBody(vIntBad), /间隔/);
+  const back = scheduleToFormValues({ scheduleId: 'sc1', name: 'X', enabled: true, targetKind: 'workflow', targetId: 'wf1', triggerKind: 'event', eventType: 'deploy_done', memoryNamespace: 'ns_sched', inputs: { a: 1 } } as any);
+  assert.equal(back.triggerKind, 'event');
+  assert.equal(back.eventType, 'deploy_done');
+  assert.equal(back.memoryNamespace, 'ns_sched');
+  assert.ok(back.inputsText.includes('"a"'));
+});
