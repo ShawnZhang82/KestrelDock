@@ -9,7 +9,7 @@ import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat } from './lib/domain-normalizers';
 import type { OmniSubmitPayload } from './features/chat/OmniComposer';
 import { FleetWorkbench } from './features/fleet/FleetWorkbench';
-import { SettingsWorkbench } from './features/settings/SettingsWorkbench';
+import { SettingsWorkbench, type SettingsTab } from './features/settings/SettingsWorkbench';
 import { WorkflowsWorkbench } from './features/workflows/WorkflowsWorkbench';
 import { WorkflowRunDetailModal } from './features/workflows/WorkflowRunDetailModal';
 import {
@@ -54,6 +54,7 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [workbench, setWorkbench] = useState<WorkbenchId>('chat');
+  const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: SettingsTab; nonce: number } | undefined>(undefined);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [fleetPopoverOpen, setFleetPopoverOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerPayload>(null);
@@ -663,6 +664,10 @@ export function App() {
                 setWorkbench('chat');
               }}
               onRefresh={() => void refreshAll()}
+              onOpenCapabilityBinding={() => {
+                setSettingsTabRequest((prev) => ({ tab: 'models', nonce: (prev?.nonce ?? 0) + 1 }));
+                setWorkbench('settings');
+              }}
             />
           )}
 
@@ -682,6 +687,7 @@ export function App() {
               mcpServers={mcpServers}
               projects={projects}
               onRefresh={() => void refreshAll()}
+              requestedTab={settingsTabRequest}
             />
           )}
 

@@ -13,15 +13,17 @@ interface SettingsWorkbenchProps {
   mcpServers: McpServerSummary[];
   projects: ProjectSummary[];
   onRefresh: () => void;
+  requestedTab?: { tab: SettingsTab; nonce: number };
 }
 
-type SettingsTab = 'models' | 'workers' | 'mcp' | 'projects';
+export type SettingsTab = 'models' | 'workers' | 'mcp' | 'projects';
 
 export function SettingsWorkbench({
   lang,
   mcpServers,
   projects,
   onRefresh,
+  requestedTab,
 }: SettingsWorkbenchProps) {
   const zh = lang === 'zh';
   const [tab, setTab] = useState<SettingsTab>('models');
@@ -47,6 +49,10 @@ export function SettingsWorkbench({
   useEffect(() => {
     void loadSettingsData();
   }, []);
+
+  useEffect(() => {
+    if (requestedTab) setTab(requestedTab.tab);
+  }, [requestedTab?.nonce]);
 
   async function handleTestBackend(name: string) {
     setBusyKey(`bk:${name}`);

@@ -9,6 +9,8 @@ import {
 } from '../../lib/api';
 import { buildRoleSaveBody, roleToFormState, type RoleFormState } from './role-form-model';
 import { RoleMcpBindingsEditor } from './RoleMcpBindingsEditor';
+import { formatCapabilityBindingLabel } from './role-form-model';
+import { SkillPreviewModal } from '../../components/SkillPreviewModal';
 
 interface RolesPanelProps {
   zh: boolean;
@@ -19,6 +21,7 @@ interface RolesPanelProps {
   onSpawnSubagent: (roleId: string) => void;
   onCreateAssistantFromRole: (roleId: string) => void;
   onRefresh: () => void;
+  onOpenCapabilityBinding?: (capability: string) => void;
 }
 
 function csv(s: string): string[] {
@@ -31,6 +34,7 @@ export function RolesPanel({
   agents,
   skills,
   mcpServers,
+  onOpenCapabilityBinding,
   onSpawnSubagent,
   onCreateAssistantFromRole,
   onRefresh,
@@ -38,6 +42,9 @@ export function RolesPanel({
   const [groups, setGroups] = useState<RoleGroupSummary[]>(roleGroups);
   const [tombRoles, setTombRoles] = useState<string[]>([]);
   const [workers, setWorkers] = useState<Array<{ id: string; title?: string; name?: string }>>([]);
+  const [capBindings, setCapBindings] = useState<Record<string, unknown>>({});
+  const [previewSkillId, setPreviewSkillId] = useState<string | null>(null);
+  const [manualSkill, setManualSkill] = useState('');
   const [tombGroups, setTombGroups] = useState<string[]>([]);
   const [roleForm, setRoleForm] = useState<{ edit: boolean; state: RoleFormState } | null>(null);
   const [newGroup, setNewGroup] = useState<{ open: boolean; id: string; title: string; description: string }>({
@@ -61,6 +68,9 @@ export function RolesPanel({
     api.getWorkers()
       .then((res) => setWorkers((res.workers ?? []) as Array<{ id: string; title?: string; name?: string }>))
       .catch(() => setWorkers([]));
+    api.getBackends()
+      .then((res) => setCapBindings(res.capability_bindings ?? {}))
+      .catch(() => setCapBindings({}));
   }, []);
 
   const totalRoles = useMemo(() => groups.reduce((n, g) => n + (g.roles?.length ?? 0), 0), [groups]);
@@ -214,7 +224,24 @@ export function RolesPanel({
             </label>
             <label class="field-group">
               <span class="field-label">capability</span>
-              <input class="field-input mono" value={roleForm.state.capability} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, capability: (e.currentTarget as HTMLInputElement).value } } : p)} />
+              <input class="field-input mono" list="role-capability-options" value={roleForm.state.capability} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, capability: (e.currentTarget as HTMLInputElement).value } } : p)} />
+              <datalist id="role-capability-options">
+                {Object.keys(capBindings).map((cap) => <option key={cap} value={cap} />)}
+              </datalist>
+              <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                {zh ? '当前绑定：' : 'Binding: '}
+                {formatCapabilityBindingLabel(capBindings[roleForm.state.capability.trim()]) || (zh ? '未绑定' : 'unbound')}
+                {onOpenCapabilityBinding && (
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    style={{ marginLeft: '6px', fontSize: '11px', padding: '1px 8px' }}
+                    onClick={() => onOpenCapabilityBinding(roleForm.state.capability.trim())}
+                  >
+                    {zh ? '前往模型设置配置' : 'Configure in Settings'}
+                  </button>
+                )}
+              </span>
             </label>
             <label class="field-group">
               <span class="field-label">data_policy</span>
@@ -252,8 +279,56 @@ export function RolesPanel({
             <input class="field-input mono" value={roleForm.state.tools} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, tools: (e.currentTarget as HTMLInputElement).value } } : p)} />
           </div>
           <div class="field-group">
-            <span class="field-label">skills（canonical ID，逗号分隔）</span>
-            <input class="field-input mono" value={roleForm.state.skills.join(', ')} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, skills: csv((e.currentTarget as HTMLInputElement).value) } } : p)} />
+            <span class="field-label">Skills（{zh ? '勾选并支持预览 SKILL.md' : 'select with SKILL.md preview'}）</span>
+            <div class="skill-pick-list" style={{ maxHeight: '240px', overflowY: 'auto' }}>
+              {skills.map((sk) => {
+                const checked = roleForm.state.skills.includes(sk.id);
+                return (
+                  <div key={sk.id} class="skill-pick-row">
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1, minWidth: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => setRoleForm((p) => p ? {
+                          ...p,
+                          state: {
+                            ...p.state,
+                            skills: checked ? p.state.skills.filter((x) => x !== sk.id) : [...p.state.skills, sk.id],
+                          },
+                        } : p)}
+                      />
+                      <span class="mono" style={{ fontSize: '12px' }}>{sk.id}</span>
+                      <span style={{ fontSize: '12px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sk.description ?? ''}</span>
+                    </label>
+                    <button type="button" class="pill-btn" style={{ fontSize: '11px' }} onClick={() => setPreviewSkillId(sk.id)}>{zh ? '预览' : 'Preview'}</button>
+                  </div>
+                );
+              })}
+              {roleForm.state.skills.filter((id) => !skills.some((sk) => sk.id === id)).map((id) => (
+                <div key={`extra_${id}`} class="node-health-row" style={{ fontSize: '12px' }}>
+                  <span class="mono">{id}（{zh ? '外部引用' : 'custom ref'}）</span>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button type="button" class="pill-btn" style={{ fontSize: '11px' }} onClick={() => setPreviewSkillId(id)}>{zh ? '预览' : 'Preview'}</button>
+                    <button type="button" class="pill-btn" style={{ fontSize: '11px' }} onClick={() => setRoleForm((p) => p ? { ...p, state: { ...p.state, skills: p.state.skills.filter((x) => x !== id) } } : p)}>✕</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+              <input class="field-input mono" style={{ fontSize: '12px' }} placeholder={zh ? '手动添加 skill ID（可选）' : 'Manual skill ID'} value={manualSkill} onInput={(e) => setManualSkill((e.currentTarget as HTMLInputElement).value)} />
+              <button
+                type="button"
+                class="pill-btn"
+                disabled={!manualSkill.trim()}
+                onClick={() => {
+                  const id = manualSkill.trim();
+                  setRoleForm((p) => p ? { ...p, state: { ...p.state, skills: Array.from(new Set([...p.state.skills, id])) } } : p);
+                  setManualSkill('');
+                }}
+              >
+                + {zh ? '添加' : 'Add'}
+              </button>
+            </div>
           </div>
           <RoleMcpBindingsEditor
             zh={zh}
@@ -405,6 +480,10 @@ export function RolesPanel({
           </div>
         </div>
       ))}
+
+      {previewSkillId && (
+        <SkillPreviewModal zh={zh} skillId={previewSkillId} onClose={() => setPreviewSkillId(null)} />
+      )}
 
       {(tombGroups.length > 0 || tombRoles.length > 0) && (
         <details class="inline-card">

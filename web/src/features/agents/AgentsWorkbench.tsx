@@ -26,6 +26,7 @@ interface AgentsWorkbenchProps {
   schedules: ScheduleSummary[];
   onChatWithAgent: (agentId: string) => void;
   onRefresh: () => void;
+  onOpenCapabilityBinding?: (capability: string) => void;
 }
 
 type AgentsSubTab = 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules';
@@ -41,6 +42,7 @@ export function AgentsWorkbench({
   schedules,
   onChatWithAgent,
   onRefresh,
+  onOpenCapabilityBinding,
 }: AgentsWorkbenchProps) {
   const zh = lang === 'zh';
   const [subTab, setSubTab] = useState<AgentsSubTab>('assistants');
@@ -116,6 +118,7 @@ export function AgentsWorkbench({
           agents={agents}
           skills={skills}
           mcpServers={mcpServers}
+          onOpenCapabilityBinding={onOpenCapabilityBinding}
           onSpawnSubagent={(roleId) => {
             setSubPrefill({ roleId, nonce: Date.now() });
             setSubTab('subagents');

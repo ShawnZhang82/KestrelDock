@@ -122,3 +122,10 @@ test('MCP form roundtrips cwd, concurrency/timeouts and args containing spaces',
   assert.equal(fresh.idle_ttl_seconds, 600);
   assert.equal(fresh.cwd, undefined);
 });
+
+test('formatCapabilityBindingLabel formats model_id, model fallback and reasoning mode', () => {
+  const { formatCapabilityBindingLabel } = loadPureTsModule('web/src/features/agents/role-form-model.ts');
+  assert.equal(formatCapabilityBindingLabel({ backend: 'omlx', model_id: 'qwen3' }), 'omlx :: qwen3');
+  assert.equal(formatCapabilityBindingLabel({ backend: 'b1', model: 'm2', reasoning_mode: 'high' }), 'b1 :: m2 (high)');
+  assert.equal(formatCapabilityBindingLabel(undefined), '');
+});
