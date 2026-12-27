@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createRequire } from 'node:module';
 import { AgentRegistry, AgentDefinitionSchema } from '../../dispatcher/core/agent-registry.js';
 import * as effectiveConfig from '../../dispatcher/core/agent-effective-config.js';
 import { resolveEffectiveAgentRuntime } from '../../dispatcher/core/agent-effective-config.js';
@@ -201,4 +202,51 @@ test('applyAgentModelOverride overrides model/backend cleanly and enforces data_
   const localOver = fn({ baseCapability: baseCap, baseBackend: baseBk, agent: { model_backend: 'local_bk2', model_id: 'local-m2' }, role: { name: 'r', data_policy: 'local_only' }, resolveBackend });
   assert.equal(localOver.backend, otherLocalBk);
   assert.equal(localOver.capability?.model_id, 'local-m2');
+});
+
+test('agent-form-payload roundtrips model pair, extra_tools, max_turns and GA effective_soul prefill', () => {
+  const require = createRequire(import.meta.url);
+  const ts = require('typescript') as typeof import('typescript');
+  const vm = require('node:vm') as typeof import('node:vm');
+  const file = path.resolve('web/src/features/agents/agent-form-payload.ts');
+  const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const m = { exports: {} as Record<string, any> };
+  new vm.Script(js, { filename: file }).runInNewContext({
+    module: m,
+    exports: m.exports,
+    require: (id: string) => { throw new Error(`Unexpected runtime import: ${id}`); },
+  });
+  const { agentDetailToFormValues, formValuesToUpsertBody } = m.exports;
+
+  const detail = {
+    id: 'general-assistant', role: 'general/researcher', effective_soul: '系统默认通用 Soul',
+    model_backend: 'local_primary', model_id: 'my-model', extra_tools: ['office_read'], max_turns: 22,
+  };
+  const v = agentDetailToFormValues(detail, 'assistant');
+  assert.equal(v.soul, '系统默认通用 Soul');
+  assert.equal(v.model_backend, 'local_primary');
+  assert.equal(v.model_id, 'my-model');
+  assert.deepEqual(Array.from(v.extra_tools), ['office_read']);
+  assert.equal(v.max_turns, 22);
+
+  const body = formValuesToUpsertBody(v, true);
+  assert.equal(body.model_backend, 'local_primary');
+  assert.equal(body.model_id, 'my-model');
+  assert.deepEqual([...body.extra_tools], ['office_read']);
+  assert.equal(body.max_turns, 22);
+
+  const nonGa = agentDetailToFormValues({ id: 'custom_a', effective_soul: '不应预填' }, 'assistant');
+  assert.equal(nonGa.soul, '');
+  assert.equal(nonGa.max_turns, '');
+
+  const cleared = formValuesToUpsertBody({ ...v, model_backend: '', model_id: '', max_turns: '' }, true);
+  assert.equal(cleared.model_backend, null);
+  assert.equal(cleared.model_id, null);
+  assert.equal(cleared.max_turns, null);
+
+  assert.throws(() => formValuesToUpsertBody({ ...v, model_id: '' }, false), /model_backend|model_id/);
+  assert.throws(() => formValuesToUpsertBody({ ...v, max_turns: 0 }, false), /max_turns/);
+  assert.throws(() => formValuesToUpsertBody({ ...v, max_turns: 41 }, false), /max_turns/);
 });

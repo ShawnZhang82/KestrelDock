@@ -436,6 +436,11 @@ export interface AgentConfigDetail {
   network_scope?: 'local_only' | 'any';
   data_policy?: 'local_only' | 'cloud_allowed';
   effective_data_policy?: 'local_only' | 'cloud_allowed';
+  effective_soul?: string;
+  model_backend?: string;
+  model_id?: string;
+  extra_tools?: string[];
+  max_turns?: number;
   allowed_workflows?: string[];
   chat_exposure?: 'assistant' | 'subagent';
   delegation_enabled?: boolean;
