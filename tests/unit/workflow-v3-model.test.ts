@@ -216,3 +216,13 @@ test('studioJsonParse normalizes missing defaults and rejects non-node docs; ser
   assert.equal(studioJsonParse('{"nodes":"bad"}').ok, false);
   assert.equal(studioJsonParse('{bad').ok, false);
 });
+
+test('collectRecordTables extracts array-of-object entries into string tables', () => {
+  const { collectRecordTables } = model();
+  const tables = collectRecordTables({ ready: 2, stages: [{ stageId: 's1', status: 'ready', note: { a: 1 } }] });
+  assert.equal(tables.length, 1);
+  assert.equal(tables[0].title, 'stages');
+  assert.equal(tables[0].rows[0].stageId, 's1');
+  assert.equal(tables[0].rows[0].status, 'ready');
+  assert.deepEqual(Array.from(collectRecordTables(null)), []);
+});
