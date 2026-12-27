@@ -137,3 +137,40 @@ export function resolveEffectiveAgentRuntime(args: {
     resultSchema: chatExposure === 'assistant' && independent ? undefined : role.result_schema,
   };
 }
+
+export function buildPreQueueEffectiveRole(
+  role: RoleDefinition,
+  selectedAgent: {
+    id: string;
+    source: string;
+    chat_exposure?: 'assistant' | 'subagent';
+    has_local_override?: boolean;
+    mcp_tools?: RoleMcpToolBinding[];
+    soul?: string;
+    skills?: string[];
+    data_policy?: 'local_only' | 'cloud_allowed';
+    network_scope?: 'local_only' | 'any';
+    persona_overlay?: string;
+    reasoning_style?: string;
+    model_tier?: string;
+    focus_bias?: string[];
+    memory_namespace?: string;
+  },
+  roleRegistry: RoleRegistry,
+): RoleDefinition {
+  const indep = selectedAgent.source === 'local_registry' || selectedAgent.chat_exposure === 'assistant' || selectedAgent.has_local_override;
+  if (!indep) {
+    return selectedAgent.mcp_tools !== undefined
+      ? { ...role, mcp_tools: narrowMcpSubset(role.mcp_tools, selectedAgent.mcp_tools, selectedAgent.id) }
+      : role;
+  }
+  const rt = resolveEffectiveAgentRuntime({
+    role,
+    agent: selectedAgent as never,
+    chatExposure: selectedAgent.chat_exposure ?? 'subagent',
+    independent: true,
+    subjectId: selectedAgent.id,
+    roleRegistry,
+  });
+  return { ...role, data_policy: rt.dataPolicy, mcp_tools: rt.mcpTools };
+}

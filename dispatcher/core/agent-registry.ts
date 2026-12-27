@@ -357,6 +357,7 @@ export class AgentRegistry {
     validateMcpBindings?: ValidateMcpBindingsFn;
   };
   private tombstonedIds = new Set<string>();
+  private unavailableCatalogIds = new Set<string>();
   private entries = new Map<string, AgentRegistryEntry>();
   private catalogs = new Map<string, AgentCatalogRecord>();
 
@@ -391,6 +392,7 @@ export class AgentRegistry {
       ? parsed as Record<string, unknown>
       : {};
     const catalogs = new Map<string, AgentCatalogRecord>();
+    this.unavailableCatalogIds = new Set<string>();
     if (raw['version'] === AGENT_REGISTRY_VERSION_V1) {
       const v1 = AgentRegistryFileV1Schema.parse(parsed);
       for (const [id, definition] of Object.entries(v1.agents)) {
@@ -416,24 +418,30 @@ export class AgentRegistry {
       }
       if (!/^[a-z][a-z0-9_-]{0,47}$/.test(id)) throw new Error(`Invalid custom Agent ID '${id}'`);
       let owner: string | null = null;
-      for (const [version, release] of Object.entries(catalog.releases)) {
-        if (release.id !== id || release.version !== version) {
-          throw new Error(`Agent release '${id}@${version}' has mismatched identity metadata`);
+      try {
+        for (const [version, release] of Object.entries(catalog.releases)) {
+          if (release.id !== id || release.version !== version) {
+            throw new Error(`Agent release '${id}@${version}' has mismatched identity metadata`);
+          }
+          if (owner !== null && owner !== release.owner) throw new Error(`Agent '${id}' cannot change owner between releases`);
+          owner = release.owner;
+          const role = this.roleRegistry.get(release.role);
+          if (!role || role.id !== release.role) {
+            throw new Error(`Agent '${id}@${version}' references unknown canonical role '${release.role}'`);
+          }
+          resolveEffectiveAgentRuntime({
+            role,
+            agent: release,
+            chatExposure: release.chat_exposure ?? 'assistant',
+            independent: true,
+            subjectId: `${id}@${version}`,
+            roleRegistry: this.roleRegistry,
+          });
         }
-        if (owner !== null && owner !== release.owner) throw new Error(`Agent '${id}' cannot change owner between releases`);
-        owner = release.owner;
-        const role = this.roleRegistry.get(release.role);
-        if (!role || role.id !== release.role) {
-          throw new Error(`Agent '${id}@${version}' references unknown canonical role '${release.role}'`);
-        }
-        resolveEffectiveAgentRuntime({
-          role,
-          agent: release,
-          chatExposure: release.chat_exposure ?? 'assistant',
-          independent: true,
-          subjectId: `${id}@${version}`,
-          roleRegistry: this.roleRegistry,
-        });
+      } catch (err) {
+        console.warn(`Skipping unavailable local Agent '${id}' during reload: ${err instanceof Error ? err.message : String(err)}`);
+        this.unavailableCatalogIds.add(id);
+        continue;
       }
       if (!catalog.releases[catalog.active_version]) throw new Error(`Agent '${id}' active_version is missing`);
       if (catalog.rollout) {
@@ -648,13 +656,19 @@ export class AgentRegistry {
       }
       for (const [id, catalog] of this.readLocalCatalogs()) {
         if (next.has(id)) throw new Error(`Agent ID '${id}' conflicts with a built-in Agent`);
-        const active = catalog.releases[catalog.active_version];
-        if (!active) throw new Error(`Agent '${id}' active release is missing`);
-        next.set(id, this.buildEntry(active, 'local_registry', {
-          activeVersion: catalog.active_version,
-          rollout: catalog.rollout,
-        }));
         catalogs.set(id, catalog);
+        if (this.unavailableCatalogIds.has(id)) continue;
+        try {
+          const active = catalog.releases[catalog.active_version];
+          if (!active) throw new Error(`Agent '${id}' active release is missing`);
+          next.set(id, this.buildEntry(active, 'local_registry', {
+            activeVersion: catalog.active_version,
+            rollout: catalog.rollout,
+          }));
+        } catch (err) {
+          console.warn(`Skipping local Agent '${id}' on reload: ${err instanceof Error ? err.message : String(err)}`);
+          next.delete(id);
+        }
       }
       this.entries = next;
       this.catalogs = catalogs;

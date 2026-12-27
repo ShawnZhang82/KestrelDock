@@ -1,4 +1,4 @@
-import { resolveEffectiveAgentRuntime } from '../agent-effective-config.js';
+import { resolveEffectiveAgentRuntime, buildPreQueueEffectiveRole } from '../agent-effective-config.js';
 import { createRuntimeDelegationHook } from './delegation-runtime.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -1498,27 +1498,11 @@ export class TaskExecutionEngine {
           : this.agentRegistry.getAgent(selectedAgentId))
       : undefined;
     const effectiveRole = selectedAgent
-      ? (() => {
-          const indep = selectedAgent.source === 'local_registry' || selectedAgent.chat_exposure === 'assistant' || selectedAgent.has_local_override;
-          if (!indep) {
-            return selectedAgent.mcp_tools !== undefined
-              ? { ...role, mcp_tools: narrowRoleMcpTools(role.mcp_tools, selectedAgent.mcp_tools, selectedAgent.id) }
-              : role;
-          }
-          const rt = resolveEffectiveAgentRuntime({
-            role,
-            agent: selectedAgent,
-            chatExposure: selectedAgent.chat_exposure ?? 'subagent',
-            independent: true,
-            subjectId: selectedAgent.id,
-            roleRegistry: this.getRegistry(),
-          });
-          return { ...role, data_policy: rt.dataPolicy, mcp_tools: rt.mcpTools };
-        })()
+      ? buildPreQueueEffectiveRole(role, selectedAgent, this.getRegistry())
       : role;
     this.mcpPool.assertRoleBindingsAllowed(effectiveRole);
     const resolvedWorker = this.workerRegistry.resolveWorkerForRole({
-      role,
+      role: effectiveRole,
       plannedWorker,
       taskWorker: validated.request.constraints?.worker,
       taskNetworkScope: validated.request.constraints?.network_scope,

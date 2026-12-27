@@ -281,6 +281,29 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
     }
     if (method === 'DELETE') {
       try {
+        const memberIds = new Set(dispatcher.registry.listAll({ group: groupId }).map((r) => r.id));
+        if (memberIds.size > 0) {
+          const refs = dispatcher
+            .listAgents({})
+            .filter(
+              (a) =>
+                Boolean(a.role && memberIds.has(a.role)) &&
+                a.id !== 'general-assistant' &&
+                a.id !== `builtin:${a.role}` &&
+                a.id !== `role:${a.role}`,
+            )
+            .map((a) => a.id);
+          if (refs.length > 0) {
+            sendJson(res, 409, {
+              error: {
+                code: 'role_in_use',
+                message: `Group '${groupId}' has member roles referenced by Agents: ${refs.join(', ')}`,
+                references: refs,
+              },
+            });
+            return true;
+          }
+        }
         const out = await dispatcher.roleManager.deleteGroup(groupId);
         dispatcher.reloadRegistry();
         sendJson(res, 200, out);

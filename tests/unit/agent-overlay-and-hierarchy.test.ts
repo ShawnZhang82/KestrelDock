@@ -241,3 +241,52 @@ test('reload tolerates overlays or local MCP bindings rejected by later pool pol
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('reload skips local agents referencing deleted/missing roles without throwing and keeps other agents', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-orphan-role-'));
+  try {
+    const base = loadConfig({ projectRoot: PROJECT_ROOT });
+    const userRolesDir = path.join(tmp, 'ur');
+    const roles = RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, { userRolesDir });
+    const agentPath = path.join(tmp, 'agents.yaml');
+    const r1 = new AgentRegistry(roles, agentPath, { overlaysPath: path.join(tmp, 'ov.yaml') });
+    r1.upsertAgent({ id: 'orphan_agent', role: 'coding/scout' });
+    r1.upsertAgent({ id: 'healthy_agent', role: 'general/researcher' });
+
+    // Simulate role deleted out-of-band (manual dir removal or stale catalog) -> RoleRegistry without coding/scout
+    const regWithout = RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, {
+      userRolesDir: path.join(tmp, 'ur2'),
+    });
+    // Build a RoleRegistry missing coding/scout via tombstone override file in ur3
+    const ur3 = path.join(tmp, 'ur3');
+    fs.mkdirSync(ur3, { recursive: true });
+    fs.writeFileSync(path.join(ur3, 'overrides.yaml'), 'roles:\n  coding/scout:\n    enabled: false\n    deleted: true\n');
+    const rolesMissing = RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, { userRolesDir: ur3 });
+    assert.equal(rolesMissing.get('coding/scout'), undefined);
+
+    assert.doesNotThrow(() => r1.reload(rolesMissing));
+    assert.equal(r1.getAgent('orphan_agent'), undefined);
+    assert.ok(r1.getAgent('healthy_agent'));
+    assert.ok(regWithout.get('coding/scout'));
+    r1.upsertAgent({ id: 'another_new', role: 'general/researcher' });
+    const rawDisk = fs.readFileSync(agentPath, 'utf8');
+    assert.ok(rawDisk.includes('orphan_agent'), 'skipped orphan agent must remain persisted on disk');
+    r1.reload(roles);
+    assert.ok(r1.getAgent('orphan_agent'), 'orphan agent returns when role restored');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('buildPreQueueEffectiveRole tightens data_policy for worker routing while preserving allowed_workers', async () => {
+  const { buildPreQueueEffectiveRole } = await import('../../dispatcher/core/agent-effective-config.js');
+  const base = loadConfig({ projectRoot: PROJECT_ROOT });
+  const roles = RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, { userRolesDir: fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-ur-pq-')) });
+  const role = roles.get('general/researcher');
+  assert.ok(role);
+  const cloudRole = { ...role!, data_policy: 'cloud_allowed' as const, allowed_workers: ['generic_agent'] };
+  const localAgent = { source: 'local_registry', chat_exposure: 'assistant', data_policy: 'local_only' };
+  const eff = buildPreQueueEffectiveRole(cloudRole, localAgent as never, roles);
+  assert.equal(eff.data_policy, 'local_only');
+  assert.deepEqual(eff.allowed_workers, ['generic_agent']);
+});

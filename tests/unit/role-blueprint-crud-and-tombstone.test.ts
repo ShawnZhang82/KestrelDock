@@ -175,3 +175,19 @@ test('built-in group tombstone hides member roles and restore recovers them; non
     ctx.cleanup();
   }
 });
+
+test('group DELETE route blocks tombstoning group whose member role is referenced by local agent (409 role_in_use)', async () => {
+  const ctx = setup();
+  try {
+    ctx.agentRegistry.upsertAgent({ id: 'member_ref_agent', role: 'coding/scout', chat_exposure: 'assistant' });
+    const res = await ctx.call('DELETE', '/api/groups/coding');
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, 'role_in_use');
+    assert.ok(res.body.error.references.includes('member_ref_agent'));
+    assert.ok(ctx.mgr.loadRegistry().getGroup('coding'), 'group not tombstoned when referenced');
+    assert.ok(ctx.mgr.loadRegistry().get('coding/scout'), 'member role still present');
+    assert.ok(ctx.agentRegistry.getAgent('member_ref_agent'), 'referencing local agent still loads');
+  } finally {
+    ctx.cleanup();
+  }
+});
