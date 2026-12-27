@@ -2220,8 +2220,6 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 - [x] **Phase 4A — 剩余 v2 页面全量并入 v3（P4-A + P4-B + P4-C 已完成并合入本地 `main`，操作员人工浏览器验收已通过）**：新增顶层 `任务与工作`（`任务监控` / `会话管理` / `项目`），`节点与运维` 扩展为四标签（`节点与网关` / `升级与同步` / `告警与事件` / `指标与存储`），完成 P4-C Hub 节点上下文切换器联动与 17 视图逐项对照（`docs/dev/V3_V2_PARITY_CHECKLIST.md`）。验收期按操作员反馈完成 UX 收尾：全站列表统一分页（默认每页 10 条），任务/会话采用紧凑表格列表，工作流目录与项目改为**选项卡（Tab）切换**（移除选项卡内列表与项目底部分页条），Settings 移除旧 `projects` tab。
 - [x] **Phase 4B — 退役并删除旧版 v2（2026-12-27 操作员明确批准后在分支 `phase4b-retire-v2` 完成，合入本地 `main`）**：提交 `7fdefeb`（`server.ts` `/legacy` 与 `/legacy/` 302 跳 `/`、`/` 缺 Vite 产物返回 503 `Dashboard v3 assets not built. Run npm run build.` 且带严格 CSP、无回退旧 HTML；`KESTRELDOCK_FAVICON_SVG` 迁入 `static-assets.ts`；删除 `dispatcher/web/ui.ts` 与 `dispatcher/web/ui/` 全部 22 个文件；同步解耦 26 个引用旧版 UI/`/legacy` 的测试文件并删除纯旧版字符串测试 `web-ui-modularization.test.ts`）、`a399941`（删除顶栏 `旧版 v2`、Settings `高级编辑 (旧版)` 与 `/legacy#nodes`、Fleet `旧版运维页 ↗` 全部链接；Settings 精简为 `模型池 | 外部 Worker | MCP` 三 tab 并移除 `projects` prop；清理 `legacyLink`/`phasePreviewNote`/`openLegacyWorkbench` i18n 键与 `wbFleet` 改为 `节点与运维`）、`5516392`（新增 v3 零 `dangerouslySetInnerHTML`/`innerHTML` XSS 结构守卫与 `SECURITY_TEST_FILES` 编译文件存在性守卫测试 `unit/dashboard-v3-retire-legacy.test.js` 进安全清单）。15 个集成测试文件用例数迁移前后全部零减少（仅替换内嵌 HTML 断言为 v3/302 断言，完整保留后端 API 断言）。全量回归、安全门禁与 6 工作区实机 Chrome E2E 通过，未 `git push`（待操作员指令）。
 
-- [ ] **Phase 4B — 退役并删除旧版 v2（需人工硬卡点签字后执行）**：删除顶栏与设置/运维页全部 `旧版 ↗` 链接、`/legacy` 回退 HTML、`dispatcher/web/ui.ts` 与 `dispatcher/web/ui/`，`/legacy` 改为 302 跳 `/`，同步清理依赖旧版 HTML/渲染函数的测试与 `module-boundaries` 规则并更新文档。
-
 ---
 
 ## 12. Dependency and delivery order

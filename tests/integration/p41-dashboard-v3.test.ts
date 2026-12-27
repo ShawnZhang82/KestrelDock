@@ -152,6 +152,25 @@ test('P41.1 Dashboard v3 serves Vite+Preact dist/web static bundle with strict C
       await missingDistServer.close();
     }
 
+    // 6c. Explicit dashboardDistDir is honored by the static file server itself (not only the existence check)
+    const customDist = path.join(dir, 'custom-vite-dist');
+    fs.mkdirSync(customDist, { recursive: true });
+    fs.writeFileSync(path.join(customDist, 'index.html'), '<!doctype html><html><body><div id="root"></div><span data-custom-dist-marker="custom-only">custom</span></body></html>');
+    const customDistServer = new KestrelDockWebServer(dispatcher, {
+      host: '127.0.0.1',
+      port: 0,
+      allowRemote: false,
+      dashboardDistDir: customDist,
+    });
+    const customStarted = await customDistServer.start();
+    try {
+      const cr = await fetch(`${customStarted.url}/`);
+      assert.equal(cr.status, 200);
+      assert.ok((await cr.text()).includes('data-custom-dist-marker="custom-only"'), 'GET / must serve index.html from explicit dashboardDistDir');
+    } finally {
+      await customDistServer.close();
+    }
+
     // 6. Symlink escaping webDistDir is strictly blocked (403)
     const fakeDist = path.join(dir, 'fake-dist');
     const outsideSecret = path.join(dir, 'secret.txt');

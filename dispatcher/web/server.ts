@@ -152,7 +152,7 @@ export class KestrelDockWebServer {
         (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/assets/'))
       ) {
         if (resolveWebDistDir(this.dashboardDistDir)) {
-          if (serveDashboardV3Static(res, pathname, '/')) {
+          if (serveDashboardV3Static(res, pathname, '/', this.dashboardDistDir)) {
             return;
           }
         }
