@@ -30,3 +30,167 @@ test('shouldReturnProbeBody passes ok-flagged failure bodies without swallowing 
   assert.equal(shouldReturnProbeBody({ error: { message: 'bad name' } }, 400), false);
   assert.equal(shouldReturnProbeBody(null, 500), false);
 });
+
+test('BACKEND_PRESETS mirrors the seven verified v2 presets', () => {
+  const { BACKEND_PRESETS } = loadPureTsModule('web/src/features/settings/models/backend-form-model.ts');
+  assert.equal(BACKEND_PRESETS.length, 7);
+  const byName = Object.fromEntries(BACKEND_PRESETS.map((p: any) => [p.name, p]));
+  assert.equal(byName.nvidia_nim.base_url, 'https://integrate.api.nvidia.com/v1');
+  assert.equal(byName.groq.api_key_env, 'GROQ_API_KEY');
+  assert.equal(byName.openai.base_url, 'https://api.openai.com/v1');
+  assert.equal(byName.deepseek.api_key_env, 'DEEPSEEK_API_KEY');
+  assert.equal(byName.gemini_cloud.base_url, 'https://generativelanguage.googleapis.com/v1beta/openai');
+  assert.equal(byName.openrouter.api_key_env, 'OPENROUTER_API_KEY');
+  assert.equal(byName.local_openai.base_url, 'http://127.0.0.1:8080/v1');
+  assert.equal(byName.local_openai.is_local, true);
+  assert.equal(byName.local_openai.api_key_env, '');
+  assert.equal(byName.openai.is_local, false);
+  assert.equal(byName.openai.health_check, '/v1/models');
+});
+
+test('backend form never drops keys, env bindings, is_local or models on blank-key save', () => {
+  const { backendToFormState, buildBackendSavePayload } = loadPureTsModule('web/src/features/settings/models/backend-form-model.ts');
+  const existing = {
+    name: 'prod_bk', driver: 'openai_compat', base_url: 'https://api.example.com/v1', health_check: '/v1/models',
+    is_local: true, api_key_env: 'MY_KEY_ENV', api_key_masked: 'abcd****wxyz', has_api_key: true,
+    models: [{ id: 'm1', enabled: true, priority: 50 }],
+    api_keys: [{ id: 'k1', label: 'K1', enabled: true, has_api_key: true, api_key_masked: '1111****2222', api_key_env: null }],
+    key_strategy: 'failover', compat: { send_chat_template_kwargs: true, send_response_format: false },
+    probe: { enabled: true, interval_seconds: 120, skip_if_recently_used_sec: 60, check_tool_calling: false, timeout_ms: 5000 },
+  };
+  const form = backendToFormState(existing as any);
+  assert.equal(form.apiKey, '');
+  assert.equal(form.existingKeyMask, 'abcd****wxyz');
+  assert.equal(form.apiKeys[0].apiKey, '');
+  form.baseUrl = 'https://api.example.com/v2';
+  const body = buildBackendSavePayload(form);
+  assert.equal(body.name, 'prod_bk');
+  assert.equal(body.base_url, 'https://api.example.com/v2');
+  assert.equal(body.is_local, true);
+  assert.equal(body.api_key_env, 'MY_KEY_ENV');
+  assert.equal(body.key_strategy, 'failover');
+  assert.equal('api_key' in body, false);
+  assert.equal('clear_api_key' in body, false);
+  assert.equal('models' in body, false);
+  assert.equal('api_key' in body.api_keys[0], false);
+  assert.equal(body.api_keys[0].id, 'k1');
+  assert.equal(body.compat.send_chat_template_kwargs, true);
+  assert.equal(body.compat.send_response_format, false);
+  assert.equal(body.probe.interval_seconds, 120);
+  assert.equal(body.probe.check_tool_calling, false);
+  const serialized = JSON.stringify(body);
+  assert.equal(serialized.includes('abcd****wxyz'), false);
+  assert.equal(serialized.includes('1111****2222'), false);
+
+  form.apiKey = '  sk-new-secret  ';
+  assert.equal(buildBackendSavePayload(form).api_key, 'sk-new-secret');
+  form.clearApiKey = true;
+  const cleared = buildBackendSavePayload(form);
+  assert.equal(cleared.clear_api_key, true);
+  assert.equal('api_key' in cleared, false);
+  form.apiKeyEnv = '   ';
+  assert.equal(buildBackendSavePayload(form).api_key_env, '');
+
+  const presetForm = backendToFormState(null, { name: 'local_openai', driver: 'openai_compat', base_url: 'http://127.0.0.1:8080/v1', health_check: '/v1/models', api_key_env: '', is_local: true } as any);
+  presetForm.apiKeys.push({ id: 'k_extra', label: '', enabled: false, apiKey: ' pool-secret ', apiKeyEnv: 'POOL_ENV', clearApiKey: false, existingMask: '' });
+  const pb = buildBackendSavePayload(presetForm);
+  assert.equal(pb.api_keys.length, 1);
+  assert.equal(pb.api_keys[0].id, 'k_extra');
+  assert.equal(pb.api_keys[0].label, 'k_extra');
+  assert.equal(pb.api_keys[0].api_key, 'pool-secret');
+  assert.equal(pb.api_keys[0].api_key_env, 'POOL_ENV');
+});
+
+test('validateBackendFormState rejects bad names, missing base_url, bad env names and duplicate key ids', () => {
+  const { validateBackendFormState, backendToFormState, BACKEND_PRESETS } = loadPureTsModule('web/src/features/settings/models/backend-form-model.ts');
+  const ok = backendToFormState(null, BACKEND_PRESETS[2]);
+  assert.equal(validateBackendFormState(ok), null);
+  assert.equal(typeof validateBackendFormState({ ...ok, name: '1bad' }), 'string');
+  assert.equal(typeof validateBackendFormState({ ...ok, name: 'A'.repeat(49) }), 'string');
+  assert.equal(typeof validateBackendFormState({ ...ok, baseUrl: '  ' }), 'string');
+  assert.equal(typeof validateBackendFormState({ ...ok, apiKeyEnv: '1FOO' }), 'string');
+  const dup = { ...ok, apiKeys: [
+    { id: 'dup', label: '', enabled: true, apiKey: '', apiKeyEnv: '', clearApiKey: false, existingMask: '' },
+    { id: 'dup', label: '', enabled: true, apiKey: '', apiKeyEnv: '', clearApiKey: false, existingMask: '' },
+  ] };
+  assert.equal(typeof validateBackendFormState(dup), 'string');
+});
+
+test('capability binding drafts preserve fallbacks/overrides and skip blank slots', () => {
+  const { bindingsToDraftMap, buildBindingsSavePayload, parseFallbacksText, KNOWN_CAPABILITY_SLOTS } = loadPureTsModule('web/src/features/settings/models/backend-form-model.ts');
+  const bindings = {
+    coding_fast: {
+      backend: 'b1', model_id: 'm1', reasoning_mode: 'medium', max_context_tokens: 65536,
+      fallbacks: [{ backend: 'fb1', model_id: 'fm1', reasoning_mode: 'low', thinking_budget: 1024 }],
+    },
+    custom_cap: { backend: 'b2', model_id: 'm2', reasoning_mode: 'high' },
+  };
+  const drafts = bindingsToDraftMap(bindings as any);
+  for (const slot of KNOWN_CAPABILITY_SLOTS) assert.ok(drafts[slot]);
+  assert.ok(drafts.custom_cap);
+  assert.equal(drafts.coding_fast.reasoning_mode, 'medium');
+  assert.equal(drafts.coding_fast.max_context_tokens, 65536);
+  drafts.coding_deep.model_id = '   '; // blank stays skipped
+  const payload = buildBindingsSavePayload(drafts, true);
+  assert.equal(payload.allow_cloud_for_builtin_roles, true);
+  assert.equal('role_policy_overrides' in payload, false);
+  assert.equal('coding_deep' in payload.capability_bindings, false);
+  assert.equal(payload.capability_bindings.coding_fast.model_id, 'm1');
+  assert.equal(payload.capability_bindings.coding_fast.max_context_tokens, 65536);
+  assert.equal(payload.capability_bindings.coding_fast.fallbacks[0].reasoning_mode, 'low');
+  assert.equal(payload.capability_bindings.custom_cap.backend, 'b2');
+
+  drafts.coding_fast.fallbacksText = ' bk2 :: m2 ';
+  const p2 = buildBindingsSavePayload(drafts, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(p2.capability_bindings.coding_fast.fallbacks)), [{ backend: 'bk2', model_id: 'm2' }]);
+  drafts.coding_fast.fallbacksText = '';
+  assert.deepEqual(JSON.parse(JSON.stringify(buildBindingsSavePayload(drafts, false).capability_bindings.coding_fast.fallbacks)), []);
+  assert.equal(p2.allow_cloud_for_builtin_roles, false);
+
+  const parsedFb = parseFallbacksText(' fb1 :: fm1\ninvalid_line\n :: nomodel', bindings.coding_fast.fallbacks as any);
+  assert.equal(parsedFb.length, 1);
+  assert.equal(parsedFb[0].reasoning_mode, 'low');
+});
+
+test('bindModelToCapability merges without dropping other bindings or slot fallbacks', () => {
+  const { bindModelToCapability } = loadPureTsModule('web/src/features/settings/models/backend-form-model.ts');
+  const current = {
+    capA: { backend: 'b1', model_id: 'm1', reasoning_mode: 'low', fallbacks: [{ backend: 'fb', model_id: 'x' }] },
+    capB: { backend: 'b2', model_id: 'oldM', reasoning_mode: 'high', fallbacks: [{ backend: 'fb2', model_id: 'y' }] },
+  };
+  const out = bindModelToCapability(current as any, 'capB', 'b3', 'newM');
+  const cb = out.capability_bindings;
+  assert.equal(cb.capA.model_id, 'm1');
+  assert.equal(cb.capA.fallbacks[0].model_id, 'x');
+  assert.equal(cb.capB.backend, 'b3');
+  assert.equal(cb.capB.model_id, 'newM');
+  assert.equal(cb.capB.reasoning_mode, 'high');
+  assert.equal(cb.capB.fallbacks[0].model_id, 'y');
+  assert.equal(JSON.stringify(cb.capB).includes('oldM'), false);
+});
+
+test('mergeModelRows merges configured, discovered, pool health and extra ids with filter and badges', () => {
+  const { mergeModelRows } = loadPureTsModule('web/src/features/settings/models/backend-form-model.ts');
+  const bk = {
+    name: 'bk1',
+    models: [{ id: 'mOff', enabled: false, supports_tools: true }, { id: 'mCfg', enabled: true, priority: 5 }],
+    health: { ok: true, models: ['mDisc', 'mCfg'] },
+  };
+  const pool = [
+    { backend: 'bk1', model_id: 'mDisc', enabled: true, status: 'healthy', latency_ms: 42, supports_tools: false },
+    { backend: 'other', model_id: 'otherM', enabled: true, status: 'healthy' },
+    { backend: 'bk1', model_id: 'mPool', enabled: true, status: 'untested', latency_ms: null, supports_tools: null },
+  ];
+  const rows = mergeModelRows(bk as any, pool as any, ['mExtra'], '');
+  const ids = rows.map((r: any) => r.id);
+  assert.deepEqual(Array.from(ids), ['mCfg', 'mDisc', 'mExtra', 'mOff', 'mPool']);
+  const byId = Object.fromEntries(rows.map((r: any) => [r.id, r]));
+  assert.equal(byId.mOff.enabled, false);
+  assert.equal(byId.mDisc.status, 'healthy');
+  assert.equal(byId.mDisc.latencyMs, 42);
+  assert.equal(byId.mDisc.supportsTools, false);
+  assert.equal(byId.mOff.supportsTools, true);
+  assert.equal(ids.includes('otherM'), false);
+  const filtered = mergeModelRows(bk as any, pool as any, ['mExtra'], 'EXTRA');
+  assert.deepEqual(Array.from(filtered.map((r: any) => r.id)), ['mExtra']);
+});
