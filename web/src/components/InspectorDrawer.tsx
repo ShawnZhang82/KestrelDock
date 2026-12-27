@@ -35,7 +35,7 @@ interface InspectorDrawerProps {
   onOpenWorkflowRunDetail?: (runId: string) => void;
 }
 
-function ColoredDiff({ text }: { text: string }) {
+export function ColoredDiff({ text }: { text: string }) {
   return (
     <pre class="diff-pre">
       {text.split('\n').map((line, i) => {
