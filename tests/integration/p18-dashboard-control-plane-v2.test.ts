@@ -175,10 +175,16 @@ describe('P18 Web Dashboard Control Plane v2 (Phase 0-3: Modular UI, Agent/Workf
     assert.equal(upserted.agent.id, 'custom_ops_helper');
     assert.equal(upserted.agent.role, 'general/tool_runner');
 
-    const badDeleteBuiltin = await fetch(`${baseUrl}/api/agents/builtin%3Ageneral%2Ftool_runner`, {
+    const protectedGaDelete = await fetch(`${baseUrl}/api/agents/general-assistant`, { method: 'DELETE' });
+    assert.equal(protectedGaDelete.status, 409);
+    const tombstoneBuiltin = await fetch(`${baseUrl}/api/agents/builtin%3Ageneral%2Ftool_runner`, {
       method: 'DELETE',
     });
-    assert.equal(badDeleteBuiltin.status, 400);
+    assert.equal(tombstoneBuiltin.status, 200);
+    const restoreBuiltin = await fetch(`${baseUrl}/api/agents/builtin%3Ageneral%2Ftool_runner/restore-default`, {
+      method: 'POST',
+    });
+    assert.equal(restoreBuiltin.status, 200);
 
     const delCustom = await fetch(`${baseUrl}/api/agents/custom_ops_helper`, { method: 'DELETE' });
     assert.equal(delCustom.status, 200);

@@ -212,3 +212,32 @@ test('resolveSkillsIndependent grants skill tools and runtime helper clears assi
     fs.rmSync(ctx.tmp, { recursive: true, force: true });
   }
 });
+
+test('reload tolerates overlays or local MCP bindings rejected by later pool policy changes without crashing', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-overlay-resilient-'));
+  try {
+    const base = loadConfig({ projectRoot: PROJECT_ROOT });
+    const roles = RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, { userRolesDir: path.join(tmp, 'ur') });
+    const agentPath = path.join(tmp, 'agents.yaml');
+    const overlaysPath = path.join(tmp, 'agent-overlays.yaml');
+    const allowAll = () => {};
+    const r1 = new AgentRegistry(roles, agentPath, { overlaysPath, validateMcpBindings: allowAll });
+    r1.upsertAgentOverlay('builtin:coding/scout', { description: '临时定制', mcp_tools: [{ server: 'ctx7', allow: ['*'] }] });
+    r1.upsertAgent({
+      id: 'local_cloud_mcp',
+      role: 'general/researcher',
+      chat_exposure: 'assistant',
+      data_policy: 'cloud_allowed',
+      mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
+    });
+
+    // Simulate MCP server later changed to allow_egress (pool validator now rejects)
+    const rejectCtx7 = () => { throw new Error('data_policy_violation: ctx7 later marked allow_egress'); };
+    const r2 = new AgentRegistry(roles, agentPath, { overlaysPath, validateMcpBindings: rejectCtx7 });
+    assert.ok(r2.getAgent('builtin:coding/scout'), 'builtin subagent still loads after overlay fallback');
+    assert.equal(r2.getAgent('builtin:coding/scout')?.description !== '临时定制', true, 'bad overlay skipped on reload');
+    assert.ok(r2.getAgent('local_cloud_mcp'), 'local agent survives reload');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

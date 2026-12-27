@@ -433,7 +433,6 @@ export class AgentRegistry {
           independent: true,
           subjectId: `${id}@${version}`,
           roleRegistry: this.roleRegistry,
-          validateMcpBindings: this.runtime.validateMcpBindings,
         });
       }
       if (!catalog.releases[catalog.active_version]) throw new Error(`Agent '${id}' active_version is missing`);
@@ -592,40 +591,59 @@ export class AgentRegistry {
           tombstoned.add(id);
           continue;
         }
-        const definition = ov ? this.mergeOverlayFields(base.definition, ov) : base.definition;
-        resolveEffectiveAgentRuntime({
-          role,
-          agent: definition,
-          chatExposure: 'subagent',
-          independent: Boolean(ov),
-          subjectId: id,
-          roleRegistry: this.roleRegistry,
-          validateMcpBindings: this.runtime.validateMcpBindings,
-        });
+        let definition = base.definition;
+        let applied = false;
+        if (ov) {
+          try {
+            const candidate = this.mergeOverlayFields(base.definition, ov);
+            resolveEffectiveAgentRuntime({
+              role,
+              agent: candidate,
+              chatExposure: 'subagent',
+              independent: true,
+              subjectId: id,
+              roleRegistry: this.roleRegistry,
+              validateMcpBindings: this.runtime.validateMcpBindings,
+            });
+            definition = candidate;
+            applied = true;
+          } catch (err) {
+            console.warn(`Ignoring invalid overlay for '${id}' on reload: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
         next.set(id, this.buildEntry(definition, base.source, {
           activeVersion: '1.0.0',
-          hasLocalOverride: Boolean(ov && Object.keys(ov).length > 0),
+          hasLocalOverride: applied && Boolean(ov && Object.keys(ov).length > 0),
         }));
       }
       const gaBase = this.computeBaseSystemDefinition('general-assistant');
       if (gaBase) {
         const gaOv = overlays['general-assistant'];
-        const gaDef = gaOv ? this.mergeOverlayFields(gaBase.definition, gaOv) : gaBase.definition;
-        const gaRole = this.roleRegistry.get(gaDef.role);
-        if (gaRole) {
-          resolveEffectiveAgentRuntime({
-            role: gaRole,
-            agent: gaDef,
-            chatExposure: 'assistant',
-            independent: true,
-            subjectId: 'general-assistant',
-            roleRegistry: this.roleRegistry,
-            validateMcpBindings: this.runtime.validateMcpBindings,
-          });
+        let gaDef = gaBase.definition;
+        let gaApplied = false;
+        if (gaOv) {
+          try {
+            const candidate = this.mergeOverlayFields(gaBase.definition, gaOv);
+            const gaRole = this.roleRegistry.get(candidate.role);
+            if (!gaRole) throw new Error('general-assistant role missing');
+            resolveEffectiveAgentRuntime({
+              role: gaRole,
+              agent: candidate,
+              chatExposure: 'assistant',
+              independent: true,
+              subjectId: 'general-assistant',
+              roleRegistry: this.roleRegistry,
+              validateMcpBindings: this.runtime.validateMcpBindings,
+            });
+            gaDef = candidate;
+            gaApplied = true;
+          } catch (err) {
+            console.warn(`Ignoring invalid general-assistant overlay on reload: ${err instanceof Error ? err.message : String(err)}`);
+          }
         }
         next.set(gaDef.id, this.buildEntry(gaDef, 'builtin_role', {
           activeVersion: '1.0.0',
-          hasLocalOverride: Boolean(gaOv && Object.keys(gaOv).length > 0),
+          hasLocalOverride: gaApplied,
         }));
       }
       for (const [id, catalog] of this.readLocalCatalogs()) {
