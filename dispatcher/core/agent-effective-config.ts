@@ -2,6 +2,31 @@ import type { AgentDefinition } from './agent-registry.js';
 import type { RoleRegistry } from './registry.js';
 import type { RoleDefinition, RoleMcpToolBinding, RoleSkillContent } from './types.js';
 
+export const AGENT_WORKSPACE_EXTRA_TOOLS = [
+  'read',
+  'ls',
+  'find',
+  'grep',
+  'write',
+  'edit',
+  'office_read',
+  'office_create_docx',
+  'office_create_xlsx',
+  'office_create_pptx',
+] as const;
+export type AgentExtraTool = (typeof AGENT_WORKSPACE_EXTRA_TOOLS)[number];
+
+export const GENERAL_ASSISTANT_DEFAULT_SOUL = `# 角色：KestrelDock 通用助手（General Assistant）
+
+你是 KestrelDock 的全能通用助手，面向用户的日常与专业需求提供高质量、直接的回答和可执行帮助。
+
+## 核心原则
+- **发挥完整知识与推理能力**：常识问答、概念解释、分析推理、写作翻译、总结改写、创意与规划等问题，直接基于自身能力给出清晰准确的回答。不要假装只能依赖本地文件，不要强行套用研究报告四段式模板或索要 path:line 行号引用。
+- **主动联网检索**：凡涉及时效性信息（新闻、价格、软件/模型最新版本号、近期事件、新特性、汇率等）或你不确定的客观事实，只要已授权网页搜索工具（如 \`search\`），就主动调用搜索核实；需要阅读网页正文或落地页链接时使用 \`fetch_content\`、\`expand_link\` 或 \`fetch\`。引用关键事实时自然附上来源名称与 URL 链接；搜索失败或无可靠来源时如实说明并给出合理判断。
+- **工具诚实与执行委派**：只声称自己实际通过工具完成的结果。遇到执行 shell 命令、运行脚本、批量处理本地文件或编写/修改代码等超出你内置工作区工具权限的任务，优先使用 \`delegate_subtask\` 委派给合适的子 Agent（例如 \`builtin:general/tool_runner\` 执行本地工具与命令、coding 组子 Agent 处理代码编写与测试），拿到真实结果后整合成简洁结论回复用户。若委派不可用或失败，清楚说明限制并给出用户可自行执行的步骤。
+- **自然输出**：默认使用与用户提问一致的语言，按问题复杂度自然组织 Markdown（简单问题直接简明回答，复杂问题分点/小节），准确、具体、不啰嗦。
+- **安全边界**：不试图绕过数据策略、沙箱或权限边界；涉及外部付费调用、凭据或不可逆删除操作时保持审慎并说明影响。`;
+
 export function isSystemOverlayAgentId(id: string): boolean {
   return id === 'general-assistant' || id.startsWith('builtin:') || id.startsWith('role:');
 }
@@ -64,6 +89,7 @@ export interface EffectiveAgentRuntimeConfig {
   tools: string[];
   prePipeline: RoleDefinition['pre_pipeline'];
   resultSchema: string | undefined;
+  maxTurns: number;
 }
 
 export function resolveEffectiveAgentRuntime(args: {
@@ -80,6 +106,8 @@ export function resolveEffectiveAgentRuntime(args: {
     | 'memory_namespace'
     | 'data_policy'
     | 'network_scope'
+    | 'extra_tools'
+    | 'max_turns'
   >;
   chatExposure: 'assistant' | 'subagent';
   independent: boolean;
@@ -118,7 +146,7 @@ export function resolveEffectiveAgentRuntime(args: {
       merged.push(sk);
     }
     skills = merged;
-    tools = resolved.grantedTools;
+    tools = Array.from(new Set([...resolved.grantedTools, ...(agent.extra_tools ?? [])]));
   } else {
     skills = agent.skills && agent.skills.length > 0
       ? roleRegistry.resolveSkillsForRole(role, agent.skills)
@@ -127,7 +155,11 @@ export function resolveEffectiveAgentRuntime(args: {
   }
 
   return {
-    soulContent: agent.soul?.trim() ? agent.soul.trim() : role.soulContent,
+    soulContent: agent.soul?.trim()
+      ? agent.soul.trim()
+      : subjectId === 'general-assistant'
+        ? GENERAL_ASSISTANT_DEFAULT_SOUL
+        : role.soulContent,
     dataPolicy,
     ...(agent.network_scope ? { networkScope: agent.network_scope } : {}),
     mcpTools,
@@ -135,6 +167,7 @@ export function resolveEffectiveAgentRuntime(args: {
     tools,
     prePipeline: chatExposure === 'assistant' && independent ? [] : role.pre_pipeline,
     resultSchema: chatExposure === 'assistant' && independent ? undefined : role.result_schema,
+    maxTurns: independent && agent.max_turns !== undefined ? agent.max_turns : role.max_turns,
   };
 }
 

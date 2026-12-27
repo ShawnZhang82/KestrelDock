@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { AgentRegistry, AgentDefinitionSchema } from '../../dispatcher/core/agent-registry.js';
+import * as effectiveConfig from '../../dispatcher/core/agent-effective-config.js';
+import { resolveEffectiveAgentRuntime } from '../../dispatcher/core/agent-effective-config.js';
+import { loadConfig } from '../../dispatcher/core/config.js';
+import { RoleRegistry } from '../../dispatcher/core/registry.js';
+import { MCP_SERVER_PRESETS, McpServerConfigSchema } from '../../dispatcher/core/mcp-client-pool.js';
+import type { RoleMcpToolBinding } from '../../dispatcher/core/types.js';
+
+const PROJECT_ROOT = process.cwd();
+
+function setupRegistry() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-ga-enh-'));
+  const base = loadConfig({ projectRoot: PROJECT_ROOT });
+  const roles = RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, { userRolesDir: path.join(tmp, 'user-roles') });
+  const agentPath = path.join(tmp, 'agents.yaml');
+  const overlaysPath = path.join(tmp, 'agent-overlays.yaml');
+  const validateMcpBindings = (_id: string, dataPolicy: 'local_only' | 'cloud_allowed', bindings: RoleMcpToolBinding[]) => {
+    for (const b of bindings) {
+      if (b.server.includes('egress') && dataPolicy === 'local_only') throw new Error('egress blocked for local_only');
+    }
+  };
+  const registry = new AgentRegistry(roles, agentPath, { overlaysPath, validateMcpBindings });
+  return { tmp, roles, registry };
+}
+
+test('AgentDefinitionSchema accepts optional model/extra_tools/max_turns fields with bounds and stays strict', () => {
+  const base = {
+    id: 'custom_ga', version: '1.0.0', owner: 'local', role: 'general/researcher',
+  };
+  const parsed = AgentDefinitionSchema.parse({
+    ...base,
+    model_backend: 'local_primary',
+    model_id: 'test-model',
+    extra_tools: ['office_create_docx', 'read'],
+    max_turns: 24,
+  });
+  assert.equal((parsed as any).model_backend, 'local_primary');
+  assert.equal((parsed as any).model_id, 'test-model');
+  assert.deepEqual((parsed as any).extra_tools, ['office_create_docx', 'read']);
+  assert.equal((parsed as any).max_turns, 24);
+
+  // Omitting them still parses (old stored catalogs unchanged)
+  const plain = AgentDefinitionSchema.parse(base);
+  assert.equal((plain as any).model_backend, undefined);
+  assert.equal((plain as any).max_turns, undefined);
+
+  assert.throws(() => AgentDefinitionSchema.parse({ ...base, max_turns: 0 }));
+  assert.throws(() => AgentDefinitionSchema.parse({ ...base, max_turns: 41 }));
+  assert.throws(() => AgentDefinitionSchema.parse({ ...base, max_turns: 1.5 }));
+  assert.throws(() => AgentDefinitionSchema.parse({ ...base, extra_tools: ['shell_exec'] }));
+  assert.throws(() => AgentDefinitionSchema.parse({ ...base, unknown_field: 1 }));
+});
+
+test('general-assistant runtime default Soul is general-purpose and overrides apply only when independent', () => {
+  const { tmp, roles } = setupRegistry();
+  try {
+    const role = roles.get('general/researcher');
+    assert.ok(role);
+    const gaDefault = resolveEffectiveAgentRuntime({
+      role: role!, agent: {}, chatExposure: 'assistant', independent: true, subjectId: 'general-assistant', roleRegistry: roles,
+    });
+    const defaultSoul = (effectiveConfig as Record<string, unknown>)['GENERAL_ASSISTANT_DEFAULT_SOUL'] as string | undefined;
+    assert.ok(typeof defaultSoul === 'string' && defaultSoul.length > 80, 'GENERAL_ASSISTANT_DEFAULT_SOUL must be exported non-trivial string');
+    assert.equal(gaDefault.soulContent, defaultSoul);
+    assert.notEqual(gaDefault.soulContent, role!.soulContent);
+    assert.ok(!gaDefault.soulContent.includes('Strict Grounding'), 'GA default Soul must not carry researcher strict local-only grounding rule');
+
+    const withOverrides = resolveEffectiveAgentRuntime({
+      role: role!,
+      agent: { soul: '自定义人格', extra_tools: ['office_create_docx', 'read'], max_turns: 30 } as never,
+      chatExposure: 'assistant', independent: true, subjectId: 'general-assistant', roleRegistry: roles,
+    });
+    assert.equal(withOverrides.soulContent, '自定义人格');
+    assert.ok(withOverrides.tools.includes('office_create_docx'));
+    assert.equal(withOverrides.tools.filter((t) => t === 'read').length, 1);
+    assert.equal((withOverrides as any)['maxTurns'], 30);
+
+    const nonIndependent = resolveEffectiveAgentRuntime({
+      role: role!,
+      agent: { extra_tools: ['office_create_docx'], max_turns: 30 } as never,
+      chatExposure: 'subagent', independent: false, subjectId: 'builtin:general/researcher', roleRegistry: roles,
+    });
+    assert.deepEqual(nonIndependent.tools, [...role!.tools]);
+    assert.equal((nonIndependent as any)['maxTurns'], role!.max_turns);
+
+    const otherAgentDefault = resolveEffectiveAgentRuntime({
+      role: role!, agent: {}, chatExposure: 'assistant', independent: true, subjectId: 'custom_assistant', roleRegistry: roles,
+    });
+    assert.equal(otherAgentDefault.soulContent, role!.soulContent);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('general-assistant base defaults and overlay roundtrip for model pair, extra_tools and max_turns', () => {
+  const { tmp, registry } = setupRegistry();
+  try {
+    const ga = registry.getAgent('general-assistant');
+    assert.equal((ga as any)?.max_turns, 20);
+    assert.ok(((ga as any)?.extra_tools ?? []).includes('office_create_docx'));
+
+    assert.throws(() => registry.upsertAgentOverlay('general-assistant', { model_id: 'only-model' }), /model_backend.*model_id|both/i);
+    assert.throws(() => registry.upsertAgentOverlay('general-assistant', { model_backend: 'bk_only' }), /model_backend.*model_id|both/i);
+
+    registry.upsertAgentOverlay('general-assistant', {
+      model_backend: 'local_primary', model_id: 'model-b', max_turns: 28, extra_tools: ['office_read'],
+    });
+    const updated = registry.getAgent('general-assistant');
+    assert.equal((updated as any)?.model_backend, 'local_primary');
+    assert.equal((updated as any)?.model_id, 'model-b');
+    assert.equal((updated as any)?.max_turns, 28);
+    assert.deepEqual((updated as any)?.extra_tools, ['office_read']);
+
+    assert.throws(() => registry.upsertAgentOverlay('general-assistant', { model_backend: null }), /model_backend.*model_id|both/i);
+    assert.throws(() => registry.upsertAgentOverlay('general-assistant', { model_id: null }), /model_backend.*model_id|both/i);
+
+    registry.upsertAgentOverlay('general-assistant', { model_backend: null, model_id: null, max_turns: null });
+    const cleared = registry.getAgent('general-assistant');
+    assert.equal((cleared as any)?.model_backend, undefined);
+    assert.equal((cleared as any)?.model_id, undefined);
+    assert.equal((cleared as any)?.max_turns, 20);
+
+    registry.upsertAgentOverlay('general-assistant', { soul: '临时人格' });
+    registry.upsertAgentOverlay('general-assistant', { soul: null });
+    assert.equal(registry.getEffectiveAgentDefinition('general-assistant')?.definition.soul, undefined);
+
+    registry.resetAgentOverride('general-assistant');
+    const reset = registry.getAgent('general-assistant');
+    assert.equal(reset?.soul, undefined);
+    assert.equal((reset as any)?.max_turns, 20);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('MCP_SERVER_PRESETS includes three egress web search presets with valid configs and generous timeout', () => {
+  const byId = new Map(MCP_SERVER_PRESETS.map((p) => [p.id, p]));
+  for (const id of ['duckduckgo', 'tavily_search', 'brave_search']) {
+    const p = byId.get(id);
+    assert.ok(p, `Missing MCP preset ${id}`);
+    McpServerConfigSchema.parse(p!.config);
+    assert.equal(p!.config.network_policy, 'allow_egress', `${id} must be allow_egress`);
+    assert.equal(p!.config.tool_timeout_seconds, 120, `${id} timeout must be 120s for cold npx/uvx startup`);
+  }
+  const ddg = byId.get('duckduckgo')!;
+  assert.equal(ddg.config.command, 'uvx');
+  assert.deepEqual(ddg.config.args, ['duckduckgo-mcp-server']);
+  assert.ok((byId.get('tavily_search')!.envHints ?? []).some((h) => h.includes('TAVILY_API_KEY')));
+  assert.ok((byId.get('brave_search')!.envHints ?? []).some((h) => h.includes('BRAVE_API_KEY')));
+});

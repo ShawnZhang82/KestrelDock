@@ -5,7 +5,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { RoleRegistry } from './registry.js';
 import type { RoleMcpToolBinding } from './types.js';
-import { isSystemOverlayAgentId, resolveEffectiveAgentRuntime } from './agent-effective-config.js';
+import { AGENT_WORKSPACE_EXTRA_TOOLS, isSystemOverlayAgentId, resolveEffectiveAgentRuntime } from './agent-effective-config.js';
 export { isSystemOverlayAgentId } from './agent-effective-config.js';
 
 const AGENT_ID_RE = /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/;
@@ -93,6 +93,16 @@ const AGENT_MEMORY_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,95}$/;
 const AGENT_SKILL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}\/[a-z0-9][a-z0-9_-]{0,47}$/;
 const AGENT_ALLOWED_WORKFLOW_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
+const AgentExtraToolSchema = z.enum(AGENT_WORKSPACE_EXTRA_TOOLS);
+
+function assertModelOverridePair(obj: { model_backend?: string | null; model_id?: string | null }): void {
+  const hasBackend = Boolean(obj.model_backend && obj.model_backend.trim());
+  const hasModel = Boolean(obj.model_id && obj.model_id.trim());
+  if (hasBackend !== hasModel) {
+    throw new Error('model_backend and model_id must be set together (provide both or omit both)');
+  }
+}
+
 export const AgentDefinitionSchema = z.object({
   id: z.string().regex(AGENT_ID_RE),
   version: z.string().regex(SEMVER_RE),
@@ -126,6 +136,10 @@ export const AgentDefinitionSchema = z.object({
   delegation_enabled: z.boolean().optional(),
   allowed_subagents: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   data_policy: z.enum(['local_only', 'cloud_allowed']).optional(),
+  model_backend: z.string().trim().min(1).max(128).optional(),
+  model_id: z.string().trim().min(1).max(256).optional(),
+  extra_tools: z.array(AgentExtraToolSchema).max(10).optional(),
+  max_turns: z.number().int().min(1).max(40).optional(),
 }).strict();
 
 const AgentOverlayEntrySchema = z.object({
@@ -146,6 +160,10 @@ const AgentOverlayEntrySchema = z.object({
   delegation_enabled: z.boolean().optional(),
   allowed_subagents: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   data_policy: z.enum(['local_only', 'cloud_allowed']).optional(),
+  model_backend: z.string().trim().min(1).max(128).optional(),
+  model_id: z.string().trim().min(1).max(256).optional(),
+  extra_tools: z.array(AgentExtraToolSchema).max(10).optional(),
+  max_turns: z.number().int().min(1).max(40).optional(),
 }).strict();
 
 type StoredAgentOverlay = z.infer<typeof AgentOverlayEntrySchema>;
@@ -168,6 +186,10 @@ const AgentOverlayPatchSchema = z.object({
   delegation_enabled: z.boolean().nullable().optional(),
   allowed_subagents: z.array(z.string().trim().min(1).max(128)).max(64).nullable().optional(),
   data_policy: z.enum(['local_only', 'cloud_allowed']).nullable().optional(),
+  model_backend: z.string().trim().min(1).max(128).nullable().optional(),
+  model_id: z.string().trim().min(1).max(256).nullable().optional(),
+  extra_tools: z.array(AgentExtraToolSchema).max(10).nullable().optional(),
+  max_turns: z.number().int().min(1).max(40).nullable().optional(),
 }).strict();
 
 const AgentOverlayFileSchema = z.object({
@@ -549,6 +571,8 @@ export class AgentRegistry {
           description: '通用助手（日常对话）',
           chat_exposure: 'assistant',
           compatibility: {},
+          max_turns: 20,
+          extra_tools: ['office_read', 'office_create_docx', 'office_create_xlsx', 'office_create_pptx'],
         }),
       };
     }
@@ -581,6 +605,7 @@ export class AgentRegistry {
     merged['id'] = base.id;
     merged['role'] = base.role;
     merged['chat_exposure'] = base.chat_exposure ?? 'subagent';
+    assertModelOverridePair(merged as { model_backend?: string | null; model_id?: string | null });
     return AgentDefinitionSchema.parse(merged);
   }
 
@@ -797,6 +822,7 @@ export class AgentRegistry {
 
   public registerAgent(input: unknown): AgentRegistryEntry {
     const definition = AgentDefinitionSchema.parse(input);
+    assertModelOverridePair(definition);
     if (definition.id.startsWith('builtin:') || definition.id.startsWith('role:')) {
       throw new Error(`Agent ID '${definition.id}' uses a reserved namespace`);
     }
@@ -979,6 +1005,10 @@ export class AgentRegistry {
     delegation_enabled?: boolean | null;
     allowed_subagents?: string[] | null;
     data_policy?: 'local_only' | 'cloud_allowed' | null;
+    model_backend?: string | null;
+    model_id?: string | null;
+    extra_tools?: string[] | null;
+    max_turns?: number | null;
   }): AgentRegistryEntry {
     if (isSystemOverlayAgentId(input.id)) {
       const patch: Record<string, unknown> = {};
@@ -986,6 +1016,7 @@ export class AgentRegistry {
         'enabled', 'description', 'preferred_worker', 'network_scope', 'mcp_tools', 'skills',
         'persona_overlay', 'memory_namespace', 'allowed_workflows', 'reasoning_style',
         'model_tier', 'focus_bias', 'soul', 'delegation_enabled', 'allowed_subagents', 'data_policy',
+        'model_backend', 'model_id', 'extra_tools', 'max_turns',
       ] as const) {
         if (input[key] !== undefined) patch[key] = input[key];
       }
@@ -1060,6 +1091,18 @@ export class AgentRegistry {
         : activeExisting?.allowed_subagents;
     const dataPolicy =
       input.data_policy !== undefined ? input.data_policy ?? undefined : activeExisting?.data_policy;
+    const modelBackend =
+      input.model_backend !== undefined ? input.model_backend ?? undefined : activeExisting?.model_backend;
+    const modelId =
+      input.model_id !== undefined ? input.model_id ?? undefined : activeExisting?.model_id;
+    const extraTools =
+      input.extra_tools !== undefined
+        ? input.extra_tools
+          ? Array.from(new Set(input.extra_tools.map((t) => t.trim()).filter(Boolean)))
+          : undefined
+        : activeExisting?.extra_tools;
+    const maxTurns =
+      input.max_turns !== undefined ? input.max_turns ?? undefined : activeExisting?.max_turns;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -1083,7 +1126,12 @@ export class AgentRegistry {
       ...(delegationEnabled !== undefined ? { delegation_enabled: delegationEnabled } : {}),
       ...(allowedSubagents !== undefined ? { allowed_subagents: allowedSubagents } : {}),
       ...(dataPolicy ? { data_policy: dataPolicy } : {}),
+      ...(modelBackend !== undefined ? { model_backend: modelBackend } : {}),
+      ...(modelId !== undefined ? { model_id: modelId } : {}),
+      ...(extraTools !== undefined ? { extra_tools: extraTools } : {}),
+      ...(maxTurns !== undefined ? { max_turns: maxTurns } : {}),
     });
+    assertModelOverridePair(definition);
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {
       throw new Error(`Agent '${definition.id}' references unknown canonical role '${definition.role}'`);
