@@ -995,6 +995,130 @@ export class WorkflowPlatformCoordinator {
     return rec;
   }
 
+  private findSubworkflowReferences(
+    targetWorkflowId: string,
+    targetVersion?: string,
+    tenantId?: string,
+  ): string[] {
+    const refs: string[] = [];
+    for (const v of this.deps.stateStore.listAllWorkflowCatalogVersions(tenantId)) {
+      if (v.state === 'archived') continue;
+      if (v.workflowId === targetWorkflowId && (targetVersion === undefined || v.version === targetVersion)) continue;
+      const nodes = v.definition.nodes ?? [];
+      for (const n of nodes) {
+        if (
+          n.kind === 'subworkflow' &&
+          n.subworkflowId === targetWorkflowId &&
+          (targetVersion === undefined || !n.subworkflowVersion || n.subworkflowVersion === targetVersion)
+        ) {
+          refs.push(`${v.workflowId}@${v.version}`);
+          break;
+        }
+      }
+    }
+    return Array.from(new Set(refs));
+  }
+
+  public deleteWorkflowVersion(
+    workflowId: string,
+    version: string,
+    options: { tenantId?: string; actor?: string } = {},
+  ): { deleted: boolean; workflowId: string; version: string } {
+    const rec = this.getWorkflowVersion(workflowId, version, options.tenantId);
+    if (!rec) {
+      throw new PolicyViolationError('workflow_version_not_found', `Workflow '${workflowId}@${version}' not found.`);
+    }
+    if (rec.active) {
+      throw new PolicyViolationError(
+        'workflow_version_active',
+        `Cannot delete active workflow version '${workflowId}@${version}'. Roll back or change active version first, or delete the whole workflow.`,
+      );
+    }
+    const nonTerminal = new Set(['queued', 'running', 'awaiting_approval', 'partial']);
+    const activeRuns = this.deps.stateStore
+      .listWorkflowRuns({ workflowId, limit: 500 })
+      .filter(
+        (r) =>
+          (options.tenantId === undefined || r.tenantId === options.tenantId) &&
+          nonTerminal.has(r.status) &&
+          r.pinnedVersion === version,
+      );
+    if (activeRuns.length > 0) {
+      const runIds = activeRuns.map((r) => r.runId);
+      throw Object.assign(
+        new PolicyViolationError('workflow_version_in_use_by_run', `Workflow version '${workflowId}@${version}' is pinned by non-terminal runs: ${runIds.join(', ')}`),
+        { runIds },
+      );
+    }
+    const references = this.findSubworkflowReferences(workflowId, version, options.tenantId);
+    if (references.length > 0) {
+      throw Object.assign(
+        new PolicyViolationError('workflow_version_in_use_by_workflow', `Workflow version '${workflowId}@${version}' is referenced as a subworkflow by: ${references.join(', ')}`),
+        { references },
+      );
+    }
+    const res = this.deps.stateStore.deleteWorkflowCatalogVersion(workflowId, version, options.tenantId);
+    if (!res.deleted) {
+      throw new PolicyViolationError(
+        res.reason === 'active' ? 'workflow_version_active' : 'workflow_version_not_found',
+        `Could not delete workflow version '${workflowId}@${version}' (${res.reason ?? 'unknown'}).`,
+      );
+    }
+    this.deps.stateStore.appendWorkflowCatalogEvent({
+      workflowId,
+      version,
+      action: 'version_deleted',
+      fromState: rec.state,
+      toState: 'archived',
+      actor: options.actor ?? 'local',
+      reason: 'hard_delete',
+      recordedAt: new Date().toISOString(),
+    });
+    return { deleted: true, workflowId, version };
+  }
+
+  public deleteWorkflow(
+    workflowId: string,
+    options: { tenantId?: string; actor?: string } = {},
+  ): { deleted: boolean; workflowId: string; removedVersions: number } {
+    const versions = this.listWorkflowVersions(workflowId, options.tenantId);
+    if (versions.length === 0) {
+      throw new PolicyViolationError('workflow_not_found', `Workflow '${workflowId}' not found.`);
+    }
+    const nonTerminal = new Set(['queued', 'running', 'awaiting_approval', 'partial']);
+    const activeRuns = this.deps.stateStore
+      .listWorkflowRuns({ workflowId, limit: 500 })
+      .filter((r) => (options.tenantId === undefined || r.tenantId === options.tenantId) && nonTerminal.has(r.status));
+    if (activeRuns.length > 0) {
+      const runIds = activeRuns.map((r) => r.runId);
+      throw Object.assign(
+        new PolicyViolationError('workflow_runs_active', `Workflow '${workflowId}' has non-terminal runs (${runIds.join(', ')}). Cancel them first.`),
+        { runIds },
+      );
+    }
+    const references = this.findSubworkflowReferences(workflowId, undefined, options.tenantId);
+    if (references.length > 0) {
+      throw Object.assign(
+        new PolicyViolationError('workflow_referenced_by_subworkflow', `Workflow '${workflowId}' is referenced as a subworkflow by: ${references.join(', ')}`),
+        { references },
+      );
+    }
+    const res = this.deps.stateStore.deleteAllWorkflowCatalogVersions(workflowId, options.tenantId);
+    for (const removed of res.removed) {
+      this.deps.stateStore.appendWorkflowCatalogEvent({
+        workflowId,
+        version: removed.version,
+        action: 'version_deleted',
+        fromState: removed.state,
+        toState: 'archived',
+        actor: options.actor ?? 'local',
+        reason: 'hard_delete',
+        recordedAt: new Date().toISOString(),
+      });
+    }
+    return { deleted: true, workflowId, removedVersions: res.removedVersions };
+  }
+
   public getWorkflowCatalogEvents(
     workflowId: string,
     limit = 100,

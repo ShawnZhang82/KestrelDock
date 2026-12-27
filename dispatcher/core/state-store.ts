@@ -527,6 +527,12 @@ export class StateStore {
   public listAllWorkflowCatalogVersions(...args: Parameters<WorkflowRepository['listAllWorkflowCatalogVersions']>): ReturnType<WorkflowRepository['listAllWorkflowCatalogVersions']> {
     return this.workflowRepo.listAllWorkflowCatalogVersions(...args);
   }
+  public deleteWorkflowCatalogVersion(...args: Parameters<WorkflowRepository['deleteWorkflowCatalogVersion']>): ReturnType<WorkflowRepository['deleteWorkflowCatalogVersion']> {
+    return this.workflowRepo.deleteWorkflowCatalogVersion(...args);
+  }
+  public deleteAllWorkflowCatalogVersions(...args: Parameters<WorkflowRepository['deleteAllWorkflowCatalogVersions']>): ReturnType<WorkflowRepository['deleteAllWorkflowCatalogVersions']> {
+    return this.workflowRepo.deleteAllWorkflowCatalogVersions(...args);
+  }
   public appendWorkflowCatalogEvent(...args: Parameters<WorkflowRepository['appendWorkflowCatalogEvent']>): ReturnType<WorkflowRepository['appendWorkflowCatalogEvent']> {
     return this.workflowRepo.appendWorkflowCatalogEvent(...args);
   }

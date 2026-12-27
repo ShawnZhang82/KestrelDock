@@ -437,6 +437,33 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
     return true;
   }
 
+  const wfCatalogDeleteMatch = pathname.match(/^\/api\/workflows\/([^/]+)$/);
+  if (method === 'DELETE' && wfCatalogDeleteMatch?.[1]) {
+    const workflowId = safeDecodePathSegment(wfCatalogDeleteMatch[1]);
+    const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+    const actor = apiPrincipal?.clientId ?? 'web_api';
+    try {
+      const out = dispatcher.deleteWorkflow(workflowId, {
+        ...(tenantId !== undefined ? { tenantId } : {}),
+        actor,
+      });
+      sendJson(res, 200, out);
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code ?? 'workflow_delete_failed';
+      const statusCode = code === 'workflow_not_found' ? 404 : (code === 'workflow_runs_active' || code === 'workflow_referenced_by_subworkflow') ? 409 : 400;
+      const extra = err as { runIds?: string[]; references?: string[] } | null;
+      sendJson(res, statusCode, {
+        error: {
+          code,
+          message: err instanceof Error ? err.message : String(err),
+          ...(Array.isArray(extra?.runIds) ? { runIds: extra.runIds } : {}),
+          ...(Array.isArray(extra?.references) ? { references: extra.references } : {}),
+        },
+      });
+    }
+    return true;
+  }
+
   const wfDraftsMatch = pathname.match(/^\/api\/workflows\/([^/]+)\/drafts$/);
   if (method === 'POST' && wfDraftsMatch?.[1]) {
     const body = await readJsonBody(req);
@@ -589,6 +616,30 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
       const rec = dispatcher.getWorkflowVersion(workflowId, version, tenantId);
       if (!rec) sendJson(res, 404, { error: { code: 'workflow_not_found', message: 'Workflow version not found' } });
       else sendJson(res, 200, { version: rec });
+      return true;
+    }
+    if (method === 'DELETE') {
+      try {
+        const out = dispatcher.deleteWorkflowVersion(workflowId, version, {
+          ...(tenantId !== undefined ? { tenantId } : {}),
+          actor: apiPrincipal?.clientId ?? 'web_api',
+        });
+        sendJson(res, 200, out);
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code ?? 'workflow_version_delete_failed';
+        const statusCode =
+          code === 'workflow_version_not_found' ? 404 :
+          (code === 'workflow_version_active' || code === 'workflow_version_in_use_by_run' || code === 'workflow_version_in_use_by_workflow') ? 409 : 400;
+        const extra = err as { runIds?: string[]; references?: string[] } | null;
+        sendJson(res, statusCode, {
+          error: {
+            code,
+            message: err instanceof Error ? err.message : String(err),
+            ...(Array.isArray(extra?.runIds) ? { runIds: extra.runIds } : {}),
+            ...(Array.isArray(extra?.references) ? { references: extra.references } : {}),
+          },
+        });
+      }
       return true;
     }
     if (method === 'PUT') {

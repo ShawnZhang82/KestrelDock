@@ -145,6 +145,47 @@ export class WorkflowRepository {
     return rows.map((r) => this.mapWorkflowCatalogRow(r));
   }
 
+  public deleteWorkflowCatalogVersion(
+    workflowId: string,
+    version: string,
+    tenantId?: string,
+  ): { deleted: boolean; record: PersistedWorkflowVersionRecord | null; reason?: 'not_found' | 'active' } {
+    const rec = this.getWorkflowCatalogVersion(workflowId, version);
+    if (!rec || (tenantId !== undefined && rec.tenantId !== tenantId)) {
+      return { deleted: false, record: null, reason: 'not_found' };
+    }
+    if (rec.active) {
+      return { deleted: false, record: rec, reason: 'active' };
+    }
+    const res = this.db
+      .prepare('DELETE FROM workflow_catalog_versions WHERE workflow_id = ? AND version = ? AND active = 0')
+      .run(workflowId, version);
+    if (Number(res.changes) === 0) {
+      return { deleted: false, record: rec, reason: 'active' };
+    }
+    return { deleted: true, record: rec };
+  }
+
+  public deleteAllWorkflowCatalogVersions(
+    workflowId: string,
+    tenantId?: string,
+  ): { deleted: boolean; removedVersions: number; removed: PersistedWorkflowVersionRecord[] } {
+    const rows = this.listWorkflowCatalogVersions(workflowId, tenantId);
+    if (rows.length === 0) {
+      return { deleted: false, removedVersions: 0, removed: [] };
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const stmt = this.db.prepare('DELETE FROM workflow_catalog_versions WHERE workflow_id = ? AND version = ?');
+      for (const r of rows) stmt.run(workflowId, r.version);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+    return { deleted: true, removedVersions: rows.length, removed: rows };
+  }
+
   public appendWorkflowCatalogEvent(event: Omit<WorkflowCatalogAuditEventRecord, 'id'>): number {
     const res = this.db
       .prepare(

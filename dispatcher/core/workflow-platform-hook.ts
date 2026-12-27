@@ -337,7 +337,8 @@ export interface WorkflowCatalogAuditEventRecord {
     | 'archived'
     | 'rolled_back'
     | 'tools_synced'
-    | 'tool_pulled';
+    | 'tool_pulled'
+    | 'version_deleted';
   fromState: WorkflowLifecycleStateRecord | null;
   toState: WorkflowLifecycleStateRecord;
   actor: string;

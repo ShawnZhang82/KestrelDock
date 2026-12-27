@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 export const SECURITY_TEST_FILES = Object.freeze([
   'role-policy/policy.test.js',
   'integration/agent-workflow-store.test.js',
+  'integration/workflow-hard-delete.test.js',
   'integration/agent-quality-store.test.js',
   'integration/agent-registry-audit.test.js',
   'integration/dispatcher.test.js',
