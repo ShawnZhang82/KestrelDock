@@ -38,7 +38,7 @@ const BackendConfigSchema = z.object({
   api_key: z.string().default('local'),
   api_key_env: z.string().optional(),
   is_local: z.boolean().default(true),
-  capabilities: BackendCapabilitiesSchema.default({}),
+  capabilities: BackendCapabilitiesSchema.prefault({}),
 });
 
 const AdapterSpecSchema = z
@@ -79,42 +79,42 @@ const LifecycleSchema = z.object({
     max_file_mb: z.number().min(0.1).max(1024).default(5),
     rotate_count: z.number().int().min(0).max(32).default(3),
     retention_days: z.number().int().min(1).max(3650).default(7),
-  }).default({}),
+  }).prefault({}),
   events: z.object({
     max_file_mb: z.number().min(0.1).max(1024).default(5),
     rotate_count: z.number().int().min(0).max(32).default(3),
     retention_days: z.number().int().min(1).max(3650).default(30),
     compress: z.boolean().default(true),
-  }).default({}),
+  }).prefault({}),
   metrics: z.object({
     retention_days: z.number().int().min(1).max(3650).default(30),
     max_samples: z.number().int().min(100).max(1_000_000).default(100_000),
     gauge_sample_interval_seconds: z.number().int().min(1).max(3600).default(60),
-  }).default({}),
+  }).prefault({}),
   conversations: z.object({
     retention_days: z.number().int().min(1).max(3650).default(90),
-  }).default({}),
+  }).prefault({}),
   task_records: z.object({
     retention_days: z.number().int().min(1).max(3650).default(180),
-  }).default({}),
+  }).prefault({}),
   task_artifacts: z.object({
     retention_days: z.number().int().min(1).max(3650).default(30),
-  }).default({}),
+  }).prefault({}),
   outputs: z.object({
     retention_days: z.number().int().min(1).max(3650).default(30),
-  }).default({}),
+  }).prefault({}),
   protection: z.object({
     running: z.boolean().default(true),
     pending_approval: z.boolean().default(true),
     pinned_artifacts: z.boolean().default(true),
     active_projects: z.boolean().default(true),
     failed_tasks_days: z.number().int().min(0).max(3650).default(14),
-  }).default({}),
+  }).prefault({}),
   disk: z.object({
     warning_percent: z.number().min(1).max(100).default(70),
     cleanup_percent: z.number().min(1).max(100).default(85),
     emergency_percent: z.number().min(1).max(100).default(92),
-  }).default({}),
+  }).prefault({}),
   alerts: z.object({
     enabled: z.boolean().default(true),
     hysteresis_percent: z.number().min(0).max(25).default(5),
@@ -123,8 +123,8 @@ const LifecycleSchema = z.object({
     growth_anomaly_multiplier: z.number().min(1).max(20).default(3),
     minimum_growth_bytes_per_day: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(1073741824),
     dedupe_window_minutes: z.number().int().min(1).max(1440).default(60),
-  }).default({}),
-}).default({});
+  }).prefault({}),
+}).prefault({});
 
 export type LifecycleConfig = z.infer<typeof LifecycleSchema>;
 
@@ -176,7 +176,7 @@ const SystemBaseSchema = z.object({
       mcp_verbose_default: z.boolean().default(false),
       lightweight_tool_runner: z.boolean().default(true),
     })
-    .default({}),
+    .prefault({}),
   modules: z
     .object({
       local_models: z.boolean().default(true),
@@ -184,7 +184,7 @@ const SystemBaseSchema = z.object({
       workflow_engine: z.boolean().default(true),
       federation: z.boolean().default(true),
     })
-    .default({}),
+    .prefault({}),
   concurrency: ConcurrencySchema,
 });
 

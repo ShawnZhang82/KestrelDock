@@ -122,7 +122,7 @@ export const ExternalWorkerConfigSchema = z.object({
   protocol: z.enum(['cli', 'acp']).default('cli'),
   prompt_mode: z.enum(['arg', 'stdin']).default('arg'),
   output_mode: z.enum(['text', 'claude_json', 'codex_jsonl']).default('text'),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
   auth_check: ExternalWorkerAuthCheckSchema.optional(),
   inference_mode: z.enum(['kdk_backend', 'local_backend', 'self_managed_cloud']).optional(),
   backend: z.string().trim().min(1).max(128).optional(),

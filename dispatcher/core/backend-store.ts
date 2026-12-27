@@ -113,7 +113,7 @@ export const UserBackendEntrySchema = z.object({
   models: z.array(UserBackendModelSchema).max(200).optional(),
   probe: UserBackendProbeSchema.optional(),
   is_local: z.boolean().default(false),
-  capabilities: UserBackendCapabilitiesSchema.default({}),
+  capabilities: UserBackendCapabilitiesSchema.prefault({}),
 });
 
 export const UserCapabilityFallbackSchema = z.object({

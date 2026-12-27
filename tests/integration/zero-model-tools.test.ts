@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { loadConfig } from '../../dispatcher/core/config.js';
 import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { PolicyViolationError } from '../../dispatcher/core/policy.js';
+import { RoleRegistry } from '../../dispatcher/core/registry.js';
+import { ResultSchemaValidator } from '../../dispatcher/core/schema-validator.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
+import type { WorkerExecutionContext } from '../../dispatcher/core/types.js';
+import { runZeroModelFallback } from '../../dispatcher/core/zero-model-fallback.js';
 import { createGenericPlatformProvider } from '../../dispatcher/platforms/generic.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
@@ -324,5 +328,64 @@ console.log(JSON.stringify({ ok: true, label, value, file: 'badge.svg' }));
     });
     const afterStats = (listedAfter.result?.['stats'] ?? {}) as { count?: number };
     assert.equal(afterStats.count, 0);
+  });
+
+  it('returns a schema-valid UI Inspector zero-model result with string-array detected text', async () => {
+    const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+    const role = RoleRegistry.load(PROJECT_ROOT, baseCfg.paths.rolesRegistry, {
+      userRolesDir: path.join(tmpDir, 'empty-user-roles'),
+    }).requireEnabled('general/ui_inspector');
+    const resultSchema = JSON.parse(
+      await fsp.readFile(path.join(PROJECT_ROOT, 'schemas/ui-inspector-result.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    const runDir = path.join(tmpDir, 'ui-inspector-fallback');
+    const runsDir = path.join(tmpDir, 'ui-inspector-runs');
+    await fsp.mkdir(runDir, { recursive: true });
+    const store = new StateStore(path.join(tmpDir, 'ui-inspector.sqlite'), runsDir);
+    try {
+      const ctx: WorkerExecutionContext = {
+        runId: 'run_ui_inspector_zero_model',
+        role,
+        request: {
+          role: 'general/ui_inspector',
+          task: '检查首页截图',
+          inputs: { workspace: wsDir, paths: ['screens/home.png'] },
+        },
+        workspace: {
+          workdir: wsDir,
+          sourcePath: wsDir,
+          baseRevision: 'zero-model',
+          isDirty: false,
+          isIsolatedWorktree: false,
+          cleanup: async () => {},
+        },
+        runDir,
+        artifactsDir: runDir,
+        prePipelineArtifacts: [],
+        prePipelineSummaryText: '',
+        platform: createGenericPlatformProvider(),
+        structuredOutputMode: 'extract_markdown',
+        resultSchema,
+        timeoutMs: 1000,
+        signal: new AbortController().signal,
+        onPid: () => {},
+        onEvent: () => {},
+      };
+      const output = await runZeroModelFallback(ctx, store, 'ECONNREFUSED');
+      const structured = output.structuredResult;
+      assert.ok(structured);
+      assert.deepEqual(structured['inspected_images'], ['screens/home.png']);
+      assert.deepEqual(structured['issues'], []);
+      assert.ok(Array.isArray(structured['detected_text']));
+      assert.ok(structured['detected_text'].every((entry) => typeof entry === 'string'));
+      const validated = new ResultSchemaValidator().validateObject(
+        'general/ui_inspector',
+        resultSchema,
+        structured,
+      );
+      assert.equal(validated.valid, true, validated.errors?.join('; '));
+    } finally {
+      store.close();
+    }
   });
 });

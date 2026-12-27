@@ -27,7 +27,7 @@ const MAX_TOOL_OUTPUT_CHARS = 32_768;
 const McpDiscoveredToolSchema = z.object({
   name: z.string().min(1),
   description: z.string().default(''),
-  inputSchema: z.record(z.unknown()).default({ type: 'object', properties: {} }),
+  inputSchema: z.record(z.string(), z.unknown()).default({ type: 'object', properties: {} }),
 });
 
 export const McpServerConfigSchema = z
@@ -39,9 +39,9 @@ export const McpServerConfigSchema = z
     command: z.string().min(1).optional(),
     args: z.array(z.string()).default([]),
     cwd: z.string().min(1).optional(),
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
     url: z.string().min(1).optional(),
-    headers: z.record(z.string()).optional(),
+    headers: z.record(z.string(), z.string()).optional(),
     network_policy: z.enum(['local_only', 'allow_egress']).default('local_only'),
     max_concurrency: z.number().int().min(1).max(32).default(2),
     tool_timeout_seconds: z.number().int().min(5).max(3600).default(180),

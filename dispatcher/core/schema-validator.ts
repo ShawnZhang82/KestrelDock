@@ -306,6 +306,7 @@ export class ResultSchemaValidator {
       'Rules:',
       '- Output ONLY raw JSON with no markdown fences and no commentary.',
       '- Do not invent facts, file paths, or findings not present in the report.',
+      '- Preserve the worker report language in all human-readable values. Do not translate or switch languages; preserve existing technical identifiers, enum values, and paths.',
       '- Strictly respect required fields, enum values, types, and additionalProperties: false.',
       ...(schema['title'] === 'UIInspectorResult' ? [
         '- Preserve each source image path at the start of its issue description and detected_text entry. Combine separate Image and Issue/Text fields when present, and never strip an existing path prefix.',
@@ -370,6 +371,9 @@ export class ResultSchemaValidator {
         '',
         'Target JSON Schema:',
         schemaString,
+        '',
+        '## Worker Report',
+        rawText.slice(0, 24000),
         '',
         'Return ONLY the corrected valid JSON object.',
       ].join('\n');

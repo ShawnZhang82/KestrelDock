@@ -2,7 +2,8 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **最新修复分支**：`refactor/dispatcher-batch3`（`dispatcher.ts` Batch 1–3 已全量验证并合入 `main`，**BUG-008 收官关闭**；前序 `fix/p0-review-bugs` 于 `a8bd03e`、`fix/p1-review-hardening` 于 `c50edfa`、`refactor/web-server-modularization` 于 `8a579cb`、`refactor/web-ui-modularization` 于 `649c0ff`、`refactor/state-store-repositories` + `refactor/state-store-batch2` 于 `01f7172`、`refactor/dispatcher-modularization` 于 `da005a9`、`refactor/dispatcher-batch2` 于 `ca93996` 合入 `main`）
+> - **当前修复分支**：`fix/install-security-extraction`（BUG-021–BUG-023 已修复，完整自动化、实机服务与真实中文提取验证证据见第 3 节）
+> - **近期合入基线**：`refactor/dispatcher-batch3` 已完成 `dispatcher.ts` Batch 1–3 并关闭 BUG-008；BUG-011–BUG-019 已在 `main` 完成安全与稳定性加固，BUG-020 继续独立跟踪。
 
 ---
 
@@ -30,6 +31,9 @@
 | **BUG-018** | P2 | 运维存储 | P35/P38 新增 SQLite 表（`agent_schedule_runs`、`agent_team_runs`、`agent_memory_entries` 过期行）缺少周期性自动清理 | **Fixed** | `dispatcher/core/store/schedule-repository.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/agent-scheduler.ts` |
 | **BUG-019** | P2 | 发布校验 | Workflow `kind: 'team'` 仅在运行时校验 Team 存在性与权限上限，发布期（`publishWorkflowVersion`）未提前阻断 | **Fixed** | `dispatcher/core/workflow-coordinator.ts`, `tests/unit/p40-agent-workflow-synergy.test.ts` |
 | **BUG-020** | P2 | 架构债务 | 核心模块单文件复杂度回升（`workflow-coordinator.ts` 4.9k、`mcp-server.ts` 3.3k、`task-execution-engine.ts` 3.3k），需在后续独立重构窗口拆分 | **Tracked** | `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts` |
+| **BUG-021** | P1 | 构建 / 安装 | 锁文件固定 113 个不可解析的腾讯云镜像 URL，标准 `npm ci` 全新安装失败 | **Fixed** | `fix/install-security-extraction` · `package-lock.json` |
+| **BUG-022** | P1 | 依赖安全 | Zod、Hono 与 Dashboard 构建链存在 8 个 npm audit 受影响包（3 高危、4 中危、1 低危） | **Fixed** | `fix/install-security-extraction` · `package.json`, `package-lock.json`, Zod Schema 迁移 |
+| **BUG-023** | P2 | 结果正确性 | 中文 Worker 报告经二次结构化提取可能变为英文，Schema 修复重试丢失原报告上下文 | **Fixed** | `fix/install-security-extraction` · `dispatcher/core/schema-validator.ts` |
 
 ---
 
@@ -260,10 +264,38 @@
 
 ---
 
+### BUG-021：锁文件镜像地址导致标准全新安装失败（P1 · Fixed）
+
+- **发现位置**：`package-lock.json` 中 113 个 `resolved` 地址。
+- **根因**：依赖地址固定为 `http://mirrors.tencentyun.com/npm/...`，mac-m5 无法解析该主机；仅替换主机还会残留镜像专用 `/npm/` 路径并产生 404。
+- **修复方案**：将完整镜像前缀统一恢复为 `https://registry.npmjs.org/`，通过 npm 标准解析器重新生成锁文件，不增加仓库内安装绕过脚本。
+- **聚焦验证**：不带 registry 替换参数的 `npm ci` 成功；锁文件不再包含腾讯云镜像地址。
+
+---
+
+### BUG-022：直接与传递依赖安全公告（P1 · Fixed）
+
+- **发现位置**：`zod@3.25.76`、`hono@4.13.24` 及 `@preact/preset-vite` 经 `vite-prerender-plugin` 引入的 HTML/CSS 解析链。
+- **根因**：直接运行时依赖和前端构建依赖停留在受影响版本；审计共报告 8 个受影响包，包含超大集合校验内存耗尽及深层文档 CPU/调用栈耗尽风险。
+- **修复方案**：升级 `@modelcontextprotocol/sdk@1.32.3`、`zod@4.6.7`，精确覆盖 `hono@4.13.26` 与 `node-html-parser@9.0.23`；对象默认值迁移至 Zod 4 `.prefault({})`，`z.record()` 显式声明键 Schema。
+- **聚焦验证**：`npm audit --json` 为 0 漏洞；类型检查、Vite 构建及 76 项配置/注册表/部署/MCP/Dashboard/Role/零模型测试通过。
+
+---
+
+### BUG-023：结构化提取语言漂移与修复重试上下文丢失（P2 · Fixed）
+
+- **发现位置**：`dispatcher/core/schema-validator.ts` 的提取系统提示词和 Schema 修复请求。
+- **根因**：提取器未约束保留原报告语言；首次修复重试仅携带错误、旧 JSON 和 Schema，未携带原始 Worker 报告。
+- **修复方案**：要求所有人类可读值保留原报告语言和技术标识，并在修复请求中重新附上原始报告。
+- **聚焦验证**：新增首次中文提取与两次 Schema 修复回归，均先复现英文漂移再转为通过；真实零模型 UI Inspector 结果同时通过 `UIInspectorResult` Schema 校验，`detected_text` 保持字符串数组。
+
+---
+
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-27 | `fix/install-security-extraction`（未提交工作树，基线 `0404e0b`） | 标准 `npm ci`、`npm audit`、`npm run typecheck`、`npm test`、`npm run test:security`、`git diff --check`；mac-m5 KDK/Web 健康与静态资源检查；真实中文 Scout `run_my59dk4t_cdaed6f4` | BUG-021–BUG-023 **Fixed**。标准安装与构建通过，`npm audit` 0 漏洞；全量 1066 pass / 0 fail / 6 预期跳过，安全门禁 800 pass / 0 fail / 5 预期跳过；KDK/Web 与哈希前端资源均 HTTP 200；真实 Scout 原始报告及结构化结果均为中文，路径与行号保留 |
 | 2026-12-25 | `main@e19da1e`（修复前基线） | `npm run typecheck` + `npm test` + `npm run deploy:test` | `typecheck` 通过；`deploy:test` 71/71 通过；`npm test` 捕获 `installer.test.js` 1 项失败（BUG-001）；仓库根残留 19 个临时目录（BUG-002） |
 | 2026-12-25 | `fix/p0-review-bugs`（初次全量回归） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计 | `typecheck` 通过；`npm test` 926/935 通过（3 fail 暴露 BUG-006 Linux `AF_UNIX` 108B 截断，6 platform-skipped）；`deploy:test` 71/71 通过；`leaked_temp_dirs = 0` |
 | 2026-12-25 | `fix/p0-review-bugs`（`a8bd03e` 最终全绿验证） | `npm run typecheck` + `npm test` + `npm run deploy:test` + 临时目录审计（`run_my2ec600_5371eb23`，255.0s） | `typecheck` 通过；`npm test` 154 个测试文件 **929 pass / 0 fail / 6 skipped**（含 `scripts/run-tests.test.mjs` 14/14 与 `p0-review-hardening.test.ts` 3/3）；`deploy:test` **71/71 pass**；`leaked_temp_dirs = 0` |

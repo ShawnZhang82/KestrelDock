@@ -16,7 +16,7 @@ import { normalizeWorkerRef, WORKER_REF_RE } from './worker-registry.js';
 
 const PipelineStepSchema = z.object({
   tool: z.string().min(1),
-  args: z.record(z.unknown()).optional(),
+  args: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const McpToolBindingSchema = z.object({

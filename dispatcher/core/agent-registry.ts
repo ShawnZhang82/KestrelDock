@@ -98,7 +98,7 @@ export const AgentDefinitionSchema = z.object({
   role: z.string().regex(ROLE_ID_RE),
   enabled: z.boolean().default(true),
   description: z.string().max(512).default(''),
-  compatibility: AgentCompatibilitySchema.default({}),
+  compatibility: AgentCompatibilitySchema.prefault({}),
   /** Optional worker preference; must belong to the referenced role's allowed_workers allowlist. */
   preferred_worker: z.string().regex(AGENT_WORKER_REF_RE).optional(),
   /** Optional tighten-only network scope; never loosens a local_only role. */

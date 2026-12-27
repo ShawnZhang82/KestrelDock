@@ -210,3 +210,105 @@ describe('Role grounding and missing-input contracts', () => {
     }
   });
 });
+
+
+describe('Structured extraction language preservation', () => {
+  const schemaPath = path.join(PROJECT_ROOT, 'schemas/scout-result.json');
+  const capability: CapabilityBinding = {
+    capability: 'general_research',
+    backend: 'controlled_extractor',
+    model_id: 'controlled-model',
+    adapter: null,
+    reasoning_mode: 'off',
+    max_context_tokens: 32768,
+    max_output_tokens: 4096,
+  };
+  const chineseResult = {
+    summary: '发现登录逻辑存在边界问题。',
+    findings: [{ path: 'src/app.ts', line_start: 12, line_end: 12, symbol: 'login', reason: '空令牌未被拒绝。' }],
+    dependencies: [],
+    open_questions: [],
+  };
+
+  function extractorWith(
+    respond: (req: Parameters<InferenceBackend['chatCompletion']>[0], preserveLanguage: boolean) => string | Promise<string>,
+  ): InferenceBackend {
+    return {
+      name: 'controlled_extractor',
+      driver: 'openai_compat',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      apiKey: 'controlled',
+      isLocal: true,
+      capabilities: {
+        continuous_batching: false,
+        prefix_cache: 'none',
+        dynamic_lora: false,
+        native_grammar: true,
+      },
+      healthCheck: async () => ({
+        ok: true,
+        backend: 'controlled_extractor',
+        driver: 'openai_compat',
+        baseUrl: 'http://127.0.0.1:1/v1',
+        latencyMs: 0,
+        models: ['controlled-model'],
+      }),
+      chatCompletion: async (req) => {
+        const systemPromptContent = req.messages.find((message) => message.role === 'system')?.content;
+        const systemPrompt = typeof systemPromptContent === 'string' ? systemPromptContent : '';
+        const preserveLanguage = /preserve/i.test(systemPrompt) && /language/i.test(systemPrompt);
+        return {
+          content: await respond(req, preserveLanguage),
+          finishReason: 'stop',
+          model: req.model,
+          usage: { promptTokens: 100, completionTokens: 50, cachedTokens: 0, reasoningTokens: 0, totalTokens: 150 },
+        };
+      },
+    };
+  }
+
+  it('preserves Chinese report language through structured extraction', async () => {
+    const schema = JSON.parse(await import('node:fs/promises').then(({ readFile }) => readFile(schemaPath, 'utf8'))) as Record<string, unknown>;
+    const result = await new ResultSchemaValidator().validateOrExtract({
+      roleName: 'scout',
+      schema,
+      rawText: '### 摘要\n发现登录逻辑存在边界问题。\n\n### 发现\n- `src/app.ts:12`：空令牌未被拒绝。',
+      extractorBackend: extractorWith((_req, preserveLanguage) => JSON.stringify(preserveLanguage ? chineseResult : {
+        ...chineseResult,
+        summary: 'A boundary issue was found in the login logic.',
+        findings: [{ ...chineseResult.findings[0], reason: 'Empty tokens are not rejected.' }],
+      })),
+      extractorCapability: capability,
+    });
+
+    assert.equal(result.valid, true, result.errors?.join('; '));
+    assert.deepEqual(result.data, chineseResult);
+  });
+
+  it('retains the Chinese source report and language rule during schema repair', async () => {
+    const schema = JSON.parse(await import('node:fs/promises').then(({ readFile }) => readFile(schemaPath, 'utf8'))) as Record<string, unknown>;
+    let attempts = 0;
+    const result = await new ResultSchemaValidator().validateOrExtract({
+      roleName: 'scout',
+      schema,
+      rawText: '中文原始报告唯一标记\n\n### 摘要\n发现登录逻辑存在边界问题。',
+      extractorBackend: extractorWith((req, preserveLanguage) => {
+        attempts++;
+        if (attempts === 1) return '{"summary":42}';
+        const userPromptContent = req.messages.find((message) => message.role === 'user')?.content;
+        const userPrompt = typeof userPromptContent === 'string' ? userPromptContent : '';
+        const retainedSource = userPrompt.includes('中文原始报告唯一标记');
+        return JSON.stringify(preserveLanguage && retainedSource ? chineseResult : {
+          ...chineseResult,
+          summary: 'The source report was discarded during repair.',
+        });
+      }),
+      extractorCapability: capability,
+    });
+
+    assert.equal(attempts, 2);
+    assert.equal(result.usedExtractor, true);
+    assert.equal(result.valid, true, result.errors?.join('; '));
+    assert.deepEqual(result.data, chineseResult);
+  });
+});
