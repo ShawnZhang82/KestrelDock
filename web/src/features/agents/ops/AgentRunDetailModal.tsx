@@ -33,12 +33,14 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
   const [detail, setDetail] = useState<AgentRunDetailData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [navNotice, setNavNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setError(null);
     setDetail(null);
+    setNavNotice(null);
     api.getAgentRunDetail(runId)
       .then((res) => {
         if (!alive) return;
@@ -64,17 +66,29 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
             <strong>{zh ? 'Agent 运行详情' : 'Agent Run Detail'}</strong>
             {detail?.parent_run_id && (
-              <button type="button" class="pill-btn" data-back-parent onClick={() => onNavigateRun(detail.parent_run_id!)}>
+              <button
+                type="button"
+                class="pill-btn"
+                data-back-parent
+                onClick={() => {
+                  const pid = detail.parent_run_id!;
+                  setNavNotice(null);
+                  void api.getAgentRunDetail(pid)
+                    .then(() => onNavigateRun(pid))
+                    .catch(() => setNavNotice(zh ? `父运行不在 Agent 运行库中（可能是工作流运行 ID），保留当前详情：${pid}` : `Parent run not in agent run store: ${pid}`));
+                }}
+              >
                 ← {zh ? `返回父运行 ${detail.parent_run_id}` : 'Back to parent'}
               </button>
             )}
           </div>
-          <button type="button" class="pill-btn" onClick={onClose}>✕</button>
+          <button type="button" class="pill-btn" data-close-run-detail onClick={onClose}>✕</button>
         </div>
         <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>{runId}</div>
 
         {loading && <div style={{ marginTop: '12px', color: 'var(--text-muted)' }}>{zh ? '加载运行详情…' : 'Loading run detail…'}</div>}
         {error && <div class="status-chip err" style={{ display: 'block', marginTop: '12px' }}>{error}</div>}
+        {navNotice && <div class="status-chip accent" data-parent-nav-notice style={{ display: 'block', marginTop: '10px' }}>{navNotice}</div>}
 
         {detail && !loading && (
           <div class="field-stack" style={{ marginTop: '10px', gap: '10px' }}>
