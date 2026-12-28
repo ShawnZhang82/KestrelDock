@@ -25,6 +25,8 @@ export interface OpsApprovalStageState {
   status: string;
   approvalStatus: string | null;
   approverId?: string | null;
+  /** Persisted approval review inputs (`approvalContext.reviewInputs`), e.g. covered target nodes. */
+  reviewInputs?: Record<string, unknown> | null;
 }
 
 export interface OpsNodeFederationView {
@@ -525,6 +527,7 @@ export function resolveApprovalStageState(
     status: stage.status,
     approvalStatus: stage.approvalDecision?.status ?? null,
     approverId: stage.approvalDecision?.approverId ?? null,
+    reviewInputs: stage.approvalContext?.reviewInputs ?? null,
   };
 }
 

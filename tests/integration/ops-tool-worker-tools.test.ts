@@ -277,6 +277,9 @@ async function buildRuntime(env: TestEnv, context: Record<string, unknown>): Pro
       canary_node_id: 'gcp-us',
       canary_list: ['gcp-us'],
       remaining_node_ids: ['vps1'],
+      remaining_count: 1,
+      phase1_approval_target_nodes:
+        params['promote_remaining'] === 'after_canary' ? ['vps1'] : ['gcp-us'],
       eligible_count: 2,
       plan_summary: 'Release v9.9.9: 2 eligible node(s), canary gcp-us, 1 remaining',
       skipped_summary: 'none',
@@ -344,7 +347,19 @@ test('all 10 ops deterministic tools return schema-valid results matching OPS_TO
     { tool: 'ops_hygiene_preflight', toolArgs: {} },
     { tool: 'ops_hygiene_plan', toolArgs: {} },
     { tool: 'ops_release_dry_run', toolArgs: { target_tag: 'v9.9.9' } },
-    { tool: 'ops_suggest_action', toolArgs: {} },
+    {
+      tool: 'ops_suggest_action',
+      toolArgs: {
+        requested_action: 'auto_suggest',
+        node_id: 'vps1',
+        online: false,
+        managed: true,
+        purpose: 'production',
+        deploy_enabled: true,
+        offline_seconds: 250,
+        consecutive_probe_failures: 3,
+      },
+    },
     { tool: 'ops_policy_evaluate', toolArgs: { action_kind: 'none' } },
   ];
 
@@ -368,6 +383,148 @@ test('all 10 ops deterministic tools return schema-valid results matching OPS_TO
     }
     assert.deepEqual(res.artifacts, [], `${tool} artifacts empty array`);
   }
+});
+
+test('ops_suggest_action decides purely from its input node facts (never the hub snapshot offender)', async (t) => {
+  // The fleet snapshot's first offender is 'mac-offender'; suggestions must
+  // still follow the node facts passed in toolArgs (W3 execution target
+  // invariant: action matches $input.node_id, not the fleet-wide offender).
+  const env = await makeEnv(t, { preflightNodeFailures: { 'mac-offender': { count: 5, sinceMsAgo: 400_000 } } });
+  const { KESTRELDOCK_VERSION } = await import(CORE + 'version.js');
+  env.probes.set('mac-offender', offlineProbe('mac-offender', 5));
+  env.probes.set('vps1', offlineProbe('vps1', 3));
+  env.probes.set('vps2', onlineProbe('vps2', KESTRELDOCK_VERSION));
+  const opsRuntime = await buildRuntime(env, {});
+
+  const suggest = (toolArgs: Record<string, unknown>) =>
+    runDeterministicTool('ops_suggest_action', {
+      workdir: env.tmp,
+      runId: 'run_s1',
+      stateStore: env.store,
+      toolArgs,
+      permissionTier: 'read',
+      opsRuntime,
+    }).then((res) => res.stats as Record<string, unknown>);
+
+  // Offline managed deployable non-dev node → restart suggestion carrying the
+  // probe facts, even though the hub snapshot's first offender is mac-offender.
+  const offlineManaged = await suggest({
+    node_id: 'vps1',
+    online: false,
+    managed: true,
+    purpose: 'production',
+    deploy_enabled: true,
+    offline_seconds: 250,
+    consecutive_probe_failures: 3,
+  });
+  assert.equal(offlineManaged['action_kind'], 'restart_managed_node_service');
+  assert.deepEqual(offlineManaged['params'], { offline_seconds: 250, consecutive_probe_failures: 3 });
+  assert.deepEqual(offlineManaged['reasons'], ['offline_managed_node_detected']);
+
+  // Online node → none.
+  const online = await suggest({
+    node_id: 'vps2',
+    online: true,
+    managed: true,
+    purpose: 'production',
+    deploy_enabled: true,
+  });
+  assert.equal(online['action_kind'], 'none');
+  assert.deepEqual(online['reasons'], ['no_matching_auto_action_for_node']);
+
+  // diagnose_only → none even for an offline managed node (zero side effects).
+  const diagnose = await suggest({
+    requested_action: 'diagnose_only',
+    node_id: 'vps1',
+    online: false,
+    managed: true,
+    purpose: 'production',
+    deploy_enabled: true,
+  });
+  assert.equal(diagnose['action_kind'], 'none');
+  assert.deepEqual(diagnose['reasons'], ['diagnose_only_requested']);
+
+  // Explicit restart → restart with zeroed probe facts; the policy gate still
+  // enforces eligibility/cooldown/approval floors before execution.
+  const explicit = await suggest({
+    requested_action: 'restart_managed_node_service',
+    node_id: 'vps1',
+    online: true,
+    managed: false,
+    purpose: 'development',
+    deploy_enabled: false,
+  });
+  assert.equal(explicit['action_kind'], 'restart_managed_node_service');
+  assert.deepEqual(explicit['params'], { offline_seconds: 0, consecutive_probe_failures: 0 });
+  assert.deepEqual(explicit['reasons'], ['explicit_restart_requested']);
+
+  // Strict schema: missing node facts and unknown keys are rejected loudly.
+  await assert.rejects(
+    runDeterministicTool('ops_suggest_action', {
+      workdir: env.tmp,
+      runId: 'run_s2',
+      stateStore: env.store,
+      toolArgs: { node_id: 'vps1' },
+      permissionTier: 'read',
+      opsRuntime,
+    }),
+    /Invalid tool_args/,
+  );
+  await assert.rejects(
+    runDeterministicTool('ops_suggest_action', {
+      workdir: env.tmp,
+      runId: 'run_s3',
+      stateStore: env.store,
+      toolArgs: {
+        node_id: 'vps1',
+        online: false,
+        managed: true,
+        deploy_enabled: true,
+        bogus_key: 1,
+      },
+      permissionTier: 'read',
+      opsRuntime,
+    }),
+    /Invalid tool_args/,
+  );
+});
+
+test('ops_release_dry_run: promote_remaining selects the phase1 approval target set', async (t) => {
+  const env = await makeEnv(t);
+  const opsRuntime = await buildRuntime(env, {});
+  const run = async (promoteRemaining?: string) => {
+    const res = await runDeterministicTool('ops_release_dry_run', {
+      workdir: env.tmp,
+      runId: 'run_dr1',
+      stateStore: env.store,
+      toolArgs: promoteRemaining ? { promote_remaining: promoteRemaining } : {},
+      permissionTier: 'read',
+      opsRuntime,
+    });
+    return res.stats as Record<string, unknown>;
+  };
+
+  // Default (manual): phase1 approval covers only the canary list.
+  const manual = await run();
+  assert.equal(manual['remaining_count'], 1);
+  assert.deepEqual(manual['phase1_approval_target_nodes'], ['gcp-us']);
+
+  // after_canary: phase1 approval pre-authorizes the remaining node set.
+  const afterCanary = await run('after_canary');
+  assert.deepEqual(afterCanary['phase1_approval_target_nodes'], ['vps1']);
+
+  // Unknown promote mode is rejected by the strict zod enum.
+  await assert.rejects(
+    runDeterministicTool('ops_release_dry_run', {
+      workdir: env.tmp,
+      runId: 'run_dr2',
+      stateStore: env.store,
+      toolArgs: { promote_remaining: 'whenever' },
+      permissionTier: 'read',
+      opsRuntime,
+    }),
+    /Invalid tool_args/,
+  );
 });
 
 test('ops_fleet_preflight: baseline, cursor match, offline wake, state file mode, hub outage', async (t) => {

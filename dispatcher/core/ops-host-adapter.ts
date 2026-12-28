@@ -431,6 +431,11 @@ export async function buildOpsReleaseDryRun(
   const canaryNodeId = eligible.includes('gcp-us') ? 'gcp-us' : (eligible[0] ?? null);
   const canaryList = canaryNodeId ? [canaryNodeId] : [];
   const remainingNodeIds = eligible.filter((id) => id !== canaryNodeId);
+  // The phase1 approval authorizes the phase2 (remaining) set only when the
+  // operator pre-authorized after-canary auto-promotion; otherwise it covers
+  // just the canary. Persisted verbatim into the approval review inputs.
+  const promoteRemaining = params['promote_remaining'] === 'after_canary' ? 'after_canary' : 'manual';
+  const phase1ApprovalTargetNodes = promoteRemaining === 'after_canary' ? remainingNodeIds : canaryList;
   const targetTagResolved = plan?.target_tag ?? targetTag ?? plan?.release.latest_tag ?? null;
 
   const planOk = plan !== null && planError === null && eligible.length >= 1 && targetTagResolved !== null;
@@ -450,6 +455,8 @@ export async function buildOpsReleaseDryRun(
     canary_node_id: canaryNodeId,
     canary_list: canaryList,
     remaining_node_ids: remainingNodeIds,
+    remaining_count: remainingNodeIds.length,
+    phase1_approval_target_nodes: phase1ApprovalTargetNodes,
     eligible_count: eligible.length,
     plan_summary: planSummary,
     skipped_summary: skippedSummary,

@@ -175,26 +175,41 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
     return this.deps.releaseDryRun(params);
   }
 
+  /**
+   * Pure rule over the validated node facts in `args` — NEVER reads the Hub
+   * snapshot, so the suggestion always matches the node the workflow mapped in
+   * (`$input.node_id` + `diag.stats.*`), even when the fleet snapshot's first
+   * offender is a different node. The autonomy policy engine still decides
+   * auto/approval/blocked on eligibility and thresholds.
+   */
   public async suggestAction(args: Record<string, unknown> = {}): Promise<{
     action_kind: string;
     params: Record<string, unknown>;
     reasons: string[];
   }> {
+    const offlineSeconds = typeof args['offline_seconds'] === 'number' ? args['offline_seconds'] : 0;
+    const probeFailures = typeof args['consecutive_probe_failures'] === 'number' ? args['consecutive_probe_failures'] : 0;
+    const restartParams = { offline_seconds: offlineSeconds, consecutive_probe_failures: probeFailures };
+
     // `diagnose_only` never proposes a mutating action; the workflow then
     // routes to the noop report with zero side effects.
     if (args['requested_action'] === 'diagnose_only') {
       return { action_kind: 'none', params: {}, reasons: ['diagnose_only_requested'] };
     }
-    const snapshot = await this.getFleetSnapshot({ refresh: false });
-    const rec = asRecord(snapshot['suggested_remediation']);
-    const actionKind = typeof rec?.['action_kind'] === 'string' ? rec['action_kind'] : 'none';
-    const params = asRecord(rec?.['params']) ?? {};
-    const target = typeof rec?.['target_node_id'] === 'string' ? rec['target_node_id'] : null;
-    const reasons: string[] =
-      actionKind === 'none'
-        ? ['no_action_suggested']
-        : [`node ${target} is offline (managed, deployable, non-dev)`];
-    return { action_kind: actionKind, params, reasons };
+    // Explicit restart request: the policy gate still enforces eligibility,
+    // cooldowns and approval floors before anything executes.
+    if (args['requested_action'] === 'restart_managed_node_service') {
+      return { action_kind: 'restart_managed_node_service', params: restartParams, reasons: ['explicit_restart_requested'] };
+    }
+    const eligibleAutoTarget =
+      args['online'] !== true
+      && args['managed'] === true
+      && args['purpose'] !== 'development'
+      && args['deploy_enabled'] === true;
+    if (eligibleAutoTarget) {
+      return { action_kind: 'restart_managed_node_service', params: restartParams, reasons: ['offline_managed_node_detected'] };
+    }
+    return { action_kind: 'none', params: {}, reasons: ['no_matching_auto_action_for_node'] };
   }
 
   public async evaluatePolicy(args: {

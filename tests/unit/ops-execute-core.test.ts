@@ -406,6 +406,114 @@ test('require_approval without valid approval refuses loudly; valid human_approv
   assert.equal(env2.restartCalls.length, 1);
 });
 
+test('release_rollout scope nodes requires approved stage reviewInputs.target_nodes coverage', async (t) => {
+  const env = await makeEnv(t);
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+  const baseReq = {
+    action_kind: 'release_rollout',
+    step_key: 'w4-remaining',
+    params: { scope: 'nodes', target_tag: 'v9.9.9', target_nodes: ['vps1', 'vps2'] },
+    workflow_run_id: 'wfr-release-1',
+    approval_node_id: 'approve_remaining',
+  };
+  const opts = { localTaskRunId: 'task-r1', localParentRunId: 'wfr-release-1' };
+
+  // Approved stage but review inputs do not cover every executed target node.
+  env.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'release-manager-1',
+    reviewInputs: { target_nodes: ['vps1'] },
+  });
+  await assert.rejects(
+    executeOpsRemediateCore(env.host, baseReq, opts),
+    (err: any) => {
+      assert.equal(err.name, 'PolicyViolationError');
+      assert.equal(err.code, 'ops_approval_scope_mismatch');
+      return true;
+    },
+  );
+
+  // Missing target_nodes review inputs entirely -> still refused.
+  env.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'release-manager-1',
+    reviewInputs: { plan_summary: 'x' },
+  });
+  await assert.rejects(
+    executeOpsRemediateCore(env.host, { ...baseReq, step_key: 'w4-remaining-b' }, opts),
+    (err: any) => err.code === 'ops_approval_scope_mismatch',
+  );
+
+  // Empty target list for a nodes-scope rollout -> refused (never an empty rollout).
+  await assert.rejects(
+    executeOpsRemediateCore(
+      env.host,
+      {
+        ...baseReq,
+        step_key: 'w4-remaining-c',
+        params: { scope: 'nodes', target_tag: 'v9.9.9', target_nodes: [] },
+      },
+      opts,
+    ),
+    (err: any) => err.code === 'ops_approval_scope_mismatch',
+  );
+
+  // Full coverage (approve_remaining semantics: remaining_node_ids) -> executes.
+  env.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'release-manager-1',
+    reviewInputs: { target_nodes: ['vps1', 'vps2'], promote_remaining: 'manual' },
+  });
+  const stats = (await executeOpsRemediateCore(
+    env.host,
+    { ...baseReq, step_key: 'w4-remaining-d' },
+    opts,
+  )) as any;
+  assert.equal(stats.executed, true);
+  assert.equal(stats.verified, true);
+  assert.equal(stats.verification?.['approver'], 'release-manager-1');
+  assert.deepEqual(stats.result?.['params']?.['target_nodes'], ['vps1', 'vps2']);
+
+  // after_canary auto-promotion: approve_phase1 review inputs carry the
+  // remaining set (phase1_approval_target_nodes) -> covered without a second stage.
+  env.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'release-manager-1',
+    reviewInputs: { target_nodes: ['vps1', 'vps2'], promote_remaining: 'after_canary' },
+  });
+  const stats2 = (await executeOpsRemediateCore(
+    env.host,
+    { ...baseReq, step_key: 'w4-remaining-e', approval_node_id: 'approve_phase1' },
+    opts,
+  )) as any;
+  assert.equal(stats2.executed, true);
+
+  // Phase1 (scope 'all') stays a plain stage-approval check: no target_nodes
+  // coverage required on the approval review inputs.
+  env.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'release-manager-1',
+    reviewInputs: { target_nodes: ['gcp-us'], promote_remaining: 'manual' },
+  });
+  const stats3 = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'release_rollout',
+      step_key: 'w4-phase1',
+      params: { scope: 'all', target_tag: 'v9.9.9', target_nodes: ['gcp-us'] },
+      workflow_run_id: 'wfr-release-1',
+      approval_node_id: 'approve_phase1',
+    },
+    opts,
+  )) as any;
+  assert.equal(stats3.executed, true);
+});
+
 test('two consecutive failures open the circuit persisted in SQLite', async (t) => {
   const env = await makeEnv(t, {
     vps1: { count: 3, sinceMsAgo: 200_000 },

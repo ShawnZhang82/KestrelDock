@@ -189,6 +189,8 @@ export interface WorkflowNodeDefinitionRecord {
   subworkflowId?: string;
   subworkflowVersion?: string;
   approvedSubworkflow?: boolean;
+  /** P44: Pin the stage to the coordinator's local node (no remote placement/failover/dispatch). */
+  localOnly?: boolean;
 }
 
 export interface WorkflowEdgeDefinitionRecord {

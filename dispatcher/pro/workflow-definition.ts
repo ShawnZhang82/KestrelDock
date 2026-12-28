@@ -140,7 +140,8 @@ export interface WorkflowFieldSchemaV1 {
   /**
    * Optional default applied to `run.inputs` by `startWorkflowRun` when the
    * caller omits the field. Must be a non-null JSON value matching `type`
-   * (enforced by `validateIOSchema`).
+   * (enforced by `validateIOSchema`). Defaults only fill OPTIONAL fields the
+   * caller left `undefined`; they never satisfy `required: true`.
    */
   default?: unknown;
 }
@@ -224,6 +225,13 @@ export interface WorkflowNodeDefinitionV1 {
   subworkflowId?: string;
   subworkflowVersion?: string;
   approvedSubworkflow?: boolean;
+  /**
+   * P44: When true, the stage is pinned to the coordinator's local node —
+   * placement resolution, failover and dispatch must never assign or route it
+   * to a remote node, regardless of placement candidates. Used by
+   * control-plane workflows whose stages require local runtime context.
+   */
+  localOnly?: boolean;
 }
 
 export interface WorkflowEdgeDefinitionV1 {
@@ -805,6 +813,13 @@ export function validateWorkflowDefinitionV1(
         code: 'invalid_max_turns',
         path: `${basePath}.maxTurns`,
         message: `maxTurns must be an integer between 1 and 64.`,
+      });
+    }
+    if (node.localOnly !== undefined && typeof node.localOnly !== 'boolean') {
+      issues.push({
+        code: 'invalid_local_only_flag',
+        path: `${basePath}.localOnly`,
+        message: `Node '${node.id}' localOnly must be a boolean when specified.`,
       });
     }
     if (node.mcpTools !== undefined) {

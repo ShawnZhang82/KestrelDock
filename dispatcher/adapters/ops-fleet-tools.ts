@@ -36,21 +36,24 @@ const ReleaseDryRunArgsSchema = z
     // inputSchema defaults therefore may legally carry `default: ''`.
     target_tag: z.string().max(128).optional(),
     target_nodes: z.array(z.string().min(1).max(64)).max(100).optional(),
+    // Determines which node set the phase1 approval authorizes for phase2:
+    // 'after_canary' → remaining_node_ids, otherwise just the canary list.
+    promote_remaining: z.enum(['manual', 'after_canary']).optional(),
   })
   .strict();
 
 const SuggestActionArgsSchema = z
   .object({
-    requested_action: z.enum(['auto_suggest', 'diagnose_only', 'restart_managed_node_service']).optional(),
-    node_id: z.string().min(1).max(64).optional(),
-    online: z.boolean().optional(),
-    managed: z.boolean().optional(),
+    requested_action: z.enum(['auto_suggest', 'diagnose_only', 'restart_managed_node_service']).default('auto_suggest'),
+    node_id: z.string().min(1).max(64),
+    online: z.boolean(),
+    managed: z.boolean(),
     purpose: z.string().max(128).nullable().optional(),
-    deploy_enabled: z.boolean().optional(),
-    offline_seconds: z.number().min(0).optional(),
-    consecutive_probe_failures: z.number().int().min(0).optional(),
+    deploy_enabled: z.boolean(),
+    offline_seconds: z.number().min(0).default(0),
+    consecutive_probe_failures: z.number().int().min(0).default(0),
   })
-  .passthrough();
+  .strict();
 
 const PolicyEvaluateArgsSchema = z
   .object({
@@ -196,6 +199,7 @@ export async function runOpsFleetDeterministicTool(
       const params: Record<string, unknown> = {};
       if (args.target_tag) params['target_tag'] = args.target_tag;
       if (args.target_nodes) params['target_nodes'] = args.target_nodes;
+      if (args.promote_remaining) params['promote_remaining'] = args.promote_remaining;
       const stats = await runtime.getReleaseDryRun(params);
       return okResult(
         toolName,
@@ -361,6 +365,8 @@ export const OPS_TOOL_STATS_SAMPLE: Record<string, Record<string, unknown>> = {
     canary_node_id: 'gcp-us',
     canary_list: ['gcp-us'],
     remaining_node_ids: ['vps1'],
+    remaining_count: 1,
+    phase1_approval_target_nodes: ['gcp-us'],
     eligible_count: 2,
     plan_summary: 'Release v0.9.9: 2 eligible node(s), canary gcp-us, 1 remaining',
     skipped_summary: 'none',

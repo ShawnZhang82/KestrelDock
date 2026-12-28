@@ -17,6 +17,10 @@ import type {
  *   `taskPrompt` targets a DIRECT dependency of the referencing node.
  * - All `worker_tool` stages bind no remote node target; ops deterministic
  *   tools execute through the local `tool_runner` on the control-plane node.
+ * - EVERY node sets `localOnly: true` (engine pin): placement resolution,
+ *   failover and dispatch are forced to the coordinator's local node even on
+ *   multi-node fleets, so no ops stage can fan out to a remote node lacking
+ *   local `opsRuntime`/filesystem context.
  */
 
 type BranchDep = string | { id: string; condition: 'true' | 'false' };
@@ -40,7 +44,7 @@ function buildGraph(specs: NodeSpec[]): {
       dependsOn.push(from);
       edges.push({ from, to: spec.id, ...(typeof dep === 'string' ? {} : { condition: dep.condition }) });
     }
-    nodes.push({ id: spec.id, dependsOn, ...spec.node });
+    nodes.push({ id: spec.id, dependsOn, localOnly: true, ...spec.node });
   }
   return { nodes, edges };
 }
@@ -695,7 +699,8 @@ const W4_RELEASE_ROLLOUT = baseDefinition({
   name: 'Ops 版本漂移治理与金丝雀升级监督',
   description:
     '发布升级监督：干跑生成金丝雀计划 → release_manager 审批 → 执行金丝雀 → 验证后按 promote_remaining ' +
-    "'manual'（二次审批）或 'after_canary'（凭首轮审批自动推进剩余节点）分流；计划为空或金丝雀失败各有终态报告分支。",
+    "'manual'（二次审批）或 'after_canary'（凭首轮审批自动推进剩余节点）分流；" +
+    '计划为空、金丝雀失败各有终态报告分支；金丝雀后无剩余节点亦干净收尾。',
   tags: ['ops', 'p44', 'release'],
   inputSchema: {
     fields: {
@@ -722,6 +727,7 @@ const W4_RELEASE_ROLLOUT = baseDefinition({
         inputMappings: {
           target_tag: '$input.target_tag',
           target_nodes: '$input.target_nodes',
+          promote_remaining: '$input.promote_remaining',
         },
         timeoutSeconds: READ_TIMEOUT_SECONDS,
       },
@@ -759,7 +765,8 @@ const W4_RELEASE_ROLLOUT = baseDefinition({
         inputMappings: {
           plan_summary: '$node.dry_plan.stats.plan_summary',
           canary_node_id: '$node.dry_plan.stats.canary_node_id',
-          remaining_node_ids: '$node.dry_plan.stats.remaining_node_ids',
+          remaining_nodes_preview: '$node.dry_plan.stats.remaining_node_ids',
+          target_nodes: '$node.dry_plan.stats.phase1_approval_target_nodes',
           promote_remaining: '$input.promote_remaining',
         },
       },
@@ -800,20 +807,44 @@ const W4_RELEASE_ROLLOUT = baseDefinition({
     },
     {
       id: 'cond_manual_promote',
-      deps: [{ id: 'cond_canary_ok', condition: 'true' }],
+      deps: [{ id: 'cond_canary_ok', condition: 'true' }, 'dry_plan'],
       node: {
         kind: 'condition',
-        description: 'manual 模式：剩余节点需二次审批',
-        conditionExpression: "$input.promote_remaining != 'after_canary'",
+        description: 'manual 模式且仍有剩余节点：剩余节点需二次审批',
+        conditionExpression:
+          "$input.promote_remaining != 'after_canary' && $node.dry_plan.stats.remaining_count > 0",
       },
     },
     {
       id: 'cond_after_canary_promote',
-      deps: [{ id: 'cond_canary_ok', condition: 'true' }],
+      deps: [{ id: 'cond_canary_ok', condition: 'true' }, 'dry_plan'],
       node: {
         kind: 'condition',
-        description: 'after_canary 模式：凭首轮审批自动推进',
-        conditionExpression: "$input.promote_remaining == 'after_canary'",
+        description: 'after_canary 模式且仍有剩余节点：凭首轮审批自动推进',
+        conditionExpression:
+          "$input.promote_remaining == 'after_canary' && $node.dry_plan.stats.remaining_count > 0",
+      },
+    },
+    {
+      id: 'cond_no_remaining',
+      deps: [{ id: 'cond_canary_ok', condition: 'true' }, 'dry_plan'],
+      node: {
+        kind: 'condition',
+        description: '金丝雀后无剩余节点 → 干净收尾',
+        conditionExpression: '$node.dry_plan.stats.remaining_count == 0',
+      },
+    },
+    {
+      id: 'no_remaining_report',
+      deps: [{ id: 'cond_no_remaining', condition: 'true' }, 'dry_plan', 'exec_phase1'],
+      node: {
+        kind: 'artifact',
+        description: '终态：金丝雀升级完成且无剩余节点',
+        artifactName: 'ops-release-rollout-report',
+        inputMappings: {
+          plan_summary: '$node.dry_plan.stats.plan_summary',
+          verification: '$node.exec_phase1.stats.verification',
+        },
       },
     },
     {
@@ -824,6 +855,7 @@ const W4_RELEASE_ROLLOUT = baseDefinition({
         description: 'release_manager 二次审批剩余节点推进',
         approverPolicy: 'release_manager',
         inputMappings: {
+          target_nodes: '$node.dry_plan.stats.remaining_node_ids',
           remaining_node_ids: '$node.dry_plan.stats.remaining_node_ids',
           target_tag: '$node.dry_plan.stats.target_tag_resolved',
         },

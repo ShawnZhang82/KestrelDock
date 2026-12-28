@@ -1309,8 +1309,11 @@ export class WorkflowPlatformCoordinator {
     // Build initial stage assignments from placement resolution
     const stageAssignments: WorkflowStageAssignmentRecord[] = versionRecord.definition.nodes.map((node) => {
       const stageEv = placementResolution.stages.find((s) => s.nodeId === node.id);
-      const assigned =
-        placementResolution.strategy === 'single_node'
+      // P44: localOnly stages are pinned to the coordinator node and can never
+      // be assigned to a remote candidate by placement resolution.
+      const assigned = node.localOnly === true
+        ? this.deps.nodeFederation.localNodeId
+        : placementResolution.strategy === 'single_node'
           ? (placementResolution.selectedSingleNodeId ?? stageEv?.selectedNodeId ?? this.deps.nodeFederation.localNodeId)
           : (stageEv?.selectedNodeId ?? this.deps.nodeFederation.localNodeId);
       return {
@@ -1550,8 +1553,11 @@ export class WorkflowPlatformCoordinator {
 
     const stageAssignments: WorkflowStageAssignmentRecord[] = migrated.nodes.map((node) => {
       const stageEv = placementResolution.stages.find((s) => s.nodeId === node.id);
-      const assigned =
-        placementResolution.strategy === 'single_node'
+      // P44: localOnly stages are pinned to the coordinator node and can never
+      // be assigned to a remote candidate by placement resolution.
+      const assigned = node.localOnly === true
+        ? this.deps.nodeFederation.localNodeId
+        : placementResolution.strategy === 'single_node'
           ? (placementResolution.selectedSingleNodeId ?? stageEv?.selectedNodeId ?? this.deps.nodeFederation.localNodeId)
           : (stageEv?.selectedNodeId ?? this.deps.nodeFederation.localNodeId);
       return {
@@ -2961,7 +2967,8 @@ export class WorkflowPlatformCoordinator {
       }
       const strictPinned =
         Boolean(options.strictPinnedNodes?.includes(node.id))
-        || options.dataLocality === 'strict_local';
+        || options.dataLocality === 'strict_local'
+        || node.localOnly === true;
       const failover = platform.planStageFailover({
         snapshot: currentSnapshot,
         node,
@@ -3691,7 +3698,10 @@ export class WorkflowPlatformCoordinator {
       if (overridden) return this.finalizeStageFulfillment(run, node, overridden);
     }
 
-    const isLocal = assignedNodeId === this.deps.nodeFederation.localNodeId || assignedNodeId === 'local';
+    const isLocal =
+      node.localOnly === true
+      || assignedNodeId === this.deps.nodeFederation.localNodeId
+      || assignedNodeId === 'local';
     const workspace = options.workspace ?? this.deps.defaultWorkspace();
     const stageCallStack = Array.from(
       new Set([...(options.workflowCallStack ?? []), run.workflowId]),

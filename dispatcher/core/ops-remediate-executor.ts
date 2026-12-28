@@ -440,6 +440,31 @@ export async function executeOpsRemediateCore(
       if (stage && stage.status === 'succeeded' && stage.approvalStatus === 'approved') {
         valid = true;
         approverId = stage.approverId ?? null;
+        // P44 W4: a remaining-scope (params.scope === 'nodes') release rollout
+        // must be covered by the approving stage's persisted review inputs —
+        // every executed target node has to appear in the approved
+        // `target_nodes` list (approve_phase1 carries the after-canary
+        // remaining set, approve_remaining the manual-mode remaining set).
+        // The phase1 scope ('all') check stays a plain stage-approval check.
+        if (actionKind === 'release_rollout' && effectiveParams['scope'] === 'nodes') {
+          const requestedTargets = Array.isArray(effectiveParams['target_nodes'])
+            ? effectiveParams['target_nodes'].filter(
+                (id): id is string => typeof id === 'string' && id.trim().length > 0,
+              )
+            : [];
+          const approvedTargets = stage.reviewInputs?.['target_nodes'];
+          const covered =
+            requestedTargets.length > 0
+            && Array.isArray(approvedTargets)
+            && requestedTargets.every((id) => (approvedTargets as unknown[]).includes(id));
+          if (!covered) {
+            throw new PolicyViolationError(
+              'ops_approval_scope_mismatch',
+              `release_rollout scope 'nodes' targets (${requestedTargets.join(', ') || 'none'}) are not covered by the ` +
+                `approved review inputs of stage '${req.approval_node_id}'`,
+            );
+          }
+        }
       }
     }
     if (!valid) {

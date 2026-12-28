@@ -266,6 +266,9 @@ describe('P44 ops workflow templates', () => {
     for (const def of OPS_WORKFLOW_DEFINITIONS) {
       assert.equal(nodesOf(def).filter((n) => n.kind === 'quality_gate').length, 0, `${def.workflowId}: no quality_gate`);
       assert.equal(nodesOf(def).filter((n) => n.kind === 'subworkflow').length, 0, `${def.workflowId}: no subworkflow`);
+      for (const node of nodesOf(def)) {
+        assert.equal(node.localOnly, true, `${def.workflowId}:${node.id} must be pinned localOnly`);
+      }
     }
     const w3 = OPS_WORKFLOW_DEFINITIONS.find((d) => d.workflowId === 'ops.node-remediate')!;
     assert.equal(nodesOf(w3).filter((n) => n.kind === 'agent').length, 0, 'W3 must be 100% deterministic');
@@ -471,19 +474,32 @@ describe('P44 ops workflow templates', () => {
     assert.equal(evaluatePlan(true, 0), false);
     assert.equal(evaluatePlan(false, 3), false);
 
-    const evaluatePromote = (promoteRemaining: string) => {
+    const evaluatePromote = (promoteRemaining: string, remainingCount = 1) => {
       const inputs = { ...syntheticInputs(w4), promote_remaining: promoteRemaining };
+      const scenarioUpstream = withOverrides(upstream, {
+        dry_plan: { stats: { remaining_count: remainingCount } },
+      });
       const manual = w4.nodes.find((n) => n.id === 'cond_manual_promote')!;
       const after = w4.nodes.find((n) => n.id === 'cond_after_canary_promote')!;
-      const manualRes = evaluateWorkflowConditionExpression(manual.conditionExpression ?? '', inputs, upstream);
-      const afterRes = evaluateWorkflowConditionExpression(after.conditionExpression ?? '', inputs, upstream);
-      assert.ok(manualRes.ok && afterRes.ok);
-      return [manualRes.matched, afterRes.matched];
+      const noRemaining = w4.nodes.find((n) => n.id === 'cond_no_remaining')!;
+      const manualRes = evaluateWorkflowConditionExpression(manual.conditionExpression ?? '', inputs, scenarioUpstream);
+      const afterRes = evaluateWorkflowConditionExpression(after.conditionExpression ?? '', inputs, scenarioUpstream);
+      const noRemainingRes = evaluateWorkflowConditionExpression(noRemaining.conditionExpression ?? '', inputs, scenarioUpstream);
+      assert.ok(manualRes.ok && afterRes.ok && noRemainingRes.ok);
+      return [manualRes.matched, afterRes.matched, noRemainingRes.matched];
     };
-    assert.deepEqual(evaluatePromote('manual'), [true, false]);
-    assert.deepEqual(evaluatePromote('after_canary'), [false, true]);
+    assert.deepEqual(evaluatePromote('manual'), [true, false, false]);
+    assert.deepEqual(evaluatePromote('after_canary'), [false, true, false]);
+    assert.deepEqual(evaluatePromote('manual', 0), [false, false, true]);
+    assert.deepEqual(evaluatePromote('after_canary', 0), [false, false, true]);
 
-    const canaryConds = { cond_plan_ok: true, cond_canary_ok: false, cond_manual_promote: true, cond_after_canary_promote: false };
+    const canaryConds = {
+      cond_plan_ok: true,
+      cond_canary_ok: false,
+      cond_manual_promote: true,
+      cond_after_canary_promote: false,
+      cond_no_remaining: false,
+    };
     assertScenario(w4, canaryConds, {
       plan_empty_report: 'skipped',
       approve_phase1: 'succeeded',
@@ -518,6 +534,24 @@ describe('P44 ops workflow templates', () => {
       exec_remaining_auto: 'skipped',
       report_auto: 'skipped',
     });
+    assertScenario(
+      w4,
+      {
+        ...canaryConds,
+        cond_canary_ok: true,
+        cond_manual_promote: false,
+        cond_after_canary_promote: false,
+        cond_no_remaining: true,
+      },
+      {
+        no_remaining_report: 'succeeded',
+        approve_remaining: 'skipped',
+        exec_remaining: 'skipped',
+        report_manual: 'skipped',
+        exec_remaining_auto: 'skipped',
+        report_auto: 'skipped',
+      },
+    );
   });
 
   it('W5 per-action conditions partition independently across the two subtrees', () => {
@@ -628,6 +662,86 @@ describe('P44 ops workflow templates', () => {
     const done = await harness.dispatcher.waitForWorkflowRun(run.runId, 15);
     assert.equal(done?.status, 'succeeded');
     assert.equal(done?.stages['echo_stage']?.status, 'succeeded');
+  });
+
+  it('localOnly pins every ops stage to the coordinator node on a multi-candidate fleet', async () => {
+    harness = await createWorkflowTestHarness();
+    const localNodeId = harness.dispatcher.nodeFederation.localNodeId;
+    // 'aaa-remote' sorts before every realistic node id, so the placement
+    // tie-break would pick it without the localOnly pin.
+    const candidates = [
+      makeSyntheticCapabilityCandidate({ nodeId: 'aaa-remote' }),
+      makeSyntheticCapabilityCandidate({ nodeId: localNodeId }),
+      makeSyntheticCapabilityCandidate({ nodeId: 'zzz-remote' }),
+    ];
+
+    const w3 = OPS_WORKFLOW_DEFINITIONS.find((d) => d.workflowId === 'ops.node-remediate')!;
+    harness.publishWorkflow(w3, '1.0.0');
+    const run = await harness.dispatcher.startWorkflowRun('ops.node-remediate', {
+      inputs: { node_id: 'vps1', requested_action: 'diagnose_only' },
+      placementCandidates: candidates,
+      stageExecutorOverride: async ({ node }) => {
+        const sample = OPS_TOOL_STATS_SAMPLE[node.toolName ?? ''];
+        const stats: Record<string, unknown> = sample ? JSON.parse(JSON.stringify(sample)) : {};
+        // Simulate the diagnose_only path: no action suggested, policy empty/blocked.
+        if (node.id === 'suggest_action') stats['action_kind'] = 'none';
+        if (node.id === 'policy_gate') {
+          stats['decision'] = 'blocked';
+          stats['empty'] = true;
+        }
+        return { status: 'succeeded', output: { summary: 'sample', ok: true, stats } };
+      },
+    });
+    const done = await harness.dispatcher.waitForWorkflowRun(run.runId, 15);
+    assert.equal(done?.status, 'succeeded', `run must succeed: ${done?.errorCode ?? ''} ${done?.errorMessage ?? ''}`);
+    for (const [stageId, stage] of Object.entries(done!.stages)) {
+      assert.equal(
+        stage.assignedNodeId,
+        localNodeId,
+        `stage '${stageId}' must be pinned to the coordinator node, got '${stage.assignedNodeId}'`,
+      );
+    }
+    // The deterministic noop branch ran end-to-end.
+    assert.equal(done?.stages['report_noop']?.status, 'succeeded');
+    assert.equal(done?.stages['exec_auto']?.status, 'skipped');
+    assert.equal(done?.stages['human_gate']?.status, 'skipped');
+
+    // Control: the same 3-candidate fleet WITHOUT localOnly assigns the stage
+    // to the alphabetically-first remote node — proving the pin is what
+    // forces coordinator-local execution.
+    const controlDef: WorkflowDefinitionRecord = {
+      schemaVersion: 1,
+      workflowId: 'ops.localonly.control',
+      name: 'LocalOnly Control',
+      owner: 'kestreldock',
+      description: 'Control workflow without localOnly for placement comparison',
+      tags: ['ops', 'p44', 'test'],
+      inputSchema: { fields: { required_one: { type: 'string', required: true } } },
+      outputSchema: { fields: {} },
+      permissionRequirements: { maxTier: 'execute', allowedTools: ['ops_node_diagnostics'] },
+      compatibility: { minKdkVersion: '0.13.0' },
+      placement: { scope: 'fleet_portable', strategy: 'per_stage', roleReadinessPolicy: 'off' },
+      maxParallel: 2,
+      failurePolicy: 'stop',
+      nodes: [
+        {
+          id: 'echo_stage',
+          kind: 'worker_tool',
+          dependsOn: [],
+          toolName: 'ops_node_diagnostics',
+          toolArgs: {},
+          inputMappings: { node_id: '$input.required_one' },
+        },
+      ],
+      edges: [],
+    };
+    harness.publishWorkflow(controlDef, '1.0.0');
+    const controlRun = await harness.dispatcher.startWorkflowRun('ops.localonly.control', {
+      inputs: { required_one: 'vps1' },
+      placementCandidates: candidates,
+      stageExecutorOverride: async () => ({ status: 'succeeded', output: {} }),
+    });
+    assert.equal(controlRun.stages['echo_stage']?.assignedNodeId, 'aaa-remote');
   });
 
   it('validateWorkflowDefinitionV1 rejects defaults whose value does not match the declared field type', () => {
