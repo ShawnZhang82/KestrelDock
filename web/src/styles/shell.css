@@ -2066,3 +2066,74 @@ dialog.cmd-dialog::backdrop {
 .workbench-frame table:not(.md-table):not(:has(colgroup)) {
   min-width: max-content !important;
 }
+
+/* Metrics & Storage clean dashboard primitives */
+.wb-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+.wb-kpi {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow: var(--shadow-sm);
+  min-inline-size: 0;
+}
+.wb-kpi-sub {
+  background: var(--bg-surface-2);
+  box-shadow: none;
+}
+.wb-kpi-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 550;
+}
+.wb-kpi-value {
+  font-size: 22px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.wb-kpi-value.ok { color: var(--ok); }
+.wb-kpi-value.warn { color: var(--warn); }
+.wb-kpi-value.err { color: var(--err); }
+.wb-kpi-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.wb-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+  gap: 14px;
+}
+.wb-progress {
+  height: 6px;
+  background: var(--bg-canvas);
+  border-radius: 999px;
+  overflow: hidden;
+  min-width: 80px;
+}
+.wb-progress > div {
+  height: 100%;
+  background: var(--accent);
+  border-radius: inherit;
+}
+.wb-progress.ok > div { background: var(--ok); }
+.wb-progress.warn > div { background: var(--warn); }
+.wb-info-note {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px 14px;
+  line-height: 1.65;
+}

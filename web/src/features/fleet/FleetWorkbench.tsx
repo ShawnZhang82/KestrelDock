@@ -48,6 +48,7 @@ export function FleetWorkbench({
 }: FleetWorkbenchProps) {
   const zh = lang === 'zh';
   const [subTab, setSubTab] = useState<FleetSubTab>('nodes');
+  const [storageView, setStorageView] = useState<'metrics' | 'storage' | 'growth' | 'assets'>('metrics');
   const [upgradeJob, setUpgradeJob] = useState<UpgradeJobStatus | null>(null);
   const [storage, setStorage] = useState<StorageStatusSummary | null>(null);
 
@@ -138,28 +139,27 @@ export function FleetWorkbench({
       )}
 
       {subTab === 'storage' && (
-        <div class="field-stack" style={{ gap: '14px' }}>
-          <div class="grid-cards">
-            <div class="inline-card">
-              <div class="inline-card-head">
-                <strong>💾 {zh ? '存储水位概览' : 'Storage & Pressure'}</strong>
-                <span class={`status-chip ${storage?.pressure === 'normal' ? 'ok' : storage?.pressure === 'warning' ? 'warn' : ''}`}>{storage?.pressure ?? status?.pressure ?? 'normal'}</span>
-              </div>
-              <div class="fleet-stat-row">
-                <div class="fleet-stat"><div class="fleet-stat-lbl">{zh ? '磁盘占用' : 'Disk Used'}</div><div class="fleet-stat-val tabular">{storage?.disk?.used_percent != null ? `${storage.disk.used_percent}%` : '-'}</div></div>
-                <div class="fleet-stat"><div class="fleet-stat-lbl">{zh ? '剩余空间' : 'Available'}</div><div class="fleet-stat-val tabular">{fmtBytes(storage?.disk?.available_bytes)}</div></div>
-                <div class="fleet-stat"><div class="fleet-stat-lbl">{zh ? '运行数据' : 'Run Data'}</div><div class="fleet-stat-val tabular">{fmtBytes(storage?.totals?.total_bytes)}</div></div>
-              </div>
-            </div>
-            <div class="inline-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '6px' }}>
-              <strong style={{ fontSize: '13.5px' }}>📊 {zh ? '指标趋势与存储治理' : 'Metric Trends & Storage'}</strong>
-              <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? '查看关键指标时序折线、容量增长预测与数据清理计划。' : 'Inspect time-series metrics, storage growth forecasts, and cleanup plans.'}</div>
-            </div>
-          </div>
-          <MetricsSection zh={zh} />
-          <StorageSection zh={zh} />
+        <div class="field-stack" style={{ gap: '16px' }}>
+          <WorkbenchTabs<'metrics' | 'storage' | 'growth' | 'assets'>
+            small
+            active={storageView}
+            onChange={setStorageView}
+            label={zh ? '指标与存储子分类' : 'Metrics and storage sections'}
+            tabs={[
+              { id: 'metrics', label: zh ? '指标监控' : 'Metrics' },
+              { id: 'storage', label: zh ? '存储与清理' : 'Storage & Cleanup' },
+              { id: 'growth', label: zh ? '容量增长' : 'Capacity Growth' },
+              { id: 'assets', label: zh ? '数据资产' : 'Data Assets' },
+            ]}
+          />
+          {storageView === 'metrics' && <MetricsSection zh={zh} />}
+          <StorageSection
+            zh={zh}
+            activeView={storageView === 'metrics' ? null : storageView}
+          />
         </div>
       )}
+
     </div>
   );
 }

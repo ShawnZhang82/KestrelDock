@@ -4,20 +4,22 @@ import {
   buildMetricsQuery,
   buildSparklinePoints,
   formatMetricValue,
-  groupMetricSeries,
   metricFreshness,
   unwrapMetricSample,
 } from '../fleet-models';
 import { PaginationControls, usePagination } from '../../../components/PaginationBar';
+import { statusLabel, statusTone } from '../../../lib/labels';
+import { WorkbenchSection } from '../../../components/WorkbenchLayout';
 
-function rec(v: unknown): Record<string, unknown> {
-  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+function fmtTs(iso?: string): string {
+  if (!iso) return '—';
+  return iso.replace('T', ' ').slice(0, 19);
 }
 
 export function MetricsSection({ zh }: { zh: boolean }) {
   const [definitions, setDefinitions] = useState<MetricDefinitionView[]>([]);
   const [rows, setRows] = useState<unknown[]>([]);
-  const [scopeLabel, setScopeLabel] = useState('LOCAL NODE ONLY');
+  const [scopeNodeId, setScopeNodeId] = useState('local');
   const [useFederated, setUseFederated] = useState(false);
   const [selectedName, setSelectedName] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(false);
@@ -27,6 +29,7 @@ export function MetricsSection({ zh }: { zh: boolean }) {
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyErr, setHistoryErr] = useState<string | null>(null);
   const [scaling, setScaling] = useState<Record<string, unknown> | null>(null);
+  const [scalingBusy, setScalingBusy] = useState(false);
 
   async function loadMetrics(fed = useFederated) {
     setBusy(true);
@@ -35,11 +38,11 @@ export function MetricsSection({ zh }: { zh: boolean }) {
       if (fed) {
         const res = await api.getFederatedMetrics('?limit=500');
         setRows(res.samples ?? []);
-        setScopeLabel(`FEDERATED (${res['node_id'] ?? 'multi-node'})`);
+        setScopeNodeId(String(res['node_id'] ?? 'fleet'));
       } else {
         const res = await api.getLatestMetrics('?limit=500');
         setRows(res.samples ?? []);
-        setScopeLabel(`LOCAL NODE (${res.node_id || 'local'})`);
+        setScopeNodeId(res.node_id || 'local');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -60,7 +63,10 @@ export function MetricsSection({ zh }: { zh: boolean }) {
   }, [autoRefresh, useFederated]);
 
   const nowMs = Date.now();
-  const unwrapped = useMemo(() => rows.map((r) => unwrapMetricSample(r as never)).filter((s): s is MetricSampleView => Boolean(s)), [rows]);
+  const unwrapped = useMemo(
+    () => rows.map((r) => unwrapMetricSample(r as never)).filter((s): s is MetricSampleView => Boolean(s)),
+    [rows],
+  );
   const stats = useMemo(() => {
     const series = new Set(unwrapped.map((s) => `${s.name}|${s.subject?.kind}|${s.subject?.id}`));
     let fresh = 0, stale = 0, unknown = 0;
@@ -71,7 +77,24 @@ export function MetricsSection({ zh }: { zh: boolean }) {
     return { count: unwrapped.length, seriesCount: series.size, fresh, stale, unknown };
   }, [unwrapped, nowMs]);
 
-  const groups = useMemo(() => groupMetricSeries(rows, selectedName).slice(0, 8), [rows, selectedName]);
+  const groups = useMemo(() => {
+    const byKey = new Map<string, { subjectKey: string; name: string; samples: MetricSampleView[] }>();
+    for (const s of unwrapped) {
+      if (selectedName && s.name !== selectedName) continue;
+      const subj = `${s.subject?.kind ?? 'item'}:${s.subject?.id ?? 'local'}`;
+      const key = `${s.name}|${subj}`;
+      let g = byKey.get(key);
+      if (!g) { g = { subjectKey: subj, name: s.name, samples: [] }; byKey.set(key, g); }
+      g.samples.push(s);
+    }
+    const list = Array.from(byKey.values()).map((g) => ({
+      subjectKey: g.subjectKey,
+      name: g.name,
+      samples: [...g.samples].sort((a, b) => String(a.sampledAt).localeCompare(String(b.sampledAt))),
+    }));
+    return (selectedName ? list : list.slice(0, 6));
+  }, [unwrapped, selectedName]);
+  const selectedUnit = definitions.find((d) => d.name === selectedName)?.unit || '';
 
   async function runHistory() {
     const built = buildMetricsQuery({ name: selectedName, limit: 500 });
@@ -93,10 +116,13 @@ export function MetricsSection({ zh }: { zh: boolean }) {
   }
 
   async function loadScaling() {
+    setScalingBusy(true);
     try {
       setScaling(await api.getScalingRecommendations());
     } catch (err) {
       setScaling({ error: err instanceof Error ? err.message : String(err), recommendations: [] });
+    } finally {
+      setScalingBusy(false);
     }
   }
 
@@ -104,127 +130,230 @@ export function MetricsSection({ zh }: { zh: boolean }) {
   const recommendations = Array.isArray(scaling?.['recommendations']) ? (scaling!['recommendations'] as Array<Record<string, unknown>>) : [];
 
   return (
-    <div class="field-stack" data-metrics-section style={{ gap: '12px' }}>
-      <div class="inline-card">
-        <div class="inline-card-head">
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <strong>指标监控 (Metrics)</strong>
-            <span class="status-chip accent">{scopeLabel}</span>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <label style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
-              <input type="checkbox" checked={useFederated} onChange={(e) => { const v = (e.currentTarget as HTMLInputElement).checked; setUseFederated(v); void loadMetrics(v); }} />
-              <span>联邦聚合 (/api/metrics/federated)</span>
-            </label>
-            <label style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center' }}>
+    <div class="field-stack" data-metrics-section style={{ gap: '16px' }}>
+      <WorkbenchSection
+        title={zh ? '指标监控概览' : 'Metrics Overview'}
+        subtitle={zh ? '查看本机或联邦节点的指标时序趋势与最新样本' : 'Inspect metric trends and latest samples for the local node or the whole fleet'}
+        actions={(
+          <>
+            <select
+              class="compact-select"
+              aria-label={zh ? '指标范围' : 'Metric scope'}
+              value={useFederated ? 'fed' : 'local'}
+              onChange={(e) => {
+                const fed = (e.currentTarget as HTMLSelectElement).value === 'fed';
+                setUseFederated(fed);
+                void loadMetrics(fed);
+              }}
+            >
+              <option value="local">{zh ? '本机指标' : 'Local node'}</option>
+              <option value="fed">{zh ? '联邦全网指标' : 'Federated fleet'}</option>
+            </select>
+            <label style={{ fontSize: '12.5px', display: 'flex', gap: '5px', alignItems: 'center' }}>
               <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh((e.currentTarget as HTMLInputElement).checked)} />
-              <span>自动刷新 (10s)</span>
+              <span>{zh ? '每 10 秒自动刷新' : 'Auto-refresh (10s)'}</span>
             </label>
-            <button type="button" class="pill-btn" disabled={busy} onClick={() => void loadMetrics(useFederated)}>{busy ? '刷新中…' : '刷新指标'}</button>
+            <button type="button" class="pill-btn" disabled={busy} onClick={() => void loadMetrics(useFederated)}>
+              {busy ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新指标' : 'Refresh')}
+            </button>
+          </>
+        )}
+      >
+        <div class="wb-info-note" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+          <span>{zh ? '数据范围' : 'Scope'}：<strong class="mono">{useFederated ? (zh ? `联邦全网（${scopeNodeId}）` : `Fleet (${scopeNodeId})`) : (zh ? `本机（${scopeNodeId}）` : `Local (${scopeNodeId})`)}</strong></span>
+          <span>{zh ? '最多加载最近 500 条样本' : 'Up to latest 500 samples loaded'}</span>
+        </div>
+
+        <div class="wb-kpi-grid">
+          <div class="wb-kpi wb-kpi-sub">
+            <span class="wb-kpi-label">{zh ? '样本数量' : 'Samples'}</span>
+            <strong class="wb-kpi-value">{stats.count}</strong>
+          </div>
+          <div class="wb-kpi wb-kpi-sub">
+            <span class="wb-kpi-label">{zh ? '独立序列' : 'Series'}</span>
+            <strong class="wb-kpi-value">{stats.seriesCount}</strong>
+          </div>
+          <div class="wb-kpi wb-kpi-sub">
+            <span class="wb-kpi-label">{zh ? '新鲜样本' : 'Fresh samples'}</span>
+            <strong class="wb-kpi-value ok">{stats.fresh}</strong>
+          </div>
+          <div class="wb-kpi wb-kpi-sub">
+            <span class="wb-kpi-label">{zh ? '过期 / 未知样本' : 'Stale / unknown'}</span>
+            <strong class={`wb-kpi-value ${stats.stale > 0 ? 'warn' : ''}`}>{stats.stale} / {stats.unknown}</strong>
           </div>
         </div>
-      </div>
 
-      {error && <div class="status-chip err">{error}</div>}
-
-      <div class="grid-cards">
-        <div class="inline-card"><div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>样本数 (limit 500)</div><strong style={{ fontSize: '20px' }}>{stats.count}</strong></div>
-        <div class="inline-card"><div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>独立序列数</div><strong style={{ fontSize: '20px' }}>{stats.seriesCount}</strong></div>
-        <div class="inline-card"><div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>新鲜 / 过期 / 未知 TTL</div><strong style={{ fontSize: '18px' }}>{stats.fresh} / {stats.stale} / {stats.unknown}</strong></div>
-        <div class="inline-card">
-          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>指标名过滤</div>
-          <select class="field-select" style={{ marginTop: '6px' }} data-field="metric-name-filter" value={selectedName} onChange={(e) => setSelectedName((e.currentTarget as HTMLSelectElement).value)}>
-            <option value="">全部指标 (All)</option>
-            {definitions.map((d) => <option key={d.name} value={d.name}>{d.name} · {d.unit || ''}</option>)}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <span class="field-label" style={{ flexShrink: 0 }}>{zh ? '指标筛选' : 'Metric'}</span>
+          <select
+            class="field-select"
+            style={{ width: 'auto', flex: '1 1 260px', maxWidth: '440px' }}
+            data-field="metric-name-filter"
+            value={selectedName}
+            onChange={(e) => setSelectedName((e.currentTarget as HTMLSelectElement).value)}
+          >
+            <option value="">{zh ? '全部指标' : 'All metrics'}</option>
+            {definitions.map((d) => (
+              <option key={d.name} value={d.name}>{d.name}{d.unit ? `（${d.unit}）` : ''}</option>
+            ))}
           </select>
+          {selectedUnit && <span class="status-chip accent">{selectedUnit}</span>}
         </div>
-      </div>
+      </WorkbenchSection>
 
-      <div class="grid-cards" data-metric-charts>
-        {groups.map((g) => (
-          <div key={g.subjectKey} class="inline-card" data-metric-series={g.subjectKey} style={{ gap: '6px' }}>
-            <div style={{ fontSize: '12px', fontWeight: 600 }} class="mono">{selectedName || '多指标'} · {g.subjectKey}</div>
-            <svg viewBox="0 0 720 190" style={{ width: '100%', height: '150px', background: 'var(--bg-canvas)', borderRadius: '6px' }}>
-              <polyline
-                fill="none"
-                stroke="var(--accent)"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                data-metric-polyline
-                points={buildSparklinePoints(g.samples.map((s) => Number(s.value)))}
-              />
-            </svg>
-            <div class="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
-              {g.samples.length} 点 · {g.samples[0]?.sampledAt || ''} → {g.samples[g.samples.length - 1]?.sampledAt || ''}
+      {error && <div class="status-chip err" style={{ whiteSpace: 'normal' }}>{error}</div>}
+
+      <WorkbenchSection
+        title={zh ? '时序趋势图' : 'Trend Charts'}
+        subtitle={zh ? `当前展示前 ${groups.length} 组匹配序列` : `Showing up to ${groups.length} matched series`}
+      >
+        <div class="wb-chart-grid" data-metric-charts>
+          {groups.map((g) => {
+            const last = g.samples[g.samples.length - 1];
+            const values = g.samples.map((s) => Number(s.value)).filter((n) => Number.isFinite(n));
+            const minV = values.length ? Math.min(...values) : null;
+            const maxV = values.length ? Math.max(...values) : null;
+            return (
+              <div key={g.subjectKey} class="wb-kpi wb-kpi-sub" data-metric-series={g.subjectKey} style={{ gap: '10px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div class="mono" style={{ fontSize: '12.5px', fontWeight: 600 }}>{g.name}</div>
+                    <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{g.subjectKey}</div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: '18px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{last ? formatMetricValue(last) : '—'}</div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{zh ? '最新值' : 'Latest'}</div>
+                  </div>
+                </div>
+                <svg viewBox="0 0 720 170" style={{ width: '100%', height: '160px', background: 'var(--bg-canvas)', borderRadius: '8px' }} preserveAspectRatio="none">
+                  <line x1="0" y1="30" x2="720" y2="30" stroke="var(--border-subtle)" strokeWidth="1" strokeDasharray="4 4" />
+                  <line x1="0" y1="85" x2="720" y2="85" stroke="var(--border-subtle)" strokeWidth="1" strokeDasharray="4 4" />
+                  <line x1="0" y1="140" x2="720" y2="140" stroke="var(--border-subtle)" strokeWidth="1" strokeDasharray="4 4" />
+                  <polyline
+                    fill="none"
+                    stroke="var(--accent)"
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vector-effect="non-scaling-stroke"
+                    data-metric-polyline
+                    points={buildSparklinePoints(g.samples.map((s) => Number(s.value)))}
+                  />
+                </svg>
+                <div class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <span>{zh ? '区间' : 'Range'}: {minV !== null ? minV.toFixed(2) : '—'} ~ {maxV !== null ? maxV.toFixed(2) : '—'}</span>
+                  <span>{g.samples.length} {zh ? '点' : 'pts'}</span>
+                </div>
+                <div class="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                  {fmtTs(g.samples[0]?.sampledAt)} → {fmtTs(g.samples[g.samples.length - 1]?.sampledAt)}
+                </div>
+              </div>
+            );
+          })}
+          {groups.length === 0 && (
+            <div class="wb-info-note" style={{ gridColumn: '1 / -1' }}>
+              {zh ? '当前筛选条件下没有可绘制的指标序列样本。' : 'No metric series available for the current filter.'}
             </div>
-          </div>
-        ))}
-      </div>
+          )}
+        </div>
+      </WorkbenchSection>
 
-      <div class="inline-card">
-        <strong style={{ fontSize: '13px' }}>最近样本表（分页显示已加载的 {unwrapped.length} 条样本）</strong>
-        <div style={{ overflowX: 'auto', marginTop: '8px' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px' }}>
+      <WorkbenchSection
+        title={zh ? '最近样本' : 'Latest Samples'}
+        subtitle={zh ? `已加载 ${unwrapped.length} 条样本` : `${unwrapped.length} samples loaded`}
+        className=""
+      >
+        <div class="wb-scroll-x">
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
-              <tr style={{ textAlign: 'left', background: 'var(--bg-surface-2)' }}>
-                {['Metric', 'Subject', '数值', '采样时间', '来源', '置信度 · 归因', '新鲜度'].map((h) => <th key={h} style={{ padding: '6px' }}>{h}</th>)}
+              <tr style={{ textAlign: 'left' }}>
+                {(zh
+                  ? ['指标', '对象', '数值', '采样时间', '来源', '置信度', '新鲜度']
+                  : ['Metric', 'Subject', 'Value', 'Sampled at', 'Source', 'Confidence', 'Freshness']
+                ).map((h) => <th key={h}>{h}</th>)}
               </tr>
             </thead>
             <tbody>
+              {recentPg.rows.length === 0 && (
+                <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>{zh ? '暂无样本' : 'No samples'}</td></tr>
+              )}
               {recentPg.rows.map((s, i) => {
                 const f = metricFreshness(s, nowMs);
                 return (
-                  <tr key={i} style={{ borderTop: '1px solid var(--border-subtle)' }}>
-                    <td class="mono" style={{ padding: '5px 6px' }}>{s.name}</td>
-                    <td class="mono" style={{ padding: '5px 6px' }}>{s.subject?.kind}:{s.subject?.id}</td>
-                    <td style={{ padding: '5px 6px' }}>{formatMetricValue(s)}</td>
-                    <td class="mono" style={{ padding: '5px 6px' }}>{s.sampledAt}</td>
-                    <td style={{ padding: '5px 6px' }}>{s.source || '—'}</td>
-                    <td style={{ padding: '5px 6px' }}>{s.confidence ?? '—'} · {s.attribution || '—'}</td>
-                    <td><span class={`status-chip ${f === 'fresh' ? 'ok' : f === 'stale' ? 'warn' : ''}`}>{f}</span></td>
+                  <tr key={i}>
+                    <td class="mono">{s.name}</td>
+                    <td class="mono" style={{ maxWidth: '240px' }} title={`${s.subject?.kind}:${s.subject?.id}`}>{s.subject?.kind}:{s.subject?.id}</td>
+                    <td>{formatMetricValue(s)}</td>
+                    <td class="mono">{fmtTs(s.sampledAt)}</td>
+                    <td>{s.source || '—'}</td>
+                    <td class="mono">{s.confidence ?? '—'}</td>
+                    <td><span class={`status-chip ${statusTone(f) || (f === 'fresh' ? 'ok' : f === 'stale' ? 'warn' : '')}`}>{statusLabel(f, zh)}</span></td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
-        <PaginationControls p={recentPg} standalone />
-      </div>
+        <PaginationControls p={recentPg} />
+      </WorkbenchSection>
 
-      <details class="inline-card">
-        <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>历史时序查询 (/api/metrics，支持 after_id 游标)</summary>
-        <div style={{ marginTop: '8px', display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <span style={{ fontSize: '12px' }}>使用上方选中的指标名：{selectedName || '（全部）'}</span>
-          <button type="button" class="pill-btn" disabled={historyBusy} onClick={() => void runHistory()}>查询历史样本</button>
-        </div>
-        {historyErr && <div class="status-chip err" style={{ marginTop: '6px' }}>{historyErr}</div>}
-        {history && (
-          <div style={{ marginTop: '8px', fontSize: '12px' }}>
-            返回 {history.samples.length} 条 · next_after_id={String(history.meta['next_after_id'])} · has_more={String(history.meta['has_more'])}
-            <pre class="mono" style={{ whiteSpace: 'pre-wrap', fontSize: '11px', maxHeight: '260px', overflowY: 'auto' }}>{JSON.stringify(history.samples.slice(0, 30), null, 2)}</pre>
+      <div class="wb-card-grid">
+        <WorkbenchSection title={zh ? '历史样本查询' : 'Historical Query'} subtitle={zh ? '按上方选中的指标查询历史时序样本' : 'Query historical samples for the selected metric'}>
+          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+            {zh ? '当前指标：' : 'Metric: '}<span class="mono">{selectedName || (zh ? '全部指标' : 'All metrics')}</span>
           </div>
-        )}
-      </details>
-
-      <details class="inline-card">
-        <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>集群扩缩容建议 (/api/scaling/recommendations)</summary>
-        <div style={{ marginTop: '6px' }}><button type="button" class="pill-btn" onClick={() => void loadScaling()}>加载 / 刷新扩缩容建议</button></div>
-        {scaling && (
-          <div class="field-stack" style={{ marginTop: '8px', gap: '6px' }}>
-            {recommendations.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{String(scaling['error'] ?? '当前观测窗口下无扩缩容建议（可能样本窗口尚未积累足够数据）。')}</div>}
-            {recommendations.map((r, i) => (
-              <div key={i} style={{ border: '1px solid var(--border-subtle)', borderRadius: '6px', padding: '8px', fontSize: '12px' }}>
-                <strong>{String(r['title'] || r['id'] || r['category'] || '')}</strong>
-                <span class="status-chip warn" style={{ marginLeft: '6px' }}>{String(r['severity'] ?? '')}</span>
-                {r['summary'] !== undefined && <div style={{ marginTop: '4px' }}>{String(r['summary'])}</div>}
-                {r['recommended_action'] !== undefined && <div style={{ color: 'var(--text-muted)' }}>建议：{String(r['recommended_action'])}</div>}
+          <div>
+            <button type="button" class="pill-btn primary" disabled={historyBusy} onClick={() => void runHistory()}>
+              {historyBusy ? (zh ? '查询中…' : 'Querying…') : (zh ? '查询历史样本' : 'Query samples')}
+            </button>
+          </div>
+          {historyErr && <div class="status-chip err" style={{ whiteSpace: 'normal' }}>{historyErr}</div>}
+          {history && (
+            <div class="field-stack" style={{ fontSize: '12.5px' }}>
+              <div>
+                {zh ? '返回' : 'Returned'} <strong>{history.samples.length}</strong> {zh ? '条' : 'items'}
+                {' · '}{zh ? '游标' : 'Cursor'} <span class="mono">{String(history.meta['next_after_id'] ?? '—')}</span>
               </div>
-            ))}
-            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>生成受控建议提案数：{Array.isArray(scaling['proposals']) ? scaling['proposals'].length : 0}（只读查看不会自动执行变更）</div>
+              <details>
+                <summary style={{ cursor: 'pointer', color: 'var(--accent)', fontSize: '12px' }}>{zh ? '查看样本数据明细' : 'View sample payload'}</summary>
+                <pre class="mono" style={{ whiteSpace: 'pre-wrap', fontSize: '11px', maxHeight: '240px', overflowY: 'auto' }}>{JSON.stringify(history.samples.slice(0, 30), null, 2)}</pre>
+              </details>
+            </div>
+          )}
+        </WorkbenchSection>
+
+        <WorkbenchSection title={zh ? '扩缩容建议' : 'Scaling Advice'} subtitle={zh ? '基于指标窗口生成的只读容量建议（不会自动执行）' : 'Read-only capacity recommendations (never auto-executed)'}>
+          <div>
+            <button type="button" class="pill-btn" disabled={scalingBusy} onClick={() => void loadScaling()}>
+              {scalingBusy ? (zh ? '加载中…' : 'Loading…') : (zh ? '加载扩缩容建议' : 'Load recommendations')}
+            </button>
           </div>
-        )}
-      </details>
+          {scaling && (
+            <div class="field-stack" style={{ gap: '8px' }}>
+              {recommendations.length === 0 && (
+                <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                  {String(scaling['error'] ?? (zh ? '当前观测窗口暂无扩缩容建议（样本积累不足或负载平稳）。' : 'No scaling recommendations in the current window.'))}
+                </div>
+              )}
+              {recommendations.map((r, i) => {
+                const sev = String(r['severity'] ?? 'info');
+                return (
+                  <div key={i} class="wb-kpi wb-kpi-sub" style={{ padding: '10px 12px', gap: '6px' }}>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span class={`status-chip ${sev === 'critical' || sev === 'high' ? 'warn' : 'accent'}`}>{statusLabel(sev, zh)}</span>
+                      <strong style={{ fontSize: '13px' }}>{String(r['title'] || r['id'] || r['category'] || '')}</strong>
+                    </div>
+                    {r['summary'] !== undefined && <div style={{ fontSize: '12px' }}>{String(r['summary'])}</div>}
+                    {r['recommended_action'] !== undefined && (
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '建议：' : 'Advice: '}{String(r['recommended_action'])}</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </WorkbenchSection>
+      </div>
     </div>
   );
 }

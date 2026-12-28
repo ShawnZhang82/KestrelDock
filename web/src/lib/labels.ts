@@ -19,6 +19,7 @@ const STATUS_ZH: Record<string, string> = {
   deprecated: '已弃用',
   skipped: '已跳过',
   blocked: '已拦截',
+  ok: '正常',
   normal: '正常',
   warning: '警告',
   warn: '警告',
@@ -38,6 +39,11 @@ const STATUS_ZH: Record<string, string> = {
   idle: '空闲',
   proposed: '待确认',
   ready: '就绪',
+  fresh: '新鲜',
+  stale: '过期',
+  loading: '加载中',
+  online: '在线',
+  offline: '离线',
   unavailable: '不可用',
   degraded: '降级',
 };
@@ -58,7 +64,13 @@ const STATUS_EN: Record<string, string> = {
   active: 'Active',
   skipped: 'Skipped',
   blocked: 'Blocked',
+  ok: 'OK',
   normal: 'Normal',
+  fresh: 'Fresh',
+  stale: 'Stale',
+  loading: 'Loading',
+  online: 'Online',
+  offline: 'Offline',
   open: 'Open',
   attached: 'Attached',
   managed: 'Managed',
@@ -83,9 +95,10 @@ export function dataPolicyLabel(value: string | undefined | null, zh: boolean): 
 
 export function statusTone(value: string | undefined | null): 'ok' | 'warn' | 'err' | 'accent' | '' {
   if (!value) return '';
-  if (value === 'succeeded' || value === 'published' || value === 'ok' || value === 'approved' || value === 'ready' || value === 'normal') return 'ok';
+  if (value === 'succeeded' || value === 'published' || value === 'ok' || value === 'approved' || value === 'ready' || value === 'normal' || value === 'fresh') return 'ok';
   if (value === 'failed' || value === 'timed_out' || value === 'err' || value === 'rejected' || value === 'error' || value === 'critical') return 'err';
   if (value === 'running' || value === 'active' || value === 'accent') return 'accent';
+  if (value === 'stale') return 'warn';
   if (value === 'queued' || value === 'awaiting_approval' || value === 'warn' || value === 'warning' || value === 'partial') return 'warn';
   return '';
 }

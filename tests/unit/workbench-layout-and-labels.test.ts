@@ -63,3 +63,15 @@ test('left rail workbench group and footer pin to rail bottom via auto top margi
   assert.ok(/flex-shrink\s*:\s*0/.test(wbRule), 'workbench group never shrinks');
   assert.ok(/flex-shrink\s*:\s*0/.test(footerRule), 'rail footer never shrinks');
 });
+
+test('metrics and storage views are organized into focused sub-views with bilingual labels and single-metric grouping', () => {
+  const labelsSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/lib/labels.ts'), 'utf8');
+  assert.ok(labelsSrc.includes("ok: '正常'"), 'ok status translated to 正常');
+  const metricsSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/fleet/ops/MetricsSection.tsx'), 'utf8');
+  const storageSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/fleet/ops/StorageSection.tsx'), 'utf8');
+  assert.ok(metricsSrc.includes('`${s.name}|${subj}`'), 'metric charts group by metric name + subject so different metrics never mix');
+  assert.ok(storageSrc.includes('activeView?: StorageView | null'), 'storage section supports background preload and sub-view switching');
+  for (const k of ['资产文件数', '关联任务数', '本机磁盘占用', '预计可释放空间']) {
+    assert.ok(storageSrc.includes(k), `storage view includes clean Chinese label ${k}`);
+  }
+});
