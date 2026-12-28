@@ -71,7 +71,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
       {isRunning && (
         <div role="status" style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0 8px', fontSize: '12px', color: 'var(--text-secondary)' }}>
           <span class="working-spinner" aria-hidden="true" />
-          <span>{zh ? '子代理并行执行中，全部结束后再汇总回复…' : 'Subagents running; synthesis follows once all settle…'}</span>
+          <span>{proposal.decision === 'inline' ? (zh ? '按你的选择不启动子代理，正在直接作答…' : 'Skipping subagents; answering directly…') : (zh ? '子代理并行执行中，全部结束后再汇总回复…' : 'Subagents running; synthesis follows once all settle…')}</span>
         </div>
       )}
 
@@ -83,7 +83,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
         {proposal.items.map((it) => {
-          const runState = it.run_status ?? (isRunning ? 'queued' : undefined);
+          const runState = it.run_status ?? (isRunning && proposal.decision !== 'inline' ? 'queued' : undefined);
           const isExpanded = Boolean(expandedIds[it.itemId]);
           const briefExpanded = Boolean(expandedBriefs[it.itemId]);
           return (
