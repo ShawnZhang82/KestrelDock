@@ -472,6 +472,10 @@ export interface PersistedWorkflowRunRecord {
   tenantId: string | null;
   traceId: string;
   parentRunId: string | null;
+  /** Bound execution session grouping this run and its stage child tasks. */
+  sessionId?: string | null;
+  /** Originating chat thread when invoked from a conversation; null for standalone runs. */
+  chatThreadId?: string | null;
   status: WorkflowRunStatusRecord;
   inputs: Record<string, unknown>;
   snapshot: PersistedWorkflowRunSnapshotRecord;

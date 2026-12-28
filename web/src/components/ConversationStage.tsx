@@ -24,6 +24,7 @@ import { chatAgentLabel, extractChatTeamRunId } from '../lib/domain-normalizers'
 import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
 import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
 import { partitionSubagentProposals } from '../lib/subagent-cards';
+import { filterWorkflowRunsForChatStage } from '../lib/chat-workflow-scope';
 
 interface ConversationStageProps {
   lang: Lang;
@@ -151,7 +152,7 @@ export function ConversationStage({
                 <WriterDiffCard key={tk.run_id} lang={lang} task={tk} onInspectWriter={onInspectWriter} />
               ))}
 
-              {recentRuns.slice(0, 3).map((run) => (
+              {filterWorkflowRunsForChatStage(recentRuns, activeThreadId).slice(0, 3).map((run) => (
                 <WorkflowStepperCard
                   key={run.runId}
                   lang={lang}

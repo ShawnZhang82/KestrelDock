@@ -240,6 +240,8 @@ export class WorkflowRepository {
       tenantId: typeof row['tenant_id'] === 'string' ? row['tenant_id'] : null,
       traceId: String(row['trace_id']),
       parentRunId: typeof row['parent_run_id'] === 'string' ? row['parent_run_id'] : null,
+      sessionId: typeof row['session_id'] === 'string' && row['session_id'] ? row['session_id'] : null,
+      chatThreadId: typeof row['chat_thread_id'] === 'string' && row['chat_thread_id'] ? row['chat_thread_id'] : null,
       status: String(row['status']) as WorkflowRunStatusRecord,
       inputs: JSON.parse(redactSensitiveJson(String(row['inputs_json']))) as Record<string, unknown>,
       snapshot: JSON.parse(redactSensitiveJson(String(row['snapshot_json']))) as PersistedWorkflowRunSnapshotRecord,
@@ -276,9 +278,9 @@ export class WorkflowRepository {
       .prepare(
         `INSERT INTO workflow_runs (
           run_id, workflow_id, pinned_version, tenant_id, trace_id, parent_run_id,
-          status, inputs_json, snapshot_json, stages_json, blackboard_json, outputs_json,
+          session_id, chat_thread_id, status, inputs_json, snapshot_json, stages_json, blackboard_json, outputs_json,
           error_code, error_message, created_at, updated_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.runId,
@@ -287,6 +289,8 @@ export class WorkflowRepository {
         record.tenantId ?? null,
         record.traceId,
         record.parentRunId ?? null,
+        record.sessionId ?? null,
+        record.chatThreadId ?? null,
         record.status,
         redactSensitiveJson(JSON.stringify(record.inputs)),
         redactSensitiveJson(JSON.stringify(record.snapshot)),
@@ -471,6 +475,8 @@ export class WorkflowRepository {
       workflowId?: string;
       status?: WorkflowRunStatusRecord;
       tenantId?: string;
+      sessionId?: string;
+      chatThreadId?: string;
       limit?: number;
     } = {},
   ): PersistedWorkflowRunRecord[] {
@@ -488,7 +494,15 @@ export class WorkflowRepository {
       clauses.push('tenant_id = ?');
       params.push(filter.tenantId);
     }
-    const safeLimit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)));
+    if (filter.sessionId !== undefined) {
+      clauses.push('session_id = ?');
+      params.push(filter.sessionId);
+    }
+    if (filter.chatThreadId !== undefined) {
+      clauses.push('chat_thread_id = ?');
+      params.push(filter.chatThreadId);
+    }
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 50)));
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db
       .prepare(`SELECT * FROM workflow_runs ${where} ORDER BY created_at DESC, run_id DESC LIMIT ?`)

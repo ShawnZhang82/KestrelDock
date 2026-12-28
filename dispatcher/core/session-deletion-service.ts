@@ -16,10 +16,11 @@ export interface SessionDeletionPreview {
   sessionId: string;
   mode: SessionDeletionMode;
   taskCount: number;
+  workflowRunCount?: number;
   fileCount: number;
   totalBytes: number;
   deletable: boolean;
-  blockers: Array<{ code: 'active_task' | 'pending_approval' | 'remote_node'; runId?: string }>;
+  blockers: Array<{ code: 'active_task' | 'active_workflow' | 'pending_approval' | 'remote_node'; runId?: string }>;
   skippedSharedAssets: Array<{ runId: string; uri: string; artifactId: string }>;
 }
 
@@ -28,6 +29,7 @@ export interface SessionDeletionResult {
   sessionId: string;
   mode: SessionDeletionMode;
   taskCount: number;
+  workflowRunCount?: number;
   quarantineJobId: string | null;
   quarantinedFileCount: number;
   quarantinedBytes: number;
@@ -142,6 +144,7 @@ export class SessionDeletionService {
       sessionId,
       mode,
       taskCount: tasks.length,
+      workflowRunCount: preview.workflowRunCount ?? 0,
       quarantineJobId: quarantined.jobId,
       quarantinedFileCount: quarantined.movedCount,
       quarantinedBytes: quarantined.movedBytes,
@@ -164,6 +167,12 @@ export class SessionDeletionService {
     if (!session) throw new SessionDeletionError('session_not_found', `Session not found: ${sessionId}`);
     const tasks = this.stateStore.listAllTasksForSession(sessionId, tenantId);
     const blockers: SessionDeletionPreview['blockers'] = [];
+    const wfRuns = this.stateStore.listWorkflowRuns({ sessionId, limit: 500 });
+    for (const wf of wfRuns) {
+      if (wf.status === 'queued' || wf.status === 'running' || wf.status === 'awaiting_approval') {
+        blockers.push({ code: 'active_workflow', runId: wf.runId });
+      }
+    }
     for (const task of tasks) {
       if (!TERMINAL_TASK_STATUSES.has(task.status)) blockers.push({ code: 'active_task', runId: task.runId });
       if (task.approvalStatus === 'pending_approval') blockers.push({ code: 'pending_approval', runId: task.runId });
@@ -219,6 +228,7 @@ export class SessionDeletionService {
         sessionId,
         mode,
         taskCount: tasks.length,
+        workflowRunCount: wfRuns.length,
         fileCount: selected.length,
         totalBytes: selected.reduce((sum, file) => sum + file.sizeBytes, 0),
         deletable: blockers.length === 0,

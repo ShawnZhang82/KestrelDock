@@ -339,6 +339,8 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         tenant_id TEXT,
         trace_id TEXT NOT NULL,
         parent_run_id TEXT,
+        session_id TEXT,
+        chat_thread_id TEXT,
         status TEXT NOT NULL,
         inputs_json TEXT NOT NULL,
         snapshot_json TEXT NOT NULL,
@@ -672,6 +674,14 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     if (!wfRunCols.some((column) => column.name === 'blackboard_json')) {
       db.exec('ALTER TABLE workflow_runs ADD COLUMN blackboard_json TEXT');
     }
+    if (!wfRunCols.some((column) => column.name === 'session_id')) {
+      db.exec('ALTER TABLE workflow_runs ADD COLUMN session_id TEXT');
+    }
+    if (!wfRunCols.some((column) => column.name === 'chat_thread_id')) {
+      db.exec('ALTER TABLE workflow_runs ADD COLUMN chat_thread_id TEXT');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_workflow_runs_session ON workflow_runs(session_id, created_at DESC)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_workflow_runs_chat_thread ON workflow_runs(chat_thread_id, created_at DESC)');
 
     // BUG-011: Forward-compatible migration for tenant-partitioned agent_memory_entries PK
     const memCols = db.prepare('PRAGMA table_info(agent_memory_entries)').all() as unknown as Array<{ name: string }>;

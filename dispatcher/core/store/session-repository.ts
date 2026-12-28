@@ -293,6 +293,17 @@ export class SessionRepository {
     return { deleted: true, sessionId };
   }
 
+  private readonly knownTablesCache = new Map<string, boolean>();
+
+  private hasTable(name: string): boolean {
+    const cached = this.knownTablesCache.get(name);
+    if (cached !== undefined) return cached;
+    const row = this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) as unknown as { name?: string } | undefined;
+    const exists = Boolean(row?.name);
+    this.knownTablesCache.set(name, exists);
+    return exists;
+  }
+
   public deleteSessionOwnedData(
     sessionId: string,
     mode: 'cleanup' | 'all',
@@ -316,7 +327,21 @@ export class SessionRepository {
         throw new Error('session_changed');
       }
 
+      const hasWfRunsTable = this.hasTable('workflow_runs');
+      const wfRows = hasWfRunsTable
+        ? (this.db
+            .prepare('SELECT run_id, status FROM workflow_runs WHERE session_id = ?')
+            .all(sessionId) as unknown as Array<{ run_id: string; status: string }>)
+        : [];
+      if (wfRows.some((w) => w.status === 'queued' || w.status === 'running' || w.status === 'awaiting_approval')) {
+        throw new Error('session_changed');
+      }
+
       if (mode === 'all') {
+        for (const wf of wfRows) {
+          this.db.prepare('DELETE FROM workflow_run_events WHERE run_id = ?').run(wf.run_id);
+          this.db.prepare('DELETE FROM workflow_runs WHERE run_id = ?').run(wf.run_id);
+        }
         for (const runId of currentRunIds) {
           this.db.prepare('DELETE FROM agent_context_entries WHERE run_id = ?').run(runId);
           this.db.prepare("DELETE FROM metric_samples WHERE subject_kind = 'task' AND subject_id = ?").run(runId);
@@ -324,6 +349,9 @@ export class SessionRepository {
         }
       } else {
         this.db.prepare("UPDATE tasks SET session_id = '' WHERE session_id = ?").run(sessionId);
+        if (hasWfRunsTable) {
+          this.db.prepare('UPDATE workflow_runs SET session_id = NULL, chat_thread_id = NULL WHERE session_id = ?').run(sessionId);
+        }
       }
       this.db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId);
       this.db.exec('COMMIT');

@@ -532,6 +532,8 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
             : {},
         tenantId: apiPrincipal?.platformWide ? null : (apiPrincipal?.tenantId ?? null),
         workspace: typeof body['workspace'] === 'string' ? body['workspace'] : undefined,
+        sessionId: typeof body['session_id'] === 'string' ? body['session_id'] : (typeof body['sessionId'] === 'string' ? body['sessionId'] : undefined),
+        chatThreadId: typeof body['chat_thread_id'] === 'string' ? body['chat_thread_id'] : (typeof body['chatThreadId'] === 'string' ? body['chatThreadId'] : undefined),
       });
       sendJson(res, 202, { run });
     } catch (err) {

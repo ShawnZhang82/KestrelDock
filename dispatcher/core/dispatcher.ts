@@ -614,6 +614,7 @@ export class KestrelDockDispatcher {
       roleRegistry: this.registry,
       agentRegistry: this.agentRegistry,
       nodeFederation: this.nodeFederation,
+      ensureChatThreadSession: (chatThreadId, tenantId) => this.chatSessionSync.ensureBoundSession(chatThreadId, tenantId ?? undefined),
       capabilityBindings: this.config.capabilityBindings,
       workflowPlatform: overrides.workflowPlatform,
       customToolsDir: this.config.paths.customToolsDir,
@@ -695,6 +696,7 @@ export class KestrelDockDispatcher {
       localNodeId: this.nodeFederation.localNodeId,
       createDeletionService: () => this.createSessionDeletionService(),
       cancelTask: (runId) => this.cancelTask(runId),
+      cancelWorkflowRun: (runId) => this.cancelWorkflowRun(runId),
     });
     this.subagentProposals = new SubagentProposalService({
       stateStore: this.stateStore,
@@ -1629,6 +1631,7 @@ export class KestrelDockDispatcher {
         tenantId,
         traceId: params.auditContext?.traceId,
         parentRunId: params.auditContext?.parentRunId ?? null,
+        chatThreadId: params.auditContext?.chatThreadId ?? null,
         depth: currentDepth + 1,
         workflowCallStack: [...callStack, wfId],
       });

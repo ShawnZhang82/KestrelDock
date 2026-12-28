@@ -825,6 +825,8 @@ export interface WorkflowStageRecord {
 export interface WorkflowRunSummary {
   runId: string;
   workflowId: string;
+  sessionId?: string | null;
+  chatThreadId?: string | null;
   workflowVersion?: string;
   pinnedVersion?: string;
   status: string;

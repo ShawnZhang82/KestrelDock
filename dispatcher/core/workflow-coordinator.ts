@@ -11,7 +11,7 @@ import { collectWorkflowBindingIssues, type WorkflowBindingPreflightDeps } from 
  * Depends strictly on dispatcher/core/* and delegates Pro policy/validation
  * logic through the injected WorkflowPlatformHook interface.
  */
-import crypto, { randomUUID } from 'node:crypto';
+import crypto, { createHash, randomUUID } from 'node:crypto';
 import {
   buildRemoteBlackboardContextText,
   consolidateAgentMemoryEntry,
@@ -150,6 +150,8 @@ export interface WorkflowRunStartOptions {
   tenantId?: string | null;
   traceId?: string;
   parentRunId?: string | null;
+  sessionId?: string | null;
+  chatThreadId?: string | null;
   depth?: number;
   workflowCallStack?: readonly string[];
   workspace?: string;
@@ -170,6 +172,8 @@ export interface WorkflowCoordinatorDeps {
   roleRegistry: RoleRegistry;
   agentRegistry: AgentRegistry;
   nodeFederation: NodeFederationManager;
+  /** Ensure chat-bound execution session for a conversation thread (wired by dispatcher). */
+  ensureChatThreadSession?: (chatThreadId: string, tenantId: string | null) => string | null;
   capabilityBindings: Record<string, CapabilityBinding>;
   workflowPlatform?: WorkflowPlatformHook;
   collectPlacementCandidates: () => Promise<{
@@ -180,6 +184,7 @@ export interface WorkflowCoordinatorDeps {
     rawRequest: DispatchRequest | Record<string, unknown>,
     options?: {
       auditContext?: Partial<TaskAuditContext>;
+      sessionId?: string;
       readOnlyMode?: boolean;
       blackboardContext?: {
         workflowRunId: string;
@@ -1185,6 +1190,53 @@ export class WorkflowPlatformCoordinator {
   // P15.3 — Typed Workflow Runtime, Placement & Bounded Failover
   // ============================================================================
 
+  private resolveSessionForNewRun(params: {
+    runId: string;
+    workflowId: string;
+    workflowName: string;
+    tenantId: string | null;
+    sessionId?: string | null;
+    chatThreadId?: string | null;
+    parentRunId?: string | null;
+  }): { sessionId: string; chatThreadId: string | null } {
+    const store = this.deps.stateStore;
+    const parent = params.parentRunId ? store.getWorkflowRun(params.parentRunId) : null;
+    const chatThreadId = params.chatThreadId?.trim() || (parent?.chatThreadId ?? null);
+    if (chatThreadId) {
+      const thread = store.getChatThread(chatThreadId, params.tenantId ?? undefined);
+      if (!thread || store.isChatThreadDeleted(chatThreadId)) {
+        throw new PolicyViolationError('unknown_chat_thread', `Chat thread '${chatThreadId}' not found or deleted`);
+      }
+    }
+    let sessionId: string | null = null;
+    if (params.sessionId && params.sessionId.trim()) {
+      const existing = store.getSession(params.sessionId.trim(), params.tenantId ?? undefined);
+      if (!existing) {
+        throw new PolicyViolationError('session_not_found', `Session '${params.sessionId}' not found`);
+      }
+      sessionId = existing.sessionId;
+    } else if (chatThreadId) {
+      sessionId = this.deps.ensureChatThreadSession?.(chatThreadId, params.tenantId) ?? null;
+    } else if (parent?.sessionId) {
+      sessionId = parent.sessionId;
+    }
+    if (!sessionId) {
+      sessionId = 'wfs_' + createHash('sha256').update(params.runId).digest('hex').slice(0, 24);
+      if (!store.getSession(sessionId)) {
+        store.createSession({
+          sessionId,
+          title: `${params.workflowName || params.workflowId} · ${params.runId.slice(0, 16)}`.slice(0, 160),
+          workMode: 'session',
+          clientId: 'workflow_run',
+          tenantId: params.tenantId,
+          defaultNodeId: this.deps.nodeFederation.localNodeId,
+          tags: ['workflow_run', `workflow:${params.workflowId}`],
+        });
+      }
+    }
+    return { sessionId, chatThreadId };
+  }
+
   public async startWorkflowRun(
     workflowId: string,
     options: WorkflowRunStartOptions = {},
@@ -1363,6 +1415,15 @@ export class WorkflowPlatformCoordinator {
       };
     }
 
+    const sessionBinding = this.resolveSessionForNewRun({
+      runId,
+      workflowId,
+      workflowName: versionRecord.definition.name ?? workflowId,
+      tenantId: options.tenantId ?? versionRecord.tenantId ?? null,
+      sessionId: options.sessionId,
+      chatThreadId: options.chatThreadId,
+      parentRunId: options.parentRunId,
+    });
     const runRecord: PersistedWorkflowRunRecord = {
       runId,
       workflowId,
@@ -1370,6 +1431,8 @@ export class WorkflowPlatformCoordinator {
       tenantId: options.tenantId ?? versionRecord.tenantId ?? null,
       traceId,
       parentRunId: options.parentRunId ?? null,
+      sessionId: sessionBinding.sessionId,
+      chatThreadId: sessionBinding.chatThreadId,
       status: 'queued',
       inputs: JSON.parse(JSON.stringify(inputs)) as Record<string, unknown>,
       snapshot,
@@ -2792,6 +2855,8 @@ export class WorkflowPlatformCoordinator {
         tenantId: run.tenantId,
         traceId: run.traceId,
         parentRunId: run.runId,
+        sessionId: run.sessionId ?? undefined,
+        chatThreadId: run.chatThreadId ?? undefined,
         depth: (options.depth ?? 0) + 1,
         placementCandidates: options.placementCandidates,
         nodePoolsByNodeId: options.nodePoolsByNodeId,
@@ -3721,6 +3786,7 @@ export class WorkflowPlatformCoordinator {
       initiator: 'system',
       initiatorId: `workflow:${run.workflowId}`,
       originNodeId: assignedNodeId,
+      ...(run.chatThreadId ? { chatThreadId: run.chatThreadId } : {}),
       ...((run.tenantId ?? null) === null ? { platformOperator: true } : {}),
     };
 
@@ -3819,7 +3885,7 @@ export class WorkflowPlatformCoordinator {
               tool_args: dispatchToolArgs,
             },
           },
-          { auditContext },
+          { auditContext, ...(run.sessionId ? { sessionId: run.sessionId } : {}) },
         );
         const res = await pollUntilTerminal(initialRes, stageTimeoutSec);
         let stageOutput: Record<string, unknown> = res.result ? { ...res.result } : { summary: res.summary };
@@ -3958,6 +4024,7 @@ export class WorkflowPlatformCoordinator {
         },
         {
           auditContext,
+          ...(run.sessionId ? { sessionId: run.sessionId } : {}),
           blackboardContext: {
             workflowRunId: run.runId,
             stageId: node.id,
