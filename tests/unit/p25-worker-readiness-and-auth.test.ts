@@ -902,6 +902,6 @@ test('ExternalWorkerAuthCheckSchema accepts deep absolute script paths in acp_ar
   const { ExternalWorkerAuthCheckSchema } = await import('../../dispatcher/core/worker-registry.js');
   const longScriptPath = '/Users/developer/' + 'workspace/'.repeat(10) + 'mock-acp-server.mjs';
   assert.ok(longScriptPath.length > 128 && longScriptPath.length < 1024);
-  const parsed = ExternalWorkerAuthCheckSchema.safeParse({ acp_args: [longScriptPath] });
+  const parsed = ExternalWorkerAuthCheckSchema.safeParse({ acp_args: [longScriptPath], status_command: [longScriptPath, '--check'], files_any: [longScriptPath + '.ok'] });
   assert.equal(parsed.success, true);
 });

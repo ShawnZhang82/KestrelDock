@@ -106,8 +106,8 @@ export const ExternalWorkerAuthCheckSchema = z.object({
   acp_args: z.array(z.string().min(1).max(1024)).max(16).optional(),
   acp_timeout_ms: z.number().int().min(500).max(15000).optional(),
   env_any: z.array(z.string().min(1).max(128)).max(16).optional(),
-  files_any: z.array(z.string().min(1).max(256)).max(16).optional(),
-  status_command: z.array(z.string().min(1).max(128)).max(16).optional(),
+  files_any: z.array(z.string().min(1).max(1024)).max(16).optional(),
+  status_command: z.array(z.string().min(1).max(1024)).max(16).optional(),
   cache_ttl_ms: z.number().int().min(1000).max(900000).optional(),
   auth_hint: z.string().min(1).max(200).optional(),
 });
