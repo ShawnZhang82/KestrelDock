@@ -603,6 +603,67 @@ test('ops_fleet_preflight: baseline, cursor match, offline wake, state file mode
   assert.equal((outage.stats['payload'] as Record<string, unknown>)['hub_unreachable'], true);
 });
 
+test('ops_fleet_snapshot/preflight: hub health transition flips hub_healthy and wakes via fleet signature', async (t) => {
+  const env = await makeEnv(t);
+  const { KESTRELDOCK_VERSION } = await import(CORE + 'version.js');
+  env.probes.set('vps1', onlineProbe('vps1', KESTRELDOCK_VERSION));
+  env.probes.set('gcp-us', onlineProbe('gcp-us', KESTRELDOCK_VERSION));
+  env.probes.set('mac-m5', onlineProbe('mac-m5', KESTRELDOCK_VERSION));
+  let hubOk = true;
+  env.host.probeLocalHubHealth = async () => ({ ok: hubOk, version: KESTRELDOCK_VERSION });
+  const opsRuntime = await buildRuntime(env, {});
+
+  const snapshotUp = await runDeterministicTool('ops_fleet_snapshot', {
+    workdir: env.tmp,
+    runId: 'run_h1',
+    stateStore: env.store,
+    toolArgs: { refresh: true },
+    permissionTier: 'read',
+    opsRuntime,
+  });
+  assert.equal(snapshotUp.stats['hub_healthy'], true);
+
+  const first = await runDeterministicTool('ops_fleet_preflight', {
+    workdir: env.tmp,
+    runId: 'run_h2',
+    stateStore: env.store,
+    toolArgs: {},
+    permissionTier: 'read',
+    opsRuntime,
+  });
+  assert.equal(first.stats['should_wake'], false, 'healthy baseline stays silent');
+  const signature = (first.stats['cursor_updates'] as Record<string, unknown>)['fleet_signature'];
+  assert.equal(typeof signature, 'string');
+
+  // kdk-serve dies: hub_healthy flips and the Hub entry reads back offline.
+  hubOk = false;
+  const snapshotDown = await runDeterministicTool('ops_fleet_snapshot', {
+    workdir: env.tmp,
+    runId: 'run_h3',
+    stateStore: env.store,
+    toolArgs: { refresh: true },
+    permissionTier: 'read',
+    opsRuntime,
+  });
+  assert.equal(snapshotDown.stats['hub_healthy'], false);
+  const hubEntry = (snapshotDown.stats['nodes'] as Array<Record<string, unknown>>).find((n) => n['is_hub'] === true);
+  assert.ok(hubEntry, 'snapshot must include the local Hub entry');
+  assert.equal(hubEntry['online'], false);
+  const downCounts = snapshotDown.stats['counts'] as Record<string, unknown>;
+  assert.equal(downCounts['online'], 3, 'three remote nodes remain online');
+  assert.equal(downCounts['offline'], 1, 'only the Hub entry is offline');
+
+  const second = await runDeterministicTool('ops_fleet_preflight', {
+    workdir: env.tmp,
+    runId: 'run_h4',
+    stateStore: env.store,
+    toolArgs: { _memory: { namespace: 'ops', cursors: { fleet_signature: signature }, semantic: [], episodic: [] } },
+    permissionTier: 'read',
+    opsRuntime,
+  });
+  assert.equal(second.stats['should_wake'], true, 'hub health transition must wake the preflight');
+});
+
 test('ops_policy_evaluate and ops_remediate normalize null target_node_id/params', async (t) => {
   const env = await makeEnv(t);
   const opsRuntime = await buildRuntime(env, {});

@@ -539,6 +539,34 @@ export function createOpsServiceHost(dispatcher: KestrelDockDispatcher): OpsServ
     warmReleaseCache: (tag) => warmHubReleaseCache(dispatcher, tag),
     executeReleaseRollout: (params) => executeHubReleaseRollout(dispatcher, params),
     executeHubServiceRestart: (params) => executeDetachedHubServiceRestart(params),
+    // Liveness probe for the local kdk-serve daemon. The serve port is only
+    // configurable via `kdk serve --port` (default 8790), so we honor an
+    // explicit KESTRELDOCK_SERVE_PORT override for operators/tests and fall
+    // back to the CLI default. Read-only GET /health on loopback with a short
+    // timeout; every failure mode (connection refused, abort, non-2xx,
+    // malformed JSON) degrades to `{ ok: false }` — never throws.
+    probeLocalHubHealth: async () => {
+      try {
+        const portRaw = process.env['KESTRELDOCK_SERVE_PORT']?.trim();
+        const port = portRaw && /^\d{1,5}$/.test(portRaw) ? Number(portRaw) : 8790;
+        const res = await fetch(`http://127.0.0.1:${port}/health`, {
+          signal: AbortSignal.timeout(1500),
+          cache: 'no-store',
+        } as RequestInit);
+        if (!res.ok) return { ok: false, version: null };
+        try {
+          const body = (await res.json()) as { ok?: unknown; version?: unknown } | null;
+          return {
+            ok: body?.ok === true,
+            version: typeof body?.version === 'string' ? body.version : null,
+          };
+        } catch {
+          return { ok: true, version: null };
+        }
+      } catch {
+        return { ok: false, version: null };
+      }
+    },
     setRoleConcurrencyLimit: async (params) => {
       const roleKey = typeof params['role_key'] === 'string' ? params['role_key'].trim() : '';
       if (!roleKey) throw new RangeError('role_key is required');

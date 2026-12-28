@@ -74,6 +74,14 @@ export interface OpsServiceHost {
     verification: Record<string, unknown>;
     verified: boolean;
   }>;
+  /**
+   * Liveness probe for the local `kdk-serve` daemon (GET /health on the
+   * loopback serve port). Drives the snapshot's `hub_healthy` and the local
+   * Hub entry's `online` flag so a dead serve daemon is visible to the
+   * guardian workflow. Optional: hosts without the hook default to healthy
+   * (preserves legacy fakes); implementations must never throw.
+   */
+  probeLocalHubHealth?(): Promise<{ ok: boolean; version?: string | null }>;
   getApprovalStageState?(workflowRunId: string, stageId: string): OpsApprovalStageState | null;
   getWorkflowInput?(workflowRunId: string, key: string): unknown;
   getDeploymentInfo?(nodeId: string): OpsNodeDeploymentInfo;
@@ -361,9 +369,30 @@ function isOfflineManagedDeployable(entry: SnapshotNodeEntry): boolean {
 }
 
 /**
+ * Resolves local Hub daemon health for the authoritative fleet snapshot.
+ * Hosts without the optional hook default to healthy (legacy fakes); a
+ * throwing hook fails closed (unhealthy) so a wedged probe can never mask a
+ * real serve-daemon outage.
+ */
+async function resolveLocalHubHealth(host: OpsServiceHost): Promise<{ ok: boolean; version: string | null }> {
+  if (!host.probeLocalHubHealth) return { ok: true, version: null };
+  try {
+    const result = await host.probeLocalHubHealth();
+    return {
+      ok: result?.ok === true,
+      version: typeof result?.version === 'string' && result.version.trim() ? result.version.trim() : null,
+    };
+  } catch {
+    return { ok: false, version: null };
+  }
+}
+
+/**
  * Hub-authoritative fleet snapshot. Includes the local Hub node itself
- * (`is_hub: true`, always online at `hub_version`) alongside registered
- * remote nodes, sorted by id.
+ * (`is_hub: true`) alongside registered remote nodes, sorted by id. The Hub
+ * entry's `online` flag and the top-level `hub_healthy` come from the local
+ * serve-daemon health probe (`GET /health` on the kdk-serve port), so a dead
+ * `kdk-serve` is reported unhealthy even while the coordinator process lives.
  */
 export async function buildHubAuthoritativeFleetSnapshot(
   host: OpsServiceHost,
@@ -372,13 +401,17 @@ export async function buildHubAuthoritativeFleetSnapshot(
   const refresh = opts?.refresh === true;
   const failures = readOpsPreflightNodeFailures(host);
   const nowMs = Date.now();
+  const hubHealth = await resolveLocalHubHealth(host);
 
   const nodes: SnapshotNodeEntry[] = [];
   for (const entry of host.nodeFederation.listNodes()) {
     const probe = await safeProbe(host, entry.id, refresh);
     nodes.push(snapshotNodeEntry(host, entry.id, probe, failures, nowMs, false));
   }
-  nodes.push(snapshotNodeEntry(host, host.nodeFederation.localNodeId, null, failures, nowMs, true));
+  const hubEntry = snapshotNodeEntry(host, host.nodeFederation.localNodeId, null, failures, nowMs, true);
+  hubEntry.online = hubHealth.ok;
+  if (hubHealth.version) hubEntry.version = hubHealth.version;
+  nodes.push(hubEntry);
   nodes.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const hubVersion = KESTRELDOCK_VERSION;
@@ -408,16 +441,17 @@ export async function buildHubAuthoritativeFleetSnapshot(
         },
       }
     : { action_kind: 'none' as const, target_node_id: null, params: {} };
-  const fleetSignature = nodes
-    .map((n) => `${n.id}:${n.online ? 1 : 0}:${n.version ?? ''}:${n.pressure_level === 'critical' ? 1 : 0}`)
-    .sort()
-    .join('|');
+  const fleetSignature =
+    nodes
+      .map((n) => `${n.id}:${n.online ? 1 : 0}:${n.version ?? ''}:${n.pressure_level === 'critical' ? 1 : 0}`)
+      .sort()
+      .join('|') + `|hub:${hubHealth.ok ? 1 : 0}`;
 
   return {
     scope: 'hub_fleet',
     hub_node_id: host.nodeFederation.localNodeId,
     hub_version: hubVersion,
-    hub_healthy: true,
+    hub_healthy: hubHealth.ok,
     checked_at: new Date(nowMs).toISOString(),
     counts,
     first_offender_node_id: firstOffender?.id ?? null,

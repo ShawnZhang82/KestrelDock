@@ -125,6 +125,14 @@ async function bootEngineEnv(t: test.TestContext): Promise<EngineEnv> {
 
   await ensureOpsBuiltinAssets({ dispatcher });
 
+  // Test isolation: never let the real host probe hit the developer machine's
+  // loopback serve port (KESTRELDOCK_SERVE_PORT/8790) — assertions about Hub
+  // health must depend only on the stub below; individual tests override it.
+  const host = dispatcher.getOpsServiceHost() as OpsServiceHost & {
+    probeLocalHubHealth(): Promise<{ ok: boolean; version: string | null }>;
+  };
+  host.probeLocalHubHealth = async () => ({ ok: true, version: '0.13.0' });
+
   const writeAutonomyConfig = (mutate?: (config: ReturnType<typeof defaultOpsAutonomyConfig>) => void): void => {
     const config = defaultOpsAutonomyConfig();
     mutate?.(config);
@@ -134,7 +142,7 @@ async function bootEngineEnv(t: test.TestContext): Promise<EngineEnv> {
   return {
     harness,
     dispatcher,
-    host: dispatcher.getOpsServiceHost(),
+    host,
     federation: {
       probeCalls,
       restartCalls,
@@ -350,6 +358,75 @@ test('W2 hub guardian: unhealthy cache routes through policy to real auto cache 
   const warmResult = run.stages['warm_auto']?.output as { stats?: { result?: { tag?: string; cached?: boolean } } } | null;
   assert.equal(warmResult?.stats?.result?.tag, 'v9.9.9');
   assert.equal(warmResult?.stats?.result?.cached, true);
+});
+
+test('W2 hub guardian: dead kdk-serve routes to hub service restart approval chain (service-issue branch)', async (t) => {
+  const env = await bootEngineEnv(t);
+  env.federation.setOnline(true);
+  const warmedTags: string[] = [];
+  stubW2Host(env, { cacheHealthy: true, warmedTags });
+
+  // Simulate the kdk-serve daemon (port 8790) being down; the restart spy
+  // brings it back so any post-restart observation reads healthy.
+  const host = env.host as OpsServiceHost & {
+    probeLocalHubHealth(): Promise<{ ok: boolean; version: string | null }>;
+    executeHubServiceRestart(params: { service: string }): Promise<{
+      result: Record<string, unknown>;
+      verification: Record<string, unknown>;
+      verified: boolean;
+    }>;
+  };
+  let hubHealthy = false;
+  host.probeLocalHubHealth = async () => ({ ok: hubHealthy, version: hubHealthy ? '0.13.0' : null });
+  const restartCalls: Array<{ service: string }> = [];
+  host.executeHubServiceRestart = async (params: { service: string }) => {
+    restartCalls.push(params);
+    hubHealthy = true;
+    return {
+      result: { restarted: params.service },
+      verification: { ok: true, active: true },
+      verified: true,
+    };
+  };
+
+  const started = await env.dispatcher.startWorkflowRun('ops.hub-guardian', {
+    placementCandidates: [env.localCandidate],
+  });
+  const paused = await waitForRun(env.dispatcher, started.runId, (r) => r.status === 'awaiting_approval');
+  assertStages(paused, {
+    cache_audit: 'succeeded',
+    hub_probe: 'succeeded',
+    cond_ok: 'succeeded',
+    cond_cache_repair: 'succeeded',
+    cond_service_issue: 'succeeded',
+    restart_hub_policy: 'succeeded',
+    restart_hub_approval: 'awaiting_approval',
+    ok_report: 'skipped',
+    warm_policy: 'skipped',
+  });
+  assert.notEqual(paused.stages['restart_hub_exec']?.status, 'succeeded');
+  assert.equal(restartCalls.length, 0);
+  // The real snapshot reports the Hub unhealthy through the health hook.
+  const probe = paused.stages['hub_probe']?.output as { stats?: { hub_healthy?: boolean } } | null;
+  assert.equal(probe?.stats?.hub_healthy, false);
+
+  env.dispatcher.approveWorkflowStage(started.runId, 'restart_hub_approval', {
+    status: 'approved',
+    approverId: 'op',
+    note: 'restart serve',
+  });
+  const finished = await waitForRun(env.dispatcher, started.runId, (r) => ['succeeded', 'failed'].includes(r.status));
+  assert.equal(finished.status, 'succeeded', JSON.stringify(stageStatuses(finished), null, 2));
+  assertStages(finished, {
+    restart_hub_approval: 'succeeded',
+    restart_hub_exec: 'succeeded',
+    restart_hub_report: 'succeeded',
+    warm_policy: 'skipped',
+    warm_auto: 'skipped',
+    ok_report: 'skipped',
+  });
+  assert.deepEqual(restartCalls, [{ service: 'kdk-serve.service' }]);
+  assert.equal(hubHealthy, true);
 });
 
 // ---------------------------------------------------------------------------

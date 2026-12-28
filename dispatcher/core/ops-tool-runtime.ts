@@ -375,6 +375,7 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
     }
 
     const nodes = Array.isArray(snapshot['nodes']) ? snapshot['nodes'] : [];
+    const hubHealthyBit = snapshot['hub_healthy'] === false ? 0 : 1;
     const currentSignature =
       typeof snapshot['fleet_signature'] === 'string'
         ? snapshot['fleet_signature']
@@ -388,7 +389,7 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
             })
             .filter((part): part is string => part !== null)
             .sort()
-            .join('|');
+            .join('|') + `|hub:${hubHealthyBit}`;
     const counts = asRecord(snapshot['counts']) ?? {};
     const offlineManagedCount = numberOrZero(counts['newly_offline_managed_count']);
     const prevSignature =
