@@ -1222,14 +1222,19 @@ export class WorkflowPlatformCoordinator {
       );
     }
 
-    // Validate required inputSchema fields
-    const inputs = options.inputs ?? {};
+    // Validate required inputSchema fields and apply declared defaults so
+    // optional `$input.<field>` mappings resolve for omitted inputs.
+    const providedInputs = options.inputs ?? {};
+    const inputs: Record<string, unknown> = { ...providedInputs };
     for (const [fieldName, schema] of Object.entries(versionRecord.definition.inputSchema.fields)) {
       if (schema.required && (inputs[fieldName] === undefined || inputs[fieldName] === null)) {
         throw new PolicyViolationError(
           'invalid_workflow_inputs',
           `Missing required workflow input '${fieldName}'`,
         );
+      }
+      if (inputs[fieldName] === undefined && schema.default !== undefined) {
+        inputs[fieldName] = JSON.parse(JSON.stringify(schema.default)) as unknown;
       }
     }
 

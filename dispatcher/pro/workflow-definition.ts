@@ -137,6 +137,12 @@ export interface WorkflowFieldSchemaV1 {
   type: WorkflowFieldType;
   required?: boolean;
   description?: string;
+  /**
+   * Optional default applied to `run.inputs` by `startWorkflowRun` when the
+   * caller omits the field. Must be a non-null JSON value matching `type`
+   * (enforced by `validateIOSchema`).
+   */
+  default?: unknown;
 }
 
 export interface WorkflowIOSchemaV1 {
@@ -372,7 +378,34 @@ function validateIOSchema(
         path: `${path}.fields.${fieldName}`,
         message: `Field '${fieldName}' has unsupported type '${String(spec?.type)}'.`,
       });
+      continue;
     }
+    if (spec.default !== undefined && !defaultMatchesFieldType(spec.default, spec.type)) {
+      issues.push({
+        code: 'invalid_schema_field_default',
+        path: `${path}.fields.${fieldName}`,
+        message: `Field '${fieldName}' default value does not match declared type '${spec.type}'.`,
+      });
+    }
+  }
+}
+
+function defaultMatchesFieldType(value: unknown, type: WorkflowFieldType): boolean {
+  if (value === null || value === undefined) return false;
+  switch (type) {
+    case 'string':
+    case 'artifact_ref':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'array':
+      return Array.isArray(value);
+    case 'object':
+      return typeof value === 'object' && !Array.isArray(value);
+    default:
+      return false;
   }
 }
 

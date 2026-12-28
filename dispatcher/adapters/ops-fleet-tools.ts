@@ -32,12 +32,25 @@ const NodeDiagnosticsArgsSchema = z
 
 const ReleaseDryRunArgsSchema = z
   .object({
-    target_tag: z.string().min(1).max(128).optional(),
+    // Empty string means "latest release" (normalized away before the runtime call);
+    // inputSchema defaults therefore may legally carry `default: ''`.
+    target_tag: z.string().max(128).optional(),
     target_nodes: z.array(z.string().min(1).max(64)).max(100).optional(),
   })
   .strict();
 
-const SuggestActionArgsSchema = z.object({}).strict();
+const SuggestActionArgsSchema = z
+  .object({
+    requested_action: z.enum(['auto_suggest', 'diagnose_only', 'restart_managed_node_service']).optional(),
+    node_id: z.string().min(1).max(64).optional(),
+    online: z.boolean().optional(),
+    managed: z.boolean().optional(),
+    purpose: z.string().max(128).nullable().optional(),
+    deploy_enabled: z.boolean().optional(),
+    offline_seconds: z.number().min(0).optional(),
+    consecutive_probe_failures: z.number().int().min(0).optional(),
+  })
+  .passthrough();
 
 const PolicyEvaluateArgsSchema = z
   .object({
@@ -192,8 +205,8 @@ export async function runOpsFleetDeterministicTool(
     }
 
     case 'ops_suggest_action': {
-      parseArgs(SuggestActionArgsSchema, toolName, toolArgs);
-      const suggestion = await runtime.suggestAction({});
+      const args = parseArgs(SuggestActionArgsSchema, toolName, toolArgs);
+      const suggestion = await runtime.suggestAction(args);
       return okResult(
         toolName,
         suggestion,

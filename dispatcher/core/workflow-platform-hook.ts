@@ -123,6 +123,8 @@ export interface WorkflowFieldSchemaRecord {
   type: 'string' | 'number' | 'boolean' | 'object' | 'array' | 'artifact_ref';
   required?: boolean;
   description?: string;
+  /** Optional default applied to run inputs when the caller omits the field. */
+  default?: unknown;
 }
 
 export interface WorkflowIOSchemaRecord {

@@ -175,11 +175,16 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
     return this.deps.releaseDryRun(params);
   }
 
-  public async suggestAction(): Promise<{
+  public async suggestAction(args: Record<string, unknown> = {}): Promise<{
     action_kind: string;
     params: Record<string, unknown>;
     reasons: string[];
   }> {
+    // `diagnose_only` never proposes a mutating action; the workflow then
+    // routes to the noop report with zero side effects.
+    if (args['requested_action'] === 'diagnose_only') {
+      return { action_kind: 'none', params: {}, reasons: ['diagnose_only_requested'] };
+    }
     const snapshot = await this.getFleetSnapshot({ refresh: false });
     const rec = asRecord(snapshot['suggested_remediation']);
     const actionKind = typeof rec?.['action_kind'] === 'string' ? rec['action_kind'] : 'none';
