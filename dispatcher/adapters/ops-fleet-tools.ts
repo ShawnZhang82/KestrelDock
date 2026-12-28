@@ -267,6 +267,7 @@ export async function runOpsFleetDeterministicTool(
 export const OPS_TOOL_STATS_SAMPLE: Record<string, Record<string, unknown>> = {
   ops_fleet_snapshot: {
     scope: 'hub_fleet',
+    view: 'local_direct',
     hub_node_id: 'kdk-hub',
     hub_version: '0.9.9',
     hub_healthy: true,

@@ -390,6 +390,7 @@ test('require_approval without valid approval refuses loudly; valid human_approv
     status: 'succeeded',
     approvalStatus: 'approved',
     approverId: 'operator-2',
+    reviewInputs: { target_node_id: 'vps1' },
   });
   const stats2 = (await executeOpsRemediateCore(
     env2.host,
@@ -570,6 +571,7 @@ test('fleet snapshot carries counts, offenders, signature, and suggested remedia
   const snapshot = (await buildHubAuthoritativeFleetSnapshot(env.host, { refresh: true })) as any;
 
   assert.equal(snapshot.scope, 'hub_fleet');
+  assert.equal(snapshot.view, 'local_direct');
   assert.equal(snapshot.hub_node_id, 'kdk-hub');
   assert.equal(snapshot.hub_version, KESTRELDOCK_VERSION);
   assert.equal(snapshot.hub_healthy, true);
@@ -713,4 +715,313 @@ test('idempotency_scope dedups across different localTaskRunId values', async (t
   assert.equal(second.deduplicated, true);
   assert.equal(second.verified, true);
   assert.equal(env.restartCalls.length, 1, 'restart ran exactly once across scopes');
+});
+
+test('idempotency key reuse for a different action or params rejects with ops_idempotency_mismatch', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 200_000 } });
+  env.probes.set('vps1', offlineProbe('vps1', 3));
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+  const opts = { localTaskRunId: 'task-idem', localParentRunId: 'run-idem' };
+
+  // Succeeded restart row for vps1 under key ('run-idem:step-idem').
+  const first = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'restart_managed_node_service',
+      step_key: 'step-idem',
+      target_node_id: 'vps1',
+      params: {},
+    },
+    opts,
+  )) as any;
+  assert.equal(first.executed, true);
+
+  // Same key, DIFFERENT target node -> identity mismatch, zero side effects.
+  await assert.rejects(
+    executeOpsRemediateCore(
+      env.host,
+      {
+        action_kind: 'restart_managed_node_service',
+        step_key: 'step-idem',
+        target_node_id: 'vps2',
+        params: {},
+      },
+      opts,
+    ),
+    (err: any) => {
+      assert.equal(err.name, 'PolicyViolationError');
+      assert.equal(err.code, 'ops_idempotency_mismatch');
+      return true;
+    },
+  );
+  assert.equal(env.restartCalls.length, 1, 'restartNode NOT called on mismatched key');
+
+  // Same key, DIFFERENT action kind -> identity mismatch.
+  await assert.rejects(
+    executeOpsRemediateCore(
+      env.host,
+      { action_kind: 'hub_cache_warm', step_key: 'step-idem', params: { target_tag: 'v9.9.9' } },
+      opts,
+    ),
+    (err: any) => err.code === 'ops_idempotency_mismatch',
+  );
+
+  // release_rollout: same action but DIFFERENT target_tag param -> mismatch.
+  let releaseCalls = 0;
+  env.host.executeReleaseRollout = async (params: Record<string, unknown>) => {
+    releaseCalls += 1;
+    return { result: { ok: true, params }, verification: {}, verified: true };
+  };
+  const { createHash } = await import('node:crypto');
+  const idemKey = createHash('sha256').update('run-idem-rel:step-idem-rel').digest('hex');
+  env.store.opsInsertLedger({
+    ledgerId: 'led-idem-rel',
+    idempotencyKey: idemKey,
+    actionKind: 'release_rollout',
+    targetNodeId: null,
+    decision: 'require_approval',
+    status: 'succeeded',
+    reasons: [],
+    params: { scope: 'all', target_tag: 'v9.9.9', target_nodes: ['gcp-us'] },
+    result: {},
+    verification: { verified: true },
+    workflowRunId: null,
+    approvalNodeId: null,
+    initiator: 'workflow',
+    actor: 'ops-autonomy',
+    startedAt: null,
+    finishedAt: null,
+  });
+  await assert.rejects(
+    executeOpsRemediateCore(
+      env.host,
+      {
+        action_kind: 'release_rollout',
+        step_key: 'step-idem-rel',
+        params: { scope: 'all', target_tag: 'v9.9.10', target_nodes: ['gcp-us'] },
+      },
+      { localTaskRunId: 'task-idem-rel', localParentRunId: 'run-idem-rel' },
+    ),
+    (err: any) => err.code === 'ops_idempotency_mismatch',
+  );
+  assert.equal(releaseCalls, 0, 'executeReleaseRollout NOT called on mismatched key');
+
+  // Positive regression: a failed row reopens when only the volatile
+  // restart-observation fields changed between attempts. The failed attempt
+  // trips the 45-minute cooldown, so the retry carries a valid approval
+  // envelope; the identity check must still match the stored row.
+  const env2 = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 200_000 } });
+  const failing = offlineProbe('vps1', 3);
+  failing.__restartError = new Error('restart transport exploded');
+  env2.probes.set('vps1', failing);
+  const { computeOpsActionHash } = await import(CORE + 'ops-remediate-executor.js');
+  const retryOpts = { localTaskRunId: 'task-idem2', localParentRunId: 'run-idem2' };
+  await assert.rejects(
+    executeOpsRemediateCore(
+      env2.host,
+      {
+        action_kind: 'restart_managed_node_service',
+        step_key: 'step-idem2',
+        target_node_id: 'vps1',
+        params: { offline_seconds: 200 },
+      },
+      retryOpts,
+    ),
+    /restart transport exploded/,
+  );
+  delete failing.__restartError;
+  const retryParams = { offline_seconds: 950, consecutive_probe_failures: 5 };
+  const retried = (await executeOpsRemediateCore(
+    env2.host,
+    {
+      action_kind: 'restart_managed_node_service',
+      step_key: 'step-idem2',
+      target_node_id: 'vps1',
+      // Fresh observation numbers after a restart-condition refresh: must
+      // still match the stored row (volatile keys are stripped).
+      params: retryParams,
+      human_approval: {
+        workflow_run_id: 'run-idem2',
+        node_id: 'approve_restart',
+        approver_id: 'operator-3',
+        approved_at: new Date().toISOString(),
+        action_hash: computeOpsActionHash('restart_managed_node_service', 'vps1', retryParams),
+      },
+    },
+    retryOpts,
+  )) as any;
+  assert.equal(retried.executed, true);
+  assert.equal(retried.verified, true);
+  // The failed attempt also recorded its restartNode call (the mock pushes
+  // before throwing); the retry is the second call.
+  assert.equal(env2.restartCalls.length, 2);
+  assert.equal(env2.restartCalls[1]?.id, 'vps1');
+});
+
+test('restart stage approval binds to the approved target node (fail closed on mismatch)', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 1, sinceMsAgo: 30_000 } });
+  env.probes.set('vps1', offlineProbe('vps1', 1));
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+  const baseReq = {
+    action_kind: 'restart_managed_node_service',
+    target_node_id: 'vps1',
+    params: {},
+    workflow_run_id: 'wfr-restart-1',
+    approval_node_id: 'human_gate',
+  };
+  const opts = { localTaskRunId: 'task-s1', localParentRunId: 'wfr-restart-1' };
+
+  // Approved stage that bound a DIFFERENT node -> refuse, zero restarts.
+  env.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'operator-7',
+    reviewInputs: { target_node_id: 'vps-other' },
+  });
+  await assert.rejects(
+    executeOpsRemediateCore(env.host, { ...baseReq, step_key: 'w3-restart-s1' }, opts),
+    (err: any) => {
+      assert.equal(err.name, 'PolicyViolationError');
+      assert.equal(err.code, 'ops_approval_scope_mismatch');
+      return true;
+    },
+  );
+  assert.equal(env.restartCalls.length, 0, 'restartNode NOT called for mismatched approval target');
+
+  // Stage without any target binding (custom workflow) -> fail closed.
+  env.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'operator-7',
+    reviewInputs: { reasons: ['x'] },
+  });
+  await assert.rejects(
+    executeOpsRemediateCore(env.host, { ...baseReq, step_key: 'w3-restart-s1b' }, opts),
+    (err: any) => err.code === 'ops_approval_scope_mismatch',
+  );
+  assert.equal(env.restartCalls.length, 0);
+
+  // Matching target binding -> executes under the human_approved decision.
+  env.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'operator-7',
+    reviewInputs: { target_node_id: 'vps1', reasons: ['r'] },
+  });
+  const stats = (await executeOpsRemediateCore(
+    env.host,
+    { ...baseReq, step_key: 'w3-restart-s1c' },
+    opts,
+  )) as any;
+  assert.equal(stats.executed, true);
+  assert.equal(stats.decision, 'human_approved');
+  assert.equal(stats.verification?.['approver'], 'operator-7');
+  assert.equal(env.restartCalls.length, 1);
+});
+
+test('cleanup execution clamps caller max_bytes/max_items to configured policy caps', async (t) => {
+  const env = await makeEnv(t);
+  const { saveOpsAutonomyConfig, defaultOpsAutonomyConfig } = await import(
+    CORE + 'ops-autonomy-config.js'
+  );
+  const base = defaultOpsAutonomyConfig();
+  saveOpsAutonomyConfig(path.join(env.userDataDir, 'ops-autonomy.yaml'), {
+    ...base,
+    actions: {
+      ...base.actions,
+      hygiene_temp_cleanup: {
+        ...base.actions.hygiene_temp_cleanup,
+        max_items_per_run: 30,
+        max_bytes_per_run: 2048,
+      },
+      retention_quarantine_apply: {
+        ...base.actions.retention_quarantine_apply,
+        max_bytes_per_run: 2048,
+      },
+    },
+  });
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+
+  // hygiene_temp_cleanup: 40 stale dirs × 100 bytes each; the caller asks for
+  // 1e15 bytes / 1000 items, but the cfg caps (2048 bytes / 30 items) win.
+  const tmpRoot = path.join(env.tmp, 'tmp-clamp-root');
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  env.host.getTmpDir = () => tmpRoot;
+  const staleMs = Date.now() - 25 * 60 * 60 * 1000;
+  for (let i = 0; i < 40; i += 1) {
+    const dir = path.join(tmpRoot, `kestreldock-sandbox-run-dir-clamp${String(i).padStart(2, '0')}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'leftover.bin'), 'x'.repeat(100));
+    fs.utimesSync(dir, new Date(staleMs), new Date(staleMs));
+  }
+  const hygiene = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'hygiene_temp_cleanup',
+      step_key: 'w5-hygiene-clamp',
+      params: { max_bytes: 1e15, max_items: 1000 },
+    },
+    { localTaskRunId: 'task-clamp-1', localParentRunId: 'run-clamp-1' },
+  )) as any;
+  assert.equal(hygiene.executed, true);
+  assert.ok(hygiene.result.moved_count <= 30, `moved_count ${hygiene.result.moved_count} <= 30`);
+  assert.ok(hygiene.result.moved_bytes <= 2048, `moved_bytes ${hygiene.result.moved_bytes} <= 2048`);
+
+  // retention_quarantine_apply: the bounded apply seam receives the clamped
+  // cap — with the caller override, and with the caller omitting it. The
+  // plan bytes drop after the apply so the postcheck verifies a real move.
+  const applyCalls: Array<Record<string, unknown>> = [];
+  // Per execution the plan runs three times: policy preview, pre-plan, post-plan.
+  const planScript = [100, 100, 0, 100, 100, 0];
+  let planCalls = 0;
+  env.host.runLifecyclePlan = async () => {
+    const remaining = planScript[Math.min(planCalls, planScript.length - 1)]!;
+    planCalls += 1;
+    return {
+      generatedAt: new Date().toISOString(),
+      mode: 'dry_run',
+      candidateCount: remaining > 0 ? 1 : 0,
+      candidateBytes: remaining,
+      protectedCount: 0,
+      skippedCount: 0,
+      candidates: [],
+      inventory: {},
+      warnings: [],
+    };
+  };
+  env.host.runLifecycleApplyBounded = async (opts: Record<string, unknown>) => {
+    applyCalls.push(opts);
+    return {
+      jobId: 'job-clamp',
+      movedCount: 1,
+      movedBytes: 100,
+      quarantineUntil: new Date(Date.now() + 86_400_000).toISOString(),
+      failures: [],
+    };
+  };
+  const retention = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'retention_quarantine_apply',
+      step_key: 'w5-retention-clamp',
+      params: { max_bytes: 1e15 },
+    },
+    { localTaskRunId: 'task-clamp-2', localParentRunId: 'run-clamp-2' },
+  )) as any;
+  assert.equal(retention.executed, true);
+  assert.equal(applyCalls.length, 1);
+  assert.ok(Number(applyCalls[0]?.['maxBytes']) <= 2048, 'caller 1e15 clamped to the cfg cap');
+
+  const retentionDefault = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'retention_quarantine_apply',
+      step_key: 'w5-retention-clamp-default',
+      params: {},
+    },
+    { localTaskRunId: 'task-clamp-3', localParentRunId: 'run-clamp-3' },
+  )) as any;
+  assert.equal(retentionDefault.executed, true);
+  assert.equal(applyCalls.length, 2);
+  assert.equal(applyCalls[1]?.['maxBytes'], 2048, 'omitted caller cap falls back to the cfg cap');
 });

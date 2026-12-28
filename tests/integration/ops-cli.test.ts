@@ -79,6 +79,13 @@ test('ops ledger --limit rejects non-integers cleanly and clamps out-of-range va
   assert.match(bad.stderr, /--limit must be an integer/);
   assert.doesNotMatch(bad.stderr, /at Object|node:internal/);
 
+  // Strict numeric parse: trailing junk is rejected, not parseInt-truncated.
+  const trailing = runCli(['ops', 'ledger', '--limit', '3abc'], tmpHome);
+  assert.equal(trailing.error, undefined, 'process must exit naturally, not via timeout');
+  assert.notEqual(trailing.status, 0);
+  assert.match(trailing.stderr, /--limit must be an integer/);
+  assert.doesNotMatch(trailing.stderr, /at Object|node:internal/);
+
   const clamped = runCli(['ops', 'ledger', '--limit', '500', '--json'], tmpHome);
   assert.equal(clamped.error, undefined, 'process must exit naturally, not via timeout');
   assert.equal(clamped.status, 0, clamped.stderr);
@@ -99,11 +106,13 @@ test('ops status --json without ops-hub.yaml exits cleanly with a local-direct f
   assert.match(result.stdout.trim(), /^\{/);
   const parsed = JSON.parse(result.stdout) as {
     scope: string;
+    view: string;
     hub_node_id: string;
     hub_healthy: boolean;
     nodes: Array<Record<string, unknown>>;
   };
   assert.equal(parsed.scope, 'hub_fleet');
+  assert.equal(parsed.view, 'local_direct', 'local-direct snapshot carries the view marker');
   assert.equal(typeof parsed.hub_node_id, 'string');
   assert.ok(Array.isArray(parsed.nodes));
   assert.ok(

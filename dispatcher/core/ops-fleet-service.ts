@@ -449,6 +449,7 @@ export async function buildHubAuthoritativeFleetSnapshot(
 
   return {
     scope: 'hub_fleet',
+    view: 'local_direct',
     hub_node_id: host.nodeFederation.localNodeId,
     hub_version: hubVersion,
     hub_healthy: hubHealth.ok,

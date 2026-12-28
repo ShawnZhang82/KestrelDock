@@ -182,6 +182,32 @@ export class OpsAutonomyRepository {
       .run(status, result, verification, new Date().toISOString(), ledgerId);
   }
 
+  /**
+   * Reaps `executing` rows whose start (or, when the claim never recorded a
+   * start, whose creation) predates `olderThanIso` — e.g. a process crash
+   * between claim and finish. The row is failed with an explicit reaped
+   * marker so a retry with the same idempotency key can reopen and re-claim
+   * it instead of hitting `ops_remediate_in_progress` forever. Only ever
+   * touches `executing` rows: pending/awaiting/terminal rows are never
+   * modified. Returns the number of rows reaped.
+   */
+  public reapStaleExecutingLedger(olderThanIso: string, nowIso?: string): number {
+    const finishedAt = nowIso ?? new Date().toISOString();
+    const res = this.db
+      .prepare(
+        `UPDATE ops_autonomy_ledger
+         SET status = 'failed', finished_at = ?, result_json = ?, verification_json = ?
+         WHERE status = 'executing' AND COALESCE(started_at, created_at) < ?`,
+      )
+      .run(
+        finishedAt,
+        JSON.stringify({ error: 'ops_stale_executing_reaped' }),
+        JSON.stringify({ verified: false, reaped: true }),
+        olderThanIso,
+      );
+    return Number(res.changes ?? 0);
+  }
+
   public reopenFailedLedger(ledgerId: string): void {
     this.db
       .prepare(

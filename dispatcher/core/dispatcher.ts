@@ -876,6 +876,11 @@ export class KestrelDockDispatcher {
         this.stateStore.recoverInterruptedAgentWorkflows()
         + this.stateStore.recoverInterruptedWorkflowRuns();
       this.subagentProposals.recoverInterruptedProposals();
+      // Reap ledger rows left `executing` by a crash between claim and finish
+      // (60 min exceeds every release-stage timeout). `shouldRecover` already
+      // proves no other live dispatcher holds the pid file, so in-flight rows
+      // owned by a live daemon are never reaped.
+      this.stateStore.opsReapStaleExecutingLedger(new Date(Date.now() - 60 * 60_000).toISOString());
       this.claimDispatcherPidFile(pidFilePath);
       // P19 Track A: best-effort stale sandbox/worktree cleanup on startup (never blocks init)
       await this.runRuntimeHygiene({ dryRun: false }).catch(() => null);

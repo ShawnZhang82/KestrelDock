@@ -70,7 +70,7 @@ export function buildOpsQueryToolDefinitions(): ChatToolDefinition[] {
       function: {
         name: 'ops_fleet_overview',
         description:
-          'Read-only fleet overview: hub identity, node online/offline status, versions, pressure and circuit state. Set refresh=true to force fresh node probes. Use this first for any "fleet / 全网节点" health question.',
+          'Read-only fleet overview: hub identity, node online/offline status, versions, pressure and circuit state. The `view` field tells whether data is Hub-authoritative (hub_client, fetched over MCP from the Hub) or locally built (local_direct). Set refresh=true to force fresh node probes. Use this first for any "fleet / 全网节点" health question.',
         parameters: {
           type: 'object',
           additionalProperties: false,

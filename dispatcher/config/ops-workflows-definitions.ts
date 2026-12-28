@@ -241,7 +241,7 @@ const W1_FLEET_PATROL = baseDefinition({
     },
     {
       id: 'rem_human_gate',
-      deps: [{ id: 'cond_rem_manual', condition: 'true' }, 'analyze_patrol', 'rem_policy'],
+      deps: [{ id: 'cond_rem_manual', condition: 'true' }, 'analyze_patrol', 'rem_policy', 'collect_snapshot'],
       node: {
         kind: 'approval',
         description: '人工审批修复动作（附巡检诊断与策略理由）',
@@ -249,6 +249,7 @@ const W1_FLEET_PATROL = baseDefinition({
         inputMappings: {
           reasons: '$node.rem_policy.stats.reasons',
           diagnosis: '$node.analyze_patrol.summary',
+          target_node_id: '$node.collect_snapshot.stats.suggested_remediation.target_node_id',
         },
       },
     },
@@ -656,6 +657,7 @@ const W3_NODE_REMEDIATE = baseDefinition({
         approverPolicy: 'ops_autonomy_review',
         inputMappings: {
           action_kind: '$node.suggest_action.stats.action_kind',
+          target_node_id: '$input.node_id',
           params: '$node.suggest_action.stats.params',
           reasons: '$node.policy_gate.stats.reasons',
         },

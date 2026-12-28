@@ -39,6 +39,7 @@ type OpsStore = StateStore & {
     verificationJson: unknown,
   ) => void;
   opsReopenFailedLedger: (ledgerId: string) => void;
+  opsReapStaleExecutingLedger: (olderThanIso: string, nowIso?: string) => number;
   opsListRecentLedger: (limit: number, actionKind?: string) => OpsLedgerLike[];
   opsListRecentTerminalByAction: (
     actionKind: string,
@@ -275,6 +276,67 @@ test('opsGetCircuit/opsUpsertCircuit upsert, update, and clear openUntil', async
 
   // Other action kinds are independent.
   assert.equal(asOps(store).opsGetCircuit('node.update'), null);
+});
+
+test('opsReapStaleExecutingLedger fails only stale executing rows and lets them be re-claimed', async (t) => {
+  const dir = await makeDir(t);
+  const store = openStore(dir);
+  t.after(() => store.close());
+
+  // Row A: executing and claimed 2h ago (created_at is the fallback when
+  // started_at is NULL, so an old created_at models a crash between insert
+  // and claim).
+  asOps(store).opsInsertLedger(ledgerInput({
+    ledgerId: 'led_reap_old',
+    idempotencyKey: 'idem_reap_old',
+    status: 'executing',
+    createdAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
+  }));
+  // Row B: claimed just now — must survive the reaper.
+  asOps(store).opsInsertLedger(ledgerInput({ ledgerId: 'led_reap_new', idempotencyKey: 'idem_reap_new' }));
+  assert.equal(asOps(store).opsClaimLedgerForExecution('led_reap_new'), true);
+  // Row C: still pending — never touched by the reaper.
+  asOps(store).opsInsertLedger(ledgerInput({ ledgerId: 'led_reap_pend', idempotencyKey: 'idem_reap_pend' }));
+  // Row D: already terminal — never touched by the reaper.
+  asOps(store).opsInsertLedger(ledgerInput({ ledgerId: 'led_reap_done', idempotencyKey: 'idem_reap_done' }));
+  asOps(store).opsClaimLedgerForExecution('led_reap_done');
+  asOps(store).opsFinishLedger('led_reap_done', 'succeeded', null, null);
+
+  const cutoff = new Date(Date.now() - 60 * 60_000).toISOString();
+  const reaped = asOps(store).opsReapStaleExecutingLedger(cutoff);
+  assert.equal(reaped, 1, 'exactly the stale executing row is reaped');
+
+  const old = asOps(store).opsGetLedger('led_reap_old');
+  assert.equal(old?.status, 'failed');
+  assert.deepEqual(old?.result, { error: 'ops_stale_executing_reaped' });
+  assert.deepEqual(old?.verification, { verified: false, reaped: true });
+  assert.equal(typeof old?.finishedAt, 'string');
+
+  const fresh = asOps(store).opsGetLedger('led_reap_new');
+  assert.equal(fresh?.status, 'executing', 'recent executing row survives');
+  assert.equal(asOps(store).opsGetLedger('led_reap_pend')?.status, 'pending_decision');
+  assert.equal(asOps(store).opsGetLedger('led_reap_done')?.status, 'succeeded');
+
+  // The reaped row reopens and re-claims cleanly — no permanent
+  // ops_remediate_in_progress for the same idempotency key.
+  asOps(store).opsReopenFailedLedger('led_reap_old');
+  assert.equal(asOps(store).opsGetLedger('led_reap_old')?.status, 'pending_decision');
+  assert.equal(asOps(store).opsClaimLedgerForExecution('led_reap_old'), true);
+});
+
+test('dispatcher init() shouldRecover block reaps stale executing ledger rows (source pin)', async () => {
+  const dispatcherSrc = await fsp.readFile(
+    path.join(process.cwd(), 'dispatcher', 'core', 'dispatcher.ts'),
+    'utf8',
+  );
+  const initStart = dispatcherSrc.indexOf('public async init(');
+  assert.ok(initStart > 0, 'dispatcher.init source must exist');
+  const initBody = dispatcherSrc.slice(initStart, initStart + 6000);
+  assert.match(
+    initBody,
+    /shouldRecover[\s\S]*recoverInterruptedProposals\(\);[\s\S]*opsReapStaleExecutingLedger\(new Date\(Date\.now\(\) - 60 \* 60_000\)\.toISOString\(\)\)/,
+    'init() shouldRecover must reap stale executing ledger rows at a 60-minute threshold',
+  );
 });
 
 test('stored text and JSON fields are redacted before persistence', async (t) => {

@@ -70,6 +70,60 @@ export function computeOpsActionHash(
   return createHash('sha256').update(JSON.stringify(canonicalize(payload))).digest('hex');
 }
 
+/**
+ * Volatile restart-observation fields: refreshed from persisted preflight
+ * evidence on every attempt, so a retry carrying newer observations for the
+ * SAME action/target must still match the stored ledger row. Every other
+ * param difference (`target_tag`, `target_nodes`, `scope`, `service`,
+ * `max_bytes`, ...) fails the identity check.
+ */
+const VOLATILE_IDEMPOTENCY_PARAM_KEYS = new Set(['offline_seconds', 'consecutive_probe_failures']);
+
+function stripVolatileIdempotencyParams(params: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (VOLATILE_IDEMPOTENCY_PARAM_KEYS.has(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+function canonicalParamsHash(params: Record<string, unknown>): string {
+  return createHash('sha256').update(JSON.stringify(canonicalize(params))).digest('hex');
+}
+
+interface OpsLedgerIdentity {
+  actionKind: string;
+  targetNodeId: string | null;
+  params: Record<string, unknown>;
+}
+
+/**
+ * An idempotency key must name ONE action identity. Without this check a
+ * caller could reuse `idempotency_scope` + `step_key` for a different
+ * action/target/params and either get a false `deduplicated: true` for a
+ * succeeded row, or reopen a failed row of action A and execute action B
+ * under A's `action_kind`/`params_json` columns (audit corruption).
+ */
+function assertLedgerIdentityMatches(
+  ledger: OpsLedgerIdentity,
+  actionKind: string,
+  targetNodeId: string | null,
+  params: Record<string, unknown> | undefined,
+): void {
+  const sameAction = ledger.actionKind === actionKind;
+  const sameTarget = ledger.targetNodeId === (targetNodeId ?? null);
+  const sameParams =
+    canonicalParamsHash(stripVolatileIdempotencyParams(ledger.params ?? {})) ===
+    canonicalParamsHash(stripVolatileIdempotencyParams(params ?? {}));
+  if (!sameAction || !sameTarget || !sameParams) {
+    throw new PolicyViolationError(
+      'ops_idempotency_mismatch',
+      'Idempotency key already used for a different action or parameters',
+    );
+  }
+}
+
 function safeFinishLedger(
   host: OpsServiceHost,
   ledgerId: string,
@@ -158,8 +212,16 @@ async function runHygieneTempCleanup(
   const tmpDir = host.getTmpDir?.() ?? os.tmpdir();
   const deps = { tmpDir, workspacesDir: host.getWorkspacesDir(), activeRunIds: host.listActiveRunIds() };
   const maxAgeMs = cfg.min_age_hours * 3600_000;
-  const maxItems = positiveInt(params['max_items'], 1, 50) ?? cfg.max_items_per_run;
-  const maxBytes = positiveNumber(params['max_bytes']) ?? cfg.max_bytes_per_run;
+  // Clamp caller overrides to the configured per-run caps: `auto` policy was
+  // vetted against `config.actions.*`, so execution may never exceed it.
+  const maxItems = Math.min(
+    positiveInt(params['max_items'], 1, 50) ?? cfg.max_items_per_run,
+    cfg.max_items_per_run,
+  );
+  const maxBytes = Math.min(
+    positiveNumber(params['max_bytes']) ?? cfg.max_bytes_per_run,
+    cfg.max_bytes_per_run,
+  );
   const planOptions = { maxAgeMs, maxItems, maxBytes };
   const prePlan = await planSandboxQuarantineCleanup(deps, planOptions);
   const quarantineRootDir = path.join(tmpDir, 'kestreldock-hygiene-quarantine');
@@ -196,7 +258,11 @@ async function runRetentionQuarantineApply(
   config: OpsAutonomyConfig,
   params: Record<string, unknown>,
 ): Promise<ActionOutcome> {
-  const maxBytes = positiveNumber(params['max_bytes']) ?? config.actions.retention_quarantine_apply.max_bytes_per_run;
+  const retentionCfg = config.actions.retention_quarantine_apply;
+  const maxBytes = Math.min(
+    positiveNumber(params['max_bytes']) ?? retentionCfg.max_bytes_per_run,
+    retentionCfg.max_bytes_per_run,
+  );
   const prePlan: any = await host.runLifecyclePlan();
   const applied: any = await host.runLifecycleApplyBounded({ maxBytes });
   const postPlan: any = await host.runLifecyclePlan();
@@ -355,6 +421,10 @@ export async function executeOpsRemediateCore(
 
   let ledger = store.opsGetLedgerByIdempotencyKey(idempotencyKey);
   if (ledger) {
+    // Identity first, before any dedup return / reopen / in-progress throw,
+    // and with zero side effects: a mismatched key must never reopen or
+    // modify the stored row.
+    assertLedgerIdentityMatches(ledger, actionKind, targetNodeId, req.params);
     if (ledger.status === 'succeeded' && ledger.verification?.['verified'] === true) {
       return {
         executed: false,
@@ -440,6 +510,18 @@ export async function executeOpsRemediateCore(
       if (stage && stage.status === 'succeeded' && stage.approvalStatus === 'approved') {
         valid = true;
         approverId = stage.approverId ?? null;
+        // Approval→target binding: a restart approval is only usable for the
+        // exact node the human reviewed (fail closed when the stage carries
+        // no target binding, e.g. a custom workflow without the mapping).
+        if (actionKind === RESTART_KIND && targetNodeId) {
+          const approvedTarget = stage.reviewInputs?.['target_node_id'];
+          if (approvedTarget !== targetNodeId) {
+            throw new PolicyViolationError(
+              'ops_approval_scope_mismatch',
+              `restart target '${targetNodeId}' is not covered by the approved review inputs of stage '${req.approval_node_id}'`,
+            );
+          }
+        }
         // P44 W4: a remaining-scope (params.scope === 'nodes') release rollout
         // must be covered by the approving stage's persisted review inputs —
         // every executed target node has to appear in the approved

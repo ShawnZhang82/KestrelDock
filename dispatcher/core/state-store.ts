@@ -876,6 +876,9 @@ export class StateStore {
   ): void {
     this.opsAutonomyRepo.finishLedger(ledgerId, status, resultJson, verificationJson);
   }
+  public opsReapStaleExecutingLedger(olderThanIso: string, nowIso?: string): number {
+    return this.opsAutonomyRepo.reapStaleExecutingLedger(olderThanIso, nowIso);
+  }
   public opsReopenFailedLedger(ledgerId: string): void {
     this.opsAutonomyRepo.reopenFailedLedger(ledgerId);
   }

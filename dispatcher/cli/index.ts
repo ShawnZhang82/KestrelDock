@@ -2109,8 +2109,8 @@ async function main(): Promise<void> {
           const limitRaw = strFlag(parsed.flags, 'limit');
           let limit = 20;
           if (limitRaw !== undefined) {
-            const parsedLimit = Number.parseInt(limitRaw, 10);
-            if (!Number.isFinite(parsedLimit)) {
+            const parsedLimit = Number(limitRaw);
+            if (!Number.isInteger(parsedLimit)) {
               throw new Error('--limit must be an integer');
             }
             limit = Math.min(100, Math.max(1, parsedLimit));

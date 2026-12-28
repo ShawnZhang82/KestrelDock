@@ -131,9 +131,14 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
           'Hub ops_fleet_snapshot result missing scope hub_fleet',
         );
       }
-      return snapshot;
+      // Explicit transport marker so consumers can always tell a Hub-authoritative
+      // snapshot (MCP forwarding) apart from a locally-built one.
+      return { ...snapshot, view: 'hub_client' };
     }
-    return buildHubAuthoritativeFleetSnapshot(this.localHost(), { refresh: args.refresh === true });
+    const localSnapshot = await buildHubAuthoritativeFleetSnapshot(this.localHost(), {
+      refresh: args.refresh === true,
+    });
+    return { ...localSnapshot, view: 'local_direct' };
   }
 
   public async getNodeDiagnostics(args: { node_id: string }): Promise<Record<string, unknown>> {
@@ -563,9 +568,16 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
    * Verifies the local workflow approval stage and builds the human_approval
    * envelope. Hub recomputes `action_hash` over the request params, so the
    * hash here covers the exact object sent in the MCP call.
+   *
+   * Before any envelope is attached (and therefore before any non-dry-run Hub
+   * call), the approved stage's persisted `reviewInputs` must cover this
+   * exact request — same restart target node, or full `target_nodes`
+   * coverage for a nodes-scope release rollout. A stage approved for one
+   * target must not be pivotable onto a different eligible node, so a stage
+   * without these bindings fails closed.
    */
   private buildHumanApproval(
-    args: { action_kind: OpsActionKind; target_node_id?: string; approval_node_id?: string },
+    args: { action_kind: OpsActionKind; target_node_id?: string; params?: Record<string, unknown>; approval_node_id?: string },
     reqParams: Record<string, unknown>,
   ): {
     workflow_run_id: string;
@@ -590,6 +602,35 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
         `approval stage '${approvalNodeId}' is not approved in local workflow run '${workflowRunId}'`,
         [],
       );
+    }
+    const reviewInputs = stage.reviewInputs ?? null;
+    if (args.action_kind === 'restart_managed_node_service') {
+      if (!args.target_node_id || reviewInputs?.['target_node_id'] !== args.target_node_id) {
+        throw new PolicyViolationError(
+          'ops_approval_scope_mismatch',
+          `restart target '${args.target_node_id ?? ''}' is not covered by the approved review inputs of stage '${approvalNodeId}'`,
+          [],
+        );
+      }
+    } else if (args.action_kind === 'release_rollout' && reqParams['scope'] === 'nodes') {
+      const requestedTargets = Array.isArray(reqParams['target_nodes'])
+        ? reqParams['target_nodes'].filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0,
+          )
+        : [];
+      const approvedTargets = reviewInputs?.['target_nodes'];
+      const covered =
+        requestedTargets.length > 0
+        && Array.isArray(approvedTargets)
+        && requestedTargets.every((id) => (approvedTargets as unknown[]).includes(id));
+      if (!covered) {
+        throw new PolicyViolationError(
+          'ops_approval_scope_mismatch',
+          `release_rollout scope 'nodes' targets (${requestedTargets.join(', ') || 'none'}) are not covered by the ` +
+            `approved review inputs of stage '${approvalNodeId}'`,
+          [],
+        );
+      }
     }
     return {
       workflow_run_id: workflowRunId,

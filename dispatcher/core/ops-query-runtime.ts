@@ -70,6 +70,7 @@ export function buildOpsQueryRuntimeHook(deps: OpsQueryRuntimeHookDeps): OpsQuer
         topLevelOffline ?? nodes.filter((node) => !node.online).map((node) => node.id).filter((id): id is string => id !== null);
       return {
         scope: strOrNull(snap['scope']) ?? 'hub_fleet',
+        view: strOrNull(snap['view']),
         hub_node_id: strOrNull(snap['hub_node_id']),
         hub_version: strOrNull(snap['hub_version']),
         hub_healthy: typeof snap['hub_healthy'] === 'boolean' ? snap['hub_healthy'] : null,

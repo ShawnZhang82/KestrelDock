@@ -500,3 +500,62 @@ Add `kdk ops` subcommand (`dispatcher/cli/index.ts`): `kdk ops status` (fleet ov
 - `dispatcher/core/agent-registry.ts:106-169` (`AgentDefinitionSchema`), `:558-687` (`computeBaseSystemDefinition`, `reload` overlay loop), `:890-908`, `:1196`
 - `dispatcher/core/agent-effective-config.ts:30-32` (`isSystemOverlayAgentId`)
 - `docs/dev/roadmap.md` §11z (`P44`)
+
+## 13. Approved Implementation Addenda & Trust Model Notes (Post-Review)
+
+Addenda recorded during the final whole-branch review and the pre-merge
+hardening wave (single commit on `feat/p44-fleet-ops`, 2026-12-28). They
+amend/extend the design decisions in §5–§10 where implementation reality
+diverged from or went beyond the early draft.
+
+1. **`human_approval` envelope trust model.** The Hub MCP `ops_execute_action`
+   requires a Bearer operator credential (`resolveOpsHubToken`, `0600`
+   token file or env). On the Mac (fleet client), `opsRuntime` verifies the
+   locally persisted workflow approval stage — `status: succeeded`,
+   `approvalStatus: approved` — and checks `approvalContext.reviewInputs`
+   target coverage (restart: `target_node_id` equals the request target,
+   fail closed when unbound; nodes-scope release rollout: every requested
+   `target_nodes` id is included) BEFORE attaching the envelope, and the
+   envelope's `action_hash` is sha256 over canonical JSON of the exact
+   request `{ action_kind, target_node_id, params }`. The Hub then
+   re-evaluates its own autonomy policy fresh on every call: `blocked` is
+   never overridable, `auto` needs no envelope, `require_approval` needs a
+   matching-hash envelope. The spec explicitly accepts envelope assertion
+   by the Bearer-authenticated operator channel — the same trust level as
+   the REST `confirm: true` path (an operator who can mint an envelope can
+   equivalently confirm over REST; the envelope adds hash-binding of the
+   exact request, not new authority).
+
+2. **`ops` group `enabled: true` default posture.** `ops/deployer` is now
+   enabled by default, still at `permission_tier: deploy` with its fixed
+   tool set and deployment-profile eligibility. The operator can disable
+   the whole group via overrides `groups: { ops: false }`, which blocks
+   all roles in the group.
+
+3. **`ops-assistant` posture.** `delegation_enabled: false` (safer than the
+   early draft `true`), `mcp_tools: []`, and the five shipped workflow IDs
+   are exactly `ops.fleet-patrol`, `ops.hub-guardian`, `ops.node-remediate`,
+   `ops.release-rollout-supervisor`, `ops.system-hygiene`.
+
+4. **Engine additions made for these workflows:** nested `resolvePathValue`
+   walker (flat-key precedence over nested paths), `inputSchema.default`
+   population (optional fields only), `localOnly: true` node pin (forces
+   coordinator-local execution, ignoring remote placement tie-break),
+   `approveWorkflowStage` preserving `approvalContext.reviewInputs`
+   post-decision for audit & scope checks, and preflight `_memory` +
+   `stats` fallback inputs.
+
+5. **Final review hardening (pre-merge wave):** stale `executing` ledger
+   reaper at `dispatcher.init()` `shouldRecover` (60-minute threshold,
+   only `executing` rows, redacted `ops_stale_executing_reaped` marker so
+   retried idempotency keys reopen instead of faulting
+   `ops_remediate_in_progress` forever); execution `max_bytes`/`max_items`
+   clamped to the configured `ops-autonomy.yaml` per-run caps; idempotency
+   identity check (action kind + target node + canonical params, ignoring
+   only volatile `offline_seconds`/`consecutive_probe_failures`) rejecting
+   key reuse with `ops_idempotency_mismatch`; approval target coverage on
+   BOTH the workflow-stage path and the Hub-client envelope path
+   (`ops_approval_scope_mismatch`, fail closed); snapshot `view` field
+   (`local_direct` | `hub_client`) distinguishing transport mode; strict
+   `kdk ops ledger --limit` integer parsing. P44.5 Via/Hop propagation
+   remains open as the tracked follow-up.

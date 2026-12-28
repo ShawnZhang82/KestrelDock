@@ -849,7 +849,13 @@ async function startStubHub(
   return stub;
 }
 
-function createApprovedWorkflowRun(store: any, runId: string, stageId: string, approverId: string): void {
+function createApprovedWorkflowRun(
+  store: any,
+  runId: string,
+  stageId: string,
+  approverId: string,
+  reviewInputs: Record<string, unknown> = {},
+): void {
   const now = new Date().toISOString();
   store.createWorkflowRun({
     runId,
@@ -911,6 +917,24 @@ function createApprovedWorkflowRun(store: any, runId: string, stageId: string, a
         errorMessage: null,
         artifactIds: [],
         approvalDecision: { status: 'approved', approverId, decidedAt: now },
+        // Persisted approval context: `reviewInputs` is what the approver
+        // actually reviewed (e.g. the W3 human_gate target_node_id binding),
+        // and the ops runtime verifies request coverage against it before
+        // attaching a human_approval envelope.
+        approvalContext: {
+          workflowRunId: runId,
+          workflowId: 'ops.reconcile',
+          workflowVersion: '1.0.0',
+          stageId,
+          approverPolicy: 'ops_autonomy_review',
+          description: null,
+          summary: 'approved by operator',
+          reviewInputs,
+          upstreamSummaries: {},
+          artifacts: [],
+          availableActions: { approve: true, reject: true, allowedInputOverrideKeys: [] },
+          requestedAt: now,
+        },
         startedAt: now,
         finishedAt: now,
       },
@@ -997,7 +1021,9 @@ test('hub-client executeRemediate: approved local stage forwards human_approval 
   });
   const env = await makeEnv(t, { localNodeId: 'mac-m5', hubUrl: hub.baseUrl, hubToken: 'tok-hub-123' });
   const { computeOpsActionHash } = await import(CORE + 'ops-remediate-executor.js');
-  createApprovedWorkflowRun(env.store, 'wf-hub-1', 'approve_restart', 'operator-9');
+  createApprovedWorkflowRun(env.store, 'wf-hub-1', 'approve_restart', 'operator-9', {
+    target_node_id: 'vps1',
+  });
   const runtime = await buildRuntime(env, { taskRunId: 'task-hub', parentRunId: 'wf-hub-1', traceId: 'tr-hub' });
 
   const stats = (await runtime.executeRemediate({
@@ -1028,6 +1054,92 @@ test('hub-client executeRemediate: approved local stage forwards human_approval 
     computeOpsActionHash('restart_managed_node_service', 'vps1', {}),
     'action_hash matches canonical hash over identical params',
   );
+});
+
+test('hub-client executeRemediate: approved stage for a different target node makes zero non-dry-run calls', async (t) => {
+  const hub = await startStubHub(t, (args) => {
+    if (args['dry_run'] === true) {
+      return {
+        decision: 'require_approval',
+        reasons: ['circuit_open'],
+        circuit_open_until: null,
+        effective_limits: {},
+        empty: false,
+      };
+    }
+    return {
+      ok: true,
+      stats: {
+        executed: true,
+        action_kind: args['action_kind'],
+        decision: 'human_approved',
+        verified: true,
+        result: {},
+        verification: {},
+        ledger_id: 'led-hub-scope',
+      },
+    };
+  });
+  const env = await makeEnv(t, { localNodeId: 'mac-m5', hubUrl: hub.baseUrl, hubToken: 'tok-hub-123' });
+  const { PolicyViolationError } = await import(CORE + 'policy.js');
+  // The human approved a restart for 'vps-other'; the request pivots to vps1.
+  createApprovedWorkflowRun(env.store, 'wf-hub-9', 'approve_restart', 'operator-9', {
+    target_node_id: 'vps-other',
+  });
+  const runtime = await buildRuntime(env, { taskRunId: 'task-hub', parentRunId: 'wf-hub-9', traceId: 'tr-hub' });
+
+  await assert.rejects(
+    runtime.executeRemediate({
+      action_kind: 'restart_managed_node_service',
+      step_key: 'w3-restart',
+      target_node_id: 'vps1',
+      params: {},
+      approval_node_id: 'approve_restart',
+    }),
+    (err: any) => {
+      assert.ok(err instanceof PolicyViolationError);
+      assert.equal(err.code, 'ops_approval_scope_mismatch');
+      return true;
+    },
+  );
+  const nonDry = hub.calls.filter((c) => c.tool === 'ops_execute_action' && c.args['dry_run'] !== true);
+  assert.equal(nonDry.length, 0, 'scope mismatch refuses before any non-dry-run Hub call');
+  assert.equal(env.restartCalls.length, 0);
+});
+
+test('getFleetSnapshot: local-direct reports view local_direct; hub-client reports view hub_client', async (t) => {
+  const hub = await startStubHub(t, (args) => {
+    if (args['dry_run'] === true) {
+      return { decision: 'auto', reasons: [], circuit_open_until: null, effective_limits: {}, empty: false };
+    }
+    // The Hub built this snapshot locally (its own view marker); the Mac
+    // client must override it with the transport-mode marker.
+    return { scope: 'hub_fleet', view: 'local_direct', hub_node_id: 'kdk-hub', counts: { total: 1 } };
+  });
+
+  // Local-direct: no ops-hub.yaml, local node IS the Hub.
+  const localEnv = await makeEnv(t);
+  const localRuntime = await buildRuntime(localEnv, {});
+  assert.equal(localRuntime.isHubClientMode(), false);
+  const localSnap = (await localRuntime.getFleetSnapshot({ refresh: false })) as Record<string, unknown>;
+  assert.equal(localSnap['view'], 'local_direct');
+  const localTool = await runDeterministicTool('ops_fleet_snapshot', {
+    workdir: localEnv.tmp,
+    runId: 'run_v1',
+    stateStore: localEnv.store,
+    toolArgs: {},
+    permissionTier: 'read',
+    opsRuntime: localRuntime,
+  });
+  assert.equal((localTool.stats as Record<string, unknown>)['view'], 'local_direct');
+
+  // Hub-client: ops-hub.yaml points at a different node (the Hub).
+  const clientEnv = await makeEnv(t, { localNodeId: 'mac-m5', hubUrl: hub.baseUrl, hubToken: 'tok-hub-123' });
+  const clientRuntime = await buildRuntime(clientEnv, {});
+  assert.equal(clientRuntime.isHubClientMode(), true);
+  const clientSnap = (await clientRuntime.getFleetSnapshot({ refresh: false })) as Record<string, unknown>;
+  assert.equal(clientSnap['view'], 'hub_client', 'hub-client snapshot carries the transport-mode marker');
+  assert.equal(clientSnap['scope'], 'hub_fleet');
 });
 
 test('hub-client executeRemediate: release_rollout always carries approval and skips policy dry-run', async (t) => {
