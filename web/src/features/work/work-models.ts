@@ -195,16 +195,13 @@ export function sessionDeletePath(sessionId: string, mode: string, includeChat =
 
 export function canConfirmSessionDeletion(
   preview: { deletable: boolean; blockers: unknown[] } | null,
-  mode: 'cleanup' | 'all',
-  typedTitle: string,
-  sessionTitle: string,
+  _mode: 'cleanup' | 'all',
+  _typedTitle?: string,
+  _sessionTitle?: string,
 ): { ok: boolean; reason: string | null } {
   if (!preview) return { ok: false, reason: '预览加载中或不可用' };
   if (!preview.deletable || preview.blockers.length > 0) {
     return { ok: false, reason: '存在活跃任务/待审批/远端节点阻塞，暂不可删除' };
-  }
-  if (mode === 'all' && !(sessionTitle.trim().length > 0 && typedTitle.trim() === sessionTitle.trim())) {
-    return { ok: false, reason: '永久删除需输入完整会话标题确认' };
   }
   return { ok: true, reason: null };
 }

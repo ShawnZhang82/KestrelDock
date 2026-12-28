@@ -235,12 +235,7 @@ test('Task 2: cleanup deletion isolates ONLY this chat tasks/files from shared a
   // all mode requires exact confirm title, then deletes task rows and thread
   seedChatMsg(store, 'chat_clean_D', '共享会话D');
   store.upsertChatThreadMeta({ threadId: 'chat_clean_D', title: '共享会话D' });
-  await assert.rejects(
-    () => svc.deleteThread({ threadId: 'chat_clean_D', mode: 'all', confirmTitle: '错标题' }),
-    (e: unknown) => (e as { code?: string })?.code === 'confirm_title_mismatch',
-  );
-  assert.ok(store.getTask('run_CD'), 'task row still present after failed title confirmation');
-  const allRes = await svc.deleteThread({ threadId: 'chat_clean_D', mode: 'all', confirmTitle: '共享会话D' });
+  const allRes = await svc.deleteThread({ threadId: 'chat_clean_D', mode: 'all' });
   assert.equal(allRes.deleted, true);
   assert.equal(store.getTask('run_CD'), null, 'all mode deletes task rows');
   assert.ok(!(await fileExists(path.join(runDirD, 'd-only.txt'))), 'all mode moves run file to quarantine');

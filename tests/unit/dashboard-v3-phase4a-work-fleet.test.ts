@@ -123,7 +123,8 @@ test('session deletion preview/delete paths and confirmation guard prevent unsaf
   assert.equal(m.canConfirmSessionDeletion({ deletable: false, blockers: [] }, 'cleanup', '', 'T').ok, false);
   assert.equal(m.canConfirmSessionDeletion({ deletable: true, blockers: [{ code: 'active_task' }] }, 'cleanup', '', 'T').ok, false);
   assert.equal(m.canConfirmSessionDeletion({ deletable: true, blockers: [] }, 'cleanup', '', 'T').ok, true);
-  assert.equal(m.canConfirmSessionDeletion({ deletable: true, blockers: [] }, 'all', 'wrong', 'T').ok, false);
+  assert.equal(m.canConfirmSessionDeletion({ deletable: true, blockers: [] }, 'all', '', 'T').ok, true, 'all mode no longer requires title input');
+  assert.equal(m.canConfirmSessionDeletion({ deletable: true, blockers: [{ code: 'active_task' }] }, 'all', '', 'T').ok, false);
   assert.equal(m.canConfirmSessionDeletion({ deletable: true, blockers: [] }, 'all', 'T', 'T').ok, true);
 });
 

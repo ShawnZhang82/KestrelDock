@@ -80,14 +80,11 @@ export function canConfirmChatThreadDeletion(args: {
   mode: ChatThreadDeleteMode;
   preview?: { blockers?: unknown[] } | null;
   previewLoading?: boolean;
-  typedTitle: string;
-  threadTitle: string;
   busy?: boolean;
 }): boolean {
   if (args.busy) return false;
   if (args.mode === 'chat_only') return true;
   if (args.previewLoading || !args.preview) return false;
   if ((args.preview.blockers ?? []).length > 0) return false;
-  if (args.mode === 'all') return args.threadTitle.length > 0 && args.typedTitle === args.threadTitle;
   return true;
 }

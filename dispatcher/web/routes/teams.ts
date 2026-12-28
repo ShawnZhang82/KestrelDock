@@ -484,12 +484,10 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       if (dispatcher.chatSessionSync) {
         try {
           const mode = (rawMode ?? 'chat_only') as 'chat_only' | 'cleanup' | 'all';
-          const confirmTitle = url.searchParams.get('confirm_title');
           const out = await dispatcher.chatSessionSync.deleteThread({
             threadId,
             ...(tenantId !== undefined ? { tenantId } : {}),
             mode,
-            ...(confirmTitle !== null ? { confirmTitle } : {}),
           });
           sendJson(res, 200, out);
         } catch (err) {
