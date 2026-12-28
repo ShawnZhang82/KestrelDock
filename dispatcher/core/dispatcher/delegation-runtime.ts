@@ -321,7 +321,10 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
 
           if (instanceIdForItem !== null) instanceStore?.markUsed(instanceIdForItem);
 
-          if (canPro && delegateChildTaskFn) {
+          // tool_worker executes a single deterministic inputs.tool governed by policy.ts admission checks,
+          // not LLM workspace tool names in Pro permissionScope.allowedTools; use core dispatch so namespaces
+          // don't trigger false 'allowed_tools_widened' escalations (proposal approvals already use this path).
+          if (canPro && delegateChildTaskFn && childRole.adapter !== 'tool_worker') {
             const delRes = await delegateChildTaskFn(
               runId,
               {
