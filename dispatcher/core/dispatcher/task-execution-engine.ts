@@ -103,7 +103,8 @@ import {
   type WorkerAdapterName,
   type WorkerExecutionContext,
 } from '../types.js';
-import type { OpsToolRuntime, OpsToolRuntimeContext } from '../ops-types.js';
+import type { OpsQueryRuntimeHook, OpsToolRuntime, OpsToolRuntimeContext } from '../ops-types.js';
+import { shouldEnableOpsQueryForRole } from '../ops-query-tools.js';
 import type {
   NodeWorkerRouteCandidateEvidence,
   RoleWorkerRoutePreference,
@@ -542,6 +543,8 @@ export interface TaskExecutionEngineDeps {
   queryNodeCapabilitySnapshot: ObservabilityService['queryNodeCapabilitySnapshot'];
   /** P44: Builds the per-task fleet-ops runtime for deterministic `ops_*` tools. */
   opsRuntimeFactory?: (context: OpsToolRuntimeContext) => OpsToolRuntime;
+  /** P44 Task 11: Builds the read-only ops query hook; gated to `ops/operator` at the call site. */
+  opsQueryFactory?: (context: OpsToolRuntimeContext) => OpsQueryRuntimeHook;
 }
 
 export class TaskExecutionEngine {
@@ -574,6 +577,7 @@ export class TaskExecutionEngine {
   private readonly planAgentRouteFn: TaskExecutionEngineDeps['planAgentRoute'];
   private readonly queryNodeCapabilitySnapshotFn: TaskExecutionEngineDeps['queryNodeCapabilitySnapshot'];
   private readonly opsRuntimeFactory?: TaskExecutionEngineDeps['opsRuntimeFactory'];
+  private readonly opsQueryFactory?: TaskExecutionEngineDeps['opsQueryFactory'];
 
   constructor(deps: TaskExecutionEngineDeps) {
     this.config = deps.config;
@@ -605,6 +609,7 @@ export class TaskExecutionEngine {
     this.planAgentRouteFn = deps.planAgentRoute;
     this.queryNodeCapabilitySnapshotFn = deps.queryNodeCapabilitySnapshot;
     this.opsRuntimeFactory = deps.opsRuntimeFactory;
+    this.opsQueryFactory = deps.opsQueryFactory;
   }
 
   public formatTaskView(task: TaskRecord): TaskSummaryView {
@@ -2564,6 +2569,17 @@ export class TaskExecutionEngine {
         mcpPool: this.mcpPool,
         deploymentAuthorization,
         ...(opsRuntime ? { opsRuntime } : {}),
+        // P44 Task 11: read-only ops query chat tools are strictly gated to the
+        // ops/operator role; general-assistant and every other role never sees them.
+        ...(this.opsQueryFactory && shouldEnableOpsQueryForRole(effectiveExecRole.id)
+          ? {
+              opsQuery: this.opsQueryFactory({
+                taskRunId: runId,
+                parentRunId: existingTask?.auditContext?.parentRunId ?? null,
+                traceId: existingTask?.auditContext?.traceId ?? null,
+              }),
+            }
+          : {}),
         taskContract: taskRecordForSession?.taskContract ?? null,
         agentRuntimeSession,
         ...(assembledContextText ? { assembledContextText } : {}),

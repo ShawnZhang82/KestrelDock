@@ -51,7 +51,8 @@ import { redactSensitiveJson, redactSensitiveText } from './secret-hygiene.js';
 import { LifecycleManager } from './lifecycle-manager.js';
 import { buildOpsReleaseDryRun, createOpsServiceHost } from './ops-host-adapter.js';
 import { buildOpsToolRuntime } from './ops-tool-runtime.js';
-import type { OpsToolRuntime, OpsToolRuntimeContext } from './ops-types.js';
+import { buildOpsQueryRuntimeHook } from './ops-query-runtime.js';
+import type { OpsQueryRuntimeHook, OpsToolRuntime, OpsToolRuntimeContext } from './ops-types.js';
 import type { OpsServiceHost } from './ops-fleet-service.js';
 import {
   SessionDeletionService,
@@ -441,6 +442,7 @@ export class KestrelDockDispatcher {
         planAgentRoute: (...args) => this.planAgentRoute(...args),
         queryNodeCapabilitySnapshot: (...args) => this.queryNodeCapabilitySnapshot(...args),
         opsRuntimeFactory: (context) => this.buildOpsToolRuntimeForContext(context),
+        opsQueryFactory: (context) => this.buildOpsQueryHook(context),
       });
     }
     return this.taskExecutionEngine;
@@ -1039,6 +1041,54 @@ export class KestrelDockDispatcher {
       getLocalHost: () => this.getOpsServiceHost(),
       releaseDryRun: (params) => buildOpsReleaseDryRun(this, params),
       context,
+    });
+  }
+
+  /**
+   * P44 Task 11 — Per-task read-only ops query hook backing the `ops_*` chat
+   * tools mounted for the `ops/operator` role. Storage answers summarize the
+   * local LifecycleManager (counts/bytes/quarantine only — never raw arrays).
+   */
+  public buildOpsQueryHook(context: OpsToolRuntimeContext): OpsQueryRuntimeHook {
+    return buildOpsQueryRuntimeHook({
+      runtime: this.buildOpsToolRuntimeForContext(context),
+      stateStore: this.stateStore,
+      userDataDir: this.config.paths.userDataDir,
+      localNodeId: this.nodeFederation.localNodeId,
+      getDiagnosticBundle: (opts) => this.getDiagnosticBundle(opts),
+      runLocalLifecycleSummary: async () => {
+        const manager = new LifecycleManager({
+          config: this.config,
+          stateStore: this.stateStore,
+          projectManager: this.projectManager,
+        });
+        const status = await manager.status();
+        const plan = await manager.plan();
+        return {
+          enabled: status.enabled,
+          dry_run_by_default: status.dryRunByDefault,
+          roots: Object.fromEntries(
+            Object.entries(status.roots).map(([kind, root]) => [kind, { files: root.files, bytes: root.bytes }]),
+          ),
+          filesystem: status.filesystem
+            ? {
+                usedPercent: status.filesystem.usedPercent,
+                level: status.filesystem.level,
+                freeBytes: status.filesystem.freeBytes,
+                availableBytes: status.filesystem.availableBytes,
+                sampledAt: status.filesystem.sampledAt,
+              }
+            : null,
+          quarantine_jobs: status.quarantineJobs,
+          quarantine_days: status.quarantineDays,
+          warnings: status.warnings,
+          lifecycle_plan: {
+            generatedAt: plan.generatedAt,
+            candidateCount: plan.candidateCount,
+            candidateBytes: plan.candidateBytes,
+          },
+        };
+      },
     });
   }
 

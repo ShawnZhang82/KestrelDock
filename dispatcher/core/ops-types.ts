@@ -91,3 +91,18 @@ export interface OpsTargetSummary {
   deploy_enabled: boolean;
   is_hub: boolean;
 }
+
+/**
+ * Runtime seam for the read-only `ops_*` chat tools available to the
+ * `ops/operator` role inside `generic_agent` (Task 11). Implemented by
+ * `buildOpsQueryRuntimeHook` and by test doubles. Every method returns a
+ * compact, size-bounded `Record` suitable for direct LLM tool-result feedback.
+ */
+export interface OpsQueryRuntimeHook {
+  fleetOverview(args: { refresh?: boolean }): Promise<Record<string, unknown>>;
+  nodeDiagnostics(args: { node_id: string }): Promise<Record<string, unknown>>;
+  localDiagnosticRunbook(args: { runbook_id: string; max_bytes?: number }): Promise<Record<string, unknown>>;
+  storageOverview(): Promise<Record<string, unknown>>;
+  incidentList(args: { status?: string; limit?: number }): Promise<Record<string, unknown>>;
+  autonomyStatus(): Promise<Record<string, unknown>>;
+}

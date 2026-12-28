@@ -16,6 +16,12 @@ import {
   executeWorkspaceTool,
   hasExtendedWorkspaceTools,
 } from './workspace-tools.js';
+import {
+  buildOpsQueryToolDefinitions,
+  executeOpsQueryToolCall,
+  isOpsQueryToolName,
+} from '../core/ops-query-tools.js';
+import { redactSensitiveText } from '../core/secret-hygiene.js';
 import type {
   ArtifactEntry,
   ChatMessage,
@@ -402,6 +408,9 @@ export class GenericAgentAdapter implements WorkerAdapter {
           },
         },
       );
+    }
+    if (ctx.opsQuery) {
+      collaborationToolDefs.push(...buildOpsQueryToolDefinitions());
     }
     const collaborationToolSet = new Set(collaborationToolDefs.map((d) => d.function.name));
     let delegationsUsedInRun = 0;
@@ -809,15 +818,30 @@ export class GenericAgentAdapter implements WorkerAdapter {
             const statusRes = await ctx.workflowInvocation.getWorkflowRun(wfRunId);
             resultPayload = statusRes as unknown as Record<string, unknown>;
             if (!statusRes.ok) toolStatus = 'failed';
+          } else if (ctx.opsQuery && isOpsQueryToolName(tc.function.name)) {
+            try {
+              resultPayload = await executeOpsQueryToolCall(tc.function.name, parsedArgs, ctx.opsQuery);
+            } catch (err) {
+              toolStatus = 'failed';
+              resultPayload = {
+                ok: false,
+                error: err instanceof Error ? err.message : String(err),
+              };
+            }
           } else {
             toolStatus = 'denied';
             resultPayload = { ok: false, error: `Unsupported collaboration tool '${tc.function.name}'.` };
           }
-          const resultStr = JSON.stringify(
+          const serializedPayload = JSON.stringify(
             tc.function.name === 'delegate_subtask'
               ? summarizeDelegationResultForTool(resultPayload)
               : resultPayload,
           );
+          // Ops query results may embed local diagnostics; scrub any registered
+          // secret material before feeding the payload back into the LLM loop.
+          const resultStr = isOpsQueryToolName(tc.function.name)
+            ? redactSensitiveText(serializedPayload)
+            : serializedPayload;
           session?.finishToolCall(callId, toolStatus, Buffer.byteLength(resultStr, 'utf8'), Date.now() - start);
           persistCheckpoint();
           ctx.onEvent({

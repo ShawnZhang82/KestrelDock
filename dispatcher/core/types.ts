@@ -1,5 +1,5 @@
 import type { OpsDeploymentAuthorization } from '../adapters/ops-deployment-tools.js';
-import type { OpsToolRuntime } from './ops-types.js';
+import type { OpsQueryRuntimeHook, OpsToolRuntime } from './ops-types.js';
 import type {
   AgentExecutionCheckpointRecord,
   AgentRuntimeSessionHook,
@@ -1202,6 +1202,8 @@ export interface WorkerExecutionContext {
   deploymentAuthorization?: OpsDeploymentAuthorization;
   /** P44: Per-task fleet-ops runtime backing the deterministic `ops_*` tools. */
   opsRuntime?: OpsToolRuntime;
+  /** P44 Task 11: Read-only ops query hook; only wired for the `ops/operator` role. */
+  opsQuery?: OpsQueryRuntimeHook;
   taskContract?: PersistedTaskContractRecord | null;
   agentRuntimeSession?: AgentRuntimeSessionHook;
   assembledContextText?: string;
