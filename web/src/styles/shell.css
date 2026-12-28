@@ -1121,6 +1121,112 @@ dialog.cmd-dialog::backdrop {
   opacity: 1;
 }
 
+
+.thread-more-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+.thread-row-wrap:hover .thread-more-btn,
+.thread-more-btn:focus-visible,
+.thread-more-btn.is-open {
+  opacity: 1;
+}
+.thread-more-btn:hover,
+.thread-more-btn.is-open {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.thread-context-menu {
+  z-index: 300;
+  min-width: 180px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+  padding: 5px;
+}
+.thread-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  border-radius: 6px;
+}
+.thread-menu-item:hover,
+.thread-menu-item:focus-visible {
+  background: var(--bg-hover);
+}
+.thread-menu-item.danger {
+  color: var(--err);
+}
+.thread-menu-icon {
+  width: 16px;
+  text-align: center;
+  opacity: 0.85;
+  font-size: 12px;
+}
+.thread-menu-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 6px;
+}
+.thread-rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 12.5px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  outline: none;
+}
+.thread-view-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 8px 6px;
+}
+.thread-view-tabs button {
+  flex: 1;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.thread-view-tabs button.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.thread-proj-chip {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  max-width: 82px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* ---- Phase 3: Workflows Visual DAG Studio & Agents/Teams/Schedules Workbenches ---- */
 .wb-split {
   display: grid;

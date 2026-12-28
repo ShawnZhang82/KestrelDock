@@ -943,7 +943,11 @@ export interface ChatThreadSummary {
   targetKind?: string;
   targetId?: string;
   updatedAt?: string;
+  lastActivityAt?: string;
   messageCount?: number;
+  archived?: boolean;
+  projectId?: string | null;
+  lastWorkspace?: string | null;
 }
 
 export interface LinkedWorkflowRef {
@@ -1772,7 +1776,13 @@ export const api = {
       body: JSON.stringify({ ...body, title: body.title ?? body.name }),
     }),
 
-  getChatThreads: () => apiJson<{ threads?: ChatThreadSummary[] }>('/api/agent-chat/threads'),
+  getChatThreads: (mode?: 'active' | 'archived') =>
+    apiJson<{ threads?: ChatThreadSummary[] }>(mode === 'archived' ? '/api/agent-chat/threads?archived=only' : '/api/agent-chat/threads'),
+  updateChatThread: (threadId: string, body: { title?: string; archived?: boolean; project_id?: string | null }) =>
+    apiJson<{ thread: ChatThreadSummary }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
   getChatMessages: (threadId: string) =>
     apiJson<{ messages?: ChatMessageItem[] }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`),
   deleteChatThread: (threadId: string) =>
