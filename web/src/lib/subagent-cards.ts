@@ -1,0 +1,104 @@
+import type { ChatMessageItem, SubagentProposalView } from './api';
+
+const PROPOSAL_STATUS_ZH: Record<string, string> = {
+  pending: '待确认',
+  running: '子代理执行中',
+  completed: '已完成',
+  cancelled: '已取消',
+  failed: '失败',
+};
+const PROPOSAL_STATUS_EN: Record<string, string> = {
+  pending: 'Awaiting confirmation',
+  running: 'Subagents running',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+  failed: 'Failed',
+};
+const RUN_STATUS_ZH: Record<string, string> = {
+  pending: '排队中',
+  queued: '排队中',
+  preparing: '准备中',
+  running: '运行中',
+  succeeded: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  pending_approval: '待审批',
+  skipped: '已跳过',
+};
+const RUN_STATUS_EN: Record<string, string> = {
+  pending: 'Pending',
+  queued: 'Queued',
+  preparing: 'Preparing',
+  running: 'Running',
+  succeeded: 'Succeeded',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  pending_approval: 'Pending approval',
+  skipped: 'Skipped',
+};
+
+export function subagentProposalStatusLabel(status: string, lang: string): string {
+  const map = lang === 'zh' ? PROPOSAL_STATUS_ZH : PROPOSAL_STATUS_EN;
+  return map[status] ?? status;
+}
+
+export function subagentRunStatusLabel(status: string | undefined, lang: string): string {
+  if (!status) return '—';
+  const map = lang === 'zh' ? RUN_STATUS_ZH : RUN_STATUS_EN;
+  return map[status] ?? status;
+}
+
+export function buildSubagentDecisionPayload(
+  decision: 'approve' | 'inline' | 'cancel',
+  checkedItemIds: string[],
+): { decision: 'approve' | 'inline' | 'cancel'; selected_item_ids?: string[] } {
+  if (decision === 'approve') return { decision, selected_item_ids: Array.from(new Set(checkedItemIds)) };
+  return { decision };
+}
+
+export function isSubagentProposalRunning(p: { status: string }): boolean {
+  return p.status === 'running';
+}
+
+export function proposalMatchesMessage(
+  p: { originMessageId?: number | null },
+  m: { id?: string | number },
+): boolean {
+  return p.originMessageId !== null && p.originMessageId !== undefined && m.id !== undefined && Number(m.id) === p.originMessageId;
+}
+
+export function partitionSubagentProposals(
+  proposals: readonly SubagentProposalView[],
+  messages: readonly ChatMessageItem[],
+): { byMessageId: Map<string, SubagentProposalView[]>; orphan: SubagentProposalView[] } {
+  const byMessageId = new Map<string, SubagentProposalView[]>();
+  const orphan: SubagentProposalView[] = [];
+  const seen = new Set<string>();
+  const messageIds = new Set(messages.map((m) => String(m.id)));
+
+  for (const p of proposals) {
+    if (seen.has(p.proposalId)) continue;
+    seen.add(p.proposalId);
+    let matchedKey: string | null = null;
+    for (const m of messages) {
+      if (proposalMatchesMessage(p, m)) {
+        matchedKey = String(m.id);
+        break;
+      }
+    }
+    if (matchedKey !== null && messageIds.has(matchedKey)) {
+      const arr = byMessageId.get(matchedKey) ?? [];
+      arr.push(p);
+      byMessageId.set(matchedKey, arr);
+    } else {
+      orphan.push(p);
+    }
+  }
+  return { byMessageId, orphan };
+}
+
+export function subagentProposalSignature(proposals: readonly SubagentProposalView[]): string {
+  return proposals
+    .map((p) => `${p.proposalId}:${p.status}:${p.items.map((it) => `${it.itemId}=${it.runId ?? ''}:${it.run_status ?? ''}`).join(',')}`)
+    .join('|');
+}

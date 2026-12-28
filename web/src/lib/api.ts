@@ -954,6 +954,45 @@ export interface LinkedWorkflowRef {
   summary?: string;
 }
 
+export interface SubagentProposalItemView {
+  itemId: string;
+  kind: 'agent' | 'instance';
+  agentId: string | null;
+  instanceId: string | null;
+  role: string;
+  label: string;
+  task: string;
+  inputs?: Record<string, unknown>;
+  runId: string | null;
+  run_status?: string;
+  run_summary?: string | null;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+}
+
+export interface SubagentProposalView {
+  proposalId: string;
+  threadId: string | null;
+  parentRunId: string;
+  parentAgentId: string | null;
+  parentRole: string;
+  tenantId: string | null;
+  status: 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
+  decision: 'approve' | 'inline' | 'cancel' | null;
+  policy: string;
+  reason: string;
+  items: SubagentProposalItemView[];
+  originalRequest: string;
+  parentSummary: string | null;
+  workspace: string | null;
+  originMessageId: number | null;
+  synthesisRunId: string | null;
+  error: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  finishedAt: string | null;
+}
+
 export interface ChatMessageItem {
   id?: string | number;
   role: 'user' | 'assistant' | 'system';
@@ -966,6 +1005,7 @@ export interface ChatMessageItem {
   metadata?: {
     linkedWorkflows?: LinkedWorkflowRef[];
     teamRunId?: string;
+    childRuns?: ChatMessageItem['child_runs'];
   };
   linkedWorkflows?: LinkedWorkflowRef[];
   child_runs?: Array<{
@@ -1739,6 +1779,13 @@ export const api = {
     apiJson<{ deleted: boolean }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`, {
       method: 'DELETE',
     }),
+  getSubagentProposals: (threadId: string) =>
+    apiJson<{ proposals?: SubagentProposalView[] }>(`/api/agent-chat/subagent-proposals?thread_id=${encodeURIComponent(threadId)}`),
+  decideSubagentProposal: (proposalId: string, body: { decision: 'approve' | 'inline' | 'cancel'; selected_item_ids?: string[] }) =>
+    apiJson<{ proposal: SubagentProposalView; started: boolean }>(
+      `/api/agent-chat/subagent-proposals/${encodeURIComponent(proposalId)}/decision`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   sendChatMessage: (payload: {
     thread_id?: string;
     target_kind: 'agent' | 'team' | 'arena';
@@ -1748,6 +1795,7 @@ export const api = {
     target_node?: string;
     workspace?: string;
     allow_runtime_delegation?: boolean;
+    subagent_policy?: 'auto_review' | 'always_ask' | 'auto_all';
   }) =>
     apiJson<{
       thread_id?: string;
