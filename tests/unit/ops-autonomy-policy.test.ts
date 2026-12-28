@@ -241,18 +241,9 @@ describe('ops autonomy policy', () => {
     const { evaluateOpsActionAutonomy, defaultOpsAutonomyConfig } = await import(
       CORE + 'ops-autonomy-policy.js'
     );
-    const base = defaultOpsAutonomyConfig();
-    const config = {
-      ...base,
-      actions: {
-        ...base.actions,
-        restart_managed_node_service: {
-          ...base.actions.restart_managed_node_service,
-          cooldown_minutes: 45,
-          max_per_node_per_day: 2,
-        },
-      },
-    };
+    const config = defaultOpsAutonomyConfig();
+    assert.equal(config.actions.restart_managed_node_service.max_per_node_per_day, 2);
+    assert.equal(config.actions.restart_managed_node_service.cooldown_minutes, 45);
     const restart = (params: Record<string, unknown>, aggregates = clearAggregates()) =>
       evaluateOpsActionAutonomy({
         actionKind: 'restart_managed_node_service',
@@ -401,6 +392,13 @@ describe('ops autonomy policy', () => {
 });
 
 describe('ops autonomy config loader', () => {
+  it('pins operator-approved defaults: daily restart cap 2, cooldown 45 minutes', async () => {
+    const { defaultOpsAutonomyConfig } = await import(CORE + 'ops-autonomy-config.js');
+    const config = defaultOpsAutonomyConfig();
+    assert.equal(config.actions.restart_managed_node_service.max_per_node_per_day, 2);
+    assert.equal(config.actions.restart_managed_node_service.cooldown_minutes, 45);
+  });
+
   it('returns defaults for a missing file without creating it', async () => {
     const { loadOpsAutonomyConfig, defaultOpsAutonomyConfig } = await import(
       CORE + 'ops-autonomy-config.js'

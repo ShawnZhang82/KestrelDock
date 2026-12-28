@@ -26,8 +26,8 @@ const RestartManagedNodeServiceActionSchema = z
     auto: z.boolean().default(true),
     min_consecutive_probe_failures: z.number().int().min(3).default(3),
     min_offline_seconds: z.number().int().min(180).default(180),
-    cooldown_minutes: z.number().int().min(30).default(30),
-    max_per_node_per_day: z.number().int().min(1).max(2).default(1),
+    cooldown_minutes: z.number().int().min(30).default(45),
+    max_per_node_per_day: z.number().int().min(1).max(2).default(2),
   })
   .strict();
 
@@ -103,8 +103,8 @@ export function defaultOpsAutonomyConfig(): OpsAutonomyConfig {
         auto: true,
         min_consecutive_probe_failures: 3,
         min_offline_seconds: 180,
-        cooldown_minutes: 30,
-        max_per_node_per_day: 1,
+        cooldown_minutes: 45,
+        max_per_node_per_day: 2,
       },
       hub_cache_warm: { auto: true },
       set_role_concurrency_limit: { auto: false },
