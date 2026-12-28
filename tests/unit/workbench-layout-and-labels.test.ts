@@ -54,3 +54,12 @@ test('unified workbench CSS defines prominent tab typography and separated entit
   const frameRule = css.match(/\.workbench-frame\s*\{[^}]*max-inline-size:\s*1440px[^}]*\}/);
   assert.ok(frameRule, 'workbench frame uses wide 1440px container');
 });
+
+test('left rail workbench group and footer pin to rail bottom via auto top margin without flex shrink', () => {
+  const css = fs.readFileSync(path.resolve(process.cwd(), 'web/src/styles/shell.css'), 'utf8');
+  const wbRule = css.match(/\.rail-workbenches\s*\{([^}]+)\}/)?.[1] ?? '';
+  const footerRule = css.match(/\.rail-footer\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.ok(/margin-top\s*:\s*auto/.test(wbRule), 'workbench group uses margin-top: auto to sit at bottom');
+  assert.ok(/flex-shrink\s*:\s*0/.test(wbRule), 'workbench group never shrinks');
+  assert.ok(/flex-shrink\s*:\s*0/.test(footerRule), 'rail footer never shrinks');
+});
