@@ -89,6 +89,8 @@ export function App() {
   const [subagentProposals, setSubagentProposals] = useState<SubagentProposalView[]>([]);
   const [subagentBusyId, setSubagentBusyId] = useState<string | null>(null);
   const subagentSigRef = useRef<string>('');
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
   const [sending, setSending] = useState(false);
@@ -252,6 +254,7 @@ export function App() {
     }
     try {
       const res = await api.getSubagentProposals(threadId);
+      if (activeThreadIdRef.current !== threadId) return;
       const next = res.proposals ?? [];
       subagentSigRef.current = subagentProposalSignature(next);
       setSubagentProposals(next);
@@ -273,7 +276,7 @@ export function App() {
       void (async () => {
         try {
           const res = await api.getSubagentProposals(activeThreadId);
-          if (cancelled) return;
+          if (cancelled || activeThreadIdRef.current !== activeThreadId) return;
           const next = res.proposals ?? [];
           const nextSig = subagentProposalSignature(next);
           const changed = subagentSigRef.current !== nextSig;
@@ -281,7 +284,7 @@ export function App() {
           setSubagentProposals(next);
           if (changed) {
             const mres = await api.getChatMessages(activeThreadId);
-            if (!cancelled && mres.messages) setMessages(normalizeChatMessages(mres.messages));
+            if (!cancelled && activeThreadIdRef.current === activeThreadId && mres.messages) setMessages(normalizeChatMessages(mres.messages));
           }
         } catch { /* keep polling while proposal is running */ }
       })();
@@ -299,9 +302,9 @@ export function App() {
       });
       const tid = activeThreadId;
       await refreshSubagentProposals(tid);
-      if (tid) {
+      if (tid && activeThreadIdRef.current === tid) {
         const reloaded = await api.getChatMessages(tid);
-        if (reloaded.messages) setMessages(normalizeChatMessages(reloaded.messages));
+        if (reloaded.messages && activeThreadIdRef.current === tid) setMessages(normalizeChatMessages(reloaded.messages));
       }
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Subagent decision failed');
@@ -319,7 +322,7 @@ export function App() {
     setSendError(null);
     try {
       const res = await api.getChatMessages(threadId);
-      setMessages(normalizeChatMessages(res.messages));
+      if (activeThreadIdRef.current === threadId) setMessages(normalizeChatMessages(res.messages));
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Failed to load messages');
     }

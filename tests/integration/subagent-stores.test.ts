@@ -216,3 +216,47 @@ function appendItemsAfterDecision(store: StateStore) {
     { itemId: 'late', kind: 'agent', agentId: 'a', instanceId: null, role: 'r', label: 'l', task: 't', runId: null },
   ]);
 }
+
+test('SubagentProposalService sweeps interrupted running proposals on startup to terminal failed state', async (t) => {
+  const { store } = await makeStore(t);
+  store.createSubagentProposal({
+    proposalId: 'sp_stuck_run',
+    threadId: 'chat_stuck',
+    parentRunId: 'run_stuck_parent',
+    parentAgentId: 'general-assistant',
+    parentRole: 'general/researcher',
+    policy: 'auto_review',
+    reason: 'stuck after restart',
+    items: [],
+    originalRequest: 'req',
+  });
+  const claim = store.claimSubagentProposalDecision('sp_stuck_run', 'approve');
+  assert.equal(claim.ok, true);
+  assert.equal(store.getSubagentProposal('sp_stuck_run')?.status, 'running');
+  assert.equal(store.listSubagentProposals({ status: 'running' }).length, 1);
+
+  store.createSubagentProposal({
+    proposalId: 'sp_still_pending',
+    threadId: 'chat_stuck',
+    parentRunId: 'run_still_pending',
+    parentRole: 'general/researcher',
+    policy: 'always_ask',
+    reason: 'still pending',
+    items: [],
+    originalRequest: 'req2',
+  });
+
+  const { SubagentProposalService } = await import('../../dispatcher/core/subagent-proposal-service.js');
+  const freshService = new SubagentProposalService({
+    stateStore: store,
+    roleRegistry: {} as never,
+    dispatchTask: async () => ({ run_id: 'never', status: 'succeeded' }),
+  });
+  assert.equal(freshService.getById('sp_stuck_run')?.status, 'failed');
+  assert.ok(freshService.getById('sp_stuck_run')?.error?.includes('restart'));
+  assert.equal(freshService.getById('sp_still_pending')?.status, 'pending', 'pending proposals awaiting user decision must NOT be swept');
+  await assert.rejects(
+    () => freshService.decide('sp_stuck_run', 'cancel'),
+    (err: unknown) => (err as { code?: string })?.code === 'subagent_proposal_already_decided',
+  );
+});

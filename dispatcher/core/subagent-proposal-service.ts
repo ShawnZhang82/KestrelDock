@@ -107,6 +107,18 @@ export class SubagentProposalService {
 
   constructor(deps: SubagentProposalServiceDeps) {
     this.deps = deps;
+    this.recoverInterruptedProposals();
+  }
+
+  private recoverInterruptedProposals(): void {
+    const running = this.deps.stateStore.listSubagentProposals({ status: 'running', limit: 200 });
+    for (const p of running) {
+      this.deps.stateStore.finishSubagentProposal(
+        p.proposalId,
+        'failed',
+        'Subagent proposal execution was interrupted by a dispatcher restart; please review and submit a new request.',
+      );
+    }
   }
 
   private enrich(proposal: SubagentProposalRecord): SubagentProposalView {

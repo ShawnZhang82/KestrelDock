@@ -157,7 +157,7 @@ export class SubagentProposalRepository {
   }
 
   public list(
-    options: { threadId?: string; parentRunId?: string; tenantId?: string; limit?: number } = {},
+    options: { threadId?: string; parentRunId?: string; tenantId?: string; status?: SubagentProposalStatus; limit?: number } = {},
   ): SubagentProposalRecord[] {
     const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 50)));
     const clauses: string[] = [];
@@ -173,6 +173,10 @@ export class SubagentProposalRepository {
     if (options.tenantId !== undefined) {
       clauses.push('tenant_id = ?');
       params.push(options.tenantId);
+    }
+    if (options.status !== undefined) {
+      clauses.push('status = ?');
+      params.push(options.status);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db
