@@ -891,17 +891,46 @@ export class LifecycleManager {
     await this.appendAudit({ action: 'session_deleted', ...event });
   }
 
-  async run(options: { apply?: boolean } = {}): Promise<LifecyclePlan | {
+  async run(options: { apply?: boolean; maxItems?: number; maxBytes?: number } = {}): Promise<LifecyclePlan | {
     jobId: string;
     movedCount: number;
     movedBytes: number;
     quarantineUntil: string;
     failures: Array<{ path: string; error: string }>;
+    bounded_applied?: { appliedCount: number; appliedBytes: number; deferredCount: number };
   }> {
     if (!options.apply) return this.plan();
     if (!this.config.enabled) throw new Error('Lifecycle manager is disabled by configuration');
 
+    const bounded = options.maxItems !== undefined || options.maxBytes !== undefined;
+    let effectiveMaxItems = Infinity;
+    let effectiveMaxBytes = Infinity;
+    if (options.maxItems !== undefined) {
+      if (!Number.isInteger(options.maxItems) || options.maxItems < 0) {
+        throw new RangeError('maxItems must be a non-negative finite integer');
+      }
+      effectiveMaxItems = options.maxItems;
+    }
+    if (options.maxBytes !== undefined) {
+      if (Number.isNaN(options.maxBytes) || !Number.isFinite(options.maxBytes) || options.maxBytes < 0) {
+        throw new RangeError('maxBytes must be a finite number greater than or equal to 0');
+      }
+      effectiveMaxBytes = options.maxBytes;
+    }
+
     const plan = await this.plan();
+    let candidates = plan.candidates;
+    if (bounded) {
+      const selected: LifecycleCandidate[] = [];
+      let selectedBytes = 0;
+      for (const candidate of plan.candidates) {
+        if (selected.length + 1 > effectiveMaxItems) break;
+        if (selectedBytes + candidate.sizeBytes > effectiveMaxBytes) break;
+        selected.push(candidate);
+        selectedBytes += candidate.sizeBytes;
+      }
+      candidates = selected;
+    }
     await this.ensureQuarantineDir();
     const jobId = 'cleanup_' + new Date(this.now()).toISOString().replace(/[-:.TZ]/g, '') + '_' + randomUUID().slice(0, 8);
     const jobDir = path.join(this.quarantineDir, jobId);
@@ -920,8 +949,8 @@ export class LifecycleManager {
 
     let movedBytes = 0;
     const failures: Array<{ path: string; error: string }> = [];
-    for (let index = 0; index < plan.candidates.length; index += 1) {
-      const candidate = plan.candidates[index]!;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index]!;
       try {
         const source = await this.safeResolveManagedFile(candidate.relativePath, candidate.rootKind);
         const stat = await fs.lstat(source);
@@ -987,13 +1016,33 @@ export class LifecycleManager {
     if (failures.length > 0) manifest.status = 'partially_quarantined';
     await this.writeManifest(jobDir, manifest);
 
-    return {
+    const result = {
       jobId,
       movedCount: manifest.entries.length,
       movedBytes,
       quarantineUntil,
       failures,
     };
+    if (!bounded) return result;
+
+    const appliedEntries = manifest.entries.filter((entry) => entry.status === 'quarantined');
+    const boundedApplied = {
+      appliedCount: appliedEntries.length,
+      appliedBytes: appliedEntries.reduce((sum, entry) => sum + entry.sizeBytes, 0),
+      deferredCount: (await this.plan()).candidateCount,
+    };
+    await this.appendAudit({
+      action: 'bounded_apply',
+      jobId,
+      bounded: {
+        maxItems: effectiveMaxItems === Infinity ? null : effectiveMaxItems,
+        maxBytes: effectiveMaxBytes === Infinity ? null : effectiveMaxBytes,
+        appliedCount: boundedApplied.appliedCount,
+        appliedBytes: boundedApplied.appliedBytes,
+        deferredCount: boundedApplied.deferredCount,
+      },
+    });
+    return { ...result, bounded_applied: boundedApplied };
   }
 
   private async readManifest(jobId: string): Promise<{ jobDir: string; manifest: QuarantineManifest }> {

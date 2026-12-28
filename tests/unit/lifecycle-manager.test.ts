@@ -391,6 +391,155 @@ describe('Lifecycle manager', () => {
     assert.equal(await fs.readFile(file, 'utf8'), 'newer file');
   });
 
+  it('bounded caps: maxItems moves exactly one item and leaves the rest in plan()', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_cap_a', 'a'.repeat(1024));
+    await createOldWorkerLog(fixture, 'run_cap_b', 'b'.repeat(1024));
+    await createOldWorkerLog(fixture, 'run_cap_c', 'c'.repeat(1024));
+
+    const before = await fixture.manager.plan();
+    assert.equal(before.candidateCount, 3);
+
+    const result = await fixture.manager.run({ apply: true, maxItems: 1, maxBytes: 10_000_000 });
+    assert.ok('jobId' in result);
+    assert.equal(result.movedCount, 1);
+    assert.ok(result.bounded_applied);
+    assert.equal(result.bounded_applied.appliedCount, 1);
+    assert.equal(result.bounded_applied.appliedBytes, 1024);
+    assert.equal(result.bounded_applied.deferredCount, 2);
+
+    const after = await fixture.manager.plan();
+    assert.equal(after.candidateCount, 2);
+    assert.equal(after.candidateBytes, 2048);
+
+    const audit = (await fs.readFile(path.join(fixture.userDataDir, 'lifecycle-audit.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as {
+        action: string;
+        bounded?: { maxItems: number | null; maxBytes: number | null; deferredCount: number };
+      });
+    assert.equal(audit.filter((entry) => entry.action === 'quarantined').length, 1);
+    const boundedEntry = audit.find((entry) => entry.action === 'bounded_apply');
+    assert.ok(boundedEntry);
+    assert.deepEqual(boundedEntry.bounded, {
+      maxItems: 1,
+      maxBytes: 10_000_000,
+      appliedCount: 1,
+      appliedBytes: 1024,
+      deferredCount: 2,
+    });
+  });
+
+  it('bounded caps: maxBytes smaller than the first item moves nothing', async () => {
+    const fixture = await makeFixture();
+    const files = [
+      await createOldWorkerLog(fixture, 'run_cap_bytes_a', 'a'.repeat(1024)),
+      await createOldWorkerLog(fixture, 'run_cap_bytes_b', 'b'.repeat(1024)),
+      await createOldWorkerLog(fixture, 'run_cap_bytes_c', 'c'.repeat(1024)),
+    ];
+
+    const result = await fixture.manager.run({ apply: true, maxBytes: 10 });
+    assert.ok('jobId' in result);
+    assert.equal(result.movedCount, 0);
+    assert.ok(result.bounded_applied);
+    assert.equal(result.bounded_applied.appliedCount, 0);
+    assert.equal(result.bounded_applied.appliedBytes, 0);
+    assert.equal(result.bounded_applied.deferredCount, 3);
+    assert.equal(result.failures.length, 0);
+
+    for (const file of files) await fs.access(file);
+    const after = await fixture.manager.plan();
+    assert.equal(after.candidateCount, 3);
+  });
+
+  it('bounded caps: combined caps prefix-stop at the first over-cap item', async () => {
+    const fixture = await makeFixture();
+    const runId = 'run_cap_prefix';
+    const runDir = path.join(fixture.paths.runsDir, runId);
+    await fs.mkdir(runDir, { recursive: true });
+    const bigLog = path.join(runDir, 'worker.log');
+    await fs.writeFile(bigLog, 'B'.repeat(2048), 'utf8');
+    fixture.records.set(runId, makeTask(runId));
+    const oldest = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+    await fs.utimes(bigLog, oldest, oldest);
+
+    const outputsDay = path.join(fixture.paths.outputsDir, '2026-01-02');
+    await fs.mkdir(outputsDay, { recursive: true });
+    const mirrorA = path.join(outputsDay, runId + '_a.bin');
+    const mirrorB = path.join(outputsDay, runId + '_b.bin');
+    await fs.writeFile(mirrorA, 'a'.repeat(512), 'utf8');
+    await fs.writeFile(mirrorB, 'b'.repeat(512), 'utf8');
+    const newer = new Date(Date.now() - 110 * 24 * 60 * 60 * 1000);
+    await Promise.all([
+      fs.utimes(mirrorA, newer, newer),
+      fs.utimes(mirrorB, newer, newer),
+    ]);
+
+    const before = await fixture.manager.plan();
+    assert.equal(before.candidateCount, 3);
+    assert.equal(before.candidates[0]?.sizeBytes, 2048);
+
+    const result = await fixture.manager.run({ apply: true, maxItems: 10, maxBytes: 2048 + 512 - 1 });
+    assert.ok('jobId' in result);
+    assert.equal(result.movedCount, 1);
+    assert.ok(result.bounded_applied);
+    assert.equal(result.bounded_applied.appliedCount, 1);
+    assert.equal(result.bounded_applied.appliedBytes, 2048);
+    assert.equal(result.bounded_applied.deferredCount, 2);
+
+    await assert.rejects(fs.access(bigLog));
+    await fs.access(mirrorA);
+    await fs.access(mirrorB);
+    const after = await fixture.manager.plan();
+    assert.equal(after.candidateCount, 2);
+    assert.ok(after.candidates.every((candidate) => candidate.sizeBytes === 512));
+  });
+
+  it('bounded caps: legacy apply without caps stays unchanged', async () => {
+    const fixture = await makeFixture();
+    await createOldWorkerLog(fixture, 'run_cap_legacy_a', 'a'.repeat(1024));
+    await createOldWorkerLog(fixture, 'run_cap_legacy_b', 'b'.repeat(1024));
+
+    const result = await fixture.manager.run({ apply: true });
+    assert.ok('jobId' in result);
+    assert.equal(result.movedCount, 2);
+    assert.equal(result.bounded_applied, undefined);
+
+    const audit = (await fs.readFile(path.join(fixture.userDataDir, 'lifecycle-audit.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { action: string });
+    assert.deepEqual(audit.map((entry) => entry.action), ['quarantined', 'quarantined']);
+  });
+
+  it('bounded caps: dry-run ignores caps and never moves files', async () => {
+    const fixture = await makeFixture();
+    const file = await createOldWorkerLog(fixture, 'run_cap_dry_run', 'a'.repeat(1024));
+
+    const result = await fixture.manager.run({ maxItems: 0, maxBytes: 0 });
+    assert.ok('candidateCount' in result);
+    assert.equal(result.candidateCount, 1);
+    await fs.access(file);
+  });
+
+  it('bounded caps: invalid caps throw RangeError before any work', async () => {
+    const fixture = await makeFixture();
+    const file = await createOldWorkerLog(fixture, 'run_cap_invalid', 'a'.repeat(1024));
+
+    await assert.rejects(fixture.manager.run({ apply: true, maxItems: -1 }), RangeError);
+    await assert.rejects(fixture.manager.run({ apply: true, maxItems: NaN }), RangeError);
+    await assert.rejects(fixture.manager.run({ apply: true, maxItems: Infinity }), RangeError);
+    await assert.rejects(fixture.manager.run({ apply: true, maxItems: 1.5 }), RangeError);
+    await assert.rejects(fixture.manager.run({ apply: true, maxBytes: -1 }), RangeError);
+    await assert.rejects(fixture.manager.run({ apply: true, maxBytes: NaN }), RangeError);
+    await assert.rejects(fixture.manager.run({ apply: true, maxBytes: Infinity }), RangeError);
+
+    await fs.access(file);
+    const after = await fixture.manager.plan();
+    assert.equal(after.candidateCount, 1);
+  });
+
 
   it('waits for the recovery period, then purges with an audit trail', async () => {
     const fixture = await makeFixture();
