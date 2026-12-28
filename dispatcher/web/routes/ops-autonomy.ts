@@ -214,12 +214,12 @@ export async function handleOpsAutonomyRoutes(ctx: WebRouteContext): Promise<boo
       }
     }
     try {
-      const client = new OpsHubClient({ hubUrl: draftUrl, token: token ?? '', timeoutMs: 8000 });
+      const client = new OpsHubClient({ hubUrl: draftUrl, token: token ?? '', timeoutMs: 20000 });
       try {
         const snapshot = await client.callToolJson<Record<string, unknown>>(
           'ops_fleet_snapshot',
           { refresh: false },
-          { timeoutMs: 8000 },
+          { timeoutMs: 20000 },
         );
         const nodes = Array.isArray(snapshot['nodes']) ? snapshot['nodes'] : [];
         sendJson(res, 200, {
