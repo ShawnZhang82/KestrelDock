@@ -2246,6 +2246,17 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
+## 11y. P43 — Chat Thread ↔ Execution Session Linkage (Plan B)
+
+**Status:** In progress — started 2026-12-28 on branch `feat/chat-session-linkage` (spec: `docs/superpowers/specs/2026-12-28-chat-session-linkage-design.md`; plan: `docs/superpowers/plans/2026-12-28-chat-session-linkage.md`).
+
+- [ ] **P43.1 Per-thread 1:1 dedicated execution session binding (`cht_<sha256>`), central task assignment via `chatThreadId`, exact historical rebind of attributable tasks, `deleted_at` tombstone blocking late message resurrection:**
+- [ ] **P43.2 Bidirectional rename / archive / project sync between left sidebar threads and `任务与工作 → 会话管理` sessions (no recursion, cross-tenant fail-closed):**
+- [ ] **P43.3 Graded deletion (`chat_only` default, `cleanup` quarantine keeping task audit, `all` permanent with exact title confirmation) reusing `SessionDeletionService` on exact attributable tasks so shared `auto_day` siblings are never touched; optional include-chat on session deletion:**
+- [ ] **P43.4 Dashboard three-mode delete dialog with preview/blockers/cancel-background-tasks and Session Detail `同时删除聊天记录` checkbox; full regression and live Chrome E2E:**
+
+---
+
 ## 12. Dependency and delivery order
 
 The recommended sequence is intentionally conservative and now includes the multi-edition contract and release stages:
