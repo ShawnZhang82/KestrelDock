@@ -820,6 +820,9 @@ export class AgentTeamService {
     if (!message) throw new Error('Message content is required');
     const threadId =
       input.threadId?.trim() || `chat_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    if (input.threadId && this.deps.stateStore.isChatThreadDeleted?.(threadId)) {
+      throw new PolicyViolationError('chat_thread_deleted', 'This conversation has been deleted and cannot receive new messages');
+    }
 
     const targetId =
       input.targetKind === 'arena'

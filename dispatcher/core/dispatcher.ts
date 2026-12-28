@@ -16,6 +16,7 @@ import { UserBackendStore, normalizeBackendForRuntime, type SaveBackendInput } f
 import { AgentRegistry, type AgentRegistryEntry } from './agent-registry.js';
 import { buildEphemeralAgentEntry } from './subagent-instance.js';
 import { SubagentProposalService } from './subagent-proposal-service.js';
+import { ChatSessionSyncService } from './chat-session-sync.js';
 import {
   AgentScheduleService,
   type AgentScheduleView,
@@ -302,6 +303,7 @@ export class KestrelDockDispatcher {
   public readonly agentScheduler: AgentScheduleService;
   public readonly agentTeams: AgentTeamService;
   public readonly subagentProposals: SubagentProposalService;
+  public readonly chatSessionSync: ChatSessionSyncService;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private fleetDeploymentService?: FleetDeploymentService;
   private agentOperationsService?: AgentOperationsService;
@@ -427,6 +429,7 @@ export class KestrelDockDispatcher {
         isClosed: () => this.closed,
         assembleTaskContext: (...args) => this.assembleTaskContext(...args),
         delegateChildTask: (...args) => this.getExecutionFabricService().delegateChildTask(...args),
+        ensureChatThreadSession: (chatThreadId, tenantId) => this.chatSessionSync.ensureBoundSession(chatThreadId, tenantId ?? undefined),
         dispatchChildTaskFn: (request, opts) => this.dispatchTask(request, opts),
         invokeWorkflowForAgent: (params) => this.invokeWorkflowForAgent(params),
         getWorkflowRunSummaryForAgent: (params) => this.getWorkflowRunSummaryForAgent(params),
@@ -678,6 +681,12 @@ export class KestrelDockDispatcher {
         this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
         ?? this.config.security.allowedWorkspaces[0]
         ?? process.cwd(),
+    });
+    this.chatSessionSync = new ChatSessionSyncService({
+      stateStore: this.stateStore,
+      localNodeId: this.nodeFederation.localNodeId,
+      createDeletionService: () => this.createSessionDeletionService(),
+      cancelTask: (runId) => this.cancelTask(runId),
     });
     this.subagentProposals = new SubagentProposalService({
       stateStore: this.stateStore,
@@ -1081,7 +1090,9 @@ export class KestrelDockDispatcher {
     patch: Parameters<StateStore['updateSession']>[1],
     tenantId?: string,
   ): SessionRecord | null {
-    return this.stateStore.updateSession(sessionId, patch, tenantId);
+    const updated = this.stateStore.updateSession(sessionId, patch, tenantId);
+    if (updated) this.chatSessionSync.onSessionUpdated(sessionId, tenantId);
+    return updated;
   }
 
   public deleteSession(sessionId: string, tenantId?: string): { deleted: boolean; sessionId: string } {

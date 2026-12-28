@@ -250,3 +250,211 @@ test('Task 2: cleanup deletion isolates ONLY this chat tasks/files from shared a
 async function fileExists(p: string): Promise<boolean> {
   try { await fsp.access(p); return true; } catch { return false; }
 }
+
+import { Readable } from 'node:stream';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { handleTeamsRoutes } from '../../dispatcher/web/routes/teams.js';
+import { handleGatewayProjectsSessionsRoutes } from '../../dispatcher/web/routes/gateway-projects-sessions.js';
+import { AgentTeamService } from '../../dispatcher/core/agent-team-service.js';
+import type { WebRouteContext } from '../../dispatcher/web/http.js';
+
+async function callHandler(handler: (ctx: WebRouteContext) => Promise<boolean>, dispatcher: unknown, method: string, pathname: string, body?: unknown) {
+  const payload = { status: 0, text: '' };
+  const chunks = body !== undefined ? [JSON.stringify(body)] : [];
+  const req = Readable.from(chunks) as unknown as IncomingMessage;
+  req.method = method;
+  req.url = pathname;
+  const res = {
+    writeHead(status: number) { payload.status = status; },
+    setHeader() { /* noop */ },
+    end(chunk?: string) { if (chunk) payload.text += String(chunk); },
+  } as unknown as ServerResponse;
+  const url = new URL(`http://localhost${pathname}`);
+  const ctx = { req, res, method, url, pathname: url.pathname, apiPrincipal: null, dispatcher } as unknown as WebRouteContext;
+  assert.equal(await handler(ctx), true, `${method} ${pathname} must be handled`);
+  return { status: payload.status, json: JSON.parse(payload.text || '{}') as Record<string, any> };
+}
+
+test('Task 3: thread & session routes sync bidirectionally and graded delete endpoints enforce blockers/cancel/all/include_chat', async (t) => {
+  const { store, dir } = await makeStore(t);
+  const baseCfg = loadConfig({ projectRoot: process.cwd() });
+  const cfg = { ...baseCfg, paths: { ...baseCfg.paths, userDataDir: dir, runsDir: path.join(dir, 'runs'), outputsDir: path.join(dir, 'outputs'), conversationsDir: path.join(dir, 'conversations') } };
+  const deletionFactory = () => new SessionDeletionService({ config: cfg, stateStore: store, localNodeId: 'local' });
+  const chatSync = new ChatSessionSyncService({
+    stateStore: store,
+    localNodeId: 'local',
+    createDeletionService: deletionFactory,
+    cancelTask: async (runId: string) => {
+      store.transitionStatus(runId, 'cancelled', {} as never);
+    },
+  });
+  const agentTeams = new AgentTeamService({
+    stateStore: store,
+    resolveAgentTarget: () => ({ roleId: 'general/researcher' } as never),
+    dispatchTask: async () => ({ run_id: 'unused', status: 'succeeded' } as never),
+    getTaskAsync: async () => null,
+    defaultWorkspace: () => dir,
+  });
+  const fakeDispatcher: Record<string, any> = {
+    stateStore: store, agentTeams, chatSessionSync: chatSync,
+    projectManager: { getProject: (id: string) => (id === 'p_alpha' ? { id, root_path: dir } : null) },
+    nodeFederation: { localNodeId: 'local' },
+    getSession: (id: string, ten?: string) => store.getSession(id, ten),
+    updateSession: (id: string, p: any, ten?: string) => {
+      const r = store.updateSession(id, p, ten);
+      if (r) chatSync.onSessionUpdated(id, ten);
+      return r;
+    },
+    deleteSession: (id: string, ten?: string) => store.deleteSession(id, ten),
+    previewSessionDeletion: (id: string, m: 'cleanup' | 'all', ten?: string) => deletionFactory().preview(id, m, ten),
+    deleteSessionData: (id: string, m: 'cleanup' | 'all', ten?: string) => deletionFactory().delete(id, m, ten),
+  };
+
+  seedChatMsg(store, 'chat_rtA', '路由测试A');
+  seedChatMsg(store, 'chat_rtB', '路由测试B');
+  const sidA = chatSync.ensureBoundSession('chat_rtA')!;
+
+  // 1. Thread PATCH syncs to session
+  const p1 = await callHandler(handleTeamsRoutes, fakeDispatcher, 'PATCH', '/api/agent-chat/threads/chat_rtA', { title: '线程A改名', archived: true, project_id: 'p_alpha' });
+  assert.equal(p1.status, 200);
+  assert.equal(p1.json.thread.sessionId, sidA);
+  assert.equal(store.getSession(sidA)?.title, '线程A改名');
+  assert.equal(store.getSession(sidA)?.archived, true);
+  assert.equal(store.getSession(sidA)?.projectId, 'p_alpha');
+
+  // 2. Session PATCH via gateway route syncs back to thread
+  const p2 = await callHandler(handleGatewayProjectsSessionsRoutes, fakeDispatcher, 'PATCH', `/api/sessions/${sidA}`, { title: '会话管理改回', archived: false });
+  assert.equal(p2.status, 200);
+  assert.equal(store.getChatThread('chat_rtA')?.title, '会话管理改回');
+  assert.equal(store.getChatThread('chat_rtA')?.archived, false);
+
+  // 3. Deletion preview + active blocker -> 409 -> cancel-tasks -> cleanup succeeds
+  store.createTask({
+    runId: 'run_rt_blocker', batchId: null, role: 'general/tool_runner', task: 't', requestJson: '{}', affinityKey: 'rb', priority: 0,
+    maxRetries: 0, timeoutSeconds: 60, sourceWorkspace: dir, auditContext: makeAudit('run_rt_blocker', 'chat_rtA'),
+  });
+  // createTask defaults queued (non-terminal)
+  const prev1 = await callHandler(handleTeamsRoutes, fakeDispatcher, 'GET', '/api/agent-chat/threads/chat_rtA/deletion-preview?mode=cleanup');
+  assert.equal(prev1.status, 200);
+  assert.equal(prev1.json.blockers.length > 0, true);
+  const delBlocked = await callHandler(handleTeamsRoutes, fakeDispatcher, 'DELETE', '/api/agent-chat/threads/chat_rtA?mode=cleanup');
+  assert.equal(delBlocked.status, 409);
+  assert.ok(store.getTask('run_rt_blocker'), 'blocked cleanup must not delete task rows');
+
+  const cancelRes = await callHandler(handleTeamsRoutes, fakeDispatcher, 'POST', '/api/agent-chat/threads/chat_rtA/cancel-tasks');
+  assert.equal(cancelRes.status, 200);
+  assert.equal(cancelRes.json.cancelled, 1);
+  const delOk = await callHandler(handleTeamsRoutes, fakeDispatcher, 'DELETE', '/api/agent-chat/threads/chat_rtA?mode=cleanup');
+  assert.equal(delOk.status, 200, JSON.stringify(delOk.json));
+  assert.equal(delOk.json.deleted, true);
+  assert.equal(store.getChatThread('chat_rtA'), null);
+  assert.ok(store.getTask('run_rt_blocker'), 'cleanup still retains task audit row after cancel');
+
+  // 4. Session deletion-preview exposes linked_chat_thread_id and include_chat deletes linked thread
+  const sidB = chatSync.ensureBoundSession('chat_rtB')!;
+  const sprev = await callHandler(handleGatewayProjectsSessionsRoutes, fakeDispatcher, 'GET', `/api/sessions/${sidB}/deletion-preview?mode=cleanup`);
+  assert.equal(sprev.status, 200);
+  assert.equal(sprev.json.linked_chat_thread_id, 'chat_rtB');
+
+  // Set chat_rtB's task to succeeded so no blockers
+  for (const row of store.listTasksByChatThreadId('chat_rtB')) {
+    if (row.status !== 'succeeded') store.transitionStatus(row.runId, 'succeeded', {} as never);
+  }
+  const delSess = await callHandler(handleGatewayProjectsSessionsRoutes, fakeDispatcher, 'DELETE', `/api/sessions/${sidB}?mode=cleanup&include_chat=1`);
+  assert.equal(delSess.status, 200, JSON.stringify(delSess.json));
+  assert.equal(store.getSession(sidB), null);
+  assert.equal(store.getChatThread('chat_rtB'), null, 'include_chat=1 deletes linked thread chat records too');
+  assert.equal(store.isChatThreadDeleted('chat_rtB'), true);
+
+  // 5. sendChatMessage rejects tombstoned thread
+  await assert.rejects(
+    () => agentTeams.sendChatMessage({ threadId: 'chat_rtB', targetKind: 'agent', targetId: 'general-assistant', message: 'hello again' }),
+    (e: unknown) => (e as { code?: string })?.code === 'chat_thread_deleted',
+  );
+});
+
+test('Task 3: real KestrelDockDispatcher assigns chat parent and subagent child tasks into one dedicated session (not auto_day)', async () => {
+  process.env['KDK_DISABLE_SCHEDULER'] = '1';
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-p43-real-disp-'));
+  const { KestrelDockDispatcher } = await import('../../dispatcher/core/dispatcher.js');
+  const { RoleRegistry } = await import('../../dispatcher/core/registry.js');
+  const { ProWorkflowPlatformEngine } = await import('../../dispatcher/pro/workflow-platform-engine.js');
+  const { createGenericPlatformProvider } = await import('../../dispatcher/platforms/generic.js');
+  const fsSync = await import('node:fs');
+
+  const PROJECT_ROOT = process.cwd();
+  const baseCfg = loadConfig({ projectRoot: PROJECT_ROOT });
+  const paths = {
+    ...baseCfg.paths, userDataDir: tmpDir, runsDir: path.join(tmpDir, 'runs'), outputsDir: path.join(tmpDir, 'outputs'),
+    conversationsDir: path.join(tmpDir, 'conversations'), workspacesDir: path.join(tmpDir, 'workspaces'),
+    agentsFile: path.join(tmpDir, 'agents.yaml'), nodesFile: path.join(tmpDir, 'nodes.yaml'), gatewayFile: path.join(tmpDir, 'gateway.yaml'), sqliteDb: path.join(tmpDir, 'state.sqlite'),
+  };
+  const baseRoles = RoleRegistry.load(PROJECT_ROOT, baseCfg.paths.rolesRegistry, { userRolesDir: path.join(tmpDir, 'ur'), userSkillsDir: path.join(tmpDir, 'us') });
+  const customRo = {
+    ...baseRoles.requireEnabled('coding/scout'),
+    id: 'test/p43_ro', name: 'p43_ro', group: 'test', adapter: 'generic_agent', allowed_workers: ['builtin:generic_agent'], default_worker: 'builtin:generic_agent',
+    capability: 'general_research', pre_pipeline: [], tools: [], skills: [], skillContents: [], mcp_tools: [], max_turns: 2, timeout_seconds: 60, max_retries: 0,
+  } as never;
+  const rolesMap = new Map(baseRoles.listAll().map((r) => [r.id, r]));
+  rolesMap.set('test/p43_ro', customRo);
+  const schemasMap = new Map<string, Record<string, unknown>>();
+  for (const r of baseRoles.listAll()) { const s = baseRoles.getSchema(r.id); if (s) schemasMap.set(r.id, s); }
+  schemasMap.set('test/p43_ro', JSON.parse(fsSync.readFileSync(path.join(PROJECT_ROOT, 'schemas/generic-report.json'), 'utf8')) as Record<string, unknown>);
+  const registry = new RoleRegistry(rolesMap, schemasMap, 'p43-test');
+  fsSync.mkdirSync(path.join(tmpDir, 'clean-ws'), { recursive: true });
+
+  let parentTurn = 0;
+  const mockBackend: any = {
+    name: 'mock_p43_bk', driver: 'openai_compat', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'm', isLocal: true,
+    capabilities: {}, healthCheck: async () => ({ ok: true }),
+    chatCompletion: async (req: any) => {
+      const userText = String(req.messages?.find((m: any) => m.role === 'user')?.content ?? '');
+      const taskHead = userText.includes('## Task\n') ? userText.split('## Task\n')[1]! : userText;
+      if (taskHead.startsWith('P43_CHILD_TASK')) {
+        return { content: '子代理只读完成', toolCalls: [], finishReason: 'stop', model: 'm', usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 } };
+      }
+      parentTurn += 1;
+      if (parentTurn === 1) {
+        return {
+          content: '', finishReason: 'tool_calls', model: 'm', usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+          toolCalls: [{ id: 'tc1', type: 'function', function: { name: 'delegate_subtask', arguments: JSON.stringify({ agent_spec: { role: 'test/p43_ro', label: '只读子手' }, task: 'P43_CHILD_TASK 查一下' }) } }],
+        };
+      }
+      return { content: '主助手最终答复', toolCalls: [], finishReason: 'stop', model: 'm', usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 } };
+    },
+  };
+  const cap = { ...baseCfg.capabilityBindings, general_research: { ...baseCfg.capabilityBindings['general_research']!, backend: 'mock_p43_bk', model_id: 'mock-model', reasoning_mode: 'off' as const } } as typeof baseCfg.capabilityBindings;
+  const store = new StateStore(paths.sqliteDb, paths.runsDir);
+  const d = new KestrelDockDispatcher(
+    { projectRoot: PROJECT_ROOT },
+    {
+      config: { ...baseCfg, paths, capabilityBindings: cap, baseProfileCapabilityBindings: cap },
+      stateStore: store, registry, workflowPlatform: new ProWorkflowPlatformEngine(),
+      platform: { ...createGenericPlatformProvider(), resources: { name: 'm', sample: async () => ({ pressureLevel: 'normal', timestamp: new Date().toISOString() }) } },
+      backends: new Map([['mock_p43_bk', mockBackend]]),
+    },
+  );
+  await d.init();
+  try {
+    await d.upsertAgent({ id: 'general-assistant', subagent_policy: 'auto_all' });
+    const r1 = await d.agentTeams.sendChatMessage({ workspace: path.join(tmpDir, 'clean-ws'), targetKind: 'agent', targetId: 'general-assistant', message: '第一条消息 P43_AUTO_CHILD' });
+    const threadId = r1.threadId;
+    const r2 = await d.agentTeams.sendChatMessage({ threadId, workspace: path.join(tmpDir, 'clean-ws'), targetKind: 'agent', targetId: 'general-assistant', message: '第二条消息' });
+
+    const summary = store.getChatThread(threadId)!;
+    assert.ok(summary.sessionId && summary.sessionId.startsWith('cht_'), `expected bound cht_ session on thread summary, got ${summary.sessionId}`);
+    assert.equal(store.getSession(summary.sessionId)?.clientId, 'web_chat');
+
+    const tasks = store.listTasksByChatThreadId(threadId);
+    assert.ok(tasks.length >= 3, `expected at least 2 parent + 1 child tasks, got ${tasks.length}`);
+    assert.equal(tasks.every((t) => t.sessionId === summary.sessionId), true, `all chat tasks must share dedicated session ${summary.sessionId}: ${JSON.stringify(tasks.map((t) => t.sessionId))}`);
+    assert.ok(!summary.sessionId.startsWith('auto_day_'));
+
+    // Unbind cleanup on second chat thread so parentTurn reset doesn't affect
+    void r2;
+  } finally {
+    d.shutdown();
+    await fsp.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    delete process.env['KDK_DISABLE_SCHEDULER'];
+  }
+});

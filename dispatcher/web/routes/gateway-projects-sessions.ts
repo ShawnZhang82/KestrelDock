@@ -292,7 +292,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
     const preview = dispatcher.previewSessionDeletion(sessionId, mode, tenantId);
     if (!preview) sendJson(res, 404, { error: { code: 'session_not_found', message: `Session not found: ${sessionId}` } });
-    else sendJson(res, 200, preview);
+    else sendJson(res, 200, { ...preview, linked_chat_thread_id: dispatcher.chatSessionSync?.getLinkedThreadIdForSession(sessionId) ?? null });
     return true;
   }
 
@@ -344,6 +344,7 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
         path: typeof body['path'] === 'string' ? body['path'] : undefined,
         tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
       });
+      dispatcher.chatSessionSync?.onSessionUpdated(sessionId, apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId);
       sendJson(res, 200, out);
     } catch (err) {
       const code = err instanceof PolicyViolationError && err.code === 'session_not_found' ? 404 : 400;
@@ -394,10 +395,14 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
       return true;
     }
     if (method === 'DELETE') {
+      const includeChatRaw = url.searchParams.get('include_chat');
+      const includeChat = includeChatRaw === '1' || includeChatRaw === 'true';
+      const linkedThreadId = includeChat ? (dispatcher.chatSessionSync?.getLinkedThreadIdForSession(sessionId) ?? null) : null;
       const mode = url.searchParams.get('mode');
       if (mode === null) {
         const out = dispatcher.deleteSession(sessionId, tenantId);
-        sendJson(res, out.deleted ? 200 : 404, out);
+        const purgedChat = out.deleted && linkedThreadId ? dispatcher.chatSessionSync.purgeChatRecordsOnly(linkedThreadId, tenantId).deleted : false;
+        sendJson(res, out.deleted ? 200 : 404, { ...out, ...(linkedThreadId ? { linked_chat_deleted: purgedChat } : {}) });
         return true;
       }
       if (mode !== 'cleanup' && mode !== 'all') {
@@ -406,7 +411,8 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
       }
       try {
         const out = await dispatcher.deleteSessionData(sessionId, mode, tenantId);
-        sendJson(res, 200, out);
+        const purgedChat = linkedThreadId ? dispatcher.chatSessionSync.purgeChatRecordsOnly(linkedThreadId, tenantId).deleted : false;
+        sendJson(res, 200, { ...out, ...(linkedThreadId ? { linked_chat_deleted: purgedChat } : {}) });
       } catch (error) {
         const code = error instanceof SessionDeletionError ? error.code : 'session_deletion_failed';
         const status = code === 'session_not_found'
