@@ -14,6 +14,7 @@ import { UpgradeSyncSection } from './ops/UpgradeSyncSection';
 import { IncidentsSection } from './ops/IncidentsSection';
 import { StorageSection } from './ops/StorageSection';
 import { MetricsSection } from './ops/MetricsSection';
+import { OpsAutonomyPanel } from '../ops/OpsAutonomyPanel';
 
 interface FleetWorkbenchProps {
   lang: Lang;
@@ -25,7 +26,7 @@ interface FleetWorkbenchProps {
   onSetHubContextNode?: (nodeId: string | null) => void;
 }
 
-type FleetSubTab = 'nodes' | 'upgrade' | 'incidents' | 'storage';
+type FleetSubTab = 'nodes' | 'upgrade' | 'incidents' | 'storage' | 'ops_automation';
 
 function fmtBytes(bytes?: number): string {
   if (bytes === undefined || !Number.isFinite(bytes)) return '-';
@@ -87,6 +88,7 @@ export function FleetWorkbench({
               ['upgrade', zh ? '升级与同步' : 'Upgrade & Sync'],
               ['incidents', zh ? '告警与事件' : 'Incidents'],
               ['storage', zh ? '指标与存储' : 'Metrics & Storage'],
+              ['ops_automation', zh ? '运维自动化' : 'Ops Automation'],
             ] as const).map(([id, label]) => (
               <button key={id} type="button" role="tab" aria-selected={subTab === id} class={`mode-tab ${subTab === id ? 'active' : ''}`} onClick={() => setSubTab(id)}>
                 {label}
@@ -134,6 +136,10 @@ export function FleetWorkbench({
           </div></div>
           <IncidentsSection zh={zh} initialOpenIncidents={openIncidents} />
         </div>
+      )}
+
+      {subTab === 'ops_automation' && (
+        <OpsAutonomyPanel lang={lang} />
       )}
 
       {subTab === 'storage' && (

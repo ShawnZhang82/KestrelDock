@@ -1,4 +1,5 @@
 import { buildBundleImportBody } from '../features/workflows/workflow-model';
+import type { OpsAutonomyConfig } from '../features/ops/ops-autonomy-model';
 import { normalizeTeamRunSummaries, normalizeTeamRunSummary, normalizeOpenIncidentSummaries, normalizeReleaseCheckPayload, normalizeProjectSummaries, normalizeProjectSummary } from './domain-normalizers';
 import { buildApiError, shouldReturnProbeBody } from './api-error';
 export interface AuthSessionState {
@@ -611,6 +612,51 @@ export interface ScheduleSummary {
   memoryNamespace?: string | null;
   preflightTool?: string | null;
   preflightArgs?: Record<string, unknown>;
+}
+
+export interface OpsLedgerItem {
+  ledger_id: string;
+  action_kind: string;
+  target_node_id: string | null;
+  decision: 'auto' | 'require_approval' | 'blocked' | string;
+  status: string;
+  reasons?: string[] | null;
+  initiator?: string;
+  actor?: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  verification_verified?: boolean | null;
+}
+
+export interface OpsCircuitState {
+  open_until: string | null;
+  consecutive_failures: number;
+}
+
+export interface OpsAutonomyView {
+  config?: OpsAutonomyConfig;
+  source?: 'defaults' | 'file' | 'invalid_fail_closed' | string;
+  circuits?: Record<string, OpsCircuitState>;
+  hub_configured?: boolean;
+  hub_node_id?: string | null;
+}
+
+export interface OpsHubConnectionView {
+  configured?: boolean;
+  hub_url?: string | null;
+  hub_node_id?: string | null;
+  token_env?: string | null;
+  has_token?: boolean;
+  saved?: boolean;
+}
+
+export interface OpsHubTestResult {
+  ok?: boolean;
+  code?: string;
+  message?: string;
+  hub_node_id?: string | null;
+  node_count?: number;
 }
 
 export interface WorkflowNodeDef {
@@ -1460,6 +1506,22 @@ export const api = {
     apiJson<{ triggeredCount?: number; runs?: Array<Record<string, unknown>> }>('/api/schedules/events', {
       method: 'POST',
       body: JSON.stringify({ event_type: eventType, payload: payload ?? {} }),
+    }),
+  getOpsAutonomy: () => apiJson<OpsAutonomyView>('/api/ops/autonomy'),
+  saveOpsAutonomy: (config: Record<string, unknown>) =>
+    apiJson<{ config: OpsAutonomyConfig; saved: boolean }>('/api/ops/autonomy', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
+  getOpsAutonomyLedger: (limit = 100) =>
+    apiJson<{ items?: OpsLedgerItem[] }>('/api/ops/autonomy/ledger?limit=' + encodeURIComponent(String(limit))),
+  getOpsHubConnection: () => apiJson<OpsHubConnectionView>('/api/ops/hub-connection'),
+  saveOpsHubConnection: (body: Record<string, unknown>) =>
+    apiJson<OpsHubConnectionView>('/api/ops/hub-connection', { method: 'PUT', body: JSON.stringify(body) }),
+  testOpsHubConnection: (body?: Record<string, unknown>) =>
+    apiJson<OpsHubTestResult>('/api/ops/hub-connection/test', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
     }),
   getWorkflowRuns: (limit = 25, status?: string, workflowId?: string) =>
     apiJson<{ runs?: WorkflowRunSummary[] }>(
