@@ -109,6 +109,9 @@ export interface AgentChatThreadSummary {
   messageCount: number;
   lastMessagePreview: string;
   lastActivityAt: string;
+  archived?: boolean;
+  projectId?: string | null;
+  lastWorkspace?: string | null;
 }
 
 function safeParseJson<T>(raw: unknown, fallback: T): T {
@@ -660,62 +663,177 @@ export class TeamRepository {
     return rows.map((r) => this.mapChatRow(r));
   }
 
-  public listChatThreads(tenantId?: string, limit = 50): AgentChatThreadSummary[] {
-    const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
-    const rows =
-      tenantId !== undefined
-        ? (this.db
-            .prepare(
-              `SELECT
-                 thread_id,
-                 MAX(COALESCE(title, '')) AS title,
-                 MAX(target_kind) AS target_kind,
-                 MAX(target_id) AS target_id,
-                 COUNT(*) AS cnt,
-                 MAX(id) AS last_id,
-                 MAX(created_at) AS last_at
-               FROM agent_chat_messages
-               WHERE tenant_id = ?
-               GROUP BY thread_id
-               ORDER BY last_id DESC
-               LIMIT ?`,
-            )
-            .all(tenantId, safeLimit) as Array<Record<string, unknown>>)
-        : (this.db
-            .prepare(
-              `SELECT
-                 thread_id,
-                 MAX(COALESCE(title, '')) AS title,
-                 MAX(target_kind) AS target_kind,
-                 MAX(target_id) AS target_id,
-                 COUNT(*) AS cnt,
-                 MAX(id) AS last_id,
-                 MAX(created_at) AS last_at
-               FROM agent_chat_messages
-               GROUP BY thread_id
-               ORDER BY last_id DESC
-               LIMIT ?`,
-            )
-            .all(safeLimit) as Array<Record<string, unknown>>);
+  private mapThreadMeta(row: Record<string, unknown> | undefined): {
+    titleOverride: string | null;
+    archived: boolean;
+    projectId: string | null;
+    lastWorkspace: string | null;
+  } {
+    return {
+      titleOverride: row && typeof row['title_override'] === 'string' && row['title_override'] ? row['title_override'] : null,
+      archived: row ? Number(row['archived'] ?? 0) === 1 : false,
+      projectId: row && typeof row['project_id'] === 'string' && row['project_id'] ? row['project_id'] : null,
+      lastWorkspace: row && typeof row['last_workspace'] === 'string' && row['last_workspace'] ? row['last_workspace'] : null,
+    };
+  }
 
-    return rows.map((r) => {
-      const lastId = Number(r['last_id']);
-      const lastMsg = this.db
-        .prepare('SELECT content, target_kind, target_id FROM agent_chat_messages WHERE id = ?')
-        .get(lastId) as { content?: string; target_kind?: string; target_id?: string } | undefined;
-      const preview = String(lastMsg?.content ?? '').slice(0, 120);
-      const rawTitle = String(r['title'] ?? '').trim();
-      const tk = String(lastMsg?.target_kind ?? r['target_kind'] ?? 'agent');
-      return {
-        threadId: String(r['thread_id']),
-        title: rawTitle || preview.slice(0, 48) || String(r['thread_id']),
-        targetKind: (tk === 'team' ? 'team' : tk === 'arena' ? 'arena' : 'agent') as ChatTargetKind,
-        targetId: String(lastMsg?.target_id ?? r['target_id'] ?? ''),
-        messageCount: Number(r['cnt'] ?? 0),
-        lastMessagePreview: preview,
-        lastActivityAt: String(r['last_at'] ?? ''),
-      };
-    });
+  private readThreadMetaRow(threadId: string): Record<string, unknown> | undefined {
+    return this.db.prepare('SELECT * FROM agent_chat_thread_meta WHERE thread_id = ?').get(threadId) as
+      | Record<string, unknown>
+      | undefined;
+  }
+
+  private mapThreadRow(r: Record<string, unknown>, meta: ReturnType<TeamRepository['mapThreadMeta']>): AgentChatThreadSummary {
+    const lastId = Number(r['last_id']);
+    const lastMsg = this.db
+      .prepare('SELECT content, target_kind, target_id FROM agent_chat_messages WHERE id = ?')
+      .get(lastId) as { content?: string; target_kind?: string; target_id?: string } | undefined;
+    const preview = String(lastMsg?.content ?? '').slice(0, 120);
+    const rawTitle = (meta.titleOverride ?? String(r['title'] ?? '')).trim();
+    const tk = String(lastMsg?.target_kind ?? r['target_kind'] ?? 'agent');
+    return {
+      threadId: String(r['thread_id']),
+      title: rawTitle || preview.slice(0, 48) || String(r['thread_id']),
+      targetKind: (tk === 'team' ? 'team' : tk === 'arena' ? 'arena' : 'agent') as ChatTargetKind,
+      targetId: String(lastMsg?.target_id ?? r['target_id'] ?? ''),
+      messageCount: Number(r['cnt'] ?? 0),
+      lastMessagePreview: preview,
+      lastActivityAt: String(r['last_at'] ?? ''),
+      archived: meta.archived,
+      projectId: meta.projectId,
+      lastWorkspace: meta.lastWorkspace,
+    };
+  }
+
+  public listChatThreads(
+    tenantId?: string,
+    limit = 50,
+    options: { includeArchived?: boolean; archivedOnly?: boolean } = {},
+  ): AgentChatThreadSummary[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    const innerWhere = tenantId !== undefined ? 'WHERE tenant_id = ?' : '';
+    const innerParams: Array<string | number> = tenantId !== undefined ? [tenantId] : [];
+    const outerClauses: string[] = [];
+    if (options.archivedOnly) outerClauses.push('COALESCE(m.archived, 0) = 1');
+    else if (!options.includeArchived) outerClauses.push('COALESCE(m.archived, 0) = 0');
+    const outerWhere = outerClauses.length > 0 ? `WHERE ${outerClauses.join(' AND ')}` : '';
+    const rows = this.db
+      .prepare(
+        `SELECT t.thread_id, t.title, t.target_kind, t.target_id, t.cnt, t.last_id, t.last_at, m.title_override, m.archived, m.project_id, m.last_workspace
+         FROM (
+           SELECT
+             thread_id,
+             MAX(COALESCE(title, '')) AS title,
+             MAX(target_kind) AS target_kind,
+             MAX(target_id) AS target_id,
+             COUNT(*) AS cnt,
+             MAX(id) AS last_id,
+             MAX(created_at) AS last_at
+           FROM agent_chat_messages
+           ${innerWhere}
+           GROUP BY thread_id
+         ) t
+         LEFT JOIN agent_chat_thread_meta m ON m.thread_id = t.thread_id
+         ${outerWhere}
+         ORDER BY t.last_id DESC
+         LIMIT ?`,
+      )
+      .all(...innerParams, safeLimit) as Array<Record<string, unknown>>;
+
+    return rows.map((r) =>
+      this.mapThreadRow(r, {
+        titleOverride: typeof r['title_override'] === 'string' && r['title_override'] ? r['title_override'] : null,
+        archived: Number(r['archived'] ?? 0) === 1,
+        projectId: typeof r['project_id'] === 'string' && r['project_id'] ? r['project_id'] : null,
+        lastWorkspace: typeof r['last_workspace'] === 'string' && r['last_workspace'] ? r['last_workspace'] : null,
+      }),
+    );
+  }
+
+  public getChatThread(threadId: string, tenantId?: string): AgentChatThreadSummary | null {
+    const row = this.db
+      .prepare(
+        `SELECT thread_id, MAX(COALESCE(title, '')) AS title, MAX(target_kind) AS target_kind,
+                MAX(target_id) AS target_id, COUNT(*) AS cnt, MAX(id) AS last_id, MAX(created_at) AS last_at
+         FROM agent_chat_messages WHERE thread_id = ? ${tenantId !== undefined ? 'AND tenant_id = ?' : ''}
+         GROUP BY thread_id`,
+      )
+      .get(...(tenantId !== undefined ? [threadId, tenantId] : [threadId])) as Record<string, unknown> | undefined;
+    if (!row || Number(row['cnt'] ?? 0) === 0) return null;
+    return this.mapThreadRow(row, this.mapThreadMeta(this.readThreadMetaRow(threadId)));
+  }
+
+  public upsertChatThreadMeta(input: {
+    threadId: string;
+    tenantId?: string | null;
+    title?: string;
+    archived?: boolean;
+    projectId?: string | null;
+  }): AgentChatThreadSummary | null {
+    const threadId = input.threadId.trim();
+    const msgRow = this.db
+      .prepare('SELECT tenant_id FROM agent_chat_messages WHERE thread_id = ? LIMIT 1')
+      .get(threadId) as { tenant_id?: string | null } | undefined;
+    if (!msgRow || (input.tenantId !== undefined && (msgRow.tenant_id ?? null) !== input.tenantId)) {
+      return null;
+    }
+    const existing = this.readThreadMetaRow(threadId);
+    const now = new Date().toISOString();
+
+    let titleOverride = existing && typeof existing['title_override'] === 'string' ? existing['title_override'] : null;
+    if (input.title !== undefined) {
+      const clean = redactSensitiveText(input.title.trim()).slice(0, 120);
+      if (!clean) throw new Error('Conversation title cannot be empty');
+      titleOverride = clean;
+    }
+
+    const archived = input.archived !== undefined ? input.archived : Number(existing?.['archived'] ?? 0) === 1;
+    const prevArchivedAt = existing && typeof existing['archived_at'] === 'string' ? existing['archived_at'] : null;
+    const archivedAt = archived ? (prevArchivedAt ?? now) : null;
+
+    let projectId = existing && typeof existing['project_id'] === 'string' ? existing['project_id'] : null;
+    if (input.projectId !== undefined) {
+      projectId = input.projectId && input.projectId.trim() ? input.projectId.trim() : null;
+      if (projectId && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(projectId)) {
+        throw new Error(`Invalid project_id '${projectId}'`);
+      }
+    }
+    const lastWorkspace = existing && typeof existing['last_workspace'] === 'string' ? existing['last_workspace'] : null;
+    const tenantId = msgRow.tenant_id ?? null;
+
+    this.db
+      .prepare(
+        `INSERT INTO agent_chat_thread_meta (
+          thread_id, tenant_id, title_override, archived, project_id, last_workspace, archived_at, updated_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(thread_id) DO UPDATE SET
+          tenant_id = excluded.tenant_id,
+          title_override = excluded.title_override,
+          archived = excluded.archived,
+          project_id = excluded.project_id,
+          last_workspace = excluded.last_workspace,
+          archived_at = excluded.archived_at,
+          updated_at = excluded.updated_at`,
+      )
+      .run(threadId, tenantId, titleOverride, archived ? 1 : 0, projectId, lastWorkspace, archivedAt, now, now);
+
+    return this.getChatThread(threadId, input.tenantId ?? undefined);
+  }
+
+  public touchChatThreadLastWorkspace(threadId: string, workspace: string, tenantId?: string | null): void {
+    const clean = String(workspace ?? '').trim();
+    if (!clean) return;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO agent_chat_thread_meta (
+          thread_id, tenant_id, archived, last_workspace, updated_at, created_at
+        ) VALUES (?, ?, 0, ?, ?, ?)
+        ON CONFLICT(thread_id) DO UPDATE SET
+          last_workspace = excluded.last_workspace,
+          updated_at = excluded.updated_at`,
+      )
+      .run(threadId, tenantId ?? null, clean.slice(0, 1024), now, now);
   }
 
   public deleteChatThread(threadId: string, tenantId?: string): boolean {
@@ -725,6 +843,11 @@ export class TeamRepository {
             .prepare('DELETE FROM agent_chat_messages WHERE thread_id = ? AND tenant_id = ?')
             .run(threadId, tenantId)
         : this.db.prepare('DELETE FROM agent_chat_messages WHERE thread_id = ?').run(threadId);
+    if (tenantId !== undefined) {
+      this.db.prepare('DELETE FROM agent_chat_thread_meta WHERE thread_id = ? AND tenant_id = ?').run(threadId, tenantId);
+    } else {
+      this.db.prepare('DELETE FROM agent_chat_thread_meta WHERE thread_id = ?').run(threadId);
+    }
     return Number(res.changes ?? 0) > 0;
   }
 

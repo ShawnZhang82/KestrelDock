@@ -736,6 +736,15 @@ export class StateStore {
   public deleteChatThread(...args: Parameters<TeamRepository['deleteChatThread']>): ReturnType<TeamRepository['deleteChatThread']> {
     return this.teamRepo.deleteChatThread(...args);
   }
+  public getChatThread(...args: Parameters<TeamRepository['getChatThread']>): ReturnType<TeamRepository['getChatThread']> {
+    return this.teamRepo.getChatThread(...args);
+  }
+  public upsertChatThreadMeta(...args: Parameters<TeamRepository['upsertChatThreadMeta']>): ReturnType<TeamRepository['upsertChatThreadMeta']> {
+    return this.teamRepo.upsertChatThreadMeta(...args);
+  }
+  public touchChatThreadLastWorkspace(...args: Parameters<TeamRepository['touchChatThreadLastWorkspace']>): ReturnType<TeamRepository['touchChatThreadLastWorkspace']> {
+    return this.teamRepo.touchChatThreadLastWorkspace(...args);
+  }
   public pruneOldTeamRuns(...args: Parameters<TeamRepository['pruneOldTeamRuns']>): ReturnType<TeamRepository['pruneOldTeamRuns']> {
     return this.teamRepo.pruneOldTeamRuns(...args);
   }

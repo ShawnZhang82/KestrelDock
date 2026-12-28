@@ -754,8 +754,12 @@ export class AgentTeamService {
 
   // ---- Conversational Chat Console ----
 
-  public listChatThreads(tenantId?: string, limit = 50): AgentChatThreadSummary[] {
-    return this.deps.stateStore.listChatThreads(tenantId, limit);
+  public listChatThreads(
+    tenantId?: string,
+    limit = 50,
+    options?: { includeArchived?: boolean; archivedOnly?: boolean },
+  ): AgentChatThreadSummary[] {
+    return this.deps.stateStore.listChatThreads(tenantId, limit, options);
   }
 
   public listChatMessages(threadId: string, tenantId?: string, limit = 100): AgentChatMessageRecord[] {
@@ -839,6 +843,9 @@ export class AgentTeamService {
 
     const priorContext = this.buildConversationContext(threadId, input.tenantId);
 
+    if (input.workspace) {
+      try { this.deps.stateStore.touchChatThreadLastWorkspace?.(threadId, input.workspace, input.tenantId); } catch { /* non-fatal */ }
+    }
     const userMessage = this.deps.stateStore.appendChatMessage({
       threadId,
       title: input.title ?? message.slice(0, 60),

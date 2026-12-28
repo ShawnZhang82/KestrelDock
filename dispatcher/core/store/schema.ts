@@ -749,5 +749,19 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         ON subagent_proposals(thread_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_subagent_proposals_parent
         ON subagent_proposals(parent_run_id);
+
+      CREATE TABLE IF NOT EXISTS agent_chat_thread_meta (
+        thread_id TEXT PRIMARY KEY,
+        tenant_id TEXT,
+        title_override TEXT,
+        archived INTEGER NOT NULL DEFAULT 0,
+        project_id TEXT,
+        last_workspace TEXT,
+        archived_at TEXT,
+        updated_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_chat_thread_meta_tenant
+        ON agent_chat_thread_meta(tenant_id, archived, updated_at DESC);
     `);
 }

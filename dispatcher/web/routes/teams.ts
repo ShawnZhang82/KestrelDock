@@ -256,7 +256,11 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   // ---- Conversational Agent / Team / Arena Chat Console ----
 
   if (method === 'GET' && pathname === '/api/agent-chat/threads') {
-    const threads = dispatcher.agentTeams.listChatThreads(tenantId, Number(url.searchParams.get('limit') ?? 50));
+    const archParam = url.searchParams.get('archived');
+    const opts = archParam === 'only'
+      ? { archivedOnly: true }
+      : (archParam === 'all' || archParam === '1' || archParam === 'true' ? { includeArchived: true } : {});
+    const threads = dispatcher.agentTeams.listChatThreads(tenantId, Number(url.searchParams.get('limit') ?? 50), opts);
     sendJson(res, 200, { threads });
     return true;
   }
@@ -373,6 +377,58 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     if (method === 'GET') {
       const messages = dispatcher.agentTeams.listChatMessages(threadId, tenantId, 200);
       sendJson(res, 200, { threadId, messages });
+      return true;
+    }
+    if (method === 'PATCH') {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      const hasTitle = 'title' in body;
+      const hasArchived = 'archived' in body;
+      const hasProject = 'project_id' in body;
+      if (!hasTitle && !hasArchived && !hasProject) {
+        sendJson(res, 400, { error: { code: 'invalid_request', message: 'At least one of title, archived, project_id is required' } });
+        return true;
+      }
+      if (hasTitle && (typeof body['title'] !== 'string' || !body['title'].trim())) {
+        sendJson(res, 400, { error: { code: 'invalid_title', message: 'title must be a non-empty string' } });
+        return true;
+      }
+      if (hasArchived && typeof body['archived'] !== 'boolean') {
+        sendJson(res, 400, { error: { code: 'invalid_archived', message: 'archived must be a boolean' } });
+        return true;
+      }
+      if (hasProject && body['project_id'] !== null && (typeof body['project_id'] !== 'string' || !body['project_id'].trim())) {
+        sendJson(res, 400, { error: { code: 'invalid_project_id', message: 'project_id must be a non-empty string or null' } });
+        return true;
+      }
+      if (hasProject && typeof body['project_id'] === 'string' && body['project_id'].trim()) {
+        const pid = body['project_id'].trim();
+        let proj: unknown = null;
+        try {
+          proj = dispatcher.projectManager.getProject(pid, tenantId !== undefined ? { tenantId } : {});
+        } catch {
+          proj = null;
+        }
+        if (!proj) {
+          sendJson(res, 404, { error: { code: 'project_not_found', message: `Project '${pid}' not found` } });
+          return true;
+        }
+      }
+      try {
+        const updated = dispatcher.stateStore.upsertChatThreadMeta({
+          threadId,
+          ...(tenantId !== undefined ? { tenantId } : {}),
+          ...(hasTitle ? { title: String(body['title']) } : {}),
+          ...(hasArchived ? { archived: body['archived'] as boolean } : {}),
+          ...(hasProject ? { projectId: body['project_id'] as string | null } : {}),
+        });
+        if (!updated) {
+          sendJson(res, 404, { error: { code: 'chat_thread_not_found', message: 'Chat thread not found' } });
+          return true;
+        }
+        sendJson(res, 200, { thread: updated });
+      } catch (err) {
+        sendJson(res, 400, { error: { code: 'thread_update_failed', message: err instanceof Error ? err.message : String(err) } });
+      }
       return true;
     }
     if (method === 'DELETE') {
