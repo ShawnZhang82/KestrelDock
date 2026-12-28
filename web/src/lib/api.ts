@@ -441,6 +441,7 @@ export interface AgentConfigDetail {
   model_id?: string;
   extra_tools?: string[];
   max_turns?: number;
+  subagent_policy?: 'auto_review' | 'always_ask' | 'auto_all' | null;
   allowed_workflows?: string[];
   chat_exposure?: 'assistant' | 'subagent';
   delegation_enabled?: boolean;
