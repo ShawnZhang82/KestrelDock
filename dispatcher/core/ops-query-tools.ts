@@ -169,15 +169,36 @@ export function buildOpsQueryToolDefinitions(): ChatToolDefinition[] {
 }
 
 const RESULT_CAP_BYTES = 24 * 1024;
-const RESULT_CAP_TOLERANCE_BYTES = 24.5 * 1024;
-const PREVIEW_CHARS = 20000;
+const PREVIEW_BUDGET_BYTES = 20 * 1024;
 const SCALARS_CAP_BYTES = 4 * 1024;
 const SCALARS_MAX_KEYS = 12;
 const SCALAR_STRING_MAX_CHARS = 200;
 const NESTED_VALUE_MAX_BYTES = 2 * 1024;
+const SUMMARY_CAP_BYTES = 1000;
 
-function buildTruncatedFallback(result: Record<string, unknown>): Record<string, unknown> {
-  const serialized = JSON.stringify(result);
+/**
+ * Longest string PREFIX whose UTF-8 encoding fits `maxBytes`. The cut never
+ * splits a surrogate pair, and the returned prefix always satisfies
+ * `Buffer.byteLength(out, 'utf8') <= maxBytes`.
+ */
+function utf8ByteSlice(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Buffer.byteLength(text.slice(0, mid), 'utf8') <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo > 0 && lo < text.length) {
+    const code = text.charCodeAt(lo - 1);
+    if (code >= 0xd800 && code <= 0xdbff) lo -= 1;
+  }
+  return text.slice(0, lo);
+}
+
+function collectScalars(result: Record<string, unknown>, budgetBytes: number): Record<string, unknown> {
   const scalars: Record<string, unknown> = {};
   let scalarsBytes = 2; // '{}'
   let keys = 0;
@@ -196,30 +217,57 @@ function buildTruncatedFallback(result: Record<string, unknown>): Record<string,
       continue;
     }
     const entryBytes = Buffer.byteLength(`${JSON.stringify(key)}:${JSON.stringify(keep)}`, 'utf8') + 1;
-    if (scalarsBytes + entryBytes > SCALARS_CAP_BYTES) continue;
+    if (scalarsBytes + entryBytes > budgetBytes) continue;
     scalars[key] = keep;
     scalarsBytes += entryBytes;
     keys += 1;
   }
-  const summary = typeof result['summary'] === 'string' ? result['summary'].slice(0, 1000) : undefined;
+  return scalars;
+}
+
+function assembleTruncatedFallback(
+  serialized: string,
+  scalars: Record<string, unknown>,
+  summary: string | undefined,
+  previewBytes: number,
+): Record<string, unknown> {
   return {
     truncated: true,
     scalars,
     ...(summary !== undefined ? { summary } : {}),
-    preview: serialized.slice(0, PREVIEW_CHARS),
+    preview: utf8ByteSlice(serialized, previewBytes),
   };
+}
+
+function buildTruncatedFallback(result: Record<string, unknown>): Record<string, unknown> {
+  const serialized = JSON.stringify(result);
+  const fullSummary = typeof result['summary'] === 'string' ? result['summary'] : undefined;
+  let scalars = collectScalars(result, SCALARS_CAP_BYTES);
+  let summary = fullSummary === undefined ? undefined : utf8ByteSlice(fullSummary, SUMMARY_CAP_BYTES);
+  let previewBytes = PREVIEW_BUDGET_BYTES;
+  // Measure-and-shrink: JSON escaping can amplify raw bytes, so verify the
+  // serialized fallback each round and shrink until it fits the hard cap.
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const fallback = assembleTruncatedFallback(serialized, scalars, summary, previewBytes);
+    const bytes = Buffer.byteLength(JSON.stringify(fallback), 'utf8');
+    if (bytes <= RESULT_CAP_BYTES) return fallback;
+    const over = bytes - RESULT_CAP_BYTES;
+    previewBytes = Math.max(0, Math.floor(previewBytes - over * 1.5) - 32);
+    if (previewBytes <= 0) {
+      previewBytes = 0;
+      scalars = {};
+      summary = undefined;
+    }
+  }
+  return { truncated: true, preview: '' };
 }
 
 function capToolResult(result: Record<string, unknown>): Record<string, unknown> {
   if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= RESULT_CAP_BYTES) return result;
   const fallback = buildTruncatedFallback(result);
-  // Defensive double-check: the fallback must itself stay within budget.
-  if (Buffer.byteLength(JSON.stringify(fallback), 'utf8') <= RESULT_CAP_TOLERANCE_BYTES) return fallback;
-  return {
-    truncated: true,
-    error: 'ops_query_result_too_large',
-    preview: JSON.stringify(result).slice(0, PREVIEW_CHARS),
-  };
+  // Defensive double-check: every oversized path must satisfy the hard byte cap.
+  if (Buffer.byteLength(JSON.stringify(fallback), 'utf8') <= RESULT_CAP_BYTES) return fallback;
+  return { truncated: true, preview: '' };
 }
 
 /**

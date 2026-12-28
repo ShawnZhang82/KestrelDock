@@ -180,6 +180,65 @@ test('executeOpsQueryToolCall caps oversized payloads to ~24 KiB while preservin
   assert.equal(serialized.includes('x'.repeat(50 * 1024)), false);
 });
 
+test('multibyte 3-byte and 4-byte payloads stay within the hard byte cap', async () => {
+  const { hook } = makeMockHook();
+
+  hook.fleetOverview = async () => ({
+    notes: '网络状态诊断中文内容'.repeat(8000),
+    counts: { online: 3 },
+  });
+  const out = await executeOpsQueryToolCall('ops_fleet_overview', {}, hook);
+  assert.equal(out['truncated'], true);
+  const bytes = Buffer.byteLength(JSON.stringify(out), 'utf8');
+  assert.ok(bytes <= 24 * 1024, `3-byte payload capped to ${bytes} bytes`);
+  const parsed = JSON.parse(JSON.stringify(out)) as Record<string, unknown>;
+  assert.equal(parsed['truncated'], true);
+
+  hook.fleetOverview = async () => ({ notes: '🚀'.repeat(15000) });
+  const out2 = await executeOpsQueryToolCall('ops_fleet_overview', {}, hook);
+  assert.equal(out2['truncated'], true);
+  const bytes2 = Buffer.byteLength(JSON.stringify(out2), 'utf8');
+  assert.ok(bytes2 <= 24 * 1024, `4-byte payload capped to ${bytes2} bytes`);
+  const parsed2 = JSON.parse(JSON.stringify(out2)) as Record<string, unknown>;
+  assert.equal(typeof parsed2['preview'], 'string');
+  // Surrogate-safe slicing: the preview must not contain a lone surrogate half.
+  const preview = parsed2['preview'] as string;
+  for (let i = 0; i < preview.length; i += 1) {
+    const code = preview.charCodeAt(i);
+    const isHigh = code >= 0xd800 && code <= 0xdbff;
+    const isLow = code >= 0xdc00 && code <= 0xdfff;
+    assert.ok(!isLow, 'preview must not start with a low surrogate');
+    if (isHigh) {
+      assert.ok(i + 1 < preview.length && preview.charCodeAt(i + 1) >= 0xdc00 && preview.charCodeAt(i + 1) <= 0xdfff,
+        'high surrogate must be followed by its low half');
+      i += 1;
+    }
+  }
+});
+
+test('oversized scalars and nested fields shrink until the total fits the byte cap', async () => {
+  const { hook } = makeMockHook();
+  hook.fleetOverview = async () => ({
+    counts: { online: 5, offline: 1 },
+    hub_node_id: 'kdk-hub',
+    ...Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [`node_${i}`, { online: true, name: '节点'.repeat(40) }]),
+    ),
+    extra: 'y'.repeat(60 * 1024),
+  });
+  const out = await executeOpsQueryToolCall('ops_fleet_overview', {}, hook);
+  assert.equal(out['truncated'], true);
+  const bytes = Buffer.byteLength(JSON.stringify(out), 'utf8');
+  assert.ok(bytes <= 24 * 1024, `oversized scalars capped to ${bytes} bytes`);
+  const scalars = out['scalars'] as Record<string, unknown>;
+  assert.deepEqual(scalars['counts'], { online: 5, offline: 1 });
+  assert.equal(scalars['hub_node_id'], 'kdk-hub');
+  assert.ok(
+    Object.keys(scalars).length >= 3 && Object.keys(scalars).length <= 12,
+    'scalar info preserved within the key/byte budget',
+  );
+});
+
 test('executeOpsQueryToolCall returns runbook results uncapped when within budget', async () => {
   const { hook } = makeMockHook();
   hook.localDiagnosticRunbook = async () => ({
