@@ -75,6 +75,16 @@ import {
   type CreateTaskInput,
   type ListTasksFilter,
 } from './store/task-repository.js';
+import {
+  SubagentInstanceRepository,
+  type SubagentInstanceRecord,
+} from './store/subagent-instance-repository.js';
+import {
+  SubagentProposalRepository,
+  type SubagentProposalDecision,
+  type SubagentProposalItem,
+  type SubagentProposalRecord,
+} from './store/subagent-proposal-repository.js';
 import { WorkflowRepository } from './store/workflow-repository.js';
 
 export {
@@ -160,6 +170,8 @@ export class StateStore {
   private readonly sessionRepo: SessionRepository;
   private readonly scheduleRepo: ScheduleRepository;
   private readonly teamRepo: TeamRepository;
+  private readonly subagentInstanceRepo: SubagentInstanceRepository;
+  private readonly subagentProposalRepo: SubagentProposalRepository;
 
   constructor(
     dbPath: string,
@@ -251,6 +263,8 @@ export class StateStore {
     });
     this.scheduleRepo = new ScheduleRepository(this.db);
     this.teamRepo = new TeamRepository(this.db);
+    this.subagentInstanceRepo = new SubagentInstanceRepository(this.db);
+    this.subagentProposalRepo = new SubagentProposalRepository(this.db);
 
     // Retention is enforced on startup and every metric write; legacy task metrics remain untouched.
     this.metricsRepo.pruneMetricSamples(Date.now());
@@ -724,5 +738,78 @@ export class StateStore {
   }
   public pruneOldTeamRuns(...args: Parameters<TeamRepository['pruneOldTeamRuns']>): ReturnType<TeamRepository['pruneOldTeamRuns']> {
     return this.teamRepo.pruneOldTeamRuns(...args);
+  }
+
+  public createSubagentInstance(
+    input: Parameters<SubagentInstanceRepository['create']>[0],
+  ): SubagentInstanceRecord {
+    return this.subagentInstanceRepo.create(input);
+  }
+  public getSubagentInstance(instanceId: string): SubagentInstanceRecord | null {
+    return this.subagentInstanceRepo.get(instanceId);
+  }
+  public listSubagentInstancesByThread(
+    threadId: string,
+    options?: Parameters<SubagentInstanceRepository['listByThread']>[1],
+  ): SubagentInstanceRecord[] {
+    return this.subagentInstanceRepo.listByThread(threadId, options);
+  }
+  public markSubagentInstanceUsed(instanceId: string): void {
+    this.subagentInstanceRepo.markUsed(instanceId);
+  }
+  public archiveSubagentInstance(instanceId: string): boolean {
+    return this.subagentInstanceRepo.archive(instanceId);
+  }
+  public deleteSubagentInstancesByThread(threadId: string, tenantId?: string): number {
+    return this.subagentInstanceRepo.deleteByThread(threadId, tenantId);
+  }
+  public pruneSubagentInstances(maxKeep?: number): number {
+    return this.subagentInstanceRepo.pruneArchived(maxKeep);
+  }
+
+  public createSubagentProposal(
+    input: Parameters<SubagentProposalRepository['create']>[0],
+  ): SubagentProposalRecord {
+    return this.subagentProposalRepo.create(input);
+  }
+  public getSubagentProposal(proposalId: string): SubagentProposalRecord | null {
+    return this.subagentProposalRepo.get(proposalId);
+  }
+  public listSubagentProposals(
+    options?: Parameters<SubagentProposalRepository['list']>[0],
+  ): SubagentProposalRecord[] {
+    return this.subagentProposalRepo.list(options);
+  }
+  public claimSubagentProposalDecision(
+    proposalId: string,
+    decision: SubagentProposalDecision,
+  ): ReturnType<SubagentProposalRepository['claimForDecision']> {
+    return this.subagentProposalRepo.claimForDecision(proposalId, decision);
+  }
+  public appendItemsToPendingSubagentProposal(
+    proposalId: string,
+    items: SubagentProposalItem[],
+    maxItems?: number,
+  ): SubagentProposalRecord | null {
+    return this.subagentProposalRepo.appendItemsToPendingProposal(proposalId, items, maxItems);
+  }
+  public setSubagentProposalParentSummary(parentRunId: string, summary: string, originMessageId?: number): void {
+    this.subagentProposalRepo.setParentSummary(parentRunId, summary, originMessageId);
+  }
+  public updateSubagentProposalProgress(
+    proposalId: string,
+    patch: Parameters<SubagentProposalRepository['updateProgress']>[1],
+  ): void {
+    this.subagentProposalRepo.updateProgress(proposalId, patch);
+  }
+  public finishSubagentProposal(
+    proposalId: string,
+    status: 'completed' | 'failed',
+    error?: string | null,
+  ): void {
+    this.subagentProposalRepo.finish(proposalId, status, error);
+  }
+  public deleteSubagentProposalsByThread(threadId: string, tenantId?: string): number {
+    return this.subagentProposalRepo.deleteByThread(threadId, tenantId);
   }
 }
