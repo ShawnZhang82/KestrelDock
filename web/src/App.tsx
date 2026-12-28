@@ -4,6 +4,8 @@ import { CommandPalette, type CommandPaletteAction } from './components/CommandP
 import { ConversationStage } from './components/ConversationStage';
 import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
+import { ThreadRowItem } from './features/chat/ThreadRowItem';
+import { filterSidebarThreads, type ThreadMenuAction } from './lib/chat-thread-menu';
 import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat } from './lib/domain-normalizers';
@@ -84,6 +86,15 @@ export function App() {
   const [openIncidents, setOpenIncidents] = useState<IncidentSummary[]>([]);
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
   const [threadQuery, setThreadQuery] = useState('');
+  const [archivedThreads, setArchivedThreads] = useState<ChatThreadSummary[]>([]);
+  const [showArchivedThreads, setShowArchivedThreads] = useState(false);
+  const [deleteThreadTarget, setDeleteThreadTarget] = useState<ChatThreadSummary | null>(null);
+  const [threadActionBusy, setThreadActionBusy] = useState(false);
+  const [projectDialog, setProjectDialog] = useState<{ mode: 'link' | 'convert'; thread: ChatThreadSummary } | null>(null);
+  const [projDlgSelectedId, setProjDlgSelectedId] = useState('');
+  const [projDlgName, setProjDlgName] = useState('');
+  const [projDlgPath, setProjDlgPath] = useState('');
+  const [projDlgError, setProjDlgError] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [subagentProposals, setSubagentProposals] = useState<SubagentProposalView[]>([]);
@@ -239,12 +250,18 @@ export function App() {
   const chatAgents = useMemo(() => agents.filter(isDailyChatAgent), [agents]);
 
   const filteredThreads = useMemo(() => {
-    const q = threadQuery.trim().toLowerCase();
-    if (!q) return threads;
-    return threads.filter((th) =>
-      `${th.title ?? ''} ${th.targetId ?? ''} ${th.threadId}`.toLowerCase().includes(q),
-    );
-  }, [threads, threadQuery]);
+    return filterSidebarThreads(showArchivedThreads ? archivedThreads : threads, {
+      showArchived: showArchivedThreads,
+      query: threadQuery,
+    });
+  }, [threads, archivedThreads, threadQuery, showArchivedThreads]);
+
+  useEffect(() => {
+    if (!showArchivedThreads) return;
+    void api.getChatThreads('archived')
+      .then((r) => setArchivedThreads(r.threads ?? []))
+      .catch(() => {});
+  }, [showArchivedThreads]);
 
   async function refreshSubagentProposals(threadId: string | null) {
     if (!threadId) {
@@ -328,17 +345,104 @@ export function App() {
     }
   }
 
-  async function handleDeleteThread(threadId: string, ev: Event) {
-    ev.stopPropagation();
+  async function refreshThreadLists() {
+    const [act, arch] = await Promise.all([api.getChatThreads(), api.getChatThreads('archived')]);
+    setThreads(act.threads ?? []);
+    setArchivedThreads(arch.threads ?? []);
+  }
+
+  async function handleThreadMenuAction(th: ChatThreadSummary, action: ThreadMenuAction, title?: string) {
     try {
-      await api.deleteChatThread(threadId);
-      if (activeThreadId === threadId) {
+      if (action === 'rename') {
+        if (!title?.trim()) return;
+        await api.updateChatThread(th.threadId, { title: title.trim() });
+        await refreshThreadLists();
+        return;
+      }
+      if (action === 'archive' || action === 'unarchive') {
+        await api.updateChatThread(th.threadId, { archived: action === 'archive' });
+        await refreshThreadLists();
+        return;
+      }
+      if (action === 'unlink_project') {
+        await api.updateChatThread(th.threadId, { project_id: null });
+        await refreshThreadLists();
+        return;
+      }
+      if (action === 'link_project' || action === 'convert_project') {
+        const nonArchivedProjects = projects.filter((p) => !(p as { archived?: boolean }).archived);
+        const linked = th.projectId ? nonArchivedProjects.find((p) => p.id === th.projectId) : undefined;
+        setProjDlgSelectedId(linked?.id ?? th.projectId ?? nonArchivedProjects[0]?.id ?? '');
+        setProjDlgName((th.title ?? '').slice(0, 60));
+        setProjDlgPath(th.lastWorkspace || linked?.root_path || nonArchivedProjects[0]?.root_path || '');
+        setProjDlgError(null);
+        setProjectDialog({ mode: action === 'link_project' ? 'link' : 'convert', thread: th });
+        return;
+      }
+      if (action === 'delete') {
+        setDeleteThreadTarget(th);
+      }
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Failed to update conversation');
+    }
+  }
+
+  async function executeDeleteThread() {
+    if (!deleteThreadTarget || threadActionBusy) return;
+    setThreadActionBusy(true);
+    try {
+      await api.deleteChatThread(deleteThreadTarget.threadId);
+      if (activeThreadId === deleteThreadTarget.threadId) {
         setActiveThreadId(null);
         setMessages([]);
+        setSubagentProposals([]);
       }
-      void refreshAll();
+      setDeleteThreadTarget(null);
+      await refreshThreadLists();
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Failed to delete thread');
+    } finally {
+      setThreadActionBusy(false);
+    }
+  }
+
+  async function submitProjectDialog() {
+    if (!projectDialog || threadActionBusy) return;
+    setProjDlgError(null);
+    setThreadActionBusy(true);
+    try {
+      if (projectDialog.mode === 'link') {
+        if (!projDlgSelectedId) {
+          setProjDlgError(lang === 'zh' ? '请选择要关联的项目' : 'Choose a project');
+          return;
+        }
+        await api.updateChatThread(projectDialog.thread.threadId, { project_id: projDlgSelectedId });
+      } else {
+        const name = projDlgName.trim();
+        const path = projDlgPath.trim();
+        if (!name || !path) {
+          setProjDlgError(lang === 'zh' ? '项目名称与目录路径均不能为空' : 'Project name and path are required');
+          return;
+        }
+        const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'project';
+        const newId = `${baseSlug}-${Date.now().toString(36).slice(-5)}`;
+        const created = (await api.createProject({
+          id: newId,
+          title: name,
+          path,
+          action: 'attach',
+        })) as { project?: { id?: string } };
+        const createdId = created.project?.id ?? newId;
+        await api.updateChatThread(projectDialog.thread.threadId, { project_id: createdId });
+        const pres = await api.getProjects();
+        setProjects(pres.projects ?? []);
+      }
+      setProjectDialog(null);
+      await refreshThreadLists();
+    } catch (err) {
+      setProjDlgError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setThreadActionBusy(false);
     }
   }
 
@@ -382,7 +486,7 @@ export function App() {
       }
 
       setMessages((prev) => [...prev, { role: 'user', senderLabel: 'You', content: payload.text, createdAt: new Date().toISOString() }]);
-      const appendThreadId = resolveAppendableThreadId(activeThreadId, threads, {
+      const appendThreadId = resolveAppendableThreadId(activeThreadId, [...threads, ...archivedThreads], {
         ...payload,
         mode: payload.mode === 'team' ? 'team' : payload.mode === 'arena' ? 'arena' : 'agent',
       });
@@ -394,7 +498,13 @@ export function App() {
         ...(payload.mode === 'arena' ? { team_ids: payload.arenaTeamIds } : {}),
         message: payload.text,
         ...(payload.nodeId && payload.nodeId !== 'auto' ? { target_node: payload.nodeId } : {}),
-        ...(payload.workspace ? { workspace: payload.workspace } : {}),
+        ...(payload.workspace
+          ? { workspace: payload.workspace }
+          : (() => {
+              const curThread = [...threads, ...archivedThreads].find((t) => t.threadId === appendThreadId);
+              const linkedProj = curThread?.projectId ? projects.find((p) => p.id === curThread.projectId) : undefined;
+              return linkedProj?.root_path ? { workspace: linkedProj.root_path } : {};
+            })()),
         ...(payload.allowRuntimeDelegation ? { allow_runtime_delegation: true } : {}),
       });
       const tid = res.thread_id ?? res.threadId ?? res.thread?.threadId ?? activeThreadId;
@@ -550,7 +660,31 @@ export function App() {
         </button>
 
         <div class="rail-section-title">{t(lang, 'conversations')}</div>
-        {!railCollapsed && threads.length > 3 && (
+        {!railCollapsed && (
+          <div class="thread-view-tabs" role="tablist" aria-label="Conversation views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showArchivedThreads}
+              class={!showArchivedThreads ? 'active' : ''}
+              data-thread-view="active"
+              onClick={() => setShowArchivedThreads(false)}
+            >
+              {lang === 'zh' ? '对话' : 'Chats'}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showArchivedThreads}
+              class={showArchivedThreads ? 'active' : ''}
+              data-thread-view="archived"
+              onClick={() => setShowArchivedThreads(true)}
+            >
+              {lang === 'zh' ? '已归档' : 'Archived'}{archivedThreads.length > 0 ? ` (${archivedThreads.length})` : ''}
+            </button>
+          </div>
+        )}
+        {!railCollapsed && (
           <input
             class="thread-filter-input"
             type="search"
@@ -562,29 +696,25 @@ export function App() {
         <div class="rail-threads">
           {filteredThreads.length === 0 ? (
             <div style={{ padding: '6px 9px', fontSize: '12px', color: 'var(--text-muted)' }}>
-              {t(lang, 'noThreads')}
+              {showArchivedThreads ? (lang === 'zh' ? '暂无已归档会话' : 'No archived conversations') : t(lang, 'noThreads')}
             </div>
           ) : (
-            filteredThreads.slice(0, 24).map((th) => (
-              <div key={th.threadId} class="thread-row-wrap">
-                <button
-                  type="button"
-                  class={`thread-item ${workbench === 'chat' && activeThreadId === th.threadId ? 'active' : ''}`}
-                  onClick={() => void selectThread(th.threadId)}
-                >
-                  <span class="thread-title">{th.title || th.targetId || th.threadId}</span>
-                </button>
-                <button
-                  type="button"
-                  class="thread-del-btn"
-                  title={t(lang, 'deleteThread')}
-                  aria-label={t(lang, 'deleteThread')}
-                  onClick={(ev) => void handleDeleteThread(th.threadId, ev)}
-                >
-                  ✕
-                </button>
-              </div>
-            ))
+            filteredThreads.slice(0, 50).map((th) => {
+              const projLabel = th.projectId
+                ? (projects.find((p) => p.id === th.projectId)?.title ?? th.projectId)
+                : null;
+              return (
+                <ThreadRowItem
+                  key={th.threadId}
+                  thread={th}
+                  active={workbench === 'chat' && activeThreadId === th.threadId}
+                  zh={lang === 'zh'}
+                  projectLabel={projLabel}
+                  onSelect={() => void selectThread(th.threadId)}
+                  onAction={(action, title) => void handleThreadMenuAction(th, action, title)}
+                />
+              );
+            })
           )}
         </div>
 
@@ -845,6 +975,103 @@ export function App() {
           onClose={() => setActiveTeamRunId(null)}
           onChanged={() => void refreshAll()}
         />
+      )}
+
+      {deleteThreadTarget && (
+        <div
+          class="kdk-modal-backdrop"
+          data-delete-thread-modal={deleteThreadTarget.threadId}
+          onClick={(e) => { if (e.target === e.currentTarget && !threadActionBusy) setDeleteThreadTarget(null); }}
+        >
+          <div class="kdk-modal-card" role="dialog" aria-modal="true" style={{ inlineSize: 'min(430px, 94vw)' }}>
+            <h3 style={{ margin: '0 0 10px', fontSize: '15px' }}>{lang === 'zh' ? '删除对话' : 'Delete conversation'}</h3>
+            <p style={{ margin: '0 0 16px', fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+              {lang === 'zh'
+                ? `确定删除「${deleteThreadTarget.title ?? deleteThreadTarget.threadId}」吗？该会话的聊天记录将被移除且不可撤销（本地文件不受影响）。`
+                : `Delete "${deleteThreadTarget.title ?? deleteThreadTarget.threadId}"? Chat messages will be removed permanently (local files are kept).`}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button type="button" class="pill-btn" disabled={threadActionBusy} onClick={() => setDeleteThreadTarget(null)}>
+                {lang === 'zh' ? '取消' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                class="pill-btn"
+                data-delete-thread-confirm
+                disabled={threadActionBusy}
+                style={{ background: '#dc2626', color: '#fff', borderColor: '#dc2626' }}
+                onClick={() => void executeDeleteThread()}
+              >
+                {threadActionBusy ? (lang === 'zh' ? '删除中…' : 'Deleting…') : (lang === 'zh' ? '删除' : 'Delete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {projectDialog && (
+        <div
+          class="kdk-modal-backdrop"
+          onClick={(e) => { if (e.target === e.currentTarget && !threadActionBusy) setProjectDialog(null); }}
+        >
+          <div class="kdk-modal-card" role="dialog" aria-modal="true" data-project-modal={projectDialog.mode} style={{ inlineSize: 'min(460px, 94vw)' }}>
+            <h3 style={{ margin: '0 0 12px', fontSize: '15px' }}>
+              {projectDialog.mode === 'link'
+                ? (lang === 'zh' ? '关联到已有项目' : 'Move to project')
+                : (lang === 'zh' ? '将会话转为新项目' : 'Convert to new project')}
+            </h3>
+
+            {projectDialog.mode === 'link' ? (
+              projects.filter((p) => !(p as { archived?: boolean }).archived).length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <label class="field-label">{lang === 'zh' ? '选择项目' : 'Select project'}</label>
+                  <select
+                    class="field-input"
+                    data-project-link-select
+                    value={projDlgSelectedId}
+                    onChange={(e) => setProjDlgSelectedId((e.currentTarget as HTMLSelectElement).value)}
+                  >
+                    {projects.filter((p) => !(p as { archived?: boolean }).archived).map((p) => (
+                      <option key={p.id} value={p.id}>{p.title || p.name || p.id}</option>
+                    ))}
+                  </select>
+                  <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                    {lang === 'zh' ? '关联后在该会话发送消息且未手动指定工作区时，会默认使用项目目录。' : 'New messages in this thread default to the project workspace unless overridden.'}
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{lang === 'zh' ? '暂无可用项目，请先选择「转为新项目」。' : 'No projects yet; convert to a new project instead.'}</div>
+              )
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label class="field-label">{lang === 'zh' ? '项目名称' : 'Project name'}</label>
+                  <input class="field-input" data-convert-name type="text" value={projDlgName} onInput={(e) => setProjDlgName((e.currentTarget as HTMLInputElement).value)} />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label class="field-label">{lang === 'zh' ? '项目目录（须已存在且在允许工作区范围内）' : 'Project directory'}</label>
+                  <input class="field-input mono" data-convert-path type="text" value={projDlgPath} onInput={(e) => setProjDlgPath((e.currentTarget as HTMLInputElement).value)} placeholder="/path/to/project" />
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  {lang === 'zh' ? '将挂载该目录为一个新的 KestrelDock 项目，并把当前会话关联到该项目。' : 'Attaches this directory as a KestrelDock project and links the conversation to it.'}
+                </div>
+              </div>
+            )}
+
+            {projDlgError && (
+              <div data-project-error style={{ marginTop: '10px', fontSize: '12px', color: 'var(--err)' }}>{projDlgError}</div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
+              <button type="button" class="pill-btn" disabled={threadActionBusy} onClick={() => setProjectDialog(null)}>
+                {lang === 'zh' ? '取消' : 'Cancel'}
+              </button>
+              <button type="button" class="pill-btn primary" data-project-confirm disabled={threadActionBusy} onClick={() => void submitProjectDialog()}>
+                {threadActionBusy ? (lang === 'zh' ? '处理中…' : 'Working…') : (lang === 'zh' ? '确定' : 'Confirm')}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <CommandPalette
