@@ -1,0 +1,572 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+// Dynamic imports use runtime-computed paths so the suite compiles before the
+// modules under test exist (TDD RED), then exercises them at runtime (GREEN).
+const CORE = '../../dispatcher/core/';
+
+const NOW_MS = Date.now();
+
+function offlineProbe(id: string, failures = 0): Record<string, unknown> {
+  return {
+    node: { id },
+    online: false,
+    latencyMs: 25,
+    info: undefined,
+    error: 'probe timeout',
+    checkedAt: new Date(NOW_MS).toISOString(),
+    circuit: {
+      nodeId: id,
+      state: failures > 0 ? 'open' : 'closed',
+      consecutiveFailures: failures,
+      openUntil: null,
+      lastError: 'probe timeout',
+    },
+  };
+}
+
+function onlineProbe(id: string, version = '0.13.0'): Record<string, unknown> {
+  return {
+    node: { id },
+    online: true,
+    latencyMs: 12,
+    info: {
+      node_id: id,
+      version,
+      git_commit: 'a'.repeat(40),
+      pressure_level: 'normal',
+      worker_health: { process: { pid: 4242 }, backends: [{ name: 'local', state: 'ready' }] },
+      resource_profile: null,
+    },
+    checkedAt: new Date(NOW_MS).toISOString(),
+    circuit: { nodeId: id, state: 'closed', consecutiveFailures: 0, openUntil: null, lastError: null },
+  };
+}
+
+interface TestEnv {
+  tmp: string;
+  userDataDir: string;
+  nodesFile: string;
+  store: any;
+  host: any;
+  probes: Map<string, any>;
+  restartCalls: Array<{ id: string; options: Record<string, unknown> }>;
+}
+
+const VPS1_PROFILE_YAML = `schema_version: 1
+profiles:
+  vps1:
+    schema_version: 1
+    node_id: vps1
+    owner:
+      scope: platform
+    deploy_enabled: true
+    purpose: production
+    platform:
+      os: linux
+      architecture: x86_64
+      runtime: node-v26.15.0
+    adapter: linux_systemd
+    channel: stable
+    install:
+      service_name: kestreldock-vps1.service
+      service_manager: systemd
+      install_root: /opt/kestreldock
+    secret_refs: []
+  vps2:
+    schema_version: 1
+    node_id: vps2
+    owner:
+      scope: platform
+    deploy_enabled: true
+    purpose: production
+    platform:
+      os: linux
+      architecture: x86_64
+      runtime: node-v26.15.0
+    adapter: linux_systemd
+    channel: stable
+    install:
+      service_name: kestreldock-vps2.service
+      service_manager: systemd
+      install_root: /opt/kestreldock
+    secret_refs: []
+`;
+
+async function makeEnv(t: test.TestContext, preflightNodeFailures: Record<string, unknown> = {}): Promise<TestEnv> {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ops-execute-core-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const userDataDir = path.join(tmp, 'data');
+  fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(tmp, 'workspaces'), { recursive: true });
+
+  // Valid deployment profile for the managed VPS node (mac-m5 stays profile-less).
+  fs.writeFileSync(path.join(userDataDir, 'deployment-profiles.yaml'), VPS1_PROFILE_YAML, { mode: 0o600 });
+
+  // Persisted preflight failure evidence (T9 preflight writes this file).
+  const state: Record<string, unknown> = {
+    updated_at: new Date(NOW_MS).toISOString(),
+    node_failures: {},
+  };
+  for (const [id, entry] of Object.entries(preflightNodeFailures)) {
+    const { count, sinceMsAgo } = entry as { count: number; sinceMsAgo: number };
+    (state['node_failures'] as Record<string, unknown>)[id] = {
+      count,
+      since_ms: NOW_MS - sinceMsAgo,
+    };
+  }
+  fs.writeFileSync(path.join(userDataDir, 'ops-preflight-state.json'), JSON.stringify(state), {
+    mode: 0o600,
+  });
+
+  const { StateStore } = await import(CORE + 'state-store.js');
+  const store = new StateStore(path.join(tmp, 'state.sqlite'), path.join(tmp, 'runs'));
+  t.after(() => store.close());
+
+  const nodesFile = path.join(userDataDir, 'nodes.yaml');
+  const probes = new Map<string, any>();
+  const restartCalls: TestEnv['restartCalls'] = [];
+
+  const host: any = {
+    nodeFederation: {
+      localNodeId: 'kdk-hub',
+      listNodes: () => [
+        { id: 'vps1', url: 'http://127.0.0.1:8791', enabled: true, title: 'VPS' },
+        { id: 'vps2', url: 'http://127.0.0.1:8793', enabled: true, title: 'VPS 2' },
+        { id: 'mac-m5', url: 'http://127.0.0.1:8792', enabled: true, title: 'Mac' },
+      ],
+      probeAllNodes: async () => [],
+      probeNode: async (id: string) => {
+        const probe = probes.get(id);
+        if (probe === undefined) throw new Error(`unknown node ${id}`);
+        if (probe instanceof Error) throw probe;
+        return probe;
+      },
+      restartNode: async (id: string, options: Record<string, unknown>) => {
+        restartCalls.push({ id, options });
+        const probe = probes.get(id);
+        if (probe && probe.__restartError instanceof Error) throw probe.__restartError;
+        if (probe && typeof probe === 'object') probe.online = true;
+        return { ok: true, online_after_restart: true, latency_ms: 5 };
+      },
+    },
+    stateStore: store,
+    config: {
+      paths: {
+        nodesFile,
+        userDataDir,
+        runsDir: path.join(tmp, 'runs'),
+      },
+      lifecycle: {},
+    },
+    listActiveRunIds: () => new Set<string>(),
+    getWorkspacesDir: () => path.join(tmp, 'workspaces'),
+    runLifecyclePlan: async () => ({
+      generatedAt: new Date().toISOString(),
+      mode: 'dry_run',
+      candidateCount: 0,
+      candidateBytes: 0,
+      protectedCount: 0,
+      skippedCount: 0,
+      candidates: [],
+      inventory: {},
+      warnings: [],
+    }),
+    runLifecycleApplyBounded: async () => ({
+      jobId: 'job-test',
+      movedCount: 0,
+      movedBytes: 0,
+      quarantineUntil: new Date(Date.now() + 86_400_000).toISOString(),
+      failures: [],
+    }),
+    auditReleaseCache: async () => ({
+      latest_tag: 'v9.9.9',
+      cached_tags: ['v9.9.9'],
+      cache_healthy: true,
+      all_cached_valid: true,
+      cache_repairable: false,
+    }),
+    warmReleaseCache: async (tag: string) => ({ tag, cached: true, sha256Valid: true }),
+    executeReleaseRollout: async (params: Record<string, unknown>) => ({
+      result: { ok: true, params },
+      verification: { node_results: [] },
+      verified: true,
+    }),
+    executeHubServiceRestart: async (params: { service: string }) => ({
+      result: { service: params.service },
+      verification: {},
+      verified: true,
+    }),
+    setRoleConcurrencyLimit: async (params: Record<string, unknown>) => ({
+      result: { params },
+      verification: {},
+      verified: true,
+    }),
+  };
+
+  return { tmp, userDataDir, nodesFile, store, host, probes, restartCalls };
+}
+
+test('restart on unmanaged development node is blocked before any side effect', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 200_000 } });
+  env.probes.set('mac-m5', offlineProbe('mac-m5', 5));
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+
+  await assert.rejects(
+    executeOpsRemediateCore(
+      env.host,
+      {
+        action_kind: 'restart_managed_node_service',
+        step_key: 'w3-restart-mac',
+        target_node_id: 'mac-m5',
+        params: { consecutive_probe_failures: 9, offline_seconds: 3600 },
+      },
+      { localTaskRunId: 'task-mac', localParentRunId: 'run-mac' },
+    ),
+    (err: any) => {
+      assert.equal(err.name, 'PolicyViolationError');
+      assert.equal(err.code, 'ops_action_blocked');
+      return true;
+    },
+  );
+  assert.equal(env.restartCalls.length, 0);
+  const rows = env.store.opsListRecentLedger(10, 'restart_managed_node_service');
+  const row = rows.find((r: any) => r.targetNodeId === 'mac-m5');
+  assert.ok(row, 'ledger row recorded');
+  assert.equal(row.status, 'blocked');
+});
+
+test('auto-eligible managed node restart executes, verifies, and closes the circuit', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 200_000 } });
+  env.probes.set('vps1', offlineProbe('vps1', 3));
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+
+  const stats = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'restart_managed_node_service',
+      step_key: 'w3-restart-vps1',
+      target_node_id: 'vps1',
+      params: {},
+    },
+    { localTaskRunId: 'task-1', localParentRunId: 'run-1' },
+  )) as any;
+
+  assert.equal(stats.executed, true);
+  assert.equal(stats.verified, true);
+  assert.equal(stats.action_kind, 'restart_managed_node_service');
+  assert.equal(stats.decision, 'auto');
+  assert.equal(env.restartCalls.length, 1);
+  assert.equal(env.restartCalls[0]?.id, 'vps1');
+  assert.equal(env.restartCalls[0]?.options.waitForOnline, true);
+  assert.ok(typeof stats.ledger_id === 'string' && stats.ledger_id.length > 0);
+
+  const circuit = env.store.opsGetCircuit('restart_managed_node_service');
+  assert.ok(circuit === null || circuit.openUntil === null, 'circuit stays closed after success');
+});
+
+test('same step_key and parent run returns deduplicated result without re-executing', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 200_000 } });
+  env.probes.set('vps1', offlineProbe('vps1', 3));
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+  const req = {
+    action_kind: 'restart_managed_node_service',
+    step_key: 'w3-restart-vps1',
+    target_node_id: 'vps1',
+    params: {},
+  };
+  const opts = { localTaskRunId: 'task-1', localParentRunId: 'run-1' };
+
+  const first = (await executeOpsRemediateCore(env.host, req, opts)) as any;
+  assert.equal(first.executed, true);
+  const second = (await executeOpsRemediateCore(env.host, req, opts)) as any;
+  assert.equal(second.executed, false);
+  assert.equal(second.deduplicated, true);
+  assert.equal(second.verified, true);
+  assert.equal(second.ledger_id, first.ledger_id);
+  assert.equal(env.restartCalls.length, 1, 'restartNode still called exactly once');
+});
+
+test('anti-flap precheck aborts restart when target recovered while waiting', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 200_000 } });
+  env.probes.set('vps1', onlineProbe('vps1'));
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+
+  await assert.rejects(
+    executeOpsRemediateCore(
+      env.host,
+      {
+        action_kind: 'restart_managed_node_service',
+        step_key: 'w3-restart-vps1',
+        target_node_id: 'vps1',
+        params: {},
+      },
+      { localTaskRunId: 'task-1', localParentRunId: 'run-1' },
+    ),
+    /ops_restart_aborted_target_healthy/,
+  );
+  assert.equal(env.restartCalls.length, 0, 'restartNode NOT called on recovered node');
+  const rows = env.store.opsListRecentLedger(10, 'restart_managed_node_service');
+  assert.ok(rows.some((r: any) => r.status === 'failed'));
+});
+
+test('require_approval without valid approval refuses loudly; valid human_approval envelope executes', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 1, sinceMsAgo: 30_000 } });
+  env.probes.set('vps1', offlineProbe('vps1', 1));
+  const { executeOpsRemediateCore, computeOpsActionHash } = await import(
+    CORE + 'ops-remediate-executor.js'
+  );
+  const baseReq = {
+    action_kind: 'restart_managed_node_service',
+    target_node_id: 'vps1',
+    params: {},
+  };
+  const opts = { localTaskRunId: 'task-2', localParentRunId: 'run-2' };
+
+  // Below anomaly threshold -> require_approval; no approval proof -> loud refusal.
+  await assert.rejects(
+    executeOpsRemediateCore(env.host, { ...baseReq, step_key: 'w3-restart-approval' }, opts),
+    (err: any) => {
+      assert.equal(err.name, 'PolicyViolationError');
+      assert.equal(err.code, 'ops_approval_required');
+      return true;
+    },
+  );
+  assert.equal(env.restartCalls.length, 0);
+
+  // Approval envelope with wrong action hash -> refused.
+  const wrongHash = computeOpsActionHash('restart_managed_node_service', 'vps1', { bogus: 1 });
+  await assert.rejects(
+    executeOpsRemediateCore(
+      env.host,
+      {
+        ...baseReq,
+        step_key: 'w3-restart-approval',
+        human_approval: {
+          workflow_run_id: 'run-2',
+          node_id: 'approve_restart',
+          approver_id: 'operator-1',
+          approved_at: new Date().toISOString(),
+          action_hash: wrongHash,
+        },
+      },
+      opts,
+    ),
+    (err: any) => err.code === 'ops_approval_required',
+  );
+  assert.equal(env.restartCalls.length, 0);
+
+  // Valid approval envelope (hash over params as received) -> executes and records approver.
+  env.probes.set('vps1', offlineProbe('vps1', 1));
+  const actionHash = computeOpsActionHash('restart_managed_node_service', 'vps1', baseReq.params);
+  const stats = (await executeOpsRemediateCore(
+    env.host,
+    {
+      ...baseReq,
+      step_key: 'w3-restart-approval',
+      human_approval: {
+        workflow_run_id: 'run-2',
+        node_id: 'approve_restart',
+        approver_id: 'operator-1',
+        approved_at: new Date().toISOString(),
+        action_hash: actionHash,
+      },
+    },
+    opts,
+  )) as any;
+  assert.equal(stats.executed, true);
+  assert.equal(stats.verified, true);
+  assert.equal(stats.decision, 'human_approved');
+  assert.equal(stats.verification?.['approver'], 'operator-1');
+  assert.equal(env.restartCalls.length, 1);
+
+  // Workflow-stage approval path via host.getApprovalStageState override.
+  const env2 = await makeEnv(t, { vps1: { count: 1, sinceMsAgo: 30_000 } });
+  env2.probes.set('vps1', offlineProbe('vps1', 1));
+  env2.host.getApprovalStageState = () => ({
+    status: 'succeeded',
+    approvalStatus: 'approved',
+    approverId: 'operator-2',
+  });
+  const stats2 = (await executeOpsRemediateCore(
+    env2.host,
+    {
+      ...baseReq,
+      step_key: 'w3-restart-stage-approval',
+      workflow_run_id: 'run-3',
+      approval_node_id: 'approve_restart',
+    },
+    { localTaskRunId: 'task-3', localParentRunId: 'run-3' },
+  )) as any;
+  assert.equal(stats2.executed, true);
+  assert.equal(stats2.verification?.['approver'], 'operator-2');
+  assert.equal(env2.restartCalls.length, 1);
+});
+
+test('two consecutive failures open the circuit persisted in SQLite', async (t) => {
+  const env = await makeEnv(t, {
+    vps1: { count: 3, sinceMsAgo: 200_000 },
+    vps2: { count: 3, sinceMsAgo: 200_000 },
+  });
+  // Cooldown and daily caps are per-node, while the circuit is per action
+  // kind: two failing auto restarts on different nodes trip the breaker.
+  for (const id of ['vps1', 'vps2']) {
+    const failing = offlineProbe(id, 3);
+    failing.__restartError = new Error('restart transport exploded');
+    env.probes.set(id, failing);
+  }
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+  const { evaluateOpsActionPreview } = await import(CORE + 'ops-fleet-service.js');
+
+  for (const [stepKey, nodeId] of [
+    ['w3-restart-a', 'vps1'],
+    ['w3-restart-b', 'vps2'],
+  ] as const) {
+    await assert.rejects(
+      executeOpsRemediateCore(
+        env.host,
+        {
+          action_kind: 'restart_managed_node_service',
+          step_key: stepKey,
+          target_node_id: nodeId,
+          params: {},
+        },
+        { localTaskRunId: 'task-cb', localParentRunId: 'run-cb' },
+      ),
+      /restart transport exploded|ops_postcheck_failed/,
+    );
+  }
+  assert.equal(env.restartCalls.length, 2);
+
+  // Simulated service restart: same stateStore, fresh call -> circuit_open demands approval.
+  const preview = (await evaluateOpsActionPreview(env.host, {
+    action_kind: 'restart_managed_node_service',
+    target_node_id: 'vps1',
+    params: { consecutive_probe_failures: 5, offline_seconds: 900 },
+  })) as any;
+  assert.equal(preview.decision, 'require_approval');
+  assert.ok(preview.reasons.includes('circuit_open'));
+});
+
+test('fleet snapshot carries counts, offenders, signature, and suggested remediation', async (t) => {
+  const { KESTRELDOCK_VERSION } = await import(CORE + 'version.js');
+  const env = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 250_000 } });
+  env.probes.set('vps1', { ...offlineProbe('vps1', 3), info: { version: '0.0.1' } });
+  env.probes.set('vps2', onlineProbe('vps2', KESTRELDOCK_VERSION));
+  env.probes.set('mac-m5', onlineProbe('mac-m5', KESTRELDOCK_VERSION));
+  const { buildHubAuthoritativeFleetSnapshot } = await import(CORE + 'ops-fleet-service.js');
+
+  const snapshot = (await buildHubAuthoritativeFleetSnapshot(env.host, { refresh: true })) as any;
+
+  assert.equal(snapshot.scope, 'hub_fleet');
+  assert.equal(snapshot.hub_node_id, 'kdk-hub');
+  assert.equal(snapshot.hub_version, KESTRELDOCK_VERSION);
+  assert.equal(snapshot.hub_healthy, true);
+  assert.equal(snapshot.counts.total, 4);
+  assert.equal(snapshot.counts.online, 3);
+  assert.equal(snapshot.counts.offline, 1);
+  assert.equal(snapshot.counts.newly_offline_managed_count, 1);
+  assert.equal(snapshot.first_offender_node_id, 'vps1');
+  assert.equal(snapshot.suggested_remediation.action_kind, 'restart_managed_node_service');
+  assert.equal(snapshot.suggested_remediation.target_node_id, 'vps1');
+  assert.ok(snapshot.suggested_remediation.params.offline_seconds >= 180);
+  assert.ok(snapshot.suggested_remediation.params.consecutive_probe_failures >= 3);
+  assert.ok(typeof snapshot.fleet_signature === 'string' && snapshot.fleet_signature.length > 0);
+  assert.deepEqual(snapshot.offline_node_ids, ['vps1']);
+  assert.ok(Array.isArray(snapshot.version_mismatches));
+
+  const hubEntry = snapshot.nodes.find((n: any) => n.id === 'kdk-hub');
+  assert.ok(hubEntry, 'local Hub node included');
+  assert.equal(hubEntry.is_hub, true);
+  assert.equal(hubEntry.online, true);
+  assert.equal(hubEntry.version, KESTRELDOCK_VERSION);
+
+  const vpsEntry = snapshot.nodes.find((n: any) => n.id === 'vps1');
+  assert.equal(vpsEntry.managed, true);
+  assert.equal(vpsEntry.purpose, 'production');
+  assert.equal(vpsEntry.deploy_enabled, true);
+  assert.equal(vpsEntry.consecutive_probe_failures, 3);
+  assert.ok(vpsEntry.offline_seconds >= 200);
+});
+
+test('node diagnostics rejects unknown nodes and reports safety metadata', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 220_000 } });
+  env.probes.set('vps1', offlineProbe('vps1', 3));
+  const { buildHubNodeDiagnostics } = await import(CORE + 'ops-fleet-service.js');
+
+  await assert.rejects(
+    buildHubNodeDiagnostics(env.host, 'not-a-node'),
+    (err: any) => {
+      assert.equal(err.name, 'PolicyViolationError');
+      assert.equal(err.code, 'unknown_node');
+      return true;
+    },
+  );
+
+  const stats = (await buildHubNodeDiagnostics(env.host, 'vps1')) as any;
+  assert.equal(stats.node_id, 'vps1');
+  assert.equal(stats.online, false);
+  assert.equal(stats.managed, true);
+  assert.equal(stats.purpose, 'production');
+  assert.equal(stats.deploy_enabled, true);
+  assert.equal(stats.consecutive_probe_failures, 3);
+  assert.ok(stats.offline_seconds >= 200);
+  assert.equal(stats.source_scope, 'hub_federation_probe');
+});
+
+test("policy preview for action_kind 'none' is empty and blocked", async (t) => {
+  const env = await makeEnv(t);
+  const { evaluateOpsActionPreview } = await import(CORE + 'ops-fleet-service.js');
+  const preview = (await evaluateOpsActionPreview(env.host, { action_kind: 'none' })) as any;
+  assert.equal(preview.empty, true);
+  assert.equal(preview.decision, 'blocked');
+  assert.deepEqual(preview.reasons, ['no_action_suggested']);
+});
+
+test('computeOpsActionHash is order-independent over canonical JSON', async (t) => {
+  const { computeOpsActionHash } = await import(CORE + 'ops-remediate-executor.js');
+  const h1 = computeOpsActionHash('restart_managed_node_service', 'vps1', {
+    offline_seconds: 300,
+    nested: { b: 2, a: 1 },
+  });
+  const h2 = computeOpsActionHash('restart_managed_node_service', 'vps1', {
+    nested: { a: 1, b: 2 },
+    offline_seconds: 300,
+  });
+  assert.equal(h1, h2);
+  const h3 = computeOpsActionHash('restart_managed_node_service', 'vps1', { offline_seconds: 301 });
+  assert.notEqual(h1, h3);
+  assert.match(h1, /^[0-9a-f]{64}$/);
+});
+
+test('hygiene_temp_cleanup plans and quarantines stale sandbox dirs with real verification', async (t) => {
+  const env = await makeEnv(t);
+  const tmpRoot = path.join(env.tmp, 'tmp-root');
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  env.host.getTmpDir = () => tmpRoot;
+  const staleDir = path.join(tmpRoot, 'kestreldock-sandbox-run-dir-stale01');
+  fs.mkdirSync(staleDir, { recursive: true });
+  fs.writeFileSync(path.join(staleDir, 'leftover.txt'), 'x');
+  const staleMs = Date.now() - 25 * 60 * 60 * 1000;
+  fs.utimesSync(staleDir, new Date(staleMs), new Date(staleMs));
+
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+  const stats = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'hygiene_temp_cleanup',
+      step_key: 'w5-hygiene-temp',
+      params: {},
+    },
+    { localTaskRunId: 'task-hy', localParentRunId: 'run-hy' },
+  )) as any;
+
+  assert.equal(stats.executed, true);
+  assert.equal(stats.verified, true);
+  assert.equal(stats.result.moved_count, 1);
+  assert.equal(fs.existsSync(staleDir), false, 'stale dir moved to quarantine');
+  assert.ok(fs.existsSync(stats.result.job_dir));
+});
