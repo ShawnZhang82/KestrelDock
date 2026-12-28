@@ -47,6 +47,14 @@
   place-items: center;
   flex-shrink: 0;
   box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.brand-logo-img {
+  display: block;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: inherit;
 }
 
 .brand-info {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import kestreldockIconUrl from '../../assets/kestreldock-icon.svg';
 import { AuthGate } from './components/AuthGate';
 import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
 import { ConversationStage } from './components/ConversationStage';
@@ -781,7 +782,9 @@ export function App() {
     <div class={`kdk-shell ${railCollapsed ? 'rail-collapsed' : ''}`}>
       <aside class="kdk-rail" aria-label="Primary Navigation">
         <div class="rail-header">
-          <div class="brand-mark" aria-hidden="true">K</div>
+          <div class="brand-mark" aria-hidden="true">
+            <img class="brand-logo-img" src={kestreldockIconUrl} alt="" width={28} height={28} />
+          </div>
           <div class="brand-info">
             <span class="brand-title">KestrelDock</span>
             <span class="brand-tag">{status?.version ? `v${status.version}` : t(lang, 'brandSub')}</span>
