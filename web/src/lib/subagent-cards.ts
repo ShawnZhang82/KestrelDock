@@ -24,6 +24,7 @@ const RUN_STATUS_ZH: Record<string, string> = {
   cancelled: '已取消',
   pending_approval: '待审批',
   skipped: '已跳过',
+  timed_out: '已超时',
 };
 const RUN_STATUS_EN: Record<string, string> = {
   pending: 'Pending',
@@ -35,6 +36,7 @@ const RUN_STATUS_EN: Record<string, string> = {
   cancelled: 'Cancelled',
   pending_approval: 'Pending approval',
   skipped: 'Skipped',
+  timed_out: 'Timed out',
 };
 
 export function subagentProposalStatusLabel(status: string, lang: string): string {
@@ -101,4 +103,22 @@ export function subagentProposalSignature(proposals: readonly SubagentProposalVi
   return proposals
     .map((p) => `${p.proposalId}:${p.status}:${p.items.map((it) => `${it.itemId}=${it.runId ?? ''}:${it.run_status ?? ''}`).join(',')}`)
     .join('|');
+}
+
+const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'timed_out']);
+
+export function isTerminalSubagentRunStatus(status: string | undefined | null): boolean {
+  return Boolean(status && TERMINAL_RUN_STATUSES.has(status));
+}
+
+export function shouldPollSubagentProposals(
+  proposals: ReadonlyArray<{ status: string; items: ReadonlyArray<{ runId?: string | null; run_status?: string }> }>,
+): boolean {
+  for (const p of proposals) {
+    if (p.status === 'running') return true;
+    for (const it of p.items) {
+      if (it.runId && it.run_status && !isTerminalSubagentRunStatus(it.run_status)) return true;
+    }
+  }
+  return false;
 }

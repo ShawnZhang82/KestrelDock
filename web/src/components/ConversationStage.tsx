@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'preact/hooks';
 import {
   type ArtifactPreviewTarget,
   WorkflowStepperCard,
@@ -49,6 +50,7 @@ interface ConversationStageProps {
   onOpenInbox: () => void;
   onSwitchWorkbench: (wb: 'workflows' | 'agents' | 'fleet') => void;
   onWorkflowStageDecision?: (runId: string, stageId: string, decision: 'approved' | 'rejected', note: string) => Promise<void>;
+  activeThreadId?: string | null;
   onOpenTeamRun?: (teamRunId: string) => void;
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
@@ -80,6 +82,7 @@ export function ConversationStage({
   onOpenInbox,
   onSwitchWorkbench,
   onWorkflowStageDecision,
+  activeThreadId = null,
   onOpenTeamRun,
   subagentProposals = [],
   subagentBusyId = null,
@@ -89,10 +92,18 @@ export function ConversationStage({
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId);
   const working = getWorkingIndicatorText(lang, selectedAgent ? chatAgentLabel(selectedAgent) : selectedAgentId || 'Agent');
   const proposalPartition = partitionSubagentProposals(subagentProposals, messages);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
+  const lastMessageKey = `${lastMessage?.id ?? ''}:${messages.length}`;
+  const activeProposalStateKey = subagentProposals.filter((p) => p.status === 'pending' || p.status === 'running').map((p) => `${p.proposalId}:${p.status}`).join(',');
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [activeThreadId, lastMessageKey, activeProposalStateKey]);
 
   return (
     <div class="conv-stage">
-      <div class="conv-scroll">
+      <div class="conv-scroll" ref={scrollRef}>
         <div class="conv-inner">
           {totalInbox > 0 && (
             <div class="inline-card warn">

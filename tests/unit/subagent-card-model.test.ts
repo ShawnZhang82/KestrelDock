@@ -62,3 +62,22 @@ test('subagent-cards partition matches proposals to messages and keeps orphans o
   assert.notEqual(sig1, sig2, 'signature changes when child run_status changes');
   assert.equal(sig1, m.subagentProposalSignature(proposals.slice(0, 2)));
 });
+
+test('subagent-cards polling guard keeps polling completed proposals with non-terminal items until settled', () => {
+  const m = loadPure('web/src/lib/subagent-cards.ts');
+  assert.equal(typeof m.shouldPollSubagentProposals, 'function');
+  assert.equal(m.isTerminalSubagentRunStatus('succeeded'), true);
+  assert.equal(m.isTerminalSubagentRunStatus('timed_out'), true);
+  assert.equal(m.isTerminalSubagentRunStatus('retry_wait'), false);
+  assert.equal(m.isTerminalSubagentRunStatus('running'), false);
+
+  assert.equal(m.shouldPollSubagentProposals([
+    { status: 'completed', items: [{ itemId: 'i1', runId: 'r1', run_status: 'running' }] },
+  ] as any), true, 'must keep polling if a completed proposal still has a running child item');
+  assert.equal(m.shouldPollSubagentProposals([
+    { status: 'completed', items: [{ itemId: 'i1', runId: 'r1', run_status: 'succeeded' }] },
+  ] as any), false, 'stop polling once proposal and all child items are terminal');
+  assert.equal(m.shouldPollSubagentProposals([
+    { status: 'running', items: [] },
+  ] as any), true);
+});

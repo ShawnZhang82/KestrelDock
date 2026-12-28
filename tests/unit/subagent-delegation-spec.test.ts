@@ -288,6 +288,9 @@ test('generic-agent subagents_only schema supports agent_spec/instance_id and pa
 
     assert.deepEqual(capturedParams?.['required'], ['task']);
     const anyOf = capturedParams?.['anyOf'] as Array<{ required?: string[] }>;
+    const taskProp = (capturedParams?.['properties'] as Record<string, { description?: string }>)?.['task'];
+    assert.ok(taskProp?.description?.includes('.worktrees'), 'task description must warn against expanding into .worktrees');
+    assert.ok(taskProp?.description?.includes('checked_files'), 'task description must instruct verifying paths before checked_files');
     assert.ok(Array.isArray(anyOf) && anyOf.some((c) => c.required?.includes('agent_id')) && anyOf.some((c) => c.required?.includes('agent_spec')));
     assert.equal(hookInputs.length, 1, `expected only 1 hook call (agent_spec), got ${hookInputs.length}`);
     assert.ok(hookInputs[0]?.['agentSpec']);
@@ -297,4 +300,74 @@ test('generic-agent subagents_only schema supports agent_spec/instance_id and pa
     store.close();
     await fsp.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('agent_spec explicit data_policy local_only auto-executes even when Role data_policy is cloud_allowed by policy config', async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-cloud-role-spec-'));
+  const roles = RoleRegistry.load(PROJECT_ROOT, baseCfg.paths.rolesRegistry, {
+    userRolesDir: path.join(dir, 'user-roles'),
+    userSkillsDir: path.join(dir, 'user-skills'),
+    cloudRolePolicy: { allow_cloud_for_builtin_roles: true, role_policy_overrides: {} },
+  });
+  assert.equal(roles.resolve('coding/scout')?.data_policy, 'cloud_allowed', 'precondition: Role data_policy rewritten to cloud_allowed');
+
+  const store = new StateStore(path.join(dir, 'state.sqlite'), path.join(dir, 'runs'));
+  const agentRegistry = new AgentRegistry(roles, path.join(dir, 'agents.yaml'));
+  agentRegistry.setEphemeralAgentResolver((id) => {
+    const rec = store.getSubagentInstance(id);
+    return rec ? buildEphemeralAgentEntry({ instance: rec, roleRegistry: roles }) : undefined;
+  });
+  t.after(async () => {
+    store.close();
+    await fsp.rm(dir, { recursive: true, force: true });
+  });
+
+  const coreCalls: any[] = [];
+  const proposals: any[] = [];
+  const hook = createRuntimeDelegationHook({
+    runId: 'run_parent_cloud',
+    agentRegistry,
+    roleRegistry: roles,
+    stateStore: { getTask: () => undefined, listChildTasks: () => [] } as never,
+    mode: 'subagents_only',
+    allowedSubagents: undefined,
+    parentDataPolicy: 'cloud_allowed',
+    threadId: 'chat_cloud_1',
+    subagentPolicy: 'auto_review',
+    instanceStore: {
+      create: (input) => store.createSubagentInstance(input),
+      get: (id) => store.getSubagentInstance(id),
+      markUsed: (id) => store.markSubagentInstanceUsed(id),
+    },
+    createProposal: (input) => { proposals.push(input); return { proposalId: 'sp_should_not_happen' }; },
+    dispatchChildTaskFn: async (req: Record<string, unknown>) => {
+      coreCalls.push(req);
+      return { run_id: 'child_cloud_1', status: 'succeeded', summary: 'ok local scout', result: { summary: 'ok local scout' } };
+    },
+  });
+
+  const res = await hook.hook.delegateSubtask({
+    agentSpec: { role: 'coding/scout', data_policy: 'local_only', label: '本地侦察员' },
+    task: 'local only check',
+  });
+  assert.equal(res.decision, 'approved', `expected auto-execution for tightened local_only agent_spec, got ${JSON.stringify(res)}`);
+  assert.equal(proposals.length, 0, 'must not create confirmation proposal for local_only read-only spec');
+  assert.equal(coreCalls.length, 1);
+  assert.ok(res.instanceId && res.instanceId.startsWith('sa_'), 'delegateSubtask must return instanceId so model can reuse it');
+
+  const { summarizeDelegationResultForTool } = await import('../../dispatcher/core/delegation-result-budget.js');
+  const toolMsg = summarizeDelegationResultForTool(res as unknown as Record<string, unknown>);
+  assert.equal(toolMsg['instance_id'], res.instanceId, 'bounded tool result must carry instance_id for model reuse');
+});
+
+test('registered subagent proposals use concise label instead of long Role description and tool prompt warns against scope drift', async (t) => {
+  const env = await makeHookEnv(t, { subagentPolicy: 'always_ask' });
+  const res = await env.make({ subagentPolicy: 'always_ask' }).hook.delegateSubtask({
+    targetAgentId: 'builtin:coding/scout',
+    task: 'inspect something',
+  });
+  assert.equal(res.decision, 'proposed');
+  const label = env.proposals[0]?.items[0]?.label ?? '';
+  assert.ok(label.length > 0 && label.length <= 24, `label should be concise role short name, got '${label}'`);
+  assert.ok(!label.includes('git_diff_bundle'), 'label must not embed verbose Role description');
 });

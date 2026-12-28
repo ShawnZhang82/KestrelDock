@@ -37,7 +37,7 @@ import {
 } from './lib/api';
 import { mergeStatusSnapshot, normalizeNodesResponse, normalizeStatusSnapshot } from './lib/dashboard-data';
 import { subscribeStatusSnapshots } from './lib/status-stream';
-import { subagentProposalSignature } from './lib/subagent-cards';
+import { shouldPollSubagentProposals, subagentProposalSignature } from './lib/subagent-cards';
 import { detectLang, type Lang, t } from './lib/i18n';
 
 type ThemeMode = 'system' | 'light' | 'dark';
@@ -261,7 +261,7 @@ export function App() {
     } catch { /* proposal polling is best-effort */ }
   }
 
-  const hasRunningSubagentProposal = subagentProposals.some((p) => p.status === 'running');
+  const hasRunningSubagentProposal = shouldPollSubagentProposals(subagentProposals);
   useEffect(() => {
     if (!activeThreadId) {
       subagentSigRef.current = '';
@@ -724,6 +724,7 @@ export function App() {
               onSwitchWorkbench={(wb) => setWorkbench(wb)}
               onWorkflowStageDecision={handleChatStageDecision}
               onOpenTeamRun={(id) => setActiveTeamRunId(id)}
+              activeThreadId={activeThreadId}
               subagentProposals={subagentProposals}
               subagentBusyId={subagentBusyId}
               onSubagentProposalDecision={handleSubagentProposalDecision}

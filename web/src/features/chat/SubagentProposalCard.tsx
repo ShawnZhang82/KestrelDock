@@ -17,6 +17,7 @@ interface SubagentProposalCardProps {
 export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspectRun }: SubagentProposalCardProps) {
   const [uncheckedIds, setUncheckedIds] = useState<Record<string, boolean>>({});
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [expandedBriefs, setExpandedBriefs] = useState<Record<string, boolean>>({});
   const zh = lang === 'zh';
   const isPending = proposal.status === 'pending';
   const isRunning = proposal.status === 'running';
@@ -26,24 +27,67 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
 
   return (
     <div class="inline-card" data-subagent-proposal={proposal.proposalId} data-subagent-status={proposal.status} style={{ marginTop: '8px' }}>
-      <div class="inline-card-head">
+      <div class="inline-card-head" style={{ alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
         <span class="inline-card-title">
           {statusTone ? <span class={`dot ${statusTone}`} /> : null}
           {zh ? '子代理执行方案' : 'Subagent Plan'} · {subagentProposalStatusLabel(proposal.status, lang)}
         </span>
-        <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{proposal.items.length}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{proposal.items.length}</span>
+          {isPending && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }} data-subagent-actions-top="true">
+              <button
+                type="button"
+                class="pill-btn primary"
+                data-subagent-decision="approve"
+                disabled={busy || checkedIds.length === 0}
+                onClick={() => void onDecide(proposal.proposalId, 'approve', checkedIds)}
+              >
+                {busy ? (zh ? '处理中…' : 'Working…') : (zh ? `批准并启动（${checkedIds.length}）` : `Approve & Launch (${checkedIds.length})`)}
+              </button>
+              <button
+                type="button"
+                class="pill-btn"
+                data-subagent-decision="inline"
+                disabled={busy}
+                onClick={() => void onDecide(proposal.proposalId, 'inline')}
+              >
+                {zh ? '不用子代理，直接做' : 'Do it directly'}
+              </button>
+              <button
+                type="button"
+                class="pill-btn"
+                data-subagent-decision="cancel"
+                disabled={busy}
+                onClick={() => void onDecide(proposal.proposalId, 'cancel')}
+              >
+                {zh ? '取消' : 'Cancel'}
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
-      {isPending && proposal.reason && (
-        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '6px' }}>{proposal.reason}</div>
+      {isRunning && (
+        <div role="status" style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0 8px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+          <span class="working-spinner" aria-hidden="true" />
+          <span>{zh ? '子代理并行执行中，全部结束后再汇总回复…' : 'Subagents running; synthesis follows once all settle…'}</span>
+        </div>
       )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      {isPending && (
+        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+          {zh ? '可勾选需要的子代理（也可只取消勾选单个项目）' : 'Select which subagents to launch'}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
         {proposal.items.map((it) => {
           const runState = it.run_status ?? (isRunning ? 'queued' : undefined);
           const isExpanded = Boolean(expandedIds[it.itemId]);
+          const briefExpanded = Boolean(expandedBriefs[it.itemId]);
           return (
-            <div key={it.itemId} data-subagent-item={it.itemId} style={{ border: '1px solid var(--border-subtle)', borderRadius: '6px', padding: '8px' }}>
+            <div key={it.itemId} data-subagent-item={it.itemId} style={{ border: '1px solid var(--border-subtle)', borderRadius: '6px', padding: '6px 8px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1, minWidth: 0 }}>
                   {isPending && (
@@ -69,7 +113,26 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
                 )}
               </div>
               {isPending && (
-                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px', whiteSpace: 'pre-wrap' }}>{it.task}</div>
+                <div style={{ marginTop: '2px' }}>
+                  <div
+                    style={briefExpanded
+                      ? { fontSize: '12px', color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }
+                      : { fontSize: '12px', color: 'var(--text-secondary)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
+                  >
+                    {it.task}
+                  </div>
+                  {it.task.length > 100 && (
+                    <button
+                      type="button"
+                      class="pill-btn"
+                      data-subagent-toggle-brief={it.itemId}
+                      style={{ padding: '1px 6px', fontSize: '11px', marginTop: '2px' }}
+                      onClick={() => setExpandedBriefs((prev) => ({ ...prev, [it.itemId]: !prev[it.itemId] }))}
+                    >
+                      {briefExpanded ? (zh ? '收起简报' : 'Collapse') : (zh ? '展开完整简报' : 'Expand brief')}
+                    </button>
+                  )}
+                </div>
               )}
               {!isPending && it.run_summary && (
                 <div style={{ marginTop: '4px' }}>
@@ -87,7 +150,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
                 <div style={{ fontSize: '12.5px', marginTop: '6px', whiteSpace: 'pre-wrap', color: 'var(--text-primary)' }}>{it.run_summary}</div>
               )}
               {it.runId && onInspectRun && (
-                <div style={{ marginTop: '6px' }}>
+                <div style={{ marginTop: '4px' }}>
                   <button type="button" class="pill-btn" onClick={() => onInspectRun(it.runId!)}>
                     {zh ? '运行详情' : 'Inspect run'} <span class="mono">{it.runId.slice(0, 12)}…</span>
                   </button>
@@ -97,45 +160,6 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
           );
         })}
       </div>
-
-      {isPending && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '10px' }}>
-          <button
-            type="button"
-            class="pill-btn primary"
-            data-subagent-decision="approve"
-            disabled={busy || checkedIds.length === 0}
-            onClick={() => void onDecide(proposal.proposalId, 'approve', checkedIds)}
-          >
-            {busy ? (zh ? '处理中…' : 'Working…') : (zh ? `批准并启动（${checkedIds.length}）` : `Approve & Launch (${checkedIds.length})`)}
-          </button>
-          <button
-            type="button"
-            class="pill-btn"
-            data-subagent-decision="inline"
-            disabled={busy}
-            onClick={() => void onDecide(proposal.proposalId, 'inline')}
-          >
-            {zh ? '不用子代理，直接做' : 'Do it directly without subagents'}
-          </button>
-          <button
-            type="button"
-            class="pill-btn"
-            data-subagent-decision="cancel"
-            disabled={busy}
-            onClick={() => void onDecide(proposal.proposalId, 'cancel')}
-          >
-            {zh ? '取消' : 'Cancel'}
-          </button>
-        </div>
-      )}
-
-      {isRunning && (
-        <div role="status" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-          <span class="working-spinner" aria-hidden="true" />
-          <span>{zh ? '子代理正在并行执行，完成后将自动汇总回复…' : 'Subagents are running in parallel; synthesis follows automatically…'}</span>
-        </div>
-      )}
 
       {proposal.status === 'failed' && proposal.error && (
         <div style={{ marginTop: '8px', fontSize: '12.5px', color: 'var(--err)' }}>{proposal.error}</div>
