@@ -60,6 +60,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/ops-hub-client.test.js',  'unit/sandbox-cleanup.test.js',
   'unit/ops-query-tools.test.js',
   'integration/ops-chat-tools-isolation.test.js',
+  'integration/ops-cli.test.js',
   'unit/sandbox-paths.test.js',
   'unit/sandbox-tempdir.test.js',
   'unit/scheduler-recovery.test.js',

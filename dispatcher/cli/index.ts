@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -45,6 +46,10 @@ import type {
   WorkerPromptMode,
 } from '../core/types.js';
 import { KestrelDockWebServer } from '../web/server.js';
+import { loadOpsAutonomyConfig } from '../core/ops-autonomy-config.js';
+import { loadOpsHubConfig } from '../core/ops-hub-config.js';
+import { OPS_ACTION_KINDS } from '../core/ops-types.js';
+import { redactSensitiveText } from '../core/secret-hygiene.js';
 
 interface ParsedArgs {
   command: string;
@@ -175,6 +180,10 @@ Commands:
   hygiene [--dry-run]         Clean stale sandbox temp dirs and orphaned worktrees (--max-age-minutes <n>)
   backup <subcommand>         Lightweight SHA-256-verified SQLite + YAML backup & restore (create | verify | restore)
   fleet <subcommand>          Hub star-topology fleet status, health verify, and sync plan (status | verify | sync)
+  ops <subcommand>            Fleet operations view via OpsHub (status | autonomy | ledger)
+    ops status [--json] [--refresh]   Show Hub-authoritative fleet nodes (or local-direct snapshot)
+    ops autonomy [--json]             Show effective ops autonomy policy and circuit breakers
+    ops ledger [--limit <n>] [--json] Show recent ops autonomy ledger entries (default 20, max 100)
     role list [--group <id>]  List roles with group, adapter, model, and source
     role create <group/name>  Scaffold a custom role in ~/.kestreldock/roles/<group>/<name>/
       --adapter <name>        pi_worker | cli_worker | generic_agent | tool_worker
@@ -2008,6 +2017,118 @@ async function main(): Promise<void> {
           }
         } else {
           throw new Error(`Unknown fleet subcommand '${sub}' (expected status | verify | sync)`);
+        }
+        break;
+      }
+      case 'ops': {
+        const sub = parsed.positionals[0] ?? 'status';
+        const opsRuntime = dispatcher.buildOpsToolRuntimeForContext({
+          taskRunId: 'cli:' + randomUUID(),
+          parentRunId: null,
+          traceId: null,
+        });
+        if (sub === 'status') {
+          try {
+            const snap = await opsRuntime.getFleetSnapshot({
+              refresh: boolFlag(parsed.flags, 'refresh'),
+            });
+            const snapRecord =
+              snap !== null && typeof snap === 'object' && !Array.isArray(snap)
+                ? (snap as Record<string, unknown>)
+                : {};
+            if (snapRecord['scope'] === 'unavailable' || typeof snapRecord['error_code'] === 'string') {
+              const code =
+                typeof snapRecord['error_code'] === 'string' ? snapRecord['error_code'] : 'unavailable';
+              const detail =
+                typeof snapRecord['error'] === 'string' ? snapRecord['error'] : 'fleet snapshot unavailable';
+              console.error(`ops status failed (${code}): ${redactSensitiveText(detail)}`);
+              process.exitCode = 1;
+            } else if (asJson) {
+              console.log(JSON.stringify(snapRecord, null, 2));
+            } else {
+              const hubId = typeof snapRecord['hub_node_id'] === 'string' ? snapRecord['hub_node_id'] : '-';
+              const hubVersion =
+                typeof snapRecord['hub_version'] === 'string' ? snapRecord['hub_version'] : '-';
+              console.log(`Hub: ${hubId} version=${hubVersion} healthy=${snapRecord['hub_healthy'] === true}`);
+              const nodes = Array.isArray(snapRecord['nodes']) ? snapRecord['nodes'] : [];
+              if (nodes.length === 0) {
+                console.log('  (no fleet nodes reported)');
+              }
+              for (const rawNode of nodes) {
+                const node =
+                  rawNode !== null && typeof rawNode === 'object' && !Array.isArray(rawNode)
+                    ? (rawNode as Record<string, unknown>)
+                    : null;
+                if (!node) continue;
+                const id = typeof node['id'] === 'string' ? node['id'] : '-';
+                const state = node['online'] === true ? 'online' : 'offline';
+                const version = typeof node['version'] === 'string' ? node['version'] : '-';
+                const pressure = typeof node['pressure_level'] === 'string' ? node['pressure_level'] : '-';
+                const circuit = typeof node['circuit_state'] === 'string' ? node['circuit_state'] : '-';
+                console.log(
+                  `[${state}] ${id}  version=${version}  pressure=${pressure}  managed=${node['managed'] === true}  circuit=${circuit}`,
+                );
+              }
+            }
+          } catch (err) {
+            const code =
+              err instanceof Error &&
+              'code' in err &&
+              typeof (err as { code?: unknown }).code === 'string'
+                ? (err as { code: string }).code
+                : 'unknown';
+            const message = redactSensitiveText(err instanceof Error ? err.message : String(err));
+            console.error(`ops status failed (${code}): ${message}`);
+            process.exitCode = 1;
+          }
+          if (
+            !asJson &&
+            !loadOpsHubConfig(dispatcher.config.paths.userDataDir)
+          ) {
+            console.error('提示：未配置 ops-hub.yaml，当前为本地直连视图（非全网 Hub 权威视图）。');
+          }
+        } else if (sub === 'autonomy') {
+          const autonomyPath = path.join(dispatcher.config.paths.userDataDir, 'ops-autonomy.yaml');
+          const { config, source } = loadOpsAutonomyConfig(autonomyPath);
+          const circuits = Object.fromEntries(
+            OPS_ACTION_KINDS.map((kind) => [kind, dispatcher.stateStore.opsGetCircuit(kind)]),
+          );
+          if (asJson) {
+            console.log(JSON.stringify({ config, source, circuits }, null, 2));
+          } else {
+            console.log(`enabled=${config.enabled}  source=${source}  default_policy=${config.default_policy}`);
+            for (const kind of OPS_ACTION_KINDS) {
+              const action = config.actions[kind];
+              const circuit = circuits[kind];
+              let line = `${kind}: auto=${action?.auto === true}`;
+              if (circuit?.openUntil) line += `  circuit_open_until=${circuit.openUntil}`;
+              console.log(line);
+            }
+          }
+        } else if (sub === 'ledger') {
+          const limitRaw = strFlag(parsed.flags, 'limit');
+          let limit = 20;
+          if (limitRaw !== undefined) {
+            const parsedLimit = Number.parseInt(limitRaw, 10);
+            if (!Number.isFinite(parsedLimit)) {
+              throw new Error('--limit must be an integer');
+            }
+            limit = Math.min(100, Math.max(1, parsedLimit));
+          }
+          const items = dispatcher.stateStore.opsListRecentLedger(limit);
+          if (asJson) {
+            console.log(JSON.stringify({ items }, null, 2));
+          } else if (items.length === 0) {
+            console.log('No ops autonomy ledger entries yet.');
+          } else {
+            for (const row of items) {
+              console.log(
+                `${row.createdAt}  ${row.actionKind}  target=${row.targetNodeId ?? '-'}  ${row.decision}  ${row.status}`,
+              );
+            }
+          }
+        } else {
+          throw new Error(`Unknown ops subcommand '${sub}'. Use: status | autonomy | ledger`);
         }
         break;
       }
