@@ -291,7 +291,8 @@ test('generic-agent in subagents_only mode requires agent_id from candidates and
 
     assert.ok(capturedDelegateDef);
     const params = (capturedDelegateDef as { parameters: { required?: string[] } }).parameters;
-    assert.ok(params.required?.includes('agent_id'));
+    const anyOf = (params as { anyOf?: Array<{ required?: string[] }> }).anyOf ?? [];
+    assert.ok(anyOf.some((c) => c.required?.includes('agent_id')), 'agent_id must remain one valid target selector');
     assert.ok(String((capturedDelegateDef as { description?: string }).description).includes('builtin:coding/scout'));
     assert.equal(hookCalls.length, 1, `expected only 1 valid hook call, got ${hookCalls.length}`);
     assert.ok(toolResults.some((t) => t.includes('delegation_not_allowed')), JSON.stringify(toolResults));

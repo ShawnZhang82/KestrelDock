@@ -47,6 +47,22 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const MCP_CONSECUTIVE_FAILURE_LIMIT = 2;
 const READ_ONLY_WORKSPACE_TOOLS = new Set(['find', 'ls', 'grep', 'read', 'office_read']);
 
+function hasValidSubagentTargetArgs(
+  parsedArgs: Record<string, unknown>,
+  candidates: ReadonlyArray<{ id: string }> | undefined,
+): boolean {
+  const agentIdRaw = typeof parsedArgs['agent_id'] === 'string' ? parsedArgs['agent_id'].trim() : '';
+  if (
+    agentIdRaw &&
+    (agentIdRaw.startsWith('sa_') || !candidates || candidates.some((c) => c.id === agentIdRaw))
+  ) {
+    return true;
+  }
+  if (typeof parsedArgs['instance_id'] === 'string' && parsedArgs['instance_id'].trim().length > 0) return true;
+  if (parsedArgs['agent_spec'] && typeof parsedArgs['agent_spec'] === 'object' && !Array.isArray(parsedArgs['agent_spec'])) return true;
+  return false;
+}
+
 function canonicalizeJsonForKey(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value);
@@ -283,14 +299,44 @@ export class GenericAgentAdapter implements WorkerAdapter {
           type: 'function',
           function: {
             name: 'delegate_subtask',
-            description: `Delegate a bounded subtask to an allowed KestrelDock Subagent. Available Subagent agent_id values: ${candidateText || '(none)'}`,
+            description: `Delegate a bounded subtask to an allowed KestrelDock Subagent, or dynamically create a bounded runtime subagent via agent_spec (tighten-only persona_overlay/skills/mcp subset/preferred_worker, never overriding Role soul/tools ceiling). Reuse an earlier runtime instance in the same conversation with instance_id. Depending on subagent policy, write-capable or cloud-egress delegations may return decision='proposed' for user confirmation instead of running immediately. Available registered Subagent agent_id values: ${candidateText || '(none)'}`,
             parameters: {
               type: 'object',
-              required: ['agent_id', 'task'],
+              required: ['task'],
+              anyOf: [{ required: ['agent_id'] }, { required: ['instance_id'] }, { required: ['agent_spec'] }],
               additionalProperties: false,
               properties: {
-                agent_id: { type: 'string', description: 'Target Subagent ID from the allowed candidate list' },
-                task: { type: 'string', description: 'Clear bounded subtask objective' },
+                agent_id: { type: 'string', description: 'Target registered Subagent ID from the allowed candidate list' },
+                instance_id: { type: 'string', description: 'Optional runtime subagent instance_id from an earlier delegation in this same conversation' },
+                agent_spec: {
+                  type: 'object',
+                  description: 'Create a bounded runtime subagent instance on an enabled Role. Only tighten-only fields allowed.',
+                  required: ['role'],
+                  additionalProperties: false,
+                  properties: {
+                    role: { type: 'string', description: 'Canonical enabled Role ID (e.g. coding/scout, coding/reviewer)' },
+                    label: { type: 'string', description: 'Short display label for this subagent' },
+                    persona_overlay: { type: 'string', description: 'Additional task-specific persona/focus instructions layered on Role soul (max 2000 chars)' },
+                    focus_bias: { type: 'array', items: { type: 'string' }, maxItems: 8 },
+                    reasoning_style: { type: 'string', enum: ['balanced', 'exploratory', 'conservative', 'adversarial'] },
+                    model_tier: { type: 'string', enum: ['fast', 'balanced', 'deep_reasoning'] },
+                    skills: { type: 'array', items: { type: 'string' }, maxItems: 12 },
+                    mcp_tools: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        required: ['server', 'allow'],
+                        additionalProperties: false,
+                        properties: { server: { type: 'string' }, allow: { type: 'array', items: { type: 'string' } } },
+                      },
+                    },
+                    preferred_worker: { type: 'string', description: 'Worker ref within Role allowed_workers (e.g. builtin:pi_worker)' },
+                    data_policy: { type: 'string', enum: ['local_only', 'cloud_allowed'] },
+                    model_backend: { type: 'string' },
+                    model_id: { type: 'string' },
+                  },
+                },
+                task: { type: 'string', description: 'Self-contained bounded subtask brief with goal, known context, and exact focus paths' },
                 inputs: { type: 'object', additionalProperties: true },
                 wait_seconds: { type: 'integer', minimum: 1, maximum: 120, default: 30 },
               },
@@ -707,24 +753,25 @@ export class GenericAgentAdapter implements WorkerAdapter {
                 errorCode: 'delegation_limit_reached',
                 errorMessage: `Per-run delegation limit (${MAX_DELEGATIONS_PER_RUN}) reached.`,
               };
-            } else if (
-              ctx.delegationSubagentsOnly &&
-              (typeof parsedArgs['agent_id'] !== 'string' ||
-                !parsedArgs['agent_id'].trim() ||
-                (ctx.delegationCandidates && !ctx.delegationCandidates.some((c) => c.id === parsedArgs['agent_id'])))
-            ) {
+            } else if (ctx.delegationSubagentsOnly && !hasValidSubagentTargetArgs(parsedArgs, ctx.delegationCandidates)) {
               toolStatus = 'denied';
               resultPayload = {
                 ok: false,
                 decision: 'denied',
                 errorCode: 'delegation_not_allowed',
-                errorMessage: 'agent_id must be one of the allowed Subagent candidates.',
+                errorMessage: 'Provide agent_id from allowed candidates, instance_id, or agent_spec.',
               };
             } else {
               delegationsUsedInRun += 1;
               const delRes = await ctx.delegation.delegateSubtask({
                 role: typeof parsedArgs['role'] === 'string' ? parsedArgs['role'] : undefined,
                 targetAgentId: typeof parsedArgs['agent_id'] === 'string' ? parsedArgs['agent_id'] : undefined,
+                ...(typeof parsedArgs['instance_id'] === 'string' && parsedArgs['instance_id'].trim()
+                  ? { instanceId: parsedArgs['instance_id'] }
+                  : {}),
+                ...(parsedArgs['agent_spec'] && typeof parsedArgs['agent_spec'] === 'object' && !Array.isArray(parsedArgs['agent_spec'])
+                  ? { agentSpec: parsedArgs['agent_spec'] as Record<string, unknown> }
+                  : {}),
                 task: typeof parsedArgs['task'] === 'string' ? parsedArgs['task'] : '',
                 inputs:
                   parsedArgs['inputs'] && typeof parsedArgs['inputs'] === 'object' && !Array.isArray(parsedArgs['inputs'])

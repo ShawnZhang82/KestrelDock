@@ -1,6 +1,7 @@
 import { resolveEffectiveAgentRuntime, buildPreQueueEffectiveRole } from '../agent-effective-config.js';
 import { applyAgentModelOverride } from '../agent-model-override.js';
 import { createRuntimeDelegationHook } from './delegation-runtime.js';
+import type { SubagentPolicy } from '../subagent-instance.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -201,6 +202,8 @@ export interface DispatchRuntimeOptions {
   allowRuntimeDelegation?: boolean;
   delegationAllowedSubagents?: string[];
   delegationTargetMode?: 'subagents_only' | 'team_members';
+  /** Trusted server-side subagent policy; never read from untrusted task payload. */
+  subagentPolicy?: SubagentPolicy;
 }
 
 const MAX_REMOTE_BATCH_NODE_FANOUT = 8;
@@ -1727,6 +1730,7 @@ export class TaskExecutionEngine {
               ? { delegationAllowedSubagents: [...dispatchOpts.delegationAllowedSubagents] }
               : {}),
             ...(dispatchOpts.delegationTargetMode ? { delegationTargetMode: dispatchOpts.delegationTargetMode } : {}),
+            ...(dispatchOpts.subagentPolicy ? { subagentPolicy: dispatchOpts.subagentPolicy } : {}),
             signal,
           });
         },
@@ -2109,6 +2113,7 @@ export class TaskExecutionEngine {
     allowRuntimeDelegation?: boolean;
     delegationAllowedSubagents?: string[];
     delegationTargetMode?: 'subagents_only' | 'team_members';
+    subagentPolicy?: SubagentPolicy;
     signal: AbortSignal;
   }): Promise<void> {
     const {
@@ -2126,6 +2131,7 @@ export class TaskExecutionEngine {
       allowRuntimeDelegation,
       delegationAllowedSubagents,
       delegationTargetMode = 'team_members',
+      subagentPolicy,
       signal,
     } = params;
     const effectiveAdapterName = resolvedWorker?.adapterName ?? role.adapter;
@@ -2429,6 +2435,37 @@ export class TaskExecutionEngine {
         mode: delegationTargetMode,
         ...(delegationAllowedSubagents !== undefined ? { allowedSubagents: delegationAllowedSubagents } : {}),
         parentDataPolicy: effectiveExecRole.data_policy ?? role.data_policy,
+        subagentPolicy: subagentPolicy ?? execAgent?.subagent_policy ?? (delegationTargetMode === 'subagents_only' ? 'auto_review' : 'auto_all'),
+        threadId: taskRecordForSession?.auditContext?.chatThreadId ?? null,
+        tenantId: taskRecordForSession?.auditContext?.tenantId ?? null,
+        validateMcpBindings: (subjectId, dataPolicy, bindings) =>
+          this.mcpPool.assertRoleBindingsAllowed({ ...effectiveExecRole, id: subjectId, data_policy: dataPolicy, mcp_tools: bindings }),
+        instanceStore: {
+          create: (input) => this.stateStore.createSubagentInstance(input),
+          get: (id) => this.stateStore.getSubagentInstance(id),
+          markUsed: (id) => this.stateStore.markSubagentInstanceUsed(id),
+        },
+        createProposal: ({ policy, reason, items }) => {
+          const existingPending = this.stateStore.listSubagentProposals({ parentRunId: runId }).find((p) => p.status === 'pending');
+          if (existingPending) {
+            const updated = this.stateStore.appendItemsToPendingSubagentProposal(existingPending.proposalId, items, 6);
+            if (updated) return { proposalId: updated.proposalId };
+          }
+          const created = this.stateStore.createSubagentProposal({
+            proposalId: `sp_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+            threadId: taskRecordForSession?.auditContext?.chatThreadId ?? null,
+            parentRunId: runId,
+            parentAgentId: execAgent?.id ?? null,
+            parentRole: role.id,
+            tenantId: taskRecordForSession?.auditContext?.tenantId ?? null,
+            policy,
+            reason,
+            items,
+            originalRequest: String(taskRecordForSession?.task ?? request.task ?? '').slice(0, 6000),
+            workspace: request.inputs?.workspace ?? workspace?.workdir ?? null,
+          });
+          return { proposalId: created.proposalId };
+        },
         ...(execAgent?.id ? { selfAgentId: execAgent.id } : {}),
         ...(taskRecordForSession?.auditContext ? { auditContext: taskRecordForSession.auditContext } : {}),
         parentTaskContract: taskRecordForSession?.taskContract ?? undefined,
