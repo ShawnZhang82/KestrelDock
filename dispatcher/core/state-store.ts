@@ -739,6 +739,30 @@ export class StateStore {
   public getChatThread(...args: Parameters<TeamRepository['getChatThread']>): ReturnType<TeamRepository['getChatThread']> {
     return this.teamRepo.getChatThread(...args);
   }
+  public getChatThreadMeta(...args: Parameters<TeamRepository['getChatThreadMeta']>): ReturnType<TeamRepository['getChatThreadMeta']> {
+    return this.teamRepo.getChatThreadMeta(...args);
+  }
+  public getChatThreadMetaBySessionId(...args: Parameters<TeamRepository['getChatThreadMetaBySessionId']>): ReturnType<TeamRepository['getChatThreadMetaBySessionId']> {
+    return this.teamRepo.getChatThreadMetaBySessionId(...args);
+  }
+  public isChatThreadDeleted(threadId: string): boolean {
+    return this.teamRepo.isChatThreadDeleted(threadId);
+  }
+  public markChatThreadDeleted(threadId: string, clearSessionId = false): void {
+    this.teamRepo.markChatThreadDeleted(threadId, clearSessionId);
+  }
+  public setChatThreadSessionId(threadId: string, sessionId: string | null, tenantId?: string | null): void {
+    this.teamRepo.setChatThreadSessionId(threadId, sessionId, tenantId);
+  }
+  public listTasksByChatThreadId(...args: Parameters<SessionRepository['listTasksByChatThreadId']>): ReturnType<SessionRepository['listTasksByChatThreadId']> {
+    return this.sessionRepo.listTasksByChatThreadId(...args);
+  }
+  public rebindChatThreadTasks(...args: Parameters<SessionRepository['rebindChatThreadTasks']>): ReturnType<SessionRepository['rebindChatThreadTasks']> {
+    return this.sessionRepo.rebindChatThreadTasks(...args);
+  }
+  public pruneEmptyAutoSessions(): number {
+    return this.sessionRepo.pruneEmptyAutoSessions();
+  }
   public upsertChatThreadMeta(...args: Parameters<TeamRepository['upsertChatThreadMeta']>): ReturnType<TeamRepository['upsertChatThreadMeta']> {
     return this.teamRepo.upsertChatThreadMeta(...args);
   }

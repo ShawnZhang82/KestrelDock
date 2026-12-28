@@ -764,4 +764,12 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_chat_thread_meta_tenant
         ON agent_chat_thread_meta(tenant_id, archived, updated_at DESC);
     `);
+    const threadMetaCols = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
+    if (!threadMetaCols.some((c) => c.name === 'session_id')) {
+      db.exec('ALTER TABLE agent_chat_thread_meta ADD COLUMN session_id TEXT');
+    }
+    if (!threadMetaCols.some((c) => c.name === 'deleted_at')) {
+      db.exec('ALTER TABLE agent_chat_thread_meta ADD COLUMN deleted_at TEXT');
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_chat_thread_meta_session ON agent_chat_thread_meta(session_id)');
 }
