@@ -1,6 +1,8 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
+import { ensureOpsBuiltinAssets } from '../core/ops-builtin-assets.js';
+import { redactSensitiveText } from '../core/secret-hygiene.js';
 import { GatewayAuthStore } from '../core/remote-server.js';
 import { ScalingRecommendationManager } from '../core/scaling-recommendations.js';
 import { DashboardAuthManager, type WebApiPrincipal } from './auth.js';
@@ -91,6 +93,15 @@ export class KestrelDockWebServer {
 
   public async start(): Promise<{ host: string; port: number; url: string }> {
     await this.dispatcher.init();
+    // Long-lived daemon only (never from dispatcher.init()): publish the
+    // builtin ops workflows/schedules idempotently; failures must not block
+    // web startup.
+    await ensureOpsBuiltinAssets({ dispatcher: this.dispatcher }).catch((err: unknown) => {
+      console.warn(
+        '[kdk-web] ops builtin assets ensure skipped:',
+        redactSensitiveText(err instanceof Error ? err.message : String(err)),
+      );
+    });
     await new Promise<void>((resolve, reject) => {
       this.server.once('error', reject);
       this.server.listen(this.port, this.host, () => {

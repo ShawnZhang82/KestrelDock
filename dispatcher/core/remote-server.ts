@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { registerSecretForRedaction } from './secret-hygiene.js';
+import { registerSecretForRedaction, redactSensitiveText } from './secret-hygiene.js';
+import { ensureOpsBuiltinAssets } from './ops-builtin-assets.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
@@ -1150,6 +1151,16 @@ export class KestrelDockRemoteServer {
     allowedWorkspaces: string[];
   }> {
     await this.dispatcher.init();
+    // Long-lived daemon only (never from dispatcher.init()): publish the
+    // builtin ops workflows/schedules idempotently; failures must not block
+    // remote-server startup. Concurrent kdk-web/kdk-serve processes share the
+    // store — ensureOpsBuiltinAssets re-checks existence on conflicts.
+    await ensureOpsBuiltinAssets({ dispatcher: this.dispatcher }).catch((err: unknown) => {
+      console.warn(
+        '[kdk-serve] ops builtin assets ensure skipped:',
+        redactSensitiveText(err instanceof Error ? err.message : String(err)),
+      );
+    });
     await new Promise<void>((resolve, reject) => {
       this.server.once('error', reject);
       this.server.listen(this.port, this.host, () => {

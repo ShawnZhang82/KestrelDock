@@ -2103,7 +2103,11 @@ export class WorkflowPlatformCoordinator {
     nextStages[stageId] = {
       ...stage,
       status: 'pending',
-      approvalContext: null,
+      // Preserve the captured approvalContext (including reviewInputs): the
+      // persisted context is the audit record of what the approver reviewed,
+      // and downstream verification (e.g. ops release-rollout approval-scope
+      // coverage) reads the approved reviewInputs after the decision.
+      approvalContext: stage.approvalContext,
       approvalDecision: {
         status: decision.status,
         approverId: decision.approverId.trim(),
