@@ -897,3 +897,11 @@ test('P25.6: CliWorkerAdapter executes protocol=acp with plan/auto mode mapping,
     await assert.rejects(() => adapter.execute(makeCtx('none')), /circuit open \(auth_failed\)/i);
   });
 });
+
+test('ExternalWorkerAuthCheckSchema accepts deep absolute script paths in acp_args (up to 1024 chars)', async () => {
+  const { ExternalWorkerAuthCheckSchema } = await import('../../dispatcher/core/worker-registry.js');
+  const longScriptPath = '/Users/developer/' + 'workspace/'.repeat(10) + 'mock-acp-server.mjs';
+  assert.ok(longScriptPath.length > 128 && longScriptPath.length < 1024);
+  const parsed = ExternalWorkerAuthCheckSchema.safeParse({ acp_args: [longScriptPath] });
+  assert.equal(parsed.success, true);
+});
