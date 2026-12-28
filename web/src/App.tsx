@@ -699,7 +699,7 @@ export function App() {
               {showArchivedThreads ? (lang === 'zh' ? '暂无已归档会话' : 'No archived conversations') : t(lang, 'noThreads')}
             </div>
           ) : (
-            filteredThreads.slice(0, 50).map((th) => {
+            filteredThreads.map((th) => {
               const projLabel = th.projectId
                 ? (projects.find((p) => p.id === th.projectId)?.title ?? th.projectId)
                 : null;
