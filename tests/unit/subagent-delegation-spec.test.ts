@@ -439,3 +439,40 @@ test('agent_spec on tool_worker role also honors read-only tool lock for auto_re
   assert.equal(res.decision, 'approved', 'agent_spec tool_worker with explicit local_only read-only tool should auto-run');
   assert.equal((env.coreCalls[0]?.req.inputs as Record<string, unknown>)?.['tool'], 'fs_read');
 });
+
+test('tool_worker delegation routes through core child dispatch even when Pro taskContract exists, avoiding namespace mismatch escalation', async (t) => {
+  const env = await makeHookEnv(t, { subagentPolicy: 'auto_review' });
+  const proCalls: any[] = [];
+  const hook = env.make({
+    subagentPolicy: 'auto_review',
+    parentTaskContract: { contractId: 'parent_contract_x' },
+    delegateChildTaskFn: async (_runId: string, input: Record<string, unknown>) => {
+      proCalls.push(input);
+      if (String(input['targetAgentId'] ?? '').includes('tool_runner')) {
+        return { decision: 'escalated', escalation_reason: 'task_boundary_change', issues: [{ code: 'inheritance:allowed_tools_widened', path: 'p', message: 'm' }], child_task: null };
+      }
+      return { decision: 'approved', issues: [], child_task: { run_id: 'pro_scout_1', status: 'succeeded', summary: 'pro scout ok', result: null } };
+    },
+  });
+
+  const roRes = await hook.hook.delegateSubtask({
+    targetAgentId: 'builtin:general/tool_runner',
+    task: 'sys info probe',
+    inputs: { tool: 'sys_info' },
+  });
+  assert.equal(roRes.decision, 'approved', `tool_worker should dispatch via core path and succeed, got ${JSON.stringify(roRes)}`);
+  assert.equal(proCalls.length, 0, 'tool_worker must not be sent into Pro workspace-tool allowedTools inheritance check');
+  assert.equal(env.coreCalls.length, 1);
+  assert.equal(env.coreCalls[0]?.req.role, 'general/tool_runner');
+  assert.equal((env.coreCalls[0]?.req.inputs as Record<string, unknown>)?.['tool'], 'sys_info');
+  assert.equal((env.coreCalls[0]?.opts.auditContext as Record<string, unknown>)?.['parentRunId'], 'run_parent_1');
+
+  // Non-tool_worker model roles still use Pro delegation envelope when available
+  const scoutRes = await hook.hook.delegateSubtask({
+    targetAgentId: 'builtin:coding/scout',
+    task: 'model scout via pro',
+  });
+  assert.equal(scoutRes.decision, 'approved');
+  assert.equal(proCalls.length, 1, 'model subagent roles keep using Pro delegation envelope');
+  assert.equal(env.coreCalls.length, 1, 'model subagent did not fall into core bypass');
+});
