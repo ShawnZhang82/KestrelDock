@@ -8,7 +8,6 @@ export type ChatThreadDeleteMode = 'chat_only' | SessionDeletionMode;
 
 export type ChatSyncErrorCode =
   | 'chat_thread_not_found'
-  | 'confirm_title_mismatch'
   | 'session_has_blockers'
   | 'session_not_found';
 
@@ -219,7 +218,6 @@ export class ChatSessionSyncService {
     threadId: string;
     tenantId?: string;
     mode?: ChatThreadDeleteMode;
-    confirmTitle?: string;
   }) {
     const mode: ChatThreadDeleteMode = input.mode ?? 'chat_only';
     const thread = this.store.getChatThread(input.threadId, input.tenantId);
@@ -231,10 +229,6 @@ export class ChatSessionSyncService {
       await this.cancelThreadTasksInternal(input.threadId);
       this.purgeRecords(input.threadId, input.tenantId, false);
       return { deleted: true, threadId: input.threadId, mode, taskCount: 0, quarantinedFileCount: 0 };
-    }
-
-    if (mode === 'all' && String(input.confirmTitle ?? '') !== String(thread.title)) {
-      throw new ChatSyncError('confirm_title_mismatch', '确认标题与会话标题不一致', 400);
     }
 
     const prePreview = this.previewThreadDelete(input.threadId, input.tenantId, mode);

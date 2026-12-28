@@ -1799,10 +1799,9 @@ export const api = {
     }),
   getChatMessages: (threadId: string) =>
     apiJson<{ messages?: ChatMessageItem[] }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`),
-  deleteChatThread: (threadId: string, options?: { mode?: 'chat_only' | 'cleanup' | 'all'; confirmTitle?: string }) => {
+  deleteChatThread: (threadId: string, options?: { mode?: 'chat_only' | 'cleanup' | 'all' }) => {
     const params = new URLSearchParams();
     if (options?.mode) params.set('mode', options.mode);
-    if (options?.confirmTitle !== undefined) params.set('confirm_title', options.confirmTitle);
     const qs = params.toString();
     return apiJson<{ deleted: boolean; threadId?: string; mode?: string; taskCount?: number; quarantineJobId?: string | null; quarantinedFileCount?: number }>(
       `/api/agent-chat/threads/${encodeURIComponent(threadId)}${qs ? `?${qs}` : ''}`,

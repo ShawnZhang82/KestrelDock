@@ -47,7 +47,6 @@ export function SessionDetailModal({
   const [deleteMode, setDeleteMode] = useState<'cleanup' | 'all'>('cleanup');
   const [preview, setPreview] = useState<SessionDeletionPreviewView | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [typedTitle, setTypedTitle] = useState('');
   const [includeLinkedChat, setIncludeLinkedChat] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -71,7 +70,6 @@ export function SessionDetailModal({
     setTurns([]);
     setDeleteOpen(false);
     setPromoteOpen(false);
-    setTypedTitle('');
     void loadTimeline();
     void api.getRoleGroups().then((r) => {
       const flat = (r.groups ?? []).flatMap((g) => (g.roles ?? []).map((x) => x.id));
@@ -151,14 +149,13 @@ export function SessionDetailModal({
     setDeleteMode(mode);
     setIncludeLinkedChat(false);
     setDeleteOpen(true);
-    setTypedTitle('');
     setError(null);
     setLocalNotice(null);
   }
 
   async function confirmDelete() {
     if (!session) return;
-    const check = canConfirmSessionDeletion(preview, deleteMode, typedTitle, session.title);
+    const check = canConfirmSessionDeletion(preview, deleteMode);
     if (!check.ok) return;
     setBusyKey('delete');
     setError(null);
@@ -176,7 +173,7 @@ export function SessionDetailModal({
     }
   }
 
-  const confirmCheck = canConfirmSessionDeletion(preview, deleteMode, typedTitle, session?.title ?? '');
+  const confirmCheck = canConfirmSessionDeletion(preview, deleteMode);
 
   return (
     <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -302,10 +299,9 @@ export function SessionDetailModal({
                   )}
 
                   {deleteMode === 'all' && (
-                    <label class="field-group" style={{ marginTop: '8px' }}>
-                      <span class="field-label">永久删除确认：请输入完整会话标题「{session.title}」</span>
-                      <input class="field-input" data-field="delete-confirm-title" value={typedTitle} onInput={(e) => setTypedTitle((e.currentTarget as HTMLInputElement).value)} />
-                    </label>
+                    <div data-all-delete-warning class="status-chip err" style={{ display: 'block', marginTop: '8px', whiteSpace: 'normal' }}>
+                      永久删除不可恢复：点击确认后将删除任务记录、指标与上下文，文件移入隔离区。
+                    </div>
                   )}
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', gap: '8px', flexWrap: 'wrap' }}>

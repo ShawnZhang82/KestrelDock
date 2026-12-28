@@ -93,7 +93,6 @@ export function App() {
   const [deleteMode, setDeleteMode] = useState<ChatThreadDeleteMode>('chat_only');
   const [deletePreview, setDeletePreview] = useState<ChatThreadDeletionPreviewView | null>(null);
   const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
-  const [deleteTypedTitle, setDeleteTypedTitle] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [threadActionBusy, setThreadActionBusy] = useState(false);
   const [projectDialog, setProjectDialog] = useState<{ mode: 'link' | 'convert'; thread: ChatThreadSummary } | null>(null);
@@ -415,7 +414,6 @@ export function App() {
 
   function openDeleteDialog(th: ChatThreadSummary) {
     setDeleteMode('chat_only');
-    setDeleteTypedTitle('');
     setDeleteError(null);
     setDeletePreview(null);
     setDeleteThreadTarget(th);
@@ -442,7 +440,6 @@ export function App() {
     try {
       await api.deleteChatThread(deleteThreadTarget.threadId, {
         mode: deleteMode,
-        ...(deleteMode === 'all' ? { confirmTitle: deleteTypedTitle } : {}),
       });
       if (activeThreadId === deleteThreadTarget.threadId) {
         setActiveThreadId(null);
@@ -1070,9 +1067,8 @@ export function App() {
             )}
 
             {deleteMode === 'all' && (
-              <div class="field-group" style={{ marginTop: '10px' }}>
-                <span class="field-label">{lang === 'zh' ? `永久删除确认：请输入完整会话标题「${deleteThreadTarget.title}」` : 'Type exact conversation title to confirm'}</span>
-                <input class="field-input" data-chat-delete-confirm-title value={deleteTypedTitle} onInput={(e) => setDeleteTypedTitle((e.currentTarget as HTMLInputElement).value)} />
+              <div data-chat-all-warning class="status-chip err" style={{ display: 'block', marginTop: '10px', whiteSpace: 'normal' }}>
+                {lang === 'zh' ? '此操作不可恢复：将永久删除关联任务记录、指标与上下文数据并移除聊天记录（文件移入隔离区）。' : 'Irreversible: removes task rows, metrics, context and chat records.'}
               </div>
             )}
 
@@ -1086,7 +1082,7 @@ export function App() {
                 type="button"
                 class="pill-btn"
                 data-delete-thread-confirm
-                disabled={!canConfirmChatThreadDeletion({ mode: deleteMode, preview: deletePreview, previewLoading: deletePreviewLoading, typedTitle: deleteTypedTitle, threadTitle: deleteThreadTarget.title ?? '', busy: threadActionBusy })}
+                disabled={!canConfirmChatThreadDeletion({ mode: deleteMode, preview: deletePreview, previewLoading: deletePreviewLoading, busy: threadActionBusy })}
                 style={{ background: '#dc2626', color: '#fff', borderColor: '#dc2626' }}
                 onClick={() => void executeDeleteThread()}
               >
