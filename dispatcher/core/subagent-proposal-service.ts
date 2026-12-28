@@ -1,0 +1,364 @@
+import type { StateStore } from './state-store.js';
+import type {
+  SubagentProposalItem,
+  SubagentProposalRecord,
+} from './store/subagent-proposal-repository.js';
+import type { RoleRegistry } from './registry.js';
+import { PolicyViolationError } from './policy.js';
+import { redactSensitiveText } from './secret-hygiene.js';
+import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
+import { summarizeDelegationResultForTool } from './delegation-result-budget.js';
+import type { SubagentPolicy } from './subagent-instance.js';
+
+export interface SubagentProposalItemView extends SubagentProposalItem {
+  run_status?: string;
+  run_summary?: string | null;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+}
+
+export type SubagentProposalView = Omit<SubagentProposalRecord, 'items'> & {
+  items: SubagentProposalItemView[];
+};
+
+export interface SubagentProposalServiceDeps {
+  stateStore: StateStore;
+  roleRegistry: RoleRegistry;
+  dispatchTask: (
+    req: Record<string, unknown>,
+    opts?: {
+      auditContext?: Partial<TaskAuditContext>;
+      allowRuntimeDelegation?: boolean;
+      subagentPolicy?: SubagentPolicy;
+    },
+  ) => Promise<{ run_id: string; status: string; summary?: string | null }>;
+}
+
+export function buildSubagentSynthesisPrompt(args: {
+  decision: 'approve' | 'inline';
+  originalRequest: string;
+  parentSummary: string | null;
+  items: Array<{ label: string; role: string; status: string; summary: string | null; result?: Record<string, unknown> | null }>;
+}): string {
+  const requestText = String(args.originalRequest ?? '').slice(0, 4000);
+  const parentSummaryText = String(args.parentSummary ?? '').slice(0, 2000);
+
+  if (args.decision === 'inline') {
+    return [
+      '[InlineContinuation] User declined launching subagents and asked you to complete the request directly.',
+      'Complete the original request now using your own abilities and tools (runtime delegation is disabled for this turn). Reply in the user\'s language with a concrete, complete answer.',
+      '',
+      '## Original Request Context',
+      requestText,
+      ...(parentSummaryText ? ['', '## Your Earlier Assessment', parentSummaryText] : []),
+    ].join('\n').slice(0, 12_000);
+  }
+
+  const itemBlocks: string[] = [];
+  let budget = 12_000;
+  for (const it of args.items.slice(0, 6)) {
+    const compact = summarizeDelegationResultForTool(
+      { ok: it.status === 'succeeded', decision: 'approved', summary: it.summary ?? '', result: it.result ?? null },
+      { maxSummaryChars: 1000, maxPreviewChars: 600 },
+    );
+    const summaryPart = String(compact['summary'] ?? '').slice(0, 1000);
+    const findingsPart = compact['findings'] ? `\nKey findings JSON: ${JSON.stringify(compact['findings']).slice(0, 800)}` : '';
+    const previewPart = compact['result_preview'] ? `\nResult excerpt: ${String(compact['result_preview']).slice(0, 600)}` : '';
+    const block = `### Subagent Report: ${it.label.slice(0, 80)} (${it.role}) — status=${it.status}\n${summaryPart || '(no summary)'}${findingsPart}${previewPart}`.slice(0, 2000);
+    if (block.length > budget) break;
+    itemBlocks.push(block);
+    budget -= block.length;
+  }
+
+  return [
+    '[SubagentSynthesis] The user approved launching bounded subagents and their runs have finished.',
+    'Synthesize the final answer to the user\'s original request based on the subagent reports below. Integrate verified findings, call out unresolved or failed checks honestly, and reply in the user\'s language. Do not request more subagents in this turn.',
+    '',
+    '## Original Request Context',
+    requestText,
+    ...(parentSummaryText ? ['', '## Your Earlier Assessment Before Delegation', parentSummaryText] : []),
+    '',
+    '## Subagent Execution Reports',
+    ...(itemBlocks.length > 0 ? itemBlocks : ['(No subagents were selected for execution.)']),
+  ].join('\n').slice(0, 22_000);
+}
+
+function parseJsonRecord(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function taskReplyText(task: { summary: string | null; resultJson: string | null } | null | undefined): string {
+  if (!task) return '';
+  if (task.summary && task.summary.trim()) return task.summary.trim();
+  const res = parseJsonRecord(task.resultJson);
+  if (res && typeof res['summary'] === 'string' && res['summary'].trim()) return res['summary'].trim();
+  return task.resultJson ? task.resultJson.slice(0, 2000) : '';
+}
+
+export class SubagentProposalService {
+  private readonly deps: SubagentProposalServiceDeps;
+  private readonly inflight = new Map<string, Promise<void>>();
+
+  constructor(deps: SubagentProposalServiceDeps) {
+    this.deps = deps;
+  }
+
+  private enrich(proposal: SubagentProposalRecord): SubagentProposalView {
+    const items: SubagentProposalItemView[] = proposal.items.map((item) => {
+      if (!item.runId) return { ...item };
+      const t = this.deps.stateStore.getTask(item.runId);
+      if (!t) return { ...item };
+      const metrics = parseJsonRecord(t.metricsJson) ?? {};
+      return {
+        ...item,
+        run_status: t.status,
+        run_summary: t.summary ?? (t.errorMessage ? redactSensitiveText(t.errorMessage).slice(0, 300) : null),
+        ...(typeof metrics['promptTokens'] === 'number' ? { prompt_tokens: metrics['promptTokens'] } : {}),
+        ...(typeof metrics['completionTokens'] === 'number' ? { completion_tokens: metrics['completionTokens'] } : {}),
+      };
+    });
+    return { ...proposal, items };
+  }
+
+  public getForThread(threadId: string, tenantId?: string): SubagentProposalView[] {
+    return this.deps.stateStore
+      .listSubagentProposals({ threadId, ...(tenantId !== undefined ? { tenantId } : {}), limit: 50 })
+      .map((p) => this.enrich(p));
+  }
+
+  public getById(proposalId: string, tenantId?: string): SubagentProposalView | null {
+    const p = this.deps.stateStore.getSubagentProposal(proposalId);
+    if (!p) return null;
+    if (tenantId !== undefined && (p.tenantId ?? null) !== tenantId) return null;
+    return this.enrich(p);
+  }
+
+  public onParentTurnCompleted(parentRunId: string, summary: string, originMessageId: number): void {
+    this.deps.stateStore.setSubagentProposalParentSummary(parentRunId, summary.slice(0, 4000), originMessageId);
+  }
+
+  public async decide(
+    proposalId: string,
+    decision: 'approve' | 'inline' | 'cancel',
+    opts: { tenantId?: string; selectedItemIds?: string[] } = {},
+  ): Promise<{ proposal: SubagentProposalView; started: boolean }> {
+    const existing = this.deps.stateStore.getSubagentProposal(proposalId);
+    if (!existing || (opts.tenantId !== undefined && (existing.tenantId ?? null) !== opts.tenantId)) {
+      throw new PolicyViolationError('subagent_proposal_not_found', `Subagent proposal '${proposalId}' not found`);
+    }
+    const claim = this.deps.stateStore.claimSubagentProposalDecision(proposalId, decision);
+    if (!claim.ok) {
+      if (claim.code === 'not_found') {
+        throw new PolicyViolationError('subagent_proposal_not_found', `Subagent proposal '${proposalId}' not found`);
+      }
+      throw new PolicyViolationError('subagent_proposal_already_decided', `Subagent proposal '${proposalId}' was already decided`);
+    }
+
+    if (decision === 'cancel') {
+      return { proposal: this.enrich(claim.proposal), started: false };
+    }
+
+    const selectedSet = opts.selectedItemIds ? new Set(opts.selectedItemIds) : null;
+    const job = this.executeApproved(claim.proposal, decision, selectedSet)
+      .catch(async (err: unknown) => {
+        const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 600);
+        this.deps.stateStore.finishSubagentProposal(proposalId, 'failed', msg);
+        const latest = this.deps.stateStore.getSubagentProposal(proposalId);
+        if (latest?.threadId) {
+          this.deps.stateStore.appendChatMessage({
+            threadId: latest.threadId,
+            targetKind: 'agent',
+            targetId: latest.parentAgentId ?? latest.parentRole,
+            senderRole: 'assistant',
+            senderLabel: latest.parentAgentId ?? latest.parentRole,
+            content: `子代理执行流程未能完成：${msg}`,
+            metadata: { proposalId, subagentError: true },
+            tenantId: latest.tenantId ?? null,
+          });
+        }
+      })
+      .finally(() => {
+        this.inflight.delete(proposalId);
+      });
+    this.inflight.set(proposalId, job);
+
+    const current = this.deps.stateStore.getSubagentProposal(proposalId) ?? claim.proposal;
+    return { proposal: this.enrich(current), started: true };
+  }
+
+  public async waitForIdle(proposalId: string, timeoutMs = 20_000): Promise<void> {
+    const p = this.inflight.get(proposalId);
+    if (!p) return;
+    await Promise.race([p, new Promise<void>((r) => setTimeout(r, timeoutMs))]);
+  }
+
+  private async waitTaskTerminal(runId: string, timeoutMs: number) {
+    const deadline = Date.now() + timeoutMs;
+    let task = this.deps.stateStore.getTask(runId);
+    while (Date.now() < deadline) {
+      task = this.deps.stateStore.getTask(runId);
+      if (task && TERMINAL_TASK_STATUSES.has(task.status)) return task;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return task;
+  }
+
+  private async executeApproved(
+    proposal: SubagentProposalRecord,
+    decision: 'approve' | 'inline',
+    selectedSet: Set<string> | null,
+  ): Promise<void> {
+    const proposalId = proposal.proposalId;
+    const items = proposal.items.map((it) => ({ ...it }));
+    const persistItems = () => {
+      this.deps.stateStore.updateSubagentProposalProgress(proposalId, { items });
+    };
+
+    const selected =
+      decision === 'approve'
+        ? items.filter((it) => (selectedSet ? selectedSet.has(it.itemId) : true)).slice(0, 6)
+        : [];
+
+    const runItem = async (target: SubagentProposalItem) => {
+      if (!this.deps.stateStore.getSubagentProposal(proposalId)) return;
+      const local = items.find((it) => it.itemId === target.itemId);
+      const pinnedAgentId = target.kind === 'instance' ? target.instanceId : target.agentId;
+      const inputs = {
+        ...(target.inputs ?? {}),
+        ...(proposal.workspace && !(target.inputs && 'workspace' in target.inputs) ? { workspace: proposal.workspace } : {}),
+      };
+      const started = await this.deps.dispatchTask(
+        {
+          role: target.role,
+          ...(pinnedAgentId ? { agent_id: pinnedAgentId } : {}),
+          task: target.task,
+          ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+          wait_seconds: 0,
+        },
+        {
+          allowRuntimeDelegation: false,
+          auditContext: {
+            ...(proposal.threadId ? { chatThreadId: proposal.threadId } : {}),
+            ...(proposal.tenantId ? { tenantId: proposal.tenantId } : {}),
+            parentRunId: proposal.parentRunId,
+            initiator: 'system',
+            initiatorId: proposal.parentAgentId ?? 'assistant',
+          },
+        },
+      );
+      if (local) {
+        local.runId = started.run_id;
+        persistItems();
+      }
+      const roleTimeoutSec = this.deps.roleRegistry.resolve(target.role)?.timeout_seconds ?? 300;
+      const timeoutMs = Math.max(60_000, Math.min(600_000, roleTimeoutSec * 1000));
+      const finished = await this.waitTaskTerminal(started.run_id, timeoutMs);
+      if (local && finished && !TERMINAL_TASK_STATUSES.has(finished.status)) {
+        local.runId = finished.runId;
+        persistItems();
+      } else {
+        persistItems();
+      }
+      if (target.kind === 'instance' && target.instanceId) {
+        this.deps.stateStore.markSubagentInstanceUsed(target.instanceId);
+      }
+    };
+
+    const queue = [...selected];
+    const workerCount = Math.min(3, queue.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (queue.length > 0) {
+          const next = queue.shift();
+          if (!next) break;
+          await runItem(next);
+        }
+      }),
+    );
+
+    if (!this.deps.stateStore.getSubagentProposal(proposalId)) return;
+
+    const childReports = selected.map((item) => {
+      const current = items.find((it) => it.itemId === item.itemId);
+      const t = current?.runId ? this.deps.stateStore.getTask(current.runId) : null;
+      return {
+        label: item.label,
+        role: item.role,
+        status: t?.status ?? 'unknown',
+        summary: t?.summary ?? (t?.errorMessage ? redactSensitiveText(t.errorMessage).slice(0, 300) : null),
+        result: parseJsonRecord(t?.resultJson),
+      };
+    });
+
+    const synthPrompt = buildSubagentSynthesisPrompt({
+      decision: decision === 'inline' ? 'inline' : 'approve',
+      originalRequest: proposal.originalRequest,
+      parentSummary: proposal.parentSummary,
+      items: childReports,
+    });
+
+    const synthStart = await this.deps.dispatchTask(
+      {
+        role: proposal.parentRole,
+        ...(proposal.parentAgentId ? { agent_id: proposal.parentAgentId } : {}),
+        task: synthPrompt,
+        ...(proposal.workspace ? { inputs: { workspace: proposal.workspace } } : {}),
+        wait_seconds: 0,
+      },
+      {
+        allowRuntimeDelegation: false,
+        subagentPolicy: 'always_ask',
+        auditContext: {
+          ...(proposal.threadId ? { chatThreadId: proposal.threadId } : {}),
+          ...(proposal.tenantId ? { tenantId: proposal.tenantId } : {}),
+          initiator: 'system',
+          initiatorId: 'subagent-proposal-synthesis',
+        },
+      },
+    );
+    this.deps.stateStore.updateSubagentProposalProgress(proposalId, { synthesisRunId: synthStart.run_id });
+    const synthRoleTimeoutSec = this.deps.roleRegistry.resolve(proposal.parentRole)?.timeout_seconds ?? 300;
+    const synthTimeout = Math.max(60_000, Math.min(600_000, synthRoleTimeoutSec * 1000));
+    const synthTask = await this.waitTaskTerminal(synthStart.run_id, synthTimeout);
+    const replyText =
+      taskReplyText(synthTask) ||
+      (synthTask?.status === 'succeeded' ? '子代理任务已执行完毕（见子代理报告）。' : '子代理汇总未能完成，请查看子代理运行详情。');
+
+    if (proposal.threadId && this.deps.stateStore.getSubagentProposal(proposalId)) {
+      this.deps.stateStore.appendChatMessage({
+        threadId: proposal.threadId,
+        targetKind: 'agent',
+        targetId: proposal.parentAgentId ?? proposal.parentRole,
+        senderRole: 'assistant',
+        senderLabel: proposal.parentAgentId ?? proposal.parentRole,
+        content: replyText,
+        metadata: {
+          taskRunId: synthStart.run_id,
+          status: synthTask?.status ?? 'unknown',
+          proposalId,
+          subagentDecision: decision,
+          childRuns: selected.map((it) => {
+            const cur = items.find((x) => x.itemId === it.itemId);
+            const t = cur?.runId ? this.deps.stateStore.getTask(cur.runId) : null;
+            return {
+              run_id: cur?.runId ?? null,
+              role: it.role,
+              agent_id: it.agentId ?? it.instanceId,
+              status: t?.status ?? 'unknown',
+              summary: t?.summary ?? null,
+            };
+          }).filter((c) => c.run_id),
+        },
+        tenantId: proposal.tenantId ?? null,
+      });
+    }
+
+    this.deps.stateStore.finishSubagentProposal(proposalId, 'completed');
+  }
+}

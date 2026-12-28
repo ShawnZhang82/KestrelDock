@@ -289,6 +289,9 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         workspace: strField(body, 'workspace'),
         allowRuntimeDelegation:
           body['allow_runtime_delegation'] === true || body['allowRuntimeDelegation'] === true,
+        ...(body['subagent_policy'] === 'auto_review' || body['subagent_policy'] === 'always_ask' || body['subagent_policy'] === 'auto_all'
+          ? { subagentPolicy: body['subagent_policy'] }
+          : {}),
         tenantId,
       });
       sendJson(res, 200, result);
@@ -303,6 +306,65 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       }
     }
     return true;
+  }
+
+  // ---- Dynamic Subagent Proposals (P42) ----
+
+  if (method === 'GET' && pathname === '/api/agent-chat/subagent-proposals') {
+    const threadId = url.searchParams.get('thread_id')?.trim();
+    if (!threadId) {
+      sendJson(res, 400, { error: { code: 'invalid_request', message: 'thread_id query parameter is required' } });
+      return true;
+    }
+    sendJson(res, 200, { proposals: dispatcher.subagentProposals.getForThread(threadId, tenantId) });
+    return true;
+  }
+
+  const subagentProposalMatch = pathname.match(/^\/api\/agent-chat\/subagent-proposals\/([^/]+)(?:\/(decision))?$/);
+  if (subagentProposalMatch?.[1]) {
+    const proposalId = safeDecodePathSegment(subagentProposalMatch[1]);
+    const action = subagentProposalMatch[2] ?? null;
+    if (method === 'GET' && !action) {
+      const proposal = dispatcher.subagentProposals.getById(proposalId, tenantId);
+      if (!proposal) {
+        sendJson(res, 404, { error: { code: 'subagent_proposal_not_found', message: 'Subagent proposal not found' } });
+      } else {
+        sendJson(res, 200, { proposal });
+      }
+      return true;
+    }
+    if (method === 'POST' && action === 'decision') {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      const decision = body['decision'];
+      if (decision !== 'approve' && decision !== 'inline' && decision !== 'cancel') {
+        sendJson(res, 400, { error: { code: 'invalid_request', message: "decision must be 'approve', 'inline', or 'cancel'" } });
+        return true;
+      }
+      let selectedItemIds: string[] | undefined;
+      if (body['selected_item_ids'] !== undefined) {
+        if (!Array.isArray(body['selected_item_ids']) || !body['selected_item_ids'].every((x) => typeof x === 'string')) {
+          sendJson(res, 400, { error: { code: 'invalid_request', message: 'selected_item_ids must be an array of strings' } });
+          return true;
+        }
+        selectedItemIds = body['selected_item_ids'] as string[];
+      }
+      try {
+        const out = await dispatcher.subagentProposals.decide(proposalId, decision, {
+          ...(tenantId !== undefined ? { tenantId } : {}),
+          ...(selectedItemIds !== undefined ? { selectedItemIds } : {}),
+        });
+        sendJson(res, out.started ? 202 : 200, { proposal: out.proposal, started: out.started });
+      } catch (err) {
+        if (err instanceof PolicyViolationError && err.code === 'subagent_proposal_not_found') {
+          sendJson(res, 404, { error: { code: err.code, message: err.message } });
+        } else if (err instanceof PolicyViolationError && err.code === 'subagent_proposal_already_decided') {
+          sendJson(res, 409, { error: { code: err.code, message: err.message } });
+        } else {
+          sendJson(res, 400, { error: { code: 'decision_failed', message: err instanceof Error ? err.message : String(err) } });
+        }
+      }
+      return true;
+    }
   }
 
   const chatThreadMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)$/);
