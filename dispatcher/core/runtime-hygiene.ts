@@ -482,6 +482,7 @@ export async function applySandboxQuarantineCleanup(
   const manifest = {
     version: 1,
     quarantinedAt: new Date(nowMs).toISOString(),
+    allowedBaseDirs: [path.resolve(deps.tmpDir), path.resolve(deps.workspacesDir)],
     entries: manifestEntries,
   };
   const manifestPath = path.join(jobDir, 'manifest.json');
@@ -518,6 +519,15 @@ export async function restoreSandboxQuarantineJob(
     throw new Error(`Malformed quarantine manifest at ${manifestPath}: missing entries array`);
   }
 
+  // Bind restore targets to the base directories this job quarantined from, so a
+  // forged manifest cannot direct renames to arbitrary paths. Manifests without a
+  // valid allowedBaseDirs array are rejected entry-by-entry (fail closed).
+  const rawBaseDirs = (manifest as { allowedBaseDirs?: unknown }).allowedBaseDirs;
+  const allowedBaseDirs: string[] | null =
+    Array.isArray(rawBaseDirs) && rawBaseDirs.length > 0 && rawBaseDirs.every((d) => typeof d === 'string' && d.length > 0)
+      ? rawBaseDirs.map((d) => path.resolve(d as string))
+      : null;
+
   const failures: SandboxQuarantineRestoreFailure[] = [];
   let restoredCount = 0;
   const entries = (manifest as { entries: unknown[] }).entries;
@@ -528,6 +538,13 @@ export async function restoreSandboxQuarantineJob(
     try {
       if (typeof originalPath !== 'string' || typeof record?.quarantinePath !== 'string') {
         throw new Error('malformed manifest entry: originalPath/quarantinePath must be strings');
+      }
+      const originalResolved = path.resolve(originalPath);
+      if (allowedBaseDirs === null) {
+        throw new Error('manifest missing valid allowedBaseDirs: refusing unconstrained restore target');
+      }
+      if (!allowedBaseDirs.includes(path.dirname(originalResolved))) {
+        throw new Error(`originalPath outside allowedBaseDirs: ${originalPath}`);
       }
       const quarantinePath = path.resolve(record.quarantinePath);
       if (!pathContainsDir(jobResolved, quarantinePath)) {
@@ -540,7 +557,6 @@ export async function restoreSandboxQuarantineJob(
       if (qstat.isSymbolicLink()) {
         throw new Error(`refusing to restore symbolic link: ${quarantinePath}`);
       }
-      const originalResolved = path.resolve(originalPath);
       try {
         await fs.lstat(originalResolved);
         throw new Error(`original path already exists: ${originalResolved}`);

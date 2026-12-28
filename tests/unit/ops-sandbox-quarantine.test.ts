@@ -171,10 +171,12 @@ describe('P44 sandbox quarantine hygiene', () => {
     const manifestRaw = JSON.parse(await fsp.readFile(result.manifestPath, 'utf8')) as {
       version: number;
       quarantinedAt: string;
+      allowedBaseDirs: string[];
       entries: Array<{ originalPath: string; quarantinePath: string; sizeBytes: number; ageMs: number; movedAt: number }>;
     };
     assert.equal(manifestRaw.version, 1);
     assert.equal(typeof manifestRaw.quarantinedAt, 'string');
+    assert.deepEqual(manifestRaw.allowedBaseDirs, [path.resolve(fx.tmpDir), path.resolve(fx.workspacesDir)]);
     assert.equal(manifestRaw.entries.length, 2);
     const byOriginal = new Map(manifestRaw.entries.map((e) => [e.originalPath, e]));
     const old1Entry = byOriginal.get(old1);
@@ -310,6 +312,7 @@ describe('P44 sandbox quarantine hygiene', () => {
       JSON.stringify({
         version: 1,
         quarantinedAt: new Date(nowMs).toISOString(),
+        allowedBaseDirs: [fx.base],
         entries: [{ originalPath: path.join(fx.base, 'restored-target'), quarantinePath: outside, sizeBytes: 8, ageMs: 1, movedAt: nowMs }],
       }),
     );
@@ -321,5 +324,40 @@ describe('P44 sandbox quarantine hygiene', () => {
     // Outside dir untouched.
     assert.equal(await fsp.readFile(path.join(outside, 'marker.txt'), 'utf8'), 'precious');
     await assert.rejects(fsp.access(path.join(fx.base, 'restored-target')));
+  });
+
+  it('restore rejects a forged originalPath outside the manifest allowedBaseDirs', async (t) => {
+    const fx = await makeFixture(t);
+    const nowMs = Date.now();
+
+    const victim = await makeSandboxDir(fx.tmpDir, 'kestreldock-sandbox-run_tamper-1', 48 * HOUR_MS, nowMs, 'tamper-data');
+    const result = await applySandboxQuarantineCleanup(
+      { tmpDir: fx.tmpDir, workspacesDir: fx.workspacesDir, activeRunIds: new Set() },
+      {
+        candidates: [{ location: 'tmpdir', name: 'kestreldock-sandbox-run_tamper-1' }],
+        quarantineRootDir: fx.quarantineRootDir,
+        minAgeMs: DAY_MS,
+        nowMs,
+      },
+    );
+    assert.equal(result.movedCount, 1);
+
+    // Tamper: redirect the entry's originalPath outside the recorded base dirs.
+    const outsideTarget = path.join(fx.base, 'escape-target');
+    const manifest = JSON.parse(await fsp.readFile(result.manifestPath, 'utf8')) as {
+      entries: Array<{ originalPath: string; quarantinePath: string }>;
+    };
+    manifest.entries[0]!.originalPath = outsideTarget;
+    await fsp.writeFile(result.manifestPath, JSON.stringify(manifest));
+
+    const restore = await restoreSandboxQuarantineJob(result.jobDir);
+    assert.equal(restore.restoredCount, 0);
+    assert.equal(restore.failures.length, 1);
+    assert.match(restore.failures[0]!.error, /allowedBaseDirs/i);
+    // Outside target was NOT created; quarantined copy untouched on disk.
+    await assert.rejects(fsp.access(outsideTarget));
+    const quarantinePath = manifest.entries[0]!.quarantinePath;
+    assert.equal(await fsp.readFile(path.join(quarantinePath, 'marker.txt'), 'utf8'), 'tamper-data');
+    await assert.rejects(fsp.access(victim));
   });
 });
