@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { statusLabel } from '../../lib/labels';
 import { api, type NodeSummary, type SessionRecordView } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
 import { SessionDetailModal } from './SessionDetailPanel';
@@ -101,33 +102,33 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
     <div class="field-stack" data-sessions-panel style={{ gap: '12px' }}>
       <div class="inline-card">
         <div class="inline-card-head">
-          <strong>{zh ? '会话管理' : 'Sessions'} ({sessions.length})</strong>
+          <strong>{zh ? '会话列表' : 'Sessions'}（{sessions.length}）</strong>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
             <button type="button" class="pill-btn" disabled={busy} onClick={() => void loadList()}>{zh ? '刷新' : 'Refresh'}</button>
-            <button type="button" class="pill-btn primary" data-open-create-session onClick={() => { setCreateOpen(true); setCreateErr(null); }}>+ 手动新建会话</button>
+            <button type="button" class="pill-btn primary" data-open-create-session onClick={() => { setCreateOpen(true); setCreateErr(null); }}>{zh ? '+ 新建会话' : '+ New Session'}</button>
           </div>
         </div>
         <div class="agent-form-grid" style={{ marginTop: '8px' }}>
           <label class="field-group">
-            <span class="field-label">节点范围 (node_id)</span>
+            <span class="field-label">{zh ? '节点范围' : 'Node scope'}</span>
             <select class="field-select" data-field="session-node-scope" value={nodeScope} onChange={(e) => setNodeScope((e.currentTarget as HTMLSelectElement).value)}>
-              <option value="local">当前节点 ({currentNodeId || 'local'})</option>
-              <option value="all">全部节点 (all)</option>
-              {nodeOptions.map((id) => <option key={id} value={id}>节点: {id}</option>)}
+              <option value="local">{zh ? '本机节点' : 'Local node'}{currentNodeId ? `（${currentNodeId}）` : ''}</option>
+              <option value="all">{zh ? '全部节点' : 'All nodes'}</option>
+              {nodeOptions.map((id) => <option key={id} value={id}>{zh ? '指定节点：' : 'Node: '}{id}</option>)}
             </select>
           </label>
           <label class="field-group">
-            <span class="field-label">分组 / 归档筛选</span>
+            <span class="field-label">{zh ? '状态筛选' : 'Group'}</span>
             <select class="field-select" data-field="session-filter-mode" value={filterMode} onChange={(e) => setFilterMode((e.currentTarget as HTMLSelectElement).value as SessionFilterMode)}>
-              <option value="active">进行中会话 (active)</option>
-              <option value="pinned">置顶 (Pinned)</option>
-              <option value="session">日常会话 (session)</option>
-              <option value="project">项目会话 (project)</option>
-              <option value="archived">已归档 (Archived)</option>
+              <option value="active">{zh ? '进行中会话' : 'Active sessions'}</option>
+              <option value="pinned">{zh ? '已置顶' : 'Pinned'}</option>
+              <option value="session">{zh ? '日常会话' : 'Session'}</option>
+              <option value="project">{zh ? '项目会话' : 'Project'}</option>
+              <option value="archived">{zh ? '已归档' : 'Archived'}</option>
             </select>
           </label>
           <label class="field-group">
-            <span class="field-label">搜索 (q，自动防抖查询)</span>
+            <span class="field-label">{zh ? '关键词' : 'Search'}</span>
             <input type="search" class="field-input" value={search} placeholder="搜索标题 / 摘要…" onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)} />
           </label>
         </div>
@@ -136,19 +137,19 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
       {notice && <div class={`status-chip ${notice.tone}`} data-sessions-notice style={{ whiteSpace: 'normal' }}>{notice.text}</div>}
 
       <div class="inline-card" style={{ padding: 0, overflow: 'hidden' }} data-sessions-table>
-        <div>
-          <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12px' }}>
+        <div class="wb-scroll-x">
+          <table >
             <colgroup><col style={{ width: '27%' }} /><col style={{ width: '8%' }} /><col style={{ width: '11%' }} /><col style={{ width: '17%' }} /><col style={{ width: '5%' }} /><col style={{ width: '10%' }} /><col style={{ width: '14%' }} /><col style={{ width: '76px' }} /></colgroup>
             <thead>
               <tr style={{ textAlign: 'left' }}>
-                {['标题 / 会话 ID', '模式', '最近状态', '客户端 · 默认节点', '轮次', '项目', '最后更新', ''].map((h) => (
+                {zh ? ['标题 / 会话 ID', '模式', '最近状态', '客户端 · 节点', '任务数', '项目', '最后更新', '操作'] : ['Title / Session ID', 'Mode', 'Latest Status', 'Client · Node', 'Tasks', 'Project', 'Updated', 'Actions'].map((h) => (
                   <th key={h} style={{ position: 'sticky', top: 0, background: 'var(--bg-surface-2)', padding: '9px 10px', borderBottom: '1px solid var(--border-default)', whiteSpace: 'nowrap', zIndex: 1 }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {paged.rows.length === 0 && (
-                <tr><td colSpan={8} style={{ padding: '18px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? '加载中…' : '当前筛选条件下暂无会话。'}</td></tr>
+                <tr><td colSpan={8} style={{ padding: '18px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? (zh ? '加载中…' : 'Loading…') : (zh ? '当前筛选条件下暂无会话。' : 'No matching sessions.') }</td></tr>
               )}
               {paged.rows.map((s) => (
                 <tr
@@ -164,10 +165,10 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
                     <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }} title={s.title}>{s.pinned ? '★ ' : ''}{s.title}</div>
                     <div class="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.sessionId}</div>
                   </td>
-                  <td style={{ padding: '8px 10px' }}><span class="status-chip accent">{s.workMode === 'project' ? 'project' : 'session'}</span></td>
+                  <td style={{ padding: '8px 10px' }}><span class="status-chip accent">{s.workMode === 'project' ? (zh ? '项目' : 'Project') : (zh ? '会话' : 'Session')}</span></td>
                   <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
                     {s.lastTaskStatus ? (
-                      <span class={`status-chip ${s.lastTaskStatus === 'succeeded' ? 'ok' : s.lastTaskStatus === 'failed' || s.lastTaskStatus === 'timed_out' ? 'err' : 'warn'}`}>{s.lastTaskStatus}</span>
+                      <span class={`status-chip ${s.lastTaskStatus === 'succeeded' ? 'ok' : s.lastTaskStatus === 'failed' || s.lastTaskStatus === 'timed_out' ? 'err' : 'warn'}`}>{statusLabel(s.lastTaskStatus, zh)}</span>
                     ) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
                     {s.archived && <span class="status-chip warn" style={{ marginLeft: '4px' }}>已归档</span>}
                   </td>
@@ -190,7 +191,7 @@ export function SessionsPanel({ lang, externalNodeId = null, nodeContextNonce = 
         <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setCreateOpen(false); }}>
           <div class="kdk-modal-card" data-session-create-modal style={{ maxWidth: '640px', width: '94vw', background: 'var(--bg-surface)' }}>
             <div class="inline-card-head">
-              <strong>手动新建会话</strong>
+              <strong>{zh ? '新建会话' : 'New Session'}</strong>
               <button type="button" class="pill-btn" onClick={() => setCreateOpen(false)}>✕</button>
             </div>
             {createErr && <div class="status-chip err" style={{ display: 'block', marginTop: '8px' }}>{createErr}</div>}

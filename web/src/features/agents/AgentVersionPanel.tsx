@@ -315,7 +315,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
       </div>
 
       <div class="inline-card" data-rollout-card>
-        <strong style={{ fontSize: '13.5px' }}>{zh ? '灰度发布策略 (Rollout Policy)' : 'Rollout Policy'}</strong>
+        <strong style={{ fontSize: '13.5px' }}>{zh ? '灰度发布策略' : 'Rollout Policy'}</strong>
         <div style={{ fontSize: '12px', marginTop: '6px' }} data-rollout-summary>当前策略：{formatPolicyLabel(rollout)}</div>
         {rolloutError && <div class="status-chip err" style={{ display: 'block', marginTop: '8px' }}>{rolloutError}</div>}
         <div class="agent-form-grid" style={{ marginTop: '8px' }}>

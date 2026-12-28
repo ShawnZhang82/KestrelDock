@@ -107,7 +107,7 @@ export function WorkerEditorModal({ zh, worker, preset, backends, onClose, onSav
           </label>
 
           <div class="inline-card" data-worker-inference-section>
-            <strong style={{ fontSize: '13.5px' }}>{zh ? '推理模式 (inference_mode)' : 'Inference Mode'}</strong>
+            <strong style={{ fontSize: '13.5px' }}>{zh ? '推理模式' : 'Inference Mode'}</strong>
             <div class="agent-form-grid" style={{ marginTop: '8px' }}>
               <label class="field-group">
                 <span class="field-label">{zh ? 'inference_mode（新建必选）' : 'inference_mode'}</span>

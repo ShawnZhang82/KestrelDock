@@ -347,7 +347,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
             <button type="button" class="pill-btn primary" onClick={() => setEditing({ backend: null, preset: null })}>+ {zh ? '新增后端' : 'New Backend'}</button>
             <button type="button" class="pill-btn" disabled={busyKey === 'probe-all'} onClick={() => void loadAll(true, true)}>
-              {busyKey === 'probe-all' ? (zh ? '全探测中…' : 'Probing…') : (zh ? '全部探测 (Probe All)' : 'Probe All')}
+              {busyKey === 'probe-all' ? (zh ? '全探测中…' : 'Probing…') : (zh ? '全部探测' : 'Probe All')}
             </button>
             <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void loadAll(false, true)}>{zh ? '刷新' : 'Refresh'}</button>
           </div>
@@ -359,10 +359,10 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
             </button>
           ))}
         </div>
-        {configPath && <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '8px' }}>配置文件: {configPath}</div>}
+        {configPath && <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '8px' }}>{lang === 'zh' ? '配置文件：' : 'Config file: '}{configPath}</div>}
       </div>
 
-      <div class="grid-cards">
+      <div class="wb-card-grid">
         <PaginatedItems items={backends} renderItem={(bk) => {
           const bKeys = poolKeys.filter((k) => k.backend === bk.name);
           const testRes = cardResults[bk.name];
@@ -372,14 +372,14 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                 <strong class="mono">{bk.name}</strong>
                 <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                  <span class={`status-chip ${bk.is_local ? 'ok' : 'accent'}`}>{bk.is_local ? 'local' : 'cloud'}</span>
-                  {bk.source && <span class="status-chip">{bk.source}</span>}
+                  <span class={`status-chip ${bk.is_local ? 'ok' : 'accent'}`}>{bk.is_local ? (zh ? '本地' : 'Local') : (zh ? '云端' : 'Cloud')}</span>
+                  {bk.source && <span class="status-chip">{bk.source === 'override' ? (zh ? '已覆盖' : 'Override') : bk.source === 'builtin' ? (zh ? '内置' : 'Built-in') : bk.source}</span>}
                   {bk.probe?.enabled && <span class="status-chip ok">probe {bk.probe.interval_seconds}s</span>}
                 </div>
               </div>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }} class="mono">{bk.driver} · {bk.base_url}</div>
               <div style={{ fontSize: '12px' }} class="mono">
-                health_check: {bk.health_check || '/v1/models'}
+                {zh ? '健康检查：' : 'Health check: '}{bk.health_check || '/v1/models'}
               </div>
               <div style={{ fontSize: '12px' }}>
                 {bk.api_key_env
@@ -429,7 +429,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
       <div class="inline-card" data-capability-bindings-panel style={{ gap: '10px' }}>
         <div class="inline-card-head">
           <div>
-            <strong>{zh ? '能力绑定与云端策略 (Capability Bindings)' : 'Capability Bindings & Cloud Policy'}</strong>
+            <strong>{zh ? '能力绑定与云端策略' : 'Capability Bindings & Cloud Policy'}</strong>
             {highlightCapability && (
               <div class="status-chip accent" data-highlight-capability={highlightCapability} style={{ marginTop: '4px' }}>
                 {zh ? `目标能力绑定：${highlightCapability}` : `Target capability: ${highlightCapability}`}
@@ -442,8 +442,8 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
         </div>
         <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
           <input type="checkbox" checked={allowCloudDraft} data-allow-cloud onChange={(e) => setAllowCloudDraft((e.currentTarget as HTMLInputElement).checked)} />
-          <span class="mono">allow_cloud_for_builtin_roles</span>
-          <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>{zh ? '（允许内建 Role 使用云端模型；需与 Role data_policy 一致）' : ''}</span>
+          <span>{zh ? '允许内置角色使用云端模型' : 'Allow built-in roles to use cloud models'}</span>
+          <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>{zh ? '（需与角色的数据策略一致）' : '(Must match role data policy)'}</span>
         </label>
         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
           {zh ? '提示：后端接口按槽位键合并保存，留空不会解绑已存在的槽位；如需更换请改选其它后端/模型。' : 'Note: bindings merge by slot key; leaving a bound slot blank does not unbind it.'}
@@ -467,7 +467,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
                 <div class="mono" style={{ fontWeight: 600, fontSize: '12.5px', marginBottom: '8px' }}>{cap}</div>
                 <div style={{ display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', alignItems: 'start' }}>
                   <label style={{ fontSize: '12px' }}>
-                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>backend</span>
+                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>{zh ? '模型后端' : 'Backend'}</span>
                     <select class="field-select" value={d.backend} onChange={(e) => patchDraft(cap, { backend: (e.currentTarget as HTMLSelectElement).value })}>
                       <option value="">—</option>
                       {d.backend && !backends.some((b) => b.name === d.backend) && <option value={d.backend}>{d.backend}</option>}
@@ -475,12 +475,12 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
                     </select>
                   </label>
                   <label style={{ fontSize: '12px' }}>
-                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>model_id</span>
+                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>{zh ? '模型 ID' : 'Model ID'}</span>
                     <input class="field-input mono" list={datalistId} value={d.model_id} placeholder="model_id" onInput={(e) => patchDraft(cap, { model_id: (e.currentTarget as HTMLInputElement).value })} />
                     <datalist id={datalistId}>{backendModels.map((m) => <option key={m} value={m} />)}</datalist>
                   </label>
                   <label style={{ fontSize: '12px' }}>
-                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>reasoning_mode</span>
+                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>{zh ? '推理强度' : 'Reasoning mode'}</span>
                     <select class="field-select" value={d.reasoning_mode} onChange={(e) => patchDraft(cap, { reasoning_mode: (e.currentTarget as HTMLSelectElement).value as CapabilityBindingDraft['reasoning_mode'] })}>
                       <option value="off">off</option>
                       <option value="low">low</option>
@@ -489,7 +489,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
                     </select>
                   </label>
                   <label style={{ fontSize: '12px' }}>
-                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>fallbacks（backend :: model_id 每行一条）</span>
+                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>{zh ? '备选模型（每行一条：后端 :: 模型 ID）' : 'Fallbacks (one per line: backend :: model_id)'}</span>
                     <textarea class="field-textarea mono" rows={2} value={d.fallbacksText} placeholder="backend :: model_id" onInput={(e) => patchDraft(cap, { fallbacksText: (e.currentTarget as HTMLTextAreaElement).value })} />
                   </label>
                 </div>

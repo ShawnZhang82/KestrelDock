@@ -3,6 +3,7 @@ import { api, type RoleGroupSummary, type StatusSnapshot, type TaskSummary } fro
 import { QuickDispatchModal } from './QuickDispatchModal';
 import { TaskDetailModal } from './TaskDetailModal';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
+import { statusLabel } from '../../lib/labels';
 import {
   TASK_STATUS_FILTER_OPTIONS,
   filterTasksClientSide,
@@ -79,21 +80,21 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
     <div class="field-stack" data-tasks-panel style={{ gap: '12px' }}>
       <div class="inline-card">
         <div class="inline-card-head">
-          <strong>{zh ? '任务监控' : 'Tasks Monitor'}</strong>
+          <strong>{zh ? '筛选与操作' : 'Filter & Actions'}</strong>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
             <label style={{ display: 'flex', gap: '5px', alignItems: 'center', fontSize: '12px' }}>
               <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh((e.currentTarget as HTMLInputElement).checked)} />
-              <span>自动刷新 (5s)</span>
+              <span>{zh ? '每 5 秒自动刷新' : 'Auto-refresh (5s)'}</span>
             </label>
-            <button type="button" class="pill-btn" data-tasks-refresh disabled={busy} onClick={() => void loadList()}>{busy ? '刷新中…' : '刷新'}</button>
+            <button type="button" class="pill-btn" data-tasks-refresh disabled={busy} onClick={() => void loadList()}>{busy ? (zh ? '刷新中…' : 'Refreshing…') : (zh ? '刷新' : 'Refresh')}</button>
             <button type="button" class="pill-btn primary" onClick={() => setQuickOpen(true)}>+ {zh ? '快速派发任务' : 'Quick Dispatch'}</button>
           </div>
         </div>
         <div class="agent-form-grid" style={{ marginTop: '8px' }}>
           <label class="field-group">
-            <span class="field-label">角色过滤 (Role)</span>
+            <span class="field-label">{zh ? '角色' : 'Role'}</span>
             <select class="field-select" data-field="task-filter-role" value={roleFilter} onChange={(e) => setRoleFilter((e.currentTarget as HTMLSelectElement).value)}>
-              <option value="">全部角色 (All Roles)</option>
+              <option value="">{zh ? '全部角色' : 'All roles'}</option>
               {roleGroups.map((g) => (
                 <optgroup key={g.id} label={`${g.id} — ${g.title || ''}`}>
                   {(g.roles ?? []).map((r) => <option key={r.id} value={r.name}>{r.id}</option>)}
@@ -102,36 +103,36 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
             </select>
           </label>
           <label class="field-group">
-            <span class="field-label">状态过滤 (Status)</span>
+            <span class="field-label">{zh ? '状态' : 'Status'}</span>
             <select class="field-select" data-field="task-filter-status" value={statusFilter} onChange={(e) => setStatusFilter((e.currentTarget as HTMLSelectElement).value)}>
-              {TASK_STATUS_FILTER_OPTIONS.map((s) => <option key={s || 'all'} value={s}>{s || '全部状态 (All Status)'}</option>)}
+              {TASK_STATUS_FILTER_OPTIONS.map((s) => <option key={s || 'all'} value={s}>{s ? statusLabel(s, zh) : (zh ? '全部状态' : 'All statuses')}</option>)}
             </select>
           </label>
           <label class="field-group">
-            <span class="field-label">节点过滤 (Node)</span>
-            <input class="field-input mono" value={nodeFilter} placeholder="节点 ID 包含…" onInput={(e) => setNodeFilter((e.currentTarget as HTMLInputElement).value)} />
+            <span class="field-label">{zh ? '节点' : 'Node'}</span>
+            <input class="field-input" value={nodeFilter} placeholder={zh ? '按节点 ID 筛选' : 'Filter by node ID'} onInput={(e) => setNodeFilter((e.currentTarget as HTMLInputElement).value)} />
           </label>
           <label class="field-group">
-            <span class="field-label">搜索 (Run ID / 摘要)</span>
-            <input type="search" class="field-input" value={query} placeholder="输入关键词过滤" onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)} />
+            <span class="field-label">{zh ? '关键词' : 'Search'}</span>
+            <input type="search" class="field-input" value={query} placeholder={zh ? '搜索任务 ID 或摘要' : 'Search task ID or summary'} onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)} />
           </label>
           <label class="field-group">
-            <span class="field-label">时间窗 (created_at)</span>
+            <span class="field-label">{zh ? '创建时间' : 'Created'}</span>
             <select class="field-select" data-field="task-filter-window" value={timeWindow} onChange={(e) => setTimeWindow((e.currentTarget as HTMLSelectElement).value)}>
-              <option value="">全部时间窗</option>
-              <option value={String(3600000)}>最近 1 小时</option>
-              <option value={String(86400000)}>最近 24 小时</option>
-              <option value={String(604800000)}>最近 7 天</option>
+              <option value="">{zh ? '全部时间' : 'All time'}</option>
+              <option value={String(3600000)}>{zh ? '最近 1 小时' : 'Last 1 hour'}</option>
+              <option value={String(86400000)}>{zh ? '最近 24 小时' : 'Last 24 hours'}</option>
+              <option value={String(604800000)}>{zh ? '最近 7 天' : 'Last 7 days'}</option>
             </select>
           </label>
         </div>
-        <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>显示 {filtered.length} / {tasks.length} 个任务（拉取最近 limit=100）</div>
+        <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? `共筛选出 ${filtered.length} 个任务（最多加载最近 100 个）` : `${filtered.length} tasks matched (up to latest 100 loaded)`}</div>
       </div>
 
       <details class="inline-card">
-        <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>队列公平性 (Queue fairness — priority_then_role_round_robin)</summary>
+        <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>{zh ? '调度队列公平性' : 'Queue Fairness'}</summary>
         {roleQueues.length === 0 ? (
-          <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>当前调度器未报告按角色队列明细（活动模型槽位 {String(scheduler['activeModel'] ?? '—')} / {String(scheduler['effectiveModelLimit'] ?? '—')}）。</div>
+          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginTop: '8px' }}>{zh ? `当前调度器未报告按角色队列明细（活动模型槽位 ${String(scheduler['activeModel'] ?? '—')} / ${String(scheduler['effectiveModelLimit'] ?? '—')}）。` : `Scheduler has not reported per-role queue detail (active model slots ${String(scheduler['activeModel'] ?? '—')} / ${String(scheduler['effectiveModelLimit'] ?? '—')}).`}</div>
         ) : (
           <div class="field-stack" style={{ marginTop: '8px', gap: '4px' }}>
             {roleQueues.map((q, i) => (
@@ -144,9 +145,9 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
       </details>
 
       <details class="inline-card">
-        <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>Worker 扩缩容建议 (Scaling recommendations)</summary>
+        <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>{zh ? '执行器扩缩容建议' : 'Worker Scaling Recommendations'}</summary>
         <div style={{ marginTop: '6px' }}>
-          <button type="button" class="pill-btn" disabled={scalingBusy} onClick={() => void loadScaling()}>{scalingBusy ? '分析中…' : '加载扩缩容建议'}</button>
+          <button type="button" class="pill-btn" disabled={scalingBusy} onClick={() => void loadScaling()}>{scalingBusy ? (zh ? '分析中…' : 'Analyzing…') : (zh ? '加载扩缩容建议' : 'Load Scaling Advice')}</button>
         </div>
         {scaling && (
           <div class="field-stack" style={{ marginTop: '8px', gap: '6px' }}>
@@ -168,19 +169,19 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
       {error && <div class="status-chip err">{error}</div>}
 
       <div class="inline-card" style={{ padding: 0, overflow: 'hidden' }} data-tasks-table>
-        <div>
-          <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12px' }}>
-            <colgroup><col style={{ width: '14%' }} /><col style={{ width: '10%' }} /><col style={{ width: '9%' }} /><col style={{ width: '11%' }} /><col style={{ width: '8%' }} /><col style={{ width: '8%' }} /><col /><col style={{ width: '76px' }} /></colgroup>
+        <div class="wb-scroll-x">
+          <table >
+            <colgroup><col style={{ width: '17%' }} /><col style={{ width: '15%' }} /><col style={{ width: '8%' }} /><col style={{ width: '10%' }} /><col style={{ width: '9%' }} /><col style={{ width: '8%' }} /><col /><col style={{ width: '72px' }} /></colgroup>
             <thead>
               <tr style={{ textAlign: 'left' }}>
-                {['Run ID', '角色 / 角色组', '状态', '审批 / 履约', '节点', '耗时', '摘要', ''].map((h) => (
+                {(zh ? ['任务 ID', '角色', '状态', '审批 / 履约', '节点', '耗时', '摘要', '操作'] : ['Run ID', 'Role', 'Status', 'Approval', 'Node', 'Duration', 'Summary', 'Actions']).map((h) => (
                   <th key={h} style={{ position: 'sticky', top: 0, background: 'var(--bg-surface-2)', padding: '9px 10px', borderBottom: '1px solid var(--border-default)', whiteSpace: 'nowrap', zIndex: 1 }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {paged.rows.length === 0 && (
-                <tr><td colSpan={8} style={{ padding: '18px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? '加载中…' : '当前筛选条件下没有匹配的任务'}</td></tr>
+                <tr><td colSpan={8} style={{ padding: '18px', textAlign: 'center', color: 'var(--text-muted)' }}>{busy ? (zh ? '加载中…' : 'Loading…') : (zh ? '当前筛选条件下没有匹配的任务' : 'No matching tasks for current filters')}</td></tr>
               )}
               {paged.rows.map((t) => {
                 const dur = rec(t.metrics)['totalMs'];
@@ -198,20 +199,20 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
                     <td class="mono" style={{ padding: '8px 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '11px' }} title={t.run_id}>{t.run_id}</td>
                     <td class="mono" style={{ padding: '8px 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.role}>{t.role}</td>
                     <td style={{ padding: '8px 10px' }}>
-                      <span class={`status-chip ${t.status === 'succeeded' ? 'ok' : t.status === 'failed' || t.status === 'timed_out' ? 'err' : 'warn'}`}>{t.status}</span>
+                      <span class={`status-chip ${t.status === 'succeeded' ? 'ok' : t.status === 'failed' || t.status === 'timed_out' ? 'err' : 'warn'}`}>{statusLabel(t.status, zh)}</span>
                     </td>
-                    <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                    <td style={{ whiteSpace: 'nowrap' }}>
                       {t.approval_status && (
-                        <span class={`status-chip ${t.approval_status === 'approved' ? 'ok' : t.approval_status === 'rejected' ? 'err' : 'warn'}`}>{t.approval_status}</span>
+                        <span class={`status-chip ${t.approval_status === 'approved' ? 'ok' : t.approval_status === 'rejected' ? 'err' : 'warn'}`}>{statusLabel(t.approval_status, zh)}</span>
                       )}
                       {t.fulfillment && t.fulfillment !== 'complete' && <span class="status-chip warn" style={{ marginLeft: '4px' }}>{t.fulfillment}</span>}
                       {!t.approval_status && (!t.fulfillment || t.fulfillment === 'complete') && <span style={{ color: 'var(--text-muted)' }}>—</span>}
                     </td>
                     <td class="mono" style={{ padding: '8px 10px', fontSize: '11.5px', whiteSpace: 'nowrap' }}>{t.node_id || 'local'}</td>
-                    <td class="mono" style={{ padding: '8px 10px', fontSize: '11.5px', whiteSpace: 'nowrap' }}>{typeof dur === 'number' ? `${dur}ms` : '—'}</td>
+                    <td class="mono" style={{ padding: '8px 10px', fontSize: '11.5px', whiteSpace: 'nowrap' }}>{typeof dur === 'number' ? (dur >= 1000 ? `${(dur / 1000).toFixed(1)} s` : `${dur} ms`) : '—'}</td>
                     <td style={{ padding: '8px 10px', maxWidth: '380px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={line}>{line}</td>
-                    <td style={{ padding: '8px 10px', textAlign: 'right' }}>
-                      <button type="button" class="pill-btn" onClick={(e) => { e.stopPropagation(); setSelectedRunId(t.run_id); }}>详情</button>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" class="pill-btn" onClick={(e) => { e.stopPropagation(); setSelectedRunId(t.run_id); }}>{zh ? '详情' : 'Details'}</button>
                     </td>
                   </tr>
                 );

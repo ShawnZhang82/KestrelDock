@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
+import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
+import { statusLabel } from '../../lib/labels';
 import {
   api,
   type IncidentSummary,
@@ -74,30 +76,23 @@ export function FleetWorkbench({
 
   return (
     <div class="workbench-frame" data-fleet-workbench>
-      <div class="inline-card-head" style={{ flexWrap: 'wrap', gap: '10px' }}>
-        <div>
-          <strong style={{ fontSize: '16px' }}>{zh ? '算力集群与托管运维中心' : 'Fleet Control Center'}</strong>
-          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-            {zh ? '节点与网关、升级与同步、告警与事件、指标与存储一体化控制面' : 'Nodes & Gateway, Upgrade & Sync, Incidents, Metrics & Storage'}
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <div class="mode-tabs" role="tablist">
-            {([
-              ['nodes', zh ? '节点与网关' : 'Nodes & Gateway'],
-              ['upgrade', zh ? '升级与同步' : 'Upgrade & Sync'],
-              ['incidents', zh ? '告警与事件' : 'Incidents'],
-              ['storage', zh ? '指标与存储' : 'Metrics & Storage'],
-              ['ops_automation', zh ? '运维自动化' : 'Ops Automation'],
-            ] as const).map(([id, label]) => (
-              <button key={id} type="button" role="tab" aria-selected={subTab === id} class={`mode-tab ${subTab === id ? 'active' : ''}`} onClick={() => setSubTab(id)}>
-                {label}
-              </button>
-            ))}
-          </div>
-          <button type="button" class="pill-btn" onClick={onRefresh}>↻ {zh ? '刷新状态' : 'Refresh'}</button>
-        </div>
-      </div>
+      <WorkbenchHeader
+        title={zh ? '节点与运维' : 'Nodes & Operations'}
+        subtitle={zh ? '监控集群三层健康，管理节点接入、版本升级、事件告警与运维自动化' : 'Monitor cluster health, manage node registration, upgrades, incidents, and ops automation'}
+        actions={<button type="button" class="pill-btn" onClick={onRefresh}>↻ {zh ? '刷新状态' : 'Refresh'}</button>}
+      />
+      <WorkbenchTabs<FleetSubTab>
+        active={subTab}
+        onChange={setSubTab}
+        label={zh ? '运维功能分类' : 'Operations sections'}
+        tabs={[
+          { id: 'nodes', label: zh ? '节点与网关' : 'Nodes & Gateway' },
+          { id: 'upgrade', label: zh ? '升级与同步' : 'Upgrades & Sync' },
+          { id: 'incidents', label: zh ? '告警与事件' : 'Incidents', count: openIncidents.length > 0 ? openIncidents.length : undefined },
+          { id: 'storage', label: zh ? '指标与存储' : 'Metrics & Storage' },
+          { id: 'ops_automation', label: zh ? '运维自动化' : 'Ops Automation' },
+        ]}
+      />
 
       {subTab === 'nodes' && (
         <NodesGatewaySection
@@ -128,11 +123,11 @@ export function FleetWorkbench({
               <strong>⚠ {zh ? `活跃告警 (${openIncidents.length})` : `Open Incidents (${openIncidents.length})`}</strong>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
                 {openIncidents.length === 0
-                  ? (zh ? '当前没有 status=open 的未处理告警' : 'No open incidents')
+                  ? (zh ? '当前没有未处理的告警事件' : 'No open incidents')
                   : openIncidents.slice(0, 4).map((inc) => `${inc.title || inc.category} (${inc.severity})`).join(' · ')}
               </div>
             </div>
-            <span class={`status-chip ${openIncidents.length ? 'warn' : 'ok'}`}>{openIncidents.length ? 'open' : 'clear'}</span>
+            <span class={`status-chip ${openIncidents.length ? 'warn' : 'ok'}`}>{statusLabel(openIncidents.length ? 'open' : 'clear', zh)}</span>
           </div></div>
           <IncidentsSection zh={zh} initialOpenIncidents={openIncidents} />
         </div>
@@ -157,8 +152,8 @@ export function FleetWorkbench({
               </div>
             </div>
             <div class="inline-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '6px' }}>
-              <strong style={{ fontSize: '13px' }}>📊 指标图表 (Metrics)</strong>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>下方依次展示指标时序折线与完整存储控制面区块。</div>
+              <strong style={{ fontSize: '13.5px' }}>📊 {zh ? '指标趋势与存储治理' : 'Metric Trends & Storage'}</strong>
+              <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? '查看关键指标时序折线、容量增长预测与数据清理计划。' : 'Inspect time-series metrics, storage growth forecasts, and cleanup plans.'}</div>
             </div>
           </div>
           <MetricsSection zh={zh} />

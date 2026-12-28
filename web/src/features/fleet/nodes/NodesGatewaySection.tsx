@@ -268,7 +268,7 @@ export function NodesGatewaySection({
 
       <div class="inline-card">
         <div class="inline-card-head">
-          <strong>远端算力节点注册 ({remoteNodes.length})</strong>
+          <strong>{zh ? '远端节点注册' : 'Remote Nodes'} ({remoteNodes.length})</strong>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
             <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void loadNodes(true)}>{zh ? '强制刷新 (?refresh=1)' : 'Refresh'}</button>
             <button type="button" class="pill-btn primary" data-add-node onClick={() => setEditing({ node: null, nonce: Date.now() })}>+ {zh ? '新增节点' : 'Add Node'}</button>
@@ -276,28 +276,28 @@ export function NodesGatewaySection({
         </div>
         <div class="inline-card" style={{ marginTop: '8px', padding: '8px 10px', fontSize: '12px' }}>
           <div>
-            <strong>本机节点 (Local)</strong>：<span class="mono">{str(localInfo['node_id'])}</span>
+            <strong>{zh ? '本机节点' : 'Local Node'}</strong>：<span class="mono">{str(localInfo['node_id'])}</span>
             {localInfo['profile'] ? ` · profile ${String(localInfo['profile'])}` : ''}
-            {localInfo['pressure_level'] ? ` · 压力 ${String(localInfo['pressure_level'])}` : ''}
+            {localInfo['pressure_level'] ? ` · ${zh ? '压力 ' : 'Load '}${String(localInfo['pressure_level'])}` : ''}
           </div>
         </div>
-        {configPath && <div class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>配置文件: {configPath}</div>}
+        {configPath && <div class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>{zh ? '配置文件：' : 'Config file: '}{configPath}</div>}
 
         <div class="field-stack" style={{ marginTop: '10px', gap: '8px' }}>
-          {remoteNodes.length === 0 && <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>尚未注册远端算力节点（本机独立运行）。</div>}
+          {remoteNodes.length === 0 && <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? '尚未注册远端节点（当前为本机独立运行）。' : 'No remote nodes registered.'}</div>}
           <PaginatedItems items={remoteNodes} renderItem={(n) => (
             <div key={n.id} class="entity-card" data-remote-node={n.id} style={{ gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                 <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                   <strong class="mono">{n.id}</strong>
-                  <span class={`status-chip ${n.online ? 'ok' : 'warn'}`}>{n.online ? `online ${n.latency_ms ?? '?'}ms` : 'offline'}</span>
-                  {n.enabled === false && <span class="status-chip warn">已停用</span>}
-                  {n.readonly_only && <span class="status-chip">RO 只读</span>}
+                  <span class={`status-chip ${n.online ? 'ok' : 'warn'}`}>{n.online ? (zh ? `在线 · ${n.latency_ms ?? '?'} ms` : `Online · ${n.latency_ms ?? '?'}ms`) : (zh ? '离线' : 'Offline')}</span>
+                  {n.enabled === false && <span class="status-chip warn">{zh ? '已停用' : 'Disabled'}</span>}
+                  {n.readonly_only && <span class="status-chip">{zh ? '只读' : 'Read-only'}</span>}
                   <span class="status-chip accent">{n.trust_zone || 'private_lan'}</span>
                 </div>
                 <label style={{ display: 'flex', gap: '4px', alignItems: 'center', fontSize: '11.5px' }}>
                   <input type="checkbox" checked={n.enabled !== false} disabled={busyKey !== null} onChange={() => void handleToggleNode(n)} />
-                  <span>enabled</span>
+                  <span>{zh ? '启用' : 'Enabled'}</span>
                 </label>
               </div>
               <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
@@ -308,10 +308,10 @@ export function NodesGatewaySection({
                 <div class={`status-chip ${nodeResults[n.id]!.ok ? 'ok' : 'err'}`} data-node-test-result={n.id}>{nodeResults[n.id]!.text}</div>
               )}
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void handleProbeNode(n)}>测试连接</button>
-                <button type="button" class="pill-btn" onClick={() => setEditing({ node: n, nonce: Date.now() })}>编辑</button>
-                <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void handleResetCircuit(n)}>复位熔断</button>
-                <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busyKey !== null} onClick={() => void handleDeleteNode(n)}>删除</button>
+                <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void handleProbeNode(n)}>{zh ? '测试连接' : 'Test'}</button>
+                <button type="button" class="pill-btn" onClick={() => setEditing({ node: n, nonce: Date.now() })}>{zh ? '编辑' : 'Edit'}</button>
+                <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void handleResetCircuit(n)}>{zh ? '复位熔断' : 'Reset Circuit'}</button>
+                <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busyKey !== null} onClick={() => void handleDeleteNode(n)}>{zh ? '删除' : 'Delete'}</button>
               </div>
             </div>
           )} />
@@ -320,7 +320,7 @@ export function NodesGatewaySection({
 
       <div class="inline-card" data-hub-context-switcher style={{ gap: '8px' }}>
         <div class="inline-card-head">
-          <strong>{zh ? 'Hub 节点上下文切换器 (Node Context)' : 'Hub Node Context Switcher'}</strong>
+          <strong>{zh ? 'Hub 节点上下文切换器' : 'Hub Node Context Switcher'}</strong>
           <select
             class="field-select"
             style={{ width: 'auto', minWidth: '180px' }}
@@ -328,7 +328,7 @@ export function NodesGatewaySection({
             value={currentSelectValue}
             onChange={(e) => onSelectHubContextNode?.((e.currentTarget as HTMLSelectElement).value)}
           >
-            <option value="all">全部节点上下文 (all)</option>
+            <option value="all">{zh ? '全部节点' : 'All nodes'}</option>
             {fcNodes.map((n) => (
               <option key={str(n['id'])} value={str(n['id'], '')}>{str(n['label'] ?? n['id'])} ({n['online'] ? 'online' : 'offline'})</option>
             ))}
@@ -336,7 +336,7 @@ export function NodesGatewaySection({
         </div>
         {fleetContext && (
           <div style={{ fontSize: '12px' }}>
-            当前上下文目标: <span class="mono">{str(fleetContext['selected_node_id'])}</span>
+            {zh ? '当前上下文：' : 'Context target:' } <span class="mono">{str(fleetContext['selected_node_id'])}</span>
             {Object.keys(fcSummary).length > 0 && (
               <span data-fleet-summary-counts style={{ marginLeft: '10px', color: 'var(--text-muted)' }}>
                 {(() => { const c = readFleetSummaryCounts(fcSummary); return `总数 ${c.total} · 在线 ${c.online} · 离线 ${c.offline} · 熔断 ${c.openCircuits}`; })()}

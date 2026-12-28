@@ -82,7 +82,7 @@ const DICT = {
     wbChat: 'Conversation',
     wbWorkflows: 'Workflows',
     wbAgents: 'Agents & Teams',
-    wbFleet: 'Fleet Ops',
+    wbFleet: 'Nodes & Ops',
     wbSettings: 'Models & Settings',
     wbWork: 'Work & Tasks',
     fleetReady: 'Fleet Ready',

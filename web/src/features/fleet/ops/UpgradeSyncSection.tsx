@@ -161,42 +161,42 @@ export function UpgradeSyncSection({
 
         {releaseInfo?.release_notes && (
           <details style={{ marginTop: '6px' }}>
-            <summary style={{ cursor: 'pointer', fontSize: '12px' }}>Release Notes</summary>
+            <summary style={{ cursor: 'pointer', fontSize: '12px' }}>{zh ? '版本说明' : 'Release Notes'}</summary>
             <pre class="mono" style={{ whiteSpace: 'pre-wrap', fontSize: '11.5px', maxHeight: '180px', overflowY: 'auto' }}>{releaseInfo.release_notes}</pre>
           </details>
         )}
 
         <div class="agent-form-grid" style={{ marginTop: '10px' }}>
           <label class="field-group">
-            <span class="field-label">升级范围 (scope)</span>
+            <span class="field-label">{zh ? '升级范围' : 'Scope'}</span>
             <select class="field-select" data-field="up-scope" value={scope} onChange={(e) => setScope((e.currentTarget as HTMLSelectElement).value as 'nodes' | 'hub' | 'all')}>
-              <option value="nodes">nodes — 仅远端在线节点</option>
-              <option value="hub">hub — 仅 Hub 本机</option>
-              <option value="all">all — Hub + 远端节点</option>
+              <option value="nodes">{zh ? '仅远端托管节点' : 'Managed remote nodes only'}</option>
+              <option value="hub">{zh ? '仅 Hub 控制节点' : 'Hub control node only'}</option>
+              <option value="all">{zh ? 'Hub 与全部托管节点' : 'Hub and all managed nodes'}</option>
             </select>
           </label>
           <label class="field-group">
-            <span class="field-label">目标版本 tag（留空自动最新）</span>
-            <input class="field-input mono" data-field="up-target-tag" value={targetTag} onInput={(e) => setTargetTag((e.currentTarget as HTMLInputElement).value)} placeholder="v0.11.0" />
+            <span class="field-label">{zh ? '目标版本（留空自动最新）' : 'Target version (auto latest)'}</span>
+            <input class="field-input mono" data-field="up-target-tag" value={targetTag} onInput={(e) => setTargetTag((e.currentTarget as HTMLInputElement).value)} placeholder="vX.Y.Z" />
           </label>
         </div>
         <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '8px', fontSize: '12px' }}>
           <label style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
             <input type="checkbox" checked={force} onChange={(e) => setForce((e.currentTarget as HTMLInputElement).checked)} />
-            <span>force（强制重装）</span>
+            <span>{zh ? '强制重装（同版本也重装）' : 'Force reinstall (same version)'}</span>
           </label>
           <label style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
             <input type="checkbox" checked={restartHub} onChange={(e) => setRestartHub((e.currentTarget as HTMLInputElement).checked)} />
-            <span>restart_hub_services</span>
+            <span>{zh ? '升级完成后重启 Hub 服务' : 'Restart Hub services after upgrade'}</span>
           </label>
           <label style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
             <input type="checkbox" checked={continueOnFail} onChange={(e) => setContinueOnFail((e.currentTarget as HTMLInputElement).checked)} />
-            <span>单节点失败继续 (continue_on_node_failure)</span>
+            <span>{zh ? '单节点失败时继续升级其余节点' : 'Continue other nodes on failure'}</span>
           </label>
         </div>
         {remoteNodeOpts.length > 0 && (
           <div style={{ marginTop: '8px', fontSize: '11.5px' }}>
-            <span style={{ color: 'var(--text-muted)' }}>指定目标节点（不勾选则按 scope 自动选）：</span>
+            <span style={{ color: 'var(--text-muted)' }}>{zh ? '指定目标节点（不选择时按上方升级范围自动匹配）：' : 'Target nodes (defaults to scope selection):'}</span>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '4px' }}>
               {remoteNodeOpts.map((n) => (
                 <label key={n.id} style={{ display: 'flex', gap: '4px', alignItems: 'center', border: '1px solid var(--border-subtle)', borderRadius: '6px', padding: '3px 7px' }}>
@@ -214,7 +214,7 @@ export function UpgradeSyncSection({
 
         <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '12px', flexWrap: 'wrap' }}>
           <button type="button" class="pill-btn" data-dry-run-upgrade disabled={busyKey !== null || upgradeJob?.state === 'running'} onClick={() => void submitUpgrade(true)}>
-            {busyKey === 'dry-run' ? '生成演练计划中…' : '演练计划 (Dry-Run)'}
+            {busyKey === 'dry-run' ? (zh ? '正在生成预览…' : 'Planning…') : (zh ? '预览升级计划' : 'Preview Plan')}
           </button>
           <button type="button" class="pill-btn primary" data-open-live-upgrade disabled={upgradeJob?.state === 'running'} onClick={() => { setUpgradeAck(false); setConfirmOpen(true); }}>
             {upgradeJob?.state === 'running' ? '有升级任务正在运行…' : '执行托管升级'}
@@ -224,8 +224,8 @@ export function UpgradeSyncSection({
         {dryPlan && (
           <div class="inline-card" style={{ marginTop: '10px' }} data-dry-run-result>
             <div style={{ fontSize: '12.5px' }}>
-              演练目标 tag: <span class="mono">{str(dryPlan['target_tag'])}</span> · 可升级 {String(dryPlan['eligible_node_count'] ?? 0)} · 跳过 {String(dryPlan['skipped_node_count'] ?? 0)}
-              {dryPlan['artifact_source'] ? ` · 包来源: ${String(dryPlan['artifact_source'])}` : ''}
+              目标版本： <span class="mono">{str(dryPlan['target_tag'])}</span> · 可升级 {String(dryPlan['eligible_node_count'] ?? 0)} · 跳过 {String(dryPlan['skipped_node_count'] ?? 0)}
+              {dryPlan['artifact_source'] ? ` · 包来源：${dryPlan['artifact_source'] === 'hub_cache' ? 'Hub 缓存' : 'GitHub 直连'}` : ''}
             </div>
             {planNodes.length > 0 && (
               <div style={{ overflowX: 'auto', marginTop: '8px' }}>
@@ -276,7 +276,7 @@ export function UpgradeSyncSection({
 
       <div class="grid-cards">
         <div class="inline-card" style={{ gap: '8px' }}>
-          <div class="inline-card-head"><strong>Fleet 健康校验</strong><button type="button" class="pill-btn" disabled={busyKey === 'fleet-verify'} onClick={() => void runFleetVerify()}>{busyKey === 'fleet-verify' ? '探测中…' : '运行 Fleet Verify'}</button></div>
+          <div class="inline-card-head"><strong>{zh ? '集群健康校验' : 'Fleet Health Verify'}</strong><button type="button" class="pill-btn" disabled={busyKey === 'fleet-verify'} onClick={() => void runFleetVerify()}>{busyKey === 'fleet-verify' ? '探测中…' : '运行健康校验'}</button></div>
           {verifyData && (
             <div style={{ fontSize: '12px' }}>
               <span class={`status-chip ${verifyData['ok'] ? 'ok' : 'warn'}`}>{verifyData['ok'] ? 'OK' : '需关注'}</span>
@@ -287,7 +287,7 @@ export function UpgradeSyncSection({
         </div>
 
         <div class="inline-card" style={{ gap: '8px' }}>
-          <div class="inline-card-head"><strong>Fleet 同步计划 (Dry-Run)</strong><button type="button" class="pill-btn" disabled={busyKey === 'sync-plan'} onClick={() => void runSyncPlan()}>{busyKey === 'sync-plan' ? '加载中…' : '加载同步计划'}</button></div>
+          <div class="inline-card-head"><strong>{zh ? '节点同步计划预览' : 'Sync Plan Preview'}</strong><button type="button" class="pill-btn" disabled={busyKey === 'sync-plan'} onClick={() => void runSyncPlan()}>{busyKey === 'sync-plan' ? '加载中…' : '加载同步计划'}</button></div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
             <input class="field-input mono" style={{ maxWidth: '130px' }} value={syncRef} onInput={(e) => setSyncRef((e.currentTarget as HTMLInputElement).value)} placeholder="HEAD" />
             <label style={{ fontSize: '11.5px', display: 'flex', gap: '4px', alignItems: 'center' }}>
@@ -305,7 +305,7 @@ export function UpgradeSyncSection({
       </div>
 
       <div class="inline-card" style={{ gap: '8px' }}>
-        <strong>能力快照 (Capability Snapshots)</strong>
+        <strong>{zh ? '节点能力快照' : 'Capability Snapshots'}</strong>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <input class="field-input mono" style={{ maxWidth: '200px' }} value={snapNodeId} onInput={(e) => setSnapNodeId((e.currentTarget as HTMLInputElement).value)} placeholder="可选 node_id（留空本机）" />
           <button type="button" class="pill-btn" onClick={() => void api.getCapabilitySnapshot(snapNodeId.trim() || undefined).then(setLocalSnap).catch((e) => notify('err', String(e)))}>查询本地/指定节点快照</button>

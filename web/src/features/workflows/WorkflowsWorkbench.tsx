@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
+import { statusLabel } from '../../lib/labels';
 import {
   api,
   type AgentSummary,
@@ -261,26 +263,21 @@ export function WorkflowsWorkbench({
 
   return (
     <div class="workbench-frame">
-      <div class="inline-card-head" style={{ flexWrap: 'wrap', gap: '10px' }}>
-        <div>
-          <strong style={{ fontSize: '16px' }}>{zh ? '工作流运行与编排' : 'Workflows — Studio & Runs'}</strong>
-          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-            {zh ? '完成工作流编辑、版本发布/回滚/删除、运行审批与导入导出' : 'Complete workflow editing, versioning, runs and bundles in v3'}
-          </div>
-        </div>
-        <div class="mode-tabs" role="tablist">
-          {([
-            ['catalog', zh ? '目录与编辑' : 'Catalog & Studio'],
-            ['runs', zh ? `运行与审批 (${runs.length})` : `Runs (${runs.length})`],
-            ['templates', zh ? '模板与导入导出' : 'Templates & Bundles'],
-            ['fleet', zh ? '集群与工具' : 'Fleet & Tools'],
-          ] as const).map(([id, lbl]) => (
-            <button key={id} type="button" role="tab" aria-selected={subTab === id} class={`mode-tab ${subTab === id ? 'active' : ''}`} onClick={() => setSubTab(id)}>
-              {lbl}
-            </button>
-          ))}
-        </div>
-      </div>
+      <WorkbenchHeader
+        title={zh ? '工作流' : 'Workflows'}
+        subtitle={zh ? '编排与发布版本化工作流，处理运行审批、导入导出与跨节点工具同步' : 'Author and publish versioned workflows, review runs, bundles, and fleet tool sync'}
+      />
+      <WorkbenchTabs
+        active={subTab}
+        onChange={setSubTab}
+        label={zh ? '工作流功能分类' : 'Workflow sections'}
+        tabs={[
+          { id: 'catalog', label: zh ? '目录与编排' : 'Catalog & Studio' },
+          { id: 'runs', label: zh ? '运行与审批' : 'Runs & Approvals', count: runs.length },
+          { id: 'templates', label: zh ? '模板与导入导出' : 'Templates & Bundles' },
+          { id: 'fleet', label: zh ? '集群与工具' : 'Fleet & Tools' },
+        ]}
+      />
 
       {notice && (
         <div class={`status-chip ${notice.tone}`} style={{ display: 'block', marginBottom: '8px', whiteSpace: 'pre-wrap' }}>
@@ -296,11 +293,11 @@ export function WorkflowsWorkbench({
       {subTab === 'catalog' && (
         <div class="field-stack" style={{ gap: '12px' }}>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <input class="field-input" style={{ flex: '1 1 200px' }} value={query} onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)} placeholder={zh ? '搜索 workflowId / 名称 / 描述…' : 'Search workflows…'} />
+            <input class="field-input" style={{ flex: '1 1 200px' }} value={query} onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)} placeholder={zh ? '搜索 ID、名称或描述…' : 'Search workflows…'} />
             <select class="compact-select" value={stateFilter} onChange={(e) => setStateFilter((e.currentTarget as HTMLSelectElement).value)}>
               <option value="all">{zh ? '全部' : 'All'}</option>
               <option value="published">{zh ? '有已发布版本' : 'Published'}</option>
-              <option value="draft">{zh ? '仅草稿/未发布 active' : 'Draft only'}</option>
+              <option value="draft">{zh ? '仅草稿 / 未发布' : 'Draft only'}</option>
             </select>
             <button type="button" class="pill-btn primary" onClick={() => setNewOpen((o) => !o)}>＋ {zh ? '新建工作流' : 'New Workflow'}</button>
           </div>
@@ -310,17 +307,17 @@ export function WorkflowsWorkbench({
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <input class="field-input mono" value={newId} onInput={(e) => setNewId((e.currentTarget as HTMLInputElement).value)} placeholder="Workflow ID（如 custom.my_flow）" />
                 <input class="field-input" value={newName} onInput={(e) => setNewName((e.currentTarget as HTMLInputElement).value)} placeholder={zh ? '显示名称（可选）' : 'Display name (optional)'} />
-                <button type="button" class="pill-btn primary" disabled={!newId.trim()} onClick={() => void handleCreateNew()}>{zh ? '在 Studio 中编排' : 'Open in Studio'}</button>
+                <button type="button" class="pill-btn primary" disabled={!newId.trim()} onClick={() => void handleCreateNew()}>{zh ? '创建并编排' : 'Create & Edit'}</button>
               </div>
             </div>
           )}
 
           <div class="inline-card" data-wf-tabs-card style={{ padding: '10px 12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-              <div class="field-label">{zh ? `工作流选项卡（${filteredWfs.length}）` : `Workflow Tabs (${filteredWfs.length})`}</div>
-              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '点击选项卡切换工作流，在下方查看详情与版本' : 'Switch workflows with tabs below'}</div>
+              <div class="field-label">{zh ? `工作流列表（${filteredWfs.length}）` : `Workflows (${filteredWfs.length})`}</div>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '选择工作流查看版本详情，或在下方进入编排' : 'Select a workflow to inspect versions and edit'}</div>
             </div>
-            <div role="tablist" data-wf-tabs style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '8px', maxHeight: '240px', overflowY: 'auto' }}>
+            <div role="tablist" data-wf-tabs class="entity-tabs" style={{ maxHeight: '220px', overflowY: 'auto' }}>
               {filteredWfs.map((w) => {
                 const isSel = selectedWfId === w.workflowId;
                 return (
@@ -331,17 +328,12 @@ export function WorkflowsWorkbench({
                   aria-selected={isSel}
                   data-wf-tab={w.workflowId}
                   data-wf-row={w.workflowId}
-                  class={`mode-tab ${isSel ? 'active' : ''}`}
-                  style={{
-                    display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '3px', padding: '8px 12px',
-                    borderRadius: '10px', border: `1px solid ${isSel ? 'var(--accent)' : 'var(--border-default)'}`,
-                    background: isSel ? 'var(--bg-active)' : 'var(--bg-surface-2)', textAlign: 'left',
-                  }}
+                  class={`entity-tab${isSel ? ' active' : ''}`}
                   onClick={() => setSelectedWfId(w.workflowId)}
                 >
-                  <strong style={{ fontSize: '12.5px' }}>{w.name || w.workflowId}</strong>
-                  <span class="mono" style={{ fontSize: '10.5px', opacity: 0.8 }}>
-                    {w.workflowId} · {w.activeVersion ? `v${w.activeVersion}` : (zh ? '草稿' : 'draft')}
+                  <span class="entity-tab-title">{w.name || w.workflowId}</span>
+                  <span class="entity-tab-meta" title={`${w.workflowId}`}>
+                    {w.workflowId} · {w.activeVersion ? `v${w.activeVersion}` : statusLabel('draft', zh)}
                   </span>
                 </button>
                 );
@@ -358,7 +350,7 @@ export function WorkflowsWorkbench({
                       <div>
                         <strong>{selectedWf.name || selectedWf.workflowId}</strong>
                         <div class="mono" style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                          {selectedWf.workflowId} · activeVersion: {selectedWf.activeVersion ?? '—'}
+                          {selectedWf.workflowId} · {zh ? '当前发布版本' : 'Active version'}: {selectedWf.activeVersion ?? '—'}
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -371,7 +363,7 @@ export function WorkflowsWorkbench({
                             else void openNewDocInStudio(makeEmptyWorkflowDoc(selectedWf.workflowId), '1.0.0');
                           }}
                         >
-                          ✎ {zh ? '编辑工作流 / Studio' : 'Edit in Studio'}
+                          ✎ {zh ? '编辑工作流' : 'Edit Workflow'}
                         </button>
                         <button type="button" class="pill-btn" disabled={busy} onClick={() => void handleDeleteWorkflow()} style={{ color: 'var(--err)' }}>
                           {zh ? '删除工作流' : 'Delete Workflow'}
@@ -386,11 +378,11 @@ export function WorkflowsWorkbench({
                       <div style={{ display: 'flex', gap: '10px', fontSize: '12px', flexWrap: 'wrap' }}>
                         <label style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                           <input type="checkbox" checked={allowBreaking} onChange={(e) => setAllowBreaking((e.currentTarget as HTMLInputElement).checked)} />
-                          {zh ? '允许破坏性升级' : 'allow_breaking'}
+                          {zh ? '允许破坏性变更升级' : 'Allow breaking upgrade'}
                         </label>
                         <label style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                           <input type="checkbox" checked={sanitizeExport} onChange={(e) => setSanitizeExport((e.currentTarget as HTMLInputElement).checked)} />
-                          {zh ? '脱敏导出' : 'sanitize'}
+                          {zh ? '脱敏导出' : 'Sanitize on export'}
                         </label>
                       </div>
                     </div>
@@ -433,8 +425,8 @@ export function WorkflowsWorkbench({
                             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                               <div>
                                 <span class="mono" style={{ fontWeight: 700 }}>v{v.version}</span>
-                                <span class={`status-chip ${v.state === 'published' ? 'ok' : v.state === 'draft' ? 'accent' : ''}`} style={{ marginLeft: '6px' }}>{v.state}</span>
-                                {isActive && <span class="status-chip ok" style={{ marginLeft: '4px' }}>active</span>}
+                                <span class={`status-chip ${v.state === 'published' ? 'ok' : v.state === 'draft' ? 'accent' : ''}`} style={{ marginLeft: '6px' }}>{statusLabel(v.state, zh)}</span>
+                                {isActive && <span class="status-chip ok" style={{ marginLeft: '4px' }}>{statusLabel('active', zh)}</span>}
                               </div>
                             </div>
                             <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '6px' }}>
@@ -471,7 +463,7 @@ export function WorkflowsWorkbench({
                                   {zh ? '归档' : 'Archive'}
                                 </button>
                               )}
-                              <a class="pill-btn" href={bundleHref} download>{zh ? '导出Bundle' : 'Bundle'}</a>
+                              <a class="pill-btn" href={bundleHref} download>{zh ? '导出分享包' : 'Bundle'}</a>
                               <button
                                 type="button"
                                 class="pill-btn"

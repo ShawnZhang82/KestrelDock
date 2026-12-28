@@ -161,17 +161,17 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
     <div class="field-stack" data-projects-panel style={{ gap: '12px' }}>
       <div class="inline-card">
         <div class="inline-card-head">
-          <strong>项目管理 ({projects.length})</strong>
+          <strong>{zh ? '项目管理' : 'Projects'}（{projects.length})</strong>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
             <button type="button" class="pill-btn" data-toggle-archived onClick={() => setShowArchived(!showArchived)}>
               {showArchived ? '隐藏已归档' : '显示已归档'}
             </button>
             <button type="button" class="pill-btn" disabled={busy} onClick={() => void load()}>{busy ? '刷新中…' : '刷新'}</button>
-            <button type="button" class="pill-btn" data-open-attach-project onClick={() => openForm('attach')}>+ 关联目录 (Attach)</button>
-            <button type="button" class="pill-btn primary" data-open-create-project onClick={() => openForm('create')}>+ 新建项目</button>
+            <button type="button" class="pill-btn" data-open-attach-project onClick={() => openForm('attach')}>{zh ? '+ 关联目录' : '+ Attach Directory'}</button>
+            <button type="button" class="pill-btn primary" data-open-create-project onClick={() => openForm('create')}>{zh ? '+ 新建项目' : '+ New Project'}</button>
           </div>
         </div>
-        <input type="search" class="field-input" style={{ marginTop: '8px' }} value={search} placeholder="按标题 / ID / 路径过滤" onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)} />
+        <input type="search" class="field-input" style={{ marginTop: '8px' }} value={search} placeholder="按标题、ID 或路径过滤" onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)} />
         <div class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>
           {projectsDir ? `默认目录: ${projectsDir} · ` : ''}本机节点: {localNodeId || '—'}
           {allowedWorkspaces.length ? ` · 允许工作区根: ${allowedWorkspaces.join(', ')}` : ''}
@@ -182,10 +182,10 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
 
       <div class="inline-card" data-project-tabs-card style={{ padding: '10px 12px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-          <div class="field-label">项目选项卡（{visible.length}）</div>
-          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>点击选项卡切换项目，在下方查看与编辑详情</div>
+          <div class="field-label">{zh ? `选择项目（${visible.length}）` : `Projects (${visible.length})`}</div>
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '选择项目查看或编辑配置' : 'Select a project to view or edit'}</div>
         </div>
-        <div role="tablist" data-project-tabs style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '8px', maxHeight: '260px', overflowY: 'auto' }}>
+        <div role="tablist" data-project-tabs class="entity-tabs" style={{ maxHeight: '230px', overflowY: 'auto' }}>
           {visible.map((p) => {
             const isSel = selectedId === p.id;
             return (
@@ -196,25 +196,20 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
                 aria-selected={isSel}
                 data-project-tab={p.id}
                 data-project-card={p.id}
-                class={`mode-tab ${isSel ? 'active' : ''}`}
-                style={{
-                  display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px', padding: '8px 12px',
-                  borderRadius: '10px', border: `1px solid ${isSel ? 'var(--accent)' : 'var(--border-default)'}`,
-                  background: isSel ? 'var(--bg-active)' : 'var(--bg-surface-2)', textAlign: 'left',
-                }}
+                class={`entity-tab${isSel ? 'active' : ''}`}
                 onClick={() => void selectProject(p.id)}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                   <strong style={{ fontSize: '12.5px' }}>{p.title || p.id}</strong>
-                  <span class={`status-chip ${p.mode === 'managed' ? 'accent' : ''}`}>{p.mode || 'managed'}</span>
-                  {p.archived && <span class="status-chip warn">已归档</span>}
+                  <span class={`status-chip ${p.mode === 'managed' ? 'accent' : ''}`}>{p.mode === 'managed' ? (zh ? '托管' : 'Managed') : (zh ? '关联' : 'Attached')}</span>
+                  {p.archived && <span class="status-chip warn">{zh ? '已归档' : 'Archived'}</span>}
                 </div>
-                <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{p.id} · node: {p.node_id || localNodeId || 'local'}</span>
+                <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{p.id} · {p.node_id || localNodeId || 'local'}</span>
                 <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{p.root_path || p.path}</span>
               </button>
             );
           })}
-          {visible.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '6px 4px', gridColumn: '1 / -1' }}>暂无匹配项目</div>}
+          {visible.length === 0 && <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', gridColumn: '1 / -1' }}>{zh ? '暂无匹配项目' : 'No matching projects'}</div>}
         </div>
       </div>
 
@@ -222,7 +217,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
         <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setFormMode(null); }}>
           <div class="kdk-modal-card" data-project-form-modal style={{ maxWidth: '720px', width: '94vw', background: 'var(--bg-surface)' }}>
             <div class="inline-card-head">
-              <strong>{formMode === 'attach' ? '关联已有目录 (Attach)' : '新建项目 (Create)'}</strong>
+              <strong>{formMode === 'attach' ? (zh ? '关联已有目录' : 'Attach Directory') : (zh ? '新建项目' : 'New Project')}</strong>
               <button type="button" class="pill-btn" onClick={() => setFormMode(null)}>✕</button>
             </div>
             {formErr && <div class="status-chip err" style={{ display: 'block', marginTop: '8px' }}>{formErr}</div>}
@@ -233,7 +228,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
               </label>
               <div class="agent-form-grid">
                 <label class="field-group">
-                  <span class="field-label">Title 标题</span>
+                  <span class="field-label">{zh ? '标题' : 'Title'}</span>
                   <input class="field-input" data-field="proj-title" value={fTitle} onInput={(e) => setFTitle((e.currentTarget as HTMLInputElement).value)} placeholder="My Project" />
                 </label>
                 <label class="field-group">
@@ -251,7 +246,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
                 </label>
                 {formMode === 'create' && (
                   <label class="field-group">
-                    <span class="field-label">git_init 初始化 Git</span>
+                    <span class="field-label">{zh ? '初始化 Git 仓库' : 'Initialize Git repository'}</span>
                     <select class="field-select" value={fGitInit ? 'true' : 'false'} onChange={(e) => setFGitInit((e.currentTarget as HTMLSelectElement).value === 'true')}>
                       <option value="false">No</option>
                       <option value="true">Yes</option>
@@ -260,7 +255,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
                 )}
               </div>
               <label class="field-group">
-                <span class="field-label">Description 描述</span>
+                <span class="field-label">{zh ? '描述' : 'Description'}</span>
                 <textarea class="field-textarea" rows={3} value={fDesc} onInput={(e) => setFDesc((e.currentTarget as HTMLTextAreaElement).value)} />
               </label>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
@@ -278,24 +273,23 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
         <div class="inline-card" data-project-detail-panel data-project-detail-modal data-project-id={detail.id} style={{ padding: '14px 16px' }}>
             <div class="inline-card-head">
               <strong class="mono">项目详情 · {detail.title || detail.id}</strong>
-              <span class="status-chip accent">当前选项卡: {detail.id}</span>
+              <span class="status-chip accent">{detail.mode === 'managed' ? (zh ? '托管项目' : 'Managed') : (zh ? '关联项目' : 'Attached')}</span>
             </div>
-            {detailErr && <div class="status-chip err" style={{ display: 'block', marginTop: '8px' }}>{detailErr}</div>}
-            <div class="field-stack" style={{ marginTop: '10px' }}>
-              <div class="agent-form-grid" style={{ fontSize: '12px' }}>
-                <div>mode: <span class="mono">{detail.mode || '—'}</span></div>
-                <div>node_id: <span class="mono">{detail.node_id || 'local'}</span></div>
-                <div>目录状态: {detail.exists_locally === false ? '目录缺失 (missing)' : '存在/远端'}</div>
-                <div>created_at: <span class="mono">{detail.created_at || '—'}</span></div>
-                <div>last_active_at: <span class="mono">{detail.last_active_at || '—'}</span></div>
+            {detailErr && <div class="status-chip err" style={{ whiteSpace: 'normal' }}>{detailErr}</div>}
+            <div class="field-stack">
+              <div class="wb-meta-grid">
+                <div><span class="wb-meta-key">{zh ? '执行节点' : 'Node'}</span><span class="mono">{detail.node_id || 'local'}</span></div>
+                <div><span class="wb-meta-key">{zh ? '目录状态' : 'Directory'}</span>{detail.exists_locally === false ? (zh ? '目录缺失' : 'Missing') : (zh ? '可访问' : 'Accessible')}</div>
+                <div><span class="wb-meta-key">{zh ? '创建时间' : 'Created'}</span><span class="mono">{detail.created_at ? detail.created_at.replace('T', ' ').slice(0, 19) : '—'}</span></div>
+                <div><span class="wb-meta-key">{zh ? '最近使用' : 'Last active'}</span><span class="mono">{detail.last_active_at ? detail.last_active_at.replace('T', ' ').slice(0, 19) : '—'}</span></div>
               </div>
-              <div class="mono" style={{ fontSize: '12px' }}>root_path: {detail.root_path || detail.path}</div>
+              <div class="mono" style={{ fontSize: '12px', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>{zh ? '项目路径：' : 'Path: '}{detail.root_path || detail.path}</div>
               <label class="field-group">
-                <span class="field-label">Title</span>
+                <span class="field-label">{zh ? '标题' : 'Title'}</span>
                 <input class="field-input" data-field="proj-detail-title" value={dTitle} onInput={(e) => setDTitle((e.currentTarget as HTMLInputElement).value)} />
               </label>
               <label class="field-group">
-                <span class="field-label">Description</span>
+                <span class="field-label">{zh ? '描述' : 'Description'}</span>
                 <textarea class="field-textarea" rows={3} value={dDesc} onInput={(e) => setDDesc((e.currentTarget as HTMLTextAreaElement).value)} />
               </label>
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>

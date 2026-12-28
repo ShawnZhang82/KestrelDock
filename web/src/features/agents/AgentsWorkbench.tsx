@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import type {
   AgentSummary,
   McpServerSummary,
@@ -63,35 +64,23 @@ export function AgentsWorkbench({
 
   return (
     <div class="workbench-frame">
-      <div class="inline-card-head" style={{ flexWrap: 'wrap', gap: '10px' }}>
-        <div>
-          <strong style={{ fontSize: '16px' }}>{zh ? '智能体与团队' : 'Agents & Teams'}</strong>
-          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-            {zh ? '日常助手（通用 / 自定义）→ 调用子 Agent 层 → 底层 Role 蓝图；团队与定时沿用完整能力' : 'Daily Assistants → Subagents → Role Blueprints; Teams & Schedules'}
-          </div>
-        </div>
-        <div class="mode-tabs" role="tablist">
-          {([
-            ['assistants', zh ? `日常 Agent (${assistantCount})` : `Daily Agents (${assistantCount})`],
-            ['subagents', zh ? `子 Agent (${subagentCount})` : `Subagents (${subagentCount})`],
-            ['roles', zh ? `Role 蓝图 (${roleCount})` : `Role Blueprints (${roleCount})`],
-            ['teams', zh ? `团队 (${teams.length})` : `Teams (${teams.length})`],
-            ['schedules', zh ? `定时任务 (${schedules.length})` : `Schedules (${schedules.length})`],
-            ['ops', zh ? '运行与质量' : 'Ops & Quality'],
-          ] as const).map(([id, lbl]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={subTab === id}
-              class={`mode-tab ${subTab === id ? 'active' : ''}`}
-              onClick={() => setSubTab(id)}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
-      </div>
+      <WorkbenchHeader
+        title={zh ? '智能体与团队' : 'Agents & Teams'}
+        subtitle={zh ? '日常助手负责对话，子 Agent 与团队负责专项执行，Role 蓝图定义底层能力边界' : 'Daily assistants handle conversations; subagents and teams execute; role blueprints define boundaries'}
+      />
+      <WorkbenchTabs<AgentsSubTab>
+        active={subTab}
+        onChange={setSubTab}
+        label={zh ? '智能体分类' : 'Agent sections'}
+        tabs={[
+          { id: 'assistants', label: zh ? '日常助手' : 'Daily Assistants', count: assistantCount },
+          { id: 'subagents', label: zh ? '子智能体' : 'Subagents', count: subagentCount },
+          { id: 'roles', label: zh ? '角色蓝图' : 'Role Blueprints', count: roleCount },
+          { id: 'teams', label: zh ? '团队' : 'Teams', count: teams.length },
+          { id: 'schedules', label: zh ? '定时任务' : 'Schedules', count: schedules.length },
+          { id: 'ops', label: zh ? '运行与质量' : 'Runs & Quality' },
+        ]}
+      />
 
       {subTab === 'assistants' && (
         <AssistantsPanel

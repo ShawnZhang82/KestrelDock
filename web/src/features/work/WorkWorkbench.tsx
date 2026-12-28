@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks';
 import type { Lang } from '../../lib/i18n';
+import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import { ProjectsPanel } from './ProjectsPanel';
 import { SessionsPanel } from './SessionsPanel';
 import { TasksPanel } from './TasksPanel';
@@ -16,25 +17,20 @@ export function WorkWorkbench({ lang, externalNodeId = null, nodeContextNonce = 
 
   return (
     <div class="workbench-frame" data-work-workbench>
-      <div class="inline-card-head" style={{ flexWrap: 'wrap', gap: '10px' }}>
-        <div>
-          <strong style={{ fontSize: '16px' }}>{zh ? '任务与工作' : 'Work & Tasks'}</strong>
-          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-            {zh ? '任务监控与审批、会话时间线与文件清理、项目注册与派发' : 'Tasks monitor, sessions timeline and projects workspace'}
-          </div>
-        </div>
-        <div class="mode-tabs" role="tablist">
-          {([
-            ['tasks', zh ? '任务监控' : 'Tasks'],
-            ['sessions', zh ? '会话管理' : 'Sessions'],
-            ['projects', zh ? '项目' : 'Projects'],
-          ] as const).map(([id, label]) => (
-            <button key={id} type="button" role="tab" aria-selected={tab === id} class={`mode-tab ${tab === id ? 'active' : ''}`} onClick={() => setTab(id)}>
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <WorkbenchHeader
+        title={zh ? '任务与工作' : 'Work & Tasks'}
+        subtitle={zh ? '监控任务执行与审批，管理会话生命周期与项目工作区' : 'Monitor task execution and approvals, manage sessions and project workspaces'}
+      />
+      <WorkbenchTabs<WorkSubTab>
+        active={tab}
+        onChange={setTab}
+        label={zh ? '任务与工作分类' : 'Work & Tasks sections'}
+        tabs={[
+          { id: 'tasks', label: zh ? '任务监控' : 'Tasks' },
+          { id: 'sessions', label: zh ? '会话管理' : 'Sessions' },
+          { id: 'projects', label: zh ? '项目管理' : 'Projects' },
+        ]}
+      />
 
       {tab === 'tasks' && <TasksPanel zh={zh} />}
       {tab === 'sessions' && <SessionsPanel lang={lang} externalNodeId={externalNodeId} nodeContextNonce={nodeContextNonce} />}

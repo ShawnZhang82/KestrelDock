@@ -70,7 +70,7 @@ export function QuickDispatchModal({ zh, initialProjectId = '', initialRole, onC
     <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div class="kdk-modal-card" data-quick-dispatch-modal style={{ maxWidth: '680px', width: '94vw', background: 'var(--bg-surface)' }}>
         <div class="inline-card-head">
-          <strong>{zh ? '快速派发任务 (Quick Dispatch)' : 'Quick Dispatch'}</strong>
+          <strong>{zh ? '快速派发任务' : 'Quick Dispatch'}</strong>
           <button type="button" class="pill-btn" onClick={onClose}>✕</button>
         </div>
         {error && <div class="status-chip err" data-qd-error style={{ display: 'block', marginTop: '10px' }}>{error}</div>}

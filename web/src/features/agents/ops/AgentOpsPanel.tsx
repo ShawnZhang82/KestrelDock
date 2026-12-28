@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { WorkbenchTabs } from '../../../components/WorkbenchLayout';
 import type { RoleGroupSummary } from '../../../lib/api';
 import type { Lang } from '../../../lib/i18n';
 import { AgentCatalogSection } from './AgentCatalogSection';
@@ -46,18 +47,18 @@ export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeCon
 
   return (
     <div class="field-stack" data-agent-ops-panel style={{ gap: '14px' }}>
-      <div class="mode-tabs" role="tablist" style={{ alignSelf: 'flex-start', flexWrap: 'wrap' }}>
-        {([
-          ['runs', zh ? 'Agent 运行 (Runs)' : 'Agent Runs'],
-          ['catalog', zh ? '目录就绪度 (Catalog)' : 'Catalog'],
-          ['quality', zh ? '质量报告' : 'Quality Report'],
-          ['route', zh ? '路由模拟器' : 'Route Simulator'],
-        ] as const).map(([id, label]) => (
-          <button key={id} type="button" role="tab" aria-selected={subTab === id} class={`mode-tab ${subTab === id ? 'active' : ''}`} onClick={() => setSubTab(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <WorkbenchTabs<OpsSubTab>
+        small
+        active={subTab}
+        onChange={setSubTab}
+        label={zh ? '运行与质量子分类' : 'Ops quality sections'}
+        tabs={[
+          { id: 'runs', label: zh ? '运行记录' : 'Runs' },
+          { id: 'catalog', label: zh ? '目录就绪度' : 'Catalog' },
+          { id: 'quality', label: zh ? '质量报告' : 'Quality' },
+          { id: 'route', label: zh ? '路由模拟' : 'Route Simulation' },
+        ]}
+      />
 
       {subTab === 'runs' && (
         <AgentRunsSection

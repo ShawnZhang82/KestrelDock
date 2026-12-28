@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type BackendSummary, type McpServerSummary, type WorkerSummary } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
+import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import { ModelsSettingsPanel } from './models/ModelsSettingsPanel';
 import { WorkersSettingsPanel } from './workers/WorkersSettingsPanel';
 import { McpServersManager } from './mcp/McpServersManager';
@@ -46,34 +47,20 @@ export function SettingsWorkbench({
 
   return (
     <div class="workbench-frame">
-      <div class="inline-card-head">
-        <div>
-          <strong style={{ fontSize: '16px' }}>{zh ? '模型池、Worker 与 MCP 设置' : 'Settings — Models, Workers & MCP'}</strong>
-          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-            {zh ? '统一管理推理后端与 Key 池、外部 CLI/ACP Worker 与 MCP 服务' : 'Manage model pools, external CLI/ACP workers, and MCP servers'}
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <div class="mode-tabs" role="tablist">
-            {([
-              ['models', zh ? `模型池 (${backends.length})` : `Models (${backends.length})`],
-              ['workers', zh ? `外部 Worker (${workers.length})` : `Workers (${workers.length})`],
-              ['mcp', `MCP (${mcpServers.length})`],
-            ] as const).map(([id, lbl]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                class={`mode-tab ${tab === id ? 'active' : ''}`}
-                onClick={() => setTab(id)}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      <WorkbenchHeader
+        title={zh ? '模型与设置' : 'Models & Settings'}
+        subtitle={zh ? '配置模型后端与密钥池、外部执行器与 MCP 服务' : 'Configure model backends and key pools, external workers, and MCP services'}
+      />
+      <WorkbenchTabs<SettingsTab>
+        active={tab}
+        onChange={setTab}
+        label={zh ? '设置分类' : 'Settings sections'}
+        tabs={[
+          { id: 'models', label: zh ? '模型池' : 'Model Pools', count: backends.length },
+          { id: 'workers', label: zh ? '外部执行器' : 'External Workers', count: workers.length },
+          { id: 'mcp', label: zh ? 'MCP 服务' : 'MCP Servers', count: mcpServers.length },
+        ]}
+      />
 
       {notice && <div class={`status-chip ${notice.tone}`}>{notice.text}</div>}
 
@@ -90,7 +77,6 @@ export function SettingsWorkbench({
       )}
 
       {tab === 'mcp' && <McpServersManager lang={lang} onRefresh={onRefresh} />}
-
     </div>
   );
 }

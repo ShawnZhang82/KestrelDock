@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
+import { WorkbenchSection } from '../../components/WorkbenchLayout';
+import { dataPolicyLabel } from '../../lib/labels';
 import {
   api,
   type AgentConfigDetail,
@@ -53,8 +55,9 @@ export function AssistantsPanel({
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
 
   const assistants = partitionAgentsByExposure(agents).assistants;
-  const generalAssistant = assistants.find((a) => a.id === 'general-assistant');
-  const customAssistants = assistants.filter((a) => a.id !== 'general-assistant');
+  const isSystemAssistant = (a: AgentSummary) => a.id === 'general-assistant' || a.id === 'ops-assistant';
+  const systemAssistants = assistants.filter(isSystemAssistant);
+  const customAssistants = assistants.filter((a) => !isSystemAssistant(a));
 
   function openCreateFromTemplate(roleId?: string) {
     const tpl = findTemplate(roleGroups, roleId);
@@ -143,17 +146,20 @@ export function AssistantsPanel({
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
           <strong>{chatAgentLabel(a)}</strong>
           <div style={{ display: 'flex', gap: '4px' }}>
-            {a.id === 'general-assistant' && <span class="status-chip accent">系统通用助手</span>}
-            {a.id === 'ops-assistant' && <span class="status-chip accent">系统运维助手</span>}
-            {a.effective_enabled === false && <span class="status-chip">已停用</span>}
-            {a.has_local_override && <span class="status-chip ok">已定制</span>}
+            {a.id === 'general-assistant' && <span class="status-chip accent">{zh ? '系统通用助手' : 'System Assistant'}</span>}
+            {a.id === 'ops-assistant' && <span class="status-chip accent">{zh ? '系统运维助手' : 'Ops Assistant'}</span>}
+            {a.effective_enabled === false && <span class="status-chip">{zh ? '已停用' : 'Disabled'}</span>}
+            {a.has_local_override && <span class="status-chip ok">{zh ? '已定制' : 'Customized'}</span>}
           </div>
         </div>
         <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{a.id}</div>
-        <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-          {a.has_custom_soul ? (zh ? '自定义 Soul' : 'Custom Soul') : (zh ? '继承基线 Role SOUL' : 'Role SOUL')} · MCP {(a.mcp_tools ?? []).length} · Skills {(a.skills ?? []).length} · {a.data_policy ?? ''}
+        <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+          {a.has_custom_soul ? (zh ? '独立提示词' : 'Custom prompt') : (zh ? '角色默认提示词' : 'Role prompt')}
+          {' · MCP '}{(a.mcp_tools ?? []).length}
+          {' · '}{zh ? '技能' : 'Skills'} {(a.skills ?? []).length}
+          {' · '}{dataPolicyLabel(a.data_policy, zh)}
         </div>
-        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px', marginLeft: 'auto' }}>
           <button type="button" class="pill-btn primary" disabled={!policy.canChat} onClick={() => onChatWithAgent(a.id)}>
             {zh ? '去对话' : 'Chat'}
           </button>
@@ -180,7 +186,7 @@ export function AssistantsPanel({
       {notice && <div class={`status-chip ${notice.tone}`}>{notice.text}</div>}
       <div class="inline-card-head">
         <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-          {zh ? '日常助手可直接对话，拥有独立 Soul、Skill、MCP 与记忆，并可按需委派子 Agent。' : 'Assistants you can chat with directly; they can delegate subagents.'}
+          {zh ? '日常助手可直接对话，拥有独立提示词、技能、MCP 工具与专属记忆，并可按需委派子智能体。' : 'Assistants you can chat with directly; they can delegate subagents.'}
         </div>
         <button type="button" class="pill-btn primary" onClick={() => openCreateFromTemplate()}>
           ＋ {zh ? '新建日常助手' : 'New Daily Assistant'}
@@ -206,16 +212,16 @@ export function AssistantsPanel({
         />
       )}
 
-      {generalAssistant && (
-        <div>
-          <div class="field-label" style={{ marginBottom: '6px' }}>{zh ? '系统通用助手' : 'System General Assistant'}</div>
-          <div class="grid-cards">{renderCard(generalAssistant)}</div>
-        </div>
-      )}
-      <div>
-        <div class="field-label" style={{ marginBottom: '6px' }}>{zh ? `我的自定义助手（${customAssistants.length}）` : `My Custom Assistants (${customAssistants.length})`}</div>
-        <div class="grid-cards"><PaginatedItems items={customAssistants} renderItem={renderCard} /></div>
-      </div>
+      <WorkbenchSection title={zh ? '系统助手' : 'System Assistants'} subtitle={zh ? '内置日常助手：通用助手处理日常事务，运维管家专注 KDK 网络运维' : 'Built-in daily assistants: general assistant for everyday work, ops assistant for KDK operations'}>
+        <div class="wb-card-grid">{systemAssistants.map(renderCard)}</div>
+      </WorkbenchSection>
+      <WorkbenchSection
+        title={zh ? '自定义助手' : 'Custom Assistants'}
+        subtitle={zh ? '按需配置的专属对话助手（可拥有独立提示词、技能与工具）' : 'Personalized assistants with custom prompts, skills, and tools'}
+        actions={<span class="wb-tab-count">{customAssistants.length}</span>}
+      >
+        {customAssistants.length === 0 ? <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? '暂无自定义助手，点击右上角「新建日常助手」创建。' : 'No custom assistants yet. Click New Daily Assistant above to create one.'}</div> : <div class="wb-card-grid"><PaginatedItems items={customAssistants} renderItem={renderCard} /></div>}
+      </WorkbenchSection>
     </div>
   );
 }

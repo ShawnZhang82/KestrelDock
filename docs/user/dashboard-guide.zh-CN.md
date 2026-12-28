@@ -78,7 +78,7 @@ kdk web --port 8787
 - **MCP**：MCP Server 完整管理（预设新建、`stdio`/`streamable_http` 参数、cwd/env/headers、`network_policy`、并发/超时/`idle_ttl` 边界）、启停、测试连接并刷新工具缓存、`cached_tools` 工具名与描述展开查看。预设栏内置三个联网搜索预设：**DuckDuckGo Web Search（免 Key）**（`uvx duckduckgo-mcp-server`，工具 `search`/`fetch_content`/`expand_link`，超时 120 秒便于首次拉包）、**Tavily** 与 **Brave Search**（后两者选预设后弹窗顶部会显示 API Key `env` 填写提示）。搜索类服务为 `allow_egress`，绑定到助手的 `custom` MCP 前确保其 `data_policy` 为 `cloud_allowed`；保存后先点「测试连接」发现工具再授权即可。
 
 ### 3.6 节点与运维（`节点与运维`）
-四个子标签：`节点与网关` | `升级与同步` | `告警与事件` | `指标与存储`。
+五个子标签：`节点与网关` | `升级与同步` | `告警与事件` | `指标与存储` | `运维自动化`（统一全宽下划线选项卡导航，含 Hub 连接与自治白名单配置）。
 
 - **节点与网关**：三层健康矩阵表格（Node / Tool / Worker 状态、硬件与模型槽位占用条、探活与复位熔断，分页默认 10 条）；远端算力节点注册列表（分页默认 10 条，支持 `?refresh=1` 强制刷新、新增/编辑节点、空 token 省略保留、启停、测试连接、复位熔断、删除）；Hub 节点上下文切换器；Gateway 结构化信息、`kdk serve` 无 Token 启动命令复制、完整/只读配对码生成、Token 轮换（强制确认勾选才启用，一次性显示新 Token）与 OAuth 客户端管理（分页默认 10 条，创建时一次性显示 `client_secret`，支持撤销）。
 - **升级与同步**：升级向导（范围 `nodes`/`hub`/`all`、`target_tag`、`force`、目标节点多选、`restart_hub_services`、`continue_on_node_failure`）、Dry-Run 演练计划结构化节点表（分页默认 10 条）、真实升级显式确认弹窗（必须勾选确认后才发 `confirm:true`，202 后轮询任务状态跨标签不中断）与节点结果分页列表；检查最新版本与 Release Notes；Fleet Verify、Sync Plan（`ref`/`include_dev`）、能力与快照 JSON，以及 Placement 能力匹配器（真实 Schema `requirement_set` 校验，候选结果分页展示）。

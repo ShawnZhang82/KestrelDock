@@ -95,7 +95,7 @@ export function AgentRouteSection({ zh, roleGroups }: AgentRouteSectionProps) {
       <div class="inline-card" data-route-simulator>
         <div class="inline-card-head">
           <div>
-            <strong>{zh ? '路由模拟器 (Route Simulator)' : 'Route Simulator'}</strong>
+            <strong>{zh ? '路由模拟器' : 'Route Simulator'}</strong>
             <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
               请求参数对齐后端 AgentRoutingRequirementsSchema：<span class="mono">task_class</span> 填角色组（如 coding）或角色 ID（如 coding/reviewer）。
             </div>

@@ -103,7 +103,7 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
 
             {detail.contract_summary && (
               <div class="inline-card">
-                <strong style={{ fontSize: '13px' }}>{zh ? '任务契约摘要 (Task Contract)' : 'Task Contract'}</strong>
+                <strong style={{ fontSize: '13px' }}>{zh ? '任务契约摘要' : 'Task Contract'}</strong>
                 {detail.contract_summary.objective && <div style={{ fontSize: '12.5px', marginTop: '4px' }}>{detail.contract_summary.objective}</div>}
                 {Array.isArray(detail.contract_summary.acceptance_criteria) && detail.contract_summary.acceptance_criteria.length > 0 && (
                   <ul style={{ margin: '6px 0 0 18px', padding: 0, fontSize: '12px' }}>
@@ -119,14 +119,14 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
 
             {detail.plan_summary && (
               <div class="inline-card">
-                <strong style={{ fontSize: '13px' }}>{zh ? '执行计划 (Plan Summary)' : 'Plan Summary'}</strong>
+                <strong style={{ fontSize: '13px' }}>{zh ? '执行计划' : 'Plan Summary'}</strong>
                 <JsonPre value={detail.plan_summary} />
               </div>
             )}
 
             {detail.checkpoint && (
               <div class="inline-card">
-                <strong style={{ fontSize: '13px' }}>{zh ? '检查点与预算用量 (Checkpoint)' : 'Checkpoint & Budgets'}</strong>
+                <strong style={{ fontSize: '13px' }}>{zh ? '检查点与预算用量' : 'Checkpoint & Budgets'}</strong>
                 <JsonPre value={detail.checkpoint} />
               </div>
             )}
@@ -165,14 +165,14 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
 
             {detail.verification_result && (
               <div class="inline-card">
-                <strong style={{ fontSize: '13px' }}>{zh ? '验证证据 (Verification Result)' : 'Verification Result'}</strong>
+                <strong style={{ fontSize: '13px' }}>{zh ? '验证证据' : 'Verification Result'}</strong>
                 <JsonPre value={detail.verification_result} />
               </div>
             )}
 
             {detail.recovery_plan && (
               <div class="inline-card">
-                <strong style={{ fontSize: '13px' }}>{zh ? '恢复计划 (Recovery Plan)' : 'Recovery Plan'}</strong>
+                <strong style={{ fontSize: '13px' }}>{zh ? '恢复计划' : 'Recovery Plan'}</strong>
                 <JsonPre value={detail.recovery_plan} />
               </div>
             )}

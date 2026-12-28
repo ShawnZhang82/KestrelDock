@@ -1684,3 +1684,382 @@ dialog.cmd-dialog::backdrop {
   border-color: var(--accent);
   background: var(--bg-hover);
 }
+
+/* ==========================================================================
+   Unified Workbench Layout & Console Design System (v0.14.x)
+   ========================================================================== */
+
+.workbench-frame {
+  max-inline-size: 1440px;
+  padding: 26px 30px 40px;
+  gap: 18px;
+}
+
+.wb-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-block-end: 4px;
+}
+
+.wb-head-text {
+  min-inline-size: 0;
+  flex: 1 1 320px;
+}
+
+.wb-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.wb-subtitle {
+  margin: 5px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.wb-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  overflow-x: auto;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border-subtle);
+  scrollbar-width: none;
+  padding: 0 2px;
+}
+
+.wb-tabs::-webkit-scrollbar { display: none; }
+
+.wb-tab {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 10px 14px 11px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  border-radius: 8px 8px 0 0;
+  transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
+  flex-shrink: 0;
+}
+
+.wb-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.wb-tab.active {
+  color: var(--accent);
+  font-weight: 650;
+  border-bottom-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+.wb-tab-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0 7px;
+  min-width: 20px;
+  height: 19px;
+  line-height: 17px;
+  text-align: center;
+  border-radius: 999px;
+  background: var(--bg-surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.wb-tab.active .wb-tab-count {
+  background: var(--bg-active);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.wb-tabs-sm .wb-tab {
+  font-size: 13px;
+  padding: 7px 12px 8px;
+}
+
+.wb-section {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wb-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wb-section-title {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.wb-section-subtitle {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 3px;
+}
+
+.wb-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 14px;
+}
+
+.entity-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: 10px;
+}
+
+.entity-tab {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+  text-align: left;
+  cursor: pointer;
+  min-inline-size: 0;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+
+.entity-tab:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.entity-tab.active {
+  border-color: var(--accent);
+  background: var(--bg-active);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.entity-tab-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.entity-tab.active .entity-tab-title { color: var(--accent); }
+
+.entity-tab-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+/* Refine shared primitive surfaces & controls */
+.workbench-frame .inline-card {
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+}
+
+.workbench-frame .inline-card .inline-card,
+.workbench-frame .wb-section .inline-card {
+  background: var(--bg-surface-2);
+  box-shadow: none;
+}
+
+.workbench-frame .inline-card[style*="padding: 0"] {
+  padding: 0 !important;
+  overflow-x: auto !important;
+}
+
+.workbench-frame .inline-card:has(table:not(.md-table)) {
+  overflow-x: auto;
+}
+
+.pill-btn {
+  font-size: 12.5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  font-weight: 550;
+}
+
+.pill-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
+
+.compact-select {
+  font-size: 12.5px;
+  border-radius: var(--radius-sm);
+  min-block-size: 32px;
+  padding: 4px 28px 4px 10px;
+}
+
+.status-chip {
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 2px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.field-label {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.field-input, .field-textarea, .field-select {
+  border-radius: var(--radius-sm);
+}
+
+.mode-tabs {
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+}
+
+.mode-tab {
+  font-size: 12.5px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-weight: 550;
+}
+
+/* Unified clean tables across workbenches & modals */
+.workbench-frame table:not(.md-table),
+.kdk-modal-card table:not(.md-table) {
+  table-layout: auto !important;
+  font-size: 12.5px !important;
+  border-collapse: collapse !important;
+  width: 100% !important;
+}
+
+.workbench-frame table:not(.md-table):has(colgroup),
+.kdk-modal-card table:not(.md-table):has(colgroup) {
+  table-layout: fixed !important;
+  min-width: 100% !important;
+}
+
+.wb-scroll-x {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.workbench-frame table:not(.md-table) thead th,
+.kdk-modal-card table:not(.md-table) thead th {
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: var(--text-secondary) !important;
+  background: var(--bg-surface-2) !important;
+  padding: 10px 10px !important;
+  border-bottom: 1px solid var(--border-default) !important;
+  white-space: nowrap !important;
+  text-align: left;
+}
+
+.workbench-frame table:not(.md-table) tbody td,
+.kdk-modal-card table:not(.md-table) tbody td {
+  padding: 10px 10px !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workbench-frame table:not(.md-table) tbody tr:last-child td,
+.kdk-modal-card table:not(.md-table) tbody tr:last-child td {
+  border-bottom: none !important;
+}
+
+.workbench-frame table:not(.md-table) td .status-chip + .status-chip {
+  margin-left: 6px;
+}
+
+@media (max-width: 900px) {
+  .workbench-frame { padding: 18px 16px 28px; }
+  .wb-tab { font-size: 13.5px; padding: 9px 11px 10px; }
+}
+
+.wb-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px 18px;
+  font-size: 12.5px;
+}
+.wb-meta-grid > div { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.wb-meta-key { color: var(--text-muted); font-size: 12px; }
+
+/* Prevent vertical flex shrink from squashing workbench sections/tabs in scroll container */
+.workbench-frame > * {
+  flex-shrink: 0;
+}
+.wb-tabs {
+  flex-shrink: 0;
+  align-items: flex-start;
+}
+.wb-tab {
+  min-height: 40px;
+}
+.wb-tabs-sm .wb-tab {
+  min-height: 34px;
+}
+
+.wb-key-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 2px 7px;
+}
+
+.workbench-frame table:not(.md-table):not(:has(colgroup)) tbody td {
+  white-space: nowrap !important;
+}
+.workbench-frame table:not(.md-table):not(:has(colgroup)) {
+  min-width: max-content !important;
+}

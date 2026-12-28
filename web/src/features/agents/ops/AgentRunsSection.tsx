@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { statusLabel } from '../../../lib/labels';
 import { api, type AgentRunSummaryItem } from '../../../lib/api';
 import { RUN_STATUS_OPTIONS, buildAgentRunsQuery, fmtMs, normalizeAgentRunSummary } from './ops-model';
 import { PaginationControls, usePagination } from '../../../components/PaginationBar';
@@ -71,7 +72,7 @@ export function AgentRunsSection({ zh, filter, onFilterChange, queryNonce, onOpe
     <div class="field-stack" data-agent-runs-section style={{ gap: '12px' }}>
       <div class="inline-card" data-runs-filter>
         <div class="inline-card-head">
-          <strong>{zh ? 'Agent 运行记录筛选' : 'Agent Runs Filter'}</strong>
+          <strong>{zh ? '筛选运行记录' : 'Filter Runs'}</strong>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>共 {total} 条</span>
             <button type="button" class="pill-btn primary" data-run-query disabled={busy} onClick={() => void runQuery()}>
@@ -81,30 +82,30 @@ export function AgentRunsSection({ zh, filter, onFilterChange, queryNonce, onOpe
         </div>
         <div class="agent-form-grid" style={{ marginTop: '8px' }}>
           <label class="field-group">
-            <span class="field-label">agent_id</span>
-            <input class="field-input mono" data-field="filter-agent-id" value={filter.agent_id} placeholder="可选，精确 Agent ID" onInput={(e) => onFilterChange({ ...filter, agent_id: (e.currentTarget as HTMLInputElement).value })} />
+            <span class="field-label">{zh ? '智能体 ID' : 'Agent ID'}</span>
+            <input class="field-input mono" data-field="filter-agent-id" value={filter.agent_id} placeholder={zh ? '可选，精确匹配 ID' : 'Exact agent ID (optional)'} onInput={(e) => onFilterChange({ ...filter, agent_id: (e.currentTarget as HTMLInputElement).value })} />
           </label>
           <label class="field-group">
-            <span class="field-label">agent_version</span>
-            <input class="field-input mono" value={filter.agent_version} placeholder="例如 1.0.0" onInput={(e) => onFilterChange({ ...filter, agent_version: (e.currentTarget as HTMLInputElement).value })} />
+            <span class="field-label">{zh ? '版本号' : 'Version'}</span>
+            <input class="field-input mono" value={filter.agent_version} placeholder={zh ? '例如 1.0.0' : 'e.g. 1.0.0'} onInput={(e) => onFilterChange({ ...filter, agent_version: (e.currentTarget as HTMLInputElement).value })} />
           </label>
           <label class="field-group">
-            <span class="field-label">status</span>
+            <span class="field-label">{zh ? '状态' : 'Status'}</span>
             <select class="field-select" value={filter.status} onChange={(e) => onFilterChange({ ...filter, status: (e.currentTarget as HTMLSelectElement).value })}>
-              <option value="">全部状态</option>
-              {RUN_STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+              <option value="">{zh ? '全部状态' : 'All statuses'}</option>
+              {RUN_STATUS_OPTIONS.map((s) => <option key={s} value={s}>{statusLabel(s, zh)}</option>)}
             </select>
           </label>
           <label class="field-group">
-            <span class="field-label">node_id</span>
-            <input class="field-input mono" value={filter.node_id} placeholder="例如 mac-m5" onInput={(e) => onFilterChange({ ...filter, node_id: (e.currentTarget as HTMLInputElement).value })} />
+            <span class="field-label">{zh ? '节点 ID' : 'Node ID'}</span>
+            <input class="field-input mono" value={filter.node_id} placeholder={zh ? '例如 mac-m5' : 'e.g. mac-m5'} onInput={(e) => onFilterChange({ ...filter, node_id: (e.currentTarget as HTMLInputElement).value })} />
           </label>
           <label class="field-group">
-            <span class="field-label">since（起始时间）</span>
+            <span class="field-label">{zh ? '起始时间' : 'Since'}</span>
             <input type="datetime-local" class="field-input mono" value={filter.since} onInput={(e) => onFilterChange({ ...filter, since: (e.currentTarget as HTMLInputElement).value })} />
           </label>
           <label class="field-group">
-            <span class="field-label">limit（1–200）</span>
+            <span class="field-label">{zh ? '返回条数（1–200）' : 'Limit (1–200)'}</span>
             <input type="number" min={1} max={200} class="field-input mono" value={filter.limit} onInput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; onFilterChange({ ...filter, limit: v === '' ? '' : Number(v) }); }} />
           </label>
         </div>
@@ -117,7 +118,7 @@ export function AgentRunsSection({ zh, filter, onFilterChange, queryNonce, onOpe
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
             <thead>
               <tr style={{ textAlign: 'left', background: 'var(--bg-surface-2)' }}>
-                {['Run ID', 'Agent@版本', 'Role', '状态', '节点', '开始时间', '耗时', '子/产', ''].map((h) => (
+                {(zh ? ['任务 ID', '智能体 / 版本', '角色', '状态', '节点', '开始时间', '耗时', '子任务 / 产物', '操作'] : ['Run ID', 'Agent / Version', 'Role', 'Status', 'Node', 'Started', 'Duration', 'Sub / Artifacts', 'Actions']).map((h) => (
                   <th key={h} style={{ padding: '8px 10px', borderBottom: '1px solid var(--border-subtle)', whiteSpace: 'nowrap' }}>{h}</th>
                 ))}
               </tr>
@@ -131,7 +132,7 @@ export function AgentRunsSection({ zh, filter, onFilterChange, queryNonce, onOpe
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)', whiteSpace: 'nowrap' }}>{r.runId}</td>
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)', whiteSpace: 'nowrap' }}>{r.agentId}{r.agentVersion !== '—' ? `@${r.agentVersion}` : ''}</td>
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}>{r.role}</td>
-                  <td style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}><span class={`status-chip ${statusTone(r.status)}`}>{r.status}</span></td>
+                  <td style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}><span class={`status-chip ${statusTone(r.status)}`}>{statusLabel(r.status, zh)}</span></td>
                   <td style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}>{r.nodeId}</td>
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)', fontSize: '11px', whiteSpace: 'nowrap' }}>{r.createdAt}</td>
                   <td style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}>{fmtMs(r.durationMs)}</td>

@@ -335,7 +335,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
 
       <div class="inline-card">
         <div class="inline-card-head">
-          <strong>⚔ {zh ? '多团队擂台赛 (Compete Arena)' : 'Multi-Team Compete Arena'}</strong>
+          <strong>⚔ {zh ? '多团队擂台赛' : 'Multi-Team Compete Arena'}</strong>
           <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
             {zh ? `已选 ${arenaSelectedTeams.length} 个团队（需 ≥ 2）` : `${arenaSelectedTeams.length} selected (min 2)`}
           </span>

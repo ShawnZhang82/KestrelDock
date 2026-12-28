@@ -234,7 +234,7 @@ export function OpsAutonomyPanel({ lang }: { lang: Lang }) {
         </div>
         <div class="field-stack" style={{ gap: '8px', marginTop: '8px' }}>
           <label style={{ fontSize: '12.5px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <span style={{ minWidth: '90px' }}>hub_url</span>
+            <span style={{ minWidth: '96px' }}>{lang === 'zh' ? 'Hub 地址' : 'Hub URL'}</span>
             <input
               class="field-input mono"
               style={{ flex: '1', minWidth: '220px' }}
@@ -244,7 +244,7 @@ export function OpsAutonomyPanel({ lang }: { lang: Lang }) {
             />
           </label>
           <label style={{ fontSize: '12.5px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <span style={{ minWidth: '90px' }}>hub_node_id</span>
+            <span style={{ minWidth: '96px' }}>{lang === 'zh' ? 'Hub 节点 ID' : 'Hub Node ID'}</span>
             <input
               class="field-input mono"
               style={{ flex: '1', minWidth: '220px' }}
@@ -254,7 +254,7 @@ export function OpsAutonomyPanel({ lang }: { lang: Lang }) {
             />
           </label>
           <label style={{ fontSize: '12.5px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <span style={{ minWidth: '90px' }}>token</span>
+            <span style={{ minWidth: '96px' }}>{lang === 'zh' ? '访问令牌' : 'Access Token'}</span>
             <input
               type="password"
               autoComplete="new-password"
@@ -327,8 +327,8 @@ export function OpsAutonomyPanel({ lang }: { lang: Lang }) {
                     />
                     <strong>{zh ? zhLabel : enLabel}</strong>
                   </label>
-                  <span class="status-chip mono">{key}</span>
-                  <span class={`status-chip ${action.auto ? 'accent' : ''}`}>{action.auto ? (zh ? '白名单自治' : 'auto') : (zh ? '人工审批' : 'approval')}</span>
+                  <span class="wb-key-code">{key}</span>
+                  <span class={`status-chip ${action.auto ? 'accent' : ''}`}>{action.auto ? (zh ? '自动白名单' : 'Auto') : (zh ? '需人工审批' : 'Approval')}</span>
                 </div>
                 <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', marginTop: '8px', fontSize: '12.5px' }}>
                   {key === 'hygiene_temp_cleanup' && (

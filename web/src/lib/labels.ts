@@ -1,0 +1,91 @@
+const STATUS_ZH: Record<string, string> = {
+  succeeded: '成功',
+  failed: '失败',
+  running: '运行中',
+  queued: '排队中',
+  cancelled: '已取消',
+  canceled: '已取消',
+  timed_out: '已超时',
+  timeout: '超时',
+  awaiting_approval: '待审批',
+  pending: '待执行',
+  preparing: '准备中',
+  validating: '校验中',
+  retry_wait: '等待重试',
+  published: '已发布',
+  draft: '草稿',
+  active: '当前版本',
+  archived: '已归档',
+  deprecated: '已弃用',
+  skipped: '已跳过',
+  blocked: '已拦截',
+  normal: '正常',
+  warning: '警告',
+  warn: '警告',
+  critical: '紧急',
+  open: '未处理',
+  closed: '已关闭',
+  clear: '正常',
+  attached: '已关联',
+  managed: '托管',
+  local: '本地',
+  override: '已覆盖',
+  complete: '已完成',
+  partial: '部分完成',
+  context_only: '仅上下文',
+  approved: '已批准',
+  rejected: '已驳回',
+  idle: '空闲',
+  proposed: '待确认',
+  ready: '就绪',
+  unavailable: '不可用',
+  degraded: '降级',
+};
+
+const STATUS_EN: Record<string, string> = {
+  succeeded: 'Done',
+  failed: 'Failed',
+  running: 'Running',
+  queued: 'Queued',
+  cancelled: 'Cancelled',
+  canceled: 'Cancelled',
+  timed_out: 'Timed out',
+  awaiting_approval: 'Review',
+  retry_wait: 'Retry wait',
+  validating: 'Validating',
+  preparing: 'Preparing',
+  published: 'Published',
+  active: 'Active',
+  skipped: 'Skipped',
+  blocked: 'Blocked',
+  normal: 'Normal',
+  open: 'Open',
+  attached: 'Attached',
+  managed: 'Managed',
+  local: 'Local',
+  override: 'Override',
+};
+
+export function statusLabel(value: string | undefined | null, zh: boolean): string {
+  if (!value) return '—';
+  if (zh) return STATUS_ZH[value] ?? value;
+  return STATUS_EN[value] ?? value;
+}
+
+export function dataPolicyLabel(value: string | undefined | null, zh: boolean): string {
+  if (!value) return '—';
+  if (zh) {
+    if (value === 'local_only') return '仅本地处理';
+    if (value === 'cloud_allowed') return '允许云端模型';
+  }
+  return value === 'local_only' ? 'Local only' : value === 'cloud_allowed' ? 'Cloud allowed' : value;
+}
+
+export function statusTone(value: string | undefined | null): 'ok' | 'warn' | 'err' | 'accent' | '' {
+  if (!value) return '';
+  if (value === 'succeeded' || value === 'published' || value === 'ok' || value === 'approved' || value === 'ready' || value === 'normal') return 'ok';
+  if (value === 'failed' || value === 'timed_out' || value === 'err' || value === 'rejected' || value === 'error' || value === 'critical') return 'err';
+  if (value === 'running' || value === 'active' || value === 'accent') return 'accent';
+  if (value === 'queued' || value === 'awaiting_approval' || value === 'warn' || value === 'warning' || value === 'partial') return 'warn';
+  return '';
+}
