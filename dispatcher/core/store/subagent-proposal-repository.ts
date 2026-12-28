@@ -40,6 +40,7 @@ export interface SubagentProposalRecord {
   createdAt: string;
   decidedAt: string | null;
   finishedAt: string | null;
+  ownerPid: number | null;
 }
 
 const VALID_STATUSES = new Set<SubagentProposalStatus>(['pending', 'running', 'completed', 'cancelled', 'failed']);
@@ -104,6 +105,7 @@ export class SubagentProposalRepository {
       createdAt: String(row['created_at'] ?? ''),
       decidedAt: typeof row['decided_at'] === 'string' ? row['decided_at'] : null,
       finishedAt: typeof row['finished_at'] === 'string' ? row['finished_at'] : null,
+      ownerPid: row['owner_pid'] !== null && row['owner_pid'] !== undefined ? Number(row['owner_pid']) : null,
     };
   }
 
@@ -191,6 +193,7 @@ export class SubagentProposalRepository {
   public claimForDecision(
     proposalId: string,
     decision: SubagentProposalDecision,
+    ownerPid: number | null = process.pid,
   ):
     | { ok: true; proposal: SubagentProposalRecord }
     | { ok: false; code: 'not_found' | 'already_decided' } {
@@ -200,10 +203,10 @@ export class SubagentProposalRepository {
     const res = this.db
       .prepare(
         `UPDATE subagent_proposals
-         SET status = ?, decision = ?, decided_at = ?, finished_at = ?
+         SET status = ?, decision = ?, decided_at = ?, finished_at = ?, owner_pid = ?
          WHERE proposal_id = ? AND status = 'pending'`,
       )
-      .run(status, decision, now, finishedAt, proposalId);
+      .run(status, decision, now, finishedAt, decision === 'cancel' ? null : ownerPid, proposalId);
     if (Number(res.changes ?? 0) === 1) {
       const proposal = this.get(proposalId);
       if (proposal) return { ok: true, proposal };

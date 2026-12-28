@@ -117,6 +117,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/subagent-policy-config.test.js',
   'unit/subagent-card-model.test.js',
   'unit/subagent-proposal-wait.test.js',
+  'integration/subagent-proposal-recovery.test.js',
+  'unit/fleet-local-label.test.js',
   'integration/chat-thread-manage.test.js',
   'unit/chat-thread-menu-model.test.js',
   'unit/rail-scroll-css.test.js',

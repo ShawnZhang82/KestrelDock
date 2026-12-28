@@ -25,7 +25,7 @@
     "scripts/windows"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && npm run build:web",
+    "build": "tsc -p tsconfig.json && npm run build:web && node -e \"require('node:fs').chmodSync('dist/dispatcher/cli/index.js', 0o755)\"",
     "build:web": "vite build",
     "dev:web": "vite",
     "typecheck": "tsc --noEmit -p tsconfig.json && npm run typecheck:web",

@@ -115,24 +115,38 @@ function taskReplyText(task: { summary: string | null; resultJson: string | null
   return task.resultJson ? task.resultJson.slice(0, 2000) : '';
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
 export class SubagentProposalService {
   private readonly deps: SubagentProposalServiceDeps;
   private readonly inflight = new Map<string, Promise<void>>();
 
   constructor(deps: SubagentProposalServiceDeps) {
     this.deps = deps;
-    this.recoverInterruptedProposals();
   }
 
-  private recoverInterruptedProposals(): void {
+  public recoverInterruptedProposals(options: { isOwnerAlive?: (pid: number) => boolean } = {}): number {
+    const isOwnerAlive = options.isOwnerAlive ?? isPidAlive;
     const running = this.deps.stateStore.listSubagentProposals({ status: 'running', limit: 200 });
+    let recovered = 0;
     for (const p of running) {
+      if (p.ownerPid !== null && isOwnerAlive(p.ownerPid)) continue;
       this.deps.stateStore.finishSubagentProposal(
         p.proposalId,
         'failed',
         'Subagent proposal execution was interrupted by a dispatcher restart; please review and submit a new request.',
       );
+      recovered += 1;
     }
+    return recovered;
   }
 
   private enrich(proposal: SubagentProposalRecord): SubagentProposalView {

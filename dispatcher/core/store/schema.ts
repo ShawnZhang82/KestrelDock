@@ -743,7 +743,8 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         error TEXT,
         created_at TEXT NOT NULL,
         decided_at TEXT,
-        finished_at TEXT
+        finished_at TEXT,
+        owner_pid INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_subagent_proposals_thread
         ON subagent_proposals(thread_id, created_at DESC);
@@ -772,4 +773,9 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
       db.exec('ALTER TABLE agent_chat_thread_meta ADD COLUMN deleted_at TEXT');
     }
     db.exec('CREATE INDEX IF NOT EXISTS idx_chat_thread_meta_session ON agent_chat_thread_meta(session_id)');
+
+    const subagentProposalCols = db.prepare('PRAGMA table_info(subagent_proposals)').all() as unknown as Array<{ name: string }>;
+    if (!subagentProposalCols.some((c) => c.name === 'owner_pid')) {
+      db.exec('ALTER TABLE subagent_proposals ADD COLUMN owner_pid INTEGER');
+    }
 }

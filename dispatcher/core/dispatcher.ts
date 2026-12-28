@@ -867,6 +867,7 @@ export class KestrelDockDispatcher {
       recoveredWorkflows =
         this.stateStore.recoverInterruptedAgentWorkflows()
         + this.stateStore.recoverInterruptedWorkflowRuns();
+      this.subagentProposals.recoverInterruptedProposals();
       this.claimDispatcherPidFile(pidFilePath);
       // P19 Track A: best-effort stale sandbox/worktree cleanup on startup (never blocks init)
       await this.runRuntimeHygiene({ dryRun: false }).catch(() => null);

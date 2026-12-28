@@ -48,6 +48,7 @@ function makeFakeStore() {
         createdAt: new Date().toISOString(),
         decidedAt: null,
         finishedAt: null,
+        ownerPid: null,
       };
       proposals.set(input.proposalId, rec);
       return rec;

@@ -816,8 +816,9 @@ export class StateStore {
   public claimSubagentProposalDecision(
     proposalId: string,
     decision: SubagentProposalDecision,
+    ownerPid?: number | null,
   ): ReturnType<SubagentProposalRepository['claimForDecision']> {
-    return this.subagentProposalRepo.claimForDecision(proposalId, decision);
+    return this.subagentProposalRepo.claimForDecision(proposalId, decision, ownerPid);
   }
   public appendItemsToPendingSubagentProposal(
     proposalId: string,

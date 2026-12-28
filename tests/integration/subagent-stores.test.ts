@@ -230,7 +230,7 @@ test('SubagentProposalService sweeps interrupted running proposals on startup to
     items: [],
     originalRequest: 'req',
   });
-  const claim = store.claimSubagentProposalDecision('sp_stuck_run', 'approve');
+  const claim = store.claimSubagentProposalDecision('sp_stuck_run', 'approve', null);
   assert.equal(claim.ok, true);
   assert.equal(store.getSubagentProposal('sp_stuck_run')?.status, 'running');
   assert.equal(store.listSubagentProposals({ status: 'running' }).length, 1);
@@ -252,6 +252,8 @@ test('SubagentProposalService sweeps interrupted running proposals on startup to
     roleRegistry: {} as never,
     dispatchTask: async () => ({ run_id: 'never', status: 'succeeded' }),
   });
+  assert.equal(freshService.getById('sp_stuck_run')?.status, 'running', 'construction alone must not sweep running proposals');
+  assert.equal(freshService.recoverInterruptedProposals(), 1);
   assert.equal(freshService.getById('sp_stuck_run')?.status, 'failed');
   assert.ok(freshService.getById('sp_stuck_run')?.error?.includes('restart'));
   assert.equal(freshService.getById('sp_still_pending')?.status, 'pending', 'pending proposals awaiting user decision must NOT be swept');

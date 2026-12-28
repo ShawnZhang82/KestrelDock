@@ -139,7 +139,7 @@ export function buildHubFleetContextView(input: {
   const checkedAt = new Date().toISOString();
   const localSummary: HubFleetNodeSummary = {
     id: input.localNodeId,
-    label: `${input.localNodeId} (Hub)`,
+    label: input.localNodeId,
     kind: 'local',
     online: true,
     edition: input.localEdition.edition,
@@ -338,7 +338,7 @@ export function buildFleetHealthVerification(input: {
   });
   const localSummary: HubFleetNodeSummary = {
     id: input.hubNodeId,
-    label: `${input.hubNodeId} (Hub)`,
+    label: input.hubNodeId,
     kind: 'local',
     online: true,
     edition: input.localEdition.edition,
