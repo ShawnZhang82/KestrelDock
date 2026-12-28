@@ -96,11 +96,13 @@ kdk web
 ```
 
 - 默认访问地址：`http://127.0.0.1:8787`
-- 核心功能视图：
-  - **Agent Studio** — 管理 7 个领域分组（18 个内置角色）、用户覆盖配置与多 Worker 绑定（`pi_worker`、`cli_worker` 及 Claude Code、Codex、Kimi、Hermes、Gemini CLI 等外部预设）。
-  - **Workflow Studio** — 管理 P15 版本化 DAG 工作流，一键导出脱敏 `.kdkwf` 工作流包，或通过 3 步安全审查向导导入并执行 `runtimeDependencies` 依赖预检。
-  - **Node Ops** — 星型 Hub 节点切换器、集群健康与熔断遥测、以及内置 GitHub Release 在线升级界面。
-  - **Session Hub 与模型后端** — 查看任务记录、工件与日志，并直接编辑 `~/.kestreldock/backends.yaml`（oMLX、vLLM、llama.cpp 或云端 OpenAI 兼容 API）。
+- 核心功能视图（6 个一级工作区）：
+  - **对话** — 与通用助手 `general-assistant` 日常对话（涉及 KDK 运维问题时通用助手会在同一会话自动请运维管家 `ops-assistant` 接手回复，也可直接选择运维管家）。
+  - **智能体与团队** — 分层管理日常助手层、子 Agent 层、Role 蓝图层（7 个领域分组、19 个内置角色）与团队、定时任务、版本治理。
+  - **模型与设置** — 模型池与 Key 池、外部 CLI/ACP Worker（Claude Code、Codex、Kimi、Hermes、Gemini CLI 等；`pi_worker` 非默认必装组件，按需安装后再启用）及 MCP 服务配置。
+  - **工作流** — 工作流选项卡与 Studio 编辑器管理版本化 DAG 工作流、审批运行，支持脱敏 `.kdkwf` Bundle 导入导出。
+  - **任务与工作** — 分页任务/会话表格（默认每页 10 条）、任务 Diff 审批与会话安全删除，项目选项卡。
+  - **节点与运维** — 星型 Hub 节点切换器、三层健康矩阵与熔断遥测、Hub 缓存/签名 URL 托管升级与同步。
 
 ## 步骤 4 — 运行远程 HTTP 网关与多节点联邦（可选）
 
@@ -135,7 +137,7 @@ kdk fleet verify
 # 1. 确认 kdk 可用，并检查本地调度器、硬件画像与 Worker 状态
 kdk status
 
-# 2. 查看内置领域角色分组（7 组 18 角色）与外部 CLI Worker 预设
+# 2. 查看内置领域角色分组（7 组 19 角色）与外部 CLI Worker 预设
 kdk roles
 kdk worker presets
 

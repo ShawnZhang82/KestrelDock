@@ -27,12 +27,14 @@
 
 | 领域 | 你能用它做什么 |
 | --- | --- |
-| **内置角色、共享技能与全栈 Agent 工作室** | 内置 7 大领域 18 个开箱角色（`coding`、`copywriting`、`data-analysis`、`general`、`office`、`ops`、`video`）与标准化共享技能库（`roles/_skills/`），支持在 `~/.kestreldock/roles/` 覆盖扩展。可定制持久化 Agent：独立 Soul 提示词、扩展技能、Agent 级 MCP 绑定与调用预算、分层持久化记忆（`episodic`/`semantic`/`procedural`）以及白名单工作流触发能力。 |
+| **内置角色、共享技能与全栈 Agent 工作室** | 内置 7 大领域 **19** 个开箱角色（`coding`、`copywriting`、`data-analysis`、`general`、`office`、`ops`、`video`）与标准化共享技能库（`roles/_skills/`），支持在 `~/.kestreldock/roles/` 覆盖扩展。可定制持久化 Agent：独立 Soul 提示词、扩展技能、Agent 级 MCP 绑定与调用预算、分层持久化记忆（`episodic`/`semantic`/`procedural`）以及白名单工作流触发能力。 |
 | **多 Agent 协作、竞争与常驻定时任务** | 原生支持多 Agent 编排（`sequential` / `parallel` / `debate` / `compete` 竞争择优模式）、跨节点共享 **Blackboard（黑板）** 与 Hub CAS 合并，以及基于 Cron / 间隔 / 单次的常驻 Agent 定时调度（`AgentScheduleService`）。 |
+| **通用助手 + 领域专属助手同会话协作** | 日常对话只面对通用助手 `general-assistant`（通用推理、联网搜索、文档工具与子代理委派）。涉及 KDK 节点状态、Hub 缓存、运维事件或 `ops.*` 工作流时，通用助手通过窄权限工具 `consult_ops_assistant` 在同一会话内调起运维管家 `ops-assistant`：运维管家使用自己的只读 `ops_*` 工具、`ops_assistant` 专属记忆与 5 个内置运维工作流独立处理，并在同一条对话流中以独立助手气泡亲自回复，**不新建会话、不污染通用助手权限边界**。该模式是后续新增领域专属助手（财务、内容等）的标准范式。 |
 | **多 Key 模型池与外部 CLI/ACP Worker** | 统一接入本地引擎（`oMLX`、`vLLM`、`llama.cpp`、`Ollama`）和云端 API（NVIDIA NIM、Groq、OpenAI 兼容接口），支持多 Key 轮换冷却、有序兜底回退链与省配额推理验真；同时可挂载外部 CLI/ACP 工具（Claude Code、Codex、Kimi、Hermes、Gemini CLI）。 |
 | **可视化工作流、三门禁审批与低配 VPS 弹性调度** | 在 Workflow Studio 编排多阶段版本化 DAG 工作流（支持原生 `team` 阶段、质量门禁、带上下文推送的人工审批与 `redo_stages` 返工）；内置硬件与波次感知调度、低配 VPS 并发节流、排队感知超时、`validating` 宽限与自动取消僵尸任务，支持脱敏 `.kdkwf` 分享包与工具同步（`sync-tools` / `pull-tool`）。 |
-| **Web Dashboard 控制平面** | 构建期由 Vite + Preact + TypeScript 编译的静态双语看板（`dist/web/`，由 `kdk web` 托管在 `http://127.0.0.1:8787`，节点运行零构建依赖），包含 **6 个一级工作区**：**对话**（多轮线程、内联工作流/Writer 审批、团队/Arena 卡片与产物抽屉）、**任务与工作**（任务/会话分页表格、两档安全删除、项目选项卡）、**工作流**（工作流选项卡、可视化 DAG Studio、运行审批、模板/Bundle、集群同步）、**智能体与团队**（日常助手、子 Agent、Role 蓝图、团队、定时任务、版本治理与运行质量）、**模型与设置**（模型池/Key 池、外部 Worker、MCP）与**节点与运维**（三层健康矩阵、节点 CRUD、Gateway/OAuth、升级、告警、指标与存储）。旧版 v2 已退役（`/legacy` 302 跳转 `/`）。 |
-| **多节点联邦与安全集群升级** | 通过 Tailscale/内网联邦 macOS、Linux、Windows 算力节点，支持并发批量扇出、签名工件流式下载、Hub 缓存内网分发升级以及崩溃时本地 Watchdog 自动回滚。 |
+| **会话与工作流归属、安全清理** | 每个对话线程 1:1 绑定专属 `cht_` 执行会话；在对话中发起的工作流（通用助手/运维管家工具调用或输入框工作流模式）全部归属当前对话与 `cht_` 会话，独立运行的工作流则先建专属 `wfs_` 会话再执行。删除会话会级联清理关联 `workflow_runs`、子任务与事件（文件移入可恢复隔离区），运行中/待审批的工作流触发 `session_has_blockers` 保护；对话支持「仅删聊天记录 / 清理产物保留审计 / 永久删除」三档模式（弹窗确认即可，无需输入完整标题）。 |
+| **Web Dashboard 控制平面** | 构建期由 Vite + Preact + TypeScript 编译的静态双语看板（`dist/web/`，由 `kdk web` 托管在 `http://127.0.0.1:8787`，节点运行零构建依赖），包含 **6 个一级工作区**：**对话**（Markdown 表格/代码高亮、实时工具与运维管家进度提示、自轮询工作流卡片与详情抽屉、内联审批、左侧 `⋯` 会话菜单）、**任务与工作**（任务/会话分页表格、两档会话安全删除、项目选项卡）、**工作流**（工作流选项卡、可视化 DAG Studio、运行审批、模板/Bundle、集群同步）、**智能体与团队**（日常助手层/子 Agent 层/Role 蓝图层分层管理）、**模型与设置**（模型池/Key 池、外部 Worker、MCP）与**节点与运维**（三层健康矩阵、节点 CRUD、Gateway/OAuth、升级、告警、指标与存储）。列表默认每页 10 条；旧版 v2 已退役（`/legacy` 302 跳转 `/`）。 |
+| **多节点联邦与安全集群升级** | 通过 Tailscale/内网联邦 macOS、Linux、Windows 算力节点，支持并发批量扇出、签名工件流式下载、**Hub Release 缓存 + 内网签名 URL** 分发（解决大陆节点无法访问 GitHub 的问题）以及崩溃时本地 Watchdog 自动回滚。Hub 托管升级先滚动目标节点、全部成功后再升级并重启 Hub，前置失败保护 Hub 不进入版本错配。 |
 | **跨平台沙箱与安全红线** | 原生支持 macOS Seatbelt、Linux 非特权 `bwrap` + 推理代理、Windows Job Object `windows_restricted` 与严格 fail-closed Docker。代码写入类任务（Writer）强制运行在隔离 Git worktree，审查批准后才合入；多租户 SQLite 与记忆隔离严格执行 fail-closed。 |
 
 ## 快速安装
@@ -75,15 +77,16 @@ kdk fleet verify    # 巡检全网联邦节点在线状态、版本与三层就�
 - [快速开始](./docs/user/getting-started.zh-CN.md) — 安装、首次启动与接入 MCP 客户端
 - [Web Dashboard 使用指南](./docs/user/dashboard-guide.zh-CN.md) — v3 六大工作区全览（对话、任务与工作、工作流、智能体与团队、模型与设置、节点与运维）
 - [模型后端与外部 Worker 指南](./docs/user/models-and-workers.zh-CN.md) — 多 Key 模型池、CLI/ACP 接入、推理模式与三层健康状态
-- [角色与工作流实战手册](./docs/user/roles-and-workflows.zh-CN.md) — 内置角色、共享技能、多 Agent 协作、Writer 审批流、DAG 编排与 `.kdkwf` 分享
+- [角色与工作流实战手册](./docs/user/roles-and-workflows.zh-CN.md) — 7 组 19 个内置角色、通用助手/运维管家协作、共享技能、多 Agent 协作、Writer 审批流、DAG 编排与 `.kdkwf` 分享
 - [多节点联邦部署](./docs/user/multi-node-federation.zh-CN.md) — Hub/节点拓扑、Tailscale 与 [Cloudflare/Tailscale 公网 Hub 指南](./docs/user/cloudflare-tailscale-hub.md)
 - [系统升级与发布管理](./docs/user/upgrade-management.zh-CN.md) — 升级前检查、金丝雀滚动、Hub 缓存内网升级与回滚恢复
 - [CLI 命令参考](./docs/user/cli-reference.zh-CN.md) · [配置说明](./docs/user/configuration.zh-CN.md) · [故障排查手册](./docs/user/troubleshooting.zh-CN.md)
 
 ### 研发设计与架构文档（[`docs/dev/`](./docs/dev/README.md)）
-- [研发模块设计总索引](./docs/dev/README.md) — 按模块快速定位设计原理、源码入口与 Bug 排查路径（覆盖全部 188 个源码模块，`v0.11.0`）
+- [研发模块设计总索引](./docs/dev/README.md) — 按模块快速定位设计原理、源码入口与 Bug 排查路径（对齐 `v0.14.0` 模块分布）
 - [系统架构设计](./docs/dev/architecture.md) — 分层架构、单代码库多版型、安全边界与任务生命周期
-- [本地开发与发布流程](./docs/dev/development.zh-CN.md) — 构建、测试矩阵、128 项安全门禁与发版规范
+- [Agent 运行时与协作设计](./docs/dev/agent-runtime-and-registry.md) — 领域专属助手协作范式、未来新增领域 Agent 标准接入规范与会话归属不变量
+- [本地开发与发布流程](./docs/dev/development.zh-CN.md) — 构建、测试矩阵、196 项安全回归测试套件门禁与发版规范
 - [提示词编写规范](./docs/dev/prompt-engineering-guidelines.md) — `SOUL.md` 与内置角色/Agent 提示词设计原则
 - [统一研发路线图](./docs/dev/roadmap.md) · [Bug 跟踪清单](./docs/dev/bug-tracker.md)
 - [外部 AI 宿主集成 Skill（`AGENT_SKILL.md`）](./docs/integrations/AGENT_SKILL.md) — 供主 Agent 挂载的调度规范

@@ -1,4 +1,4 @@
-# KestrelDock 系统总架构设计（v0.11.0）
+# KestrelDock 系统总架构设计（v0.14.0）
 
 > **定位**：面向 KestrelDock 研发与维护者的总览架构文档。需要按模块或错误码直接定位源码时，请配合查阅 [研发设计总索引与排障定位表](./README.md)。
 
@@ -21,28 +21,28 @@ KestrelDock 是一个面向多端、多节点、多模型后端的受控 AI 任�
 
 ## 2. 总体分层与代码目录边界（Core / Backends / Pro / Web）
 
-截至 `v0.11.0`，`dispatcher/` 下共 188 个 TypeScript 源码文件，按职责划分为 7 个一级目录（其中 `core/` 下进一步按子服务 `core/dispatcher/` 与 SQLite 仓储 `core/store/` 分层，`web/` 下按 `routes/` 与 `ui/views/` 模块化拆分）：
+截至 `v0.14.0`，`dispatcher/` 下共 **195** 个 TypeScript 源码文件，按职责划分为核心编排、模型后端、执行适配器、跨平台沙箱、Pro 引擎与 Web 控制台等边界（其中 `core/` 下进一步按子服务 `core/dispatcher/` 与 SQLite 仓储 `core/store/` 分层；旧版 TypeScript 内嵌视图已随 v2 退役删除，前端为独立 `web/src/` 下 Vite + Preact 静态工程，REST 路由模块在 `dispatcher/web/routes/`）：
 
 ```mermaid
 flowchart TD
-    Entry["入口层: CLI / MCP Server / Remote HTTPS+OAuth / Web Dashboard"] --> Core["核心编排层: dispatcher/core/ (112 files: 94 core + 7 services + 11 store repos) + runtime.ts"]
+    Entry["入口层: CLI / MCP Server / Remote HTTPS+OAuth / Web Dashboard"] --> Core["核心编排层: dispatcher/core/ (137 files: 115 core + 8 services + 14 store repos) + runtime.ts"]
     Core --> Backends["推理路由层: dispatcher/backends/ (6 files)"]
-    Core --> Adapters["执行器层: dispatcher/adapters/ (9 files)"]
+    Core --> Adapters["执行器层: dispatcher/adapters/ (10 files)"]
     Core --> Platforms["跨平台沙箱层: dispatcher/platforms/ (9 files)"]
     Core --> Pro["Pro 引擎层: dispatcher/pro/ (14 files)"]
-    Entry --> Web["Web 控制台层: dispatcher/web/ (36 files: 5 core + 10 routes + 4 ui + 17 views)"]
-    Core <--> Federation["多节点联邦 / 能力匹配 / Hub 托管发布"]
+    Entry --> Web["Web 控制台层: dispatcher/web/ (16 files: 5 core + 11 REST routes) + web/src Preact 前端"]
+    Core <--> Federation["多节点联邦 / 能力匹配 / Hub 缓存托管升级"]
 ```
 
 | 目录 | 文件数 | 核心职责 | 对应的详细设计文档 |
 | :--- | :---: | :--- | :--- |
-| `dispatcher/cli/` + `runtime.ts` | 2 | CLI 子命令路由与统一运行时组装启动 | [调度器、安全边界与入口层](./dispatcher-and-security.md) |
-| `dispatcher/core/`（含 `dispatcher/`、`store/`） | 112 | 调度器子服务、SQLite 仓储分层、策略门禁、角色/共享 Skill、Agent 协作与常驻定时、工作流协调、三层健康、联邦、部署编排、可观测与生命周期 | 按专题拆入 5 份子系统设计文档（见 [总索引](./README.md)） |
+| `dispatcher/cli/` + `runtime.ts` + `dispatcher/config/` | 3 | CLI 子命令路由（含 `kdk ops` 等）、统一运行时组装与内置运维工作流定义 | [调度器、安全边界与入口层](./dispatcher-and-security.md) |
+| `dispatcher/core/`（含 `dispatcher/`、`store/`） | 137 | 调度器子服务、SQLite 仓储分层、策略门禁、角色/共享 Skill、Agent 协作/领域转交与常驻定时、对话↔会话归属、工作流协调、三层健康、联邦、部署编排、可观测与生命周期 | 按专题拆入 5 份子系统设计文档（见 [总索引](./README.md)） |
 | `dispatcher/backends/` | 6 | 推理协议适配器、弹性多模型路由、主动探活、本机回环代理 | [模型后端、Worker 路由与三层就绪](./worker-routing-and-readiness.md) |
-| `dispatcher/adapters/` | 9 | 内置/外部 Worker 适配器与确定性工具集（Workspace / OOXML / Ops） | [模型后端、Worker 路由与三层就绪](./worker-routing-and-readiness.md) |
+| `dispatcher/adapters/` | 10 | 内置/外部 Worker 适配器与确定性工具集（Workspace / OOXML / Ops） | [模型后端、Worker 路由与三层就绪](./worker-routing-and-readiness.md) |
 | `dispatcher/platforms/` | 9 | Linux/macOS/Windows/Docker 沙箱提供器、路径穿越防御、沙箱清理 | [跨平台沙箱与操作系统抽象](./sandboxes-and-platforms.md) |
 | `dispatcher/pro/` | 14 | Agent Execution Fabric（P14）与 Workflow Platform Engine（P15/P21/P40） | [Agent 运行时与协作调度](./agent-runtime-and-registry.md)、[工作流平台设计](./workflow-platform-design.md) |
-| `dispatcher/web/`（含 `routes/`、`ui/views/`） | 36 | 模块化 Web Dashboard HTTP 服务、10 个 REST 路由模块与 17 个双语视图（含 Command Center、Agent Studio、Schedules、Workflows、Node Ops） | [可观测性、数据资产与生命周期](./observability-assets-and-lifecycle.md) |
+| `dispatcher/web/`（含 `routes/`，另前端 `web/src/`） | 16 | 模块化 Web HTTP 服务与 11 个 REST 路由模块；前端为 `web/src/` 下 Vite + Preact 编译的 6 工作区静态控制平面 | [可观测性、数据资产与生命周期](./observability-assets-and-lifecycle.md) |
 
 ---
 
@@ -94,7 +94,7 @@ sequenceDiagram
 
 ## 5. 架构安全红线（不可破坏的不变量）
 
-修改任何核心模块前，必须确保以下 6 条安全不变量不被破坏（详见 `policy.ts`、`secret-hygiene.ts`、`sandbox-paths.ts`、`tenant-scope.ts`）：
+修改任何核心模块前，必须确保以下 7 条安全不变量不被破坏（详见 `policy.ts`、`secret-hygiene.ts`、`sandbox-paths.ts`、`tenant-scope.ts`）：
 
 1. **禁止未授权越权覆盖（`assertNoForbiddenOverrides`）**：调用方不得通过请求参数覆写 `permission_level`、沙箱模式或绕过角色允许工具白名单。
 2. **工作区路径真实解析（`resolveRealPathOrAncestor` + `sandbox-paths.ts`）**：所有文件读写与工作区挂载必须做 `realpath` 解析，抵御符号链接穿越、Windows NTFS Junction 逃逸与 `..` 路径拼接。
@@ -102,12 +102,16 @@ sequenceDiagram
 4. **敏感凭据脱敏（`secret-hygiene.ts`）**：API Key、Bearer Token、OAuth 凭据严禁明文写入日志、错误回包、状态文件或事件流。
 5. **租户与联邦最小权限（`tenant-scope.ts` + `federation-capability-envelope.ts`）**：多租户与跨节点调用必须受限在签发的能力信封与主体权限内。
 6. **外部 Worker 推理模式强校验（`worker-inference.ts`）**：`kdk_backend`、`local_backend`、`self_managed_cloud` 三种模式互斥且强制校验网络策略与代理配置，防止隐式云端泄漏。
+7. **会话归属与领域协作权限隔离（`workflow-coordinator.ts`、`session-deletion-service.ts`、`ops-query-tools.ts`、`ops-consult.ts`）**：
+   - 对话线程与其专属 `cht_` 执行会话 1:1 绑定（线程固定 `targetId` 取首条用户消息）；所有对话内任务、工作流、专家转交子任务与工作流必须继承 `chatThreadId` / `sessionId`，禁止落回无归属按天桶。
+   - 领域只读运维工具只对 `ops/operator` 角色开放；通用助手不得直接挂载领域运维工具，只能通过目标硬编码、限次的协作工具（`consult_ops_assistant`）调用对应的对话型领域专家，且专家子任务不会反向调回通用助手形成循环。
+   - 会话清理/永久删除在任何文件操作前检查非终态任务、待审批项与非终态 `workflow_runs`（`session_has_blockers` 硬阻断），删除文件一律先移入可恢复隔离区而非直接物理删除。
 
 ---
 
 ## 6. 各子系统详细设计文档导航
 
-- [研发设计总索引与排障定位表（188 源码文件全映射）](./README.md)
+- [研发设计总索引与排障定位表（v0.14.0，195 个源码文件分布与模块导航）](./README.md)
 - [调度器、安全边界与入口层设计](./dispatcher-and-security.md)
 - [模型后端、Worker 路由与三层就绪设计](./worker-routing-and-readiness.md)
 - [Agent 运行时、注册表与 Execution Fabric 设计](./agent-runtime-and-registry.md)

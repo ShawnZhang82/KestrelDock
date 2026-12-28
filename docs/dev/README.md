@@ -1,18 +1,18 @@
-# KestrelDock 研发设计总索引与排障定位表（v0.11.0）
+# KestrelDock 研发设计总索引与排障定位表（v0.14.0）
 
 > **目标**：帮助开发者和 AI 协作者在 **30 秒内** 从任意“故障症状 / 错误码 / 功能需求”精确定位到设计原理文档与真实源码文件。
-> 本索引按目录归属映射 `dispatcher/` 源码文件（`dispatcher/web/` 已随 Phase 4B 更新为精确 15 文件清单，其余子目录计数沿用历史索引，实际文件数以代码树为准）。全量 v3 前端源码在 `web/src/`。
+> 截至 `v0.14.0`（发布提交 `4d13685`），`dispatcher/` 下共 **195** 个 `.ts` 源码文件。下方第 3 节给出各子树的精确文件计数，并列出主要分组的核心源码导航；P41 前端 v3、P43 会话绑定、P44 运维套件与 P45 领域转交的详细新增源码清单已收录在各专题文档第 1 节。v3 前端源码位于 `web/src/`（Vite + Preact + TypeScript，构建产物在 `dist/web/`）。
 
 ---
 
 ## 1. 设计文档地图（8 份核心工程文档）
 
-| 专题文档 | 覆盖范围 | 源码文件数 |
+| 专题文档 | 覆盖范围 | 对应子树规模（约） |
 | :--- | :--- | :---: |
-| [系统总架构设计](./architecture.md) | 四层可插拔抽象、Core/Backends/Pro/Web 分层、发行版分级、端到端派发流与核心安全红线 | 总览 |
-| [调度器、安全边界与入口层设计](./dispatcher-and-security.md) | `KestrelDockDispatcher` 与模块化服务拆分、SQLite 仓储分层（`core/store/*`）、权限与路径门禁、角色/共享 Skill、并发调度、MCP / Remote OAuth、Worktree 与会话清理 | 39 |
-| [模型后端、Worker 路由与三层就绪设计](./worker-routing-and-readiness.md) | `oMLX`/`OpenAI-compat`、多 Key 弹性路由、`ModelProber`、`LoopbackProxy`、Worker 推理模式强校验、P29 三层就绪、内置/外部适配器 | 25 |
-| [Agent 运行时、多 Agent 协作与常驻调度设计](./agent-runtime-and-registry.md) | Agent Registry V2、Agent 级 MCP、能力画像与路由、P14 `dispatcher/pro/` 执行编排、P35–P40 常驻定时、多 Agent 协作/竞争、跨节点黑板与持久化记忆 | 18 |
+| [系统总架构设计](./architecture.md) | 四层可插拔抽象、Core/Backends/Pro/Web 分层、发行版分级、端到端派发流与核心安全红线（含会话归属与领域协作权限不变量） | 总览（195 文件） |
+| [调度器、安全边界与入口层设计](./dispatcher-and-security.md) | `KestrelDockDispatcher` 与模块化服务拆分、SQLite 仓储分层（`core/store/*`）、权限与路径门禁、角色/共享 Skill、并发调度、MCP / Remote OAuth、Worktree 与会话清理 | core 子集 |
+| [模型后端、Worker 路由与三层就绪设计](./worker-routing-and-readiness.md) | `oMLX`/`OpenAI-compat`、多 Key 弹性路由、`ModelProber`、`LoopbackProxy`、Worker 推理模式强校验、P29 三层就绪、内置/外部适配器 | backends+adapters 16 |
+| [Agent 运行时、多 Agent 协作与常驻调度设计](./agent-runtime-and-registry.md) | Agent Registry V2、Agent 级 MCP、能力画像与路由、P14 `dispatcher/pro/` 执行编排、P35–P40 常驻定时与多 Agent 协作/记忆、P44 运维管家、**P45 领域专属助手同会话转交标准接入规范** | 核心 Agent 模块群 |
 | [工作流平台、审批门禁与弹性调度设计](./workflow-platform-design.md) | P11.4/P15 DAG 引擎、版本管理、质量门禁、三门禁审批、原生 `team` 阶段、P21 `.kdkwf` 便携包、P24 工具同步、`v0.11.0` 硬件波次调度与低配 VPS 并发节流 | 13 |
 | [多节点联邦、能力匹配与 Hub 托管发布设计](./federation-and-deployment.md) | 多节点联邦与能力信封、宿主机能力探测与匹配、P26 `DeploymentCore` / Watchdog / 滚动升级、签名发布包缓存 | 26 |
 | [跨平台沙箱与操作系统抽象设计](./sandboxes-and-platforms.md) | Linux (`bwrap` + `LinuxInferenceBroker`)、macOS (`sandbox-exec`)、Windows (`windows_restricted`)、Docker、路径逃逸防御与清理 | 9 |
@@ -48,16 +48,33 @@
 | 内网节点从 Hub 拉取缓存发布包报 `403`/超时 | [多节点联邦与发布](./federation-and-deployment.md) | `dispatcher/core/release-download-grant.ts`, `release-updater.ts` |
 | 产物下载失败 / 会话清理拒绝 / 磁盘高水位未回收 | [可观测性与生命周期](./observability-assets-and-lifecycle.md) | `dispatcher/core/{run-asset-registry,artifact-download-token,lifecycle-manager,session-deletion-service}.ts` |
 | Web Dashboard / Command Center 视图或 API 路由报错 | [可观测性与生命周期](./observability-assets-and-lifecycle.md) | `dispatcher/web/server.ts`, `dispatcher/web/routes/*.ts`, `web/src/App.tsx`, `web/src/features/`（各工作台 Preact 面板） |
+| 运维问题未转交运维管家 / 专家追问意外新开对话 / 会话删除 409 | [Agent 运行时与协作](./agent-runtime-and-registry.md#25-领域专属助手协作与通用助手转交标准模式) | `dispatcher/core/ops-consult.ts`, `dispatcher/core/agent-team-service.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/chat-session-sync.ts` |
+| 工作流卡片串入空对话、工作流无会话归属或删除后残留 `workflow_runs` | [工作流平台设计](./workflow-platform-design.md) / [Agent 运行时 §2.5.4](./agent-runtime-and-registry.md) | `dispatcher/core/workflow-coordinator.ts` (`resolveSessionForNewRun`), `dispatcher/core/store/workflow-repository.ts`, `dispatcher/core/session-deletion-service.ts`, `web/src/lib/chat-workflow-scope.ts` |
+| 托管快照把非托管开发机误报为 `managed=true` | [多节点联邦与发布](./federation-and-deployment.md) | `dispatcher/core/ops-fleet-service.ts` (`resolveNodeDeploymentInfo` — 检查是否命中 `not-configured` 占位档案未回退探针 `deployment_runtime.managed`) |
 
 ---
 
 ## 3. 源码文件归属索引（按目录字母序）
 
+各子树在 `v0.14.0` 的精确 `.ts` 文件计数如下（合计 **195**，与 `architecture.md` §2 一致）：
+
+| 子树 | 文件数 | 备注 |
+| :--- | :---: | :--- |
+| `dispatcher/cli/` + `dispatcher/runtime.ts` | 2 | 1 个 CLI 入口 + 1 个运行时组装 |
+| `dispatcher/config/` | 1 | `ops-workflows-definitions.ts` 内置运维工作流定义 |
+| `dispatcher/core/`（含 `core/dispatcher/` 8 个、`core/store/` 14 个） | 137 | 顶层 `core/` 115 个（含 `ops-consult.ts`、`ops-*`、`chat-session-sync.ts` 等） |
+| `dispatcher/backends/` | 6 | 推理后端与弹性路由 |
+| `dispatcher/adapters/` | 10 | Worker 适配器与确定性工具 |
+| `dispatcher/platforms/` | 9 | 沙箱平台抽象 |
+| `dispatcher/pro/` | 14 | Agent / Workflow Execution Fabric |
+| `dispatcher/web/`（含 `routes/` 11 个） | 16 | 顶层 5 个 + 11 个 REST 路由模块（旧 `web/ui*` TypeScript 视图已删除，前端在 `web/src/`） |
+| **合计** | **195** | |
+
 ### 3.1 `dispatcher/` 根入口与 `dispatcher/cli/`（2 文件）
 - `dispatcher/runtime.ts` → [调度器、安全边界与入口层](./dispatcher-and-security.md)
 - `dispatcher/cli/index.ts` → [调度器、安全边界与入口层](./dispatcher-and-security.md)
 
-### 3.2 `dispatcher/adapters/`（9 文件）
+### 3.2 `dispatcher/adapters/`（当前 10 文件；下方列主要文件）
 全部归属 → [模型后端、Worker 路由与三层就绪](./worker-routing-and-readiness.md)：
 - `dispatcher/adapters/cli-worker.ts`
 - `dispatcher/adapters/generic-agent.ts`
@@ -108,7 +125,7 @@
   - `dispatcher/pro/workflow-runtime-policy.ts`
   - `dispatcher/pro/workflow-versioning.ts`
 
-### 3.6 `dispatcher/web/`（15 文件）+ 前端静态源码 `web/`
+### 3.6 `dispatcher/web/`（当前 16 文件：5 顶层 + 11 路由）+ 前端 Preact 源码 `web/src/`
 
 `dispatcher/web/` 下现有 **15 个 TypeScript 文件**，全部归属 → [可观测性、数据资产、生命周期与 Web Dashboard](./observability-assets-and-lifecycle.md)：
 - **核心 HTTP / 鉴权 / SSE / 静态托管（5 文件）**：`dispatcher/web/auth.ts`, `dispatcher/web/http.ts`, `dispatcher/web/server.ts`, `dispatcher/web/sse.ts`, `dispatcher/web/static-assets.ts`
@@ -116,7 +133,7 @@
 
 Dashboard v3 前端源码位于 `web/src/`（Vite + Preact + TypeScript，构建输出到 `dist/web/` 由 `server.ts` 托管；旧 `dispatcher/web/ui.ts` 与 `dispatcher/web/ui/` 已在 Phase 4B 删除）。
 
-### 3.7 `dispatcher/core/`（112 文件：顶层 94 + `dispatcher/` 7 + `store/` 11）
+### 3.7 `dispatcher/core/`（当前 137 文件：顶层 115 + `dispatcher/` 8 + `store/` 14；下方为主要分组代表清单，新增分组见专题文档 §1）
 
 - **调度器、安全、入口与 SQLite 仓储分层（37 文件）** → [调度器、安全边界与入口层](./dispatcher-and-security.md)：
   - 顶层（24）：`dispatcher/core/config.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/core/edition-profile.ts`, `dispatcher/core/installer.ts`, `dispatcher/core/mcp-client-pool.ts`, `dispatcher/core/mcp-server.ts`, `dispatcher/core/mcp-tool-groups.ts`, `dispatcher/core/policy.ts`, `dispatcher/core/prefix.ts`, `dispatcher/core/project-manager.ts`, `dispatcher/core/registry.ts`, `dispatcher/core/remote-server.ts`, `dispatcher/core/role-layers.ts`, `dispatcher/core/role-manager.ts`, `dispatcher/core/scheduler.ts`, `dispatcher/core/schema-validator.ts`, `dispatcher/core/secret-hygiene.ts`, `dispatcher/core/session-deletion-service.ts`, `dispatcher/core/skills.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/task-recovery.ts`, `dispatcher/core/tenant-scope.ts`, `dispatcher/core/types.ts`, `dispatcher/core/version.ts`

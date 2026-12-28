@@ -71,7 +71,7 @@ Since v0.9.5+, KestrelDock evaluates node readiness on three independent axes:
 - **`local_backend`**: Must set `network_policy: "local_only"` and specify both `backend` and `model_id`.
 - **`self_managed_cloud`**: Must set `network_policy: "allow_egress"` and **omit** worker-level `backend` / `model_id` (the worker manages its own cloud API credentials).
 
-Check your worker entry in `~/.kestreldock/config.yaml` or Dashboard **Agent Studio → Workers**.
+Check your worker entry in `~/.kestreldock/workers.yaml` or Dashboard **Models & Settings → External Workers**.
 
 ### 3.4 Node Shows `deployment_runtime.managed = false` or Upgrade Skipped
 

@@ -96,11 +96,13 @@ kdk web
 ```
 
 - Default URL: `http://127.0.0.1:8787`
-- Key built-in views:
-  - **Agent Studio** — inspect 7 domain groups (18 built-in roles), user role overlays, and multi-worker bindings (`pi_worker`, `cli_worker`, external CLI presets like Claude Code, Codex, Kimi, Hermes, Gemini CLI).
-  - **Workflow Studio** — manage versioned P15 DAG workflows, export sanitized `.kdkwf` Workflow Bundles, and import shared bundles via the 3-step Quarantine Wizard with `runtimeDependencies` preflight.
-  - **Node Ops** — Hub Node Switcher, fleet health & circuit-breaker telemetry, and the GitHub Release Updater UI.
-  - **Session Hub & Backends** — inspect task runs, artifacts, logs, and edit `~/.kestreldock/backends.yaml` (oMLX, vLLM, llama.cpp, or cloud OpenAI-compatible APIs).
+- Key workspaces (6 top-level v3 workspaces):
+  - **Conversation** — chat with `general-assistant` (it automatically asks `ops-assistant` to answer KDK ops questions in the same thread, or select `ops-assistant` directly).
+  - **Agents & Teams** — manage daily assistants, subagents, role blueprints (7 domain groups, 19 built-in roles), teams, schedules, and version governance.
+  - **Models & Settings** — model/key pools, external CLI/ACP workers (Claude Code, Codex, Kimi, Hermes, Gemini CLI, etc.; `pi_worker` is optional and not installed by default), and MCP servers.
+  - **Workflows** — workflow tabs and Studio editor for versioned DAG workflows, inline approvals, and `.kdkwf` Bundle import/export.
+  - **Work & Tasks** — paginated task/session tables (10 rows per page default), task diff approvals, safe session deletion, and project tabs.
+  - **Nodes & Ops** — Hub Node Switcher, 3-tier health matrix, Hub-cached / signed-URL managed upgrades, and Fleet Verify.
 
 ## Step 4 — Run the remote HTTP gateway & federation (optional)
 
@@ -135,7 +137,7 @@ See [MULTI_NODE_FEDERATION.md](./multi-node-federation.md) and [CLOUDFLARE_TAILS
 # 1. Confirm kdk is on PATH and inspect local dispatcher, profile, and worker status
 kdk status
 
-# 2. List built-in domain role groups (7 groups, 18 roles) and external worker presets
+# 2. List built-in domain role groups (7 groups, 19 roles) and external worker presets
 kdk roles
 kdk worker presets
 

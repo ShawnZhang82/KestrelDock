@@ -71,7 +71,7 @@ kdk logs --tail 100
 - **`local_backend`**：必须设置 `network_policy: "local_only"`，并同时填写 `backend` 与 `model_id`。
 - **`self_managed_cloud`**：必须设置 `network_policy: "allow_egress"`，且**不得**填写 Worker 级 `backend` / `model_id`（由 Worker 自行管理云端凭据）。
 
-请核对 `~/.kestreldock/config.yaml` 或 Dashboard **Agent Studio → Workers** 中的配置。
+请核对 `~/.kestreldock/workers.yaml` 或 Dashboard **模型与设置 → 外部 Worker** 中的配置。
 
 ### 3.4 节点显示 `deployment_runtime.managed = false` 或升级被跳过
 

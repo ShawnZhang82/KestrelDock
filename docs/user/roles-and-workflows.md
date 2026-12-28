@@ -8,7 +8,7 @@ KestrelDock organizes AI work around **Role Groups & Roles** (who executes and w
 
 ## 1. Built-In Role Groups & Roles
 
-KestrelDock v0.11.0 ships with **7 Role Groups, 18 Built-in Roles, and 5 Standardized Shared Skills (`roles/_skills/`)**:
+KestrelDock v0.14.0 ships with **7 Role Groups, 19 Built-in Roles, and 5 Standardized Shared Skills (`roles/_skills/`)**:
 
 | Group | Roles | Typical Use Case | Sandbox / Permission Profile |
 | :--- | :--- | :--- | :--- |
@@ -17,7 +17,7 @@ KestrelDock v0.11.0 ships with **7 Role Groups, 18 Built-in Roles, and 5 Standar
 | **`data-analysis`** | `analyst` | Data exploration, quantitative checks, structured summaries | Read-only + sandboxed analysis tools |
 | **`general`** | `tool_runner`, `researcher`, `ui_inspector` | Deterministic shell/tool tasks (`tool_runner`), synthesis (`researcher`), screenshot/UI inspection (`ui_inspector`) | `tool_runner` executes via `ToolWorker` without requiring an LLM backend |
 | **`office`** | `doc_assistant`, `sheet_analyst`, `slide_designer`, `slide_reviewer`, `gworkspace_assistant` | `.docx`/`.xlsx`/`.pptx` generation & audit, visual slide review, Google Workspace tasks | Scoped workspace + Office OOXML / rendering tools |
-| **`ops`** | `deployer` | Node rollout, managed release upgrade, health/preflight checks | Guarded ops tools (`ops-deployment-tools`), policy-gated |
+| **`ops`** | `operator`, `deployer` | `operator`: KDK network operations (read-only diagnostics, patrol, controlled maintenance); `deployer`: node rollout & managed release upgrades | `operator` backs `ops-assistant` with read-only `ops_*` tools & autonomy policy; `deployer` uses guarded `ops-deployment-tools` |
 | **`video`** | `storyboarder`, `frame_reviewer` | Video script/storyboard design and frame-level visual QA | Artifact-oriented + media inspection |
 
 Inspect all active roles and their real-time readiness:
@@ -46,11 +46,24 @@ Each role directory contains:
 
 ### Custom Agents, Agent-Level MCP & Multi-Agent Collaboration
 
-- **Agent-Level MCP Binding**: External MCP servers and tool budgets bind at the **Agent** layer (`~/.kestreldock/agents.yaml` or Dashboard **Agent Studio**) rather than globally on shared Roles, preventing cross-task tool call exhaustion.
+- **Agent-Level MCP Binding**: External MCP servers and tool budgets bind at the **Agent** layer (`~/.kestreldock/agents.yaml` or Dashboard **Agents & Teams**) rather than globally on shared Roles, preventing cross-task tool call exhaustion.
 - **Persistent Memory & Resident Schedules**: Each custom Agent can own an isolated `memory_namespace` (`episodic` / `semantic` / `procedural`) and run on recurring cron/interval schedules (`AgentScheduleService`).
-- **Teams, Compete & Workflow Synergy**: Group multiple Agents into `sequential` / `parallel` / `debate` / `compete` teams sharing a cross-node **Blackboard**, embed teams directly inside workflows via `kind: 'team'` stages, or allowlist specific published workflows (`allowed_workflows`) for Agents to trigger from **Command Center**.
+- **Teams, Compete & Workflow Synergy**: Group multiple Agents into `sequential` / `parallel` / `debate` / `compete` teams sharing a cross-node **Blackboard**, embed teams directly inside workflows via `kind: 'team'` stages, or allowlist specific published workflows (`allowed_workflows`) for Agents to trigger and approve inline inside the chat stream.
 
-Create or scaffold a custom role via CLI or the Dashboard **Agent Studio**:
+#### Daily Assistant Layers & General ↔ Domain Specialist Collaboration (Standard Pattern)
+
+Only **assistant-exposed** Agents (`chat_exposure: 'assistant'`) appear as daily chat targets; built-in role blueprints and `subagent` Agents never appear in the chat dropdown:
+
+- **General Assistant (`general-assistant`)**: Default daily assistant for general chat, web search (when an MCP search server is configured), Office document tools, and bounded subagent delegation.
+- **Ops Specialist (`ops-assistant`)**: Domain daily assistant bound to the `ops/operator` role with 6 read-only `ops_*` tools, its own `ops_assistant` memory namespace, and 5 allowlisted ops workflows (`ops.fleet-patrol`, `ops.hub-guardian`, `ops.node-remediate`, `ops.release-rollout-supervisor`, `ops.system-hygiene`). It sets `delegation_enabled: false` so it acts as a leaf specialist.
+
+**Asking ops questions inside a `general-assistant` conversation (same-thread handoff)**:
+1. For KDK node/cluster status, version drift, Hub health or release cache, ops incidents, or `ops.*` workflows, `general-assistant` calls `consult_ops_assistant` (mounted only on `general-assistant`, target hardcoded to `ops-assistant`, max 3 calls per run). `general-assistant` never mounts `ops_*` tools itself.
+2. `ops-assistant` executes as a child task **in the same chat thread and its bound `cht_` session** (carrying `parentRunId` and a compact recent-thread context snippet for follow-up continuity), querying real ops tools and workflows.
+3. The chat renders a short handoff note from `general-assistant` (with child-run badge) followed by **a separate `ops-assistant` assistant bubble** with its full answer and live-linked workflow cards (inline cards and the drawer poll live status & approval gates). No extra thread is created; deleting the conversation cascades cleanup to the specialist's child tasks and workflow records.
+4. Mutating actions remain protected by autonomy policy, cooldowns/circuit breakers, and operator approval gates. To add future domain specialists (finance, content, etc.), follow [Agent Runtime & Collaboration §2.5](../dev/agent-runtime-and-registry.md) instead of giving `general-assistant` domain tools directly.
+
+Create or scaffold a custom role via CLI or the Dashboard **Agents & Teams** workbench:
 
 ```bash
 # Inspect effective merged role definition
@@ -83,6 +96,14 @@ You can also inspect diffs and approve/reject patches in the **Sessions & Tasks*
 ---
 
 ## 4. Running & Managing Workflows
+
+### Workflow Session Ownership Rules (v0.14.0+)
+
+- **Launched inside a conversation** (Agent `invoke_workflow` or the composer **Workflow** tab): bound to the current chat thread and its `cht_` execution session; if no conversation exists yet, launching from the composer creates one first. Workflow cards render inside the conversation with live-polling inline cards and detail drawer, never leaking into unrelated empty-chat screens.
+- **Launched standalone** (Workflows run console, CLI, or schedules): creates a dedicated `wfs_<hash>` execution session first (listed under **Work & Tasks → Sessions**) without fabricating chat threads in the left rail.
+- **Task & nested subworkflow inheritance**: all stage tasks and `subworkflow` runs inherit the same `sessionId` / `chatThreadId` (never dumped into `auto_day_..._workflow-*` buckets).
+- **Cascade deletion & safety blockers**: non-terminal workflows (`queued` / `running` / `awaiting_approval`) add `active_workflow` blockers (`session_has_blockers`) to cleanup/permanent deletion until cancelled or finished. `cleanup` detaches session links, quarantines files, and preserves audit rows; `all` permanently deletes `workflow_runs`, events, and task records and moves files to recoverable quarantine (`~/.kestreldock/quarantine/`).
+
 
 Workflows combine multiple roles and tool stages into a directed acyclic graph (DAG) with:
 
@@ -140,6 +161,6 @@ kdk workflow pull-tool <tool_name>
 ## 5. Related Guides
 
 - [Models, Backends & Workers Guide](./models-and-workers.md) — Configure inference backends, fallback chains, and external workers.
-- [Web Dashboard Guide](./dashboard-guide.md) — Use Agent Studio, Workflow Studio, and Node Ops.
+- [Web Dashboard Guide](./dashboard-guide.md) — Use the six v3 workspaces (including Agents & Teams, Workflow Studio, and Nodes & Ops).
 - [CLI Reference](./cli-reference.md) — Full list of `kdk` subcommands and flags.
 - [Workflow Platform Engineering Design](../dev/workflow-platform-design.md) — Deep dive into DAG execution, versioning, `.kdkwf` bundles, and adaptive placement.

@@ -2,8 +2,8 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **当前修复分支**：`feat/daily-assistant-working-indicator`（BUG-035–BUG-036 修复与自动化回归）
-> - **近期合入基线**：BUG-029–BUG-034 已于本地 `main` `dfbd296` 合入；BUG-024–BUG-028 已于 `335d096` 推送；BUG-020 继续独立跟踪。
+> - **当前跟踪基线**：`main`（已推送 GitHub 并发布 `v0.14.0` 标签提交 `4d13685`；Hub 与 4 台在线托管 VPS 已统一升级至 `v0.14.0`）
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-048 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -52,6 +52,9 @@
 | **BUG-046** | P1 | 子代理并发 / 生命周期 | 短生命周期 `kdk` CLI 子进程实例化 `Dispatcher` 时，构造函数把同库其他存活进程正在执行的 `running` 子代理提案误标为“重启中断”，导致子任务完成后静默跳过汇总与回复 | **Fixed** | `subagent-proposal-service.ts`, `dispatcher.ts`, `subagent-proposal-repository.ts`, `schema.ts`, `state-store.ts` |
 | **BUG-047** | P2 | 拓扑标签 / 误导性输出 | 非 Hub 节点执行 `kdk fleet status` / `kdk fleet verify` 时本地节点硬编码 `${localNodeId} (Hub)` 标签，误导模型把普通节点当成 Hub | **Fixed** | `dispatcher/core/fleet-ops.ts` |
 | **BUG-048** | P1 | 构建 / CLI 可执行权限 | `tsc` 输出 `dist/dispatcher/cli/index.js` 默认 `0644` 且 `build` 脚本未补 `chmod +x`，开发机软链接 `/opt/homebrew/bin/kdk` 直接执行报 `Permission denied`（exit 126） | **Fixed** | `package.json`, `dispatcher/cli/index.ts` |
+| **BUG-049** | P1 | 工作流归属 / 前端卡片 | `workflow_runs` 无会话归属导致子任务落 `auto_day` 桶且删除会话不级联；空对话欢迎页误渲染全局最近工作流；输入框工作流模式不建会话；工作流详情抽屉与内联卡片状态静态不刷新 | **Fixed** | `9042ac3`、`fcf7fc9`（随 `v0.14.0` 发布）· `workflow-coordinator.ts`, `schema.ts`, `session-repository.ts`, `session-deletion-service.ts`, `agent-team-service.ts`, `teams.ts`, `App.tsx`, `InspectorDrawer.tsx`, `InlineChatCards.tsx` |
+| **BUG-050** | P1 | 会话目标漂移 | 运维专家独立气泡发出后，`mapThreadRow` 以最后一条消息 `target_id` 作为会话目标，导致切回通用助手继续追问被误判为新目标而新开对话线程 | **Fixed** | `3c73f82`（随 `v0.14.0` 发布）· `team-repository.ts` |
+| **BUG-051** | P2 | 运维口径 / 链路归属 | 占位部署档案（`service_name: not-configured`）使 `mac-m5` 被错误报告为 `managed=true`；`invoke_workflow_request` 回退路径漏传 `chatThreadId` 丢失对话归属 | **Fixed** | `fcf7fc9`（随 `v0.14.0` 发布）· `ops-fleet-service.ts`, `agent-team-service.ts` |
 
 ---
 
@@ -430,12 +433,25 @@
 - **根因**：`package.json` 的 `bin` 指向 `./dist/dispatcher/cli/index.js`，而 `tsc` 默认按 `0644` 写出且 `build` 脚本无补权限步骤；开发机通过 `npm link` 软链接 `/opt/homebrew/bin/kdk` 直接执行产物时报 `bash: /opt/homebrew/bin/kdk: Permission denied`（exit 126）。官方 `install.sh` 有 `chmod 0755` 故托管节点不受影响。
 - **修复**：`build` 脚本末尾追加跨平台 `node -e "require('node:fs').chmodSync('dist/dispatcher/cli/index.js', 0o755)"`；源文件 `dispatcher/cli/index.ts` 权限改为 `0755`（Git 模式 `100644 → 100755`）。
 
+### BUG-049：工作流无会话归属、卡片串入空对话与状态不刷新（P1 · Fixed）
+- **根因**：① `workflow_runs` 表缺少 `session_id` / `chat_thread_id` 列，`WorkflowCoordinator` 派发阶段子任务不传 `sessionId`，全部落入 `auto_day_..._workflow-*` 桶且会话删除不清理工作流记录；② 空对话欢迎页渲染全局 `recentRuns` 未按当前线程过滤；③ 输入框「工作流」选项卡只调 `/api/workflows/:id/runs` 且不传 `chat_thread_id`、不创建/切换会话；④ `InspectorDrawer` 只在打开时拉取一次快照不轮询 `getWorkflowRun`，内联卡片显示静态 `metadata.linkedWorkflows`。
+- **修复**：`workflow_runs` 增加两列与索引，`resolveSessionForNewRun` 对带 `chatThreadId` 的运行复用 `cht_` 会话（校验未删除线程）、独立运行先建 `wfs_` 会话；子任务与 `subworkflow` 继承会话归属；`SessionDeletionService` 增加 `active_workflow` 阻断和事务内级联清理/`cleanup` 分离；新增 `POST /api/agent-chat/workflow-runs` 与 `AgentTeamService.startChatWorkflow` 记录启动/失败消息并绑定会话；前端 `chat-workflow-scope.ts` 过滤当前线程卡片、输入框工作流走新接口，抽屉 2s 轮询、内联卡片 2.5s 自轮询并支持内联审批。
+
+### BUG-050：专家气泡改写会话 `targetId` 导致追问新开对话（P1 · Fixed）
+- **根因**：`team-repository.ts` 的 `mapThreadRow` 用最后一条消息的 `target_kind` / `target_id` 作为线程摘要目标；运维管家独立回复气泡排在最后，线程 `targetId` 变成 `ops-assistant`，用户切回通用助手发送下一轮时 `resolveAppendableThreadId` 判定目标不一致而新建会话。
+- **修复**：`mapThreadRow` 改为查询该线程**首条 `sender_role = 'user'` 消息**的 `target_kind` / `target_id` 作为固定会话目标（无用户消息时才回退最后一条消息）。同会话内无论插入了多少专家气泡，切回原助手追问都留在原线程。
+
+### BUG-051：占位档案误标托管与 `invoke_workflow_request` 丢会话归属（P2 · Fixed）
+- **根因**：① `ops-fleet-service.ts` 的 `resolveNodeDeploymentInfo` 只要 `DeploymentProfileStore` 存在 profile 就返回 `managed: true`，忽略了 Hub 上 `mac-m5` 的占位档案（`service_name: not-configured`、`install_root: /not-configured`、`deploy_enabled: false`），而没读节点探针 `deployment_runtime.managed`；② 远端/无本地工具 worker 通过 JSON 返回 `invoke_workflow_request` 时，`agent-team-service.ts` 手工构造的 `auditContext` 漏传 `chatThreadId: threadId`。
+- **修复**：识别 `not-configured` 占位档案：档案只提供 `purpose` / `deploy_enabled` 提示，`managed` 回退取节点探针 `deployment_runtime.managed`（配置完整档案仍保持 `managed: true` 不变）；`invoke_workflow_request` 的 `auditContext` 补上 `chatThreadId: threadId`。升级至 `v0.14.0` 后在 Hub 实测快照 `mac-m5 managed=False`、4 台 VPS `managed=True`。
+
 ---
 
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-28 | `main`（`3c73f82` 功能提交 + `4d13685` `v0.14.0` 发布提交，已推送 GitHub） | `npm run typecheck`、`npm test`、`npm run test:security`、`npm run build`；Kimi Computer Use 真实 Chrome 两轮同会话与删除级联实机验证；GitHub Release `v0.14.0` 与 Hub `/api/system/upgrade` `scope: all` 全网升级后健康核查 | BUG-049、BUG-050、BUG-051 **Fixed**（与 P44 运维管家联动交付）。全量 `npm test` **1456 pass / 0 fail**，安全门禁 **1199 pass / 0 fail**（新增 `chat-workflow-launch-api`、`workflow-session-attribution`、`chat-workflow-card-scope`、`chat-workflow-launch`、`ops-deployment-info`、`ops-consult`、`chat-ops-consult-messages` 等套件均纳入 `SECURITY_TEST_FILES`）。CU 实测：通用助手两轮提问（节点查询 + `ops.node-remediate` `diagnose_only` 工作流）共产生 2 条通用助手交接气泡 + 2 条独立运维管家气泡与 `succeeded` 工作流卡片，**左侧会话数始终不变（单会话）**，工作流归属同一 `cht_` 会话与同一 `chat_thread_id`；`mode=all` 一次删除 7 个父子任务与工作流记录无残留。Hub 托管升级 `v0.14.0` 后 4 台 VPS `managed=true / previous=v0.13.0 / switch=promoted`，最终 dry-run 全部 `already_up_to_date`；占位档案修复在 Hub 实机快照生效（`mac-m5 managed=False`）。 |
 | 2026-12-28 | `main` 工作树（`v0.13.0` 基线 `5739a18` + BUG-046/047/048 修复，待提交） | TDD 先 RED（4/4 按预期失败）后 GREEN；`npm run typecheck`、`npm run test:security`、`npm test`、`git diff --check`；本机服务重启与隔离 HOME 跨进程真实 CLI 验证 | BUG-046、BUG-047、BUG-048 **Fixed**。新增 `integration/subagent-proposal-recovery.test.ts`（3 例，含双 `StateStore` 同库实例互不清扫、属主存活 PID 保护 + 死 PID 回收、子任务执行期模拟 CLI 子进程拉起新 Service 后仍完成合成并回写消息）与 `unit/fleet-local-label.test.ts`（1 例），均纳入 `SECURITY_TEST_FILES`。`typecheck`、`test:security`、`npm test` 退出码全部 0（0 fail）；全量 `npm test` 亦会运行 `scripts/run-tests.test.mjs` 校验安全清单。 |
 | 2026-12-27 | `phase4b-retire-v2`（提交 `7fdefeb`、`a399941`、`5516392` + 文档收尾，验收批准后从本地 `main@960a28a` 切出并回合本地 `main`） | `npm run clean && npm run build`、`npm run typecheck`、`npm test`、`npm run test:security`；独立只读审查 + 修复；本机重启 `kdk web`(8787) 后零依赖 CDP 真实 Chrome 六大工作区验收 | BUG-044 **Fixed**（BUG-039 三项编辑安全修复持续锁定）。分支全量 **1196 pass / 0 fail / 6 预期跳过**、安全门禁 **939 pass / 0 fail / 5 预期跳过**。迁移完整性审计：15 个集成测试文件 `test/it` 用例数迁移前后**全部零减少**（仅替换内嵌 HTML 断言为 v3/302 断言），仅删 9 个纯旧版脚本字符串/编译单测、2 个 `p27` fake DOM 渲染单测（保留 2 个 `compactTaskView` 后端测试）与纯旧版 `web-ui-modularization.test.ts`（4 个用例）；新增 3 个 P4B 守卫用例（含零 `dangerouslySetInnerHTML`/`innerHTML` 与 `SECURITY_TEST_FILES` 编译文件存在性）。实测 `/legacy` 与 `/legacy/` 302 跳 `/` 不返回旧 HTML、缺 Vite 产物返回 503 构建提示、`/v3` 302 保持，页面零 `/legacy` 链接、Settings 仅 3 标签、工作流与项目为选项卡切换。 |
 | 2026-12-27 | `feat/v3-phase4a-work-and-fleet-parity` → 本地 `main`（基线 `main@3fedd42`，功能合入 `099ee1e` 后含并行加载/视觉小修的最新提交） | `npm run typecheck`、`npm test`、`npm run test:security`；独立子代理只读整分支审查 + 一轮修复（含 Minor 按影响重定级修复）；主仓库构建重启 `kdk web`(8787) 后零依赖 CDP 真实 Chrome 验收 | BUG-043 **Fixed**。全量 **1204 pass / 0 fail / 6 预期跳过**，安全门禁 **943 pass / 0 fail / 5 预期跳过**（16 个新测试进安全清单，含真实 `validateNodeCapabilityRequirementSetV1` 校验 8 案例）。审查修复：Hub 摘要改读真实 `total_nodes/online_nodes`（有单测）、真实升级确认弹窗显式 ack 勾选并贯穿 `buildUpgradeBody`、会话卡补 `updatedAt`、Hub 上下文下“查看 Runs”保留 `node_id`、运行中 Worker 日志快照与实时流分段显示不拼接、任务补时间窗筛选。实机 **52 项断言全过**：左侧新工作台进入；任务 `limit=100` 与 5 标签详情切换；快速派单本地拦截与拦截 body；会话真实创建/改名/置顶，删除预览带 `?mode=cleanup` 默认安全，真实 `cleanup` 删除会话 1，`all` 模式必须输入完整标题才启用确认并真实删除会话 2，**原有 37 个用户会话 sessionId 集合完全未变**；`/tmp` 真实目录 attach→改名 PATCH→解绑且磁盘目录仍存在；一次性节点空 token 编辑后 `nodes.yaml` 中假 token 字符串与 `allow_private_http:true` 完整保留后删除；Hub 摘要显示真实计数；配对码生成、轮换弹窗 ack 门控后取消未触发轮换、OAuth 客户端创建显示一次性 secret 并撤销；升级 Dry-Run 表格与真实升级拦截确认（全程拦截真实升级 POST，未触发任何升级）；Placement Matcher 真实 POST 返回 `validationStatus=valid`；活跃告警摘要由 0 恢复为真实 43（与实时 API 一致）且详情弹窗正常；SVG 折线无 NaN；存储告警评估渲染。全部临时数据清理完成，Settings `projects` tab 与全部 `/legacy` 链接确认保留待 P4B。对照清单见 `docs/dev/V3_V2_PARITY_CHECKLIST.md` |
