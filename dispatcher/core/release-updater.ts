@@ -1680,14 +1680,39 @@ export class ReleaseUpgradeManager {
             throw new Error(`Refusing Hub git upgrade while working tree has uncommitted changes: ${dirtyLines.slice(0, 5).join(', ')}`);
           }
           const targetCommit = await this.resolveTargetCommit(targetTag);
+          const { stdout: headBeforeCheckout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+            cwd: this.deps.projectRoot,
+            timeout: 10_000,
+          });
+          const previousCommit = headBeforeCheckout.trim();
           await execFileAsync('git', ['checkout', '--detach', targetCommit], { cwd: this.deps.projectRoot, timeout: 30_000 });
-          this.status.current_step = 'building_hub';
           const nodeBinDir = path.dirname(process.execPath);
           const buildEnv = {
             ...process.env,
             PATH: `${nodeBinDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
           };
           const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+          const nodeModulesExists = fs.existsSync(path.join(this.deps.projectRoot, 'node_modules'));
+          let manifestChanged = true;
+          if (nodeModulesExists && /^[0-9a-f]{40}$/i.test(previousCommit) && previousCommit !== targetCommit) {
+            const { stdout: manifestDiff } = await execFileAsync(
+              'git',
+              ['diff', '--name-only', previousCommit, targetCommit, '--', 'package.json', 'package-lock.json'],
+              { cwd: this.deps.projectRoot, timeout: 10_000 },
+            );
+            manifestChanged = manifestDiff.split(/\r?\n/).some((line) => line.trim().length > 0);
+          }
+          if (!nodeModulesExists || manifestChanged) {
+            this.status.current_step = 'installing_hub_dependencies';
+            this.pushLog('Installing Hub dependencies via npm ci (--include=dev --no-audit --no-fund)...');
+            await execFileAsync(npmBin, ['ci', '--include=dev', '--no-audit', '--no-fund'], {
+              cwd: this.deps.projectRoot,
+              env: buildEnv,
+              timeout: 300_000,
+            });
+            this.pushLog('Hub dependencies synchronized via npm ci.');
+          }
+          this.status.current_step = 'building_hub';
           await execFileAsync(npmBin, ['run', 'build'], {
             cwd: this.deps.projectRoot,
             env: buildEnv,

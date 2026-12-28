@@ -29,6 +29,8 @@
 
 Dashboard 也可以启动 Release 升级。使用 Hub 缓存下载时，Dashboard 服务与 Hub CLI 的环境变量必须保持一致。
 
+源码链接的 Hub 自升级（`scope: 'hub'` 或 `'all'`）会先备份 Hub 状态并检出目标 Tag 对应的不可变提交，当 `package.json` 或 `package-lock.json` 相比升级前 HEAD 发生变化（或 `node_modules` 缺失）时，先执行 `npm ci --include=dev --no-audit --no-fund` 同步依赖，再执行 `npm run build` 并重启服务。若目标 Release 包含依赖变更，Hub 需能访问所配置的 npm registry；依赖安装或构建失败时不会重启服务。
+
 ## 3. 升级前检查
 
 在 Hub 上执行：

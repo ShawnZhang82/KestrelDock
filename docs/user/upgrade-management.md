@@ -29,6 +29,8 @@ A node being online does not by itself make it deployable. Its registry entry, d
 
 The Dashboard can also start Release upgrades. Keep its service environment aligned with the Hub CLI environment, especially when Hub-cache downloads are enabled.
 
+During a source-linked Hub self-upgrade (`scope: 'hub'` or `'all'`), the upgrader backs up Hub state, checks out the immutable target tag commit, synchronizes dependencies with `npm ci --include=dev --no-audit --no-fund` whenever `package.json` or `package-lock.json` changed between the previous HEAD and the target commit (or when `node_modules` is missing), then runs `npm run build` before restarting services. When a release updates dependencies, the Hub must be able to reach the configured npm registry; if dependency installation or build fails, services are not restarted.
+
 ## 3. Preflight
 
 Run these commands on the Hub:

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -935,6 +936,160 @@ describe('Release upgrade target and cross-platform regressions', () => {
         () => manager.startUpgrade({ scope: 'all', confirm: true }),
         /Cannot resolve target release: GitHub API returned HTTP 403/,
       );
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function createHubSelfUpgradeRepo(
+    dir: string,
+    opts: { lockfileChanged: boolean; omitNodeModules?: boolean; requireCleanNodeModules: boolean },
+  ): Promise<string> {
+    const git = (args: string[], cwd: string) =>
+      execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const originDir = path.join(dir, 'origin.git');
+    const repoDir = path.join(dir, 'repo');
+    await fsp.mkdir(originDir, { recursive: true });
+    git(['init', '--bare', '-b', 'main', originDir], dir);
+    git(['init', '-b', 'main', repoDir], dir);
+    git(['config', 'user.email', 'kdk-test@example.com'], repoDir);
+    git(['config', 'user.name', 'KDK Test'], repoDir);
+    git(['remote', 'add', 'origin', originDir], repoDir);
+
+    const writeManifests = (version: string) => {
+      fs.writeFileSync(
+        path.join(repoDir, 'package.json'),
+        JSON.stringify({
+          name: 'hub-ci-probe',
+          version,
+          scripts: { build: 'node build-check.cjs' },
+        }, null, 2),
+      );
+      fs.writeFileSync(
+        path.join(repoDir, 'package-lock.json'),
+        JSON.stringify({
+          name: 'hub-ci-probe',
+          version,
+          lockfileVersion: 3,
+          requires: true,
+          packages: { '': { name: 'hub-ci-probe', version } },
+        }, null, 2),
+      );
+    };
+    fs.writeFileSync(path.join(repoDir, '.gitignore'), 'node_modules/\nbuild-trace.log\n');
+    fs.writeFileSync(
+      path.join(repoDir, 'build-check.cjs'),
+      [
+        "const fs = require('node:fs');",
+        "const mode = fs.readFileSync('expected-build-mode.txt', 'utf8').trim();",
+        "const staleExists = fs.existsSync('node_modules/.stale-marker');",
+        "const keepExists = fs.existsSync('node_modules/.keep-marker');",
+        "fs.appendFileSync('build-trace.log', JSON.stringify({ mode, staleExists, keepExists }) + '\\n');",
+        "if (mode === 'require_clean' && staleExists) { console.error('stale node_modules survived'); process.exit(1); }",
+        "if (mode === 'require_keep' && !keepExists) { console.error('npm ci ran unexpectedly and removed node_modules'); process.exit(1); }",
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'expected-build-mode.txt'),
+      opts.requireCleanNodeModules ? 'require_clean' : 'require_keep',
+    );
+    writeManifests('9.9.8');
+    git(['add', '.'], repoDir);
+    git(['commit', '-m', 'base release'], repoDir);
+    git(['tag', 'v9.9.8'], repoDir);
+    const baseCommit = git(['rev-parse', 'HEAD'], repoDir);
+
+    if (opts.lockfileChanged) writeManifests('9.9.9');
+    else fs.writeFileSync(path.join(repoDir, 'README.md'), 'docs-only target change\n');
+    git(['add', '.'], repoDir);
+    git(['commit', '-m', 'target release'], repoDir);
+    git(['tag', 'v9.9.9'], repoDir);
+    git(['push', 'origin', 'main', '--tags'], repoDir);
+    git(['checkout', '--detach', baseCommit], repoDir);
+
+    if (!opts.omitNodeModules) {
+      await fsp.mkdir(path.join(repoDir, 'node_modules'), { recursive: true });
+      fs.writeFileSync(path.join(repoDir, 'node_modules', '.stale-marker'), 'stale');
+      fs.writeFileSync(path.join(repoDir, 'node_modules', '.keep-marker'), 'keep');
+    }
+    return repoDir;
+  }
+
+  async function runHubSelfUpgrade(repoDir: string, dir: string) {
+    const manager = new ReleaseUpgradeManager({
+      projectRoot: repoDir,
+      nodesFilePath: path.join(dir, 'nodes.yaml'),
+      userDataDir: path.join(dir, 'userdata'),
+      listRegisteredNodes: () => [],
+      probeAllNodes: async () => [],
+      createBackup: async (outDir) => ({ backupDir: outDir }),
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            tag_name: 'v9.9.9',
+            name: 'KestrelDock v9.9.9',
+            html_url: 'https://github.com/ShawnZhang82/KestrelDock/releases/tag/v9.9.9',
+            published_at: '2026-12-28T00:00:00Z',
+            body: 'Hub self-upgrade dependency sync test',
+            assets: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof globalThis.fetch,
+    });
+    await manager.startUpgrade({
+      scope: 'hub',
+      targetTag: 'v9.9.9',
+      confirm: true,
+      restartHubServices: false,
+    });
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      const s = manager.getStatus();
+      if (s.state !== 'running' && s.state !== 'idle') return s;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error('Hub self-upgrade timed out');
+  }
+
+  it('runs npm ci before npm run build during Hub self-upgrade when package-lock.json changes', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-hub-deps-lock-'));
+    try {
+      const repoDir = await createHubSelfUpgradeRepo(dir, { lockfileChanged: true, requireCleanNodeModules: true });
+      const status = await runHubSelfUpgrade(repoDir, dir);
+      assert.equal(status.state, 'succeeded', `job failed: ${status.error}\n${status.logs.join('\n')}`);
+      assert.equal(status.hub_result?.status, 'succeeded');
+      const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+      const tags = execFileSync('git', ['rev-list', '-n', '1', 'v9.9.9'], { cwd: repoDir, encoding: 'utf8' }).trim();
+      assert.equal(head, tags);
+      assert.ok(status.logs.some((l) => l.includes('npm ci') || l.includes('Installing Hub dependencies')));
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips npm ci during Hub self-upgrade when manifests are unchanged and node_modules exists', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-hub-deps-skip-'));
+    try {
+      const repoDir = await createHubSelfUpgradeRepo(dir, { lockfileChanged: false, requireCleanNodeModules: false });
+      const status = await runHubSelfUpgrade(repoDir, dir);
+      assert.equal(status.state, 'succeeded', `job failed: ${status.error}\n${status.logs.join('\n')}`);
+      assert.ok(fs.existsSync(path.join(repoDir, 'node_modules', '.keep-marker')));
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs npm ci during Hub self-upgrade when node_modules is missing even if manifests unchanged', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-hub-deps-missing-'));
+    try {
+      const repoDir = await createHubSelfUpgradeRepo(dir, {
+        lockfileChanged: false,
+        omitNodeModules: true,
+        requireCleanNodeModules: true,
+      });
+      const status = await runHubSelfUpgrade(repoDir, dir);
+      assert.equal(status.state, 'succeeded', `job failed: ${status.error}\n${status.logs.join('\n')}`);
+      assert.ok(status.logs.some((l) => l.includes('Hub dependencies synchronized via npm ci')));
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }
