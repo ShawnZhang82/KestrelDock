@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import type { SubagentProposalView } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
 import {
+  formatSubagentToolSummary,
   subagentProposalStatusLabel,
   subagentRunStatusLabel,
 } from '../../lib/subagent-cards';
@@ -86,6 +87,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
           const runState = it.run_status ?? (isRunning && proposal.decision !== 'inline' ? 'queued' : undefined);
           const isExpanded = Boolean(expandedIds[it.itemId]);
           const briefExpanded = Boolean(expandedBriefs[it.itemId]);
+          const toolSummary = formatSubagentToolSummary(it.inputs);
           return (
             <div key={it.itemId} data-subagent-item={it.itemId} style={{ border: '1px solid var(--border-subtle)', borderRadius: '6px', padding: '6px 8px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
@@ -112,6 +114,11 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
                   </span>
                 )}
               </div>
+              {toolSummary && (
+                <div style={{ marginTop: '2px', fontSize: '11.5px' }}>
+                  <span class="status-chip" data-subagent-tool-summary>{zh ? '执行工具' : 'Tool'}: {toolSummary}</span>
+                </div>
+              )}
               {isPending && (
                 <div style={{ marginTop: '2px' }}>
                   <div

@@ -337,7 +337,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
                   },
                 },
                 task: { type: 'string', description: 'Self-contained bounded subtask brief with goal, known context, and exact focus paths. Keep scope STRICTLY to the user-requested paths/files; do NOT expand into .worktrees, backups or unrelated directories. Verify every file path exists via ls/read before listing it in checked_files or findings[].path.' },
-                inputs: { type: 'object', additionalProperties: true },
+                inputs: { type: 'object', additionalProperties: true, description: "Optional structured inputs. For tool_worker Roles (e.g. general/tool_runner) always pass inputs.tool explicitly (e.g. 'fs_read', 'rg_search', 'shell_exec') plus tool_args; read-only non-shell tools auto-run under auto_review." },
                 wait_seconds: { type: 'integer', minimum: 1, maximum: 120, default: 30 },
               },
             },

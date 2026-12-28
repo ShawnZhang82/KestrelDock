@@ -175,6 +175,21 @@ export function assertShellCommandPermission(
   return requiredTier;
 }
 
+/** Deterministic local tools safe for auto-execution under auto_review delegation (no shell, no mutation). */
+export const AUTO_READ_ONLY_TOOL_WORKER_TOOLS: ReadonlySet<string> = new Set([
+  'repo_snapshot',
+  'rg_search',
+  'git_diff_bundle',
+  'local_rag_retrieve',
+  'fs_list',
+  'fs_read',
+  'fs_find',
+  'sys_info',
+  'office_extract',
+  'custom_tool_list',
+  'custom_tool_get',
+]);
+
 export const MUTATING_DETERMINISTIC_TOOLS = new Set([
   'office_create_docx',
   'office_create_xlsx',

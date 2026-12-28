@@ -81,3 +81,13 @@ test('subagent-cards polling guard keeps polling completed proposals with non-te
     { status: 'running', items: [] },
   ] as any), true);
 });
+
+test('subagent-cards formats reviewed tool summary for tool_worker approval transparency', () => {
+  const m = loadPure('web/src/lib/subagent-cards.ts');
+  assert.equal(typeof m.formatSubagentToolSummary, 'function');
+  assert.equal(m.formatSubagentToolSummary({ tool: 'fs_read' }), 'fs_read');
+  const shellSum = m.formatSubagentToolSummary({ tool: 'shell_exec', tool_args: { command: 'npm run build' } });
+  assert.ok(shellSum.includes('shell_exec') && shellSum.includes('npm run build'));
+  assert.equal(m.formatSubagentToolSummary(undefined), null);
+  assert.equal(m.formatSubagentToolSummary({}), null);
+});

@@ -122,3 +122,15 @@ export function shouldPollSubagentProposals(
   }
   return false;
 }
+
+export function formatSubagentToolSummary(inputs: Record<string, unknown> | undefined | null): string | null {
+  if (!inputs || typeof inputs !== 'object') return null;
+  const tool = typeof inputs['tool'] === 'string' && inputs['tool'].trim() ? inputs['tool'].trim() : '';
+  if (!tool) return null;
+  if (tool === 'shell_exec') {
+    const ta = inputs['tool_args'] && typeof inputs['tool_args'] === 'object' ? (inputs['tool_args'] as Record<string, unknown>) : null;
+    const cmd = ta && typeof ta['command'] === 'string' ? ta['command'].trim() : '';
+    return cmd ? `shell_exec · ${cmd.slice(0, 160)}` : 'shell_exec';
+  }
+  return tool;
+}
