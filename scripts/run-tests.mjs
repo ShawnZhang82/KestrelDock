@@ -14,6 +14,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/workflow-hard-delete.test.js',
   'integration/workflow-binding-preflight-api.test.js',
   'unit/workflow-binding-preflight.test.js',
+  'unit/workflow-nested-path.test.js',
   'unit/workflow-v3-model.test.js',
   'unit/dashboard-v3-phase1-models.test.js',
   'unit/dashboard-v3-phase2-models.test.js',

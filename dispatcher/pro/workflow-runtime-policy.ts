@@ -94,6 +94,28 @@ export interface PureWorkflowNodeOutcomeV1 {
 
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 
+function lookupPathValue(
+  obj: Record<string, unknown>,
+  fieldPath: string,
+): { found: boolean; value: unknown } {
+  if (Object.prototype.hasOwnProperty.call(obj, fieldPath)) {
+    return { found: true, value: obj[fieldPath] };
+  }
+  let current: unknown = obj;
+  for (const segment of fieldPath.split('.')) {
+    if (
+      current === null ||
+      typeof current !== 'object' ||
+      Array.isArray(current) ||
+      !Object.prototype.hasOwnProperty.call(current, segment)
+    ) {
+      return { found: false, value: undefined };
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return { found: true, value: current };
+}
+
 function resolvePathValue(
   pathExpr: string,
   workflowInputs: Record<string, unknown>,
@@ -101,10 +123,7 @@ function resolvePathValue(
 ): { found: boolean; value: unknown } {
   if (pathExpr.startsWith('$input.')) {
     const field = pathExpr.slice('$input.'.length);
-    if (Object.prototype.hasOwnProperty.call(workflowInputs, field)) {
-      return { found: true, value: workflowInputs[field] };
-    }
-    return { found: false, value: undefined };
+    return lookupPathValue(workflowInputs, field);
   }
   if (pathExpr.startsWith('$node.')) {
     const rest = pathExpr.slice('$node.'.length);
@@ -113,10 +132,8 @@ function resolvePathValue(
     const nodeId = rest.slice(0, dotIdx);
     const field = rest.slice(dotIdx + 1);
     const nodeOut = upstreamOutputs[nodeId];
-    if (nodeOut && Object.prototype.hasOwnProperty.call(nodeOut, field)) {
-      return { found: true, value: nodeOut[field] };
-    }
-    return { found: false, value: undefined };
+    if (!nodeOut) return { found: false, value: undefined };
+    return lookupPathValue(nodeOut, field);
   }
   return { found: false, value: undefined };
 }
