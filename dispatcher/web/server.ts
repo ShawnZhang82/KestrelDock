@@ -15,6 +15,7 @@ import {
 import { handleAgentsRoutes } from './routes/agents.js';
 import { handleGatewayProjectsSessionsRoutes } from './routes/gateway-projects-sessions.js';
 import { handleNodesRoutes } from './routes/nodes.js';
+import { handleOpsAutonomyRoutes } from './routes/ops-autonomy.js';
 import { handleObservabilityRoutes } from './routes/observability.js';
 import { handleRolesWorkersRoutes } from './routes/roles-workers.js';
 import { handleSchedulesRoutes } from './routes/schedules.js';
@@ -41,6 +42,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
  */
 const WEB_API_ROUTE_HANDLERS: readonly WebRouteHandler[] = [
   handleSystemFleetRoutes,
+  handleOpsAutonomyRoutes,
   handleObservabilityRoutes,
   handleGatewayProjectsSessionsRoutes,
   handleNodesRoutes,

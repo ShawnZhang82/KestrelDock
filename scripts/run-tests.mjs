@@ -64,6 +64,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/sandbox-tempdir.test.js',
   'unit/scheduler-recovery.test.js',
   'unit/secret-hygiene.test.js',
+  'integration/ops-autonomy-api.test.js',
   'unit/ops-autonomy-policy.test.js',
   'unit/ops-execute-core.test.js',
   'unit/task-recovery.test.js',
