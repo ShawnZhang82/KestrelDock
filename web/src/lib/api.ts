@@ -861,6 +861,18 @@ export interface SessionTurnView {
   transcript: string | null;
 }
 
+export interface ChatThreadDeletionPreviewView {
+  threadId: string;
+  title: string;
+  mode: string;
+  bound: boolean;
+  bound_session_id: string | null;
+  attributable_task_count: number;
+  pending_blockers_count: number;
+  blockers: Array<{ code: string; runId?: string }>;
+  note?: string;
+}
+
 export interface SessionDeletionPreviewView {
   sessionId: string;
   mode: 'cleanup' | 'all';
@@ -870,6 +882,7 @@ export interface SessionDeletionPreviewView {
   deletable: boolean;
   blockers: Array<{ code: string; runId?: string }>;
   skippedSharedAssets: Array<{ runId: string; uri: string; artifactId: string }>;
+  linked_chat_thread_id?: string | null;
 }
 
 export interface SessionDeletionResultView {
@@ -880,6 +893,7 @@ export interface SessionDeletionResultView {
   quarantineJobId?: string | null;
   quarantinedFileCount?: number;
   quarantinedBytes?: number;
+  linked_chat_deleted?: boolean;
 }
 
 export interface IncidentEvidenceView {
@@ -1678,9 +1692,9 @@ export const api = {
     apiJson<SessionDeletionPreviewView>(
       `/api/sessions/${encodeURIComponent(id)}/deletion-preview?mode=${mode === 'all' ? 'all' : 'cleanup'}`,
     ),
-  deleteSessionData: (id: string, mode: 'cleanup' | 'all') =>
+  deleteSessionData: (id: string, mode: 'cleanup' | 'all', includeChat = false) =>
     apiJson<SessionDeletionResultView>(
-      `/api/sessions/${encodeURIComponent(id)}?mode=${mode === 'all' ? 'all' : 'cleanup'}`,
+      `/api/sessions/${encodeURIComponent(id)}?mode=${mode === 'all' ? 'all' : 'cleanup'}${includeChat ? '&include_chat=1' : ''}`,
       { method: 'DELETE' },
     ),
   listProjects: (includeArchived = true) =>
@@ -1785,10 +1799,20 @@ export const api = {
     }),
   getChatMessages: (threadId: string) =>
     apiJson<{ messages?: ChatMessageItem[] }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`),
-  deleteChatThread: (threadId: string) =>
-    apiJson<{ deleted: boolean }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`, {
-      method: 'DELETE',
-    }),
+  deleteChatThread: (threadId: string, options?: { mode?: 'chat_only' | 'cleanup' | 'all'; confirmTitle?: string }) => {
+    const params = new URLSearchParams();
+    if (options?.mode) params.set('mode', options.mode);
+    if (options?.confirmTitle !== undefined) params.set('confirm_title', options.confirmTitle);
+    const qs = params.toString();
+    return apiJson<{ deleted: boolean; threadId?: string; mode?: string; taskCount?: number; quarantineJobId?: string | null; quarantinedFileCount?: number }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}${qs ? `?${qs}` : ''}`,
+      { method: 'DELETE' },
+    );
+  },
+  getChatThreadDeletionPreview: (threadId: string, mode: 'chat_only' | 'cleanup' | 'all' = 'cleanup') =>
+    apiJson<ChatThreadDeletionPreviewView>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}/deletion-preview?mode=${mode}`),
+  cancelChatThreadTasks: (threadId: string) =>
+    apiJson<{ cancelled: number }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}/cancel-tasks`, { method: 'POST' }),
   getSubagentProposals: (threadId: string) =>
     apiJson<{ proposals?: SubagentProposalView[] }>(`/api/agent-chat/subagent-proposals?thread_id=${encodeURIComponent(threadId)}`),
   decideSubagentProposal: (proposalId: string, body: { decision: 'approve' | 'inline' | 'cancel'; selected_item_ids?: string[] }) =>

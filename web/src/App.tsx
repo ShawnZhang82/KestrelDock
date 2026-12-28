@@ -5,7 +5,7 @@ import { ConversationStage } from './components/ConversationStage';
 import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
 import { ThreadRowItem } from './features/chat/ThreadRowItem';
-import { filterSidebarThreads, type ThreadMenuAction } from './lib/chat-thread-menu';
+import { canConfirmChatThreadDeletion, filterSidebarThreads, type ThreadMenuAction, type ChatThreadDeleteMode } from './lib/chat-thread-menu';
 import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat } from './lib/domain-normalizers';
@@ -32,6 +32,7 @@ import {
   type SharedSkillSummary,
   type StatusSnapshot,
   type SubagentProposalView,
+  type ChatThreadDeletionPreviewView,
   type TaskSummary,
   type TeamSummary,
   type WorkflowCatalogSummary,
@@ -89,6 +90,11 @@ export function App() {
   const [archivedThreads, setArchivedThreads] = useState<ChatThreadSummary[]>([]);
   const [showArchivedThreads, setShowArchivedThreads] = useState(false);
   const [deleteThreadTarget, setDeleteThreadTarget] = useState<ChatThreadSummary | null>(null);
+  const [deleteMode, setDeleteMode] = useState<ChatThreadDeleteMode>('chat_only');
+  const [deletePreview, setDeletePreview] = useState<ChatThreadDeletionPreviewView | null>(null);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
+  const [deleteTypedTitle, setDeleteTypedTitle] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [threadActionBusy, setThreadActionBusy] = useState(false);
   const [projectDialog, setProjectDialog] = useState<{ mode: 'link' | 'convert'; thread: ChatThreadSummary } | null>(null);
   const [projDlgSelectedId, setProjDlgSelectedId] = useState('');
@@ -380,18 +386,58 @@ export function App() {
         return;
       }
       if (action === 'delete') {
-        setDeleteThreadTarget(th);
+        openDeleteDialog(th);
       }
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Failed to update conversation');
     }
   }
 
-  async function executeDeleteThread() {
+  async function loadDeletePreview(threadId: string) {
+    setDeletePreviewLoading(true);
+    try {
+      const p = await api.getChatThreadDeletionPreview(threadId, 'cleanup');
+      setDeletePreview(p);
+      setDeleteError(null);
+    } catch (err) {
+      setDeletePreview(null);
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletePreviewLoading(false);
+    }
+  }
+
+  function openDeleteDialog(th: ChatThreadSummary) {
+    setDeleteMode('chat_only');
+    setDeleteTypedTitle('');
+    setDeleteError(null);
+    setDeletePreview(null);
+    setDeleteThreadTarget(th);
+    void loadDeletePreview(th.threadId);
+  }
+
+  async function cancelBackgroundForDelete() {
     if (!deleteThreadTarget || threadActionBusy) return;
     setThreadActionBusy(true);
     try {
-      await api.deleteChatThread(deleteThreadTarget.threadId);
+      await api.cancelChatThreadTasks(deleteThreadTarget.threadId);
+      await loadDeletePreview(deleteThreadTarget.threadId);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setThreadActionBusy(false);
+    }
+  }
+
+  async function executeDeleteThread() {
+    if (!deleteThreadTarget || threadActionBusy) return;
+    setThreadActionBusy(true);
+    setDeleteError(null);
+    try {
+      await api.deleteChatThread(deleteThreadTarget.threadId, {
+        mode: deleteMode,
+        ...(deleteMode === 'all' ? { confirmTitle: deleteTypedTitle } : {}),
+      });
       if (activeThreadId === deleteThreadTarget.threadId) {
         setActiveThreadId(null);
         setMessages([]);
@@ -400,7 +446,8 @@ export function App() {
       setDeleteThreadTarget(null);
       await refreshThreadLists();
     } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Failed to delete thread');
+      setDeleteError(err instanceof Error ? err.message : '删除失败');
+      await loadDeletePreview(deleteThreadTarget.threadId);
     } finally {
       setThreadActionBusy(false);
     }
@@ -983,14 +1030,66 @@ export function App() {
           data-delete-thread-modal={deleteThreadTarget.threadId}
           onClick={(e) => { if (e.target === e.currentTarget && !threadActionBusy) setDeleteThreadTarget(null); }}
         >
-          <div class="kdk-modal-card" role="dialog" aria-modal="true" style={{ inlineSize: 'min(430px, 94vw)' }}>
-            <h3 style={{ margin: '0 0 10px', fontSize: '15px' }}>{lang === 'zh' ? '删除对话' : 'Delete conversation'}</h3>
-            <p style={{ margin: '0 0 16px', fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-              {lang === 'zh'
-                ? `确定删除「${deleteThreadTarget.title ?? deleteThreadTarget.threadId}」吗？该会话的聊天记录将被移除且不可撤销（本地文件不受影响）。`
-                : `Delete "${deleteThreadTarget.title ?? deleteThreadTarget.threadId}"? Chat messages will be removed permanently (local files are kept).`}
+          <div class="kdk-modal-card" role="dialog" aria-modal="true" style={{ inlineSize: 'min(500px, 94vw)' }}>
+            <h3 style={{ margin: '0 0 10px', fontSize: '15px' }}>{lang === 'zh' ? '删除对话与数据' : 'Delete conversation & data'}</h3>
+            <p style={{ margin: '0 0 10px', fontSize: '13px', color: 'var(--text-secondary)' }}>
+              {deleteThreadTarget.title ?? deleteThreadTarget.threadId}
             </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+
+            {deletePreview && (
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '8px' }}>
+                {lang === 'zh' ? '可归属本对话的执行任务数' : 'Attributable tasks'}：{deletePreview.attributable_task_count}
+                {deletePreview.bound ? (lang === 'zh' ? ' · 已绑定专属执行会话' : ' · Bound session') : ''}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12.5px' }}>
+              <label style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input type="radio" name="chat-del-mode" data-delete-mode-option="chat_only" checked={deleteMode === 'chat_only'} onChange={() => { setDeleteMode('chat_only'); setDeleteError(null); }} />
+                <span>
+                  <strong>{lang === 'zh' ? '仅删除聊天记录（默认）' : 'Delete chat messages only (default)'}</strong>
+                  <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{lang === 'zh' ? '保留执行会话、任务审计记录和本地文件；会自动停止仍在运行的子代理任务并防止后台回复重新写入。' : 'Keeps task runs and files; stops running subagents and prevents late replies.'}</div>
+                </span>
+              </label>
+
+              <label style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input type="radio" name="chat-del-mode" data-delete-mode-option="cleanup" disabled={(deletePreview?.blockers?.length ?? 0) > 0} checked={deleteMode === 'cleanup'} onChange={() => { setDeleteMode('cleanup'); setDeleteError(null); }} />
+                <span>
+                  <strong>{lang === 'zh' ? '删除聊天并清理运行产物（安全隔离）' : 'Delete chat & quarantine run files'}</strong>
+                  <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{lang === 'zh' ? '运行文件移入隔离区（可恢复），删除绑定会话并保留任务审计记录；绝不触碰其它聊天的任务。' : 'Run files quarantined (recoverable); task audit rows kept.'}</div>
+                </span>
+              </label>
+
+              <label style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                <input type="radio" name="chat-del-mode" data-delete-mode-option="all" disabled={(deletePreview?.blockers?.length ?? 0) > 0} checked={deleteMode === 'all'} onChange={() => { setDeleteMode('all'); setDeleteError(null); }} />
+                <span>
+                  <strong style={{ color: 'var(--err)' }}>{lang === 'zh' ? '永久删除聊天与全部运行数据（不可恢复）' : 'Permanently delete all data'}</strong>
+                  <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{lang === 'zh' ? '在清理文件同时物理删除关联任务记录、指标与上下文数据。' : 'Permanently removes task rows, metrics, and context data.'}</div>
+                </span>
+              </label>
+            </div>
+
+            {deletePreviewLoading && <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--text-muted)' }}>{lang === 'zh' ? '正在读取删除预览…' : 'Loading preview…'}</div>}
+
+            {(deletePreview?.blockers?.length ?? 0) > 0 && (
+              <div data-chat-delete-blockers class="status-chip warn" style={{ display: 'block', marginTop: '10px', whiteSpace: 'normal' }}>
+                <div>{lang === 'zh' ? `检测到 ${deletePreview!.blockers.length} 个运行中/待审批任务，清理产物前需先处理（仍可直接选「仅删除聊天记录」）：` : 'Active tasks block file cleanup (chat-only delete is still available).'}</div>
+                <button type="button" class="pill-btn" data-cancel-bg-tasks style={{ marginTop: '6px' }} disabled={threadActionBusy} onClick={() => void cancelBackgroundForDelete()}>
+                  {lang === 'zh' ? '先取消后台任务并刷新预览' : 'Cancel background tasks & refresh'}
+                </button>
+              </div>
+            )}
+
+            {deleteMode === 'all' && (
+              <div class="field-group" style={{ marginTop: '10px' }}>
+                <span class="field-label">{lang === 'zh' ? `永久删除确认：请输入完整会话标题「${deleteThreadTarget.title}」` : 'Type exact conversation title to confirm'}</span>
+                <input class="field-input" data-chat-delete-confirm-title value={deleteTypedTitle} onInput={(e) => setDeleteTypedTitle((e.currentTarget as HTMLInputElement).value)} />
+              </div>
+            )}
+
+            {deleteError && <div data-chat-delete-error class="status-chip err" style={{ display: 'block', marginTop: '10px', whiteSpace: 'normal' }}>{deleteError}</div>}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
               <button type="button" class="pill-btn" disabled={threadActionBusy} onClick={() => setDeleteThreadTarget(null)}>
                 {lang === 'zh' ? '取消' : 'Cancel'}
               </button>
@@ -998,11 +1097,11 @@ export function App() {
                 type="button"
                 class="pill-btn"
                 data-delete-thread-confirm
-                disabled={threadActionBusy}
+                disabled={!canConfirmChatThreadDeletion({ mode: deleteMode, preview: deletePreview, previewLoading: deletePreviewLoading, typedTitle: deleteTypedTitle, threadTitle: deleteThreadTarget.title ?? '', busy: threadActionBusy })}
                 style={{ background: '#dc2626', color: '#fff', borderColor: '#dc2626' }}
                 onClick={() => void executeDeleteThread()}
               >
-                {threadActionBusy ? (lang === 'zh' ? '删除中…' : 'Deleting…') : (lang === 'zh' ? '删除' : 'Delete')}
+                {threadActionBusy ? (lang === 'zh' ? '处理中…' : 'Working…') : (deleteMode === 'chat_only' ? (lang === 'zh' ? '删除聊天记录' : 'Delete chat') : (deleteMode === 'cleanup' ? (lang === 'zh' ? '清理并删除' : 'Clean & delete') : (lang === 'zh' ? '永久删除' : 'Delete permanently')))}
               </button>
             </div>
           </div>
