@@ -73,6 +73,8 @@ export function summarizeDelegationResultForTool(
     }
   }
   out['result_truncated'] = hasPreview || Boolean(rawResult) || summary.length >= maxSummaryChars;
+  const instRaw = resultPayload['instanceId'] ?? resultPayload['instance_id'];
+  if (typeof instRaw === 'string' && instRaw) out['instance_id'] = instRaw;
   if (runId) {
     out['report_ref'] = { run_id: runId, endpoint: `/api/tasks/${encodeURIComponent(runId)}` };
   }

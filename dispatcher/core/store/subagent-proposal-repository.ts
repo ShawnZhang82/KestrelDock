@@ -15,6 +15,8 @@ export interface SubagentProposalItem {
   task: string;
   inputs?: Record<string, unknown>;
   runId: string | null;
+  /** Set when the pipeline wait budget expired and the background child was cancelled/stopped. */
+  wait_timed_out?: boolean;
 }
 
 export interface SubagentProposalRecord {
@@ -63,6 +65,7 @@ function normalizeItems(raw: unknown): SubagentProposalItem[] {
         ? { inputs: r['inputs'] as Record<string, unknown> }
         : {}),
       runId: typeof r['runId'] === 'string' && r['runId'] ? r['runId'] : null,
+      ...(r['wait_timed_out'] === true ? { wait_timed_out: true } : {}),
     });
   }
   return out;

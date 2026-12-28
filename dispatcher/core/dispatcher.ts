@@ -682,6 +682,7 @@ export class KestrelDockDispatcher {
     this.subagentProposals = new SubagentProposalService({
       stateStore: this.stateStore,
       roleRegistry: this.registry,
+      cancelTask: (runId) => this.cancelTask(runId),
       dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
     });
     this.agentTeams = new AgentTeamService({

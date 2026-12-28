@@ -1132,6 +1132,7 @@ export interface DelegationRuntimeHook {
     ok: boolean;
     decision: 'approved' | 'escalated' | 'denied' | 'proposed';
     proposalId?: string;
+    instanceId?: string;
     runId?: string;
     status?: string;
     summary?: string | null;

@@ -24,6 +24,9 @@ export type SubagentProposalView = Omit<SubagentProposalRecord, 'items'> & {
 export interface SubagentProposalServiceDeps {
   stateStore: StateStore;
   roleRegistry: RoleRegistry;
+  cancelTask?: (runId: string) => Promise<unknown> | unknown;
+  /** Optional override for unit tests; defaults to computeSubagentRunTimeoutMs over task row. */
+  runTimeoutMs?: (task: { runId: string; timeoutSeconds?: number; maxRetries?: number }) => number;
   dispatchTask: (
     req: Record<string, unknown>,
     opts?: {
@@ -83,6 +86,17 @@ export function buildSubagentSynthesisPrompt(args: {
   ].join('\n').slice(0, 22_000);
 }
 
+export function computeSubagentRunTimeoutMs(task: { timeoutSeconds?: number; maxRetries?: number } | null | undefined): number {
+  const singleSec = Math.max(10, task?.timeoutSeconds ?? 300);
+  const attempts = Math.max(1, Math.min(6, (task?.maxRetries ?? 0) + 1));
+  const totalMs = singleSec * attempts * 1000 + 90_000;
+  return Math.max(120_000, Math.min(3_600_000, totalMs));
+}
+
+function isTaskTerminal(t: { status: string } | null | undefined): boolean {
+  return Boolean(t && TERMINAL_TASK_STATUSES.has(t.status as never));
+}
+
 function parseJsonRecord(raw: string | null | undefined): Record<string, unknown> | null {
   if (!raw) return null;
   try {
@@ -127,9 +141,10 @@ export class SubagentProposalService {
       const t = this.deps.stateStore.getTask(item.runId);
       if (!t) return { ...item };
       const metrics = parseJsonRecord(t.metricsJson) ?? {};
+      const effectiveStatus = item.wait_timed_out && !isTaskTerminal(t) ? 'timed_out' : t.status;
       return {
         ...item,
-        run_status: t.status,
+        run_status: effectiveStatus,
         run_summary: t.summary ?? (t.errorMessage ? redactSensitiveText(t.errorMessage).slice(0, 300) : null),
         ...(typeof metrics['promptTokens'] === 'number' ? { prompt_tokens: metrics['promptTokens'] } : {}),
         ...(typeof metrics['completionTokens'] === 'number' ? { completion_tokens: metrics['completionTokens'] } : {}),
@@ -212,13 +227,20 @@ export class SubagentProposalService {
 
   private async waitTaskTerminal(runId: string, timeoutMs: number) {
     const deadline = Date.now() + timeoutMs;
-    let task = this.deps.stateStore.getTask(runId);
     while (Date.now() < deadline) {
-      task = this.deps.stateStore.getTask(runId);
-      if (task && TERMINAL_TASK_STATUSES.has(task.status)) return task;
+      const task = this.deps.stateStore.getTask(runId);
+      if (isTaskTerminal(task)) return task;
       await new Promise((r) => setTimeout(r, 250));
     }
-    return task;
+    return this.deps.stateStore.getTask(runId);
+  }
+
+  private resolveTimeoutMs(runId: string): number {
+    const t = this.deps.stateStore.getTask(runId) as unknown as { timeoutSeconds?: number; maxRetries?: number } | null;
+    if (this.deps.runTimeoutMs) {
+      return this.deps.runTimeoutMs({ runId, timeoutSeconds: t?.timeoutSeconds, maxRetries: t?.maxRetries });
+    }
+    return computeSubagentRunTimeoutMs(t);
   }
 
   private async executeApproved(
@@ -268,13 +290,18 @@ export class SubagentProposalService {
         local.runId = started.run_id;
         persistItems();
       }
-      const roleTimeoutSec = this.deps.roleRegistry.resolve(target.role)?.timeout_seconds ?? 300;
-      const timeoutMs = Math.max(60_000, Math.min(600_000, roleTimeoutSec * 1000));
-      const finished = await this.waitTaskTerminal(started.run_id, timeoutMs);
-      if (local && finished && !TERMINAL_TASK_STATUSES.has(finished.status)) {
-        local.runId = finished.runId;
-        persistItems();
-      } else {
+      let finished = await this.waitTaskTerminal(started.run_id, this.resolveTimeoutMs(started.run_id));
+      if (finished && !isTaskTerminal(finished)) {
+        try { await this.deps.cancelTask?.(started.run_id); } catch { /* best-effort stop of hung child */ }
+        const afterCancel = await this.waitTaskTerminal(started.run_id, 5_000);
+        finished = afterCancel ?? finished;
+        if (local) {
+          local.wait_timed_out = true;
+          if (isTaskTerminal(finished)) local.runId = finished.runId;
+        }
+      }
+      if (local) {
+        local.runId = finished?.runId ?? started.run_id;
         persistItems();
       }
       if (target.kind === 'instance' && target.instanceId) {
@@ -299,10 +326,12 @@ export class SubagentProposalService {
     const childReports = selected.map((item) => {
       const current = items.find((it) => it.itemId === item.itemId);
       const t = current?.runId ? this.deps.stateStore.getTask(current.runId) : null;
+      const curItem = items.find((x) => x.itemId === item.itemId);
+      const reportStatus = curItem?.wait_timed_out && !isTaskTerminal(t) ? 'timed_out' : (t?.status ?? 'unknown');
       return {
         label: item.label,
         role: item.role,
-        status: t?.status ?? 'unknown',
+        status: reportStatus,
         summary: t?.summary ?? (t?.errorMessage ? redactSensitiveText(t.errorMessage).slice(0, 300) : null),
         result: parseJsonRecord(t?.resultJson),
       };
@@ -335,9 +364,11 @@ export class SubagentProposalService {
       },
     );
     this.deps.stateStore.updateSubagentProposalProgress(proposalId, { synthesisRunId: synthStart.run_id });
-    const synthRoleTimeoutSec = this.deps.roleRegistry.resolve(proposal.parentRole)?.timeout_seconds ?? 300;
-    const synthTimeout = Math.max(60_000, Math.min(600_000, synthRoleTimeoutSec * 1000));
-    const synthTask = await this.waitTaskTerminal(synthStart.run_id, synthTimeout);
+    let synthTask = await this.waitTaskTerminal(synthStart.run_id, this.resolveTimeoutMs(synthStart.run_id));
+    if (synthTask && !isTaskTerminal(synthTask)) {
+      try { await this.deps.cancelTask?.(synthStart.run_id); } catch { /* best-effort */ }
+      synthTask = (await this.waitTaskTerminal(synthStart.run_id, 5_000)) ?? synthTask;
+    }
     const replyText =
       taskReplyText(synthTask) ||
       (synthTask?.status === 'succeeded' ? '子代理任务已执行完毕（见子代理报告）。' : '子代理汇总未能完成，请查看子代理运行详情。');
@@ -371,6 +402,11 @@ export class SubagentProposalService {
       });
     }
 
-    this.deps.stateStore.finishSubagentProposal(proposalId, 'completed');
+    const synthSucceeded = synthTask?.status === 'succeeded';
+    this.deps.stateStore.finishSubagentProposal(
+      proposalId,
+      synthSucceeded ? 'completed' : 'failed',
+      synthSucceeded ? null : (synthTask?.errorMessage ? redactSensitiveText(synthTask.errorMessage).slice(0, 300) : 'Summary synthesis did not complete successfully'),
+    );
   }
 }

@@ -174,6 +174,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
               description: pendingSpecCreation.label,
               compatibility: { platforms: [], architectures: [] },
               ...(validated.spec.preferred_worker !== undefined ? { preferred_worker: validated.spec.preferred_worker } : {}),
+              data_policy: validated.dataPolicy,
               chat_exposure: 'subagent',
               source: 'ephemeral_instance',
               role_enabled: true,
@@ -219,7 +220,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
             return denied('delegation_target_invalid', `Role '${entry.role}' cannot be resolved`);
           }
           childRole = resolvedChildRole;
-          childDp = entry.data_policy ?? childRole.data_policy ?? 'local_only';
+          if (!pendingSpecCreation) childDp = entry.data_policy ?? childRole.data_policy ?? 'local_only';
 
           if (instanceIdForItem !== null) {
             if (!matchesAllowedSubagentsForInstance(allowedSubagents, { id: entry.id, role: entry.role })) {
@@ -292,7 +293,9 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
                   agentId: entry.id,
                   instanceId: null,
                   role: entry.role,
-                  label: (entry.description || entry.role).slice(0, 80),
+                  label: (entry.source === 'local_registry' && entry.description && entry.description.length <= 30
+                    ? entry.description
+                    : (childRole.name || entry.role.split('/').pop() || entry.role)).slice(0, 40),
                   task: input.task.slice(0, 12000),
                   ...(input.inputs ? { inputs: input.inputs } : {}),
                   runId: null,
@@ -306,6 +309,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
               ok: true,
               decision: 'proposed' as const,
               proposalId: created.proposalId,
+              ...(instanceIdForItem !== null ? { instanceId: instanceIdForItem } : {}),
               status: 'awaiting_user_confirmation',
             };
           }
@@ -338,6 +342,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
             return {
               ok: delRes.child_task.status === 'succeeded',
               decision: 'approved',
+              ...(instanceIdForItem !== null ? { instanceId: instanceIdForItem } : {}),
               runId: delRes.child_task.run_id,
               status: delRes.child_task.status,
               summary: delRes.child_task.summary ?? null,
@@ -368,6 +373,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
           return {
             ok: child.status === 'succeeded',
             decision: 'approved',
+            ...(instanceIdForItem !== null ? { instanceId: instanceIdForItem } : {}),
             runId: child.run_id,
             status: child.status,
             summary: child.summary ?? null,
