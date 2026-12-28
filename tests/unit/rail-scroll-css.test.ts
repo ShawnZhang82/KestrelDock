@@ -22,3 +22,11 @@ test('sidebar has no visible scrollbar and long titles never push or cover the m
   assert.ok(/min-width\s*:\s*0|min-inline-size\s*:\s*0/.test(itemRule), '.thread-item must have min-width: 0 so it can shrink');
   assert.ok(/flex-shrink\s*:\s*0/.test(moreBtnRule), 'more button must never shrink');
 });
+
+test('sidebar removes rail inbox button and tab categories while keeping a minimal archive/unarchive link', () => {
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/App.tsx'), 'utf8');
+  assert.ok(!/rail-nav-item[\s\S]{0,250}?onClick=\{openInboxDrawer\}/.test(appSrc), 'left rail must not render the inbox (待我审批) button');
+  assert.ok(!appSrc.includes('class="thread-view-tabs"') && !appSrc.includes('data-thread-view='), 'sidebar must not render Chats/Archived tab categories');
+  assert.ok(appSrc.includes('data-archived-toggle'), 'minimal archive toggle link must exist to access archived chats and return');
+  assert.ok(appSrc.includes('onOpenInbox={openInboxDrawer}'), 'conversation stage inbox banner handler should remain intact');
+});
