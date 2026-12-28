@@ -1777,7 +1777,7 @@ export const api = {
     }),
 
   getChatThreads: (mode?: 'active' | 'archived') =>
-    apiJson<{ threads?: ChatThreadSummary[] }>(mode === 'archived' ? '/api/agent-chat/threads?archived=only' : '/api/agent-chat/threads'),
+    apiJson<{ threads?: ChatThreadSummary[] }>(mode === 'archived' ? '/api/agent-chat/threads?archived=only&limit=200' : '/api/agent-chat/threads?limit=200'),
   updateChatThread: (threadId: string, body: { title?: string; archived?: boolean; project_id?: string | null }) =>
     apiJson<{ thread: ChatThreadSummary }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`, {
       method: 'PATCH',

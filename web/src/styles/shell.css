@@ -21,7 +21,9 @@
   border-inline-end: 1px solid var(--border-subtle);
   padding: 10px;
   gap: 8px;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
   user-select: none;
 }
 
@@ -188,11 +190,8 @@
 }
 
 .rail-threads {
-  flex: 1;
-  min-block-size: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-  overscroll-behavior: contain;
+  flex-shrink: 0;
+  overflow: visible;
   display: flex;
   flex-direction: column;
   gap: 2px;
