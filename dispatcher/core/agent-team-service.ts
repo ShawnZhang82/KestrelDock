@@ -17,6 +17,7 @@ import type {
 import { PolicyViolationError } from './policy.js';
 import { detectReviewVerificationIntent, type SubagentPolicy } from './subagent-instance.js';
 import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
+import { OPS_ASSISTANT_AGENT_ID, OPS_CONSULT_EVENT } from './ops-consult.js';
 
 export interface AgentTeamServiceDeps {
   stateStore: StateStore;
@@ -888,6 +889,46 @@ export class AgentTeamService {
     return { threadId, run, userMessage, assistantMessage };
   }
 
+  private async collectLinkedWorkflowsForRun(sourceRunId: string, tenantId?: string): Promise<Array<{
+    runId: string;
+    workflowId: string;
+    status: string;
+    awaitingApprovalStage?: string | null;
+    approvalContext?: Record<string, unknown> | null;
+    summary?: string | null;
+  }>> {
+    const out: Array<{
+      runId: string;
+      workflowId: string;
+      status: string;
+      awaitingApprovalStage?: string | null;
+      approvalContext?: Record<string, unknown> | null;
+      summary?: string | null;
+    }> = [];
+    const seen = new Set<string>();
+    if (!this.deps.getWorkflowRunSummaryForAgent || !sourceRunId) return out;
+    try {
+      const evs = this.deps.stateStore.getEvents(sourceRunId, 200);
+      for (const ev of evs) {
+        if (ev.eventType !== 'workflow_invoked') continue;
+        const wfRunId = typeof ev.payload['workflowRunId'] === 'string' ? ev.payload['workflowRunId'] : '';
+        if (!wfRunId || seen.has(wfRunId)) continue;
+        seen.add(wfRunId);
+        const live = await this.deps.getWorkflowRunSummaryForAgent({ runId: wfRunId, tenantId });
+        if (live.ok && live.run_id) {
+          out.push({
+            runId: live.run_id,
+            workflowId: live.workflow_id ?? String(ev.payload['workflowId'] ?? ''),
+            status: live.status ?? String(ev.payload['status'] ?? 'running'),
+            awaitingApprovalStage: live.awaiting_approval_stage ?? null,
+            approvalContext: live.approval_context ?? null,
+          });
+        }
+      }
+    } catch { /* best-effort */ }
+    return out;
+  }
+
   public async sendChatMessage(input: {
     threadId?: string | null;
     title?: string | null;
@@ -1008,41 +1049,8 @@ export class AgentTeamService {
 
       // P40.2: Collect workflows invoked via local `invoke_workflow` tool OR execute
       // Hub-validated `invoke_workflow_request` returned from a remote federated worker.
-      const linkedWorkflows: Array<{
-        runId: string;
-        workflowId: string;
-        status: string;
-        awaitingApprovalStage?: string | null;
-        approvalContext?: Record<string, unknown> | null;
-        summary?: string | null;
-      }> = [];
-      const seenWfRunIds = new Set<string>();
-      if (this.deps.getWorkflowRunSummaryForAgent && task.run_id) {
-        try {
-          const evs = this.deps.stateStore.getEvents(task.run_id, 200);
-          for (const ev of evs) {
-            if (ev.eventType !== 'workflow_invoked') continue;
-            const wfRunId = typeof ev.payload['workflowRunId'] === 'string' ? ev.payload['workflowRunId'] : '';
-            if (!wfRunId || seenWfRunIds.has(wfRunId)) continue;
-            seenWfRunIds.add(wfRunId);
-            const live = await this.deps.getWorkflowRunSummaryForAgent({
-              runId: wfRunId,
-              tenantId: input.tenantId,
-            });
-            if (live.ok && live.run_id) {
-              linkedWorkflows.push({
-                runId: live.run_id,
-                workflowId: live.workflow_id ?? String(ev.payload['workflowId'] ?? ''),
-                status: live.status ?? String(ev.payload['status'] ?? 'running'),
-                awaitingApprovalStage: live.awaiting_approval_stage ?? null,
-                approvalContext: live.approval_context ?? null,
-              });
-            }
-          }
-        } catch {
-          // Best-effort linked workflow lookup
-        }
-      }
+      const linkedWorkflows = await this.collectLinkedWorkflowsForRun(task.run_id, input.tenantId);
+      const seenWfRunIds = new Set<string>(linkedWorkflows.map((w) => w.runId));
       if (
         task.status === 'succeeded' &&
         resolved.agentId &&
@@ -1111,6 +1119,25 @@ export class AgentTeamService {
           summary: c.summary ?? null,
         };
       });
+      const opsConsultItems: Array<{ childRunId: string; status: string; summary: string; question: string }> = [];
+      try {
+        for (const ev of this.deps.stateStore.getEvents(task.run_id, 300)) {
+          if (ev.eventType !== OPS_CONSULT_EVENT) continue;
+          const childRunId = typeof ev.payload['childRunId'] === 'string' ? ev.payload['childRunId'] : '';
+          const summary = typeof ev.payload['summary'] === 'string' ? ev.payload['summary'] : '';
+          if (!childRunId || !summary) continue;
+          opsConsultItems.push({
+            childRunId,
+            status: typeof ev.payload['status'] === 'string' ? ev.payload['status'] : 'succeeded',
+            summary,
+            question: typeof ev.payload['question'] === 'string' ? ev.payload['question'] : message,
+          });
+        }
+      } catch { /* best-effort ops consult lookup */ }
+      if (opsConsultItems.length > 0) {
+        replyText = '已请运维管家协助处理，运维管家的回复如下：';
+      }
+
       const assistantMessage = this.deps.stateStore.appendChatMessage({
         threadId,
         targetKind: 'agent',
@@ -1124,9 +1151,37 @@ export class AgentTeamService {
           result: task.result ?? null,
           ...(linkedWorkflows.length > 0 ? { linkedWorkflows } : {}),
           childRuns,
+          ...(opsConsultItems.length > 0 ? { opsConsulted: true } : {}),
         },
         tenantId: input.tenantId ?? null,
       });
+      for (const item of opsConsultItems) {
+        const childWfLinks = await this.collectLinkedWorkflowsForRun(item.childRunId, input.tenantId);
+        this.deps.stateStore.appendChatMessage({
+          threadId,
+          targetKind: 'agent',
+          targetId: OPS_ASSISTANT_AGENT_ID,
+          senderRole: 'assistant',
+          senderLabel: OPS_ASSISTANT_AGENT_ID,
+          content: item.summary,
+          metadata: {
+            taskRunId: item.childRunId,
+            status: item.status,
+            opsConsultedBy: resolved.agentId ?? targetId,
+            ...(childWfLinks.length > 0 ? { linkedWorkflows: childWfLinks } : {}),
+          },
+          tenantId: input.tenantId ?? null,
+        });
+        try {
+          this.consolidateAgentMemory({
+            memoryNamespace: 'ops_assistant',
+            taskRunId: item.childRunId,
+            prompt: item.question,
+            replySummary: item.summary,
+            tenantId: input.tenantId ?? null,
+          });
+        } catch { /* memory writeback is best-effort */ }
+      }
       try {
         this.deps.subagentProposalCallbacks?.onParentTurnCompleted(task.run_id, replyText, assistantMessage.id);
       } catch { /* proposal card linkage is non-fatal to chat send */ }

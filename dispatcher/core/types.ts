@@ -1143,6 +1143,16 @@ export interface DelegationRuntimeHook {
   }>;
 }
 
+export interface OpsConsultRuntimeHook {
+  consultOpsAssistant(input: { question: string }): Promise<{
+    ok: boolean;
+    status: string;
+    answer: string;
+    child_run_id?: string;
+    errorCode?: string;
+  }>;
+}
+
 export interface WorkflowInvocationRuntimeHook {
   readonly allowedWorkflows: readonly string[];
   invokeWorkflow(input: {
@@ -1218,6 +1228,8 @@ export interface WorkerExecutionContext {
   delegationCandidates?: ReadonlyArray<{ id: string; role: string; description: string }>;
   /** P40.2: Optional allowlisted workflow invocation hook (only wired when Agent declares allowed_workflows). */
   workflowInvocation?: WorkflowInvocationRuntimeHook;
+  /** Optional same-thread handoff to the ops-assistant specialist (wired only for general-assistant). */
+  opsConsult?: OpsConsultRuntimeHook;
   timeoutMs: number;
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;

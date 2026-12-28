@@ -64,6 +64,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/workflow-session-attribution.test.js',
   'unit/chat-workflow-card-scope.test.js',
   'unit/chat-workflow-launch.test.js',
+  'unit/ops-consult.test.js',
+  'unit/chat-ops-consult-messages.test.js',
   'unit/ops-deployment-info.test.js',
   'integration/chat-workflow-launch-api.test.js',
   'unit/sandbox-paths.test.js',

@@ -718,12 +718,15 @@ export class TeamRepository {
       .get(lastId) as { content?: string; target_kind?: string; target_id?: string } | undefined;
     const preview = String(lastMsg?.content ?? '').slice(0, 120);
     const rawTitle = (meta.titleOverride ?? String(r['title'] ?? '')).trim();
-    const tk = String(lastMsg?.target_kind ?? r['target_kind'] ?? 'agent');
+    const firstUser = this.db
+      .prepare("SELECT target_kind, target_id FROM agent_chat_messages WHERE thread_id = ? AND sender_role = 'user' ORDER BY id ASC LIMIT 1")
+      .get(String(r['thread_id'])) as { target_kind?: string; target_id?: string } | undefined;
+    const tk = String(firstUser?.target_kind ?? lastMsg?.target_kind ?? r['target_kind'] ?? 'agent');
     return {
       threadId: String(r['thread_id']),
       title: rawTitle || preview.slice(0, 48) || String(r['thread_id']),
       targetKind: (tk === 'team' ? 'team' : tk === 'arena' ? 'arena' : 'agent') as ChatTargetKind,
-      targetId: String(lastMsg?.target_id ?? r['target_id'] ?? ''),
+      targetId: String(firstUser?.target_id ?? lastMsg?.target_id ?? r['target_id'] ?? ''),
       messageCount: Number(r['cnt'] ?? 0),
       lastMessagePreview: preview,
       lastActivityAt: String(r['last_at'] ?? ''),

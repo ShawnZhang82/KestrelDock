@@ -116,7 +116,7 @@ export function App() {
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
   const [sending, setSending] = useState(false);
-  const [workingProgress, setWorkingProgress] = useState<ToolProgressInfo | null>(null);
+  const [workingProgress, setWorkingProgress] = useState<{ info: ToolProgressInfo; actor?: string } | null>(null);
   const workingThreadRef = useRef<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
@@ -291,16 +291,20 @@ export function App() {
           return ac['chatThreadId'] === tid || (Boolean(boundSession) && taskSession === boundSession);
         });
         if (activeTasks.length === 0) return;
-        const targetTask = activeTasks.find((t) => t.status === 'running') ?? activeTasks[activeTasks.length - 1]!;
+        const opsChild = activeTasks.find((t) => t.agent_id === 'ops-assistant');
+        const targetTask = opsChild ?? activeTasks.find((t) => t.status === 'running') ?? activeTasks[activeTasks.length - 1]!;
         const evRes = await api.getTaskEvents(targetTask.run_id, 300);
         if (cancelled) return;
-        setWorkingProgress(extractToolProgressFromEvents(evRes.events ?? []));
+        setWorkingProgress({
+          info: extractToolProgressFromEvents(evRes.events ?? []),
+          ...(opsChild ? { actor: lang === 'zh' ? '运维管家' : 'Ops Specialist' } : {}),
+        });
       } catch { /* best-effort live progress */ }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 2500);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [sending]);
+  }, [sending, lang]);
 
   const pendingWriterTasks = useMemo(
     () => tasks.filter((tk) => tk.approval_status === 'pending_approval'),
@@ -984,7 +988,7 @@ export function App() {
               selectedAgentId={selectedAgentId}
               selectedNodeId={selectedNodeId}
               sending={sending}
-              workingProgressDetail={workingProgress ? formatWorkingProgressDetail(lang === 'zh' ? 'zh' : 'en', workingProgress, '') : null}
+              workingProgressDetail={workingProgress ? formatWorkingProgressDetail(lang === 'zh' ? 'zh' : 'en', workingProgress.info, '', workingProgress.actor) : null}
               sendError={sendError}
               onSelectAgent={setSelectedAgentId}
               onSelectNode={setSelectedNodeId}

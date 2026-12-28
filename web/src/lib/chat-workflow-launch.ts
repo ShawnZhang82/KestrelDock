@@ -89,17 +89,34 @@ export function formatWorkingProgressDetail(
   lang: 'zh' | 'en',
   progress: ToolProgressInfo | null,
   fallback: string,
+  actorLabel?: string,
 ): string {
   if (!progress) return fallback;
+  const actor = actorLabel?.trim() || '';
+  if (progress.phase === 'tool' && progress.tool === 'consult_ops_assistant' && !actor) {
+    return lang === 'zh'
+      ? '运维管家正在核查集群状态与处理请求…'
+      : 'Ops Specialist is inspecting the cluster and preparing a response…';
+  }
   if (progress.phase === 'tool' && progress.tool) {
     const parallelSuffix = progress.activeTools > 1
       ? (lang === 'zh' ? `（并发 ${progress.activeTools} 个工具调用）` : ` (${progress.activeTools} parallel tool calls)`)
       : '';
+    if (actor) {
+      return lang === 'zh'
+        ? `${actor}正在调用工具 ${progress.tool}${parallelSuffix}…`
+        : `${actor} is calling tool ${progress.tool}${parallelSuffix}…`;
+    }
     return lang === 'zh'
       ? `正在调用工具 ${progress.tool}${parallelSuffix}…`
       : `Calling tool ${progress.tool}${parallelSuffix}…`;
   }
   if (progress.phase === 'thinking' && progress.turn !== null) {
+    if (actor) {
+      return lang === 'zh'
+        ? `${actor}正在推理分析（第 ${progress.turn} 轮）…`
+        : `${actor} is reasoning (turn ${progress.turn})…`;
+    }
     return lang === 'zh'
       ? `模型正在推理与规划（第 ${progress.turn} 轮）…`
       : `Model reasoning and planning (turn ${progress.turn})…`;

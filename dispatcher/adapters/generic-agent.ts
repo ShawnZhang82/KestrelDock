@@ -412,11 +412,31 @@ export class GenericAgentAdapter implements WorkerAdapter {
     if (ctx.opsQuery) {
       collaborationToolDefs.push(...buildOpsQueryToolDefinitions());
     }
+    if (ctx.opsConsult) {
+      collaborationToolDefs.push({
+        type: 'function',
+        function: {
+          name: 'consult_ops_assistant',
+          description:
+            'Hand a KestrelDock operations question to the Ops Specialist (KDK 网络运维管家, ops-assistant) running inside THIS same conversation. Use for node/cluster status, versions, Hub health, upgrade cache, ops incidents, diagnostics, or ops.* workflow requests. The specialist queries real ops tools and runs allowlisted ops workflows; its full reply is presented to the user in this conversation automatically.',
+          parameters: {
+            type: 'object',
+            required: ['question'],
+            additionalProperties: false,
+            properties: {
+              question: { type: 'string', description: 'Self-contained ops question or workflow request to pass to the Ops Specialist' },
+            },
+          },
+        },
+      });
+    }
     const collaborationToolSet = new Set(collaborationToolDefs.map((d) => d.function.name));
     let delegationsUsedInRun = 0;
     const MAX_DELEGATIONS_PER_RUN = 6;
     let workflowInvocationsUsedInRun = 0;
     const MAX_WORKFLOW_INVOCATIONS_PER_RUN = 4;
+    let opsConsultUsedInRun = 0;
+    const MAX_OPS_CONSULT_PER_RUN = 3;
 
     const combinedToolDefs = [...workspaceToolDefs, ...mcpToolDefs, ...collaborationToolDefs].sort((a, b) =>
       a.function.name.localeCompare(b.function.name),
@@ -447,8 +467,16 @@ export class GenericAgentAdapter implements WorkerAdapter {
           ]
         : baseUserPrompt;
 
+    const opsConsultInstruction = ctx.opsConsult
+      ? [
+          '',
+          '## Ops Specialist Collaboration (consult_ops_assistant)',
+          '- When the user asks about KestrelDock cluster/node status, versions, Hub health, upgrade cache, ops incidents, diagnostics, or `ops.*` workflows, call `consult_ops_assistant` to hand the question to the Ops Specialist. Never run `kdk` shell commands yourself or guess node status.',
+          '- After `consult_ops_assistant` returns, reply with ONE short sentence confirming handoff. The Ops Specialist\'s full reply is automatically shown to the user right below your message in this same conversation — never repeat or rewrite its full answer.',
+        ].join('\n')
+      : '';
     const messages: ChatMessage[] = [
-      { role: 'system', content: frozen.systemPrompt },
+      { role: 'system', content: `${frozen.systemPrompt}${opsConsultInstruction}` },
       { role: 'user', content: userContent },
     ];
 
@@ -818,6 +846,22 @@ export class GenericAgentAdapter implements WorkerAdapter {
             const statusRes = await ctx.workflowInvocation.getWorkflowRun(wfRunId);
             resultPayload = statusRes as unknown as Record<string, unknown>;
             if (!statusRes.ok) toolStatus = 'failed';
+          } else if (tc.function.name === 'consult_ops_assistant' && ctx.opsConsult) {
+            if (opsConsultUsedInRun >= MAX_OPS_CONSULT_PER_RUN) {
+              toolStatus = 'denied';
+              resultPayload = {
+                ok: false,
+                errorCode: 'ops_consult_limit_reached',
+                errorMessage: `Per-run ops consult limit (${MAX_OPS_CONSULT_PER_RUN}) reached.`,
+              };
+            } else {
+              opsConsultUsedInRun += 1;
+              const consultRes = await ctx.opsConsult.consultOpsAssistant({
+                question: typeof parsedArgs['question'] === 'string' ? parsedArgs['question'] : '',
+              });
+              resultPayload = consultRes as unknown as Record<string, unknown>;
+              if (!consultRes.ok) toolStatus = 'failed';
+            }
           } else if (ctx.opsQuery && isOpsQueryToolName(tc.function.name)) {
             try {
               resultPayload = await executeOpsQueryToolCall(tc.function.name, parsedArgs, ctx.opsQuery);

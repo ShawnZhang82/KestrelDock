@@ -118,6 +118,7 @@ import {
   type WorkerRegistry,
 } from '../worker-registry.js';
 import { isBackendUnavailableError, runZeroModelFallback } from '../zero-model-fallback.js';
+import { runOpsAssistantConsult } from '../ops-consult.js';
 import type { AgentOperationsService } from './agent-operations-service.js';
 import type { ExecutionFabricService } from './execution-fabric-service.js';
 import type { ObservabilityService } from './observability-service.js';
@@ -2594,6 +2595,31 @@ export class TaskExecutionEngine {
             }
           : {}),
         ...(workflowInvocationHook ? { workflowInvocation: workflowInvocationHook } : {}),
+        ...(execAgent?.id === 'general-assistant'
+          ? {
+              opsConsult: {
+                consultOpsAssistant: (input: { question: string }) =>
+                  runOpsAssistantConsult(
+                    {
+                      dispatchTask: (req, opts) => this.dispatchTask(req, opts),
+                      getTask: (id) => this.stateStore.getTask(id),
+                      getParentTask: () => {
+                        const rec = this.stateStore.getTask(runId);
+                        return rec ? { runId: rec.runId, auditContext: rec.auditContext } : null;
+                      },
+                      listThreadMessages: (tid, tId) =>
+                        this.stateStore.listChatMessages(tid, { tenantId: tId, limit: 12 }).map((m) => ({
+                          senderRole: m.senderRole,
+                          senderLabel: m.senderLabel,
+                          content: m.content,
+                        })),
+                      appendParentEvent: (et, pl) => { this.stateStore.appendEvent(runId, et, pl); },
+                    },
+                    { question: input.question, signal },
+                  ),
+              },
+            }
+          : {}),
         timeoutMs,
         signal,
         onPid: (pid, pgid) => {
