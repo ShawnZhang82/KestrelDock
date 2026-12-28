@@ -554,6 +554,37 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         ON agent_chat_messages(thread_id, id ASC);
       CREATE INDEX IF NOT EXISTS idx_agent_chat_tenant
         ON agent_chat_messages(tenant_id, id DESC);
+
+      -- P44: Fleet Ops autonomy ledger (idempotent action records) and per-action circuit state.
+      CREATE TABLE IF NOT EXISTS ops_autonomy_ledger (
+        ledger_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        action_kind TEXT NOT NULL,
+        target_node_id TEXT,
+        decision TEXT NOT NULL CHECK (decision IN ('auto', 'require_approval', 'blocked')),
+        status TEXT NOT NULL CHECK (status IN ('pending_decision', 'awaiting_approval', 'executing', 'succeeded', 'failed', 'blocked')),
+        reasons_json TEXT NOT NULL,
+        params_json TEXT NOT NULL,
+        result_json TEXT,
+        verification_json TEXT,
+        workflow_run_id TEXT,
+        approval_node_id TEXT,
+        initiator TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_ops_autonomy_ledger_kind_status_time
+        ON ops_autonomy_ledger(action_kind, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_ops_autonomy_ledger_kind_node_time
+        ON ops_autonomy_ledger(action_kind, target_node_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ops_autonomy_circuit (
+        action_kind TEXT PRIMARY KEY,
+        open_until TEXT,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0
+      );
     `);
 
     // Safe forward-compatible migration for existing normalized event state rows.
@@ -777,5 +808,27 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     const subagentProposalCols = db.prepare('PRAGMA table_info(subagent_proposals)').all() as unknown as Array<{ name: string }>;
     if (!subagentProposalCols.some((c) => c.name === 'owner_pid')) {
       db.exec('ALTER TABLE subagent_proposals ADD COLUMN owner_pid INTEGER');
+    }
+
+    // P44: forward-compatible guards for the ops autonomy tables. New tables are
+    // created by CREATE TABLE IF NOT EXISTS above; the PRAGMA checks only cover
+    // additive column drift for databases created by older builds.
+    const opsLedgerCols = db.prepare('PRAGMA table_info(ops_autonomy_ledger)').all() as unknown as Array<{ name: string }>;
+    if (opsLedgerCols.length > 0) {
+      const opsLedgerColSet = new Set(opsLedgerCols.map((c) => c.name));
+      for (const [col, type] of [
+        ['target_node_id', 'TEXT'],
+        ['workflow_run_id', 'TEXT'],
+        ['approval_node_id', 'TEXT'],
+        ['started_at', 'TEXT'],
+      ] as const) {
+        if (!opsLedgerColSet.has(col)) {
+          db.exec(`ALTER TABLE ops_autonomy_ledger ADD COLUMN ${col} ${type}`);
+        }
+      }
+    }
+    const opsCircuitCols = db.prepare('PRAGMA table_info(ops_autonomy_circuit)').all() as unknown as Array<{ name: string }>;
+    if (opsCircuitCols.length > 0 && !opsCircuitCols.some((c) => c.name === 'open_until')) {
+      db.exec('ALTER TABLE ops_autonomy_circuit ADD COLUMN open_until TEXT');
     }
 }

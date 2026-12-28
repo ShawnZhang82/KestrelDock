@@ -85,6 +85,11 @@ import {
   type SubagentProposalItem,
   type SubagentProposalRecord,
 } from './store/subagent-proposal-repository.js';
+import {
+  OpsAutonomyRepository,
+  type OpsCircuitState,
+  type OpsLedgerRecord,
+} from './store/ops-autonomy-repository.js';
 import { WorkflowRepository } from './store/workflow-repository.js';
 
 export {
@@ -121,6 +126,8 @@ export type {
   ListTasksFilter,
   MetricSamplePruneReport,
   MetricSampleQuery,
+  OpsCircuitState,
+  OpsLedgerRecord,
   OperationRunbookExecutionRecord,
   OperationRunbookExecutionStatus,
   ScheduleCircuitState,
@@ -172,6 +179,7 @@ export class StateStore {
   private readonly teamRepo: TeamRepository;
   private readonly subagentInstanceRepo: SubagentInstanceRepository;
   private readonly subagentProposalRepo: SubagentProposalRepository;
+  private readonly opsAutonomyRepo: OpsAutonomyRepository;
 
   constructor(
     dbPath: string,
@@ -265,6 +273,7 @@ export class StateStore {
     this.teamRepo = new TeamRepository(this.db);
     this.subagentInstanceRepo = new SubagentInstanceRepository(this.db);
     this.subagentProposalRepo = new SubagentProposalRepository(this.db);
+    this.opsAutonomyRepo = new OpsAutonomyRepository(this.db);
 
     // Retention is enforced on startup and every metric write; legacy task metrics remain untouched.
     this.metricsRepo.pruneMetricSamples(Date.now());
@@ -845,5 +854,48 @@ export class StateStore {
   }
   public deleteSubagentProposalsByThread(threadId: string, tenantId?: string): number {
     return this.subagentProposalRepo.deleteByThread(threadId, tenantId);
+  }
+
+  public opsGetLedgerByIdempotencyKey(key: string): OpsLedgerRecord | null {
+    return this.opsAutonomyRepo.getLedgerByIdempotencyKey(key);
+  }
+  public opsInsertLedger(rec: Omit<OpsLedgerRecord, 'createdAt'> & { createdAt?: string }): void {
+    this.opsAutonomyRepo.insertLedger(rec);
+  }
+  public opsGetLedger(ledgerId: string): OpsLedgerRecord | null {
+    return this.opsAutonomyRepo.getLedger(ledgerId);
+  }
+  public opsClaimLedgerForExecution(ledgerId: string): boolean {
+    return this.opsAutonomyRepo.claimLedgerForExecution(ledgerId);
+  }
+  public opsFinishLedger(
+    ledgerId: string,
+    status: 'succeeded' | 'failed' | 'blocked',
+    resultJson: unknown,
+    verificationJson: unknown,
+  ): void {
+    this.opsAutonomyRepo.finishLedger(ledgerId, status, resultJson, verificationJson);
+  }
+  public opsReopenFailedLedger(ledgerId: string): void {
+    this.opsAutonomyRepo.reopenFailedLedger(ledgerId);
+  }
+  public opsListRecentLedger(limit: number, actionKind?: string): OpsLedgerRecord[] {
+    return this.opsAutonomyRepo.listRecentLedger(limit, actionKind);
+  }
+  public opsListRecentTerminalByAction(
+    actionKind: string,
+    sinceIso: string,
+    limit: number,
+  ): Array<{ status: 'succeeded' | 'failed'; finishedAt: string | null }> {
+    return this.opsAutonomyRepo.listRecentTerminalByAction(actionKind, sinceIso, limit);
+  }
+  public opsCountAutoAttemptsSince(actionKind: string, targetNodeId: string, sinceIso: string): number {
+    return this.opsAutonomyRepo.countAutoAttemptsSince(actionKind, targetNodeId, sinceIso);
+  }
+  public opsGetCircuit(actionKind: string): OpsCircuitState | null {
+    return this.opsAutonomyRepo.getCircuit(actionKind);
+  }
+  public opsUpsertCircuit(actionKind: string, openUntil: string | null, consecutiveFailures: number): void {
+    this.opsAutonomyRepo.upsertCircuit(actionKind, openUntil, consecutiveFailures);
   }
 }
