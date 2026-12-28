@@ -40,6 +40,7 @@ export const MCP_TOOL_GROUPS: McpToolGroupCatalog = Object.freeze({
     'rollback_approved_operation_runbook', 'list_operations_incidents', 'get_operations_incident',
     'acknowledge_operations_incident', 'resolve_operations_incident', 'get_trace_events',
     'get_trace_timeline',
+    'ops_fleet_snapshot', 'ops_node_diagnostics', 'ops_hub_cache_audit', 'ops_execute_action',
   ]),
 });
 

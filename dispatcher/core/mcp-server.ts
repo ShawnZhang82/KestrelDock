@@ -24,6 +24,16 @@ import { clearLifecyclePolicy, readLifecyclePolicy, setLifecyclePolicy } from '.
 import { evaluateOperationProposalPolicy, fingerprintOperationProposal, OPERATION_PROPOSAL_POLICY_VERSION } from './operation-proposal-policy.js';
 import { executeReadOnlyOperationRunbook, listReadOnlyOperationRunbooks } from './operation-runbooks.js';
 import { executeApprovedRoleConcurrencyChange, prepareRoleConcurrencyChangeProposal, rollbackRoleConcurrencyRunbook } from './operation-runbooks.js';
+import {
+  buildHubAuthoritativeFleetSnapshot,
+  buildHubCacheAudit,
+  buildHubNodeDiagnostics,
+  evaluateOpsActionPreview,
+  executeOpsRemediateCore,
+} from './ops-fleet-service.js';
+import { buildOpsReleaseDryRun } from './ops-host-adapter.js';
+import { OPS_ACTION_KINDS } from './ops-types.js';
+import { redactSensitiveText } from './secret-hygiene.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import type { TaskAuditContext, TaskStatus } from './types.js';
@@ -1412,6 +1422,53 @@ export function buildMcpToolDefinitions(
         } },
       },
     ] : []),
+    {
+      name: 'ops_fleet_snapshot',
+      description: 'Hub-authoritative fleet snapshot: every registered node plus the Hub itself, with managed/purpose/deploy_enabled policy metadata, circuit state and offline evidence. Read-only; never restarts or mutates anything.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, additionalProperties: false, properties: {
+        refresh: { type: 'boolean', default: false },
+      } },
+    },
+    {
+      name: 'ops_node_diagnostics',
+      description: 'Per-node diagnostics for one registered fleet node (or the Hub itself): online state, version, pressure, circuit, managed/deploy metadata and compact worker health summaries. Read-only.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, required: ['node_id'], additionalProperties: false, properties: {
+        node_id: { type: 'string', minLength: 1, maxLength: 64 },
+      } },
+    },
+    {
+      name: 'ops_hub_cache_audit',
+      description: 'Audit the Hub release cache: cached release tags, per-archive SHA-256 verification against release manifests, latest-release cross-check, and repair guidance flags. Read-only.',
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { type: 'object' as const, additionalProperties: false, properties: {} },
+    },
+    {
+      name: 'ops_execute_action',
+      description: 'Evaluate or execute one closed-enum fleet-ops action through the Hub ops ledger. dry_run=true returns a policy/rollout preview with zero side effects; dry_run=false executes with idempotent ledger semantics and THROWS (isError) on blocked, unapproved or unverified outcomes.',
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      inputSchema: { type: 'object' as const, required: ['action_kind'], additionalProperties: false, properties: {
+        action_kind: { type: 'string' },
+        dry_run: { type: 'boolean', default: false },
+        step_key: { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,64}$' },
+        target_node_id: { type: 'string', minLength: 1, maxLength: 64 },
+        params: { type: 'object' },
+        preview: { type: 'object', additionalProperties: false, properties: {
+          items: { type: 'number' },
+          bytes: { type: 'number' },
+        } },
+        caller_node_id: { type: 'string', minLength: 1, maxLength: 128 },
+        idempotency_scope: { type: 'string', minLength: 1, maxLength: 200 },
+        human_approval: { type: 'object', additionalProperties: false, properties: {
+          workflow_run_id: { type: 'string' },
+          node_id: { type: 'string' },
+          approver_id: { type: 'string' },
+          approved_at: { type: 'string' },
+          action_hash: { type: 'string' },
+        } },
+      } },
+    },
     {
       name: 'list_operations_incidents',
       description: 'List normalized incidents with status/category/severity/resource/run/node filters and bounded ID-cursor pagination. Evidence contains only sanitized event snapshots.',
@@ -3005,6 +3062,114 @@ export function createKestrelDockMcpServer(
             return jsonText({ items: dispatcher.stateStore.listOperationRunbookExecutions(limit, getMcpTenantFilter(options.auditContext)), scope: 'local_node' });
           } catch (error) {
             return errorResult('invalid_runbook_execution_query', error instanceof Error ? error.message : 'Invalid runbook execution query');
+          }
+        }
+
+        case 'ops_fleet_snapshot': {
+          const host = dispatcher.getOpsServiceHost();
+          return jsonText(await buildHubAuthoritativeFleetSnapshot(host, { refresh: args['refresh'] === true }));
+        }
+
+        case 'ops_node_diagnostics': {
+          const nodeId = args['node_id'];
+          if (typeof nodeId !== 'string' || !nodeId.trim()) {
+            return errorResult('invalid_node_id', 'node_id must be a non-empty string');
+          }
+          try {
+            const host = dispatcher.getOpsServiceHost();
+            return jsonText(await buildHubNodeDiagnostics(host, nodeId.trim()));
+          } catch (err) {
+            if (err instanceof PolicyViolationError) {
+              return errorResult(err.code, redactSensitiveText(err.message).slice(0, 400));
+            }
+            throw err;
+          }
+        }
+
+        case 'ops_hub_cache_audit': {
+          const host = dispatcher.getOpsServiceHost();
+          return jsonText(await buildHubCacheAudit(host));
+        }
+
+        case 'ops_execute_action': {
+          const host = dispatcher.getOpsServiceHost();
+          if (options.readOnly && args['dry_run'] !== true) {
+            return errorResult('readonly_endpoint_violation', 'Ops action execution is blocked on read-only endpoints (dry_run previews are allowed)');
+          }
+          const actionKind = typeof args['action_kind'] === 'string' ? args['action_kind'] : '';
+          const targetNodeId = typeof args['target_node_id'] === 'string' && args['target_node_id'].trim()
+            ? args['target_node_id'].trim()
+            : undefined;
+          const params = args['params'] && typeof args['params'] === 'object' && !Array.isArray(args['params'])
+            ? args['params'] as Record<string, unknown>
+            : {};
+          const preview = args['preview'] && typeof args['preview'] === 'object' && !Array.isArray(args['preview'])
+            ? args['preview'] as { items?: number; bytes?: number }
+            : undefined;
+
+          if (args['dry_run'] === true) {
+            try {
+              if (actionKind === 'release_rollout') {
+                return jsonText(await buildOpsReleaseDryRun(dispatcher, params));
+              }
+              return jsonText(await evaluateOpsActionPreview(host, {
+                action_kind: actionKind,
+                ...(targetNodeId ? { target_node_id: targetNodeId } : {}),
+                params,
+                ...(preview ? { preview } : {}),
+              }));
+            } catch (err) {
+              if (err instanceof PolicyViolationError) {
+                return errorResult(err.code, redactSensitiveText(err.message).slice(0, 400));
+              }
+              return errorResult('ops_preview_failed', redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 400));
+            }
+          }
+
+          if (!(OPS_ACTION_KINDS as readonly string[]).includes(actionKind)) {
+            return errorResult('invalid_action_kind', `Unknown action_kind '${actionKind}'`);
+          }
+          const stepKey = typeof args['step_key'] === 'string' && args['step_key'].trim()
+            ? args['step_key'].trim()
+            : 'default';
+          if (!/^[a-zA-Z0-9_-]{1,64}$/.test(stepKey)) {
+            return errorResult('invalid_step_key', 'step_key must match ^[a-zA-Z0-9_-]{1,64}$');
+          }
+          const idempotencyScope = typeof args['idempotency_scope'] === 'string' && args['idempotency_scope'].trim()
+            ? args['idempotency_scope'].trim()
+            : undefined;
+          if (idempotencyScope !== undefined && (idempotencyScope.length < 1 || idempotencyScope.length > 200)) {
+            return errorResult('invalid_idempotency_scope', 'idempotency_scope must be 1-200 characters');
+          }
+          const humanApproval = args['human_approval'] && typeof args['human_approval'] === 'object' && !Array.isArray(args['human_approval'])
+            ? args['human_approval'] as {
+                workflow_run_id: string;
+                node_id: string;
+                approver_id: string;
+                approved_at: string;
+                action_hash: string;
+              }
+            : undefined;
+          try {
+            const stats = await executeOpsRemediateCore(
+              host,
+              {
+                action_kind: actionKind,
+                step_key: stepKey,
+                ...(targetNodeId ? { target_node_id: targetNodeId } : {}),
+                params,
+                approval_node_id: undefined,
+                ...(idempotencyScope ? { idempotency_scope: idempotencyScope } : {}),
+                ...(humanApproval ? { human_approval: humanApproval } : {}),
+              },
+              { localTaskRunId: 'mcp:' + randomUUID(), localParentRunId: null },
+            );
+            return jsonText({ ok: true, stats });
+          } catch (err) {
+            return errorResult(
+              err instanceof PolicyViolationError ? err.code : 'ops_action_failed',
+              redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 400),
+            );
           }
         }
 

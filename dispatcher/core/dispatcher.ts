@@ -49,6 +49,8 @@ import {
 import { configureDefaultLogRotation } from './log-manager.js';
 import { redactSensitiveJson, redactSensitiveText } from './secret-hygiene.js';
 import { LifecycleManager } from './lifecycle-manager.js';
+import { createOpsServiceHost } from './ops-host-adapter.js';
+import type { OpsServiceHost } from './ops-fleet-service.js';
 import {
   SessionDeletionService,
   type SessionDeletionMode,
@@ -298,6 +300,7 @@ export class KestrelDockDispatcher {
   public readonly scheduler: TaskScheduler;
   private readonly validator: ResultSchemaValidator;
   private readonly deploymentProviders: readonly DeploymentTransportProvider[];
+  private _opsServiceHost: import('./ops-fleet-service.js').OpsServiceHost | null = null;
   private readonly executionFabric?: ExecutionFabricHook;
   public readonly workflowCoordinator: WorkflowPlatformCoordinator;
   public readonly agentScheduler: AgentScheduleService;
@@ -1011,6 +1014,14 @@ export class KestrelDockDispatcher {
    */
   public checkLatestRelease(options: { forceRefresh?: boolean } = {}): Promise<GitHubReleaseCheckResult> {
     return this.releaseUpgrader.checkLatestRelease(options);
+  }
+
+  /**
+   * P44 — Shared fleet-ops service host. Bridges the Task 7 `OpsServiceHost`
+   * contract onto this dispatcher; cached after first use.
+   */
+  public getOpsServiceHost(): OpsServiceHost {
+    return (this._opsServiceHost ??= createOpsServiceHost(this));
   }
 
   public previewReleaseUpgrade(options: {

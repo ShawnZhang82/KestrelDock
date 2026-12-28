@@ -570,3 +570,39 @@ test('hygiene_temp_cleanup plans and quarantines stale sandbox dirs with real ve
   assert.equal(fs.existsSync(staleDir), false, 'stale dir moved to quarantine');
   assert.ok(fs.existsSync(stats.result.job_dir));
 });
+
+test('idempotency_scope dedups across different localTaskRunId values', async (t) => {
+  const env = await makeEnv(t, { vps1: { count: 3, sinceMsAgo: 200_000 } });
+  env.probes.set('vps1', offlineProbe('vps1', 3));
+  const { executeOpsRemediateCore } = await import(CORE + 'ops-remediate-executor.js');
+
+  const first = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'restart_managed_node_service',
+      step_key: 'w6-restart-vps1',
+      target_node_id: 'vps1',
+      idempotency_scope: 'wf-run-42',
+      params: {},
+    },
+    { localTaskRunId: 'task-A', localParentRunId: null },
+  )) as any;
+  assert.equal(first.executed, true);
+  assert.equal(first.verified, true);
+
+  const second = (await executeOpsRemediateCore(
+    env.host,
+    {
+      action_kind: 'restart_managed_node_service',
+      step_key: 'w6-restart-vps1',
+      target_node_id: 'vps1',
+      idempotency_scope: 'wf-run-42',
+      params: {},
+    },
+    { localTaskRunId: 'task-B', localParentRunId: 'run-B' },
+  )) as any;
+  assert.equal(second.executed, false);
+  assert.equal(second.deduplicated, true);
+  assert.equal(second.verified, true);
+  assert.equal(env.restartCalls.length, 1, 'restart ran exactly once across scopes');
+});

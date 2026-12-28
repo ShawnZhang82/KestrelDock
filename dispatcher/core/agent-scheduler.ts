@@ -585,7 +585,7 @@ export class AgentScheduleService {
         },
       };
     } else {
-      toolArgs = { ...schedule.preflightArgs };
+      toolArgs = { ...schedule.preflightArgs, _memory: memory };
     }
 
     const auditContext: Partial<TaskAuditContext> = {
@@ -620,9 +620,9 @@ export class AgentScheduleService {
     }
 
     let parsedObj: Record<string, unknown> = res.result ? { ...res.result } : {};
-    const stats = extractRecord(parsedObj, 'stats');
-    if (stats && typeof stats['stdout_preview'] === 'string') {
-      const preview = stats['stdout_preview'].trim();
+    const statsObj = extractRecord(parsedObj, 'stats');
+    if (statsObj && typeof statsObj['stdout_preview'] === 'string') {
+      const preview = statsObj['stdout_preview'].trim();
       if (preview.startsWith('{')) {
         try {
           const parsed = JSON.parse(preview) as unknown;
@@ -646,14 +646,28 @@ export class AgentScheduleService {
       };
     }
 
-    const shouldWakeRaw = parsedObj['should_wake'] ?? parsedObj['shouldWake'];
+    const shouldWakeRaw =
+      parsedObj['should_wake'] ??
+      parsedObj['shouldWake'] ??
+      statsObj?.['should_wake'] ??
+      statsObj?.['shouldWake'];
     const shouldWake = shouldWakeRaw !== false;
     const summary =
-      typeof parsedObj['summary'] === 'string' ? parsedObj['summary'] : undefined;
-    const payload = extractRecord(parsedObj, 'payload') ?? undefined;
+      typeof parsedObj['summary'] === 'string'
+        ? parsedObj['summary']
+        : typeof statsObj?.['summary'] === 'string'
+          ? statsObj['summary']
+          : undefined;
+    const payload =
+      extractRecord(parsedObj, 'payload') ??
+      (statsObj ? extractRecord(statsObj, 'payload') : undefined) ??
+      undefined;
     const cursorUpdates =
       extractRecord(parsedObj, 'cursor_updates') ??
       extractRecord(parsedObj, 'cursorUpdates') ??
+      (statsObj
+        ? extractRecord(statsObj, 'cursor_updates') ?? extractRecord(statsObj, 'cursorUpdates')
+        : undefined) ??
       undefined;
 
     return {

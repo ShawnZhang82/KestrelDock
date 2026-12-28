@@ -258,7 +258,8 @@ async function runHubCacheWarm(host: OpsServiceHost, params: Record<string, unkn
   if (!tag) throw new Error('hub_cache_warm requires target_tag (no latest release tag known)');
   const res: any = await host.warmReleaseCache(tag);
   const cached = res?.cached === true;
-  const sha256Valid = res?.sha256Valid !== false;
+  // Fail closed: only an explicit true counts as checksum-valid.
+  const sha256Valid = res?.sha256Valid === true;
   return {
     result: { tag, cached, sha256_valid: sha256Valid },
     verification: { tag, cached, sha256_valid: sha256Valid },
