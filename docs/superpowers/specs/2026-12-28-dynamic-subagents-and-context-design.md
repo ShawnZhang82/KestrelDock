@@ -124,7 +124,7 @@ In `createRuntimeDelegationHook`, `subagentPolicy` defaults to `'auto_all'` when
 `shouldAutoExecuteUnderPolicy({ policy, role, dataPolicy, preferredWorker })`:
 - `auto_all` → `true`
 - `always_ask` → `false`
-- `auto_review` → `role.write_access === 'none' && dataPolicy === 'local_only' && parseWorkerRef(preferredWorker ?? getRoleDefaultWorkerRef(role)).kind === 'builtin'`
+- `auto_review` → `dataPolicy === 'local_only'` 且满足以下之一：(a) `role.adapter === 'tool_worker'` 且本次实际执行的 `inputs.tool`（省略时按 worker 默认规则解析为 `repo_snapshot`/`rg_search`）属于纯只读工具白名单 `AUTO_READ_ONLY_TOOL_WORKER_TOOLS`（不含 `shell_exec`、不在 `MUTATING_DETERMINISTIC_TOOLS` 中且在 Role `tools` 内）；或 (b) 非 `tool_worker` 且 `role.write_access === 'none'` 且 worker 为内置。命中 `tool_worker` 时会把解析后的 `inputs.tool` 固化进子任务请求/提案项，防止确认后被换成其他工具；`shell_exec` 与写工具在 `auto_review` 下仍需确认。提案卡通过 `inputs.tool`（`shell_exec` 额外显示命令）向用户明示实际执行工具。
 
 ### 4.2 `delegate_subtask` Input & Tool Schema
 

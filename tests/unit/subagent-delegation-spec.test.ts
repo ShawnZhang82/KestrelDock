@@ -110,12 +110,13 @@ test('dynamic agent_spec on read-only local role auto-executes under auto_review
   assert.equal(env.proposals.length, 0);
 });
 
-test('agent_spec on write role under auto_review creates proposal without running child; policy variants respected', async (t) => {
+test('tool_worker with shell_exec under auto_review creates proposal without running child; policy variants respected', async (t) => {
   const env = await makeHookEnv(t);
   const ro = env.make();
   const res = await ro.hook.delegateSubtask({
     agentSpec: { role: 'general/tool_runner', label: '批量执行脚本' },
     task: 'Run a batch shell script',
+    inputs: { tool: 'shell_exec', tool_args: { command: 'echo batch' } },
   });
   assert.equal(res.ok, true);
   assert.equal(res.decision, 'proposed');
@@ -370,4 +371,71 @@ test('registered subagent proposals use concise label instead of long Role descr
   const label = env.proposals[0]?.items[0]?.label ?? '';
   assert.ok(label.length > 0 && label.length <= 24, `label should be concise role short name, got '${label}'`);
   assert.ok(!label.includes('git_diff_bundle'), 'label must not embed verbose Role description');
+});
+
+test('auto_review auto-runs tool_worker for locked read-only tools but proposes shell_exec and write tools', async (t) => {
+  const env = await makeHookEnv(t, { subagentPolicy: 'auto_review' });
+  const hook = env.make({ subagentPolicy: 'auto_review' });
+
+  // 1. Explicit read-only fs_read -> auto-exec, tool locked in child request
+  const roRes = await hook.hook.delegateSubtask({
+    targetAgentId: 'builtin:general/tool_runner',
+    task: '读取 package.json',
+    inputs: { tool: 'fs_read', tool_args: { path: 'package.json' } },
+  });
+  assert.equal(roRes.decision, 'approved', `fs_read should auto-execute under auto_review, got ${JSON.stringify(roRes)}`);
+  assert.equal(env.coreCalls.length, 1);
+  assert.equal((env.coreCalls[0]?.req.inputs as Record<string, unknown>)?.['tool'], 'fs_read', 'locked tool must be passed into child request inputs');
+  assert.equal(env.proposals.length, 0);
+
+  // 2. Omitted tool defaults to repo_snapshot (read-only) -> auto-exec and explicitly locked in child inputs
+  const defRes = await hook.hook.delegateSubtask({
+    targetAgentId: 'builtin:general/tool_runner',
+    task: '查看仓库快照',
+  });
+  assert.equal(defRes.decision, 'approved');
+  assert.equal((env.coreCalls[1]?.req.inputs as Record<string, unknown>)?.['tool'], 'repo_snapshot');
+
+  // 3. shell_exec even for benign command -> still requires confirmation under auto_review
+  const shRes = await hook.hook.delegateSubtask({
+    targetAgentId: 'builtin:general/tool_runner',
+    task: '运行 node -v',
+    inputs: { tool: 'shell_exec', tool_args: { command: 'node -v' } },
+  });
+  assert.equal(shRes.decision, 'proposed', 'shell_exec must stay in confirmation path under auto_review');
+  assert.equal(env.coreCalls.length, 2, 'shell_exec proposal must not dispatch child before approval');
+  const shItem = env.proposals[0]?.items[0];
+  assert.equal(shItem?.inputs?.['tool'], 'shell_exec', 'proposal item must pin reviewed inputs.tool');
+  assert.equal((shItem?.inputs?.['tool_args'] as Record<string, unknown>)?.['command'], 'node -v');
+
+  // 4. fs_write -> requires confirmation
+  const writeRes = await hook.hook.delegateSubtask({
+    targetAgentId: 'builtin:general/tool_runner',
+    task: '写入文件',
+    inputs: { tool: 'fs_write', tool_args: { path: 'a.txt', content: 'x' } },
+  });
+  assert.equal(writeRes.decision, 'proposed');
+  assert.equal(env.coreCalls.length, 2);
+
+  // 5. auto_all still bypasses confirmation for shell_exec
+  const autoAll = env.make({ subagentPolicy: 'auto_all' });
+  const allSh = await autoAll.hook.delegateSubtask({
+    targetAgentId: 'builtin:general/tool_runner',
+    task: '运行 node -v',
+    inputs: { tool: 'shell_exec', tool_args: { command: 'node -v' } },
+  });
+  assert.equal(allSh.decision, 'approved');
+  assert.equal((env.coreCalls.at(-1)?.req.inputs as Record<string, unknown>)?.['tool'], 'shell_exec');
+});
+
+test('agent_spec on tool_worker role also honors read-only tool lock for auto_review', async (t) => {
+  const env = await makeHookEnv(t, { subagentPolicy: 'auto_review' });
+  const hook = env.make({ subagentPolicy: 'auto_review' });
+  const res = await hook.hook.delegateSubtask({
+    agentSpec: { role: 'general/tool_runner', label: '只读文件助手' },
+    task: '读取配置',
+    inputs: { tool: 'fs_read', tool_args: { path: 'package.json' } },
+  });
+  assert.equal(res.decision, 'approved', 'agent_spec tool_worker with explicit local_only read-only tool should auto-run');
+  assert.equal((env.coreCalls[0]?.req.inputs as Record<string, unknown>)?.['tool'], 'fs_read');
 });

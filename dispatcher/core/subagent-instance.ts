@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { PolicyViolationError } from './policy.js';
+import { AUTO_READ_ONLY_TOOL_WORKER_TOOLS, MUTATING_DETERMINISTIC_TOOLS, PolicyViolationError } from './policy.js';
 import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
 import { resolveEffectiveAgentRuntime } from './agent-effective-config.js';
 import type { AgentRegistryEntry, AgentDefinition, ValidateMcpBindingsFn } from './agent-registry.js';
@@ -176,15 +176,38 @@ export function buildEphemeralAgentEntry(args: {
   };
 }
 
+export function resolveEffectiveToolWorkerTool(inputs?: Record<string, unknown> | null): string {
+  const explicit = inputs && typeof inputs['tool'] === 'string' ? inputs['tool'].trim() : '';
+  if (explicit) return explicit;
+  const toolArgs = inputs?.['tool_args'] && typeof inputs['tool_args'] === 'object' && !Array.isArray(inputs['tool_args'])
+    ? (inputs['tool_args'] as Record<string, unknown>)
+    : null;
+  return toolArgs?.['pattern'] ? 'rg_search' : 'repo_snapshot';
+}
+
+export function isAutoReadOnlyToolWorkerTool(tool: string, role: RoleDefinition): boolean {
+  return (
+    AUTO_READ_ONLY_TOOL_WORKER_TOOLS.has(tool) &&
+    !MUTATING_DETERMINISTIC_TOOLS.has(tool) &&
+    Array.isArray(role.tools) &&
+    role.tools.includes(tool)
+  );
+}
+
 export function shouldAutoExecuteUnderPolicy(args: {
   policy: SubagentPolicy;
   role: RoleDefinition;
   dataPolicy: 'local_only' | 'cloud_allowed';
   preferredWorker?: string;
+  inputs?: Record<string, unknown>;
 }): boolean {
   if (args.policy === 'auto_all') return true;
   if (args.policy === 'always_ask') return false;
-  if (args.role.write_access !== 'none' || args.dataPolicy !== 'local_only') return false;
+  if (args.dataPolicy !== 'local_only') return false;
+  if (args.role.adapter === 'tool_worker') {
+    return isAutoReadOnlyToolWorkerTool(resolveEffectiveToolWorkerTool(args.inputs), args.role);
+  }
+  if (args.role.write_access !== 'none') return false;
   try {
     const ref = args.preferredWorker?.trim() || getRoleDefaultWorkerRef(args.role);
     return parseWorkerRef(ref).kind === 'builtin';

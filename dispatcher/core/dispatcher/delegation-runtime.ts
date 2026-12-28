@@ -9,6 +9,7 @@ import {
   createSubagentInstanceId,
   isSubagentInstanceId,
   matchesAllowedSubagentsForInstance,
+  resolveEffectiveToolWorkerTool,
   shouldAutoExecuteUnderPolicy,
   validateRuntimeSubagentSpec,
   type SubagentPolicy,
@@ -221,6 +222,9 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
           }
           childRole = resolvedChildRole;
           if (!pendingSpecCreation) childDp = entry.data_policy ?? childRole.data_policy ?? 'local_only';
+          const effectiveInputs = childRole.adapter === 'tool_worker'
+            ? { ...(input.inputs ?? {}), tool: resolveEffectiveToolWorkerTool(input.inputs) }
+            : input.inputs;
 
           if (instanceIdForItem !== null) {
             if (!matchesAllowedSubagentsForInstance(allowedSubagents, { id: entry.id, role: entry.role })) {
@@ -269,6 +273,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
             role: childRole,
             dataPolicy: childDp,
             ...(entry.preferred_worker ? { preferredWorker: entry.preferred_worker } : {}),
+            ...(effectiveInputs !== undefined ? { inputs: effectiveInputs } : {}),
           });
           if (!autoExecute) {
             if (!createProposal) {
@@ -284,7 +289,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
                   role: entry.role,
                   label: (entry.description || entry.role).slice(0, 80),
                   task: input.task.slice(0, 12000),
-                  ...(input.inputs ? { inputs: input.inputs } : {}),
+                  ...(effectiveInputs ? { inputs: effectiveInputs } : {}),
                   runId: null,
                 }
               : {
@@ -297,7 +302,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
                     ? entry.description
                     : (childRole.name || entry.role.split('/').pop() || entry.role)).slice(0, 40),
                   task: input.task.slice(0, 12000),
-                  ...(input.inputs ? { inputs: input.inputs } : {}),
+                  ...(effectiveInputs ? { inputs: effectiveInputs } : {}),
                   runId: null,
                 };
             const created = createProposal({
@@ -322,7 +327,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
               {
                 targetAgentId: entry.id,
                 task: input.task,
-                ...(input.inputs ? { inputs: input.inputs } : {}),
+                ...(effectiveInputs ? { inputs: effectiveInputs } : {}),
                 delegationAuthorized: true,
                 policy: { maxDepth: 2, maxTotalChildren: 6, maxConcurrentChildren: 4 },
                 wait_seconds: waitSeconds,
@@ -357,7 +362,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
               role: entry.role,
               agent_id: entry.id,
               task: input.task,
-              ...(input.inputs ? { inputs: input.inputs } : {}),
+              ...(effectiveInputs ? { inputs: effectiveInputs } : {}),
               wait_seconds: waitSeconds,
             },
             {
