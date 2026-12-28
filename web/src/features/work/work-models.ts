@@ -188,9 +188,9 @@ export function sessionDeletionPreviewPath(sessionId: string, mode: 'cleanup' | 
   return `/api/sessions/${encodeURIComponent(sessionId)}/deletion-preview?mode=${m}`;
 }
 
-export function sessionDeletePath(sessionId: string, mode: string): string {
+export function sessionDeletePath(sessionId: string, mode: string, includeChat = false): string {
   if (mode !== 'cleanup' && mode !== 'all') throw new Error('Invalid deletion mode');
-  return `/api/sessions/${encodeURIComponent(sessionId)}?mode=${mode}`;
+  return `/api/sessions/${encodeURIComponent(sessionId)}?mode=${mode}${includeChat ? '&include_chat=1' : ''}`;
 }
 
 export function canConfirmSessionDeletion(

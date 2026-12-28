@@ -117,6 +117,7 @@ export interface AgentChatThreadSummary {
 
 export interface ChatThreadMetaView {
   threadId: string;
+  tenantId: string | null;
   titleOverride: string | null;
   archived: boolean;
   projectId: string | null;
@@ -694,6 +695,7 @@ export class TeamRepository {
     if (!row) return null;
     return {
       threadId: String(row['thread_id']),
+      tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
       titleOverride: typeof row['title_override'] === 'string' && row['title_override'] ? row['title_override'] : null,
       archived: Number(row['archived'] ?? 0) === 1,
       projectId: typeof row['project_id'] === 'string' && row['project_id'] ? row['project_id'] : null,
@@ -709,7 +711,7 @@ export class TeamRepository {
       | undefined;
   }
 
-  private mapThreadRow(r: Record<string, unknown>, meta: Omit<ChatThreadMetaView, 'threadId'>): AgentChatThreadSummary {
+  private mapThreadRow(r: Record<string, unknown>, meta: Omit<ChatThreadMetaView, 'threadId' | 'tenantId'>): AgentChatThreadSummary {
     const lastId = Number(r['last_id']);
     const lastMsg = this.db
       .prepare('SELECT content, target_kind, target_id FROM agent_chat_messages WHERE id = ?')
