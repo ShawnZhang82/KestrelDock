@@ -498,6 +498,7 @@ export interface TaskExecutionEngineDeps {
   isClosed: () => boolean;
   assembleTaskContext: ExecutionFabricService['assembleTaskContext'];
   delegateChildTask?: ExecutionFabricService['delegateChildTask'];
+  ensureChatThreadSession?: (chatThreadId: string, tenantId?: string | null) => string | null;
   dispatchChildTaskFn?: (
     request: Record<string, unknown>,
     opts: DispatchRuntimeOptions,
@@ -564,6 +565,7 @@ export class TaskExecutionEngine {
   private readonly assembleTaskContextFn: TaskExecutionEngineDeps['assembleTaskContext'];
   private readonly delegateChildTaskFn?: TaskExecutionEngineDeps['delegateChildTask'];
   private readonly dispatchChildTaskFn?: TaskExecutionEngineDeps['dispatchChildTaskFn'];
+  private readonly ensureChatThreadSession?: TaskExecutionEngineDeps['ensureChatThreadSession'];
   private readonly invokeWorkflowForAgentFn?: TaskExecutionEngineDeps['invokeWorkflowForAgent'];
   private readonly getWorkflowRunSummaryForAgentFn?: TaskExecutionEngineDeps['getWorkflowRunSummaryForAgent'];
   private readonly planAgentRouteFn: TaskExecutionEngineDeps['planAgentRoute'];
@@ -593,6 +595,7 @@ export class TaskExecutionEngine {
     this.assembleTaskContextFn = deps.assembleTaskContext;
     this.delegateChildTaskFn = deps.delegateChildTask;
     this.dispatchChildTaskFn = deps.dispatchChildTaskFn;
+    this.ensureChatThreadSession = deps.ensureChatThreadSession;
     this.invokeWorkflowForAgentFn = deps.invokeWorkflowForAgent;
     this.getWorkflowRunSummaryForAgentFn = deps.getWorkflowRunSummaryForAgent;
     this.planAgentRouteFn = deps.planAgentRoute;
@@ -1654,7 +1657,10 @@ export class TaskExecutionEngine {
     if (dispatchOpts.sessionId) {
       this.stateStore.attachTaskToSession(runId, dispatchOpts.sessionId);
     } else {
-      this.stateStore.ensureAutoSessionForTask(runId, this.nodeFederation.localNodeId);
+      const chatTid = typeof auditContext?.chatThreadId === 'string' && auditContext.chatThreadId ? auditContext.chatThreadId : null;
+      const boundSessionId = chatTid && this.ensureChatThreadSession ? this.ensureChatThreadSession(chatTid, auditContext.tenantId ?? null) : null;
+      if (boundSessionId) this.stateStore.attachTaskToSession(runId, boundSessionId);
+      else this.stateStore.ensureAutoSessionForTask(runId, this.nodeFederation.localNodeId);
     }
     this.stateStore.appendEvent(runId, 'agent_route_selected', {
       agentId: selectedAgentId,

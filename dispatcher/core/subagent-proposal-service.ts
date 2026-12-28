@@ -321,7 +321,8 @@ export class SubagentProposalService {
       }),
     );
 
-    if (!this.deps.stateStore.getSubagentProposal(proposalId)) return;
+    const latestProposal = this.deps.stateStore.getSubagentProposal(proposalId);
+    if (!latestProposal || latestProposal.status !== 'running') return;
 
     const childReports = selected.map((item) => {
       const current = items.find((it) => it.itemId === item.itemId);

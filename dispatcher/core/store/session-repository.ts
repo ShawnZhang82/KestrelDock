@@ -24,6 +24,13 @@ export interface SessionRecord {
   updatedAt: string;
 }
 
+export interface ChatTaskAttributionRow {
+  runId: string;
+  sessionId: string | null;
+  status: string;
+  approvalStatus: string | null;
+}
+
 export interface SessionRepositoryOptions {
   nodeId: string | null;
   getConversationLogPath: (runId: string, createdAt?: string | null) => string;
@@ -591,6 +598,44 @@ export class SessionRepository {
             .all(sessionId, safeLimit)
     ) as unknown as RawTaskRow[];
     return rows.map((r) => mapTaskRow(r));
+  }
+
+  public listTasksByChatThreadId(threadId: string): ChatTaskAttributionRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT run_id, session_id, status, approval_status FROM tasks
+         WHERE audit_context_json IS NOT NULL AND json_valid(audit_context_json)
+           AND json_extract(audit_context_json, '$.chatThreadId') = ?
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all(threadId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      runId: String(r['run_id']),
+      sessionId: typeof r['session_id'] === 'string' && r['session_id'] ? r['session_id'] : null,
+      status: String(r['status']),
+      approvalStatus: typeof r['approval_status'] === 'string' ? r['approval_status'] : null,
+    }));
+  }
+
+  public rebindChatThreadTasks(threadId: string, sessionId: string): number {
+    const res = this.db
+      .prepare(
+        `UPDATE tasks SET session_id = ?
+         WHERE audit_context_json IS NOT NULL AND json_valid(audit_context_json)
+           AND json_extract(audit_context_json, '$.chatThreadId') = ?`,
+      )
+      .run(sessionId, threadId);
+    return Number(res.changes ?? 0);
+  }
+
+  public pruneEmptyAutoSessions(): number {
+    const res = this.db
+      .prepare(
+        `DELETE FROM sessions WHERE session_id LIKE 'auto_%'
+         AND NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.session_id = sessions.session_id)`,
+      )
+      .run();
+    return Number(res.changes ?? 0);
   }
 
   public listAllTasksForSession(sessionId: string, tenantId?: string): TaskRecord[] {

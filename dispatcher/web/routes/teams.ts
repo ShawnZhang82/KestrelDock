@@ -1,4 +1,5 @@
 import { PolicyViolationError } from '../../core/policy.js';
+import { ChatSyncError } from '../../core/chat-session-sync.js';
 import type {
   AgentTeamMember,
   ChatTargetKind,
@@ -301,7 +302,9 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       sendJson(res, 200, result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (err instanceof PolicyViolationError) {
+      if (err instanceof PolicyViolationError && err.code === 'chat_thread_deleted') {
+        sendJson(res, 409, { error: { code: err.code, message: msg } });
+      } else if (err instanceof PolicyViolationError) {
         sendJson(res, 403, { error: { code: err.code, message: msg } });
       } else {
         sendJson(res, msg.includes('not found') ? 404 : 400, {
@@ -371,6 +374,35 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     }
   }
 
+  const chatThreadActionMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/(deletion-preview|cancel-tasks)$/);
+  if (chatThreadActionMatch?.[1]) {
+    const threadId = safeDecodePathSegment(chatThreadActionMatch[1]);
+    const action = chatThreadActionMatch[2];
+    try {
+      if (method === 'GET' && action === 'deletion-preview') {
+        const rawMode = url.searchParams.get('mode');
+        const mode = rawMode === 'all' || rawMode === 'chat_only' ? rawMode : 'cleanup';
+        const preview = dispatcher.chatSessionSync?.previewThreadDelete(threadId, tenantId, mode);
+        if (!preview) sendJson(res, 404, { error: { code: 'chat_thread_not_found', message: 'Conversation not found' } });
+        else sendJson(res, 200, preview);
+        return true;
+      }
+      if (method === 'POST' && action === 'cancel-tasks') {
+        const out = await dispatcher.chatSessionSync.cancelThreadTasks(threadId, tenantId);
+        sendJson(res, 200, out);
+        return true;
+      }
+    } catch (err) {
+      if (err instanceof ChatSyncError) {
+        sendJson(res, err.status, { error: { code: err.code, message: err.message } });
+      } else {
+        sendJson(res, 400, { error: { code: 'thread_action_failed', message: err instanceof Error ? err.message : String(err) } });
+      }
+      return true;
+    }
+    return false;
+  }
+
   const chatThreadMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)$/);
   if (chatThreadMatch?.[1]) {
     const threadId = safeDecodePathSegment(chatThreadMatch[1]);
@@ -414,24 +446,61 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         }
       }
       try {
-        const updated = dispatcher.stateStore.upsertChatThreadMeta({
+        const patchObj = {
           threadId,
-          ...(tenantId !== undefined ? { tenantId } : {}),
           ...(hasTitle ? { title: String(body['title']) } : {}),
           ...(hasArchived ? { archived: body['archived'] as boolean } : {}),
           ...(hasProject ? { projectId: body['project_id'] as string | null } : {}),
-        });
+        };
+        const updated = dispatcher.chatSessionSync
+          ? dispatcher.chatSessionSync.updateThread(patchObj, tenantId)
+          : dispatcher.stateStore.upsertChatThreadMeta({
+              threadId,
+              ...(tenantId !== undefined ? { tenantId } : {}),
+              ...(hasTitle ? { title: String(body['title']) } : {}),
+              ...(hasArchived ? { archived: body['archived'] as boolean } : {}),
+              ...(hasProject ? { projectId: body['project_id'] as string | null } : {}),
+            });
         if (!updated) {
           sendJson(res, 404, { error: { code: 'chat_thread_not_found', message: 'Chat thread not found' } });
           return true;
         }
         sendJson(res, 200, { thread: updated });
       } catch (err) {
-        sendJson(res, 400, { error: { code: 'thread_update_failed', message: err instanceof Error ? err.message : String(err) } });
+        if (err instanceof ChatSyncError) {
+          sendJson(res, err.status, { error: { code: err.code, message: err.message } });
+        } else {
+          sendJson(res, 400, { error: { code: 'thread_update_failed', message: err instanceof Error ? err.message : String(err) } });
+        }
       }
       return true;
     }
     if (method === 'DELETE') {
+      const rawMode = url.searchParams.get('mode');
+      if (rawMode && rawMode !== 'chat_only' && rawMode !== 'cleanup' && rawMode !== 'all') {
+        sendJson(res, 400, { error: { code: 'invalid_deletion_mode', message: 'mode must be chat_only, cleanup, or all' } });
+        return true;
+      }
+      if (dispatcher.chatSessionSync) {
+        try {
+          const mode = (rawMode ?? 'chat_only') as 'chat_only' | 'cleanup' | 'all';
+          const confirmTitle = url.searchParams.get('confirm_title');
+          const out = await dispatcher.chatSessionSync.deleteThread({
+            threadId,
+            ...(tenantId !== undefined ? { tenantId } : {}),
+            mode,
+            ...(confirmTitle !== null ? { confirmTitle } : {}),
+          });
+          sendJson(res, 200, out);
+        } catch (err) {
+          if (err instanceof ChatSyncError) {
+            sendJson(res, err.status, { error: { code: err.code, message: err.message }, ...(err.preview ? { preview: err.preview } : {}) });
+          } else {
+            sendJson(res, 400, { error: { code: 'thread_delete_failed', message: err instanceof Error ? err.message : String(err) } });
+          }
+        }
+        return true;
+      }
       const deleted = dispatcher.agentTeams.deleteChatThread(threadId, tenantId);
       sendJson(res, 200, { deleted, threadId });
       return true;

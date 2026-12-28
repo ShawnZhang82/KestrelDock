@@ -6,8 +6,11 @@ import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import test from 'node:test';
 import { StateStore } from '../../dispatcher/core/state-store.js';
+import { loadConfig } from '../../dispatcher/core/config.js';
 import { AgentTeamService } from '../../dispatcher/core/agent-team-service.js';
 import { handleTeamsRoutes } from '../../dispatcher/web/routes/teams.js';
+import { ChatSessionSyncService } from '../../dispatcher/core/chat-session-sync.js';
+import { SessionDeletionService } from '../../dispatcher/core/session-deletion-service.js';
 import type { WebRouteContext } from '../../dispatcher/web/http.js';
 
 async function callRoute(dispatcher: unknown, method: string, pathname: string, body?: unknown, apiPrincipal: Record<string, unknown> | null = null) {
@@ -39,6 +42,11 @@ test('chat thread management APIs support rename, archive/unarchive, project lin
       defaultWorkspace: () => dir,
     }),
     stateStore: store,
+    chatSessionSync: new ChatSessionSyncService({
+      stateStore: store,
+      localNodeId: 'local',
+      createDeletionService: () => new SessionDeletionService({ config: { ...loadConfig({ projectRoot: process.cwd() }), paths: { ...loadConfig({ projectRoot: process.cwd() }).paths, userDataDir: dir, runsDir: path.join(dir, 'runs') } }, stateStore: store, localNodeId: 'local' }),
+    }),
     projectManager: {
       getProject: (id: string) => (id === 'proj_alpha' ? { id, root_path: '/tmp/proj_alpha', title: 'Alpha Project' } : null),
     },

@@ -48,6 +48,7 @@ export function SessionDetailModal({
   const [preview, setPreview] = useState<SessionDeletionPreviewView | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [typedTitle, setTypedTitle] = useState('');
+  const [includeLinkedChat, setIncludeLinkedChat] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
@@ -148,6 +149,7 @@ export function SessionDetailModal({
 
   function openDelete(mode: 'cleanup' | 'all') {
     setDeleteMode(mode);
+    setIncludeLinkedChat(false);
     setDeleteOpen(true);
     setTypedTitle('');
     setError(null);
@@ -161,9 +163,9 @@ export function SessionDetailModal({
     setBusyKey('delete');
     setError(null);
     try {
-      const out = await api.deleteSessionData(session.sessionId, deleteMode);
+      const out = await api.deleteSessionData(session.sessionId, deleteMode, includeLinkedChat);
       onDeleted(
-        `已删除会话（模式 ${deleteMode}）：隔离文件 ${out.quarantinedFileCount ?? 0} 个，隔离字节 ${out.quarantinedBytes ?? 0} B，隔离任务 ${out.quarantineJobId ?? '无'}，处理任务记录 ${out.taskCount ?? 0} 条`,
+        `已删除会话（模式 ${deleteMode}）：隔离文件 ${out.quarantinedFileCount ?? 0} 个，隔离字节 ${out.quarantinedBytes ?? 0} B，隔离任务 ${out.quarantineJobId ?? '无'}，处理任务记录 ${out.taskCount ?? 0} 条${out.linked_chat_deleted ? '，已同步删除左侧栏关联聊天记录' : ''}`,
       );
       onChanged();
       onClose();
@@ -285,6 +287,18 @@ export function SessionDetailModal({
                         </div>
                       )}
                     </div>
+                  )}
+
+                  {preview?.linked_chat_thread_id && (
+                    <label data-include-linked-chat-row style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '8px', fontSize: '12.5px' }}>
+                      <input
+                        type="checkbox"
+                        data-include-linked-chat
+                        checked={includeLinkedChat}
+                        onChange={(e) => setIncludeLinkedChat((e.currentTarget as HTMLInputElement).checked)}
+                      />
+                      <span>同时删除左侧栏关联的聊天记录（{preview.linked_chat_thread_id}）</span>
+                    </label>
                   )}
 
                   {deleteMode === 'all' && (
