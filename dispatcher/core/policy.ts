@@ -42,6 +42,19 @@ export const DETERMINISTIC_TOOL_PERMISSIONS: Readonly<Record<string, PermissionT
   ops_deploy_preflight: 'deploy',
   ops_node_migrate_layout: 'deploy',
   ops_deploy_release: 'deploy',
+  // P44 fleet-ops deterministic tools (local-direct or Hub-client via opsRuntime).
+  ops_fleet_snapshot: 'read',
+  ops_fleet_preflight: 'read',
+  ops_node_diagnostics: 'read',
+  ops_hub_cache_audit: 'read',
+  ops_hygiene_preflight: 'read',
+  ops_hygiene_plan: 'read',
+  ops_release_dry_run: 'read',
+  ops_suggest_action: 'read',
+  ops_policy_evaluate: 'read',
+  // Mutating remediation; still requires policy auto or persisted workflow
+  // approval proof verified inside opsRuntime before anything executes.
+  ops_remediate: 'execute',
 };
 
 export function assertToolPermission(
@@ -203,6 +216,7 @@ export const MUTATING_DETERMINISTIC_TOOLS = new Set([
   'custom_tool_delete',
   'ops_node_migrate_layout',
   'ops_deploy_release',
+  'ops_remediate',
 ]);
 
 export class PolicyViolationError extends Error {

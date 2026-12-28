@@ -49,7 +49,9 @@ import {
 import { configureDefaultLogRotation } from './log-manager.js';
 import { redactSensitiveJson, redactSensitiveText } from './secret-hygiene.js';
 import { LifecycleManager } from './lifecycle-manager.js';
-import { createOpsServiceHost } from './ops-host-adapter.js';
+import { buildOpsReleaseDryRun, createOpsServiceHost } from './ops-host-adapter.js';
+import { buildOpsToolRuntime } from './ops-tool-runtime.js';
+import type { OpsToolRuntime, OpsToolRuntimeContext } from './ops-types.js';
 import type { OpsServiceHost } from './ops-fleet-service.js';
 import {
   SessionDeletionService,
@@ -438,6 +440,7 @@ export class KestrelDockDispatcher {
         getWorkflowRunSummaryForAgent: (params) => this.getWorkflowRunSummaryForAgent(params),
         planAgentRoute: (...args) => this.planAgentRoute(...args),
         queryNodeCapabilitySnapshot: (...args) => this.queryNodeCapabilitySnapshot(...args),
+        opsRuntimeFactory: (context) => this.buildOpsToolRuntimeForContext(context),
       });
     }
     return this.taskExecutionEngine;
@@ -1022,6 +1025,21 @@ export class KestrelDockDispatcher {
    */
   public getOpsServiceHost(): OpsServiceHost {
     return (this._opsServiceHost ??= createOpsServiceHost(this));
+  }
+
+  /**
+   * P44 — Per-task fleet-ops runtime for the deterministic `ops_*` tools.
+   * Routes local-direct vs Hub-client per call from `ops-hub.yaml`; a fresh
+   * `OpsHubClient` is created and closed inside every tool call.
+   */
+  public buildOpsToolRuntimeForContext(context: OpsToolRuntimeContext): OpsToolRuntime {
+    return buildOpsToolRuntime({
+      config: this.config,
+      stateStore: this.stateStore,
+      getLocalHost: () => this.getOpsServiceHost(),
+      releaseDryRun: (params) => buildOpsReleaseDryRun(this, params),
+      context,
+    });
   }
 
   public previewReleaseUpgrade(options: {

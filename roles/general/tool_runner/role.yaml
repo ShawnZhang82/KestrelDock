@@ -29,6 +29,16 @@ tools:
   - custom_tool_create
   - custom_tool_run
   - custom_tool_delete
+  - ops_fleet_snapshot
+  - ops_fleet_preflight
+  - ops_node_diagnostics
+  - ops_hub_cache_audit
+  - ops_hygiene_preflight
+  - ops_hygiene_plan
+  - ops_release_dry_run
+  - ops_suggest_action
+  - ops_policy_evaluate
+  - ops_remediate
 sandbox_profile: worktree_rw_no_net
 write_access: workspace_direct
 permission_tier: execute

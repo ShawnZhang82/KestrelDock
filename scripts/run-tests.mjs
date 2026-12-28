@@ -126,6 +126,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/ops-autonomy-repository.test.js',
   'integration/ops-hub-mcp-tools.test.js',
   'integration/ops-preflight-scheduler.test.js',
+  'integration/ops-tool-worker-tools.test.js',
   'unit/fleet-local-label.test.js',
   'integration/chat-thread-manage.test.js',
   'unit/chat-thread-menu-model.test.js',

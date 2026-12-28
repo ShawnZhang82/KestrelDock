@@ -145,8 +145,7 @@ export function saveOpsHubConnection(userDataDir: string, input: SaveOpsHubConne
   return config;
 }
 
-export function resolveOpsHubToken(cfg: OpsHubConfig): string {
-  let token: string | null = null;
+export function resolveOpsHubToken(cfg: OpsHubConfig): string {  let token: string | null = null;
   if (cfg.token_env) {
     token = (process.env[cfg.token_env] ?? '').trim() || null;
     if (!token) {
@@ -174,4 +173,37 @@ export function resolveOpsHubToken(cfg: OpsHubConfig): string {
 
   registerSecretForRedaction(token);
   return token;
+}
+
+
+/**
+ * Reads `<userDataDir>/ops-hub.yaml`. Returns `null` when the file is absent
+ * (single-node / Hub-direct mode); throws on unreadable files, YAML syntax
+ * errors, or schema violations so invalid config is never silently treated
+ * as "unconfigured".
+ */
+export function loadOpsHubConfig(userDataDir: string): OpsHubConfig | null {
+  const hubConfigPath = path.join(userDataDir, 'ops-hub.yaml');
+  let raw: string;
+  try {
+    raw = fs.readFileSync(hubConfigPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error(`ops-hub.yaml is not readable: ${(err as NodeJS.ErrnoException).code ?? 'unknown'}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(raw);
+  } catch (err) {
+    throw new Error(`ops-hub.yaml is not valid YAML: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const result = OpsHubConfigSchema.safeParse(parsed ?? {});
+  if (!result.success) {
+    const detail = result.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ')
+      .slice(0, 400);
+    throw new Error(`ops-hub.yaml is invalid: ${detail}`);
+  }
+  return result.data;
 }

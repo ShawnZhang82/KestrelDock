@@ -103,6 +103,7 @@ import {
   type WorkerAdapterName,
   type WorkerExecutionContext,
 } from '../types.js';
+import type { OpsToolRuntime, OpsToolRuntimeContext } from '../ops-types.js';
 import type {
   NodeWorkerRouteCandidateEvidence,
   RoleWorkerRoutePreference,
@@ -539,6 +540,8 @@ export interface TaskExecutionEngineDeps {
   }>;
   planAgentRoute: AgentOperationsService['planAgentRoute'];
   queryNodeCapabilitySnapshot: ObservabilityService['queryNodeCapabilitySnapshot'];
+  /** P44: Builds the per-task fleet-ops runtime for deterministic `ops_*` tools. */
+  opsRuntimeFactory?: (context: OpsToolRuntimeContext) => OpsToolRuntime;
 }
 
 export class TaskExecutionEngine {
@@ -570,6 +573,7 @@ export class TaskExecutionEngine {
   private readonly getWorkflowRunSummaryForAgentFn?: TaskExecutionEngineDeps['getWorkflowRunSummaryForAgent'];
   private readonly planAgentRouteFn: TaskExecutionEngineDeps['planAgentRoute'];
   private readonly queryNodeCapabilitySnapshotFn: TaskExecutionEngineDeps['queryNodeCapabilitySnapshot'];
+  private readonly opsRuntimeFactory?: TaskExecutionEngineDeps['opsRuntimeFactory'];
 
   constructor(deps: TaskExecutionEngineDeps) {
     this.config = deps.config;
@@ -600,6 +604,7 @@ export class TaskExecutionEngine {
     this.getWorkflowRunSummaryForAgentFn = deps.getWorkflowRunSummaryForAgent;
     this.planAgentRouteFn = deps.planAgentRoute;
     this.queryNodeCapabilitySnapshotFn = deps.queryNodeCapabilitySnapshot;
+    this.opsRuntimeFactory = deps.opsRuntimeFactory;
   }
 
   public formatTaskView(task: TaskRecord): TaskSummaryView {
@@ -2216,6 +2221,16 @@ export class TaskExecutionEngine {
         locksDir: path.join(this.config.paths.userDataDir, 'deploy-locks'),
       };
 
+      // P44: Per-task fleet-ops runtime shared by pre-pipeline deterministic
+      // steps and the tool_worker adapter (local-direct vs Hub-client routing).
+      const opsRuntime = this.opsRuntimeFactory
+        ? this.opsRuntimeFactory({
+            taskRunId: runId,
+            parentRunId: existingTask?.auditContext?.parentRunId ?? null,
+            traceId: existingTask?.auditContext?.traceId ?? null,
+          })
+        : undefined;
+
       // Sandwich Stage 1: GATHER (pre_pipeline deterministic tools)
       const preSummaries: string[] = [];
       for (const step of role.pre_pipeline) {
@@ -2230,6 +2245,7 @@ export class TaskExecutionEngine {
           toolArgs: { ...(step.args ?? {}), ...(request.inputs?.tool_args ?? {}) },
           permissionTier: role.permission_tier ?? 'read',
           deploymentAuthorization,
+          ...(opsRuntime ? { opsRuntime } : {}),
           shellPolicy: {
             trustMode: this.config.security.trustMode,
             extraAllowPatterns: this.config.security.shellExtraAllowPatterns,
@@ -2547,6 +2563,7 @@ export class TaskExecutionEngine {
         toolCommandProfiles: this.config.toolCommandProfiles,
         mcpPool: this.mcpPool,
         deploymentAuthorization,
+        ...(opsRuntime ? { opsRuntime } : {}),
         taskContract: taskRecordForSession?.taskContract ?? null,
         agentRuntimeSession,
         ...(assembledContextText ? { assembledContextText } : {}),

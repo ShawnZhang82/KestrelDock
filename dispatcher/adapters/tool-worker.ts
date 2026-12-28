@@ -14,6 +14,7 @@ import {
 } from '../core/custom-tools.js';
 import { detectDeviceInfo } from '../core/device-identity.js';
 import { assertShellCommandPermission, assertToolPermission, PolicyViolationError, type ShellPolicyOptions } from '../core/policy.js';
+import { runOpsFleetDeterministicTool } from './ops-fleet-tools.js';
 import { redactSensitiveJson, redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
 import { runOpsDeployPreflight, runOpsDeployRelease, runOpsNodeHealth, runOpsNodeInventory, runOpsNodeMigration, type OpsDeploymentAuthorization } from './ops-deployment-tools.js';
@@ -24,6 +25,7 @@ import type {
   WorkerExecutionContext,
   WorkerExecutionOutput,
 } from '../core/types.js';
+import type { OpsToolRuntime } from '../core/ops-types.js';
 import {
   buildDocxBuffer,
   buildPptxBuffer,
@@ -304,6 +306,7 @@ export async function runDeterministicTool(
     shellPolicy?: ShellPolicyOptions;
     maxTimeoutSeconds?: number;
     signal?: AbortSignal;
+    opsRuntime?: OpsToolRuntime;
   },
 ): Promise<DeterministicToolRunResult> {
   assertToolPermission(toolName, options.permissionTier, 'execution');
@@ -556,6 +559,20 @@ export async function runDeterministicTool(
 
     case 'ops_deploy_release':
       return runOpsDeployRelease(options.workdir, options.runId, options.stateStore, options.toolArgs ?? {}, options.signal, options.deploymentAuthorization);
+
+    case 'ops_fleet_snapshot':
+    case 'ops_fleet_preflight':
+    case 'ops_node_diagnostics':
+    case 'ops_hub_cache_audit':
+    case 'ops_hygiene_preflight':
+    case 'ops_hygiene_plan':
+    case 'ops_release_dry_run':
+    case 'ops_suggest_action':
+    case 'ops_policy_evaluate':
+    case 'ops_remediate':
+      return runOpsFleetDeterministicTool(toolName, options.toolArgs ?? {}, {
+        opsRuntime: options.opsRuntime,
+      });
 
     case 'custom_tool_list':
       return runCustomToolList(options.runId, options.stateStore, options.customToolsDir);
@@ -1777,6 +1794,7 @@ export class ToolWorkerAdapter implements WorkerAdapter {
         deploymentAuthorization: ctx.deploymentAuthorization,
         maxTimeoutSeconds: ctx.role.timeout_seconds,
         signal: ctx.signal,
+        opsRuntime: ctx.opsRuntime,
       });
     } catch (error) {
       const denied = error instanceof PolicyViolationError;

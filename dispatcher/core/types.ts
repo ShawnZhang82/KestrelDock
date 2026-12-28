@@ -1,4 +1,5 @@
 import type { OpsDeploymentAuthorization } from '../adapters/ops-deployment-tools.js';
+import type { OpsToolRuntime } from './ops-types.js';
 import type {
   AgentExecutionCheckpointRecord,
   AgentRuntimeSessionHook,
@@ -1199,6 +1200,8 @@ export interface WorkerExecutionContext {
   >;
   mcpPool?: McpToolExecutor;
   deploymentAuthorization?: OpsDeploymentAuthorization;
+  /** P44: Per-task fleet-ops runtime backing the deterministic `ops_*` tools. */
+  opsRuntime?: OpsToolRuntime;
   taskContract?: PersistedTaskContractRecord | null;
   agentRuntimeSession?: AgentRuntimeSessionHook;
   assembledContextText?: string;
