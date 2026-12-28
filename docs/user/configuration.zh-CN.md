@@ -21,6 +21,10 @@ KestrelDock 将运行状态、角色包、MCP Server 定义、Worker、节点和
 | ~/.kestreldock/workers.yaml | 外部 CLI Worker 配置。 |
 | ~/.kestreldock/nodes.yaml | 联邦节点注册表。 |
 | ~/.kestreldock/gateway.yaml | 网关身份与凭据状态。 |
+| ~/.kestreldock/ops-hub.yaml | 非 Hub 节点连接运维 Hub 的配置（URL 等；Hub Token 单独存于 `~/.kestreldock/secrets/hub-token`，`0600` 权限，绝不内联在 YAML 里）。未配置时 `ops_*` 工具走本机直连视图。 |
+| ~/.kestreldock/ops-autonomy.yaml | 运维自治策略配置（各动作 `auto` 白名单、冷却时间、每日上限、阈值与并发上限）；非法配置 fail-closed。默认只有临时目录清理与留存隔离应用允许 `auto`，重启/升级/Hub 操作有强制审批下限。 |
+| ~/.kestreldock/deployment-profiles.yaml | Hub 侧托管部署档案（节点用途 `purpose`、`deploy_enabled`、安装布局与 adapter）。 |
+| ~/.kestreldock/release-cache/ | Hub 侧已校验 Release 缓存目录（供内网签名 URL 下载使用，按保留策略自动剪枝）。 |
 | ~/.kestreldock/roles/ | 用户角色和角色组覆盖配置。 |
 | ~/.kestreldock/tools/ | 自定义本地工具。 |
 

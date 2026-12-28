@@ -21,6 +21,10 @@ The default KestrelDock home is under the current user's home directory:
 | ~/.kestreldock/workers.yaml | External CLI worker configuration. |
 | ~/.kestreldock/nodes.yaml | Federated node registry. |
 | ~/.kestreldock/gateway.yaml | Gateway identity and credential state. |
+| ~/.kestreldock/ops-hub.yaml | Connection config (URL, etc.) for non-Hub nodes talking to the Ops Hub. The Hub token lives separately in `~/.kestreldock/secrets/hub-token` (`0600`), never inline in YAML. Without this file, ops tools use the local-direct view. |
+| ~/.kestreldock/ops-autonomy.yaml | Fleet-ops autonomy policy (`auto` allowlist per action, cooldowns, daily caps, thresholds, concurrency caps); invalid config fails closed. By default only temp cleanup and retention quarantine apply are `auto`; restart/rollout/Hub actions have hard approval floors. |
+| ~/.kestreldock/deployment-profiles.yaml | Hub-side managed deployment profiles (`purpose`, `deploy_enabled`, install layout, adapter). |
+| ~/.kestreldock/release-cache/ | Hub-side verified release cache directory served through signed intranet URLs (pruned per retention policy). |
 | ~/.kestreldock/roles/ | User role and role-group overlays. |
 | ~/.kestreldock/tools/ | Custom local tools. |
 

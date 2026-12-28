@@ -10,7 +10,7 @@
 | --- | --- |
 | kdk mcp | 启动本地 stdio MCP 服务，供桌面端或本机 Agent 客户端连接。 |
 | kdk serve | 启动远程 Streamable HTTP MCP 网关，默认监听 127.0.0.1:8790。 |
-| kdk web | 启动 Web 可观测性看板，默认监听 127.0.0.1:8787。 |
+| kdk web | 启动 Web Dashboard v3 控制平面，默认监听 127.0.0.1:8787。 |
 | kdk status | 查看本地调度器、Profile、Worker 健康状态和任务状态。 |
 
 本地 MCP 服务与远程网关是两个独立入口。执行 kdk install <client> 会写入本地 stdio 客户端配置，不会启动 kdk serve。
@@ -56,7 +56,19 @@ Role Pack 定义任务提示词、技能、工具权限、执行策略和预期�
 | kdk fleet sync --target <id> --tag vX.Y.Z --apply | 通过 DeploymentCore 执行经过审查的节点发布。 |
 | kdk fleet sync --target <id> --tag vX.Y.Z --force | 将显式同版本或降级恢复纳入计划，仅在审查后使用。 |
 
-`fleet sync` 用于节点升级，不会升级 Hub 自身。先执行 canary，确认版本、提交号、托管运行时和 previous Release 后再继续。Hub 缓存配置、离线引导和恢复流程见[系统升级与发布管理](./upgrade-management.zh-CN.md)。
+`fleet sync` 用于节点升级，不会升级 Hub 自身（同时升级节点与 Hub 使用 Hub 的 `/api/system/upgrade` `scope: 'all'` 或 Dashboard 升级向导）。先执行 canary，确认版本、提交号、托管运行时和 previous Release 后再继续。Hub 缓存配置、离线引导和恢复流程见[系统升级与发布管理](./upgrade-management.zh-CN.md)。
+
+### 运维管家与自治状态命令（`kdk ops`）
+
+| 命令 | 用途 |
+| --- | --- |
+| `kdk ops status`（或 `kdk ops`） | 查看机群运维快照：Hub 健康/版本及各节点在线状态、版本、压力等级、熔断状态与托管标记。未配置 `ops-hub.yaml` 时为本地直连视图并打印提示。 |
+| `kdk ops status --refresh` | 强制刷新探测后再取机群快照。 |
+| `kdk ops status --json` | 输出 JSON 格式快照，便于脚本消费。 |
+| `kdk ops autonomy` | 查看 `ops-autonomy.yaml` 自治策略（各动作 `auto` 开关、默认策略）与熔断器状态；`--json` 输出完整策略与熔断状态。 |
+| `kdk ops ledger [--limit N]` | 查看最近的自治执行台账（动作、目标节点、策略决定与执行状态），`--limit` 默认 20、范围 1–100（只接受整数）；支持 `--json`。 |
+
+这些命令只读查询运维状态，不会重启任何节点或开启自治定时任务。
 
 ## 4. 本地工具、资产与保留策略
 

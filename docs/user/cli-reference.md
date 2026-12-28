@@ -56,7 +56,19 @@ Use pairing codes for interactive onboarding and registered OAuth clients for pe
 | kdk fleet sync --target <id> --tag vX.Y.Z --apply | Apply a reviewed node rollout through DeploymentCore. |
 | kdk fleet sync --target <id> --tag vX.Y.Z --force | Include an explicit same-version or downgrade recovery in the plan; use only after review. |
 
-`fleet sync` upgrades nodes, not the Hub itself. Start with a canary and verify version, commit, managed runtime, and previous Release before continuing. See [Upgrade and Release Management](./upgrade-management.md) for Hub-cache configuration, offline bootstrap, and recovery procedures.
+`fleet sync` upgrades compute nodes, not the Hub itself (for nodes + Hub together, use `/api/system/upgrade` `scope: 'all'` or the Dashboard Upgrade wizard). Start with a canary and verify version, commit, managed runtime, and previous Release before continuing. See [Upgrade and Release Management](./upgrade-management.md) for Hub-cache configuration, offline bootstrap, and recovery procedures.
+
+### Fleet Ops Status & Autonomy Commands (`kdk ops`)
+
+| Command | Purpose |
+| --- | --- |
+| `kdk ops status` (or `kdk ops`) | Read the fleet ops snapshot: Hub health/version and per-node online status, version, pressure level, circuit state, and managed flag. Without `ops-hub.yaml`, uses the local-direct view and notes it. |
+| `kdk ops status --refresh` | Force-refresh probes before reading the fleet snapshot. |
+| `kdk ops status --json` | Emit the snapshot as JSON for scripts. |
+| `kdk ops autonomy` | Show `ops-autonomy.yaml` policy (`auto` per action, default policy) and circuit-breaker states; `--json` emits full policy and circuits. |
+| `kdk ops ledger [--limit N]` | List recent autonomy ledger entries (action, target node, decision, execution status). `--limit` defaults to 20 (integer 1–100); supports `--json`. |
+
+All of these are read-only status queries — they never restart nodes or enable ops schedules.
 
 ## 4. Local Tools, Assets, and Retention
 

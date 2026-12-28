@@ -38,7 +38,7 @@ KestrelDock (`kdk` / `kestreldock`) documentation is organized by audience so us
 | [Observability, Assets, Lifecycle & Web UI](./dev/observability-assets-and-lifecycle.md) | Tracing, metrics, incidents, guarded ops runbooks, Run Data Assets, retention/backup, and Dashboard v3 static serving + modular REST routers (`web/src` Preact frontend). |
 | [Prompt Engineering Guidelines](./dev/prompt-engineering-guidelines.md) | Design rules for `roles/*/SOUL.md`, shared skills, and custom Agent prompts (Chinese). |
 | [Development & Release Guide](./dev/development.md) ([中文](./dev/development.zh-CN.md)) | Local build, test suites, 196-file security gate allowlist, and maintainer release flow. |
-| [Unified Development Roadmap](./dev/roadmap.md) | Complete milestone history (P0–P45) and operator-curated remaining open-work inventory. |
+| [Unified Development Roadmap](./dev/roadmap.md) | Concise active roadmap: product direction, normative rules, P0–P45 status summary, and open/deferred inventory (full historical specs/changelog in [archive](./archive/roadmap-history-2026-12.md)). |
 | [Bug & Fix Tracker](./dev/bug-tracker.md) | Tracked codebase & live E2E audit findings (`BUG-001`–`BUG-051`) and regression verification log. |
 | [Low-level Deploy Scripts](../scripts/deploy/README.md) | Artifact build, verify, and install script reference. |
 
@@ -50,11 +50,13 @@ KestrelDock (`kdk` / `kestreldock`) documentation is organized by audience so us
 
 ### 4. Historical Archive (`docs/archive/`)
 
-Point-in-time historical records kept for traceability; not active operator guides.
+Point-in-time historical records kept for traceability; not active operator guides. All completed one-off task plans, migration checklists, and oversized historical changelogs live here (never mixed into `docs/user/` or `docs/dev/`):
 
+- [roadmap-history-2026-12.md](./archive/roadmap-history-2026-12.md) — Full pre-restructure roadmap snapshot (2564 lines: per-item checklists and complete changelog through P45)
+- [V3_V2_PARITY_CHECKLIST.md](./archive/V3_V2_PARITY_CHECKLIST.md) — Completed v3↔v2 parity checklist (kept after v2 retirement)
 - [PHASE0_BASELINE.md](./archive/PHASE0_BASELINE.md) — Phase 0 calibration baseline
 - [RELEASE_NOTES_v0.5.0.md](./archive/RELEASE_NOTES_v0.5.0.md) · [RELEASE_NOTES_v0.4.0.md](./archive/RELEASE_NOTES_v0.4.0.md) — Early release notes
-- [superpowers/](./archive/superpowers/) — Historical point-in-time specs and execution plans
+- [superpowers/plans/](./archive/superpowers/plans/) & [superpowers/specs/](./archive/superpowers/specs/) — 45 completed SDD execution plans and design specs (2026-12-23 to 2026-12-28, all shipped in `main`/`v0.14.0`)
 
 ---
 
@@ -92,7 +94,7 @@ KestrelDock（`kdk` / `kestreldock`）文档按**受众与用途**分为四层�
 | [可观测性、数据资产、生命周期与 Web UI](./dev/observability-assets-and-lifecycle.md) | 链路追踪、统一指标、事件告警与受控运维、数据资产、保留隔离/备份与 Dashboard v3 静态服务（10 个 REST 路由模块 + `web/src` Preact 工作台前端）。 |
 | [提示词编写规范与 SOUL.md 指南](./dev/prompt-engineering-guidelines.md) | Google 2026 提示词工程原则在 KestrelDock 内置 Role 与自定义 Agent 中的落地规范。 |
 | [本地开发与发布指南](./dev/development.zh-CN.md)（[EN](./dev/development.md)） | 开发构建、全量与 196 个安全回归测试文件门禁、`ship` / `release` 发版流程。 |
-| [统一研发路线图](./dev/roadmap.md) | 完整阶段演进记录（P0–P45）与经操作者确认的待开发/暂缓项清单。 |
+| [统一研发路线图](./dev/roadmap.md) | 精简现行路线图：产品方向、规范规则、P0–P45 里程碑状态总表与待开发/暂缓清单（完整历史逐项记录见[归档快照](./archive/roadmap-history-2026-12.md)）。 |
 | [Bug 与修复跟踪清单](./dev/bug-tracker.md) | 历次代码审计与实机验收缺陷（`BUG-001`–`BUG-051`）根因、修复与安全回归闭环记录。 |
 | [底层部署工件脚本说明](../scripts/deploy/README.md) | 工件构建、校验与底层安装辅助脚本参考。 |
 
@@ -104,7 +106,9 @@ KestrelDock（`kdk` / `kestreldock`）文档按**受众与用途**分为四层�
 
 ### 四、历史归档（`docs/archive/`）
 
-以下文件记录历史版本或单次开发过程，不再作为当前使用手册或现行设计参考：
+以下文件记录历史版本或单次开发过程，不再作为当前使用手册或现行设计参考。**已完成的一次性任务书、迁移核对单与超大历史变更表统一放在这里，不混入 `docs/user/` 或 `docs/dev/`**：
+- [roadmap-history-2026-12.md](./archive/roadmap-history-2026-12.md) — 重构前完整路线图快照（2564 行，含 P13–P45 逐项验收清单与完整变更日志）
+- [V3_V2_PARITY_CHECKLIST.md](./archive/V3_V2_PARITY_CHECKLIST.md) — 已完成的 v3↔v2 对齐核对单（v2 退役后留存备查）
 - [PHASE0_BASELINE.md](./archive/PHASE0_BASELINE.md) — Phase 0 校准基线
 - [RELEASE_NOTES_v0.5.0.md](./archive/RELEASE_NOTES_v0.5.0.md) · [RELEASE_NOTES_v0.4.0.md](./archive/RELEASE_NOTES_v0.4.0.md) — 早期历史发布说明
-- [superpowers/](./archive/superpowers/) — 各期临时设计草案与执行计划归档
+- [superpowers/plans/](./archive/superpowers/plans/) 与 [superpowers/specs/](./archive/superpowers/specs/) — 45 份已完成并随 `main` / `v0.14.0` 发布的 SDD 执行计划与设计稿（2026-12-23 至 2026-12-28）
