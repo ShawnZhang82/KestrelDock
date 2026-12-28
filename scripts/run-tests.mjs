@@ -56,6 +56,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/agent-routing.test.js',
   'unit/agent-workflow.test.js',
   'unit/agent-quality-metrics.test.js',
+  'unit/ops-hub-client.test.js',
   'unit/sandbox-cleanup.test.js',
   'unit/sandbox-paths.test.js',
   'unit/sandbox-tempdir.test.js',
