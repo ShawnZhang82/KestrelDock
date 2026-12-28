@@ -4,6 +4,10 @@ import { buildWorkerLogCallback } from '../core/worker-log.js';
 import path from 'node:path';
 import { appendRotatingLog } from '../core/log-manager.js';
 import { PolicyViolationError } from '../core/policy.js';
+import {
+  foldStaleToolMessages,
+  summarizeDelegationResultForTool,
+} from '../core/delegation-result-budget.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
 import type { StateStore } from '../core/state-store.js';
@@ -507,6 +511,16 @@ export class GenericAgentAdapter implements WorkerAdapter {
             'You have 1 tool-call turn remaining before final synthesis. Stop exploratory research now and immediately invoke any required deliverable tool (e.g., office_create_docx / office_create_xlsx / office_create_pptx) or produce your final report from the information already gathered.',
         });
       }
+      const foldResult = foldStaleToolMessages(messages);
+      if (foldResult.foldedCount > 0) {
+        messages.splice(0, messages.length, ...foldResult.messages);
+        ctx.onEvent({
+          type: 'context_tool_outputs_folded',
+          turn,
+          foldedCount: foldResult.foldedCount,
+          savedChars: foldResult.savedChars,
+        });
+      }
       const turnTools = isForcedFinalTurn ? undefined : openAiTools;
       const turnReasoningMode = isForcedFinalTurn ? 'off' : ctx.capability.reasoning_mode;
       const backendStartedAt = Date.now();
@@ -752,7 +766,11 @@ export class GenericAgentAdapter implements WorkerAdapter {
             toolStatus = 'denied';
             resultPayload = { ok: false, error: `Unsupported collaboration tool '${tc.function.name}'.` };
           }
-          const resultStr = JSON.stringify(resultPayload);
+          const resultStr = JSON.stringify(
+            tc.function.name === 'delegate_subtask'
+              ? summarizeDelegationResultForTool(resultPayload)
+              : resultPayload,
+          );
           session?.finishToolCall(callId, toolStatus, Buffer.byteLength(resultStr, 'utf8'), Date.now() - start);
           persistCheckpoint();
           ctx.onEvent({
