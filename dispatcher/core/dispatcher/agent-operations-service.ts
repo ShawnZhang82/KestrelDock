@@ -571,6 +571,7 @@ export class AgentOperationsService {
         ...(d.model_id ? { model_id: d.model_id } : {}),
         ...(d.extra_tools ? { extra_tools: [...d.extra_tools] } : {}),
         ...(d.max_turns !== undefined ? { max_turns: d.max_turns } : {}),
+        subagent_policy: d.subagent_policy ?? (d.id === 'general-assistant' || (d.chat_exposure ?? (full.source === 'local_registry' ? 'assistant' : 'subagent')) === 'assistant' ? 'auto_review' : 'auto_all'),
         ...(d.allowed_workflows !== undefined ? { allowed_workflows: [...d.allowed_workflows] } : {}),
         chat_exposure: d.chat_exposure ?? (full.source === 'local_registry' ? 'assistant' : 'subagent'),
         delegation_enabled: delegation.enabled,

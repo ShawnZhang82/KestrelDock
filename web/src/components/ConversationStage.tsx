@@ -14,12 +14,15 @@ import type {
   TeamSummary,
   WorkflowCatalogSummary,
   WorkflowRunSummary,
+  SubagentProposalView,
 } from '../lib/api';
 import { type Lang, t } from '../lib/i18n';
 import { getWorkingIndicatorText } from '../lib/chat-status';
 import { MarkdownCopyButton, MarkdownMessage } from './MarkdownMessage';
 import { chatAgentLabel, extractChatTeamRunId } from '../lib/domain-normalizers';
 import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
+import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
+import { partitionSubagentProposals } from '../lib/subagent-cards';
 
 interface ConversationStageProps {
   lang: Lang;
@@ -47,6 +50,9 @@ interface ConversationStageProps {
   onSwitchWorkbench: (wb: 'workflows' | 'agents' | 'fleet') => void;
   onWorkflowStageDecision?: (runId: string, stageId: string, decision: 'approved' | 'rejected', note: string) => Promise<void>;
   onOpenTeamRun?: (teamRunId: string) => void;
+  subagentProposals?: SubagentProposalView[];
+  subagentBusyId?: string | null;
+  onSubagentProposalDecision?: (proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[]) => Promise<void>;
 }
 
 export function ConversationStage({
@@ -75,10 +81,14 @@ export function ConversationStage({
   onSwitchWorkbench,
   onWorkflowStageDecision,
   onOpenTeamRun,
+  subagentProposals = [],
+  subagentBusyId = null,
+  onSubagentProposalDecision,
 }: ConversationStageProps) {
   const totalInbox = pendingApprovals.length + pendingWriterTasks.length;
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId);
   const working = getWorkingIndicatorText(lang, selectedAgent ? chatAgentLabel(selectedAgent) : selectedAgentId || 'Agent');
+  const proposalPartition = partitionSubagentProposals(subagentProposals, messages);
 
   return (
     <div class="conv-stage">
@@ -144,6 +154,8 @@ export function ConversationStage({
             <div class="msg-list">
               {messages.map((m, idx) => {
                 const linked = m.linkedWorkflows ?? m.metadata?.linkedWorkflows ?? [];
+                const childChips = m.child_runs && m.child_runs.length > 0 ? m.child_runs : (m.metadata?.childRuns ?? []);
+                const msgProposals = m.id !== undefined ? (proposalPartition.byMessageId.get(String(m.id)) ?? []) : [];
                 return (
                   <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : m.role}`}>
                     <div class="msg-meta">
@@ -154,9 +166,9 @@ export function ConversationStage({
                     {m.role === 'user'
                       ? <div class="msg-body">{m.content}</div>
                       : <div class="msg-body md-msg-body"><MarkdownMessage text={m.content} lang={lang} /></div>}
-                    {m.role === 'assistant' && m.child_runs && m.child_runs.length > 0 && (
+                    {m.role === 'assistant' && childChips.length > 0 && (
                       <div class="child-run-chip-list">
-                        {m.child_runs.map((c) => (
+                        {childChips.map((c) => (
                           <span key={c.run_id} class="child-run-chip" title={c.summary ?? c.run_id}>
                             {lang === 'zh' ? '子 Agent · ' : 'Subagent · '}{c.role} · {c.status === 'succeeded' ? '✓' : c.status}
                           </span>
@@ -185,9 +197,38 @@ export function ConversationStage({
                         <InlineArenaChatCard zh={lang === 'zh'} teamRunId={teamRunId} onOpenDetail={(id) => onOpenTeamRun?.(id)} />
                       ) : null;
                     })()}
+                    {msgProposals.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
+                        {msgProposals.map((p) => (
+                          <SubagentProposalCard
+                            key={p.proposalId}
+                            lang={lang}
+                            proposal={p}
+                            busy={subagentBusyId === p.proposalId}
+                            onDecide={async (id, decision, ids) => { await onSubagentProposalDecision?.(id, decision, ids); }}
+                            onInspectRun={onInspectRunById}
+                          />
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {proposalPartition.orphan.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '10px' }}>
+              {proposalPartition.orphan.map((p) => (
+                <SubagentProposalCard
+                  key={p.proposalId}
+                  lang={lang}
+                  proposal={p}
+                  busy={subagentBusyId === p.proposalId}
+                  onDecide={async (id, decision, ids) => { await onSubagentProposalDecision?.(id, decision, ids); }}
+                  onInspectRun={onInspectRunById}
+                />
+              ))}
             </div>
           )}
 

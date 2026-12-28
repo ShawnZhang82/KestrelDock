@@ -1587,6 +1587,7 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 | Provider | Platform | Filesystem Boundary | Process Tree Cleanup | Network Isolation | External Requirement |
 |---|---|---|---|---|---|
+| 2026-12-28 | P42 Dynamic Runtime Subagents & Context Governance (`P42.1`–`P42.4`) | Added SQLite `subagent_instances` and `subagent_proposals` stores and `AgentRegistry` ephemeral resolver (`source: 'ephemeral_instance'`, `chat_exposure: 'subagent'`, zero `listAgents()` pollution and no L1 `soul` override); bounded `delegate_subtask` result envelope (`summarizeDelegationResultForTool` ≤ 6,000 chars) and batched stale tool output folding (`foldStaleToolMessages`); extended `delegate_subtask` with tighten-only `agent_spec` and thread-scoped `instance_id` under `subagent_policy` (`auto_review`/`always_ask`/`auto_all`); durable confirmation proposals with atomic `claimForDecision`, bounded async child fan-out and non-delegating synthesis run, `inline`/`cancel` decisions, startup sweep of interrupted `running` proposals, and chat-thread cascade deletion; wired `/api/agent-chat/subagent-proposals*` endpoints, `subagent_policy` into Agent config API/overlay/form, `auto_review` intent directive, and Dashboard `SubagentProposalCard` with `activeThreadIdRef`-guarded polling. 7 new suites added to `SECURITY_TEST_FILES`. | `npm run typecheck`, full `npm test` (1237 pass / 0 fail / 6 skips, repeated green runs), `npm run test:security` (980 pass / 0 fail / 5 skips), `npm run test:runner` (16/16), independent whole-branch review with Critical/Important TDD fix pass, and real Chrome CDP E2E on local `kdk web` (card render, policy select, cancel persistence, thread-switch race guard, cascade cleanup). | Pushed to GitHub only on explicit operator request; reviewer minors deferred in SDD ledger (direct local `sa_` dispatch not thread-checked outside delegation tool, proposal `inputs` JSON uncapped, error-code oracle nuance). |
 | `macos_seatbelt` | macOS | Kernel Seatbelt (RO/RW allowlist) | Process group kill | Loopback-only (`no_net`) | Built-in `/usr/bin/sandbox-exec` |
 | `linux_bwrap` | Linux | Mount namespace (RO/RW bind) | PID namespace + kill | `--unshare-net` (`worktree`/`test`); host net (`readonly`, P13.1 open) | `bwrap` + userns |
 | `windows_restricted` | Windows | Canonical path + Junction block + per-run temp + RO workdir guard | Windows Job Object (`KILL_ON_JOB_CLOSE`) | Host network (explicitly reported in `sandboxType`) | None (native Win32/PowerShell) |
@@ -2222,6 +2223,26 @@ P13.8 is complete only when every P13.8.1–P13.8.8 task, acceptance criterion, 
 
 ---
 
+## 11x. P42 — Dynamic Runtime Subagents & Context Governance
+
+**Status:** Complete — delivered 2026-12-28 via `feat/dynamic-subagents` merged into local `main` (not pushed to GitHub). Full `npm test` 1237 pass / 0 fail (6 expected skips), `npm run test:security` 980 pass / 0 fail (5 expected skips), independent whole-branch review Critical/Important findings fixed with TDD, real Chrome CDP E2E on local Dashboard. Design spec: `docs/superpowers/specs/2026-12-28-dynamic-subagents-and-context-design.md`; implementation plan: `docs/superpowers/plans/2026-12-28-dynamic-subagents-and-context.md`).
+
+- [x] **P42.1 Runtime Subagent Instance Persistence & Ephemeral Registry Resolution (`store/schema.ts`, `subagent-instance-repository.ts`, `subagent-instance.ts`, `agent-registry.ts`):**
+  - SQLite `subagent_instances` rows resolved on demand through `AgentRegistry.getAgent`/`getAgentVersion` (`source: 'ephemeral_instance'`, `chat_exposure: 'subagent'`), never written to `agents.yaml` or returned by `listAgents()`.
+  - Tighten-only `agent_spec` validation (`persona_overlay`, `focus_bias`, `reasoning_style`, `model_tier`, `skills`, narrow `mcp_tools` subset, Role `allowed_workers` allowlist, `data_policy` never widened, no `soul` L1 overwrite, no default cross-run memory namespace); durable per-thread `instance_id` reuse across runs and restart recovery.
+- [x] **P42.2 Token Governance for Multi-Agent Loops (`delegation-result-budget.ts`, `generic-agent.ts`):**
+  - Bounded `delegate_subtask` tool return (`summary` ≤ 1500 chars, top 8 structured findings / compact preview, `run_id` report reference, hard `JSON.stringify` cap ≤ 6,000 chars; full result stays persisted on task record/artifacts).
+  - Batched, idempotent stale tool output folding (`foldStaleToolMessages`, preserves `tool_call_id` pairing and array order, keeps recent tool outputs intact, preserves Role L1 prefix stability).
+- [x] **P42.3 Policy-Gated Delegation & Confirmation Proposals (`delegation-runtime.ts`, `subagent-proposal-repository.ts`, `subagent-proposal-service.ts`):**
+  - `subagent_policy` (`auto_review` default in chat, `always_ask`, `auto_all`); `auto_review` auto-executes only `write_access === 'none'` + `local_only` + builtin-worker delegations, everything else becomes a durable proposal card.
+  - Atomic `pending → running/cancelled` claim prevents double execution; approval fans out bounded child runs (concurrency ≤ 3, max 6 items) and runs one synthesis continuation with `allowRuntimeDelegation: false`; `inline` declines subagents and continues inline; `cancel` runs nothing.
+  - Thread deletion cascades to instances and proposals; cross-thread/cross-tenant `instance_id` reuse is denied.
+- [x] **P42.4 Dashboard UX, Configuration & Auto-Review Trigger (`teams.ts` routes, `agents.ts` route, `AgentConfigForm.tsx`, `SubagentProposalCard.tsx`, `ConversationStage.tsx`, `App.tsx`):**
+  - Inline proposal confirmation card beneath originating assistant message with item selection, live child run status/token polling, collapsible child reports, and synthesis reply appended automatically; `subagent_policy` select in Agent form for both custom Agents and overlays.
+  - Deterministic code-inspection / plan-verification intent detection under `auto_review` enabling delegation and injecting parallel review delegation directive; new P42 suites added to `SECURITY_TEST_FILES`, full regression and real Chrome E2E gate.
+
+---
+
 ## 12. Dependency and delivery order
 
 The recommended sequence is intentionally conservative and now includes the multi-edition contract and release stages:
@@ -2328,6 +2349,7 @@ Update the checkbox and status after each accepted work item. Suggested status v
 | P39 Full-Stack Agent Customization (Soul, Skills, Granular MCP Subset & Persistent Memory Loop) | `Complete` (2026-12-26; Agent-scoped shared Skills, P33.4 granular MCP subset picker, Soul base preview, inline Persistent Memory Manager, chat/team auto-consolidation & cross-node federated propagation verified across 125 `--security` suites and real Chromium E2E on `mac-m5`) |
 | P40 Bidirectional Agent ↔ Workflow Synergy (Cross-Node Blackboard Sync, Workflow→Agent Memory, `invoke_workflow` Tool & Workflow `team` Stage) | `Complete` (2026-12-26; `P40.1`–`P40.5` implemented, verified across 127 `--security` suites and live multi-node + real Chromium E2E across `kdk-hub`, `gcp-us`, and `mac-m5`) |
 | P41 Conversation-First Web Dashboard v3 (Vite + Preact + TS Static Control Plane) | `Complete` (2026-12-27; `P41.1`–`P41.5` + Full v2 Parity Phases 1–4B complete — sole dashboard at `/` in `dist/web/`, 6 workspaces, paginated lists default 10, workflow & project tab selectors, Settings 3 tabs, legacy v2 `dispatcher/web/ui*` deleted, `/legacy` 302 → `/`, missing Vite dist → 503, clean `--security` gate green) |
+| P42 Dynamic Runtime Subagents & Context Governance | `Complete` (2026-12-28 merged into local `main`; `P42.1`–`P42.4` delivered, independent review fixes verified, `npm test` 1237 pass / 0 fail, `test:security` 980 pass / 0 fail, real Chrome E2E on local Dashboard; local merge only, not pushed to GitHub) |
 | P12.2 / P13.2 log lifecycle | Complete (2026-12-18) |
 | P12.3 / P13.3 end-to-end tracing | Complete (verified in Section 5 P13.3.1–P13.3.8; trace propagation, cursor retrieval, restart-safe timeline, federated aggregation) |
 | P12.4 / P13.4 unified metrics | Complete (verified in Section 5 P13.4.1–P13.4.8; versioned metric contracts, SQLite retention, Web/MCP/federated queries) |

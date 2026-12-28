@@ -331,6 +331,9 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
         if ('delegation_enabled' in body && body['delegation_enabled'] !== null && typeof body['delegation_enabled'] !== 'boolean') {
           throw new Error('delegation_enabled must be a boolean or null');
         }
+        if ('subagent_policy' in body && body['subagent_policy'] !== null && body['subagent_policy'] !== 'auto_review' && body['subagent_policy'] !== 'always_ask' && body['subagent_policy'] !== 'auto_all') {
+          throw new Error('subagent_policy must be "auto_review", "always_ask", "auto_all", or null');
+        }
         const allowedSubagents = Array.isArray(body['allowed_subagents'])
           ? body['allowed_subagents'].map((x) => String(x).trim()).filter(Boolean)
           : null;
@@ -389,6 +392,9 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
           ...('model_id' in body ? { model_id: body['model_id'] as string | null } : {}),
           ...('extra_tools' in body ? { extra_tools: body['extra_tools'] as string[] | null } : {}),
           ...('max_turns' in body ? { max_turns: body['max_turns'] as number | null } : {}),
+          ...('subagent_policy' in body
+            ? { subagent_policy: (body['subagent_policy'] ?? null) as 'auto_review' | 'always_ask' | 'auto_all' | null }
+            : {}),
         });
         if (systemTarget) {
           sendJson(res, 200, dispatcher.getAgentConfig(agentId) ?? { agent });

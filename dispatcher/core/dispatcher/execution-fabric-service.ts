@@ -320,6 +320,7 @@ export class ExecutionFabricService {
           initiator: parentTask.auditContext?.initiator ?? 'system',
           initiatorId: parentTask.auditContext?.initiatorId ?? 'agent-delegation',
           originNodeId: parentTask.auditContext?.originNodeId ?? this.nodeFederation.localNodeId,
+          ...(parentTask.auditContext?.chatThreadId ? { chatThreadId: parentTask.auditContext.chatThreadId } : {}),
         },
       },
     );

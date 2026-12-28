@@ -140,6 +140,7 @@ export const AgentDefinitionSchema = z.object({
   model_id: z.string().trim().min(1).max(256).optional(),
   extra_tools: z.array(AgentExtraToolSchema).max(10).optional(),
   max_turns: z.number().int().min(1).max(40).optional(),
+  subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).optional(),
 }).strict();
 
 const AgentOverlayEntrySchema = z.object({
@@ -164,6 +165,7 @@ const AgentOverlayEntrySchema = z.object({
   model_id: z.string().trim().min(1).max(256).optional(),
   extra_tools: z.array(AgentExtraToolSchema).max(10).optional(),
   max_turns: z.number().int().min(1).max(40).optional(),
+  subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).optional(),
 }).strict();
 
 type StoredAgentOverlay = z.infer<typeof AgentOverlayEntrySchema>;
@@ -190,6 +192,7 @@ const AgentOverlayPatchSchema = z.object({
   model_id: z.string().trim().min(1).max(256).nullable().optional(),
   extra_tools: z.array(AgentExtraToolSchema).max(10).nullable().optional(),
   max_turns: z.number().int().min(1).max(40).nullable().optional(),
+  subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).nullable().optional(),
 }).strict();
 
 const AgentOverlayFileSchema = z.object({
@@ -333,7 +336,7 @@ export interface AgentVersionView {
   owner?: string;
 }
 export interface AgentRegistryEntry extends AgentDefinition {
-  source: 'builtin_role' | 'role_alias' | 'local_registry';
+  source: 'builtin_role' | 'role_alias' | 'local_registry' | 'ephemeral_instance';
   role_enabled: boolean;
   compatible: boolean;
   compatibility_reason: string | null;
@@ -382,6 +385,7 @@ export class AgentRegistry {
   };
   private tombstonedIds = new Set<string>();
   private unavailableCatalogIds = new Set<string>();
+  private ephemeralAgentResolver: ((id: string) => AgentRegistryEntry | undefined) | undefined;
   private entries = new Map<string, AgentRegistryEntry>();
   private catalogs = new Map<string, AgentCatalogRecord>();
 
@@ -733,15 +737,27 @@ export class AgentRegistry {
     return entries.map((entry) => this.cloneEntry(entry));
   }
 
+  public setEphemeralAgentResolver(resolver?: (id: string) => AgentRegistryEntry | undefined): void {
+    this.ephemeralAgentResolver = resolver;
+  }
+
   public getAgent(id: string): AgentRegistryEntry | undefined {
     const entry = this.entries.get(id);
-    return entry ? this.cloneEntry(entry) : undefined;
+    if (entry) return this.cloneEntry(entry);
+    if (this.ephemeralAgentResolver) {
+      const ephemeral = this.ephemeralAgentResolver(id);
+      if (ephemeral) return this.cloneEntry(ephemeral);
+    }
+    return undefined;
   }
 
   public getAgentVersion(id: string, version: string): AgentRegistryEntry | undefined {
     const builtin = this.entries.get(id);
     if (builtin && (builtin.source === 'builtin_role' || builtin.source === 'role_alias')) {
       return version === '1.0.0' ? this.cloneEntry(builtin) : undefined;
+    }
+    if (!this.catalogs.has(id) && this.ephemeralAgentResolver) {
+      return version === '1.0.0' ? this.getAgent(id) : undefined;
     }
     const catalog = this.catalogs.get(id);
     const release = catalog?.releases[version];
@@ -1009,6 +1025,7 @@ export class AgentRegistry {
     model_id?: string | null;
     extra_tools?: string[] | null;
     max_turns?: number | null;
+    subagent_policy?: 'auto_review' | 'always_ask' | 'auto_all' | null;
   }): AgentRegistryEntry {
     if (isSystemOverlayAgentId(input.id)) {
       const patch: Record<string, unknown> = {};
@@ -1016,7 +1033,7 @@ export class AgentRegistry {
         'enabled', 'description', 'preferred_worker', 'network_scope', 'mcp_tools', 'skills',
         'persona_overlay', 'memory_namespace', 'allowed_workflows', 'reasoning_style',
         'model_tier', 'focus_bias', 'soul', 'delegation_enabled', 'allowed_subagents', 'data_policy',
-        'model_backend', 'model_id', 'extra_tools', 'max_turns',
+        'model_backend', 'model_id', 'extra_tools', 'max_turns', 'subagent_policy',
       ] as const) {
         if (input[key] !== undefined) patch[key] = input[key];
       }
@@ -1103,6 +1120,8 @@ export class AgentRegistry {
         : activeExisting?.extra_tools;
     const maxTurns =
       input.max_turns !== undefined ? input.max_turns ?? undefined : activeExisting?.max_turns;
+    const subagentPolicy =
+      input.subagent_policy !== undefined ? input.subagent_policy ?? undefined : activeExisting?.subagent_policy;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -1130,6 +1149,7 @@ export class AgentRegistry {
       ...(modelId !== undefined ? { model_id: modelId } : {}),
       ...(extraTools !== undefined ? { extra_tools: extraTools } : {}),
       ...(maxTurns !== undefined ? { max_turns: maxTurns } : {}),
+      ...(subagentPolicy ? { subagent_policy: subagentPolicy } : {}),
     });
     assertModelOverridePair(definition);
     const role = this.roleRegistry.get(definition.role);

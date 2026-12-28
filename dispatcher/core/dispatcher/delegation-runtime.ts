@@ -1,7 +1,20 @@
-import type { AgentRegistry } from '../agent-registry.js';
+import { randomUUID } from 'node:crypto';
+import type { AgentRegistry, AgentRegistryEntry, ValidateMcpBindingsFn } from '../agent-registry.js';
 import type { RoleRegistry } from '../registry.js';
 import type { StateStore } from '../state-store.js';
-import type { DelegationRuntimeHook, TaskAuditContext } from '../types.js';
+import type { DelegationRuntimeHook, RoleDefinition, TaskAuditContext } from '../types.js';
+import { PolicyViolationError } from '../policy.js';
+import {
+  buildEphemeralAgentEntry,
+  createSubagentInstanceId,
+  isSubagentInstanceId,
+  matchesAllowedSubagentsForInstance,
+  shouldAutoExecuteUnderPolicy,
+  validateRuntimeSubagentSpec,
+  type SubagentPolicy,
+} from '../subagent-instance.js';
+import type { SubagentInstanceRecord } from '../store/subagent-instance-repository.js';
+import type { SubagentProposalItem } from '../store/subagent-proposal-repository.js';
 
 type DelegateChildResult = {
   decision: 'approved' | 'escalated' | 'denied' | string;
@@ -18,7 +31,7 @@ type DelegateChildResult = {
 export interface CreateRuntimeDelegationArgs {
   runId: string;
   agentRegistry: Pick<AgentRegistry, 'getAgent' | 'listAgents'>;
-  roleRegistry: Pick<RoleRegistry, 'resolve'>;
+  roleRegistry: RoleRegistry;
   stateStore: Pick<StateStore, 'getTask' | 'listChildTasks'>;
   mode: 'subagents_only' | 'team_members';
   allowedSubagents?: string[];
@@ -26,6 +39,28 @@ export interface CreateRuntimeDelegationArgs {
   selfAgentId?: string;
   auditContext?: Partial<TaskAuditContext>;
   parentTaskContract?: unknown;
+  subagentPolicy?: SubagentPolicy;
+  threadId?: string | null;
+  tenantId?: string | null;
+  validateMcpBindings?: ValidateMcpBindingsFn;
+  instanceStore?: {
+    create: (input: {
+      instanceId: string;
+      threadId?: string | null;
+      originRunId?: string | null;
+      tenantId?: string | null;
+      baseRole: string;
+      label: string;
+      spec: Record<string, unknown>;
+    }) => SubagentInstanceRecord;
+    get: (id: string) => SubagentInstanceRecord | null;
+    markUsed: (id: string) => void;
+  };
+  createProposal?: (input: {
+    policy: SubagentPolicy;
+    reason: string;
+    items: SubagentProposalItem[];
+  }) => { proposalId: string };
   delegateChildTaskFn?: (
     parentRunId: string,
     input: Record<string, unknown>,
@@ -60,7 +95,13 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
     parentTaskContract,
     delegateChildTaskFn,
     dispatchChildTaskFn,
+    instanceStore,
+    createProposal,
+    validateMcpBindings,
   } = args;
+  const subagentPolicy: SubagentPolicy = args.subagentPolicy ?? 'auto_all';
+  const threadId = args.threadId ?? null;
+  const tenantId = args.tenantId ?? null;
 
   const candidates: Array<{ id: string; role: string; description: string }> = [];
   if (mode === 'subagents_only') {
@@ -77,9 +118,10 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
 
   const canPro = Boolean(delegateChildTaskFn && parentTaskContract);
   const canCore = Boolean(dispatchChildTaskFn);
+  const dynamicReady = Boolean(instanceStore && createProposal);
   const enabled =
     mode === 'subagents_only'
-      ? (canPro || canCore) && candidates.length > 0 && (allowedSubagents === undefined || allowedSubagents.length > 0)
+      ? ((canPro || canCore || dynamicReady) && (candidates.length > 0 || dynamicReady) && (allowedSubagents === undefined || allowedSubagents.length > 0))
       : canPro;
 
   const denied = (errorCode: string, errorMessage: string) => ({
@@ -95,33 +137,100 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
         const waitSeconds = Math.max(1, Math.min(120, input.waitSeconds ?? 30));
         if (mode === 'subagents_only') {
           const targetId = input.targetAgentId?.trim();
-          let entry = targetId ? agentRegistry.getAgent(targetId) : undefined;
-          if (!entry && !targetId && input.role) {
-            const rid = roleRegistry.resolve(input.role)?.id ?? input.role.trim();
-            const byBuiltin = agentRegistry.getAgent(`builtin:${rid}`);
-            const byRole = agentRegistry.getAgent(`role:${rid}`);
-            const candidate = byBuiltin ?? byRole;
-            if (candidate && candidate.role === rid) entry = candidate;
+          let entry: AgentRegistryEntry | undefined;
+          let childRole: RoleDefinition | undefined;
+          let childDp: 'local_only' | 'cloud_allowed' = 'local_only';
+          let instanceIdForItem: string | null = null;
+          let pendingSpecCreation: { spec: Record<string, unknown>; label: string } | null = null;
+
+          if (input.agentSpec !== undefined) {
+            if (!instanceStore) return denied('delegation_unavailable', 'Runtime subagent instance store is not configured');
+            let validated: ReturnType<typeof validateRuntimeSubagentSpec>;
+            try {
+              validated = validateRuntimeSubagentSpec({
+                spec: input.agentSpec,
+                roleRegistry,
+                parentDataPolicy,
+                ...(validateMcpBindings ? { validateMcpBindings } : {}),
+              });
+            } catch (err) {
+              const code = err instanceof PolicyViolationError ? err.code : 'invalid_subagent_spec';
+              return denied(code, err instanceof Error ? err.message : String(err));
+            }
+            const mintedId = createSubagentInstanceId();
+            pendingSpecCreation = {
+              spec: validated.spec as unknown as Record<string, unknown>,
+              label: (validated.spec.label ?? validated.role.description ?? validated.role.id).slice(0, 80),
+            };
+            instanceIdForItem = mintedId;
+            childRole = validated.role;
+            childDp = validated.dataPolicy;
+            entry = {
+              id: mintedId,
+              version: '1.0.0',
+              owner: 'runtime',
+              role: validated.role.id,
+              enabled: true,
+              description: pendingSpecCreation.label,
+              compatibility: { platforms: [], architectures: [] },
+              ...(validated.spec.preferred_worker !== undefined ? { preferred_worker: validated.spec.preferred_worker } : {}),
+              chat_exposure: 'subagent',
+              source: 'ephemeral_instance',
+              role_enabled: true,
+              compatible: true,
+              compatibility_reason: null,
+              effective_enabled: true,
+            };
+          } else if (input.instanceId !== undefined || (targetId && isSubagentInstanceId(targetId))) {
+            if (!instanceStore) return denied('delegation_unavailable', 'Runtime subagent instance store is not configured');
+            const lookupId = (input.instanceId ?? targetId ?? '').trim();
+            const inst = instanceStore.get(lookupId);
+            if (!inst || inst.status !== 'active') {
+              return denied('delegation_target_invalid', `Runtime subagent instance '${lookupId}' is not available`);
+            }
+            if ((inst.tenantId ?? null) !== (tenantId ?? null) || !threadId || inst.threadId !== threadId) {
+              return denied('subagent_instance_forbidden', 'Runtime subagent instance does not belong to this conversation/tenant');
+            }
+            const instEntry = buildEphemeralAgentEntry({ instance: inst, roleRegistry });
+            if (!instEntry || !instEntry.effective_enabled) {
+              return denied('delegation_target_invalid', `Runtime subagent instance '${lookupId}' role is disabled or invalid`);
+            }
+            entry = instEntry;
+            instanceIdForItem = inst.instanceId;
+            childRole = roleRegistry.resolve(entry.role);
+            childDp = entry.data_policy ?? childRole?.data_policy ?? 'local_only';
+          } else {
+            let resolvedEntry = targetId ? agentRegistry.getAgent(targetId) : undefined;
+            if (!resolvedEntry && !targetId && input.role) {
+              const rid = roleRegistry.resolve(input.role)?.id ?? input.role.trim();
+              const byBuiltin = agentRegistry.getAgent(`builtin:${rid}`);
+              const byRole = agentRegistry.getAgent(`role:${rid}`);
+              const candidate = byBuiltin ?? byRole;
+              if (candidate && candidate.role === rid) resolvedEntry = candidate;
+            }
+            if (!resolvedEntry || resolvedEntry.chat_exposure !== 'subagent' || !resolvedEntry.effective_enabled || resolvedEntry.compatible === false) {
+              return denied('delegation_target_invalid', `Target '${input.targetAgentId ?? input.role ?? ''}' is not an enabled Subagent`);
+            }
+            entry = resolvedEntry;
           }
-          if (
-            !entry ||
-            entry.chat_exposure !== 'subagent' ||
-            !entry.effective_enabled ||
-            entry.compatible === false
-          ) {
-            return denied(
-              'delegation_target_invalid',
-              `Target '${input.targetAgentId ?? input.role ?? ''}' is not an enabled Subagent`,
-            );
+
+          const resolvedChildRole = childRole ?? roleRegistry.resolve(entry.role);
+          if (!resolvedChildRole) {
+            return denied('delegation_target_invalid', `Role '${entry.role}' cannot be resolved`);
           }
-          if (allowedSubagents !== undefined && !allowedSubagents.includes(entry.id)) {
+          childRole = resolvedChildRole;
+          childDp = entry.data_policy ?? childRole.data_policy ?? 'local_only';
+
+          if (instanceIdForItem !== null) {
+            if (!matchesAllowedSubagentsForInstance(allowedSubagents, { id: entry.id, role: entry.role })) {
+              return denied('delegation_not_allowed', `Runtime subagent role '${entry.role}' is not in the assistant allowlist`);
+            }
+          } else if (allowedSubagents !== undefined && !allowedSubagents.includes(entry.id)) {
             return denied('delegation_not_allowed', `Subagent '${entry.id}' is not in the assistant allowlist`);
           }
           if (selfAgentId && entry.id === selfAgentId) {
             return denied('delegation_self_forbidden', 'An Agent cannot delegate to itself');
           }
-          const childRole = roleRegistry.resolve(entry.role);
-          const childDp = entry.data_policy ?? childRole?.data_policy ?? 'local_only';
           if (parentDataPolicy === 'local_only' && childDp === 'cloud_allowed') {
             return denied('delegation_policy_denied', `Subagent '${entry.id}' data_policy exceeds parent local_only policy`);
           }
@@ -140,6 +249,68 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
           if (stateStore.listChildTasks(runId).length >= 6) {
             return denied('delegation_budget_exceeded', 'Maximum child tasks per run (6) exceeded');
           }
+
+          if (pendingSpecCreation && instanceStore && instanceIdForItem) {
+            const inst = instanceStore.create({
+              instanceId: instanceIdForItem,
+              threadId: threadId ?? null,
+              originRunId: runId,
+              tenantId: tenantId ?? null,
+              baseRole: entry.role,
+              label: pendingSpecCreation.label,
+              spec: pendingSpecCreation.spec,
+            });
+            entry = buildEphemeralAgentEntry({ instance: inst, roleRegistry }) ?? entry;
+          }
+
+          const autoExecute = shouldAutoExecuteUnderPolicy({
+            policy: subagentPolicy,
+            role: childRole,
+            dataPolicy: childDp,
+            ...(entry.preferred_worker ? { preferredWorker: entry.preferred_worker } : {}),
+          });
+          if (!autoExecute) {
+            if (!createProposal) {
+              return denied('delegation_proposal_unavailable', 'Subagent policy requires user confirmation, but proposal store is unavailable');
+            }
+            const itemId = `it_${randomUUID().replace(/-/g, '').slice(0, 10)}`;
+            const item: SubagentProposalItem = instanceIdForItem !== null
+              ? {
+                  itemId,
+                  kind: 'instance',
+                  agentId: null,
+                  instanceId: instanceIdForItem,
+                  role: entry.role,
+                  label: (entry.description || entry.role).slice(0, 80),
+                  task: input.task.slice(0, 12000),
+                  ...(input.inputs ? { inputs: input.inputs } : {}),
+                  runId: null,
+                }
+              : {
+                  itemId,
+                  kind: 'agent',
+                  agentId: entry.id,
+                  instanceId: null,
+                  role: entry.role,
+                  label: (entry.description || entry.role).slice(0, 80),
+                  task: input.task.slice(0, 12000),
+                  ...(input.inputs ? { inputs: input.inputs } : {}),
+                  runId: null,
+                };
+            const created = createProposal({
+              policy: subagentPolicy,
+              reason: `Subagent '${item.label}' (${item.role}) requires confirmation under policy '${subagentPolicy}'`,
+              items: [item],
+            });
+            return {
+              ok: true,
+              decision: 'proposed' as const,
+              proposalId: created.proposalId,
+              status: 'awaiting_user_confirmation',
+            };
+          }
+
+          if (instanceIdForItem !== null) instanceStore?.markUsed(instanceIdForItem);
 
           if (canPro && delegateChildTaskFn) {
             const delRes = await delegateChildTaskFn(
@@ -190,6 +361,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
                 parentRunId: runId,
                 initiator: 'system',
                 initiatorId: selfAgentId ?? 'assistant',
+                ...(threadId ? { chatThreadId: threadId } : {}),
               },
             },
           );

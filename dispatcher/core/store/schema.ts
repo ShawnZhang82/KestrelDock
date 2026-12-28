@@ -704,4 +704,50 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     db.exec(
       "CREATE INDEX IF NOT EXISTS idx_tasks_trace_id ON tasks(json_extract(audit_context_json, '$.traceId'), created_at, run_id)",
     );
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS subagent_instances (
+        instance_id TEXT PRIMARY KEY,
+        thread_id TEXT,
+        origin_run_id TEXT,
+        tenant_id TEXT,
+        base_role TEXT NOT NULL,
+        label TEXT NOT NULL,
+        spec_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        run_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_subagent_instances_thread
+        ON subagent_instances(thread_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_subagent_instances_tenant
+        ON subagent_instances(tenant_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS subagent_proposals (
+        proposal_id TEXT PRIMARY KEY,
+        thread_id TEXT,
+        parent_run_id TEXT NOT NULL,
+        parent_agent_id TEXT,
+        parent_role TEXT NOT NULL,
+        tenant_id TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        decision TEXT,
+        policy TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        items_json TEXT NOT NULL,
+        original_request TEXT NOT NULL,
+        parent_summary TEXT,
+        workspace TEXT,
+        origin_message_id INTEGER,
+        synthesis_run_id TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        finished_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_subagent_proposals_thread
+        ON subagent_proposals(thread_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_subagent_proposals_parent
+        ON subagent_proposals(parent_run_id);
+    `);
 }

@@ -1123,12 +1123,15 @@ export interface DelegationRuntimeHook {
   delegateSubtask(input: {
     role?: string;
     targetAgentId?: string;
+    instanceId?: string;
+    agentSpec?: Record<string, unknown>;
     task: string;
     inputs?: Record<string, unknown>;
     waitSeconds?: number;
   }): Promise<{
     ok: boolean;
-    decision: 'approved' | 'escalated' | 'denied';
+    decision: 'approved' | 'escalated' | 'denied' | 'proposed';
+    proposalId?: string;
     runId?: string;
     status?: string;
     summary?: string | null;
@@ -1292,6 +1295,8 @@ export interface TaskAuditContext {
   workflowNestingDepth?: number;
   workflowCallStack?: string[];
   agentId?: string | null;
+  /** Chat thread scope linking runtime subagent instances and proposals to one conversation. */
+  chatThreadId?: string | null;
 }
 
 export type AgentWorkflowStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'partial';

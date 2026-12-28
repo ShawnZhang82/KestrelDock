@@ -15,6 +15,7 @@ import type {
   TeamMemberExecutionResult,
 } from './state-store.js';
 import { PolicyViolationError } from './policy.js';
+import { detectReviewVerificationIntent, type SubagentPolicy } from './subagent-instance.js';
 import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
 
 export interface AgentTeamServiceDeps {
@@ -26,6 +27,7 @@ export interface AgentTeamServiceDeps {
       allowRuntimeDelegation?: boolean;
       delegationAllowedSubagents?: string[];
       delegationTargetMode?: 'subagents_only' | 'team_members';
+      subagentPolicy?: SubagentPolicy;
     },
   ) => Promise<ScheduledTaskView>;
   getTaskAsync: (
@@ -42,6 +44,7 @@ export interface AgentTeamServiceDeps {
     chatExposure?: 'assistant' | 'subagent';
     delegationEnabled?: boolean;
     allowedSubagents?: string[];
+    subagentPolicy?: SubagentPolicy;
   };
   invokeWorkflowForAgent?: (params: {
     agentId: string;
@@ -78,6 +81,9 @@ export interface AgentTeamServiceDeps {
     errorMessage?: string;
   }>;
   defaultWorkspace: () => string;
+  subagentProposalCallbacks?: {
+    onParentTurnCompleted: (parentRunId: string, summary: string, originMessageId: number) => void;
+  };
 }
 
 const MAX_CONVERSATION_CONTEXT_CHARS = 4_000;
@@ -154,9 +160,11 @@ export class AgentTeamService {
     workspace?: string;
     traceId: string;
     tenantId?: string | null;
+    chatThreadId?: string | null;
     allowRuntimeDelegation?: boolean;
     delegationAllowedSubagents?: string[];
     delegationTargetMode?: 'subagents_only' | 'team_members';
+    subagentPolicy?: SubagentPolicy;
     workflowNestingDepth?: number;
     workflowCallStack?: readonly string[];
   }): Promise<{ task: ScheduledTaskView; durationMs: number }> {
@@ -166,6 +174,7 @@ export class AgentTeamService {
       initiatorId: 'dashboard-command-center',
       traceId: params.traceId,
       tenantId: params.tenantId ?? null,
+      ...(params.chatThreadId ? { chatThreadId: params.chatThreadId } : {}),
       ...(params.tenantId ? {} : { platformOperator: true }),
       ...(params.workflowNestingDepth !== undefined
         ? { workflowNestingDepth: params.workflowNestingDepth }
@@ -196,6 +205,7 @@ export class AgentTeamService {
           ? { delegationAllowedSubagents: [...params.delegationAllowedSubagents] }
           : {}),
         ...(params.delegationTargetMode ? { delegationTargetMode: params.delegationTargetMode } : {}),
+        ...(params.subagentPolicy ? { subagentPolicy: params.subagentPolicy } : {}),
       },
     );
 
@@ -753,7 +763,10 @@ export class AgentTeamService {
   }
 
   public deleteChatThread(threadId: string, tenantId?: string): boolean {
-    return this.deps.stateStore.deleteChatThread(threadId, tenantId);
+    const deleted = this.deps.stateStore.deleteChatThread(threadId, tenantId);
+    this.deps.stateStore.deleteSubagentInstancesByThread?.(threadId, tenantId);
+    this.deps.stateStore.deleteSubagentProposalsByThread?.(threadId, tenantId);
+    return deleted;
   }
 
   private buildConversationContext(threadId: string, tenantId?: string): string {
@@ -783,6 +796,7 @@ export class AgentTeamService {
     targetNode?: string | null;
     workspace?: string;
     allowRuntimeDelegation?: boolean;
+    subagentPolicy?: SubagentPolicy;
     tenantId?: string;
   }): Promise<{
     threadId: string;
@@ -836,12 +850,20 @@ export class AgentTeamService {
       tenantId: input.tenantId ?? null,
     });
 
-    const contextualPrompt = priorContext
+    let contextualPrompt = priorContext
       ? `${priorContext}\n\n## Current Request\n${message}`
       : message;
 
     if (input.targetKind === 'agent') {
       const resolved = resolvedAgent ?? this.deps.resolveAgentTarget(targetId);
+      const effectivePolicy: SubagentPolicy = input.subagentPolicy ?? resolved.subagentPolicy ?? 'auto_review';
+      const reviewIntent = effectivePolicy === 'auto_review' && detectReviewVerificationIntent(message);
+      const assistantAllowDelegation =
+        resolved.delegationEnabled !== false &&
+        (reviewIntent || (resolved.allowedSubagents === undefined || resolved.allowedSubagents.length > 0));
+      if (reviewIntent && assistantAllowDelegation) {
+        contextualPrompt = `${contextualPrompt}\n\n## Delegation Directive (Auto-Review Mode)\n本请求属于代码检查/方案审查类任务。请优先通过 delegate_subtask 将审查与核查工作拆分给 1–3 个只读子代理并行执行（代码改动与文件审查优先 agent_id="builtin:coding/reviewer"；只读定位与影响面核查可用 agent_id="builtin:coding/scout"；特定方案校验可用 agent_spec 绑定只读 Role 并给出针对性 persona_overlay）。汇总子代理真实发现后再给出最终结论。`;
+      }
       const { task } = await this.dispatchAndAwaitMember({
         roleId: resolved.roleId,
         agentId: resolved.agentId ?? null,
@@ -850,11 +872,12 @@ export class AgentTeamService {
         workspace: input.workspace,
         traceId: `tr_chat_${randomUUID().slice(0, 12)}`,
         tenantId: input.tenantId ?? null,
+        chatThreadId: threadId,
         allowRuntimeDelegation:
           resolved.chatExposure === 'assistant'
-            ? resolved.delegationEnabled !== false &&
-              (resolved.allowedSubagents === undefined || resolved.allowedSubagents.length > 0)
+            ? assistantAllowDelegation
             : input.allowRuntimeDelegation === true,
+        ...(resolved.chatExposure === 'assistant' ? { subagentPolicy: effectivePolicy } : {}),
         ...(resolved.chatExposure === 'assistant' ? { delegationTargetMode: 'subagents_only' as const } : {}),
         ...(resolved.allowedSubagents !== undefined && resolved.chatExposure === 'assistant'
           ? { delegationAllowedSubagents: [...resolved.allowedSubagents] }
@@ -961,21 +984,6 @@ export class AgentTeamService {
         }
       }
 
-      const assistantMessage = this.deps.stateStore.appendChatMessage({
-        threadId,
-        targetKind: 'agent',
-        targetId,
-        senderRole: 'assistant',
-        senderLabel: resolved.agentId ?? resolved.roleId,
-        content: replyText,
-        metadata: {
-          taskRunId: task.run_id,
-          status: task.status,
-          result: task.result ?? null,
-          ...(linkedWorkflows.length > 0 ? { linkedWorkflows } : {}),
-        },
-        tenantId: input.tenantId ?? null,
-      });
       const childRecords = typeof this.deps.stateStore.listChildTasks === 'function' ? this.deps.stateStore.listChildTasks(task.run_id) : [];
       const childRuns = childRecords.map((c) => {
         let agentId: string | null = null;
@@ -991,6 +999,25 @@ export class AgentTeamService {
           summary: c.summary ?? null,
         };
       });
+      const assistantMessage = this.deps.stateStore.appendChatMessage({
+        threadId,
+        targetKind: 'agent',
+        targetId,
+        senderRole: 'assistant',
+        senderLabel: resolved.agentId ?? resolved.roleId,
+        content: replyText,
+        metadata: {
+          taskRunId: task.run_id,
+          status: task.status,
+          result: task.result ?? null,
+          ...(linkedWorkflows.length > 0 ? { linkedWorkflows } : {}),
+          childRuns,
+        },
+        tenantId: input.tenantId ?? null,
+      });
+      try {
+        this.deps.subagentProposalCallbacks?.onParentTurnCompleted(task.run_id, replyText, assistantMessage.id);
+      } catch { /* proposal card linkage is non-fatal to chat send */ }
       return { threadId, userMessage, assistantMessage, task, child_runs: childRuns };
     }
 

@@ -26,6 +26,7 @@ export interface AgentFormSubmitValues {
   model_id: string;
   extra_tools: string[];
   max_turns: number | '';
+  subagent_policy: 'auto_review' | 'always_ask' | 'auto_all';
   allowed_workflows: string[];
   delegation_enabled: boolean;
   whitelistMode: 'all' | 'selected';
@@ -77,6 +78,7 @@ export function agentDetailToFormValues(
     model_id: detail.model_id ?? '',
     extra_tools: Array.isArray(detail.extra_tools) ? [...detail.extra_tools] : [],
     max_turns: typeof detail.max_turns === 'number' ? detail.max_turns : '',
+    subagent_policy: detail.subagent_policy === 'always_ask' || detail.subagent_policy === 'auto_all' ? detail.subagent_policy : 'auto_review',
     allowed_workflows: Array.isArray(detail.allowed_workflows) ? [...detail.allowed_workflows] : [],
     delegation_enabled: detail.delegation_enabled ?? mode === 'assistant',
     whitelistMode: allowedSub !== undefined ? 'selected' : 'all',
@@ -115,6 +117,7 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
     data_policy: v.data_policy,
     extra_tools: Array.isArray(v.extra_tools) ? [...v.extra_tools] : [],
     max_turns: v.max_turns !== '' && v.max_turns !== undefined ? v.max_turns : null,
+    subagent_policy: v.subagent_policy,
     delegation_enabled: v.delegation_enabled,
     allowed_workflows: v.allowed_workflows,
     focus_bias: v.focus_bias,

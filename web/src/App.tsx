@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { AuthGate } from './components/AuthGate';
 import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
 import { ConversationStage } from './components/ConversationStage';
@@ -29,6 +29,7 @@ import {
   type ScheduleSummary,
   type SharedSkillSummary,
   type StatusSnapshot,
+  type SubagentProposalView,
   type TaskSummary,
   type TeamSummary,
   type WorkflowCatalogSummary,
@@ -36,6 +37,7 @@ import {
 } from './lib/api';
 import { mergeStatusSnapshot, normalizeNodesResponse, normalizeStatusSnapshot } from './lib/dashboard-data';
 import { subscribeStatusSnapshots } from './lib/status-stream';
+import { subagentProposalSignature } from './lib/subagent-cards';
 import { detectLang, type Lang, t } from './lib/i18n';
 
 type ThemeMode = 'system' | 'light' | 'dark';
@@ -84,6 +86,11 @@ export function App() {
   const [threadQuery, setThreadQuery] = useState('');
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const [subagentProposals, setSubagentProposals] = useState<SubagentProposalView[]>([]);
+  const [subagentBusyId, setSubagentBusyId] = useState<string | null>(null);
+  const subagentSigRef = useRef<string>('');
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
   const [sending, setSending] = useState(false);
@@ -239,15 +246,83 @@ export function App() {
     );
   }, [threads, threadQuery]);
 
+  async function refreshSubagentProposals(threadId: string | null) {
+    if (!threadId) {
+      setSubagentProposals([]);
+      subagentSigRef.current = '';
+      return;
+    }
+    try {
+      const res = await api.getSubagentProposals(threadId);
+      if (activeThreadIdRef.current !== threadId) return;
+      const next = res.proposals ?? [];
+      subagentSigRef.current = subagentProposalSignature(next);
+      setSubagentProposals(next);
+    } catch { /* proposal polling is best-effort */ }
+  }
+
+  const hasRunningSubagentProposal = subagentProposals.some((p) => p.status === 'running');
+  useEffect(() => {
+    if (!activeThreadId) {
+      subagentSigRef.current = '';
+      setSubagentProposals([]);
+    }
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    if (!activeThreadId || !hasRunningSubagentProposal) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          const res = await api.getSubagentProposals(activeThreadId);
+          if (cancelled || activeThreadIdRef.current !== activeThreadId) return;
+          const next = res.proposals ?? [];
+          const nextSig = subagentProposalSignature(next);
+          const changed = subagentSigRef.current !== nextSig;
+          subagentSigRef.current = nextSig;
+          setSubagentProposals(next);
+          if (changed) {
+            const mres = await api.getChatMessages(activeThreadId);
+            if (!cancelled && activeThreadIdRef.current === activeThreadId && mres.messages) setMessages(normalizeChatMessages(mres.messages));
+          }
+        } catch { /* keep polling while proposal is running */ }
+      })();
+    }, 2000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [activeThreadId, hasRunningSubagentProposal]);
+
+  async function handleSubagentProposalDecision(proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[]) {
+    setSubagentBusyId(proposalId);
+    setSendError(null);
+    try {
+      await api.decideSubagentProposal(proposalId, {
+        decision,
+        ...(selectedItemIds !== undefined ? { selected_item_ids: selectedItemIds } : {}),
+      });
+      const tid = activeThreadId;
+      await refreshSubagentProposals(tid);
+      if (tid && activeThreadIdRef.current === tid) {
+        const reloaded = await api.getChatMessages(tid);
+        if (reloaded.messages && activeThreadIdRef.current === tid) setMessages(normalizeChatMessages(reloaded.messages));
+      }
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Subagent decision failed');
+    } finally {
+      setSubagentBusyId(null);
+    }
+  }
+
   async function selectThread(threadId: string) {
     setWorkbench('chat');
     setActiveThreadId(threadId);
+    void refreshSubagentProposals(threadId);
     const targetAgent = resolveThreadTargetAgent(threads.find((thread) => thread.threadId === threadId));
     if (targetAgent && chatAgents.some((agent) => agent.id === targetAgent)) setSelectedAgentId(targetAgent);
     setSendError(null);
     try {
       const res = await api.getChatMessages(threadId);
-      setMessages(normalizeChatMessages(res.messages));
+      if (activeThreadIdRef.current === threadId) setMessages(normalizeChatMessages(res.messages));
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Failed to load messages');
     }
@@ -327,6 +402,7 @@ export function App() {
         setActiveThreadId(tid);
         const reloaded = await api.getChatMessages(tid);
         if (reloaded.messages) setMessages(attachChildRunsToLastAssistant(normalizeChatMessages(reloaded.messages), res.child_runs));
+        await refreshSubagentProposals(tid);
       } else if (res.reply) {
         setMessages((prev) => attachChildRunsToLastAssistant([...prev, res.reply!], res.child_runs));
       }
@@ -648,6 +724,9 @@ export function App() {
               onSwitchWorkbench={(wb) => setWorkbench(wb)}
               onWorkflowStageDecision={handleChatStageDecision}
               onOpenTeamRun={(id) => setActiveTeamRunId(id)}
+              subagentProposals={subagentProposals}
+              subagentBusyId={subagentBusyId}
+              onSubagentProposalDecision={handleSubagentProposalDecision}
             />
           )}
 

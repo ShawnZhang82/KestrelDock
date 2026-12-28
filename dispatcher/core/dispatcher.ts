@@ -14,6 +14,8 @@ import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
 import { UserBackendStore, normalizeBackendForRuntime, type SaveBackendInput } from './backend-store.js';
 import { AgentRegistry, type AgentRegistryEntry } from './agent-registry.js';
+import { buildEphemeralAgentEntry } from './subagent-instance.js';
+import { SubagentProposalService } from './subagent-proposal-service.js';
 import {
   AgentScheduleService,
   type AgentScheduleView,
@@ -299,6 +301,7 @@ export class KestrelDockDispatcher {
   public readonly workflowCoordinator: WorkflowPlatformCoordinator;
   public readonly agentScheduler: AgentScheduleService;
   public readonly agentTeams: AgentTeamService;
+  public readonly subagentProposals: SubagentProposalService;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private fleetDeploymentService?: FleetDeploymentService;
   private agentOperationsService?: AgentOperationsService;
@@ -543,6 +546,12 @@ export class KestrelDockDispatcher {
         metricSampleMaxSamples: this.config.lifecycle.metrics.max_samples,
         metricGaugeSampleIntervalMs: this.config.lifecycle.metrics.gauge_sample_interval_seconds * 1000,
       });
+    this.agentRegistry.setEphemeralAgentResolver((id) => {
+      if (!id.startsWith('sa_')) return undefined;
+      const record = this.stateStore.getSubagentInstance(id);
+      if (!record) return undefined;
+      return buildEphemeralAgentEntry({ instance: record, roleRegistry: this.registry });
+    });
     this.nodeFederation.setOperationsEventSink((event) => {
       try { this.stateStore.recordOperationsEvent(event); } catch { /* observability must not alter federation behavior */ }
     });
@@ -670,8 +679,17 @@ export class KestrelDockDispatcher {
         ?? this.config.security.allowedWorkspaces[0]
         ?? process.cwd(),
     });
+    this.subagentProposals = new SubagentProposalService({
+      stateStore: this.stateStore,
+      roleRegistry: this.registry,
+      dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
+    });
     this.agentTeams = new AgentTeamService({
       stateStore: this.stateStore,
+      subagentProposalCallbacks: {
+        onParentTurnCompleted: (parentRunId, summary, originMessageId) =>
+          this.subagentProposals.onParentTurnCompleted(parentRunId, summary, originMessageId),
+      },
       dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
       getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
       resolveAgentTarget: (targetId) => {
@@ -688,6 +706,7 @@ export class KestrelDockDispatcher {
             ...(entry.allowed_workflows && entry.allowed_workflows.length > 0
               ? { allowedWorkflows: [...entry.allowed_workflows] }
               : {}),
+            ...(entry.subagent_policy ? { subagentPolicy: entry.subagent_policy } : {}),
           };
         }
         return { roleId: targetId };

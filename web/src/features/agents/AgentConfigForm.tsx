@@ -400,6 +400,19 @@ export function AgentConfigForm({
               <input type="checkbox" checked={v.delegation_enabled} onChange={(e) => patch({ delegation_enabled: (e.currentTarget as HTMLInputElement).checked })} />
               <span>{zh ? '允许在日常对话中自主调用子 Agent' : 'Allow autonomous subagent delegation in chat'}</span>
             </label>
+            <div class="field-stack" style={{ marginTop: '8px' }}>
+              <span class="field-label">subagent_policy（{zh ? '子代理启动策略' : 'Subagent launch policy'}）</span>
+              <select
+                class="field-input"
+                data-subagent-policy
+                value={v.subagent_policy}
+                onChange={(e) => patch({ subagent_policy: (e.currentTarget as HTMLSelectElement).value as typeof v.subagent_policy })}
+              >
+                <option value="auto_review">{zh ? 'auto_review：只读本地审查自动执行，写入/云端等先询问' : 'auto_review: auto-run local read-only reviews, ask for others'}</option>
+                <option value="always_ask">{zh ? 'always_ask：每次启动子代理都弹确认卡' : 'always_ask: confirm before every subagent'}</option>
+                <option value="auto_all">{zh ? 'auto_all：允许范围内全部自动执行' : 'auto_all: auto-run all allowed delegations'}</option>
+              </select>
+            </div>
             {v.delegation_enabled && (
               <div class="field-stack" style={{ marginTop: '8px' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
