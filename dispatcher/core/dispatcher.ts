@@ -14,6 +14,7 @@ import { createPlatformProvider } from '../platforms/index.js';
 import { loadConfig, type LoadConfigOptions, type LoadedConfig } from './config.js';
 import { UserBackendStore, normalizeBackendForRuntime, type SaveBackendInput } from './backend-store.js';
 import { AgentRegistry, type AgentRegistryEntry } from './agent-registry.js';
+import { buildEphemeralAgentEntry } from './subagent-instance.js';
 import {
   AgentScheduleService,
   type AgentScheduleView,
@@ -543,6 +544,12 @@ export class KestrelDockDispatcher {
         metricSampleMaxSamples: this.config.lifecycle.metrics.max_samples,
         metricGaugeSampleIntervalMs: this.config.lifecycle.metrics.gauge_sample_interval_seconds * 1000,
       });
+    this.agentRegistry.setEphemeralAgentResolver((id) => {
+      if (!id.startsWith('sa_')) return undefined;
+      const record = this.stateStore.getSubagentInstance(id);
+      if (!record) return undefined;
+      return buildEphemeralAgentEntry({ instance: record, roleRegistry: this.registry });
+    });
     this.nodeFederation.setOperationsEventSink((event) => {
       try { this.stateStore.recordOperationsEvent(event); } catch { /* observability must not alter federation behavior */ }
     });
