@@ -93,6 +93,11 @@ const AGENT_MEMORY_NAMESPACE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,95}$/;
 const AGENT_SKILL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}\/[a-z0-9][a-z0-9_-]{0,47}$/;
 const AGENT_ALLOWED_WORKFLOW_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
+/** Chat-facing system assistants that can never be hidden or deleted (only reset via overlay removal). */
+function isProtectedSystemAssistantId(id: string): boolean {
+  return id === 'general-assistant' || id === 'ops-assistant';
+}
+
 const AgentExtraToolSchema = z.enum(AGENT_WORKSPACE_EXTRA_TOOLS);
 
 function assertModelOverridePair(obj: { model_backend?: string | null; model_id?: string | null }): void {
@@ -580,6 +585,41 @@ export class AgentRegistry {
         }),
       };
     }
+    if (id === 'ops-assistant') {
+      const role = this.roleRegistry.get('ops/operator');
+      if (!role || role.id !== 'ops/operator') {
+        console.warn('System Agent ops-assistant unavailable: canonical role ops/operator is missing');
+        return null;
+      }
+      if (!role.enabled || !role.groupEnabled) {
+        console.warn('System Agent ops-assistant unavailable: ops/operator role or its group is disabled');
+        return null;
+      }
+      return {
+        source: 'builtin_role',
+        definition: AgentDefinitionSchema.parse({
+          id: 'ops-assistant',
+          version: '1.0.0',
+          owner: 'kestreldock',
+          role: 'ops/operator',
+          enabled: true,
+          description: 'KDK 网络运维管家（巡检、诊断与受控维护）',
+          chat_exposure: 'assistant',
+          compatibility: {},
+          max_turns: 20,
+          memory_namespace: 'ops_assistant',
+          delegation_enabled: false,
+          allowed_workflows: [
+            'ops.fleet-patrol',
+            'ops.hub-guardian',
+            'ops.node-remediate',
+            'ops.release-rollout-supervisor',
+            'ops.system-hygiene',
+          ],
+          mcp_tools: [],
+        }),
+      };
+    }
     const sep = id.indexOf(':');
     const roleId = sep >= 0 ? id.slice(sep + 1) : '';
     const role = this.roleRegistry.get(roleId);
@@ -655,34 +695,35 @@ export class AgentRegistry {
           hasLocalOverride: applied && Boolean(ov && Object.keys(ov).length > 0),
         }));
       }
-      const gaBase = this.computeBaseSystemDefinition('general-assistant');
-      if (gaBase) {
-        const gaOv = overlays['general-assistant'];
-        let gaDef = gaBase.definition;
-        let gaApplied = false;
-        if (gaOv) {
+      for (const sysId of ['general-assistant', 'ops-assistant'] as const) {
+        const sysBase = this.computeBaseSystemDefinition(sysId);
+        if (!sysBase) continue;
+        const sysOv = overlays[sysId];
+        let sysDef = sysBase.definition;
+        let sysApplied = false;
+        if (sysOv) {
           try {
-            const candidate = this.mergeOverlayFields(gaBase.definition, gaOv);
-            const gaRole = this.roleRegistry.get(candidate.role);
-            if (!gaRole) throw new Error('general-assistant role missing');
+            const candidate = this.mergeOverlayFields(sysBase.definition, sysOv);
+            const sysRole = this.roleRegistry.get(candidate.role);
+            if (!sysRole) throw new Error(`${sysId} role missing`);
             resolveEffectiveAgentRuntime({
-              role: gaRole,
+              role: sysRole,
               agent: candidate,
               chatExposure: 'assistant',
               independent: true,
-              subjectId: 'general-assistant',
+              subjectId: sysId,
               roleRegistry: this.roleRegistry,
               validateMcpBindings: this.runtime.validateMcpBindings,
             });
-            gaDef = candidate;
-            gaApplied = true;
+            sysDef = candidate;
+            sysApplied = true;
           } catch (err) {
-            console.warn(`Ignoring invalid general-assistant overlay on reload: ${err instanceof Error ? err.message : String(err)}`);
+            console.warn(`Ignoring invalid ${sysId} overlay on reload: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
-        next.set(gaDef.id, this.buildEntry(gaDef, 'builtin_role', {
+        next.set(sysDef.id, this.buildEntry(sysDef, 'builtin_role', {
           activeVersion: '1.0.0',
-          hasLocalOverride: gaApplied,
+          hasLocalOverride: sysApplied,
         }));
       }
       for (const [id, catalog] of this.readLocalCatalogs()) {
@@ -887,8 +928,8 @@ export class AgentRegistry {
       (normalizedPatch as Record<string, unknown>)['preferred_worker'] = null;
     }
     const cleanPatch = AgentOverlayPatchSchema.parse(normalizedPatch);
-    if (id === 'general-assistant' && cleanPatch.hidden === true) {
-      const err = new Error('general-assistant cannot be deleted or hidden') as Error & { code?: string };
+    if (isProtectedSystemAssistantId(id) && cleanPatch.hidden === true) {
+      const err = new Error(`${id} cannot be deleted or hidden`) as Error & { code?: string };
       err.code = 'builtin_general_assistant_protected';
       throw err;
     }
@@ -905,7 +946,7 @@ export class AgentRegistry {
         nextEntry[k] = v;
       }
     }
-    if (id === 'general-assistant') delete nextEntry['hidden'];
+    if (isProtectedSystemAssistantId(id)) delete nextEntry['hidden'];
     const base = this.computeBaseSystemDefinition(id);
     if (!base && cleanPatch.hidden !== true) {
       throw new Error(`System Agent '${id}' base role is not available`);
@@ -1193,8 +1234,8 @@ export class AgentRegistry {
     if (!trimmed) {
       throw new Error('Agent ID is required');
     }
-    if (trimmed === 'general-assistant') {
-      const err = new Error('The built-in general-assistant cannot be deleted; use restore-default to reset it') as Error & { code?: string };
+    if (isProtectedSystemAssistantId(trimmed)) {
+      const err = new Error(`The built-in ${trimmed} cannot be deleted; use restore-default to reset it`) as Error & { code?: string };
       err.code = 'builtin_general_assistant_protected';
       throw err;
     }

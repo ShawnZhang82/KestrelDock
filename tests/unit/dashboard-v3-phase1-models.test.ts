@@ -140,6 +140,7 @@ test('chat_exposure defaults to mode on create and honors stored exposure on edi
   assert.equal(agentDetailToFormValues({}, 'subagent').chat_exposure, 'subagent');
   assert.equal(agentDetailToFormValues({ chat_exposure: 'assistant' }, 'subagent').chat_exposure, 'assistant');
   assert.equal(isSystemOverlayAgentId('general-assistant'), true);
+  assert.equal(isSystemOverlayAgentId('ops-assistant'), true);
   assert.equal(isSystemOverlayAgentId('builtin:x'), true);
   assert.equal(isSystemOverlayAgentId('role:a/b'), true);
   assert.equal(isSystemOverlayAgentId('my_custom'), false);

@@ -1,0 +1,19 @@
+name: operator
+description: Multi-turn Fleet Ops diagnostic reasoning role grounded in deterministic ops tools and workflows.
+enabled: true
+adapter: generic_agent
+capability: general_research
+data_policy: local_only
+tools: [read, ls, find, grep]
+soul: SOUL.md
+skill_mode: explicit_only
+skills: []
+sandbox_profile: readonly_local_only
+write_access: artifacts_only
+permission_tier: read
+allow_nested_subagents: false
+idempotent: true
+max_retries: 1
+timeout_seconds: 600
+max_turns: 20
+result_schema: schemas/generic-report.json

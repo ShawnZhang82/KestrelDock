@@ -23,7 +23,13 @@ const registry = RoleRegistry.load(PROJECT_ROOT, config.paths.rolesRegistry, {
 const opsUserRolesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-ops-role-policy-'));
 fs.writeFileSync(path.join(opsUserRolesDir, 'overrides.yaml'), 'groups:\n  ops: true\nroles:\n  ops/deployer: true\n');
 const opsRegistry = RoleRegistry.load(PROJECT_ROOT, config.paths.rolesRegistry, { userRolesDir: opsUserRolesDir });
-after(() => fs.rmSync(opsUserRolesDir, { recursive: true, force: true }));
+const disabledOpsUserRolesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-ops-role-policy-disabled-'));
+fs.writeFileSync(path.join(disabledOpsUserRolesDir, 'overrides.yaml'), 'groups:\n  ops: false\n');
+const disabledOpsRegistry = RoleRegistry.load(PROJECT_ROOT, config.paths.rolesRegistry, { userRolesDir: disabledOpsUserRolesDir });
+after(() => {
+  fs.rmSync(opsUserRolesDir, { recursive: true, force: true });
+  fs.rmSync(disabledOpsUserRolesDir, { recursive: true, force: true });
+});
 
 describe('Role policy & anti-override enforcement', () => {
   it('blocks every forbidden policy override field at top level', () => {
@@ -225,9 +231,11 @@ describe('Role policy & anti-override enforcement', () => {
 
 
 describe('Restricted ops/deployer role', () => {
-  it('is disabled by default unless the local operator explicitly enables the ops group', () => {
-    assert.throws(() => registry.requireEnabled('ops/deployer'));
+  it('is enabled with the ops group and stays blocked when the operator disables the group', () => {
+    assert.ok(registry.requireEnabled('ops/deployer'));
     assert.ok(opsRegistry.requireEnabled('ops/deployer'));
+    assert.throws(() => disabledOpsRegistry.requireEnabled('ops/deployer'));
+    assert.throws(() => disabledOpsRegistry.requireEnabled('ops/operator'));
   });
 
   it('loads with only fixed network-operations tools and no workspace write access', () => {

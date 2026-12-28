@@ -35,6 +35,11 @@ test('Agent action policy allows overlay edits and tombstone delete on built-ins
   assert.equal(generalAssistant.canChat, true);
   assert.equal(generalAssistant.canDelete, false);
 
+  const opsAssistant = getAgentActionPolicy({ id: 'ops-assistant', source: 'builtin_role', chat_exposure: 'assistant', effective_enabled: true });
+  assert.equal(opsAssistant.canChat, true);
+  assert.equal(opsAssistant.canDelete, false);
+  assert.equal(opsAssistant.canResetDefault, true);
+
   const roleAlias = getAgentActionPolicy({ id: 'role:coding/my', source: 'role_alias', effective_enabled: true });
   assert.equal(roleAlias.canEdit, true);
   assert.equal(roleAlias.canSave, true);
@@ -72,6 +77,15 @@ test('Agent deletion requires confirmation and general-assistant cannot be delet
     deleteAgent,
   );
   assert.equal(generalResult, false);
+  assert.equal(confirmationCalls, 0);
+  assert.deepEqual(calls, ['custom_scout']);
+
+  const opsResult = await requestAgentDeletion(
+    { id: 'ops-assistant', chat_exposure: 'assistant', effective_enabled: true },
+    () => { confirmationCalls++; return true; },
+    deleteAgent,
+  );
+  assert.equal(opsResult, false);
   assert.equal(confirmationCalls, 0);
   assert.deepEqual(calls, ['custom_scout']);
 });

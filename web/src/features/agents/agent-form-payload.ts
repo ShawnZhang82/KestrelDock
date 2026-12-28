@@ -34,7 +34,7 @@ export interface AgentFormSubmitValues {
 }
 
 export function isSystemOverlayAgentId(id: string): boolean {
-  return id === 'general-assistant' || id.startsWith('builtin:') || id.startsWith('role:');
+  return id === 'general-assistant' || id === 'ops-assistant' || id.startsWith('builtin:') || id.startsWith('role:');
 }
 
 export function agentDetailToFormValues(
@@ -60,7 +60,7 @@ export function agentDetailToFormValues(
       ? [...detail.compatibility!.platforms!]
       : [],
     compatibility_architectures: (detail.compatibility?.architectures ?? []).join(', '),
-    soul: detail.soul ?? (detail.id === 'general-assistant' ? (detail.effective_soul ?? '') : ''),
+    soul: detail.soul ?? (detail.id === 'general-assistant' || detail.id === 'ops-assistant' ? (detail.effective_soul ?? '') : ''),
     persona_overlay: detail.persona_overlay ?? '',
     skills: Array.isArray(detail.skills) ? [...detail.skills] : [],
     mcp_tools: Array.isArray(detail.mcp_tools)

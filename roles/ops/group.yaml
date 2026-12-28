@@ -1,7 +1,7 @@
 id: ops
 title: Network Operations
 description: Fixed-purpose, auditable operations for registered KestrelDock Linux VPS nodes.
-enabled: false
-default_adapter: tool_worker
-default_capability: null
+enabled: true
+default_adapter: generic_agent
+default_capability: general_research
 default_sandbox_profile: readonly_local_only

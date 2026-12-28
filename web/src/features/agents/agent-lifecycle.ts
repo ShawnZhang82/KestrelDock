@@ -15,15 +15,15 @@ export function getAgentActionPolicy(agent: AgentSummary): AgentActionPolicy {
     || agent.id.startsWith('builtin:')
     || agent.id.startsWith('role:');
   const enabled = agent.effective_enabled !== false;
-  const isGeneralAssistant = agent.id === 'general-assistant';
-  const subagentOnly = !isGeneralAssistant && (agent.chat_exposure === 'subagent' || (agent.chat_exposure === undefined && systemDerived));
+  const isProtectedSystemAssistant = agent.id === 'general-assistant' || agent.id === 'ops-assistant';
+  const subagentOnly = !isProtectedSystemAssistant && (agent.chat_exposure === 'subagent' || (agent.chat_exposure === undefined && systemDerived));
   const canChat = enabled && !subagentOnly;
   return {
     canEdit: true,
     canSave: true,
-    canDelete: !isGeneralAssistant,
+    canDelete: !isProtectedSystemAssistant,
     canChat,
-    canResetDefault: isGeneralAssistant || systemDerived || Boolean(agent.has_local_override),
+    canResetDefault: isProtectedSystemAssistant || systemDerived || Boolean(agent.has_local_override),
     reason: !enabled && !subagentOnly ? 'agent_disabled' : subagentOnly ? 'subagent_only' : '',
   };
 }

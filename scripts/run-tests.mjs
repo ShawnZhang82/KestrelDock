@@ -26,6 +26,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/chat-project-workspace.test.js',
   'integration/agent-quality-store.test.js',
   'integration/general-assistant-chat.test.js',
+  'integration/ops-agent-registry.test.js',
   'integration/agent-registry-audit.test.js',
   'integration/dispatcher.test.js',
   'integration/external-workers.test.js',

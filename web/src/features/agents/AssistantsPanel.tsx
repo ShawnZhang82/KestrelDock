@@ -144,6 +144,7 @@ export function AssistantsPanel({
           <strong>{chatAgentLabel(a)}</strong>
           <div style={{ display: 'flex', gap: '4px' }}>
             {a.id === 'general-assistant' && <span class="status-chip accent">系统通用助手</span>}
+            {a.id === 'ops-assistant' && <span class="status-chip accent">系统运维助手</span>}
             {a.effective_enabled === false && <span class="status-chip">已停用</span>}
             {a.has_local_override && <span class="status-chip ok">已定制</span>}
           </div>

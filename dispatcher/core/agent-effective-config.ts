@@ -28,7 +28,7 @@ export const GENERAL_ASSISTANT_DEFAULT_SOUL = `# 角色：KestrelDock 通用助�
 - **安全边界**：不试图绕过数据策略、沙箱或权限边界；涉及外部付费调用、凭据或不可逆删除操作时保持审慎并说明影响。`;
 
 export function isSystemOverlayAgentId(id: string): boolean {
-  return id === 'general-assistant' || id.startsWith('builtin:') || id.startsWith('role:');
+  return id === 'general-assistant' || id === 'ops-assistant' || id.startsWith('builtin:') || id.startsWith('role:');
 }
 
 export function getEffectiveDelegationConfig(agent: {

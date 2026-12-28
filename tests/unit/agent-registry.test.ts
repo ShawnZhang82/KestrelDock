@@ -57,7 +57,7 @@ describe('P11.1 versioned Agent registry', () => {
   it('derives built-in Agent identities from canonical roles without duplicating execution policy', async () => {
     const { registry } = await fixture();
     const agents = registry.listAgents();
-    assert.equal(agents.length, baseRoles.listAll().length + (baseRoles.get('general/researcher') ? 1 : 0));
+    assert.equal(agents.length, baseRoles.listAll().length + 2);
     const builtIn = registry.getAgent(`builtin:${canonicalRole.id}`);
     assert.ok(builtIn);
     assert.equal(builtIn.source, 'builtin_role');

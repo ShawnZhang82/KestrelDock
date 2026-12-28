@@ -230,6 +230,7 @@ const BUILTIN_ROLE_PERMISSION_MATRIX = [
   { file: 'roles/office/slide_designer/role.yaml', name: 'slide_designer', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
   { file: 'roles/office/slide_reviewer/role.yaml', name: 'slide_reviewer', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
   { file: 'roles/ops/deployer/role.yaml', name: 'ops/deployer', permission_tier: 'deploy', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
+  { file: 'roles/ops/operator/role.yaml', name: 'ops/operator', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
   { file: 'roles/video/frame_reviewer/role.yaml', name: 'frame_reviewer', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'none', data_policy: 'local_only' },
   { file: 'roles/video/storyboarder/role.yaml', name: 'storyboarder', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
 ] as const;
@@ -249,7 +250,7 @@ describe('built-in role permission governance', () => {
     await walk(path.join(PROJECT_ROOT, 'roles'));
     const expectedPaths = BUILTIN_ROLE_PERMISSION_MATRIX.map((entry) => entry.file).sort();
     assert.deepEqual(discovered.sort(), expectedPaths);
-    assert.equal(BUILTIN_ROLE_PERMISSION_MATRIX.length, 18);
+    assert.equal(BUILTIN_ROLE_PERMISSION_MATRIX.length, 19);
 
     for (const expected of BUILTIN_ROLE_PERMISSION_MATRIX) {
       const yaml = await fs.readFile(path.join(PROJECT_ROOT, expected.file), 'utf8');
