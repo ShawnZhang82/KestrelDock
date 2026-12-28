@@ -356,7 +356,9 @@ function normalizeTaskAuditContext(
         }
       : {}),
     agentId: safeAuditValue(input?.agentId, 128, /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/),
-    chatThreadId: safeAuditValue(input?.chatThreadId, 96, /^[A-Za-z0-9._:-]{1,96}$/),
+    ...(safeAuditValue(input?.chatThreadId, 96, /^[A-Za-z0-9._:-]{1,96}$/)
+      ? { chatThreadId: safeAuditValue(input?.chatThreadId, 96, /^[A-Za-z0-9._:-]{1,96}$/)! }
+      : {}),
   };
 }
 

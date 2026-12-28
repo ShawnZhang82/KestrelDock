@@ -107,9 +107,10 @@ fsSync.mkdirSync(path.join(tmpDir, 'clean-ws'), { recursive: true });
       const msgs = (req.messages ?? []) as Array<{ role: string; content?: unknown }>;
       const userMsg = msgs.find((m) => m.role === 'user');
       const userText = typeof userMsg?.content === 'string' ? userMsg.content : JSON.stringify(userMsg?.content ?? '');
+      const taskSection = userText.includes('## Task\n') ? (userText.split('## Task\n')[1] ?? '').slice(0, 500) : userText.slice(0, 500);
       const hasToolResults = msgs.some((m) => m.role === 'tool');
       if (req.tools?.some((t) => t.function.name === 'delegate_subtask')) {
-        if (userText.includes('Delegation Directive')) sawDelegateToolInReviewTurn = true;
+        if (userText.includes('Delegation Directive (Auto-Review Mode)')) sawDelegateToolInReviewTurn = true;
       }
 
       const reply = (content: string) => ({
@@ -120,18 +121,18 @@ fsSync.mkdirSync(path.join(tmpDir, 'clean-ws'), { recursive: true });
         usage: { promptTokens: 50, completionTokens: 20, cachedTokens: 0, reasoningTokens: 0, totalTokens: 70 },
       });
 
-      if (userText.includes('[SubagentSynthesis]')) {
+      if (taskSection.includes('[SubagentSynthesis]')) {
         synthesisPrompts.push(userText);
         return reply('合成最终答复：已整合审查与处理结论。');
       }
-      if (userText.includes('[InlineContinuation]')) {
+      if (taskSection.includes('[InlineContinuation]')) {
         synthesisPrompts.push(userText);
         return reply('不用子代理的直接答复已完成。');
       }
-      if (userText.includes('## Task\nP42_CHILD_OBJECTIVE')) {
+      if (taskSection.startsWith('P42_CHILD_OBJECTIVE')) {
         return reply(JSON.stringify({ summary: '子代理执行完成结果摘要。', sections: [{ title: '详情', content: '子代理完成摘要正文' }], notes: [] }));
       }
-      if (userText.includes('P42_REVIEW_INTENT')) {
+      if (taskSection.includes('P42_REVIEW_INTENT')) {
         parentPrompts.push(userText);
         return reply('已完成代码审查答复。');
       }
@@ -237,6 +238,7 @@ fsSync.mkdirSync(path.join(tmpDir, 'clean-ws'), { recursive: true });
     // 2. Inline decision -> no child runs, inline continuation reply
     nextDelegation = { agent_spec: { role: 'test/rw_writer', label: '写入器2' }, task: 'P42_CHILD_OBJECTIVE inline 不应执行' };
     const send2 = await dispatcher.agentTeams.sendChatMessage({
+      workspace: path.join(tmpDir, 'clean-ws'),
       threadId: thread1, targetKind: 'agent', targetId: 'general-assistant', message: '再改一些别的',
     });
     const list2 = await routeCall(dispatcher, 'GET', `/api/agent-chat/subagent-proposals?thread_id=${encodeURIComponent(thread1)}`);
@@ -254,11 +256,13 @@ fsSync.mkdirSync(path.join(tmpDir, 'clean-ws'), { recursive: true });
 
     // 3. Cancel decision -> nothing runs, status cancelled, no new message
     nextDelegation = { agent_spec: { role: 'test/rw_writer', label: '写入器3' }, task: 'P42_CHILD_OBJECTIVE cancel 不应执行' };
-    await dispatcher.agentTeams.sendChatMessage({
+    const send3 = await dispatcher.agentTeams.sendChatMessage({
+      workspace: path.join(tmpDir, 'clean-ws'),
       threadId: thread1, targetKind: 'agent', targetId: 'general-assistant', message: '再提一个方案',
     });
     const list3 = await routeCall(dispatcher, 'GET', `/api/agent-chat/subagent-proposals?thread_id=${encodeURIComponent(thread1)}`);
     const pend3 = (list3.json['proposals'] as Array<Record<string, unknown>>).filter((p) => p['status'] === 'pending');
+    assert.equal(pend3.length, 1, `send3 task=${send3.task?.status} proposals=${store.listSubagentProposals({ parentRunId: send3.task?.run_id }).length}`);
     const prop3Id = String(pend3[0]!['proposalId']);
     const cancelRes = await routeCall(dispatcher, 'POST', `/api/agent-chat/subagent-proposals/${prop3Id}/decision`, { decision: 'cancel' });
     assert.equal(cancelRes.status, 200);
