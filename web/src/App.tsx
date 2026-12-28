@@ -263,6 +263,12 @@ export function App() {
   }, [threads, archivedThreads, threadQuery, showArchivedThreads]);
 
   useEffect(() => {
+    void api.getChatThreads('archived')
+      .then((r) => setArchivedThreads(r.threads ?? []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!showArchivedThreads) return;
     void api.getChatThreads('archived')
       .then((r) => setArchivedThreads(r.threads ?? []))
@@ -696,41 +702,24 @@ export function App() {
           </button>
         </div>
 
-        <button
-          type="button"
-          class={`rail-nav-item ${drawer?.kind === 'inbox' ? 'active' : ''}`}
-          onClick={openInboxDrawer}
-        >
-          <span>📥</span>
-          <span class="rail-label">{t(lang, 'inbox')}</span>
-          <span class={`rail-badge ${inboxCount > 0 ? 'alert' : ''}`}>{inboxCount}</span>
-        </button>
-
-        <div class="rail-section-title">{t(lang, 'conversations')}</div>
-        {!railCollapsed && (
-          <div class="thread-view-tabs" role="tablist" aria-label="Conversation views">
+        <div class="thread-header-row">
+          <div class="rail-section-title">{showArchivedThreads ? (lang === 'zh' ? '已归档会话' : 'Archived') : t(lang, 'conversations')}</div>
+          {!railCollapsed && (
             <button
               type="button"
-              role="tab"
-              aria-selected={!showArchivedThreads}
-              class={!showArchivedThreads ? 'active' : ''}
-              data-thread-view="active"
-              onClick={() => setShowArchivedThreads(false)}
+              class="thread-archive-link"
+              data-archived-toggle={showArchivedThreads ? 'back' : 'view'}
+              onClick={() => {
+                setThreadQuery('');
+                setShowArchivedThreads((v) => !v);
+              }}
             >
-              {lang === 'zh' ? '对话' : 'Chats'}
+              {showArchivedThreads
+                ? (lang === 'zh' ? '← 返回会话' : '← Back to chats')
+                : `${lang === 'zh' ? '已归档' : 'Archived'}${archivedThreads.length > 0 ? ` (${archivedThreads.length})` : ''}`}
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={showArchivedThreads}
-              class={showArchivedThreads ? 'active' : ''}
-              data-thread-view="archived"
-              onClick={() => setShowArchivedThreads(true)}
-            >
-              {lang === 'zh' ? '已归档' : 'Archived'}{archivedThreads.length > 0 ? ` (${archivedThreads.length})` : ''}
-            </button>
-          </div>
-        )}
+          )}
+        </div>
         {!railCollapsed && (
           <input
             class="thread-filter-input"
