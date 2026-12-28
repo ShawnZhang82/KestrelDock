@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, type TeamRunSummary } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
+import { isTerminalWorkflowStatus } from '../../lib/chat-workflow-launch';
 
 interface InlineWorkflowLinkedCardProps {
   lang: Lang;
@@ -26,13 +27,41 @@ export function InlineWorkflowLinkedCard({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [doneText, setDoneText] = useState<string | null>(null);
+  const [live, setLive] = useState<{ status: string; awaiting: string | null } | null>(null);
+  const terminalRef = useRef(isTerminalWorkflowStatus(status));
+
+  useEffect(() => {
+    let alive = true;
+    terminalRef.current = isTerminalWorkflowStatus(status);
+    const tick = async () => {
+      if (terminalRef.current) return;
+      try {
+        const res = await api.getWorkflowRun(runId);
+        if (!alive || !res.run) return;
+        const stages = Object.values(res.run.stages ?? {}) as Array<{ status: string; nodeId?: string }>;
+        const appr = stages.find((s) => s.status === 'awaiting_approval')?.nodeId ?? null;
+        terminalRef.current = isTerminalWorkflowStatus(res.run.status);
+        setLive({ status: res.run.status, awaiting: appr });
+      } catch { /* keep last known state */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2500);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [runId]);
+
+  const effStatus = live?.status ?? status;
+  const effAwaiting = live ? live.awaiting : (awaitingApprovalStage ?? null);
+
+  useEffect(() => {
+    setDoneText(null);
+  }, [effAwaiting]);
 
   async function decide(decision: 'approved' | 'rejected') {
-    if (!awaitingApprovalStage) return;
+    if (!effAwaiting) return;
     setBusy(true);
     setErr(null);
     try {
-      await onDecision(runId, awaitingApprovalStage, decision, note);
+      await onDecision(runId, effAwaiting, decision, note);
       setDoneText(decision === 'approved' ? (zh ? '已批准' : 'Approved') : (zh ? '已拒绝' : 'Rejected'));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -42,21 +71,21 @@ export function InlineWorkflowLinkedCard({
   }
 
   return (
-    <div class={`inline-card ${awaitingApprovalStage && !doneText ? 'warn' : ''}`} data-inline-wf-card={runId} style={{ padding: '10px 12px' }}>
+    <div class={`inline-card ${effAwaiting && !doneText ? 'warn' : ''}`} data-inline-wf-card={runId} style={{ padding: '10px 12px' }}>
       <div class="inline-card-head">
         <span class="inline-card-title" style={{ fontSize: '12.5px' }}>
           ⚡ {workflowId} · <span class="mono">{runId}</span>
         </span>
         <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-          <span class={`status-chip ${doneText ? 'ok' : awaitingApprovalStage ? 'warn' : status === 'succeeded' ? 'ok' : 'accent'}`}>
-            {doneText ?? (awaitingApprovalStage ? `⏸ ${awaitingApprovalStage}` : status)}
+          <span class={`status-chip ${doneText && effAwaiting ? 'ok' : effAwaiting ? 'warn' : effStatus === 'succeeded' ? 'ok' : 'accent'}`}>
+            {doneText && effAwaiting ? doneText : (effAwaiting ? `⏸ ${effAwaiting}` : effStatus)}
           </span>
           <button type="button" class="pill-btn" onClick={onOpenDrawer}>
             {zh ? '在抽屉中打开' : 'Open in drawer'}
           </button>
         </div>
       </div>
-      {awaitingApprovalStage && !doneText && (
+      {effAwaiting && !doneText && (
         <div style={{ display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
           <input
             class="field-input"

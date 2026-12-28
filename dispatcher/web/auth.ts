@@ -207,7 +207,7 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   if (pathname === '/api/agent-chat/threads') {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
-  if (pathname === '/api/agent-chat/send') {
+  if (pathname === '/api/agent-chat/send' || pathname === '/api/agent-chat/workflow-runs') {
     return method.toUpperCase() === 'POST';
   }
   if (/^\/api\/agent-chat\/threads\/[^/]+$/.test(pathname)) {

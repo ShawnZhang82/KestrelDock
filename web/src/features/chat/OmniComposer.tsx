@@ -137,7 +137,7 @@ export function OmniComposer({
 
   const canSend =
     !sending &&
-    draft.trim().length > 0 &&
+    (mode === 'workflow' || draft.trim().length > 0) &&
     (mode !== 'arena' || arenaTeamIds.length >= 2) &&
     (mode !== 'team' || Boolean(effectiveTeamId)) &&
     (mode !== 'workflow' || Boolean(effectiveWorkflowId)) &&
@@ -242,7 +242,13 @@ export function OmniComposer({
               handleSend();
             }
           }}
-          placeholder={t(lang, 'composerPlaceholder')}
+          placeholder={
+            mode === 'workflow'
+              ? (lang === 'zh'
+                ? '工作流参数（可选）：留空使用默认参数；也可输入 JSON，如 {"node_id":"shanghai-vps","requested_action":"diagnose_only"}。运行将归属到当前会话（无会话则自动新建）。'
+                : 'Workflow inputs (optional): leave blank for defaults, or enter JSON e.g. {"node_id":"shanghai-vps"}. Run is attached to the current or a new conversation.')
+              : t(lang, 'composerPlaceholder')
+          }
         />
 
         <div class="composer-toolbar">

@@ -266,6 +266,54 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/agent-chat/workflow-runs') {
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const workflowId = strField(body, 'workflow_id', 'workflowId') ?? '';
+    if (!workflowId) {
+      sendJson(res, 400, { error: { code: 'invalid_request', message: 'workflow_id is required' } });
+      return true;
+    }
+    const rawInputs = body['inputs'];
+    const inputs =
+      rawInputs && typeof rawInputs === 'object' && !Array.isArray(rawInputs)
+        ? (rawInputs as Record<string, unknown>)
+        : {};
+    try {
+      const result = await dispatcher.agentTeams.startChatWorkflow({
+        threadId: optStrOrNull(body, 'thread_id', 'threadId'),
+        workflowId,
+        workflowName: strField(body, 'workflow_name', 'workflowName'),
+        inputs,
+        version: strField(body, 'version'),
+        title: optStrOrNull(body, 'title') ?? undefined,
+        message: strField(body, 'message', 'prompt', 'text'),
+        tenantId,
+      });
+      const messages = dispatcher.agentTeams.listChatMessages(result.threadId, tenantId);
+      sendJson(res, 202, {
+        threadId: result.threadId,
+        run: result.run,
+        userMessage: result.userMessage,
+        assistantMessage: result.assistantMessage,
+        messages,
+      });
+    } catch (err) {
+      const code = err instanceof PolicyViolationError ? err.code : 'workflow_start_failed';
+      const status =
+        code === 'chat_thread_deleted' ? 409 :
+        code === 'unknown_chat_thread' ? 404 : 400;
+      const chatThreadId = (err as { chatThreadId?: string } | null)?.chatThreadId;
+      sendJson(res, status, {
+        error: {
+          code,
+          message: err instanceof Error ? err.message : String(err),
+          ...(chatThreadId ? { chatThreadId } : {}),
+        },
+      });
+    }
+    return true;
+  }
+
   if (method === 'POST' && pathname === '/api/agent-chat/send') {
     const body = (await readJsonBody(req)) as Record<string, unknown>;
     try {

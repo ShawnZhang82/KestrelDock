@@ -90,7 +90,12 @@ export function InspectorDrawer({
     } else {
       setWriterDiff(null);
     }
-  }, [payload]);
+  }, [
+    payload?.kind,
+    payload?.kind === 'workflow_run' ? payload.run.runId : '',
+    payload?.kind === 'workflow_run' ? payload.run.status : '',
+    payload?.kind === 'writer_diff' ? payload.task.run_id : '',
+  ]);
 
   if (!payload) return null;
 

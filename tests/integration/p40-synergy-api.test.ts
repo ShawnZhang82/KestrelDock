@@ -126,6 +126,7 @@ test('P40.4/P40.5 REST API: allowed_workflows persistence and Command Center cha
     });
     assert.equal(chatRes.status, 200);
     const chatJson = (await chatRes.json()) as {
+      threadId: string;
       assistantMessage: {
         content: string;
         metadata?: {
@@ -138,6 +139,9 @@ test('P40.4/P40.5 REST API: allowed_workflows persistence and Command Center cha
     assert.equal(linked[0]?.workflowId, 'p40-api-gated');
     assert.equal(linked[0]?.status, 'awaiting_approval');
     assert.equal(linked[0]?.awaitingApprovalStage, 'operator_gate');
+    const linkedRun = dispatcher.getWorkflowRun(linked[0]!.runId);
+    assert.equal(linkedRun?.chatThreadId, chatJson.threadId);
+    assert.ok(linkedRun?.sessionId?.startsWith('cht_'));
 
     // 4. Approve inline via the exact endpoint Command Center button calls, and verify run finishes succeeded
     const apprRes = await fetch(

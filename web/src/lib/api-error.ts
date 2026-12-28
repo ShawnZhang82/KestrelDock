@@ -35,8 +35,11 @@ export function buildApiError(parsed: unknown, status: number): Error {
     references?: string[];
     runIds?: string[];
     status?: number;
+    chatThreadId?: string;
   };
   if (errObj?.code) err.code = errObj.code;
+  const chatThreadId = errObj ? (errObj as Record<string, unknown>)['chatThreadId'] : undefined;
+  if (typeof chatThreadId === 'string' && chatThreadId) err.chatThreadId = chatThreadId;
   const refs = Array.isArray(errObj?.references) ? errObj.references : Array.isArray(body.references) ? body.references : undefined;
   if (Array.isArray(refs)) err.references = refs;
   const rids = Array.isArray(errObj?.runIds) ? errObj.runIds : Array.isArray(body.runIds) ? body.runIds : undefined;

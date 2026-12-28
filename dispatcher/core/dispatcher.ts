@@ -733,6 +733,7 @@ export class KestrelDockDispatcher {
       },
       invokeWorkflowForAgent: (params) => this.invokeWorkflowForAgent(params),
       getWorkflowRunSummaryForAgent: (params) => this.getWorkflowRunSummaryForAgent(params),
+      startWorkflowRunForChat: (workflowId, opts) => this.startWorkflowRun(workflowId, opts),
       defaultWorkspace: () =>
         this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
         ?? this.config.security.allowedWorkspaces[0]

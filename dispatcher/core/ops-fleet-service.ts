@@ -132,11 +132,20 @@ const FALLBACK_DEPLOYMENT_INFO: OpsNodeDeploymentInfo = {
   deploy_enabled: false,
 };
 
+function isPlaceholderDeploymentProfile(profile: {
+  install?: { service_name?: string; install_root?: string };
+}): boolean {
+  const serviceName = profile.install?.service_name?.trim() ?? '';
+  const installRoot = profile.install?.install_root?.trim() ?? '';
+  return serviceName === 'not-configured' || installRoot === '/not-configured';
+}
+
 /**
  * Resolves managed/purpose/deploy_enabled for a node. Uses the host override
  * hook when present (tests, T8), otherwise the DeploymentProfileStore next to
- * `nodes.yaml`; a registered node with a profile is Hub-managed. Falls back to
- * the probe's `deployment_runtime.managed` telemetry, then safe defaults.
+ * `nodes.yaml`; a configured deployment profile marks the node Hub-managed.
+ * Placeholder profiles (`not-configured`) only supply purpose/deploy_enabled
+ * hints and defer `managed` to the probe's `deployment_runtime.managed` telemetry.
  */
 export function resolveNodeDeploymentInfo(
   host: OpsServiceHost,
@@ -157,6 +166,7 @@ export function resolveNodeDeploymentInfo(
       // fall through to profile-based resolution
     }
   }
+  let profileHint: { purpose: string; deploy_enabled: boolean } | null = null;
   try {
     const store = new DeploymentProfileStore(
       path.join(path.dirname(host.config.paths.nodesFile), 'deployment-profiles.yaml'),
@@ -167,8 +177,11 @@ export function resolveNodeDeploymentInfo(
       readonly_only: false,
     }));
     const profile = store.getProfile(nodeId, registeredNodes);
-    if (profile) {
+    if (profile && !isPlaceholderDeploymentProfile(profile)) {
       return { managed: true, purpose: profile.purpose, deploy_enabled: profile.deploy_enabled };
+    }
+    if (profile) {
+      profileHint = { purpose: profile.purpose, deploy_enabled: profile.deploy_enabled };
     }
   } catch {
     // fall through to probe telemetry / defaults
@@ -177,8 +190,8 @@ export function resolveNodeDeploymentInfo(
   const managed = (runtime as Record<string, unknown> | undefined)?.['managed'];
   return {
     managed: typeof managed === 'boolean' ? managed : FALLBACK_DEPLOYMENT_INFO.managed,
-    purpose: FALLBACK_DEPLOYMENT_INFO.purpose,
-    deploy_enabled: FALLBACK_DEPLOYMENT_INFO.deploy_enabled,
+    purpose: profileHint?.purpose ?? FALLBACK_DEPLOYMENT_INFO.purpose,
+    deploy_enabled: profileHint?.deploy_enabled ?? FALLBACK_DEPLOYMENT_INFO.deploy_enabled,
   };
 }
 

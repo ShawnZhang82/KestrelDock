@@ -762,6 +762,7 @@ export interface TaskSummary {
   error?: { code?: string; message?: string } | null;
   result?: unknown;
   audit?: Record<string, unknown>;
+  audit_context?: Record<string, unknown> | null;
   worker?: Record<string, unknown>;
   fulfillment?: string;
   execution_mode?: string;
@@ -1010,6 +1011,7 @@ export interface ChatThreadSummary {
   archived?: boolean;
   projectId?: string | null;
   lastWorkspace?: string | null;
+  sessionId?: string | null;
 }
 
 export interface LinkedWorkflowRef {
@@ -1566,6 +1568,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ...(version ? { version } : {}), inputs }),
     }),
+  startChatWorkflowRun: (body: {
+    workflow_id: string;
+    workflow_name?: string;
+    inputs: Record<string, unknown>;
+    version?: string;
+    thread_id?: string | null;
+    title?: string;
+    message?: string;
+  }) =>
+    apiJson<{
+      threadId: string;
+      run: { runId: string; workflowId: string; status: string };
+      messages: Array<Record<string, unknown>>;
+    }>('/api/agent-chat/workflow-runs', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   approveWorkflowStage: (
     runId: string,
     stageId: string,
@@ -1722,6 +1741,10 @@ export const api = {
   listTasks: (query = '?limit=100') => apiJson<{ tasks?: TaskSummary[] }>(`/api/tasks${query}`),
   getTaskDetail: (runId: string) =>
     apiJson<{ task?: TaskSummary; events?: Array<Record<string, unknown>> }>(`/api/tasks/${encodeURIComponent(runId)}`),
+  getTaskEvents: (runId: string, limit = 300) =>
+    apiJson<{ events?: Array<{ id: number; ts: string; eventType: string; payload: Record<string, unknown> }> }>(
+      `/api/tasks/${encodeURIComponent(runId)}/events?limit=${limit}`,
+    ),
   cancelTask: (runId: string) =>
     apiJson<{ task?: TaskSummary }>(`/api/tasks/${encodeURIComponent(runId)}/cancel`, { method: 'POST', body: JSON.stringify({}) }),
   requestTaskReview: (runId: string) =>

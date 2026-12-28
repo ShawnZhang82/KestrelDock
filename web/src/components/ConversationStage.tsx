@@ -40,6 +40,7 @@ interface ConversationStageProps {
   selectedAgentId: string;
   selectedNodeId: string;
   sending: boolean;
+  workingProgressDetail?: string | null;
   sendError: string | null;
   onSelectAgent: (id: string) => void;
   onSelectNode: (id: string) => void;
@@ -72,6 +73,7 @@ export function ConversationStage({
   selectedAgentId,
   selectedNodeId,
   sending,
+  workingProgressDetail,
   sendError,
   onSelectAgent,
   onSelectNode,
@@ -250,7 +252,7 @@ export function ConversationStage({
                 <span class="working-spinner" aria-hidden="true" />
                 <div>
                   <strong>{working.title}</strong>
-                  <div class="msg-body">{working.detail}</div>
+                  <div class="msg-body">{workingProgressDetail || working.detail}</div>
                 </div>
               </div>
             </div>

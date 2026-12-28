@@ -80,6 +80,15 @@ export interface AgentTeamServiceDeps {
     errorCode?: string;
     errorMessage?: string;
   }>;
+  startWorkflowRunForChat?: (
+    workflowId: string,
+    options: {
+      version?: string;
+      inputs: Record<string, unknown>;
+      tenantId: string | null;
+      chatThreadId: string;
+    },
+  ) => Promise<{ runId: string; workflowId: string; status: string }>;
   defaultWorkspace: () => string;
   subagentProposalCallbacks?: {
     onParentTurnCompleted: (parentRunId: string, summary: string, originMessageId: number) => void;
@@ -787,6 +796,98 @@ export class AgentTeamService {
       : text;
   }
 
+  public async startChatWorkflow(input: {
+    threadId?: string | null;
+    workflowId: string;
+    workflowName?: string;
+    inputs?: Record<string, unknown>;
+    version?: string;
+    title?: string;
+    message?: string;
+    tenantId?: string;
+  }): Promise<{
+    threadId: string;
+    run: { runId: string; workflowId: string; status: string };
+    userMessage: AgentChatMessageRecord;
+    assistantMessage: AgentChatMessageRecord;
+  }> {
+    const workflowId = String(input.workflowId ?? '').trim();
+    if (!workflowId) throw new Error('workflow_id is required');
+    if (!this.deps.startWorkflowRunForChat) {
+      throw new PolicyViolationError('workflow_start_unavailable', 'Workflow run service is not available');
+    }
+    const inputs =
+      input.inputs && typeof input.inputs === 'object' && !Array.isArray(input.inputs) ? input.inputs : {};
+    const requestedThreadId = input.threadId?.trim() ?? '';
+    let threadId: string;
+    if (requestedThreadId) {
+      if (this.deps.stateStore.isChatThreadDeleted?.(requestedThreadId)) {
+        throw new PolicyViolationError(
+          'chat_thread_deleted',
+          'This conversation has been deleted and cannot receive new messages',
+        );
+      }
+      const existing = this.deps.stateStore.getChatThread(requestedThreadId, input.tenantId);
+      if (!existing) {
+        throw new PolicyViolationError('unknown_chat_thread', `Chat thread '${requestedThreadId}' was not found`);
+      }
+      threadId = requestedThreadId;
+    } else {
+      threadId = `chat_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    }
+    const wfLabel = input.workflowName?.trim() || workflowId;
+    const text = input.message?.trim() || `启动工作流：${wfLabel}`;
+    const defaultTitle = text.startsWith('{') ? `工作流：${wfLabel}` : text.slice(0, 60);
+    const userMessage = this.deps.stateStore.appendChatMessage({
+      threadId,
+      title: input.title?.trim() || defaultTitle,
+      targetKind: 'agent',
+      targetId: workflowId,
+      senderRole: 'user',
+      senderLabel: 'You',
+      content: text,
+      metadata: { workflowLaunch: { workflowId, inputs } },
+      tenantId: input.tenantId ?? null,
+    });
+    let run: { runId: string; workflowId: string; status: string };
+    try {
+      run = await this.deps.startWorkflowRunForChat(workflowId, {
+        ...(input.version ? { version: input.version } : {}),
+        inputs,
+        tenantId: input.tenantId ?? null,
+        chatThreadId: threadId,
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.deps.stateStore.appendChatMessage({
+        threadId,
+        targetKind: 'agent',
+        targetId: workflowId,
+        senderRole: 'assistant',
+        senderLabel: wfLabel,
+        content: `启动工作流 **${wfLabel}** 失败：${reason}`,
+        metadata: { workflowLaunchError: reason },
+        tenantId: input.tenantId ?? null,
+      });
+      const wrapped = err instanceof Error ? err : new Error(reason);
+      (wrapped as Error & { chatThreadId?: string }).chatThreadId = threadId;
+      throw wrapped;
+    }
+    const assistantMessage = this.deps.stateStore.appendChatMessage({
+      threadId,
+      targetKind: 'agent',
+      targetId: workflowId,
+      senderRole: 'assistant',
+      senderLabel: wfLabel,
+      content: `已启动工作流 **${wfLabel}**（\`${run.runId}\`），当前状态 \`${run.status}\`。运行进度见下方卡片，可在卡片中直接处理审批门。`,
+      metadata: {
+        linkedWorkflows: [{ runId: run.runId, workflowId: run.workflowId, status: run.status }],
+      },
+      tenantId: input.tenantId ?? null,
+    });
+    return { threadId, run, userMessage, assistantMessage };
+  }
+
   public async sendChatMessage(input: {
     threadId?: string | null;
     title?: string | null;
@@ -970,6 +1071,7 @@ export class AgentTeamService {
                 initiator: 'web_api',
                 initiatorId: 'dashboard-command-center',
                 parentRunId: task.run_id,
+                chatThreadId: threadId,
                 tenantId: input.tenantId ?? null,
                 ...(input.tenantId ? {} : { platformOperator: true }),
               },

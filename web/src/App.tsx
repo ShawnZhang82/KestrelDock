@@ -41,6 +41,12 @@ import {
 import { mergeStatusSnapshot, normalizeNodesResponse, normalizeStatusSnapshot } from './lib/dashboard-data';
 import { subscribeStatusSnapshots } from './lib/status-stream';
 import { shouldPollSubagentProposals, subagentProposalSignature } from './lib/subagent-cards';
+import {
+  extractToolProgressFromEvents,
+  formatWorkingProgressDetail,
+  parseWorkflowInputs,
+  type ToolProgressInfo,
+} from './lib/chat-workflow-launch';
 import { detectLang, type Lang, t } from './lib/i18n';
 
 type ThemeMode = 'system' | 'light' | 'dark';
@@ -110,6 +116,8 @@ export function App() {
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
   const [sending, setSending] = useState(false);
+  const [workingProgress, setWorkingProgress] = useState<ToolProgressInfo | null>(null);
+  const workingThreadRef = useRef<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -239,6 +247,60 @@ export function App() {
       window.clearInterval(timer);
     };
   }, [auth?.authenticated, refreshAll]);
+
+  const openWorkflowRunId = drawer?.kind === 'workflow_run' ? drawer.run.runId : null;
+  useEffect(() => {
+    if (!openWorkflowRunId) return;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const res = await api.getWorkflowRun(openWorkflowRunId);
+        if (cancelled || !res.run) return;
+        const nextRun = res.run;
+        setDrawer((prev) =>
+          prev?.kind === 'workflow_run' && prev.run.runId === openWorkflowRunId ? { ...prev, run: nextRun } : prev,
+        );
+      } catch { /* keep last snapshot on transient error */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [openWorkflowRunId]);
+
+  useEffect(() => {
+    if (!sending) {
+      setWorkingProgress(null);
+      return;
+    }
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const tr = await api.getChatThreads();
+        if (cancelled) return;
+        const nextThreads = tr.threads ?? [];
+        setThreads(nextThreads);
+        const tid = workingThreadRef.current ?? activeThreadIdRef.current;
+        if (!tid) return;
+        const boundSession = nextThreads.find((t) => t.threadId === tid)?.sessionId;
+        const tkRes = await api.getTasks();
+        if (cancelled) return;
+        const activeTasks = (tkRes.tasks ?? []).filter((tk) => {
+          if (tk.status !== 'running' && tk.status !== 'preparing' && tk.status !== 'queued') return false;
+          const ac = (tk.audit_context ?? {}) as Record<string, unknown>;
+          const taskSession = (tk as unknown as Record<string, unknown>)['session_id'];
+          return ac['chatThreadId'] === tid || (Boolean(boundSession) && taskSession === boundSession);
+        });
+        if (activeTasks.length === 0) return;
+        const targetTask = activeTasks.find((t) => t.status === 'running') ?? activeTasks[activeTasks.length - 1]!;
+        const evRes = await api.getTaskEvents(targetTask.run_id, 300);
+        if (cancelled) return;
+        setWorkingProgress(extractToolProgressFromEvents(evRes.events ?? []));
+      } catch { /* best-effort live progress */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2500);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [sending]);
 
   const pendingWriterTasks = useMemo(
     () => tasks.filter((tk) => tk.approval_status === 'pending_approval'),
@@ -519,29 +581,73 @@ export function App() {
     setSendError(null);
     try {
       if (payload.mode === 'workflow') {
-        let parsedInputs: Record<string, unknown> = { topic: payload.text };
-        if (payload.text.trim().startsWith('{')) {
-          try {
-            parsedInputs = JSON.parse(payload.text) as Record<string, unknown>;
-          } catch {
-            parsedInputs = { topic: payload.text };
+        const parsed = parseWorkflowInputs(payload.text, lang === 'zh' ? 'zh' : 'en');
+        if (!parsed.ok) {
+          setSendError(parsed.error);
+          return;
+        }
+        const workflowName = workflows.find((w) => w.workflowId === payload.workflowId)?.name;
+        const preferredThread =
+          activeThreadId && threads.some((t) => t.threadId === activeThreadId) ? activeThreadId : undefined;
+        try {
+          const res = await api.startChatWorkflowRun({
+            workflow_id: payload.workflowId,
+            ...(workflowName ? { workflow_name: workflowName } : {}),
+            inputs: parsed.inputs,
+            ...(preferredThread ? { thread_id: preferredThread } : {}),
+            message: payload.text.trim(),
+          });
+          workingThreadRef.current = null;
+          setActiveThreadId(res.threadId);
+          activeThreadIdRef.current = res.threadId;
+          const reloaded = await api.getChatMessages(res.threadId);
+          if (reloaded.messages) setMessages(normalizeChatMessages(reloaded.messages));
+        } catch (innerErr) {
+          const failedTid = (innerErr as Error & { chatThreadId?: string } | null)?.chatThreadId;
+          if (failedTid) {
+            workingThreadRef.current = null;
+            setActiveThreadId(failedTid);
+            activeThreadIdRef.current = failedTid;
+            const reloaded = await api.getChatMessages(failedTid).catch(() => null);
+            if (reloaded?.messages) setMessages(normalizeChatMessages(reloaded.messages));
           }
+          const th = await api.getChatThreads().catch(() => null);
+          if (th?.threads) setThreads(th.threads);
+          throw innerErr;
         }
-        const started = await api.startWorkflowRun(payload.workflowId, parsedInputs);
-        if (started.run) {
-          setDrawer({ kind: 'workflow_run', run: started.run });
-        }
+        const th = await api.getChatThreads().catch(() => null);
+        if (th?.threads) setThreads(th.threads);
         void refreshAll();
         return;
       }
 
-      setMessages((prev) => [...prev, { role: 'user', senderLabel: 'You', content: payload.text, createdAt: new Date().toISOString() }]);
       const appendThreadId = resolveAppendableThreadId(activeThreadId, [...threads, ...archivedThreads], {
         ...payload,
         mode: payload.mode === 'team' ? 'team' : payload.mode === 'arena' ? 'arena' : 'agent',
       });
+      const targetTid = appendThreadId ?? `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      workingThreadRef.current = targetTid;
+      const optimisticUser: ChatMessageItem = { role: 'user', senderLabel: 'You', content: payload.text, createdAt: new Date().toISOString() };
+      if (appendThreadId) {
+        setMessages((prev) => [...prev, optimisticUser]);
+      } else {
+        setMessages([optimisticUser]);
+        setActiveThreadId(targetTid);
+        activeThreadIdRef.current = targetTid;
+        setThreads((prev) =>
+          prev.some((t) => t.threadId === targetTid)
+            ? prev
+            : [{
+                threadId: targetTid,
+                title: payload.text.slice(0, 60),
+                targetKind: payload.mode === 'team' ? 'team' : payload.mode === 'arena' ? 'arena' : 'agent',
+                targetId: payload.mode === 'team' ? payload.teamId : payload.agentId,
+                lastActivityAt: new Date().toISOString(),
+              } as ChatThreadSummary, ...prev],
+        );
+      }
       const res = await api.sendChatMessage({
-        ...(appendThreadId ? { thread_id: appendThreadId } : {}),
+        thread_id: targetTid,
         target_kind: payload.mode,
         ...(payload.mode === 'agent' ? { target_id: payload.agentId } : {}),
         ...(payload.mode === 'team' ? { target_id: payload.teamId } : {}),
@@ -557,18 +663,21 @@ export function App() {
             })()),
         ...(payload.allowRuntimeDelegation ? { allow_runtime_delegation: true } : {}),
       });
-      const tid = res.thread_id ?? res.threadId ?? res.thread?.threadId ?? activeThreadId;
-      if (tid) {
+      const tid = res.thread_id ?? res.threadId ?? res.thread?.threadId ?? targetTid;
+      if (tid && activeThreadIdRef.current === tid) {
         setActiveThreadId(tid);
         const reloaded = await api.getChatMessages(tid);
-        if (reloaded.messages) setMessages(attachChildRunsToLastAssistant(normalizeChatMessages(reloaded.messages), res.child_runs));
+        if (reloaded.messages && activeThreadIdRef.current === tid) {
+          setMessages(attachChildRunsToLastAssistant(normalizeChatMessages(reloaded.messages), res.child_runs));
+        }
         await refreshSubagentProposals(tid);
-      } else if (res.reply) {
+      } else if (res.reply && !tid) {
         setMessages((prev) => attachChildRunsToLastAssistant([...prev, res.reply!], res.child_runs));
       }
       void refreshAll();
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Request failed');
+      void refreshAll();
     } finally {
       setSending(false);
     }
@@ -875,6 +984,7 @@ export function App() {
               selectedAgentId={selectedAgentId}
               selectedNodeId={selectedNodeId}
               sending={sending}
+              workingProgressDetail={workingProgress ? formatWorkingProgressDetail(lang === 'zh' ? 'zh' : 'en', workingProgress, '') : null}
               sendError={sendError}
               onSelectAgent={setSelectedAgentId}
               onSelectNode={setSelectedNodeId}
