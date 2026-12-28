@@ -24,6 +24,8 @@
   overflow-y: auto;
   overflow-x: hidden;
   min-height: 0;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   user-select: none;
 }
 
@@ -209,7 +211,9 @@
   font-size: 13px;
   cursor: pointer;
   text-align: start;
-  inline-size: 100%;
+  flex: 1 1 0;
+  min-width: 0;
+  inline-size: auto;
 }
 
 .thread-item:hover {
@@ -1121,7 +1125,16 @@ dialog.cmd-dialog::backdrop {
 }
 
 
+.kdk-rail::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
 .thread-more-btn {
+  width: 26px;
+  text-align: center;
+  position: relative;
+  z-index: 1;
   border: none;
   background: transparent;
   color: var(--text-muted);
