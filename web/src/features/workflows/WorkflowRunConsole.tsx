@@ -214,14 +214,14 @@ export function WorkflowRunConsole({
         <div class="inline-card-head" style={{ flexWrap: 'wrap', gap: '8px' }}>
           <strong>{zh ? `运行记录（${runsData.length}）` : `Runs (${runsData.length})`}</strong>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <select class="compact-select" value={statusFilter} onChange={(e) => setStatusFilter((e.currentTarget as HTMLSelectElement).value)}>
+            <select class="field-select" style={{ width: 'auto' }} value={statusFilter} onChange={(e) => setStatusFilter((e.currentTarget as HTMLSelectElement).value)}>
               {['all', 'queued', 'running', 'awaiting_approval', 'succeeded', 'failed', 'partial', 'cancelled'].map((s) => <option key={s} value={s}>{s === 'all' ? (zh ? '全部状态' : 'All status') : s}</option>)}
             </select>
-            <select class="compact-select" value={wfFilter} onChange={(e) => setWfFilter((e.currentTarget as HTMLSelectElement).value)}>
+            <select class="field-select" style={{ width: 'auto' }} value={wfFilter} onChange={(e) => setWfFilter((e.currentTarget as HTMLSelectElement).value)}>
               <option value="">{zh ? '全部工作流' : 'All workflows'}</option>
               {workflows.map((w) => <option key={w.workflowId} value={w.workflowId}>{w.workflowId}</option>)}
             </select>
-            <select class="compact-select" value={limit} onChange={(e) => setLimit(Number((e.currentTarget as HTMLSelectElement).value))}>
+            <select class="field-select" style={{ width: 'auto' }} value={limit} onChange={(e) => setLimit(Number((e.currentTarget as HTMLSelectElement).value))}>
               {[25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
             <button type="button" class="pill-btn" onClick={() => void loadRuns()}>{zh ? '刷新列表' : 'Refresh'}</button>

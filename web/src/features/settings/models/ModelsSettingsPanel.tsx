@@ -69,7 +69,7 @@ function ModelCatalogItem(props: {
         <button type="button" class="pill-btn" disabled={busy || !row.enabled} onClick={() => onProbe(row.id)}>
           {zh ? '探测' : 'Probe'}
         </button>
-        <select class="field-select" style={{ width: 'auto', padding: '3px 6px', fontSize: '12px' }} value={effectiveCap} onChange={(e) => setCap((e.currentTarget as HTMLSelectElement).value)}>
+        <select class="field-select field-select-sm" value={effectiveCap} onChange={(e) => setCap((e.currentTarget as HTMLSelectElement).value)}>
           {slots.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
         <button

@@ -90,7 +90,8 @@ function SchemaFieldsEditor({
               onInput={(e) => onChange(renameSchemaField(fields, name, (e.currentTarget as HTMLInputElement).value))}
             />
             <select
-              class="compact-select"
+              class="field-select"
+              style={{ width: 'auto' }}
               value={spec.type ?? 'string'}
               onChange={(e) => onChange({ ...fields, [name]: { ...spec, type: (e.currentTarget as HTMLSelectElement).value } })}
             >

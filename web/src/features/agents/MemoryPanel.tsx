@@ -112,7 +112,7 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
       {error && <div class="status-chip" style={{ color: 'var(--err)' }}>{error}</div>}
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
         <input class="field-input mono" style={{ flex: '1 1 120px' }} value={newKey} onInput={(e) => setNewKey((e.currentTarget as HTMLInputElement).value)} placeholder="entry_key" />
-        <select class="compact-select" value={newKind} onChange={(e) => setNewKind((e.currentTarget as HTMLSelectElement).value as 'semantic' | 'episodic' | 'cursor')}>
+        <select class="field-select" style={{ width: 'auto' }} value={newKind} onChange={(e) => setNewKind((e.currentTarget as HTMLSelectElement).value as 'semantic' | 'episodic' | 'cursor')}>
           <option value="semantic">semantic</option>
           <option value="episodic">episodic</option>
           <option value="cursor">cursor</option>

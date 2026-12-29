@@ -35,8 +35,7 @@ export function PaginationBar({
         <label style={{ display: 'flex', gap: '4px', alignItems: 'center', fontSize: '12px' }}>
           <span>{isZh ? '每页' : 'Per page'}</span>
           <select
-            class="field-select"
-            style={{ width: 'auto', padding: '2px 6px', fontSize: '12px' }}
+            class="field-select field-select-sm"
             data-page-size
             value={pageSize}
             onChange={(e) => onPageSizeChange(Number((e.currentTarget as HTMLSelectElement).value))}

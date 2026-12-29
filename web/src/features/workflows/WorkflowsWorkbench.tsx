@@ -294,7 +294,7 @@ export function WorkflowsWorkbench({
         <div class="field-stack" style={{ gap: '12px' }}>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
             <input class="field-input" style={{ flex: '1 1 200px' }} value={query} onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)} placeholder={zh ? '搜索 ID、名称或描述…' : 'Search workflows…'} />
-            <select class="compact-select" value={stateFilter} onChange={(e) => setStateFilter((e.currentTarget as HTMLSelectElement).value)}>
+            <select class="field-select" style={{ width: 'auto' }} value={stateFilter} onChange={(e) => setStateFilter((e.currentTarget as HTMLSelectElement).value)}>
               <option value="all">{zh ? '全部' : 'All'}</option>
               <option value="published">{zh ? '有已发布版本' : 'Published'}</option>
               <option value="draft">{zh ? '仅草稿 / 未发布' : 'Draft only'}</option>

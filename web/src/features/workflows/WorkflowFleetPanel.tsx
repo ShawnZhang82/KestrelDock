@@ -127,7 +127,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
         <div class="inline-card-head">
           <strong>{zh ? '工作流 Fleet Readiness（集群就绪矩阵）' : 'Workflow Fleet Readiness'}</strong>
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <select class="compact-select" value={wfId} onChange={(e) => setWfId((e.currentTarget as HTMLSelectElement).value)}>
+            <select class="field-select" style={{ width: 'auto' }} value={wfId} onChange={(e) => setWfId((e.currentTarget as HTMLSelectElement).value)}>
               {workflows.map((w) => <option key={w.workflowId} value={w.workflowId}>{w.workflowId}</option>)}
             </select>
             <input class="field-input mono" style={{ width: '100px' }} value={version} onInput={(e) => setVersion((e.currentTarget as HTMLInputElement).value)} placeholder="version" />

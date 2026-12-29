@@ -1958,6 +1958,30 @@ dialog.cmd-dialog::backdrop {
   border-radius: var(--radius-sm);
 }
 
+.field-input,
+.field-select,
+select.field-input {
+  box-sizing: border-box;
+  block-size: 36px;
+  min-block-size: 36px;
+  line-height: 20px;
+}
+
+.field-select-sm {
+  inline-size: auto;
+  block-size: 34px;
+  min-block-size: 34px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.compact-select {
+  box-sizing: border-box;
+  block-size: 34px;
+  min-block-size: 34px;
+  line-height: 20px;
+}
+
 .mode-tabs {
   padding: 3px;
   gap: 3px;

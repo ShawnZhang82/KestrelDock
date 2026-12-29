@@ -24,6 +24,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/upgrade-job-lifecycle.test.js',
   'unit/upgrade-job-ui-model.test.js',
   'integration/release-upgrade-proxy.test.js',
+  'unit/form-control-height-uniform.test.js',
   'role-policy/policy.test.js',
   'integration/agent-workflow-store.test.js',
   'integration/workflow-hard-delete.test.js',
