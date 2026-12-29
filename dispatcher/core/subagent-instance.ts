@@ -194,6 +194,23 @@ export function isAutoReadOnlyToolWorkerTool(tool: string, role: RoleDefinition)
   );
 }
 
+export const SUBAGENT_SESSION_GRANT_KIND = 'subagent';
+export const SUBAGENT_GRANT_CATEGORY_LOCAL_ANALYSIS = 'subagent_local_analysis';
+export const SUBAGENT_GRANT_CATEGORY_WORKSPACE_WRITE = 'subagent_workspace_write';
+
+export function resolveSubagentSessionGrantCategory(
+  role: RoleDefinition,
+  inputs?: Record<string, unknown>,
+): string | null {
+  if (role.permission_tier === 'admin' || role.permission_tier === 'deploy') return null;
+  if (role.adapter === 'tool_worker') {
+    const tool = resolveEffectiveToolWorkerTool(inputs);
+    return isAutoReadOnlyToolWorkerTool(tool, role) ? SUBAGENT_GRANT_CATEGORY_LOCAL_ANALYSIS : null;
+  }
+  if (role.write_access === 'none') return SUBAGENT_GRANT_CATEGORY_LOCAL_ANALYSIS;
+  return SUBAGENT_GRANT_CATEGORY_WORKSPACE_WRITE;
+}
+
 export function shouldAutoExecuteUnderPolicy(args: {
   policy: SubagentPolicy;
   role: RoleDefinition;

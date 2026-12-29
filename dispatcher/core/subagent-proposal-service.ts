@@ -8,7 +8,7 @@ import { PolicyViolationError } from './policy.js';
 import { redactSensitiveText } from './secret-hygiene.js';
 import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
 import { summarizeDelegationResultForTool } from './delegation-result-budget.js';
-import type { SubagentPolicy } from './subagent-instance.js';
+import { resolveSubagentSessionGrantCategory, SUBAGENT_SESSION_GRANT_KIND, type SubagentPolicy } from './subagent-instance.js';
 
 export interface SubagentProposalItemView extends SubagentProposalItem {
   run_status?: string;
@@ -187,7 +187,7 @@ export class SubagentProposalService {
   public async decide(
     proposalId: string,
     decision: 'approve' | 'inline' | 'cancel',
-    opts: { tenantId?: string; selectedItemIds?: string[] } = {},
+    opts: { tenantId?: string; selectedItemIds?: string[]; rememberSession?: boolean } = {},
   ): Promise<{ proposal: SubagentProposalView; started: boolean }> {
     const existing = this.deps.stateStore.getSubagentProposal(proposalId);
     if (!existing || (opts.tenantId !== undefined && (existing.tenantId ?? null) !== opts.tenantId)) {
@@ -203,6 +203,26 @@ export class SubagentProposalService {
 
     if (decision === 'cancel') {
       return { proposal: this.enrich(claim.proposal), started: false };
+    }
+
+    if (decision === 'approve' && opts.rememberSession && existing.threadId) {
+      const selectedSet = opts.selectedItemIds ? new Set(opts.selectedItemIds) : null;
+      const categories = new Set<string>();
+      for (const it of claim.proposal.items) {
+        if (selectedSet && !selectedSet.has(it.itemId)) continue;
+        const role = this.deps.roleRegistry.resolve(it.role);
+        if (!role) continue;
+        const cat = resolveSubagentSessionGrantCategory(role, it.inputs);
+        if (cat) categories.add(cat);
+      }
+      for (const category of categories) {
+        this.deps.stateStore.upsertSessionApprovalGrant({
+          threadId: existing.threadId,
+          kind: SUBAGENT_SESSION_GRANT_KIND,
+          category,
+          tenantId: existing.tenantId ?? null,
+        });
+      }
     }
 
     const selectedSet = opts.selectedItemIds ? new Set(opts.selectedItemIds) : null;

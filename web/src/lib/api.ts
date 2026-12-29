@@ -1965,10 +1965,19 @@ export const api = {
     apiJson<{ cancelled: number }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}/cancel-tasks`, { method: 'POST' }),
   getSubagentProposals: (threadId: string) =>
     apiJson<{ proposals?: SubagentProposalView[] }>(`/api/agent-chat/subagent-proposals?thread_id=${encodeURIComponent(threadId)}`),
-  decideSubagentProposal: (proposalId: string, body: { decision: 'approve' | 'inline' | 'cancel'; selected_item_ids?: string[] }) =>
+  decideSubagentProposal: (proposalId: string, body: { decision: 'approve' | 'inline' | 'cancel'; selected_item_ids?: string[]; remember_session?: boolean }) =>
     apiJson<{ proposal: SubagentProposalView; started: boolean }>(
       `/api/agent-chat/subagent-proposals/${encodeURIComponent(proposalId)}/decision`,
       { method: 'POST', body: JSON.stringify(body) },
+    ),
+  getThreadSubagentGrants: (threadId: string) =>
+    apiJson<{ grants?: Array<{ kind: string; category: string; createdAt: string; expiresAt: string }> }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/subagent-grants`,
+    ),
+  clearThreadSubagentGrants: (threadId: string) =>
+    apiJson<{ cleared: number }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/subagent-grants`,
+      { method: 'DELETE' },
     ),
   getGroupConfig: (threadId: string) =>
     apiJson<{ group: import('../features/chat/group-chat-model').GroupConfigView }>(

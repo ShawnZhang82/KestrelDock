@@ -156,6 +156,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/subagent-delegation-spec.test.js',
   'integration/subagent-proposals-api.test.js',
   'unit/subagent-policy-config.test.js',
+  'unit/permission-profile-p462.test.js',
   'unit/subagent-card-model.test.js',
   'unit/subagent-proposal-wait.test.js',
   'integration/subagent-proposal-recovery.test.js',

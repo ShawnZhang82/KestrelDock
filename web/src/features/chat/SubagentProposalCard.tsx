@@ -11,7 +11,7 @@ interface SubagentProposalCardProps {
   lang: Lang;
   proposal: SubagentProposalView;
   busy: boolean;
-  onDecide: (proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[]) => Promise<void>;
+  onDecide: (proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[], rememberSession?: boolean) => Promise<void>;
   onInspectRun?: (runId: string) => void;
 }
 
@@ -45,6 +45,16 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
                 onClick={() => void onDecide(proposal.proposalId, 'approve', checkedIds)}
               >
                 {busy ? (zh ? '处理中…' : 'Working…') : (zh ? `批准并启动（${checkedIds.length}）` : `Approve & Launch (${checkedIds.length})`)}
+              </button>
+              <button
+                type="button"
+                class="pill-btn"
+                data-subagent-decision="approve_session"
+                title={zh ? '批准本次启动，并在本会话内对同风险类别（不含 shell / 部署 / admin）的子代理委派免重复确认；24 小时内有效，可随时撤销' : 'Approve now and skip repeat confirmation for same-category subagent delegations in this conversation'}
+                disabled={busy || checkedIds.length === 0}
+                onClick={() => void onDecide(proposal.proposalId, 'approve', checkedIds, true)}
+              >
+                {zh ? '批准，本会话同类免问' : 'Approve, remember in session'}
               </button>
               <button
                 type="button"

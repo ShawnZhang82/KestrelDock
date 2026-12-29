@@ -276,9 +276,45 @@ export class SubagentProposalRepository {
   }
 
   public deleteByThread(threadId: string, tenantId?: string): number {
+    this.db.prepare('DELETE FROM session_approval_grants WHERE thread_id = ?').run(threadId);
     const res = tenantId !== undefined
       ? this.db.prepare('DELETE FROM subagent_proposals WHERE thread_id = ? AND tenant_id = ?').run(threadId, tenantId)
       : this.db.prepare('DELETE FROM subagent_proposals WHERE thread_id = ?').run(threadId);
+    return Number(res.changes ?? 0);
+  }
+
+  public upsertSessionGrant(input: { threadId: string; kind: string; category: string; tenantId?: string | null; ttlMs?: number }): void {
+    if (!input.threadId.trim() || !input.category.trim()) return;
+    const now = Date.now();
+    this.db.prepare('DELETE FROM session_approval_grants WHERE expires_at <= ?').run(new Date(now).toISOString());
+    const expiresAt = new Date(now + (input.ttlMs && input.ttlMs > 0 ? input.ttlMs : 24 * 3600_000)).toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO session_approval_grants (thread_id, grant_kind, category, tenant_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id, grant_kind, category, tenant_id) DO UPDATE SET created_at = excluded.created_at, expires_at = excluded.expires_at`,
+      )
+      .run(input.threadId, input.kind, input.category, input.tenantId ?? '', new Date(now).toISOString(), expiresAt);
+  }
+
+  public hasSessionGrant(threadId: string, kind: string, category: string, tenantId?: string | null): boolean {
+    if (!threadId) return false;
+    const row = this.db
+      .prepare('SELECT 1 AS ok FROM session_approval_grants WHERE thread_id = ? AND grant_kind = ? AND category = ? AND tenant_id = ? AND expires_at > ? LIMIT 1')
+      .get(threadId, kind, category, tenantId ?? '', new Date().toISOString());
+    return Boolean(row);
+  }
+
+  public listSessionGrants(threadId: string, tenantId?: string | null): Array<{ kind: string; category: string; createdAt: string; expiresAt: string }> {
+    if (!threadId) return [];
+    const rows = this.db
+      .prepare('SELECT grant_kind, category, created_at, expires_at FROM session_approval_grants WHERE thread_id = ? AND tenant_id = ? AND expires_at > ? ORDER BY created_at ASC')
+      .all(threadId, tenantId ?? '', new Date().toISOString()) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({ kind: String(r['grant_kind']), category: String(r['category']), createdAt: String(r['created_at']), expiresAt: String(r['expires_at']) }));
+  }
+
+  public clearSessionGrants(threadId: string): number {
+    const res = this.db.prepare('DELETE FROM session_approval_grants WHERE thread_id = ?').run(threadId);
     return Number(res.changes ?? 0);
   }
 }

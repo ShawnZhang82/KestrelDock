@@ -120,6 +120,7 @@ export function App() {
   const [loadingMoreThreads, setLoadingMoreThreads] = useState(false);
   const [subagentProposals, setSubagentProposals] = useState<SubagentProposalView[]>([]);
   const [subagentBusyId, setSubagentBusyId] = useState<string | null>(null);
+  const [subagentSessionGrants, setSubagentSessionGrants] = useState<Array<{ category: string }>>([]);
   const subagentSigRef = useRef<string>('');
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
@@ -456,11 +457,26 @@ export function App() {
   }
 
   const hasRunningSubagentProposal = shouldPollSubagentProposals(subagentProposals);
+  async function refreshSubagentGrants(threadId: string | null) {
+    if (!threadId) {
+      setSubagentSessionGrants([]);
+      return;
+    }
+    try {
+      const res = await api.getThreadSubagentGrants(threadId);
+      if (activeThreadIdRef.current !== threadId) return;
+      setSubagentSessionGrants(res.grants ?? []);
+    } catch { /* best-effort */ }
+  }
+
   useEffect(() => {
     if (!activeThreadId) {
       subagentSigRef.current = '';
       setSubagentProposals([]);
+      setSubagentSessionGrants([]);
+      return;
     }
+    void refreshSubagentGrants(activeThreadId);
   }, [activeThreadId]);
 
   useEffect(() => {
@@ -486,16 +502,17 @@ export function App() {
     return () => { cancelled = true; clearInterval(timer); };
   }, [activeThreadId, hasRunningSubagentProposal]);
 
-  async function handleSubagentProposalDecision(proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[]) {
+  async function handleSubagentProposalDecision(proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[], rememberSession?: boolean) {
     setSubagentBusyId(proposalId);
     setSendError(null);
     try {
       await api.decideSubagentProposal(proposalId, {
         decision,
         ...(selectedItemIds !== undefined ? { selected_item_ids: selectedItemIds } : {}),
+        ...(rememberSession ? { remember_session: true } : {}),
       });
       const tid = activeThreadId;
-      await refreshSubagentProposals(tid);
+      await Promise.all([refreshSubagentProposals(tid), refreshSubagentGrants(tid)]);
       if (tid && activeThreadIdRef.current === tid) {
         const reloaded = await api.getChatMessages(tid);
         if (reloaded.messages && activeThreadIdRef.current === tid) setMessages(normalizeChatMessages(reloaded.messages));
@@ -1222,6 +1239,12 @@ export function App() {
               subagentProposals={subagentProposals}
               subagentBusyId={subagentBusyId}
               onSubagentProposalDecision={handleSubagentProposalDecision}
+              subagentSessionGrants={subagentSessionGrants}
+              onRevokeSubagentGrants={async () => {
+                if (!activeThreadId) return;
+                await api.clearThreadSubagentGrants(activeThreadId);
+                await refreshSubagentGrants(activeThreadId);
+              }}
               hasEarlierMessages={hasEarlierMessages}
               loadingEarlierMessages={loadingEarlierMessages}
               onLoadEarlierMessages={() => void loadEarlierMessages()}

@@ -1,6 +1,7 @@
 import type { AgentDefinition } from './agent-registry.js';
 import type { RoleRegistry } from './registry.js';
 import type { RoleDefinition, RoleMcpToolBinding, RoleSkillContent } from './types.js';
+import { applyPermissionProfileEnvelope, type PermissionProfileId } from './permission-profile.js';
 
 export const AGENT_WORKSPACE_EXTRA_TOOLS = [
   'read',
@@ -188,14 +189,16 @@ export function buildPreQueueEffectiveRole(
     model_tier?: string;
     focus_bias?: string[];
     memory_namespace?: string;
+    permission_profile?: PermissionProfileId;
   },
   roleRegistry: RoleRegistry,
 ): RoleDefinition {
   const indep = selectedAgent.source === 'local_registry' || selectedAgent.chat_exposure === 'assistant' || selectedAgent.has_local_override;
   if (!indep) {
-    return selectedAgent.mcp_tools !== undefined
+    const base = selectedAgent.mcp_tools !== undefined
       ? { ...role, mcp_tools: narrowMcpSubset(role.mcp_tools, selectedAgent.mcp_tools, selectedAgent.id) }
       : role;
+    return applyPermissionProfileEnvelope(base, selectedAgent.permission_profile);
   }
   const rt = resolveEffectiveAgentRuntime({
     role,
@@ -205,5 +208,5 @@ export function buildPreQueueEffectiveRole(
     subjectId: selectedAgent.id,
     roleRegistry,
   });
-  return { ...role, data_policy: rt.dataPolicy, mcp_tools: rt.mcpTools };
+  return applyPermissionProfileEnvelope({ ...role, data_policy: rt.dataPolicy, mcp_tools: rt.mcpTools }, selectedAgent.permission_profile);
 }

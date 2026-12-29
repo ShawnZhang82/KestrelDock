@@ -66,7 +66,9 @@ interface ConversationStageProps {
   topSlot?: ComponentChildren;
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
-  onSubagentProposalDecision?: (proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[]) => Promise<void>;
+  onSubagentProposalDecision?: (proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[], rememberSession?: boolean) => Promise<void>;
+  subagentSessionGrants?: Array<{ category: string }>;
+  onRevokeSubagentGrants?: () => Promise<void> | void;
   hasEarlierMessages?: boolean;
   loadingEarlierMessages?: boolean;
   onLoadEarlierMessages?: () => void;
@@ -111,6 +113,8 @@ export function ConversationStage({
   subagentProposals = [],
   subagentBusyId = null,
   onSubagentProposalDecision,
+  subagentSessionGrants = [],
+  onRevokeSubagentGrants,
   hasEarlierMessages = false,
   loadingEarlierMessages = false,
   onLoadEarlierMessages,
@@ -133,6 +137,18 @@ export function ConversationStage({
       {topSlot}
       <div class="conv-scroll" ref={scrollRef}>
         <div class="conv-inner">
+          {subagentSessionGrants.length > 0 && (
+            <div data-subagent-grant-banner style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '7px 12px', marginBottom: '8px', borderRadius: '8px', border: '1px solid var(--border-subtle)', background: 'var(--bg-subtle, rgba(99,102,241,0.06))', fontSize: '12px' }}>
+              <span>
+                {lang === 'zh'
+                  ? `本会话已开启子代理同类免确认（${subagentSessionGrants.map((g) => (g.category === 'subagent_workspace_write' ? '工作区/产物写入类' : '只读分析类')).join('、')}），不含 shell/部署类`
+                  : `Session subagent auto-confirm active (${subagentSessionGrants.length}); excludes shell/deploy`}
+              </span>
+              <button type="button" class="pill-btn" style={{ fontSize: '11.5px' }} onClick={() => void onRevokeSubagentGrants?.()}>
+                {lang === 'zh' ? '撤销免问' : 'Revoke'}
+              </button>
+            </div>
+          )}
           {totalInbox > 0 && (
             <div class="inline-card warn">
               <div class="inline-card-head">
@@ -273,7 +289,7 @@ export function ConversationStage({
                             lang={lang}
                             proposal={p}
                             busy={subagentBusyId === p.proposalId}
-                            onDecide={async (id, decision, ids) => { await onSubagentProposalDecision?.(id, decision, ids); }}
+                            onDecide={async (id, decision, ids, remember) => { await onSubagentProposalDecision?.(id, decision, ids, remember); }}
                             onInspectRun={onInspectRunById}
                           />
                         ))}
@@ -293,7 +309,7 @@ export function ConversationStage({
                   lang={lang}
                   proposal={p}
                   busy={subagentBusyId === p.proposalId}
-                  onDecide={async (id, decision, ids) => { await onSubagentProposalDecision?.(id, decision, ids); }}
+                  onDecide={async (id, decision, ids, remember) => { await onSubagentProposalDecision?.(id, decision, ids, remember); }}
                   onInspectRun={onInspectRunById}
                 />
               ))}

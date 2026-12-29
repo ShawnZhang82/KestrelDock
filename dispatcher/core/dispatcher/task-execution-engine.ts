@@ -1,4 +1,5 @@
 import { resolveEffectiveAgentRuntime, buildPreQueueEffectiveRole } from '../agent-effective-config.js';
+import { applyPermissionProfileEnvelope } from '../permission-profile.js';
 import { applyAgentModelOverride } from '../agent-model-override.js';
 import { createRuntimeDelegationHook } from './delegation-runtime.js';
 import type { SubagentPolicy } from '../subagent-instance.js';
@@ -1496,7 +1497,15 @@ export class TaskExecutionEngine {
         return this.config.projectRoot;
       }
     };
-    const validated = validateDispatchRequest(localRequest, role, {
+    const selectedAgent = selectedAgentId
+      ? (selectedAgentVersion
+          ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)
+          : this.agentRegistry.getAgent(selectedAgentId))
+      : undefined;
+    const effectiveRole = selectedAgent
+      ? buildPreQueueEffectiveRole(role, selectedAgent, this.getRegistry())
+      : role;
+    const validated = validateDispatchRequest(localRequest, effectiveRole, {
       defaultWorkspace: resolveDefaultWorkspace(),
       maxWaitSeconds: this.config.dispatcher.maxWaitSeconds,
       allowedWorkspaces: effectiveAllowedWorkspaces,
@@ -1510,18 +1519,10 @@ export class TaskExecutionEngine {
     validated.request.agent_route_status = agentRouteStatus ?? undefined;
 
     let { capability, backend } = this.resolveCapability(
-      role,
+      effectiveRole,
       validated.request.constraints?.network_scope,
     );
     // Hard guards: verify MCP bindings and resolve allowed worker + tighten-only network policy before queueing
-    const selectedAgent = selectedAgentId
-      ? (selectedAgentVersion
-          ? this.agentRegistry.getAgentVersion(selectedAgentId, selectedAgentVersion)
-          : this.agentRegistry.getAgent(selectedAgentId))
-      : undefined;
-    const effectiveRole = selectedAgent
-      ? buildPreQueueEffectiveRole(role, selectedAgent, this.getRegistry())
-      : role;
     this.mcpPool.assertRoleBindingsAllowed(effectiveRole);
     ({ capability, backend } = applyAgentModelOverride({
       baseCapability: capability,
@@ -1714,10 +1715,10 @@ export class TaskExecutionEngine {
       resolvedWorkerId: resolvedWorker.workerId ?? null,
       effectiveNetworkPolicy: resolvedWorker.effectiveNetworkPolicy,
       workerSelectionReason: resolvedWorker.selectionReason,
-      permissionTier: role.permission_tier ?? 'read',
-      dataPolicy: role.data_policy,
-      writeAccess: role.write_access,
-      sandboxProfile: role.sandbox_profile,
+      permissionTier: effectiveRole.permission_tier ?? 'read',
+      dataPolicy: effectiveRole.data_policy,
+      writeAccess: effectiveRole.write_access,
+      sandboxProfile: effectiveRole.sandbox_profile,
       requestedNode: requestedNode ?? 'local',
       selectedNode: this.nodeFederation.localNodeId,
       readOnlyEndpoint: dispatchOpts.readOnlyMode === true,
@@ -1728,15 +1729,15 @@ export class TaskExecutionEngine {
         runId,
         kind: adapter.kind,
         affinityKey,
-        priority: role.queue_priority ?? 0,
-        roleKey: role.id,
-        roleConcurrencyLimit: role.max_concurrent_tasks ?? null,
+        priority: effectiveRole.queue_priority ?? 0,
+        roleKey: effectiveRole.id,
+        roleConcurrencyLimit: effectiveRole.max_concurrent_tasks ?? null,
         enqueuedAt: Date.now(),
         timeoutMs: validated.effectiveTimeoutSeconds * 1000,
         execute: async (signal) => {
           await this.executeTaskLifecycle({
             runId,
-            role,
+            role: effectiveRole,
             adapter,
             resolvedWorker,
             request: validated.request,
@@ -2139,7 +2140,7 @@ export class TaskExecutionEngine {
   }): Promise<void> {
     const {
       runId,
-      role,
+      role: baseLifecycleRole,
       adapter,
       resolvedWorker,
       request,
@@ -2155,6 +2156,12 @@ export class TaskExecutionEngine {
       subagentPolicy,
       signal,
     } = params;
+    const profileAgent = request.agent_id
+      ? (request.agent_version
+          ? this.agentRegistry.getAgentVersion(request.agent_id, request.agent_version)
+          : this.agentRegistry.getAgent(request.agent_id))
+      : undefined;
+    const role = applyPermissionProfileEnvelope(baseLifecycleRole, profileAgent?.permission_profile ?? null);
     const effectiveAdapterName = resolvedWorker?.adapterName ?? role.adapter;
     const taskStart = Date.now();
     const existingTask = this.stateStore.getTask(runId);

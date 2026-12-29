@@ -517,6 +517,19 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     return true;
   }
 
+  const subagentGrantsMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/subagent-grants$/);
+  if (subagentGrantsMatch?.[1]) {
+    const threadId = safeDecodePathSegment(subagentGrantsMatch[1]);
+    if (method === 'GET') {
+      sendJson(res, 200, { grants: dispatcher.stateStore.listSessionApprovalGrants(threadId, tenantId ?? null) });
+      return true;
+    }
+    if (method === 'DELETE') {
+      sendJson(res, 200, { cleared: dispatcher.stateStore.clearSessionApprovalGrants(threadId) });
+      return true;
+    }
+  }
+
   const subagentProposalMatch = pathname.match(/^\/api\/agent-chat\/subagent-proposals\/([^/]+)(?:\/(decision))?$/);
   if (subagentProposalMatch?.[1]) {
     const proposalId = safeDecodePathSegment(subagentProposalMatch[1]);
@@ -549,6 +562,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         const out = await dispatcher.subagentProposals.decide(proposalId, decision, {
           ...(tenantId !== undefined ? { tenantId } : {}),
           ...(selectedItemIds !== undefined ? { selectedItemIds } : {}),
+          rememberSession: body['remember_session'] === true,
         });
         sendJson(res, out.started ? 202 : 200, { proposal: out.proposal, started: out.started });
       } catch (err) {

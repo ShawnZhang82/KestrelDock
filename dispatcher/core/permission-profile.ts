@@ -1,4 +1,4 @@
-import type { PermissionTier, SandboxProfile, WriteAccess } from './types.js';
+import type { PermissionTier, RoleDefinition, SandboxProfile, WriteAccess } from './types.js';
 
 export const PERMISSION_PROFILE_IDS = ['read_only', 'daily_collab', 'trusted_auto'] as const;
 export type PermissionProfileId = (typeof PERMISSION_PROFILE_IDS)[number];
@@ -71,4 +71,28 @@ export function inferPermissionProfileFromLegacy(input: {
 
 export function getPermissionProfile(id: PermissionProfileId): PermissionProfileDefinition {
   return PERMISSION_PROFILES[id];
+}
+
+export function applyPermissionProfileEnvelope(
+  role: RoleDefinition,
+  profileId: PermissionProfileId | null | undefined,
+): RoleDefinition {
+  if (!profileId || !(profileId in PERMISSION_PROFILES)) return role;
+  const profile = PERMISSION_PROFILES[profileId];
+  let writeAccess: WriteAccess = profile.writeAccess;
+  if (role.write_access === 'isolated_worktree' && writeAccess !== 'none') {
+    writeAccess = 'isolated_worktree';
+  }
+  const sandboxProfile: SandboxProfile =
+    writeAccess === 'none'
+      ? 'readonly_local_only'
+      : writeAccess === 'isolated_worktree'
+        ? role.sandbox_profile
+        : profile.sandboxProfile;
+  return {
+    ...role,
+    permission_tier: profile.permissionTier,
+    write_access: writeAccess,
+    sandbox_profile: sandboxProfile,
+  };
 }

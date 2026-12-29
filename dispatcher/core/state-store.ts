@@ -919,6 +919,18 @@ export class StateStore {
   public deleteSubagentProposalsByThread(threadId: string, tenantId?: string): number {
     return this.subagentProposalRepo.deleteByThread(threadId, tenantId);
   }
+  public upsertSessionApprovalGrant(input: { threadId: string; kind: string; category: string; tenantId?: string | null; ttlMs?: number }): void {
+    this.subagentProposalRepo.upsertSessionGrant(input);
+  }
+  public hasSessionApprovalGrant(threadId: string, kind: string, category: string, tenantId?: string | null): boolean {
+    return this.subagentProposalRepo.hasSessionGrant(threadId, kind, category, tenantId);
+  }
+  public listSessionApprovalGrants(threadId: string, tenantId?: string | null) {
+    return this.subagentProposalRepo.listSessionGrants(threadId, tenantId);
+  }
+  public clearSessionApprovalGrants(threadId: string): number {
+    return this.subagentProposalRepo.clearSessionGrants(threadId);
+  }
 
   public opsGetLedgerByIdempotencyKey(key: string): OpsLedgerRecord | null {
     return this.opsAutonomyRepo.getLedgerByIdempotencyKey(key);

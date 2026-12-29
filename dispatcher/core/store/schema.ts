@@ -844,6 +844,17 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
       );
       CREATE INDEX IF NOT EXISTS idx_group_turns_thread
         ON agent_chat_group_turns(thread_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS session_approval_grants (
+        thread_id TEXT NOT NULL,
+        grant_kind TEXT NOT NULL,
+        category TEXT NOT NULL,
+        tenant_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, grant_kind, category, tenant_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_session_approval_grants_expiry
+        ON session_approval_grants(expires_at);
     `);
     const threadMetaColsForGroup = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
     if (threadMetaColsForGroup.length > 0 && !threadMetaColsForGroup.some((c) => c.name === 'group_policy')) {

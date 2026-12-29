@@ -10,7 +10,9 @@ import {
   isSubagentInstanceId,
   matchesAllowedSubagentsForInstance,
   resolveEffectiveToolWorkerTool,
+  resolveSubagentSessionGrantCategory,
   shouldAutoExecuteUnderPolicy,
+  SUBAGENT_SESSION_GRANT_KIND,
   validateRuntimeSubagentSpec,
   type SubagentPolicy,
 } from '../subagent-instance.js';
@@ -33,7 +35,9 @@ export interface CreateRuntimeDelegationArgs {
   runId: string;
   agentRegistry: Pick<AgentRegistry, 'getAgent' | 'listAgents'>;
   roleRegistry: RoleRegistry;
-  stateStore: Pick<StateStore, 'getTask' | 'listChildTasks'>;
+  stateStore: Pick<StateStore, 'getTask' | 'listChildTasks'> & {
+    hasSessionApprovalGrant?: StateStore['hasSessionApprovalGrant'];
+  };
   mode: 'subagents_only' | 'team_members';
   allowedSubagents?: string[];
   parentDataPolicy: 'local_only' | 'cloud_allowed';
@@ -275,7 +279,15 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
             ...(entry.preferred_worker ? { preferredWorker: entry.preferred_worker } : {}),
             ...(effectiveInputs !== undefined ? { inputs: effectiveInputs } : {}),
           });
-          if (!autoExecute) {
+          const sessionGrantCategory = threadId ? resolveSubagentSessionGrantCategory(childRole, effectiveInputs) : null;
+          const sessionGranted = Boolean(
+            !autoExecute &&
+            sessionGrantCategory &&
+            threadId &&
+            typeof stateStore.hasSessionApprovalGrant === 'function' &&
+            stateStore.hasSessionApprovalGrant(threadId, SUBAGENT_SESSION_GRANT_KIND, sessionGrantCategory, tenantId ?? null),
+          );
+          if (!autoExecute && !sessionGranted) {
             if (!createProposal) {
               return denied('delegation_proposal_unavailable', 'Subagent policy requires user confirmation, but proposal store is unavailable');
             }

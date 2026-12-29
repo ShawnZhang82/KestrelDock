@@ -1,7 +1,7 @@
 # 权限档位（Permission Profile）与分层职责设计
 
 > 目标：权限细节只配置一次，每一层只关心自己的职责；避免 Role、Agent、团队、会话重复配置权限导致用户困惑。
-> 状态：**Phase 1 已落地**（配置模型、Agent 持久化与表单、Role 基线折叠、审批批量处理）；Phase 2–3 见第 4 节。
+> 状态：**Phase 1（P46.1）与 Phase 2（P46.2）均已落地**（模型/表单持久化、Role 基线折叠、审批批量处理、运行时权限四元组按 Agent 档位裁决、会话级子代理同类免问授权）；仅剩 Phase 3（存量字段迁移收尾）。
 
 ## 1. 设计原则
 
@@ -36,12 +36,33 @@
 - **团队表单**：本身不含权限数值字段，保持只配成员/组长/协作模式。
 - **审批抽屉（Inbox）**：工作流审批新增「全选 / 批量批准 / 批量拒绝」，带二次确认和失败明细汇总，解决数十条待办审批需逐条点击的问题。
 
-**Phase 1 明确边界**：本阶段保存的 `permission_profile` 已持久化并驱动表单默认值与 `subagent_policy` 联动，但底层执行的四元组仍由 Role 基线 + 现有策略决定（保证旧行为零回归）。把四元组切换为由 Agent `permission_profile` 直接裁决属于 Phase 2。
+## 4. Phase 2（P46.2，已实现）
 
-## 4. 后续阶段计划（P46.2 / P46.3）
+### 4.1 运行时权限四元组裁决（`applyPermissionProfileEnvelope`）
+当且仅当 Agent **显式设置**了 `permission_profile`（存于 AgentDefinition 或系统覆盖层，非空）时，对执行 Role 应用 Profile 的权限三要素（`data_policy` 保持独立的数据与外网策略开关，不由 Profile 覆盖）：
+- `permission_tier` = Profile 的 `permissionTier`；
+- `write_access` = Profile 的 `writeAccess`（特例：当 Role 本身为 `isolated_worktree` 且 Profile 非只读时保留 `isolated_worktree`，保证补丁 diff 审批流水线不被绕过）；
+- `sandbox_profile` = 与最终 `write_access` 匹配（`none` → `readonly_local_only`；`isolated_worktree` → 保留 Role 原沙箱；其余 → Profile 的 `sandboxProfile`）。
 
-- **Phase 2（运行时统一裁决）**：
-  - 在 `resolveEffectiveAgentRuntime` / `task-execution-engine.ts` 中，当 Agent 显式设置了 `permission_profile` 时，按 Profile 目标四元组生成 `effectiveExecRole`（并与 Role 工具清单/安全红线做只收紧交集：`tools` 取交集，`data_policy` 不允许被 Profile 放宽）。
-  - 增加会话级审批授权记忆（`session_grant`）：用户在审批弹窗选择「本次会话同类不再询问」后，同一 `threadId/sessionId` + 同类操作键（如工具名+风险级别或 `workflowId+stageId`）在会话内自动放行；会话删除或结束时授权同步失效。对 `admin`/部署类操作不允许免确认记忆。
-- **Phase 3（清理与迁移收尾）**：
-  - 将未显式设置 `permission_profile` 的存量 Agent 一次性迁移为显式值；Role YAML 权限字段标记废弃并仅作为兼容读取回退；更新中英文用户文档。
+生效点保证准入与执行完全一致：
+1. `buildPreQueueEffectiveRole`（入队前构造 `effectiveRole`）应用该包络；`validateDispatchRequest` 准入校验与 `dispatch_admitted` 审计字段均改用该 `effectiveRole`。
+2. `executeTaskLifecycle` 入口处按 `request.agent_id` 的 `permission_profile` 再次应用包络（幂等），保证 workspace 准备、`permission_tier` 工具检查、沙箱与重试任务全部使用同一组权限。
+3. **未显式设置** `permission_profile` 的 Agent 完全走原 Role 基线逻辑（零行为回归）。
+4. **只收紧边界保留**：工具能否使用仍需同时满足 Role 的 `tools` 白名单与目标工具的权限等级要求；`data_policy` 不由 Profile 放宽；硬排除的高危动作（`admin`/`deploy`、策略拒绝列表）仍被 `policy.ts` 拒绝。
+
+### 4.2 会话级子代理同类免问授权（Session Approval Grants）
+- **存储**：SQLite 表 `session_approval_grants`（主键 `thread_id + grant_kind + category + tenant_id`，含 `created_at`、`expires_at`）。默认有效期 **24 小时**；通过 `StateStore.upsertSessionApprovalGrant` / `hasSessionApprovalGrant` / `listSessionApprovalGrants` / `clearSessionApprovalGrants` 访问。
+- **类别定义**（`resolveSubagentSessionGrantCategory`）：
+  - `subagent_local_analysis`（只读分析类）：`write_access='none'` 的子代理，或 `tool_worker` 中通过 `isAutoReadOnlyToolWorkerTool` 严格白名单校验的只读工具（如 `repo_snapshot`/`rg_search`）。
+  - `subagent_workspace_write`（工作区/产物写入类）：非只读、非 admin/deploy 的子代理。
+  - **硬排除（永不免问）**：`permission_tier` 为 `admin` 或 `deploy` 的角色、`tool_worker` 中任何不在只读白名单内的工具（包括 `shell_exec`、`fs_write`、`fs_edit`、office 生成、`custom_tool_run` 等全部写入/执行类工具）——这些类别返回 `null`，即使用户点了免问也只会批准当前一次，后续仍会弹确认。
+- **产生方式（显式授权，绝不静默创建）**：用户在对话中的子代理确认卡点击「批准，本会话同类免问」（`POST /api/agent-chat/subagent-proposals/:id/decision` 带 `remember_session: true`）时，按本次被勾选项写入对应类别授权；普通「批准并启动」不写入。
+- **生效路径**：`delegation-runtime.ts` 在 `shouldAutoExecuteUnderPolicy` 为 `false` 时检查当前 `threadId + category + tenantId` 是否存在有效授权；命中则直接进入原有自动执行分支（复用 `dispatchChildTaskFn`/`delegateChildTaskFn`，不新建提案确认卡）。授权按 `threadId` 与 `tenantId` 双重隔离，不同会话互不影响。
+- **撤销与清理**：
+  - 对话上方显示透明提示条「本会话已开启子代理同类免确认…」，点击「撤销免问」调用 `DELETE /api/agent-chat/threads/:id/subagent-grants` 立即清除本线程全部免问授权；也可通过 `GET .../subagent-grants` 查询当前生效项。
+  - 会话删除（`deleteSubagentProposalsByThread`，含 `chatSessionSync` 清理流程）同步删除该 `threadId` 的所有免问授权；过期记录自动清理。
+  - `admin`/工作流三门禁审批与 `isolated_worktree` 补丁合并审批不走此免问通道，保留人工把关；工作流审批可在「待我审批」抽屉用批量批准/拒绝一次处理。
+
+## 5. 后续阶段（Phase 3，可选收尾）
+
+- **Phase 3（P46.3）**：如需可将存量未显式设置 `permission_profile` 的 Agent 批量落盘为推断值（目前读时推断 `effective_permission_profile` 已足够且无迁移风险）；Role YAML 权限四元组作为未设档 Agent 的兼容回退继续保留。
