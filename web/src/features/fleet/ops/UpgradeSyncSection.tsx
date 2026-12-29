@@ -356,7 +356,7 @@ export function UpgradeSyncSection({
               <span class="mono">{upgradeJob?.job_id ?? ''}</span>
               {upgradeJob && (
                 <span class={`status-chip ${upgradeJobChipTone(upgradeJob.state)}`}>
-                  {upgradeJobStateLabel(upgradeJob.state, zh)} · {upgradeJob.target_tag ?? ''}
+                  {upgradeJobStateLabel(upgradeJob.state, zh)}{upgradeJob.target_tag ? ` · ${upgradeJob.target_tag}` : ''}
                 </span>
               )}
               {upgradeJob?.cancel_requested && upgradeJob.state === 'running' && (
