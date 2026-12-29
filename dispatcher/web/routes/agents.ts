@@ -1,6 +1,7 @@
 import type { TaskStatus } from '../../core/types.js';
 import { readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
 import { isSystemOverlayAgentId } from '../../core/agent-registry.js';
+import { parsePermissionProfileId } from '../../core/permission-profile.js';
 
 export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, url, pathname, apiPrincipal, dispatcher } = ctx;
@@ -325,6 +326,14 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
         if ('data_policy' in body && body['data_policy'] !== null && body['data_policy'] !== 'local_only' && body['data_policy'] !== 'cloud_allowed') {
           throw new Error('data_policy must be "local_only", "cloud_allowed", or null');
         }
+        if (
+          'permission_profile' in body &&
+          body['permission_profile'] !== null &&
+          body['permission_profile'] !== '' &&
+          parsePermissionProfileId(body['permission_profile']) === null
+        ) {
+          throw new Error('permission_profile must be "read_only", "daily_collab", "trusted_auto", or null');
+        }
         if ('allowed_subagents' in body && body['allowed_subagents'] !== null && !Array.isArray(body['allowed_subagents'])) {
           throw new Error('allowed_subagents must be an array or null');
         }
@@ -387,6 +396,14 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
             : {}),
           ...('data_policy' in body
             ? { data_policy: (body['data_policy'] ?? null) as 'local_only' | 'cloud_allowed' | null }
+            : {}),
+          ...('permission_profile' in body
+            ? {
+                permission_profile:
+                  body['permission_profile'] === null || body['permission_profile'] === ''
+                    ? null
+                    : parsePermissionProfileId(body['permission_profile']),
+              }
             : {}),
           ...('model_backend' in body ? { model_backend: body['model_backend'] as string | null } : {}),
           ...('model_id' in body ? { model_id: body['model_id'] as string | null } : {}),

@@ -68,6 +68,8 @@ export function InspectorDrawer({
   const [runArtifacts, setRunArtifacts] = useState<WorkflowArtifactRecord[]>([]);
   const [writerDiff, setWriterDiff] = useState<string | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
+  const [selectedApprovalKeys, setSelectedApprovalKeys] = useState<Record<string, boolean>>({});
+  const [batchBusy, setBatchBusy] = useState(false);
 
   useEffect(() => {
     setFeedback(null);
@@ -135,6 +137,45 @@ export function InspectorDrawer({
     } finally {
       setBusyKey(null);
     }
+  }
+
+  async function decideBatchWorkflow(
+    items: PendingApprovalItem[],
+    status: 'approved' | 'rejected',
+  ) {
+    if (batchBusy || items.length === 0) return;
+    const zh = lang === 'zh';
+    const confirmed = window.confirm(
+      zh
+        ? `确认批量${status === 'approved' ? '批准' : '拒绝'}选中的 ${items.length} 个工作流审批项？`
+        : `Confirm ${status} for ${items.length} selected workflow approvals?`,
+    );
+    if (!confirmed) return;
+    setBatchBusy(true);
+    setFeedback(null);
+    let okCount = 0;
+    const failed: string[] = [];
+    for (const item of items) {
+      try {
+        await api.approveWorkflowStage(
+          item.runId,
+          item.stageId,
+          status,
+          note.trim() || (zh ? `批量处理（${status === 'approved' ? '批准' : '拒绝'}）` : `Batch decision (${status})`),
+        );
+        okCount += 1;
+      } catch (err) {
+        failed.push(`${item.stageId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    setSelectedApprovalKeys({});
+    setBatchBusy(false);
+    setFeedback(
+      failed.length === 0
+        ? (zh ? `已批量处理 ${okCount} 项` : `Processed ${okCount} approvals`)
+        : (zh ? `成功 ${okCount} 项，失败 ${failed.length} 项：${failed.slice(0, 3).join('；')}` : `${okCount} succeeded, ${failed.length} failed: ${failed.slice(0, 3).join('; ')}`),
+    );
+    onRefresh();
   }
 
   async function decideWriter(runId: string, decision: 'approve' | 'reject') {
@@ -209,6 +250,38 @@ export function InspectorDrawer({
                     <div class="rail-section-title" style={{ padding: 0 }}>
                       {t(lang, 'workflowApprovals')} ({payload.workflowApprovals.length})
                     </div>
+                    {(() => {
+                      const selectedItems = payload.workflowApprovals.filter((it) => selectedApprovalKeys[`${it.runId}:${it.stageId}`]);
+                      const allSelected = selectedItems.length === payload.workflowApprovals.length;
+                      return (
+                        <div data-approval-batch-bar style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', padding: '8px 10px', borderRadius: '8px', background: 'var(--bg-subtle, rgba(148,163,184,0.08))', border: '1px solid var(--border-subtle)' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={allSelected}
+                              onChange={(e) => {
+                                const on = (e.currentTarget as HTMLInputElement).checked;
+                                if (on) {
+                                  const next: Record<string, boolean> = {};
+                                  for (const it of payload.workflowApprovals) next[`${it.runId}:${it.stageId}`] = true;
+                                  setSelectedApprovalKeys(next);
+                                } else {
+                                  setSelectedApprovalKeys({});
+                                }
+                              }}
+                            />
+                            <span>{lang === 'zh' ? (allSelected ? '取消全选' : '全选') : (allSelected ? 'Clear' : 'Select all')}</span>
+                          </label>
+                          <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{lang === 'zh' ? `已选 ${selectedItems.length} 项` : `${selectedItems.length} selected`}</span>
+                          <button type="button" class="pill-btn primary" disabled={batchBusy || selectedItems.length === 0} onClick={() => void decideBatchWorkflow(selectedItems, 'approved')}>
+                            {lang === 'zh' ? `批量批准${selectedItems.length ? ` (${selectedItems.length})` : ''}` : 'Batch approve'}
+                          </button>
+                          <button type="button" class="pill-btn" disabled={batchBusy || selectedItems.length === 0} onClick={() => void decideBatchWorkflow(selectedItems, 'rejected')}>
+                            {lang === 'zh' ? '批量拒绝' : 'Batch reject'}
+                          </button>
+                        </div>
+                      );
+                    })()}
                     {payload.workflowApprovals.map((item) => {
                       const k = `${item.runId}:${item.stageId}`;
                       const ctx = item.approvalContext;
@@ -217,7 +290,17 @@ export function InspectorDrawer({
                       return (
                         <div key={k} class="inline-card warn">
                           <div class="inline-card-head">
-                            <span class="inline-card-title">{item.workflowId} · {item.stageId}</span>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(selectedApprovalKeys[k])}
+                                onChange={(e) => {
+                                  const on = (e.currentTarget as HTMLInputElement).checked;
+                                  setSelectedApprovalKeys((prev) => ({ ...prev, [k]: on }));
+                                }}
+                              />
+                              <span class="inline-card-title">{item.workflowId} · {item.stageId}</span>
+                            </label>
                             <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{item.runId}</span>
                           </div>
                           <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>

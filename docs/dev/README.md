@@ -21,6 +21,7 @@
 配套工程文档：
 - [开发与测试指南](./development.zh-CN.md)（[English](./development.md)）
 - [提示词编写规范与 SOUL.md 指南](./prompt-engineering-guidelines.md)
+- [权限档位（Permission Profile）与分层职责设计](./permission-profiles-design.md)
 - [现行研发路线图（精简版）](./roadmap.md)（历史逐项清单与完整变更日志见 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)）
 - [Bug 与修复跟踪记录](./bug-tracker.md)
 

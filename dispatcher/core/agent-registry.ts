@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { RoleRegistry } from './registry.js';
 import type { RoleMcpToolBinding } from './types.js';
 import { AGENT_WORKSPACE_EXTRA_TOOLS, isSystemOverlayAgentId, resolveEffectiveAgentRuntime } from './agent-effective-config.js';
+import { PERMISSION_PROFILE_IDS, type PermissionProfileId } from './permission-profile.js';
 export { isSystemOverlayAgentId } from './agent-effective-config.js';
 
 const AGENT_ID_RE = /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/;
@@ -146,6 +147,7 @@ export const AgentDefinitionSchema = z.object({
   extra_tools: z.array(AgentExtraToolSchema).max(10).optional(),
   max_turns: z.number().int().min(1).max(40).optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).optional(),
+  permission_profile: z.enum(PERMISSION_PROFILE_IDS).optional(),
 }).strict();
 
 const AgentOverlayEntrySchema = z.object({
@@ -171,6 +173,7 @@ const AgentOverlayEntrySchema = z.object({
   extra_tools: z.array(AgentExtraToolSchema).max(10).optional(),
   max_turns: z.number().int().min(1).max(40).optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).optional(),
+  permission_profile: z.enum(PERMISSION_PROFILE_IDS).optional(),
 }).strict();
 
 type StoredAgentOverlay = z.infer<typeof AgentOverlayEntrySchema>;
@@ -198,6 +201,7 @@ const AgentOverlayPatchSchema = z.object({
   extra_tools: z.array(AgentExtraToolSchema).max(10).nullable().optional(),
   max_turns: z.number().int().min(1).max(40).nullable().optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).nullable().optional(),
+  permission_profile: z.enum(PERMISSION_PROFILE_IDS).nullable().optional(),
 }).strict();
 
 const AgentOverlayFileSchema = z.object({
@@ -1067,6 +1071,7 @@ export class AgentRegistry {
     extra_tools?: string[] | null;
     max_turns?: number | null;
     subagent_policy?: 'auto_review' | 'always_ask' | 'auto_all' | null;
+    permission_profile?: PermissionProfileId | null;
   }): AgentRegistryEntry {
     if (isSystemOverlayAgentId(input.id)) {
       const patch: Record<string, unknown> = {};
@@ -1074,7 +1079,7 @@ export class AgentRegistry {
         'enabled', 'description', 'preferred_worker', 'network_scope', 'mcp_tools', 'skills',
         'persona_overlay', 'memory_namespace', 'allowed_workflows', 'reasoning_style',
         'model_tier', 'focus_bias', 'soul', 'delegation_enabled', 'allowed_subagents', 'data_policy',
-        'model_backend', 'model_id', 'extra_tools', 'max_turns', 'subagent_policy',
+        'model_backend', 'model_id', 'extra_tools', 'max_turns', 'subagent_policy', 'permission_profile',
       ] as const) {
         if (input[key] !== undefined) patch[key] = input[key];
       }
@@ -1163,6 +1168,8 @@ export class AgentRegistry {
       input.max_turns !== undefined ? input.max_turns ?? undefined : activeExisting?.max_turns;
     const subagentPolicy =
       input.subagent_policy !== undefined ? input.subagent_policy ?? undefined : activeExisting?.subagent_policy;
+    const permissionProfile =
+      input.permission_profile !== undefined ? input.permission_profile ?? undefined : activeExisting?.permission_profile;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -1191,6 +1198,7 @@ export class AgentRegistry {
       ...(extraTools !== undefined ? { extra_tools: extraTools } : {}),
       ...(maxTurns !== undefined ? { max_turns: maxTurns } : {}),
       ...(subagentPolicy ? { subagent_policy: subagentPolicy } : {}),
+      ...(permissionProfile ? { permission_profile: permissionProfile } : {}),
     });
     assertModelOverridePair(definition);
     const role = this.roleRegistry.get(definition.role);

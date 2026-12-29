@@ -15,6 +15,13 @@ import {
   type AgentFormSubmitValues,
 } from './agent-form-payload';
 import { MemoryPanel } from './MemoryPanel';
+import {
+  defaultSubagentPolicyForProfile,
+  PERMISSION_PROFILE_IDS,
+  permissionProfileLabel,
+  permissionProfileSummary,
+  type PermissionProfileId,
+} from './permission-profile-model';
 import { SkillEditorModal } from './SkillEditorModal';
 import { McpServerFormModal } from './McpServerFormModal';
 import { AgentVersionPanel } from './AgentVersionPanel';
@@ -239,34 +246,60 @@ export function AgentConfigForm({
           </span>
         </label>
 
-        <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <input type="checkbox" checked={v.enabled} onChange={(e) => patch({ enabled: (e.currentTarget as HTMLInputElement).checked })} />
-            <span>enabled</span>
-          </label>
-          <label class="field-group" style={{ flex: '1 1 220px' }}>
-            <span class="field-label">data_policy（{zh ? '数据与外网策略' : 'Data policy'}）</span>
-            <select
-              class="field-select"
-              value={v.data_policy}
-              onChange={(e) => {
-                const dp = (e.currentTarget as HTMLSelectElement).value as 'local_only' | 'cloud_allowed';
-                patch({ data_policy: dp, ...(dp === 'local_only' && v.network_scope === 'any' ? { network_scope: 'local_only' } : {}) });
-              }}
-            >
-              <option value="cloud_allowed">cloud_allowed（允许云端模型与外网 MCP）</option>
-              <option value="local_only">local_only（仅本地模型与本地 MCP）</option>
-            </select>
-          </label>
-          <label class="field-group" style={{ flex: '1 1 200px' }}>
-            <span class="field-label">network_scope</span>
-            <select class="field-select" value={v.network_scope} onChange={(e) => patch({ network_scope: (e.currentTarget as HTMLSelectElement).value as 'local_only' | 'any' | '' })}>
-              <option value="">默认</option>
-              <option value="local_only">local_only</option>
-              <option value="any" disabled={v.data_policy === 'local_only'}>any</option>
-            </select>
-          </label>
-        </div>
+        <fieldset data-permission-profile-card style={{ border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '12px 14px', margin: 0 }}>
+          <legend class="field-label" style={{ padding: '0 6px' }}>{zh ? '权限配置（一次配置，团队与会话自动继承）' : 'Permission profile (configured once)'}</legend>
+          <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+            <label class="field-group" style={{ flex: '1 1 240px', margin: 0 }}>
+              <span class="field-label">{zh ? '权限档位' : 'Permission tier'}</span>
+              <select
+                class="field-select"
+                data-permission-profile
+                value={v.permission_profile}
+                onChange={(e) => {
+                  const p = (e.currentTarget as HTMLSelectElement).value as PermissionProfileId;
+                  patch({ permission_profile: p, subagent_policy: defaultSubagentPolicyForProfile(p) });
+                }}
+              >
+                {PERMISSION_PROFILE_IDS.map((id) => (
+                  <option key={id} value={id}>{permissionProfileLabel(id, zh)}{id === 'daily_collab' ? (zh ? '（默认）' : ' (default)') : ''}</option>
+                ))}
+              </select>
+            </label>
+            <label class="field-group" style={{ flex: '1 1 240px', margin: 0 }}>
+              <span class="field-label">{zh ? '数据与外网策略' : 'Data & network policy'}</span>
+              <select
+                class="field-select"
+                value={v.data_policy}
+                onChange={(e) => {
+                  const dp = (e.currentTarget as HTMLSelectElement).value as 'local_only' | 'cloud_allowed';
+                  patch({ data_policy: dp, ...(dp === 'local_only' && v.network_scope === 'any' ? { network_scope: 'local_only' } : {}) });
+                }}
+              >
+                <option value="cloud_allowed">{zh ? '允许云端模型与外网工具' : 'Cloud models and external tools allowed'}</option>
+                <option value="local_only">{zh ? '仅本地模型与本地工具（数据不出网）' : 'Local models and local tools only'}</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', paddingTop: '28px' }}>
+              <input type="checkbox" checked={v.enabled} onChange={(e) => patch({ enabled: (e.currentTarget as HTMLInputElement).checked })} />
+              <span>{zh ? '启用该 Agent' : 'Enabled'}</span>
+            </label>
+          </div>
+          <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.55 }} data-permission-profile-summary>
+            {permissionProfileSummary(v.permission_profile, zh)}
+            {zh ? ` 联动子代理启动策略：${v.subagent_policy}` : ` Linked subagent policy: ${v.subagent_policy}`}
+          </div>
+          <details style={{ marginTop: '6px' }}>
+            <summary style={{ cursor: 'pointer', fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '高级网络范围' : 'Advanced network scope'}</summary>
+            <label class="field-group" style={{ maxWidth: 280, marginTop: '6px' }}>
+              <span class="field-label">network_scope</span>
+              <select class="field-select" value={v.network_scope} onChange={(e) => patch({ network_scope: (e.currentTarget as HTMLSelectElement).value as 'local_only' | 'any' | '' })}>
+                <option value="">{zh ? '默认（跟随数据策略）' : 'Default (follow data policy)'}</option>
+                <option value="local_only">local_only</option>
+                <option value="any" disabled={v.data_policy === 'local_only'}>any</option>
+              </select>
+            </label>
+          </details>
+        </fieldset>
 
         <div class="field-group">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
@@ -398,8 +431,9 @@ export function AgentConfigForm({
         </div>
 
         {v.chat_exposure === 'assistant' && (
-          <fieldset class="field-group" style={{ border: '1px solid var(--border-subtle)', borderRadius: '8px', padding: '10px' }}>
-            <legend class="field-label" style={{ padding: '0 6px' }}>{zh ? '子 Agent 委派（调用内建/自定义子 Agent）' : 'Subagent delegation'}</legend>
+          <details class="field-group" style={{ border: '1px solid var(--border-subtle)', borderRadius: '8px', padding: '10px' }}>
+            <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 600 }}>{zh ? `高级：子 Agent 委派与白名单（当前子代理策略：${v.subagent_policy}）` : `Advanced: subagent delegation (policy: ${v.subagent_policy})`}</summary>
+          <fieldset class="field-group" style={{ border: 'none', margin: 0, padding: '8px 0 0' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <input type="checkbox" checked={v.delegation_enabled} onChange={(e) => patch({ delegation_enabled: (e.currentTarget as HTMLInputElement).checked })} />
               <span>{zh ? '允许在日常对话中自主调用子 Agent' : 'Allow autonomous subagent delegation in chat'}</span>
@@ -445,6 +479,7 @@ export function AgentConfigForm({
               </div>
             )}
           </fieldset>
+          </details>
         )}
 
         <details>

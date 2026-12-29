@@ -9,6 +9,8 @@ import { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { buildFrozenPrefixPrompt } from '../../dispatcher/core/prefix.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
+import { handleAgentsRoutes } from '../../dispatcher/web/routes/agents.js';
+import { inferPermissionProfileFromLegacy } from '../../dispatcher/core/permission-profile.js';
 
 const PROJECT_ROOT = path.resolve(process.cwd());
 
@@ -295,4 +297,53 @@ test('P39.4 Cross-node federated dispatch propagates Hub Agent Soul, persistent 
   } finally {
     cleanup();
   }
+});
+
+test('P41 Permission profile persists on custom and overlay Agents via REST and validates values', async () => {
+  const { dir, dispatcher, cleanup } = createIsolatedDispatcher();
+  try {
+    assert.equal(inferPermissionProfileFromLegacy({ write_access: 'none', permission_tier: 'read' }), 'read_only');
+    assert.equal(inferPermissionProfileFromLegacy({ write_access: 'workspace_direct', permission_tier: 'write' }), 'daily_collab');
+    assert.equal(inferPermissionProfileFromLegacy({ write_access: 'none', permission_tier: 'execute' }), 'trusted_auto');
+
+    const putAgent = async (id: string, body: Record<string, unknown>) => {
+      const req = (async function* () { yield Buffer.from(JSON.stringify(body)); })() as unknown as Parameters<typeof handleAgentsRoutes>[0]['req'];
+      const u = new URL(`/api/agents/${id}`, 'http://127.0.0.1');
+      let statusCode = 0;
+      let text = '';
+      const res = {
+        writeHead(code: number) { statusCode = code; },
+        setHeader() {},
+        end(b?: string) { text = b ?? ''; },
+      } as unknown as Parameters<typeof handleAgentsRoutes>[0]['res'];
+      const handled = await handleAgentsRoutes({ req, res, method: 'PUT', url: u, pathname: u.pathname, dispatcher } as Parameters<typeof handleAgentsRoutes>[0]);
+      assert.equal(handled, true);
+      return { statusCode, body: JSON.parse(text || '{}') as Record<string, any> };
+    };
+
+    const bad = await putAgent('pp_test_helper', { role: 'general/researcher', permission_profile: 'super_admin' });
+    assert.equal(bad.statusCode, 400);
+    assert.ok(String(bad.body.error?.message ?? '').includes('permission_profile'));
+
+    const created = await putAgent('pp_test_helper', { role: 'general/researcher', chat_exposure: 'assistant', permission_profile: 'trusted_auto' });
+    assert.equal(created.statusCode, 200, JSON.stringify(created.body));
+    const detail1 = dispatcher.getAgentConfig('pp_test_helper')?.agent as Record<string, unknown>;
+    assert.equal(detail1?.['permission_profile'], 'trusted_auto');
+    assert.equal(detail1?.['effective_permission_profile'], 'trusted_auto');
+
+    const untouched = await putAgent('pp_test_helper', { role: 'general/researcher' });
+    assert.equal(untouched.statusCode, 200);
+    assert.equal((dispatcher.getAgentConfig('pp_test_helper')?.agent as Record<string, unknown>)?.['permission_profile'], 'trusted_auto');
+
+    const cleared = await putAgent('pp_test_helper', { role: 'general/researcher', permission_profile: null });
+    assert.equal(cleared.statusCode, 200);
+    assert.equal((dispatcher.getAgentConfig('pp_test_helper')?.agent as Record<string, unknown>)?.['permission_profile'], null);
+
+    const overlay = await putAgent('general-assistant', { permission_profile: 'read_only' });
+    assert.equal(overlay.statusCode, 200, JSON.stringify(overlay.body));
+    assert.equal((dispatcher.getAgentConfig('general-assistant')?.agent as Record<string, unknown>)?.['permission_profile'], 'read_only');
+  } finally {
+    cleanup();
+  }
+  void dir;
 });

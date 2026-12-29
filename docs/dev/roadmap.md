@@ -166,6 +166,7 @@ For each completed item, record:
 | P43 | 对话线程 ↔ 专属执行会话 1:1 绑定（`cht_`）与三档删除 | 已完成（随 `v0.13.0` 发布；后续按操作者要求改为弹窗确认、无需输入完整标题） | `dashboard-guide.zh-CN.md` |
 | P44 | 运维专属 Agent `ops-assistant`（`ops/operator`）与 5 个内置 `ops.*` 工作流、自治策略、CLI/Dashboard | P44.1–P44.4 已完成（随 `v0.14.0` 发布）；**仅 P44.5 多跳请求头硬化未做**；运维定时计划默认 `enabled: false` | `agent-runtime-and-registry.md`, `cli-reference.zh-CN.md` |
 | P45 | 工作流会话归属/级联删除与通用助手→运维管家同会话专家转交（`consult_ops_assistant`） | 已完成（随 `v0.14.0` 发布；已确立为后续新增领域专属 Agent 的标准范式） | `agent-runtime-and-registry.md` §2.5 |
+| P46 | 权限档位（Permission Profile）与分层职责精简（权限一次配置） | **P46.1（Phase 1）已完成**：`permission_profile` 模型与持久化、Agent 权限卡片、Role 基线折叠、审批抽屉批量处理；**P46.2 / P46.3 待开发** | `permission-profiles-design.md` |
 
 ---
 
@@ -177,6 +178,8 @@ For each completed item, record:
 | :--- | :--- | :--- |
 | **P44.5 联邦多跳循环请求头硬化** | 在 `callRemoteMcpTool` 中对入站 `X-KestrelDock-Via` 追加本机节点 ID（而非覆盖），并基于入站值递增 `X-KestrelDock-Hop`，防止多跳转发重盖请求头绕过 HTTP 508 环路守卫 | 独立安全硬化项，可随时排期（低优先级，当前星型拓扑未触发） |
 | **`mac-m5` 占位部署档案清理（可选）** | 代码已修复 `not-configured` 占位档案不再误报 `managed=true`（已在 `v0.14.0` Hub 验证 `mac-m5 managed=false`）；可选地从 Hub `deployment-profiles.yaml` 中删除该占位块使档案表更干净 | 纯整洁性可选项，非 Bug |
+| **P46.2 权限档位运行时统一裁决 + 会话级审批记忆** | 让显式设置了 `permission_profile` 的 Agent 按 Profile 四元组生成 `effectiveExecRole`（与 Role 工具清单只收紧交集）；增加会话级同类操作免重复询问授权（`admin`/部署类除外） | 中优先级（详见 `permission-profiles-design.md` §4） |
+| **P46.3 权限旧字段迁移收尾** | 将存量 Agent 迁移为显式 `permission_profile`；Role YAML 权限四元组标记为兼容回退并更新中英文用户文档 | 依赖 P46.2 实机验证通过后进行 |
 
 ### 4.2 等待外部环境或操作者触发（Blocked / Pending External Condition）
 

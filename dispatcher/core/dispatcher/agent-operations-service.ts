@@ -8,6 +8,7 @@ import {
   type AgentQualityReport,
 } from '../agent-quality-metrics.js';
 import type { AgentRegistry, AgentRegistryEntry } from '../agent-registry.js';
+import { getPermissionProfile, inferPermissionProfileFromLegacy } from '../permission-profile.js';
 import {
   AgentRoutingRequirementsSchema,
   planAgentRoute as buildAgentRoutePlan,
@@ -577,6 +578,14 @@ export class AgentOperationsService {
         delegation_enabled: delegation.enabled,
         ...(delegation.allowedSubagents !== undefined ? { allowed_subagents: delegation.allowedSubagents } : {}),
         data_policy_inherited: !d.data_policy,
+        permission_profile: d.permission_profile ?? null,
+        effective_permission_profile:
+          d.permission_profile ??
+          inferPermissionProfileFromLegacy({
+            write_access: role?.write_access,
+            permission_tier: role?.permission_tier,
+            sandbox_profile: role?.sandbox_profile,
+          }),
         effective_data_policy: d.data_policy ?? role?.data_policy,
         effective_soul: d.soul ?? (d.id === 'general-assistant' ? GENERAL_ASSISTANT_DEFAULT_SOUL : (role?.soulContent ?? '')),
         source: full.source,

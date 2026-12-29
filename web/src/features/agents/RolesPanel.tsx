@@ -13,6 +13,7 @@ import { formatCapabilityBindingLabel } from './role-form-model';
 import { SkillPreviewModal } from '../../components/SkillPreviewModal';
 import { PaginatedItems } from '../../components/PaginationBar';
 import { ModalDialog } from '../../components/ModalDialog';
+import { inferPermissionProfileFromLegacy, permissionProfileLabel } from './permission-profile-model';
 
 interface RolesPanelProps {
   zh: boolean;
@@ -274,13 +275,6 @@ export function RolesPanel({
                 )}
               </span>
             </label>
-            <label class="field-group">
-              <span class="field-label">data_policy</span>
-              <select class="field-select" value={roleForm.state.data_policy} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, data_policy: (e.currentTarget as HTMLSelectElement).value } } : p)}>
-                <option value="local_only">local_only</option>
-                <option value="cloud_allowed">cloud_allowed</option>
-              </select>
-            </label>
           </div>
           <div class="agent-form-grid">
             <label class="field-group">
@@ -368,26 +362,45 @@ export function RolesPanel({
             dataPolicy={roleForm.state.data_policy}
             onChange={(mcp_tools) => setRoleForm((p) => p ? { ...p, state: { ...p.state, mcp_tools } } : p)}
           />
-          <div class="agent-form-grid">
-            <label class="field-group">
-              <span class="field-label">sandbox_profile</span>
-              <select class="field-select" value={roleForm.state.sandbox_profile} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, sandbox_profile: (e.currentTarget as HTMLSelectElement).value } } : p)}>
-                {['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net'].map((x) => <option key={x} value={x}>{x}</option>)}
-              </select>
-            </label>
-            <label class="field-group">
-              <span class="field-label">write_access</span>
-              <select class="field-select" value={roleForm.state.write_access} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, write_access: (e.currentTarget as HTMLSelectElement).value } } : p)}>
-                {['none', 'artifacts_only', 'workspace_direct', 'isolated_worktree'].map((x) => <option key={x} value={x}>{x}</option>)}
-              </select>
-            </label>
-            <label class="field-group">
-              <span class="field-label">permission_tier</span>
-              <select class="field-select" value={roleForm.state.permission_tier} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, permission_tier: (e.currentTarget as HTMLSelectElement).value } } : p)}>
-                {['read', 'write', 'execute', 'deploy', 'admin'].map((x) => <option key={x} value={x}>{x}</option>)}
-              </select>
-            </label>
-          </div>
+          <details class="inline-card" data-role-permission-baseline style={{ gap: '8px' }}>
+            <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 600 }}>
+              {zh
+                ? `高级：权限与沙箱基线（推荐档位：${permissionProfileLabel(inferPermissionProfileFromLegacy(roleForm.state), true)}）`
+                : `Advanced: permission and sandbox baseline (${permissionProfileLabel(inferPermissionProfileFromLegacy(roleForm.state), false)})`}
+            </summary>
+            <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+              {zh
+                ? '日常无需在此逐项配置权限：Agent 表单上的「权限档位」统一决定执行权限，此处数值仅作为 Role 底层基线。修改数值会自动更新上方推荐档位推断。'
+                : 'Permissions are normally managed once via the Agent permission profile; these values are the underlying Role baseline.'}
+            </div>
+            <div class="agent-form-grid">
+              <label class="field-group">
+                <span class="field-label">data_policy</span>
+                <select class="field-select" value={roleForm.state.data_policy} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, data_policy: (e.currentTarget as HTMLSelectElement).value } } : p)}>
+                  <option value="local_only">local_only</option>
+                  <option value="cloud_allowed">cloud_allowed</option>
+                </select>
+              </label>
+              <label class="field-group">
+                <span class="field-label">sandbox_profile</span>
+                <select class="field-select" value={roleForm.state.sandbox_profile} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, sandbox_profile: (e.currentTarget as HTMLSelectElement).value } } : p)}>
+                  {['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net'].map((x) => <option key={x} value={x}>{x}</option>)}
+                </select>
+              </label>
+              <label class="field-group">
+                <span class="field-label">write_access</span>
+                <select class="field-select" value={roleForm.state.write_access} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, write_access: (e.currentTarget as HTMLSelectElement).value } } : p)}>
+                  {['none', 'artifacts_only', 'workspace_direct', 'isolated_worktree'].map((x) => <option key={x} value={x}>{x}</option>)}
+                </select>
+              </label>
+              <label class="field-group">
+                <span class="field-label">permission_tier</span>
+                <select class="field-select" value={roleForm.state.permission_tier} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, permission_tier: (e.currentTarget as HTMLSelectElement).value } } : p)}>
+                  {['read', 'write', 'execute', 'deploy', 'admin'].map((x) => <option key={x} value={x}>{x}</option>)}
+                </select>
+              </label>
+            </div>
+          </details>
           <div class="agent-form-grid">
             <label class="field-group">
               <span class="field-label">timeout_seconds</span>

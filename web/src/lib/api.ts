@@ -440,6 +440,11 @@ export interface AgentConfigDetail {
   preferred_worker?: string;
   network_scope?: 'local_only' | 'any';
   data_policy?: 'local_only' | 'cloud_allowed';
+  permission_profile?: string | null;
+  effective_permission_profile?: string;
+  write_access?: string;
+  permission_tier?: string;
+  sandbox_profile?: string;
   effective_data_policy?: 'local_only' | 'cloud_allowed';
   effective_soul?: string;
   model_backend?: string;
