@@ -20,6 +20,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/ops-restart-hardening.test.js',
   'integration/workflow-run-delete.test.js',
   'unit/hub-cache-warm-manifest.test.js',
+  'unit/hub-self-update-runtime.test.js',
   'role-policy/policy.test.js',
   'integration/agent-workflow-store.test.js',
   'integration/workflow-hard-delete.test.js',

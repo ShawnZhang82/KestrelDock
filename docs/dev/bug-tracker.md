@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（已推送 GitHub 并发布 `v0.14.0` 标签提交 `4d13685`；Hub 与 4 台在线托管 VPS 已统一升级至 `v0.14.0`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-078 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-079 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -89,6 +89,7 @@
 | **BUG-076** | P1 | 快照离线统计失真 | 机群快照离线时长/连续探测失败次数只读 `ops-preflight-state.json`（Hub 上未生成该文件），导致已离线超时节点两项统计恒为 0、策略误判 `anomaly_threshold_not_met` | **Fixed** | `dispatcher/core/ops-fleet-service.ts` |
 | **BUG-077** | P1 | 巡检修复容错与快照串行慢探测 | `ops.fleet-patrol` 对未达阈值的离线建议仍推入人工重启审批，或批准后目标 HTTP 不可达导致整段巡检以晦涩错误 `failed`；快照串行探测多节点耗时接近 20s 客户端超时线 | **Fixed** | `dispatcher/core/ops-tool-runtime.ts`, `dispatcher/core/ops-fleet-service.ts`, `dispatcher/adapters/ops-fleet-tools.ts` |
 | **BUG-078** | P1 | Hub 缓存预热漏写边车清单 | `warmHubReleaseCache` 校验了官方 manifest 但只落 `.tar.gz` 不写 `<archive>.manifest.json` 边车，而 `auditHubReleaseCache` 审计缺边车即判 invalid，导致缓存预热后永远无法通过健康审计、预热下载元数据还存在跟随重定向风险 | **Fixed** | `dispatcher/core/ops-host-adapter.ts` |
+| **BUG-079** | P1 | Hub 自升级目录错配与缺非 git 安装路径 | `resolveProjectRoot` 优先取 `process.cwd()`，Hub Web 服务工作目录指向独立 git 克隆 `/home/ubuntu/codeworks/KestrelDock` 时，Hub 自升级更新并编译该克隆后重启 systemd，但实际运行二进制位于 `~/.local/lib/node_modules/kestreldock`（非 git 包目录），出现“显示升级成功但进程版本不变”；且自升级只支持 `git checkout --detach`，不支持非 git 包目录的原子发布包替换 | **Fixed** | `dispatcher/core/release-updater.ts` |
 
 ---
 
@@ -621,6 +622,15 @@
 - **修复**：新增导出函数 `writeVerifiedCacheManifestSidecar`（写前强校验 manifest `sha256` 与包体 sha256 一致，拒绝不一致清单，临时文件 + rename 原子落盘），`warmHubReleaseCache` 在校验包体 sha 后写入官方 `manifest` 边车（已存在缓存包的 `from_cache` 场景同样补齐边车）；`downloadReleaseText` 改用 `fetchAllowedReleaseAsset`（`redirect: 'manual'` 逐跳域名校验 + 16MB 上限）。
 - **Hub 实机缓存修复**：对 Hub 现有 `v0.13.0`/`v0.14.0`/`v0.14.1` 三个缓存包，从 GitHub Releases 拉取对应官方 `.manifest.json` 并逐一核对本地包体 SHA-256 **全部一致**（缓存包未被篡改），仅在校验通过后原子补齐边车。修复后 Hub `ops_hub_cache_audit` 返回 **`cache_healthy: true, invalid_archives: []`**。
 - **验证**：新增 `tests/unit/hub-cache-warm-manifest.test.ts`（纳入 `SECURITY_TEST_FILES`）；全量 `npm test` **1517 pass / 0 fail**，`test:security` **1254 pass / 0 fail**。
+
+### BUG-079：Hub 自升级更新了错误的源码目录且不支持非 git 运行包目录（P1 · Fixed）
+- **根因**：① `config.ts` 的 `resolveProjectRoot` 在模块自身路径之前优先选择 `process.cwd()`，Hub `kdk-web.service` 的 `WorkingDirectory=/home/ubuntu/codeworks/KestrelDock` 使升级器把该独立 git 克隆当成 Hub 运行源码，但 systemd `ExecStart` 实际执行的是 `/home/ubuntu/.local/bin/kdk` → `~/.local/lib/node_modules/kestreldock/dist/dispatcher/cli/index.js`；② Hub 自升级仅有 `git checkout --detach` + `npm run build` 分支，面对无 `.git` 的实际运行包目录既无法升级又可能误伤工作目录克隆（在本机 `mac-m5` 上点击 `scope=all` 即误把本机开发仓库当 Hub 执行 dirty 检查）。
+- **修复**：
+  1. 新增 `resolveRuntimePackageRoot(moduleUrl = import.meta.url)`：从当前执行模块位置向上查找 `package.json` 且 `name === 'kestreldock'` 的包根目录，与 `cwd` / `projectRoot` 解耦；新增可注入依赖 `hubRuntimeRoot` 便于测试与受控覆盖。
+  2. 新增 `resolveHubSelfUpdateTarget(hubRuntimeRoot)`（`realpath` 解析软链接后按 `.git` 是否存在分派 `git` / `archive` 模式），`runUpgradeJob` 两种模式都只在 `hubTarget.rootDir`（真实运行包目录）内操作，绝不触碰无关的 `projectRoot` git 工作树。
+  3. 非 git `archive` 模式复用 `resolveDeployArchiveForAgentUpgrade`（校验 `SHA256SUMS`、官方 manifest `sha256`/`version`/`gitCommit`、包体 sha256 并落缓存），新增 `installArchiveIntoPackageRoot`：二次校验包体 sha256、解包校验 `package/` 目录、`dist/dispatcher/cli/index.js` 入口与版本元数据，然后在同一父目录下用 `rename` 原子切换到真实运行目录（旧目录保留为同级 `*.prev-<pid>-<ts>` 回滚目录，失败自动回滚），重启沿用既有 `getHubRestartCommand()`。
+  4. `resolveDeployArchiveForAgentUpgrade` 缓存归档时同步原子写入 `${cachedPath}.manifest.json` 边车，确保 Hub 缓存健康审计持续通过；`filterUpgradeDirtyStatus` 同时忽略运行时产物目录 `outputs/`（仍拦截真实源码改动）。
+- **验证**：新增 `tests/unit/hub-self-update-runtime.test.ts`（6 例，已纳入 `SECURITY_TEST_FILES`），覆盖模块定位不受 cwd 劫持、软链接 realpath 分派、原子替换保留回滚副本且不碰同级包、sha/入口/非 kestreldock 拒绝保护、端到端非 git 自升级不触碰脏 `projectRoot` 且边车落盘；同步更新既有 `release-updater.test.ts` 显式传 `hubRuntimeRoot`。
 ---
 
 ## 3. 验证记录

@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { redactSensitiveText } from './secret-hygiene.js';
 import type { NodeProbeResult } from './node-federation.js';
@@ -696,8 +697,114 @@ export async function verifyAndCacheReleaseTarball(params: {
 export function filterUpgradeDirtyStatus(status: string): string[] {
   return status.split(/\r?\n/).filter((line) => {
     if (!line.trim()) return false;
-    return !line.slice(3).startsWith('node-compile-cache/');
+    const p = line.slice(3);
+    return !p.startsWith('node-compile-cache/') && !p.startsWith('outputs/');
   });
+}
+
+export function resolveRuntimePackageRoot(moduleUrl: string = import.meta.url): string {
+  const startDir = path.dirname(fileURLToPath(moduleUrl));
+  let current = startDir;
+  for (let i = 0; i < 8; i++) {
+    try {
+      const pkgPath = path.join(current, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { name?: unknown };
+        if (parsed?.name === 'kestreldock') return current;
+      }
+    } catch {
+      // continue walking up
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return path.resolve(startDir, '..', '..', '..');
+}
+
+export function resolveHubSelfUpdateTarget(hubRuntimeRoot: string): { mode: 'git' | 'archive'; rootDir: string } {
+  const rootDir = fs.realpathSync(hubRuntimeRoot);
+  return { mode: fs.existsSync(path.join(rootDir, '.git')) ? 'git' : 'archive', rootDir };
+}
+
+async function writeTextFileAtomic(filePath: string, content: string): Promise<void> {
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  await fsp.writeFile(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+  try {
+    await fsp.rename(tmpPath, filePath);
+  } catch (err) {
+    await fsp.rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+export async function installArchiveIntoPackageRoot(options: {
+  cachedPath: string;
+  targetDir: string;
+  expectedVersion: string;
+  expectedSha256: string;
+}): Promise<{ previousDir: string | null }> {
+  const targetDir = path.resolve(options.targetDir);
+  if (!targetDir || targetDir === path.parse(targetDir).root) {
+    throw new Error(`Refusing unsafe Hub package target directory: '${targetDir}'`);
+  }
+  const targetPkgPath = path.join(targetDir, 'package.json');
+  const targetPkg = JSON.parse(await fsp.readFile(targetPkgPath, 'utf8')) as { name?: unknown };
+  if (targetPkg.name !== 'kestreldock') {
+    throw new Error(`Refusing to replace non-kestreldock package directory '${targetDir}' (name=${String(targetPkg.name)})`);
+  }
+
+  const archiveBytes = await fsp.readFile(options.cachedPath);
+  const actualSha = createHash('sha256').update(archiveBytes).digest('hex');
+  if (actualSha !== options.expectedSha256.trim().toLowerCase()) {
+    throw new Error(`Release archive SHA-256 mismatch for ${path.basename(options.cachedPath)}: expected ${options.expectedSha256}, got ${actualSha}`);
+  }
+
+  const parentDir = path.dirname(targetDir);
+  const stagingDir = await fsp.mkdtemp(path.join(parentDir, '.kdk-self-upgrade-'));
+  let movedOld = false;
+  let backupDir: string | null = null;
+  try {
+    await execFileAsync('tar', ['-xzf', options.cachedPath, '-C', stagingDir], { timeout: 120_000 });
+    const stagedPkg = path.join(stagingDir, 'package');
+    const stagedStat = await fsp.lstat(stagedPkg).catch(() => null);
+    if (!stagedStat || !stagedStat.isDirectory() || stagedStat.isSymbolicLink()) {
+      throw new Error('Extracted release archive is missing a regular package/ root directory');
+    }
+    const entrypoint = path.join(stagedPkg, 'dist', 'dispatcher', 'cli', 'index.js');
+    const entryStat = await fsp.lstat(entrypoint).catch(() => null);
+    if (!entryStat || !entryStat.isFile()) {
+      throw new Error(`Extracted runtime entrypoint is missing: ${entrypoint}`);
+    }
+    const stagedPkgJson = JSON.parse(await fsp.readFile(path.join(stagedPkg, 'package.json'), 'utf8')) as {
+      name?: unknown;
+      version?: unknown;
+    };
+    if (stagedPkgJson.name !== 'kestreldock' || stagedPkgJson.version !== options.expectedVersion) {
+      throw new Error(
+        `Extracted package metadata mismatch: expected kestreldock@${options.expectedVersion}, got ${String(stagedPkgJson.name)}@${String(stagedPkgJson.version)}`,
+      );
+    }
+    if (process.platform !== 'win32') {
+      await fsp.chmod(entrypoint, 0o755);
+    }
+
+    backupDir = path.join(parentDir, `${path.basename(targetDir)}.prev-${process.pid}-${Date.now()}`);
+    await fsp.rename(targetDir, backupDir);
+    movedOld = true;
+    try {
+      await fsp.rename(stagedPkg, targetDir);
+    } catch (swapErr) {
+      if (!fs.existsSync(targetDir)) {
+        await fsp.rename(backupDir, targetDir).catch(() => {});
+        movedOld = false;
+      }
+      throw swapErr;
+    }
+    return { previousDir: backupDir };
+  } finally {
+    await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export function shouldSkipHubForNodeFailure(
@@ -785,6 +892,7 @@ export class ReleaseUpgradeManager {
   constructor(
     private readonly deps: {
       projectRoot: string;
+      hubRuntimeRoot?: string;
       nodesFilePath: string;
       userDataDir: string;
       listRegisteredNodes: () => ComputeNodeConfig[];
@@ -1016,12 +1124,12 @@ export class ReleaseUpgradeManager {
     }
   }
 
-  private async resolveTargetCommit(targetTag: string): Promise<string> {
-    await execFileAsync('git', ['fetch', '--tags', 'origin'], { cwd: this.deps.projectRoot, timeout: 60_000 });
+  private async resolveTargetCommit(targetTag: string, cwd: string = this.deps.projectRoot): Promise<string> {
+    await execFileAsync('git', ['fetch', '--tags', 'origin'], { cwd, timeout: 60_000 });
     const { stdout } = await execFileAsync(
       'git',
       ['rev-parse', `refs/tags/${targetTag}^{commit}`],
-      { cwd: this.deps.projectRoot, timeout: 10_000 },
+      { cwd, timeout: 10_000 },
     );
     const commit = stdout.trim();
     if (!/^[0-9a-f]{40}$/.test(commit)) {
@@ -1162,6 +1270,7 @@ export class ReleaseUpgradeManager {
       cacheRootDir,
       fetchImpl: this.deps.fetchImpl,
     });
+    await writeTextFileAtomic(`${cachedArtifact.cachedPath}.manifest.json`, manifestText);
     const pruned = await pruneReleaseCache(cacheRootDir, [targetTag], 3).catch(() => []);
     if (pruned.length > 0) {
       this.pushLog(`Pruned old cached release(s): ${pruned.join(', ')}`);
@@ -1718,55 +1827,88 @@ export class ReleaseUpgradeManager {
           const backup = await this.deps.createBackup(backupDir);
           this.pushLog(`Created pre-upgrade Hub backup at ${backup.backupDir}`);
 
-          this.status.current_step = 'updating_hub_source';
-          const { stdout: dirty } = await execFileAsync('git', ['status', '--porcelain'], { cwd: this.deps.projectRoot });
-          const dirtyLines = filterUpgradeDirtyStatus(dirty);
-          if (dirtyLines.length > 0) {
-            throw new Error(`Refusing Hub git upgrade while working tree has uncommitted changes: ${dirtyLines.slice(0, 5).join(', ')}`);
-          }
-          const targetCommit = await this.resolveTargetCommit(targetTag);
-          const { stdout: headBeforeCheckout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
-            cwd: this.deps.projectRoot,
-            timeout: 10_000,
-          });
-          const previousCommit = headBeforeCheckout.trim();
-          await execFileAsync('git', ['checkout', '--detach', targetCommit], { cwd: this.deps.projectRoot, timeout: 30_000 });
-          const nodeBinDir = path.dirname(process.execPath);
-          const buildEnv = {
-            ...process.env,
-            PATH: `${nodeBinDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
-          };
-          const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-          const nodeModulesExists = fs.existsSync(path.join(this.deps.projectRoot, 'node_modules'));
-          let manifestChanged = true;
-          if (nodeModulesExists && /^[0-9a-f]{40}$/i.test(previousCommit) && previousCommit !== targetCommit) {
-            const { stdout: manifestDiff } = await execFileAsync(
-              'git',
-              ['diff', '--name-only', previousCommit, targetCommit, '--', 'package.json', 'package-lock.json'],
-              { cwd: this.deps.projectRoot, timeout: 10_000 },
-            );
-            manifestChanged = manifestDiff.split(/\r?\n/).some((line) => line.trim().length > 0);
-          }
-          if (!nodeModulesExists || manifestChanged) {
-            this.status.current_step = 'installing_hub_dependencies';
-            this.pushLog('Installing Hub dependencies via npm ci (--include=dev --no-audit --no-fund)...');
-            await execFileAsync(npmBin, ['ci', '--include=dev', '--no-audit', '--no-fund'], {
-              cwd: this.deps.projectRoot,
-              env: buildEnv,
-              timeout: 300_000,
+          const hubTarget = resolveHubSelfUpdateTarget(
+            this.deps.hubRuntimeRoot ?? resolveRuntimePackageRoot(),
+          );
+          this.pushLog(`Hub runtime self-update target: mode=${hubTarget.mode}, dir=${hubTarget.rootDir}`);
+          let hubSuccessMessage: string;
+          if (hubTarget.mode === 'git') {
+            const gitRoot = hubTarget.rootDir;
+            this.status.current_step = 'updating_hub_source';
+            const { stdout: dirty } = await execFileAsync('git', ['status', '--porcelain'], { cwd: gitRoot });
+            const dirtyLines = filterUpgradeDirtyStatus(dirty);
+            if (dirtyLines.length > 0) {
+              throw new Error(`Refusing Hub git upgrade while working tree has uncommitted changes: ${dirtyLines.slice(0, 5).join(', ')}`);
+            }
+            const targetCommit = await this.resolveTargetCommit(targetTag, gitRoot);
+            const { stdout: headBeforeCheckout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
+              cwd: gitRoot,
+              timeout: 10_000,
             });
-            this.pushLog('Hub dependencies synchronized via npm ci.');
+            const previousCommit = headBeforeCheckout.trim();
+            await execFileAsync('git', ['checkout', '--detach', targetCommit], { cwd: gitRoot, timeout: 30_000 });
+            const nodeBinDir = path.dirname(process.execPath);
+            const buildEnv = {
+              ...process.env,
+              PATH: `${nodeBinDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
+            };
+            const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+            const nodeModulesExists = fs.existsSync(path.join(gitRoot, 'node_modules'));
+            let manifestChanged = true;
+            if (nodeModulesExists && /^[0-9a-f]{40}$/i.test(previousCommit) && previousCommit !== targetCommit) {
+              const { stdout: manifestDiff } = await execFileAsync(
+                'git',
+                ['diff', '--name-only', previousCommit, targetCommit, '--', 'package.json', 'package-lock.json'],
+                { cwd: gitRoot, timeout: 10_000 },
+              );
+              manifestChanged = manifestDiff.split(/\r?\n/).some((line) => line.trim().length > 0);
+            }
+            if (!nodeModulesExists || manifestChanged) {
+              this.status.current_step = 'installing_hub_dependencies';
+              this.pushLog('Installing Hub dependencies via npm ci (--include=dev --no-audit --no-fund)...');
+              await execFileAsync(npmBin, ['ci', '--include=dev', '--no-audit', '--no-fund'], {
+                cwd: gitRoot,
+                env: buildEnv,
+                timeout: 300_000,
+              });
+              this.pushLog('Hub dependencies synchronized via npm ci.');
+            }
+            this.status.current_step = 'building_hub';
+            await execFileAsync(npmBin, ['run', 'build'], {
+              cwd: gitRoot,
+              env: buildEnv,
+              timeout: 120_000,
+            });
+            hubSuccessMessage = `Hub updated and built for ${targetTag}.`;
+          } else {
+            this.status.current_step = 'installing_hub_package';
+            const hostPlatform: UpgradeTargetPlatform =
+              process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux';
+            const hostArch: 'x64' | 'arm64' = process.arch === 'arm64' ? 'arm64' : 'x64';
+            const archive = await this.resolveDeployArchiveForAgentUpgrade(
+              plan,
+              targetTag,
+              hostPlatform,
+              hostArch,
+              new Map(),
+            );
+            const targetVersion = plan.target_version ?? normalizeSemver(targetTag);
+            const { previousDir } = await installArchiveIntoPackageRoot({
+              cachedPath: archive.cachedPath,
+              targetDir: hubTarget.rootDir,
+              expectedVersion: targetVersion,
+              expectedSha256: archive.expectedSha256,
+            });
+            this.pushLog(
+              `Installed verified ${targetTag} package archive into ${hubTarget.rootDir}` +
+                (previousDir ? ` (previous version retained at ${previousDir})` : ''),
+            );
+            hubSuccessMessage = `Hub runtime package updated to ${targetTag} at ${hubTarget.rootDir}.`;
           }
-          this.status.current_step = 'building_hub';
-          await execFileAsync(npmBin, ['run', 'build'], {
-            cwd: this.deps.projectRoot,
-            env: buildEnv,
-            timeout: 120_000,
-          });
 
           this.status.hub_result = {
             status: 'succeeded',
-            message: `Hub updated and built for ${targetTag}.` + (opts.restartHubServices
+            message: hubSuccessMessage + (opts.restartHubServices
               ? getHubRestartCommand()
                 ? ' Scheduling service restart...'
                 : ' Automatic restart is unsupported on this platform; restart manually.'

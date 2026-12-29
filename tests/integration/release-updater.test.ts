@@ -1018,6 +1018,7 @@ describe('Release upgrade target and cross-platform regressions', () => {
   async function runHubSelfUpgrade(repoDir: string, dir: string) {
     const manager = new ReleaseUpgradeManager({
       projectRoot: repoDir,
+      hubRuntimeRoot: repoDir,
       nodesFilePath: path.join(dir, 'nodes.yaml'),
       userDataDir: path.join(dir, 'userdata'),
       listRegisteredNodes: () => [],
