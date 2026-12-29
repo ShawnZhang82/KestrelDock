@@ -35,6 +35,7 @@ export interface SubagentProposalServiceDeps {
       auditContext?: Partial<TaskAuditContext>;
       allowRuntimeDelegation?: boolean;
       subagentPolicy?: SubagentPolicy;
+      skipParentContractInheritance?: boolean;
     },
   ) => Promise<{ run_id: string; status: string; summary?: string | null }>;
 }
@@ -328,6 +329,7 @@ export class SubagentProposalService {
         },
         {
           allowRuntimeDelegation: false,
+          skipParentContractInheritance: true,
           auditContext: {
             ...(proposal.threadId ? { chatThreadId: proposal.threadId } : {}),
             ...(proposal.tenantId ? { tenantId: proposal.tenantId } : {}),

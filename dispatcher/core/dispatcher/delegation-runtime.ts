@@ -74,7 +74,7 @@ export interface CreateRuntimeDelegationArgs {
   ) => Promise<DelegateChildResult>;
   dispatchChildTaskFn?: (
     request: Record<string, unknown>,
-    opts: { auditContext?: Partial<TaskAuditContext> },
+    opts: { auditContext?: Partial<TaskAuditContext>; skipParentContractInheritance?: boolean },
   ) => Promise<{
     run_id: string;
     status: string;
@@ -383,6 +383,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
               wait_seconds: waitSeconds,
             },
             {
+              skipParentContractInheritance: true,
               auditContext: {
                 ...(auditContext ?? {}),
                 parentRunId: runId,

@@ -208,6 +208,8 @@ export interface DispatchRuntimeOptions {
   delegationTargetMode?: 'subagents_only' | 'team_members';
   /** Trusted server-side subagent policy; never read from untrusted task payload. */
   subagentPolicy?: SubagentPolicy;
+  /** Trusted internal opt-in for user-authorized assistant subagent delegation: keep parentRunId lineage while letting child Role contract define its own permissions/budget. Never read from task payload. */
+  skipParentContractInheritance?: boolean;
 }
 
 const MAX_REMOTE_BATCH_NODE_FANOUT = 8;
@@ -1606,9 +1608,10 @@ export class TaskExecutionEngine {
       && !auditContext.workflowId
       && (this.config.security.lightweightToolRunner ?? this.config.security.trustMode !== 'team');
     if (this.executionFabric && !skipLightweightToolFabric) {
-      const parentContractJson = auditContext.parentRunId
-        ? this.stateStore.getTask(auditContext.parentRunId)?.taskContract?.contractJson ?? null
-        : null;
+      const parentContractJson =
+        auditContext.parentRunId && dispatchOpts.skipParentContractInheritance !== true
+          ? this.stateStore.getTask(auditContext.parentRunId)?.taskContract?.contractJson ?? null
+          : null;
       const contractRes = this.executionFabric.resolveAndFreezeContract({
         rawContract: validated.request.task_contract,
         legacyRequest: validated.request,
