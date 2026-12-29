@@ -630,7 +630,7 @@
   2. 新增 `resolveHubSelfUpdateTarget(hubRuntimeRoot)`（`realpath` 解析软链接后按 `.git` 是否存在分派 `git` / `archive` 模式），`runUpgradeJob` 两种模式都只在 `hubTarget.rootDir`（真实运行包目录）内操作，绝不触碰无关的 `projectRoot` git 工作树。
   3. 非 git `archive` 模式复用 `resolveDeployArchiveForAgentUpgrade`（校验 `SHA256SUMS`、官方 manifest `sha256`/`version`/`gitCommit`、包体 sha256 并落缓存），新增 `installArchiveIntoPackageRoot`：二次校验包体 sha256、解包校验 `package/` 目录、`dist/dispatcher/cli/index.js` 入口与版本元数据，然后在同一父目录下用 `rename` 原子切换到真实运行目录（旧目录保留为同级 `*.prev-<pid>-<ts>` 回滚目录，失败自动回滚），重启沿用既有 `getHubRestartCommand()`。
   4. `resolveDeployArchiveForAgentUpgrade` 缓存归档时同步原子写入 `${cachedPath}.manifest.json` 边车，确保 Hub 缓存健康审计持续通过；`filterUpgradeDirtyStatus` 同时忽略运行时产物目录 `outputs/`（仍拦截真实源码改动）。
-- **验证**：新增 `tests/unit/hub-self-update-runtime.test.ts`（6 例，已纳入 `SECURITY_TEST_FILES`），覆盖模块定位不受 cwd 劫持、软链接 realpath 分派、原子替换保留回滚副本且不碰同级包、sha/入口/非 kestreldock 拒绝保护、端到端非 git 自升级不触碰脏 `projectRoot` 且边车落盘；同步更新既有 `release-updater.test.ts` 显式传 `hubRuntimeRoot`。
+- **验证**：新增 `tests/unit/hub-self-update-runtime.test.ts`（6 例，已纳入 `SECURITY_TEST_FILES`），覆盖模块定位不受 cwd 劫持、软链接 realpath 分派、原子替换保留回滚副本且不碰同级包、sha/入口/非 kestreldock 拒绝保护、端到端非 git 自升级不触碰脏 `projectRoot` 且边车落盘；同步更新既有 `release-updater.test.ts` 显式传 `hubRuntimeRoot`。全量 `npm run typecheck` 通过，`npm test` **1523 pass / 0 fail**（退出码 0），`npm run test:security` **1260 pass / 0 fail**（退出码 0）。
 ---
 
 ## 3. 验证记录
