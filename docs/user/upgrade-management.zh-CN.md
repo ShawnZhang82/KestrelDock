@@ -43,7 +43,9 @@ Hub 自升级始终以**当前正在执行的运行包目录**（按模块路径
 2. 核验期间任务保持 `running`（`hub_result.status = restarting`），进度持续落盘，前端可持续跟踪。
 3. 核验通过后由核验器把任务写成终态（`succeeded` 或 `completed_with_errors`）；核验超时或失败时**自动执行回滚并重启恢复旧版本**，任务以 `failed` 落盘并写明回滚结果。
 
-非 Hub 控制节点（本机 `node_id` 与配置的 `hub_node_id` 不一致，如 `mac-m5`）拒绝 `scope: 'hub'` 请求，执行 `scope: 'all'` 时也会自动跳过 Hub 自升级，避免误把本机开发源码仓库当成 Hub 检出。
+非 Hub 控制节点（本机 `node_id` 与配置的 `hub_node_id` 不一致，如 `mac-m5`）若配置了 `ops-hub.yaml` 且具备 operator 凭据，则通过 Hub `kdk serve`（`8790`）新增的 `/api/system/upgrade*` 接口（要求 `platformOperator` Bearer 鉴权）**由后端代理转发到 Hub 远程执行**（响应标记 `upgrade_mode: 'hub_proxy'`），此时 `仅远端托管节点`、`仅 Hub 控制节点`、`Hub 与全部托管节点` 均在 Hub 上按字面含义执行，不改动本机开发环境。未配置 `ops-hub.yaml` 的非 Hub 节点（`local_non_hub`）才会拒绝 `scope: 'hub'` 并在界面禁用 Hub 自升级范围。代理转发只发送白名单路径与白名单参数、不跟随重定向，Hub 不可达时返回 502 而绝不回退到本机执行。
+
+升级表单中的「升级 Hub 后重启服务并核验健康」复选框（对应 `restart_hub_services`）只在升级范围包含 Hub 自升级（`hub` / `all`）时生效：选择「仅远端托管节点」时该复选框在界面禁用且后端不执行 Hub 重启。重启 Hub 服务本身不等于升级 Hub 代码。
 
 ### 2.2 任务持久化、取消、超时与中断恢复
 

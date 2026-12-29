@@ -2,7 +2,9 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type NodeSummary, type ReleaseCheckResult, type StatusSnapshot, type UpgradeJobStatus } from '../../../lib/api';
 import { buildUpgradeBody } from '../fleet-models';
 import {
+  allowedUpgradeScopes,
   describeUpgradeJobBanner,
+  isRestartHubOptionEnabled,
   isUpgradeJobActive,
   upgradeJobChipTone,
   upgradeJobStateLabel,
@@ -32,6 +34,9 @@ export function UpgradeSyncSection({
   upgradeJobPollError = null,
   upgradeTrackingLost = null,
   isHubNode,
+  upgradeMode,
+  proxyHubUrl = null,
+  onRefreshMeta,
 }: {
   zh: boolean;
   status: StatusSnapshot | null;
@@ -43,6 +48,9 @@ export function UpgradeSyncSection({
   upgradeJobPollError?: string | null;
   upgradeTrackingLost?: string | null;
   isHubNode?: boolean;
+  upgradeMode?: string;
+  proxyHubUrl?: string | null;
+  onRefreshMeta?: () => void;
 }) {
   const [scope, setScope] = useState<'nodes' | 'hub' | 'all'>('nodes');
   const [targetTag, setTargetTag] = useState('');
@@ -69,7 +77,19 @@ export function UpgradeSyncSection({
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
 
-  const nonHub = isHubNode === false || (isHubNode === undefined && upgradeJob?.is_hub_node === false);
+  const effectiveMode =
+    upgradeMode ??
+    (isHubNode === false ? 'local_non_hub' : 'local_hub');
+  const allowedScopes = allowedUpgradeScopes(effectiveMode);
+  const restartHubAllowed = isRestartHubOptionEnabled(scope);
+  const isHubNodeNonHub = effectiveMode === 'local_non_hub';
+  const isProxyMode = effectiveMode === 'hub_proxy';
+
+  useEffect(() => {
+    if (!allowedScopes.includes(scope)) setScope('nodes');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveMode, scope]);
+
   const jobBanner = describeUpgradeJobBanner(upgradeJob, {
     zh,
     pollError: upgradeJobPollError,
@@ -147,15 +167,15 @@ export function UpgradeSyncSection({
       force,
       dryRun,
       confirm: dryRun ? undefined : confirmed,
-      restartHubServices: restartHub,
+      restartHubServices: restartHubAllowed ? restartHub : false,
       continueOnNodeFailure: continueOnFail,
     });
     if (!built.ok) {
       notify('err', built.error);
       return;
     }
-    if (!dryRun && nonHub && scope === 'hub') {
-      notify('err', zh ? '当前 Dashboard 连接的不是 Hub 控制节点，拒绝在本机执行 Hub 自升级。' : 'Local node is not Hub.');
+    if (!dryRun && !allowedScopes.includes(scope)) {
+      notify('err', zh ? '当前节点未接入 Hub 控制通道，只允许执行远端托管节点升级。' : 'Scope not allowed on this unconnected non-Hub node.');
       return;
     }
     setBusyKey(dryRun ? 'dry-run' : 'upgrade');
@@ -169,7 +189,8 @@ export function UpgradeSyncSection({
         if (res.job) onUpgradeJobChange(res.job);
         setConfirmOpen(false);
         setDryPlan(null);
-        notify('accent', `已启动托管升级任务 ${res.job?.job_id ?? ''}（可在本页实时查看进度）`);
+        if (res.upgrade_mode) onRefreshMeta?.();
+        notify('accent', `已启动托管升级任务 ${res.job?.job_id ?? ''}（${isProxyMode ? '由 Hub 远程执行，可在本页实时查看进度' : '可在本页实时查看进度'}）`);
         onRefresh();
       }
     } catch (err) {
@@ -232,20 +253,29 @@ export function UpgradeSyncSection({
           </details>
         )}
 
-        {nonHub && (
+        {isHubNodeNonHub && (
           <div class="inline-card warn" data-non-hub-hint style={{ marginTop: '8px', fontSize: '12px', whiteSpace: 'normal' }}>
             {zh
-              ? '当前连接的是非 Hub 节点（非控制中枢）：不会在本机执行 Hub 自升级，仅对远端托管节点生效。如需升级 Hub 本身，请打开 Hub 的 Dashboard 操作。'
-              : 'This dashboard is connected to a non-Hub node: Hub self-upgrade is disabled here.'}
+              ? '当前节点未接入 Hub 控制通道（缺少 ops-hub.yaml），仅允许执行本机可处理的远端托管节点升级，不可选择 Hub 自升级范围。'
+              : 'This node is not connected to a Hub controller; Hub self-upgrade scopes are disabled.'}
+          </div>
+        )}
+        {isProxyMode && (
+          <div class="inline-card" data-proxy-hub-hint style={{ marginTop: '8px', fontSize: '12px', whiteSpace: 'normal' }}>
+            {zh
+              ? '当前为非 Hub 节点，升级任务将通过已配置的 Hub 通道远程下发并由 Hub 执行（不会改动本机开发目录或本机服务）。'
+              : 'Upgrade requests are delegated to the configured Hub and executed on Hub.'}
+            {proxyHubUrl ? <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '3px' }}>Hub: {proxyHubUrl}</div> : null}
           </div>
         )}
         <div class="agent-form-grid" style={{ marginTop: '10px' }}>
           <label class="field-group">
-            <span class="field-label">{zh ? '升级范围' : 'Scope'}</span>
+            <span class="field-label">{zh ? '升级范围（执行位置：' : 'Scope (executed on: '}{effectiveMode === 'hub_proxy' ? 'Hub 远程' : effectiveMode === 'local_hub' ? '本机 Hub' : '本机'}{zh ? '）' : ')'}
+            </span>
             <select class="field-select" data-field="up-scope" value={scope} onChange={(e) => setScope((e.currentTarget as HTMLSelectElement).value as 'nodes' | 'hub' | 'all')}>
-              <option value="nodes">{zh ? '仅远端托管节点' : 'Managed remote nodes only'}</option>
-              <option value="hub" disabled={nonHub}>{zh ? '仅 Hub 控制节点' : 'Hub control node only'}</option>
-              <option value="all">{zh ? 'Hub 与全部托管节点' : 'Hub and all managed nodes'}</option>
+              <option value="nodes">{zh ? '仅远端托管节点（不升级、不重启 Hub）' : 'Managed nodes only (Hub untouched)'}</option>
+              <option value="hub" disabled={!allowedScopes.includes('hub')}>{zh ? '仅 Hub 控制节点（由 Hub 自升级）' : 'Hub control node only (self-upgraded on Hub)'}</option>
+              <option value="all" disabled={!allowedScopes.includes('all')}>{zh ? 'Hub 与全部托管节点（先节点后 Hub）' : 'Hub and all managed nodes (nodes first, then Hub)'}</option>
             </select>
           </label>
           <label class="field-group">
@@ -258,14 +288,22 @@ export function UpgradeSyncSection({
             <input type="checkbox" checked={force} onChange={(e) => setForce((e.currentTarget as HTMLInputElement).checked)} />
             <span>{zh ? '强制重装（同版本也重装）' : 'Force reinstall (same version)'}</span>
           </label>
-          <label style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-            <input type="checkbox" checked={restartHub} onChange={(e) => setRestartHub((e.currentTarget as HTMLInputElement).checked)} />
-            <span>{zh ? '升级完成后重启 Hub 服务' : 'Restart Hub services after upgrade'}</span>
+          <label
+            title={restartHubAllowed ? undefined : (zh ? '仅升级托管节点不会重启 Hub；该选项仅在范围包含 Hub 自升级时生效' : 'Only applies when scope includes Hub self-upgrade')}
+            style={{ display: 'flex', gap: '5px', alignItems: 'center', opacity: restartHubAllowed ? 1 : 0.5, cursor: restartHubAllowed ? 'pointer' : 'not-allowed' }}
+          >
+            <input type="checkbox" disabled={!restartHubAllowed} checked={restartHubAllowed ? restartHub : false} onChange={(e) => setRestartHub((e.currentTarget as HTMLInputElement).checked)} />
+            <span>{zh ? '升级 Hub 后重启服务并核验健康' : 'Restart Hub services and verify health after Hub upgrade'}</span>
           </label>
           <label style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
             <input type="checkbox" checked={continueOnFail} onChange={(e) => setContinueOnFail((e.currentTarget as HTMLInputElement).checked)} />
             <span>{zh ? '单节点失败时继续升级其余节点' : 'Continue other nodes on failure'}</span>
           </label>
+        </div>
+        <div style={{ marginTop: '4px', fontSize: '11.5px', color: 'var(--text-muted)', whiteSpace: 'normal' }}>
+          {zh
+            ? '说明：该选项仅控制“Hub 自身升级完成后”是否自动重启 Hub 服务并做重启后健康核验；选择“仅远端托管节点”时不涉及 Hub 升级与重启。重启 Hub 服务不会升级 Hub 代码。'
+            : 'Applies only to Hub self-upgrade restarts. Restarting Hub services alone does not upgrade Hub code.'}
         </div>
         {remoteNodeOpts.length > 0 && (
           <div style={{ marginTop: '8px', fontSize: '11.5px' }}>
@@ -525,6 +563,8 @@ export function UpgradeSyncSection({
               <li>scope: <span class="mono">{scope}</span></li>
               <li>target_tag: <span class="mono">{targetTag || '自动最新 release'}</span></li>
               <li>force 重装: <span>{String(force)}</span></li>
+              <li>{zh ? '执行位置' : 'Executed on'}: <span>{isProxyMode ? (zh ? 'Hub 远程执行' : 'Remote Hub') : (zh ? '本机进程' : 'Local process')}</span></li>
+              <li>{zh ? 'Hub 升级后重启并核验' : 'Restart Hub after Hub upgrade'}: <span>{String(restartHubAllowed && restartHub)}</span></li>
               <li>指定节点: <span>{selectedTargets.length ? selectedTargets.join(', ') : '按 scope 自动选择'}</span></li>
             </ul>
             <label style={{ display: 'flex', gap: '8px', alignItems: 'center', fontSize: '12.5px' }}>

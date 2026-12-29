@@ -1645,13 +1645,13 @@ export const api = {
   checkLatestRelease: () =>
     apiJson<unknown>('/api/system/release/check?refresh=1').then((res) => normalizeReleaseCheckPayload(res) as unknown as ReleaseCheckResult),
   getUpgradeStatus: (jobId?: string) =>
-    apiJson<{ job?: UpgradeJobStatus | null; is_hub_node?: boolean }>(
+    apiJson<{ job?: UpgradeJobStatus | null; is_hub_node?: boolean; upgrade_mode?: string; proxy_hub_url?: string | null }>(
       jobId ? `/api/system/upgrade/status?job_id=${encodeURIComponent(jobId)}` : '/api/system/upgrade/status',
       undefined,
       8000,
     ),
   listUpgradeJobs: (limit = 20) =>
-    apiJson<{ jobs?: UpgradeJobStatus[]; is_hub_node?: boolean }>(
+    apiJson<{ jobs?: UpgradeJobStatus[]; is_hub_node?: boolean; upgrade_mode?: string; proxy_hub_url?: string | null }>(
       `/api/system/upgrade/jobs?limit=${encodeURIComponent(String(limit))}`,
       undefined,
       8000,
@@ -1672,7 +1672,7 @@ export const api = {
     force?: boolean;
     restart_hub_services?: boolean;
   }) =>
-    apiJson<{ dry_run?: boolean; plan?: Record<string, unknown>; job?: UpgradeJobStatus }>('/api/system/upgrade', {
+    apiJson<{ dry_run?: boolean; plan?: Record<string, unknown>; job?: UpgradeJobStatus; upgrade_mode?: string; proxy_hub_url?: string | null }>('/api/system/upgrade', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

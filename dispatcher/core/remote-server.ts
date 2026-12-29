@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { registerSecretForRedaction, redactSensitiveText } from './secret-hygiene.js';
+import { executeReleaseUpgradeApiRequest, isUpgradeHttpPath } from './release-upgrade-http.js';
 import { ensureOpsBuiltinAssets } from './ops-builtin-assets.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -2131,6 +2132,36 @@ export class KestrelDockRemoteServer {
         );
 
         this.scheduleGracefulRestart(auth.clientId || 'operator', reason, delayMs);
+        return;
+      }
+
+      if (isUpgradeHttpPath(pathname)) {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (auth.readOnly || !auth.platformOperator) {
+          sendJson(res, 403, {
+            error: { code: 'forbidden', message: 'Platform operator write privileges are required for upgrade operations.' },
+          });
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+        let parsedBody: Record<string, unknown> = {};
+        if (method === 'POST') {
+          const rawBody = (await readRawBody(req)).trim();
+          if (rawBody) {
+            const parsed = parseJsonObjectOrNull(rawBody);
+            if (!parsed) {
+              sendJson(res, 400, { error: { code: 'invalid_json', message: 'Request body must be a JSON object.' } });
+              return;
+            }
+            parsedBody = parsed;
+          }
+        }
+        const result = await executeReleaseUpgradeApiRequest(this.dispatcher, method, url, parsedBody);
+        sendJson(res, result.statusCode, { ...result.body, upgrade_mode: this.dispatcher.isHubControlNode() ? 'local_hub' : 'local_non_hub' }, { Connection: 'close' });
         return;
       }
 

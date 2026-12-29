@@ -1219,7 +1219,11 @@ export class ReleaseUpgradeManager {
   }
 
   public getStatus(): UpgradeJobStatus {
-    if (this.runningInProcess || !this.status.job_id) return this.cloneStatus();
+    if (this.runningInProcess) return this.cloneStatus();
+    if (!this.status.job_id) {
+      const latest = this.readLatestJobFromDiskSync();
+      return latest ? latest : this.cloneStatus();
+    }
     const fromDisk = this.readJobFromDiskSync(this.status.job_id);
     if (fromDisk) return fromDisk;
     return this.cloneStatus();

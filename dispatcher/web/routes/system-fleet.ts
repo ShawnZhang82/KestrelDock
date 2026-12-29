@@ -1,4 +1,5 @@
 import { KESTRELDOCK_VERSION } from '../../core/version.js';
+import { handleSystemUpgradeEndpoint, isUpgradeHttpPath } from '../../core/release-upgrade-http.js';
 import { readJsonBody, sendJson, type WebRouteContext } from '../http.js';
 
 export async function handleSystemFleetRoutes(ctx: WebRouteContext): Promise<boolean> {
@@ -58,67 +59,17 @@ export async function handleSystemFleetRoutes(ctx: WebRouteContext): Promise<boo
     return true;
   }
 
-  if (method === 'GET' && pathname === '/api/system/upgrade/status') {
-    const jobId = url.searchParams.get('job_id')?.trim();
-    if (jobId) {
-      sendJson(res, 200, { job: dispatcher.getReleaseUpgradeJob(jobId) });
-      return true;
-    }
-    sendJson(res, 200, { job: dispatcher.getReleaseUpgradeStatus(), is_hub_node: dispatcher.isHubControlNode() });
-    return true;
-  }
-
-  if (method === 'GET' && pathname === '/api/system/upgrade/jobs') {
-    const rawLimit = Number(url.searchParams.get('limit') ?? '20');
-    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.floor(rawLimit), 100)) : 20;
-    sendJson(res, 200, { jobs: dispatcher.listReleaseUpgradeJobs(limit), is_hub_node: dispatcher.isHubControlNode() });
-    return true;
-  }
-
-  if (method === 'POST' && pathname === '/api/system/upgrade/cancel') {
-    const result = dispatcher.cancelReleaseUpgrade();
-    sendJson(res, 200, result);
-    return true;
-  }
-
-  if (method === 'POST' && pathname === '/api/system/upgrade') {
-    const body = await readJsonBody(req);
-    const rawScope = body['scope'];
-    const scope: 'nodes' | 'hub' | 'all' =
-      rawScope === 'nodes' || rawScope === 'hub' || rawScope === 'all' ? rawScope : 'all';
-    const targetTag = typeof body['target_tag'] === 'string' && body['target_tag'].trim() ? body['target_tag'].trim() : undefined;
-    const targetNodes = Array.isArray(body['target_nodes'])
-      ? body['target_nodes'].map((x) => String(x).trim()).filter(Boolean)
-      : undefined;
-    const force = body['force'] === true;
-    const dryRun = body['dry_run'] === true;
-    try {
-      if (dryRun) {
-        const plan = await dispatcher.previewReleaseUpgrade({
-          scope,
-          targetTag,
-          targetNodes,
-          force,
-          forceRefresh: true,
-        });
-        sendJson(res, 200, { dry_run: true, plan });
-        return true;
-      }
-      const job = await dispatcher.startReleaseUpgrade({
-        scope,
-        targetTag,
-        targetNodes,
-        force,
-        confirm: body['confirm'] === true,
-        restartHubServices: body['restart_hub_services'] !== false,
-        continueOnNodeFailure: body['continue_on_node_failure'] === true,
-      });
-      sendJson(res, 202, { dry_run: false, job });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const code = msg.includes('already running') ? 409 : 400;
-      sendJson(res, code, { error: { code: code === 409 ? 'upgrade_in_progress' : 'upgrade_rejected', message: msg } });
-    }
+  if (isUpgradeHttpPath(pathname)) {
+    const body = method === 'POST' && pathname === '/api/system/upgrade' ? await readJsonBody(req) : {};
+    const result = await handleSystemUpgradeEndpoint(
+      dispatcher,
+      dispatcher.config?.paths?.userDataDir || '',
+      method,
+      url,
+      pathname,
+      body as Record<string, unknown>,
+    );
+    sendJson(res, result.statusCode, result.body);
     return true;
   }
 

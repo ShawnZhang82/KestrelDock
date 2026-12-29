@@ -58,6 +58,8 @@ export function FleetWorkbench({
   const [upgradePollError, setUpgradePollError] = useState<string | null>(null);
   const [upgradeTrackingLost, setUpgradeTrackingLost] = useState<string | null>(null);
   const [isHubNode, setIsHubNode] = useState<boolean | undefined>(undefined);
+  const [upgradeMode, setUpgradeMode] = useState<string | undefined>(undefined);
+  const [proxyHubUrl, setProxyHubUrl] = useState<string | null>(null);
   const [storage, setStorage] = useState<StorageStatusSummary | null>(null);
   const refreshRef = useRef(onRefresh);
   refreshRef.current = onRefresh;
@@ -69,6 +71,8 @@ export function FleetWorkbench({
       if (up.status === 'fulfilled') {
         setUpgradeJob(up.value.job ?? null);
         if (typeof up.value.is_hub_node === 'boolean') setIsHubNode(up.value.is_hub_node);
+        if (up.value.upgrade_mode) setUpgradeMode(up.value.upgrade_mode);
+        if (up.value.proxy_hub_url !== undefined) setProxyHubUrl(up.value.proxy_hub_url);
       }
       if (st.status === 'fulfilled') setStorage(normalizeStorageStatus(st.value));
     });
@@ -102,6 +106,8 @@ export function FleetWorkbench({
           if (typeof (res as { is_hub_node?: boolean }).is_hub_node === 'boolean') {
             setIsHubNode((res as { is_hub_node?: boolean }).is_hub_node);
           }
+          if (res.upgrade_mode) setUpgradeMode(res.upgrade_mode);
+          if (res.proxy_hub_url !== undefined) setProxyHubUrl(res.proxy_hub_url ?? null);
           if (outcome.job.state !== 'running') {
             stillRunning = false;
             refreshRef.current();
@@ -130,6 +136,17 @@ export function FleetWorkbench({
     setUpgradeTrackingLost(null);
     setUpgradePollError(null);
     setUpgradeJob(job);
+  };
+
+  const refreshUpgradeMeta = async () => {
+    try {
+      const res = await api.getUpgradeStatus();
+      if (res.upgrade_mode) setUpgradeMode(res.upgrade_mode);
+      if (res.proxy_hub_url !== undefined) setProxyHubUrl(res.proxy_hub_url ?? null);
+      if (typeof res.is_hub_node === 'boolean') setIsHubNode(res.is_hub_node);
+    } catch {
+      // status polling surfaces connectivity errors separately
+    }
   };
 
   return (
@@ -173,6 +190,9 @@ export function FleetWorkbench({
           upgradeJobPollError={upgradePollError}
           upgradeTrackingLost={upgradeTrackingLost}
           isHubNode={isHubNode}
+          upgradeMode={upgradeMode}
+          proxyHubUrl={proxyHubUrl}
+          onRefreshMeta={() => void refreshUpgradeMeta()}
           onRefresh={onRefresh}
         />
       )}

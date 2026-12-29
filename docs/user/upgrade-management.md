@@ -43,7 +43,9 @@ When service restart is enabled (`restart_hub_services=true`) and supported on t
 2. The job stays `running` (`hub_result.status = restarting`) with progress persisted to disk so the UI keeps tracking it.
 3. On health pass the verifier writes the terminal job state; on timeout/failure it **automatically rolls back and restarts the previous version**, recording `failed` with rollback details.
 
-Non-Hub nodes (local `node_id` differs from configured `hub_node_id`, e.g. `mac-m5`) refuse `scope: 'hub'` and automatically skip Hub self-upgrade for `scope: 'all'`, preventing accidental checkout of a local dev repository.
+Non-Hub nodes (local `node_id` differs from configured `hub_node_id`) that have `ops-hub.yaml` configured delegate upgrade requests server-side to Hub `kdk serve` (`8790`) `/api/system/upgrade*` REST endpoints (which enforce `platformOperator` Bearer auth). These responses report `upgrade_mode: 'hub_proxy'`, and the Dashboard scope options execute on Hub with their literal meanings without touching the local dev checkout. Non-Hub nodes without `ops-hub.yaml` (`local_non_hub`) refuse `scope: 'hub'` and disable Hub scopes in the UI. Proxying forwards only whitelisted paths and fields, never follows redirects, and returns 502 on Hub connectivity failure rather than falling back to local execution.
+
+The `restart_hub_services` checkbox (labeled "升级 Hub 后重启服务并核验健康" / "Restart Hub services and verify health after Hub upgrade") only applies when scope includes Hub (`hub` or `all`); it is disabled for `nodes` scope because upgrading remote nodes never restarts Hub. Restarting Hub services alone does not upgrade Hub code.
 
 ### 2.2 Persistence, cancellation, timeout, and restart recovery
 

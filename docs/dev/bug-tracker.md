@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（已推送 GitHub 并发布 `v0.14.0` 标签提交 `4d13685`；Hub 与 4 台在线托管 VPS 已统一升级至 `v0.14.0`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-080 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-081 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -91,6 +91,7 @@
 | **BUG-078** | P1 | Hub 缓存预热漏写边车清单 | `warmHubReleaseCache` 校验了官方 manifest 但只落 `.tar.gz` 不写 `<archive>.manifest.json` 边车，而 `auditHubReleaseCache` 审计缺边车即判 invalid，导致缓存预热后永远无法通过健康审计、预热下载元数据还存在跟随重定向风险 | **Fixed** | `dispatcher/core/ops-host-adapter.ts` |
 | **BUG-079** | P1 | Hub 自升级目录错配与缺非 git 安装路径 | `resolveProjectRoot` 优先取 `process.cwd()`，Hub Web 服务工作目录指向独立 git 克隆 `/home/ubuntu/codeworks/KestrelDock` 时，Hub 自升级更新并编译该克隆后重启 systemd，但实际运行二进制位于 `~/.local/lib/node_modules/kestreldock`（非 git 包目录），出现“显示升级成功但进程版本不变”；且自升级只支持 `git checkout --detach`，不支持非 git 包目录的原子发布包替换 | **Fixed** | `dispatcher/core/release-updater.ts` |
 | **BUG-080** | P1 | Dashboard 升级假运行与节点/Hub 升级策略不一致 | SSE 每 1.5s 触发 `App` 重渲染生成新 `onRefresh` 引用，`FleetWorkbench` 轮询 `useEffect` 依赖 `onRefresh` 导致 3s `setInterval` 被不断清除而饿死（实测 8s 内 0 请求），页面永久停在 `running/backing_up_hub` 而吞掉错误；后端任务仅存内存且 Hub 重启后清空为 `idle`、无取消/超时/历史接口；Hub 自升级重启即写 `succeeded` 无重启后健康核验与自动回滚，git 构建失败无回滚，非 Hub 节点误把本机 git 仓库当 Hub | **Fixed** | `web/src/features/fleet/FleetWorkbench.tsx`, `web/src/features/fleet/ops/UpgradeSyncSection.tsx`, `web/src/features/fleet/upgrade-job-model.ts`, `web/src/lib/api.ts`, `dispatcher/core/release-updater.ts`, `dispatcher/core/hub-self-update-verifier.ts`, `scripts/deploy/verify-hub-self-update.mjs`, `dispatcher/core/dispatcher.ts`, `dispatcher/web/routes/system-fleet.ts` |
+| **BUG-081** | P1 | 非 Hub 升级向导语义冲突与 Hub 8790 缺升级接口 | 非 Hub 节点提示“去 Hub Dashboard 升级”，但范围下拉仍有 `Hub 与全部托管节点` 且未说明后端只是本地跳过；`升级完成后重启 Hub 服务` 复选框在 `scope=nodes` 下无效却仍默认可勾选；Hub `8790`（`kdk serve`）未挂载升级 REST 接口，而 Hub Web（`8787`）仅监听 loopback，非 Hub Dashboard 无法直接委托 Hub 升级 | **Fixed** | `dispatcher/core/release-upgrade-http.ts`, `dispatcher/core/remote-server.ts`, `dispatcher/web/routes/system-fleet.ts`, `web/src/features/fleet/FleetWorkbench.tsx`, `web/src/features/fleet/ops/UpgradeSyncSection.tsx`, `web/src/features/fleet/upgrade-job-model.ts` |
 
 ---
 
@@ -644,6 +645,16 @@
   - **Hub 自升级与外部核验**：支持 `git`（构建失败自动 checkout 回旧 commit 并重建恢复、刷新 `build-info.json`）、`archive`（原子目录替换保留回滚目录）、`pointer`（解包到 `releases/` + `stagePendingRelease`）三种布局；需要重启时由独立 `verify-hub-self-update.mjs`（Linux 优先 `systemd-run --user --collect` 脱离 cgroup）执行重启并轮询 `/health`（version+git_commit）与 `/api/status`（version）最长 120s，通过后落盘终态、失败/超时自动回滚并重启恢复旧版；交接前 flush 落盘，交接后管理器不再覆写该任务文件。
   - **开发期兼容约束**：Hub 当前同时承担开发任务时，若运行于源码 checkout 则走 `git` 模式（不会破坏用户工作区，脏源码拒绝并保护 `outputs/`），运行于发布包目录则走 `archive` 模式，未来迁移到 `active-release.json` 托管布局则自动走 `pointer` 模式，开发工作区路径与 `--allow-workspace` 不受影响。
 - **验证**：新增 `tests/unit/upgrade-job-lifecycle.test.ts`（12 例，含真实外部子进程核验端到端闭环、核验失败自动目录回滚、租约保护、重启中断恢复、取消/超时/非 Hub 守卫与 HTTP 路由）与 `tests/unit/upgrade-job-ui-model.test.ts`（6 例纯模型与前端防回归守卫），均纳入 `SECURITY_TEST_FILES`。
+
+---
+
+### BUG-081：非 Hub 升级向导选项/复选框语义矛盾与 Hub 8790 升级入口缺失（P1 · Fixed）
+- **根因**：BUG-080 只给非 Hub 后端加了跳过 Hub 自升级的守卫，但前端 `仅 Hub 控制节点` 禁用而 `Hub 与全部托管节点` 仍可选（标签承诺升级 Hub 但实际只本地跳过）；`restart_hub_services` 只在 Hub 自升级分支生效，却在所有 scope 下显示为可勾选状态。且 Hub 的 Web 升级接口只挂在 `kdk web`（Hub 上仅监听 `127.0.0.1:8787`），公网/内网 `8790`（`kdk serve`）没有升级 REST 路由，非 Hub Dashboard 无法直接委托 Hub 执行。
+- **修复**：
+  1. `remote-server.ts` 在 `8790` 挂载 `/api/system/upgrade`（POST 含 dry_run/正式）、`/status`（含 `job_id`）、`/jobs`、`/cancel`，强制 Bearer 鉴权且要求 `platformOperator=true` 且非 `readOnly`。
+  2. 抽出共享 `release-upgrade-http.ts`：本机非 Hub 且配置了 `ops-hub.yaml` 时进入 `hub_proxy` 模式，将上述升级接口经服务端代理转发到 `hub_url`（仅转发固定白名单路径与白名单请求字段、禁止跟随重定向、token 只在服务端发送、Hub 不可达返回 502 绝不回退到本机执行）；无 `ops-hub.yaml` 的非 Hub 节点返回 `local_non_hub` 本地受限模式。Hub 本机返回 `local_hub`。
+  3. 前端按 `upgrade_mode` 渲染：在 `hub_proxy` 模式（如 `mac-m5` 已配 Hub 连接）三个范围选项全部可用且**真实含义就是在 Hub 上执行**，显示委托提示横幅；`restart_hub_services` 复选框更名为「升级 Hub 后重启服务并核验健康」，选择 `仅远端托管节点` 时禁用并取消勾选（范围切回含 Hub 自动恢复），明确说明重启 Hub 服务不等于升级 Hub 代码；确认弹窗列出执行位置与该选项实际布尔值。
+- **验证**：新增 `tests/integration/release-upgrade-proxy.test.ts`（4 例，覆盖 8790 接口 401/403/operator 权限、代理转发鉴权与白名单字段剥离、Hub 不可达 502 不回退本地）及前端模式/复选框策略测试。
 
 ---
 

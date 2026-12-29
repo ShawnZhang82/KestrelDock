@@ -31,6 +31,15 @@ test('upgrade job view model labels translate states and steps into Chinese', ()
   assert.equal(m.upgradeStepLabel('custom_step', true), 'custom_step');
 });
 
+test('upgrade scope policy & restart-hub option follow execution mode without contradiction', () => {
+  assert.deepEqual([...m.allowedUpgradeScopes('local_hub')], ['nodes', 'hub', 'all']);
+  assert.deepEqual([...m.allowedUpgradeScopes('hub_proxy')], ['nodes', 'hub', 'all']);
+  assert.deepEqual([...m.allowedUpgradeScopes('local_non_hub')], ['nodes']);
+  assert.equal(m.isRestartHubOptionEnabled('nodes'), false);
+  assert.equal(m.isRestartHubOptionEnabled('hub'), true);
+  assert.equal(m.isRestartHubOptionEnabled('all'), true);
+});
+
 test('banner surfaces backend error and hub failure message prominently on failed state', () => {
   const banner = m.describeUpgradeJobBanner(
     {
@@ -88,4 +97,8 @@ test('UpgradeSyncSection renders error banners, cancel control, and paginated hi
   assert.ok(src.includes('data-cancel-upgrade'));
   assert.ok(src.includes('data-upgrade-history'));
   assert.ok(src.includes('data-upgrade-banner'));
+  assert.ok(src.includes('升级 Hub 后重启服务并核验健康'));
+  assert.ok(src.includes('isRestartHubOptionEnabled'));
+  assert.ok(src.includes('allowedUpgradeScopes'));
+  assert.ok(src.includes('hub_proxy'));
 });

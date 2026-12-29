@@ -173,3 +173,11 @@ export function resolveUpgradePollOutcome(
 export function nextUpgradePollDelayMs(consecutiveErrors: number): number {
   return consecutiveErrors > 0 ? 5000 : 2000;
 }
+
+export function allowedUpgradeScopes(mode: string | undefined): string[] {
+  return mode === 'local_non_hub' ? ['nodes'] : ['nodes', 'hub', 'all'];
+}
+
+export function isRestartHubOptionEnabled(scope: string): boolean {
+  return scope !== 'nodes';
+}
