@@ -11,14 +11,16 @@ import {
 export interface UseGroupChatControllerOptions {
   enabled: boolean;
   threadId: string | null;
+  teamId?: string;
   fallbackMembers: GroupMemberView[];
   fallbackPolicy?: GroupResponsePolicyValue;
   onLoadMessages: (threadId: string) => Promise<void> | void;
   onTurnSettled: () => Promise<void> | void;
+  onTeamUpdated?: () => Promise<void> | void;
 }
 
 export function useGroupChatController(opts: UseGroupChatControllerOptions) {
-  const { enabled, threadId, fallbackMembers, fallbackPolicy = 'smart_host' } = opts;
+  const { enabled, threadId, teamId, fallbackMembers, fallbackPolicy = 'smart_host' } = opts;
   const [serverGroup, setServerGroup] = useState<GroupConfigView | null>(null);
   const [draftGroup, setDraftGroup] = useState<{ members: GroupMemberView[]; policy: GroupResponsePolicyValue } | null>(null);
 
@@ -26,6 +28,8 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
   loadMessagesRef.current = opts.onLoadMessages;
   const onSettledRef = useRef(opts.onTurnSettled);
   onSettledRef.current = opts.onTurnSettled;
+  const onTeamUpdatedRef = useRef(opts.onTeamUpdated);
+  onTeamUpdatedRef.current = opts.onTeamUpdated;
 
   useEffect(() => {
     let alive = true;
@@ -106,10 +110,12 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
   }, [enabled, threadId, settledSig]);
 
   const applyConfig = useCallback(
-    async (members: GroupMemberView[], policy: GroupResponsePolicyValue) => {
+    async (members: GroupMemberView[], policy: GroupResponsePolicyValue, options?: { syncToTeam?: boolean }) => {
+      const syncToTeam = options?.syncToTeam === true;
       if (threadId) {
         const res = await api.saveGroupConfig(threadId, {
           policy,
+          ...(syncToTeam ? { sync_to_team: true } : {}),
           members: members.map((m) => ({
             memberKey: m.memberKey,
             agentId: m.agentId,
@@ -121,11 +127,31 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
           })),
         });
         if (res.group) setServerGroup(res.group);
+        if (syncToTeam) await onTeamUpdatedRef.current?.();
       } else {
-        setDraftGroup({ members, policy });
+        if (syncToTeam && teamId) {
+          const coord = members.find((m) => m.isCoordinator) ?? members[0];
+          await api.updateTeam(teamId, {
+            default_group_policy: policy,
+            members: members.map((m) => ({
+              memberId: m.memberKey,
+              agentId: m.agentId,
+              roleId: m.roleId,
+              label: m.label,
+              responsibility: m.responsibility,
+              workerRef: m.workerRef,
+            })),
+            lead_agent_id: coord?.agentId ?? null,
+            lead_role_id: coord?.agentId ? null : (coord?.roleId ?? null),
+          });
+          setDraftGroup(null);
+          await onTeamUpdatedRef.current?.();
+        } else {
+          setDraftGroup({ members, policy });
+        }
       }
     },
-    [threadId],
+    [threadId, teamId],
   );
 
   const cancelActiveTurn = useCallback(async () => {

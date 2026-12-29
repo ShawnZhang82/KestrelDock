@@ -64,6 +64,8 @@ interface ConversationStageProps {
   arenaTeamIds: string[];
   onArenaTeamIdsChange: (ids: string[]) => void;
   groupMembers?: Array<{ memberKey: string; label: string }>;
+  onCreateAgent?: () => void;
+  onCreateGroup?: () => void;
   topSlot?: ComponentChildren;
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
@@ -111,6 +113,8 @@ export function ConversationStage({
   arenaTeamIds,
   onArenaTeamIdsChange,
   groupMembers,
+  onCreateAgent,
+  onCreateGroup,
   topSlot,
   subagentProposals = [],
   subagentBusyId = null,
@@ -173,25 +177,72 @@ export function ConversationStage({
 
           {messages.length === 0 ? (
             <>
-              <div class="hero-welcome">
-                <h1 class="hero-title">{t(lang, 'heroTitle')}</h1>
-                <p class="hero-sub">{t(lang, 'heroSub')}</p>
-              </div>
-
-              <div class="quick-chips">
-                <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench('agents')}>
-                  <span class="quick-chip-title">{t(lang, 'quick1Title')}</span>
-                  <span class="quick-chip-desc">{t(lang, 'quick1Desc')}</span>
-                </button>
-                <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench('workflows')}>
-                  <span class="quick-chip-title">{t(lang, 'quick2Title')}</span>
-                  <span class="quick-chip-desc">{t(lang, 'quick2Desc')}</span>
-                </button>
-                <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench('fleet')}>
-                  <span class="quick-chip-title">{t(lang, 'quick3Title')}</span>
-                  <span class="quick-chip-desc">{t(lang, 'quick3Desc')}</span>
-                </button>
-              </div>
+              {composerMode === 'team' ? (
+                (() => {
+                  const activeTeam = teams.find((tm) => tm.id === selectedTeamId);
+                  return (
+                    <div class="agent-welcome-card" data-group-welcome>
+                      <div class="agent-welcome-badge">👥 {lang === 'zh' ? 'Agent 群聊新话题' : 'Agent Group Topic'}</div>
+                      <h1 class="hero-title">{activeTeam?.name || (lang === 'zh' ? 'Agent 群聊' : 'Agent Group')}</h1>
+                      <p class="hero-sub">
+                        {activeTeam?.sharedInstructions
+                          || (lang === 'zh'
+                            ? `当前群内共 ${groupMembers?.length ?? activeTeam?.members?.length ?? 0} 位成员。直接发送议题，系统将按群策略自动调度协作，也可输入 @成员昵称 点名发言。`
+                            : `${groupMembers?.length ?? activeTeam?.members?.length ?? 0} members ready. Send a topic or use @name to address specific members.`)}
+                      </p>
+                      <div class="quick-chips">
+                        <button type="button" class="quick-chip" onClick={() => onCreateGroup?.()}>
+                          <span class="quick-chip-title">👥 {lang === 'zh' ? '新建另一个群聊' : 'Create another group'}</span>
+                          <span class="quick-chip-desc">{lang === 'zh' ? '按不同业务场景组建专属多 Agent 协作群' : 'Assemble a new multi-agent group'}</span>
+                        </button>
+                        <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench('agents')}>
+                          <span class="quick-chip-title">🤖 {lang === 'zh' ? '管理智能体与团队' : 'Manage agents & teams'}</span>
+                          <span class="quick-chip-desc">{lang === 'zh' ? '编辑角色、Soul、Skills、MCP 与竞技场对比' : 'Configure roles, skills, MCP, and arena'}</span>
+                        </button>
+                        <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench('workflows')}>
+                          <span class="quick-chip-title">⚡ {t(lang, 'quick2Title')}</span>
+                          <span class="quick-chip-desc">{t(lang, 'quick2Desc')}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : (
+                <div class="agent-welcome-card" data-agent-welcome={selectedAgent?.id ?? ''}>
+                  <div class="agent-welcome-badge">
+                    {selectedAgent?.id === 'general-assistant' ? '✦' : selectedAgent?.id === 'ops-assistant' ? '🛡' : '🤖'}{' '}
+                    {selectedAgent?.id === 'general-assistant' || selectedAgent?.id === 'ops-assistant'
+                      ? (lang === 'zh' ? '系统内置助手 · 新会话' : 'Built-in Assistant · New Chat')
+                      : (lang === 'zh' ? '自定义 Agent · 新会话' : 'Custom Agent · New Chat')}
+                  </div>
+                  <h1 class="hero-title">{selectedAgent ? chatAgentLabel(selectedAgent) : t(lang, 'heroTitle')}</h1>
+                  <p class="hero-sub">
+                    {selectedAgent?.description && selectedAgent.description !== chatAgentLabel(selectedAgent)
+                      ? selectedAgent.description
+                      : (selectedAgent?.id === 'ops-assistant'
+                        ? (lang === 'zh'
+                          ? '专注多节点健康巡检、日志排障、磁盘清理与受控运维操作。直接描述故障或节点名即可开始。'
+                          : 'Focused on multi-node fleet diagnostics, log inspection, and controlled maintenance.')
+                        : (lang === 'zh'
+                          ? '在下方输入需求即可开启新会话；每个话题独立管理上下文，也可在左侧添加自定义 Agent 或组建群聊。'
+                          : 'Type below to start a focused conversation under this Agent, or add custom Agents and groups from the left tree.'))}
+                  </p>
+                  <div class="quick-chips">
+                    <button type="button" class="quick-chip" onClick={() => onCreateAgent ? onCreateAgent() : onSwitchWorkbench('agents')}>
+                      <span class="quick-chip-title">＋ {lang === 'zh' ? '添加自定义 Agent' : 'Add Custom Agent'}</span>
+                      <span class="quick-chip-desc">{lang === 'zh' ? '定制专属人设 Soul、Skills、MCP 工具与持久化记忆' : 'Create a custom assistant with Soul, Skills, MCP & memory'}</span>
+                    </button>
+                    <button type="button" class="quick-chip" onClick={() => onCreateGroup ? onCreateGroup() : onSwitchWorkbench('agents')}>
+                      <span class="quick-chip-title">👥 {lang === 'zh' ? '创建 Agent 群聊' : 'Create Agent Group'}</span>
+                      <span class="quick-chip-desc">{lang === 'zh' ? '拉多位助手与子代理进群，支持 @点名与调度员协同' : 'Combine multiple agents into a collaborative group chat'}</span>
+                    </button>
+                    <button type="button" class="quick-chip" onClick={() => onSwitchWorkbench(selectedAgent?.id === 'ops-assistant' ? 'fleet' : 'workflows')}>
+                      <span class="quick-chip-title">{selectedAgent?.id === 'ops-assistant' ? t(lang, 'quick3Title') : t(lang, 'quick2Title')}</span>
+                      <span class="quick-chip-desc">{selectedAgent?.id === 'ops-assistant' ? t(lang, 'quick3Desc') : t(lang, 'quick2Desc')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {pendingWriterTasks.slice(0, 2).map((tk) => (
                 <WriterDiffCard key={tk.run_id} lang={lang} task={tk} onInspectWriter={onInspectWriter} />

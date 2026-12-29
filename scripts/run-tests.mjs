@@ -232,6 +232,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/review-v014-p46-hardening.test.js',
   'unit/storage-metrics-redesign.test.js',
   'unit/dashboard-ux-polish.test.js',
+  'unit/agent-chat-tree.test.js',
 ]);
 
 /**

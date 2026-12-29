@@ -1,9 +1,15 @@
 export type HashWorkbenchId = 'chat' | 'work' | 'workflows' | 'agents' | 'fleet' | 'settings';
 
+export interface ParsedHashChatTarget {
+  kind: 'agent' | 'group';
+  id: string;
+}
+
 export interface ParsedHashRoute {
   workbench: HashWorkbenchId;
   subTab: string | null;
   threadId: string | null;
+  chatTarget?: ParsedHashChatTarget;
 }
 
 const VALID_WORKBENCHES = new Set<string>(['chat', 'work', 'workflows', 'agents', 'fleet', 'settings']);
@@ -24,10 +30,21 @@ export function parseHashRoute(rawHash: string): ParsedHashRoute | null {
   if (!first || !VALID_WORKBENCHES.has(first)) return null;
   const wb = first as HashWorkbenchId;
   if (wb === 'chat') {
-    const rawTid = parts[1];
-    if (!rawTid) return { workbench: 'chat', subTab: null, threadId: null };
+    const second = parts[1];
+    if (!second) return { workbench: 'chat', subTab: null, threadId: null };
+    if ((second === 'agent' || second === 'group') && parts[2]) {
+      try {
+        const id = decodeURIComponent(parts[2]).trim();
+        if (id) {
+          return { workbench: 'chat', subTab: null, threadId: null, chatTarget: { kind: second, id } };
+        }
+      } catch {
+        return { workbench: 'chat', subTab: null, threadId: null };
+      }
+      return { workbench: 'chat', subTab: null, threadId: null };
+    }
     try {
-      const tid = decodeURIComponent(rawTid).trim();
+      const tid = decodeURIComponent(second).trim();
       return { workbench: 'chat', subTab: null, threadId: tid || null };
     } catch {
       return { workbench: 'chat', subTab: null, threadId: null };
@@ -42,9 +59,14 @@ export function formatHashRoute(route: {
   workbench: HashWorkbenchId;
   subTab?: string | null;
   threadId?: string | null;
+  chatTarget?: ParsedHashChatTarget | null;
 }): string {
   if (route.workbench === 'chat') {
-    return route.threadId ? `#/chat/${encodeURIComponent(route.threadId)}` : '#/chat';
+    if (route.threadId) return `#/chat/${encodeURIComponent(route.threadId)}`;
+    if (route.chatTarget?.id) {
+      return `#/chat/${route.chatTarget.kind}/${encodeURIComponent(route.chatTarget.id)}`;
+    }
+    return '#/chat';
   }
   const valid = route.subTab && VALID_SUBTABS[route.workbench].has(route.subTab) ? route.subTab : null;
   return valid ? `#/${route.workbench}/${valid}` : `#/${route.workbench}`;

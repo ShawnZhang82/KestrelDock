@@ -6,8 +6,18 @@ import { CommandPalette, type CommandPaletteAction } from './components/CommandP
 import { ConversationStage } from './components/ConversationStage';
 import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
-import { ThreadRowItem } from './features/chat/ThreadRowItem';
-import { canConfirmChatThreadDeletion, filterSidebarThreads, type ThreadMenuAction, type ChatThreadDeleteMode } from './lib/chat-thread-menu';
+import { AgentChatTree, type NodeMenuAction } from './features/chat/AgentChatTree';
+import { AgentChatHeader } from './features/chat/AgentChatHeader';
+import { canConfirmChatThreadDeletion, type ThreadMenuAction, type ChatThreadDeleteMode } from './lib/chat-thread-menu';
+import {
+  agentTreeKey,
+  buildChatTree,
+  defaultExpandedTreeKeys,
+  groupTreeKey,
+  parentTreeKeyForSelection,
+  selectionForThread,
+  type ChatTreeSelection,
+} from './lib/chat-tree-model';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat, composerStateForThread } from './lib/domain-normalizers';
 import type { ComposerMode, OmniSubmitPayload } from './features/chat/OmniComposer';
@@ -32,6 +42,12 @@ const SettingsWorkbench = lazy(() =>
 );
 const WorkflowsWorkbench = lazy(() =>
   import('./features/workflows/WorkflowsWorkbench').then((m) => ({ default: m.WorkflowsWorkbench })),
+);
+const CreateGroupModal = lazy(() =>
+  import('./features/chat/CreateGroupModal').then((m) => ({ default: m.CreateGroupModal })),
+);
+const QuickAgentModal = lazy(() =>
+  import('./features/chat/QuickAgentModal').then((m) => ({ default: m.QuickAgentModal })),
 );
 import {
   api,
@@ -67,7 +83,7 @@ import {
 import { detectLang, type Lang, t } from './lib/i18n';
 import { formatHashRoute, parseHashRoute } from './lib/hash-route';
 import { WorkbenchErrorBoundary } from './components/WorkbenchErrorBoundary';
-import { GlobalFeedbackHost, showToast } from './components/GlobalFeedbackHost';
+import { confirmAction, GlobalFeedbackHost, showToast } from './components/GlobalFeedbackHost';
 
 type ThemeMode = 'system' | 'light' | 'dark';
 type WorkbenchId = 'chat' | 'work' | 'workflows' | 'agents' | 'fleet' | 'settings';
@@ -94,6 +110,25 @@ export function App() {
       : {},
   );
   const pendingHashThreadRef = useRef<string | null>(initialHash?.workbench === 'chat' ? initialHash.threadId : null);
+  const pendingHashChatTargetRef = useRef<{ kind: 'agent' | 'group'; id: string } | null>(
+    initialHash?.workbench === 'chat' && !initialHash.threadId && initialHash.chatTarget
+      ? initialHash.chatTarget
+      : null,
+  );
+  const [expandedTreeKeys, setExpandedTreeKeys] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('kestreldock_chat_tree_expanded');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+      }
+    } catch { /* ignore */ }
+    return new Set([agentTreeKey('general-assistant')]);
+  });
+  const treeExpandedInitRef = useRef(false);
+  const [quickAgentModal, setQuickAgentModal] = useState<{ mode: 'create' | 'edit' | 'memory'; agentId?: string } | null>(null);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [openGroupMembersNonce, setOpenGroupMembersNonce] = useState(0);
   const [sseDisconnectedBanner, setSseDisconnectedBanner] = useState(false);
   const wasSseConnectedRef = useRef(false);
   const navigateTo = useCallback((wb: WorkbenchId, subTab?: string | null) => {
@@ -174,7 +209,9 @@ export function App() {
   const groupChat = useGroupChatController({
     enabled: isGroupChatView && Boolean(groupChatTeamId),
     threadId: activeThreadId,
+    teamId: groupChatTeamId,
     fallbackMembers: groupFallbackMembers,
+    fallbackPolicy: groupChatTeamObj?.defaultGroupPolicy ?? 'smart_host',
     onLoadMessages: async (tid) => {
       const res = await api.getChatMessages(tid, { limit: 200 });
       if (activeThreadIdRef.current === tid && res.messages) {
@@ -185,6 +222,9 @@ export function App() {
     onTurnSettled: async () => {
       await refreshThreadLists();
       void refreshAll();
+    },
+    onTeamUpdated: async () => {
+      await refreshAll();
     },
   });
   const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
@@ -243,7 +283,7 @@ export function App() {
         api.getWorkflowRuns(),
         api.getPendingWorkflowApprovals(),
         api.getOpenIncidents(),
-        api.getChatThreads(),
+        api.getChatThreads('active', { limit: 500 }),
       ]);
       const nextStatus = st.status === 'fulfilled' ? normalizeStatusSnapshot(st.value) : null;
       if (nextStatus) setStatus(nextStatus);
@@ -254,6 +294,10 @@ export function App() {
         const list = ag.value.agents ?? [];
         setAgents(list);
         setSelectedAgentId((current) => pickDefaultChatAgentId(current, list));
+        if (!treeExpandedInitRef.current) {
+          treeExpandedInitRef.current = true;
+          setExpandedTreeKeys((prev) => (prev.size > 0 ? prev : defaultExpandedTreeKeys(list)));
+        }
       }
       if (tm.status === 'fulfilled') setTeams(normalizeTeamSummaries(tm.value.teams));
       if (rg.status === 'fulfilled') setRoleGroups(rg.value.groups ?? []);
@@ -347,18 +391,26 @@ export function App() {
     };
   }, [auth?.authenticated, refreshAll]);
 
-  // Sync workbench / subTab / activeThreadId with URL Hash so refresh & browser Back/Forward preserve location
+  // Sync workbench / subTab / activeThreadId / chatTarget with URL Hash so refresh & browser Back/Forward preserve location
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const chatTarget = workbench === 'chat' && !activeThreadId
+      ? (composerMode === 'team' && groupChatTeamId
+        ? { kind: 'group' as const, id: groupChatTeamId }
+        : selectedAgentId
+          ? { kind: 'agent' as const, id: selectedAgentId }
+          : null)
+      : null;
     const desired = formatHashRoute({
       workbench,
       subTab: workbench === 'chat' ? null : (subTabs[workbench] ?? null),
       threadId: workbench === 'chat' ? activeThreadId : null,
+      chatTarget,
     });
     if (window.location.hash !== desired) {
       window.history.replaceState(null, '', desired);
     }
-  }, [workbench, subTabs, activeThreadId]);
+  }, [workbench, subTabs, activeThreadId, composerMode, groupChatTeamId, selectedAgentId]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -370,19 +422,30 @@ export function App() {
         setSubTabs((prev) => ({ ...prev, [parsed.workbench]: parsed.subTab! }));
       } else if (parsed.workbench === 'chat' && parsed.threadId && parsed.threadId !== activeThreadIdRef.current) {
         void selectThread(parsed.threadId);
+      } else if (parsed.workbench === 'chat' && parsed.chatTarget) {
+        if (parsed.chatTarget.kind === 'agent') openNewAgentThread(parsed.chatTarget.id);
+        else openNewGroupThread(parsed.chatTarget.id);
       }
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, [threads, archivedThreads]);
 
-  // Restore initial #/chat/<threadId> once authenticated
+  // Restore initial #/chat/<threadId> or #/chat/agent|group/<id> once authenticated
   useEffect(() => {
     if (!auth?.authenticated) return;
     const tid = pendingHashThreadRef.current;
-    if (!tid) return;
-    pendingHashThreadRef.current = null;
-    void selectThread(tid);
+    if (tid) {
+      pendingHashThreadRef.current = null;
+      void selectThread(tid);
+      return;
+    }
+    const ct = pendingHashChatTargetRef.current;
+    if (ct) {
+      pendingHashChatTargetRef.current = null;
+      if (ct.kind === 'agent') openNewAgentThread(ct.id);
+      else openNewGroupThread(ct.id);
+    }
   }, [auth?.authenticated]);
 
   const openWorkflowRunId = drawer?.kind === 'workflow_run' ? drawer.run.runId : null;
@@ -486,11 +549,12 @@ export function App() {
 
   async function loadMoreThreads() {
     const list = showArchivedThreads ? archivedThreads : threads;
-    if (loadingMoreThreads || list.length === 0 || list.length % 200 !== 0) return;
+    const pageSize = showArchivedThreads ? 200 : 500;
+    if (loadingMoreThreads || list.length === 0 || list.length % pageSize !== 0) return;
     setLoadingMoreThreads(true);
     try {
       const res = await api.getChatThreads(showArchivedThreads ? 'archived' : 'active', {
-        limit: 200,
+        limit: pageSize,
         offset: list.length,
       });
       const incoming = res.threads ?? [];
@@ -514,12 +578,181 @@ export function App() {
 
   const chatAgents = useMemo(() => agents.filter(isDailyChatAgent), [agents]);
 
-  const filteredThreads = useMemo(() => {
-    return filterSidebarThreads(showArchivedThreads ? archivedThreads : threads, {
+  const chatSelection = useMemo<ChatTreeSelection>(() => {
+    if (composerMode === 'team' || activeChatThreadSummary?.targetKind === 'team') {
+      return { kind: 'group', groupId: groupChatTeamId, threadId: activeThreadId };
+    }
+    if (composerMode === 'arena' || activeChatThreadSummary?.targetKind === 'arena') {
+      return { kind: 'arena', teamIds: arenaTeamIds, threadId: activeThreadId };
+    }
+    return {
+      kind: 'agent',
+      agentId: (activeChatThreadSummary?.targetKind === 'agent' ? activeChatThreadSummary.targetId : '') || selectedAgentId,
+      threadId: activeThreadId,
+    };
+  }, [composerMode, activeChatThreadSummary, groupChatTeamId, activeThreadId, arenaTeamIds, selectedAgentId]);
+
+  const chatTree = useMemo(
+    () => buildChatTree({
+      agents,
+      teams,
+      threads: showArchivedThreads ? archivedThreads : threads,
       showArchived: showArchivedThreads,
       query: threadQuery,
+    }),
+    [agents, teams, threads, archivedThreads, showArchivedThreads, threadQuery],
+  );
+
+  const persistExpandedKeys = useCallback((next: Set<string>) => {
+    try {
+      localStorage.setItem('kestreldock_chat_tree_expanded', JSON.stringify(Array.from(next)));
+    } catch { /* ignore */ }
+  }, []);
+
+  const toggleTreeExpand = useCallback((key: string) => {
+    setExpandedTreeKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      persistExpandedKeys(next);
+      return next;
     });
-  }, [threads, archivedThreads, threadQuery, showArchivedThreads]);
+  }, [persistExpandedKeys]);
+
+  const ensureTreeExpanded = useCallback((key: string | null) => {
+    if (!key) return;
+    setExpandedTreeKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      persistExpandedKeys(next);
+      return next;
+    });
+  }, [persistExpandedKeys]);
+
+  function openNewAgentThread(agentId: string) {
+    setWorkbench('chat');
+    setComposerMode('agent');
+    setSelectedAgentId(agentId);
+    setActiveThreadId(null);
+    activeThreadIdRef.current = null;
+    setMessages([]);
+    setHasEarlierMessages(false);
+    setNextBeforeId(null);
+    setSendError(null);
+    ensureTreeExpanded(agentTreeKey(agentId));
+  }
+
+  function openAgentNode(agentId: string) {
+    setWorkbench('chat');
+    ensureTreeExpanded(agentTreeKey(agentId));
+    if (composerMode === 'agent' && selectedAgentId === agentId && activeThreadId) {
+      return;
+    }
+    openNewAgentThread(agentId);
+  }
+
+  function openNewGroupThread(groupId: string) {
+    setWorkbench('chat');
+    setComposerMode('team');
+    setSelectedTeamId(groupId);
+    setActiveThreadId(null);
+    activeThreadIdRef.current = null;
+    setMessages([]);
+    setHasEarlierMessages(false);
+    setNextBeforeId(null);
+    setSendError(null);
+    ensureTreeExpanded(groupTreeKey(groupId));
+  }
+
+  function openGroupNode(groupId: string) {
+    setWorkbench('chat');
+    ensureTreeExpanded(groupTreeKey(groupId));
+    const groupThreads = threads.filter((t) => !t.archived && t.targetKind === 'team' && t.targetId === groupId);
+    if (groupThreads.length === 1) {
+      void selectThread(groupThreads[0]!.threadId);
+      return;
+    }
+    if (composerMode === 'team' && groupChatTeamId === groupId && activeThreadId) {
+      return;
+    }
+    openNewGroupThread(groupId);
+  }
+
+  async function handleAgentNodeMenuAction(agentId: string, action: NodeMenuAction) {
+    if (action === 'new_thread') {
+      openNewAgentThread(agentId);
+      return;
+    }
+    if (action === 'edit') {
+      setQuickAgentModal({ mode: 'edit', agentId });
+      return;
+    }
+    if (action === 'memory') {
+      setQuickAgentModal({ mode: 'memory', agentId });
+      return;
+    }
+    if (action === 'delete') {
+      const ag = agents.find((a) => a.id === agentId);
+      const label = ag?.name || ag?.description || agentId;
+      const ok = await confirmAction({
+        title: lang === 'zh' ? '删除自定义 Agent' : 'Delete Custom Agent',
+        message: lang === 'zh'
+          ? `确定删除自定义 Agent「${label}」？该 Agent 的历史聊天记录将保留在「竞技场与历史记录」中。`
+          : `Delete custom agent "${label}"? Historical chats will remain accessible under legacy history.`,
+        danger: true,
+        confirmLabel: lang === 'zh' ? '删除' : 'Delete',
+      });
+      if (!ok) return;
+      try {
+        await api.deleteAgent(agentId);
+        showToast('ok', lang === 'zh' ? `已删除 Agent：${label}` : `Deleted agent: ${label}`);
+        if (selectedAgentId === agentId) {
+          const fallback = pickDefaultChatAgentId('', agents.filter((a) => a.id !== agentId));
+          if (fallback) openNewAgentThread(fallback);
+        }
+        await refreshAll();
+      } catch (err) {
+        showToast('err', err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+
+  async function handleGroupNodeMenuAction(groupId: string, action: NodeMenuAction) {
+    if (action === 'new_thread') {
+      openNewGroupThread(groupId);
+      return;
+    }
+    if (action === 'edit') {
+      openGroupNode(groupId);
+      setOpenGroupMembersNonce((n) => n + 1);
+      return;
+    }
+    if (action === 'delete') {
+      const tm = teams.find((x) => x.id === groupId);
+      const label = tm?.name || groupId;
+      const ok = await confirmAction({
+        title: lang === 'zh' ? '删除 Agent 群聊' : 'Delete Agent Group',
+        message: lang === 'zh'
+          ? `确定删除群聊「${label}」？群内历史聊天记录仍会保留在底部历史记录中。`
+          : `Delete group "${label}"? Past conversation logs will remain in legacy history.`,
+        danger: true,
+        confirmLabel: lang === 'zh' ? '删除群聊' : 'Delete group',
+      });
+      if (!ok) return;
+      try {
+        await api.deleteTeam(groupId);
+        showToast('ok', lang === 'zh' ? `已删除群聊：${label}` : `Deleted group: ${label}`);
+        if (composerMode === 'team' && groupChatTeamId === groupId) {
+          const fallback = pickDefaultChatAgentId('', agents);
+          if (fallback) openNewAgentThread(fallback);
+        }
+        await refreshAll();
+      } catch (err) {
+        showToast('err', err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
 
   useEffect(() => {
     void api.getChatThreads('archived')
@@ -629,6 +862,9 @@ export function App() {
     setArenaTeamIds(composerTarget.arenaTeamIds);
     const targetAgent = resolveThreadTargetAgent(foundThread);
     if (composerTarget.mode === 'agent' && targetAgent && chatAgents.some((agent) => agent.id === targetAgent)) setSelectedAgentId(targetAgent);
+    if (foundThread) {
+      ensureTreeExpanded(parentTreeKeyForSelection(selectionForThread(foundThread)));
+    }
     setSendError(null);
     try {
       const res = await api.getChatMessages(threadId, { limit: 200 });
@@ -643,7 +879,7 @@ export function App() {
   }
 
   async function refreshThreadLists() {
-    const [act, arch] = await Promise.all([api.getChatThreads(), api.getChatThreads('archived')]);
+    const [act, arch] = await Promise.all([api.getChatThreads('active', { limit: 500 }), api.getChatThreads('archived')]);
     setThreads(act.threads ?? []);
     setArchivedThreads(arch.threads ?? []);
   }
@@ -1030,15 +1266,24 @@ export function App() {
     const base: CommandPaletteAction[] = [
       {
         id: 'act-new-chat',
-        label: t(lang, 'newChat'),
+        label: lang === 'zh' ? '在当前 Agent/群聊下新建会话' : 'New chat under current Agent/Group',
         group: 'Action',
         onSelect: () => {
-          setWorkbench('chat');
-          setActiveThreadId(null);
-          setMessages([]);
-          setHasEarlierMessages(false);
-          setNextBeforeId(null);
+          if (composerMode === 'team' && groupChatTeamId) openNewGroupThread(groupChatTeamId);
+          else openNewAgentThread(selectedAgentId || 'general-assistant');
         },
+      },
+      {
+        id: 'act-create-agent',
+        label: lang === 'zh' ? '添加自定义 Agent 助手' : 'Add Custom Agent',
+        group: 'Action',
+        onSelect: () => setQuickAgentModal({ mode: 'create' }),
+      },
+      {
+        id: 'act-create-group',
+        label: lang === 'zh' ? '创建 Agent 群聊' : 'Create Agent Group',
+        group: 'Action',
+        onSelect: () => setCreateGroupOpen(true),
       },
       {
         id: 'act-inbox',
@@ -1083,20 +1328,26 @@ export function App() {
         onSelect: () => setWorkbench('workflows'),
       });
     }
-    for (const ag of agents.slice(0, 6)) {
+    for (const ag of chatAgents.slice(0, 8)) {
       base.push({
         id: `ag-${ag.id}`,
         label: ag.name || ag.id,
         sub: `Agent · ${ag.role ?? ''}`,
         group: 'Agent',
-        onSelect: () => {
-          setSelectedAgentId(ag.id);
-          setWorkbench('chat');
-        },
+        onSelect: () => openAgentNode(ag.id),
+      });
+    }
+    for (const tm of teams.slice(0, 8)) {
+      base.push({
+        id: `grp-${tm.id}`,
+        label: tm.name || tm.id,
+        sub: `${lang === 'zh' ? '群聊' : 'Group'} · ${tm.members?.length ?? 0}`,
+        group: lang === 'zh' ? '群聊' : 'Group',
+        onSelect: () => openGroupNode(tm.id),
       });
     }
     return base;
-  }, [agents, inboxCount, lang, openInboxDrawer, theme, workflows]);
+  }, [chatAgents, teams, inboxCount, lang, openInboxDrawer, theme, workflows, composerMode, groupChatTeamId, selectedAgentId]);
 
   if (auth && !auth.authenticated) {
     return (
@@ -1132,23 +1383,10 @@ export function App() {
           </button>
         </div>
 
-        <div class="rail-primary-actions">
-          <button
-            type="button"
-            class="new-chat-btn"
-            onClick={() => {
-              setWorkbench('chat');
-              setActiveThreadId(null);
-              setMessages([]);
-            }}
-          >
-            <span>＋</span>
-            <span class="rail-label">{t(lang, 'newChat')}</span>
-          </button>
-        </div>
-
-        <div class="thread-header-row">
-          <div class="rail-section-title">{showArchivedThreads ? (lang === 'zh' ? '已归档会话' : 'Archived') : t(lang, 'conversations')}</div>
+        <div class="thread-header-row" style={{ marginTop: '2px' }}>
+          <div class="rail-section-title" style={{ paddingTop: '2px' }}>
+            {showArchivedThreads ? (lang === 'zh' ? '已归档会话' : 'Archived') : (lang === 'zh' ? '对话目录' : 'Channels')}
+          </div>
           {!railCollapsed && (
             <button
               type="button"
@@ -1160,7 +1398,7 @@ export function App() {
               }}
             >
               {showArchivedThreads
-                ? (lang === 'zh' ? '← 返回会话' : '← Back to chats')
+                ? (lang === 'zh' ? '← 返回目录' : '← Back')
                 : `${lang === 'zh' ? '已归档' : 'Archived'}${archivedThreads.length > 0 ? ` (${archivedThreads.length})` : ''}`}
             </button>
           )}
@@ -1171,34 +1409,33 @@ export function App() {
             type="search"
             value={threadQuery}
             onInput={(e) => setThreadQuery((e.currentTarget as HTMLInputElement).value)}
-            placeholder={t(lang, 'filterThreads')}
+            placeholder={lang === 'zh' ? '搜索 Agent、群聊或会话…' : 'Filter agents, groups, chats…'}
           />
         )}
         <div class="rail-threads">
-          {filteredThreads.length === 0 ? (
-            <div style={{ padding: '6px 9px', fontSize: '12px', color: 'var(--text-muted)' }}>
-              {showArchivedThreads ? (lang === 'zh' ? '暂无已归档会话' : 'No archived conversations') : t(lang, 'noThreads')}
-            </div>
-          ) : (
-            filteredThreads.map((th) => {
-              const projLabel = th.projectId
-                ? (projects.find((p) => p.id === th.projectId)?.title ?? th.projectId)
-                : null;
-              return (
-                <ThreadRowItem
-                  key={th.threadId}
-                  thread={th}
-                  active={workbench === 'chat' && activeThreadId === th.threadId}
-                  zh={lang === 'zh'}
-                  projectLabel={projLabel}
-                  onSelect={() => void selectThread(th.threadId)}
-                  onAction={(action, title) => void handleThreadMenuAction(th, action, title)}
-                />
-              );
-            })
-          )}
+          <AgentChatTree
+            zh={lang === 'zh'}
+            tree={chatTree}
+            selection={chatSelection}
+            isChatWorkbench={workbench === 'chat'}
+            showArchived={showArchivedThreads}
+            expandedKeys={expandedTreeKeys}
+            projects={projects}
+            activeGroupRunningId={groupChat.isRunning ? groupChatTeamId : null}
+            onToggleExpand={toggleTreeExpand}
+            onSelectAgent={openAgentNode}
+            onNewAgentThread={openNewAgentThread}
+            onSelectGroup={openGroupNode}
+            onNewGroupThread={openNewGroupThread}
+            onSelectThread={(tid) => void selectThread(tid)}
+            onThreadAction={(th, action, title) => void handleThreadMenuAction(th, action, title)}
+            onCreateAgent={() => setQuickAgentModal({ mode: 'create' })}
+            onCreateGroup={() => setCreateGroupOpen(true)}
+            onAgentMenuAction={(aid, act) => void handleAgentNodeMenuAction(aid, act)}
+            onGroupMenuAction={(gid, act) => void handleGroupNodeMenuAction(gid, act)}
+          />
           {!threadQuery.trim() && (showArchivedThreads ? archivedThreads.length : threads.length) > 0
-            && (showArchivedThreads ? archivedThreads.length : threads.length) % 200 === 0 && (
+            && (showArchivedThreads ? archivedThreads.length : threads.length) % (showArchivedThreads ? 200 : 500) === 0 && (
             <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0 6px' }}>
               <button type="button" class="pill-btn" disabled={loadingMoreThreads} onClick={() => void loadMoreThreads()}>
                 {loadingMoreThreads
@@ -1377,19 +1614,42 @@ export function App() {
               arenaTeamIds={arenaTeamIds}
               onArenaTeamIdsChange={setArenaTeamIds}
               groupMembers={groupChat.group.members.map((m) => ({ memberKey: m.memberKey, label: m.label }))}
+              onCreateAgent={() => setQuickAgentModal({ mode: 'create' })}
+              onCreateGroup={() => setCreateGroupOpen(true)}
               topSlot={isGroupChatView && groupChatTeamId ? (
                 <GroupChatBar
                   zh={lang === 'zh'}
                   teamName={groupChatTeamObj?.name || groupChatTeamId}
+                  activeThreadTitle={activeChatThreadSummary?.title ?? null}
                   group={groupChat.group}
                   isRunning={groupChat.isRunning}
                   roleGroups={roleGroups}
                   agents={agents}
+                  openMembersNonce={openGroupMembersNonce}
+                  onNewTopic={() => openNewGroupThread(groupChatTeamId)}
                   onApplyConfig={groupChat.applyConfig}
                   onCancelTurn={groupChat.cancelActiveTurn}
-                  onNotify={(tone, text) => { if (tone === 'err') setSendError(text); }}
+                  onNotify={(tone, text) => { if (tone === 'err') setSendError(text); else showToast(tone, text); }}
                 />
-              ) : undefined}
+              ) : composerMode !== 'arena' ? (() => {
+                const targetAgentId = (activeChatThreadSummary?.targetKind === 'agent' ? activeChatThreadSummary.targetId : '') || selectedAgentId;
+                const activeAgentObj = chatAgents.find((a) => a.id === targetAgentId) ?? null;
+                const activeProjLabel = activeChatThreadSummary?.projectId
+                  ? (projects.find((p) => p.id === activeChatThreadSummary.projectId)?.title ?? activeChatThreadSummary.projectId)
+                  : null;
+                return (
+                  <AgentChatHeader
+                    zh={lang === 'zh'}
+                    agent={activeAgentObj}
+                    fallbackAgentId={targetAgentId}
+                    activeThread={activeChatThreadSummary ?? null}
+                    projectLabel={activeProjLabel}
+                    onNewThread={() => openNewAgentThread(activeAgentObj?.id || selectedAgentId || 'general-assistant')}
+                    onEditAgent={activeAgentObj ? () => setQuickAgentModal({ mode: 'edit', agentId: activeAgentObj.id }) : undefined}
+                    onOpenMemory={activeAgentObj ? () => setQuickAgentModal({ mode: 'memory', agentId: activeAgentObj.id }) : undefined}
+                  />
+                );
+              })() : undefined}
               activeThreadId={activeThreadId}
               subagentProposals={subagentProposals}
               subagentBusyId={subagentBusyId}
@@ -1443,17 +1703,11 @@ export function App() {
                 setActiveThreadId(reset.activeThreadId);
                 setMessages(reset.messages);
                 setSelectedAgentId(agentId);
+                ensureTreeExpanded(agentTreeKey(agentId));
                 setWorkbench('chat');
               }}
               onChatWithTeam={(teamId) => {
-                setComposerMode('team');
-                setSelectedTeamId(teamId);
-                setActiveThreadId(null);
-                activeThreadIdRef.current = null;
-                setMessages([]);
-                setHasEarlierMessages(false);
-                setSendError(null);
-                setWorkbench('chat');
+                openGroupNode(teamId);
               }}
               onStartArena={(teamIds) => {
                 setComposerMode('arena');
@@ -1716,6 +1970,43 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {quickAgentModal && (
+        <Suspense fallback={null}>
+          <QuickAgentModal
+            zh={lang === 'zh'}
+            mode={quickAgentModal.mode}
+            agentId={quickAgentModal.agentId}
+            agents={agents}
+            roleGroups={roleGroups}
+            skills={skills}
+            mcpServers={mcpServers}
+            workflows={workflows}
+            onClose={() => setQuickAgentModal(null)}
+            onCatalogsChanged={() => void refreshAll()}
+            onSaved={async (savedId, isNew) => {
+              await refreshAll();
+              showToast('ok', lang === 'zh' ? (isNew ? `已创建自定义 Agent：${savedId}` : `已保存 Agent 配置：${savedId}`) : (isNew ? `Created agent: ${savedId}` : `Saved agent: ${savedId}`));
+              if (isNew) openNewAgentThread(savedId);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {createGroupOpen && (
+        <Suspense fallback={null}>
+          <CreateGroupModal
+            zh={lang === 'zh'}
+            agents={agents}
+            onClose={() => setCreateGroupOpen(false)}
+            onCreated={async (createdGroupId) => {
+              await refreshAll();
+              showToast('ok', lang === 'zh' ? '已创建 Agent 群聊' : 'Agent group created');
+              if (createdGroupId) openNewGroupThread(createdGroupId);
+            }}
+          />
+        </Suspense>
       )}
 
       <CommandPalette

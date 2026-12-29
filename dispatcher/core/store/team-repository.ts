@@ -30,6 +30,7 @@ export interface AgentTeamRecord {
   leadRoleId: string | null;
   members: AgentTeamMember[];
   sharedInstructions: string | null;
+  defaultGroupPolicy: GroupResponsePolicy;
   tenantId: string | null;
   createdAt: string;
   updatedAt: string;
@@ -175,6 +176,10 @@ function normalizeCoordinationMode(val: unknown): TeamCoordinationMode {
   return 'collaborative';
 }
 
+function normalizeGroupPolicy(val: unknown): GroupResponsePolicy {
+  return val === 'all_discuss' || val === 'coordinator_only' ? val : 'smart_host';
+}
+
 function normalizeMembers(raw: unknown): AgentTeamMember[] {
   if (!Array.isArray(raw)) return [];
   const out: AgentTeamMember[] = [];
@@ -253,6 +258,7 @@ export class TeamRepository {
         typeof row['shared_instructions'] === 'string' && row['shared_instructions']
           ? row['shared_instructions']
           : null,
+      defaultGroupPolicy: normalizeGroupPolicy(row['default_group_policy']),
       tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
       createdAt: String(row['created_at']),
       updatedAt: String(row['updated_at']),
@@ -334,6 +340,7 @@ export class TeamRepository {
     leadRoleId?: string | null;
     members: AgentTeamMember[];
     sharedInstructions?: string | null;
+    defaultGroupPolicy?: GroupResponsePolicy;
     tenantId?: string | null;
   }): AgentTeamRecord {
     const name = redactSensitiveText(String(input.name ?? '').trim()).slice(0, 120);
@@ -351,8 +358,8 @@ export class TeamRepository {
       .prepare(
         `INSERT INTO agent_teams (
           team_id, name, description, coordination_mode, lead_agent_id, lead_role_id,
-          members_json, shared_instructions, tenant_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          members_json, shared_instructions, default_group_policy, tenant_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         teamId,
@@ -365,6 +372,7 @@ export class TeamRepository {
         input.sharedInstructions
           ? redactSensitiveText(input.sharedInstructions.trim()).slice(0, 4000)
           : null,
+        normalizeGroupPolicy(input.defaultGroupPolicy),
         input.tenantId?.trim() || null,
         now,
         now,
@@ -409,6 +417,7 @@ export class TeamRepository {
       leadRoleId?: string | null;
       members?: AgentTeamMember[];
       sharedInstructions?: string | null;
+      defaultGroupPolicy?: GroupResponsePolicy;
     },
     tenantId?: string,
   ): AgentTeamRecord | null {
@@ -453,6 +462,10 @@ export class TeamRepository {
           ? redactSensitiveText(patch.sharedInstructions.trim()).slice(0, 4000)
           : null,
       );
+    }
+    if (patch.defaultGroupPolicy !== undefined) {
+      sets.push('default_group_policy = ?');
+      params.push(normalizeGroupPolicy(patch.defaultGroupPolicy));
     }
     if (sets.length === 0) return existing;
     sets.push('updated_at = ?');
@@ -1083,15 +1096,30 @@ export class TeamRepository {
   public listChatThreads(
     tenantId?: string,
     limit = 50,
-    options: { includeArchived?: boolean; archivedOnly?: boolean; offset?: number } = {},
+    options: {
+      includeArchived?: boolean;
+      archivedOnly?: boolean;
+      offset?: number;
+      targetKind?: ChatTargetKind;
+      targetId?: string;
+    } = {},
   ): AgentChatThreadSummary[] {
-    const safeLimit = normalizeLimit(limit, 50, 200);
+    const safeLimit = normalizeLimit(limit, 50, 500);
     const safeOffset = normalizeOffset(options.offset ?? 0, 0);
     const innerWhere = tenantId !== undefined ? 'WHERE tenant_id = ?' : '';
     const innerParams: Array<string | number> = tenantId !== undefined ? [tenantId] : [];
     const outerClauses: string[] = [];
+    const outerParams: Array<string | number> = [];
     if (options.archivedOnly) outerClauses.push('COALESCE(m.archived, 0) = 1');
     else if (!options.includeArchived) outerClauses.push('COALESCE(m.archived, 0) = 0');
+    if (options.targetKind) {
+      outerClauses.push("COALESCE(fm.target_kind, lm.target_kind, 'agent') = ?");
+      outerParams.push(options.targetKind);
+    }
+    if (options.targetId && options.targetId.trim()) {
+      outerClauses.push("COALESCE(fm.target_id, lm.target_id, '') = ?");
+      outerParams.push(options.targetId.trim());
+    }
     const outerWhere = outerClauses.length > 0 ? `WHERE ${outerClauses.join(' AND ')}` : '';
     const rows = this.db
       .prepare(
@@ -1117,7 +1145,7 @@ export class TeamRepository {
          ORDER BY t.last_id DESC
          LIMIT ? OFFSET ?`,
       )
-      .all(...innerParams, safeLimit, safeOffset) as Array<Record<string, unknown>>;
+      .all(...innerParams, ...outerParams, safeLimit, safeOffset) as Array<Record<string, unknown>>;
 
     return rows.map((r) =>
       this.mapThreadRow(r, {

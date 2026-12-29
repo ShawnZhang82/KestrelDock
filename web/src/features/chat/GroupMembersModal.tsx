@@ -10,13 +10,14 @@ interface GroupMembersModalProps {
   roleGroups: RoleGroupSummary[];
   agents: AgentSummary[];
   onClose: () => void;
-  onSave: (members: GroupMemberView[], policy: GroupResponsePolicyValue) => Promise<void>;
+  onSave: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean }) => Promise<void>;
   onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
 }
 
 export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroups, agents, onClose, onSave, onNotify }: GroupMembersModalProps) {
   const [members, setMembers] = useState<GroupMemberView[]>(() => initialMembers.map((m, i) => ({ ...m, sortOrder: i })));
   const [policy, setPolicy] = useState<GroupResponsePolicyValue>(initialPolicy);
+  const [syncToTeam, setSyncToTeam] = useState(true);
   const availableAgents = useMemo(() => agents.filter((a) => a.effective_enabled !== false), [agents]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => availableAgents[0]?.id ?? '');
   const [workers, setWorkers] = useState<WorkerSummary[]>([]);
@@ -86,7 +87,7 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
     setBusy(true);
     setError(null);
     try {
-      await onSave(members.map((m, i) => ({ ...m, sortOrder: i })), policy);
+      await onSave(members.map((m, i) => ({ ...m, sortOrder: i })), policy, { syncToTeam });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -135,10 +136,14 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
       size="lg"
       testId="group-members-modal"
       title={zh ? '群成员与调度设置' : 'Group Members & Coordinator'}
-      subtitle={zh ? `当前 ${members.length}/8 位成员 · 修改只作用于当前群会话，不影响全局团队模板` : `${members.length}/8 members (session scoped)`}
+      subtitle={zh ? `当前 ${members.length}/8 位成员 · 可同步为本群默认配置或仅对当前话题生效` : `${members.length}/8 members`}
       onClose={() => { if (!busy) onClose(); }}
       footer={(
         <>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', marginRight: 'auto', cursor: 'pointer', color: 'var(--text-secondary)' }}>
+            <input type="checkbox" checked={syncToTeam} onChange={(e) => setSyncToTeam((e.currentTarget as HTMLInputElement).checked)} />
+            <span>{zh ? '同步更新本群默认成员与策略' : 'Save as group defaults'}</span>
+          </label>
           <button type="button" class="pill-btn" disabled={busy} onClick={onClose}>{zh ? '取消' : 'Cancel'}</button>
           <button type="button" class="pill-btn primary" data-save-group-members disabled={busy} onClick={() => void save()}>
             {busy ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存群成员' : 'Save Members')}

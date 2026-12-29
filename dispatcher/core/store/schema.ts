@@ -507,6 +507,7 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         lead_role_id TEXT NULL,
         members_json TEXT NOT NULL DEFAULT '[]',
         shared_instructions TEXT NULL,
+        default_group_policy TEXT NOT NULL DEFAULT 'smart_host',
         tenant_id TEXT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -857,6 +858,10 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_session_approval_grants_expiry
         ON session_approval_grants(expires_at);
     `);
+    const teamColsForPolicy = db.prepare('PRAGMA table_info(agent_teams)').all() as unknown as Array<{ name: string }>;
+    if (teamColsForPolicy.length > 0 && !teamColsForPolicy.some((c) => c.name === 'default_group_policy')) {
+      db.exec("ALTER TABLE agent_teams ADD COLUMN default_group_policy TEXT NOT NULL DEFAULT 'smart_host'");
+    }
     const threadMetaColsForGroup = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
     if (threadMetaColsForGroup.length > 0 && !threadMetaColsForGroup.some((c) => c.name === 'group_policy')) {
       db.exec("ALTER TABLE agent_chat_thread_meta ADD COLUMN group_policy TEXT NOT NULL DEFAULT 'smart_host'");

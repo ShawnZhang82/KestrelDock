@@ -54,6 +54,11 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
           ? modeRaw
           : 'collaborative';
       const members = Array.isArray(body['members']) ? (body['members'] as AgentTeamMember[]) : [];
+      const rawGroupPolicy = strField(body, 'default_group_policy', 'defaultGroupPolicy');
+      const defaultGroupPolicy =
+        rawGroupPolicy === 'all_discuss' || rawGroupPolicy === 'coordinator_only' || rawGroupPolicy === 'smart_host'
+          ? rawGroupPolicy
+          : undefined;
       const team = dispatcher.agentTeams.createTeam(
         {
           teamId: strField(body, 'team_id', 'teamId'),
@@ -64,6 +69,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
           leadRoleId: optStrOrNull(body, 'lead_role_id', 'leadRoleId'),
           members,
           sharedInstructions: optStrOrNull(body, 'shared_instructions', 'sharedInstructions'),
+          ...(defaultGroupPolicy ? { defaultGroupPolicy } : {}),
         },
         tenantId,
       );
@@ -141,6 +147,12 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
             ...('shared_instructions' in body || 'sharedInstructions' in body
               ? { sharedInstructions: optStrOrNull(body, 'shared_instructions', 'sharedInstructions') }
               : {}),
+            ...(() => {
+              const rawGp = strField(body, 'default_group_policy', 'defaultGroupPolicy');
+              return rawGp === 'smart_host' || rawGp === 'all_discuss' || rawGp === 'coordinator_only'
+                ? { defaultGroupPolicy: rawGp }
+                : {};
+            })(),
           },
           tenantId,
         );
@@ -368,9 +380,11 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
           sendJson(res, 400, { error: { code: 'invalid_group_policy', message: 'policy must be smart_host, all_discuss or coordinator_only' } });
           return true;
         }
+        const syncToTeam = body['sync_to_team'] === true || body['syncToTeam'] === true;
         const group = dispatcher.agentTeams.saveGroupConfig(threadId, {
           ...(members ? { members } : {}),
           ...(policy ? { policy } : {}),
+          ...(syncToTeam ? { syncToTeam: true } : {}),
         }, tenantId);
         sendJson(res, 200, { group });
       } catch (err) {
@@ -416,11 +430,19 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     const baseOpts = archParam === 'only'
       ? { archivedOnly: true }
       : (archParam === 'all' || archParam === '1' || archParam === 'true' ? { includeArchived: true } : {});
+    const rawTargetKind = url.searchParams.get('target_kind');
+    const targetKind: ChatTargetKind | undefined =
+      rawTargetKind === 'agent' || rawTargetKind === 'team' || rawTargetKind === 'arena'
+        ? rawTargetKind
+        : undefined;
+    const targetId = url.searchParams.get('target_id')?.trim() || undefined;
     const opts = {
       ...baseOpts,
       offset: normalizeOffset(url.searchParams.get('offset') ?? 0),
+      ...(targetKind ? { targetKind } : {}),
+      ...(targetId ? { targetId } : {}),
     };
-    const threads = dispatcher.agentTeams.listChatThreads(tenantId, normalizeLimit(url.searchParams.get('limit') ?? 50, 50, 200), opts);
+    const threads = dispatcher.agentTeams.listChatThreads(tenantId, normalizeLimit(url.searchParams.get('limit') ?? 50, 50, 500), opts);
     sendJson(res, 200, { threads });
     return true;
   }

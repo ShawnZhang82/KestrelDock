@@ -59,11 +59,19 @@ export function normalizeTeamSummaries(input: unknown): TeamSummary[] {
         ...(m['personaHint'] !== undefined || m['persona_hint'] !== undefined
           ? { personaHint: ((m['personaHint'] ?? m['persona_hint']) as string | null | undefined) }
           : {}),
+        ...(m['workerRef'] !== undefined || m['worker_ref'] !== undefined
+          ? { workerRef: ((m['workerRef'] ?? m['worker_ref']) as string | null | undefined) }
+          : {}),
       };
     });
     const leadAgentId = source['leadAgentId'] !== undefined ? source['leadAgentId'] : source['lead_agent_id'];
     const leadRoleId = source['leadRoleId'] !== undefined ? source['leadRoleId'] : source['lead_role_id'];
     const sharedInstructions = source['sharedInstructions'] !== undefined ? source['sharedInstructions'] : source['shared_instructions'];
+    const rawGroupPolicy = text(source['defaultGroupPolicy']) ?? text(source['default_group_policy']);
+    const defaultGroupPolicy =
+      rawGroupPolicy === 'all_discuss' || rawGroupPolicy === 'coordinator_only' || rawGroupPolicy === 'smart_host'
+        ? rawGroupPolicy
+        : undefined;
     return {
       id: text(source['id']) ?? text(source['teamId']) ?? '',
       name: text(source['name']) ?? text(source['teamId']) ?? '',
@@ -72,6 +80,7 @@ export function normalizeTeamSummaries(input: unknown): TeamSummary[] {
       ...(leadAgentId !== undefined ? { leadAgentId: (leadAgentId as string | null | undefined) ?? null } : {}),
       ...(leadRoleId !== undefined ? { leadRoleId: (leadRoleId as string | null | undefined) ?? null } : {}),
       ...(sharedInstructions !== undefined ? { sharedInstructions: (sharedInstructions as string | null | undefined) ?? null } : {}),
+      ...(defaultGroupPolicy ? { defaultGroupPolicy } : {}),
       members,
     };
   }).filter((team) => team.id.length > 0);

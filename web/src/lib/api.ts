@@ -731,6 +731,7 @@ export interface TeamSummary {
   leadAgentId?: string | null;
   leadRoleId?: string | null;
   sharedInstructions?: string | null;
+  defaultGroupPolicy?: 'smart_host' | 'all_discuss' | 'coordinator_only';
   members?: Array<{
     memberId?: string;
     agentId?: string | null;
@@ -739,6 +740,7 @@ export interface TeamSummary {
     label?: string | null;
     responsibility?: string | null;
     personaHint?: string | null;
+    workerRef?: string | null;
   }>;
 }
 
@@ -1957,10 +1959,15 @@ export const api = {
       body: JSON.stringify({ ...body, title: body.title ?? body.name }),
     }),
 
-  getChatThreads: (mode?: 'active' | 'archived', opts?: { limit?: number; offset?: number }) => {
+  getChatThreads: (
+    mode?: 'active' | 'archived',
+    opts?: { limit?: number; offset?: number; targetKind?: 'agent' | 'team' | 'arena'; targetId?: string },
+  ) => {
     const params = new URLSearchParams({ limit: String(opts?.limit ?? 200) });
     if (mode === 'archived') params.set('archived', 'only');
     if (opts?.offset !== undefined) params.set('offset', String(opts.offset));
+    if (opts?.targetKind) params.set('target_kind', opts.targetKind);
+    if (opts?.targetId) params.set('target_id', opts.targetId);
     return apiJson<{ threads?: ChatThreadSummary[] }>(`/api/agent-chat/threads?${params.toString()}`);
   },
   updateChatThread: (threadId: string, body: { title?: string; archived?: boolean; project_id?: string | null }) =>
@@ -2010,7 +2017,10 @@ export const api = {
       undefined,
       8000,
     ),
-  saveGroupConfig: (threadId: string, body: { members?: Array<Record<string, unknown>>; policy?: string }) =>
+  saveGroupConfig: (
+    threadId: string,
+    body: { members?: Array<Record<string, unknown>>; policy?: string; sync_to_team?: boolean },
+  ) =>
     apiJson<{ group: import('../features/chat/group-chat-model').GroupConfigView }>(
       `/api/agent-chat/threads/${encodeURIComponent(threadId)}/group`,
       { method: 'PUT', body: JSON.stringify(body) },

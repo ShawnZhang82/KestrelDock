@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { AgentSummary, RoleGroupSummary } from '../../lib/api';
 import { groupMemberColor, groupPolicyLabel, type GroupConfigView, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
 import { GroupMembersModal } from './GroupMembersModal';
@@ -6,24 +6,47 @@ import { GroupMembersModal } from './GroupMembersModal';
 interface GroupChatBarProps {
   zh: boolean;
   teamName: string;
+  activeThreadTitle?: string | null;
   group: GroupConfigView;
   isRunning: boolean;
   roleGroups: RoleGroupSummary[];
   agents: AgentSummary[];
-  onApplyConfig: (members: GroupMemberView[], policy: GroupResponsePolicyValue) => Promise<void>;
+  openMembersNonce?: number;
+  onNewTopic?: () => void;
+  onApplyConfig: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean }) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
 }
 
-export function GroupChatBar({ zh, teamName, group, isRunning, roleGroups, agents, onApplyConfig, onCancelTurn, onNotify }: GroupChatBarProps) {
+export function GroupChatBar({
+  zh,
+  teamName,
+  activeThreadTitle,
+  group,
+  isRunning,
+  roleGroups,
+  agents,
+  openMembersNonce = 0,
+  onNewTopic,
+  onApplyConfig,
+  onCancelTurn,
+  onNotify,
+}: GroupChatBarProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const coordinator = group.members.find((m) => m.isCoordinator) ?? group.members[0];
 
+  useEffect(() => {
+    if (openMembersNonce > 0 && !isRunning) setModalOpen(true);
+  }, [openMembersNonce]);
+
   return (
     <div class="inline-card" data-group-chat-bar style={{ margin: '8px 12px 0', padding: '9px 12px', gap: '6px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-        <strong style={{ fontSize: '13px' }}>群聊 · {teamName}</strong>
+        <strong style={{ fontSize: '13.5px' }}>👥 {teamName}</strong>
+        {activeThreadTitle && (
+          <span class="agent-chat-topic-crumb" title={activeThreadTitle}>/ {activeThreadTitle}</span>
+        )}
         {coordinator && <span class="status-chip accent" style={{ fontSize: '11px' }}>{zh ? '调度' : 'Lead'}: {coordinator.label}</span>}
         <select
           class="compact-select"
@@ -34,7 +57,7 @@ export function GroupChatBar({ zh, teamName, group, isRunning, roleGroups, agent
           onChange={async (e) => {
             const next = (e.currentTarget as HTMLSelectElement).value as GroupResponsePolicyValue;
             setBusy(true);
-            try { await onApplyConfig(group.members, next); } catch (err) { onNotify('err', err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
+            try { await onApplyConfig(group.members, next, { syncToTeam: true }); } catch (err) { onNotify('err', err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
           }}
         >
           {(['smart_host', 'all_discuss', 'coordinator_only'] as const).map((p) => (
@@ -47,6 +70,11 @@ export function GroupChatBar({ zh, teamName, group, isRunning, roleGroups, agent
               <span class="status-chip accent" style={{ fontSize: '11px' }}>{zh ? `本轮进行中（${group.activeTurn?.stage ?? '执行中'}）` : 'Running…'}</span>
               <button type="button" class="pill-btn" disabled={busy} onClick={async () => { setBusy(true); try { await onCancelTurn(); } finally { setBusy(false); } }}>{zh ? '停止本轮' : 'Stop turn'}</button>
             </>
+          )}
+          {onNewTopic && (
+            <button type="button" class="pill-btn" data-group-new-topic disabled={isRunning} onClick={onNewTopic}>
+              ＋ {zh ? '新话题' : 'New topic'}
+            </button>
           )}
           <button type="button" class="pill-btn primary" data-open-group-members disabled={isRunning} onClick={() => setModalOpen(true)}>
             {zh ? `群成员（${group.members.length}）` : `Members (${group.members.length})`}

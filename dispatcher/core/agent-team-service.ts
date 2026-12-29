@@ -269,23 +269,59 @@ export class AgentTeamService {
     } else if (inputs.length > 0) {
       inputs[0]!.isCoordinator = true;
     }
+    const existingMeta = this.deps.stateStore.getChatThreadMeta?.(threadId);
+    const initialPolicy = existingMeta
+      ? this.deps.stateStore.getGroupPolicy(threadId)
+      : (team.defaultGroupPolicy ?? 'smart_host');
     return this.deps.stateStore.replaceGroupMembers(threadId, {
       members: inputs,
-      policy: this.deps.stateStore.getGroupPolicy(threadId),
+      policy: initialPolicy,
       ...(tenantId !== undefined ? { tenantId } : {}),
     });
   }
 
   public saveGroupConfig(
     threadId: string,
-    input: { members?: GroupMemberInputItem[]; policy?: GroupResponsePolicy },
+    input: { members?: GroupMemberInputItem[]; policy?: GroupResponsePolicy; syncToTeam?: boolean },
     tenantId?: string,
   ) {
     this.assertThreadOwnedByTenant(threadId, tenantId);
-    if (input.members) {
-      this.deps.stateStore.replaceGroupMembers(threadId, { members: this.normalizeGroupMemberInputs(input.members), ...(input.policy ? { policy: input.policy } : {}), ...(tenantId !== undefined ? { tenantId } : {}) });
+    const normalizedMembers = input.members ? this.normalizeGroupMemberInputs(input.members) : undefined;
+    if (normalizedMembers) {
+      this.deps.stateStore.replaceGroupMembers(threadId, { members: normalizedMembers, ...(input.policy ? { policy: input.policy } : {}), ...(tenantId !== undefined ? { tenantId } : {}) });
     } else if (input.policy) {
       this.deps.stateStore.setGroupPolicy(threadId, input.policy, tenantId ?? null);
+    }
+    if (input.syncToTeam) {
+      const th = this.deps.stateStore.getChatThread(threadId, tenantId);
+      if (th?.targetKind === 'team' && th.targetId) {
+        const coord = normalizedMembers?.find((m) => m.isCoordinator) ?? normalizedMembers?.[0];
+        try {
+          this.updateTeam(
+            th.targetId,
+            {
+              ...(normalizedMembers
+                ? {
+                    members: normalizedMembers.map((m) => ({
+                      memberId: m.memberKey ?? `gm_${randomUUID().slice(0, 8)}`,
+                      agentId: m.agentId ?? null,
+                      roleId: m.roleId,
+                      label: m.label,
+                      responsibility: m.responsibility ?? null,
+                      workerRef: m.workerRef ?? null,
+                    })),
+                    leadAgentId: coord?.agentId ?? null,
+                    leadRoleId: coord?.agentId ? null : (coord?.roleId ?? null),
+                  }
+                : {}),
+              ...(input.policy ? { defaultGroupPolicy: input.policy } : {}),
+            },
+            tenantId,
+          );
+        } catch {
+          // Best-effort sync if backing team was deleted
+        }
+      }
     }
     return this.getGroupConfig(threadId, tenantId);
   }
@@ -1114,7 +1150,13 @@ export class AgentTeamService {
   public listChatThreads(
     tenantId?: string,
     limit = 50,
-    options?: { includeArchived?: boolean; archivedOnly?: boolean; offset?: number },
+    options?: {
+      includeArchived?: boolean;
+      archivedOnly?: boolean;
+      offset?: number;
+      targetKind?: ChatTargetKind;
+      targetId?: string;
+    },
   ): AgentChatThreadSummary[] {
     return this.deps.stateStore.listChatThreads(tenantId, limit, options);
   }

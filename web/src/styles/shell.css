@@ -2500,3 +2500,437 @@ select.field-input {
   padding-top: 7px;
   padding-bottom: 7px;
 }
+
+/* ---- Agent-Centric Chat Tree Sidebar & Stage Header ---- */
+
+.chat-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tree-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tree-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px 2px 8px;
+}
+
+.tree-section-title {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.tree-section-add {
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: var(--radius-xs);
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  min-block-size: 22px;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.tree-section-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--bg-active);
+}
+
+.tree-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tree-node-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 3px;
+  border-radius: var(--radius-sm);
+  min-block-size: 32px;
+  transition: background 120ms ease;
+}
+
+.tree-node-row:hover {
+  background: var(--bg-hover);
+}
+
+.tree-node-row.active {
+  background: var(--bg-active);
+  color: var(--accent);
+}
+
+.tree-node-row.parent-active {
+  background: color-mix(in srgb, var(--bg-active) 55%, transparent);
+}
+
+.tree-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 24px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 0;
+}
+
+.tree-chevron:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.tree-node-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 550;
+  text-align: start;
+  padding: 4px 3px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.tree-node-row.active .tree-node-main {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tree-node-icon {
+  font-size: 13px;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.tree-node-label {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-node-pill {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.tree-node-count {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  background: var(--bg-surface-2);
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.tree-node-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.tree-node-row:hover .tree-node-actions,
+.tree-node-row:focus-within .tree-node-actions,
+.tree-node-row.active .tree-node-actions,
+.tree-node-row.parent-active .tree-node-actions {
+  opacity: 1;
+}
+
+.tree-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 22px;
+  block-size: 24px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.tree-action-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.tree-children {
+  margin-inline-start: 14px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-block: 1px 4px;
+}
+
+.tree-children .thread-item {
+  font-size: 12.5px;
+  padding: 5px 7px;
+}
+
+.tree-children-empty {
+  margin-inline-start: 24px;
+  padding: 4px 8px 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.tree-empty-hint {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.tree-empty-cta {
+  margin: 2px 6px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-default);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.tree-empty-cta:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--bg-active);
+}
+
+.tree-section-legacy {
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.tree-legacy-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  inline-size: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  text-align: start;
+}
+
+.tree-legacy-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* ---- Agent Chat Context Header & Welcome Card ---- */
+
+.agent-chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.agent-chat-header-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.agent-chat-avatar {
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 9px;
+  background: var(--bg-active);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+.agent-chat-header-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agent-chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.agent-chat-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.agent-chat-topic-crumb {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  max-inline-size: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chat-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.agent-chat-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-chat-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.agent-welcome-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 28px 12px 12px;
+  gap: 10px;
+}
+
+.agent-welcome-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-active);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.workflow-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed var(--border-subtle);
+}
+
+.group-picker-pool {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-block-size: 140px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+.group-picker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.group-picker-chip:hover {
+  border-color: var(--accent);
+  background: var(--bg-active);
+}
+
+.group-picker-chip.is-added {
+  border-color: var(--accent);
+  background: var(--bg-active);
+  color: var(--accent);
+}
+
+.group-picker-tag {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.tree-node-main:focus-visible,
+.tree-chevron:focus-visible,
+.tree-action-btn:focus-visible,
+.tree-section-add:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
