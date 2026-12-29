@@ -22,7 +22,7 @@ import { getWorkingIndicatorText } from '../lib/chat-status';
 import { MarkdownCopyButton, MarkdownMessage } from './MarkdownMessage';
 import type { ComponentChildren } from 'preact';
 import { chatAgentLabel, extractChatTeamRunId } from '../lib/domain-normalizers';
-import { groupMemberColor, groupStageBadgeLabel } from '../features/chat/group-chat-model';
+import { formatGroupFailureMessage, groupMemberColor, groupStageBadgeLabel } from '../features/chat/group-chat-model';
 import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
 import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
 import { partitionSubagentProposals } from '../lib/subagent-cards';
@@ -206,6 +206,15 @@ export function ConversationStage({
                 const msgProposals = m.id !== undefined ? (proposalPartition.byMessageId.get(String(m.id)) ?? []) : [];
                 const metaObj = (m.metadata ?? {}) as Record<string, unknown>;
                 if (m.role === 'system' || metaObj['speakerKind'] === 'system') {
+                  const isTurnError = metaObj['stage'] === 'error';
+                  if (isTurnError) {
+                    return (
+                      <div key={m.id ?? idx} class="group-sys-msg group-error-banner" data-group-error="1" role="alert" style={{ maxWidth: 720, margin: '8px auto', padding: '12px 14px', borderRadius: '10px', border: '1px solid rgba(239, 68, 68, 0.35)', background: 'rgba(239, 68, 68, 0.08)', color: 'var(--text-primary)' }}>
+                        <div style={{ fontWeight: 600, fontSize: '13px', color: '#ef4444', marginBottom: '4px' }}>{lang === 'zh' ? '本轮群聊执行失败' : 'Group turn failed'}</div>
+                        <div style={{ fontSize: '12.5px', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>{formatGroupFailureMessage(m.content, lang === 'zh')}</div>
+                      </div>
+                    );
+                  }
                   return (
                     <div key={m.id ?? idx} class="group-sys-msg" style={{ textAlign: 'center', fontSize: '11.5px', color: 'var(--text-muted)', padding: '4px 0' }}>
                       {m.content}

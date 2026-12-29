@@ -56,6 +56,25 @@ test('previewGroupMembersFromTeam snapshots team members with coordinator from l
   assert.equal(m.groupMemberColor('abc'), m.groupMemberColor('abc'));
 });
 
+test('formatGroupFailureMessage maps common failures to readable hints and keeps original detail', () => {
+  const roleErr = m.formatGroupFailureMessage('本轮群聊执行失败：The supplied role does not match the selected Agent canonical Role', true);
+  assert.ok(roleErr.includes('成员绑定的 Agent 与成员角色配置不一致'));
+  assert.ok(roleErr.includes('原始错误：The supplied role does not match'));
+  assert.ok(m.formatGroupFailureMessage('worker timed out', true).includes('超时'));
+  assert.ok(m.formatGroupFailureMessage('', true).includes('请重试'));
+  assert.equal(m.formatGroupFailureMessage('boom', false), 'Group turn failed: boom');
+});
+
+test('shouldSyncSettledGroupTurn syncs fast-failed turns once and skips running/duplicate turns', () => {
+  const failedTurn = { turnId: 'g1', status: 'failed', stage: 'failed' };
+  assert.equal(m.shouldSyncSettledGroupTurn({ members: [], policy: 'smart_host', activeTurn: { turnId: 'g1', status: 'running' }, latestTurn: failedTurn }, null), null);
+  const key = m.shouldSyncSettledGroupTurn({ members: [], policy: 'smart_host', activeTurn: null, latestTurn: failedTurn }, null);
+  assert.equal(key, 'g1:failed:failed');
+  assert.equal(m.shouldSyncSettledGroupTurn({ members: [], policy: 'smart_host', activeTurn: null, latestTurn: failedTurn }, key), null);
+  const okTurn = { turnId: 'g2', status: 'succeeded', stage: 'done' };
+  assert.ok(m.shouldSyncSettledGroupTurn({ members: [], policy: 'smart_host', activeTurn: null, latestTurn: okTurn }, key));
+});
+
 test('Group UI wiring guards: composer group mention, bubble badges, App async group send', () => {
   const root = process.cwd();
   const comp = fs.readFileSync(path.join(root, 'web/src/features/chat/OmniComposer.tsx'), 'utf8');

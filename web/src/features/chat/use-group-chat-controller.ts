@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { api } from '../../lib/api';
 import {
   groupTurnIsRunning,
+  shouldSyncSettledGroupTurn,
   type GroupConfigView,
   type GroupMemberView,
   type GroupResponsePolicyValue,
@@ -87,6 +88,22 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
     const res = await api.getGroupConfig(target);
     if (res.group) setServerGroup(res.group);
   }, [threadId]);
+
+  const settledSig = isRunning || !group.latestTurn ? '' : `${group.latestTurn.turnId}:${group.latestTurn.status}:${group.latestTurn.stage ?? ''}`;
+  const lastSyncedTurnKeyRef = useRef<string | null>(null);
+  const syncedThreadRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!enabled || !threadId || !settledSig) return;
+    if (syncedThreadRef.current !== threadId) {
+      syncedThreadRef.current = threadId;
+      lastSyncedTurnKeyRef.current = null;
+    }
+    const nextKey = shouldSyncSettledGroupTurn(group, lastSyncedTurnKeyRef.current);
+    if (!nextKey) return;
+    lastSyncedTurnKeyRef.current = nextKey;
+    void Promise.resolve(loadMessagesRef.current(threadId)).then(() => onSettledRef.current());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, threadId, settledSig]);
 
   const applyConfig = useCallback(
     async (members: GroupMemberView[], policy: GroupResponsePolicyValue) => {

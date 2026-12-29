@@ -149,9 +149,12 @@ export class AgentTeamService {
     this.groupOrchestrator = new GroupChatOrchestrator({
       stateStore: deps.stateStore,
       runMember: async (p) => {
+        const canonical = p.member.agentId
+          ? this.resolveCanonicalAgentRole(p.member.agentId, p.member.roleId)
+          : { roleId: p.member.roleId, agentId: null };
         const { task } = await this.dispatchAndAwaitMember({
-          roleId: p.member.roleId,
-          agentId: p.member.agentId ?? null,
+          roleId: canonical.roleId,
+          agentId: canonical.agentId,
           workerRef: p.member.workerRef ?? null,
           prompt: p.prompt,
           traceId: p.traceId,
@@ -186,6 +189,11 @@ export class AgentTeamService {
     }
     return {
       ...cfg,
+      members: cfg.members.map((m) => {
+        if (!m.agentId) return m;
+        const r = this.resolveCanonicalAgentRole(m.agentId, m.roleId);
+        return { ...m, agentId: r.agentId, roleId: r.roleId };
+      }),
       activeTurn: this.deps.stateStore.getActiveGroupTurnForThread(threadId),
       latestTurn: this.deps.stateStore.getLatestGroupTurnForThread(threadId),
     };
@@ -194,7 +202,7 @@ export class AgentTeamService {
   public ensureGroupFromTeam(threadId: string, teamId: string, tenantId?: string) {
     const team = this.getTeam(teamId, tenantId);
     if (!team) throw new Error(`Team '${teamId}' not found`);
-    const inputs: GroupMemberInputItem[] = team.members.map((m) => ({
+    const inputs: GroupMemberInputItem[] = this.normalizeGroupMemberInputs(team.members.map((m) => ({
       memberKey: m.memberId,
       agentId: m.agentId ?? null,
       roleId: m.roleId,
@@ -202,11 +210,44 @@ export class AgentTeamService {
       responsibility: m.responsibility ?? null,
       workerRef: m.workerRef ?? null,
       isCoordinator: false,
-    }));
-    let coordIdx = -1;
-    if (team.leadAgentId) coordIdx = team.members.findIndex((m) => m.agentId === team.leadAgentId);
-    if (coordIdx < 0 && team.leadRoleId) coordIdx = team.members.findIndex((m) => m.roleId === team.leadRoleId);
-    if (inputs.length > 0) inputs[coordIdx >= 0 ? coordIdx : 0]!.isCoordinator = true;
+    })));
+    if (team.leadAgentId) {
+      const leadCanonical = this.resolveCanonicalAgentRole(team.leadAgentId, team.leadRoleId ?? '');
+      const knownAgent = this.isKnownAgentId(team.leadAgentId);
+      let coordIdx = inputs.findIndex((m) => m.agentId && (m.agentId === team.leadAgentId || m.agentId === leadCanonical.agentId));
+      if (coordIdx < 0 && team.leadRoleId) coordIdx = inputs.findIndex((m) => m.roleId === team.leadRoleId);
+      if (coordIdx >= 0) {
+        inputs[coordIdx]!.isCoordinator = true;
+      } else if (knownAgent && inputs.length < 8) {
+        inputs.push({
+          memberKey: `lead_${leadCanonical.agentId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 56)}`,
+          agentId: leadCanonical.agentId,
+          roleId: leadCanonical.roleId,
+          label: team.leadAgentId,
+          responsibility: null,
+          workerRef: null,
+          isCoordinator: true,
+        });
+      } else if (inputs.length > 0) {
+        inputs[0]!.isCoordinator = true;
+      }
+    } else if (team.leadRoleId) {
+      const coordIdx = inputs.findIndex((m) => m.roleId === team.leadRoleId);
+      if (coordIdx >= 0) inputs[coordIdx]!.isCoordinator = true;
+      else if (inputs.length < 8) {
+        inputs.push({
+          memberKey: `lead_${team.leadRoleId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 56)}`,
+          agentId: null,
+          roleId: team.leadRoleId,
+          label: team.leadRoleId,
+          responsibility: null,
+          workerRef: null,
+          isCoordinator: true,
+        });
+      }
+    } else if (inputs.length > 0) {
+      inputs[0]!.isCoordinator = true;
+    }
     return this.deps.stateStore.replaceGroupMembers(threadId, { members: inputs, policy: this.deps.stateStore.getGroupPolicy(threadId) });
   }
 
@@ -216,7 +257,7 @@ export class AgentTeamService {
     tenantId?: string,
   ) {
     if (input.members) {
-      this.deps.stateStore.replaceGroupMembers(threadId, { members: input.members, ...(input.policy ? { policy: input.policy } : {}), ...(tenantId !== undefined ? { tenantId } : {}) });
+      this.deps.stateStore.replaceGroupMembers(threadId, { members: this.normalizeGroupMemberInputs(input.members), ...(input.policy ? { policy: input.policy } : {}), ...(tenantId !== undefined ? { tenantId } : {}) });
     } else if (input.policy) {
       this.deps.stateStore.setGroupPolicy(threadId, input.policy, tenantId ?? null);
     }
@@ -260,7 +301,7 @@ export class AgentTeamService {
       throw new Error('Group chat turn is already running for this thread');
     }
     if (input.members && input.members.length > 0) {
-      this.deps.stateStore.replaceGroupMembers(threadId, { members: input.members, ...(input.policy ? { policy: input.policy } : {}) });
+      this.deps.stateStore.replaceGroupMembers(threadId, { members: this.normalizeGroupMemberInputs(input.members), ...(input.policy ? { policy: input.policy } : {}) });
     } else {
       if (this.deps.stateStore.listGroupMembers(threadId).length === 0) {
         this.ensureGroupFromTeam(threadId, teamId, input.tenantId);
@@ -320,15 +361,20 @@ export class AgentTeamService {
     input: Parameters<StateStore['createTeam']>[0],
     tenantId?: string,
   ): AgentTeamRecord {
-    return this.deps.stateStore.createTeam({ ...input, tenantId: tenantId ?? null });
+    return this.deps.stateStore.createTeam({
+      ...input,
+      ...(input.members ? { members: this.normalizeTeamMembers(input.members) } : {}),
+      tenantId: tenantId ?? null,
+    });
   }
 
   public getTeam(teamId: string, tenantId?: string): AgentTeamRecord | null {
-    return this.deps.stateStore.getTeam(teamId, tenantId);
+    const team = this.deps.stateStore.getTeam(teamId, tenantId);
+    return team ? { ...team, members: this.normalizeTeamMembers(team.members) } : null;
   }
 
   public listTeams(tenantId?: string, limit = 100): AgentTeamRecord[] {
-    return this.deps.stateStore.listTeams(tenantId, limit);
+    return this.deps.stateStore.listTeams(tenantId, limit).map((team) => ({ ...team, members: this.normalizeTeamMembers(team.members) }));
   }
 
   public updateTeam(
@@ -336,7 +382,8 @@ export class AgentTeamService {
     patch: Parameters<StateStore['updateTeam']>[1],
     tenantId?: string,
   ): AgentTeamRecord | null {
-    return this.deps.stateStore.updateTeam(teamId, patch, tenantId);
+    const normalizedPatch = patch.members ? { ...patch, members: this.normalizeTeamMembers(patch.members) } : patch;
+    return this.deps.stateStore.updateTeam(teamId, normalizedPatch, tenantId);
   }
 
   public deleteTeam(teamId: string, tenantId?: string): boolean {
@@ -461,6 +508,40 @@ export class AgentTeamService {
       replySummary: params.replySummary,
       result: params.result ?? null,
       tenantId: params.tenantId ?? null,
+    });
+  }
+
+  private isKnownAgentId(agentId: string): boolean {
+    try {
+      return Boolean(this.deps.resolveAgentTarget(agentId)?.agentId);
+    } catch {
+      return false;
+    }
+  }
+
+  private resolveCanonicalAgentRole(agentId: string, fallbackRoleId: string): { roleId: string; agentId: string } {
+    const trimmed = agentId.trim();
+    const fallback = fallbackRoleId || 'general/researcher';
+    try {
+      const resolved = this.deps.resolveAgentTarget(trimmed);
+      if (resolved.agentId) return { roleId: resolved.roleId, agentId: resolved.agentId };
+    } catch { /* fall back to supplied roleId */ }
+    return { roleId: fallback, agentId: trimmed };
+  }
+
+  private normalizeGroupMemberInputs(items: GroupMemberInputItem[]): GroupMemberInputItem[] {
+    return items.map((m) => {
+      if (!m.agentId || !m.agentId.trim()) return m;
+      const r = this.resolveCanonicalAgentRole(m.agentId, m.roleId);
+      return { ...m, agentId: r.agentId, roleId: r.roleId };
+    });
+  }
+
+  private normalizeTeamMembers<T extends { agentId?: string | null; roleId: string }>(members: T[]): T[] {
+    return members.map((m) => {
+      if (!m.agentId || !m.agentId.trim()) return m;
+      const r = this.resolveCanonicalAgentRole(m.agentId, m.roleId);
+      return { ...m, agentId: r.agentId, roleId: r.roleId };
     });
   }
 

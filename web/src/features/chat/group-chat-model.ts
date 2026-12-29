@@ -110,3 +110,39 @@ export function membersHasCoordinator(members: GroupMemberView[]): boolean {
 export function groupTurnIsRunning(group: GroupConfigView | null | undefined): boolean {
   return group?.activeTurn?.status === 'running';
 }
+
+export function formatGroupFailureMessage(raw: string | null | undefined, zh: boolean): string {
+  const text = String(raw ?? '').replace(/^本轮群聊执行失败：/, '').trim();
+  if (!text) return zh ? '本轮群聊执行失败，请重试或检查群成员配置。' : 'This group turn failed. Please retry or check the group member settings.';
+  let hint: string | null = null;
+  if (text.includes('The supplied role does not match the selected Agent canonical Role') || text.includes('agent_role_conflict')) {
+    hint = zh
+      ? '成员绑定的 Agent 与成员角色配置不一致，已被权限保护拒绝执行。系统现已自动按 Agent 绑定角色对齐，可直接重发试试。'
+      : 'A member role conflicts with its bound Agent canonical role, so execution was rejected. The role is now aligned to the Agent automatically; you can resend directly.';
+  } else if (text.includes('already running')) {
+    hint = zh ? '当前群聊已有正在执行的一轮任务，请先停止或等待完成后再发送。' : 'A group turn is already running in this conversation. Stop it or wait before sending again.';
+  } else if (/timed?\s*out|timeout/i.test(text)) {
+    hint = zh ? '部分成员执行超时，请稍后重试，或减少单轮分派的任务量。' : 'A member execution timed out. Please retry or reduce the scope of a single turn.';
+  } else if (/ECONNREFUSED|fetch failed|network|offline|不可达|离线/i.test(text)) {
+    hint = zh ? '无法连接执行节点或 Worker，请检查目标节点与外部 Worker 是否在线。' : 'Could not reach the execution node or Worker. Check that the target node and external Worker are online.';
+  }
+  if (hint) return `${hint}\n\n${zh ? '原始错误' : 'Original error'}：${text}`;
+  return zh ? `本轮群聊执行失败：${text}` : `Group turn failed: ${text}`;
+}
+
+export function groupTurnSignature(group: GroupConfigView | null | undefined): string {
+  if (!group) return '';
+  const active = group.activeTurn ? `${group.activeTurn.turnId}:${group.activeTurn.status}:${group.activeTurn.stage ?? ''}` : '';
+  const latest = group.latestTurn ? `${group.latestTurn.turnId}:${group.latestTurn.status}:${group.latestTurn.stage ?? ''}` : '';
+  return `${active}|${latest}`;
+}
+
+export function shouldSyncSettledGroupTurn(
+  group: GroupConfigView | null | undefined,
+  lastSyncedTurnKey: string | null,
+): string | null {
+  if (!group || groupTurnIsRunning(group) || !group.latestTurn) return null;
+  const lt = group.latestTurn;
+  const key = `${lt.turnId}:${lt.status}:${lt.stage ?? ''}`;
+  return key === lastSyncedTurnKey ? null : key;
+}

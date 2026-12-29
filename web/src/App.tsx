@@ -510,6 +510,7 @@ export function App() {
   async function selectThread(threadId: string) {
     setWorkbench('chat');
     setActiveThreadId(threadId);
+    activeThreadIdRef.current = threadId;
     void refreshSubagentProposals(threadId);
     const foundThread = [...threads, ...archivedThreads].find((thread) => thread.threadId === threadId);
     const composerTarget = composerStateForThread(foundThread);

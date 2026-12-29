@@ -154,3 +154,59 @@ test('group chat HTTP routes: snapshot init, async send + progressive bubbles, m
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 });
+
+test('group chat aligns mismatched member roleId to canonical Agent role and honors team leadAgentId outside members', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-group-canon-'));
+  try {
+    const store = new StateStore(path.join(dir, 's.sqlite'), path.join(dir, 'runs'));
+    const dispatched: Record<string, unknown>[] = [];
+    const agentRoles: Record<string, string> = {
+      kimi_code_assistant: 'general/kimi_code_chat',
+      'general-assistant': 'general/researcher',
+    };
+    const service = new AgentTeamService({
+      stateStore: store,
+      memberPollTimeoutMs: 3000,
+      dispatchTask: (async (raw: Record<string, unknown>) => {
+        dispatched.push(raw);
+        return { run_id: `run_${dispatched.length}`, status: 'succeeded', summary: '直接回答：我们能做调研、写作和代码协作。' };
+      }) as any,
+      getTaskAsync: async () => null,
+      resolveAgentTarget: (id: string) => agentRoles[id] ? { roleId: agentRoles[id]!, agentId: id } : { roleId: id },
+    } as any);
+
+    const team = service.createTeam({
+      name: '角色归一团队',
+      coordinationMode: 'supervisor',
+      leadAgentId: 'general-assistant',
+      leadRoleId: null,
+      members: [
+        { memberId: 'm1', agentId: 'kimi_code_assistant', roleId: 'general/researcher', label: '小K CLI' },
+      ] as any,
+    });
+    assert.equal(team.members[0]!.roleId, 'general/kimi_code_chat');
+    assert.equal(service.getTeam(team.teamId)!.members[0]!.roleId, 'general/kimi_code_chat');
+
+    const cfg = service.ensureGroupFromTeam('gth_lead_test', team.teamId);
+    assert.equal(cfg.members.length, 2);
+    const coord = cfg.members.find((m) => m.isCoordinator)!;
+    assert.equal(coord.agentId, 'general-assistant');
+    assert.equal(coord.roleId, 'general/researcher');
+
+    store.replaceGroupMembers('gth_dirty_test', {
+      members: [{ memberKey: 'm1', agentId: 'kimi_code_assistant', roleId: 'general/researcher', label: '小K CLI', isCoordinator: true }],
+      policy: 'smart_host',
+    });
+    const started = service.startGroupTurn({ threadId: 'gth_dirty_test', teamId: team.teamId, message: '你们能干什么' });
+    for (let i = 0; i < 100; i++) {
+      const t = store.getGroupTurn(started.turnId);
+      if (t && t.status !== 'running') break;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.equal(store.getGroupTurn(started.turnId)!.status, 'succeeded');
+    assert.ok(dispatched.length >= 1);
+    assert.ok(dispatched.every((d) => d['role'] === 'general/kimi_code_chat' && d['agent_id'] === 'kimi_code_assistant'), JSON.stringify(dispatched.map((d) => [d['role'], d['agent_id']])));
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
