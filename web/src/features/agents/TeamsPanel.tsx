@@ -9,6 +9,7 @@ import {
 import { agentDisplayName, isAgentOptionAvailable } from '../../lib/domain-normalizers';
 import { ArenaRunDetailModal } from '../../components/ArenaRunDetailModal';
 import { PaginatedItems } from '../../components/PaginationBar';
+import { ModalDialog } from '../../components/ModalDialog';
 import {
   buildTeamSaveBody,
   emptyTeamFormState,
@@ -161,11 +162,19 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
       </div>
 
       {teamForm && (
-        <div class="inline-card field-stack" data-team-form="1">
-          <div class="inline-card-head">
-            <strong>{teamForm.edit ? `${zh ? '编辑团队' : 'Edit Team'} · ${teamForm.state.teamId}` : (zh ? '新建团队' : 'New Team')}</strong>
-            <button type="button" class="pill-btn" onClick={() => setTeamForm(null)}>✕</button>
-          </div>
+        <ModalDialog
+          size="lg"
+          testId="team-form-modal"
+          title={teamForm.edit ? `${zh ? '编辑团队' : 'Edit Team'} · ${teamForm.state.teamId}` : (zh ? '新建团队' : 'New Team')}
+          onClose={() => setTeamForm(null)}
+          footer={(
+            <>
+              <button type="button" class="pill-btn" onClick={() => setTeamForm(null)}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" class="pill-btn primary" disabled={busy} onClick={() => void handleSaveTeam()}>{busy ? '…' : (zh ? '保存团队' : 'Save Team')}</button>
+            </>
+          )}
+        >
+          <div class="field-stack" data-team-form="1">
           <div class="agent-form-grid">
             <label class="field-group">
               <span class="field-label">{zh ? '团队名称' : 'Team name'}</span>
@@ -254,11 +263,8 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-            <button type="button" class="pill-btn" onClick={() => setTeamForm(null)}>{zh ? '取消' : 'Cancel'}</button>
-            <button type="button" class="pill-btn primary" disabled={busy} onClick={() => void handleSaveTeam()}>{busy ? '…' : (zh ? '保存团队' : 'Save Team')}</button>
           </div>
-        </div>
+        </ModalDialog>
       )}
 
       <div class="grid-cards">

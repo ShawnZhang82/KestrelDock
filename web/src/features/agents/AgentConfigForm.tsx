@@ -38,6 +38,7 @@ interface AgentConfigFormProps {
   onCatalogsChanged?: () => void;
   onCancel: () => void;
   onSubmit: (values: AgentFormSubmitValues) => void;
+  embedded?: boolean;
 }
 
 export function AgentConfigForm({
@@ -56,6 +57,7 @@ export function AgentConfigForm({
   onCatalogsChanged,
   onCancel,
   onSubmit,
+  embedded = false,
 }: AgentConfigFormProps) {
   const [v, setV] = useState<AgentFormSubmitValues>(() => agentDetailToFormValues(initial ?? {}, mode));
   const [mcpDraft, setMcpDraft] = useState<Array<{ server: string; allowText: string }>>(() =>
@@ -132,20 +134,22 @@ export function AgentConfigForm({
   }
 
   return (
-    <div class="inline-card agent-config-form" style={{ marginBottom: '14px' }}>
-      <div class="inline-card-head">
-        <strong>
-          {initialId
-            ? (zh ? `配置 Agent · ${initialId}` : `Edit Agent · ${initialId}`)
-            : (v.chat_exposure === 'assistant' ? (zh ? '新建日常助手' : 'New Daily Assistant') : (zh ? '新建子 Agent' : 'New Subagent'))}
-        </strong>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <span class={`status-chip${v.chat_exposure === 'assistant' ? ' accent' : ''}`}>
-            {v.chat_exposure === 'assistant' ? (zh ? '日常对话助手' : 'Daily assistant') : (zh ? '子 Agent（不可直接对话）' : 'Subagent (no direct chat)')}
-          </span>
-          <button type="button" class="pill-btn" data-close-agent-form title={zh ? '关闭编辑器' : 'Close editor'} onClick={onCancel}>✕</button>
+    <div class={embedded ? 'agent-config-form' : 'inline-card agent-config-form'} style={embedded ? undefined : { marginBottom: '14px' }}>
+      {!embedded && (
+        <div class="inline-card-head">
+          <strong>
+            {initialId
+              ? (zh ? `配置 Agent · ${initialId}` : `Edit Agent · ${initialId}`)
+              : (v.chat_exposure === 'assistant' ? (zh ? '新建日常助手' : 'New Daily Assistant') : (zh ? '新建子 Agent' : 'New Subagent'))}
+          </strong>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <span class={`status-chip${v.chat_exposure === 'assistant' ? ' accent' : ''}`}>
+              {v.chat_exposure === 'assistant' ? (zh ? '日常对话助手' : 'Daily assistant') : (zh ? '子 Agent（不可直接对话）' : 'Subagent (no direct chat)')}
+            </span>
+            <button type="button" class="pill-btn" data-close-agent-form title={zh ? '关闭编辑器' : 'Close editor'} onClick={onCancel}>✕</button>
+          </div>
         </div>
-      </div>
+      )}
 
       {(canGovernVersions || !initialId) && (
         <div class="mode-tabs" role="tablist" style={{ marginTop: '10px', alignSelf: 'flex-start' }}>
@@ -614,7 +618,7 @@ export function AgentConfigForm({
             保存会直接写入并覆盖当前版本号 {v.version}（并重置灰度策略）；如需保留历史版本，请到「版本治理」注册新版本。
           </div>
         )}
-        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+        <div class="agent-config-form-actions" style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
           <button type="button" class="pill-btn" onClick={onCancel}>{zh ? '取消' : 'Cancel'}</button>
           <button
             type="button"

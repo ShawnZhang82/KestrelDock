@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { api, type McpServerSummary } from '../../lib/api';
 import { buildMcpServerSaveBody, mcpFormStateFromPreset, mcpServerToFormState, type McpPresetLike } from './mcp-server-form-model';
+import { ModalDialog } from '../../components/ModalDialog';
 
 interface McpServerFormModalProps {
   zh: boolean;
@@ -75,12 +76,25 @@ export function McpServerFormModal({ zh, serverId, preset, mcpServers, onClose, 
   }
 
   return (
-    <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div class="kdk-modal-card" data-mcp-form>
-        <div class="inline-card-head">
-          <strong>{serverId ? (zh ? `配置 MCP Server · ${serverId}` : `MCP Server · ${serverId}`) : (preset ? (zh ? `新增 MCP Server（预设 ${preset.title || preset.id}）` : `New MCP Server (${preset.title || preset.id})`) : (zh ? '新增 MCP Server' : 'New MCP Server'))}</strong>
-          <button type="button" class="pill-btn" onClick={onClose}>✕</button>
-        </div>
+    <ModalDialog
+      size="md"
+      testId="mcp-server-form-modal"
+      title={serverId ? (zh ? `配置 MCP Server · ${serverId}` : `MCP Server · ${serverId}`) : (preset ? (zh ? `新增 MCP Server（预设 ${preset.title || preset.id}）` : `New MCP Server (${preset.title || preset.id})`) : (zh ? '新增 MCP Server' : 'New MCP Server'))}
+      onClose={onClose}
+      footer={(
+        <>
+          {serverId && (
+            <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busy} onClick={() => void remove()}>
+              {zh ? '删除' : 'Delete'}
+            </button>
+          )}
+          <button type="button" class="pill-btn" onClick={onClose}>{zh ? '取消' : 'Cancel'}</button>
+          <button type="button" class="pill-btn" disabled={busy || !form.id.trim()} onClick={() => void runTest()}>{zh ? '测试连接' : 'Test'}</button>
+          <button type="button" class="pill-btn primary" disabled={busy || !form.id.trim()} onClick={() => void save()}>{zh ? '保存' : 'Save'}</button>
+        </>
+      )}
+    >
+      <div class="field-stack" data-mcp-form>
         {error && <div class="status-chip" style={{ color: 'var(--err)', margin: '8px 0' }}>{error}</div>}
         {testResult && <div class="status-chip accent" style={{ margin: '8px 0', display: 'block' }}>{testResult}</div>}
         {preset?.envHints && preset.envHints.length > 0 && (
@@ -88,7 +102,7 @@ export function McpServerFormModal({ zh, serverId, preset, mcpServers, onClose, 
             {zh ? '密钥提示：' : 'Key hints: '}{preset.envHints.join('\n')}
           </div>
         )}
-        <div class="field-stack" style={{ marginTop: '10px' }}>
+
           <label class="field-group">
             <span class="field-label">Server ID</span>
             <input class="field-input mono" value={form.id} disabled={Boolean(serverId)} onInput={(e) => patch({ id: (e.currentTarget as HTMLInputElement).value })} placeholder="my_mcp" />
@@ -158,21 +172,11 @@ export function McpServerFormModal({ zh, serverId, preset, mcpServers, onClose, 
             <span class="field-label">{zh ? '描述' : 'Description'}</span>
             <input class="field-input" value={form.description} onInput={(e) => patch({ description: (e.currentTarget as HTMLInputElement).value })} />
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <input type="checkbox" checked={form.enabled} onChange={(e) => patch({ enabled: (e.currentTarget as HTMLInputElement).checked })} />
-            <span>enabled</span>
-          </label>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {serverId && (
-              <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busy} onClick={() => void remove()}>
-                {zh ? '删除' : 'Delete'}
-              </button>
-            )}
-            <button type="button" class="pill-btn" disabled={busy || !form.id.trim()} onClick={() => void runTest()}>{zh ? '测试连接' : 'Test'}</button>
-            <button type="button" class="pill-btn primary" disabled={busy || !form.id.trim()} onClick={() => void save()}>{zh ? '保存' : 'Save'}</button>
-          </div>
-        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <input type="checkbox" checked={form.enabled} onChange={(e) => patch({ enabled: (e.currentTarget as HTMLInputElement).checked })} />
+          <span>enabled</span>
+        </label>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type SharedSkillSummary } from '../../lib/api';
+import { ModalDialog } from '../../components/ModalDialog';
 
 interface SkillEditorModalProps {
   zh: boolean;
@@ -77,12 +78,21 @@ export function SkillEditorModal({ zh, initialSkillId, skills, onClose, onSaved 
   const userSkills = skills.filter((s) => s.source === 'user_shared');
 
   return (
-    <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div class="kdk-modal-card">
-        <div class="inline-card-head">
-          <strong>{initialSkillId ? (zh ? `编辑 Skill · ${initialSkillId}` : `Edit Skill · ${initialSkillId}`) : (zh ? '新建用户 Skill' : 'New User Skill')}</strong>
-          <button type="button" class="pill-btn" onClick={onClose}>✕</button>
-        </div>
+    <ModalDialog
+      size="md"
+      testId="skill-editor-modal"
+      title={initialSkillId ? (zh ? `编辑 Skill · ${initialSkillId}` : `Edit Skill · ${initialSkillId}`) : (zh ? '新建用户 Skill' : 'New User Skill')}
+      onClose={onClose}
+      footer={(
+        <>
+          <button type="button" class="pill-btn" onClick={onClose}>{zh ? '取消' : 'Cancel'}</button>
+          <button type="button" class="pill-btn primary" disabled={busy || !description.trim() || !body.trim()} onClick={() => void save()}>
+            {busy ? '…' : (zh ? '保存 Skill' : 'Save Skill')}
+          </button>
+        </>
+      )}
+    >
+      <div>
         {error && <div class="status-chip" style={{ color: 'var(--err)', margin: '8px 0' }}>{error}</div>}
         <div class="field-stack" style={{ marginTop: '10px' }}>
           <div style={{ display: 'flex', gap: '8px' }}>
@@ -115,12 +125,6 @@ export function SkillEditorModal({ zh, initialSkillId, skills, onClose, onSaved 
             <span class="field-label">{zh ? '标签（逗号分隔）' : 'Tags'}</span>
             <input class="field-input" value={tags} onInput={(e) => setTags((e.currentTarget as HTMLInputElement).value)} />
           </label>
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-            <button type="button" class="pill-btn" onClick={onClose}>{zh ? '取消' : 'Cancel'}</button>
-            <button type="button" class="pill-btn primary" disabled={busy || !description.trim() || !body.trim()} onClick={() => void save()}>
-              {busy ? '…' : (zh ? '保存 Skill' : 'Save Skill')}
-            </button>
-          </div>
           {userSkills.length > 0 && (
             <details>
               <summary style={{ cursor: 'pointer', fontSize: '12.5px' }}>{zh ? `用户自建 Skill 管理（${userSkills.length}）` : `User skills (${userSkills.length})`}</summary>
@@ -136,6 +140,6 @@ export function SkillEditorModal({ zh, initialSkillId, skills, onClose, onSaved 
           )}
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

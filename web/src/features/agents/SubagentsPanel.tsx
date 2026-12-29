@@ -13,6 +13,7 @@ import { getAgentActionPolicy } from './agent-lifecycle';
 import { formValuesToUpsertBody, type AgentFormSubmitValues } from './agent-form-payload';
 import { AgentConfigForm } from './AgentConfigForm';
 import { PaginatedItems } from '../../components/PaginationBar';
+import { ModalDialog } from '../../components/ModalDialog';
 
 interface SubagentsPanelProps {
   zh: boolean;
@@ -144,23 +145,31 @@ export function SubagentsPanel({
       </div>
 
       {editing && (
-        <AgentConfigForm
-          key={`${editing.initialId ?? `new_${editing.initial.role}`}`}
-          mode="subagent"
-          initialId={editing.initialId}
-          initial={editing.initial}
-          lockRole={Boolean(editing.initialId && isSystemId(editing.initialId))}
-          roles={roleGroups}
-          skills={skills}
-          mcpServers={mcpServers}
-          subagentOptions={[]}
-          workflows={workflows}
-          zh={zh}
-          busy={busy}
-          onCatalogsChanged={onRefresh}
-          onCancel={() => setEditing(null)}
-          onSubmit={(v) => void handleSubmit(v)}
-        />
+        <ModalDialog
+          size="xl"
+          testId="agent-config-modal"
+          title={editing.initialId ? (zh ? `配置 Agent · ${editing.initialId}` : `Edit Agent · ${editing.initialId}`) : (zh ? '新建子 Agent' : 'New Subagent')}
+          onClose={() => setEditing(null)}
+        >
+          <AgentConfigForm
+            embedded
+            key={`${editing.initialId ?? `new_${editing.initial.role}`}`}
+            mode="subagent"
+            initialId={editing.initialId}
+            initial={editing.initial}
+            lockRole={Boolean(editing.initialId && isSystemId(editing.initialId))}
+            roles={roleGroups}
+            skills={skills}
+            mcpServers={mcpServers}
+            subagentOptions={[]}
+            workflows={workflows}
+            zh={zh}
+            busy={busy}
+            onCatalogsChanged={onRefresh}
+            onCancel={() => setEditing(null)}
+            onSubmit={(v) => void handleSubmit(v)}
+          />
+        </ModalDialog>
       )}
 
       <div class="grid-cards">

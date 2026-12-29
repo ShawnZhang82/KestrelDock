@@ -8,6 +8,7 @@ import {
 import { agentDisplayName, isAgentOptionAvailable } from '../../lib/domain-normalizers';
 import { MemoryPanel } from './MemoryPanel';
 import { PaginatedItems } from '../../components/PaginationBar';
+import { ModalDialog } from '../../components/ModalDialog';
 import {
   buildScheduleBody,
   emptyScheduleFormValues,
@@ -134,11 +135,19 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
       </div>
 
       {form && (
-        <div class="inline-card field-stack" data-schedule-form="1">
-          <div class="inline-card-head">
-            <strong>{form.editId ? (zh ? '编辑定时任务' : 'Edit Schedule') : (zh ? '新建定时任务' : 'New Schedule')}</strong>
-            <button type="button" class="pill-btn" onClick={() => setForm(null)}>✕</button>
-          </div>
+        <ModalDialog
+          size="lg"
+          testId="schedule-form-modal"
+          title={form.editId ? (zh ? '编辑定时任务' : 'Edit Schedule') : (zh ? '新建定时任务' : 'New Schedule')}
+          onClose={() => setForm(null)}
+          footer={(
+            <>
+              <button type="button" class="pill-btn" onClick={() => setForm(null)}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" class="pill-btn primary" disabled={busy} onClick={() => void handleSaveSchedule()}>{busy ? '…' : (zh ? '保存定时任务' : 'Save')}</button>
+            </>
+          )}
+        >
+          <div class="field-stack" data-schedule-form="1">
           <div class="agent-form-grid">
             <label class="field-group">
               <span class="field-label">{zh ? '任务名称' : 'Name'}</span>
@@ -293,11 +302,8 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
             <span>enabled</span>
           </label>
 
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-            <button type="button" class="pill-btn" onClick={() => setForm(null)}>{zh ? '取消' : 'Cancel'}</button>
-            <button type="button" class="pill-btn primary" disabled={busy} onClick={() => void handleSaveSchedule()}>{busy ? '…' : (zh ? '保存定时任务' : 'Save')}</button>
           </div>
-        </div>
+        </ModalDialog>
       )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -343,14 +349,19 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
       </div>
 
       {detail && (
-        <div class="inline-card field-stack" data-schedule-detail={detail.schedule.scheduleId}>
-          <div class="inline-card-head">
-            <strong>{zh ? '定时任务详情' : 'Schedule detail'} · {detail.schedule.name}</strong>
-            <div style={{ display: 'flex', gap: '6px' }}>
-              <button type="button" class="pill-btn" onClick={() => void openDetail(detail.schedule)}>{zh ? '刷新' : 'Refresh'}</button>
-              <button type="button" class="pill-btn" onClick={() => setDetail(null)}>✕</button>
-            </div>
-          </div>
+        <ModalDialog
+          size="lg"
+          testId="schedule-detail-modal"
+          title={`${zh ? '定时任务详情' : 'Schedule detail'} · ${detail.schedule.name}`}
+          onClose={() => setDetail(null)}
+          headerRight={(
+            <button type="button" class="pill-btn" onClick={() => void openDetail(detail.schedule)}>{zh ? '刷新' : 'Refresh'}</button>
+          )}
+          footer={(
+            <button type="button" class="pill-btn" onClick={() => setDetail(null)}>{zh ? '关闭' : 'Close'}</button>
+          )}
+        >
+          <div class="field-stack" data-schedule-detail={detail.schedule.scheduleId}>
           <div style={{ fontSize: '12px' }}>ID: <span class="mono">{detail.schedule.scheduleId}</span> · memory_namespace: <span class="mono">{detail.schedule.memoryNamespace || '-'}</span></div>
           <div>
             <button type="button" class="pill-btn" onClick={() => setDetail((p) => p ? { ...p, showMemory: !p.showMemory } : p)}>
@@ -402,7 +413,8 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
               }} />
             </div>
           </div>
-        </div>
+          </div>
+        </ModalDialog>
       )}
     </div>
   );

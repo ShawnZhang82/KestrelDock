@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type NodeSummary, type ProjectSummary } from '../../lib/api';
 import { QuickDispatchModal } from './QuickDispatchModal';
+import { ModalDialog } from '../../components/ModalDialog';
 import { buildProjectPatchBody, buildProjectSaveBody, canDeleteProjectFiles } from './work-models';
 
 export function ProjectsPanel({ zh }: { zh: boolean }) {
@@ -270,11 +271,27 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
       )}
 
       {detail && (
-        <div class="inline-card" data-project-detail-panel data-project-detail-modal data-project-id={detail.id} style={{ padding: '14px 16px' }}>
-            <div class="inline-card-head">
-              <strong class="mono">项目详情 · {detail.title || detail.id}</strong>
-              <span class="status-chip accent">{detail.mode === 'managed' ? (zh ? '托管项目' : 'Managed') : (zh ? '关联项目' : 'Attached')}</span>
-            </div>
+        <ModalDialog
+          size="lg"
+          testId="project-detail-modal"
+          title={`${zh ? '项目详情' : 'Project detail'} · ${detail.title || detail.id}`}
+          onClose={() => setDetail(null)}
+          headerRight={(
+            <span class="status-chip accent">{detail.mode === 'managed' ? (zh ? '托管项目' : 'Managed') : (zh ? '关联项目' : 'Attached')}</span>
+          )}
+          footer={(
+            <>
+              <button type="button" class="pill-btn" onClick={() => setDetail(null)}>{zh ? '关闭' : 'Close'}</button>
+              <button type="button" class="pill-btn" disabled={detailBusy} onClick={() => void removeDetail(false)}>移除/解绑项目（保留磁盘目录）</button>
+              {canDeleteProjectFiles(detail, localNodeId) && (
+                <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={detailBusy} onClick={() => void removeDetail(true)}>
+                  删除项目及磁盘文件
+                </button>
+              )}
+            </>
+          )}
+        >
+          <div class="field-stack" data-project-detail-panel data-project-detail-modal data-project-id={detail.id}>
             {detailErr && <div class="status-chip err" style={{ whiteSpace: 'normal' }}>{detailErr}</div>}
             <div class="field-stack">
               <div class="wb-meta-grid">
@@ -329,16 +346,9 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
                 <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', maxHeight: '220px', overflowY: 'auto' }}>{detail.context_markdown || '（无上下文文件）'}</pre>
               </div>
 
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end', borderTop: '1px solid var(--border-subtle)', paddingTop: '10px' }}>
-                <button type="button" class="pill-btn" disabled={detailBusy} onClick={() => void removeDetail(false)}>移除/解绑项目（保留磁盘目录）</button>
-                {canDeleteProjectFiles(detail, localNodeId) && (
-                  <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={detailBusy} onClick={() => void removeDetail(true)}>
-                    删除项目及磁盘文件
-                  </button>
-                )}
-              </div>
             </div>
-        </div>
+          </div>
+        </ModalDialog>
       )}
 
       {dispatchProjectId && (

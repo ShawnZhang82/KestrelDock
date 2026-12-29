@@ -15,6 +15,7 @@ import { getAgentActionPolicy } from './agent-lifecycle';
 import { formValuesToUpsertBody, type AgentFormSubmitValues } from './agent-form-payload';
 import { AgentConfigForm } from './AgentConfigForm';
 import { PaginatedItems } from '../../components/PaginationBar';
+import { ModalDialog } from '../../components/ModalDialog';
 
 interface AssistantsPanelProps {
   zh: boolean;
@@ -194,22 +195,30 @@ export function AssistantsPanel({
       </div>
 
       {editing && (
-        <AgentConfigForm
-          key={`${editing.initialId ?? '__new__'}`}
-          mode="assistant"
-          initialId={editing.initialId}
-          initial={editing.initial}
-          roles={roleGroups}
-          skills={skills}
-          mcpServers={mcpServers}
-          subagentOptions={partitionAgentsByExposure(agents).subagents.map((s) => ({ id: s.id, description: s.description }))}
-          workflows={workflows}
-          zh={zh}
-          busy={busy}
-          onCatalogsChanged={onRefresh}
-          onCancel={() => setEditing(null)}
-          onSubmit={(v) => void handleSubmit(v)}
-        />
+        <ModalDialog
+          size="xl"
+          testId="agent-config-modal"
+          title={editing.initialId ? (zh ? `配置 Agent · ${editing.initialId}` : `Edit Agent · ${editing.initialId}`) : (zh ? '新建日常助手' : 'New Daily Assistant')}
+          onClose={() => setEditing(null)}
+        >
+          <AgentConfigForm
+            embedded
+            key={`${editing.initialId ?? '__new__'}`}
+            mode="assistant"
+            initialId={editing.initialId}
+            initial={editing.initial}
+            roles={roleGroups}
+            skills={skills}
+            mcpServers={mcpServers}
+            subagentOptions={partitionAgentsByExposure(agents).subagents.map((s) => ({ id: s.id, description: s.description }))}
+            workflows={workflows}
+            zh={zh}
+            busy={busy}
+            onCatalogsChanged={onRefresh}
+            onCancel={() => setEditing(null)}
+            onSubmit={(v) => void handleSubmit(v)}
+          />
+        </ModalDialog>
       )}
 
       <WorkbenchSection title={zh ? '系统助手' : 'System Assistants'} subtitle={zh ? '内置日常助手：通用助手处理日常事务，运维管家专注 KDK 网络运维' : 'Built-in daily assistants: general assistant for everyday work, ops assistant for KDK operations'}>

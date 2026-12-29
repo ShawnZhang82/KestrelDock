@@ -1427,6 +1427,92 @@ dialog.cmd-dialog::backdrop {
   max-block-size: 88dvh;
   overflow: auto;
 }
+
+/* Reusable ModalDialog: fixed header/footer with an independently scrolling body.
+   Deliberately no transform/contain on card or body so nested position:fixed modals escape clipping. */
+.kdk-modal-card.kdk-modal-dialog {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+  max-inline-size: calc(100vw - 32px);
+  max-block-size: min(88dvh, 920px);
+}
+
+.kdk-modal-card.kdk-modal-dialog-sm { inline-size: min(480px, calc(100vw - 32px)); }
+.kdk-modal-card.kdk-modal-dialog-md { inline-size: min(680px, calc(100vw - 32px)); }
+.kdk-modal-card.kdk-modal-dialog-lg { inline-size: min(880px, calc(100vw - 32px)); }
+.kdk-modal-card.kdk-modal-dialog-xl { inline-size: min(1080px, calc(100vw - 32px)); }
+
+.kdk-modal-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex: 0 0 auto;
+}
+
+.kdk-modal-dialog-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 0;
+  font-size: 14px;
+}
+
+.kdk-modal-dialog-subtitle {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.kdk-modal-dialog-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.kdk-modal-dialog-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-block-size: 0;
+  flex: 1 1 auto;
+}
+
+.kdk-modal-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex: 0 0 auto;
+}
+
+.kdk-modal-dialog-body .agent-config-form > .mode-tabs {
+  position: sticky;
+  top: -16px;
+  z-index: 3;
+  background: var(--bg-surface);
+  padding-block: 4px;
+}
+
+.kdk-modal-dialog-body .agent-config-form-actions {
+  position: sticky;
+  bottom: -16px;
+  background: var(--bg-surface);
+  padding-block: 10px;
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 10px;
+}
 .agent-form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

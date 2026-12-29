@@ -12,6 +12,7 @@ import { RoleMcpBindingsEditor } from './RoleMcpBindingsEditor';
 import { formatCapabilityBindingLabel } from './role-form-model';
 import { SkillPreviewModal } from '../../components/SkillPreviewModal';
 import { PaginatedItems } from '../../components/PaginationBar';
+import { ModalDialog } from '../../components/ModalDialog';
 
 interface RolesPanelProps {
   zh: boolean;
@@ -165,41 +166,70 @@ export function RolesPanel({
       </div>
 
       {newGroup.open && (
-        <div class="inline-card field-stack">
-          <strong>{zh ? '新建 Role 分组' : 'Create Group'}</strong>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            <input class="field-input mono" value={newGroup.id} onInput={(e) => setNewGroup((p) => ({ ...p, id: (e.currentTarget as HTMLInputElement).value }))} placeholder="group_id" />
-            <input class="field-input" value={newGroup.title} onInput={(e) => setNewGroup((p) => ({ ...p, title: (e.currentTarget as HTMLInputElement).value }))} placeholder={zh ? '分组标题' : 'Group title'} />
-            <input class="field-input" value={newGroup.description} onInput={(e) => setNewGroup((p) => ({ ...p, description: (e.currentTarget as HTMLInputElement).value }))} placeholder={zh ? '描述' : 'Description'} />
-            <button
-              type="button"
-              class="pill-btn primary"
-              disabled={busy || !newGroup.id.trim() || !newGroup.title.trim()}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  await api.createGroup({ id: newGroup.id.trim(), title: newGroup.title.trim(), description: newGroup.description.trim() });
-                  setNewGroup({ open: false, id: '', title: '', description: '' });
-                  await reloadGroups();
-                  onRefresh();
-                } catch (err) {
-                  setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              {zh ? '创建' : 'Create'}
-            </button>
+        <ModalDialog
+          size="sm"
+          testId="role-group-create-modal"
+          title={zh ? '新建 Role 分组' : 'Create Group'}
+          onClose={() => setNewGroup({ open: false, id: '', title: '', description: '' })}
+          footer={(
+            <>
+              <button type="button" class="pill-btn" onClick={() => setNewGroup({ open: false, id: '', title: '', description: '' })}>{zh ? '取消' : 'Cancel'}</button>
+              <button
+                type="button"
+                class="pill-btn primary"
+                disabled={busy || !newGroup.id.trim() || !newGroup.title.trim()}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await api.createGroup({ id: newGroup.id.trim(), title: newGroup.title.trim(), description: newGroup.description.trim() });
+                    setNewGroup({ open: false, id: '', title: '', description: '' });
+                    await reloadGroups();
+                    onRefresh();
+                  } catch (err) {
+                    setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {zh ? '创建' : 'Create'}
+              </button>
+            </>
+          )}
+        >
+          <div class="field-stack">
+            <label class="field-group">
+              <span class="field-label">group_id</span>
+              <input class="field-input mono" value={newGroup.id} onInput={(e) => setNewGroup((p) => ({ ...p, id: (e.currentTarget as HTMLInputElement).value }))} placeholder="group_id" />
+            </label>
+            <label class="field-group">
+              <span class="field-label">{zh ? '分组标题' : 'Group title'}</span>
+              <input class="field-input" value={newGroup.title} onInput={(e) => setNewGroup((p) => ({ ...p, title: (e.currentTarget as HTMLInputElement).value }))} placeholder={zh ? '分组标题' : 'Group title'} />
+            </label>
+            <label class="field-group">
+              <span class="field-label">{zh ? '描述' : 'Description'}</span>
+              <input class="field-input" value={newGroup.description} onInput={(e) => setNewGroup((p) => ({ ...p, description: (e.currentTarget as HTMLInputElement).value }))} placeholder={zh ? '描述' : 'Description'} />
+            </label>
           </div>
-        </div>
+        </ModalDialog>
       )}
 
       {roleForm && (
-        <div class="inline-card field-stack" data-role-form="1">
-          <div class="inline-card-head">
-            <strong>{roleForm.edit ? (zh ? `编辑蓝图 ${roleForm.state.group}/${roleForm.state.name}` : `Edit ${roleForm.state.group}/${roleForm.state.name}`) : (zh ? '新建 Role 蓝图' : 'New Role Blueprint')}</strong>
-          </div>
+        <ModalDialog
+          size="xl"
+          testId="role-form-modal"
+          title={roleForm.edit ? (zh ? `编辑蓝图 ${roleForm.state.group}/${roleForm.state.name}` : `Edit ${roleForm.state.group}/${roleForm.state.name}`) : (zh ? '新建 Role 蓝图' : 'New Role Blueprint')}
+          onClose={() => setRoleForm(null)}
+          footer={(
+            <>
+              <button type="button" class="pill-btn" onClick={() => setRoleForm(null)}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" class="pill-btn primary" disabled={busy || !roleForm.state.name.trim() || !roleForm.state.soulContent.trim()} onClick={() => void saveRoleForm()}>
+                {busy ? '…' : (zh ? '保存蓝图' : 'Save Blueprint')}
+              </button>
+            </>
+          )}
+        >
+          <div class="field-stack" data-role-form="1">
           <div class="agent-form-grid">
             <label class="field-group">
               <span class="field-label">Group</span>
@@ -390,13 +420,8 @@ export function RolesPanel({
             <span class="field-label">SOUL.md（灵魂文件全文）</span>
             <textarea class="field-textarea mono" rows={9} value={roleForm.state.soulContent} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, soulContent: (e.currentTarget as HTMLTextAreaElement).value } } : p)} />
           </label>
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-            <button type="button" class="pill-btn" onClick={() => setRoleForm(null)}>{zh ? '取消' : 'Cancel'}</button>
-            <button type="button" class="pill-btn primary" disabled={busy || !roleForm.state.name.trim() || !roleForm.state.soulContent.trim()} onClick={() => void saveRoleForm()}>
-              {busy ? '…' : (zh ? '保存蓝图' : 'Save Blueprint')}
-            </button>
           </div>
-        </div>
+        </ModalDialog>
       )}
 
       {groups.map((g) => (
