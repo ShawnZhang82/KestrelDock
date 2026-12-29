@@ -169,22 +169,16 @@ export function AgentConfigForm({
           <button type="button" role="tab" aria-selected={innerTab === 'basic'} class={`mode-tab ${innerTab === 'basic' ? 'active' : ''}`} data-agent-inner-tab="basic" onClick={() => setInnerTab('basic')}>
             {zh ? '基础配置' : 'Basic Config'}
           </button>
-          {canGovernVersions ? (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={innerTab === 'versions'}
-              class={`mode-tab ${innerTab === 'versions' ? 'active' : ''}`}
-              data-agent-inner-tab="versions"
-              onClick={() => { setInnerTab('versions'); setVersionsEverOpened(true); }}
-            >
-              {zh ? '版本治理' : 'Versions'}
-            </button>
-          ) : (
-            <button type="button" role="tab" aria-selected={false} class="mode-tab" data-agent-inner-tab="versions" disabled title={initialId ? (zh ? '系统或内置映射 Agent 无版本治理' : 'No version governance') : (zh ? '先保存创建 Agent' : 'Save first')}>
-              {zh ? '版本治理' : 'Versions'}
-            </button>
-          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={innerTab === 'versions'}
+            class={`mode-tab ${innerTab === 'versions' ? 'active' : ''}`}
+            data-agent-inner-tab="versions"
+            onClick={() => { setInnerTab('versions'); if (canGovernVersions) setVersionsEverOpened(true); }}
+          >
+            {zh ? '版本治理' : 'Versions'}
+          </button>
         </div>
         {initialId && innerTab !== 'versions' && (
           <button type="button" class="pill-btn" style={{ marginTop: '8px' }} onClick={() => setActiveMemNs(v.memory_namespace.trim() || `agent:${v.id.trim()}`)}>
@@ -233,6 +227,17 @@ export function AgentConfigForm({
           zh={zh}
           onOpenMemory={(ns) => setActiveMemNs(ns)}
         />
+      )}
+
+      {innerTab === 'versions' && !canGovernVersions && (
+        <div data-version-panel-unavailable style={{ marginTop: '12px', padding: '14px', border: '1px solid var(--border-subtle)', borderRadius: '10px', display: 'grid', gap: '8px' }}>
+          <strong style={{ fontSize: '13px' }}>{zh ? '当前 Agent 无版本治理列表' : 'Version governance is unavailable for this Agent'}</strong>
+          <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: 0, lineHeight: 1.65 }}>
+            {!initialId
+              ? (zh ? '该 Agent 尚未创建。请先在底部点击「创建 Agent」完成保存，之后即可在此注册版本、激活/回滚与配置灰度发布。' : 'Create this Agent first using the button below; you can then register versions and manage rollouts here.')
+              : (zh ? '系统内置助手或内置/用户角色映射 Agent 通过配置覆盖层（overlay）管理，不产生 SemVer 版本发布记录。你可以在「人设与能力」和「基础配置」中保存对它们的个性化修改。' : 'System and role-mapped Agents are managed via configuration overlays rather than SemVer releases. Edit their overrides in the Persona or Basic tabs.')}
+          </p>
+        </div>
       )}
 
       {canGovernVersions && initialId && versionsEverOpened && (

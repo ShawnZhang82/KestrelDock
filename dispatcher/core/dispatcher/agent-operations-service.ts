@@ -52,6 +52,10 @@ export interface AgentCatalogEntryView {
   owner: string;
   role: string;
   description: string;
+  nickname?: string;
+  avatar?: string;
+  display_name?: string;
+  name?: string;
   compatibility?: AgentRegistryEntry['compatibility'];
   preferred_worker?: string;
   network_scope?: 'local_only' | 'any';
@@ -241,6 +245,10 @@ export class AgentOperationsService {
         owner: agent.owner,
         role: agent.role,
         description: agent.description,
+        ...(agent.nickname ? { nickname: agent.nickname } : {}),
+        ...(agent.avatar ? { avatar: agent.avatar } : {}),
+        display_name: agent.display_name || agent.name || agent.id,
+        name: agent.display_name || agent.name || agent.id,
         compatibility: agent.compatibility,
         ...(agent.preferred_worker ? { preferred_worker: agent.preferred_worker } : {}),
         ...(agent.network_scope ? { network_scope: agent.network_scope } : {}),

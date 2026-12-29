@@ -55,3 +55,13 @@ test('basic tab footer warns that saving resets rollout on local agents', () => 
   const container = readWeb('web/src/features/agents/AgentConfigForm.tsx');
   assert.ok(container.includes('并清空灰度 rollout 策略'), 'basic footer explicitly warns about clearing rollout policy');
 });
+
+test('versions tab button is always clickable and non-governed agents get an explanatory panel', () => {
+  const container = readWeb('web/src/features/agents/AgentConfigForm.tsx');
+  const tags = container.match(/<button[^>]*data-agent-inner-tab="versions"[^>]*>/g) ?? [];
+  assert.ok(tags.length >= 1, 'versions tab button exists');
+  for (const tag of tags) assert.ok(!tag.includes('disabled'), `versions tab must never be disabled: ${tag}`);
+  assert.ok(container.includes('data-version-panel-unavailable'), 'non-governed agents render explanatory panel inside versions tab');
+  const panel = readWeb('web/src/features/agents/AgentVersionPanel.tsx');
+  assert.equal(panel.includes('「基本配置」'), false, 'version panel no longer references retired tab label');
+});

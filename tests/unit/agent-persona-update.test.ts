@@ -256,3 +256,27 @@ test('upsertAgent PUT with invalid nickname/avatar is fully atomic and never wri
     fs.rmSync(ctx.tmp, { recursive: true, force: true });
   }
 });
+
+test('listAgentCatalogView (used by homepage refreshAll) includes nickname, avatar, display_name and name', async () => {
+  const ctx = setup();
+  try {
+    ctx.registry.upsertAgent({ id: 'cat_agent', role: 'general/researcher', chat_exposure: 'assistant', description: '目录简介' });
+    ctx.registry.updateAgentIdentity('cat_agent', { nickname: '目录昵称', avatar: 'preset:owl' });
+    const svc = Object.create(AgentOperationsService.prototype) as AgentOperationsService;
+    const rec = svc as unknown as Record<string, unknown>;
+    rec['agentRegistry'] = ctx.registry;
+    rec['getRegistry'] = () => ctx.roles;
+    rec['config'] = { capabilityBindings: {} };
+    rec['getAgentCapabilityProfile'] = async () => null;
+
+    const catalog = await svc.listAgentCatalogView();
+    const item = catalog.find((c) => c.id === 'cat_agent') as Record<string, unknown> | undefined;
+    assert.ok(item, 'catalog contains agent');
+    assert.equal(item['nickname'], '目录昵称');
+    assert.equal(item['avatar'], 'preset:owl');
+    assert.equal(item['display_name'], '目录昵称');
+    assert.equal(item['name'], '目录昵称');
+  } finally {
+    fs.rmSync(ctx.tmp, { recursive: true, force: true });
+  }
+});

@@ -303,7 +303,7 @@ export function AgentVersionPanel({ zh, agentId, activeOwner, buildFormValues, o
       <div class="inline-card" data-register-version>
         <strong style={{ fontSize: '13.5px' }}>{zh ? '注册新版本（不可变发布，不自动切换激活）' : 'Register New Version (no auto-activate)'}</strong>
         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
-          {zh ? '使用当前「基本配置」表单中的配置生成新版本定义（含未保存草稿），owner 锁定为当前激活 owner。' : 'Registers from current form values without changing active version.'}
+          {zh ? '使用当前 Agent 配置（基础配置与人设配置）生成新版本定义，owner 锁定为当前激活 owner。' : 'Registers from current form values without changing active version.'}
         </div>
         {registerError && <div class="status-chip err" style={{ display: 'block', marginTop: '8px', whiteSpace: 'normal' }}>{registerError}</div>}
         <div style={{ display: 'flex', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
