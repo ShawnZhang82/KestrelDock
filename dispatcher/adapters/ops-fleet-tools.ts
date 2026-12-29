@@ -245,12 +245,11 @@ export async function runOpsFleetDeterministicTool(
         params: normalizeNullable(args.params),
         approval_node_id: normalizeNullable(args.approval_node_id),
       });
-      return okResult(
-        toolName,
-        stats,
-        `Executed ${args.action_kind}: ${stats['verified'] === true ? 'verified' : 'unverified'}` +
-          (typeof stats['ledger_id'] === 'string' ? ` (ledger ${stats['ledger_id']})` : ''),
-      );
+      const summary = stats['advisory_only'] === true && typeof stats['summary'] === 'string'
+        ? String(stats['summary'])
+        : `Executed ${args.action_kind}: ${stats['verified'] === true ? 'verified' : 'unverified'}` +
+          (typeof stats['ledger_id'] === 'string' ? ` (ledger ${stats['ledger_id']})` : '');
+      return okResult(toolName, stats, summary);
     }
 
     default:

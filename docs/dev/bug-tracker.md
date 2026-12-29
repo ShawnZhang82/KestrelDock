@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（已推送 GitHub 并发布 `v0.14.0` 标签提交 `4d13685`；Hub 与 4 台在线托管 VPS 已统一升级至 `v0.14.0`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-076 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-077 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -87,6 +87,7 @@
 | **BUG-074** | P1 | 副作用重放 / 超时倒挂 | `ops_remediate`/`ops_execute_action` 在 `idempotent: true` 的 `tool_runner` 角色下超时会被自动重试重放；本地调 Hub 修复超时写死 20s 小于服务端重启预算（90s waitForOnline），客户端放弃后服务端仍在执行 | **Fixed** | `dispatcher/core/task-recovery.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`, `dispatcher/core/ops-tool-runtime.ts`, `dispatcher/core/ops-hub-client.ts` |
 | **BUG-075** | P1 | 重启投递报错晦涩 | 对网络不可达节点调用 HTTP `/ops/restart` 必然失败，`restartNode` 默认 10s `controller.abort()` 抛出未翻译的 `This operation was aborted`，经 `ops_action_failed`/`hub_mcp_tool_error` 多层 JSON 包装难以阅读 | **Fixed** | `dispatcher/core/node-federation.ts`, `dispatcher/core/ops-remediate-executor.ts`, `dispatcher/core/ops-hub-client.ts` |
 | **BUG-076** | P1 | 快照离线统计失真 | 机群快照离线时长/连续探测失败次数只读 `ops-preflight-state.json`（Hub 上未生成该文件），导致已离线超时节点两项统计恒为 0、策略误判 `anomaly_threshold_not_met` | **Fixed** | `dispatcher/core/ops-fleet-service.ts` |
+| **BUG-077** | P1 | 巡检修复容错与快照串行慢探测 | `ops.fleet-patrol` 对未达阈值的离线建议仍推入人工重启审批，或批准后目标 HTTP 不可达导致整段巡检以晦涩错误 `failed`；快照串行探测多节点耗时接近 20s 客户端超时线 | **Fixed** | `dispatcher/core/ops-tool-runtime.ts`, `dispatcher/core/ops-fleet-service.ts`, `dispatcher/adapters/ops-fleet-tools.ts` |
 
 ---
 
@@ -604,6 +605,14 @@
 - **根因**：`snapshotNodeEntry` 的 `offline_seconds` 与 `consecutive_probe_failures` 仅来自 `ops-preflight-state.json`（由独立 `ops_fleet_preflight` 工具写入，`ops.fleet-patrol` 只调用 `ops_fleet_snapshot`，Hub 实测无该文件），导致 `online: false`、`latency_ms: 4001` 的节点报告 `offline_seconds: 0, consecutive_probe_failures: 0`。
 - **修复**：`snapshotNodeEntry` 在无 preflight 记录时回退读取 `probe.circuit.consecutiveFailures` 与 `probe.health.last_seen_at`（且本快照刚探测失败，`consecutive_probe_failures` 最小为 1，绝不为 0）；`suggested_remediation` 附带 `channel: 'http_self_restart'` 和中文 `hint`（说明 HTTP 自愈重启要求目标 HTTP 可达，低于自治阈值时提示谨慎批准）。
 - **验证**：`ops-restart-hardening.test.ts` C 用例（无 preflight 文件时 circuit 计数与 `last_seen_at` 正确填充）及原 `ops-execute-core` 有 preflight 文件用例全部通过。
+
+### BUG-077：`ops.fleet-patrol` 修复分支容错收尾与快照串行探测慢（P1 · Fixed）
+- **根因**：第二次实跑 `ops.fleet-patrol`（`wfr_my82yxm0_91a94270`）已生效「不自动重试」（`attempts=1`），但在 10:23 批准后对 HTTP 不可达的 `allen-laptop` 走 Hub 旧逻辑 4s dry-run 探活 + 4s 反抖动探活 + 10s `restartNode` 超时中止（共 ~21s）后失败，`exec_rem_manual` 直接炸掉整段已成功的巡检。此外 `buildHubAuthoritativeFleetSnapshot` 串行逐个 `await` 探测各节点，单次慢节点 4s 超时叠加后接近客户端 20s 读取超时线。
+- **修复**：
+  1. 快照 `suggested_remediation.params` 增加 `suggestion_source: 'fleet_patrol_snapshot'` 来源标记；`ops_policy_evaluate` 工具新增 `applyPatrolAdvisoryFilter` 只对巡检来源且 `anomaly_threshold_not_met` 的建议置 `empty: true` 路由到 `cond_rem_noop`（保留策略达阈值 `auto` 自动修复分支，`ops-workflows-engine` W1 测试全绿；`ops.node-remediate` 无来源标记不受影响）。
+  2. `executeRemediate` 外层容错包装：仅对带 `suggestion_source: 'fleet_patrol_snapshot'` 的巡检来源重启遇到 `restart_node_unreachable` 时返回非抛错的「未投递重启、目标 HTTP 不可达」结构化修复建议（`advisory_only: true`、中文 `summary`、归档进报告），让巡检整体以 `succeeded` 收尾；显式运维调用与非不可达类错误仍严格抛错。
+  3. 快照多节点探测改为 `Promise.all` 并行执行（排序仍按 id 确定性输出），耗时从多节点串行叠加降到单节点最大值。
+- **验证**：`ops-restart-hardening.test.ts` 新增 3 个用例（策略分流不影响 auto/显式、并行快照耗时与来源字段、`executeRemediate` 对巡检不可达容错与显式/其他错误响亮失败）；全量 `npm test` **1516 pass / 0 fail**、`test:security` **1253 pass / 0 fail**。
 ---
 
 ## 3. 验证记录

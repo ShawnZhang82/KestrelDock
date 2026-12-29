@@ -139,6 +139,9 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   if (/^\/api\/workflows\/[^/]+\/sync-tools$/.test(pathname) || pathname === '/api/workflows/tools/pull') {
     return method.toUpperCase() === 'POST';
   }
+  if (/^\/api\/workflow-runs\/[^/]+$/.test(pathname) && method.toUpperCase() === 'DELETE') {
+    return true;
+  }
   if (/^\/api\/workflow-runs\/[^/]+(?:\/(?:events|artifacts|blackboard|collaboration))?$/.test(pathname)
       || /^\/api\/workflow-runs\/[^/]+\/stages\/[^/]+\/approval-context$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());

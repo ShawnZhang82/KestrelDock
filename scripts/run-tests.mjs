@@ -18,6 +18,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/json-view-model.test.js',
   'unit/json-viewer-adoption.test.js',
   'unit/ops-restart-hardening.test.js',
+  'integration/workflow-run-delete.test.js',
   'role-policy/policy.test.js',
   'integration/agent-workflow-store.test.js',
   'integration/workflow-hard-delete.test.js',

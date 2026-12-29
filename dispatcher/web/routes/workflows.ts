@@ -890,6 +890,24 @@ export async function handleWorkflowsRoutes(ctx: WebRouteContext): Promise<boole
   }
 
   const wfRunMatch = pathname.match(/^\/api\/workflow-runs\/([^/]+)$/);
+  if (method === 'DELETE' && wfRunMatch?.[1]) {
+    const runId = safeDecodePathSegment(wfRunMatch[1]);
+    const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+    try {
+      const out = dispatcher.deleteWorkflowRun(runId, {
+        ...(tenantId !== undefined ? { tenantId } : {}),
+        actor: apiPrincipal?.clientId ?? 'web_api',
+      });
+      sendJson(res, 200, out);
+    } catch (err) {
+      const code = err instanceof PolicyViolationError ? err.code : 'workflow_run_delete_failed';
+      const statusCode = code === 'workflow_run_not_found' ? 404 : code === 'workflow_run_active' ? 409 : 400;
+      sendJson(res, statusCode, {
+        error: { code, message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
   if (method === 'GET' && wfRunMatch?.[1]) {
     const runId = safeDecodePathSegment(wfRunMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;

@@ -6,7 +6,8 @@ import {
   type WorkflowDefinitionDoc,
   type WorkflowRunSummary,
 } from '../../lib/api';
-import { resolveWorkflowRunVersion } from './workflow-actions';
+import { canDeleteWorkflowRunRecord, resolveWorkflowRunVersion } from './workflow-actions';
+import { statusLabel, statusTone } from '../../lib/labels';
 import { buildRunInputsFromForm, workflowDefinitionFromVersionRes } from './workflow-model';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
 
@@ -44,6 +45,9 @@ export function WorkflowRunConsole({
   const [wfFilter, setWfFilter] = useState('');
   const [limit, setLimit] = useState(25);
   const runsPg = usePagination(runsData, 10, [statusFilter, wfFilter, limit]);
+  const [deleteTarget, setDeleteTarget] = useState<WorkflowRunSummary | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const subagentIds = new Set((agents ?? []).filter((a) => a.chat_exposure === 'subagent').map((a) => a.id));
   const legacyAgentBinding = Boolean(agents && agents.length > 0) && (launchDef?.nodes ?? []).some(
@@ -229,16 +233,91 @@ export function WorkflowRunConsole({
               <div style={{ minWidth: 0 }}>
                 <strong>{r.workflowId}</strong>
                 <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginLeft: '8px' }}>@{r.pinnedVersion ?? r.workflowVersion ?? ''}</span>
-                <span class={`status-chip ${r.status === 'succeeded' ? 'ok' : r.status === 'failed' ? 'err' : r.status === 'awaiting_approval' ? 'warn' : 'accent'}`} style={{ marginLeft: '8px' }}>{r.status}</span>
+                <span class={`status-chip ${statusTone(r.status)}`} style={{ marginLeft: '8px' }}>{statusLabel(r.status, zh)}</span>
                 <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px' }}>{r.runId} · {r.startedAt || r.createdAt || ''}</div>
               </div>
-              <button type="button" class="pill-btn primary" onClick={() => onOpenRunDetail(r.runId)}>{zh ? '查看详情' : 'Details'}</button>
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+                <button type="button" class="pill-btn primary" onClick={() => onOpenRunDetail(r.runId)}>{zh ? '查看详情' : 'Details'}</button>
+                <button
+                  type="button"
+                  class="pill-btn"
+                  data-delete-wf-run={r.runId}
+                  style={{ color: 'var(--err)' }}
+                  disabled={!canDeleteWorkflowRunRecord(r.status) || deleteBusy}
+                  title={canDeleteWorkflowRunRecord(r.status)
+                    ? (zh ? '删除该运行记录' : 'Delete this run record')
+                    : (zh ? '运行未结束，请先取消后再删除' : 'Run is still active; cancel it before deleting')}
+                  onClick={() => { setDeleteError(null); setDeleteTarget(r); }}
+                >
+                  {zh ? '删除' : 'Delete'}
+                </button>
+              </div>
             </div>
           ))}
           {runsData.length === 0 && <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? '无匹配的运行记录' : 'No matching runs'}</div>}
         </div>
         <PaginationControls p={runsPg} standalone />
       </div>
+      {deleteTarget && (
+        <div
+          class="kdk-modal-backdrop"
+          onClick={(e) => { if (!deleteBusy && e.target === e.currentTarget) setDeleteTarget(null); }}
+        >
+          <div
+            class="kdk-modal-card"
+            role="dialog"
+            aria-modal="true"
+            data-wf-run-delete-dialog={deleteTarget.runId}
+            style={{ maxWidth: '480px', width: '92vw' }}
+          >
+            <div class="inline-card-head" style={{ marginBottom: '8px' }}>
+              <strong>{zh ? '删除运行记录' : 'Delete Run Record'}</strong>
+              <button type="button" class="pill-btn" disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>✕</button>
+            </div>
+            <div style={{ fontSize: '13px', lineHeight: 1.7 }}>
+              <div><strong>{deleteTarget.workflowId}</strong> <span class="mono" style={{ color: 'var(--text-muted)' }}>@{deleteTarget.pinnedVersion ?? ''}</span></div>
+              <div class="mono" style={{ fontSize: '12px', color: 'var(--text-secondary)', wordBreak: 'break-all' }}>{deleteTarget.runId}</div>
+              <p style={{ margin: '10px 0 6px', color: 'var(--text-secondary)', fontSize: '12.5px' }}>
+                {zh
+                  ? '确认删除这条运行记录？将同时清除其运行事件、登记的工作流产物记录与运行目录缓存文件。工作流定义/版本不会被删除；若需重新运行可随时发起。'
+                  : 'Delete this run record? Its run events, registered workflow artifact records and run-directory cache files will also be removed. Workflow definitions/versions are kept and you can start new runs anytime.'}
+              </p>
+              {deleteError && <div class="status-chip err" style={{ display: 'block', whiteSpace: 'pre-wrap' }}>{deleteError}</div>}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' }}>
+              <button type="button" class="pill-btn" disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>
+                {zh ? '取消' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                class="pill-btn primary"
+                data-wf-run-delete-confirm
+                disabled={deleteBusy}
+                style={{ background: 'var(--err)', borderColor: 'var(--err)' }}
+                onClick={() => void (async () => {
+                  if (!deleteTarget || deleteBusy) return;
+                  const target = deleteTarget;
+                  setDeleteBusy(true);
+                  setDeleteError(null);
+                  try {
+                    await api.deleteWorkflowRun(target.runId);
+                    setRunsData((prev) => prev.filter((r) => r.runId !== target.runId));
+                    setDeleteTarget(null);
+                    setNotice({ tone: 'ok', text: zh ? `已删除运行记录：${target.runId}` : `Deleted run record: ${target.runId}` });
+                    onRefresh();
+                  } catch (err) {
+                    setDeleteError(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setDeleteBusy(false);
+                  }
+                })()}
+              >
+                {deleteBusy ? (zh ? '删除中…' : 'Deleting…') : (zh ? '确认删除' : 'Confirm Delete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

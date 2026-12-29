@@ -90,3 +90,10 @@ export function unwrapBundleInput(text: string): unknown {
 export function resolveWorkflowPinnedVersion(run: WorkflowRunSummary): string {
   return run.pinnedVersion ?? run.workflowVersion ?? 'latest';
 }
+
+const NON_TERMINAL_WORKFLOW_RUN_STATUSES = new Set(['queued', 'running', 'awaiting_approval', 'partial']);
+
+export function canDeleteWorkflowRunRecord(status: string | undefined | null): boolean {
+  if (!status) return false;
+  return !NON_TERMINAL_WORKFLOW_RUN_STATUSES.has(status);
+}

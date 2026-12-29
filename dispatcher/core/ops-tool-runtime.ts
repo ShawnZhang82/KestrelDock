@@ -48,6 +48,61 @@ export const HUB_DEFAULT_REMEDIATE_TIMEOUT_MS = 120_000;
 export const HUB_ROLLOUT_REMEDIATE_TIMEOUT_MS = 480_000;
 
 /** MCP timeout budget for mutating ops_remediate calls, bounded well inside workflow stage timeouts. */
+
+/**
+ * Sub-threshold patrol restart suggestions (anomaly_threshold_not_met) route to
+ * the observe-only noop branch (empty=true); policy-approved auto restarts stay
+ * executable. Explicit single-node ops.node-remediate has no suggestion_source and
+ * is never altered.
+ */
+export function applyPatrolAdvisoryFilter(
+  args: { action_kind: string; params?: Record<string, unknown> },
+  preview: OpsPolicyPreview,
+): OpsPolicyPreview {
+  const params = args.params ?? {};
+  if (
+    args.action_kind === 'restart_managed_node_service' &&
+    params['suggestion_source'] === 'fleet_patrol_snapshot' &&
+    preview.reasons.includes('anomaly_threshold_not_met')
+  ) {
+    const reasons = preview.reasons.includes('patrol_subthreshold_observe_only')
+      ? preview.reasons
+      : [...preview.reasons, 'patrol_subthreshold_observe_only'];
+    return { ...preview, empty: true, reasons };
+  }
+  return preview;
+}
+
+export function buildPatrolUnreachableAdvisoryStats(message: string): Record<string, unknown> {
+  return {
+    executed: false,
+    advisory_only: true,
+    verified: false,
+    reason_code: 'restart_node_unreachable',
+    summary: `巡检已归档：目标 HTTP 不可达，未投递重启（${message}）。请恢复目标电源/休眠与网络/Tailscale 后再执行显式修复。`,
+    result: {
+      restart_ok: false,
+      online_after_restart: false,
+      post_probe_online: false,
+      skipped_reason: 'restart_node_unreachable',
+      error_message: message,
+    },
+    verification: {
+      post_probe_online: false,
+      verified: false,
+      note: 'Patrol fault-tolerant advisory: target HTTP unreachable for /ops/restart',
+    },
+  };
+}
+
+export function isRestartUnreachableError(err: unknown): boolean {
+  const code = err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+    ? (err as { code: string }).code
+    : '';
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return code === 'restart_node_unreachable' || /restart_node_unreachable|投递 HTTP 自愈重启请求失败|重启接口.*无响应/i.test(msg);
+}
+
 export function remediateMcpTimeoutMs(kind: string): number {
   if (kind === 'restart_managed_node_service') return HUB_RESTART_REMEDIATE_TIMEOUT_MS;
   if (kind === 'release_rollout') return HUB_ROLLOUT_REMEDIATE_TIMEOUT_MS;
@@ -232,6 +287,16 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
   }
 
   public async evaluatePolicy(args: {
+    action_kind: string;
+    target_node_id?: string;
+    params?: Record<string, unknown>;
+    preview?: { items?: number; bytes?: number };
+  }): Promise<OpsPolicyPreview> {
+    const preview = await this.evaluatePolicyRaw(args);
+    return applyPatrolAdvisoryFilter(args, preview);
+  }
+
+  private async evaluatePolicyRaw(args: {
     action_kind: string;
     target_node_id?: string;
     params?: Record<string, unknown>;
@@ -483,6 +548,30 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
   // ---- Remediation ----
 
   public async executeRemediate(args: {
+    action_kind: OpsActionKind;
+    step_key: string;
+    target_node_id?: string;
+    params?: Record<string, unknown>;
+    approval_node_id?: string;
+  }): Promise<Record<string, unknown>> {
+    try {
+      return await this.executeRemediateRaw(args);
+    } catch (err) {
+      // Patrol-only fault tolerance: a failed HTTP self-restart delivery on an
+      // offline target must not fail the whole patrol run. Explicit ops_remediate
+      // calls (without suggestion_source) keep the loud failure contract.
+      if (
+        args.action_kind === 'restart_managed_node_service' &&
+        (args.params ?? {})['suggestion_source'] === 'fleet_patrol_snapshot' &&
+        isRestartUnreachableError(err)
+      ) {
+        return buildPatrolUnreachableAdvisoryStats(err instanceof Error ? err.message : String(err));
+      }
+      throw err;
+    }
+  }
+
+  private async executeRemediateRaw(args: {
     action_kind: OpsActionKind;
     step_key: string;
     target_node_id?: string;

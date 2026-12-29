@@ -1557,6 +1557,11 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
+  deleteWorkflowRun: (runId: string) =>
+    apiJson<{ deleted: boolean; runId: string; removedEvents?: number; removedArtifacts?: number }>(
+      `/api/workflow-runs/${encodeURIComponent(runId)}`,
+      { method: 'DELETE' },
+    ),
   getWorkflowRunCollaboration: (runId: string) =>
     apiJson<{ blackboard?: unknown; competitions?: unknown; delegations?: unknown }>(
       `/api/workflow-runs/${encodeURIComponent(runId)}/collaboration`,

@@ -1447,6 +1447,9 @@ export class KestrelDockDispatcher {
   public deleteWorkflow(workflowId: string, options?: { tenantId?: string; actor?: string }) {
     return this.workflowCoordinator.deleteWorkflow(workflowId, options);
   }
+  public deleteWorkflowRun(runId: string, options?: { tenantId?: string; actor?: string }) {
+    return this.workflowCoordinator.deleteWorkflowRun(runId, options);
+  }
 
   public rollbackWorkflowVersion(
     workflowId: string,

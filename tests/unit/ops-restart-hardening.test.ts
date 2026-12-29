@@ -307,3 +307,112 @@ test('C: fleet snapshot derives truthful offline_seconds and consecutive failure
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('patrol advisory filter routes sub-threshold patrol restart suggestions to noop while leaving auto and explicit restarts intact', async () => {
+  const { applyPatrolAdvisoryFilter } = await import('../../dispatcher/core/ops-tool-runtime.js');
+  const basePreview = {
+    decision: 'require_approval' as const,
+    reasons: ['anomaly_threshold_not_met'],
+    circuit_open_until: null,
+    effective_limits: { min_offline_seconds: 180 },
+    empty: false,
+  };
+
+  const patrolOut = applyPatrolAdvisoryFilter(
+    { action_kind: 'restart_managed_node_service', params: { suggestion_source: 'fleet_patrol_snapshot', offline_seconds: 0 } },
+    basePreview,
+  );
+  assert.equal(patrolOut.empty, true, 'patrol-suggested restart must mark empty=true to hit cond_rem_noop');
+  assert.ok(patrolOut.reasons.includes('patrol_subthreshold_observe_only'));
+  assert.ok(patrolOut.reasons.includes('anomaly_threshold_not_met'));
+  assert.equal(patrolOut.decision, basePreview.decision, 'decision field shape preserved');
+
+  // Policy-approved auto decision stays executable (preserves patrol auto-remediation design)
+  const patrolAuto = applyPatrolAdvisoryFilter(
+    { action_kind: 'restart_managed_node_service', params: { suggestion_source: 'fleet_patrol_snapshot' } },
+    { ...basePreview, decision: 'auto', reasons: ['whitelist_auto_allowed'] },
+  );
+  assert.equal(patrolAuto.empty, false);
+
+  // Explicit ops.node-remediate suggestion has no suggestion_source -> preview unchanged
+  const explicitOut = applyPatrolAdvisoryFilter(
+    { action_kind: 'restart_managed_node_service', params: { offline_seconds: 0, consecutive_probe_failures: 0 } },
+    basePreview,
+  );
+  assert.deepEqual(explicitOut, basePreview);
+
+  // Non-restart kinds unaffected
+  const hygieneOut = applyPatrolAdvisoryFilter(
+    { action_kind: 'hygiene_temp_cleanup', params: { suggestion_source: 'fleet_patrol_snapshot' } },
+    basePreview,
+  );
+  assert.deepEqual(hygieneOut, basePreview);
+});
+
+test('snapshot marks suggestion_source and parallelizes node probes (slow probe does not serialize with others)', async () => {
+  const tmp = tmpDir('kdk-snap-par-');
+  const store = new StateStore(path.join(tmp, 'state.sqlite'), path.join(tmp, 'runs'));
+  try {
+    const { host, probes } = makeOpsHost(tmp, store);
+    // Add 3 extra online fast nodes; one offline slow probe takes 250ms while fast probes take 20ms each
+    host.nodeFederation.listNodes = () => [
+      { id: 'vps1', url: 'http://127.0.0.1:1', enabled: true },
+      { id: 'fast-a', url: 'http://127.0.0.1:2', enabled: true },
+      { id: 'fast-b', url: 'http://127.0.0.1:3', enabled: true },
+      { id: 'fast-c', url: 'http://127.0.0.1:4', enabled: true },
+    ];
+    const onlineP = { online: true, latencyMs: 20, info: { version: '0.14.1' }, circuit: { state: 'closed', consecutiveFailures: 0 } };
+    for (const id of ['fast-a', 'fast-b', 'fast-c']) {
+      probes.set(id, onlineP);
+    }
+    probes.set('vps1', offlineProbe('vps1', 5));
+    const origProbeNode = host.nodeFederation.probeNode;
+    host.nodeFederation.probeNode = async (id: string) => {
+      await new Promise((r) => setTimeout(r, id === 'vps1' ? 300 : 20));
+      return origProbeNode(id);
+    };
+    const t0 = Date.now();
+    const snap = (await buildHubAuthoritativeFleetSnapshot(host as never, { refresh: true })) as Record<string, any>;
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 600, `parallel probes should finish near slowest single probe (~300ms), got ${elapsed}ms`);
+    assert.equal(snap.suggested_remediation.params.suggestion_source, 'fleet_patrol_snapshot');
+    assert.equal(snap.nodes.length, 5, '4 registered + hub entry');
+  } finally {
+    store.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('executeRemediate converts patrol-source restart_node_unreachable to advisory result while non-patrol stays loud', async () => {
+  const { buildOpsToolRuntime } = await import('../../dispatcher/core/ops-tool-runtime.js');
+  const unreachableErr = new PolicyViolationError('restart_node_unreachable', '目标节点重启接口 12 秒内无响应，HTTP 不可达');
+  const rt = buildOpsToolRuntime({
+    context: { taskRunId: 'run_pt_1', parentRunId: 'wfr_pt_1' },
+    config: {},
+  } as never) as unknown as Record<string, unknown>;
+  rt['executeRemediateRaw'] = async () => { throw unreachableErr; };
+
+  const execFn = (rt as unknown as { executeRemediate: (a: Record<string, unknown>) => Promise<Record<string, unknown>> }).executeRemediate.bind(rt);
+
+  const advisory = await execFn({
+    action_kind: 'restart_managed_node_service',
+    params: { suggestion_source: 'fleet_patrol_snapshot' },
+  });
+  assert.equal(advisory['advisory_only'], true);
+  assert.equal(advisory['executed'], false);
+  assert.equal(advisory['reason_code'], 'restart_node_unreachable');
+  assert.ok(String(advisory['summary']).includes('目标 HTTP 不可达'));
+
+  await assert.rejects(
+    () => execFn({ action_kind: 'restart_managed_node_service', params: { offline_seconds: 1 } }),
+    (err: unknown) => err === unreachableErr,
+  );
+
+  // Other errors on patrol source are NOT swallowed (only unreachable restart delivery)
+  const otherErr = new PolicyViolationError('ops_approval_required', 'approval missing');
+  rt['executeRemediateRaw'] = async () => { throw otherErr; };
+  await assert.rejects(
+    () => execFn({ action_kind: 'restart_managed_node_service', params: { suggestion_source: 'fleet_patrol_snapshot' } }),
+    (err: unknown) => err === otherErr,
+  );
+});

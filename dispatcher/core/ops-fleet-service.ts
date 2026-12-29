@@ -436,11 +436,11 @@ export async function buildHubAuthoritativeFleetSnapshot(
   const nowMs = Date.now();
   const hubHealth = await resolveLocalHubHealth(host);
 
-  const nodes: SnapshotNodeEntry[] = [];
-  for (const entry of host.nodeFederation.listNodes()) {
-    const probe = await safeProbe(host, entry.id, refresh);
-    nodes.push(snapshotNodeEntry(host, entry.id, probe, failures, nowMs, false));
-  }
+  const remoteEntries = host.nodeFederation.listNodes();
+  const probes = await Promise.all(remoteEntries.map((entry) => safeProbe(host, entry.id, refresh)));
+  const nodes: SnapshotNodeEntry[] = remoteEntries.map((entry, idx) =>
+    snapshotNodeEntry(host, entry.id, probes[idx] ?? null, failures, nowMs, false),
+  );
   const hubEntry = snapshotNodeEntry(host, host.nodeFederation.localNodeId, null, failures, nowMs, true);
   hubEntry.online = hubHealth.ok;
   if (hubHealth.version) hubEntry.version = hubHealth.version;
@@ -472,6 +472,7 @@ export async function buildHubAuthoritativeFleetSnapshot(
         params: {
           offline_seconds: firstOffender.offline_seconds,
           consecutive_probe_failures: firstOffender.consecutive_probe_failures,
+          suggestion_source: 'fleet_patrol_snapshot',
         },
         hint:
           'HTTP 自愈重启要求目标节点自身 HTTP 服务仍可达；若目标休眠/关机或 Tailscale 网络不可达，需先恢复电源与网络，HTTP /ops/restart 无法送达。' +

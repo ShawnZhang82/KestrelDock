@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { collectWorkflowBindingIssues, type WorkflowBindingPreflightDeps } from './workflow-binding-preflight.js';
 import { normalizeLimit } from './store/sqlite-helpers.js';
 /**
@@ -1169,6 +1171,42 @@ export class WorkflowPlatformCoordinator {
       });
     }
     return { deleted: true, workflowId, removedVersions: res.removedVersions };
+  }
+
+  public deleteWorkflowRun(
+    runId: string,
+    options: { tenantId?: string; actor?: string } = {},
+  ): { deleted: true; runId: string; removedEvents: number; removedArtifacts: number } {
+    const res = this.deps.stateStore.deleteWorkflowRun(runId, {
+      ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
+    });
+    if (!res.deleted) {
+      if (res.reason === 'active') {
+        throw new PolicyViolationError(
+          'workflow_run_active',
+          `Workflow run '${runId}' is still non-terminal (${this.deps.stateStore.getWorkflowRun(runId)?.status ?? 'active'}); cancel it before deleting.`,
+        );
+      }
+      throw new PolicyViolationError('workflow_run_not_found', `Workflow run not found: ${runId}`);
+    }
+    this.runOptionsByRunId.delete(runId);
+    this.cancelledRuns.delete(runId);
+    // Best-effort removal of run-local directory strictly inside runsDir (never task dirs or catalog files).
+    try {
+      const runsRoot = path.resolve(this.deps.stateStore.runsDir);
+      const runDir = path.resolve(this.deps.stateStore.getRunDir(runId));
+      if (path.dirname(runDir) === runsRoot && fs.existsSync(runDir)) {
+        fs.rmSync(runDir, { recursive: true, force: true });
+      }
+    } catch {
+      // DB record is already removed; leftover run-local file cleanup is non-fatal.
+    }
+    return {
+      deleted: true,
+      runId,
+      removedEvents: res.removedEvents,
+      removedArtifacts: res.removedArtifacts,
+    };
   }
 
   public getWorkflowCatalogEvents(

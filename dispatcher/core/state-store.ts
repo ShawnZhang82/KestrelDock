@@ -583,6 +583,9 @@ export class StateStore {
   public countWorkflowRuns(...args: Parameters<WorkflowRepository['countWorkflowRuns']>): ReturnType<WorkflowRepository['countWorkflowRuns']> {
     return this.workflowRepo.countWorkflowRuns(...args);
   }
+  public deleteWorkflowRun(...args: Parameters<WorkflowRepository['deleteWorkflowRun']>): ReturnType<WorkflowRepository['deleteWorkflowRun']> {
+    return this.workflowRepo.deleteWorkflowRun(...args);
+  }
   public appendWorkflowRunEvent(...args: Parameters<WorkflowRepository['appendWorkflowRunEvent']>): ReturnType<WorkflowRepository['appendWorkflowRunEvent']> {
     return this.workflowRepo.appendWorkflowRunEvent(...args);
   }

@@ -15,7 +15,7 @@ import type {
   WorkflowStageExecutionStateRecord,
 } from '../workflow-platform-hook.js';
 import { MAX_WORKFLOW_BLACKBOARD_BYTES } from '../workflow-platform-hook.js';
-import { normalizeLimit } from './sqlite-helpers.js';
+import { normalizeLimit, withImmediateTransaction } from './sqlite-helpers.js';
 
 export class WorkflowRepository {
   private readonly db: DatabaseSync;
@@ -548,6 +548,40 @@ export class WorkflowRepository {
       .prepare(`SELECT COUNT(*) AS c FROM workflow_runs ${where}`)
       .get(...params) as { c?: number } | undefined;
     return Number(row?.c ?? 0);
+  }
+
+  public deleteWorkflowRun(
+    runId: string,
+    options: { tenantId?: string } = {},
+  ): {
+    deleted: boolean;
+    reason?: 'not_found' | 'active';
+    runId: string;
+    removedEvents: number;
+    removedArtifacts: number;
+  } {
+    return withImmediateTransaction(this.db, () => {
+      const row = this.db
+        .prepare('SELECT run_id, tenant_id, status FROM workflow_runs WHERE run_id = ?')
+        .get(runId) as Record<string, unknown> | undefined;
+      if (!row || (options.tenantId !== undefined && row['tenant_id'] !== options.tenantId)) {
+        return { deleted: false, reason: 'not_found', runId, removedEvents: 0, removedArtifacts: 0 };
+      }
+      const status = String(row['status']);
+      if (status !== 'succeeded' && status !== 'failed' && status !== 'cancelled') {
+        return { deleted: false, reason: 'active', runId, removedEvents: 0, removedArtifacts: 0 };
+      }
+      const arts = this.db.prepare('DELETE FROM workflow_artifacts WHERE run_id = ?').run(runId);
+      const evs = this.db.prepare('DELETE FROM workflow_run_events WHERE run_id = ?').run(runId);
+      const del = this.db.prepare('DELETE FROM workflow_runs WHERE run_id = ?').run(runId);
+      if (Number(del.changes ?? 0) !== 1) throw new Error('workflow_run_delete_conflict');
+      return {
+        deleted: true,
+        runId,
+        removedEvents: Number(evs.changes ?? 0),
+        removedArtifacts: Number(arts.changes ?? 0),
+      };
+    });
   }
 
   public appendWorkflowRunEvent(
