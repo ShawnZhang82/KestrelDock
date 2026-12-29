@@ -121,6 +121,7 @@ export function QuickAgentModal({
   return (
     <ModalDialog
       size="xl"
+      cardClassName="agent-config-modal-card"
       testId="quick-agent-modal"
       title={isEdit
         ? (zh ? `配置 Agent · ${agentId}` : `Configure Agent · ${agentId}`)

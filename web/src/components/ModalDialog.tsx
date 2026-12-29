@@ -11,6 +11,7 @@ export interface ModalDialogProps {
   headerRight?: ComponentChildren;
   subtitle?: string;
   size?: ModalDialogSize;
+  cardClassName?: string;
   testId?: string;
   closeOnBackdrop?: boolean;
   error?: string | null;
@@ -45,6 +46,7 @@ export function ModalDialog({
   headerRight,
   subtitle,
   size = 'md',
+  cardClassName,
   testId,
   closeOnBackdrop = true,
   error,
@@ -86,7 +88,7 @@ export function ModalDialog({
       }}
     >
       <div
-        class={`kdk-modal-card kdk-modal-dialog kdk-modal-dialog-${size}`}
+        class={`kdk-modal-card kdk-modal-dialog kdk-modal-dialog-${size}${cardClassName ? ` ${cardClassName}` : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}

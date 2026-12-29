@@ -172,6 +172,7 @@ export function SubagentsPanel({
       {editing && (
         <ModalDialog
           size="xl"
+          cardClassName="agent-config-modal-card"
           testId="agent-config-modal"
           title={editing.initialId ? (zh ? `配置 Agent · ${editing.initialId}` : `Edit Agent · ${editing.initialId}`) : (zh ? '新建子 Agent' : 'New Subagent')}
           error={formError}

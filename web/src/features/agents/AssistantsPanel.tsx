@@ -228,6 +228,7 @@ export function AssistantsPanel({
       {editing && (
         <ModalDialog
           size="xl"
+          cardClassName="agent-config-modal-card"
           testId="agent-config-modal"
           title={editing.initialId ? (zh ? `配置 Agent · ${editing.initialId}` : `Edit Agent · ${editing.initialId}`) : (zh ? '新建日常助手' : 'New Daily Assistant')}
           error={formError}

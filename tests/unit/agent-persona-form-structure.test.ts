@@ -65,3 +65,14 @@ test('versions tab button is always clickable and non-governed agents get an exp
   const panel = readWeb('web/src/features/agents/AgentVersionPanel.tsx');
   assert.equal(panel.includes('「基本配置」'), false, 'version panel no longer references retired tab label');
 });
+
+test('config modal keeps a fixed window size across tab switches instead of collapsing', () => {
+  const modal = readWeb('web/src/components/ModalDialog.tsx');
+  assert.ok(modal.includes('cardClassName'), 'ModalDialog supports cardClassName');
+  for (const f of ['web/src/features/chat/QuickAgentModal.tsx', 'web/src/features/agents/AssistantsPanel.tsx', 'web/src/features/agents/SubagentsPanel.tsx']) {
+    const src = readWeb(f);
+    assert.ok(src.includes('cardClassName="agent-config-modal-card"'), `${f} passes fixed-height config modal class`);
+  }
+  const css = readWeb('web/src/styles/shell.css');
+  assert.match(css, /\.kdk-modal-card\.agent-config-modal-card\s*\{[^}]*block-size:\s*min\(88dvh,\s*920px\)/, 'config modal card has fixed block-size');
+});
