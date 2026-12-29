@@ -62,6 +62,52 @@ test('permission profile pure model, form payload roundtrip and simplified permi
   assert.ok(drawer.includes('decideBatchWorkflow'));
 });
 
+test('Dashboard modal error slots, unified ConfirmDialog, group lead preview and pagination guards', async () => {
+  const root = process.cwd();
+  const modalSrc = fs.readFileSync(path.join(root, 'web/src/components/ModalDialog.tsx'), 'utf8');
+  assert.ok(modalSrc.includes('data-modal-error') && modalSrc.includes('role="alert"'));
+  const confirmSrc = fs.readFileSync(path.join(root, 'web/src/components/ConfirmDialog.tsx'), 'utf8');
+  assert.ok(confirmSrc.includes('<ModalDialog') && !confirmSrc.includes('window.confirm'));
+
+  for (const rel of [
+    'web/src/features/agents/TeamsPanel.tsx',
+    'web/src/features/agents/AssistantsPanel.tsx',
+    'web/src/features/agents/SubagentsPanel.tsx',
+    'web/src/features/agents/RolesPanel.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(root, rel), 'utf8');
+    assert.ok(!src.includes('window.confirm'), `${rel} should not use native window.confirm`);
+    assert.ok(src.includes('error={formError}'), `${rel} must pass formError into ModalDialog error slot`);
+    assert.ok(src.includes('<ConfirmDialog'), `${rel} must render shared ConfirmDialog`);
+  }
+
+  const pagBar = fs.readFileSync(path.join(root, 'web/src/components/PaginationBar.tsx'), 'utf8');
+  assert.ok(pagBar.includes('totalPages > 1 &&') && pagBar.includes('共 0 条'));
+
+  const agentForm = fs.readFileSync(path.join(root, 'web/src/features/agents/AgentConfigForm.tsx'), 'utf8');
+  assert.ok(agentForm.includes("subagent_policy: mode === 'assistant' ? 'auto_review' : 'auto_all'"));
+
+  const appSrc = fs.readFileSync(path.join(root, 'web/src/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('groupChat.customDraft'));
+
+  const gcModel = loadPureTsModule('web/src/features/chat/group-chat-model.ts');
+  const preview = gcModel['previewGroupMembersFromTeam']({
+    members: [{ memberId: 'm1', roleId: 'general/kimi_code_chat', agentId: 'kimi_code_assistant', label: null }],
+    leadAgentId: 'general-assistant',
+  }, (aid: string) => (aid === 'general-assistant' ? 'general/researcher' : undefined));
+  assert.equal(preview.length, 2);
+  const lead = preview.find((m: { isCoordinator: boolean }) => m.isCoordinator);
+  assert.equal(lead.agentId, 'general-assistant');
+  assert.equal(lead.roleId, 'general/researcher');
+  assert.equal(preview[0].isCoordinator, false);
+
+  const roleModel = loadPureTsModule('web/src/features/agents/role-form-model.ts');
+  const newRole = roleModel['roleToFormState']('custom', '', {});
+  assert.ok(newRole.soulContent.trim().length > 20, 'new role form prefill must provide non-empty SOUL skeleton');
+  const editRole = roleModel['roleToFormState']('coding', 'scout', { soulContent: 'CUSTOM_SOUL' });
+  assert.equal(editRole.soulContent, 'CUSTOM_SOUL');
+});
+
 test('listAgentVersions exposes owner and deprecation_note and rollout policy lookup works', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-p3-vermeta-'));
   try {

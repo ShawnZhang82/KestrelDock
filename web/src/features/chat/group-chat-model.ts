@@ -84,7 +84,7 @@ export function previewGroupMembersFromTeam(team: {
   members?: Array<{ memberId?: string; roleId?: string; agentId?: string | null; label?: string | null; responsibility?: string | null; workerRef?: string | null }>;
   leadAgentId?: string | null;
   leadRoleId?: string | null;
-} | null | undefined): GroupMemberView[] {
+} | null | undefined, resolveRoleIdForAgent?: (agentId: string) => string | undefined): GroupMemberView[] {
   if (!team?.members) return [];
   const list: GroupMemberView[] = team.members.map((m, i) => ({
     memberKey: m.memberId || `preview_${i}`,
@@ -96,10 +96,41 @@ export function previewGroupMembersFromTeam(team: {
     isCoordinator: false,
     sortOrder: i,
   }));
-  if (list.length === 0) return list;
-  let coordIdx = team.leadAgentId ? list.findIndex((m) => m.agentId === team.leadAgentId) : -1;
-  if (coordIdx < 0 && team.leadRoleId) coordIdx = list.findIndex((m) => m.roleId === team.leadRoleId);
-  list[coordIdx >= 0 ? coordIdx : 0]!.isCoordinator = true;
+  if (team.leadAgentId) {
+    const coordIdx = list.findIndex((m) => m.agentId === team.leadAgentId);
+    if (coordIdx >= 0) list[coordIdx]!.isCoordinator = true;
+    else if (list.length < 8) {
+      list.push({
+        memberKey: `lead_${team.leadAgentId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 56)}`,
+        agentId: team.leadAgentId,
+        roleId: resolveRoleIdForAgent?.(team.leadAgentId) || 'general/researcher',
+        label: team.leadAgentId,
+        responsibility: null,
+        workerRef: null,
+        isCoordinator: true,
+        sortOrder: list.length,
+      });
+    } else if (list[0]) list[0]!.isCoordinator = true;
+    return list;
+  }
+  if (team.leadRoleId) {
+    const coordIdx = list.findIndex((m) => m.roleId === team.leadRoleId);
+    if (coordIdx >= 0) list[coordIdx]!.isCoordinator = true;
+    else if (list.length < 8) {
+      list.push({
+        memberKey: `lead_${team.leadRoleId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 56)}`,
+        agentId: null,
+        roleId: team.leadRoleId,
+        label: team.leadRoleId,
+        responsibility: null,
+        workerRef: null,
+        isCoordinator: true,
+        sortOrder: list.length,
+      });
+    } else if (list[0]) list[0]!.isCoordinator = true;
+    return list;
+  }
+  if (list[0]) list[0]!.isCoordinator = true;
   return list;
 }
 

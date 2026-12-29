@@ -136,7 +136,10 @@ export function App() {
     teams[0]?.id ||
     '';
   const groupChatTeamObj = teams.find((t) => t.id === groupChatTeamId) ?? null;
-  const groupFallbackMembers = useMemo(() => previewGroupMembersFromTeam(groupChatTeamObj), [groupChatTeamObj]);
+  const groupFallbackMembers = useMemo(
+    () => previewGroupMembersFromTeam(groupChatTeamObj, (aid) => agents.find((a) => a.id === aid)?.role),
+    [groupChatTeamObj, agents],
+  );
   const groupChat = useGroupChatController({
     enabled: isGroupChatView && Boolean(groupChatTeamId),
     threadId: activeThreadId,
@@ -719,7 +722,7 @@ export function App() {
         const sendBody: Parameters<typeof api.sendGroupMessage>[0] = {
           team_id: teamId,
           message: payload.text,
-          ...(appendableTid ? { thread_id: appendableTid } : {
+          ...(appendableTid ? { thread_id: appendableTid } : (groupChat.customDraft ? {
             policy: groupChat.group.policy,
             members: groupChat.group.members.map((m) => ({
               memberKey: m.memberKey,
@@ -730,7 +733,7 @@ export function App() {
               workerRef: m.workerRef,
               isCoordinator: m.isCoordinator,
             })),
-          }),
+          } : {})),
           ...(payload.mentionMemberIds?.length ? { mention_member_ids: payload.mentionMemberIds } : {}),
           ...(payload.workspace ? { workspace: payload.workspace } : {}),
         };

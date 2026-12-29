@@ -10,6 +10,7 @@ import { agentDisplayName, isAgentOptionAvailable } from '../../lib/domain-norma
 import { ArenaRunDetailModal } from '../../components/ArenaRunDetailModal';
 import { PaginatedItems } from '../../components/PaginationBar';
 import { ModalDialog } from '../../components/ModalDialog';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import {
   buildTeamSaveBody,
   emptyTeamFormState,
@@ -39,6 +40,8 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
   const [deleteRunTarget, setDeleteRunTarget] = useState<TeamRunSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [confirmDlg, setConfirmDlg] = useState<{ title: string; message: string; onConfirm: () => Promise<void> | void } | null>(null);
 
   const availableAgents = useMemo(() => agents.filter(isAgentOptionAvailable), [agents]);
   const roleOptions = useMemo(() => {
@@ -80,6 +83,8 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
   }
 
   function openNewTeam() {
+    setFormError(null);
+    setNotice(null);
     setTeamForm({ edit: false, state: emptyTeamFormState() });
   }
 
@@ -88,20 +93,21 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
     const s = teamForm.state;
     const validationErr = validateTeamForm(s);
     if (validationErr) {
-      setNotice({ tone: 'err', text: validationErr });
+      setFormError(validationErr);
       return;
     }
     setBusy(true);
-    setNotice(null);
+    setFormError(null);
     try {
       const body = buildTeamSaveBody(s);
       if (teamForm.edit) await api.updateTeam(s.teamId, body);
       else await api.createTeam(body);
       setTeamForm(null);
+      setFormError(null);
       setNotice({ tone: 'ok', text: zh ? `已保存团队 ${s.name}` : `Saved team ${s.name}` });
       onRefresh();
     } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Save team failed' });
+      setFormError(err instanceof Error ? err.message : 'Save team failed');
     } finally {
       setBusy(false);
     }
@@ -173,10 +179,11 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
           size="lg"
           testId="team-form-modal"
           title={teamForm.edit ? `${zh ? '编辑团队' : 'Edit Team'} · ${teamForm.state.teamId}` : (zh ? '新建团队' : 'New Team')}
-          onClose={() => setTeamForm(null)}
+          error={formError}
+          onClose={() => { setFormError(null); setTeamForm(null); }}
           footer={(
             <>
-              <button type="button" class="pill-btn" onClick={() => setTeamForm(null)}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" class="pill-btn" onClick={() => { setFormError(null); setTeamForm(null); }}>{zh ? '取消' : 'Cancel'}</button>
               <button type="button" class="pill-btn primary" disabled={busy} onClick={() => void handleSaveTeam()}>{busy ? '…' : (zh ? '保存团队' : 'Save Team')}</button>
             </>
           )}
@@ -188,7 +195,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
               <input class="field-input" value={teamForm.state.name} onInput={(e) => setTeamForm((p) => p ? { ...p, state: { ...p.state, name: (e.currentTarget as HTMLInputElement).value } } : p)} />
             </label>
             <label class="field-group">
-              <span class="field-label">{zh ? '协作模式 coordinationMode' : 'Coordination mode'}</span>
+              <span class="field-label">{zh ? '协作模式' : 'Coordination mode'}</span>
               <select class="field-select" value={teamForm.state.coordinationMode} onChange={(e) => setTeamForm((p) => p ? { ...p, state: { ...p.state, coordinationMode: (e.currentTarget as HTMLSelectElement).value as TeamFormState['coordinationMode'] } } : p)}>
                 <option value="collaborative">collaborative</option>
                 <option value="pipeline">pipeline</option>
@@ -198,7 +205,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
             </label>
             {!teamForm.edit && (
               <label class="field-group">
-                <span class="field-label">team_id（{zh ? '可选，留空自动生成' : 'optional'}）</span>
+                <span class="field-label">{zh ? '团队 ID（可选，留空自动生成）' : 'Team ID (optional)'}</span>
                 <input class="field-input mono" placeholder="team_my_custom_id" value={teamForm.state.teamId} onInput={(e) => setTeamForm((p) => p ? { ...p, state: { ...p.state, teamId: (e.currentTarget as HTMLInputElement).value } } : p)} />
               </label>
             )}
@@ -209,7 +216,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
           </label>
           <div class="agent-form-grid">
             <label class="field-group">
-              <span class="field-label">{zh ? '组长类型 lead' : 'Lead kind'}</span>
+              <span class="field-label">{zh ? '组长类型' : 'Lead kind'}</span>
               <select class="field-select" value={teamForm.state.leadKind} onChange={(e) => {
                 const k = (e.currentTarget as HTMLSelectElement).value as TeamFormState['leadKind'];
                 const opts = k === 'none' ? [] : optionsForKind(k);
@@ -230,7 +237,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
             )}
           </div>
           <label class="field-group">
-            <span class="field-label">{zh ? '共享纪律 sharedInstructions（可选）' : 'Shared instructions'}</span>
+            <span class="field-label">{zh ? '共享规则（可选）' : 'Shared rules'}</span>
             <textarea class="field-textarea" rows={2} value={teamForm.state.sharedInstructions} onInput={(e) => setTeamForm((p) => p ? { ...p, state: { ...p.state, sharedInstructions: (e.currentTarget as HTMLTextAreaElement).value } } : p)} />
           </label>
 
@@ -261,9 +268,9 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
                     <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => setTeamForm((p) => p ? { ...p, state: { ...p.state, members: p.state.members.filter((_, i) => i !== idx) } } : p)}>✕</button>
                   </div>
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
-                    <input class="field-input" style={{ flex: '1 1 140px', fontSize: '12px' }} placeholder={zh ? '标签 label（可选）' : 'Label'} value={m.label} onInput={(e) => patchMember(idx, { label: (e.currentTarget as HTMLInputElement).value })} />
-                    <input class="field-input" style={{ flex: '2 1 200px', fontSize: '12px' }} placeholder={zh ? '职责 responsibility（可选）' : 'Responsibility'} value={m.responsibility} onInput={(e) => patchMember(idx, { responsibility: (e.currentTarget as HTMLInputElement).value })} />
-                    <input class="field-input" style={{ flex: '2 1 200px', fontSize: '12px' }} placeholder={zh ? '人格提示 personaHint（可选）' : 'personaHint'} value={m.personaHint} onInput={(e) => patchMember(idx, { personaHint: (e.currentTarget as HTMLInputElement).value })} />
+                    <input class="field-input" style={{ flex: '1 1 140px', fontSize: '12px' }} placeholder={zh ? '成员昵称（可选）' : 'Label'} value={m.label} onInput={(e) => patchMember(idx, { label: (e.currentTarget as HTMLInputElement).value })} />
+                    <input class="field-input" style={{ flex: '2 1 200px', fontSize: '12px' }} placeholder={zh ? '分工职责（可选）' : 'Responsibility'} value={m.responsibility} onInput={(e) => patchMember(idx, { responsibility: (e.currentTarget as HTMLInputElement).value })} />
+                    <input class="field-input" style={{ flex: '2 1 200px', fontSize: '12px' }} placeholder={zh ? '人设补充（可选）' : 'personaHint'} value={m.personaHint} onInput={(e) => patchMember(idx, { personaHint: (e.currentTarget as HTMLInputElement).value })} />
                   </div>
                 </div>
               ))}
@@ -290,7 +297,7 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
             </div>
             <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '4px' }}>
               <button type="button" class="pill-btn primary" data-team-chat-open={tm.id} onClick={() => onChatWithTeam(tm.id)}>{zh ? '在对话页对话' : 'Chat in Chat Page'}</button>
-              <button type="button" class="pill-btn" onClick={() => setTeamForm({ edit: true, state: teamSummaryToFormState(tm) })}>{zh ? '编辑' : 'Edit'}</button>
+              <button type="button" class="pill-btn" onClick={() => { setFormError(null); setNotice(null); setTeamForm({ edit: true, state: teamSummaryToFormState(tm) }); }}>{zh ? '编辑' : 'Edit'}</button>
               <button
                 type="button"
                 class={`team-chip ${arenaSelectedTeams.includes(tm.id) ? 'selected' : ''}`}
@@ -302,14 +309,19 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
                 type="button"
                 class="pill-btn"
                 style={{ color: 'var(--err)' }}
-                onClick={async () => {
-                  if (!window.confirm(zh ? `确定删除团队 ${tm.name}？` : `Delete team ${tm.name}?`)) return;
-                  try {
-                    await api.deleteTeam(tm.id);
-                    onRefresh();
-                  } catch (err) {
-                    setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Delete failed' });
-                  }
+                onClick={() => {
+                  setConfirmDlg({
+                    title: zh ? '删除团队' : 'Delete team',
+                    message: zh ? `确定删除团队「${tm.name}」？已有对话记录不会受影响。` : `Delete team ${tm.name}? Existing conversations are kept.`,
+                    onConfirm: async () => {
+                      try {
+                        await api.deleteTeam(tm.id);
+                        onRefresh();
+                      } catch (err) {
+                        setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Delete failed' });
+                      }
+                    },
+                  });
                 }}
               >
                 {zh ? '删除' : 'Delete'}
@@ -408,6 +420,17 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
               : `This deletes run record ${deleteRunTarget.runId}. Associated chat threads are managed from the Chat page.`}
           </div>
         </ModalDialog>
+      )}
+
+      {confirmDlg && (
+        <ConfirmDialog
+          title={confirmDlg.title}
+          message={confirmDlg.message}
+          confirmText={zh ? '确认删除' : 'Confirm'}
+          cancelText={zh ? '取消' : 'Cancel'}
+          onConfirm={confirmDlg.onConfirm}
+          onCancel={() => setConfirmDlg(null)}
+        />
       )}
 
       {detailRunId && (

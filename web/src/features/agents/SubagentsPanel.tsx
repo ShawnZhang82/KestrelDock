@@ -14,6 +14,7 @@ import { formValuesToUpsertBody, type AgentFormSubmitValues } from './agent-form
 import { AgentConfigForm } from './AgentConfigForm';
 import { PaginatedItems } from '../../components/PaginationBar';
 import { ModalDialog } from '../../components/ModalDialog';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface SubagentsPanelProps {
   zh: boolean;
@@ -46,6 +47,8 @@ export function SubagentsPanel({
   const [tombstoned, setTombstoned] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [confirmDlg, setConfirmDlg] = useState<{ title: string; message: string; onConfirm: () => Promise<void> | void } | null>(null);
 
   const subagents = partitionAgentsByExposure(agents).subagents;
 
@@ -64,6 +67,7 @@ export function SubagentsPanel({
   }, [prefillNonce]);
 
   async function openEdit(id: string) {
+    setFormError(null);
     setBusy(true);
     setNotice(null);
     try {
@@ -78,44 +82,59 @@ export function SubagentsPanel({
 
   async function handleSubmit(values: AgentFormSubmitValues) {
     if (editing?.initialId && values.chat_exposure !== (editing.initial?.chat_exposure ?? 'subagent')) {
-      if (!window.confirm(zh ? `确定将该 Agent 切换到「${values.chat_exposure === 'assistant' ? '日常助手' : '子 Agent'}」层级吗？` : 'Switch this Agent chat_exposure layer?')) return;
+      setConfirmDlg({
+        title: zh ? '切换 Agent 层级' : 'Switch agent layer',
+        message: zh ? `确定将该 Agent 切换到「${values.chat_exposure === 'assistant' ? '日常助手' : '子 Agent'}」层级吗？` : 'Switch this Agent chat_exposure layer?',
+        onConfirm: () => performSubmit(values),
+      });
+      return;
     }
+    await performSubmit(values);
+  }
+
+  async function performSubmit(values: AgentFormSubmitValues) {
     setBusy(true);
-    setNotice(null);
+    setFormError(null);
     try {
       const isEdit = Boolean(editing?.initialId);
       const body = formValuesToUpsertBody(values, isEdit);
       if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
       await api.upsertAgent(values.id, body);
       setEditing(null);
+      setFormError(null);
       setNotice({ tone: 'ok', text: values.chat_exposure === 'subagent' ? (zh ? `已保存子 Agent：${values.id}（不可直接对话，供上层助手与团队调用）` : `Saved subagent: ${values.id}`) : (zh ? `已保存日常助手（已移入日常 Agent 页签）：${values.id}` : `Saved assistant: ${values.id}`) });
       onRefresh();
     } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+      setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   }
 
-  async function removeSub(a: AgentSummary) {
+  function removeSub(a: AgentSummary) {
     const sys = isSystemId(a.id);
     const msg = sys
       ? (zh ? `确定移除内置子 Agent「${a.id}」？移除后可在本页下方“已移除的内置子 Agent”中恢复。` : `Remove built-in subagent ${a.id}? You can restore it below.`)
       : (zh ? `确定永久删除自定义子 Agent「${a.id}」？` : `Permanently delete subagent ${a.id}?`);
-    if (!window.confirm(msg)) return;
-    setBusy(true);
-    try {
-      await api.deleteAgent(a.id);
-      if (editing?.initialId === a.id) setEditing(null);
-      const cat = await api.getAgentsCatalog();
-      setTombstoned(cat.tombstoned_agent_ids ?? []);
-      setNotice({ tone: 'ok', text: zh ? `已${sys ? '移除' : '删除'}：${a.id}` : `Deleted: ${a.id}` });
-      onRefresh();
-    } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusy(false);
-    }
+    setConfirmDlg({
+      title: zh ? (sys ? '移除内置子 Agent' : '删除自定义子 Agent') : 'Remove subagent',
+      message: msg,
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await api.deleteAgent(a.id);
+          if (editing?.initialId === a.id) setEditing(null);
+          const cat = await api.getAgentsCatalog();
+          setTombstoned(cat.tombstoned_agent_ids ?? []);
+          setNotice({ tone: 'ok', text: zh ? `已${sys ? '移除' : '删除'}：${a.id}` : `Deleted: ${a.id}` });
+          onRefresh();
+        } catch (err) {
+          setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   }
 
   async function restoreSub(id: string) {
@@ -139,7 +158,7 @@ export function SubagentsPanel({
       </div>
       <div class="inline-card-head">
         <div class="field-label">{zh ? `子 Agent 列表（${subagents.length}）` : `Subagents (${subagents.length})`}</div>
-        <button type="button" class="pill-btn primary" onClick={() => setEditing({ initial: { role: 'general/researcher' } })}>
+        <button type="button" class="pill-btn primary" onClick={() => { setFormError(null); setNotice(null); setEditing({ initial: { role: 'general/researcher' } }); }}>
           ＋ {zh ? '新建子 Agent' : 'New Subagent'}
         </button>
       </div>
@@ -149,7 +168,8 @@ export function SubagentsPanel({
           size="xl"
           testId="agent-config-modal"
           title={editing.initialId ? (zh ? `配置 Agent · ${editing.initialId}` : `Edit Agent · ${editing.initialId}`) : (zh ? '新建子 Agent' : 'New Subagent')}
-          onClose={() => setEditing(null)}
+          error={formError}
+          onClose={() => { setFormError(null); setEditing(null); }}
         >
           <AgentConfigForm
             embedded
@@ -166,10 +186,21 @@ export function SubagentsPanel({
             zh={zh}
             busy={busy}
             onCatalogsChanged={onRefresh}
-            onCancel={() => setEditing(null)}
+            onCancel={() => { setFormError(null); setEditing(null); }}
             onSubmit={(v) => void handleSubmit(v)}
           />
         </ModalDialog>
+      )}
+
+      {confirmDlg && (
+        <ConfirmDialog
+          title={confirmDlg.title}
+          message={confirmDlg.message}
+          confirmText={zh ? '确认' : 'Confirm'}
+          cancelText={zh ? '取消' : 'Cancel'}
+          onConfirm={confirmDlg.onConfirm}
+          onCancel={() => setConfirmDlg(null)}
+        />
       )}
 
       <div class="grid-cards">

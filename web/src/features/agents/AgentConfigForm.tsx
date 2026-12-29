@@ -208,16 +208,16 @@ export function AgentConfigForm({
           <div class="field-stack" style={{ gap: '6px' }}>
             <div class="agent-form-grid">
               <label class="field-group">
-                <span class="field-label">owner</span>
+                <span class="field-label">{zh ? '归属标识' : 'Owner'}</span>
                 <input class="field-input mono" value={v.owner} onInput={(e) => patch({ owner: (e.currentTarget as HTMLInputElement).value })} placeholder="local" />
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{zh ? '跨版本注册不可变' : 'Immutable across registered versions'}</span>
               </label>
               <label class="field-group">
-                <span class="field-label">version（{initialId ? (zh ? '当前激活版本' : 'active version') : 'SemVer'}）</span>
+                <span class="field-label">{zh ? `版本号（${initialId ? '当前激活版本' : '语义化版本'}）` : (initialId ? 'Active version' : 'SemVer')}</span>
                 <input class="field-input mono" value={v.version} disabled={Boolean(initialId)} onInput={(e) => patch({ version: (e.currentTarget as HTMLInputElement).value })} placeholder="1.0.0" />
               </label>
               <label class="field-group">
-                <span class="field-label">{zh ? '使用层级（chat_exposure）' : 'Layer (chat_exposure)'}</span>
+                <span class="field-label">{zh ? '使用层级' : 'Chat exposure layer'}</span>
                 <select class="field-select" value={v.chat_exposure} onChange={(e) => patch({ chat_exposure: (e.currentTarget as HTMLSelectElement).value as 'assistant' | 'subagent' })}>
                   <option value="assistant">{zh ? '日常助手 assistant（可直接对话）' : 'Daily assistant (direct chat)'}</option>
                   <option value="subagent">{zh ? '子 Agent subagent（供上层调用）' : 'Subagent (invoked by others)'}</option>
@@ -258,7 +258,7 @@ export function AgentConfigForm({
                 onChange={(e) => {
                   const val = (e.currentTarget as HTMLSelectElement).value;
                   if (val === 'inherit') {
-                    patch({ permission_profile: 'inherit' });
+                    patch({ permission_profile: 'inherit', subagent_policy: mode === 'assistant' ? 'auto_review' : 'auto_all' });
                     return;
                   }
                   const p = val as PermissionProfileId;
@@ -425,7 +425,7 @@ export function AgentConfigForm({
         </div>
 
         <div class="field-group">
-          <span class="field-label">{zh ? '持久记忆 Memory' : 'Memory'}</span>
+          <span class="field-label">{zh ? '持久记忆' : 'Memory'}</span>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
             <input
               class="field-input mono"

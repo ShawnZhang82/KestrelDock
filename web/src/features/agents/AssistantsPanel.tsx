@@ -16,6 +16,7 @@ import { formValuesToUpsertBody, type AgentFormSubmitValues } from './agent-form
 import { AgentConfigForm } from './AgentConfigForm';
 import { PaginatedItems } from '../../components/PaginationBar';
 import { ModalDialog } from '../../components/ModalDialog';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface AssistantsPanelProps {
   zh: boolean;
@@ -54,6 +55,8 @@ export function AssistantsPanel({
   const [editing, setEditing] = useState<{ initialId?: string; initial: Partial<AgentConfigDetail> } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [confirmDlg, setConfirmDlg] = useState<{ title: string; message: string; onConfirm: () => Promise<void> | void } | null>(null);
 
   const assistants = partitionAgentsByExposure(agents).assistants;
   const isSystemAssistant = (a: AgentSummary) => a.id === 'general-assistant' || a.id === 'ops-assistant';
@@ -61,6 +64,7 @@ export function AssistantsPanel({
   const customAssistants = assistants.filter((a) => !isSystemAssistant(a));
 
   function openCreateFromTemplate(roleId?: string) {
+    setFormError(null);
     const tpl = findTemplate(roleGroups, roleId);
     setEditing({
       initial: tpl
@@ -80,6 +84,7 @@ export function AssistantsPanel({
   }, [templateNonce]);
 
   async function openEdit(id: string) {
+    setFormError(null);
     setBusy(true);
     setNotice(null);
     try {
@@ -94,50 +99,70 @@ export function AssistantsPanel({
 
   async function handleSubmit(values: AgentFormSubmitValues) {
     if (editing?.initialId && values.chat_exposure !== (editing.initial?.chat_exposure ?? 'assistant')) {
-      if (!window.confirm(zh ? `确定将该 Agent 切换到「${values.chat_exposure === 'assistant' ? '日常助手' : '子 Agent'}」层级吗？` : 'Switch this Agent chat_exposure layer?')) return;
+      setConfirmDlg({
+        title: zh ? '切换 Agent 层级' : 'Switch agent layer',
+        message: zh ? `确定将该 Agent 切换到「${values.chat_exposure === 'assistant' ? '日常助手' : '子 Agent'}」层级吗？` : 'Switch this Agent chat_exposure layer?',
+        onConfirm: () => performSubmit(values),
+      });
+      return;
     }
+    await performSubmit(values);
+  }
+
+  async function performSubmit(values: AgentFormSubmitValues) {
     setBusy(true);
-    setNotice(null);
+    setFormError(null);
     try {
       const isEdit = Boolean(editing?.initialId);
       const body = formValuesToUpsertBody(values, isEdit);
       if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
       await api.upsertAgent(values.id, body);
       setEditing(null);
+      setFormError(null);
       setNotice({ tone: 'ok', text: values.chat_exposure === 'assistant' ? (zh ? `已保存日常助手：${values.id}` : `Saved assistant: ${values.id}`) : (zh ? `已保存子 Agent（已移入子 Agent 页签）：${values.id}` : `Saved subagent: ${values.id}`) });
       onRefresh();
     } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+      setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   }
 
-  async function removeAgent(a: AgentSummary) {
+  function removeAgent(a: AgentSummary) {
     const label = a.description || a.id;
-    if (!window.confirm(zh ? `确定删除自定义助手「${label}」？历史聊天记录将保留。` : `Delete assistant "${label}"? Chat history is preserved.`)) return;
-    setBusy(true);
-    try {
-      await api.deleteAgent(a.id);
-      if (editing?.initialId === a.id) setEditing(null);
-      setNotice({ tone: 'ok', text: zh ? `已删除：${a.id}` : `Deleted: ${a.id}` });
-      onRefresh();
-    } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusy(false);
-    }
+    setConfirmDlg({
+      title: zh ? '删除自定义助手' : 'Delete assistant',
+      message: zh ? `确定删除自定义助手「${label}」？历史聊天记录将保留。` : `Delete assistant "${label}"? Chat history is preserved.`,
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await api.deleteAgent(a.id);
+          if (editing?.initialId === a.id) setEditing(null);
+          setNotice({ tone: 'ok', text: zh ? `已删除：${a.id}` : `Deleted: ${a.id}` });
+          onRefresh();
+        } catch (err) {
+          setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+        } finally {
+          setBusy(false);
+        }
+      },
+    });
   }
 
-  async function resetDefault(id: string) {
-    if (!window.confirm(zh ? `恢复 ${id} 的出厂默认配置？当前自定义 Soul/Skill/MCP 覆盖将被清除。` : `Reset ${id} to factory defaults?`)) return;
-    try {
-      await api.restoreAgentDefault(id);
-      if (editing?.initialId === id) await openEdit(id);
-      onRefresh();
-    } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
-    }
+  function resetDefault(id: string) {
+    setConfirmDlg({
+      title: zh ? '恢复默认配置' : 'Restore defaults',
+      message: zh ? `恢复 ${id} 的出厂默认配置？当前自定义 Soul/Skill/MCP 覆盖将被清除。` : `Reset ${id} to factory defaults?`,
+      onConfirm: async () => {
+        try {
+          await api.restoreAgentDefault(id);
+          if (editing?.initialId === id) await openEdit(id);
+          onRefresh();
+        } catch (err) {
+          setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+        }
+      },
+    });
   }
 
   function renderCard(a: AgentSummary) {
@@ -199,7 +224,8 @@ export function AssistantsPanel({
           size="xl"
           testId="agent-config-modal"
           title={editing.initialId ? (zh ? `配置 Agent · ${editing.initialId}` : `Edit Agent · ${editing.initialId}`) : (zh ? '新建日常助手' : 'New Daily Assistant')}
-          onClose={() => setEditing(null)}
+          error={formError}
+          onClose={() => { setFormError(null); setEditing(null); }}
         >
           <AgentConfigForm
             embedded
@@ -215,10 +241,21 @@ export function AssistantsPanel({
             zh={zh}
             busy={busy}
             onCatalogsChanged={onRefresh}
-            onCancel={() => setEditing(null)}
+            onCancel={() => { setFormError(null); setEditing(null); }}
             onSubmit={(v) => void handleSubmit(v)}
           />
         </ModalDialog>
+      )}
+
+      {confirmDlg && (
+        <ConfirmDialog
+          title={confirmDlg.title}
+          message={confirmDlg.message}
+          confirmText={zh ? '确认' : 'Confirm'}
+          cancelText={zh ? '取消' : 'Cancel'}
+          onConfirm={confirmDlg.onConfirm}
+          onCancel={() => setConfirmDlg(null)}
+        />
       )}
 
       <WorkbenchSection title={zh ? '系统助手' : 'System Assistants'} subtitle={zh ? '内置日常助手：通用助手处理日常事务，运维管家专注 KDK 网络运维' : 'Built-in daily assistants: general assistant for everyday work, ops assistant for KDK operations'}>

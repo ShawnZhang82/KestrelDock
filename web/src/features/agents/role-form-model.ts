@@ -34,6 +34,8 @@ function csv(s: string): string[] {
   return Array.from(new Set(s.split(',').map((x) => x.trim()).filter(Boolean)));
 }
 
+const DEFAULT_NEW_ROLE_SOUL = `# 角色职责\n你是该领域的专业执行助手，专注完成用户分派给你的具体任务。\n\n## 行为准则\n1. 先确认目标与边界，再给出结构化、可验证的结果。\n2. 只基于事实与工具返回作答，不编造来源或执行结果。\n`;
+
 export function roleToFormState(
   groupId: string,
   name: string,
@@ -63,7 +65,7 @@ export function roleToFormState(
     max_turns: r.max_turns ?? 4,
     allow_nested_subagents: r.allow_nested_subagents ?? false,
     enabled: r.enabled ?? true,
-    soulContent: r.soulContent ?? '',
+    soulContent: r.soulContent !== undefined ? r.soulContent : (name ? '' : DEFAULT_NEW_ROLE_SOUL),
   };
 }
 

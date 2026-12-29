@@ -13,6 +13,7 @@ import { formatCapabilityBindingLabel } from './role-form-model';
 import { SkillPreviewModal } from '../../components/SkillPreviewModal';
 import { PaginatedItems } from '../../components/PaginationBar';
 import { ModalDialog } from '../../components/ModalDialog';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { inferPermissionProfileFromLegacy, permissionProfileLabel } from './permission-profile-model';
 
 interface RolesPanelProps {
@@ -58,6 +59,8 @@ export function RolesPanel({
   });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [confirmDlg, setConfirmDlg] = useState<{ title: string; message: string; onConfirm: () => Promise<void> | void } | null>(null);
 
   async function reloadGroups() {
     const res = await api.getRoleGroups();
@@ -81,22 +84,23 @@ export function RolesPanel({
   async function saveRoleForm() {
     if (!roleForm) return;
     const s = roleForm.state;
-    if (!s.soulContent.trim()) {
-      setNotice({ tone: 'err', text: zh ? 'SOUL.md 内容不能为空' : 'SOUL.md content cannot be empty' });
+    if (!s.name.trim() || !s.soulContent.trim()) {
+      setFormError(zh ? '请填写 Role 名称与 SOUL.md 内容' : 'Role name and SOUL.md content are required');
       return;
     }
     setBusy(true);
-    setNotice(null);
+    setFormError(null);
     const body = buildRoleSaveBody(s);
     try {
       if (roleForm.edit) await api.saveRole(s.group, s.name, body);
       else await api.createRole(body);
       await reloadGroups();
       setRoleForm(null);
+      setFormError(null);
       setNotice({ tone: 'ok', text: zh ? `已保存 Role 蓝图：${s.group}/${s.name}` : `Saved role ${s.group}/${s.name}` });
       onRefresh();
     } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+      setFormError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -113,26 +117,31 @@ export function RolesPanel({
     }
   }
 
-  async function deleteRole(r: RoleSummaryInGroup) {
+  function deleteRole(r: RoleSummaryInGroup) {
     const [group, name] = r.id.includes('/') ? r.id.split('/', 2) : [r.id, r.name];
     const isUserOnly = r.source === 'user';
     const hint = isUserOnly
       ? (zh ? `确定永久删除用户蓝图 ${r.id}？` : `Delete user role ${r.id}?`)
       : (zh ? `确定移除内置蓝图 ${r.id}？移除后可在下方恢复，但引用它的团队/工作流会受影响。` : `Remove built-in blueprint ${r.id}? Restorable below.`);
-    if (!window.confirm(hint)) return;
-    setNotice(null);
-    try {
-      await api.deleteRole(group!, name!);
-      await reloadGroups();
-      onRefresh();
-    } catch (err) {
-      const e = err as Error & { code?: string; references?: string[] };
-      if (e.code === 'role_in_use' || Array.isArray(e.references)) {
-        setNotice({ tone: 'err', text: `${zh ? '无法删除，Role 正被以下 Agent 引用' : 'Role in use'}：${(e.references ?? []).join(', ') || e.message}` });
-      } else {
-        setNotice({ tone: 'err', text: e.message });
-      }
-    }
+    setConfirmDlg({
+      title: zh ? (isUserOnly ? '永久删除用户蓝图' : '移除内置蓝图') : 'Remove blueprint',
+      message: hint,
+      onConfirm: async () => {
+        setNotice(null);
+        try {
+          await api.deleteRole(group!, name!);
+          await reloadGroups();
+          onRefresh();
+        } catch (err) {
+          const e = err as Error & { code?: string; references?: string[] };
+          if (e.code === 'role_in_use' || Array.isArray(e.references)) {
+            setNotice({ tone: 'err', text: `${zh ? '无法删除，Role 正被以下 Agent 引用' : 'Role in use'}：${(e.references ?? []).join(', ') || e.message}` });
+          } else {
+            setNotice({ tone: 'err', text: e.message });
+          }
+        }
+      },
+    });
   }
 
   async function restoreRoleById(id: string) {
@@ -155,11 +164,11 @@ export function RolesPanel({
           {zh ? `Role 蓝图定义 SOUL、工具、技能与安全边界。当前共 ${groups.length} 个分组、${totalRoles} 个蓝图；内置项修改保存为用户覆盖，删除为可恢复移除。` : 'Role blueprints define SOUL, tools, skills and safety envelopes.'}
         </div>
         <div style={{ display: 'flex', gap: '6px' }}>
-          <button type="button" class="pill-btn" onClick={() => setNewGroup((p) => ({ ...p, open: !p.open }))}>＋ {zh ? '新建分组' : 'New Group'}</button>
+          <button type="button" class="pill-btn" onClick={() => { setFormError(null); setNewGroup((p) => ({ ...p, open: !p.open })); }}>＋ {zh ? '新建分组' : 'New Group'}</button>
           <button
             type="button"
             class="pill-btn primary"
-            onClick={() => setRoleForm({ edit: false, state: roleToFormState(groups[0]?.id ?? 'custom', '', {}) })}
+            onClick={() => { setFormError(null); setNotice(null); setRoleForm({ edit: false, state: roleToFormState(groups[0]?.id ?? 'custom', '', {}) }); }}
           >
             ＋ {zh ? '新建蓝图' : 'New Blueprint'}
           </button>
@@ -171,23 +180,26 @@ export function RolesPanel({
           size="sm"
           testId="role-group-create-modal"
           title={zh ? '新建 Role 分组' : 'Create Group'}
-          onClose={() => setNewGroup({ open: false, id: '', title: '', description: '' })}
+          error={formError}
+          onClose={() => { setFormError(null); setNewGroup({ open: false, id: '', title: '', description: '' }); }}
           footer={(
             <>
-              <button type="button" class="pill-btn" onClick={() => setNewGroup({ open: false, id: '', title: '', description: '' })}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" class="pill-btn" onClick={() => { setFormError(null); setNewGroup({ open: false, id: '', title: '', description: '' }); }}>{zh ? '取消' : 'Cancel'}</button>
               <button
                 type="button"
                 class="pill-btn primary"
                 disabled={busy || !newGroup.id.trim() || !newGroup.title.trim()}
                 onClick={async () => {
                   setBusy(true);
+                  setFormError(null);
                   try {
                     await api.createGroup({ id: newGroup.id.trim(), title: newGroup.title.trim(), description: newGroup.description.trim() });
                     setNewGroup({ open: false, id: '', title: '', description: '' });
+                    setFormError(null);
                     await reloadGroups();
                     onRefresh();
                   } catch (err) {
-                    setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+                    setFormError(err instanceof Error ? err.message : String(err));
                   } finally {
                     setBusy(false);
                   }
@@ -220,11 +232,24 @@ export function RolesPanel({
           size="xl"
           testId="role-form-modal"
           title={roleForm.edit ? (zh ? `编辑蓝图 ${roleForm.state.group}/${roleForm.state.name}` : `Edit ${roleForm.state.group}/${roleForm.state.name}`) : (zh ? '新建 Role 蓝图' : 'New Role Blueprint')}
-          onClose={() => setRoleForm(null)}
+          error={formError}
+          onClose={() => { setFormError(null); setRoleForm(null); }}
           footer={(
             <>
-              <button type="button" class="pill-btn" onClick={() => setRoleForm(null)}>{zh ? '取消' : 'Cancel'}</button>
-              <button type="button" class="pill-btn primary" disabled={busy || !roleForm.state.name.trim() || !roleForm.state.soulContent.trim()} onClick={() => void saveRoleForm()}>
+              {(!roleForm.state.name.trim() || !roleForm.state.soulContent.trim()) && (
+                <span data-role-save-hint style={{ marginRight: 'auto', fontSize: '12px', color: 'var(--text-muted)' }}>
+                  {zh ? '填写必填项后可保存：' : 'Required before saving: '}
+                  {[!roleForm.state.name.trim() ? (zh ? '角色名称' : 'name') : null, !roleForm.state.soulContent.trim() ? 'SOUL.md' : null].filter(Boolean).join('、')}
+                </span>
+              )}
+              <button type="button" class="pill-btn" onClick={() => { setFormError(null); setRoleForm(null); }}>{zh ? '取消' : 'Cancel'}</button>
+              <button
+                type="button"
+                class="pill-btn primary"
+                title={(!roleForm.state.name.trim() || !roleForm.state.soulContent.trim()) ? (zh ? '请先填写角色名称与 SOUL.md' : 'Please fill role name and SOUL.md') : undefined}
+                disabled={busy || !roleForm.state.name.trim() || !roleForm.state.soulContent.trim()}
+                onClick={() => void saveRoleForm()}
+              >
                 {busy ? '…' : (zh ? '保存蓝图' : 'Save Blueprint')}
               </button>
             </>
@@ -233,7 +258,7 @@ export function RolesPanel({
           <div class="field-stack" data-role-form="1">
           <div class="agent-form-grid">
             <label class="field-group">
-              <span class="field-label">Group</span>
+              <span class="field-label">{zh ? '角色分组' : 'Group'}</span>
               <select class="field-select" value={roleForm.state.group} disabled={roleForm.edit} onChange={(e) => { const g = (e.currentTarget as HTMLSelectElement).value; setRoleForm((p) => p ? { ...p, state: { ...p.state, group: g } } : p); }}>
                 {Array.from(new Set([roleForm.state.group, ...groups.map((g) => g.id)])).map((g) => <option key={g} value={g}>{g}</option>)}
               </select>
@@ -249,13 +274,13 @@ export function RolesPanel({
           </label>
           <div class="agent-form-grid">
             <label class="field-group">
-              <span class="field-label">adapter</span>
+              <span class="field-label">{zh ? '执行适配器' : 'Adapter'}</span>
               <select class="field-select" value={roleForm.state.adapter} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, adapter: (e.currentTarget as HTMLSelectElement).value } } : p)}>
                 {['generic_agent', 'pi_worker', 'cli_worker', 'tool_worker', 'hybrid_two_stage'].map((a) => <option key={a} value={a}>{a}</option>)}
               </select>
             </label>
             <label class="field-group">
-              <span class="field-label">capability</span>
+              <span class="field-label">{zh ? '模型能力' : 'Capability'}</span>
               <input class="field-input mono" list="role-capability-options" value={roleForm.state.capability} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, capability: (e.currentTarget as HTMLInputElement).value } } : p)} />
               <datalist id="role-capability-options">
                 {Object.keys(capBindings).map((cap) => <option key={cap} value={cap} />)}
@@ -278,7 +303,7 @@ export function RolesPanel({
           </div>
           <div class="agent-form-grid">
             <label class="field-group">
-              <span class="field-label">worker_id</span>
+              <span class="field-label">{zh ? 'Worker 标识' : 'Worker ID'}</span>
               {roleForm.state.adapter === 'cli_worker' ? (
                 <select class="field-select" value={roleForm.state.worker_id} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, worker_id: (e.currentTarget as HTMLSelectElement).value } } : p)}>
                   <option value="">{zh ? '默认' : 'default'}</option>
@@ -291,16 +316,16 @@ export function RolesPanel({
               )}
             </label>
             <label class="field-group">
-              <span class="field-label">allowed_workers</span>
+              <span class="field-label">{zh ? '允许的 Worker 列表' : 'Allowed workers'}</span>
               <input class="field-input mono" value={roleForm.state.allowed_workers} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, allowed_workers: (e.currentTarget as HTMLInputElement).value } } : p)} />
             </label>
             <label class="field-group">
-              <span class="field-label">default_worker</span>
+              <span class="field-label">{zh ? '默认 Worker' : 'Default worker'}</span>
               <input class="field-input mono" value={roleForm.state.default_worker} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, default_worker: (e.currentTarget as HTMLInputElement).value } } : p)} />
             </label>
           </div>
           <div class="field-group">
-            <span class="field-label">tools（逗号分隔）</span>
+            <span class="field-label">{zh ? '工具白名单（逗号分隔）' : 'Allowed tools (comma separated)'}</span>
             <input class="field-input mono" value={roleForm.state.tools} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, tools: (e.currentTarget as HTMLInputElement).value } } : p)} />
           </div>
           <div class="field-group">
@@ -382,19 +407,19 @@ export function RolesPanel({
                 </select>
               </label>
               <label class="field-group">
-                <span class="field-label">sandbox_profile</span>
+                <span class="field-label">{zh ? '沙箱基线' : 'Sandbox profile'}</span>
                 <select class="field-select" value={roleForm.state.sandbox_profile} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, sandbox_profile: (e.currentTarget as HTMLSelectElement).value } } : p)}>
                   {['readonly_local_only', 'workspace_test_no_net', 'worktree_rw_no_net'].map((x) => <option key={x} value={x}>{x}</option>)}
                 </select>
               </label>
               <label class="field-group">
-                <span class="field-label">write_access</span>
+                <span class="field-label">{zh ? '写入模式' : 'Write access'}</span>
                 <select class="field-select" value={roleForm.state.write_access} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, write_access: (e.currentTarget as HTMLSelectElement).value } } : p)}>
                   {['none', 'artifacts_only', 'workspace_direct', 'isolated_worktree'].map((x) => <option key={x} value={x}>{x}</option>)}
                 </select>
               </label>
               <label class="field-group">
-                <span class="field-label">permission_tier</span>
+                <span class="field-label">{zh ? '工具权限等级' : 'Permission tier'}</span>
                 <select class="field-select" value={roleForm.state.permission_tier} onChange={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, permission_tier: (e.currentTarget as HTMLSelectElement).value } } : p)}>
                   {['read', 'write', 'execute', 'deploy', 'admin'].map((x) => <option key={x} value={x}>{x}</option>)}
                 </select>
@@ -403,11 +428,11 @@ export function RolesPanel({
           </details>
           <div class="agent-form-grid">
             <label class="field-group">
-              <span class="field-label">timeout_seconds</span>
+              <span class="field-label">{zh ? '超时时间（秒）' : 'Timeout (seconds)'}</span>
               <input type="number" class="field-input mono" value={roleForm.state.timeout_seconds} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, timeout_seconds: Number((e.currentTarget as HTMLInputElement).value) } } : p)} />
             </label>
             <label class="field-group">
-              <span class="field-label">max_turns</span>
+              <span class="field-label">{zh ? '最大推理轮次' : 'Max turns'}</span>
               <input type="number" class="field-input mono" value={roleForm.state.max_turns} onInput={(e) => setRoleForm((p) => p ? { ...p, state: { ...p.state, max_turns: Number((e.currentTarget as HTMLInputElement).value) } } : p)} />
             </label>
             <label class="field-group">
@@ -450,7 +475,7 @@ export function RolesPanel({
               <button
                 type="button"
                 class="pill-btn"
-                onClick={() => setRoleForm({ edit: false, state: roleToFormState(g.id, '', {}) })}
+                onClick={() => { setFormError(null); setNotice(null); setRoleForm({ edit: false, state: roleToFormState(g.id, '', {}) }); }}
               >
                 ＋ {zh ? '在此分组新建蓝图' : 'Add role'}
               </button>
@@ -473,15 +498,20 @@ export function RolesPanel({
                 type="button"
                 class="pill-btn"
                 style={{ color: 'var(--err)' }}
-                onClick={async () => {
-                  if (!window.confirm(zh ? `确定删除/移除分组 ${g.id}？（内置分组可恢复）` : `Remove group ${g.id}?`)) return;
-                  try {
-                    await api.deleteGroup(g.id);
-                    await reloadGroups();
-                    onRefresh();
-                  } catch (err) {
-                    setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
-                  }
+                onClick={() => {
+                  setConfirmDlg({
+                    title: zh ? '删除/移除分组' : 'Remove group',
+                    message: zh ? `确定删除/移除分组 ${g.id}？（内置分组可恢复）` : `Remove group ${g.id}?`,
+                    onConfirm: async () => {
+                      try {
+                        await api.deleteGroup(g.id);
+                        await reloadGroups();
+                        onRefresh();
+                      } catch (err) {
+                        setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
+                      }
+                    },
+                  });
                 }}
               >
                 {zh ? '删除' : 'Delete'}
@@ -503,7 +533,7 @@ export function RolesPanel({
                   {r.source === 'user_override' ? ` · ${zh ? '已覆盖内置' : 'overridden'}` : ''}
                 </div>
                 <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '4px' }}>
-                  <button type="button" class="pill-btn" onClick={() => { const [grp, nm] = r.id.split('/', 2); setRoleForm({ edit: true, state: roleToFormState(grp!, nm!, r) }); }}>
+                  <button type="button" class="pill-btn" onClick={() => { setFormError(null); setNotice(null); const [grp, nm] = r.id.split('/', 2); setRoleForm({ edit: true, state: roleToFormState(grp!, nm!, r) }); }}>
                     {zh ? '编辑' : 'Edit'}
                   </button>
                   <button type="button" class="pill-btn" onClick={() => void toggleRole(r)}>{r.enabled ? (zh ? '停用' : 'Disable') : (zh ? '启用' : 'Enable')}</button>
@@ -519,6 +549,17 @@ export function RolesPanel({
           </div>
         </div>
       ))}
+
+      {confirmDlg && (
+        <ConfirmDialog
+          title={confirmDlg.title}
+          message={confirmDlg.message}
+          confirmText={zh ? '确认' : 'Confirm'}
+          cancelText={zh ? '取消' : 'Cancel'}
+          onConfirm={confirmDlg.onConfirm}
+          onCancel={() => setConfirmDlg(null)}
+        />
+      )}
 
       {previewSkillId && (
         <SkillPreviewModal zh={zh} skillId={previewSkillId} onClose={() => setPreviewSkillId(null)} />

@@ -29,7 +29,9 @@ export function PaginationBar({
   return (
     <div data-pagination-bar style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '10px 12px', borderTop: '1px solid var(--border-subtle)', fontSize: '12px', background: 'var(--bg-surface)', ...(style as Record<string, string | number> | undefined) }}>
       <div style={{ color: 'var(--text-muted)' }}>
-        {isZh ? `共 ${total} 条 · 第 ${startIdx}–${endIdx} 条 · 第 ${page}/${totalPages} 页` : `Showing ${startIdx}–${endIdx} of ${total} · Page ${page}/${totalPages}`}
+        {total === 0
+          ? (isZh ? '共 0 条' : '0 items')
+          : (isZh ? `共 ${total} 条${totalPages > 1 ? ` · 第 ${startIdx}–${endIdx} 条 · 第 ${page}/${totalPages} 页` : ''}` : `${totalPages > 1 ? `Showing ${startIdx}–${endIdx} of ` : ''}${total} items`)}
       </div>
       <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
         <label style={{ display: 'flex', gap: '4px', alignItems: 'center', fontSize: '12px' }}>
@@ -43,10 +45,14 @@ export function PaginationBar({
             {pageSizeOptions.map((s) => <option key={s} value={s}>{isZh ? `${s} 条` : String(s)}</option>)}
           </select>
         </label>
-        <button type="button" class="pill-btn" data-page-first disabled={page <= 1} onClick={() => onPageChange(1)}>{isZh ? '首页' : 'First'}</button>
-        <button type="button" class="pill-btn" data-page-prev disabled={page <= 1} onClick={() => onPageChange(page - 1)}>{isZh ? '上一页' : 'Prev'}</button>
-        <button type="button" class="pill-btn" data-page-next disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>{isZh ? '下一页' : 'Next'}</button>
-        <button type="button" class="pill-btn" data-page-last disabled={page >= totalPages} onClick={() => onPageChange(totalPages)}>{isZh ? '末页' : 'Last'}</button>
+        {totalPages > 1 && (
+          <>
+            <button type="button" class="pill-btn" data-page-first disabled={page <= 1} onClick={() => onPageChange(1)}>{isZh ? '首页' : 'First'}</button>
+            <button type="button" class="pill-btn" data-page-prev disabled={page <= 1} onClick={() => onPageChange(page - 1)}>{isZh ? '上一页' : 'Prev'}</button>
+            <button type="button" class="pill-btn" data-page-next disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>{isZh ? '下一页' : 'Next'}</button>
+            <button type="button" class="pill-btn" data-page-last disabled={page >= totalPages} onClick={() => onPageChange(totalPages)}>{isZh ? '末页' : 'Last'}</button>
+          </>
+        )}
       </div>
     </div>
   );

@@ -135,5 +135,5 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
     await refreshGroup(tid ? threadId ?? undefined : undefined);
   }, [activeTurnId, refreshGroup]);
 
-  return { group, isRunning, refreshGroup, applyConfig, cancelActiveTurn };
+  return { group, isRunning, refreshGroup, applyConfig, cancelActiveTurn, customDraft: draftGroup !== null };
 }

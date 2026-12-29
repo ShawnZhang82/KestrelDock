@@ -13,6 +13,7 @@ export interface ModalDialogProps {
   size?: ModalDialogSize;
   testId?: string;
   closeOnBackdrop?: boolean;
+  error?: string | null;
 }
 
 let modalMountSeq = 0;
@@ -46,6 +47,7 @@ export function ModalDialog({
   size = 'md',
   testId,
   closeOnBackdrop = true,
+  error,
 }: ModalDialogProps) {
   const [zIndex] = useState(() => 90 + (++modalMountSeq * 2));
   const backdropRef = useRef<HTMLDivElement>(null);
@@ -101,6 +103,15 @@ export function ModalDialog({
           </div>
         </div>
         <div class="kdk-modal-dialog-body">{children}</div>
+        {error && (
+          <div
+            data-modal-error
+            role="alert"
+            style={{ flex: '0 0 auto', padding: '10px 18px', borderTop: '1px solid rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.10)', color: 'var(--err, #dc2626)', fontSize: '12.5px', fontWeight: 500, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}
+          >
+            {error}
+          </div>
+        )}
         {footer && <div class="kdk-modal-dialog-foot">{footer}</div>}
       </div>
     </div>
