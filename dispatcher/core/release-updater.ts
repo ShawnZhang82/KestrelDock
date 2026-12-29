@@ -13,7 +13,7 @@
  * - Single-flight concurrency lock + explicit `confirm: true` guard + pre-upgrade Hub backup.
  * - Development-only nodes (e.g. mac-m5 / purpose=development / deploy_enabled=false) remain excluded.
  */
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -27,6 +27,17 @@ import type { NodeProbeResult } from './node-federation.js';
 import type { RolloutExecutionReport, RolloutNodeReport } from './deployment-rollout.js';
 import type { ComputeNodeConfig } from './types.js';
 import { KESTRELDOCK_VERSION } from './version.js';
+import {
+  ACTIVE_RELEASE_POINTER_FILE,
+  readReleasePointer,
+  stagePendingRelease,
+} from './release-pointer.js';
+import {
+  rollbackGitCheckout,
+  type HubSelfUpdateHealthCheck,
+  type HubSelfUpdateRollbackSpec,
+  type HubSelfUpdateVerifySpec,
+} from './hub-self-update-verifier.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -190,6 +201,7 @@ export interface UpgradePlanPreview {
   release_download_origin?: string | null;
   release_download_config_source?: 'env' | 'gateway_yaml' | 'none';
   require_hub_cache?: boolean;
+  is_hub_node?: boolean;
 }
 
 export interface UpgradeNodeExecutionResult {
@@ -202,16 +214,20 @@ export interface UpgradeNodeExecutionResult {
 
 export interface UpgradeJobStatus {
   job_id: string | null;
-  state: 'idle' | 'running' | 'succeeded' | 'failed';
+  state: 'idle' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted';
   scope: 'nodes' | 'hub' | 'all' | null;
   target_tag: string | null;
   started_at: string | null;
   finished_at: string | null;
   current_step: string | null;
-  hub_result: { status: 'skipped' | 'running' | 'succeeded' | 'failed'; message: string; backup_dir?: string | null } | null;
+  hub_result: { status: 'skipped' | 'running' | 'restarting' | 'succeeded' | 'failed'; message: string; backup_dir?: string | null } | null;
   node_results: UpgradeNodeExecutionResult[];
   logs: string[];
   error: string | null;
+  updated_at?: string | null;
+  cancel_requested?: boolean;
+  is_hub_node?: boolean;
+  pid?: number;
 }
 
 export function normalizeSemver(raw: string): string {
@@ -722,8 +738,19 @@ export function resolveRuntimePackageRoot(moduleUrl: string = import.meta.url): 
   return path.resolve(startDir, '..', '..', '..');
 }
 
-export function resolveHubSelfUpdateTarget(hubRuntimeRoot: string): { mode: 'git' | 'archive'; rootDir: string } {
+export function resolveHubSelfUpdateTarget(hubRuntimeRoot: string): {
+  mode: 'git' | 'archive' | 'pointer';
+  rootDir: string;
+  installRoot?: string;
+} {
   const rootDir = fs.realpathSync(hubRuntimeRoot);
+  if (fs.existsSync(path.join(rootDir, ACTIVE_RELEASE_POINTER_FILE))) {
+    return { mode: 'pointer', rootDir, installRoot: rootDir };
+  }
+  const parent = path.dirname(rootDir);
+  if (path.basename(parent) === 'releases' && fs.existsSync(path.join(path.dirname(parent), ACTIVE_RELEASE_POINTER_FILE))) {
+    return { mode: 'pointer', rootDir, installRoot: path.dirname(parent) };
+  }
   return { mode: fs.existsSync(path.join(rootDir, '.git')) ? 'git' : 'archive', rootDir };
 }
 
@@ -736,6 +763,44 @@ async function writeTextFileAtomic(filePath: string, content: string): Promise<v
     await fsp.rm(tmpPath, { force: true }).catch(() => {});
     throw err;
   }
+}
+
+async function stageVerifiedPackageDir(
+  cachedPath: string,
+  stagingDir: string,
+  expectedVersion: string,
+  expectedSha256: string,
+): Promise<string> {
+  const archiveBytes = await fsp.readFile(cachedPath);
+  const actualSha = createHash('sha256').update(archiveBytes).digest('hex');
+  if (actualSha !== expectedSha256.trim().toLowerCase()) {
+    throw new Error(`Release archive SHA-256 mismatch for ${path.basename(cachedPath)}: expected ${expectedSha256}, got ${actualSha}`);
+  }
+  await fsp.mkdir(stagingDir, { recursive: true });
+  await execFileAsync('tar', ['-xzf', cachedPath, '-C', stagingDir], { timeout: 120_000 });
+  const stagedPkg = path.join(stagingDir, 'package');
+  const stagedStat = await fsp.lstat(stagedPkg).catch(() => null);
+  if (!stagedStat || !stagedStat.isDirectory() || stagedStat.isSymbolicLink()) {
+    throw new Error('Extracted release archive is missing a regular package/ root directory');
+  }
+  const entrypoint = path.join(stagedPkg, 'dist', 'dispatcher', 'cli', 'index.js');
+  const entryStat = await fsp.lstat(entrypoint).catch(() => null);
+  if (!entryStat || !entryStat.isFile()) {
+    throw new Error(`Extracted runtime entrypoint is missing: ${entrypoint}`);
+  }
+  const stagedPkgJson = JSON.parse(await fsp.readFile(path.join(stagedPkg, 'package.json'), 'utf8')) as {
+    name?: unknown;
+    version?: unknown;
+  };
+  if (stagedPkgJson.name !== 'kestreldock' || stagedPkgJson.version !== expectedVersion) {
+    throw new Error(
+      `Extracted package metadata mismatch: expected kestreldock@${expectedVersion}, got ${String(stagedPkgJson.name)}@${String(stagedPkgJson.version)}`,
+    );
+  }
+  if (process.platform !== 'win32') {
+    await fsp.chmod(entrypoint, 0o755);
+  }
+  return stagedPkg;
 }
 
 export async function installArchiveIntoPackageRoot(options: {
@@ -754,40 +819,17 @@ export async function installArchiveIntoPackageRoot(options: {
     throw new Error(`Refusing to replace non-kestreldock package directory '${targetDir}' (name=${String(targetPkg.name)})`);
   }
 
-  const archiveBytes = await fsp.readFile(options.cachedPath);
-  const actualSha = createHash('sha256').update(archiveBytes).digest('hex');
-  if (actualSha !== options.expectedSha256.trim().toLowerCase()) {
-    throw new Error(`Release archive SHA-256 mismatch for ${path.basename(options.cachedPath)}: expected ${options.expectedSha256}, got ${actualSha}`);
-  }
-
   const parentDir = path.dirname(targetDir);
   const stagingDir = await fsp.mkdtemp(path.join(parentDir, '.kdk-self-upgrade-'));
   let movedOld = false;
   let backupDir: string | null = null;
   try {
-    await execFileAsync('tar', ['-xzf', options.cachedPath, '-C', stagingDir], { timeout: 120_000 });
-    const stagedPkg = path.join(stagingDir, 'package');
-    const stagedStat = await fsp.lstat(stagedPkg).catch(() => null);
-    if (!stagedStat || !stagedStat.isDirectory() || stagedStat.isSymbolicLink()) {
-      throw new Error('Extracted release archive is missing a regular package/ root directory');
-    }
-    const entrypoint = path.join(stagedPkg, 'dist', 'dispatcher', 'cli', 'index.js');
-    const entryStat = await fsp.lstat(entrypoint).catch(() => null);
-    if (!entryStat || !entryStat.isFile()) {
-      throw new Error(`Extracted runtime entrypoint is missing: ${entrypoint}`);
-    }
-    const stagedPkgJson = JSON.parse(await fsp.readFile(path.join(stagedPkg, 'package.json'), 'utf8')) as {
-      name?: unknown;
-      version?: unknown;
-    };
-    if (stagedPkgJson.name !== 'kestreldock' || stagedPkgJson.version !== options.expectedVersion) {
-      throw new Error(
-        `Extracted package metadata mismatch: expected kestreldock@${options.expectedVersion}, got ${String(stagedPkgJson.name)}@${String(stagedPkgJson.version)}`,
-      );
-    }
-    if (process.platform !== 'win32') {
-      await fsp.chmod(entrypoint, 0o755);
-    }
+    const stagedPkg = await stageVerifiedPackageDir(
+      options.cachedPath,
+      stagingDir,
+      options.expectedVersion,
+      options.expectedSha256,
+    );
 
     backupDir = path.join(parentDir, `${path.basename(targetDir)}.prev-${process.pid}-${Date.now()}`);
     await fsp.rename(targetDir, backupDir);
@@ -872,9 +914,31 @@ export function getHubRestartCommand(platform: NodeJS.Platform = process.platfor
   return null;
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function writeJsonAtomicSync(filePath: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, filePath);
+}
+
 export class ReleaseUpgradeManager {
   private cachedRelease: { result: GitHubReleaseCheckResult; expiresAt: number } | null = null;
   private starting = false;
+  private runningInProcess = false;
+  private cancelRequested = false;
+  private runSeq = 0;
+  private activeRunId = 0;
+  private persistChain: Promise<void> = Promise.resolve();
   private status: UpgradeJobStatus = {
     job_id: null,
     state: 'idle',
@@ -893,6 +957,10 @@ export class ReleaseUpgradeManager {
     private readonly deps: {
       projectRoot: string;
       hubRuntimeRoot?: string;
+      isHubNode?: boolean;
+      maxJobDurationMs?: number;
+      hubRestartCommand?: { command: string; args: string[] } | null;
+      hubHealthChecks?: HubSelfUpdateHealthCheck[];
       nodesFilePath: string;
       userDataDir: string;
       listRegisteredNodes: () => ComputeNodeConfig[];
@@ -949,7 +1017,181 @@ export class ReleaseUpgradeManager {
       fetchImpl?: typeof globalThis.fetch;
       githubRepo?: string;
     },
-  ) {}
+  ) {
+    this.status.is_hub_node = this.isHubControlNode();
+    try {
+      this.recoverJobsOnStartupSync();
+      const latest = this.readLatestJobFromDiskSync();
+      if (latest) this.status = { ...latest, is_hub_node: this.isHubControlNode() };
+    } catch {
+      // never fail process startup because of best-effort job history recovery
+    }
+  }
+
+  public isHubControlNode(): boolean {
+    return this.deps.isHubNode !== false;
+  }
+
+  private jobsDir(): string {
+    return path.join(this.deps.userDataDir, 'upgrade-jobs');
+  }
+
+  private jobFilePath(jobId: string): string | null {
+    if (!/^upg_[A-Za-z0-9_]+$/.test(jobId)) return null;
+    return path.join(this.jobsDir(), `${jobId}.json`);
+  }
+
+  private leaseFilePath(jobId: string): string {
+    return path.join(this.jobsDir(), `${jobId}.hub-verify.json`);
+  }
+
+  private cloneStatus(s: UpgradeJobStatus = this.status): UpgradeJobStatus {
+    return {
+      ...s,
+      node_results: (s.node_results ?? []).map((r) => ({ ...r })),
+      logs: [...(s.logs ?? [])],
+      hub_result: s.hub_result ? { ...s.hub_result } : null,
+    };
+  }
+
+  private isVerifierLeaseAlive(jobId: string): boolean {
+    try {
+      const leasePath = this.leaseFilePath(jobId);
+      const stat = fs.statSync(leasePath);
+      if (Date.now() - stat.mtimeMs > 30 * 60_000) return false;
+      const parsed = JSON.parse(fs.readFileSync(leasePath, 'utf8')) as { pid?: unknown };
+      if (parsed.pid === 0 && Date.now() - stat.mtimeMs < 60_000) return true;
+      return typeof parsed.pid === 'number' && isPidAlive(parsed.pid);
+    } catch {
+      return false;
+    }
+  }
+
+  private readJobFromDiskSync(jobId: string): UpgradeJobStatus | null {
+    const file = this.jobFilePath(jobId);
+    if (!file) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as UpgradeJobStatus;
+      return parsed && parsed.job_id === jobId && typeof parsed.state === 'string' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private readAllJobsFromDiskSync(): UpgradeJobStatus[] {
+    let files: string[] = [];
+    try {
+      files = fs.readdirSync(this.jobsDir()).filter((f) => /^upg_[A-Za-z0-9_]+\.json$/.test(f));
+    } catch {
+      return [];
+    }
+    const jobs: UpgradeJobStatus[] = [];
+    for (const f of files) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(this.jobsDir(), f), 'utf8')) as UpgradeJobStatus;
+        if (parsed && parsed.job_id && typeof parsed.state === 'string') jobs.push(parsed);
+      } catch {
+        // skip unreadable/corrupt job file
+      }
+    }
+    return jobs;
+  }
+
+  private readLatestJobFromDiskSync(): UpgradeJobStatus | null {
+    const all = this.readAllJobsFromDiskSync();
+    if (all.length === 0) return null;
+    all.sort((a, b) => String(b.started_at ?? '').localeCompare(String(a.started_at ?? '')));
+    return all[0]!;
+  }
+
+  private recoverJobsOnStartupSync(): void {
+    fs.mkdirSync(this.jobsDir(), { recursive: true });
+    const jobs = this.readAllJobsFromDiskSync();
+    const now = new Date().toISOString();
+    for (const job of jobs) {
+      if (job.state === 'running') {
+        if (job.job_id && this.isVerifierLeaseAlive(job.job_id)) continue;
+        job.state = 'interrupted';
+        job.current_step = 'interrupted_by_restart';
+        job.finished_at = now;
+        job.updated_at = now;
+        job.error =
+          'Hosting service process exited while the upgrade job was running; automatic orchestration tracking was interrupted. Verify actual node/Hub versions before retrying.';
+        for (const r of job.node_results ?? []) {
+          if (r.status === 'pending') {
+            r.status = 'skipped';
+            r.finished_at = now;
+            r.message = 'Skipped because service restarted before node execution.';
+          } else if (r.status === 'running') {
+            r.status = 'failed';
+            r.finished_at = now;
+            r.message = 'Service restarted while node upgrade was in progress; verify node version and DeploymentCore outcome.';
+          }
+        }
+        if (job.hub_result && (job.hub_result.status === 'running' || job.hub_result.status === 'restarting')) {
+          job.hub_result = {
+            status: 'failed',
+            message: `Interrupted by Hub service restart (previous hub step: ${job.hub_result.message})`,
+            backup_dir: job.hub_result.backup_dir ?? null,
+          };
+        }
+        (job.logs ??= []).push(`[${now}] Upgrade job marked interrupted on service startup recovery.`);
+        if (job.job_id) {
+          const file = this.jobFilePath(job.job_id);
+          if (file) writeJsonAtomicSync(file, job);
+        }
+      }
+      if (job.job_id && !this.isVerifierLeaseAlive(job.job_id)) {
+        try { fs.rmSync(this.leaseFilePath(job.job_id), { force: true }); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  private persistStatus(): Promise<void> {
+    const jobId = this.status.job_id;
+    if (!jobId) return this.persistChain;
+    const file = this.jobFilePath(jobId);
+    if (!file) return this.persistChain;
+    this.status.updated_at = new Date().toISOString();
+    const snapshot = this.cloneStatus();
+    const terminal = snapshot.state !== 'running' && snapshot.state !== 'idle';
+    const payload = JSON.stringify(snapshot, null, 2) + '\n';
+    const jobsDir = this.jobsDir();
+    this.persistChain = this.persistChain
+      .catch(() => {})
+      .then(async () => {
+        await fsp.mkdir(jobsDir, { recursive: true });
+        const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+        await fsp.writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 });
+        await fsp.rename(tmp, file);
+        if (terminal) this.pruneOldJobFilesSync();
+      })
+      .catch(() => {});
+    return this.persistChain;
+  }
+
+  private pruneOldJobFilesSync(maxKeep = 50): void {
+    try {
+      const entries = fs
+        .readdirSync(this.jobsDir())
+        .filter((f) => /^upg_[A-Za-z0-9_]+\.json$/.test(f))
+        .map((name) => {
+          const full = path.join(this.jobsDir(), name);
+          return { full, mtime: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+      for (const extra of entries.slice(maxKeep)) {
+        fs.rmSync(extra.full, { force: true });
+      }
+    } catch {
+      // best-effort retention
+    }
+  }
+
+  private setStep(step: string): void {
+    this.status.current_step = step;
+    void this.persistStatus();
+  }
 
   public async checkLatestRelease(options: { forceRefresh?: boolean } = {}): Promise<GitHubReleaseCheckResult> {
     const now = Date.now();
@@ -977,12 +1219,52 @@ export class ReleaseUpgradeManager {
   }
 
   public getStatus(): UpgradeJobStatus {
-    return {
-      ...this.status,
-      node_results: this.status.node_results.map((r) => ({ ...r })),
-      logs: [...this.status.logs],
-      hub_result: this.status.hub_result ? { ...this.status.hub_result } : null,
-    };
+    if (this.runningInProcess || !this.status.job_id) return this.cloneStatus();
+    const fromDisk = this.readJobFromDiskSync(this.status.job_id);
+    if (fromDisk) return fromDisk;
+    return this.cloneStatus();
+  }
+
+  public getJob(jobId: string): UpgradeJobStatus | null {
+    if (this.runningInProcess && this.status.job_id === jobId) return this.cloneStatus();
+    const fromDisk = this.readJobFromDiskSync(jobId);
+    if (fromDisk) return fromDisk;
+    return !this.runningInProcess && this.status.job_id === jobId ? this.cloneStatus() : null;
+  }
+
+  public listJobs(limit = 20): UpgradeJobStatus[] {
+    const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 20, 100));
+    const byId = new Map<string, UpgradeJobStatus>();
+    for (const job of this.readAllJobsFromDiskSync()) {
+      if (job.job_id) byId.set(job.job_id, job);
+    }
+    if (this.status.job_id) {
+      const inMemory = this.cloneStatus();
+      const existing = byId.get(this.status.job_id);
+      if (this.runningInProcess || !existing) {
+        byId.set(this.status.job_id, inMemory);
+      }
+    }
+    return Array.from(byId.values())
+      .sort((a, b) => String(b.started_at ?? '').localeCompare(String(a.started_at ?? '')))
+      .slice(0, safeLimit)
+      .map((j) => this.cloneStatus(j));
+  }
+
+  public cancelUpgrade(): { cancelled: boolean; reason: string | null; job: UpgradeJobStatus } {
+    if (!this.runningInProcess || this.status.state !== 'running') {
+      const job = this.getStatus();
+      const reason =
+        job.state === 'running'
+          ? 'Job is in post-restart external verification; cancelling mid-restart is unsafe.'
+          : 'No in-process running upgrade job can be cancelled.';
+      return { cancelled: false, reason, job };
+    }
+    this.cancelRequested = true;
+    this.status.cancel_requested = true;
+    this.pushLog('Operator requested cancellation; upgrade will stop at the next safe checkpoint.');
+    void this.persistStatus();
+    return { cancelled: true, reason: null, job: this.cloneStatus() };
   }
 
   public async previewUpgrade(options: {
@@ -1020,6 +1302,7 @@ export class ReleaseUpgradeManager {
       release_download_origin: this.deps.releaseDownloadOrigin ?? null,
       release_download_config_source: this.deps.releaseDownloadConfigSource ?? 'none',
       require_hub_cache: this.deps.requireHubCache === true,
+      is_hub_node: this.isHubControlNode(),
     };
   }
 
@@ -1029,6 +1312,7 @@ export class ReleaseUpgradeManager {
     if (this.status.logs.length > 200) {
       this.status.logs.splice(0, this.status.logs.length - 200);
     }
+    if (this.status.job_id) void this.persistStatus();
   }
 
   public async startUpgrade(options: {
@@ -1048,8 +1332,16 @@ export class ReleaseUpgradeManager {
     if (options.confirm !== true) {
       throw new Error('Explicit confirm=true is required to start a manual upgrade');
     }
-    if (this.starting || this.status.state === 'running') {
+    if (!this.runningInProcess) {
+      const latest = this.readLatestJobFromDiskSync();
+      if (latest) this.status = latest;
+    }
+    if (this.starting || this.runningInProcess || this.status.state === 'running') {
       throw new Error('An upgrade job is already running');
+    }
+    const isHubNode = this.isHubControlNode();
+    if (!isHubNode && options.scope === 'hub') {
+      throw new Error('Local node is not a Hub control node; refusing Hub self-upgrade on this non-Hub host.');
     }
     this.starting = true;
     try {
@@ -1065,6 +1357,9 @@ export class ReleaseUpgradeManager {
         throw new Error(`Cannot resolve target release: ${plan.release.error}`);
       }
       const scope = plan.scope;
+      if (!isHubNode && scope === 'all' && plan.eligible_node_count === 0) {
+        throw new Error('Local node is not a Hub control node and no eligible managed nodes require upgrade; nothing to do.');
+      }
       const targetTag = plan.target_tag;
       if (!targetTag || !RELEASE_TAG_RE.test(targetTag)) {
         throw new Error(`Cannot start upgrade: invalid target release tag '${String(targetTag)}'`);
@@ -1098,7 +1393,15 @@ export class ReleaseUpgradeManager {
         })),
         logs: [],
         error: null,
+        updated_at: new Date().toISOString(),
+        cancel_requested: false,
+        is_hub_node: isHubNode,
+        pid: process.pid,
       };
+      this.cancelRequested = false;
+      this.runningInProcess = true;
+      this.activeRunId = ++this.runSeq;
+      const runId = this.activeRunId;
       this.pushLog(`Started manual upgrade job ${jobId} (scope=${scope}, target=${targetTag})`);
       if (this.deps.createHubDownloadUrl) {
         this.pushLog(
@@ -1110,14 +1413,19 @@ export class ReleaseUpgradeManager {
         );
       }
 
-      void this.runUpgradeJob(plan, {
-        force: options.force === true,
-        restartHubServices: options.restartHubServices !== false,
-        continueOnNodeFailure: options.continueOnNodeFailure === true,
-        canaryNodeId: options.canaryNodeId,
-        batchSize: options.batchSize,
-        allowLegacySshPushScript: options.allowLegacySshPushScript === true,
-      });
+      await this.persistStatus();
+      void this.runUpgradeJob(
+        plan,
+        {
+          force: options.force === true,
+          restartHubServices: options.restartHubServices !== false,
+          continueOnNodeFailure: options.continueOnNodeFailure === true,
+          canaryNodeId: options.canaryNodeId,
+          batchSize: options.batchSize,
+          allowLegacySshPushScript: options.allowLegacySshPushScript === true,
+        },
+        runId,
+      );
       return this.getStatus();
     } finally {
       this.starting = false;
@@ -1376,12 +1684,61 @@ export class ReleaseUpgradeManager {
       batchSize?: number;
       allowLegacySshPushScript: boolean;
     },
+    runId: number,
   ): Promise<void> {
     const scope = plan.scope;
     const targetTag = plan.target_tag!;
     const targetVersion = plan.target_version ?? normalizeSemver(targetTag);
+    const maxDurationMs = this.deps.maxJobDurationMs ?? 30 * 60_000;
+    const deadline = Date.now() + maxDurationMs;
     let tempArtifactDir: string | null = null;
     let hadFailure = false;
+    let handedOffToVerifier = false;
+
+    const stopForCancelOrTimeout = (checkpoint: string): boolean => {
+      if (this.activeRunId !== runId) return true;
+      const now = new Date().toISOString();
+      if (this.cancelRequested) {
+        for (const r of this.status.node_results) {
+          if (r.status === 'pending') {
+            r.status = 'skipped';
+            r.finished_at = now;
+            r.message = 'Cancelled by operator before start.';
+          }
+        }
+        if (scope === 'hub' || scope === 'all') {
+          if (!this.status.hub_result || this.status.hub_result.status === 'running') {
+            this.status.hub_result = { status: 'skipped', message: 'Skipped because upgrade was cancelled by operator.' };
+          }
+        }
+        this.status.state = 'cancelled';
+        this.status.current_step = 'cancelled';
+        this.status.finished_at = now;
+        this.pushLog(`Upgrade job cancelled by operator at safe checkpoint '${checkpoint}'.`);
+        return true;
+      }
+      if (Date.now() > deadline) {
+        for (const r of this.status.node_results) {
+          if (r.status === 'pending') {
+            r.status = 'skipped';
+            r.finished_at = now;
+            r.message = 'Skipped because upgrade job exceeded its time budget.';
+          }
+        }
+        if (scope === 'hub' || scope === 'all') {
+          if (!this.status.hub_result || this.status.hub_result.status === 'running') {
+            this.status.hub_result = { status: 'skipped', message: 'Skipped because upgrade job timed out.' };
+          }
+        }
+        this.status.state = 'failed';
+        this.status.current_step = 'timed_out';
+        this.status.error = `Upgrade job timed out after ${Math.round(maxDurationMs / 1000)}s at safe checkpoint '${checkpoint}'.`;
+        this.status.finished_at = now;
+        this.pushLog(this.status.error);
+        return true;
+      }
+      return false;
+    };
 
     const applyRolloutReport = (report: RolloutExecutionReport): void => {
       for (const nodeReport of report.nodes as RolloutNodeReport[]) {
@@ -1418,9 +1775,10 @@ export class ReleaseUpgradeManager {
     };
 
     try {
+      if (stopForCancelOrTimeout('initializing')) return;
       const eligibleNodes = plan.nodes.filter((n) => n.action === 'upgrade');
       if ((scope === 'nodes' || scope === 'all') && eligibleNodes.length > 0) {
-        this.status.current_step = 'preparing_release_artifact';
+        this.setStep('preparing_release_artifact');
         const artifactCache = new Map<string, { artifactPath: string; manifestPath: string }>();
         const agentArchiveCache = new Map<
           string,
@@ -1514,6 +1872,7 @@ export class ReleaseUpgradeManager {
 
           let rolloutHalted = hadFailure;
           for (const bucket of coreGrouped.values()) {
+            if (stopForCancelOrTimeout('rollout')) return;
             if (rolloutHalted) {
               for (const n of bucket.nodes) {
                 const entry = this.status.node_results.find((r) => r.node_id === n.nodeId);
@@ -1615,6 +1974,7 @@ export class ReleaseUpgradeManager {
           }
 
           for (const node of legacySshNodes) {
+            if (stopForCancelOrTimeout('legacy_ssh')) return;
             const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
             if (rolloutHalted) {
               if (entry) {
@@ -1678,6 +2038,7 @@ export class ReleaseUpgradeManager {
           }
         } else {
           for (const node of eligibleNodes) {
+            if (stopForCancelOrTimeout('upgrading_node')) return;
             const entry = this.status.node_results.find((r) => r.node_id === node.node_id);
             if (entry) {
               entry.status = 'running';
@@ -1804,6 +2165,8 @@ export class ReleaseUpgradeManager {
         }
       }
 
+      if (stopForCancelOrTimeout('before_hub_self_update')) return;
+
       if (shouldSkipHubForNodeFailure(scope, hadFailure, opts.continueOnNodeFailure)) {
         this.status.hub_result = {
           status: 'skipped',
@@ -1811,14 +2174,20 @@ export class ReleaseUpgradeManager {
         };
         this.pushLog(this.status.hub_result.message);
       } else if (scope === 'hub' || scope === 'all') {
-        if (!opts.force && !plan.hub_update_needed) {
+        if (!this.isHubControlNode()) {
+          this.status.hub_result = {
+            status: 'skipped',
+            message: 'Skipped Hub self-upgrade because local node is not a Hub control node.',
+          };
+          this.pushLog(this.status.hub_result.message);
+        } else if (!opts.force && !plan.hub_update_needed) {
           this.status.hub_result = {
             status: 'skipped',
             message: `Hub is already on v${plan.current_hub_version} (>= ${targetTag}).`,
           };
           this.pushLog(this.status.hub_result.message);
         } else {
-          this.status.current_step = 'backing_up_hub';
+          this.setStep('backing_up_hub');
           const backupDir = path.join(
             this.deps.userDataDir,
             'backups',
@@ -1831,10 +2200,21 @@ export class ReleaseUpgradeManager {
             this.deps.hubRuntimeRoot ?? resolveRuntimePackageRoot(),
           );
           this.pushLog(`Hub runtime self-update target: mode=${hubTarget.mode}, dir=${hubTarget.rootDir}`);
-          let hubSuccessMessage: string;
+          const hostPlatform: UpgradeTargetPlatform =
+            process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux';
+          const hostArch: 'x64' | 'arm64' = process.arch === 'arm64' ? 'arm64' : 'x64';
+          const hubPreviousPkg = JSON.parse(
+            await fsp.readFile(path.join(hubTarget.rootDir, 'package.json'), 'utf8'),
+          ) as { version?: string };
+          const previousVersion = hubPreviousPkg.version ?? plan.current_hub_version;
+
+          let expectedCommit: string | null = null;
+          let rollbackSpec: HubSelfUpdateRollbackSpec = { kind: 'none' };
+          let hubPreparedMessage: string;
+
           if (hubTarget.mode === 'git') {
             const gitRoot = hubTarget.rootDir;
-            this.status.current_step = 'updating_hub_source';
+            this.setStep('updating_hub_source');
             const { stdout: dirty } = await execFileAsync('git', ['status', '--porcelain'], { cwd: gitRoot });
             const dirtyLines = filterUpgradeDirtyStatus(dirty);
             if (dirtyLines.length > 0) {
@@ -1846,45 +2226,61 @@ export class ReleaseUpgradeManager {
               timeout: 10_000,
             });
             const previousCommit = headBeforeCheckout.trim();
-            await execFileAsync('git', ['checkout', '--detach', targetCommit], { cwd: gitRoot, timeout: 30_000 });
-            const nodeBinDir = path.dirname(process.execPath);
-            const buildEnv = {
-              ...process.env,
-              PATH: `${nodeBinDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
-            };
-            const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-            const nodeModulesExists = fs.existsSync(path.join(gitRoot, 'node_modules'));
-            let manifestChanged = true;
-            if (nodeModulesExists && /^[0-9a-f]{40}$/i.test(previousCommit) && previousCommit !== targetCommit) {
-              const { stdout: manifestDiff } = await execFileAsync(
-                'git',
-                ['diff', '--name-only', previousCommit, targetCommit, '--', 'package.json', 'package-lock.json'],
-                { cwd: gitRoot, timeout: 10_000 },
-              );
-              manifestChanged = manifestDiff.split(/\r?\n/).some((line) => line.trim().length > 0);
-            }
-            if (!nodeModulesExists || manifestChanged) {
-              this.status.current_step = 'installing_hub_dependencies';
-              this.pushLog('Installing Hub dependencies via npm ci (--include=dev --no-audit --no-fund)...');
-              await execFileAsync(npmBin, ['ci', '--include=dev', '--no-audit', '--no-fund'], {
+            const buildInfoPath = path.join(gitRoot, 'build-info.json');
+            const previousBuildInfo = fs.existsSync(buildInfoPath) ? await fsp.readFile(buildInfoPath, 'utf8') : null;
+
+            try {
+              await execFileAsync('git', ['checkout', '--detach', targetCommit], { cwd: gitRoot, timeout: 30_000 });
+              const nodeBinDir = path.dirname(process.execPath);
+              const buildEnv = {
+                ...process.env,
+                PATH: `${nodeBinDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
+              };
+              const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+              const nodeModulesExists = fs.existsSync(path.join(gitRoot, 'node_modules'));
+              let manifestChanged = true;
+              if (nodeModulesExists && /^[0-9a-f]{40}$/i.test(previousCommit) && previousCommit !== targetCommit) {
+                const { stdout: manifestDiff } = await execFileAsync(
+                  'git',
+                  ['diff', '--name-only', previousCommit, targetCommit, '--', 'package.json', 'package-lock.json'],
+                  { cwd: gitRoot, timeout: 10_000 },
+                );
+                manifestChanged = manifestDiff.split(/\r?\n/).some((line) => line.trim().length > 0);
+              }
+              if (!nodeModulesExists || manifestChanged) {
+                this.setStep('installing_hub_dependencies');
+                this.pushLog('Installing Hub dependencies via npm ci (--include=dev --no-audit --no-fund)...');
+                await execFileAsync(npmBin, ['ci', '--include=dev', '--no-audit', '--no-fund'], {
+                  cwd: gitRoot,
+                  env: buildEnv,
+                  timeout: 300_000,
+                });
+                this.pushLog('Hub dependencies synchronized via npm ci.');
+              }
+              this.setStep('building_hub');
+              await execFileAsync(npmBin, ['run', 'build'], {
                 cwd: gitRoot,
                 env: buildEnv,
-                timeout: 300_000,
+                timeout: 120_000,
               });
-              this.pushLog('Hub dependencies synchronized via npm ci.');
+              await writeTextFileAtomic(
+                buildInfoPath,
+                JSON.stringify({ schemaVersion: 1, package: 'kestreldock', version: targetVersion, gitCommit: targetCommit }, null, 2) + '\n',
+              );
+            } catch (buildErr) {
+              this.pushLog('Hub git checkout/build failed; rolling back to previous commit...');
+              const rb = await rollbackGitCheckout({ rootDir: gitRoot, previousCommit, previousBuildInfo });
+              this.pushLog(`Git rollback ${rb.ok ? 'succeeded' : 'FAILED'}: ${rb.message}`);
+              const cause = buildErr instanceof Error ? buildErr.message : String(buildErr);
+              throw new Error(
+                `Hub git self-update failed (${cause}); rollback to ${previousCommit.slice(0, 12)} ${rb.ok ? 'succeeded' : 'FAILED'} (${rb.message})`.slice(0, 380),
+              );
             }
-            this.status.current_step = 'building_hub';
-            await execFileAsync(npmBin, ['run', 'build'], {
-              cwd: gitRoot,
-              env: buildEnv,
-              timeout: 120_000,
-            });
-            hubSuccessMessage = `Hub updated and built for ${targetTag}.`;
-          } else {
-            this.status.current_step = 'installing_hub_package';
-            const hostPlatform: UpgradeTargetPlatform =
-              process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux';
-            const hostArch: 'x64' | 'arm64' = process.arch === 'arm64' ? 'arm64' : 'x64';
+            expectedCommit = targetCommit;
+            rollbackSpec = { kind: 'git', root_dir: gitRoot, previous_commit: previousCommit, previous_build_info: previousBuildInfo };
+            hubPreparedMessage = `Hub git checkout updated and built for ${targetTag} at ${gitRoot} (commit ${targetCommit.slice(0, 12)}).`;
+          } else if (hubTarget.mode === 'archive') {
+            this.setStep('installing_hub_package');
             const archive = await this.resolveDeployArchiveForAgentUpgrade(
               plan,
               targetTag,
@@ -1892,7 +2288,6 @@ export class ReleaseUpgradeManager {
               hostArch,
               new Map(),
             );
-            const targetVersion = plan.target_version ?? normalizeSemver(targetTag);
             const { previousDir } = await installArchiveIntoPackageRoot({
               cachedPath: archive.cachedPath,
               targetDir: hubTarget.rootDir,
@@ -1903,48 +2298,163 @@ export class ReleaseUpgradeManager {
               `Installed verified ${targetTag} package archive into ${hubTarget.rootDir}` +
                 (previousDir ? ` (previous version retained at ${previousDir})` : ''),
             );
-            hubSuccessMessage = `Hub runtime package updated to ${targetTag} at ${hubTarget.rootDir}.`;
+            expectedCommit = archive.expectedCommit;
+            rollbackSpec = previousDir
+              ? { kind: 'directory', target_dir: hubTarget.rootDir, previous_dir: previousDir }
+              : { kind: 'none' };
+            hubPreparedMessage = `Hub runtime package updated on disk to ${targetTag} at ${hubTarget.rootDir}.`;
+          } else {
+            this.setStep('installing_hub_package');
+            const installRoot = hubTarget.installRoot!;
+            const archive = await this.resolveDeployArchiveForAgentUpgrade(
+              plan,
+              targetTag,
+              hostPlatform,
+              hostArch,
+              new Map(),
+            );
+            const releaseDirName = `v${targetVersion}-${archive.expectedCommit.slice(0, 12)}`;
+            const releasesDir = path.join(installRoot, 'releases');
+            const destDir = path.join(releasesDir, releaseDirName);
+            await fsp.mkdir(releasesDir, { recursive: true });
+            if (!fs.existsSync(destDir)) {
+              const stagingDir = await fsp.mkdtemp(path.join(releasesDir, '.kdk-self-upgrade-'));
+              try {
+                const stagedPkg = await stageVerifiedPackageDir(
+                  archive.cachedPath,
+                  stagingDir,
+                  targetVersion,
+                  archive.expectedSha256,
+                );
+                await fsp.rename(stagedPkg, destDir);
+              } finally {
+                await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+              }
+            }
+            const prevPointer = readReleasePointer(installRoot);
+            if (!prevPointer) throw new Error(`Missing release pointer in ${installRoot}`);
+            stagePendingRelease(installRoot, releaseDirName, { reason: `hub_self_upgrade:${targetTag}` });
+            expectedCommit = archive.expectedCommit;
+            rollbackSpec = { kind: 'pointer', install_root: installRoot, previous_active: prevPointer.active };
+            hubPreparedMessage = `Staged Hub release ${releaseDirName} into ${installRoot} releases and set pending pointer.`;
           }
 
-          this.status.hub_result = {
-            status: 'succeeded',
-            message: hubSuccessMessage + (opts.restartHubServices
-              ? getHubRestartCommand()
-                ? ' Scheduling service restart...'
-                : ' Automatic restart is unsupported on this platform; restart manually.'
-              : ''),
-            backup_dir: backup.backupDir,
-          };
-          this.pushLog(this.status.hub_result.message);
+          const restartCmd =
+            this.deps.hubRestartCommand !== undefined ? this.deps.hubRestartCommand : getHubRestartCommand();
+          if (!opts.restartHubServices || !restartCmd) {
+            this.status.hub_result = {
+              status: 'succeeded',
+              message:
+                hubPreparedMessage +
+                (!opts.restartHubServices
+                  ? ' Services were not restarted (restartHubServices=false); restart services to activate.'
+                  : ' Automatic restart is unsupported on this platform; restart manually.'),
+              backup_dir: backup.backupDir,
+            };
+            this.pushLog(this.status.hub_result.message);
+          } else {
+            const jobId = this.status.job_id!;
+            const jobFile = this.jobFilePath(jobId)!;
+            const leaseFile = this.leaseFilePath(jobId);
+            const healthChecks: HubSelfUpdateHealthCheck[] =
+              this.deps.hubHealthChecks ?? [
+                { url: process.env['KESTRELDOCK_SERVE_HEALTH_URL']?.trim() || 'http://127.0.0.1:8790/health', require_commit: true },
+                { url: process.env['KESTRELDOCK_WEB_HEALTH_URL']?.trim() || 'http://127.0.0.1:8787/api/status' },
+              ];
+            const spec: HubSelfUpdateVerifySpec & { pid: number } = {
+              job_id: jobId,
+              job_file: jobFile,
+              lease_file: leaseFile,
+              target_version: targetVersion,
+              expected_commit: expectedCommit,
+              previous_version: previousVersion,
+              base_had_failure: hadFailure,
+              restart: restartCmd,
+              health_checks: healthChecks,
+              rollback: rollbackSpec,
+              timeout_ms: 120_000,
+              poll_interval_ms: 2000,
+              pid: 0,
+            };
+            this.status.hub_result = {
+              status: 'restarting',
+              message: `${hubPreparedMessage} Restarting Hub services and verifying health externally...`,
+              backup_dir: backup.backupDir,
+            };
+            this.setStep('restarting_hub_services');
+            this.pushLog(`Prepared external post-restart health verifier (lease=${leaseFile}); state persisted before handoff.`);
+            await this.persistStatus();
+            await writeTextFileAtomic(leaseFile, JSON.stringify(spec, null, 2) + '\n');
 
-          if (opts.restartHubServices) {
-            const restart = getHubRestartCommand();
-            if (restart) {
-              this.status.current_step = 'restarting_hub_services';
-              const child = spawn(restart.command, restart.args, { detached: true, stdio: 'ignore' });
-              child.unref();
-            } else {
-              this.pushLog(`Hub service restart is unsupported on '${process.platform}'; restart manually.`);
+            const verifierScript = path.resolve(
+              path.dirname(fileURLToPath(import.meta.url)),
+              '..',
+              '..',
+              '..',
+              'scripts',
+              'deploy',
+              'verify-hub-self-update.mjs',
+            );
+            if (!fs.existsSync(verifierScript)) {
+              throw new Error(`External Hub verifier script is missing: ${verifierScript}`);
             }
+            let launched = false;
+            if (process.platform === 'linux') {
+              const unitName = `kdk-hub-verify-${randomUUID().slice(0, 8)}`;
+              const sr = spawnSync(
+                'systemd-run',
+                ['--user', '--collect', '--unit', unitName, '--description', `KDK Hub self-update verifier ${jobId}`, process.execPath, verifierScript, '--spec', leaseFile],
+                { encoding: 'utf8', timeout: 15_000 },
+              );
+              if (!sr.error && sr.status === 0) {
+                launched = true;
+                console.log(`[kdk-upgrade] Launched external Hub verifier via systemd-run unit ${unitName}.`);
+              }
+            }
+            if (!launched) {
+              const logFd = fs.openSync(path.join(this.jobsDir(), `${jobId}.verify.log`), 'a');
+              try {
+                const child = spawn(process.execPath, [verifierScript, '--spec', leaseFile], {
+                  detached: true,
+                  stdio: ['ignore', logFd, logFd],
+                });
+                child.unref();
+              } finally {
+                fs.closeSync(logFd);
+              }
+              console.log('[kdk-upgrade] Launched external Hub verifier as detached child process.');
+            }
+            handedOffToVerifier = true;
           }
         }
       }
 
-      this.status.state = hadFailure ? 'failed' : 'succeeded';
-      this.status.current_step = hadFailure ? 'completed_with_errors' : 'completed';
-      this.status.finished_at = new Date().toISOString();
-    } catch (err) {
-      const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 400);
-      this.status.state = 'failed';
-      this.status.error = msg;
-      this.status.current_step = 'failed';
-      this.status.finished_at = new Date().toISOString();
-      if (this.status.hub_result && this.status.hub_result.status === 'running') {
-        this.status.hub_result.status = 'failed';
-        this.status.hub_result.message = msg;
+      if (!handedOffToVerifier) {
+        this.status.state = hadFailure ? 'failed' : 'succeeded';
+        this.status.current_step = hadFailure ? 'completed_with_errors' : 'completed';
+        this.status.finished_at = new Date().toISOString();
+        void this.persistStatus();
       }
-      this.pushLog(`Upgrade job failed: ${msg}`);
+    } catch (err) {
+      if (!handedOffToVerifier) {
+        const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 400);
+        this.status.state = 'failed';
+        this.status.error = msg;
+        this.status.current_step = 'failed';
+        this.status.finished_at = new Date().toISOString();
+        if (this.status.hub_result && (this.status.hub_result.status === 'running' || this.status.hub_result.status === 'restarting')) {
+          this.status.hub_result.status = 'failed';
+          this.status.hub_result.message = msg;
+        }
+        this.pushLog(`Upgrade job failed: ${msg}`);
+      }
     } finally {
+      if (this.activeRunId === runId) {
+        this.runningInProcess = false;
+      }
+      if (!handedOffToVerifier) {
+        await this.persistStatus();
+      }
       if (tempArtifactDir) {
         await fsp.rm(tempArtifactDir, { recursive: true, force: true }).catch(() => {});
       }

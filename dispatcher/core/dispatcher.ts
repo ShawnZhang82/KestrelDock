@@ -53,6 +53,7 @@ import { buildOpsReleaseDryRun, createOpsServiceHost } from './ops-host-adapter.
 import { buildOpsToolRuntime } from './ops-tool-runtime.js';
 import { buildOpsQueryRuntimeHook } from './ops-query-runtime.js';
 import type { OpsQueryRuntimeHook, OpsToolRuntime, OpsToolRuntimeContext } from './ops-types.js';
+import { loadOpsHubConfig } from './ops-hub-config.js';
 import type { OpsServiceHost } from './ops-fleet-service.js';
 import {
   SessionDeletionService,
@@ -521,6 +522,17 @@ export class KestrelDockDispatcher {
       canUseDeploymentCoreForSsh: (nodeId) => this.canUseDeploymentCoreForSsh(nodeId),
       fetchImpl: overrides.releaseFetchImpl,
       githubRepo: overrides.githubRepo,
+      isHubNode: (() => {
+        let hubNodeId = process.env['KESTRELDOCK_HUB_NODE_ID']?.trim() || '';
+        if (!hubNodeId) {
+          try {
+            hubNodeId = loadOpsHubConfig(this.config.paths.userDataDir)?.hub_node_id ?? '';
+          } catch {
+            hubNodeId = '';
+          }
+        }
+        return this.nodeFederation.localNodeId === (hubNodeId || 'kdk-hub');
+      })(),
     });
     this.projectManager =
       overrides.projectManager ??
@@ -1129,6 +1141,22 @@ export class KestrelDockDispatcher {
 
   public getReleaseUpgradeStatus(): UpgradeJobStatus {
     return this.releaseUpgrader.getStatus();
+  }
+
+  public getReleaseUpgradeJob(jobId: string): UpgradeJobStatus | null {
+    return this.releaseUpgrader.getJob(jobId);
+  }
+
+  public listReleaseUpgradeJobs(limit?: number): UpgradeJobStatus[] {
+    return this.releaseUpgrader.listJobs(limit);
+  }
+
+  public cancelReleaseUpgrade(): { cancelled: boolean; reason: string | null; job: UpgradeJobStatus } {
+    return this.releaseUpgrader.cancelUpgrade();
+  }
+
+  public isHubControlNode(): boolean {
+    return this.releaseUpgrader.isHubControlNode();
   }
 
   private canUseDeploymentCoreForSsh(nodeId: string): boolean {

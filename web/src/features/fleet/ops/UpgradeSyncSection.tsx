@@ -1,6 +1,14 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api, type NodeSummary, type ReleaseCheckResult, type StatusSnapshot, type UpgradeJobStatus } from '../../../lib/api';
 import { buildUpgradeBody } from '../fleet-models';
+import {
+  describeUpgradeJobBanner,
+  isUpgradeJobActive,
+  upgradeJobChipTone,
+  upgradeJobStateLabel,
+  upgradeNodeStatusLabel,
+  upgradeStepLabel,
+} from '../upgrade-job-model';
 import { CapabilityMatchCard } from './CapabilityMatchCard';
 import { PaginatedItems, PaginationControls, usePagination } from '../../../components/PaginationBar';
 import { JsonViewer } from '../../../components/JsonViewer';
@@ -21,6 +29,9 @@ export function UpgradeSyncSection({
   onUpgradeJobChange,
   onRefresh,
   onNotify,
+  upgradeJobPollError = null,
+  upgradeTrackingLost = null,
+  isHubNode,
 }: {
   zh: boolean;
   status: StatusSnapshot | null;
@@ -29,6 +40,9 @@ export function UpgradeSyncSection({
   onUpgradeJobChange: (job: UpgradeJobStatus | null) => void;
   onRefresh: () => void;
   onNotify?: (tone: 'ok' | 'err' | 'accent', text: string) => void;
+  upgradeJobPollError?: string | null;
+  upgradeTrackingLost?: string | null;
+  isHubNode?: boolean;
 }) {
   const [scope, setScope] = useState<'nodes' | 'hub' | 'all'>('nodes');
   const [targetTag, setTargetTag] = useState('');
@@ -50,6 +64,62 @@ export function UpgradeSyncSection({
   const [snapNodeId, setSnapNodeId] = useState('');
   const [localSnap, setLocalSnap] = useState<Record<string, unknown> | null>(null);
   const [fedCaps, setFedCaps] = useState<Record<string, unknown> | null>(null);
+  const [historyJobs, setHistoryJobs] = useState<UpgradeJobStatus[]>([]);
+  const [historyReloadKey, setHistoryReloadKey] = useState(0);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
+
+  const nonHub = isHubNode === false || (isHubNode === undefined && upgradeJob?.is_hub_node === false);
+  const jobBanner = describeUpgradeJobBanner(upgradeJob, {
+    zh,
+    pollError: upgradeJobPollError,
+    trackingLost: upgradeTrackingLost,
+  });
+  const jobRunning = isUpgradeJobActive(upgradeJob, upgradeTrackingLost);
+  const historyPg = usePagination(historyJobs, 10, []);
+
+  useEffect(() => {
+    let alive = true;
+    api.listUpgradeJobs(50)
+      .then((res) => {
+        if (alive && res.jobs) setHistoryJobs(res.jobs);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [upgradeJob?.state, historyReloadKey]);
+
+  useEffect(() => {
+    if (upgradeJob && upgradeJob.state !== 'running') {
+      setLocalNotice((prev) => (prev?.tone === 'accent' ? null : prev));
+    }
+  }, [upgradeJob?.state, upgradeJob?.job_id]);
+
+  async function confirmCancelUpgrade() {
+    setCancelBusy(true);
+    try {
+      const res = await api.cancelUpgrade();
+      if (res.job) onUpgradeJobChange(res.job);
+      setCancelOpen(false);
+      if (res.cancelled) {
+        notify('accent', zh ? '已发送取消请求：当前原子步骤完成后将停止后续升级。' : 'Cancellation requested.');
+      } else {
+        notify('err', res.reason ?? (zh ? '当前任务无法取消。' : 'Job cannot be cancelled.'));
+      }
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancelBusy(false);
+    }
+  }
+
+  async function viewHistoryJob(jobId: string) {
+    try {
+      const res = await api.getUpgradeStatus(jobId);
+      if (res.job) onUpgradeJobChange(res.job);
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+    }
+  }
 
   function notify(tone: 'ok' | 'err' | 'accent', text: string) {
     setLocalNotice({ tone, text });
@@ -82,6 +152,10 @@ export function UpgradeSyncSection({
     });
     if (!built.ok) {
       notify('err', built.error);
+      return;
+    }
+    if (!dryRun && nonHub && scope === 'hub') {
+      notify('err', zh ? '当前 Dashboard 连接的不是 Hub 控制节点，拒绝在本机执行 Hub 自升级。' : 'Local node is not Hub.');
       return;
     }
     setBusyKey(dryRun ? 'dry-run' : 'upgrade');
@@ -158,12 +232,19 @@ export function UpgradeSyncSection({
           </details>
         )}
 
+        {nonHub && (
+          <div class="inline-card warn" data-non-hub-hint style={{ marginTop: '8px', fontSize: '12px', whiteSpace: 'normal' }}>
+            {zh
+              ? '当前连接的是非 Hub 节点（非控制中枢）：不会在本机执行 Hub 自升级，仅对远端托管节点生效。如需升级 Hub 本身，请打开 Hub 的 Dashboard 操作。'
+              : 'This dashboard is connected to a non-Hub node: Hub self-upgrade is disabled here.'}
+          </div>
+        )}
         <div class="agent-form-grid" style={{ marginTop: '10px' }}>
           <label class="field-group">
             <span class="field-label">{zh ? '升级范围' : 'Scope'}</span>
             <select class="field-select" data-field="up-scope" value={scope} onChange={(e) => setScope((e.currentTarget as HTMLSelectElement).value as 'nodes' | 'hub' | 'all')}>
               <option value="nodes">{zh ? '仅远端托管节点' : 'Managed remote nodes only'}</option>
-              <option value="hub">{zh ? '仅 Hub 控制节点' : 'Hub control node only'}</option>
+              <option value="hub" disabled={nonHub}>{zh ? '仅 Hub 控制节点' : 'Hub control node only'}</option>
               <option value="all">{zh ? 'Hub 与全部托管节点' : 'Hub and all managed nodes'}</option>
             </select>
           </label>
@@ -205,11 +286,16 @@ export function UpgradeSyncSection({
         )}
 
         <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '12px', flexWrap: 'wrap' }}>
-          <button type="button" class="pill-btn" data-dry-run-upgrade disabled={busyKey !== null || upgradeJob?.state === 'running'} onClick={() => void submitUpgrade(true)}>
+          <button type="button" class="pill-btn" data-dry-run-upgrade disabled={busyKey !== null || jobRunning} onClick={() => void submitUpgrade(true)}>
             {busyKey === 'dry-run' ? (zh ? '正在生成预览…' : 'Planning…') : (zh ? '预览升级计划' : 'Preview Plan')}
           </button>
-          <button type="button" class="pill-btn primary" data-open-live-upgrade disabled={upgradeJob?.state === 'running'} onClick={() => { setUpgradeAck(false); setConfirmOpen(true); }}>
-            {upgradeJob?.state === 'running' ? '有升级任务正在运行…' : '执行托管升级'}
+          {jobRunning && (
+            <button type="button" class="pill-btn" data-cancel-upgrade disabled={cancelBusy} onClick={() => setCancelOpen(true)}>
+              {zh ? '取消升级任务' : 'Cancel Upgrade'}
+            </button>
+          )}
+          <button type="button" class="pill-btn primary" data-open-live-upgrade disabled={jobRunning} onClick={() => { setUpgradeAck(false); setConfirmOpen(true); }}>
+            {jobRunning ? (zh ? '有升级任务正在运行…' : 'Upgrade running…') : (zh ? '执行托管升级' : 'Run Managed Upgrade')}
           </button>
         </div>
 
@@ -241,29 +327,125 @@ export function UpgradeSyncSection({
           </div>
         )}
 
-        {upgradeJob && (
-          <div class="inline-card" style={{ marginTop: '10px' }} data-upgrade-job-panel>
+        {jobBanner && (
+          <div
+            data-upgrade-banner
+            class="inline-card"
+            style={{
+              marginTop: '10px',
+              borderColor: `var(--${jobBanner.tone === 'accent' ? 'accent' : jobBanner.tone})`,
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
+              overflowX: 'hidden',
+              maxWidth: '100%',
+            }}
+          >
+            <strong style={{ fontSize: '13px' }}>{jobBanner.title}</strong>
+            {jobBanner.detail && (
+              <div style={{ fontSize: '12.5px', marginTop: '4px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                {jobBanner.detail}
+              </div>
+            )}
+          </div>
+        )}
+
+        {(upgradeJob || upgradeTrackingLost) && (
+          <div class="inline-card" style={{ marginTop: '10px', maxWidth: '100%' }} data-upgrade-job-panel>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-              <span class="mono">{upgradeJob.job_id ?? ''}</span>
-              <span class={`status-chip ${upgradeJob.state === 'succeeded' ? 'ok' : upgradeJob.state === 'running' ? 'accent' : upgradeJob.state === 'failed' ? 'err' : ''}`}>{upgradeJob.state} · {upgradeJob.target_tag ?? ''}</span>
-              {upgradeJob.current_step && <span style={{ fontSize: '11.5px' }}>step: {upgradeJob.current_step}</span>}
+              <span class="mono">{upgradeJob?.job_id ?? ''}</span>
+              {upgradeJob && (
+                <span class={`status-chip ${upgradeJobChipTone(upgradeJob.state)}`}>
+                  {upgradeJobStateLabel(upgradeJob.state, zh)} · {upgradeJob.target_tag ?? ''}
+                </span>
+              )}
+              {upgradeJob?.cancel_requested && upgradeJob.state === 'running' && (
+                <span class="status-chip warn">{zh ? '已请求取消（等待当前步骤完成）' : 'Cancel requested'}</span>
+              )}
+              {upgradeJob?.current_step && (
+                <span style={{ fontSize: '12px' }}>{zh ? '当前阶段：' : 'Step: '}{upgradeStepLabel(upgradeJob.current_step, zh)}</span>
+              )}
             </div>
-            {upgradeJob.node_results && upgradeJob.node_results.length > 0 && (
-              <div class="field-stack" style={{ marginTop: '6px', gap: '4px' }}>
+            {upgradeJob?.hub_result && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'baseline', marginTop: '6px', fontSize: '12px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                <span style={{ color: 'var(--text-muted)' }}>{zh ? 'Hub 自升级：' : 'Hub self-upgrade:'}</span>
+                <span class={`status-chip ${upgradeJob.hub_result.status === 'succeeded' ? 'ok' : upgradeJob.hub_result.status === 'failed' ? 'err' : 'accent'}`}>
+                  {upgradeNodeStatusLabel(upgradeJob.hub_result.status, zh)}
+                </span>
+                <span style={{ flex: '1 1 260px', minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{upgradeJob.hub_result.message}</span>
+              </div>
+            )}
+            {jobBanner?.showLogTail && upgradeJob?.logs && upgradeJob.logs.length > 0 && (
+              <pre
+                class="mono"
+                style={{ marginTop: '8px', fontSize: '11.5px', padding: '8px', borderRadius: '6px', background: 'var(--bg-base)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', overflowX: 'hidden', maxWidth: '100%' }}
+              >
+                {upgradeJob.logs.slice(-8).join('\n')}
+              </pre>
+            )}
+            {upgradeJob?.node_results && upgradeJob.node_results.length > 0 && (
+              <div class="field-stack" style={{ marginTop: '8px', gap: '4px' }}>
                 <PaginatedItems items={upgradeJob.node_results} renderItem={(nr) => (
-                  <div key={nr.node_id} class="node-health-row">
+                  <div key={nr.node_id} class="node-health-row" style={{ flexWrap: 'wrap' }}>
                     <span class="mono">{nr.node_id}</span>
-                    <span class={`status-chip ${nr.status === 'succeeded' ? 'ok' : nr.status === 'failed' ? 'err' : nr.status === 'running' ? 'accent' : ''}`}>{nr.status}</span>
-                    {nr.message && <span style={{ fontSize: '11.5px' }}>{nr.message}</span>}
+                    <span class={`status-chip ${nr.status === 'succeeded' ? 'ok' : nr.status === 'failed' ? 'err' : nr.status === 'running' ? 'accent' : nr.status === 'skipped' ? 'warn' : ''}`}>
+                      {upgradeNodeStatusLabel(nr.status, zh)}
+                    </span>
+                    {nr.message && <span style={{ fontSize: '12px', flex: '1 1 240px', minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{nr.message}</span>}
                   </div>
                 )} />
               </div>
             )}
-            {upgradeJob.logs && upgradeJob.logs.length > 0 && (
-              <details style={{ marginTop: '6px' }}><summary style={{ fontSize: '12px', cursor: 'pointer' }}>升级日志</summary><pre class="mono" style={{ fontSize: '11px', maxHeight: '200px', overflowY: 'auto' }}>{upgradeJob.logs.slice(-50).join('\n')}</pre></details>
+            {upgradeJob?.logs && upgradeJob.logs.length > 0 && (
+              <details style={{ marginTop: '8px' }}>
+                <summary style={{ fontSize: '12px', cursor: 'pointer' }}>{zh ? `查看完整升级日志（${upgradeJob.logs.length} 条）` : 'Full logs'}</summary>
+                <pre class="mono" style={{ fontSize: '11px', maxHeight: '240px', overflowY: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', overflowX: 'hidden' }}>{upgradeJob.logs.slice(-100).join('\n')}</pre>
+              </details>
             )}
           </div>
         )}
+
+        <div class="inline-card" style={{ marginTop: '10px' }} data-upgrade-history>
+          <div class="inline-card-head">
+            <strong style={{ fontSize: '13px' }}>{zh ? '升级任务记录（含重启前持久化记录）' : 'Upgrade job history'}</strong>
+            <button type="button" class="pill-btn" onClick={() => setHistoryReloadKey((k) => k + 1)}>{zh ? '刷新' : 'Refresh'}</button>
+          </div>
+          {historyJobs.length === 0 ? (
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '暂无历史升级任务记录' : 'No recorded upgrade jobs yet'}</div>
+          ) : (
+            <>
+              <div style={{ overflowX: 'auto', marginTop: '6px' }}>
+                <table style={{ width: '100%', fontSize: '12px', borderCollapse: 'collapse' }}>
+                  <thead>
+                    <tr style={{ textAlign: 'left' }}>
+                      <th>{zh ? '任务 ID' : 'Job ID'}</th>
+                      <th>{zh ? '目标版本' : 'Target'}</th>
+                      <th>{zh ? '状态' : 'State'}</th>
+                      <th>{zh ? '开始时间' : 'Started at'}</th>
+                      <th>{zh ? '操作' : 'Action'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {historyPg.rows.map((j) => (
+                      <tr key={j.job_id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                        <td class="mono">{j.job_id ?? ''}</td>
+                        <td class="mono">{j.target_tag ?? '—'}</td>
+                        <td><span class={`status-chip ${upgradeJobChipTone(j.state)}`}>{upgradeJobStateLabel(j.state, zh)}</span></td>
+                        <td>{j.started_at ? new Date(j.started_at).toLocaleString(zh ? 'zh-CN' : 'en-US') : '—'}</td>
+                        <td>
+                          <button type="button" class="pill-btn" data-view-upgrade-job={j.job_id ?? ''} onClick={() => void viewHistoryJob(j.job_id!)}>
+                            {zh ? '查看' : 'View'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <PaginationControls p={historyPg} />
+            </>
+          )}
+        </div>
       </div>
 
       <div class="grid-cards">
@@ -308,6 +490,28 @@ export function UpgradeSyncSection({
       </div>
 
       <CapabilityMatchCard zh={zh} />
+
+      {cancelOpen && (
+        <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setCancelOpen(false); }}>
+          <div class="kdk-modal-card" style={{ maxWidth: '480px', background: 'var(--bg-surface)' }}>
+            <div class="inline-card-head">
+              <strong>{zh ? '确认取消当前升级任务？' : 'Cancel running upgrade?'}</strong>
+              <button type="button" class="pill-btn" onClick={() => setCancelOpen(false)}>✕</button>
+            </div>
+            <p style={{ fontSize: '13px', whiteSpace: 'normal' }}>
+              {zh
+                ? '取消为协作式安全取消：正在执行的单个节点原子升级/回滚步骤完成后，不再派发后续节点升级，也不会启动 Hub 自升级。已升级的节点不会自动降级。'
+                : 'Cancellation stops remaining nodes at the next safe checkpoint; already-upgraded nodes stay on the new version.'}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '12px' }}>
+              <button type="button" class="pill-btn" onClick={() => setCancelOpen(false)}>{zh ? '返回' : 'Back'}</button>
+              <button type="button" class="pill-btn primary" data-confirm-cancel-upgrade disabled={cancelBusy} onClick={() => void confirmCancelUpgrade()}>
+                {cancelBusy ? (zh ? '正在取消…' : 'Cancelling…') : (zh ? '确认取消升级' : 'Confirm cancel')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {confirmOpen && (
         <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setConfirmOpen(false); }}>

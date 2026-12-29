@@ -77,16 +77,20 @@ export interface ReleaseCheckResult {
 }
 
 export interface UpgradeJobStatus {
-  job_id?: string;
+  job_id?: string | null;
   state?: string;
-  scope?: string;
-  target_tag?: string;
-  current_step?: string;
-  started_at?: string;
+  scope?: string | null;
+  target_tag?: string | null;
+  current_step?: string | null;
+  started_at?: string | null;
   finished_at?: string | null;
+  updated_at?: string | null;
   node_results?: Array<{ node_id: string; status: string; message?: string }>;
   logs?: string[];
   error?: string | null;
+  hub_result?: { status: string; message: string; backup_dir?: string | null } | null;
+  cancel_requested?: boolean;
+  is_hub_node?: boolean;
 }
 
 export interface BackendModelEntrySummary {
@@ -1104,11 +1108,16 @@ export function artifactDownloadUrl(taskRunId: string, name: string, inline = fa
   return inline ? `${base}?inline=1` : base;
 }
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function apiJson<T>(url: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
+  const timeoutSignal =
+    timeoutMs && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
   const res = await fetch(url, {
     credentials: 'same-origin',
     cache: 'no-store',
     ...init,
+    signal: timeoutSignal ?? init?.signal ?? undefined,
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
@@ -1635,7 +1644,24 @@ export const api = {
     }),
   checkLatestRelease: () =>
     apiJson<unknown>('/api/system/release/check?refresh=1').then((res) => normalizeReleaseCheckPayload(res) as unknown as ReleaseCheckResult),
-  getUpgradeStatus: () => apiJson<{ job?: UpgradeJobStatus | null }>('/api/system/upgrade/status'),
+  getUpgradeStatus: (jobId?: string) =>
+    apiJson<{ job?: UpgradeJobStatus | null; is_hub_node?: boolean }>(
+      jobId ? `/api/system/upgrade/status?job_id=${encodeURIComponent(jobId)}` : '/api/system/upgrade/status',
+      undefined,
+      8000,
+    ),
+  listUpgradeJobs: (limit = 20) =>
+    apiJson<{ jobs?: UpgradeJobStatus[]; is_hub_node?: boolean }>(
+      `/api/system/upgrade/jobs?limit=${encodeURIComponent(String(limit))}`,
+      undefined,
+      8000,
+    ),
+  cancelUpgrade: () =>
+    apiJson<{ cancelled: boolean; reason: string | null; job: UpgradeJobStatus }>(
+      '/api/system/upgrade/cancel',
+      { method: 'POST', body: JSON.stringify({}) },
+      15000,
+    ),
   runSystemUpgrade: (body: {
     scope: 'nodes' | 'hub' | 'all';
     target_tag?: string;

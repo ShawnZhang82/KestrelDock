@@ -29,7 +29,31 @@
 
 Dashboard 也可以启动 Release 升级。使用 Hub 缓存下载时，Dashboard 服务与 Hub CLI 的环境变量必须保持一致。
 
-源码链接的 Hub 自升级（`scope: 'hub'` 或 `'all'`）会先备份 Hub 状态并检出目标 Tag 对应的不可变提交，当 `package.json` 或 `package-lock.json` 相比升级前 HEAD 发生变化（或 `node_modules` 缺失）时，先执行 `npm ci --include=dev --no-audit --no-fund` 同步依赖，再执行 `npm run build` 并重启服务。若目标 Release 包含依赖变更，Hub 需能访问所配置的 npm registry；依赖安装或构建失败时不会重启服务。
+### 2.1 Hub 自升级模式与健康核验
+
+Hub 自升级始终以**当前正在执行的运行包目录**（按模块路径解析并做 `realpath` 解软链接）为目标，不受启动工作目录 `cwd` 或 `projectRoot` 影响，并分为三种布局模式：
+
+- **`git` 源码模式**（运行目录含 `.git`，适用于开发期 Hub）：检查工作区是否干净（忽略 `node-compile-cache/` 与 `outputs/`），先备份 Hub 数据，检出目标 Tag 对应不可变提交；当依赖清单或锁文件变化（或 `node_modules` 缺失）时执行 `npm ci --include=dev --no-audit --no-fund`，再执行 `npm run build` 并刷新 `build-info.json`。**若依赖安装或构建失败，会自动切回原 HEAD、恢复 `build-info.json` 并重新构建回滚，不会重启服务。**
+- **`archive` 发布包模式**（运行目录无 `.git`，如解包/npm 全局目录布局）：复用已校验 manifest、`SHA256SUMS` 与包体 sha256 的 universal 归档，在同级临时目录解压并校验入口文件与版本后，用 `rename` 原子替换运行目录，旧目录保留为同级回滚目录。
+- **`pointer` 托管指针模式**（存在 `active-release.json`）：将校验后的新版本解包到 `releases/vX.Y.Z-<commit12>/`，写入 pending 指针并重启，由运行时/Watchdog 启动新版本；核验失败会把指针回滚回之前的 active Release。
+
+在允许重启服务（`restart_hub_services=true` 且平台支持）时，重启与**重启后健康核验由独立的核验进程执行**（Linux 优先用 `systemd-run --user --collect` 脱离 Hub 自身 cgroup，确保重启 `kdk-web` 不会杀掉核验器）：
+
+1. 外部核验器先重启 Hub 服务，再轮询 `/health`（核对 `version` 与 `git_commit`）和 Web `/api/status`（核对 `version`），最长 120 秒。
+2. 核验期间任务保持 `running`（`hub_result.status = restarting`），进度持续落盘，前端可持续跟踪。
+3. 核验通过后由核验器把任务写成终态（`succeeded` 或 `completed_with_errors`）；核验超时或失败时**自动执行回滚并重启恢复旧版本**，任务以 `failed` 落盘并写明回滚结果。
+
+非 Hub 控制节点（本机 `node_id` 与配置的 `hub_node_id` 不一致，如 `mac-m5`）拒绝 `scope: 'hub'` 请求，执行 `scope: 'all'` 时也会自动跳过 Hub 自升级，避免误把本机开发源码仓库当成 Hub 检出。
+
+### 2.2 任务持久化、取消、超时与中断恢复
+
+- 所有升级任务实时原子落盘到 `<userDataDir>/upgrade-jobs/<job_id>.json`（保留最近 50 条），并提供：
+  - `GET /api/system/upgrade/status?job_id=<id>`：按 ID 查询持久化任务（重启后也可续查，找不到返回 `job: null`）。
+  - `GET /api/system/upgrade/jobs?limit=N`：升级历史列表（Dashboard「升级与同步」页底部提供带分页的记录表）。
+  - `POST /api/system/upgrade/cancel`：协作式取消（当前正在执行的节点原子步骤/部署批次完成后，在安全检查点停止后续派发，不中断正在写盘的单步操作，已升级节点不自动降级）。
+- 任务有总时长预算（默认 30 分钟），超预算后在安全检查点以 `current_step: timed_out` 终止并释放并发锁。
+- 进程重启后，凡非终态且没有存活外部核验器租约的任务会被自动标记为 **`interrupted`**（附明确原因与未执行节点的状态说明），释放单飞锁；重启前已完成的任务会作为最近任务继续显示，不再变成空白 `idle`。
+- Dashboard 轮询使用自调度 `setTimeout`（上一轮请求结束后再排下一轮，8 秒请求超时）并只跟随固定 `job_id`：网络/服务异常时显示警告横幅与错误详情，连续恢复后自动消除；若收到空记录或 ID 不匹配，明确提示“任务跟踪断开”并解除按钮锁定。`failed` / `interrupted` 会直接展示红色/黄色错误横幅、`hub_result` 详情与自动换行的日志尾部。
 
 ## 3. 升级前检查
 
@@ -201,6 +225,8 @@ kdk fleet sync --target <node-id> --tag v0.9.5 --apply --force
 | 离线安装找不到 CLI 入口 | 使用当前安装器。旧安装器可能错误处理 macOS AppleDouble 元数据；当前构建会抑制该元数据，当前安装器也能兼容。 |
 | 写入 `kdk` shim 失败 | 使用当前安装器原子替换旧 npm 遗留的悬空 CLI 符号链接，并确认托管根目录和 shim 目录属于服务用户。 |
 | 回滚失败 | 停止继续发布，检查服务/Watchdog 日志和 `active-release.json`，保留 active/previous Release 供诊断。 |
+| 页面长时间显示“有升级任务正在运行”，但后端已是失败/终态 | 升级到包含持久化轮询修复的版本后刷新浏览器；历史任务也可在「升级与同步」页的升级任务记录表中点「查看」。 |
+| 提示 `interrupted_by_restart` 或任务跟踪断开 | 说明升级过程中 Hub Web/服务重启且当时无外部核验器接管。不要立即重复强刷，先查询 `/api/nodes?refresh=1` 和各节点 `/health` 核对实际版本。 |
 
 ## 相关文档
 

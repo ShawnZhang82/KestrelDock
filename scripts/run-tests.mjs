@@ -21,6 +21,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/workflow-run-delete.test.js',
   'unit/hub-cache-warm-manifest.test.js',
   'unit/hub-self-update-runtime.test.js',
+  'unit/upgrade-job-lifecycle.test.js',
+  'unit/upgrade-job-ui-model.test.js',
   'role-policy/policy.test.js',
   'integration/agent-workflow-store.test.js',
   'integration/workflow-hard-delete.test.js',

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import { statusLabel } from '../../lib/labels';
 import {
@@ -10,6 +10,11 @@ import {
   type UpgradeJobStatus,
 } from '../../lib/api';
 import { normalizeStorageStatus } from '../../lib/dashboard-data';
+import {
+  isUpgradeJobActive,
+  nextUpgradePollDelayMs,
+  resolveUpgradePollOutcome,
+} from './upgrade-job-model';
 import type { Lang } from '../../lib/i18n';
 import { NodesGatewaySection } from './nodes/NodesGatewaySection';
 import { UpgradeSyncSection } from './ops/UpgradeSyncSection';
@@ -50,30 +55,82 @@ export function FleetWorkbench({
   const [subTab, setSubTab] = useState<FleetSubTab>('nodes');
   const [storageView, setStorageView] = useState<'metrics' | 'storage' | 'growth' | 'assets'>('metrics');
   const [upgradeJob, setUpgradeJob] = useState<UpgradeJobStatus | null>(null);
+  const [upgradePollError, setUpgradePollError] = useState<string | null>(null);
+  const [upgradeTrackingLost, setUpgradeTrackingLost] = useState<string | null>(null);
+  const [isHubNode, setIsHubNode] = useState<boolean | undefined>(undefined);
   const [storage, setStorage] = useState<StorageStatusSummary | null>(null);
+  const refreshRef = useRef(onRefresh);
+  refreshRef.current = onRefresh;
 
   useEffect(() => {
     let alive = true;
     void Promise.allSettled([api.getUpgradeStatus(), api.getStorageStatus()]).then(([up, st]) => {
       if (!alive) return;
-      if (up.status === 'fulfilled') setUpgradeJob(up.value.job ?? null);
+      if (up.status === 'fulfilled') {
+        setUpgradeJob(up.value.job ?? null);
+        if (typeof up.value.is_hub_node === 'boolean') setIsHubNode(up.value.is_hub_node);
+      }
       if (st.status === 'fulfilled') setStorage(normalizeStorageStatus(st.value));
     });
     return () => { alive = false; };
   }, []);
 
+  const trackedJobId = upgradeJob?.job_id ?? null;
+  const upgradeActive = isUpgradeJobActive(upgradeJob, upgradeTrackingLost);
+
   useEffect(() => {
-    if (upgradeJob?.state !== 'running') return;
-    const timer = window.setInterval(() => {
-      api.getUpgradeStatus()
-        .then((res) => {
-          setUpgradeJob(res.job ?? null);
-          if (res.job?.state !== 'running') onRefresh();
-        })
-        .catch(() => {});
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [upgradeJob?.state, onRefresh]);
+    if (!upgradeActive || !trackedJobId) return;
+    let stopped = false;
+    let timer: number | undefined;
+    let consecutiveErrors = 0;
+    let stillRunning = true;
+
+    const tick = async () => {
+      try {
+        const res = await api.getUpgradeStatus(trackedJobId);
+        if (stopped) return;
+        const outcome = resolveUpgradePollOutcome(trackedJobId, res);
+        if (outcome.kind === 'lost') {
+          setUpgradeTrackingLost(outcome.reason);
+          setUpgradePollError(null);
+          stillRunning = false;
+        } else {
+          setUpgradeTrackingLost(null);
+          setUpgradePollError(null);
+          consecutiveErrors = 0;
+          setUpgradeJob(outcome.job);
+          if (typeof (res as { is_hub_node?: boolean }).is_hub_node === 'boolean') {
+            setIsHubNode((res as { is_hub_node?: boolean }).is_hub_node);
+          }
+          if (outcome.job.state !== 'running') {
+            stillRunning = false;
+            refreshRef.current();
+          }
+        }
+      } catch (err) {
+        if (stopped) return;
+        consecutiveErrors += 1;
+        setUpgradePollError(err instanceof Error ? err.message : String(err));
+      }
+      if (!stopped && stillRunning) {
+        timer = window.setTimeout(() => {
+          void tick();
+        }, nextUpgradePollDelayMs(consecutiveErrors));
+      }
+    };
+
+    void tick();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [trackedJobId, upgradeActive]);
+
+  const handleUpgradeJobChange = (job: UpgradeJobStatus | null) => {
+    setUpgradeTrackingLost(null);
+    setUpgradePollError(null);
+    setUpgradeJob(job);
+  };
 
   return (
     <div class="workbench-frame" data-fleet-workbench>
@@ -112,7 +169,10 @@ export function FleetWorkbench({
           status={status}
           nodes={nodes}
           upgradeJob={upgradeJob}
-          onUpgradeJobChange={setUpgradeJob}
+          onUpgradeJobChange={handleUpgradeJobChange}
+          upgradeJobPollError={upgradePollError}
+          upgradeTrackingLost={upgradeTrackingLost}
+          isHubNode={isHubNode}
           onRefresh={onRefresh}
         />
       )}

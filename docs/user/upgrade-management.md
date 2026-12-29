@@ -29,7 +29,31 @@ A node being online does not by itself make it deployable. Its registry entry, d
 
 The Dashboard can also start Release upgrades. Keep its service environment aligned with the Hub CLI environment, especially when Hub-cache downloads are enabled.
 
-During a source-linked Hub self-upgrade (`scope: 'hub'` or `'all'`), the upgrader backs up Hub state, checks out the immutable target tag commit, synchronizes dependencies with `npm ci --include=dev --no-audit --no-fund` whenever `package.json` or `package-lock.json` changed between the previous HEAD and the target commit (or when `node_modules` is missing), then runs `npm run build` before restarting services. When a release updates dependencies, the Hub must be able to reach the configured npm registry; if dependency installation or build fails, services are not restarted.
+### 2.1 Hub self-upgrade modes and post-restart health verification
+
+Hub self-upgrade always targets the **actual running package root** (resolved from the executing module location and `realpath`, never from `cwd`/`projectRoot`) in one of three layout modes:
+
+- **`git` checkout mode** (runtime directory has `.git`, e.g. a dev-phase Hub): checks working-tree cleanliness (ignoring `node-compile-cache/` and `outputs/`), backs up Hub state, checks out the immutable tag commit, runs `npm ci --include=dev --no-audit --no-fund` when manifests/lockfile changed (or `node_modules` is missing), runs `npm run build`, and refreshes `build-info.json`. **If install or build fails, it checks out the previous commit, restores `build-info.json`, rebuilds to roll back, and never restarts services.**
+- **`archive` package mode** (non-git runtime directory): uses the verified universal archive (manifest + `SHA256SUMS` + archive sha256 verified), extracts and validates entrypoint and version in a sibling staging directory, and atomically `rename`-swaps the package directory while retaining the previous directory for rollback.
+- **`pointer` layout mode** (`active-release.json` present): extracts the verified release into `releases/vX.Y.Z-<commit12>/`, stages `pending`, restarts services, and resets the pointer back to the previous active release if post-restart health verification fails.
+
+When service restart is enabled (`restart_hub_services=true`) and supported on the platform, restart and **post-restart health verification run in a separate verifier process** (on Linux launched via `systemd-run --user --collect` so restarting `kdk-web` cannot kill the verifier):
+
+1. The verifier restarts Hub services, then polls `/health` (`version` and `git_commit`) and Web `/api/status` (`version`) for up to 120s.
+2. The job stays `running` (`hub_result.status = restarting`) with progress persisted to disk so the UI keeps tracking it.
+3. On health pass the verifier writes the terminal job state; on timeout/failure it **automatically rolls back and restarts the previous version**, recording `failed` with rollback details.
+
+Non-Hub nodes (local `node_id` differs from configured `hub_node_id`, e.g. `mac-m5`) refuse `scope: 'hub'` and automatically skip Hub self-upgrade for `scope: 'all'`, preventing accidental checkout of a local dev repository.
+
+### 2.2 Persistence, cancellation, timeout, and restart recovery
+
+- Every job is persisted atomically to `<userDataDir>/upgrade-jobs/<job_id>.json` (last 50 retained), exposed via:
+  - `GET /api/system/upgrade/status?job_id=<id>` — fetch a persisted job by ID (survives restarts; returns `job: null` if unknown).
+  - `GET /api/system/upgrade/jobs?limit=N` — recent job history (Dashboard shows a paginated job table).
+  - `POST /api/system/upgrade/cancel` — cooperative cancellation (stops dispatching further work at safe checkpoints after the in-flight atomic node step/batch finishes; already-upgraded nodes are not downgraded).
+- Jobs have a total time budget (default 30 minutes); exceeding it stops at a safe checkpoint with `current_step: timed_out` and releases the single-flight lock.
+- On process startup, non-terminal jobs without a live external-verifier lease are marked **`interrupted`** with an explanatory error and release the lock. Previously completed jobs remain visible as the latest job instead of resetting to a blank `idle`.
+- Dashboard polling uses self-scheduling `setTimeout` (next request scheduled only after the previous settles, 8s request timeout) and follows the exact `job_id`. Poll failures display a warning banner with the error and auto-recover; a null/mismatched `job_id` shows a tracking-lost notice and unlocks the buttons. Failed/interrupted jobs render error banners, `hub_result` details, and wrapped log tails directly.
 
 ## 3. Preflight
 
@@ -201,6 +225,8 @@ If rollback verification fails, stop further fleet changes and diagnose the affe
 | Offline install cannot find the CLI entrypoint | Use the current installer. Older installers could misread macOS AppleDouble metadata; current builds suppress that metadata and current installers tolerate it. |
 | Offline install fails at the `kdk` shim | Use the current installer, which atomically replaces dangling npm-era CLI symlinks. Confirm the service user owns the managed root and shim directory. |
 | Rollback failed | Stop the rollout, inspect service/Watchdog logs and `active-release.json`, and preserve active/previous Releases for diagnosis. |
+| UI stuck on "Upgrade running" while backend finished | Upgrade to a build with persistent `job_id` polling and refresh the browser once; historical jobs are available in the paginated job history table. |
+| `interrupted_by_restart` or tracking-lost notice | Hub service restarted mid-job without an external verifier taking over. Verify actual node/Hub versions (`/api/nodes?refresh=1`, `/health`) before retrying. |
 
 ## Related guides
 

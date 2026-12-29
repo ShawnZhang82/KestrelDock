@@ -59,7 +59,25 @@ export async function handleSystemFleetRoutes(ctx: WebRouteContext): Promise<boo
   }
 
   if (method === 'GET' && pathname === '/api/system/upgrade/status') {
-    sendJson(res, 200, { job: dispatcher.getReleaseUpgradeStatus() });
+    const jobId = url.searchParams.get('job_id')?.trim();
+    if (jobId) {
+      sendJson(res, 200, { job: dispatcher.getReleaseUpgradeJob(jobId) });
+      return true;
+    }
+    sendJson(res, 200, { job: dispatcher.getReleaseUpgradeStatus(), is_hub_node: dispatcher.isHubControlNode() });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/system/upgrade/jobs') {
+    const rawLimit = Number(url.searchParams.get('limit') ?? '20');
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.floor(rawLimit), 100)) : 20;
+    sendJson(res, 200, { jobs: dispatcher.listReleaseUpgradeJobs(limit), is_hub_node: dispatcher.isHubControlNode() });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/system/upgrade/cancel') {
+    const result = dispatcher.cancelReleaseUpgrade();
+    sendJson(res, 200, result);
     return true;
   }
 
