@@ -1,0 +1,81 @@
+import { useState } from 'preact/hooks';
+import type { AgentSummary, RoleGroupSummary } from '../../lib/api';
+import { groupMemberColor, groupPolicyLabel, type GroupConfigView, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
+import { GroupMembersModal } from './GroupMembersModal';
+
+interface GroupChatBarProps {
+  zh: boolean;
+  teamName: string;
+  group: GroupConfigView;
+  isRunning: boolean;
+  roleGroups: RoleGroupSummary[];
+  agents: AgentSummary[];
+  onApplyConfig: (members: GroupMemberView[], policy: GroupResponsePolicyValue) => Promise<void>;
+  onCancelTurn: () => Promise<void>;
+  onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
+}
+
+export function GroupChatBar({ zh, teamName, group, isRunning, roleGroups, agents, onApplyConfig, onCancelTurn, onNotify }: GroupChatBarProps) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const coordinator = group.members.find((m) => m.isCoordinator) ?? group.members[0];
+
+  return (
+    <div class="inline-card" data-group-chat-bar style={{ margin: '8px 12px 0', padding: '9px 12px', gap: '6px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <strong style={{ fontSize: '13px' }}>群聊 · {teamName}</strong>
+        {coordinator && <span class="status-chip accent" style={{ fontSize: '11px' }}>{zh ? '调度' : 'Lead'}: {coordinator.label}</span>}
+        <select
+          class="compact-select"
+          data-group-policy-quick
+          title={zh ? '群回应策略（消息未 @ 成员时）' : 'Group response policy'}
+          value={group.policy}
+          disabled={isRunning || busy}
+          onChange={async (e) => {
+            const next = (e.currentTarget as HTMLSelectElement).value as GroupResponsePolicyValue;
+            setBusy(true);
+            try { await onApplyConfig(group.members, next); } catch (err) { onNotify('err', err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
+          }}
+        >
+          {(['smart_host', 'all_discuss', 'coordinator_only'] as const).map((p) => (
+            <option key={p} value={p}>{groupPolicyLabel(p, zh)}</option>
+          ))}
+        </select>
+        <span style={{ marginLeft: 'auto', display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {isRunning && (
+            <>
+              <span class="status-chip accent" style={{ fontSize: '11px' }}>{zh ? `本轮进行中（${group.activeTurn?.stage ?? '执行中'}）` : 'Running…'}</span>
+              <button type="button" class="pill-btn" disabled={busy} onClick={async () => { setBusy(true); try { await onCancelTurn(); } finally { setBusy(false); } }}>{zh ? '停止本轮' : 'Stop turn'}</button>
+            </>
+          )}
+          <button type="button" class="pill-btn primary" data-open-group-members disabled={isRunning} onClick={() => setModalOpen(true)}>
+            {zh ? `群成员（${group.members.length}）` : `Members (${group.members.length})`}
+          </button>
+        </span>
+      </div>
+      <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', maxHeight: '56px', overflowY: 'auto' }}>
+        {group.members.map((m) => (
+          <span key={m.memberKey} class="status-chip" style={{ fontSize: '11px', borderColor: groupMemberColor(m.memberKey), cursor: 'pointer' }} title={m.responsibility || m.label} onClick={() => { if (!isRunning) setModalOpen(true); }}>
+            {m.isCoordinator ? '★ ' : ''}{m.label}{m.workerRef ? ` · ${m.workerRef}` : ''}
+          </span>
+        ))}
+        <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginLeft: '4px' }}>
+          {zh ? '输入 @成员昵称 可点名回答；未点名按上方策略处理' : 'Use @name to mention a member'}
+        </span>
+      </div>
+
+      {modalOpen && (
+        <GroupMembersModal
+          zh={zh}
+          initialMembers={group.members}
+          initialPolicy={group.policy}
+          roleGroups={roleGroups}
+          agents={agents}
+          onClose={() => setModalOpen(false)}
+          onSave={onApplyConfig}
+          onNotify={onNotify}
+        />
+      )}
+    </div>
+  );
+}

@@ -35,6 +35,38 @@ export interface AgentTeamRecord {
   updatedAt: string;
 }
 
+export type GroupResponsePolicy = 'smart_host' | 'all_discuss' | 'coordinator_only';
+export type GroupTurnStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type GroupTurnMode = 'direct_mentions' | 'host_plan' | 'coordinator_loop' | 'all_discuss' | 'coordinator_only';
+
+export interface GroupChatMemberRecord {
+  threadId: string;
+  memberKey: string;
+  agentId: string | null;
+  roleId: string;
+  label: string;
+  responsibility: string | null;
+  workerRef: string | null;
+  isCoordinator: boolean;
+  sortOrder: number;
+}
+
+export interface GroupChatTurnRecord {
+  turnId: string;
+  threadId: string;
+  prompt: string;
+  mentionMemberIds: string[];
+  status: GroupTurnStatus;
+  mode: GroupTurnMode;
+  stage: string;
+  plan: Record<string, unknown> | null;
+  error: string | null;
+  ownerPid: number | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
 export interface TeamMemberExecutionResult {
   memberId: string;
   label: string;
@@ -583,6 +615,233 @@ export class TeamRepository {
     const params: string[] = tenantId !== undefined ? [teamRunId, tenantId] : [teamRunId];
     const res = this.db.prepare(`DELETE FROM agent_team_runs WHERE team_run_id = ?${whereTenant}`).run(...params);
     return Number(res.changes ?? 0) > 0;
+  }
+
+  // ---- Group Chat Members & Turns ----
+
+  public getGroupConfig(threadId: string): { members: GroupChatMemberRecord[]; policy: GroupResponsePolicy } {
+    return { members: this.listGroupMembers(threadId), policy: this.getGroupPolicy(threadId) };
+  }
+
+  public getGroupPolicy(threadId: string): GroupResponsePolicy {
+    const row = this.db.prepare('SELECT group_policy FROM agent_chat_thread_meta WHERE thread_id = ?').get(threadId) as { group_policy?: string } | undefined;
+    const raw = row?.group_policy;
+    return raw === 'all_discuss' || raw === 'coordinator_only' ? raw : 'smart_host';
+  }
+
+  public setGroupPolicy(threadId: string, policy: GroupResponsePolicy, tenantId?: string | null): GroupResponsePolicy {
+    if (policy !== 'smart_host' && policy !== 'all_discuss' && policy !== 'coordinator_only') {
+      throw new Error(`Invalid group response policy '${String(policy)}'`);
+    }
+    const now = new Date().toISOString();
+    const meta = this.readThreadMetaRow(threadId);
+    const tenant = tenantId !== undefined ? tenantId : (typeof meta?.['tenant_id'] === 'string' ? meta['tenant_id'] : null);
+    this.db
+      .prepare(
+        `INSERT INTO agent_chat_thread_meta (thread_id, tenant_id, group_policy, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET group_policy = excluded.group_policy, updated_at = excluded.updated_at`,
+      )
+      .run(threadId, tenant, policy, now, now);
+    return policy;
+  }
+
+  private mapGroupMemberRow(row: Record<string, unknown>): GroupChatMemberRecord {
+    return {
+      threadId: String(row['thread_id']),
+      memberKey: String(row['member_key']),
+      agentId: typeof row['agent_id'] === 'string' ? row['agent_id'] : null,
+      roleId: String(row['role_id']),
+      label: String(row['label']),
+      responsibility: typeof row['responsibility'] === 'string' ? row['responsibility'] : null,
+      workerRef: typeof row['worker_ref'] === 'string' ? row['worker_ref'] : null,
+      isCoordinator: Number(row['is_coordinator'] ?? 0) === 1,
+      sortOrder: Number(row['sort_order'] ?? 0),
+    };
+  }
+
+  public listGroupMembers(threadId: string): GroupChatMemberRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agent_chat_group_members WHERE thread_id = ? ORDER BY sort_order ASC, created_at ASC')
+      .all(threadId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapGroupMemberRow(r));
+  }
+
+  public replaceGroupMembers(
+    threadId: string,
+    input: {
+      members: Array<{
+        memberKey?: string;
+        agentId?: string | null;
+        roleId: string;
+        label: string;
+        responsibility?: string | null;
+        workerRef?: string | null;
+        isCoordinator?: boolean;
+      }>;
+      policy?: GroupResponsePolicy;
+      tenantId?: string | null;
+    },
+  ): { members: GroupChatMemberRecord[]; policy: GroupResponsePolicy } {
+    if (!Array.isArray(input.members) || input.members.length < 1) {
+      throw new Error('Group chat requires at least 1 member');
+    }
+    if (input.members.length > 8) {
+      throw new Error('Group chat supports at most 8 members');
+    }
+    const firstCoordIdx = input.members.findIndex((m) => m.isCoordinator === true);
+    const coordIdx = firstCoordIdx >= 0 ? firstCoordIdx : 0;
+    const keys = new Set<string>();
+    const now = new Date().toISOString();
+    const clean = input.members.map((m, i) => {
+      let key = (m.memberKey && m.memberKey.trim()) || `m_${randomUUID().slice(0, 8)}`;
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(key)) key = `m_${randomUUID().slice(0, 8)}`;
+      while (keys.has(key)) key = `m_${randomUUID().slice(0, 8)}`;
+      keys.add(key);
+      const label = String(m.label ?? '').trim().slice(0, 60) || String(m.roleId).trim();
+      if (!String(m.roleId ?? '').trim()) throw new Error('Group member roleId is required');
+      return {
+        threadId,
+        memberKey: key,
+        agentId: m.agentId?.trim() || null,
+        roleId: m.roleId.trim(),
+        label,
+        responsibility: m.responsibility ? m.responsibility.trim().slice(0, 300) : null,
+        workerRef: m.workerRef ? m.workerRef.trim() : null,
+        isCoordinator: i === coordIdx,
+        sortOrder: i,
+      };
+    });
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare('DELETE FROM agent_chat_group_members WHERE thread_id = ?').run(threadId);
+      const stmt = this.db.prepare(
+        `INSERT INTO agent_chat_group_members
+         (thread_id, member_key, agent_id, role_id, label, responsibility, worker_ref, is_coordinator, sort_order, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const m of clean) {
+        stmt.run(m.threadId, m.memberKey, m.agentId, m.roleId, m.label, m.responsibility, m.workerRef, m.isCoordinator ? 1 : 0, m.sortOrder, now);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    if (input.policy) this.setGroupPolicy(threadId, input.policy, input.tenantId ?? null);
+    return this.getGroupConfig(threadId);
+  }
+
+  private mapGroupTurnRow(row: Record<string, unknown>): GroupChatTurnRecord {
+    const rawStatus = String(row['status'] ?? 'running');
+    const status: GroupTurnStatus =
+      rawStatus === 'succeeded' || rawStatus === 'failed' || rawStatus === 'cancelled' ? rawStatus : 'running';
+    const rawMode = String(row['mode'] ?? 'host_plan');
+    const mode: GroupTurnMode =
+      rawMode === 'direct_mentions' || rawMode === 'coordinator_loop' || rawMode === 'all_discuss' || rawMode === 'coordinator_only'
+        ? rawMode
+        : 'host_plan';
+    return {
+      turnId: String(row['turn_id']),
+      threadId: String(row['thread_id']),
+      prompt: String(row['prompt']),
+      mentionMemberIds: safeParseJson<string[]>(row['mention_ids_json'], []),
+      status,
+      mode,
+      stage: String(row['stage'] ?? 'planning'),
+      plan: safeParseJson<Record<string, unknown> | null>(row['plan_json'], null),
+      error: typeof row['error'] === 'string' ? row['error'] : null,
+      ownerPid: typeof row['owner_pid'] === 'number' ? row['owner_pid'] : null,
+      createdAt: String(row['created_at']),
+      updatedAt: String(row['updated_at']),
+      finishedAt: typeof row['finished_at'] === 'string' ? row['finished_at'] : null,
+    };
+  }
+
+  public createGroupTurn(input: {
+    turnId?: string;
+    threadId: string;
+    prompt: string;
+    mentionMemberIds?: string[];
+    mode: GroupTurnMode;
+    tenantId?: string | null;
+  }): GroupChatTurnRecord {
+    const turnId = input.turnId ?? `gturn_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO agent_chat_group_turns
+         (turn_id, thread_id, prompt, mention_ids_json, status, mode, stage, plan_json, error, owner_pid, created_at, updated_at, finished_at)
+         VALUES (?, ?, ?, ?, 'running', ?, 'planning', NULL, NULL, ?, ?, ?, NULL)`,
+      )
+      .run(turnId, input.threadId, redactSensitiveText(input.prompt).slice(0, 12_000), JSON.stringify(input.mentionMemberIds ?? []), input.mode, process.pid, now, now);
+    return this.getGroupTurn(turnId)!;
+  }
+
+  public updateGroupTurn(
+    turnId: string,
+    patch: {
+      status?: GroupTurnStatus;
+      mode?: GroupTurnMode;
+      stage?: string;
+      plan?: Record<string, unknown> | null;
+      error?: string | null;
+      finishedAt?: string | null;
+    },
+  ): GroupChatTurnRecord | null {
+    const existing = this.getGroupTurn(turnId);
+    if (!existing) return null;
+    const sets: string[] = [];
+    const params: Array<string | null> = [];
+    if (patch.status !== undefined) { sets.push('status = ?'); params.push(patch.status); }
+    if (patch.mode !== undefined) { sets.push('mode = ?'); params.push(patch.mode); }
+    if (patch.stage !== undefined) { sets.push('stage = ?'); params.push(patch.stage); }
+    if (patch.plan !== undefined) { sets.push('plan_json = ?'); params.push(patch.plan ? redactSensitiveJson(JSON.stringify(patch.plan)) : null); }
+    if (patch.error !== undefined) { sets.push('error = ?'); params.push(patch.error ? redactSensitiveText(patch.error).slice(0, 500) : null); }
+    if (patch.finishedAt !== undefined) { sets.push('finished_at = ?'); params.push(patch.finishedAt); }
+    if (sets.length === 0) return existing;
+    sets.push('updated_at = ?');
+    params.push(new Date().toISOString());
+    params.push(turnId);
+    this.db.prepare(`UPDATE agent_chat_group_turns SET ${sets.join(', ')} WHERE turn_id = ?`).run(...params);
+    return this.getGroupTurn(turnId);
+  }
+
+  public getGroupTurn(turnId: string): GroupChatTurnRecord | null {
+    const row = this.db.prepare('SELECT * FROM agent_chat_group_turns WHERE turn_id = ?').get(turnId) as Record<string, unknown> | undefined;
+    return row ? this.mapGroupTurnRow(row) : null;
+  }
+
+  public getActiveGroupTurnForThread(threadId: string): GroupChatTurnRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM agent_chat_group_turns WHERE thread_id = ? AND status = 'running' ORDER BY created_at DESC LIMIT 1")
+      .get(threadId) as Record<string, unknown> | undefined;
+    return row ? this.mapGroupTurnRow(row) : null;
+  }
+
+  public getLatestGroupTurnForThread(threadId: string): GroupChatTurnRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM agent_chat_group_turns WHERE thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
+      .get(threadId) as Record<string, unknown> | undefined;
+    return row ? this.mapGroupTurnRow(row) : null;
+  }
+
+  public failStaleGroupTurns(isPidAlive: (pid: number) => boolean): number {
+    const rows = this.db
+      .prepare("SELECT turn_id, owner_pid FROM agent_chat_group_turns WHERE status = 'running'")
+      .all() as Array<{ turn_id: string; owner_pid: number | null }>;
+    const now = new Date().toISOString();
+    let count = 0;
+    const stmt = this.db.prepare(
+      "UPDATE agent_chat_group_turns SET status = 'failed', stage = 'interrupted', error = ?, finished_at = ?, updated_at = ? WHERE turn_id = ? AND status = 'running'",
+    );
+    for (const r of rows) {
+      if (r.owner_pid && isPidAlive(r.owner_pid)) continue;
+      stmt.run('Group orchestration process exited before turn completion', now, now, r.turn_id);
+      count++;
+    }
+    return count;
   }
 
   // ---- Chat Messages & Threads ----

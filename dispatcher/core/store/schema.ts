@@ -810,7 +810,45 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
       );
       CREATE INDEX IF NOT EXISTS idx_chat_thread_meta_tenant
         ON agent_chat_thread_meta(tenant_id, archived, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agent_chat_group_members (
+        thread_id TEXT NOT NULL,
+        member_key TEXT NOT NULL,
+        agent_id TEXT NULL,
+        role_id TEXT NOT NULL,
+        label TEXT NOT NULL,
+        responsibility TEXT NULL,
+        worker_ref TEXT NULL,
+        is_coordinator INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, member_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_group_members_thread
+        ON agent_chat_group_members(thread_id, sort_order);
+
+      CREATE TABLE IF NOT EXISTS agent_chat_group_turns (
+        turn_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        mention_ids_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'running',
+        mode TEXT NOT NULL DEFAULT 'host_plan',
+        stage TEXT NOT NULL DEFAULT 'planning',
+        plan_json TEXT NULL,
+        error TEXT NULL,
+        owner_pid INTEGER NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_group_turns_thread
+        ON agent_chat_group_turns(thread_id, created_at DESC);
     `);
+    const threadMetaColsForGroup = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
+    if (threadMetaColsForGroup.length > 0 && !threadMetaColsForGroup.some((c) => c.name === 'group_policy')) {
+      db.exec("ALTER TABLE agent_chat_thread_meta ADD COLUMN group_policy TEXT NOT NULL DEFAULT 'smart_host'");
+    }
     const threadMetaCols = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
     if (!threadMetaCols.some((c) => c.name === 'session_id')) {
       db.exec('ALTER TABLE agent_chat_thread_meta ADD COLUMN session_id TEXT');

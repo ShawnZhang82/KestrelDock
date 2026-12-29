@@ -18,6 +18,26 @@ import { PolicyViolationError } from './policy.js';
 import { detectReviewVerificationIntent, type SubagentPolicy } from './subagent-instance.js';
 import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
 import { OPS_ASSISTANT_AGENT_ID, OPS_CONSULT_EVENT } from './ops-consult.js';
+import {
+  GroupChatOrchestrator,
+  collectMentionMemberIdsFromText,
+  decideGroupRouting,
+} from './group-chat-orchestrator.js';
+import type {
+  GroupChatMemberRecord,
+  GroupChatTurnRecord,
+  GroupResponsePolicy,
+} from './state-store.js';
+
+export interface GroupMemberInputItem {
+  memberKey?: string;
+  agentId?: string | null;
+  roleId: string;
+  label: string;
+  responsibility?: string | null;
+  workerRef?: string | null;
+  isCoordinator?: boolean;
+}
 
 export interface AgentTeamServiceDeps {
   stateStore: StateStore;
@@ -117,6 +137,7 @@ function extractSummaryFromTask(task: ScheduledTaskView): string {
 export class AgentTeamService {
   private readonly deps: AgentTeamServiceDeps;
   private readonly memberPollTimeoutMs: number;
+  private readonly groupOrchestrator: GroupChatOrchestrator;
   private reconcilingPending = false;
 
   constructor(deps: AgentTeamServiceDeps) {
@@ -125,6 +146,170 @@ export class AgentTeamService {
       typeof deps.memberPollTimeoutMs === 'number' && deps.memberPollTimeoutMs > 0
         ? deps.memberPollTimeoutMs
         : MEMBER_POLL_TIMEOUT_MS;
+    this.groupOrchestrator = new GroupChatOrchestrator({
+      stateStore: deps.stateStore,
+      runMember: async (p) => {
+        const { task } = await this.dispatchAndAwaitMember({
+          roleId: p.member.roleId,
+          agentId: p.member.agentId ?? null,
+          workerRef: p.member.workerRef ?? null,
+          prompt: p.prompt,
+          traceId: p.traceId,
+          targetNode: p.targetNode ?? null,
+          ...(p.workspace ? { workspace: p.workspace } : {}),
+          tenantId: p.tenantId ?? null,
+          allowRuntimeDelegation: false,
+        });
+        return { taskRunId: task.run_id, status: task.status, summary: extractSummaryFromTask(task) };
+      },
+    });
+    try {
+      deps.stateStore.failStaleGroupTurns((pid) => {
+        try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+      });
+    } catch {
+      // best-effort stale turn recovery
+    }
+  }
+
+  public getGroupConfig(threadId: string, tenantId?: string) {
+    let cfg = this.deps.stateStore.getGroupConfig(threadId);
+    if (cfg.members.length === 0) {
+      const th = this.deps.stateStore.getChatThread(threadId, tenantId) as { targetKind?: string; targetId?: string } | null;
+      const kind = th?.targetKind ?? (th as { target_kind?: string } | null)?.target_kind;
+      const tid = th?.targetId ?? (th as { target_id?: string } | null)?.target_id;
+      if (kind === 'team' && tid) {
+        try { cfg = this.ensureGroupFromTeam(threadId, tid, tenantId); } catch { /* team deleted; leave empty */ }
+      }
+    }
+    return {
+      ...cfg,
+      activeTurn: this.deps.stateStore.getActiveGroupTurnForThread(threadId),
+      latestTurn: this.deps.stateStore.getLatestGroupTurnForThread(threadId),
+    };
+  }
+
+  public ensureGroupFromTeam(threadId: string, teamId: string, tenantId?: string) {
+    const team = this.getTeam(teamId, tenantId);
+    if (!team) throw new Error(`Team '${teamId}' not found`);
+    const inputs: GroupMemberInputItem[] = team.members.map((m) => ({
+      memberKey: m.memberId,
+      agentId: m.agentId ?? null,
+      roleId: m.roleId,
+      label: m.label || m.agentId || m.roleId,
+      responsibility: m.responsibility ?? null,
+      workerRef: m.workerRef ?? null,
+      isCoordinator: false,
+    }));
+    let coordIdx = -1;
+    if (team.leadAgentId) coordIdx = team.members.findIndex((m) => m.agentId === team.leadAgentId);
+    if (coordIdx < 0 && team.leadRoleId) coordIdx = team.members.findIndex((m) => m.roleId === team.leadRoleId);
+    if (inputs.length > 0) inputs[coordIdx >= 0 ? coordIdx : 0]!.isCoordinator = true;
+    return this.deps.stateStore.replaceGroupMembers(threadId, { members: inputs, policy: this.deps.stateStore.getGroupPolicy(threadId) });
+  }
+
+  public saveGroupConfig(
+    threadId: string,
+    input: { members?: GroupMemberInputItem[]; policy?: GroupResponsePolicy },
+    tenantId?: string,
+  ) {
+    if (input.members) {
+      this.deps.stateStore.replaceGroupMembers(threadId, { members: input.members, ...(input.policy ? { policy: input.policy } : {}), ...(tenantId !== undefined ? { tenantId } : {}) });
+    } else if (input.policy) {
+      this.deps.stateStore.setGroupPolicy(threadId, input.policy, tenantId ?? null);
+    }
+    return this.getGroupConfig(threadId, tenantId);
+  }
+
+  public getGroupTurn(turnId: string, tenantId?: string): GroupChatTurnRecord | null {
+    const t = this.deps.stateStore.getGroupTurn(turnId);
+    if (!t) return null;
+    void tenantId;
+    return t;
+  }
+
+  public cancelGroupTurn(turnId: string): boolean {
+    return this.groupOrchestrator.cancelTurn(turnId);
+  }
+
+  public startGroupTurn(input: {
+    threadId?: string | null;
+    teamId: string;
+    message: string;
+    mentionMemberIds?: string[];
+    members?: GroupMemberInputItem[];
+    policy?: GroupResponsePolicy;
+    targetNode?: string | null;
+    workspace?: string;
+    tenantId?: string;
+  }): { threadId: string; turnId: string; status: 'running' } {
+    const message = input.message.trim();
+    if (!message) throw new Error('Message content is required');
+    const teamId = input.teamId.trim();
+    if (!teamId) throw new Error('team_id is required for group chat');
+    const team = this.getTeam(teamId, input.tenantId);
+    if (!team) throw new Error(`Team '${teamId}' not found`);
+
+    const threadId = input.threadId?.trim() || `chat_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    if (input.threadId && this.deps.stateStore.isChatThreadDeleted?.(threadId)) {
+      throw new PolicyViolationError('chat_thread_deleted', 'This conversation has been deleted and cannot receive new messages');
+    }
+    if (this.deps.stateStore.getActiveGroupTurnForThread(threadId)) {
+      throw new Error('Group chat turn is already running for this thread');
+    }
+    if (input.members && input.members.length > 0) {
+      this.deps.stateStore.replaceGroupMembers(threadId, { members: input.members, ...(input.policy ? { policy: input.policy } : {}) });
+    } else {
+      if (this.deps.stateStore.listGroupMembers(threadId).length === 0) {
+        this.ensureGroupFromTeam(threadId, teamId, input.tenantId);
+      }
+      if (input.policy) this.deps.stateStore.setGroupPolicy(threadId, input.policy, input.tenantId ?? null);
+    }
+    const cfg = this.deps.stateStore.getGroupConfig(threadId);
+    const memberKeys = new Set(cfg.members.map((m) => m.memberKey));
+    const mentions = Array.from(
+      new Set([...(input.mentionMemberIds ?? []), ...collectMentionMemberIdsFromText(message, cfg.members)]).values(),
+    ).filter((k) => memberKeys.has(k));
+    const coordinatorKey = (cfg.members.find((m) => m.isCoordinator) ?? cfg.members[0]!).memberKey;
+    const mode = decideGroupRouting({ mentionMemberIds: mentions, coordinatorKey, policy: cfg.policy });
+
+    this.deps.stateStore.appendChatMessage({
+      threadId,
+      title: message.slice(0, 60),
+      targetKind: 'team',
+      targetId: teamId,
+      senderRole: 'user',
+      senderLabel: 'You',
+      content: message,
+      metadata: { mentions },
+      tenantId: input.tenantId ?? null,
+    });
+    if (input.workspace) {
+      try { this.deps.stateStore.touchChatThreadLastWorkspace?.(threadId, input.workspace, input.tenantId ?? null); } catch { /* ignore */ }
+    }
+    const turn = this.deps.stateStore.createGroupTurn({
+      threadId,
+      prompt: message,
+      mentionMemberIds: mentions,
+      mode,
+      tenantId: input.tenantId ?? null,
+    });
+    void this.groupOrchestrator
+      .runTurn(turn.turnId, {
+        targetId: teamId,
+        targetNode: input.targetNode ?? null,
+        workspace: input.workspace,
+        tenantId: input.tenantId ?? null,
+        maxReworkRounds: 1,
+      })
+      .catch(() => {});
+    return { threadId, turnId: turn.turnId, status: 'running' };
+  }
+
+  public cancelGroupTurnByThread(threadId: string): boolean {
+    const active = this.deps.stateStore.getActiveGroupTurnForThread(threadId);
+    if (!active) return false;
+    return this.cancelGroupTurn(active.turnId);
   }
 
   // ---- Team CRUD ----

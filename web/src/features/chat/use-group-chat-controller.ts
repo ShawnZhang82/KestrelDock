@@ -1,0 +1,122 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { api } from '../../lib/api';
+import {
+  groupTurnIsRunning,
+  type GroupConfigView,
+  type GroupMemberView,
+  type GroupResponsePolicyValue,
+} from './group-chat-model';
+
+export interface UseGroupChatControllerOptions {
+  enabled: boolean;
+  threadId: string | null;
+  fallbackMembers: GroupMemberView[];
+  fallbackPolicy?: GroupResponsePolicyValue;
+  onLoadMessages: (threadId: string) => Promise<void> | void;
+  onTurnSettled: () => Promise<void> | void;
+}
+
+export function useGroupChatController(opts: UseGroupChatControllerOptions) {
+  const { enabled, threadId, fallbackMembers, fallbackPolicy = 'smart_host' } = opts;
+  const [serverGroup, setServerGroup] = useState<GroupConfigView | null>(null);
+  const [draftGroup, setDraftGroup] = useState<{ members: GroupMemberView[]; policy: GroupResponsePolicyValue } | null>(null);
+
+  const loadMessagesRef = useRef(opts.onLoadMessages);
+  loadMessagesRef.current = opts.onLoadMessages;
+  const onSettledRef = useRef(opts.onTurnSettled);
+  onSettledRef.current = opts.onTurnSettled;
+
+  useEffect(() => {
+    let alive = true;
+    setDraftGroup(null);
+    if (!enabled || !threadId) {
+      setServerGroup(null);
+      return () => { alive = false; };
+    }
+    api.getGroupConfig(threadId)
+      .then((res) => { if (alive && res.group) setServerGroup(res.group); })
+      .catch(() => { if (alive) setServerGroup(null); });
+    return () => { alive = false; };
+  }, [enabled, threadId]);
+
+  const group: GroupConfigView = useMemo(() => {
+    if (threadId && serverGroup) return serverGroup;
+    if (threadId && !serverGroup) {
+      return { members: fallbackMembers, policy: fallbackPolicy, activeTurn: null, latestTurn: null };
+    }
+    return {
+      members: draftGroup?.members ?? fallbackMembers,
+      policy: draftGroup?.policy ?? fallbackPolicy,
+      activeTurn: null,
+      latestTurn: null,
+    };
+  }, [threadId, serverGroup, fallbackMembers, fallbackPolicy, draftGroup]);
+
+  const isRunning = groupTurnIsRunning(group);
+  const activeTurnId = group.activeTurn?.turnId ?? null;
+
+  useEffect(() => {
+    if (!enabled || !threadId || !isRunning || !activeTurnId) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const res = await api.getGroupConfig(threadId);
+        if (stopped || !res.group) return;
+        setServerGroup(res.group);
+        await loadMessagesRef.current(threadId);
+        if (groupTurnIsRunning(res.group) && !stopped) {
+          timer = window.setTimeout(() => void tick(), 1800);
+        } else if (!stopped) {
+          await onSettledRef.current();
+        }
+      } catch {
+        if (!stopped) timer = window.setTimeout(() => void tick(), 3500);
+      }
+    };
+    timer = window.setTimeout(() => void tick(), 1200);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [enabled, threadId, isRunning, activeTurnId]);
+
+  const refreshGroup = useCallback(async (overrideThreadId?: string) => {
+    const target = overrideThreadId ?? threadId;
+    if (!target) return;
+    const res = await api.getGroupConfig(target);
+    if (res.group) setServerGroup(res.group);
+  }, [threadId]);
+
+  const applyConfig = useCallback(
+    async (members: GroupMemberView[], policy: GroupResponsePolicyValue) => {
+      if (threadId) {
+        const res = await api.saveGroupConfig(threadId, {
+          policy,
+          members: members.map((m) => ({
+            memberKey: m.memberKey,
+            agentId: m.agentId,
+            roleId: m.roleId,
+            label: m.label,
+            responsibility: m.responsibility,
+            workerRef: m.workerRef,
+            isCoordinator: m.isCoordinator,
+          })),
+        });
+        if (res.group) setServerGroup(res.group);
+      } else {
+        setDraftGroup({ members, policy });
+      }
+    },
+    [threadId],
+  );
+
+  const cancelActiveTurn = useCallback(async () => {
+    const tid = activeTurnId;
+    if (!tid) return;
+    await api.cancelGroupTurn(tid);
+    await refreshGroup(tid ? threadId ?? undefined : undefined);
+  }, [activeTurnId, refreshGroup]);
+
+  return { group, isRunning, refreshGroup, applyConfig, cancelActiveTurn };
+}

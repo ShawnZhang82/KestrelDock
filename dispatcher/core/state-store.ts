@@ -65,6 +65,11 @@ import {
   type TeamCoordinationMode,
   type TeamExecutionOutcome,
   type TeamMemberExecutionResult,
+  type GroupChatMemberRecord,
+  type GroupChatTurnRecord,
+  type GroupResponsePolicy,
+  type GroupTurnStatus,
+  type GroupTurnMode,
   type TeamRunMode,
   type TeamRunStatus,
 } from './store/team-repository.js';
@@ -143,6 +148,11 @@ export type {
   TeamCoordinationMode,
   TeamExecutionOutcome,
   TeamMemberExecutionResult,
+  GroupChatMemberRecord,
+  GroupChatTurnRecord,
+  GroupResponsePolicy,
+  GroupTurnStatus,
+  GroupTurnMode,
   TeamRunMode,
   TeamRunStatus,
   UpdateScheduleRowPatch,
@@ -744,6 +754,39 @@ export class StateStore {
   }
   public deleteTeamRun(...args: Parameters<TeamRepository['deleteTeamRun']>): ReturnType<TeamRepository['deleteTeamRun']> {
     return this.teamRepo.deleteTeamRun(...args);
+  }
+  public getGroupConfig(...args: Parameters<TeamRepository['getGroupConfig']>): ReturnType<TeamRepository['getGroupConfig']> {
+    return this.teamRepo.getGroupConfig(...args);
+  }
+  public getGroupPolicy(...args: Parameters<TeamRepository['getGroupPolicy']>): ReturnType<TeamRepository['getGroupPolicy']> {
+    return this.teamRepo.getGroupPolicy(...args);
+  }
+  public setGroupPolicy(...args: Parameters<TeamRepository['setGroupPolicy']>): ReturnType<TeamRepository['setGroupPolicy']> {
+    return this.teamRepo.setGroupPolicy(...args);
+  }
+  public listGroupMembers(...args: Parameters<TeamRepository['listGroupMembers']>): ReturnType<TeamRepository['listGroupMembers']> {
+    return this.teamRepo.listGroupMembers(...args);
+  }
+  public replaceGroupMembers(...args: Parameters<TeamRepository['replaceGroupMembers']>): ReturnType<TeamRepository['replaceGroupMembers']> {
+    return this.teamRepo.replaceGroupMembers(...args);
+  }
+  public createGroupTurn(...args: Parameters<TeamRepository['createGroupTurn']>): ReturnType<TeamRepository['createGroupTurn']> {
+    return this.teamRepo.createGroupTurn(...args);
+  }
+  public updateGroupTurn(...args: Parameters<TeamRepository['updateGroupTurn']>): ReturnType<TeamRepository['updateGroupTurn']> {
+    return this.teamRepo.updateGroupTurn(...args);
+  }
+  public getGroupTurn(...args: Parameters<TeamRepository['getGroupTurn']>): ReturnType<TeamRepository['getGroupTurn']> {
+    return this.teamRepo.getGroupTurn(...args);
+  }
+  public getActiveGroupTurnForThread(...args: Parameters<TeamRepository['getActiveGroupTurnForThread']>): ReturnType<TeamRepository['getActiveGroupTurnForThread']> {
+    return this.teamRepo.getActiveGroupTurnForThread(...args);
+  }
+  public getLatestGroupTurnForThread(...args: Parameters<TeamRepository['getLatestGroupTurnForThread']>): ReturnType<TeamRepository['getLatestGroupTurnForThread']> {
+    return this.teamRepo.getLatestGroupTurnForThread(...args);
+  }
+  public failStaleGroupTurns(...args: Parameters<TeamRepository['failStaleGroupTurns']>): ReturnType<TeamRepository['failStaleGroupTurns']> {
+    return this.teamRepo.failStaleGroupTurns(...args);
   }
   public appendChatMessage(...args: Parameters<TeamRepository['appendChatMessage']>): ReturnType<TeamRepository['appendChatMessage']> {
     return this.teamRepo.appendChatMessage(...args);

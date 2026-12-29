@@ -1965,6 +1965,39 @@ export const api = {
       `/api/agent-chat/subagent-proposals/${encodeURIComponent(proposalId)}/decision`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  getGroupConfig: (threadId: string) =>
+    apiJson<{ group: import('../features/chat/group-chat-model').GroupConfigView }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/group`,
+      undefined,
+      8000,
+    ),
+  saveGroupConfig: (threadId: string, body: { members?: Array<Record<string, unknown>>; policy?: string }) =>
+    apiJson<{ group: import('../features/chat/group-chat-model').GroupConfigView }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/group`,
+      { method: 'PUT', body: JSON.stringify(body) },
+      15000,
+    ),
+  sendGroupMessage: (body: {
+    thread_id?: string;
+    team_id: string;
+    message: string;
+    mention_member_ids?: string[];
+    policy?: string;
+    members?: Array<Record<string, unknown>>;
+    workspace?: string;
+    target_node?: string;
+  }) =>
+    apiJson<{ threadId: string; turnId: string; status: string }>(
+      '/api/agent-chat/group/send',
+      { method: 'POST', body: JSON.stringify(body) },
+      30000,
+    ),
+  cancelGroupTurn: (turnId: string) =>
+    apiJson<{ cancelled?: boolean }>(`/api/agent-chat/group/turns/${encodeURIComponent(turnId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }, 10000),
+
   sendChatMessage: (payload: {
     thread_id?: string;
     target_kind: 'agent' | 'team' | 'arena';

@@ -291,6 +291,107 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     }
   }
 
+  // ---- Group Chat (session-scoped members, async group turns) ----
+
+  if (method === 'POST' && pathname === '/api/agent-chat/group/send') {
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const mentionRaw = body['mention_member_ids'] ?? body['mentionMemberIds'];
+      const mentionMemberIds = Array.isArray(mentionRaw) ? mentionRaw.map((x) => String(x)).filter(Boolean) : undefined;
+      const rawPolicy = strField(body, 'policy');
+      const groupPolicy = rawPolicy === 'smart_host' || rawPolicy === 'all_discuss' || rawPolicy === 'coordinator_only' ? rawPolicy : undefined;
+      const rawMembers = Array.isArray(body['members']) ? body['members'] as Array<Record<string, unknown>> : undefined;
+      const members = rawMembers ? rawMembers.map((m) => ({
+        ...(typeof m['memberKey'] === 'string' && m['memberKey'] ? { memberKey: m['memberKey'] } : {}),
+        agentId: typeof m['agentId'] === 'string' && m['agentId'] ? m['agentId'] : null,
+        roleId: typeof m['roleId'] === 'string' ? m['roleId'] : '',
+        label: typeof m['label'] === 'string' ? m['label'] : '',
+        responsibility: typeof m['responsibility'] === 'string' && m['responsibility'] ? m['responsibility'] : null,
+        workerRef: typeof m['workerRef'] === 'string' && m['workerRef'] ? m['workerRef'] : null,
+        isCoordinator: m['isCoordinator'] === true,
+      })) : undefined;
+      const result = dispatcher.agentTeams.startGroupTurn({
+        threadId: optStrOrNull(body, 'thread_id', 'threadId') ?? null,
+        teamId: strField(body, 'team_id', 'teamId') ?? '',
+        message: strField(body, 'message', 'prompt', 'content') ?? '',
+        ...(mentionMemberIds ? { mentionMemberIds } : {}),
+        ...(members ? { members } : {}),
+        ...(groupPolicy ? { policy: groupPolicy } : {}),
+        targetNode: optStrOrNull(body, 'target_node', 'targetNode') ?? null,
+        workspace: strField(body, 'workspace') ?? undefined,
+        ...(tenantId !== undefined ? { tenantId } : {}),
+      });
+      sendJson(res, 202, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (err instanceof PolicyViolationError) {
+        sendJson(res, err.code === 'chat_thread_deleted' ? 409 : 403, { error: { code: err.code, message: msg } });
+      } else if (msg.includes('already running')) {
+        sendJson(res, 409, { error: { code: 'group_turn_in_progress', message: msg } });
+      } else {
+        sendJson(res, msg.includes('not found') ? 404 : 400, { error: { code: 'group_send_failed', message: msg } });
+      }
+    }
+    return true;
+  }
+
+  const groupThreadConfigMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/group$/);
+  if (groupThreadConfigMatch?.[1]) {
+    const threadId = safeDecodePathSegment(groupThreadConfigMatch[1]);
+    if (method === 'GET') {
+      sendJson(res, 200, { group: dispatcher.agentTeams.getGroupConfig(threadId, tenantId) });
+      return true;
+    }
+    if (method === 'PUT') {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      try {
+        const members = Array.isArray(body['members']) ? (body['members'] as Array<Record<string, unknown>>).map((m) => ({
+          ...(typeof m['memberKey'] === 'string' && m['memberKey'] ? { memberKey: m['memberKey'] } : {}),
+          agentId: typeof m['agentId'] === 'string' && m['agentId'] ? m['agentId'] : null,
+          roleId: typeof m['roleId'] === 'string' ? m['roleId'] : '',
+          label: typeof m['label'] === 'string' ? m['label'] : '',
+          responsibility: typeof m['responsibility'] === 'string' && m['responsibility'] ? m['responsibility'] : null,
+          workerRef: typeof m['workerRef'] === 'string' && m['workerRef'] ? m['workerRef'] : null,
+          isCoordinator: m['isCoordinator'] === true,
+        })) : undefined;
+        const rawPolicy = strField(body, 'policy');
+        const policy = rawPolicy === 'smart_host' || rawPolicy === 'all_discuss' || rawPolicy === 'coordinator_only' ? rawPolicy : undefined;
+        if ('policy' in body && !policy) {
+          sendJson(res, 400, { error: { code: 'invalid_group_policy', message: 'policy must be smart_host, all_discuss or coordinator_only' } });
+          return true;
+        }
+        const group = dispatcher.agentTeams.saveGroupConfig(threadId, {
+          ...(members ? { members } : {}),
+          ...(policy ? { policy } : {}),
+        }, tenantId);
+        sendJson(res, 200, { group });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendJson(res, 400, { error: { code: 'group_save_failed', message: msg } });
+      }
+      return true;
+    }
+  }
+
+  const groupTurnActionMatch = pathname.match(/^\/api\/agent-chat\/group\/turns\/([^/]+)\/(cancel|status)$/);
+  if (groupTurnActionMatch?.[1] && groupTurnActionMatch[2]) {
+    const turnId = safeDecodePathSegment(groupTurnActionMatch[1]);
+    if (method === 'POST' && groupTurnActionMatch[2] === 'cancel') {
+      const cancelled = dispatcher.agentTeams.cancelGroupTurn(turnId);
+      sendJson(res, 200, { cancelled, turn: dispatcher.agentTeams.getGroupTurn(turnId, tenantId) });
+      return true;
+    }
+    if (method === 'GET') {
+      const turn = dispatcher.agentTeams.getGroupTurn(turnId, tenantId);
+      if (!turn) {
+        sendJson(res, 404, { error: { code: 'group_turn_not_found', message: `Group turn not found: ${turnId}` } });
+      } else {
+        sendJson(res, 200, { turn });
+      }
+      return true;
+    }
+  }
+
   // ---- Conversational Agent / Team / Arena Chat Console ----
 
   if (method === 'GET' && pathname === '/api/agent-chat/threads') {

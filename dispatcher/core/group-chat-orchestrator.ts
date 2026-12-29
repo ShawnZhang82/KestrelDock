@@ -1,0 +1,560 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  GroupChatMemberRecord,
+  GroupChatTurnRecord,
+  GroupResponsePolicy,
+  GroupTurnMode,
+  StateStore,
+} from './state-store.js';
+
+export interface PlanAssignment {
+  memberKey: string;
+  subTask: string;
+  expectedDeliverable: string;
+  dependsOn: string[];
+}
+
+export interface ParsedPlan {
+  action: 'direct' | 'delegate';
+  directReply: string | null;
+  assignments: PlanAssignment[];
+}
+
+export interface ReviewVerdict {
+  memberKey: string;
+  approved: boolean;
+  issues: string;
+  reworkHint: string;
+}
+
+export type GroupRunPurpose = 'plan' | 'review' | 'summary' | 'execute' | 'direct' | 'rework';
+
+export interface GroupRunMemberParams {
+  member: GroupChatMemberRecord;
+  prompt: string;
+  purpose: GroupRunPurpose;
+  traceId: string;
+  targetNode?: string | null;
+  workspace?: string;
+  tenantId?: string | null;
+}
+
+export interface GroupRunMemberResult {
+  taskRunId: string | null;
+  status: string;
+  summary: string;
+}
+
+export interface GroupOrchestratorDeps {
+  stateStore: StateStore;
+  runMember: (params: GroupRunMemberParams) => Promise<GroupRunMemberResult>;
+}
+
+export function extractJsonObjectFromText(text: string): Record<string, unknown> | null {
+  if (!text) return null;
+  const cleaned = text.replace(/```(?:json)?/gi, '').replace(/```/g, '');
+  for (let i = 0; i < cleaned.length; i++) {
+    if (cleaned[i] !== '{') continue;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let j = i; j < cleaned.length; j++) {
+      const ch = cleaned[j]!;
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          const candidate = cleaned.slice(i, j + 1);
+          try {
+            const parsed = JSON.parse(candidate) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+          } catch {
+            // try next opening brace
+          }
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function collectMentionMemberIdsFromText(
+  text: string,
+  members: Array<{ memberKey: string; label: string }>,
+): string[] {
+  const found = new Set<string>();
+  const sorted = [...members].sort((a, b) => b.label.length - a.label.length);
+  for (const m of sorted) {
+    const label = m.label.trim();
+    if (label && text.includes(`@${label}`)) found.add(m.memberKey);
+  }
+  return Array.from(found);
+}
+
+export function decideGroupRouting(input: {
+  mentionMemberIds: string[];
+  coordinatorKey: string;
+  policy: GroupResponsePolicy;
+}): GroupTurnMode {
+  const uniq = Array.from(new Set(input.mentionMemberIds.filter(Boolean)));
+  if (uniq.includes(input.coordinatorKey)) return 'coordinator_loop';
+  if (uniq.length > 0) return 'direct_mentions';
+  if (input.policy === 'all_discuss') return 'all_discuss';
+  if (input.policy === 'coordinator_only') return 'coordinator_only';
+  return 'host_plan';
+}
+
+export function parsePlanAssignments(raw: Record<string, unknown> | null, validMemberKeys: Set<string>): ParsedPlan {
+  if (!raw) return { action: 'direct', directReply: null, assignments: [] };
+  const action = raw['action'] === 'delegate' ? 'delegate' : 'direct';
+  const directReply = typeof raw['directReply'] === 'string' ? raw['directReply'].trim() : null;
+  const rawList = Array.isArray(raw['assignments']) ? raw['assignments'] : [];
+  const out: PlanAssignment[] = [];
+  const seen = new Set<string>();
+  const depSource = new Map<string, unknown[]>();
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const r = item as Record<string, unknown>;
+    const memberKey = typeof r['memberKey'] === 'string' ? r['memberKey'].trim() : '';
+    const subTask = typeof r['subTask'] === 'string' ? r['subTask'].trim() : '';
+    if (!validMemberKeys.has(memberKey) || !subTask || seen.has(memberKey)) continue;
+    seen.add(memberKey);
+    out.push({
+      memberKey,
+      subTask: subTask.slice(0, 2000),
+      expectedDeliverable: typeof r['expectedDeliverable'] === 'string' ? r['expectedDeliverable'].trim().slice(0, 800) : '',
+      dependsOn: [],
+    });
+    depSource.set(memberKey, Array.isArray(r['dependsOn']) ? (r['dependsOn'] as unknown[]) : []);
+    if (out.length >= 8) break;
+  }
+  const survivingKeys = new Set(out.map((a) => a.memberKey));
+  for (const a of out) {
+    a.dependsOn = Array.from(
+      new Set((depSource.get(a.memberKey) ?? []).filter((d): d is string => typeof d === 'string' && survivingKeys.has(d) && d !== a.memberKey)),
+    );
+  }
+  if (action === 'delegate' && out.length === 0) return { action: 'direct', directReply, assignments: [] };
+  return { action, directReply, assignments: out };
+}
+
+export function topoBatches(assignments: PlanAssignment[]): string[][] {
+  const allKeys = new Set(assignments.map((a) => a.memberKey));
+  const remaining = assignments.map((a) => ({ ...a, dependsOn: a.dependsOn.filter((d) => allKeys.has(d)) }));
+  const completed = new Set<string>();
+  const batches: string[][] = [];
+  while (remaining.length > 0) {
+    let ready = remaining.filter((a) => a.dependsOn.every((d) => completed.has(d)));
+    if (ready.length === 0) ready = [remaining[0]!];
+    const readyKeys = new Set(ready.map((r) => r.memberKey));
+    batches.push(remaining.filter((r) => readyKeys.has(r.memberKey)).map((r) => r.memberKey));
+    for (const r of ready) completed.add(r.memberKey);
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      if (completed.has(remaining[i]!.memberKey)) remaining.splice(i, 1);
+    }
+  }
+  return batches;
+}
+
+export function parseReviewVerdicts(raw: Record<string, unknown> | null, memberKeys: string[]): ReviewVerdict[] {
+  const byKey = new Map<string, Record<string, unknown>>();
+  if (raw && Array.isArray(raw['verdicts'])) {
+    for (const v of raw['verdicts']) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const r = v as Record<string, unknown>;
+        if (typeof r['memberKey'] === 'string') byKey.set(r['memberKey'], r);
+      }
+    }
+  }
+  return memberKeys.map((k) => {
+    const v = byKey.get(k);
+    if (!v) return { memberKey: k, approved: true, issues: '', reworkHint: '' };
+    return {
+      memberKey: k,
+      approved: v['approved'] !== false,
+      issues: typeof v['issues'] === 'string' ? v['issues'].slice(0, 1000) : '',
+      reworkHint: typeof v['reworkHint'] === 'string' ? v['reworkHint'].slice(0, 1000) : '',
+    };
+  });
+}
+
+function chunkArray<T>(arr: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+export interface RunGroupTurnOptions {
+  targetId: string;
+  targetNode?: string | null;
+  workspace?: string;
+  tenantId?: string | null;
+  maxReworkRounds?: number;
+}
+
+export class GroupChatOrchestrator {
+  private readonly deps: GroupOrchestratorDeps;
+  private readonly cancelledTurnIds = new Set<string>();
+
+  constructor(deps: GroupOrchestratorDeps) {
+    this.deps = deps;
+  }
+
+  public cancelTurn(turnId: string): boolean {
+    this.cancelledTurnIds.add(turnId);
+    const cur = this.deps.stateStore.getGroupTurn(turnId);
+    if (!cur) return false;
+    if (cur.status !== 'running') return false;
+    this.deps.stateStore.updateGroupTurn(turnId, {
+      status: 'cancelled',
+      stage: 'cancelled',
+      finishedAt: new Date().toISOString(),
+    });
+    return true;
+  }
+
+  private isCancelled(turnId: string): boolean {
+    if (this.cancelledTurnIds.has(turnId)) return true;
+    const row = this.deps.stateStore.getGroupTurn(turnId);
+    return !row || row.status === 'cancelled';
+  }
+
+  private writeBubble(
+    threadId: string,
+    targetId: string,
+    turnId: string,
+    speakerKind: 'member' | 'coordinator' | 'system',
+    label: string,
+    memberKey: string | null,
+    stage: string,
+    content: string,
+    extra: Record<string, unknown> = {},
+  ): void {
+    this.deps.stateStore.appendChatMessage({
+      threadId,
+      targetKind: 'team',
+      targetId,
+      senderRole: speakerKind === 'system' ? 'system' : 'assistant',
+      senderLabel: label,
+      content: content.trim() || '（无文本输出）',
+      metadata: {
+        groupTurnId: turnId,
+        speakerKind,
+        speakerMemberId: memberKey,
+        stage,
+        ...extra,
+      },
+    });
+  }
+
+  private memberPrompt(member: GroupChatMemberRecord, taskText: string, contextSummary: string, extraBlock = ''): string {
+    const roleLines = [
+      `你是群聊团队中的成员「${member.label}」（角色 ${member.roleId}）。`,
+      member.responsibility ? `你的分工职责：${member.responsibility}` : '',
+      '请以第一人称直接给出你负责部分的专业交付内容，不要冒充其他成员，不要输出内部推理过程。',
+    ].filter(Boolean).join('\n');
+    return [roleLines, contextSummary ? `## 近期群聊背景（节选）\n${contextSummary}` : '', extraBlock, `## 本次任务\n${taskText}`]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  private contextSummary(threadId: string, currentTurnId: string): string {
+    const rows = this.deps.stateStore
+      .listChatMessages(threadId, { limit: 30 })
+      .filter((m) => (m.metadata?.['groupTurnId'] ?? null) !== currentTurnId)
+      .filter((m) => m.senderRole !== 'system');
+    return rows
+      .slice(-10)
+      .map((m) => `- ${m.senderLabel || m.senderRole}：${m.content.replace(/\s+/g, ' ').slice(0, 200)}`)
+      .join('\n');
+  }
+
+  public async runTurn(turnId: string, options: RunGroupTurnOptions): Promise<void> {
+    const traceId = `tr_group_${randomUUID().slice(0, 12)}`;
+    const store = this.deps.stateStore;
+    const initialTurn = store.getGroupTurn(turnId);
+    if (!initialTurn) return;
+    const threadId = initialTurn.threadId;
+    try {
+      const turn = store.getGroupTurn(turnId);
+      if (!turn || turn.status !== 'running') return;
+      const cfg = store.getGroupConfig(turn.threadId);
+      const members = cfg.members;
+      const coordinator = members.find((m) => m.isCoordinator) ?? members[0];
+      if (!coordinator) throw new Error('Group chat has no members configured');
+      const memberByKey = new Map(members.map((m) => [m.memberKey, m]));
+      const ctxSummary = this.contextSummary(turn.threadId, turnId);
+      const maxRework = Math.min(2, Math.max(0, options.maxReworkRounds ?? 1));
+      const commonRunOpts = {
+        targetNode: options.targetNode ?? null,
+        workspace: options.workspace,
+        tenantId: options.tenantId ?? null,
+      };
+
+      const run = (member: GroupChatMemberRecord, prompt: string, purpose: GroupRunPurpose) =>
+        this.deps.runMember({ member, prompt, purpose, traceId, ...commonRunOpts });
+
+      const finishTurn = (status: 'succeeded' | 'failed' | 'cancelled', error?: string) => {
+        if (status === 'cancelled' || this.isCancelled(turnId)) return;
+        store.updateGroupTurn(turnId, {
+          status,
+          stage: status === 'succeeded' ? 'done' : 'failed',
+          ...(error ? { error } : {}),
+          finishedAt: new Date().toISOString(),
+        });
+      };
+
+      const mentionedMembers = turn.mentionMemberIds
+        .map((k) => memberByKey.get(k))
+        .filter((m): m is GroupChatMemberRecord => Boolean(m));
+
+      if (turn.mode === 'direct_mentions' || (turn.mode !== 'coordinator_loop' && mentionedMembers.length > 0 && !mentionedMembers.some((m) => m.memberKey === coordinator.memberKey))) {
+        store.updateGroupTurn(turnId, { stage: 'executing', mode: 'direct_mentions' });
+        for (const wave of chunkArray(mentionedMembers, 4)) {
+          if (this.isCancelled(turnId)) return;
+          await Promise.all(
+            wave.map(async (m) => {
+              const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n你在群聊中被用户点名，请针对用户的点名要求作答。'), 'execute');
+              if (this.isCancelled(turnId)) return;
+              this.writeBubble(turn.threadId, options.targetId, turnId, 'member', m.label, m.memberKey, 'reply', res.summary, {
+                taskRunId: res.taskRunId,
+                status: res.status,
+              });
+            }),
+          );
+        }
+        if (!this.isCancelled(turnId)) finishTurn('succeeded');
+        return;
+      }
+
+      if (turn.mode === 'coordinator_only') {
+        store.updateGroupTurn(turnId, { stage: 'executing' });
+        if (this.isCancelled(turnId)) return;
+        const res = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary), 'direct');
+        if (this.isCancelled(turnId)) return;
+        this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'reply', res.summary, {
+          taskRunId: res.taskRunId,
+          status: res.status,
+          isCoordinatorAnswer: true,
+        });
+        finishTurn('succeeded');
+        return;
+      }
+
+      if (turn.mode === 'all_discuss') {
+        store.updateGroupTurn(turnId, { stage: 'executing' });
+        const discussMembers = members.length > 1 ? members.filter((m) => m.memberKey !== coordinator.memberKey) : members;
+        for (const wave of chunkArray(discussMembers, 4)) {
+          if (this.isCancelled(turnId)) return;
+          await Promise.all(
+            wave.map(async (m) => {
+              const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n请围绕话题发表你职责视角的观点与建议，供全群讨论。'), 'execute');
+              if (this.isCancelled(turnId)) return;
+              this.writeBubble(turn.threadId, options.targetId, turnId, 'member', m.label, m.memberKey, 'reply', res.summary, {
+                taskRunId: res.taskRunId,
+                status: res.status,
+              });
+            }),
+          );
+        }
+        if (this.isCancelled(turnId)) return;
+        const recentMembers = store.listChatMessages(turn.threadId, { limit: 30 }).filter((m) => m.metadata?.['groupTurnId'] === turnId && m.metadata?.['stage'] === 'reply');
+        const contrib = recentMembers.map((m) => `### ${m.senderLabel}\n${m.content.slice(0, 2000)}`).join('\n\n');
+        store.updateGroupTurn(turnId, { stage: 'summarizing' });
+        const sumRes = await run(coordinator, `你是群聊协调者「${coordinator.label}」。请把以下群成员的讨论整合成一份清晰、不冗余的总结结论，指出共识与分歧。\n\n## 原始话题\n${turn.prompt}\n\n## 成员发言\n${contrib}\n\n只输出总结正文。`, 'summary');
+        if (this.isCancelled(turnId)) return;
+        this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
+          taskRunId: sumRes.taskRunId,
+          status: sumRes.status,
+        });
+        finishTurn('succeeded');
+        return;
+      }
+
+      // host_plan (smart host) or coordinator_loop (@coordinator explicit delegation)
+      store.updateGroupTurn(turnId, { stage: 'planning' });
+      const rosterLines = members.map((m) =>
+        `- memberKey="${m.memberKey}" 名称="${m.label}"${m.memberKey === coordinator.memberKey ? '（你是协调者/调度）' : ''} 角色=${m.roleId}${m.responsibility ? ` 职责=${m.responsibility}` : ''}`,
+      );
+      const allowDirect = turn.mode === 'host_plan';
+      const planPrompt = [
+        `你是群聊团队的协调者/调度「${coordinator.label}」。`,
+        allowDirect
+          ? '请判断用户这句话适合【你直接回复】还是【拆解分派给群成员执行并验收】。简单闲聊、常识问答、一句话即可回答的问题用 direct 直接答；需要多人专业分工、调研、写代码/审查等多步骤任务用 delegate 分派给最匹配的 1–3 个非协调者成员。'
+          : '用户明确要求你负责调度分工，请用 delegate 模式把任务合理拆解分派给群内成员（memberKey 必须从成员名单中选择，优先非协调者成员）。',
+        '严格只输出一个 JSON 对象，不要输出任何其他文字或 Markdown 代码围栏：',
+        allowDirect
+          ? '{"action":"direct"|"delegate","directReply":"当 action=direct 时给用户的完整回复","assignments":[{"memberKey":"成员memberKey","subTask":"该成员具体任务","expectedDeliverable":"验收交付标准","dependsOn":["前置成员memberKey，可空数组"]}]}'
+          : '{"action":"delegate","assignments":[{"memberKey":"成员memberKey","subTask":"该成员具体任务","expectedDeliverable":"验收交付标准","dependsOn":["前置成员memberKey，可空数组"]}]}',
+        '## 群成员花名册',
+        rosterLines.join('\n'),
+      ].join('\n\n');
+
+      if (this.isCancelled(turnId)) return;
+      const planRes = await run(coordinator, `${planPrompt}\n\n## 近期群聊背景\n${ctxSummary}\n\n## 用户当前消息\n${turn.prompt}`, 'plan');
+      if (this.isCancelled(turnId)) return;
+
+      const delegateKeys = new Set(members.filter((m) => m.memberKey !== coordinator.memberKey || members.length === 1).map((m) => m.memberKey));
+      const parsed = parsePlanAssignments(extractJsonObjectFromText(planRes.summary), delegateKeys);
+
+      if (parsed.action === 'direct' || parsed.assignments.length === 0) {
+        let answer = parsed.directReply ?? '';
+        if (!answer) {
+          const directRes = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary), 'direct');
+          answer = directRes.summary;
+          if (this.isCancelled(turnId)) return;
+          this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'reply', answer, {
+            taskRunId: directRes.taskRunId,
+            status: directRes.status,
+            isCoordinatorAnswer: true,
+          });
+        } else {
+          this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'reply', answer, {
+            isCoordinatorAnswer: true,
+          });
+        }
+        finishTurn('succeeded');
+        return;
+      }
+
+      store.updateGroupTurn(turnId, { stage: 'executing', plan: { assignments: parsed.assignments } as unknown as Record<string, unknown> });
+      const planLines = parsed.assignments.map((a, i) => {
+        const m = memberByKey.get(a.memberKey)!;
+        return `${i + 1}. **${m.label}**：${a.subTask}${a.expectedDeliverable ? `（交付要求：${a.expectedDeliverable}）` : ''}`;
+      });
+      this.writeBubble(
+        turn.threadId,
+        options.targetId,
+        turnId,
+        'coordinator',
+        coordinator.label,
+        coordinator.memberKey,
+        'plan',
+        `已拆解任务并分派给 ${parsed.assignments.length} 位成员：\n\n${planLines.join('\n')}`,
+        { plan: parsed.assignments },
+      );
+
+      const byKeyOut = new Map<string, { summary: string; taskRunId: string | null; status: string }>();
+      const assignByKey = new Map(parsed.assignments.map((a) => [a.memberKey, a]));
+      const batches = topoBatches(parsed.assignments);
+      for (const batchKeys of batches) {
+        if (this.isCancelled(turnId)) return;
+        await Promise.all(
+          batchKeys.map(async (mk) => {
+            const m = memberByKey.get(mk)!;
+            const a = assignByKey.get(mk)!;
+            const depContext = a.dependsOn.length > 0
+              ? `## 前置依赖成员的交付摘要\n${a.dependsOn.map((dk) => {
+                  const depMember = memberByKey.get(dk);
+                  const out = byKeyOut.get(dk);
+                  return `- ${depMember?.label ?? dk}：${(out?.summary ?? '').slice(0, 2000)}`;
+                }).join('\n')}`
+              : '';
+            const res = await run(m, this.memberPrompt(m, `${a.subTask}${a.expectedDeliverable ? `\n\n交付标准：${a.expectedDeliverable}` : ''}`, ctxSummary, depContext), 'execute');
+            byKeyOut.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status });
+            if (this.isCancelled(turnId)) return;
+            this.writeBubble(turn.threadId, options.targetId, turnId, 'member', m.label, m.memberKey, 'reply', res.summary, {
+              taskRunId: res.taskRunId,
+              status: res.status,
+            });
+          }),
+        );
+      }
+      if (this.isCancelled(turnId)) return;
+
+      store.updateGroupTurn(turnId, { stage: 'reviewing' });
+      const reviewInput = parsed.assignments.map((a) => {
+        const m = memberByKey.get(a.memberKey)!;
+        const out = byKeyOut.get(a.memberKey);
+        return `### memberKey="${a.memberKey}" (${m.label})\n任务：${a.subTask}\n交付标准：${a.expectedDeliverable || '完成该任务'}\n产出摘要：\n${(out?.summary ?? '').slice(0, 2500)}\n状态：${out?.status ?? 'unknown'}`;
+      }).join('\n\n');
+      const reviewPrompt = [
+        `你是群聊团队的调度验收负责人「${coordinator.label}」。请逐项检查以下成员产出是否达到交付标准与用户需求。`,
+        '严格只输出 JSON：{"verdicts":[{"memberKey":"...","approved":true/false,"issues":"未达标的问题（通过则空字符串）","reworkHint":"返工改进要求（通过则空字符串）"}]}',
+        `## 用户原始需求\n${turn.prompt}`,
+        reviewInput,
+      ].join('\n\n');
+      const reviewRes = await run(coordinator, reviewPrompt, 'review');
+      if (this.isCancelled(turnId)) return;
+      const verdicts = parseReviewVerdicts(extractJsonObjectFromText(reviewRes.summary), parsed.assignments.map((a) => a.memberKey));
+      const failedVerdicts = verdicts.filter((v) => !v.approved);
+      const labelOf = (k: string) => memberByKey.get(k)?.label ?? k;
+
+      this.writeBubble(
+        turn.threadId,
+        options.targetId,
+        turnId,
+        'coordinator',
+        coordinator.label,
+        coordinator.memberKey,
+        'review',
+        failedVerdicts.length === 0
+          ? `调度验收完成：全部 ${verdicts.length} 项成员交付均已通过检查。`
+          : `调度验收结果：${verdicts.length - failedVerdicts.length} 项通过，${failedVerdicts.length} 项需返工。\n${failedVerdicts.map((v) => `- **${labelOf(v.memberKey)}**：${v.issues || '未达交付标准'}${v.reworkHint ? `（改进要求：${v.reworkHint}）` : ''}`).join('\n')}`,
+        { verdicts },
+      );
+
+      let round = 0;
+      while (failedVerdicts.length > 0 && round < maxRework) {
+        if (this.isCancelled(turnId)) return;
+        round += 1;
+        store.updateGroupTurn(turnId, { stage: 'rework' });
+        await Promise.all(
+          failedVerdicts.map(async (v) => {
+            const m = memberByKey.get(v.memberKey)!;
+            const a = assignByKey.get(v.memberKey)!;
+            const prev = byKeyOut.get(v.memberKey)?.summary ?? '';
+            const reworkPrompt = this.memberPrompt(
+              m,
+              `${a.subTask}`,
+              '',
+              `## 你之前的交付（初稿）\n${prev.slice(0, 3000)}\n\n## 调度验收未通过原因\n${v.issues}\n\n## 返工要求\n${v.reworkHint || '请针对验收问题修正并给出完整修订后的交付物'}`,
+            );
+            const res = await run(m, reworkPrompt, 'rework');
+            byKeyOut.set(v.memberKey, { summary: res.summary, taskRunId: res.taskRunId, status: res.status });
+            if (this.isCancelled(turnId)) return;
+            this.writeBubble(turn.threadId, options.targetId, turnId, 'member', m.label, m.memberKey, 'rework', res.summary, {
+              taskRunId: res.taskRunId,
+              status: res.status,
+              reworkRound: round,
+            });
+          }),
+        );
+        break;
+      }
+      if (this.isCancelled(turnId)) return;
+
+      store.updateGroupTurn(turnId, { stage: 'summarizing' });
+      const finalContrib = parsed.assignments.map((a) => {
+        const m = memberByKey.get(a.memberKey)!;
+        return `### ${m.label}（负责：${a.subTask}）\n${(byKeyOut.get(a.memberKey)?.summary ?? '').slice(0, 3000)}`;
+      }).join('\n\n');
+      const sumRes = await run(
+        coordinator,
+        `你是群聊团队协调者「${coordinator.label}」。请把已通过验收（或已完成返工）的成员成果整合成一份面向用户的最终交付结论，条理清晰、可直接使用，不要描述内部协调过程。\n\n## 用户原始需求\n${turn.prompt}\n\n## 成员最终交付\n${finalContrib}\n\n只输出最终交付正文。`,
+        'summary',
+      );
+      if (this.isCancelled(turnId)) return;
+      this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
+        taskRunId: sumRes.taskRunId,
+        status: sumRes.status,
+      });
+      finishTurn('succeeded');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!this.isCancelled(turnId)) {
+        this.writeBubble(threadId, options.targetId, turnId, 'system', '系统提示', null, 'error', `本轮群聊执行失败：${msg.slice(0, 300)}`);
+        store.updateGroupTurn(turnId, { status: 'failed', stage: 'failed', error: msg.slice(0, 500), finishedAt: new Date().toISOString() });
+      }
+    }
+  }
+
+}

@@ -20,7 +20,9 @@ import type {
 import { type Lang, t } from '../lib/i18n';
 import { getWorkingIndicatorText } from '../lib/chat-status';
 import { MarkdownCopyButton, MarkdownMessage } from './MarkdownMessage';
+import type { ComponentChildren } from 'preact';
 import { chatAgentLabel, extractChatTeamRunId } from '../lib/domain-normalizers';
+import { groupMemberColor, groupStageBadgeLabel } from '../features/chat/group-chat-model';
 import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
 import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
 import { partitionSubagentProposals } from '../lib/subagent-cards';
@@ -60,6 +62,8 @@ interface ConversationStageProps {
   onSelectTeam: (id: string) => void;
   arenaTeamIds: string[];
   onArenaTeamIdsChange: (ids: string[]) => void;
+  groupMembers?: Array<{ memberKey: string; label: string }>;
+  topSlot?: ComponentChildren;
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
   onSubagentProposalDecision?: (proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[]) => Promise<void>;
@@ -102,6 +106,8 @@ export function ConversationStage({
   onSelectTeam,
   arenaTeamIds,
   onArenaTeamIdsChange,
+  groupMembers,
+  topSlot,
   subagentProposals = [],
   subagentBusyId = null,
   onSubagentProposalDecision,
@@ -124,6 +130,7 @@ export function ConversationStage({
 
   return (
     <div class="conv-stage">
+      {topSlot}
       <div class="conv-scroll" ref={scrollRef}>
         <div class="conv-inner">
           {totalInbox > 0 && (
@@ -197,10 +204,21 @@ export function ConversationStage({
                 const linked = m.linkedWorkflows ?? m.metadata?.linkedWorkflows ?? [];
                 const childChips = m.child_runs && m.child_runs.length > 0 ? m.child_runs : (m.metadata?.childRuns ?? []);
                 const msgProposals = m.id !== undefined ? (proposalPartition.byMessageId.get(String(m.id)) ?? []) : [];
+                const metaObj = (m.metadata ?? {}) as Record<string, unknown>;
+                if (m.role === 'system' || metaObj['speakerKind'] === 'system') {
+                  return (
+                    <div key={m.id ?? idx} class="group-sys-msg" style={{ textAlign: 'center', fontSize: '11.5px', color: 'var(--text-muted)', padding: '4px 0' }}>
+                      {m.content}
+                    </div>
+                  );
+                }
+                const groupBadge = metaObj['groupTurnId'] ? groupStageBadgeLabel(String(metaObj['stage'] ?? ''), String(metaObj['speakerKind'] ?? ''), lang === 'zh') : null;
                 return (
-                  <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : m.role}`}>
+                  <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : m.role}`} data-group-speaker-kind={metaObj['groupTurnId'] ? String(metaObj['speakerKind'] ?? '') : undefined} data-group-stage={metaObj['groupTurnId'] ? String(metaObj['stage'] ?? '') : undefined}>
                     <div class="msg-meta">
+                      {metaObj['speakerMemberId'] && <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: groupMemberColor(String(metaObj['speakerMemberId'])) }} />}
                       <strong>{m.role === 'user' ? (m.senderLabel || 'You') : (m.senderLabel ?? m.targetId ?? selectedAgentId ?? 'Agent')}</strong>
+                      {groupBadge && <span class="status-chip accent" style={{ fontSize: '10.5px' }}>{groupBadge}</span>}
                       {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
                       {m.role !== 'user' && <MarkdownCopyButton text={m.content} zh={lang !== 'en'} />}
                     </div>
@@ -313,6 +331,7 @@ export function ConversationStage({
         onTeamChange={onSelectTeam}
         arenaTeamIds={arenaTeamIds}
         onArenaTeamsChange={onArenaTeamIdsChange}
+        groupMembers={groupMembers}
       />
     </div>
   );

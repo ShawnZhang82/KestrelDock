@@ -11,6 +11,9 @@ import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat, composerStateForThread } from './lib/domain-normalizers';
 import type { ComposerMode, OmniSubmitPayload } from './features/chat/OmniComposer';
+import { previewGroupMembersFromTeam } from './features/chat/group-chat-model';
+import { GroupChatBar } from './features/chat/GroupChatBar';
+import { useGroupChatController } from './features/chat/use-group-chat-controller';
 import { FleetWorkbench } from './features/fleet/FleetWorkbench';
 import { WorkWorkbench } from './features/work/WorkWorkbench';
 import { SettingsWorkbench, type SettingsTab } from './features/settings/SettingsWorkbench';
@@ -124,6 +127,31 @@ export function App() {
   const [composerMode, setComposerMode] = useState<ComposerMode>('agent');
   const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [arenaTeamIds, setArenaTeamIds] = useState<string[]>([]);
+  const activeChatThreadSummary = [...threads, ...archivedThreads].find((t) => t.threadId === activeThreadId);
+  const isGroupChatView = composerMode === 'team' || activeChatThreadSummary?.targetKind === 'team';
+  const groupChatTeamId =
+    (activeChatThreadSummary?.targetKind === 'team' ? activeChatThreadSummary.targetId ?? '' : '') ||
+    selectedTeamId ||
+    teams[0]?.id ||
+    '';
+  const groupChatTeamObj = teams.find((t) => t.id === groupChatTeamId) ?? null;
+  const groupFallbackMembers = useMemo(() => previewGroupMembersFromTeam(groupChatTeamObj), [groupChatTeamObj]);
+  const groupChat = useGroupChatController({
+    enabled: isGroupChatView && Boolean(groupChatTeamId),
+    threadId: activeThreadId,
+    fallbackMembers: groupFallbackMembers,
+    onLoadMessages: async (tid) => {
+      const res = await api.getChatMessages(tid, { limit: 200 });
+      if (activeThreadIdRef.current === tid && res.messages) {
+        setMessages(normalizeChatMessages(res.messages));
+        setHasEarlierMessages(Boolean(res.hasMore));
+      }
+    },
+    onTurnSettled: async () => {
+      await refreshThreadLists();
+      void refreshAll();
+    },
+  });
   const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
   const [sending, setSending] = useState(false);
   const [workingProgress, setWorkingProgress] = useState<{ info: ToolProgressInfo; actor?: string } | null>(null);
@@ -660,6 +688,53 @@ export function App() {
   }
 
   async function handleOmniSubmit(payload: OmniSubmitPayload) {
+    if (payload.mode === 'team') {
+      const teamId = (payload.teamId || groupChatTeamId || '').trim();
+      if (!teamId) {
+        setSendError(lang === 'zh' ? '请先选择一个团队模板作为群聊基础' : 'Select a team template first');
+        return;
+      }
+      const appendableTid = resolveAppendableThreadId(activeThreadId, [...threads, ...archivedThreads], { mode: 'team', teamId });
+      setSending(true);
+      setSendError(null);
+      try {
+        const sendBody: Parameters<typeof api.sendGroupMessage>[0] = {
+          team_id: teamId,
+          message: payload.text,
+          ...(appendableTid ? { thread_id: appendableTid } : {
+            policy: groupChat.group.policy,
+            members: groupChat.group.members.map((m) => ({
+              memberKey: m.memberKey,
+              agentId: m.agentId,
+              roleId: m.roleId,
+              label: m.label,
+              responsibility: m.responsibility,
+              workerRef: m.workerRef,
+              isCoordinator: m.isCoordinator,
+            })),
+          }),
+          ...(payload.mentionMemberIds?.length ? { mention_member_ids: payload.mentionMemberIds } : {}),
+          ...(payload.workspace ? { workspace: payload.workspace } : {}),
+        };
+        const res = await api.sendGroupMessage(sendBody);
+        setActiveThreadId(res.threadId);
+        activeThreadIdRef.current = res.threadId;
+        setComposerMode('team');
+        setSelectedTeamId(teamId);
+        const loaded = await api.getChatMessages(res.threadId, { limit: 200 });
+        if (activeThreadIdRef.current === res.threadId && loaded.messages) {
+          setMessages(normalizeChatMessages(loaded.messages));
+          setHasEarlierMessages(Boolean(loaded.hasMore));
+        }
+        void refreshThreadLists();
+        await groupChat.refreshGroup(res.threadId);
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     if (payload.mode === 'agent' && !canSubmitDailyAgentChat(payload.agentId, chatAgents)) {
       setSendError(lang === 'zh' ? '当前选择的日常助手不可用，请重新选择或新建助手' : 'Selected daily assistant is unavailable; choose or create an assistant first');
       return;
@@ -716,7 +791,7 @@ export function App() {
 
       const appendThreadId = resolveAppendableThreadId(activeThreadId, [...threads, ...archivedThreads], {
         ...payload,
-        mode: payload.mode === 'team' ? 'team' : payload.mode === 'arena' ? 'arena' : 'agent',
+        mode: payload.mode === 'arena' ? 'arena' : 'agent',
       });
       const targetTid = appendThreadId ?? `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
       workingThreadRef.current = targetTid;
@@ -737,8 +812,8 @@ export function App() {
             : [{
                 threadId: targetTid,
                 title: payload.text.slice(0, 60),
-                targetKind: payload.mode === 'team' ? 'team' : payload.mode === 'arena' ? 'arena' : 'agent',
-                targetId: payload.mode === 'team' ? payload.teamId : payload.agentId,
+                targetKind: payload.mode === 'arena' ? 'arena' : 'agent',
+                targetId: payload.agentId,
                 lastActivityAt: new Date().toISOString(),
               } as ChatThreadSummary, ...prev],
         );
@@ -747,7 +822,6 @@ export function App() {
         thread_id: targetTid,
         target_kind: payload.mode,
         ...(payload.mode === 'agent' ? { target_id: payload.agentId } : {}),
-        ...(payload.mode === 'team' ? { target_id: payload.teamId } : {}),
         ...(payload.mode === 'arena' ? { team_ids: payload.arenaTeamIds } : {}),
         message: payload.text,
         ...(payload.nodeId && payload.nodeId !== 'auto' ? { target_node: payload.nodeId } : {}),
@@ -1109,7 +1183,7 @@ export function App() {
               recentRuns={runs}
               selectedAgentId={selectedAgentId}
               selectedNodeId={selectedNodeId}
-              sending={sending}
+              sending={sending || groupChat.isRunning}
               workingProgressDetail={workingProgress ? formatWorkingProgressDetail(lang === 'zh' ? 'zh' : 'en', workingProgress.info, '', workingProgress.actor) : null}
               sendError={sendError}
               onSelectAgent={setSelectedAgentId}
@@ -1129,6 +1203,20 @@ export function App() {
               onSelectTeam={setSelectedTeamId}
               arenaTeamIds={arenaTeamIds}
               onArenaTeamIdsChange={setArenaTeamIds}
+              groupMembers={groupChat.group.members.map((m) => ({ memberKey: m.memberKey, label: m.label }))}
+              topSlot={isGroupChatView && groupChatTeamId ? (
+                <GroupChatBar
+                  zh={lang === 'zh'}
+                  teamName={groupChatTeamObj?.name || groupChatTeamId}
+                  group={groupChat.group}
+                  isRunning={groupChat.isRunning}
+                  roleGroups={roleGroups}
+                  agents={agents}
+                  onApplyConfig={groupChat.applyConfig}
+                  onCancelTurn={groupChat.cancelActiveTurn}
+                  onNotify={(tone, text) => { if (tone === 'err') setSendError(text); }}
+                />
+              ) : undefined}
               activeThreadId={activeThreadId}
               subagentProposals={subagentProposals}
               subagentBusyId={subagentBusyId}

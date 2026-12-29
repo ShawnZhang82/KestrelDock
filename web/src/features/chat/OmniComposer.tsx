@@ -8,6 +8,7 @@ import type {
 } from '../../lib/api';
 import { type Lang, t } from '../../lib/i18n';
 import { buildComposerProjectOptions, chatAgentCompactLabel, chatAgentLabel } from '../../lib/domain-normalizers';
+import { collectGroupMentionIds } from './group-chat-model';
 
 export type ComposerMode = 'agent' | 'team' | 'arena' | 'workflow';
 
@@ -21,6 +22,7 @@ export interface OmniSubmitPayload {
   nodeId: string;
   workspace?: string;
   allowRuntimeDelegation: boolean;
+  mentionMemberIds?: string[];
 }
 
 interface OmniComposerProps {
@@ -43,11 +45,12 @@ interface OmniComposerProps {
   onTeamChange: (id: string) => void;
   arenaTeamIds: string[];
   onArenaTeamsChange: (ids: string[]) => void;
+  groupMembers?: Array<{ memberKey: string; label: string }>;
 }
 
 interface MentionOption {
   id: string;
-  kind: 'agent' | 'team' | 'workflow' | 'project';
+  kind: 'agent' | 'team' | 'workflow' | 'project' | 'group_member';
   label: string;
   sub: string;
 }
@@ -72,6 +75,7 @@ export function OmniComposer({
   onTeamChange: setTeamId,
   arenaTeamIds,
   onArenaTeamsChange,
+  groupMembers = [],
 }: OmniComposerProps) {
   const [draft, setDraft] = useState('');
   const [workflowId, setWorkflowId] = useState<string>('');
@@ -91,15 +95,23 @@ export function OmniComposer({
     const q = (m[2] ?? '').toLowerCase();
     const options: MentionOption[] = [];
     if (trigger === '@') {
-      for (const a of agents) {
-        if (a.effective_enabled === false) continue;
-        if (`${a.id} ${a.name ?? ''}`.toLowerCase().includes(q)) {
-          options.push({ id: a.id, kind: 'agent', label: chatAgentLabel(a), sub: `Agent · ${a.role ?? a.id}` });
+      if (mode === 'team' && groupMembers.length > 0) {
+        for (const m of groupMembers) {
+          if (`${m.label} ${m.memberKey}`.toLowerCase().includes(q)) {
+            options.push({ id: m.memberKey, kind: 'group_member', label: m.label, sub: `群成员${m.memberKey ? '' : ''}` });
+          }
         }
-      }
-      for (const tm of teams) {
-        if (`${tm.id} ${tm.name}`.toLowerCase().includes(q)) {
-          options.push({ id: tm.id, kind: 'team', label: tm.name, sub: `Team · ${tm.mode}` });
+      } else {
+        for (const a of agents) {
+          if (a.effective_enabled === false) continue;
+          if (`${a.id} ${a.name ?? ''}`.toLowerCase().includes(q)) {
+            options.push({ id: a.id, kind: 'agent', label: chatAgentLabel(a), sub: `Agent · ${a.role ?? a.id}` });
+          }
+        }
+        for (const tm of teams) {
+          if (`${tm.id} ${tm.name}`.toLowerCase().includes(q)) {
+            options.push({ id: tm.id, kind: 'team', label: tm.name, sub: `Team · ${tm.mode}` });
+          }
         }
       }
     } else if (trigger === '/') {
@@ -121,9 +133,14 @@ export function OmniComposer({
       }
     }
     return { trigger, rawToken: `${trigger}${m[2] ?? ''}`, options: options.slice(0, 8) };
-  }, [agents, draft, projectOptions, teams, workflows]);
+  }, [agents, draft, projectOptions, teams, workflows, groupMembers, mode]);
 
   function applyMention(opt: MentionOption) {
+    if (opt.kind === 'group_member') {
+      setDraft((prev) => `${prev.replace(/(?:^|\s)[@/#][^\s]*$/, (match) => (match.startsWith(' ') ? ' ' : ''))}@${opt.label} `);
+      textareaRef.current?.focus();
+      return;
+    }
     setDraft((prev) => prev.replace(/(?:^|\s)[@/#][^\s]*$/, (match) => (match.startsWith(' ') ? ' ' : '')));
     if (opt.kind === 'agent') {
       setMode('agent');
@@ -166,6 +183,7 @@ export function OmniComposer({
       nodeId: selectedNodeId,
       ...(projectPath ? { workspace: projectPath } : {}),
       allowRuntimeDelegation,
+      ...(mode === 'team' ? { mentionMemberIds: collectGroupMentionIds(text, groupMembers) } : {}),
     });
   }
 
