@@ -6,6 +6,7 @@ import path from 'node:path';
 import { appendRotatingLog, createRotatingLogStream, writeLogChunkWithBackpressure } from '../core/log-manager.js';
 import { interpolateEnvString } from '../core/mcp-client-pool.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
+import { extractAcpSessionUpdateText } from '../core/acp-utils.js';
 import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
 import { redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
@@ -625,24 +626,6 @@ export class CliWorkerAdapter implements WorkerAdapter {
           ctx.signal.addEventListener('abort', onAbort, { once: true });
         }
 
-        const extractUpdateText = (upd: Record<string, unknown>): string => {
-          const content = upd['content'];
-          if (content && typeof content === 'object' && !Array.isArray(content)) {
-            const t = (content as Record<string, unknown>)['text'];
-            if (typeof t === 'string') return t;
-          }
-          if (Array.isArray(content)) {
-            return content
-              .map((part) => (part && typeof part === 'object' && typeof (part as Record<string, unknown>)['text'] === 'string'
-                ? String((part as Record<string, unknown>)['text'])
-                : ''))
-              .join('');
-          }
-          if (typeof upd['text'] === 'string') return upd['text'];
-          if (typeof upd['delta'] === 'string') return upd['delta'];
-          return '';
-        };
-
         const sendPrompt = () => {
           sendRpc({
             jsonrpc: '2.0',
@@ -672,7 +655,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
             if (msg['method'] === 'session/update' && msg['params'] && typeof msg['params'] === 'object') {
               const upd = (msg['params'] as Record<string, unknown>)['update'];
               if (upd && typeof upd === 'object' && !Array.isArray(upd)) {
-                const piece = extractUpdateText(upd as Record<string, unknown>);
+                const piece = extractAcpSessionUpdateText(upd as Record<string, unknown>);
                 if (piece) {
                   const pieceBytes = Buffer.byteLength(piece, 'utf8');
                   if (streamedBytes < MAX_ACP_TEXT_BYTES) {

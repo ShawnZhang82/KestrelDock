@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { resolveExecutable } from '../adapters/pi-worker.js';
 import { sanitizeWorkerEnv } from '../platforms/generic.js';
 import { interpolateEnvString } from './mcp-client-pool.js';
+import { extractAcpSessionUpdateText } from './acp-utils.js';
 import { PolicyViolationError } from './policy.js';
 import type { SelectedRoleWorker } from './worker-candidates.js';
 import { redactSensitiveText } from './secret-hygiene.js';
@@ -1623,14 +1624,7 @@ export class WorkerRegistry {
               try { msg = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
               if (msg['method'] === 'session/update' && msg['params'] && typeof msg['params'] === 'object') {
                 const upd = (msg['params'] as Record<string, unknown>)['update'] as Record<string, unknown> | undefined;
-                const content = upd?.['content'];
-                if (content && typeof content === 'object' && !Array.isArray(content) && typeof (content as Record<string, unknown>)['text'] === 'string') {
-                  streamed += String((content as Record<string, unknown>)['text']);
-                } else if (typeof upd?.['text'] === 'string') {
-                  streamed += upd['text'];
-                } else if (typeof upd?.['delta'] === 'string') {
-                  streamed += upd['delta'];
-                }
+                if (upd) streamed += extractAcpSessionUpdateText(upd);
                 continue;
               }
               if (msg['id'] === 1) {

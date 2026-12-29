@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（已推送 GitHub 并发布 `v0.14.0` 标签提交 `4d13685`；Hub 与 4 台在线托管 VPS 已统一升级至 `v0.14.0`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-081 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-082 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -92,6 +92,7 @@
 | **BUG-079** | P1 | Hub 自升级目录错配与缺非 git 安装路径 | `resolveProjectRoot` 优先取 `process.cwd()`，Hub Web 服务工作目录指向独立 git 克隆 `/home/ubuntu/codeworks/KestrelDock` 时，Hub 自升级更新并编译该克隆后重启 systemd，但实际运行二进制位于 `~/.local/lib/node_modules/kestreldock`（非 git 包目录），出现“显示升级成功但进程版本不变”；且自升级只支持 `git checkout --detach`，不支持非 git 包目录的原子发布包替换 | **Fixed** | `dispatcher/core/release-updater.ts` |
 | **BUG-080** | P1 | Dashboard 升级假运行与节点/Hub 升级策略不一致 | SSE 每 1.5s 触发 `App` 重渲染生成新 `onRefresh` 引用，`FleetWorkbench` 轮询 `useEffect` 依赖 `onRefresh` 导致 3s `setInterval` 被不断清除而饿死（实测 8s 内 0 请求），页面永久停在 `running/backing_up_hub` 而吞掉错误；后端任务仅存内存且 Hub 重启后清空为 `idle`、无取消/超时/历史接口；Hub 自升级重启即写 `succeeded` 无重启后健康核验与自动回滚，git 构建失败无回滚，非 Hub 节点误把本机 git 仓库当 Hub | **Fixed** | `web/src/features/fleet/FleetWorkbench.tsx`, `web/src/features/fleet/ops/UpgradeSyncSection.tsx`, `web/src/features/fleet/upgrade-job-model.ts`, `web/src/lib/api.ts`, `dispatcher/core/release-updater.ts`, `dispatcher/core/hub-self-update-verifier.ts`, `scripts/deploy/verify-hub-self-update.mjs`, `dispatcher/core/dispatcher.ts`, `dispatcher/web/routes/system-fleet.ts` |
 | **BUG-081** | P1 | 非 Hub 升级向导语义冲突与 Hub 8790 缺升级接口 | 非 Hub 节点提示“去 Hub Dashboard 升级”，但范围下拉仍有 `Hub 与全部托管节点` 且未说明后端只是本地跳过；`升级完成后重启 Hub 服务` 复选框在 `scope=nodes` 下无效却仍默认可勾选；Hub `8790`（`kdk serve`）未挂载升级 REST 接口，而 Hub Web（`8787`）仅监听 loopback，非 Hub Dashboard 无法直接委托 Hub 升级 | **Fixed** | `dispatcher/core/release-upgrade-http.ts`, `dispatcher/core/remote-server.ts`, `dispatcher/web/routes/system-fleet.ts`, `web/src/features/fleet/FleetWorkbench.tsx`, `web/src/features/fleet/ops/UpgradeSyncSection.tsx`, `web/src/features/fleet/upgrade-job-model.ts` |
+| **BUG-082** | P1 | ACP 输出混入思考过程与非消息块 | `cli-worker.ts` 真实任务执行与 `worker-registry.ts` L3 冒烟在处理 ACP `session/update` 时未检查 `update.sessionUpdate` 类型，把 `agent_thought_chunk`（模型思考过程）、`user_message_chunk` 等文本拼接进最终答案，导致 Kimi Code ACP 输出出现“思考文字 + OK”混杂内容 | **Fixed** | `dispatcher/core/acp-utils.ts`, `dispatcher/adapters/cli-worker.ts`, `dispatcher/core/worker-registry.ts` |
 
 ---
 
@@ -655,6 +656,13 @@
   2. 抽出共享 `release-upgrade-http.ts`：本机非 Hub 且配置了 `ops-hub.yaml` 时进入 `hub_proxy` 模式，将上述升级接口经服务端代理转发到 `hub_url`（仅转发固定白名单路径与白名单请求字段、禁止跟随重定向、token 只在服务端发送、Hub 不可达返回 502 绝不回退到本机执行）；无 `ops-hub.yaml` 的非 Hub 节点返回 `local_non_hub` 本地受限模式。Hub 本机返回 `local_hub`。
   3. 前端按 `upgrade_mode` 渲染：在 `hub_proxy` 模式（如 `mac-m5` 已配 Hub 连接）三个范围选项全部可用且**真实含义就是在 Hub 上执行**，显示委托提示横幅；`restart_hub_services` 复选框更名为「升级 Hub 后重启服务并核验健康」，选择 `仅远端托管节点` 时禁用并取消勾选（范围切回含 Hub 自动恢复），明确说明重启 Hub 服务不等于升级 Hub 代码；确认弹窗列出执行位置与该选项实际布尔值。
 - **验证**：新增 `tests/integration/release-upgrade-proxy.test.ts`（4 例，覆盖 8790 接口 401/403/operator 权限、代理转发鉴权与白名单字段剥离、Hub 不可达 502 不回退本地）及前端模式/复选框策略测试。
+
+---
+
+### BUG-082：ACP 协议 session/update 未过滤思考块导致最终答案混入思考过程（P1 · Fixed）
+- **根因**：`cli-worker.ts` 的 `extractUpdateText` 与 `liveSmokeTestWorker` 对任何 `session/update` 的 `content.text` 直接累加，不检查 ACP 协议字段 `update.sessionUpdate`。实测 `kimi 2.10.2`（`kimi acp`）每次回答会先发 `agent_thought_chunk`（内部推理文字）再发 `agent_message_chunk`（最终答案），导致 L3 预览与真实任务输出都混入思考文本。
+- **修复**：新增共享 `dispatcher/core/acp-utils.ts` 导出 `extractAcpSessionUpdateText`：当 `sessionUpdate` 为字符串时仅接受 `'agent_message_chunk'`，忽略 `agent_thought_chunk`、`user_message_chunk`、`tool_call` 等；对未提供 `sessionUpdate` 字段的旧 mock 保持兼容。两处执行/冒烟代码统一调用该函数。
+- **验证**：新增 `tests/unit/acp-output-filter.test.ts`（2 例，纳入 `SECURITY_TEST_FILES`），P25 ACP 原有 11 例全过；本机 `mac-m5` 通过 Dashboard 实测：`kimi_code` 切换 `protocol: acp` 后 L1/L2（零 token ACP 握手，返回默认模型 `kimi-code/k3.2-flash`）通过，L3 冒烟修复前返回思考+OK 混杂文本、修复后 `preview='OK'`（约 2.4s）；通过 Dashboard `POST /api/dispatch` 指定 `constraints.worker=kimi_code` 派发真实任务 `run_my8772i7_cbd93472`，状态 `succeeded`、结果 `summary='ACP链路正常'`，事件 `cli_worker_start` 证据 `protocol='acp'`、`acpMode='auto'`、`sandboxType='external_acp_worker:kimi_code'`。
 
 ---
 
