@@ -218,6 +218,7 @@ export function shouldAutoExecuteUnderPolicy(args: {
   preferredWorker?: string;
   inputs?: Record<string, unknown>;
 }): boolean {
+  if (args.role.permission_tier === 'admin' || args.role.permission_tier === 'deploy') return false;
   if (args.policy === 'auto_all') return true;
   if (args.policy === 'always_ask') return false;
   if (args.dataPolicy !== 'local_only') return false;

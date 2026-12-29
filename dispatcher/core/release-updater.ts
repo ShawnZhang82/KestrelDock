@@ -765,14 +765,68 @@ async function writeTextFileAtomic(filePath: string, content: string): Promise<v
   }
 }
 
+async function hashFileStreaming(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+export async function prunePreviousHubPackageDirs(
+  parentDir: string,
+  baseName: string,
+  keepPrev = 2,
+): Promise<string[]> {
+  const keepLimit = Math.max(0, Math.floor(keepPrev));
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(parentDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const prevPrefix = `${baseName}.prev-`;
+  const failedPrefix = `${baseName}.failed-`;
+  const prevCandidates: Array<{ name: string; fullPath: string; mtimeMs: number }> = [];
+  const failedCandidates: Array<{ name: string; fullPath: string }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const isPrev = entry.name.startsWith(prevPrefix);
+    const isFailed = entry.name.startsWith(failedPrefix);
+    if (!isPrev && !isFailed) continue;
+    const fullPath = path.join(parentDir, entry.name);
+    try {
+      const stat = await fsp.lstat(fullPath);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+      if (isPrev) prevCandidates.push({ name: entry.name, fullPath, mtimeMs: stat.mtimeMs });
+      else failedCandidates.push({ name: entry.name, fullPath });
+    } catch {
+      continue;
+    }
+  }
+  prevCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  const toRemove = [...prevCandidates.slice(keepLimit), ...failedCandidates];
+  const removed: string[] = [];
+  for (const item of toRemove) {
+    try {
+      await fsp.rm(item.fullPath, { recursive: true, force: true });
+      removed.push(item.name);
+    } catch {
+      // best-effort backup retention cleanup
+    }
+  }
+  return removed;
+}
+
 async function stageVerifiedPackageDir(
   cachedPath: string,
   stagingDir: string,
   expectedVersion: string,
   expectedSha256: string,
 ): Promise<string> {
-  const archiveBytes = await fsp.readFile(cachedPath);
-  const actualSha = createHash('sha256').update(archiveBytes).digest('hex');
+  const actualSha = await hashFileStreaming(cachedPath);
   if (actualSha !== expectedSha256.trim().toLowerCase()) {
     throw new Error(`Release archive SHA-256 mismatch for ${path.basename(cachedPath)}: expected ${expectedSha256}, got ${actualSha}`);
   }

@@ -9,6 +9,7 @@ import { redactSensitiveText } from './secret-hygiene.js';
 import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
 import { summarizeDelegationResultForTool } from './delegation-result-budget.js';
 import { resolveSubagentSessionGrantCategory, SUBAGENT_SESSION_GRANT_KIND, type SubagentPolicy } from './subagent-instance.js';
+import { applyPermissionProfileEnvelope, type PermissionProfileId } from './permission-profile.js';
 
 export interface SubagentProposalItemView extends SubagentProposalItem {
   run_status?: string;
@@ -24,6 +25,7 @@ export type SubagentProposalView = Omit<SubagentProposalRecord, 'items'> & {
 export interface SubagentProposalServiceDeps {
   stateStore: StateStore;
   roleRegistry: RoleRegistry;
+  getAgentPermissionProfile?: (agentId: string) => PermissionProfileId | null | undefined;
   cancelTask?: (runId: string) => Promise<unknown> | unknown;
   /** Optional override for unit tests; defaults to computeSubagentRunTimeoutMs over task row. */
   runTimeoutMs?: (task: { runId: string; timeoutSeconds?: number; maxRetries?: number }) => number;
@@ -212,7 +214,11 @@ export class SubagentProposalService {
         if (selectedSet && !selectedSet.has(it.itemId)) continue;
         const role = this.deps.roleRegistry.resolve(it.role);
         if (!role) continue;
-        const cat = resolveSubagentSessionGrantCategory(role, it.inputs);
+        const effectiveRole = applyPermissionProfileEnvelope(
+          role,
+          it.agentId ? (this.deps.getAgentPermissionProfile?.(it.agentId) ?? null) : null,
+        );
+        const cat = resolveSubagentSessionGrantCategory(effectiveRole, it.inputs);
         if (cat) categories.add(cat);
       }
       for (const category of categories) {

@@ -4,6 +4,7 @@ import type { RoleRegistry } from '../registry.js';
 import type { StateStore } from '../state-store.js';
 import type { DelegationRuntimeHook, RoleDefinition, TaskAuditContext } from '../types.js';
 import { PolicyViolationError } from '../policy.js';
+import { applyPermissionProfileEnvelope } from '../permission-profile.js';
 import {
   buildEphemeralAgentEntry,
   createSubagentInstanceId,
@@ -272,14 +273,15 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
             entry = buildEphemeralAgentEntry({ instance: inst, roleRegistry }) ?? entry;
           }
 
+          const effectiveChildRole = applyPermissionProfileEnvelope(childRole, entry.permission_profile ?? null);
           const autoExecute = shouldAutoExecuteUnderPolicy({
             policy: subagentPolicy,
-            role: childRole,
+            role: effectiveChildRole,
             dataPolicy: childDp,
             ...(entry.preferred_worker ? { preferredWorker: entry.preferred_worker } : {}),
             ...(effectiveInputs !== undefined ? { inputs: effectiveInputs } : {}),
           });
-          const sessionGrantCategory = threadId ? resolveSubagentSessionGrantCategory(childRole, effectiveInputs) : null;
+          const sessionGrantCategory = threadId ? resolveSubagentSessionGrantCategory(effectiveChildRole, effectiveInputs) : null;
           const sessionGranted = Boolean(
             !autoExecute &&
             sessionGrantCategory &&

@@ -55,6 +55,7 @@ export interface AgentTeamServiceDeps {
     runId: string,
     auditContext?: Partial<TaskAuditContext>,
   ) => Promise<ScheduledTaskView | null>;
+  cancelTask?: (runId: string) => Promise<unknown> | unknown;
   resolveAgentTarget: (
     targetId: string,
   ) => {
@@ -148,6 +149,7 @@ export class AgentTeamService {
         : MEMBER_POLL_TIMEOUT_MS;
     this.groupOrchestrator = new GroupChatOrchestrator({
       stateStore: deps.stateStore,
+      cancelTask: deps.cancelTask,
       runMember: async (p) => {
         const canonical = p.member.agentId
           ? this.resolveCanonicalAgentRole(p.member.agentId, p.member.roleId)
@@ -164,6 +166,8 @@ export class AgentTeamService {
           allowRuntimeDelegation: false,
           rawAssistantOutput: true,
           ...(p.chatThreadId ? { chatThreadId: p.chatThreadId } : {}),
+          ...(p.onTaskDispatched ? { onTaskDispatched: p.onTaskDispatched } : {}),
+          ...(p.isCancelled ? { isCancelled: p.isCancelled } : {}),
         });
         return { taskRunId: task.run_id, status: task.status, summary: extractSummaryFromTask(task) };
       },
@@ -177,7 +181,20 @@ export class AgentTeamService {
     }
   }
 
+  private assertThreadOwnedByTenant(threadId: string, tenantId?: string): void {
+    if (tenantId === undefined) return;
+    const meta = this.deps.stateStore.getChatThreadMeta(threadId);
+    if (meta && (meta.tenantId ?? null) !== tenantId) {
+      throw new PolicyViolationError('chat_thread_forbidden', 'Conversation does not belong to this tenant');
+    }
+    const existingAny = this.deps.stateStore.getChatThread(threadId);
+    if (existingAny && !this.deps.stateStore.getChatThread(threadId, tenantId)) {
+      throw new PolicyViolationError('chat_thread_forbidden', 'Conversation does not belong to this tenant');
+    }
+  }
+
   public getGroupConfig(threadId: string, tenantId?: string) {
+    this.assertThreadOwnedByTenant(threadId, tenantId);
     let cfg = this.deps.stateStore.getGroupConfig(threadId);
     if (cfg.members.length === 0) {
       const th = this.deps.stateStore.getChatThread(threadId, tenantId) as { targetKind?: string; targetId?: string } | null;
@@ -187,6 +204,10 @@ export class AgentTeamService {
         try { cfg = this.ensureGroupFromTeam(threadId, tid, tenantId); } catch { /* team deleted; leave empty */ }
       }
     }
+    const activeTurn = this.deps.stateStore.getActiveGroupTurnForThread(threadId);
+    const latestTurn = this.deps.stateStore.getLatestGroupTurnForThread(threadId);
+    const visibleTurn = (turn: GroupChatTurnRecord | null) =>
+      turn && (tenantId === undefined || (turn.tenantId ?? null) === tenantId) ? turn : null;
     return {
       ...cfg,
       members: cfg.members.map((m) => {
@@ -194,8 +215,8 @@ export class AgentTeamService {
         const r = this.resolveCanonicalAgentRole(m.agentId, m.roleId);
         return { ...m, agentId: r.agentId, roleId: r.roleId };
       }),
-      activeTurn: this.deps.stateStore.getActiveGroupTurnForThread(threadId),
-      latestTurn: this.deps.stateStore.getLatestGroupTurnForThread(threadId),
+      activeTurn: visibleTurn(activeTurn),
+      latestTurn: visibleTurn(latestTurn),
     };
   }
 
@@ -248,7 +269,11 @@ export class AgentTeamService {
     } else if (inputs.length > 0) {
       inputs[0]!.isCoordinator = true;
     }
-    return this.deps.stateStore.replaceGroupMembers(threadId, { members: inputs, policy: this.deps.stateStore.getGroupPolicy(threadId) });
+    return this.deps.stateStore.replaceGroupMembers(threadId, {
+      members: inputs,
+      policy: this.deps.stateStore.getGroupPolicy(threadId),
+      ...(tenantId !== undefined ? { tenantId } : {}),
+    });
   }
 
   public saveGroupConfig(
@@ -256,6 +281,7 @@ export class AgentTeamService {
     input: { members?: GroupMemberInputItem[]; policy?: GroupResponsePolicy },
     tenantId?: string,
   ) {
+    this.assertThreadOwnedByTenant(threadId, tenantId);
     if (input.members) {
       this.deps.stateStore.replaceGroupMembers(threadId, { members: this.normalizeGroupMemberInputs(input.members), ...(input.policy ? { policy: input.policy } : {}), ...(tenantId !== undefined ? { tenantId } : {}) });
     } else if (input.policy) {
@@ -267,11 +293,14 @@ export class AgentTeamService {
   public getGroupTurn(turnId: string, tenantId?: string): GroupChatTurnRecord | null {
     const t = this.deps.stateStore.getGroupTurn(turnId);
     if (!t) return null;
-    void tenantId;
+    if (tenantId !== undefined && (t.tenantId ?? null) !== tenantId) return null;
     return t;
   }
 
-  public cancelGroupTurn(turnId: string): boolean {
+  public cancelGroupTurn(turnId: string, tenantId?: string): boolean {
+    const t = this.deps.stateStore.getGroupTurn(turnId);
+    if (!t) return false;
+    if (tenantId !== undefined && (t.tenantId ?? null) !== tenantId) return false;
     return this.groupOrchestrator.cancelTurn(turnId);
   }
 
@@ -294,6 +323,9 @@ export class AgentTeamService {
     if (!team) throw new Error(`Team '${teamId}' not found`);
 
     const threadId = input.threadId?.trim() || `chat_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    if (input.threadId) {
+      this.assertThreadOwnedByTenant(threadId, input.tenantId);
+    }
     if (input.threadId && this.deps.stateStore.isChatThreadDeleted?.(threadId)) {
       throw new PolicyViolationError('chat_thread_deleted', 'This conversation has been deleted and cannot receive new messages');
     }
@@ -301,7 +333,11 @@ export class AgentTeamService {
       throw new Error('Group chat turn is already running for this thread');
     }
     if (input.members && input.members.length > 0) {
-      this.deps.stateStore.replaceGroupMembers(threadId, { members: this.normalizeGroupMemberInputs(input.members), ...(input.policy ? { policy: input.policy } : {}) });
+      this.deps.stateStore.replaceGroupMembers(threadId, {
+        members: this.normalizeGroupMemberInputs(input.members),
+        ...(input.policy ? { policy: input.policy } : {}),
+        ...(input.tenantId !== undefined ? { tenantId: input.tenantId } : {}),
+      });
     } else {
       if (this.deps.stateStore.listGroupMembers(threadId).length === 0) {
         this.ensureGroupFromTeam(threadId, teamId, input.tenantId);
@@ -349,10 +385,11 @@ export class AgentTeamService {
     return { threadId, turnId: turn.turnId, status: 'running' };
   }
 
-  public cancelGroupTurnByThread(threadId: string): boolean {
+  public cancelGroupTurnByThread(threadId: string, tenantId?: string): boolean {
+    this.assertThreadOwnedByTenant(threadId, tenantId);
     const active = this.deps.stateStore.getActiveGroupTurnForThread(threadId);
     if (!active) return false;
-    return this.cancelGroupTurn(active.turnId);
+    return this.cancelGroupTurn(active.turnId, tenantId);
   }
 
   // ---- Team CRUD ----
@@ -436,6 +473,8 @@ export class AgentTeamService {
     workflowNestingDepth?: number;
     workflowCallStack?: readonly string[];
     rawAssistantOutput?: boolean;
+    onTaskDispatched?: (runId: string) => void;
+    isCancelled?: () => boolean;
   }): Promise<{ task: ScheduledTaskView; durationMs: number }> {
     const startMs = Date.now();
     const auditContext: Partial<TaskAuditContext> = {
@@ -479,9 +518,23 @@ export class AgentTeamService {
       },
     );
 
+    params.onTaskDispatched?.(res.run_id);
+
     const deadline = Date.now() + this.memberPollTimeoutMs;
     while (!TERMINAL_TASK_STATUSES.has(res.status as never) && Date.now() < deadline) {
+      if (params.isCancelled?.()) {
+        if (this.deps.cancelTask) {
+          await Promise.resolve(this.deps.cancelTask(res.run_id)).catch(() => {});
+        }
+        break;
+      }
       await new Promise((r) => setTimeout(r, 800));
+      if (params.isCancelled?.()) {
+        if (this.deps.cancelTask) {
+          await Promise.resolve(this.deps.cancelTask(res.run_id)).catch(() => {});
+        }
+        break;
+      }
       const refreshed = await this.deps.getTaskAsync(res.run_id, auditContext);
       if (!refreshed) break;
       res = refreshed;

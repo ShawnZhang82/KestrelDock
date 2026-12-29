@@ -229,6 +229,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/daily-assistant-policy.test.js',
   'unit/daily-chat-domain.test.js',
   'unit/chat-working-status.test.js',
+  'unit/review-v014-p46-hardening.test.js',
 ]);
 
 /**

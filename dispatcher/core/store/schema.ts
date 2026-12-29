@@ -830,6 +830,7 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
       CREATE TABLE IF NOT EXISTS agent_chat_group_turns (
         turn_id TEXT PRIMARY KEY,
         thread_id TEXT NOT NULL,
+        tenant_id TEXT NULL,
         prompt TEXT NOT NULL,
         mention_ids_json TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL DEFAULT 'running',
@@ -859,6 +860,10 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     const threadMetaColsForGroup = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
     if (threadMetaColsForGroup.length > 0 && !threadMetaColsForGroup.some((c) => c.name === 'group_policy')) {
       db.exec("ALTER TABLE agent_chat_thread_meta ADD COLUMN group_policy TEXT NOT NULL DEFAULT 'smart_host'");
+    }
+    const groupTurnCols = db.prepare('PRAGMA table_info(agent_chat_group_turns)').all() as unknown as Array<{ name: string }>;
+    if (groupTurnCols.length > 0 && !groupTurnCols.some((c) => c.name === 'tenant_id')) {
+      db.exec('ALTER TABLE agent_chat_group_turns ADD COLUMN tenant_id TEXT NULL');
     }
     const threadMetaCols = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
     if (!threadMetaCols.some((c) => c.name === 'session_id')) {

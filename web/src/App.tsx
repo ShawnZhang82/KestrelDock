@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import kestreldockIconUrl from '../../assets/kestreldock-icon.svg';
 import { AuthGate } from './components/AuthGate';
@@ -7,19 +8,31 @@ import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
 import { ThreadRowItem } from './features/chat/ThreadRowItem';
 import { canConfirmChatThreadDeletion, filterSidebarThreads, type ThreadMenuAction, type ChatThreadDeleteMode } from './lib/chat-thread-menu';
-import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
 import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat, composerStateForThread } from './lib/domain-normalizers';
 import type { ComposerMode, OmniSubmitPayload } from './features/chat/OmniComposer';
 import { previewGroupMembersFromTeam } from './features/chat/group-chat-model';
 import { GroupChatBar } from './features/chat/GroupChatBar';
 import { useGroupChatController } from './features/chat/use-group-chat-controller';
-import { FleetWorkbench } from './features/fleet/FleetWorkbench';
-import { WorkWorkbench } from './features/work/WorkWorkbench';
-import { SettingsWorkbench, type SettingsTab } from './features/settings/SettingsWorkbench';
-import { WorkflowsWorkbench } from './features/workflows/WorkflowsWorkbench';
+import type { SettingsTab } from './features/settings/SettingsWorkbench';
 import { WorkflowRunDetailModal } from './features/workflows/WorkflowRunDetailModal';
 import { ArenaRunDetailModal } from './components/ArenaRunDetailModal';
+
+const AgentsWorkbench = lazy(() =>
+  import('./features/agents/AgentsWorkbench').then((m) => ({ default: m.AgentsWorkbench })),
+);
+const FleetWorkbench = lazy(() =>
+  import('./features/fleet/FleetWorkbench').then((m) => ({ default: m.FleetWorkbench })),
+);
+const WorkWorkbench = lazy(() =>
+  import('./features/work/WorkWorkbench').then((m) => ({ default: m.WorkWorkbench })),
+);
+const SettingsWorkbench = lazy(() =>
+  import('./features/settings/SettingsWorkbench').then((m) => ({ default: m.SettingsWorkbench })),
+);
+const WorkflowsWorkbench = lazy(() =>
+  import('./features/workflows/WorkflowsWorkbench').then((m) => ({ default: m.WorkflowsWorkbench })),
+);
 import {
   api,
   type AgentSummary,
@@ -1254,6 +1267,7 @@ export function App() {
             />
           )}
 
+          <Suspense fallback={<div class="empty-state" style={{ padding: '24px' }}>{lang === 'zh' ? '正在加载工作台…' : 'Loading workbench…'}</div>}>
           {workbench === 'workflows' && (
             <WorkflowsWorkbench
               lang={lang}
@@ -1358,6 +1372,7 @@ export function App() {
               requestedTab={settingsTabRequest}
             />
           )}
+          </Suspense>
 
           <InspectorDrawer
             lang={lang}

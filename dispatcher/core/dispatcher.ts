@@ -710,10 +710,12 @@ export class KestrelDockDispatcher {
       createDeletionService: () => this.createSessionDeletionService(),
       cancelTask: (runId) => this.cancelTask(runId),
       cancelWorkflowRun: (runId) => this.cancelWorkflowRun(runId),
+      cancelGroupTurnByThread: (threadId, tenantId) => this.agentTeams.cancelGroupTurnByThread(threadId, tenantId),
     });
     this.subagentProposals = new SubagentProposalService({
       stateStore: this.stateStore,
       roleRegistry: this.registry,
+      getAgentPermissionProfile: (agentId) => this.agentRegistry.getAgent(agentId)?.permission_profile ?? null,
       cancelTask: (runId) => this.cancelTask(runId),
       dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
     });
@@ -725,6 +727,7 @@ export class KestrelDockDispatcher {
       },
       dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
       getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
+      cancelTask: (runId) => this.cancelTask(runId),
       resolveAgentTarget: (targetId) => {
         const entry = this.agentRegistry.getAgent(targetId);
         if (entry) {

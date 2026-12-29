@@ -32,6 +32,7 @@ export interface ChatSessionSyncDeps {
   createDeletionService: () => SessionDeletionService;
   cancelTask?: (runId: string) => Promise<unknown> | unknown;
   cancelWorkflowRun?: (runId: string) => Promise<unknown> | unknown;
+  cancelGroupTurnByThread?: (threadId: string, tenantId?: string) => boolean;
   localNodeId: string;
 }
 
@@ -170,6 +171,10 @@ export class ChatSessionSyncService {
       for (const runId of new Set(activeWfRunIds)) {
         blockers.push({ code: 'active_workflow', runId });
       }
+      const activeGroupTurn = this.store.getActiveGroupTurnForThread(threadId);
+      if (activeGroupTurn && (tenantId === undefined || (activeGroupTurn.tenantId ?? null) === tenantId)) {
+        blockers.push({ code: 'active_group_turn', runId: activeGroupTurn.turnId });
+      }
     }
     return {
       threadId: thread.threadId,
@@ -189,11 +194,16 @@ export class ChatSessionSyncService {
     if (!thread && !this.store.isChatThreadDeleted(threadId)) {
       throw new ChatSyncError('chat_thread_not_found', `Conversation '${threadId}' not found`, 404);
     }
-    const count = await this.cancelThreadTasksInternal(threadId);
+    const count = await this.cancelThreadTasksInternal(threadId, tenantId);
     return { cancelled: count };
   }
 
-  private async cancelThreadTasksInternal(threadId: string): Promise<number> {
+  private async cancelThreadTasksInternal(threadId: string, tenantId?: string): Promise<number> {
+    // Cancel active group chat turn first so orchestrator stops spawning new member waves
+    try {
+      this.deps.cancelGroupTurnByThread?.(threadId, tenantId);
+    } catch { /* best-effort group turn cancellation */ }
+
     // Mark running proposals failed first so in-flight orchestration does not spawn synthesis afterwards
     const runningProposals = this.store.listSubagentProposals({ threadId }).filter((p) => p.status === 'running');
     for (const p of runningProposals) {
@@ -244,7 +254,7 @@ export class ChatSessionSyncService {
     }
 
     if (mode === 'chat_only') {
-      await this.cancelThreadTasksInternal(input.threadId);
+      await this.cancelThreadTasksInternal(input.threadId, input.tenantId);
       this.purgeRecords(input.threadId, input.tenantId, false);
       return { deleted: true, threadId: input.threadId, mode, taskCount: 0, quarantinedFileCount: 0 };
     }

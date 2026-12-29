@@ -148,14 +148,14 @@ export class KestrelDockWebServer {
         return;
       }
 
-      if (method === 'GET' && (pathname === '/v3' || pathname === '/v3/')) {
+      if ((method === 'GET' || method === 'HEAD') && (pathname === '/v3' || pathname === '/v3/')) {
         res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store' });
         res.end();
         return;
       }
 
-      if (method === 'GET' && pathname.startsWith('/v3/')) {
-        if (serveDashboardV3Static(res, pathname, '/v3')) {
+      if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/v3/')) {
+        if (serveDashboardV3Static(res, pathname, '/v3', this.dashboardDistDir, method === 'HEAD')) {
           return;
         }
       }
@@ -165,7 +165,7 @@ export class KestrelDockWebServer {
         (pathname === '/' || pathname === '/index.html' || pathname.startsWith('/assets/'))
       ) {
         if (resolveWebDistDir(this.dashboardDistDir)) {
-          if (serveDashboardV3Static(res, pathname, '/', this.dashboardDistDir)) {
+          if (serveDashboardV3Static(res, pathname, '/', this.dashboardDistDir, method === 'HEAD')) {
             return;
           }
         }
@@ -180,12 +180,13 @@ export class KestrelDockWebServer {
         }
       }
 
-      if (method === 'GET' && (pathname === '/favicon.svg' || pathname === '/favicon.ico')) {
+      if ((method === 'GET' || method === 'HEAD') && (pathname === '/favicon.svg' || pathname === '/favicon.ico')) {
         res.writeHead(200, {
           'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Content-Length': Buffer.byteLength(KESTRELDOCK_FAVICON_SVG),
           'Cache-Control': 'public, max-age=86400',
         });
-        res.end(KESTRELDOCK_FAVICON_SVG);
+        res.end(method === 'HEAD' ? undefined : KESTRELDOCK_FAVICON_SVG);
         return;
       }
 

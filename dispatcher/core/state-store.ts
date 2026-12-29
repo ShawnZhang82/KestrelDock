@@ -928,8 +928,8 @@ export class StateStore {
   public listSessionApprovalGrants(threadId: string, tenantId?: string | null) {
     return this.subagentProposalRepo.listSessionGrants(threadId, tenantId);
   }
-  public clearSessionApprovalGrants(threadId: string): number {
-    return this.subagentProposalRepo.clearSessionGrants(threadId);
+  public clearSessionApprovalGrants(threadId: string, tenantId?: string | null): number {
+    return this.subagentProposalRepo.clearSessionGrants(threadId, tenantId);
   }
 
   public opsGetLedgerByIdempotencyKey(key: string): OpsLedgerRecord | null {

@@ -201,8 +201,11 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   if (/^\/api\/teams\/[^/]+\/run$/.test(pathname)) {
     return method.toUpperCase() === 'POST';
   }
-  if (pathname === '/api/team-runs' || /^\/api\/team-runs\/[^/]+$/.test(pathname)) {
+  if (pathname === '/api/team-runs') {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/team-runs\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PATCH', 'DELETE'].includes(method.toUpperCase());
   }
   if (pathname === '/api/team-runs/arena' || /^\/api\/team-runs\/[^/]+\/pick-winner$/.test(pathname)) {
     return method.toUpperCase() === 'POST';
@@ -210,11 +213,39 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   if (pathname === '/api/agent-chat/threads') {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
-  if (pathname === '/api/agent-chat/send' || pathname === '/api/agent-chat/workflow-runs') {
+  if (
+    pathname === '/api/agent-chat/send' ||
+    pathname === '/api/agent-chat/workflow-runs' ||
+    pathname === '/api/agent-chat/group/send'
+  ) {
     return method.toUpperCase() === 'POST';
   }
   if (/^\/api\/agent-chat\/threads\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PATCH', 'DELETE'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-chat\/threads\/[^/]+\/group$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PUT'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-chat\/threads\/[^/]+\/subagent-grants$/.test(pathname)) {
     return ['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-chat\/threads\/[^/]+\/deletion-preview$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-chat\/threads\/[^/]+\/cancel-tasks$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
+  if (/^\/api\/agent-chat\/group\/turns\/[^/]+\/status$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-chat\/group\/turns\/[^/]+\/cancel$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
+  if (pathname === '/api/agent-chat/subagent-proposals' || /^\/api\/agent-chat\/subagent-proposals\/[^/]+$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-chat\/subagent-proposals\/[^/]+\/decision$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
   }
   return TENANT_SCOPED_API_PATHS.some((pattern) => pattern.test(pathname));
 }

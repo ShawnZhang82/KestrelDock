@@ -223,7 +223,11 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
   if (method === 'POST' && pathname === '/api/agents') {
     const body = await readJsonBody(req);
     try {
-      const agent = dispatcher.registerAgent(body);
+      const normalized = { ...body };
+      if ('permission_profile' in normalized && (normalized['permission_profile'] === null || normalized['permission_profile'] === '')) {
+        delete normalized['permission_profile'];
+      }
+      const agent = dispatcher.registerAgent(normalized);
       sendJson(res, 201, { agent });
     } catch (err) {
       sendJson(res, 400, {

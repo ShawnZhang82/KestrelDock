@@ -72,8 +72,8 @@ export function isSafeMarkdownUrl(rawUrl: string, kind: 'link' | 'image'): boole
 
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(decoded);
   if (!schemeMatch) {
-    // No URI scheme → treat as relative path (already excluded protocol-relative/backslash).
-    return !decoded.startsWith('#') ? true : true;
+    // No URI scheme → treat as relative path or fragment (already excluded protocol-relative/backslash).
+    return true;
   }
   const scheme = schemeMatch[1]!.toLowerCase();
   if (kind === 'image') return scheme === 'http' || scheme === 'https';

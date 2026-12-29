@@ -276,7 +276,11 @@ export class SubagentProposalRepository {
   }
 
   public deleteByThread(threadId: string, tenantId?: string): number {
-    this.db.prepare('DELETE FROM session_approval_grants WHERE thread_id = ?').run(threadId);
+    if (tenantId !== undefined) {
+      this.db.prepare('DELETE FROM session_approval_grants WHERE thread_id = ? AND tenant_id = ?').run(threadId, tenantId);
+    } else {
+      this.db.prepare('DELETE FROM session_approval_grants WHERE thread_id = ?').run(threadId);
+    }
     const res = tenantId !== undefined
       ? this.db.prepare('DELETE FROM subagent_proposals WHERE thread_id = ? AND tenant_id = ?').run(threadId, tenantId)
       : this.db.prepare('DELETE FROM subagent_proposals WHERE thread_id = ?').run(threadId);
@@ -313,8 +317,11 @@ export class SubagentProposalRepository {
     return rows.map((r) => ({ kind: String(r['grant_kind']), category: String(r['category']), createdAt: String(r['created_at']), expiresAt: String(r['expires_at']) }));
   }
 
-  public clearSessionGrants(threadId: string): number {
-    const res = this.db.prepare('DELETE FROM session_approval_grants WHERE thread_id = ?').run(threadId);
+  public clearSessionGrants(threadId: string, tenantId?: string | null): number {
+    const res =
+      tenantId !== undefined
+        ? this.db.prepare('DELETE FROM session_approval_grants WHERE thread_id = ? AND tenant_id = ?').run(threadId, tenantId ?? '')
+        : this.db.prepare('DELETE FROM session_approval_grants WHERE thread_id = ?').run(threadId);
     return Number(res.changes ?? 0);
   }
 }

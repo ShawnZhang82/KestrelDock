@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { readReleasePointer, writeReleasePointerAtomic } from './release-pointer.js';
+import { prunePreviousHubPackageDirs } from './release-updater.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -255,6 +256,10 @@ export async function runHubSelfUpdateVerification(
       const health = await checkHubHealthChecks(spec.health_checks, spec.target_version, spec.expected_commit, fetchImpl);
       if (health.ok) {
         terminalWritten = true;
+        if (spec.rollback.kind === 'directory') {
+          const targetDir = path.resolve(spec.rollback.target_dir);
+          await prunePreviousHubPackageDirs(path.dirname(targetDir), path.basename(targetDir), 2).catch(() => {});
+        }
         const message = `Hub services restarted and verified healthy (version ${spec.target_version}${spec.expected_commit ? `, commit ${spec.expected_commit.slice(0, 12)}` : ''}).`;
         await mutateJob((job) => {
           job.state = spec.base_had_failure ? 'failed' : 'succeeded';

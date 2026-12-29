@@ -1,6 +1,12 @@
 import path from 'node:path';
 import { loadOpsAutonomyConfig, saveOpsAutonomyConfig } from '../../core/ops-autonomy-config.js';
-import { loadOpsHubConfig, resolveOpsHubToken, saveOpsHubConnection, type OpsHubConfig } from '../../core/ops-hub-config.js';
+import {
+  assertSafeOpsHubUrl,
+  loadOpsHubConfig,
+  resolveOpsHubToken,
+  saveOpsHubConnection,
+  type OpsHubConfig,
+} from '../../core/ops-hub-config.js';
 import { OpsHubClient } from '../../core/ops-hub-client.js';
 import { OPS_ACTION_KINDS } from '../../core/ops-types.js';
 import { redactSensitiveText } from '../../core/secret-hygiene.js';
@@ -198,15 +204,36 @@ export async function handleOpsAutonomyRoutes(ctx: WebRouteContext): Promise<boo
       });
       return true;
     }
+    let draftParsed: URL;
     try {
-      new URL(draftUrl);
-    } catch {
-      sendJson(res, 400, { error: { code: 'invalid_hub_url', message: `hub_url is not a valid URL: ${draftUrl.slice(0, 120)}` } });
+      draftParsed = assertSafeOpsHubUrl(draftUrl);
+    } catch (err) {
+      sendJson(res, 400, {
+        error: {
+          code: 'invalid_hub_url',
+          message: safeErrorMessage(err, 200) || `hub_url is not a safe URL: ${draftUrl.slice(0, 120)}`,
+        },
+      });
       return true;
     }
     const bodyToken = typeof body['token'] === 'string' && body['token'].trim() ? body['token'].trim() : undefined;
     let token = bodyToken;
     if (!token && savedCfg) {
+      let savedOrigin: string | null = null;
+      try {
+        savedOrigin = new URL(savedCfg.hub_url).origin;
+      } catch {
+        savedOrigin = null;
+      }
+      if (!savedOrigin || draftParsed.origin !== savedOrigin) {
+        sendJson(res, 400, {
+          error: {
+            code: 'hub_token_required',
+            message: 'Testing a different Hub origin requires explicitly providing a token for that Hub',
+          },
+        });
+        return true;
+      }
       try {
         token = resolveOpsHubToken(savedCfg);
       } catch {

@@ -18,6 +18,19 @@ const UserSkillInputSchema = z.object({
   tags: z.array(z.string().min(1)).default([]),
 }).strict();
 
+function assertNotSymlinkIfPresent(p: string): fs.Stats | null {
+  try {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Skill path '${p}' must not be a symbolic link`);
+    }
+    return st;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 function resolveSafeUserSkillDir(userSkillsDir: string, domain: string, name: string, create: boolean): string {
   if (!DOMAIN_RE.test(domain) || !NAME_RE.test(name)) {
     throw new Error(`Invalid skill identifier '${domain}/${name}'`);
@@ -25,10 +38,8 @@ function resolveSafeUserSkillDir(userSkillsDir: string, domain: string, name: st
   const rootAbs = path.resolve(userSkillsDir);
   const domainAbs = path.join(rootAbs, domain);
   const skillDir = path.join(domainAbs, name);
-  for (const p of [domainAbs, skillDir]) {
-    if (fs.existsSync(p) && fs.lstatSync(p).isSymbolicLink()) {
-      throw new Error(`Skill path '${p}' must not be a symbolic link`);
-    }
+  for (const p of [rootAbs, domainAbs, skillDir]) {
+    assertNotSymlinkIfPresent(p);
   }
   if (create) fs.mkdirSync(skillDir, { recursive: true });
   return skillDir;
@@ -61,6 +72,7 @@ export function upsertUserSkill(args: {
   });
   const skillDir = resolveSafeUserSkillDir(args.userSkillsDir, args.domain, args.name, true);
   const target = path.join(skillDir, 'SKILL.md');
+  assertNotSymlinkIfPresent(target);
   const tmp = path.join(skillDir, `.SKILL.md.tmp-${randomUUID()}`);
   try {
     fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
@@ -84,7 +96,8 @@ export function deleteUserSkill(args: {
 }): { deleted: boolean; id: string; reverted_to_builtin: boolean } {
   const canonicalId = `${args.domain}/${args.name}`;
   const skillDir = resolveSafeUserSkillDir(args.userSkillsDir, args.domain, args.name, false);
-  if (!fs.existsSync(path.join(skillDir, 'SKILL.md'))) {
+  const skillFileStat = assertNotSymlinkIfPresent(path.join(skillDir, 'SKILL.md'));
+  if (!skillFileStat) {
     return { deleted: false, id: canonicalId, reverted_to_builtin: false };
   }
   fs.rmSync(skillDir, { recursive: true, force: true });

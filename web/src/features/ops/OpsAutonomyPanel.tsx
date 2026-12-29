@@ -185,11 +185,14 @@ export function OpsAutonomyPanel({ lang }: { lang: Lang }) {
 
   async function toggleSchedule(s: ScheduleSummary) {
     setSchedBusy(s.scheduleId);
+    setError(null);
     try {
       const res = await api.updateSchedule(s.scheduleId, { enabled: !s.enabled });
       setSchedules((prev) => prev.map((x) => (x.scheduleId === s.scheduleId ? (res.schedule ?? { ...x, enabled: !s.enabled }) : x)));
-    } catch {
-      // Keep the row unchanged on failure; the switch flips back on next refresh.
+    } catch (err) {
+      setError(
+        `${zh ? '切换定时任务状态失败' : 'Failed to toggle schedule'}（${s.name}）：${err instanceof Error ? err.message : String(err)}`,
+      );
     } finally {
       setSchedBusy(null);
     }

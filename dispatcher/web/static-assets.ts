@@ -62,6 +62,25 @@ export function resolveWebDistDir(explicitDir?: string): string | null {
   return null;
 }
 
+const HASHED_ASSET_CACHE = new Map<string, { mtimeMs: number; size: number; content: Buffer }>();
+const MAX_HASHED_ASSET_CACHE_ENTRIES = 64;
+
+function readStaticFileBuffer(realFinalPath: string, isHashedAsset: boolean): Buffer {
+  if (!isHashedAsset) return fs.readFileSync(realFinalPath);
+  const stat = fs.statSync(realFinalPath);
+  const cached = HASHED_ASSET_CACHE.get(realFinalPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.content;
+  }
+  const content = fs.readFileSync(realFinalPath);
+  if (HASHED_ASSET_CACHE.size >= MAX_HASHED_ASSET_CACHE_ENTRIES) {
+    const oldest = HASHED_ASSET_CACHE.keys().next().value;
+    if (oldest !== undefined) HASHED_ASSET_CACHE.delete(oldest);
+  }
+  HASHED_ASSET_CACHE.set(realFinalPath, { mtimeMs: stat.mtimeMs, size: stat.size, content });
+  return content;
+}
+
 /**
  * Safely serves static files from `dist/web/` under strict canonical path confinement
  * (rejecting traversal, null bytes, and symlinks escaping `webDistDir`).
@@ -72,6 +91,7 @@ export function serveDashboardV3Static(
   pathname: string,
   mountPrefix: string,
   explicitDistDir?: string,
+  headOnly = false,
 ): boolean {
   if (pathname === mountPrefix && mountPrefix !== '/') {
     res.writeHead(302, { Location: `${mountPrefix}/`, 'Cache-Control': 'no-store' });
@@ -163,15 +183,16 @@ export function serveDashboardV3Static(
   const ext = path.extname(realFinalPath).toLowerCase();
   const contentType = CONTENT_TYPES[ext] ?? 'application/octet-stream';
   const isHashedAsset = realFinalPath.startsWith(path.join(webDistDir, 'assets') + path.sep);
-  const content = fs.readFileSync(realFinalPath);
+  const content = readStaticFileBuffer(realFinalPath, isHashedAsset);
 
   res.writeHead(200, {
     'Content-Type': contentType,
+    'Content-Length': content.byteLength,
     'Content-Security-Policy': DASHBOARD_V3_CSP,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': isHashedAsset ? 'public, max-age=31536000, immutable' : 'no-store',
   });
-  res.end(content);
+  res.end(headOnly ? undefined : content);
   return true;
 }

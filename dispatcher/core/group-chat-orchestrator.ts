@@ -38,6 +38,8 @@ export interface GroupRunMemberParams {
   workspace?: string;
   tenantId?: string | null;
   chatThreadId?: string | null;
+  onTaskDispatched?: (runId: string) => void;
+  isCancelled?: () => boolean;
 }
 
 export interface GroupRunMemberResult {
@@ -49,6 +51,7 @@ export interface GroupRunMemberResult {
 export interface GroupOrchestratorDeps {
   stateStore: StateStore;
   runMember: (params: GroupRunMemberParams) => Promise<GroupRunMemberResult>;
+  cancelTask?: (runId: string) => Promise<unknown> | unknown;
 }
 
 export function extractJsonObjectFromText(text: string): Record<string, unknown> | null {
@@ -204,21 +207,28 @@ export interface RunGroupTurnOptions {
 export class GroupChatOrchestrator {
   private readonly deps: GroupOrchestratorDeps;
   private readonly cancelledTurnIds = new Set<string>();
+  private readonly activeTasksByTurn = new Map<string, Set<string>>();
 
   constructor(deps: GroupOrchestratorDeps) {
     this.deps = deps;
   }
 
   public cancelTurn(turnId: string): boolean {
-    this.cancelledTurnIds.add(turnId);
     const cur = this.deps.stateStore.getGroupTurn(turnId);
     if (!cur) return false;
     if (cur.status !== 'running') return false;
+    this.cancelledTurnIds.add(turnId);
     this.deps.stateStore.updateGroupTurn(turnId, {
       status: 'cancelled',
       stage: 'cancelled',
       finishedAt: new Date().toISOString(),
     });
+    const activeTasks = this.activeTasksByTurn.get(turnId);
+    if (activeTasks && this.deps.cancelTask) {
+      for (const taskRunId of activeTasks) {
+        void Promise.resolve(this.deps.cancelTask(taskRunId)).catch(() => {});
+      }
+    }
     return true;
   }
 
@@ -238,6 +248,7 @@ export class GroupChatOrchestrator {
     stage: string,
     content: string,
     extra: Record<string, unknown> = {},
+    tenantId?: string | null,
   ): void {
     this.deps.stateStore.appendChatMessage({
       threadId,
@@ -253,6 +264,7 @@ export class GroupChatOrchestrator {
         stage,
         ...extra,
       },
+      tenantId: tenantId ?? null,
     });
   }
 
@@ -267,9 +279,12 @@ export class GroupChatOrchestrator {
       .join('\n\n');
   }
 
-  private contextSummary(threadId: string, currentTurnId: string): string {
+  private contextSummary(threadId: string, currentTurnId: string, tenantId?: string | null): string {
     const rows = this.deps.stateStore
-      .listChatMessages(threadId, { limit: 30 })
+      .listChatMessages(threadId, {
+        limit: 30,
+        ...(tenantId !== undefined && tenantId !== null ? { tenantId } : {}),
+      })
       .filter((m) => (m.metadata?.['groupTurnId'] ?? null) !== currentTurnId)
       .filter((m) => m.senderRole !== 'system');
     return rows
@@ -284,6 +299,17 @@ export class GroupChatOrchestrator {
     const initialTurn = store.getGroupTurn(turnId);
     if (!initialTurn) return;
     const threadId = initialTurn.threadId;
+    const effectiveTenantId = options.tenantId ?? initialTurn.tenantId ?? null;
+    const turnActiveTasks = new Set<string>();
+    this.activeTasksByTurn.set(turnId, turnActiveTasks);
+    const bubble = (
+      speakerKind: 'member' | 'coordinator' | 'system',
+      label: string,
+      memberKey: string | null,
+      stage: string,
+      content: string,
+      extra: Record<string, unknown> = {},
+    ) => this.writeBubble(threadId, options.targetId, turnId, speakerKind, label, memberKey, stage, content, extra, effectiveTenantId);
     try {
       const turn = store.getGroupTurn(turnId);
       if (!turn || turn.status !== 'running') return;
@@ -292,17 +318,38 @@ export class GroupChatOrchestrator {
       const coordinator = members.find((m) => m.isCoordinator) ?? members[0];
       if (!coordinator) throw new Error('Group chat has no members configured');
       const memberByKey = new Map(members.map((m) => [m.memberKey, m]));
-      const ctxSummary = this.contextSummary(turn.threadId, turnId);
+      const ctxSummary = this.contextSummary(turn.threadId, turnId, effectiveTenantId);
       const maxRework = Math.min(2, Math.max(0, options.maxReworkRounds ?? 1));
       const commonRunOpts = {
         targetNode: options.targetNode ?? null,
         workspace: options.workspace,
-        tenantId: options.tenantId ?? null,
+        tenantId: effectiveTenantId,
         chatThreadId: turn.threadId,
       };
 
-      const run = (member: GroupChatMemberRecord, prompt: string, purpose: GroupRunPurpose) =>
-        this.deps.runMember({ member, prompt, purpose, traceId, ...commonRunOpts });
+      const run = async (member: GroupChatMemberRecord, prompt: string, purpose: GroupRunPurpose) => {
+        let trackedTaskId: string | null = null;
+        try {
+          const res = await this.deps.runMember({
+            member,
+            prompt,
+            purpose,
+            traceId,
+            ...commonRunOpts,
+            isCancelled: () => this.isCancelled(turnId),
+            onTaskDispatched: (taskRunId) => {
+              trackedTaskId = taskRunId;
+              turnActiveTasks.add(taskRunId);
+              if (this.isCancelled(turnId) && this.deps.cancelTask) {
+                void Promise.resolve(this.deps.cancelTask(taskRunId)).catch(() => {});
+              }
+            },
+          });
+          return res;
+        } finally {
+          if (trackedTaskId) turnActiveTasks.delete(trackedTaskId);
+        }
+      };
 
       const finishTurn = (status: 'succeeded' | 'failed' | 'cancelled', error?: string) => {
         if (status === 'cancelled' || this.isCancelled(turnId)) return;
@@ -326,7 +373,7 @@ export class GroupChatOrchestrator {
             wave.map(async (m) => {
               const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n你在群聊中被用户点名，请针对用户的点名要求作答。'), 'execute');
               if (this.isCancelled(turnId)) return;
-              this.writeBubble(turn.threadId, options.targetId, turnId, 'member', m.label, m.memberKey, 'reply', res.summary, {
+              bubble('member', m.label, m.memberKey, 'reply', res.summary, {
                 taskRunId: res.taskRunId,
                 status: res.status,
               });
@@ -342,7 +389,7 @@ export class GroupChatOrchestrator {
         if (this.isCancelled(turnId)) return;
         const res = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary), 'direct');
         if (this.isCancelled(turnId)) return;
-        this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'reply', res.summary, {
+        bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', res.summary, {
           taskRunId: res.taskRunId,
           status: res.status,
           isCoordinatorAnswer: true,
@@ -360,7 +407,7 @@ export class GroupChatOrchestrator {
             wave.map(async (m) => {
               const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n请围绕话题发表你职责视角的观点与建议，供全群讨论。'), 'execute');
               if (this.isCancelled(turnId)) return;
-              this.writeBubble(turn.threadId, options.targetId, turnId, 'member', m.label, m.memberKey, 'reply', res.summary, {
+              bubble('member', m.label, m.memberKey, 'reply', res.summary, {
                 taskRunId: res.taskRunId,
                 status: res.status,
               });
@@ -368,12 +415,17 @@ export class GroupChatOrchestrator {
           );
         }
         if (this.isCancelled(turnId)) return;
-        const recentMembers = store.listChatMessages(turn.threadId, { limit: 30 }).filter((m) => m.metadata?.['groupTurnId'] === turnId && m.metadata?.['stage'] === 'reply');
+        const recentMembers = store
+          .listChatMessages(turn.threadId, {
+            limit: 30,
+            ...(effectiveTenantId !== null ? { tenantId: effectiveTenantId } : {}),
+          })
+          .filter((m) => m.metadata?.['groupTurnId'] === turnId && m.metadata?.['stage'] === 'reply');
         const contrib = recentMembers.map((m) => `### ${m.senderLabel}\n${m.content.slice(0, 2000)}`).join('\n\n');
         store.updateGroupTurn(turnId, { stage: 'summarizing' });
         const sumRes = await run(coordinator, `你是群聊协调者「${coordinator.label}」。请把以下群成员的讨论整合成一份清晰、不冗余的总结结论，指出共识与分歧。\n\n## 原始话题\n${turn.prompt}\n\n## 成员发言\n${contrib}\n\n只输出总结正文。`, 'summary');
         if (this.isCancelled(turnId)) return;
-        this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
+        bubble('coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
           taskRunId: sumRes.taskRunId,
           status: sumRes.status,
         });
@@ -414,13 +466,13 @@ export class GroupChatOrchestrator {
           const directRes = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary), 'direct');
           answer = directRes.summary;
           if (this.isCancelled(turnId)) return;
-          this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'reply', answer, {
+          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', answer, {
             taskRunId: directRes.taskRunId,
             status: directRes.status,
             isCoordinatorAnswer: true,
           });
         } else {
-          this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'reply', answer, {
+          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', answer, {
             isCoordinatorAnswer: true,
           });
         }
@@ -433,10 +485,7 @@ export class GroupChatOrchestrator {
         const m = memberByKey.get(a.memberKey)!;
         return `${i + 1}. **${m.label}**：${a.subTask}${a.expectedDeliverable ? `（交付要求：${a.expectedDeliverable}）` : ''}`;
       });
-      this.writeBubble(
-        turn.threadId,
-        options.targetId,
-        turnId,
+      bubble(
         'coordinator',
         coordinator.label,
         coordinator.memberKey,
@@ -464,7 +513,7 @@ export class GroupChatOrchestrator {
             const res = await run(m, this.memberPrompt(m, `${a.subTask}${a.expectedDeliverable ? `\n\n交付标准：${a.expectedDeliverable}` : ''}`, ctxSummary, depContext), 'execute');
             byKeyOut.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status });
             if (this.isCancelled(turnId)) return;
-            this.writeBubble(turn.threadId, options.targetId, turnId, 'member', m.label, m.memberKey, 'reply', res.summary, {
+            bubble('member', m.label, m.memberKey, 'reply', res.summary, {
               taskRunId: res.taskRunId,
               status: res.status,
             });
@@ -473,45 +522,45 @@ export class GroupChatOrchestrator {
       }
       if (this.isCancelled(turnId)) return;
 
+      const buildReviewPrompt = (targets: PlanAssignment[]) => {
+        const reviewInput = targets.map((a) => {
+          const m = memberByKey.get(a.memberKey)!;
+          const out = byKeyOut.get(a.memberKey);
+          return `### memberKey="${a.memberKey}" (${m.label})\n任务：${a.subTask}\n交付标准：${a.expectedDeliverable || '完成该任务'}\n产出摘要：\n${(out?.summary ?? '').slice(0, 2500)}\n状态：${out?.status ?? 'unknown'}`;
+        }).join('\n\n');
+        return [
+          `你是群聊团队的调度验收负责人「${coordinator.label}」。请逐项检查以下成员产出是否达到交付标准与用户需求。`,
+          '严格只输出 JSON：{"verdicts":[{"memberKey":"...","approved":true/false,"issues":"未达标的问题（通过则空字符串）","reworkHint":"返工改进要求（通过则空字符串）"}]}',
+          `## 用户原始需求\n${turn.prompt}`,
+          reviewInput,
+        ].join('\n\n');
+      };
+
       store.updateGroupTurn(turnId, { stage: 'reviewing' });
-      const reviewInput = parsed.assignments.map((a) => {
-        const m = memberByKey.get(a.memberKey)!;
-        const out = byKeyOut.get(a.memberKey);
-        return `### memberKey="${a.memberKey}" (${m.label})\n任务：${a.subTask}\n交付标准：${a.expectedDeliverable || '完成该任务'}\n产出摘要：\n${(out?.summary ?? '').slice(0, 2500)}\n状态：${out?.status ?? 'unknown'}`;
-      }).join('\n\n');
-      const reviewPrompt = [
-        `你是群聊团队的调度验收负责人「${coordinator.label}」。请逐项检查以下成员产出是否达到交付标准与用户需求。`,
-        '严格只输出 JSON：{"verdicts":[{"memberKey":"...","approved":true/false,"issues":"未达标的问题（通过则空字符串）","reworkHint":"返工改进要求（通过则空字符串）"}]}',
-        `## 用户原始需求\n${turn.prompt}`,
-        reviewInput,
-      ].join('\n\n');
-      const reviewRes = await run(coordinator, reviewPrompt, 'review');
+      const reviewRes = await run(coordinator, buildReviewPrompt(parsed.assignments), 'review');
       if (this.isCancelled(turnId)) return;
       const verdicts = parseReviewVerdicts(extractJsonObjectFromText(reviewRes.summary), parsed.assignments.map((a) => a.memberKey));
-      const failedVerdicts = verdicts.filter((v) => !v.approved);
+      let pendingRework = verdicts.filter((v) => !v.approved);
       const labelOf = (k: string) => memberByKey.get(k)?.label ?? k;
 
-      this.writeBubble(
-        turn.threadId,
-        options.targetId,
-        turnId,
+      bubble(
         'coordinator',
         coordinator.label,
         coordinator.memberKey,
         'review',
-        failedVerdicts.length === 0
+        pendingRework.length === 0
           ? `调度验收完成：全部 ${verdicts.length} 项成员交付均已通过检查。`
-          : `调度验收结果：${verdicts.length - failedVerdicts.length} 项通过，${failedVerdicts.length} 项需返工。\n${failedVerdicts.map((v) => `- **${labelOf(v.memberKey)}**：${v.issues || '未达交付标准'}${v.reworkHint ? `（改进要求：${v.reworkHint}）` : ''}`).join('\n')}`,
+          : `调度验收结果：${verdicts.length - pendingRework.length} 项通过，${pendingRework.length} 项需返工。\n${pendingRework.map((v) => `- **${labelOf(v.memberKey)}**：${v.issues || '未达交付标准'}${v.reworkHint ? `（改进要求：${v.reworkHint}）` : ''}`).join('\n')}`,
         { verdicts },
       );
 
       let round = 0;
-      while (failedVerdicts.length > 0 && round < maxRework) {
+      while (pendingRework.length > 0 && round < maxRework) {
         if (this.isCancelled(turnId)) return;
         round += 1;
         store.updateGroupTurn(turnId, { stage: 'rework' });
         await Promise.all(
-          failedVerdicts.map(async (v) => {
+          pendingRework.map(async (v) => {
             const m = memberByKey.get(v.memberKey)!;
             const a = assignByKey.get(v.memberKey)!;
             const prev = byKeyOut.get(v.memberKey)?.summary ?? '';
@@ -524,14 +573,23 @@ export class GroupChatOrchestrator {
             const res = await run(m, reworkPrompt, 'rework');
             byKeyOut.set(v.memberKey, { summary: res.summary, taskRunId: res.taskRunId, status: res.status });
             if (this.isCancelled(turnId)) return;
-            this.writeBubble(turn.threadId, options.targetId, turnId, 'member', m.label, m.memberKey, 'rework', res.summary, {
+            bubble('member', m.label, m.memberKey, 'rework', res.summary, {
               taskRunId: res.taskRunId,
               status: res.status,
               reworkRound: round,
             });
           }),
         );
-        break;
+        if (this.isCancelled(turnId)) return;
+        if (round >= maxRework) break;
+        store.updateGroupTurn(turnId, { stage: 'reviewing' });
+        const reTargets = pendingRework
+          .map((v) => assignByKey.get(v.memberKey))
+          .filter((a): a is PlanAssignment => Boolean(a));
+        const reReviewRes = await run(coordinator, buildReviewPrompt(reTargets), 'review');
+        if (this.isCancelled(turnId)) return;
+        const reVerdicts = parseReviewVerdicts(extractJsonObjectFromText(reReviewRes.summary), reTargets.map((a) => a.memberKey));
+        pendingRework = reVerdicts.filter((v) => !v.approved);
       }
       if (this.isCancelled(turnId)) return;
 
@@ -546,7 +604,7 @@ export class GroupChatOrchestrator {
         'summary',
       );
       if (this.isCancelled(turnId)) return;
-      this.writeBubble(turn.threadId, options.targetId, turnId, 'coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
+      bubble('coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
         taskRunId: sumRes.taskRunId,
         status: sumRes.status,
       });
@@ -554,9 +612,12 @@ export class GroupChatOrchestrator {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!this.isCancelled(turnId)) {
-        this.writeBubble(threadId, options.targetId, turnId, 'system', '系统提示', null, 'error', `本轮群聊执行失败：${msg.slice(0, 300)}`);
+        bubble('system', '系统提示', null, 'error', `本轮群聊执行失败：${msg.slice(0, 300)}`);
         store.updateGroupTurn(turnId, { status: 'failed', stage: 'failed', error: msg.slice(0, 500), finishedAt: new Date().toISOString() });
       }
+    } finally {
+      this.activeTasksByTurn.delete(turnId);
+      this.cancelledTurnIds.delete(turnId);
     }
   }
 

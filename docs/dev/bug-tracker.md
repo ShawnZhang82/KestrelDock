@@ -2,8 +2,8 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **当前跟踪基线**：`main`（已推送 GitHub 并发布 `v0.14.0` 标签提交 `4d13685`；Hub 与 4 台在线托管 VPS 已统一升级至 `v0.14.0`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-082 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **当前跟踪基线**：`main`（`v0.14.2` / `a4fd314` + 全量 Review 修复 `BUG-083`–`BUG-090`）
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-090 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -93,6 +93,14 @@
 | **BUG-080** | P1 | Dashboard 升级假运行与节点/Hub 升级策略不一致 | SSE 每 1.5s 触发 `App` 重渲染生成新 `onRefresh` 引用，`FleetWorkbench` 轮询 `useEffect` 依赖 `onRefresh` 导致 3s `setInterval` 被不断清除而饿死（实测 8s 内 0 请求），页面永久停在 `running/backing_up_hub` 而吞掉错误；后端任务仅存内存且 Hub 重启后清空为 `idle`、无取消/超时/历史接口；Hub 自升级重启即写 `succeeded` 无重启后健康核验与自动回滚，git 构建失败无回滚，非 Hub 节点误把本机 git 仓库当 Hub | **Fixed** | `web/src/features/fleet/FleetWorkbench.tsx`, `web/src/features/fleet/ops/UpgradeSyncSection.tsx`, `web/src/features/fleet/upgrade-job-model.ts`, `web/src/lib/api.ts`, `dispatcher/core/release-updater.ts`, `dispatcher/core/hub-self-update-verifier.ts`, `scripts/deploy/verify-hub-self-update.mjs`, `dispatcher/core/dispatcher.ts`, `dispatcher/web/routes/system-fleet.ts` |
 | **BUG-081** | P1 | 非 Hub 升级向导语义冲突与 Hub 8790 缺升级接口 | 非 Hub 节点提示“去 Hub Dashboard 升级”，但范围下拉仍有 `Hub 与全部托管节点` 且未说明后端只是本地跳过；`升级完成后重启 Hub 服务` 复选框在 `scope=nodes` 下无效却仍默认可勾选；Hub `8790`（`kdk serve`）未挂载升级 REST 接口，而 Hub Web（`8787`）仅监听 loopback，非 Hub Dashboard 无法直接委托 Hub 升级 | **Fixed** | `dispatcher/core/release-upgrade-http.ts`, `dispatcher/core/remote-server.ts`, `dispatcher/web/routes/system-fleet.ts`, `web/src/features/fleet/FleetWorkbench.tsx`, `web/src/features/fleet/ops/UpgradeSyncSection.tsx`, `web/src/features/fleet/upgrade-job-model.ts` |
 | **BUG-082** | P1 | ACP 输出混入思考过程与非消息块 | `cli-worker.ts` 真实任务执行与 `worker-registry.ts` L3 冒烟在处理 ACP `session/update` 时未检查 `update.sessionUpdate` 类型，把 `agent_thought_chunk`（模型思考过程）、`user_message_chunk` 等文本拼接进最终答案，导致 Kimi Code ACP 输出出现“思考文字 + OK”混杂内容 | **Fixed** | `dispatcher/core/acp-utils.ts`, `dispatcher/adapters/cli-worker.ts`, `dispatcher/core/worker-registry.ts` |
+| **BUG-083** | P0 | 安全 / SSRF 与凭据外泄 | `POST /api/ops/hub-connection/test` 缺 `assertSafeNodeUrl` 校验且在 `token` 留空时将已保存的生产 Hub Bearer Token 发往任意草稿 `hub_url`；`hubUrlAllowsPrivateHttp` 用 `fc`/`fd` 前缀误将公网域名判为 IPv6 ULA 放行明文 HTTP | **Fixed** | `dispatcher/core/ops-hub-config.ts`, `dispatcher/web/routes/ops-autonomy.ts` |
+| **BUG-084** | P0 | 安全 / P46 权限红线 | `shouldAutoExecuteUnderPolicy('auto_all')` 直接返回 `true` 绕过 `admin`/`deploy` 高危红线；`delegation-runtime.ts` 与 `subagent-proposal-service.ts` 未对子 Agent 套用 `applyPermissionProfileEnvelope` 导致提权子 Agent 被误判为只读分析 | **Fixed** | `dispatcher/core/subagent-instance.ts`, `dispatcher/core/dispatcher/delegation-runtime.ts`, `dispatcher/core/subagent-proposal-service.ts`, `dispatcher/core/dispatcher.ts` |
+| **BUG-085** | P0 | 多租户隔离与路由权限 | 群聊回复气泡漏传 `tenantId`、`getGroupTurn`/`cancelGroupTurn`/`getGroupConfig`/`saveGroupConfig` 与 `clearSessionApprovalGrants`/`deleteByThread` 缺少租户校验；`isTenantScopedApiPath` 遗漏全部 P42/P46/群聊/会话操作新接口致远端多租户 403 | **Fixed** | `dispatcher/core/store/schema.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/store/subagent-proposal-repository.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/group-chat-orchestrator.ts`, `dispatcher/core/agent-team-service.ts`, `dispatcher/web/routes/teams.ts`, `dispatcher/web/auth.ts` |
+| **BUG-086** | P1 | 群聊生命周期与正确性 | 群聊取消不终止在途子任务且 `cancelledTurnIds` 无限增长；删除/取消会话未调用 `cancelGroupTurnByThread` 且未清理 `agent_chat_group_members`/`agent_chat_group_turns`；返工循环末尾硬编码 `break` 导致 `maxReworkRounds=2` 无法复审返工 | **Fixed** | `dispatcher/core/group-chat-orchestrator.ts`, `dispatcher/core/agent-team-service.ts`, `dispatcher/core/chat-session-sync.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/dispatcher.ts` |
+| **BUG-087** | P1 | 运维卫生 / 磁盘与内存 | Hub 归档自升级与回滚遗留的 `*.prev-*` / `*.failed-*` 完整包副本无自动保留裁剪，低盘 VPS 易满盘；`stageVerifiedPackageDir` 整包 `readFile` 读入堆内存算 SHA-256 | **Fixed** | `dispatcher/core/release-updater.ts`, `dispatcher/core/hub-self-update-verifier.ts` |
+| **BUG-088** | P2 | Web 静态服务一致性 | `/v3/*` 静态路由漏传 `dashboardDistDir` 且 `/v3*`/`/favicon.svg` 不支持 `HEAD`；哈希构建产物每次同步 `readFileSync` 阻塞事件循环 | **Fixed** | `dispatcher/web/server.ts`, `dispatcher/web/static-assets.ts` |
+| **BUG-089** | P2 | 安全边界 / API 一致性 | `user-skill-store.ts` 未对根目录及 `SKILL.md` 做 `lstatSync` 符号链接防护；`POST /api/agents` 不接受 `permission_profile: null`（与 `PUT` 语义不一致） | **Fixed** | `dispatcher/core/user-skill-store.ts`, `dispatcher/web/routes/agents.ts` |
+| **BUG-090** | P2 | 前端性能与 UX | Dashboard v3 全部 6 个工作台打进单一 `745.57 kB` JS bundle 触发 Vite 分包告警；`OpsAutonomyPanel.toggleSchedule` 失败静默吞错；`markdown-ast.ts` 冗余死分支 | **Fixed** | `web/src/App.tsx`, `web/src/features/ops/OpsAutonomyPanel.tsx`, `web/src/lib/markdown-ast.ts` |
 
 ---
 
@@ -666,10 +674,53 @@
 
 ---
 
+### BUG-083：`POST /api/ops/hub-connection/test` 跨源凭据外泄 + SSRF 与 `fc*`/`fd*` 公网域名误判（P0 · Fixed）
+- **根因**：① `POST /api/ops/hub-connection/test` 仅调用 `new URL(draftUrl)` 未经 `assertSafeNodeUrl` 校验，且在请求体省略 `token` 时无条件回退读取本地 `savedCfg` 生产 Hub Bearer Token 并向任意草稿 URL 发送认证头；② `hubUrlAllowsPrivateHttp()` 使用 `host.startsWith('fd') || host.startsWith('fc')` 判断 IPv6 ULA，未校验 `net.isIP(host) === 6`，导致 `fc*`/`fd*` 开头的公网域名被误判为私网而放宽明文 HTTP 限制。
+- **修复**：`ops-hub-config.ts` 新增并导出 `assertSafeOpsHubUrl()`（拒绝内嵌凭据、调用 `assertSafeNodeUrl`、IPv6 ULA 收紧为 `net.isIP(host) === 6 && /^f[cd][0-9a-f]{2}:/i.test(host)`）；`ops-autonomy.ts` 测试接口强制校验 `assertSafeOpsHubUrl(draftUrl)`，仅在 `draftParsed.origin === savedOrigin` 严格同源时允许复用已保存 Token，跨源测试缺省 Token 返回 `400 hub_token_required` 且零外发请求。
+- **验证**：`tests/unit/review-v014-p46-hardening.test.ts`（纳入 `SECURITY_TEST_FILES`）启动真实本地监听服务验证跨源测试 0 次命中且返回 400，元数据 SSRF、`fc*`/`fd*` 公网 HTTP 与内嵌凭据 URL 全部拒绝。
+
+### BUG-084：`auto_all` 绕过 `admin`/`deploy` 红线且子代理委派与免问分类忽略子 Agent `permission_profile`（P0 · Fixed）
+- **根因**：① `shouldAutoExecuteUnderPolicy()` 在第一行即 `if (args.policy === 'auto_all') return true;`，漏检 `admin`/`deploy` 高危权限层级；② `delegation-runtime.ts` 与 `subagent-proposal-service.ts` 直接将原始基础角色传入 `shouldAutoExecuteUnderPolicy()` 和 `resolveSubagentSessionGrantCategory()`，忽略了子 Agent 显式配置的 `permission_profile`（例如只读基础角色叠加 `trusted_auto` 时被误判为只读分析并免问放行）。
+- **修复**：`shouldAutoExecuteUnderPolicy()` 最前增加 `admin`/`deploy` 硬排除；`delegation-runtime.ts` 与 `subagent-proposal-service.ts` 统一先经 `applyPermissionProfileEnvelope(childRole, permissionProfile)` 计算有效角色后再做自动执行与会话免问分类，并在 `dispatcher.ts` 注入 `getAgentPermissionProfile`。
+- **验证**：`tests/unit/review-v014-p46-hardening.test.ts` 验证 `auto_all` 拒绝 `admin`/`deploy`，以及只读基线 + `trusted_auto` 子 Agent 在 `auto_review` 下必须弹提案且 `remember_session` 写入 `subagent_workspace_write` 而非 `subagent_local_analysis`。
+
+### BUG-085：群聊与会话免问授权缺失多租户隔离且远端多租户路由白名单遗漏新增接口（P0 · Fixed）
+- **根因**：`GroupChatOrchestrator.writeBubble()` 未传 `tenantId` 致群聊气泡全写 `tenant_id=NULL`；`agent_chat_group_turns` 缺 `tenant_id` 列；`getGroupTurn`/`cancelGroupTurn`/`getGroupConfig`/`saveGroupConfig`/`startGroupTurn` 与 `clearSessionApprovalGrants`/`deleteByThread` 缺少租户校验；`isTenantScopedApiPath()` 漏录全部 P42/P46/群聊/会话编辑与团队运行归档删除路由。
+- **修复**：给 `agent_chat_group_turns` 增补 `tenant_id` 列与平滑迁移；`GroupChatOrchestrator` 全量透传 `tenantId`；`AgentTeamService` 与 `teams.ts` 为所有群聊与免问授权读写/取消/清除接口补齐租户归属校验；`SubagentProposalRepository.clearSessionGrants`/`deleteByThread` 按 `tenant_id` 精确删除；在隔离闭环后将缺失的租户域路由补入 `isTenantScopedApiPath()`。
+- **验证**：`tests/unit/review-v014-p46-hardening.test.ts` 验证跨租户读/改/取消群聊与清免问授权均被拦截且气泡严格按租户隔离。
+
+### BUG-086：群聊取消未中断子任务、删除会话遗留群聊状态与返工循环硬编码 `break`（P1 · Fixed）
+- **根因**：`cancelGroupTurnByThread()` 无调用方；`deleteChatThread` 与 `ChatSessionSyncService` 未取消活跃群聊轮次、未清理 `agent_chat_group_members`/`agent_chat_group_turns`；`GroupChatOrchestrator.cancelTurn()` 未取消在途 `taskRunId` 且 `cancelledTurnIds` 只增不删；返工 `while` 循环末尾硬编码 `break;` 致 `maxReworkRounds=2` 无法复审返工。
+- **修复**：`GroupChatOrchestrator` 跟踪在途 `taskRunId` 并在取消时主动调用 `cancelTask`，在 `runTurn` `finally` 清理 `cancelledTurnIds`/`activeTasksByTurn`；`dispatchAndAwaitMember` 轮询期间响应取消立即中断并取消子任务；`ChatSessionSyncService.cancelThreadTasks`/`previewThreadDelete` 与 `deleteChatThread` 联动取消并清理群聊表；返工循环在 `round < maxRework` 时执行真实复审再决定是否进入下一轮返工。
+- **验证**：`tests/unit/review-v014-p46-hardening.test.ts` 验证 2 轮复审返工、取消中断在途子任务、`cancelThreadTasks` 联动取消群聊与删会话清理两张群聊表。
+
+### BUG-087：Hub 归档自升级旧副本无自动裁剪与整包校验内存峰值（P1 · Fixed）
+- **根因**：`installArchiveIntoPackageRoot` / `performHubSelfUpdateRollback` 遗留的 `*.prev-*`/`*.failed-*` 目录含完整 `node_modules` 且从不裁剪；`stageVerifiedPackageDir` 用 `fsp.readFile` 将整包读入内存算 SHA-256。
+- **修复**：新增流式 `hashFileStreaming` 替换整包 `readFile`；新增 `prunePreviousHubPackageDirs(parentDir, baseName, 2)` 并在 `hub-self-update-verifier.ts` 核验通过后自动保留最近 2 份 `.prev-*` 并清理更旧 `.prev-*` 与全部 `.failed-*` 副本（跳过符号链接）。
+- **验证**：`tests/unit/review-v014-p46-hardening.test.ts` 验证保留最新 2 份、删除旧副本与失败目录、不触碰无关同级包。
+
+### BUG-088：`/v3/*` 静态路由漏传 `dashboardDistDir`、缺 `HEAD` 与同步阻塞读盘（P2 · Fixed）
+- **根因**：`server.ts` `/v3/*` 分支漏传 `this.dashboardDistDir` 且未处理 `HEAD`；`static-assets.ts` 对哈希构建产物每次同步 `readFileSync`。
+- **修复**：`/v3`、`/v3/*`、`/favicon.svg` 补齐 `HEAD` 与 `this.dashboardDistDir` 透传；`static-assets.ts` 为哈希 `assets/*` 增加按 `mtimeMs+size` 校验的有界内存缓存（上限 64 条）并输出 `Content-Length`、`HEAD` 空体返回。
+- **验证**：`tests/unit/review-v014-p46-hardening.test.ts` 验证自定义 `explicitDistDir` 下 `/v3/index.html` 的 `HEAD` 响应与空体。
+
+### BUG-089：`user-skill-store.ts` 符号链接检查边界与 `POST /api/agents` `permission_profile: null` 兼容（P2 · Fixed）
+- **根因**：`user-skill-store.ts` 未检查根目录及目标 `SKILL.md` 非符号链接；`POST /api/agents` 未像 `PUT` 一样将 `permission_profile: null | ''` 归一为省略。
+- **修复**：`user-skill-store.ts` 新增 `assertNotSymlinkIfPresent` 覆盖根目录、域目录、技能目录与 `SKILL.md`；`agents.ts` `POST /api/agents` 对 `null`/`''` 做一致归一。
+- **验证**：`tests/unit/review-v014-p46-hardening.test.ts` 验证符号链接 `SKILL.md` 在写入与删除时均被拒绝且目标文件原样无损。
+
+### BUG-090：Dashboard v3 单包体积超限、`OpsAutonomyPanel` 静默吞错与死分支（P2 · Fixed）
+- **根因**：6 大工作台同步打入单一 `745.57 kB` JS bundle 触发 Vite `>500 kB` 告警；`OpsAutonomyPanel.toggleSchedule` 失败空 `catch {}` 无反馈；`markdown-ast.ts:76` 存在恒真三元死分支。
+- **修复**：`App.tsx` 使用 `preact/compat` `lazy` + `Suspense` 按需懒加载 5 个非首屏工作台，首屏主包由 **`745.57 kB`（gzip `203.24 kB`）降至 `232.91 kB`（gzip `74.09 kB`，-68.8%）** 且零 Vite 体积告警；`OpsAutonomyPanel.toggleSchedule` 失败改为写入错误提示；清理 `markdown-ast.ts` 死分支。
+- **验证**：`npm run build:web` 零分包告警、`tests/unit/review-v014-p46-hardening.test.ts` 锁定回归。
+
+---
+
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-29 | `main` 本地工作树（基线 `a4fd314`，`BUG-083`–`BUG-090` 全量 Review 修复，待提交） | `npm run typecheck`、`npm run build`、`npm run test:security`、`git diff --check` | `BUG-083`–`BUG-090` 共 8 项全部 **Fixed**。新增 `tests/unit/review-v014-p46-hardening.test.ts`（10 例，纳入 `SECURITY_TEST_FILES`），覆盖跨源 Hub Token 防外泄与 SSRF 拦截、`auto_all` 高危红线与子代理 `permission_profile` 包络、群聊与会话免问授权多租户隔离、群聊取消中断子任务/删会话清表/2 轮复审返工、Hub 历史包副本裁剪、`/v3` `HEAD` 与自定义目录、`user-skill-store` 符号链接防护及前端按需分包。`npm run typecheck` 退出码 0；`npm run build:web` 首屏入口包由 `745.57 kB` 降至 `232.91 kB`（gzip `74.09 kB`，-68.8%，零 Vite 分包告警）；安全门禁 `npm run test:security`（222 文件 + runner 自测 16/16）**1326 pass / 0 fail / 5 skipped**（退出码 0），`git diff --check` 通过。 |
 | 2026-12-29 | `main`（`ef7c41b` 全量升级优化 + `042223a` 标签细节，均已推送 GitHub 并部署到本机与 Hub） | TDD RED→GREEN；`npm run typecheck`、`npm test`、`npm run test:security`、`npm run deploy:test`；本机服务重启与 CU 浏览器实机核查；Hub 干净 worktree `deploy:build`/`deploy:verify` 后原子替换部署、实机任务持久化与 `kdk-web` 重启恢复核查 | BUG-080 **Fixed**。全量 `npm test` **1541 pass / 0 fail**（退出码 0）、`test:security` **1278 pass / 0 fail**（退出码 0）、`deploy:test` **71/71 pass**。本机 `mac-m5`：`/health` 为 `0.14.2` 且 `is_hub_node=false`；`scope=hub` 与空节点 `scope=all` 均被 HTTP 400 预拒绝且不触碰本机 git 仓库；CU 刷新用户原卡住标签页后，“有升级任务正在运行…”锁死解除，正确显示非 Hub 提示、`仅 Hub 控制节点` 禁用、中文状态“空闲”与分页升级记录面板。Hub（保留 `/home/ubuntu/codeworks` 开发工作区与 `WorkingDirectory` 对齐运行包目录）：运行 `0.14.2` commit `042223a`，Tailscale `8790` 与 Web `8787` 均健康，`is_hub_node=true`；实跑无副作用 `scope=hub` 任务 `upg_my85vi7g_67642746`（`succeeded`/`hub_result skipped`）并写入 `~/.kestreldock/upgrade-jobs/` 后，**手动重启 `kdk-web.service` 再查 `/status` 仍返回该 `job_id` 与 `succeeded`**（修复前重启即清空为 `idle`），历史列表与 `?job_id=` 精确查询均正常。 |
 | 2026-12-29 | `main`（`b514d29` BUG-079 修复提交，已推送 GitHub） | TDD RED→GREEN；`npm run typecheck`、`npm test`、`npm run test:security`；干净 worktree `deploy:build`+`deploy:verify`；Hub 缓存预热、Hub `/api/system/upgrade` `scope=nodes` 托管升级 4 台 VPS；`installArchiveIntoPackageRoot` 实机替换 Hub 非 git 运行目录并重启；Hub MCP `ops_hub_cache_audit` 与全网 dry-run 复查 | BUG-079 **Fixed**（全量 **1523 pass / 0 fail**，安全门禁 **1260 pass / 0 fail**）。用户在本机 Dashboard 误发的 `upg_my84fik6_4ba64816` 0.26s 失败（未触碰任何线上节点或本机 git HEAD）。修复后：Hub 缓存预热 `v0.14.2`（sha256 校验一致、边车齐）；Hub 托管任务 `upg_my84vw0p_c9c9b806` **succeeded**（`gcp-us`/`nanjing-vps`/`shanghai-vps`/`tokyo-vps` 全部经 `hub_cache` 内网升级至 `v0.14.2` commit `14868b9`，各约 8–11s，`mac-m5` 保护跳过、`allen-laptop` 离线跳过）；Hub 自身经 `installArchiveIntoPackageRoot` 原子替换 `~/.local/lib/node_modules/kestreldock`（保留回滚目录 `kestreldock.prev-1108075-1798514264830`）并对齐 systemd `WorkingDirectory`，重启后 `/health` 返回 **`version=0.14.2`、`git_commit=b514d29...`**，Web 200，`ops_hub_cache_audit` **`cache_healthy: true`、`invalid_archives: []`**，对 `v0.14.2` 再预检全部 `already_up_to_date` / `hub_update_needed=false`。 |
 | 2026-12-29 | `main`（本地构建部署 Hub + `mac-m5` 重启） | Kimi Computer Use 真实 Chrome 逐个启动内置 ops 工作流实测 | 5/5 内置 ops 工作流均可正常运行：**`ops.fleet-patrol`** `succeeded`（`wfr_my83ke5n`/`wfr_my83ntmc` 两路径）；**`ops.node-remediate`**（`gcp-us` + `diagnose_only`）`succeeded`（`wfr_my841f45_ff0f9742`，`diag`/`suggest_action`/`policy_gate`/`report_noop` succeeded、执行阶段 skipped）；**`ops.release-rollout-supervisor`**（默认输入）`succeeded`（`wfr_my841nh0_b1eb6387`，4 在线 VPS 均已 `v0.14.1` 无 eligible 节点走 `plan_empty_report`，审批/执行阶段全 skipped）；**`ops.hub-guardian`** 修复缓存边车后 `succeeded`（`wfr_my841wte_97609ea2`，`cache_audit: Hub cache audit: healthy`、`ok_report: succeeded`）；**`ops.system-hygiene`** `succeeded`（`wfr_my8425fx_933be883`，候选 0 项走双 noop 报告，未触碰任何文件）。这 4 条新成功记录保留在页面供查看。 |

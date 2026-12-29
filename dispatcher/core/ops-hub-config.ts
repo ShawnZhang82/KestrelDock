@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -26,7 +27,7 @@ export const OpsHubConfigSchema = z
       });
     }
     try {
-      assertSafeNodeUrl(value.hub_url, hubUrlAllowsPrivateHttp(value.hub_url));
+      assertSafeOpsHubUrl(value.hub_url);
     } catch (err) {
       ctx.addIssue({
         code: 'custom',
@@ -84,7 +85,16 @@ function hubUrlAllowsPrivateHttp(rawUrl: string): boolean {
   ) {
     return true;
   }
-  return host.startsWith('fd') || host.startsWith('fc'); // IPv6 ULA
+  return net.isIP(host) === 6 && /^f[cd][0-9a-f]{2}:/i.test(host); // IPv6 ULA (fc00::/7)
+}
+
+export function assertSafeOpsHubUrl(rawUrl: string): URL {
+  const parsed = new URL(rawUrl);
+  if (parsed.username || parsed.password) {
+    throw new Error('hub_url must not contain embedded credentials');
+  }
+  assertSafeNodeUrl(rawUrl, hubUrlAllowsPrivateHttp(rawUrl));
+  return parsed;
 }
 
 export interface SaveOpsHubConnectionInput {

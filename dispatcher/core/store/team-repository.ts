@@ -54,6 +54,7 @@ export interface GroupChatMemberRecord {
 export interface GroupChatTurnRecord {
   turnId: string;
   threadId: string;
+  tenantId: string | null;
   prompt: string;
   mentionMemberIds: string[];
   status: GroupTurnStatus;
@@ -745,6 +746,7 @@ export class TeamRepository {
     return {
       turnId: String(row['turn_id']),
       threadId: String(row['thread_id']),
+      tenantId: typeof row['tenant_id'] === 'string' ? row['tenant_id'] : null,
       prompt: String(row['prompt']),
       mentionMemberIds: safeParseJson<string[]>(row['mention_ids_json'], []),
       status,
@@ -772,10 +774,20 @@ export class TeamRepository {
     this.db
       .prepare(
         `INSERT INTO agent_chat_group_turns
-         (turn_id, thread_id, prompt, mention_ids_json, status, mode, stage, plan_json, error, owner_pid, created_at, updated_at, finished_at)
-         VALUES (?, ?, ?, ?, 'running', ?, 'planning', NULL, NULL, ?, ?, ?, NULL)`,
+         (turn_id, thread_id, tenant_id, prompt, mention_ids_json, status, mode, stage, plan_json, error, owner_pid, created_at, updated_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, 'running', ?, 'planning', NULL, NULL, ?, ?, ?, NULL)`,
       )
-      .run(turnId, input.threadId, redactSensitiveText(input.prompt).slice(0, 12_000), JSON.stringify(input.mentionMemberIds ?? []), input.mode, process.pid, now, now);
+      .run(
+        turnId,
+        input.threadId,
+        input.tenantId ?? null,
+        redactSensitiveText(input.prompt).slice(0, 12_000),
+        JSON.stringify(input.mentionMemberIds ?? []),
+        input.mode,
+        process.pid,
+        now,
+        now,
+      );
     return this.getGroupTurn(turnId)!;
   }
 
@@ -1261,15 +1273,30 @@ export class TeamRepository {
             .run(threadId, tenantId)
         : this.db.prepare('DELETE FROM agent_chat_messages WHERE thread_id = ?').run(threadId);
     const msgOwner = this.db.prepare('SELECT tenant_id FROM agent_chat_thread_meta WHERE thread_id = ?').get(threadId) as { tenant_id?: string | null } | undefined;
-    const metaTenant = msgOwner?.tenant_id ?? tenantId ?? null;
-    const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO agent_chat_thread_meta (thread_id, tenant_id, archived, deleted_at, updated_at, created_at)
-         VALUES (?, ?, 1, ?, ?, ?)
-         ON CONFLICT(thread_id) DO UPDATE SET deleted_at = excluded.deleted_at, archived = 1, updated_at = excluded.updated_at`,
-      )
-      .run(threadId, metaTenant, now, now, now);
+    const remainingOther =
+      tenantId !== undefined
+        ? (this.db.prepare('SELECT 1 AS ok FROM agent_chat_messages WHERE thread_id = ? LIMIT 1').get(threadId) as { ok?: number } | undefined)
+        : undefined;
+    const ownerMatches =
+      tenantId === undefined ||
+      (!remainingOther && (msgOwner === undefined || msgOwner.tenant_id === null || msgOwner.tenant_id === tenantId));
+    if (ownerMatches) {
+      this.db.prepare('DELETE FROM agent_chat_group_members WHERE thread_id = ?').run(threadId);
+      if (tenantId !== undefined) {
+        this.db.prepare('DELETE FROM agent_chat_group_turns WHERE thread_id = ? AND (tenant_id = ? OR tenant_id IS NULL)').run(threadId, tenantId);
+      } else {
+        this.db.prepare('DELETE FROM agent_chat_group_turns WHERE thread_id = ?').run(threadId);
+      }
+      const metaTenant = msgOwner?.tenant_id ?? tenantId ?? null;
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `INSERT INTO agent_chat_thread_meta (thread_id, tenant_id, archived, deleted_at, updated_at, created_at)
+           VALUES (?, ?, 1, ?, ?, ?)
+           ON CONFLICT(thread_id) DO UPDATE SET deleted_at = excluded.deleted_at, archived = 1, updated_at = excluded.updated_at`,
+        )
+        .run(threadId, metaTenant, now, now, now);
+    }
     return Number(res.changes ?? 0) > 0;
   }
 

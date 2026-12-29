@@ -339,7 +339,15 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   if (groupThreadConfigMatch?.[1]) {
     const threadId = safeDecodePathSegment(groupThreadConfigMatch[1]);
     if (method === 'GET') {
-      sendJson(res, 200, { group: dispatcher.agentTeams.getGroupConfig(threadId, tenantId) });
+      try {
+        sendJson(res, 200, { group: dispatcher.agentTeams.getGroupConfig(threadId, tenantId) });
+      } catch (err) {
+        if (err instanceof PolicyViolationError) {
+          sendJson(res, 403, { error: { code: err.code, message: err.message } });
+        } else {
+          sendJson(res, 400, { error: { code: 'group_get_failed', message: err instanceof Error ? err.message : String(err) } });
+        }
+      }
       return true;
     }
     if (method === 'PUT') {
@@ -366,8 +374,12 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         }, tenantId);
         sendJson(res, 200, { group });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        sendJson(res, 400, { error: { code: 'group_save_failed', message: msg } });
+        if (err instanceof PolicyViolationError) {
+          sendJson(res, 403, { error: { code: err.code, message: err.message } });
+        } else {
+          const msg = err instanceof Error ? err.message : String(err);
+          sendJson(res, 400, { error: { code: 'group_save_failed', message: msg } });
+        }
       }
       return true;
     }
@@ -377,7 +389,12 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   if (groupTurnActionMatch?.[1] && groupTurnActionMatch[2]) {
     const turnId = safeDecodePathSegment(groupTurnActionMatch[1]);
     if (method === 'POST' && groupTurnActionMatch[2] === 'cancel') {
-      const cancelled = dispatcher.agentTeams.cancelGroupTurn(turnId);
+      const visible = dispatcher.agentTeams.getGroupTurn(turnId, tenantId);
+      if (!visible) {
+        sendJson(res, 404, { error: { code: 'group_turn_not_found', message: `Group turn not found: ${turnId}` } });
+        return true;
+      }
+      const cancelled = dispatcher.agentTeams.cancelGroupTurn(turnId, tenantId);
       sendJson(res, 200, { cancelled, turn: dispatcher.agentTeams.getGroupTurn(turnId, tenantId) });
       return true;
     }
@@ -520,12 +537,25 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   const subagentGrantsMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/subagent-grants$/);
   if (subagentGrantsMatch?.[1]) {
     const threadId = safeDecodePathSegment(subagentGrantsMatch[1]);
+    if (tenantId !== undefined) {
+      const meta = dispatcher.stateStore.getChatThreadMeta(threadId);
+      const existingAny = dispatcher.stateStore.getChatThread(threadId);
+      if (
+        (meta && (meta.tenantId ?? null) !== tenantId) ||
+        (existingAny && !dispatcher.stateStore.getChatThread(threadId, tenantId))
+      ) {
+        sendJson(res, 403, { error: { code: 'chat_thread_forbidden', message: 'Conversation does not belong to this tenant' } });
+        return true;
+      }
+    }
     if (method === 'GET') {
       sendJson(res, 200, { grants: dispatcher.stateStore.listSessionApprovalGrants(threadId, tenantId ?? null) });
       return true;
     }
     if (method === 'DELETE') {
-      sendJson(res, 200, { cleared: dispatcher.stateStore.clearSessionApprovalGrants(threadId) });
+      sendJson(res, 200, {
+        cleared: dispatcher.stateStore.clearSessionApprovalGrants(threadId, tenantId !== undefined ? tenantId : null),
+      });
       return true;
     }
   }
