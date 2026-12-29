@@ -9,6 +9,7 @@ import { LifecycleManager } from './lifecycle-manager.js';
 import type { OpsServiceHost } from './ops-fleet-service.js';
 import {
   checkLatestGitHubRelease,
+  fetchAllowedReleaseAsset,
   normalizeSemver,
   parseSha256SumsForAsset,
   verifyAndCacheReleaseTarball,
@@ -39,23 +40,40 @@ async function sha256OfFile(filePath: string): Promise<string> {
 }
 
 async function downloadReleaseText(url: string): Promise<string> {
-  const parsed = new URL(url);
-  if (parsed.protocol !== 'https:' || !RELEASE_DOWNLOAD_HOSTS.has(parsed.hostname)) {
-    throw new Error(`Disallowed release asset download origin: '${parsed.origin}'`);
-  }
-  const fetchFn = globalThis.fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), RELEASE_DOWNLOAD_TIMEOUT_MS);
   try {
-    const res = await fetchFn(parsed.toString(), { signal: controller.signal, redirect: 'follow' });
-    if (!res.ok) throw new Error(`Release metadata download failed (HTTP ${res.status})`);
-    const finalUrl = res.url ? new URL(res.url) : parsed;
-    if (finalUrl.protocol !== 'https:' || !RELEASE_DOWNLOAD_HOSTS.has(finalUrl.hostname)) {
-      throw new Error(`Disallowed release metadata redirect origin: '${finalUrl.origin}'`);
-    }
-    return await res.text();
+    const buf = await fetchAllowedReleaseAsset(globalThis.fetch, url, {
+      maxBytes: 16 * 1024 * 1024,
+      signal: controller.signal,
+      allowedHosts: RELEASE_DOWNLOAD_HOSTS,
+      customErrorPrefix: 'Release metadata download failed',
+    });
+    return buf.toString('utf8');
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** Writes the verified GitHub release manifest as `<archive>.manifest.json` sidecar required by audit. */
+export async function writeVerifiedCacheManifestSidecar(
+  cachedPath: string,
+  manifest: Record<string, unknown>,
+  expectedSha256: string,
+): Promise<void> {
+  const expected = expectedSha256.trim().toLowerCase();
+  const manifestSha = typeof manifest['sha256'] === 'string' ? manifest['sha256'].trim().toLowerCase() : '';
+  if (!SHA256_HEX_RE.test(expected) || manifestSha !== expected) {
+    throw new Error(`Refusing cache manifest sidecar write: sha256 mismatch for ${path.basename(cachedPath)}`);
+  }
+  const sidecarPath = `${cachedPath}.manifest.json`;
+  await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+  const tmp = `${sidecarPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    await fsp.writeFile(tmp, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
+    await fsp.rename(tmp, sidecarPath);
+  } finally {
+    await fsp.rm(tmp, { force: true }).catch(() => {});
   }
 }
 
@@ -241,11 +259,17 @@ async function warmHubReleaseCache(
     cacheRootDir: releaseCacheRootDir(dispatcher),
   });
   const actualSha = await sha256OfFile(cached.cachedPath);
+  if (actualSha !== expectedSha256) {
+    throw new Error(`Cached archive sha256 mismatch after warm for '${resolvedTag}': ${actualSha} != ${expectedSha256}`);
+  }
+  // Persist the verified manifest sidecar so subsequent cache audits can verify integrity.
+  await writeVerifiedCacheManifestSidecar(cached.cachedPath, manifest, expectedSha256);
   return {
     tag: resolvedTag,
     cached: true,
-    sha256Valid: actualSha === expectedSha256,
+    sha256Valid: true,
     cachedPath: cached.cachedPath,
+    manifestPath: `${cached.cachedPath}.manifest.json`,
     from_cache: cached.fromCache,
     git_commit: gitCommit,
   };

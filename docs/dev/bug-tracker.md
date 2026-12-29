@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（已推送 GitHub 并发布 `v0.14.0` 标签提交 `4d13685`；Hub 与 4 台在线托管 VPS 已统一升级至 `v0.14.0`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-077 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-078 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -88,6 +88,7 @@
 | **BUG-075** | P1 | 重启投递报错晦涩 | 对网络不可达节点调用 HTTP `/ops/restart` 必然失败，`restartNode` 默认 10s `controller.abort()` 抛出未翻译的 `This operation was aborted`，经 `ops_action_failed`/`hub_mcp_tool_error` 多层 JSON 包装难以阅读 | **Fixed** | `dispatcher/core/node-federation.ts`, `dispatcher/core/ops-remediate-executor.ts`, `dispatcher/core/ops-hub-client.ts` |
 | **BUG-076** | P1 | 快照离线统计失真 | 机群快照离线时长/连续探测失败次数只读 `ops-preflight-state.json`（Hub 上未生成该文件），导致已离线超时节点两项统计恒为 0、策略误判 `anomaly_threshold_not_met` | **Fixed** | `dispatcher/core/ops-fleet-service.ts` |
 | **BUG-077** | P1 | 巡检修复容错与快照串行慢探测 | `ops.fleet-patrol` 对未达阈值的离线建议仍推入人工重启审批，或批准后目标 HTTP 不可达导致整段巡检以晦涩错误 `failed`；快照串行探测多节点耗时接近 20s 客户端超时线 | **Fixed** | `dispatcher/core/ops-tool-runtime.ts`, `dispatcher/core/ops-fleet-service.ts`, `dispatcher/adapters/ops-fleet-tools.ts` |
+| **BUG-078** | P1 | Hub 缓存预热漏写边车清单 | `warmHubReleaseCache` 校验了官方 manifest 但只落 `.tar.gz` 不写 `<archive>.manifest.json` 边车，而 `auditHubReleaseCache` 审计缺边车即判 invalid，导致缓存预热后永远无法通过健康审计、预热下载元数据还存在跟随重定向风险 | **Fixed** | `dispatcher/core/ops-host-adapter.ts` |
 
 ---
 
@@ -614,12 +615,19 @@
   3. 快照多节点探测改为 `Promise.all` 并行执行（排序仍按 id 确定性输出），耗时从多节点串行叠加降到单节点最大值。
 - **验证**：`ops-restart-hardening.test.ts` 新增 3 个用例（策略分流不影响 auto/显式、并行快照耗时与来源字段、`executeRemediate` 对巡检不可达容错与显式/其他错误响亮失败）；全量 `npm test` **1516 pass / 0 fail**、`test:security` **1253 pass / 0 fail**。
 - **Computer Use 实机验证（本机 `8787` + 更新后的 Hub）**：① 通过页面原生点击启动 `ops.fleet-patrol`（`wfr_my83ke5n_8f6c8ab8`），点击「批准」后 `exec_rem_manual` 捕获 Hub 返回的 `restart_node_unreachable` 并转为非抛错建议报告，`exec_rem_manual`/`rem_manual_report`/整段运行均为 **`succeeded`**；② 非 `auto` 决策（实测触发 `circuit_open`，因实机验证后将过滤条件从单一 `anomaly_threshold_not_met` 扩展为所有 `decision !== 'auto'` 的非自动巡检建议）再启动一次（`wfr_my83ntmc_1a27872e`），`empty: true` 直接分流到 `rem_noop_report`，`rem_human_gate`/`exec_rem_manual` 自动 `skipped`，无需审批直接 **`succeeded`**；③ 随后用新增的行内「删除 → 确认删除」按钮在页面将这两条测试运行记录删除，接口查询均返回 404、列表与计数恢复，用户原有 2 条历史运行未动。
+
+### BUG-078：Hub 缓存预热漏写边车 manifest 导致健康审计永不通过（P1 · Fixed）
+- **根因**：`warmHubReleaseCache` 下载并核对了官方 `<asset>.manifest.json` 与 `SHA256SUMS` 后调用 `verifyAndCacheReleaseTarball` 落盘 `.tar.gz`，但未写入审计读取的 `${cachedPath}.manifest.json` 边车文件；`auditHubReleaseCache` 将缺边车的归档一律归入 `invalid_archives`。实机 Hub 缓存目录恰有 3 个无 `.manifest.json` 边车的缓存包，`cache_healthy` 恒为 `false`。同文件 `downloadReleaseText` 亦存在先跟随重定向再检查 `res.url` 的旧问题。
+- **修复**：新增导出函数 `writeVerifiedCacheManifestSidecar`（写前强校验 manifest `sha256` 与包体 sha256 一致，拒绝不一致清单，临时文件 + rename 原子落盘），`warmHubReleaseCache` 在校验包体 sha 后写入官方 `manifest` 边车（已存在缓存包的 `from_cache` 场景同样补齐边车）；`downloadReleaseText` 改用 `fetchAllowedReleaseAsset`（`redirect: 'manual'` 逐跳域名校验 + 16MB 上限）。
+- **Hub 实机缓存修复**：对 Hub 现有 `v0.13.0`/`v0.14.0`/`v0.14.1` 三个缓存包，从 GitHub Releases 拉取对应官方 `.manifest.json` 并逐一核对本地包体 SHA-256 **全部一致**（缓存包未被篡改），仅在校验通过后原子补齐边车。修复后 Hub `ops_hub_cache_audit` 返回 **`cache_healthy: true, invalid_archives: []`**。
+- **验证**：新增 `tests/unit/hub-cache-warm-manifest.test.ts`（纳入 `SECURITY_TEST_FILES`）；全量 `npm test` **1517 pass / 0 fail**，`test:security` **1254 pass / 0 fail**。
 ---
 
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-29 | `main`（本地构建部署 Hub + `mac-m5` 重启） | Kimi Computer Use 真实 Chrome 逐个启动内置 ops 工作流实测 | 5/5 内置 ops 工作流均可正常运行：**`ops.fleet-patrol`** `succeeded`（`wfr_my83ke5n`/`wfr_my83ntmc` 两路径）；**`ops.node-remediate`**（`gcp-us` + `diagnose_only`）`succeeded`（`wfr_my841f45_ff0f9742`，`diag`/`suggest_action`/`policy_gate`/`report_noop` succeeded、执行阶段 skipped）；**`ops.release-rollout-supervisor`**（默认输入）`succeeded`（`wfr_my841nh0_b1eb6387`，4 在线 VPS 均已 `v0.14.1` 无 eligible 节点走 `plan_empty_report`，审批/执行阶段全 skipped）；**`ops.hub-guardian`** 修复缓存边车后 `succeeded`（`wfr_my841wte_97609ea2`，`cache_audit: Hub cache audit: healthy`、`ok_report: succeeded`）；**`ops.system-hygiene`** `succeeded`（`wfr_my8425fx_933be883`，候选 0 项走双 noop 报告，未触碰任何文件）。这 4 条新成功记录保留在页面供查看。 |
 | 2026-12-29 | `main` 本地工作树（基线 `800968e`，BUG-052–BUG-072 修复，未提交） | `npm run typecheck`、`npm test`、`npm run test:security`、`git diff --check` | BUG-052–BUG-072 共 21 项全部 **Fixed**（`BUG-020` 大文件拆分仍为 `Tracked` 架构项）。新增 5 个专项回归测试文件（`review-batch1-safety`、`review-oauth-gateway`、`review-batch2-chat-and-workflows`、`review-batch3-services`、`review-batch4-sse`）共 30+ 用例全部纳入 `SECURITY_TEST_FILES`，含真实跨进程令牌并发、真实 HTTP OAuth、真实 stdio MCP 进程环境隔离、SSE 字节级分片与背压模拟。`npm run typecheck` 退出码 0；全量 `npm test` **1492 pass / 0 fail**（退出码 0）；安全门禁 `npm run test:security`（201 文件）**1229 pass / 0 fail**（退出码 0）。 |
 | 2026-12-28 | `main`（`3c73f82` 功能提交 + `4d13685` `v0.14.0` 发布提交，已推送 GitHub） | `npm run typecheck`、`npm test`、`npm run test:security`、`npm run build`；Kimi Computer Use 真实 Chrome 两轮同会话与删除级联实机验证；GitHub Release `v0.14.0` 与 Hub `/api/system/upgrade` `scope: all` 全网升级后健康核查 | BUG-049、BUG-050、BUG-051 **Fixed**（与 P44 运维管家联动交付）。全量 `npm test` **1456 pass / 0 fail**，安全门禁 **1199 pass / 0 fail**（新增 `chat-workflow-launch-api`、`workflow-session-attribution`、`chat-workflow-card-scope`、`chat-workflow-launch`、`ops-deployment-info`、`ops-consult`、`chat-ops-consult-messages` 等套件均纳入 `SECURITY_TEST_FILES`）。CU 实测：通用助手两轮提问（节点查询 + `ops.node-remediate` `diagnose_only` 工作流）共产生 2 条通用助手交接气泡 + 2 条独立运维管家气泡与 `succeeded` 工作流卡片，**左侧会话数始终不变（单会话）**，工作流归属同一 `cht_` 会话与同一 `chat_thread_id`；`mode=all` 一次删除 7 个父子任务与工作流记录无残留。Hub 托管升级 `v0.14.0` 后 4 台 VPS `managed=true / previous=v0.13.0 / switch=promoted`，最终 dry-run 全部 `already_up_to_date`；占位档案修复在 Hub 实机快照生效（`mac-m5 managed=False`）。 |
 | 2026-12-28 | `main` 工作树（`v0.13.0` 基线 `5739a18` + BUG-046/047/048 修复，待提交） | TDD 先 RED（4/4 按预期失败）后 GREEN；`npm run typecheck`、`npm run test:security`、`npm test`、`git diff --check`；本机服务重启与隔离 HOME 跨进程真实 CLI 验证 | BUG-046、BUG-047、BUG-048 **Fixed**。新增 `integration/subagent-proposal-recovery.test.ts`（3 例，含双 `StateStore` 同库实例互不清扫、属主存活 PID 保护 + 死 PID 回收、子任务执行期模拟 CLI 子进程拉起新 Service 后仍完成合成并回写消息）与 `unit/fleet-local-label.test.ts`（1 例），均纳入 `SECURITY_TEST_FILES`。`typecheck`、`test:security`、`npm test` 退出码全部 0（0 fail）；全量 `npm test` 亦会运行 `scripts/run-tests.test.mjs` 校验安全清单。 |
