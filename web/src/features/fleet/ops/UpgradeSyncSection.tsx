@@ -4,6 +4,8 @@ import { buildUpgradeBody } from '../fleet-models';
 import {
   allowedUpgradeScopes,
   describeUpgradeJobBanner,
+  formatUpgradeDuration,
+  formatUpgradeScope,
   isRestartHubOptionEnabled,
   isUpgradeJobActive,
   upgradeJobChipTone,
@@ -76,6 +78,8 @@ export function UpgradeSyncSection({
   const [historyReloadKey, setHistoryReloadKey] = useState(0);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [detailJob, setDetailJob] = useState<UpgradeJobStatus | null>(null);
+  const [viewingJobId, setViewingJobId] = useState<string | null>(null);
 
   const effectiveMode =
     upgradeMode ??
@@ -133,13 +137,55 @@ export function UpgradeSyncSection({
   }
 
   async function viewHistoryJob(jobId: string) {
+    if (!jobId) {
+      notify('err', zh ? '该记录缺少任务 ID，无法查询详情。' : 'Missing job ID.');
+      return;
+    }
+    setViewingJobId(jobId);
     try {
       const res = await api.getUpgradeStatus(jobId);
-      if (res.job) onUpgradeJobChange(res.job);
+      if (res.job) {
+        setDetailJob(res.job);
+        onUpgradeJobChange(res.job);
+      } else {
+        notify('err', zh ? `未找到任务 ${jobId} 的详情记录（可能已被清理）。` : `Job ${jobId} not found.`);
+      }
     } catch (err) {
-      notify('err', err instanceof Error ? err.message : String(err));
+      notify('err', zh ? `加载任务详情失败：${err instanceof Error ? err.message : String(err)}` : String(err));
+    } finally {
+      setViewingJobId(null);
     }
   }
+
+  const detailJobId = detailJob?.job_id ?? null;
+  const detailJobState = detailJob?.state ?? null;
+  useEffect(() => {
+    if (!detailJobId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDetailJob(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [detailJobId]);
+  useEffect(() => {
+    if (!detailJobId || detailJobState !== 'running') return;
+    let stopped = false;
+    let timer: number | undefined;
+    const pollDetail = async () => {
+      try {
+        const res = await api.getUpgradeStatus(detailJobId);
+        if (!stopped && res.job) setDetailJob(res.job);
+      } catch {
+        // transient poll errors in modal retry on next tick
+      }
+      if (!stopped) timer = window.setTimeout(() => void pollDetail(), 2500);
+    };
+    timer = window.setTimeout(() => void pollDetail(), 2500);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [detailJobId, detailJobState]);
 
   function notify(tone: 'ok' | 'err' | 'accent', text: string) {
     setLocalNotice({ tone, text });
@@ -464,19 +510,29 @@ export function UpgradeSyncSection({
                     </tr>
                   </thead>
                   <tbody>
-                    {historyPg.rows.map((j) => (
-                      <tr key={j.job_id} style={{ borderTop: '1px solid var(--border-subtle)' }}>
-                        <td class="mono">{j.job_id ?? ''}</td>
-                        <td class="mono">{j.target_tag ?? '—'}</td>
-                        <td><span class={`status-chip ${upgradeJobChipTone(j.state)}`}>{upgradeJobStateLabel(j.state, zh)}</span></td>
-                        <td>{j.started_at ? new Date(j.started_at).toLocaleString(zh ? 'zh-CN' : 'en-US') : '—'}</td>
-                        <td>
-                          <button type="button" class="pill-btn" data-view-upgrade-job={j.job_id ?? ''} onClick={() => void viewHistoryJob(j.job_id!)}>
-                            {zh ? '查看' : 'View'}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {historyPg.rows.map((j) => {
+                      const isSelected = detailJob?.job_id === j.job_id;
+                      const isLoading = viewingJobId === j.job_id;
+                      return (
+                        <tr key={j.job_id} style={{ borderTop: '1px solid var(--border-subtle)', background: isSelected ? 'var(--bg-active)' : undefined }}>
+                          <td class="mono">{j.job_id ?? ''}</td>
+                          <td class="mono">{j.target_tag ?? '—'}</td>
+                          <td><span class={`status-chip ${upgradeJobChipTone(j.state)}`}>{upgradeJobStateLabel(j.state, zh)}</span></td>
+                          <td>{j.started_at ? new Date(j.started_at).toLocaleString(zh ? 'zh-CN' : 'en-US') : '—'}</td>
+                          <td>
+                            <button
+                              type="button"
+                              class={`pill-btn ${isSelected ? 'primary' : ''}`}
+                              data-view-upgrade-job={j.job_id ?? ''}
+                              disabled={isLoading}
+                              onClick={() => void viewHistoryJob(j.job_id ?? '')}
+                            >
+                              {isLoading ? (zh ? '加载中…' : 'Loading…') : isSelected ? (zh ? '查看中' : 'Viewing') : (zh ? '查看' : 'View')}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -528,6 +584,97 @@ export function UpgradeSyncSection({
       </div>
 
       <CapabilityMatchCard zh={zh} />
+
+      {detailJob && (() => {
+        const modalBanner = describeUpgradeJobBanner(detailJob, { zh });
+        return (
+          <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setDetailJob(null); }}>
+            <div
+              class="kdk-modal-card"
+              data-upgrade-detail-modal
+              role="dialog"
+              aria-modal="true"
+              aria-label={zh ? '升级任务详情' : 'Upgrade job details'}
+              style={{ width: 'min(760px, calc(100vw - 32px))', maxWidth: '760px', maxHeight: '86vh', overflowY: 'auto', overflowX: 'hidden', background: 'var(--bg-surface)', whiteSpace: 'normal' }}
+            >
+              <div class="inline-card-head">
+                <strong>{zh ? '升级任务详情' : 'Upgrade Job Details'}</strong>
+                <button type="button" class="pill-btn" data-close-upgrade-detail onClick={() => setDetailJob(null)}>✕</button>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginTop: '6px' }}>
+                <span class="mono" style={{ fontSize: '13px' }}>{detailJob.job_id ?? ''}</span>
+                <span class={`status-chip ${upgradeJobChipTone(detailJob.state)}`}>{upgradeJobStateLabel(detailJob.state, zh)}</span>
+                {detailJob.state === 'running' && <span class="status-chip accent">{zh ? '每 2.5 秒自动刷新' : 'Live refresh'}</span>}
+              </div>
+
+              {modalBanner && (
+                <div
+                  class="inline-card"
+                  style={{ marginTop: '10px', borderColor: `var(--${modalBanner.tone === 'accent' ? 'accent' : modalBanner.tone})`, overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                >
+                  <strong style={{ fontSize: '13px' }}>{modalBanner.title}</strong>
+                  {modalBanner.detail && (
+                    <div style={{ fontSize: '12.5px', marginTop: '4px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                      {modalBanner.detail}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div class="agent-form-grid" style={{ marginTop: '10px', fontSize: '12.5px' }}>
+                <div><span style={{ color: 'var(--text-muted)' }}>{zh ? '目标版本：' : 'Target: '}</span><span class="mono">{detailJob.target_tag ?? '—'}</span></div>
+                <div><span style={{ color: 'var(--text-muted)' }}>{zh ? '升级范围：' : 'Scope: '}</span>{formatUpgradeScope(detailJob.scope, zh)}</div>
+                <div><span style={{ color: 'var(--text-muted)' }}>{zh ? '当前阶段：' : 'Step: '}</span>{upgradeStepLabel(detailJob.current_step, zh)}</div>
+                <div><span style={{ color: 'var(--text-muted)' }}>{zh ? '执行耗时：' : 'Duration: '}</span>{formatUpgradeDuration(detailJob.started_at, detailJob.finished_at)}</div>
+                <div><span style={{ color: 'var(--text-muted)' }}>{zh ? '开始时间：' : 'Started: '}</span>{detailJob.started_at ? new Date(detailJob.started_at).toLocaleString(zh ? 'zh-CN' : 'en-US') : '—'}</div>
+                <div><span style={{ color: 'var(--text-muted)' }}>{zh ? '结束时间：' : 'Finished: '}</span>{detailJob.finished_at ? new Date(detailJob.finished_at).toLocaleString(zh ? 'zh-CN' : 'en-US') : (zh ? '进行中' : 'Running')}</div>
+              </div>
+
+              {detailJob.hub_result && (
+                <div class="inline-card" style={{ marginTop: '10px', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: '12.5px' }}>{zh ? 'Hub 自升级结果' : 'Hub self-upgrade'}</strong>
+                    <span class={`status-chip ${detailJob.hub_result.status === 'succeeded' ? 'ok' : detailJob.hub_result.status === 'failed' ? 'err' : 'accent'}`}>
+                      {upgradeNodeStatusLabel(detailJob.hub_result.status, zh)}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '12px', marginTop: '4px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{detailJob.hub_result.message}</div>
+                </div>
+              )}
+
+              {detailJob.node_results && detailJob.node_results.length > 0 && (
+                <div class="inline-card" style={{ marginTop: '10px' }}>
+                  <strong style={{ fontSize: '12.5px' }}>{zh ? `节点执行明细（${detailJob.node_results.length}）` : 'Node results'}</strong>
+                  <div class="field-stack" style={{ marginTop: '6px', gap: '6px' }}>
+                    {detailJob.node_results.map((nr) => (
+                      <div key={nr.node_id} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'baseline', fontSize: '12px', borderTop: '1px solid var(--border-subtle)', paddingTop: '6px' }}>
+                        <span class="mono" style={{ fontWeight: 600 }}>{nr.node_id}</span>
+                        <span class={`status-chip ${nr.status === 'succeeded' ? 'ok' : nr.status === 'failed' ? 'err' : nr.status === 'running' ? 'accent' : nr.status === 'skipped' ? 'warn' : ''}`}>
+                          {upgradeNodeStatusLabel(nr.status, zh)}
+                        </span>
+                        <span style={{ flex: '1 1 240px', minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>{nr.message || ''}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {detailJob.logs && detailJob.logs.length > 0 && (
+                <div style={{ marginTop: '10px' }}>
+                  <strong style={{ fontSize: '12.5px' }}>{zh ? `完整升级日志（最近 ${Math.min(detailJob.logs.length, 100)} 条）` : 'Recent logs'}</strong>
+                  <pre
+                    class="mono"
+                    style={{ marginTop: '6px', fontSize: '11.5px', lineHeight: 1.5, padding: '10px', borderRadius: '8px', background: 'var(--bg-base)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', overflowX: 'hidden', overflowY: 'auto', maxHeight: '260px', maxWidth: '100%' }}
+                  >
+                    {detailJob.logs.slice(-100).join('\n')}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {cancelOpen && (
         <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setCancelOpen(false); }}>

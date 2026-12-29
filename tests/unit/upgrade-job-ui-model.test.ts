@@ -40,6 +40,16 @@ test('upgrade scope policy & restart-hub option follow execution mode without co
   assert.equal(m.isRestartHubOptionEnabled('all'), true);
 });
 
+test('format helpers for scope and duration support detail modal display', () => {
+  assert.equal(m.formatUpgradeScope('nodes', true), '仅远端托管节点');
+  assert.equal(m.formatUpgradeScope('hub', true), '仅 Hub 控制节点');
+  assert.equal(m.formatUpgradeScope('all', true), 'Hub 与全部托管节点');
+  assert.equal(m.formatUpgradeScope(null, true), '—');
+  assert.equal(m.formatUpgradeDuration('2026-12-29T03:00:00.000Z', '2026-12-29T03:00:02.500Z'), '2.5s');
+  assert.equal(m.formatUpgradeDuration('2026-12-29T03:00:00.000Z', '2026-12-29T03:01:05.000Z'), '1m 5s');
+  assert.equal(m.formatUpgradeDuration(null, '2026-12-29T03:01:05.000Z'), '—');
+});
+
 test('banner surfaces backend error and hub failure message prominently on failed state', () => {
   const banner = m.describeUpgradeJobBanner(
     {
@@ -101,4 +111,6 @@ test('UpgradeSyncSection renders error banners, cancel control, and paginated hi
   assert.ok(src.includes('isRestartHubOptionEnabled'));
   assert.ok(src.includes('allowedUpgradeScopes'));
   assert.ok(src.includes('hub_proxy'));
+  assert.ok(src.includes('data-upgrade-detail-modal'), 'clicking history 查看 must open a visible detail modal');
+  assert.ok(src.includes('viewingJobId'), 'history view button must show loading state per clicked job');
 });

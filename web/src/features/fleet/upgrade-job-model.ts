@@ -181,3 +181,25 @@ export function allowedUpgradeScopes(mode: string | undefined): string[] {
 export function isRestartHubOptionEnabled(scope: string): boolean {
   return scope !== 'nodes';
 }
+
+export function formatUpgradeScope(scope: string | null | undefined, zh: boolean): string {
+  if (!scope) return '—';
+  if (!zh) return scope;
+  if (scope === 'nodes') return '仅远端托管节点';
+  if (scope === 'hub') return '仅 Hub 控制节点';
+  if (scope === 'all') return 'Hub 与全部托管节点';
+  return scope;
+}
+
+export function formatUpgradeDuration(
+  startedAt: string | null | undefined,
+  finishedAt: string | null | undefined,
+): string {
+  if (!startedAt || !finishedAt) return '—';
+  const ms = new Date(finishedAt).getTime() - new Date(startedAt).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${Number((ms / 1000).toFixed(1))}s`;
+  const totalSec = Math.round(ms / 1000);
+  return `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`;
+}
