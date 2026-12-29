@@ -182,6 +182,31 @@ test('host_plan full delegate -> topo execute -> review reject -> rework -> summ
   }
 });
 
+test('coordinator_loop (@coordinator) still delegates when model returns action=direct with valid assignments', async () => {
+  const { store, cleanup } = await setupStore();
+  try {
+    const purposes: string[] = [];
+    const orch = new GroupChatOrchestrator({
+      stateStore: store,
+      runMember: async (p: GroupRunMemberParams) => {
+        purposes.push(`${p.purpose}:${p.member.memberKey}`);
+        if (p.purpose === 'plan') {
+          return { taskRunId: 'r_p', status: 'succeeded', summary: '{"action":"direct","directReply":"我直接答","assignments":[{"memberKey":"m_writer","subTask":"写一句诗","expectedDeliverable":"一句五言","dependsOn":[]}]}' };
+        }
+        if (p.purpose === 'summary') return { taskRunId: 'r_s', status: 'succeeded', summary: '汇总完成' };
+        return { taskRunId: 'r_w', status: 'succeeded', summary: '春眠不觉晓' };
+      },
+    });
+    const turn = store.createGroupTurn({ threadId: 'gth_a', prompt: '@小调 安排小写写诗', mode: 'coordinator_loop' });
+    await orch.runTurn(turn.turnId, { targetId: 'team_t', maxReworkRounds: 0 });
+    assert.equal(store.getGroupTurn(turn.turnId)!.status, 'succeeded');
+    assert.ok(purposes.includes('execute:m_writer'), `expected writer execution, got ${JSON.stringify(purposes)}`);
+    assert.ok(purposes.includes('summary:coord'), `expected coordinator summary, got ${JSON.stringify(purposes)}`);
+  } finally {
+    await cleanup();
+  }
+});
+
 test('cooperative cancel stops orchestration between stages and marks turn cancelled', async () => {
   const { store, cleanup } = await setupStore();
   try {

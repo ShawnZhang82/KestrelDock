@@ -37,6 +37,7 @@ export interface GroupRunMemberParams {
   targetNode?: string | null;
   workspace?: string;
   tenantId?: string | null;
+  chatThreadId?: string | null;
 }
 
 export interface GroupRunMemberResult {
@@ -297,6 +298,7 @@ export class GroupChatOrchestrator {
         targetNode: options.targetNode ?? null,
         workspace: options.workspace,
         tenantId: options.tenantId ?? null,
+        chatThreadId: turn.threadId,
       };
 
       const run = (member: GroupChatMemberRecord, prompt: string, purpose: GroupRunPurpose) =>
@@ -405,7 +407,8 @@ export class GroupChatOrchestrator {
       const delegateKeys = new Set(members.filter((m) => m.memberKey !== coordinator.memberKey || members.length === 1).map((m) => m.memberKey));
       const parsed = parsePlanAssignments(extractJsonObjectFromText(planRes.summary), delegateKeys);
 
-      if (parsed.action === 'direct' || parsed.assignments.length === 0) {
+      const shouldDelegate = turn.mode === 'coordinator_loop' ? parsed.assignments.length > 0 : parsed.action === 'delegate' && parsed.assignments.length > 0;
+      if (!shouldDelegate) {
         let answer = parsed.directReply ?? '';
         if (!answer) {
           const directRes = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary), 'direct');

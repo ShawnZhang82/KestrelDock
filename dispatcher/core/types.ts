@@ -1315,6 +1315,7 @@ export interface TaskAuditContext {
   agentId?: string | null;
   /** Chat thread scope linking runtime subagent instances and proposals to one conversation. */
   chatThreadId?: string | null;
+  rawAssistantOutput?: boolean;
 }
 
 export type AgentWorkflowStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'partial';

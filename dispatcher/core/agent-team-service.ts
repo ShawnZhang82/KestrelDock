@@ -159,6 +159,8 @@ export class AgentTeamService {
           ...(p.workspace ? { workspace: p.workspace } : {}),
           tenantId: p.tenantId ?? null,
           allowRuntimeDelegation: false,
+          rawAssistantOutput: true,
+          ...(p.chatThreadId ? { chatThreadId: p.chatThreadId } : {}),
         });
         return { taskRunId: task.run_id, status: task.status, summary: extractSummaryFromTask(task) };
       },
@@ -386,6 +388,7 @@ export class AgentTeamService {
     subagentPolicy?: SubagentPolicy;
     workflowNestingDepth?: number;
     workflowCallStack?: readonly string[];
+    rawAssistantOutput?: boolean;
   }): Promise<{ task: ScheduledTaskView; durationMs: number }> {
     const startMs = Date.now();
     const auditContext: Partial<TaskAuditContext> = {
@@ -393,6 +396,7 @@ export class AgentTeamService {
       initiatorId: 'dashboard-command-center',
       traceId: params.traceId,
       tenantId: params.tenantId ?? null,
+      ...(params.rawAssistantOutput ? { rawAssistantOutput: true } : {}),
       ...(params.chatThreadId ? { chatThreadId: params.chatThreadId } : {}),
       ...(params.tenantId ? {} : { platformOperator: true }),
       ...(params.workflowNestingDepth !== undefined
