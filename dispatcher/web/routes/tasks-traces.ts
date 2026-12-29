@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { TaskStatus } from '../../core/types.js';
 import { HttpRequestError, readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
+import { getWorkspaceFileResponseHeaders, resolveSafeWorkspaceFileForDelivery } from '../../core/chat-file-attachments.js';
 
 export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, url, pathname, apiPrincipal, dispatcher, auth, sse } = ctx;
@@ -167,6 +168,41 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
         },
       });
     }
+    return true;
+  }
+
+  const wsFileDlMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/workspace-file\/download$/);
+  if (method === 'GET' && wsFileDlMatch?.[1]) {
+    const runId = safeDecodePathSegment(wsFileDlMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const taskRow = dispatcher.stateStore.getTask(runId);
+    if (!taskRow) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const resolved = resolveSafeWorkspaceFileForDelivery(
+      dispatcher.config?.security?.allowedWorkspaces ?? [],
+      taskRow.sourceWorkspace,
+      url.searchParams.get('path') ?? '',
+    );
+    if (!resolved.ok) {
+      const status = resolved.code === 'not_found' ? 404 : 400;
+      sendJson(res, status, { error: { code: resolved.code, message: resolved.message } });
+      return true;
+    }
+    const stat = fs.statSync(resolved.absPath);
+    if (stat.size > 50 * 1024 * 1024) {
+      sendJson(res, 413, { error: { code: 'file_too_large', message: 'File exceeds 50 MB download limit' } });
+      return true;
+    }
+    const inline = url.searchParams.get('inline') === '1';
+    const data = fs.readFileSync(resolved.absPath);
+    const headers = getWorkspaceFileResponseHeaders(path.basename(resolved.absPath), inline);
+    res.writeHead(200, { ...headers, 'Content-Length': String(data.byteLength) });
+    res.end(data);
     return true;
   }
 

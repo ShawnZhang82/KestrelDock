@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { consolidateAgentMemoryEntry } from './agent-memory-consolidator.js';
+import { enrichChatMessageWithFiles } from './chat-file-attachments.js';
 import type { ScheduledTaskView } from './agent-scheduler.js';
 import type {
   AgentChatMessageRecord,
@@ -1177,7 +1178,9 @@ export class AgentTeamService {
   }
 
   public listChatMessages(threadId: string, tenantId?: string, limit = 200, beforeId?: number): AgentChatMessageRecord[] {
-    return this.deps.stateStore.listChatMessages(threadId, { tenantId, limit, ...(beforeId ? { beforeId } : {}) });
+    return this.deps.stateStore
+      .listChatMessages(threadId, { tenantId, limit, ...(beforeId ? { beforeId } : {}) })
+      .map((m) => enrichChatMessageWithFiles(this.deps.stateStore, m));
   }
 
   public async reconcilePendingChatMessages(threadId?: string): Promise<number> {
@@ -1505,7 +1508,13 @@ export class AgentTeamService {
           },
           tenantId: input.tenantId ?? null,
         });
-        return { threadId, userMessage, assistantMessage: pendingAssistantMessage, task, child_runs: [] };
+        return {
+          threadId,
+          userMessage,
+          assistantMessage: enrichChatMessageWithFiles(this.deps.stateStore, pendingAssistantMessage),
+          task,
+          child_runs: [],
+        };
       }
 
       let replyText = extractSummaryFromTask(task);
@@ -1676,7 +1685,13 @@ export class AgentTeamService {
       try {
         this.deps.subagentProposalCallbacks?.onParentTurnCompleted(task.run_id, replyText, assistantMessage.id);
       } catch { /* proposal card linkage is non-fatal to chat send */ }
-      return { threadId, userMessage, assistantMessage, task, child_runs: childRuns };
+      return {
+        threadId,
+        userMessage,
+        assistantMessage: enrichChatMessageWithFiles(this.deps.stateStore, assistantMessage),
+        task,
+        child_runs: childRuns,
+      };
     }
 
     if (input.targetKind === 'team') {

@@ -76,3 +76,10 @@ test('config modal keeps a fixed window size across tab switches instead of coll
   const css = readWeb('web/src/styles/shell.css');
   assert.match(css, /\.kdk-modal-card\.agent-config-modal-card\s*\{[^}]*block-size:\s*min\(88dvh,\s*920px\)/, 'config modal card has fixed block-size');
 });
+
+test('chat bubbles render downloadable/openable file cards and clickable child-run chips', () => {
+  const stage = readWeb('web/src/components/ConversationStage.tsx');
+  assert.ok(stage.includes('data-chat-file-list'), 'ConversationStage renders chat file attachment list');
+  assert.ok(stage.includes('f.downloadUrl') && stage.includes('f.previewUrl'), 'file cards link to download and preview URLs');
+  assert.ok(stage.includes('onInspectRunById(c.run_id)'), 'child run chip opens run detail');
+});

@@ -13,6 +13,7 @@ import type {
   ProjectSummary,
   TaskSummary,
   TeamSummary,
+  ChatFileAttachment,
   WorkflowCatalogSummary,
   WorkflowRunSummary,
   SubagentProposalView,
@@ -28,6 +29,13 @@ import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/
 import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
 import { partitionSubagentProposals } from '../lib/subagent-cards';
 import { filterWorkflowRunsForChatStage } from '../lib/chat-workflow-scope';
+
+function formatAttachmentSize(bytes?: number): string | null {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 interface ConversationStageProps {
   lang: Lang;
@@ -293,6 +301,9 @@ export function ConversationStage({
                 }
                 const groupBadge = metaObj['groupTurnId'] ? groupStageBadgeLabel(String(metaObj['stage'] ?? ''), String(metaObj['speakerKind'] ?? ''), lang === 'zh') : null;
                 const sender = m.role === 'user' ? null : resolveBubbleSenderDisplay({ senderLabel: m.senderLabel, targetId: m.targetId, metadata: metaObj }, agents);
+                const msgFiles: ChatFileAttachment[] = m.role === 'assistant' && Array.isArray(metaObj['files'])
+                  ? (metaObj['files'] as ChatFileAttachment[]).filter((f) => f && typeof f.downloadUrl === 'string' && typeof f.name === 'string')
+                  : [];
                 return (
                   <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : m.role}`} data-group-speaker-kind={metaObj['groupTurnId'] ? String(metaObj['speakerKind'] ?? '') : undefined} data-group-stage={metaObj['groupTurnId'] ? String(metaObj['stage'] ?? '') : undefined}>
                     <div class="msg-meta">
@@ -306,12 +317,46 @@ export function ConversationStage({
                     {m.role === 'user'
                       ? <div class="msg-body">{m.content}</div>
                       : <div class="msg-body md-msg-body"><MarkdownMessage text={m.content} lang={lang} /></div>}
+                    {msgFiles.length > 0 && (
+                      <div class="chat-file-list" data-chat-file-list>
+                        {msgFiles.map((f) => {
+                          const sizeLabel = formatAttachmentSize(f.sizeBytes);
+                          return (
+                            <div key={`${f.runId}:${f.downloadUrl}`} class="chat-file-card">
+                              <div class="chat-file-info">
+                                <span class="chat-file-badge mono">{f.name.split('.').pop()?.toUpperCase().slice(0, 5) || 'FILE'}</span>
+                                <div class="chat-file-text">
+                                  <div class="chat-file-name">{f.name}</div>
+                                  {sizeLabel && <div class="chat-file-size">{sizeLabel}</div>}
+                                </div>
+                              </div>
+                              <div class="chat-file-actions">
+                                {f.previewUrl && (
+                                  <a class="pill-btn" href={f.previewUrl} target="_blank" rel="noopener noreferrer">
+                                    {f.name.endsWith('.html') || f.name.endsWith('.htm') ? (lang === 'zh' ? '在浏览器打开' : 'Open in browser') : (lang === 'zh' ? '预览' : 'Preview')}
+                                  </a>
+                                )}
+                                <a class="pill-btn primary" href={f.downloadUrl} download={f.name}>
+                                  {lang === 'zh' ? '下载' : 'Download'}
+                                </a>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                     {m.role === 'assistant' && childChips.length > 0 && (
                       <div class="child-run-chip-list">
                         {childChips.map((c) => (
-                          <span key={c.run_id} class="child-run-chip" title={c.summary ?? c.run_id}>
+                          <button
+                            key={c.run_id}
+                            type="button"
+                            class="child-run-chip child-run-chip-btn"
+                            title={(c.summary ? `${c.summary}\n` : '') + (lang === 'zh' ? '点击查看子 Agent 运行详情' : 'View child run details')}
+                            onClick={() => onInspectRunById(c.run_id)}
+                          >
                             {lang === 'zh' ? '子 Agent · ' : 'Subagent · '}{c.role} · {c.status === 'succeeded' ? '✓' : c.status}
-                          </span>
+                          </button>
                         ))}
                       </div>
                     )}

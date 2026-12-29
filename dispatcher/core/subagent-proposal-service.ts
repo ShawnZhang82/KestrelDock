@@ -247,7 +247,7 @@ export class SubagentProposalService {
               senderRole: 'assistant',
               senderLabel: latest.parentAgentId ?? latest.parentRole,
               content: `子代理执行流程未能完成：${msg}`,
-              metadata: { proposalId, subagentError: true },
+              metadata: { proposalId, subagentError: true, ...(latest.parentAgentId ? { agentId: latest.parentAgentId } : {}) },
               tenantId: latest.tenantId ?? null,
             });
           }
@@ -440,6 +440,7 @@ export class SubagentProposalService {
           status: synthTask?.status ?? 'unknown',
           proposalId,
           subagentDecision: decision,
+          ...(proposal.parentAgentId ? { agentId: proposal.parentAgentId } : {}),
           childRuns: selected.map((it) => {
             const cur = items.find((x) => x.itemId === it.itemId);
             const t = cur?.runId ? this.deps.stateStore.getTask(cur.runId) : null;

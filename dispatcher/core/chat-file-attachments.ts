@@ -1,0 +1,292 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { TaskRecord } from './types.js';
+import type { StateStore } from './state-store.js';
+import type { AgentChatMessageRecord } from './store/team-repository.js';
+
+export interface ChatFileAttachment {
+  name: string;
+  sizeBytes?: number;
+  mimeType?: string;
+  source: 'artifact' | 'workspace';
+  runId: string;
+  relativePath?: string;
+  artifactName?: string;
+  downloadUrl: string;
+  previewUrl?: string;
+}
+
+const SKIP_ARTIFACT_NAMES = new Set(['rag-context.md', 'fs-write.md', 'report.md']);
+const PREVIEWABLE_EXTS = new Set([
+  '.html', '.htm', '.txt', '.md', '.json', '.csv', '.pdf',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp',
+]);
+
+type StoreReader = Partial<Pick<StateStore, 'getTask' | 'listChildTasks'>>;
+
+function safeGetTask(store: StoreReader, runId: string): TaskRecord | null {
+  if (typeof store.getTask !== 'function') return null;
+  try { return store.getTask(runId); } catch { return null; }
+}
+
+function safeListChildren(store: StoreReader, runId: string): TaskRecord[] {
+  if (typeof store.listChildTasks !== 'function') return [];
+  try { return store.listChildTasks(runId).slice(0, 8); } catch { return []; }
+}
+
+function isInside(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export function resolveSafeWorkspaceFileForDelivery(
+  allowedWorkspaces: readonly string[],
+  sourceWorkspace: string,
+  rawPath: unknown,
+):
+  | { ok: true; absPath: string; workspaceRoot: string; relPath: string }
+  | { ok: false; code: string; message: string } {
+  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.length > 1024 || rawPath.includes('\0')) {
+    return { ok: false, code: 'invalid_path', message: 'Invalid file path' };
+  }
+  let wsReal: string;
+  try {
+    wsReal = fs.realpathSync(sourceWorkspace);
+  } catch {
+    return { ok: false, code: 'workspace_missing', message: 'Workspace directory not found' };
+  }
+  const inAllowed = (allowedWorkspaces ?? []).some((allowed) => {
+    try {
+      return isInside(fs.realpathSync(allowed), wsReal);
+    } catch {
+      return false;
+    }
+  });
+  if ((allowedWorkspaces ?? []).length > 0 && !inAllowed) {
+    return { ok: false, code: 'workspace_forbidden', message: 'Workspace is outside allowed workspaces' };
+  }
+
+  const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(wsReal, rawPath);
+  if (!isInside(wsReal, candidate) || candidate === wsReal) {
+    return { ok: false, code: 'path_outside_workspace', message: 'Path must be inside the task workspace' };
+  }
+  let realFile: string;
+  try {
+    realFile = fs.realpathSync(candidate);
+  } catch {
+    return { ok: false, code: 'not_found', message: 'File not found' };
+  }
+  if (!isInside(wsReal, realFile) || realFile === wsReal) {
+    return { ok: false, code: 'path_outside_workspace', message: 'Symlink escapes workspace boundary' };
+  }
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(realFile);
+  } catch {
+    return { ok: false, code: 'not_found', message: 'File not found' };
+  }
+  if (!st.isFile()) {
+    return { ok: false, code: 'not_a_file', message: 'Target is not a regular file' };
+  }
+  return { ok: true, absPath: realFile, workspaceRoot: wsReal, relPath: path.relative(wsReal, realFile) };
+}
+
+function workspaceAttachment(runId: string, absPath: string, relPath: string, sizeBytes: number): ChatFileAttachment {
+  const name = path.basename(relPath);
+  const baseUrl = `/api/tasks/${encodeURIComponent(runId)}/workspace-file/download?path=${encodeURIComponent(relPath)}`;
+  const ext = path.extname(name).toLowerCase();
+  return {
+    name,
+    sizeBytes,
+    source: 'workspace',
+    runId,
+    relativePath: relPath,
+    downloadUrl: baseUrl,
+    ...(PREVIEWABLE_EXTS.has(ext) ? { previewUrl: `${baseUrl}&inline=1` } : {}),
+  };
+}
+
+export function buildTaskFileAttachments(task: TaskRecord): ChatFileAttachment[] {
+  const out: ChatFileAttachment[] = [];
+  const seenUrls = new Set<string>();
+  const runEnc = encodeURIComponent(task.runId);
+
+  if (task.artifactsJson) {
+    try {
+      const parsed = JSON.parse(task.artifactsJson) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(0, 20)) {
+          if (!item || typeof item !== 'object') continue;
+          const name = (item as { name?: unknown }).name;
+          if (typeof name !== 'string' || !name.trim() || SKIP_ARTIFACT_NAMES.has(name)) continue;
+          if (path.basename(name) !== name) continue;
+          const downloadUrl = `/api/tasks/${runEnc}/artifacts/${encodeURIComponent(name)}/download`;
+          if (seenUrls.has(downloadUrl)) continue;
+          seenUrls.add(downloadUrl);
+          const mimeType = typeof (item as { mimeType?: unknown }).mimeType === 'string'
+            ? (item as { mimeType: string }).mimeType
+            : undefined;
+          const sizeBytes = typeof (item as { sizeBytes?: unknown }).sizeBytes === 'number'
+            ? (item as { sizeBytes: number }).sizeBytes
+            : undefined;
+          out.push({
+            name,
+            ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+            ...(mimeType ? { mimeType } : {}),
+            source: 'artifact',
+            runId: task.runId,
+            artifactName: name,
+            downloadUrl,
+            ...(mimeType && mimeType.startsWith('image/') ? { previewUrl: `${downloadUrl}?inline=1` } : {}),
+          });
+        }
+      }
+    } catch { /* ignore malformed artifacts metadata */ }
+  }
+
+  const candidates = new Set<string>();
+  if (task.resultJson) {
+    try {
+      const res = JSON.parse(task.resultJson) as Record<string, unknown>;
+      const stats = res['stats'] && typeof res['stats'] === 'object' ? (res['stats'] as Record<string, unknown>) : null;
+      if (typeof stats?.['path'] === 'string' && stats['path']) candidates.add(stats['path']);
+      if (typeof res['path'] === 'string' && res['path'] && (res['ok'] !== false)) candidates.add(res['path']);
+      for (const key of ['files', 'written', 'output_files']) {
+        const arr = res[key];
+        if (Array.isArray(arr)) {
+          for (const v of arr.slice(0, 10)) if (typeof v === 'string' && v.trim()) candidates.add(v.trim());
+        }
+      }
+    } catch { /* ignore malformed resultJson */ }
+  }
+
+  let addedWs = 0;
+  for (const candidate of candidates) {
+    if (addedWs >= 10) break;
+    const resolved = resolveSafeWorkspaceFileForDelivery([task.sourceWorkspace], task.sourceWorkspace, candidate);
+    if (!resolved.ok) continue;
+    const st = fs.statSync(resolved.absPath);
+    const att = workspaceAttachment(task.runId, resolved.absPath, resolved.relPath, st.size);
+    if (seenUrls.has(att.downloadUrl)) continue;
+    seenUrls.add(att.downloadUrl);
+    out.push(att);
+    addedWs += 1;
+  }
+  return out;
+}
+
+export function collectTaskFilesWithChildren(store: StoreReader, task: TaskRecord): ChatFileAttachment[] {
+  const all = [...buildTaskFileAttachments(task)];
+  for (const child of safeListChildren(store, task.runId)) {
+    all.push(...buildTaskFileAttachments(child));
+  }
+  const seen = new Set<string>();
+  const out: ChatFileAttachment[] = [];
+  for (const f of all) {
+    if (seen.has(f.downloadUrl)) continue;
+    seen.add(f.downloadUrl);
+    out.push(f);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export function enrichChatMessageWithFiles(store: StoreReader, msg: AgentChatMessageRecord): AgentChatMessageRecord {
+  if (msg.senderRole !== 'assistant') return msg;
+  const existing = msg.metadata?.['files'];
+  if (Array.isArray(existing) && existing.length > 0) return msg;
+  const meta = msg.metadata ?? {};
+  const found: ChatFileAttachment[] = [];
+  const seen = new Set<string>();
+  const pushTask = (task: TaskRecord | null | undefined, includeChildren: boolean) => {
+    if (!task) return;
+    const list = includeChildren ? collectTaskFilesWithChildren(store, task) : buildTaskFileAttachments(task);
+    for (const f of list) {
+      if (seen.has(f.downloadUrl)) continue;
+      seen.add(f.downloadUrl);
+      found.push(f);
+      if (found.length >= 20) return;
+    }
+  };
+
+  if (typeof meta['taskRunId'] === 'string' && meta['taskRunId']) {
+    pushTask(safeGetTask(store, meta['taskRunId']), true);
+  }
+  const childRuns = meta['childRuns'];
+  if (Array.isArray(childRuns)) {
+    for (const c of childRuns.slice(0, 8)) {
+      const rid = c && typeof c === 'object' ? (c as { run_id?: unknown }).run_id : undefined;
+      if (typeof rid === 'string' && rid) pushTask(safeGetTask(store, rid), false);
+    }
+  }
+  if (found.length === 0) return msg;
+  return { ...msg, metadata: { ...meta, files: found } };
+}
+
+export function getWorkspaceFileResponseHeaders(fileName: string, inline: boolean): Record<string, string> {
+  const ext = path.extname(fileName).toLowerCase();
+  const asciiName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'download';
+  const dispositionValue = (kind: 'inline' | 'attachment') =>
+    `${kind}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+  const common: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+  };
+
+  if (inline) {
+    if (ext === '.html' || ext === '.htm') {
+      return {
+        ...common,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Disposition': dispositionValue('inline'),
+        'Content-Security-Policy':
+          "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:",
+      };
+    }
+    if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.gif' || ext === '.webp') {
+      const mimeByExt: Record<string, string> = {
+        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+      };
+      return {
+        ...common,
+        'Content-Type': mimeByExt[ext] ?? 'application/octet-stream',
+        'Content-Disposition': dispositionValue('inline'),
+        'Content-Security-Policy': "sandbox; default-src 'none'",
+      };
+    }
+    if (ext === '.pdf') {
+      return {
+        ...common,
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': dispositionValue('inline'),
+        'Content-Security-Policy': "default-src 'none'",
+      };
+    }
+    if (PREVIEWABLE_EXTS.has(ext)) {
+      return {
+        ...common,
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Disposition': dispositionValue('inline'),
+        'Content-Security-Policy': "sandbox; default-src 'none'",
+      };
+    }
+  }
+
+  const downloadMime: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.htm': 'text/html; charset=utf-8',
+    '.pdf': 'application/pdf',
+    '.json': 'application/json; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
+    '.md': 'text/markdown; charset=utf-8',
+    '.zip': 'application/zip',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  };
+  return {
+    ...common,
+    'Content-Type': downloadMime[ext] ?? 'application/octet-stream',
+    'Content-Disposition': dispositionValue('attachment'),
+  };
+}

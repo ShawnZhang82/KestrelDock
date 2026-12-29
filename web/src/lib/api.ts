@@ -1097,6 +1097,18 @@ export interface SubagentProposalView {
   finishedAt: string | null;
 }
 
+export interface ChatFileAttachment {
+  name: string;
+  sizeBytes?: number;
+  mimeType?: string;
+  source: 'artifact' | 'workspace';
+  runId: string;
+  relativePath?: string;
+  artifactName?: string;
+  downloadUrl: string;
+  previewUrl?: string;
+}
+
 export interface ChatMessageItem {
   id?: string | number;
   role: 'user' | 'assistant' | 'system';
@@ -1113,6 +1125,8 @@ export interface ChatMessageItem {
     taskRunId?: string;
     pendingTaskCompletion?: boolean;
     generalSummary?: string;
+    files?: ChatFileAttachment[];
+    agentId?: string;
   };
   linkedWorkflows?: LinkedWorkflowRef[];
   child_runs?: Array<{

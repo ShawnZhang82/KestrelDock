@@ -2987,3 +2987,21 @@ select.field-input {
   min-block-size: 0;
   overflow-y: auto;
 }
+
+.chat-file-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-width: 560px; }
+.chat-file-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 9px 12px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-surface);
+}
+.chat-file-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.chat-file-badge {
+  font-size: 10px; font-weight: 700; padding: 5px 6px; border-radius: 6px;
+  background: var(--bg-active, #e2e8f0); color: var(--accent); flex-shrink: 0;
+}
+.chat-file-text { min-width: 0; }
+.chat-file-name { font-size: 12.5px; font-weight: 600; word-break: break-all; color: var(--text-primary); }
+.chat-file-size { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
+.chat-file-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.chat-file-actions a.pill-btn { text-decoration: none; }
+.child-run-chip-btn { cursor: pointer; font: inherit; }
+.child-run-chip-btn:hover { border-color: var(--accent); }
