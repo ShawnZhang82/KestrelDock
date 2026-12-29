@@ -1468,7 +1468,7 @@ export class TaskExecutionEngine {
     const baseAllowed = dispatchOpts.allowedWorkspaces ?? this.config.security.allowedWorkspaces;
     const effectiveAllowedWorkspaces =
       baseAllowed.length > 0
-        ? Array.from(new Set([...baseAllowed, this.config.paths.projectsDir, this.config.paths.outputsDir]))
+        ? Array.from(new Set([...baseAllowed, this.config.paths.projectsDir, this.config.paths.outputsDir, this.config.paths.workspacesDir]))
         : baseAllowed;
     const localRequest: Record<string, unknown> = { ...rawRecord };
     const localInputs = rawRecord['inputs'];
@@ -1479,30 +1479,49 @@ export class TaskExecutionEngine {
       delete sanitizedInputs['resource_requirements'];
       localRequest['inputs'] = sanitizedInputs;
     }
+    const hasExplicitWorkspace = Boolean(
+      localInputs &&
+      typeof localInputs === 'object' &&
+      !Array.isArray(localInputs) &&
+      typeof (localInputs as Record<string, unknown>)['workspace'] === 'string' &&
+      ((localInputs as Record<string, unknown>)['workspace'] as string).trim().length > 0,
+    );
     const resolveDefaultWorkspace = (): string => {
       if (activeProject?.root_path) return activeProject.root_path;
-      if (effectiveAllowedWorkspaces.length === 0) return this.config.projectRoot;
+      const managedRoot = this.config.paths.workspacesDir;
+      const rawThreadKey = auditContext.chatThreadId
+        ? auditContext.chatThreadId.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^\.+/, '_').slice(0, 80)
+        : '';
+      const managedDefault = rawThreadKey
+        ? path.join(managedRoot, 'chats', rawThreadKey)
+        : path.join(managedRoot, 'default');
       try {
-        assertWorkspaceAllowed(this.config.projectRoot, effectiveAllowedWorkspaces);
-        return this.config.projectRoot;
+        assertWorkspaceAllowed(managedDefault, effectiveAllowedWorkspaces);
+        if (!hasExplicitWorkspace) fs.mkdirSync(managedDefault, { recursive: true });
+        if (fs.existsSync(managedDefault)) return managedDefault;
       } catch {
-        // When a remote node runs from an immutable release directory (e.g. /opt/kestreldock/current)
-        // outside allowedWorkspaces, fall back to the first existing permitted workspace directory.
-        for (const candidate of effectiveAllowedWorkspaces) {
-          try {
-            assertWorkspaceAllowed(candidate, effectiveAllowedWorkspaces);
-            if (!fs.existsSync(candidate) && (candidate === this.config.paths.projectsDir || candidate === this.config.paths.outputsDir)) {
-              fs.mkdirSync(candidate, { recursive: true });
-            }
-            if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
-              return candidate;
-            }
-          } catch {
-            // Skip disallowed or missing candidates.
-          }
-        }
-        return this.config.projectRoot;
+        // Fall through to permitted allowlist candidates when managed workspace is not permitted.
       }
+      for (const candidate of effectiveAllowedWorkspaces) {
+        try {
+          assertWorkspaceAllowed(candidate, effectiveAllowedWorkspaces);
+          if (!fs.existsSync(candidate) && (candidate === this.config.paths.projectsDir || candidate === this.config.paths.outputsDir)) {
+            fs.mkdirSync(candidate, { recursive: true });
+          }
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+            return candidate;
+          }
+        } catch {
+          // Skip disallowed or missing candidates.
+        }
+      }
+      if (!hasExplicitWorkspace && path.resolve(this.config.projectRoot) !== path.resolve(managedRoot)) {
+        throw new PolicyViolationError(
+          'workspace_not_allowed',
+          'No permitted default workspace is available; bind a project or pass inputs.workspace explicitly',
+        );
+      }
+      return managedDefault;
     };
     const selectedAgent = selectedAgentId
       ? (selectedAgentVersion

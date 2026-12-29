@@ -241,6 +241,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/agent-persona-payload.test.js',
   'unit/subagent-proposal-contract-inheritance.test.js',
   'unit/chat-file-attachments.test.js',
+  'unit/chat-default-workspace.test.js',
 ]);
 
 /**

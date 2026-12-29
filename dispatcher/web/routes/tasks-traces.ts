@@ -183,8 +183,17 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
     }
+    const rawAllowed = dispatcher.config?.security?.allowedWorkspaces ?? [];
+    const allowedForDownload = rawAllowed.length > 0 && dispatcher.config?.paths
+      ? Array.from(new Set([
+          ...rawAllowed,
+          dispatcher.config.paths.workspacesDir,
+          dispatcher.config.paths.projectsDir,
+          dispatcher.config.paths.outputsDir,
+        ]))
+      : rawAllowed;
     const resolved = resolveSafeWorkspaceFileForDelivery(
-      dispatcher.config?.security?.allowedWorkspaces ?? [],
+      allowedForDownload,
       taskRow.sourceWorkspace,
       url.searchParams.get('path') ?? '',
     );
